@@ -38,6 +38,10 @@ use app::XafsViewApp;
 static ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 
 fn main() -> eframe::Result {
+    // Must stay first: a FEFF10 stage worker is this exe re-executed, and it
+    // has to run its stage and exit before any window is created.
+    feffit::feffrun::feff10_worker_init();
+
     let icon =
         eframe::icon_data::from_png_bytes(ICON_PNG).expect("bundled icon.png is a valid PNG");
 

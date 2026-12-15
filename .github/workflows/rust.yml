@@ -37,7 +37,7 @@ env:
   # would otherwise fetch from the same release (which only catches a tampered
   # .a, not an upstream that swaps both). An upstream asset swap then fails the
   # build instead of being trusted. Update this when the feff10 dep is bumped.
-  FEFF10_LIB_SHA256: dc6fe339d55275de70c7326a7c0890a10d2aba2143333f79cfda93278db7a410
+  FEFF10_LIB_SHA256: f722301e41e8ddb660d0038e170b441424ac694ee4b971d742bcf666bc6187cf
 
 jobs:
   checks:
@@ -72,14 +72,7 @@ jobs:
         run: cargo build --workspace --verbose
 
       - name: Test (nextest)
-        # Excludes one heavy end-to-end test: `feff10_pipeline_generates_and_
-        # parses_cu_paths` drives the in-process FEFF10 Fortran engine. On the
-        # Linux runner the linux-x86_64 prebuilt runs but writes no feffNNNN.dat
-        # (FeffError::NoOutput), though it passes locally on macOS — a FEFF10
-        # linux-prebuilt runtime issue tracked separately, not a feffit
-        # regression. Every unit + larch-parity test still runs; the feff8l
-        # sibling self-skips when no FEFF8L binaries are present.
-        run: cargo nextest run --workspace -E 'not test(feff10_pipeline_generates_and_parses_cu_paths)'
+        run: cargo nextest run --workspace
 
       - name: Doctests
         run: cargo test --doc --workspace

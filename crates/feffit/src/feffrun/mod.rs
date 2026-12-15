@@ -30,9 +30,10 @@
 //!   available, needs the external `feff8l_*` executables.
 //! - [`Feff10`] — the in-process FEFF10 pipeline from the `feff10` crate,
 //!   gated behind the **`feff10`** cargo feature, which is **on by default**.
-//!   It runs the FEFF10 Fortran in-process (one forked process per stage), so
-//!   it needs no external executables. Build with `--no-default-features` to
-//!   drop it and keep only [`Feff8l`].
+//!   It runs the FEFF10 Fortran compiled into the binary (one child process per
+//!   stage), so it needs no external executables; on Windows and in a macOS GUI
+//!   the host must call [`feff10_worker_init`] first in `main()`. Build with
+//!   `--no-default-features` to drop it and keep only [`Feff8l`].
 //!
 //! Pick one directly, or select at run time with [`Backend`] — whose
 //! [`Default`] is [`Backend::Feff10`] in the default build. Both return a
@@ -249,12 +250,25 @@ impl Feff8l {
 ///
 /// Available only with the **`feff10`** cargo feature. Unlike [`Feff8l`],
 /// FEFF10 needs no external executables: the `feff10` crate compiles the FEFF10
-/// Fortran into this binary and runs each stage in a forked child, writing the
-/// same `feffNNNN.dat` files into the working directory.
+/// Fortran into this binary and runs each stage in a child process, writing the
+/// same `feffNNNN.dat` files into the working directory. On Windows and in a
+/// macOS GUI the child is the host program re-executed, which works only after
+/// [`feff10_worker_init`] ran first in its `main()`.
 #[cfg(feature = "feff10")]
 #[derive(Debug, Clone, Default)]
 pub struct Feff10 {
     _priv: (),
+}
+
+/// Install the FEFF10 stage-worker hook. Call it first in `main()`, before any
+/// GUI setup, in a program that runs [`Feff10`] on Windows or from a macOS GUI;
+/// without it every run there fails with a configuration error.
+///
+/// In a process started as a stage worker it runs that stage and exits;
+/// otherwise it returns at once.
+#[cfg(feature = "feff10")]
+pub fn feff10_worker_init() {
+    feff10::worker::init();
 }
 
 #[cfg(feature = "feff10")]
