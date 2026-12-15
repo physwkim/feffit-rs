@@ -166,6 +166,9 @@ pub struct XafsViewApp {
     plot_sites: PlotSitesWindow,
     /// The shared `feff.inp` text, written by Atoms and edited/run by Feff.
     feff_inp: String,
+    /// The Sub base path being typed, until the field loses focus; `None`
+    /// shows the committed `folders.sub_base`.
+    sub_base_draft: Option<String>,
     /// Pre-edit group snapshots for undoing cleanup edits.
     clean_undo: CleanUndo,
     /// The tab shown on the previous frame, to detect tab switches for replot.
@@ -263,6 +266,7 @@ impl XafsViewApp {
             feff_tab: FeffTab::default(),
             plot_sites,
             feff_inp: String::new(),
+            sub_base_draft: None,
             clean_undo: CleanUndo::default(),
             last_tab: Tab::Folders,
             status: "Ready.".to_owned(),
@@ -2703,24 +2707,38 @@ impl XafsViewApp {
                         .spacing([8.0, 8.0])
                         .show(ui, |ui| {
                             ui.label("Sub base folder");
-                            let mut text = self
-                                .session
-                                .folders
-                                .sub_base
-                                .as_ref()
-                                .map(|p| p.display().to_string())
-                                .unwrap_or_default();
+                            let mut text = self.sub_base_draft.clone().unwrap_or_else(|| {
+                                self.session
+                                    .folders
+                                    .sub_base
+                                    .as_ref()
+                                    .map(|p| p.display().to_string())
+                                    .unwrap_or_default()
+                            });
                             let resp = ui.add_sized(
                                 [field_w, ui.spacing().interact_size.y],
                                 egui::TextEdit::singleline(&mut text)
                                     .hint_text("(pick a project folder)"),
                             );
-                            if resp.lost_focus() && !text.trim().is_empty() {
-                                let p = std::path::PathBuf::from(text.trim());
+                            if resp.changed() {
+                                self.sub_base_draft = Some(text);
+                            }
+                            if resp.lost_focus()
+                                && let Some(draft) = self.sub_base_draft.take()
+                                && !draft.trim().is_empty()
+                            {
+                                let p = std::path::PathBuf::from(draft.trim());
                                 let unchanged =
                                     self.session.folders.sub_base.as_deref() == Some(p.as_path());
-                                if !unchanged && p.is_dir() {
-                                    sub_base_pick = Some(p);
+                                if p.is_dir() {
+                                    if !unchanged {
+                                        sub_base_pick = Some(p);
+                                    }
+                                } else {
+                                    self.status = format!(
+                                        "Sub base not changed: {} is not an existing folder.",
+                                        p.display()
+                                    );
                                 }
                             }
                             if crate::widgets::action(ui, "Browse…", crate::widgets::BROWSE_BTN)
