@@ -1235,23 +1235,16 @@ impl FeffitUi {
     /// `.inp`'s amplitude expression overrides the derived `amp·N`.
     pub fn add_inp_path(&mut self, label: String, path: FeffPath, inp: &InpPath) {
         let mut row = PathRow::new(label, path, inp.number);
-        if let Some(v) = &inp.e0 {
-            row.e0 = v.clone();
-        }
-        if let Some(v) = &inp.ei {
-            row.ei = v.clone();
-        }
-        if let Some(v) = &inp.deltar {
-            row.deltar = v.clone();
-        }
-        if let Some(v) = &inp.s02 {
-            // The `.inp` drives amplitude itself; disable the unused N local so it
-            // does not register a stray variable.
-            row.s02_override = Some(v.clone());
-            row.locals[LOC_N].enabled = false;
-        }
-        // An absent line is FEFFIT's default 0, not a new variable: `sig<n>` may
-        // already be one of the `.inp`'s own variables.
+        // An absent line is FEFFIT's default, not the tab's wiring: the `.inp`
+        // replaced the globals that wiring names, and `<base><n>` may already be
+        // one of the `.inp`'s own variables.
+        let or =
+            |v: &Option<String>, default: &str| v.clone().unwrap_or_else(|| default.to_owned());
+        row.e0 = or(&inp.e0, "0");
+        row.ei = or(&inp.ei, "0");
+        row.deltar = or(&inp.deltar, "0");
+        row.s02_override = Some(or(&inp.s02, "1"));
+        row.locals[LOC_N].enabled = false;
         for (li, ov) in [
             (LOC_SIG, &inp.sigma2),
             (LOC_THIRD, &inp.third),
@@ -2732,6 +2725,33 @@ mod tests {
             !ui.paths[0].locals[LOC_N].registers(),
             "the .inp drives amplitude, so N registers nothing"
         );
+    }
+
+    #[test]
+    fn an_imported_path_without_e0_delr_s02_lines_takes_feffit_defaults() {
+        let inp = parse_feffit_inp(
+            "Nofit = false\nguess sig1 = 0.004\nset N1 = 12\n\
+             path 1 feff0001.dat\nsigma2 1 sig1\n",
+        );
+        let mut ui = FeffitUi::default();
+        ui.apply_inp(&inp);
+        ui.add_inp_path(
+            "feff0001.dat".into(),
+            FeffPath::new(FeffDatFile::parse(FEFF0001)),
+            &inp.paths[0],
+        );
+        let spec = ui.paths[0].to_pathspec();
+        for (name, got, want) in [
+            ("e0", &spec.e0, 0.0),
+            ("ei", &spec.ei, 0.0),
+            ("deltar", &spec.deltar, 0.0),
+            ("s02", &spec.s02, 1.0),
+        ] {
+            assert!(matches!(got, Spec::Const(v) if *v == want), "{name}");
+        }
+        let (k, chi) = cu_kchi();
+        ui.run(&k, &chi)
+            .expect("the .inp alone defines every name the fit reads");
     }
 
     #[test]
