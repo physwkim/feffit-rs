@@ -1589,6 +1589,10 @@ impl XafsViewApp {
         // Collect every fitted group's plot so a multi-group run can overlay all
         // fits (the AUTOBK "Show all groups" twin). Rebuilt each run.
         self.feffit_run_overlays.clear();
+        // The focused fit is this run's or none, also when the focused group has
+        // no χ(k) and is never run.
+        self.feffit.clear_outcome();
+        self.feffit_fit_group = None;
         let mut fit_ok = 0usize;
         let mut saved = 0usize;
         let mut no_chi = 0usize;

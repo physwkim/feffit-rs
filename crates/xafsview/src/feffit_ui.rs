@@ -1210,9 +1210,14 @@ impl FeffitUi {
             .collect();
         self.paths.clear();
         self.selected_path = 0;
+        self.clear_outcome();
+        unresolved
+    }
+
+    /// Forget the last run's result and plot.
+    pub fn clear_outcome(&mut self) {
         self.result = None;
         self.plot = None;
-        unresolved
     }
 
     /// Add a path loaded for a `Load inp` import, applying the `.inp`'s
@@ -1376,6 +1381,8 @@ impl FeffitUi {
     ///   values and overlay it — no optimisation, no statistics.
     /// - [`FitMode::Fit`]: full least-squares fit, then overlay the best-fit model.
     pub fn run(&mut self, data_k: &[f64], data_chi: &[f64]) -> Result<String, String> {
+        // The result and plot always describe this run: a failure leaves none.
+        self.clear_outcome();
         if data_k.is_empty() || data_chi.len() != data_k.len() {
             return Err("Current group has no chi(k) — run AUTOBK first.".to_owned());
         }
@@ -1398,7 +1405,6 @@ impl FeffitUi {
                 kweight: self.ft.kweight,
                 has_model: false,
             });
-            self.result = None;
             return Ok("Only FT: transformed data χ(k) → χ(R)/χ(q).".to_owned());
         }
 
@@ -1435,7 +1441,6 @@ impl FeffitUi {
                 kweight: self.ft.kweight,
                 has_model: true,
             });
-            self.result = None;
             return Ok("No fit: forward model at the current guess values.".to_owned());
         }
 
@@ -2214,6 +2219,18 @@ mod tests {
             .map(|(a, b)| (a - b).abs())
             .fold(0.0, f64::max);
         assert!(worst < 1e-3 * peak, "χ(R) moved by {worst} (peak {peak})");
+    }
+
+    #[test]
+    fn a_failed_run_leaves_no_earlier_fit_behind() {
+        let (k, chi) = cu_kchi();
+        let mut ui = feffit_ui_with_paths();
+        ui.run(&k, &chi).expect("fit");
+        for p in &mut ui.paths {
+            p.enabled = false;
+        }
+        assert!(ui.run(&k, &chi).is_err());
+        assert!(ui.plot().is_none() && ui.result().is_none());
     }
 
     #[test]
