@@ -585,10 +585,16 @@ impl XafsViewApp {
         // "Output file" behaviour when there is one target; per-group labels when
         // several, so the batch outputs stay distinct.
         let single = targets.len() == 1;
+        let stems = crate::chi_io::distinct_stems(
+            targets
+                .iter()
+                .map(|&i| self.session.groups.get(i).map_or("", |g| g.label.as_str())),
+            crate::chi_io::CHI_STEM,
+        );
         let mut saved = 0usize;
         let mut write_failed = 0usize;
         let mut single_paths = None;
-        for &idx in &targets {
+        for (&idx, label_stem) in targets.iter().zip(&stems) {
             let Some(g) = self.session.groups.get(idx) else {
                 continue;
             };
@@ -598,7 +604,7 @@ impl XafsViewApp {
             let stem = if single {
                 self.reduction.output_stem(idx, &g.label)
             } else {
-                g.label.clone()
+                label_stem.clone()
             };
             match self.write_chi_files(g, &stem) {
                 Ok(paths) => {
@@ -647,7 +653,7 @@ impl XafsViewApp {
         stem: &str,
     ) -> std::io::Result<(std::path::PathBuf, std::path::PathBuf)> {
         let stem = match stem.trim() {
-            "" => "chi",
+            "" => crate::chi_io::CHI_STEM,
             s => s,
         };
         let dir = self
@@ -724,7 +730,7 @@ impl XafsViewApp {
         group_idx: usize,
     ) -> std::io::Result<usize> {
         let stem = match stem.trim() {
-            "" => "feffit",
+            "" => crate::chi_io::FEFFIT_STEM,
             s => s,
         };
         let dir = self.feffit_output_dir();
@@ -794,11 +800,15 @@ impl XafsViewApp {
         // Per-group χ outputs, the original Multiple-autobk behaviour: each group
         // writes its own <label>k.chi / <label>r.chi (its label, not the shared
         // "Output file", so batch outputs stay distinct).
+        let stems = crate::chi_io::distinct_stems(
+            self.session.groups.iter().map(|g| g.label.as_str()),
+            crate::chi_io::CHI_STEM,
+        );
         let mut saved = 0usize;
         let mut write_failed = 0usize;
-        for g in &self.session.groups {
+        for (g, stem) in self.session.groups.iter().zip(&stems) {
             if g.k.as_deref().is_some_and(|k| !k.is_empty()) && g.r.is_some() {
-                match self.write_chi_files(g, &g.label) {
+                match self.write_chi_files(g, stem) {
                     Ok(_) => saved += 1,
                     Err(_) => write_failed += 1,
                 }
@@ -1601,7 +1611,13 @@ impl XafsViewApp {
         // plus the write outcome); a multi-target run summarises counts.
         let mut focused_msg = String::new();
         let mut focused_note = String::new();
-        for &idx in &targets {
+        let stems = crate::chi_io::distinct_stems(
+            targets
+                .iter()
+                .map(|&i| self.session.groups.get(i).map_or("", |g| g.label.as_str())),
+            crate::chi_io::FEFFIT_STEM,
+        );
+        for (&idx, stem) in targets.iter().zip(&stems) {
             let Some((label, k, chi)) =
                 self.session
                     .groups
@@ -1624,7 +1640,7 @@ impl XafsViewApp {
                         // so output_pairs omits the .fit files. Keep a plot snapshot
                         // for the overlay (owned, so the write + push don't clash).
                         if let Some(plot) = self.feffit.plot().cloned() {
-                            focused_note = match self.write_feffit_outputs(&plot, &label, idx) {
+                            focused_note = match self.write_feffit_outputs(&plot, stem, idx) {
                                 Ok(n) => {
                                     saved += 1;
                                     format!(" · saved {n} .dat/.fit files")
@@ -1647,7 +1663,7 @@ impl XafsViewApp {
                     Ok(_) => {
                         fit_ok += 1;
                         if let Some(plot) = cfg.plot() {
-                            if self.write_feffit_outputs(plot, &label, idx).is_ok() {
+                            if self.write_feffit_outputs(plot, stem, idx).is_ok() {
                                 saved += 1;
                             }
                             self.feffit_run_overlays.push((label.clone(), plot.clone()));

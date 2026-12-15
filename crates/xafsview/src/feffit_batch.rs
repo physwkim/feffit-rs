@@ -318,15 +318,20 @@ impl FeffitBatch {
         template: &FeffitUi,
     ) -> Vec<(String, String)> {
         let (kmin, kmax, kweight, dk) = template.header_ft();
+        let stems = crate::chi_io::distinct_stems(
+            self.runs.iter().map(|run| run.label.as_str()),
+            crate::chi_io::FEFFIT_STEM,
+        );
         self.runs
             .iter()
-            .filter_map(|run| {
+            .zip(&stems)
+            .filter_map(|(run, stem)| {
                 let plot = run.ui.plot()?;
                 let header = match groups.get(run.group_idx) {
                     Some(g) => crate::chi_io::provenance_header(g, kmin, kmax, kweight, dk),
                     None => format!("# {}\r\n", run.label),
                 };
-                Some(plot.output_pairs(&run.label, &header))
+                Some(plot.output_pairs(stem, &header))
             })
             .flatten()
             .collect()
@@ -493,6 +498,28 @@ mod tests {
 
         b.remap_groups(GroupRemap::Cleared);
         assert!(b.members.is_empty() && b.runs.is_empty() && b.anchor.is_none());
+    }
+
+    #[test]
+    fn groups_with_the_same_label_save_to_different_files() {
+        use feffit::xasdata::XasGroup;
+        let k: Vec<f64> = (0..400).map(|i| i as f64 * 0.05).collect();
+        let chi: Vec<f64> = k.iter().map(|&k| 0.1 * (2.0 * k).sin()).collect();
+        let groups = vec![
+            XasGroup::from_chi("sample", k.clone(), chi.clone()),
+            XasGroup::from_chi("sample", k.clone(), chi.clone()),
+        ];
+        let mut b = FeffitBatch::default();
+        b.members.extend([0, 1]);
+        b.run_all(&groups, &FeffitUi::default());
+        let names: Vec<String> = b
+            .feffit_output_files(&groups, &FeffitUi::default())
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        let unique: HashSet<&String> = names.iter().collect();
+        assert_eq!(unique.len(), names.len(), "{names:?}");
+        assert!(names.contains(&"sample_2k.dat".to_owned()), "{names:?}");
     }
 
     #[test]

@@ -14,6 +14,37 @@
 
 use feffit::xasdata::XasGroup;
 
+/// The stem a blank label writes AUTOBK χ files under.
+pub(crate) const CHI_STEM: &str = "chi";
+/// The stem a blank label writes FEFFIT transforms under.
+pub(crate) const FEFFIT_STEM: &str = "feffit";
+
+/// One file stem per label, in order, so that no two name the same files: a
+/// blank label becomes `blank`, and a repeat — compared case-insensitively, as
+/// Windows and macOS compare file names — takes the first free `_2`, `_3`, ….
+pub(crate) fn distinct_stems<'a>(
+    labels: impl IntoIterator<Item = &'a str>,
+    blank: &str,
+) -> Vec<String> {
+    let mut used = std::collections::HashSet::new();
+    labels
+        .into_iter()
+        .map(|label| {
+            let base = match label.trim() {
+                "" => blank,
+                s => s,
+            };
+            let mut stem = base.to_owned();
+            let mut n = 2;
+            while !used.insert(stem.to_lowercase()) {
+                stem = format!("{base}_{n}");
+                n += 1;
+            }
+            stem
+        })
+        .collect()
+}
+
 /// Build the provenance header block the original XAFSView writes above every
 /// `.chi`/`.dat`/`.fit`/`.bkg` file: the data title, χ source, reduction
 /// parameters (e0 / pre-edge range / edge step, the FT k-range / k-weight / dk,
@@ -180,6 +211,12 @@ pub(crate) fn complex5_string(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn distinct_stems_never_repeat_a_file_name() {
+        let stems = super::distinct_stems(["a", "a", "A", "a_2", "", " ", "chi"], "chi");
+        assert_eq!(stems, ["a", "a_2", "A_3", "a_2_2", "chi", "chi_2", "chi_3"]);
+    }
+
     use super::*;
 
     fn first_data_row(s: &str) -> &str {
