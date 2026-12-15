@@ -306,13 +306,14 @@ const STANDARD_VARS: [(&str, f64, &str); 5] = [
 ];
 
 /// Parse the "user defined functions" box: each `%set NAME = EXPR` line yields a
-/// `(name, expr)` pair (blank lines and `%`-comments are ignored), the way the
-/// original XAFSView's UDF block defines extra named fit constants/constraints.
+/// `(name, expr)` pair (blank lines, `%`-comments and a trailing `!`/`#`
+/// comment are ignored), the way the original XAFSView's UDF block defines
+/// extra named fit constants/constraints.
 fn parse_user_funcs(text: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for line in text.lines() {
         // Only `%set` definitions; other `%`-lines are comments/directives.
-        let Some(rest) = set_directive_body(line.trim()) else {
+        let Some(rest) = set_directive_body(line.trim()).map(before_comment) else {
             continue;
         };
         let Some((name, expr)) = rest.split_once('=') else {
@@ -333,6 +334,11 @@ fn set_directive_body(line: &str) -> Option<&str> {
     let rest = line.get(4..)?;
     (line.get(..4)?.eq_ignore_ascii_case("%set") && rest.starts_with(char::is_whitespace))
         .then_some(rest)
+}
+
+/// `s` up to its first `!` or `#`, the UWXAFS end-of-line comment markers.
+fn before_comment(s: &str) -> &str {
+    s.split(['!', '#']).next().unwrap_or(s)
 }
 
 /// One global/local variable from a `feffit.inp`: `guess`/`set NAME = VALUE`.
@@ -382,8 +388,8 @@ pub struct FeffitInp {
 
 /// Parse a UWXAFS `feffit.inp` into a [`FeffitInp`]. A line whose first
 /// non-blank character is `%` is disabled (commented out) — except the `%set`
-/// user-function directive — and an inline trailing `% …` comment is stripped
-/// from active lines. Lines are classified by their first token: `set`/`guess`
+/// user-function directive — and a trailing `%`, `!` or `#` comment is
+/// stripped from active lines. Lines are classified by their first token: `set`/`guess`
 /// variables, `path`/`e0`/`delR`/`s02`/`sigma2`/`third`/`fourth`/`ei` path
 /// entries, `Nofit`, and the `kmin = … rmax = …` window-parameter pairs.
 pub fn parse_feffit_inp(text: &str) -> FeffitInp {
@@ -407,8 +413,8 @@ pub fn parse_feffit_inp(text: &str) -> FeffitInp {
         if line.starts_with('%') {
             continue;
         }
-        // Strip a trailing inline `% …` comment, then normalise `=` spacing.
-        let active = line.split('%').next().unwrap_or(line).trim();
+        // Strip a trailing comment, then normalise `=` spacing.
+        let active = before_comment(line.split('%').next().unwrap_or(line)).trim();
         if active.is_empty() {
             continue;
         }
@@ -2171,6 +2177,27 @@ mod tests {
         assert!(matches!(row("b").kind, ParamKind::Vary) && row("b").value == 1.0);
         assert!(matches!(row("c").kind, ParamKind::Vary));
         assert_eq!(unresolved, vec!["c".to_owned()]);
+    }
+
+    #[test]
+    fn bang_and_hash_comments_are_not_part_of_a_value() {
+        let inp = parse_feffit_inp(
+            "! header\n# header\nset s02 = 0.9  ! amplitude\nguess e0 = 1.5 # shift\n\
+             path 1 feff0001.dat ! first shell\nsigma2 1 sig2 # mean-square\n\
+             %set x = 2 ! note\n",
+        );
+        let vars: Vec<(&str, &str)> = inp
+            .vars
+            .iter()
+            .map(|v| (v.name.as_str(), v.value.as_str()))
+            .collect();
+        assert_eq!(vars, [("s02", "0.9"), ("e0", "1.5")]);
+        assert_eq!(inp.paths[0].file, "feff0001.dat");
+        assert_eq!(inp.paths[0].sigma2.as_deref(), Some("sig2"));
+        assert_eq!(
+            parse_user_funcs(&inp.user_funcs),
+            [("x".to_owned(), "2".to_owned())]
+        );
     }
 
     #[test]
