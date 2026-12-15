@@ -9,7 +9,7 @@ use crate::analysis_ui::{LcfWindow, PcaWindow};
 use crate::atoms_ui::{AtomsAction, AtomsTab, FeffAction, FeffTab, PlotSitesWindow};
 use crate::batch_load::{BatchLoadAction, BatchLoadWindow};
 use crate::calc_ui::{IonChamberWindow, KeConvertWindow, PeriodicTableWindow, PowderWindow};
-use crate::clean_ui::{CleanAction, EditXmuState};
+use crate::clean_ui::{CleanAction, CleanUndo, EditXmuState};
 use crate::feffit_batch::{BatchAction, FeffitBatch};
 use crate::feffit_ui::{FeffitAction, FeffitPlot, FeffitUi};
 use crate::group_remap::GroupRemap;
@@ -166,8 +166,8 @@ pub struct XafsViewApp {
     plot_sites: PlotSitesWindow,
     /// The shared `feff.inp` text, written by Atoms and edited/run by Feff.
     feff_inp: String,
-    /// Pre-edit group snapshots for undoing cleanup edits (most recent last).
-    clean_undo: Vec<XasGroup>,
+    /// Pre-edit group snapshots for undoing cleanup edits.
+    clean_undo: CleanUndo,
     /// The tab shown on the previous frame, to detect tab switches for replot.
     last_tab: Tab,
     /// Status line shown at the bottom of the window.
@@ -263,7 +263,7 @@ impl XafsViewApp {
             feff_tab: FeffTab::default(),
             plot_sites,
             feff_inp: String::new(),
-            clean_undo: Vec::new(),
+            clean_undo: CleanUndo::default(),
             last_tab: Tab::Folders,
             status: "Ready.".to_owned(),
             ui_scale: DEFAULT_UI_SCALE,
@@ -1037,30 +1037,31 @@ impl XafsViewApp {
         self.pca.remap_groups(remap);
         self.xanes.remap_groups(remap);
         self.mback.remap_groups(remap);
+        self.clean_undo.remap_groups(remap);
         self.plot_data.mark_dirty();
     }
 
     /// Apply a cleanup edit (or undo) to the current group, recording an undo
     /// snapshot for edits that actually changed the spectrum.
     fn apply_clean_action(&mut self, action: CleanAction) {
-        const UNDO_CAP: usize = 32;
-
+        let Some(idx) = self
+            .session
+            .current
+            .filter(|&i| i < self.session.groups.len())
+        else {
+            return;
+        };
         if let CleanAction::Undo = action {
-            match (self.clean_undo.pop(), self.session.current) {
-                (Some(prev), Some(idx)) if idx < self.session.groups.len() => {
-                    self.session.groups[idx] = prev;
-                    self.status = "Undid last edit.".to_owned();
-                    self.plot_data.mark_dirty();
-                    self.replot_graph();
-                }
-                _ => {}
+            if let Some(prev) = self.clean_undo.pop(idx) {
+                self.session.groups[idx] = prev;
+                self.status = "Undid last edit.".to_owned();
+                self.plot_data.mark_dirty();
+                self.replot_graph();
             }
             return;
         }
 
-        let Some(g) = self.session.current_group_mut() else {
-            return;
-        };
+        let g = &mut self.session.groups[idx];
         if g.mu.is_empty() {
             return;
         }
@@ -1092,10 +1093,7 @@ impl XafsViewApp {
 
         self.status = msg;
         if changed {
-            self.clean_undo.push(snapshot);
-            if self.clean_undo.len() > UNDO_CAP {
-                self.clean_undo.remove(0);
-            }
+            self.clean_undo.push(idx, snapshot);
             self.plot_data.mark_dirty();
             self.replot_graph();
         }
@@ -2879,7 +2877,7 @@ impl eframe::App for XafsViewApp {
             .current_group()
             .is_some_and(|g| !g.mu.is_empty());
         let npts = self.session.current_group().map_or(0, |g| g.len());
-        let can_undo = !self.clean_undo.is_empty();
+        let can_undo = self.session.current.is_some_and(|c| self.clean_undo.has(c));
         if let Some(action) = self.edit_xmu.show(ui.ctx(), has_group, npts, can_undo) {
             self.apply_clean_action(action);
         }

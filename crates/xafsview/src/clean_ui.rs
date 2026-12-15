@@ -7,7 +7,9 @@
 //! the undo stack, so this module borrows no session state.
 
 use eframe::egui;
-use feffit::xasdata::{RangeSide, SmoothForm};
+use feffit::xasdata::{RangeSide, SmoothForm, XasGroup};
+
+use crate::group_remap::GroupRemap;
 
 /// What the dialog is asking the app to do to the current group this frame.
 pub enum CleanAction {
@@ -22,6 +24,51 @@ pub enum CleanAction {
     Smooth(f64, SmoothForm),
     /// Undo the most recent edit.
     Undo,
+}
+
+/// Pre-edit snapshots for Edit-μ(E) Undo, each tagged with the index of the
+/// group it was taken from (most recent last), so Undo only ever restores a
+/// group from its own snapshot.
+#[derive(Default)]
+pub struct CleanUndo {
+    entries: Vec<(usize, XasGroup)>,
+}
+
+impl CleanUndo {
+    const CAP: usize = 32;
+
+    pub fn push(&mut self, group: usize, snapshot: XasGroup) {
+        self.entries.push((group, snapshot));
+        if self.entries.len() > Self::CAP {
+            self.entries.remove(0);
+        }
+    }
+
+    /// Take the most recent snapshot of `group`.
+    pub fn pop(&mut self, group: usize) -> Option<XasGroup> {
+        let i = self.entries.iter().rposition(|(g, _)| *g == group)?;
+        Some(self.entries.remove(i).1)
+    }
+
+    pub fn has(&self, group: usize) -> bool {
+        self.entries.iter().any(|(g, _)| *g == group)
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    /// Follow a change to the session's group list: snapshots stay with their
+    /// groups, and those of removed groups are dropped.
+    pub fn remap_groups(&mut self, remap: GroupRemap) {
+        self.entries.retain_mut(|(g, _)| match remap.index(*g) {
+            Some(i) => {
+                *g = i;
+                true
+            }
+            None => false,
+        });
+    }
 }
 
 /// Editable parameters and visibility for the Edit-μ(E) window.
@@ -201,5 +248,35 @@ fn side_name(s: RangeSide) -> &'static str {
         RangeSide::Above => "above",
         RangeSide::Below => "below",
         RangeSide::Between => "between",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn group(label: &str) -> XasGroup {
+        XasGroup::from_mu(label, vec![1.0, 2.0], vec![0.1, 0.2])
+    }
+
+    #[test]
+    fn undo_restores_only_the_group_a_snapshot_was_taken_from() {
+        let mut undo = CleanUndo::default();
+        undo.push(0, group("A"));
+        assert!(!undo.has(1) && undo.pop(1).is_none(), "B has no history");
+        assert_eq!(undo.pop(0).map(|g| g.label), Some("A".to_owned()));
+    }
+
+    #[test]
+    fn snapshots_follow_their_group_when_another_is_removed() {
+        let mut undo = CleanUndo::default();
+        undo.push(0, group("A"));
+        undo.push(2, group("C"));
+        undo.remap_groups(GroupRemap::Removed(0));
+        assert!(!undo.has(0) && !undo.has(2));
+        assert_eq!(undo.pop(1).map(|g| g.label), Some("C".to_owned()));
+        undo.push(0, group("B"));
+        undo.remap_groups(GroupRemap::Cleared);
+        assert!(!undo.has(0));
     }
 }
