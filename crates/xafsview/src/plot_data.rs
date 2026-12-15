@@ -1009,11 +1009,6 @@ impl PlotDataWindow {
             Color32::from_rgb(0x20, 0x20, 0x20)
         };
         let (xlabel, ylabel) = self.axis_labels();
-        let highlighted = self.highlighted.clone();
-        // While one curve is highlighted, every other curve is drawn translucent
-        // so the picked one reads clearly on a crowded plot — a mere thicker line
-        // (add_emphasized_curve) was too weak to spot. `dim` fades the rest.
-        let dimming = highlighted.is_some();
         let stack = self.stack;
         let show_overlay = self.show_overlay;
 
@@ -1030,6 +1025,16 @@ impl PlotDataWindow {
         } else {
             None
         };
+        // A highlight names a curve drawn now, or nothing: removing a file or
+        // hiding the average takes its highlight with it.
+        self.highlighted = self.highlighted.take().filter(|h| {
+            traces.iter().any(|(label, ..)| label == h) || (h == "average" && avg.is_some())
+        });
+        let highlighted = self.highlighted.clone();
+        // While one curve is highlighted, every other curve is drawn translucent
+        // so the picked one reads clearly on a crowded plot — a mere thicker line
+        // (add_emphasized_curve) was too weak to spot. `dim` fades the rest.
+        let dimming = highlighted.is_some();
         let peaks_x: Vec<f64> = self.peaks.iter().map(|(_, px, _)| *px).collect();
 
         // Draw onto the window's own plot.
