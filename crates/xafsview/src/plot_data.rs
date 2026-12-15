@@ -485,7 +485,7 @@ impl PlotDataWindow {
             // Seed "Selected Data" with the currently-loaded (plotted) files so
             // they can be removed here: OK reconciles the loaded set to whatever
             // remains selected, so `<=` actually un-plots a file.
-            self.pick_add = self.loaded.iter().map(|t| t.path.clone()).collect();
+            self.pick_add = staged_paths(&self.loaded);
             self.sel_hi.clear();
             self.refresh_available();
         }
@@ -850,27 +850,15 @@ impl PlotDataWindow {
     fn load_staged(&mut self) {
         let (item, kw) = (self.graph_item, self.kweight);
         let staged = std::mem::take(&mut self.pick_add);
-        // Move the current traces aside; still-selected files are reused from
-        // here, anything left over is dropped (un-plotted).
-        let mut prev = std::mem::take(&mut self.loaded);
-        let mut failed = 0usize;
-        for path in staged {
+        let prev = std::mem::take(&mut self.loaded);
+        let failed;
+        (self.loaded, failed) = reconcile(prev, staged, |path| {
             if item == GraphItem::Result {
-                // A `*.result` expands to many curves sharing one path, so the
-                // reuse-by-path shortcut does not apply — always (re)expand it.
-                match load_result(&path) {
-                    Ok(traces) => self.loaded.extend(traces),
-                    Err(_) => failed += 1,
-                }
-            } else if let Some(pos) = prev.iter().position(|t| t.path == path) {
-                self.loaded.push(prev.remove(pos));
+                load_result(path)
             } else {
-                match load_trace(&path, item, kw) {
-                    Ok(t) => self.loaded.push(t),
-                    Err(_) => failed += 1,
-                }
+                load_trace(path, item, kw).map(|t| vec![t])
             }
-        }
+        });
         let n = self.loaded.len();
         self.pick_status = if failed > 0 {
             format!("Showing {n} file(s); {failed} could not be read.")
@@ -1099,6 +1087,42 @@ impl PlotDataWindow {
     }
 }
 
+/// The distinct files behind `loaded`, in display order: a `*.result` is one
+/// file behind several curves.
+fn staged_paths(loaded: &[LoadedTrace]) -> Vec<PathBuf> {
+    let mut seen = HashSet::new();
+    loaded
+        .iter()
+        .filter(|t| seen.insert(&t.path))
+        .map(|t| t.path.clone())
+        .collect()
+}
+
+/// The traces for the `staged` files, in staged order: a file already in
+/// `prev` keeps all its traces as they are, any other is `read`. Returns the
+/// traces and how many files failed to read; unstaged traces are dropped.
+fn reconcile(
+    mut prev: Vec<LoadedTrace>,
+    staged: Vec<PathBuf>,
+    mut read: impl FnMut(&std::path::Path) -> Result<Vec<LoadedTrace>, String>,
+) -> (Vec<LoadedTrace>, usize) {
+    let mut loaded = Vec::new();
+    let mut failed = 0;
+    for path in staged {
+        let (kept, rest): (Vec<_>, Vec<_>) = prev.into_iter().partition(|t| t.path == path);
+        prev = rest;
+        if !kept.is_empty() {
+            loaded.extend(kept);
+            continue;
+        }
+        match read(&path) {
+            Ok(traces) => loaded.extend(traces),
+            Err(_) => failed += 1,
+        }
+    }
+    (loaded, failed)
+}
+
 /// Render a click-selectable file list with toggle + shift-range multi-select.
 ///
 /// A plain click toggles one row and becomes the new anchor. A shift-click (when
@@ -1306,6 +1330,34 @@ fn x_at_y_in_range(x: &[f64], y: &[f64], target: f64, lo: f64, hi: f64) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn trace(path: &str, label: &str) -> LoadedTrace {
+        LoadedTrace {
+            path: PathBuf::from(path),
+            label: label.to_owned(),
+            item: GraphItem::Result,
+            axis: None,
+            x: vec![0.0],
+            y: vec![0.0],
+        }
+    }
+
+    #[test]
+    fn restaging_a_loaded_result_keeps_its_curves_once() {
+        let prev = vec![
+            trace("r.result", "a"),
+            trace("r.result", "b"),
+            trace("x.chi", "x"),
+        ];
+        let staged = staged_paths(&prev);
+        assert_eq!(
+            staged,
+            vec![PathBuf::from("r.result"), PathBuf::from("x.chi")]
+        );
+        let (loaded, failed) = reconcile(prev, staged, |_| panic!("nothing new to read"));
+        let labels: Vec<&str> = loaded.iter().map(|t| t.label.as_str()).collect();
+        assert_eq!((labels, failed), (vec!["a", "b", "x"], 0));
+    }
 
     #[test]
     fn min_in_range_finds_min_and_respects_range() {
