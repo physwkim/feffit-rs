@@ -1,7 +1,7 @@
 Copyright 2015-2021 Google LLC. All Rights Reserved.
 
 NotoSans-Regular.ttf is Noto Sans (Version 2.007), vendored unmodified and
-used as a glyph fallback so siplot/egui axis labels can render the
+used as a glyph fallback so rsplot/egui axis labels can render the
 superscript/subscript and Greek math glyphs the default UI font lacks
 (e.g. Å⁻¹, kʷ, χ²ᵣ). It is licensed under the SIL Open Font License,
 Version 1.1, reproduced below.

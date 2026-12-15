@@ -99,7 +99,7 @@ impl BatchLoadWindow {
             &mut keep_open,
             [660.0, 460.0],
             |ui| {
-                egui::CentralPanel::default().show_inside(ui, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
                     // Folder path bar.
                     ui.horizontal(|ui| {
                         if ui.button("📁 Browse…").clicked() {

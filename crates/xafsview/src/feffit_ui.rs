@@ -1905,7 +1905,7 @@ impl FeffitUi {
 fn text_window(ui: &mut egui::Ui, id: &str, title: &str, body: &str) -> bool {
     let mut open = true;
     egui::Window::new(title)
-        .id(egui::Id::new(id))
+        .id(egui::Id::unique(id))
         .open(&mut open)
         .resizable(true)
         .default_size([440.0, 340.0])

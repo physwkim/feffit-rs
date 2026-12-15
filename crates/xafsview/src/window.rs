@@ -40,7 +40,7 @@ pub fn detached(
 ) {
     // Bump the open generation on each closed→open edge (see the reopen note
     // above). Kept in egui's own per-id memory so the helper stays stateless.
-    let state_id = egui::Id::new(("detached_open_state", id_source));
+    let state_id = egui::Id::unique(("detached_open_state", id_source));
     let generation = ctx.data_mut(|d| {
         let (was_open, mut g) = d.get_temp::<(bool, u64)>(state_id).unwrap_or((false, 0));
         if *open && !was_open {

@@ -13,7 +13,7 @@
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
 use feffit::xasdata::{XasGroup, arctan_step, centroid, peak, valley, x_at_y};
-use siplot::YAxis;
+use rsplot::YAxis;
 
 use crate::analysis_ui::array_xy;
 use crate::plot::{BLUE, GREEN, ORANGE, PURPLE};
@@ -93,10 +93,10 @@ impl XanesWindow {
                 egui::Panel::left("xanes_controls")
                     .resizable(true)
                     .default_size(300.0)
-                    .show_inside(ui, |ui| {
+                    .show(ui, |ui| {
                         egui::ScrollArea::vertical().show(ui, |ui| self.controls(ui, groups));
                     });
-                egui::CentralPanel::default().show_inside(ui, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
                     if self.dirty {
                         self.rebuild_plot(groups);
                         self.dirty = false;

@@ -5,7 +5,7 @@
 //! it, Feff *edits and runs* it, Plot Sites *reads* it. The crystal/cluster math
 //! and `feff.inp` parsing live in the headless [`feffinp`] crate; running FEFF is
 //! [`feffrun`] (default in-process FEFF10 backend, so no external executables are
-//! required); the 3D scene is `siplot`'s [`SceneWidget`].
+//! required); the 3D scene is `rsplot`'s [`SceneWidget`].
 //!
 //! **Scope note.** The Atoms tab does *not* apply space-group symmetry — enter
 //! the full unit cell (every atom), not the asymmetric unit. See [`feffinp`]'s
@@ -18,7 +18,7 @@ use eframe::egui;
 use eframe::egui_wgpu::RenderState;
 use feffit::feffdat::FeffDatFile;
 use feffit::feffinp::{Crystal, Edge, FeffInp, Lattice, Site};
-use siplot::{Colormap, ColormapName, PointMarker, Scatter3D, Scene3dGeometry, SceneWidget, Vec3};
+use rsplot::{Colormap, ColormapName, PointMarker, Scatter3D, SceneWidget, Vec3};
 
 use crate::plot::{GREEN, RED};
 
@@ -106,7 +106,7 @@ impl AtomsTab {
         });
         ui.separator();
 
-        egui::CentralPanel::default().show_inside(ui, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Title");
@@ -686,7 +686,7 @@ impl PlotSitesWindow {
                     if ui.button("Reset view").clicked() {
                         self.scene.reset_camera();
                     }
-                    siplot::viewpoint_menu(ui, &mut self.scene);
+                    rsplot::viewpoint_menu(ui, &mut self.scene);
                     ui.separator();
                     if let Some(e) = &self.error {
                         ui.colored_label(RED, e);
@@ -892,9 +892,9 @@ impl PlotSitesWindow {
     /// Rebuild the GPU scene from the cached cluster (with the active shell
     /// filter) plus the View Path overlay.
     fn build_scene(&mut self, render_state: &RenderState) {
+        let root = self.scene.tree().root();
+        self.scene.tree_mut().clear(root);
         if self.atoms.is_empty() {
-            self.scene
-                .set_geometry(render_state, Scene3dGeometry::new());
             return;
         }
 
@@ -929,23 +929,24 @@ impl PlotSitesWindow {
 
         let vmax = self.max_ipot.max(1) as f64;
         let cmap = || Colormap::new(ColormapName::Viridis, 0.0, vmax);
-        let mut geometry = Scene3dGeometry::new();
         if !nx.is_empty() {
-            Scatter3D::new()
-                .with_data(&nx, &ny, &nz, &nv)
-                .with_colormap(cmap())
-                .with_marker(PointMarker::Circle)
-                .with_size(self.point_size)
-                .append_to(&mut geometry);
+            self.scene.add_item(
+                Scatter3D::new()
+                    .with_data(&nx, &ny, &nz, &nv)
+                    .with_colormap(cmap())
+                    .with_marker(PointMarker::Circle)
+                    .with_size(self.point_size),
+            );
         }
         if !ax.is_empty() {
             // The absorber, larger and as a diamond, to mark the cluster centre.
-            Scatter3D::new()
-                .with_data(&ax, &ay, &az, &av)
-                .with_colormap(cmap())
-                .with_marker(PointMarker::Diamond)
-                .with_size(self.point_size * 1.8)
-                .append_to(&mut geometry);
+            self.scene.add_item(
+                Scatter3D::new()
+                    .with_data(&ax, &ay, &az, &av)
+                    .with_colormap(cmap())
+                    .with_marker(PointMarker::Diamond)
+                    .with_size(self.point_size * 1.8),
+            );
         }
 
         // View Path: trace the selected path as a red dotted route (interpolated
@@ -984,12 +985,13 @@ impl PlotSitesWindow {
                 1.0,
             ) {
                 let vals = vec![0.5_f64; rx.len()];
-                Scatter3D::new()
-                    .with_data(&rx, &ry, &rz, &vals)
-                    .with_colormap(red)
-                    .with_marker(PointMarker::Circle)
-                    .with_size((self.point_size * 0.45).max(2.0))
-                    .append_to(&mut geometry);
+                self.scene.add_item(
+                    Scatter3D::new()
+                        .with_data(&rx, &ry, &rz, &vals)
+                        .with_colormap(red)
+                        .with_marker(PointMarker::Circle)
+                        .with_size((self.point_size * 0.45).max(2.0)),
+                );
             }
         }
 
@@ -1000,7 +1002,6 @@ impl PlotSitesWindow {
             Vec3::new(hi[0] + pad, hi[1] + pad, hi[2] + pad),
         );
         self.scene.set_bounds(render_state, bounds);
-        self.scene.set_geometry(render_state, geometry);
     }
 }
 

@@ -4,11 +4,11 @@ version = "0.1.2"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-# Overrides the workspace MSRV (1.89): the GUI stack (siplot/egui/eframe/wgpu)
-# requires 1.92. The library crates keep 1.89; only this binary needs the newer
+# Overrides the workspace MSRV (1.89): the GUI stack (rsplot/egui/eframe/wgpu)
+# requires 1.95. The library crates keep 1.89; only this binary needs the newer
 # toolchain.
-rust-version = "1.92"
-description = "XAFSView — a modern Rust GUI for XAFS data reduction and FEFF fitting, built on feffit-rs + siplot"
+rust-version = "1.95"
+description = "XAFSView — a modern Rust GUI for XAFS data reduction and FEFF fitting, built on feffit-rs + rsplot"
 default-run = "xafsview"
 
 [[bin]]
@@ -23,22 +23,26 @@ path = "src/main.rs"
 # tab; the in-process FEFF10 backend (`feff10`) is on by feffit's default.
 feffit = { path = "../feffit", version = "0.1.1", features = ["spacegroup"] }
 
-# GUI stack. Pinned to 0.34 to match siplot's egui/egui-wgpu pins; the wgpu
+# GUI stack. Pinned to 0.38 to match rsplot's egui/egui-wgpu pins; the wgpu
 # renderer is required (Plot1D paints through an egui-wgpu callback).
-# `default-features = false` drops eframe's glow/accesskit defaults, but it also
-# drops `x11` + `wayland` — and those gate winit's Linux windowing backends. So
+# `default-features = false` drops eframe's accesskit/system_fonts defaults, but it
+# also drops `x11` + `wayland` — and those gate winit's Linux windowing backends. So
 # they must be re-enabled explicitly, or winit finds no platform backend on Linux
 # ("unresolved import self::platform") and the build fails. On macOS/Windows the
 # winit x11/wayland code is cfg-gated to free-unix, so these are inert there.
-eframe = { version = "0.34", default-features = false, features = [
+# `clipboard` + `links` were always on before eframe 0.38 made them features; without
+# `clipboard`, text fields lose copy/paste with other applications.
+eframe = { version = "0.38", default-features = false, features = [
     "wgpu",
     "default_fonts",
     "x11",
     "wayland",
+    "clipboard",
+    "links",
 ] }
-egui = "0.34"
-siplot = "0.4.2"
-# Native file/folder dialogs (Folders tab, Open/Save). Matches siplot's rfd pin.
+egui = "0.38"
+rsplot = "0.8.2"
+# Native file/folder dialogs (Folders tab, Open/Save). Matches rsplot's rfd pin.
 rfd = "0.17"
 
 # Morlet continuous wavelet transform of chi(k) (the EXAFS wavelet view). Pure
