@@ -28,6 +28,10 @@ static NOTO_SANS: &[u8] = include_bytes!("../assets/fonts/NotoSans-Regular.ttf")
 /// Greek) is filled — in the egui UI *and* in rsplot's axis labels, which paint
 /// through this same context.
 pub fn install_fallback(ctx: &egui::Context) {
+    ctx.set_fonts(definitions());
+}
+
+fn definitions() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert(
         "noto_sans".to_owned(),
@@ -43,5 +47,32 @@ pub fn install_fallback(ctx: &egui::Context) {
             .or_default()
             .push("noto_sans".to_owned());
     }
-    ctx.set_fonts(fonts);
+    // Neither Ubuntu-Light nor Noto Sans has the arrow, box-drawing and shape
+    // glyphs (`→ ⇒ ─ ┈ ▲`); Hack, which egui already bundles for Monospace, has.
+    fonts
+        .families
+        .entry(egui::FontFamily::Proportional)
+        .or_default()
+        .push("Hack".to_owned());
+    fonts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::FontId;
+    use egui::epaint::text::{Fonts, TextOptions};
+
+    #[test]
+    fn ui_label_glyphs_render_in_every_family() {
+        let mut fonts = Fonts::new(TextOptions::default(), definitions());
+        // Non-ASCII glyphs of xafsview's and rsplot's labels (Atoms status `→`,
+        // calculator `⇒`, ROI line styles `─ ╌ ┈`, ROI sort `▲ ▼`, axis units)
+        // that egui's own fonts lack.
+        for font in [FontId::proportional(14.0), FontId::monospace(14.0)] {
+            for c in "→⇒─╌┈▲▼⁻ʷᵣ".chars() {
+                assert!(fonts.has_glyph(&font, c), "{c:?} has no glyph in {font:?}");
+            }
+        }
+    }
 }
