@@ -1833,12 +1833,11 @@ impl XafsViewApp {
             return;
         };
         let has_model = p.has_model;
-        // Plot Data's own graph owns the axis labels; the fit's own labels are
-        // dropped — it is drawn on top of the loaded files on that window's axes.
-        let (x, data_y, model_y, _xlabel, _ylabel) = p.series(space, part);
+        let (x, data_y, model_y, xlabel, ylabel) = p.series(space, part);
         // "Only FT" has no model — send an empty model so Plot Data draws data alone.
         let model_y = if has_model { model_y } else { Vec::new() };
-        self.plot_data.set_fit_overlay(label, x, data_y, model_y);
+        self.plot_data
+            .set_fit_overlay(label, x, data_y, model_y, (xlabel, ylabel));
         // Pop the Plot Data window so the sent fit is visible right away.
         self.plot_data.open();
         self.status = "Sent the Feffit fit (data + model) to Plot Data.".to_owned();

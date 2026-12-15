@@ -65,6 +65,8 @@ struct FitOverlay {
     x: Vec<f64>,
     data: Vec<f64>,
     model: Vec<f64>,
+    /// The fit's own `(x, y)` axis labels, for its space and part.
+    axis: (&'static str, &'static str),
 }
 
 /// The Plot Data window state: a detached OS window owning its own graph, the
@@ -226,12 +228,20 @@ impl PlotDataWindow {
     /// Take a Feffit fit's data + model curves (the Feffit form's "Send to plot
     /// data"). The fit is drawn on top of the loaded files; untick "Show Feffit
     /// fit" or "Clear fit" to remove it.
-    pub fn set_fit_overlay(&mut self, label: String, x: Vec<f64>, data: Vec<f64>, model: Vec<f64>) {
+    pub fn set_fit_overlay(
+        &mut self,
+        label: String,
+        x: Vec<f64>,
+        data: Vec<f64>,
+        model: Vec<f64>,
+        axis: (&'static str, &'static str),
+    ) {
         self.overlay = Some(FitOverlay {
             label,
             x,
             data,
             model,
+            axis,
         });
         self.show_overlay = true;
         self.dirty = true;
@@ -316,6 +326,7 @@ impl PlotDataWindow {
             return;
         };
         let label = ov.label.clone();
+        let fit_x = ov.axis.0;
         ui.strong("Feffit fit");
         if ui
             .checkbox(&mut self.show_overlay, "Show Feffit fit (data + model)")
@@ -324,6 +335,13 @@ impl PlotDataWindow {
             self.dirty = true;
         }
         ui.weak(label);
+        let (files_x, _) = self.axis_labels();
+        if self.show_overlay && !self.loaded.is_empty() && files_x != fit_x {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                format!("The fit's x axis is {fit_x}, the loaded files' is {files_x}."),
+            );
+        }
         if ui.button("Clear fit").clicked() {
             self.overlay = None;
             self.show_overlay = false;
@@ -885,21 +903,15 @@ impl PlotDataWindow {
         }
     }
 
-    /// The current x/y axis labels — from a loaded `*.result`'s saved labels if
-    /// present, else the loaded files' own graph item (so they track the data
-    /// even if the picker's selector has since moved); falls back to the selector
-    /// when nothing is loaded.
     fn axis_labels(&self) -> (String, String) {
-        match self.loaded.first() {
-            Some(t) => match &t.axis {
-                Some((x, y)) => (x.clone(), y.clone()),
-                None => (t.item.x_label().to_owned(), t.item.y_label().to_owned()),
-            },
-            None => (
-                self.graph_item.x_label().to_owned(),
-                self.graph_item.y_label().to_owned(),
-            ),
-        }
+        pick_axis_labels(
+            self.loaded.first(),
+            self.overlay
+                .as_ref()
+                .filter(|_| self.show_overlay)
+                .map(|ov| ov.axis),
+            self.graph_item,
+        )
     }
 
     /// Build the displayed traces from the loaded files — palette colours,
@@ -1089,6 +1101,26 @@ impl PlotDataWindow {
             self.plot
                 .add_x_marker(px, Color32::from_rgb(0x80, 0x80, 0x80));
         }
+    }
+}
+
+/// The plot's x/y axis labels: a loaded `*.result`'s saved labels if present,
+/// else the loaded files' own graph item (so they track the data even if the
+/// picker's selector has since moved). With no file loaded, a shown Feffit
+/// fit's own labels, else the selector's.
+fn pick_axis_labels(
+    first_loaded: Option<&LoadedTrace>,
+    shown_fit: Option<(&str, &str)>,
+    selector: GraphItem,
+) -> (String, String) {
+    let owned = |(x, y): (&str, &str)| (x.to_owned(), y.to_owned());
+    match (first_loaded, shown_fit) {
+        (Some(t), _) => match &t.axis {
+            Some((x, y)) => (x.clone(), y.clone()),
+            None => owned((t.item.x_label(), t.item.y_label())),
+        },
+        (None, Some(axis)) => owned(axis),
+        (None, None) => owned((selector.x_label(), selector.y_label())),
     }
 }
 
@@ -1345,6 +1377,29 @@ mod tests {
             x: vec![0.0],
             y: vec![0.0],
         }
+    }
+
+    #[test]
+    fn a_sent_fit_is_labelled_by_its_own_space_until_files_are_loaded() {
+        let r_fit = Some(("R (Å)", "|χ(R)| (Å⁻³)"));
+        let owned = |x: &str, y: &str| (x.to_owned(), y.to_owned());
+        assert_eq!(
+            pick_axis_labels(None, r_fit, GraphItem::ChiK),
+            owned("R (Å)", "|χ(R)| (Å⁻³)"),
+            "an R fit shown over a k selector"
+        );
+        assert_eq!(
+            pick_axis_labels(None, None, GraphItem::ChiK),
+            owned("k (Å⁻¹)", "kʷ·χ(k)"),
+            "no fit shown: the selector"
+        );
+        let mut k_file = trace("a.chi", "a");
+        k_file.item = GraphItem::ChiK;
+        assert_eq!(
+            pick_axis_labels(Some(&k_file), r_fit, GraphItem::ChiR),
+            owned("k (Å⁻¹)", "kʷ·χ(k)"),
+            "loaded files keep their own labels"
+        );
     }
 
     #[test]
