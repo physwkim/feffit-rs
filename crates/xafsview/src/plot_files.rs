@@ -203,18 +203,22 @@ impl GraphItem {
         matches!(self, GraphItem::ChiK | GraphItem::DatK | GraphItem::FitK)
     }
 
-    /// The 0-based column holding this item's plotted value. The R/q-space
-    /// complex files store `axis, real, imag, ampl, phase`, so their magnitude
-    /// is column 3; every other file type plots column 1 (the value beside the
-    /// x grid). This must track the writer column order in
-    /// [`crate::chi_io::complex5_string`].
-    fn value_col(self) -> usize {
+    /// The 0-based column holding this item's plotted value in a file of
+    /// `ncols` columns. An R/q-space file in the UWXAFS layout
+    /// `axis, real, imag, ampl, phase` ([`crate::chi_io::complex5_string`])
+    /// has its magnitude in column 3; the older `axis, |chi|, re, im` layout,
+    /// and every other file type, plot column 1.
+    fn value_col(self, ncols: usize) -> usize {
         match self {
             GraphItem::ChiR
             | GraphItem::DatR
             | GraphItem::DatQ
             | GraphItem::FitR
-            | GraphItem::FitQ => 3,
+            | GraphItem::FitQ
+                if ncols >= 5 =>
+            {
+                3
+            }
             _ => 1,
         }
     }
@@ -248,7 +252,7 @@ pub struct LoadedTrace {
 
 /// Read `path` as `item`, applying `kweight` to k-space items. The x grid is
 /// column 0 and the value is [`GraphItem::value_col`] (column 1 for most files,
-/// column 3 — `ampl` — for the R/q-space complex files); `*.xmu` `f'`/`f''`
+/// column 3 — `ampl` — for five-column R/q-space files); `*.xmu` `f'`/`f''`
 /// differentiate the value against the energy grid.
 pub fn load_trace(path: &Path, item: GraphItem, kweight: i32) -> Result<LoadedTrace, String> {
     let name = file_name(path);
@@ -257,7 +261,7 @@ pub fn load_trace(path: &Path, item: GraphItem, kweight: i32) -> Result<LoadedTr
         .column(0)
         .ok_or_else(|| format!("{name}: no data columns"))?
         .to_vec();
-    let vcol = item.value_col();
+    let vcol = item.value_col(cf.ncols());
     let v = cf
         .column(vcol)
         .ok_or_else(|| format!("{name}: needs at least {} columns", vcol + 1))?;
@@ -417,6 +421,20 @@ mod tests {
             t.y, mag,
             "y is the ampl column (index 3), untouched by k-weight"
         );
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn load_r_chi_in_the_older_four_column_layout_reads_magnitude() {
+        let p = tmp("oldr.chi");
+        // `axis, |chi|, re, im`, as xafsview 0.1.2 wrote R/q files.
+        std::fs::write(
+            &p,
+            "# t\n# r |chi(r)| re im\n0.0 1.0 1.0 0.0\n0.1 2.0 0.0 -2.0\n",
+        )
+        .expect("write");
+        let t = load_trace(&p, GraphItem::ChiR, 2).expect("load");
+        assert_eq!(t.y, [1.0, 2.0]);
         let _ = std::fs::remove_file(&p);
     }
 
