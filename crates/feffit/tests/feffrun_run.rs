@@ -156,3 +156,39 @@ fn feff10_pipeline_generates_and_parses_cu_paths() {
 
     std::fs::remove_dir_all(&workdir).ok();
 }
+
+/// A `feff.inp` written by the Atoms generator ([`feffit::feffinp::Cluster::to_feff_inp`])
+/// must make FEFF10 write `feffNNNN.dat`: the GUI's Atoms → Feff run reads nothing else.
+#[cfg(feature = "feff10")]
+#[test]
+fn feff10_writes_paths_for_an_atoms_generated_feff_inp() {
+    use feffit::feffinp::{Crystal, Edge, Lattice, Site};
+
+    let crystal = Crystal {
+        lattice: Lattice::cubic(3.61),
+        sites: vec![
+            Site::new("Cu", 0.0, 0.0, 0.0),
+            Site::new("Cu", 0.5, 0.5, 0.0),
+            Site::new("Cu", 0.5, 0.0, 0.5),
+            Site::new("Cu", 0.0, 0.5, 0.5),
+        ],
+    };
+    let feff_inp = crystal
+        .cluster(0, 3.0, Edge::K)
+        .expect("cluster")
+        .to_feff_inp();
+    let workdir =
+        std::env::temp_dir().join(format!("feffrun-it-atoms-feff10-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workdir);
+
+    let out = feffit::feffrun::Backend::Feff10
+        .run(&feff_inp, &workdir)
+        .expect("FEFF10 run of the Atoms feff.inp");
+
+    let dat = feffit::feffdat::FeffDatFile::from_path(&out.dat_files[0]).expect("parse");
+    assert_eq!(dat.nleg, 2);
+    assert!((dat.reff - 2.5527).abs() < 2e-3, "reff {}", dat.reff);
+    assert!((dat.degen - 12.0).abs() < 1e-9, "degen {}", dat.degen);
+
+    std::fs::remove_dir_all(&workdir).ok();
+}
