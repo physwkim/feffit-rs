@@ -1920,7 +1920,7 @@ impl XafsViewApp {
             .parent()
             .map(std::path::Path::to_path_buf)
             .unwrap_or_default();
-        self.feffit.apply_inp(&inp);
+        let unresolved = self.feffit.apply_inp(&inp);
 
         let mut loaded = 0usize;
         let mut missing = 0usize;
@@ -1965,6 +1965,12 @@ impl XafsViewApp {
                 "Loaded inp: {nvars} variable(s), {loaded}/{npaths} path(s) ({missing} file(s) not found)."
             )
         };
+        if !unresolved.is_empty() {
+            self.status.push_str(&format!(
+                " Guess start value not evaluable, set to 0: {}.",
+                unresolved.join(", ")
+            ));
+        }
     }
 
     /// The compact current-group selector in the Autobk sidebar: a combo to

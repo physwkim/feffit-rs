@@ -317,7 +317,8 @@ pub struct InpVar {
     pub name: String,
     /// `true` for `guess` (a free variable), `false` for `set` (fixed).
     pub guess: bool,
-    pub value: f64,
+    /// The right-hand side as written: a number or an expression.
+    pub value: String,
 }
 
 /// One path entry from a `feffit.inp`: the `feffNNNN.dat` file (as written, with
@@ -395,13 +396,11 @@ pub fn parse_feffit_inp(text: &str) -> FeffitInp {
         let key = tok[0].to_ascii_lowercase();
         match key.as_str() {
             "set" | "guess" if tok.len() >= 4 && tok[2] == "=" => {
-                if let Ok(v) = tok[3].parse::<f64>() {
-                    inp.vars.push(InpVar {
-                        name: tok[1].to_owned(),
-                        guess: key == "guess",
-                        value: v,
-                    });
-                }
+                inp.vars.push(InpVar {
+                    name: tok[1].to_owned(),
+                    guess: key == "guess",
+                    value: tok[3..].join(" "),
+                });
             }
             "nofit" if tok.len() >= 3 && tok[1] == "=" => {
                 inp.nofit = Some(tok[2].eq_ignore_ascii_case("true"));
@@ -1113,7 +1112,11 @@ impl FeffitUi {
     /// user functions, and variables — replacing the current configuration. The
     /// path list is cleared; the app loads each `.dat` file and re-adds it with
     /// [`add_inp_path`](Self::add_inp_path). Clears any stale result/plot.
-    pub fn apply_inp(&mut self, inp: &FeffitInp) {
+    ///
+    /// A `set` expression becomes a constraint row; a `guess` expression is
+    /// evaluated once for its starting value. Returns the names of `guess`
+    /// variables whose expression could not be evaluated (they start at 0).
+    pub fn apply_inp(&mut self, inp: &FeffitInp) -> Vec<String> {
         if let Some(v) = inp.kmin {
             self.ft.kmin = v;
         }
@@ -1146,24 +1149,46 @@ impl FeffitUi {
             self.fit_mode = if nofit { FitMode::NoFit } else { FitMode::Fit };
         }
         self.user_funcs = inp.user_funcs.clone();
+        let mut known: std::collections::HashMap<String, f64> = inp
+            .vars
+            .iter()
+            .filter_map(|v| Some((v.name.clone(), v.value.parse().ok()?)))
+            .collect();
+        let mut unresolved = Vec::new();
         self.params = inp
             .vars
             .iter()
-            .map(|v| ParamRow {
-                name: v.name.clone(),
-                kind: if v.guess {
-                    ParamKind::Vary
-                } else {
-                    ParamKind::Fixed
-                },
-                value: v.value,
-                expr: String::new(),
+            .map(|v| {
+                let number = v.value.parse::<f64>().ok();
+                let (kind, value, expr) = match (v.guess, number) {
+                    (false, Some(x)) => (ParamKind::Fixed, x, String::new()),
+                    (false, None) => (ParamKind::Expr, 0.0, v.value.clone()),
+                    (true, Some(x)) => (ParamKind::Vary, x, String::new()),
+                    (true, None) => {
+                        let start = feffit::params::parse(&v.value)
+                            .ok()
+                            .and_then(|e| e.eval(&known).ok());
+                        if let Some(x) = start {
+                            known.insert(v.name.clone(), x);
+                        } else {
+                            unresolved.push(v.name.clone());
+                        }
+                        (ParamKind::Vary, start.unwrap_or(0.0), String::new())
+                    }
+                };
+                ParamRow {
+                    name: v.name.clone(),
+                    kind,
+                    value,
+                    expr,
+                }
             })
             .collect();
         self.paths.clear();
         self.selected_path = 0;
         self.result = None;
         self.plot = None;
+        unresolved
     }
 
     /// Add a path loaded for a `Load inp` import, applying the `.inp`'s
@@ -2072,6 +2097,22 @@ mod tests {
     }
 
     #[test]
+    fn expression_valued_set_and_guess_are_imported() {
+        let inp = parse_feffit_inp(
+            "set a = 0.5\nset drcorr = 0.01 * reff\nguess b = 2 * a\nguess c = nowhere\n",
+        );
+        let mut ui = FeffitUi::default();
+        let unresolved = ui.apply_inp(&inp);
+        let row = |n: &str| ui.params.iter().find(|p| p.name == n).expect(n).clone();
+        assert!(matches!(row("a").kind, ParamKind::Fixed) && row("a").value == 0.5);
+        assert!(matches!(row("drcorr").kind, ParamKind::Expr));
+        assert_eq!(row("drcorr").expr, "0.01 * reff");
+        assert!(matches!(row("b").kind, ParamKind::Vary) && row("b").value == 1.0);
+        assert!(matches!(row("c").kind, ParamKind::Vary));
+        assert_eq!(unresolved, vec!["c".to_owned()]);
+    }
+
+    #[test]
     fn non_ascii_lines_parse_without_panicking() {
         let text = "% 시료 주석\n한글 줄\n%set x = 1\n";
         assert_eq!(
@@ -2416,7 +2457,7 @@ mod tests {
         assert!(
             inp.vars
                 .iter()
-                .any(|v| v.name == "s02" && !v.guess && (v.value - 0.901940).abs() < 1e-9),
+                .any(|v| v.name == "s02" && !v.guess && v.value == "0.901940"),
             "set s02 is a fixed variable"
         );
         assert!(
