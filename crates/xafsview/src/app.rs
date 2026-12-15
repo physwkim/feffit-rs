@@ -373,8 +373,6 @@ impl XafsViewApp {
                         .map(|s| s.to_string_lossy().into_owned())
                         .unwrap_or_else(|| format!("chi{}", self.session.groups.len() + 1));
                     let n = k.len();
-                    // Seed the Autobk "Output file" chi base from the loaded name.
-                    self.reduction.output_file = format!("{label}.chi");
                     let mut g = XasGroup::from_chi(label.clone(), k, chi);
                     g.filename = Some(path.clone());
                     self.session.add_group(g);
@@ -455,8 +453,6 @@ impl XafsViewApp {
                     Ok(name) => format!(" · wrote {name}"),
                     Err(e) => format!(" · .xmu not written: {e}"),
                 };
-                // Seed the Autobk "Output file" chi base from the loaded name.
-                self.reduction.output_file = format!("{label}.chi");
                 // Record the source path on the group (as `open_chi_dat` does),
                 // so the "Data File" field shows it and AUTOBK's χ-file writer can
                 // fall back to the source folder instead of the launch directory.
@@ -602,11 +598,7 @@ impl XafsViewApp {
                 continue;
             }
             let stem = if single {
-                std::path::Path::new(self.reduction.output_file.trim())
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| g.label.clone())
+                self.reduction.output_stem(idx, &g.label)
             } else {
                 g.label.clone()
             };
@@ -1038,6 +1030,7 @@ impl XafsViewApp {
         self.xanes.remap_groups(remap);
         self.mback.remap_groups(remap);
         self.clean_undo.remap_groups(remap);
+        self.reduction.remap_groups(remap);
         self.plot_data.mark_dirty();
     }
 
@@ -2196,6 +2189,9 @@ impl XafsViewApp {
         let import_open = self.import.is_some();
         let start_autocalc = !has_mu && import_open;
         let can_start = has_mu || import_open;
+        let current = self.session.current;
+        self.reduction
+            .follow_current(current.zip(self.session.current_group().map(|g| g.label.as_str())));
         let data_file = self
             .session
             .current_group()

@@ -14,6 +14,8 @@ use std::path::PathBuf;
 use eframe::egui;
 use feffit::xasdata::{AutobkParams, FtParams, PreEdgeParams, Window, XftrParams};
 
+use crate::group_remap::GroupRemap;
+
 /// Which reduction stage to display on the plot.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum GraphType {
@@ -173,9 +175,12 @@ pub struct ReductionUi {
     pub theory: Option<TheoryStd>,
     /// The "Output file" chi base name (original Autobk "Output file" field):
     /// AUTOBK Start writes χ(k) to `<stem>k.chi` and χ(R) to `<stem>r.chi`.
-    /// Auto-filled from the loaded file's stem on load; editable. Empty falls
-    /// back to the group label at write time.
+    /// Seeded from the current group's label; editable. Empty falls back to the
+    /// group label at write time.
     pub output_file: String,
+    /// The group index `output_file` belongs to; any other group writes under
+    /// its own label.
+    output_for: Option<usize>,
 }
 
 impl Default for ReductionUi {
@@ -209,11 +214,39 @@ impl Default for ReductionUi {
             loading: LoadingType::CalcXmu,
             theory: None,
             output_file: String::new(),
+            output_for: None,
         }
     }
 }
 
 impl ReductionUi {
+    /// The χ-file stem for group `idx`: the "Output file" text when it belongs
+    /// to that group and is not empty, else `label`.
+    pub fn output_stem(&self, idx: usize, label: &str) -> String {
+        (self.output_for == Some(idx))
+            .then_some(self.output_file.trim())
+            .and_then(|f| std::path::Path::new(f).file_stem())
+            .map(|s| s.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| label.to_owned())
+    }
+
+    /// Make the "Output file" field the current group's, seeding it from the
+    /// group's label when it belonged to another group.
+    pub fn follow_current(&mut self, current: Option<(usize, &str)>) {
+        if let Some((idx, label)) = current
+            && self.output_for != Some(idx)
+        {
+            self.output_file = format!("{label}.chi");
+            self.output_for = Some(idx);
+        }
+    }
+
+    /// Follow a change to the session's group list.
+    pub fn remap_groups(&mut self, remap: GroupRemap) {
+        self.output_for = self.output_for.and_then(|i| remap.index(i));
+    }
+
     /// Pre-edge parameters for this selection.
     pub fn pre_params(&self) -> PreEdgeParams {
         let mut p = PreEdgeParams::default();
@@ -482,6 +515,19 @@ fn window_name(w: Window) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_file_names_only_the_group_it_belongs_to() {
+        let mut r = ReductionUi::default();
+        r.follow_current(Some((1, "B")));
+        r.output_file = "mine.chi".to_owned();
+        assert_eq!(r.output_stem(1, "B"), "mine");
+        assert_eq!(r.output_stem(0, "A"), "A", "another target keeps its label");
+        r.follow_current(Some((0, "A")));
+        assert_eq!(r.output_file, "A.chi");
+        r.remap_groups(GroupRemap::Removed(0));
+        assert_eq!(r.output_stem(0, "B"), "B", "the field's group is gone");
+    }
 
     /// The Graph-type selector must mirror the original XAFSView list: the nine
     /// entries, in order, with the original radio labels — every label distinct
