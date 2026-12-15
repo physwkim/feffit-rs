@@ -1386,6 +1386,9 @@ impl FeffitUi {
         if data_k.is_empty() || data_chi.len() != data_k.len() {
             return Err("Current group has no chi(k) — run AUTOBK first.".to_owned());
         }
+        if !data_k.iter().all(|k| k.is_finite()) || data_k.windows(2).any(|w| w[1] < w[0]) {
+            return Err("chi(k): k must be finite and ascending.".to_owned());
+        }
         let rmax_out = self.ft.rmax + 2.0;
         let transform = self.ft.to_transform();
         // Every transform below reads χ as sampled on the transform's own grid.
@@ -2421,6 +2424,27 @@ mod tests {
         assert!(plot.model_chi.is_empty(), "only FT has no model chi");
         assert!(!plot.data.r.is_empty(), "data was transformed to R-space");
         assert_eq!(plot.data.r.len(), plot.data.chir_mag.len());
+    }
+
+    #[test]
+    fn a_k_column_that_is_not_finite_and_ascending_is_refused() {
+        let (k, chi) = cu_kchi();
+        let mut ui = FeffitUi {
+            fit_mode: FitMode::OnlyFt,
+            ..FeffitUi::default()
+        };
+        let mut nan = k.clone();
+        nan[5] = f64::NAN;
+        let mut descending = k.clone();
+        descending.reverse();
+        for bad in [nan, descending] {
+            let err = ui.run(&bad, &chi).expect_err("bad k must be refused");
+            assert!(err.contains("finite and ascending"), "{err}");
+        }
+        let mut repeated = k.clone();
+        repeated[6] = repeated[5];
+        ui.run(&repeated, &chi)
+            .expect("a repeated k is still ascending");
     }
 
     #[test]
