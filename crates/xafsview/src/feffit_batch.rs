@@ -18,6 +18,7 @@ use feffit::xasdata::XasGroup;
 use rayon::prelude::*;
 
 use crate::feffit_ui::{FeffitPlot, FeffitUi, SavedPath};
+use crate::group_remap::GroupRemap;
 use crate::plot::RED;
 
 /// The eight savable "items" of the original Save-Items dialog, each as
@@ -251,6 +252,27 @@ impl FeffitBatch {
         std::mem::take(&mut self.graph_dirty)
     }
 
+    /// Follow a change to the session's group list: members and runs stay on
+    /// the groups they named, and those of removed groups are dropped.
+    pub fn remap_groups(&mut self, remap: GroupRemap) {
+        self.members = self
+            .members
+            .iter()
+            .filter_map(|&i| remap.index(i))
+            .collect();
+        self.anchor = self.anchor.and_then(|i| remap.index(i));
+        let before = self.runs.len();
+        self.runs
+            .retain_mut(|run| match remap.index(run.group_idx) {
+                Some(i) => {
+                    run.group_idx = i;
+                    true
+                }
+                None => false,
+            });
+        self.graph_dirty |= self.runs.len() != before;
+    }
+
     /// Each successful run's `(group label, its fit plot)`, for overlaying the
     /// whole batch onto the shared Feffit graph.
     pub fn runs_with_plots(&self) -> impl Iterator<Item = (&str, &FeffitPlot)> + '_ {
@@ -442,6 +464,35 @@ mod tests {
             .map(|(name, _)| *name)
             .collect();
         assert_eq!(computed, vec!["reff+delr"]);
+    }
+
+    #[test]
+    fn removing_or_clearing_groups_keeps_members_on_the_same_groups() {
+        use crate::group_remap::GroupRemap;
+        use feffit::xasdata::XasGroup;
+        let k: Vec<f64> = (0..400).map(|i| i as f64 * 0.05).collect();
+        let chi: Vec<f64> = k.iter().map(|&k| 0.1 * (2.0 * k).sin()).collect();
+        let mut groups: Vec<XasGroup> = ["A", "B", "C"]
+            .iter()
+            .map(|l| XasGroup::from_chi(*l, k.clone(), chi.clone()))
+            .collect();
+        let mut b = FeffitBatch::default();
+        b.members.insert(0);
+        b.members.insert(2);
+        b.run_all(&groups, &FeffitUi::default());
+
+        groups.remove(0);
+        b.remap_groups(GroupRemap::Removed(0));
+        assert_eq!(b.members, HashSet::from([1]), "C moved to index 1");
+        let runs: Vec<(usize, &str)> = b
+            .runs
+            .iter()
+            .map(|r| (r.group_idx, r.label.as_str()))
+            .collect();
+        assert_eq!(runs, vec![(1, "C")], "A's run is gone, C's run follows C");
+
+        b.remap_groups(GroupRemap::Cleared);
+        assert!(b.members.is_empty() && b.runs.is_empty() && b.anchor.is_none());
     }
 
     #[test]

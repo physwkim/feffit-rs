@@ -14,6 +14,7 @@ use feffit::xasdata::{Edge, MbackNorm, MbackNormParams, XasGroup, mback_norm};
 use rsplot::YAxis;
 use xraydb::XrayDb;
 
+use crate::group_remap::GroupRemap;
 use crate::plot::{BLUE, ORANGE, RED};
 
 /// Selectable absorption edges (those MBACK handles).
@@ -75,6 +76,12 @@ pub struct MbackWindow {
 }
 
 impl MbackWindow {
+    /// Follow a change to the session's group list: the target stays on its
+    /// group, or is cleared with it.
+    pub fn remap_groups(&mut self, remap: GroupRemap) {
+        self.target = self.target.and_then(|i| remap.index(i));
+        self.dirty = true;
+    }
     /// Build the window with its own plot (`PlotId` 6).
     pub fn new(render_state: &RenderState) -> Self {
         let mut plot = crate::plot::Plot::new(render_state, 6);

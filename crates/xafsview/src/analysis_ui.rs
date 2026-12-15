@@ -16,6 +16,7 @@ use feffit::xasdata::{
 };
 use rsplot::YAxis;
 
+use crate::group_remap::GroupRemap;
 use crate::plot::{BLUE, CYAN, GREEN, ORANGE, PURPLE, RED};
 
 /// Tab10-order palette (brightened, shared) cycled across the fit components.
@@ -93,6 +94,13 @@ pub struct LcfWindow {
 }
 
 impl LcfWindow {
+    /// Follow a change to the session's group list: the target and the
+    /// per-group checks stay on their groups, or are dropped with them.
+    pub fn remap_groups(&mut self, remap: GroupRemap) {
+        self.target = self.target.and_then(|i| remap.index(i));
+        remap.flags(&mut self.components);
+        self.dirty = true;
+    }
     /// Build the window with its own plot (`PlotId` 3).
     pub fn new(render_state: &RenderState) -> Self {
         let mut plot = crate::plot::Plot::new(render_state, 3);
@@ -368,6 +376,13 @@ pub struct PcaWindow {
 }
 
 impl PcaWindow {
+    /// Follow a change to the session's group list: the target and the
+    /// per-group checks stay on their groups, or are dropped with them.
+    pub fn remap_groups(&mut self, remap: GroupRemap) {
+        self.target = self.target.and_then(|i| remap.index(i));
+        remap.flags(&mut self.training);
+        self.dirty = true;
+    }
     /// Build the window with its own plot (`PlotId` 4).
     pub fn new(render_state: &RenderState) -> Self {
         let mut plot = crate::plot::Plot::new(render_state, 4);

@@ -12,6 +12,7 @@ use crate::calc_ui::{IonChamberWindow, KeConvertWindow, PeriodicTableWindow, Pow
 use crate::clean_ui::{CleanAction, EditXmuState};
 use crate::feffit_batch::{BatchAction, FeffitBatch};
 use crate::feffit_ui::{FeffitAction, FeffitPlot, FeffitUi};
+use crate::group_remap::GroupRemap;
 use crate::import::{ImportAction, ImportState};
 use crate::mback_ui::MbackWindow;
 use crate::plot_data::PlotDataWindow;
@@ -1011,6 +1012,32 @@ impl XafsViewApp {
             Ok(()) => self.status = format!("Wavelet CSV saved to {}.", path.display()),
             Err(e) => self.status = format!("Wavelet CSV save failed: {e}"),
         }
+    }
+
+    /// Remove the group at `idx`. This and [`clear_groups`](Self::clear_groups)
+    /// are the only ways the group list shrinks; both move every stored group
+    /// index with it.
+    fn remove_group(&mut self, idx: usize) {
+        if self.session.remove_group(idx).is_some() {
+            self.remap_groups(GroupRemap::Removed(idx));
+        }
+    }
+
+    /// Remove every group (the Data window's "Clear all").
+    fn clear_groups(&mut self) {
+        self.session.groups.clear();
+        self.session.current = None;
+        self.session.clear_selected();
+        self.remap_groups(GroupRemap::Cleared);
+    }
+
+    fn remap_groups(&mut self, remap: GroupRemap) {
+        self.feffit_batch.remap_groups(remap);
+        self.lcf.remap_groups(remap);
+        self.pca.remap_groups(remap);
+        self.xanes.remap_groups(remap);
+        self.mback.remap_groups(remap);
+        self.plot_data.mark_dirty();
     }
 
     /// Apply a cleanup edit (or undo) to the current group, recording an undo
@@ -2114,10 +2141,7 @@ impl XafsViewApp {
                     });
                 ui.separator();
                 if ui.button("Clear all").clicked() {
-                    self.session.groups.clear();
-                    self.session.current = None;
-                    self.session.clear_selected();
-                    self.plot_data.mark_dirty();
+                    self.clear_groups();
                     changed = true;
                 }
                 // Apply the row/scope actions after the read-only iteration above.
@@ -2138,8 +2162,7 @@ impl XafsViewApp {
                     changed = true;
                 }
                 if let Some(i) = remove {
-                    self.session.remove_group(i);
-                    self.plot_data.mark_dirty();
+                    self.remove_group(i);
                     changed = true;
                 }
             },

@@ -16,6 +16,7 @@ use feffit::xasdata::{XasGroup, arctan_step, centroid, peak, valley, x_at_y};
 use rsplot::YAxis;
 
 use crate::analysis_ui::array_xy;
+use crate::group_remap::GroupRemap;
 use crate::plot::{BLUE, GREEN, ORANGE, PURPLE};
 
 /// One cursor readout: a label, the energy it marks, and an optional value.
@@ -52,6 +53,12 @@ pub struct XanesWindow {
 }
 
 impl XanesWindow {
+    /// Follow a change to the session's group list: the target stays on its
+    /// group, or is cleared with it.
+    pub fn remap_groups(&mut self, remap: GroupRemap) {
+        self.target = self.target.and_then(|i| remap.index(i));
+        self.dirty = true;
+    }
     /// Build the window with its own plot (`PlotId` 5).
     pub fn new(render_state: &RenderState) -> Self {
         let mut plot = crate::plot::Plot::new(render_state, 5);
