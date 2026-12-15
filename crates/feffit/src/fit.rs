@@ -9,8 +9,11 @@
 //! `rmass`, `rnorman`, `gam_ch`, `rs_int`, `vint`, `vmu`, `vfermi`) and the
 //! path-bound σ² helpers `sigma2_eins(t, theta)` / `sigma2_debye(t, theta)`
 //! (bound to the path geometry through a [`crate::params::FuncCtx`]).
+//! A global expression parameter that reads any of these, directly or through
+//! another expression parameter, is a per-path definition: it has no global
+//! value and is evaluated inside each path expression that names it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::feffdat::{FeffDatFile, PathParams, gnxas, sigma2_debye, sigma2_eins};
 use crate::lm::{LmConfig, lmdif};
@@ -173,24 +176,24 @@ struct CompiledPathSpec {
     fourth: CompiledSpec,
 }
 
-fn compile(spec: &Spec) -> Result<CompiledSpec, ExprError> {
+fn compile(spec: &Spec, defs: &HashMap<String, Expr>) -> Result<CompiledSpec, FitError> {
     Ok(match spec {
         Spec::Const(v) => CompiledSpec::Const(*v),
-        Spec::Expr(s) => CompiledSpec::Expr(parse(s)?),
+        Spec::Expr(s) => CompiledSpec::Expr(expand(&parse(s)?, defs, &mut Vec::new())?),
     })
 }
 
 impl CompiledPathSpec {
-    fn from(spec: &PathSpec) -> Result<Self, ExprError> {
+    fn from(spec: &PathSpec, defs: &HashMap<String, Expr>) -> Result<Self, FitError> {
         Ok(CompiledPathSpec {
-            degen: compile(&spec.degen)?,
-            s02: compile(&spec.s02)?,
-            e0: compile(&spec.e0)?,
-            ei: compile(&spec.ei)?,
-            deltar: compile(&spec.deltar)?,
-            sigma2: compile(&spec.sigma2)?,
-            third: compile(&spec.third)?,
-            fourth: compile(&spec.fourth)?,
+            degen: compile(&spec.degen, defs)?,
+            s02: compile(&spec.s02, defs)?,
+            e0: compile(&spec.e0, defs)?,
+            ei: compile(&spec.ei, defs)?,
+            deltar: compile(&spec.deltar, defs)?,
+            sigma2: compile(&spec.sigma2, defs)?,
+            third: compile(&spec.third, defs)?,
+            fourth: compile(&spec.fourth, defs)?,
         })
     }
 
@@ -255,21 +258,134 @@ impl CompiledPathSpec {
     }
 }
 
+/// The symbols [`path_symbols`] binds, in the order of its values.
+const PATH_SYMBOLS: [&str; 10] = [
+    "reff", "nleg", "degen", "rmass", "rnorman", "gam_ch", "rs_int", "vint", "vmu", "vfermi",
+];
+
+/// The functions only [`PathFuncCtx`] can call.
+const PATH_FUNCS: [&str; 3] = ["sigma2_eins", "sigma2_debye", "gnxas"];
+
 /// `base` (global parameters) augmented with this path's local symbols — the
 /// larch `FEFFDAT_VALUES`. These are constants for the fit (zero gradient).
 fn path_symbols(base: &HashMap<String, f64>, fdat: &FeffDatFile) -> HashMap<String, f64> {
+    let values = [
+        fdat.reff,
+        fdat.nleg as f64,
+        fdat.degen,
+        fdat.rmass(),
+        fdat.rnorman,
+        fdat.gam_ch,
+        fdat.rs_int,
+        fdat.vint,
+        fdat.vmu,
+        fdat.vfermi,
+    ];
     let mut sym = base.clone();
-    sym.insert("reff".to_string(), fdat.reff);
-    sym.insert("nleg".to_string(), fdat.nleg as f64);
-    sym.insert("degen".to_string(), fdat.degen);
-    sym.insert("rmass".to_string(), fdat.rmass());
-    sym.insert("rnorman".to_string(), fdat.rnorman);
-    sym.insert("gam_ch".to_string(), fdat.gam_ch);
-    sym.insert("rs_int".to_string(), fdat.rs_int);
-    sym.insert("vint".to_string(), fdat.vint);
-    sym.insert("vmu".to_string(), fdat.vmu);
-    sym.insert("vfermi".to_string(), fdat.vfermi);
+    for (name, v) in PATH_SYMBOLS.into_iter().zip(values) {
+        sym.insert(name.to_string(), v);
+    }
     sym
+}
+
+/// Whether `e` reads a path's own symbols or functions, or a name in `local`.
+fn reads_path(e: &Expr, local: &HashSet<String>) -> bool {
+    match e {
+        Expr::Num(_) => false,
+        Expr::Var(n) => PATH_SYMBOLS.contains(&n.as_str()) || local.contains(n),
+        Expr::Neg(a) => reads_path(a, local),
+        Expr::Bin(_, a, b) => reads_path(a, local) || reads_path(b, local),
+        Expr::Call(f, args) => {
+            PATH_FUNCS.contains(&f.as_str()) || args.iter().any(|a| reads_path(a, local))
+        }
+    }
+}
+
+/// `e` with every name in `defs` replaced by its expression, recursively.
+/// `stack` holds the names being expanded, to report a cycle.
+fn expand(
+    e: &Expr,
+    defs: &HashMap<String, Expr>,
+    stack: &mut Vec<String>,
+) -> Result<Expr, ParamError> {
+    Ok(match e {
+        Expr::Var(n) if defs.contains_key(n) => {
+            let cycle = stack.contains(n);
+            stack.push(n.clone());
+            if cycle {
+                return Err(ParamError::Cycle(std::mem::take(stack)));
+            }
+            let out = expand(&defs[n], defs, stack)?;
+            stack.pop();
+            out
+        }
+        Expr::Num(_) | Expr::Var(_) => e.clone(),
+        Expr::Neg(a) => Expr::Neg(Box::new(expand(a, defs, stack)?)),
+        Expr::Bin(op, a, b) => Expr::Bin(
+            *op,
+            Box::new(expand(a, defs, stack)?),
+            Box::new(expand(b, defs, stack)?),
+        ),
+        Expr::Call(f, args) => Expr::Call(
+            f.clone(),
+            args.iter()
+                .map(|a| expand(a, defs, stack))
+                .collect::<Result<_, _>>()?,
+        ),
+    })
+}
+
+/// Run `f` on a copy of `params` without its per-path definitions, given those
+/// definitions expanded, then copy the values back: the caller's `params` keeps
+/// every definition, and is unchanged when `f` fails.
+fn with_path_defs<T>(
+    params: &mut Parameters,
+    f: impl FnOnce(&mut Parameters, &HashMap<String, Expr>) -> Result<T, FitError>,
+) -> Result<T, FitError> {
+    let mut work = params.clone();
+    let defs = take_path_defs(&mut work)?;
+    let out = f(&mut work, &defs)?;
+    params.update_from(&work);
+    Ok(out)
+}
+
+/// Remove from `params` every per-path definition (see the module docs) and
+/// return each one expanded down to global names and path symbols.
+fn take_path_defs(params: &mut Parameters) -> Result<HashMap<String, Expr>, FitError> {
+    let mut asts = Vec::new();
+    for name in params.expr_names() {
+        let src = params
+            .get(&name)
+            .and_then(|p| p.expr.clone())
+            .unwrap_or_default();
+        let ast = parse(&src).map_err(|e| ParamError::Expr(name.clone(), e))?;
+        asts.push((name, ast));
+    }
+    let mut local: HashSet<String> = HashSet::new();
+    loop {
+        let found: Vec<String> = asts
+            .iter()
+            .filter(|(n, a)| !local.contains(n) && reads_path(a, &local))
+            .map(|(n, _)| n.clone())
+            .collect();
+        if found.is_empty() {
+            break;
+        }
+        local.extend(found);
+    }
+    let raw: HashMap<String, Expr> = asts
+        .into_iter()
+        .filter(|(n, _)| local.contains(n))
+        .collect();
+    let mut defs = HashMap::new();
+    for name in params.expr_names() {
+        if let Some(ast) = raw.get(&name) {
+            params.remove(&name);
+            let expanded = expand(ast, &raw, &mut vec![name.clone()])?;
+            defs.insert(name, expanded);
+        }
+    }
+    Ok(defs)
 }
 
 /// Binds the EXAFS σ² helpers to one path's geometry so a path expression can
@@ -344,6 +460,14 @@ fn apply_params(
 /// changed and no statistics are produced. Background refinement is ignored — the
 /// forward model uses the parameters exactly as given.
 pub fn feffit_eval(params: &mut Parameters, datasets: &mut [FitDataSet]) -> Result<(), FitError> {
+    with_path_defs(params, |params, defs| eval_with(params, datasets, defs))
+}
+
+fn eval_with(
+    params: &mut Parameters,
+    datasets: &mut [FitDataSet],
+    defs: &HashMap<String, Expr>,
+) -> Result<(), FitError> {
     let mut compiled: Vec<Vec<CompiledPathSpec>> = Vec::with_capacity(datasets.len());
     for fds in datasets.iter_mut() {
         if fds.dataset.paths.len() != fds.specs.len() {
@@ -357,7 +481,7 @@ pub fn feffit_eval(params: &mut Parameters, datasets: &mut [FitDataSet]) -> Resu
         let cspecs = fds
             .specs
             .iter()
-            .map(CompiledPathSpec::from)
+            .map(|spec| CompiledPathSpec::from(spec, defs))
             .collect::<Result<Vec<_>, _>>()?;
         compiled.push(cspecs);
     }
@@ -371,11 +495,21 @@ pub fn feffit_eval(params: &mut Parameters, datasets: &mut [FitDataSet]) -> Resu
 /// Fit a sum of Feff paths to one or more datasets (port of larch `feffit()`).
 ///
 /// `params` holds the free variables and any global constraint parameters. On
-/// return, `params` and each path hold their best-fit values. The lmfit/larch
+/// return, `params` and each path hold their best-fit values. A per-path
+/// definition (see the module docs) keeps its expression in `params` and is not
+/// in [`FeffitResult::derived`]. The lmfit/larch
 /// tolerances are used (`ftol = xtol = gtol = 1e-6`, `epsfcn = 1e-10`).
 pub fn feffit(
     params: &mut Parameters,
     datasets: &mut [FitDataSet],
+) -> Result<FeffitResult, FitError> {
+    with_path_defs(params, |params, defs| fit_with(params, datasets, defs))
+}
+
+fn fit_with(
+    params: &mut Parameters,
+    datasets: &mut [FitDataSet],
+    defs: &HashMap<String, Expr>,
 ) -> Result<FeffitResult, FitError> {
     // prepare datasets and pre-parse the path-parameter expressions
     let mut compiled: Vec<Vec<CompiledPathSpec>> = Vec::with_capacity(datasets.len());
@@ -391,7 +525,7 @@ pub fn feffit(
         let cspecs = fds
             .specs
             .iter()
-            .map(CompiledPathSpec::from)
+            .map(|spec| CompiledPathSpec::from(spec, defs))
             .collect::<Result<Vec<_>, _>>()?;
         compiled.push(cspecs);
     }
@@ -592,6 +726,86 @@ pub fn feffit(
         aic,
         bic,
     })
+}
+
+#[cfg(test)]
+mod path_def_tests {
+    use super::*;
+    use crate::feffdat::FeffPath;
+    use crate::transform::Transform;
+    use std::path::PathBuf;
+
+    fn path(file: &str) -> FeffPath {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        FeffPath::new(FeffDatFile::from_path(dir.join(file)).unwrap())
+    }
+
+    /// Forward-evaluate two Cu paths whose `deltar`/`sigma2` are the given
+    /// expressions, returning each path's numeric parameters.
+    fn eval(
+        params: &mut Parameters,
+        deltar: &str,
+        sigma2: &str,
+    ) -> Result<Vec<PathParams>, FitError> {
+        let paths = vec![path("feff0001.dat"), path("feff0002.dat")];
+        let specs = paths
+            .iter()
+            .map(|p| PathSpec {
+                deltar: Spec::Expr(deltar.into()),
+                sigma2: Spec::Expr(sigma2.into()),
+                ..PathSpec::defaults(p.feffdat.degen)
+            })
+            .collect();
+        let k: Vec<f64> = (0..300).map(|i| 0.05 * i as f64).collect();
+        let chi = vec![0.0; k.len()];
+        let mut fds = vec![FitDataSet {
+            dataset: DataSet::new(k, chi, paths, Transform::defaults()),
+            specs,
+            epsilon_k: Some(1.0),
+        }];
+        feffit_eval(params, &mut fds)?;
+        Ok(fds[0].dataset.paths.iter().map(|p| p.params).collect())
+    }
+
+    #[test]
+    fn a_definition_reading_path_symbols_is_evaluated_per_path() {
+        let mut params = Parameters::new();
+        params.add_var("alpha", 0.02);
+        params.add_expr("drcorr", "alpha*reff");
+        params.add_expr("twice", "2*drcorr");
+        params.add_expr("ss", "sigma2_eins(300, 250)");
+        params.add_expr("plain", "alpha*3");
+        let got = eval(&mut params, "twice", "ss + plain").expect("per-path definitions evaluate");
+        for (pp, file) in got.iter().zip(["feff0001.dat", "feff0002.dat"]) {
+            let fdat = path(file).feffdat;
+            assert!((pp.deltar - 2.0 * 0.02 * fdat.reff).abs() < 1e-12, "{file}");
+            let ss = sigma2_eins(300.0, 250.0, &fdat.geom);
+            assert!((pp.sigma2 - (ss + 0.06)).abs() < 1e-12, "{file}");
+        }
+        assert_ne!(got[0].deltar, got[1].deltar, "the two paths differ in reff");
+        for name in ["drcorr", "twice", "ss"] {
+            assert!(
+                params.get(name).is_some_and(|p| p.expr.is_some()),
+                "{name} kept"
+            );
+        }
+        assert!((params.value("plain").unwrap() - 0.06).abs() < 1e-12);
+        let again = eval(&mut params, "twice", "ss + plain").expect("the same params run again");
+        assert_eq!(again, got);
+    }
+
+    #[test]
+    fn a_cycle_among_per_path_definitions_is_an_error() {
+        let mut params = Parameters::new();
+        params.add_expr("a", "reff*b");
+        params.add_expr("b", "a");
+        let err = eval(&mut params, "0", "0").expect_err("cycle must be refused");
+        assert!(
+            matches!(err, FitError::Param(ParamError::Cycle(_))),
+            "{err}"
+        );
+        assert!(params.get("a").is_some() && params.get("b").is_some());
+    }
 }
 
 #[cfg(test)]

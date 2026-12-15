@@ -2180,6 +2180,32 @@ mod tests {
     }
 
     #[test]
+    fn an_imported_set_reading_reff_takes_each_paths_reff() {
+        let (k, chi) = cu_kchi();
+        let mut imported = FeffitUi::default();
+        imported.apply_inp(&parse_feffit_inp("set drcorr = 0.01 * reff\n"));
+        let mut ui = feffit_ui_with_paths();
+        ui.params.extend(imported.params);
+        for row in &mut ui.paths {
+            row.deltar = "drcorr".to_owned();
+        }
+        ui.run(&k, &chi).expect("the fit runs");
+        let res = ui.result().expect("fit result");
+        let deltar: Vec<f64> = res
+            .path_params
+            .iter()
+            .filter(|p| p.name == "deltar")
+            .map(|p| p.value)
+            .collect();
+        let want: Vec<f64> = ui
+            .paths
+            .iter()
+            .map(|r| 0.01 * r.path.feffdat.reff)
+            .collect();
+        assert_eq!(deltar, want);
+    }
+
+    #[test]
     fn bang_and_hash_comments_are_not_part_of_a_value() {
         let inp = parse_feffit_inp(
             "! header\n# header\nset s02 = 0.9  ! amplitude\nguess e0 = 1.5 # shift\n\

@@ -161,6 +161,24 @@ impl Parameters {
         self.consts.insert(name.to_string(), value);
     }
 
+    /// Remove a parameter, returning it.
+    pub fn remove(&mut self, name: &str) -> Option<Param> {
+        self.order.retain(|n| n != name);
+        self.map.remove(name)
+    }
+
+    /// Take the value of every parameter `other` shares with `self`, and add
+    /// the ones `self` lacks.
+    pub fn update_from(&mut self, other: &Parameters) {
+        for n in &other.order {
+            let p = &other.map[n];
+            match self.map.get_mut(n) {
+                Some(mine) => mine.value = p.value,
+                None => self.insert(p.clone()),
+            }
+        }
+    }
+
     fn insert(&mut self, p: Param) {
         if !self.map.contains_key(&p.name) {
             self.order.push(p.name.clone());
