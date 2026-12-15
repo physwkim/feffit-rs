@@ -398,6 +398,63 @@ impl FeffTab {
         self.poll();
         let mut action = None;
 
+        // The run status and action row are laid out first, from the bottom, so
+        // the editor above only gets the height that is left and a long
+        // feff.inp scrolls instead of pushing Execute out of the window.
+        egui::Panel::bottom("feff_run_row").show(ui, |ui| {
+            match &self.last {
+                Some(Ok(s)) => {
+                    ui.colored_label(
+                        GREEN,
+                        format!(
+                            "Ran OK in {} — {} feffNNNN.dat",
+                            s.workdir.display(),
+                            s.dat_names.len()
+                        ),
+                    );
+                    if !s.dat_names.is_empty() {
+                        ui.label(s.dat_names.join(", "));
+                    }
+                }
+                Some(Err(e)) => {
+                    ui.colored_label(RED, format!("Run failed: {e}"));
+                }
+                None => {
+                    ui.weak("No run yet.");
+                }
+            }
+
+            // Bottom action row (그림 1-2-5: Select Feff Version / View Structure /
+            // Execute), uniform width, with "Execute" (= Run FEFF) as the amber
+            // primary action.
+            ui.separator();
+            ui.horizontal(|ui| {
+                let has_inp = !feff_inp.trim().is_empty();
+                if crate::widgets::action_enabled(
+                    ui,
+                    "View Structure",
+                    crate::widgets::ROW_BTN,
+                    has_inp,
+                )
+                .clicked()
+                {
+                    action = Some(FeffAction::ViewStructure);
+                }
+                let can_run = !self.running && has_inp;
+                if crate::widgets::primary(ui, "Execute", crate::widgets::ROW_BTN, can_run)
+                    .on_hover_text("Run FEFF → feffNNNN.dat")
+                    .clicked()
+                {
+                    self.start_run(feff_inp, work_dir);
+                }
+                if self.running {
+                    ui.spinner();
+                    ui.label("running…");
+                    ui.ctx().request_repaint();
+                }
+            });
+        });
+
         ui.horizontal(|ui| {
             ui.heading("Feff");
             ui.add_space(8.0);
@@ -434,59 +491,6 @@ impl FeffTab {
                         .desired_rows(22),
                 );
             });
-
-        ui.separator();
-        match &self.last {
-            Some(Ok(s)) => {
-                ui.colored_label(
-                    GREEN,
-                    format!(
-                        "Ran OK in {} — {} feffNNNN.dat",
-                        s.workdir.display(),
-                        s.dat_names.len()
-                    ),
-                );
-                if !s.dat_names.is_empty() {
-                    ui.label(s.dat_names.join(", "));
-                }
-            }
-            Some(Err(e)) => {
-                ui.colored_label(RED, format!("Run failed: {e}"));
-            }
-            None => {
-                ui.weak("No run yet.");
-            }
-        }
-
-        // Bottom action row (그림 1-2-5: Select Feff Version / View Structure /
-        // Execute), uniform width, with "Execute" (= Run FEFF) as the amber
-        // primary action.
-        ui.separator();
-        ui.horizontal(|ui| {
-            let has_inp = !feff_inp.trim().is_empty();
-            if crate::widgets::action_enabled(
-                ui,
-                "View Structure",
-                crate::widgets::ROW_BTN,
-                has_inp,
-            )
-            .clicked()
-            {
-                action = Some(FeffAction::ViewStructure);
-            }
-            let can_run = !self.running && has_inp;
-            if crate::widgets::primary(ui, "Execute", crate::widgets::ROW_BTN, can_run)
-                .on_hover_text("Run FEFF → feffNNNN.dat")
-                .clicked()
-            {
-                self.start_run(feff_inp, work_dir);
-            }
-            if self.running {
-                ui.spinner();
-                ui.label("running…");
-                ui.ctx().request_repaint();
-            }
-        });
 
         action
     }
