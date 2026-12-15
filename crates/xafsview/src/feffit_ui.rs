@@ -122,35 +122,34 @@ impl PathLocal {
         }
     }
 
-    /// The auto-named variable this local registers, or `None` when it is
-    /// disabled or an expression (those reference existing variables instead).
-    fn var(&self, base: &str, idx: usize) -> Option<(String, ParamKind, f64)> {
-        (self.enabled && self.kind != ParamKind::Expr)
-            .then(|| (format!("{base}{}", idx + 1), self.kind, self.value))
+    /// Whether this local defines its own variable; a disabled or `Expr` local
+    /// references existing variables instead.
+    fn registers(&self) -> bool {
+        self.enabled && self.kind != ParamKind::Expr
     }
 
     /// The [`Spec`] for an additive path parameter (σ²/third/fourth): the
-    /// auto-named variable when enabled, the typed expression for `Expr`, else
-    /// the constant value.
-    fn spec(&self, base: &str, idx: usize) -> Spec {
+    /// variable `name` when enabled, the typed expression for `Expr`, else the
+    /// constant value.
+    fn spec(&self, name: &str) -> Spec {
         if !self.enabled {
             return Spec::Const(self.value);
         }
         match self.kind {
             ParamKind::Expr => parse_spec(&self.expr),
-            _ => Spec::Expr(format!("{base}{}", idx + 1)),
+            _ => Spec::Expr(name.to_owned()),
         }
     }
 
     /// The multiplicative factor for the amplitude `amp · factor` (the `N`
-    /// local): the variable, the parenthesised expression, or the constant.
-    fn factor(&self, base: &str, idx: usize) -> String {
+    /// local): the variable `name`, the parenthesised expression, or the constant.
+    fn factor(&self, name: &str) -> String {
         if !self.enabled {
             return format!("{}", self.value);
         }
         match self.kind {
             ParamKind::Expr => format!("({})", self.expr.trim()),
-            _ => format!("{base}{}", idx + 1),
+            _ => name.to_owned(),
         }
     }
 }
@@ -161,6 +160,9 @@ impl PathLocal {
 #[derive(Clone)]
 struct PathRow {
     label: String,
+    /// The path's number, fixed when it is added: its per-path variables are
+    /// `<base><number>`, so removing another path never renames them.
+    number: usize,
     reff: f64,
     nleg: usize,
     enabled: bool,
@@ -182,12 +184,13 @@ impl PathRow {
     /// Seed a freshly loaded path with the standard first-shell wiring: `degen`
     /// from the file, `e0`/`Δr` bound to the shared globals, the amplitude
     /// `amp·N`, and a refined per-path σ² — ready to fit.
-    fn new(label: String, path: FeffPath) -> Self {
+    fn new(label: String, path: FeffPath, number: usize) -> Self {
         let reff = path.feffdat.reff;
         let nleg = path.feffdat.nleg;
         let degen = format!("{}", path.feffdat.degen);
         Self {
             label,
+            number,
             reff,
             nleg,
             enabled: true,
@@ -212,22 +215,30 @@ impl PathRow {
         self.locals = default_locals();
     }
 
-    /// Assemble this path's [`PathSpec`] at fit position `idx` (0-based; the
-    /// per-path variables are named with the 1-based index).
-    fn to_pathspec(&self, idx: usize) -> PathSpec {
+    /// The variable name of local `li`: `<base><number>`.
+    fn local_name(&self, li: usize) -> String {
+        format!("{}{}", PATH_LOCALS[li].0, self.number)
+    }
+
+    /// Assemble this path's [`PathSpec`].
+    fn to_pathspec(&self) -> PathSpec {
         let s02 = match &self.s02_override {
             Some(e) => parse_spec(e),
-            None => Spec::Expr(format!("amp*{}", self.locals[LOC_N].factor("N", idx))),
+            None => Spec::Expr(format!(
+                "amp*{}",
+                self.locals[LOC_N].factor(&self.local_name(LOC_N))
+            )),
         };
+        let spec = |li: usize| self.locals[li].spec(&self.local_name(li));
         PathSpec {
             degen: parse_spec(&self.degen),
             s02,
             e0: parse_spec(&self.e0),
             ei: parse_spec(&self.ei),
             deltar: parse_spec(&self.deltar),
-            sigma2: self.locals[LOC_SIG].spec("sig", idx),
-            third: self.locals[LOC_THIRD].spec("third", idx),
-            fourth: self.locals[LOC_FOURTH].spec("fourth", idx),
+            sigma2: spec(LOC_SIG),
+            third: spec(LOC_THIRD),
+            fourth: spec(LOC_FOURTH),
         }
     }
 }
@@ -1199,7 +1210,7 @@ impl FeffitUi {
     /// σ²/cumulant locals are kept verbatim as `Expr` references to them; the
     /// `.inp`'s amplitude expression overrides the derived `amp·N`.
     pub fn add_inp_path(&mut self, label: String, path: FeffPath, inp: &InpPath) {
-        let mut row = PathRow::new(label, path);
+        let mut row = PathRow::new(label, path, inp.number);
         if let Some(v) = &inp.e0 {
             row.e0 = v.clone();
         }
@@ -1215,19 +1226,22 @@ impl FeffitUi {
             row.s02_override = Some(v.clone());
             row.locals[LOC_N].enabled = false;
         }
+        // An absent line is FEFFIT's default 0, not a new variable: `sig<n>` may
+        // already be one of the `.inp`'s own variables.
         for (li, ov) in [
             (LOC_SIG, &inp.sigma2),
             (LOC_THIRD, &inp.third),
             (LOC_FOURTH, &inp.fourth),
         ] {
-            if let Some(v) = ov {
-                row.locals[li] = PathLocal {
+            row.locals[li] = match ov {
+                Some(v) => PathLocal {
                     kind: ParamKind::Expr,
                     value: 0.0,
                     expr: v.clone(),
                     enabled: true,
-                };
-            }
+                },
+                None => PathLocal::off(0.0),
+            };
         }
         self.paths.push(row);
     }
@@ -1271,12 +1285,56 @@ impl FeffitUi {
 
     /// Add a path file the app picked from a dialog.
     pub fn add_path(&mut self, label: String, path: FeffPath) {
-        self.paths.push(PathRow::new(label, path));
+        let number = self.paths.iter().map(|p| p.number).max().unwrap_or(0) + 1;
+        self.paths.push(PathRow::new(label, path, number));
     }
 
     /// Whether any enabled path is loaded (the fit needs at least one).
     pub fn has_enabled_path(&self) -> bool {
         self.paths.iter().any(|p| p.enabled)
+    }
+
+    /// Every fit variable, each name defined once: the global rows, the user
+    /// functions, and the per-path variables of the enabled paths. A second
+    /// definition of a name is an error naming both, never a silent replace.
+    fn fit_params(&self) -> Result<Parameters, String> {
+        let mut params = Parameters::new();
+        let mut owner: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        let mut claim = |name: &str, by: String| match owner.insert(name.to_owned(), by.clone()) {
+            Some(prev) => Err(format!("`{name}` is defined twice: {prev} and {by}.")),
+            None => Ok(()),
+        };
+        for row in &self.params {
+            claim(&row.name, "a global variable".to_owned())?;
+            match row.kind {
+                ParamKind::Vary => params.add_var(&row.name, row.value),
+                ParamKind::Fixed => params.add_fixed(&row.name, row.value),
+                ParamKind::Expr => params.add_expr(&row.name, row.expr.trim()),
+            }
+        }
+        // `%set name = expr` lines: fixed (numeric RHS) or expression parameters.
+        // Order-independent — the dependency resolve happens at fit time.
+        for (name, expr) in parse_user_funcs(&self.user_funcs) {
+            claim(&name, "a user function".to_owned())?;
+            match expr.parse::<f64>() {
+                Ok(v) => params.add_fixed(&name, v),
+                Err(_) => params.add_expr(&name, &expr),
+            }
+        }
+        for row in self.paths.iter().filter(|r| r.enabled) {
+            for (li, loc) in row.locals.iter().enumerate() {
+                if !loc.registers() {
+                    continue;
+                }
+                let name = row.local_name(li);
+                claim(&name, format!("path {}'s per-path parameter", row.number))?;
+                match loc.kind {
+                    ParamKind::Vary => params.add_var(&name, loc.value),
+                    _ => params.add_fixed(&name, loc.value),
+                }
+            }
+        }
+        Ok(params)
     }
 
     /// Run the active [`FitMode`] against `data_k`/`data_chi`, storing the result
@@ -1315,43 +1373,12 @@ impl FeffitUi {
             return Err("No enabled Feff paths to fit.".to_owned());
         }
 
-        let mut params = Parameters::new();
-        for row in &self.params {
-            match row.kind {
-                ParamKind::Vary => params.add_var(&row.name, row.value),
-                ParamKind::Fixed => params.add_fixed(&row.name, row.value),
-                ParamKind::Expr => params.add_expr(&row.name, row.expr.trim()),
-            }
-        }
-        // User-defined functions: `%set name = expr` lines become extra fixed
-        // (numeric RHS) or expression parameters. Order-independent — the
-        // dependency resolve happens in `update_constraints` at fit time.
-        for (name, expr) in parse_user_funcs(&self.user_funcs) {
-            match expr.parse::<f64>() {
-                Ok(v) => params.add_fixed(&name, v),
-                Err(_) => params.add_expr(&name, &expr),
-            }
-        }
-
+        let mut params = self.fit_params()?;
         let mut feff_paths = Vec::new();
         let mut specs = Vec::new();
-        for (idx, row) in self.paths.iter().enumerate() {
-            if !row.enabled {
-                continue;
-            }
-            // Register this path's enabled local variables (auto-named by the
-            // 1-based path index), then wire its spec to them.
-            for (li, (base, _)) in PATH_LOCALS.iter().enumerate() {
-                if let Some((name, kind, value)) = row.locals[li].var(base, idx) {
-                    match kind {
-                        ParamKind::Vary => params.add_var(&name, value),
-                        ParamKind::Fixed => params.add_fixed(&name, value),
-                        ParamKind::Expr => {}
-                    }
-                }
-            }
+        for row in self.paths.iter().filter(|r| r.enabled) {
             feff_paths.push(row.path.clone());
-            specs.push(row.to_pathspec(idx));
+            specs.push(row.to_pathspec());
         }
 
         let dataset = DataSet::new(
@@ -1553,22 +1580,20 @@ impl FeffitUi {
                         p.label, p.reff, p.nleg
                     ));
                     // Per-path fit parameters (the original's per-path Guess/Set
-                    // block): N, σ², 3rd/4th cumulant, each an auto-named variable
-                    // `<base><pathindex>` when enabled.
+                    // block): N, σ², 3rd/4th cumulant, each the variable
+                    // `<base><path number>` when enabled.
                     ui.add_space(2.0);
                     ui.strong("Per-path parameters");
-                    for (li, (base, hint)) in PATH_LOCALS.iter().copied().enumerate() {
+                    for (li, (_, hint)) in PATH_LOCALS.iter().copied().enumerate() {
+                        let name = p.local_name(li);
                         let loc = &mut p.locals[li];
                         ui.horizontal(|ui| {
                             ui.checkbox(&mut loc.enabled, "")
                                 .on_hover_text("use this parameter in the fit");
                             ui.add_enabled_ui(loc.enabled, |ui| {
                                 ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(format!("{base}{}", idx + 1))
-                                            .monospace(),
-                                    )
-                                    .selectable(false),
+                                    egui::Label::new(egui::RichText::new(name).monospace())
+                                        .selectable(false),
                                 )
                                 .on_hover_text(hint);
                                 egui::ComboBox::from_id_salt(("ploc", idx, li))
@@ -2113,6 +2138,37 @@ mod tests {
     }
 
     #[test]
+    fn path_variables_keep_their_number_when_an_earlier_path_is_removed() {
+        let mut ui = feffit_ui_with_paths();
+        ui.paths.remove(0);
+        assert!(matches!(ui.paths[0].to_pathspec().sigma2, Spec::Expr(ref s) if s == "sig2"));
+        ui.add_path("again".into(), FeffPath::new(FeffDatFile::parse(FEFF0001)));
+        assert!(matches!(ui.paths[1].to_pathspec().sigma2, Spec::Expr(ref s) if s == "sig3"));
+    }
+
+    #[test]
+    fn a_variable_name_defined_twice_is_rejected() {
+        let mut ui = feffit_ui_with_paths();
+        ui.params.push(ParamRow::var("sig1", 0.0047));
+        let err = ui.fit_params().expect_err("duplicate sig1 must be refused");
+        assert!(err.contains("sig1"), "{err}");
+    }
+
+    #[test]
+    fn imported_path_without_sigma2_keeps_the_inp_variable() {
+        let inp = parse_feffit_inp("guess sig1 = 0.0047\npath 1 feff0001.dat\n");
+        let mut ui = FeffitUi::default();
+        ui.apply_inp(&inp);
+        ui.add_inp_path(
+            "feff0001.dat".into(),
+            FeffPath::new(FeffDatFile::parse(FEFF0001)),
+            &inp.paths[0],
+        );
+        let params = ui.fit_params().expect("no clash");
+        assert_eq!(params.value("sig1"), Some(0.0047));
+    }
+
+    #[test]
     fn non_ascii_lines_parse_without_panicking() {
         let text = "% 시료 주석\n한글 줄\n%set x = 1\n";
         assert_eq!(
@@ -2124,8 +2180,8 @@ mod tests {
 
     #[test]
     fn seeded_path_wires_default_variables() {
-        let row = PathRow::new("p".into(), FeffPath::new(FeffDatFile::parse(FEFF0001)));
-        let spec = row.to_pathspec(0);
+        let row = PathRow::new("p".into(), FeffPath::new(FeffDatFile::parse(FEFF0001)), 1);
+        let spec = row.to_pathspec();
         // Amplitude is the shared `amp` times the per-path N (fixed at 1); e0/Δr
         // wire to the shared globals; σ² is the per-path `sig1` variable.
         assert!(matches!(spec.s02, Spec::Expr(ref s) if s == "amp*N1"));
@@ -2139,25 +2195,25 @@ mod tests {
     }
 
     #[test]
-    fn per_path_sigma_uses_the_path_index() {
-        // The second path's σ² is a distinct variable `sig2`, so two paths refine
+    fn per_path_sigma_uses_the_path_number() {
+        // Path 2's σ² is a distinct variable `sig2`, so two paths refine
         // independent Debye-Waller factors.
-        let row = PathRow::new("p".into(), FeffPath::new(FeffDatFile::parse(FEFF0001)));
-        let spec1 = row.to_pathspec(1);
+        let row = PathRow::new("p".into(), FeffPath::new(FeffDatFile::parse(FEFF0001)), 2);
+        let spec1 = row.to_pathspec();
         assert!(matches!(spec1.sigma2, Spec::Expr(ref s) if s == "sig2"));
         assert!(matches!(spec1.s02, Spec::Expr(ref s) if s == "amp*N2"));
     }
 
     #[test]
     fn disabled_local_becomes_a_constant_and_registers_no_variable() {
-        let mut row = PathRow::new("p".into(), FeffPath::new(FeffDatFile::parse(FEFF0001)));
+        let mut row = PathRow::new("p".into(), FeffPath::new(FeffDatFile::parse(FEFF0001)), 1);
         // Turn σ² off: it should fall back to its constant value, not `sig1`.
         row.locals[LOC_SIG].enabled = false;
         row.locals[LOC_SIG].value = 0.005;
-        let spec = row.to_pathspec(0);
+        let spec = row.to_pathspec();
         assert!(matches!(spec.sigma2, Spec::Const(v) if (v - 0.005).abs() < 1e-12));
         assert!(
-            row.locals[LOC_SIG].var("sig", 0).is_none(),
+            !row.locals[LOC_SIG].registers(),
             "a disabled local registers no variable"
         );
         // An expression local references existing variables, so also registers none.
@@ -2167,8 +2223,8 @@ mod tests {
             expr: "sigm_mcm".into(),
             enabled: true,
         };
-        assert!(matches!(row.to_pathspec(0).sigma2, Spec::Expr(ref s) if s == "sigm_mcm"));
-        assert!(row.locals[LOC_SIG].var("sig", 0).is_none());
+        assert!(matches!(row.to_pathspec().sigma2, Spec::Expr(ref s) if s == "sigm_mcm"));
+        assert!(!row.locals[LOC_SIG].registers());
     }
 
     #[test]
@@ -2524,14 +2580,14 @@ mod tests {
             FeffPath::new(FeffDatFile::parse(FEFF0001)),
             &inp.paths[0],
         );
-        let spec = ui.paths[0].to_pathspec(0);
+        let spec = ui.paths[0].to_pathspec();
         assert!(matches!(spec.e0, Spec::Expr(ref s) if s == "e1"));
         assert!(matches!(spec.deltar, Spec::Expr(ref s) if s == "delr1"));
         assert!(matches!(spec.s02, Spec::Expr(ref s) if s == "s02 * N1"));
         assert!(matches!(spec.sigma2, Spec::Expr(ref s) if s == "sig1"));
         // The amplitude override disables the unused N local (no stray variable).
         assert!(
-            ui.paths[0].locals[LOC_N].var("N", 0).is_none(),
+            !ui.paths[0].locals[LOC_N].registers(),
             "the .inp drives amplitude, so N registers nothing"
         );
     }
@@ -2602,8 +2658,8 @@ mod tests {
         // The "Add ▾" menu offers the shared global variables the default path
         // wiring references; σ² is per-path now, not a global.
         let offered: Vec<&str> = STANDARD_VARS.iter().map(|(n, _, _)| *n).collect();
-        let row = PathRow::new("p".into(), FeffPath::new(FeffDatFile::parse(FEFF0001)));
-        let spec = row.to_pathspec(0);
+        let row = PathRow::new("p".into(), FeffPath::new(FeffDatFile::parse(FEFF0001)), 1);
+        let spec = row.to_pathspec();
         let wiring = format!("{:?} {:?} {:?}", spec.s02, spec.e0, spec.deltar);
         for needed in ["amp", "del_e0", "alpha"] {
             assert!(offered.contains(&needed), "Add menu offers {needed}");
