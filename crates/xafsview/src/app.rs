@@ -534,12 +534,9 @@ impl XafsViewApp {
             if g.mu.is_empty() {
                 return None;
             }
-            // normalize / autobk_group also record the pre-edge range and rbkg
-            // they used onto the group (for the output provenance header).
-            feffit::xasdata::normalize(g, &pre);
-            feffit::xasdata::autobk_group(g, &bk, 1.0);
-            feffit::xasdata::xftf_group(g, &ft);
-            feffit::xasdata::xftr_group(g, &xr);
+            // The reduction also records the pre-edge range and rbkg it used onto
+            // the group (for the output provenance header).
+            feffit::xasdata::reduce_group(g, &pre, &bk, &ft, &xr, 1.0);
             (g.e0.unwrap_or(0.0), g.k.as_ref().map_or(0, |k| k.len()))
         };
         self.plot_data.mark_dirty();
@@ -574,10 +571,7 @@ impl XafsViewApp {
             if g.mu.is_empty() {
                 continue;
             }
-            feffit::xasdata::normalize(g, &pre);
-            feffit::xasdata::autobk_group(g, &bk, 1.0);
-            feffit::xasdata::xftf_group(g, &ft);
-            feffit::xasdata::xftr_group(g, &xr);
+            feffit::xasdata::reduce_group(g, &pre, &bk, &ft, &xr, 1.0);
             reduced += 1;
             if Some(idx) == current {
                 current_info = Some((g.e0.unwrap_or(0.0), g.k.as_ref().map_or(0, |k| k.len())));
@@ -795,7 +789,8 @@ impl XafsViewApp {
         let pre = self.reduction.pre_params();
         let bk = self.reduction.autobk_params();
         let ft = self.reduction.ft_params();
-        let n = feffit::xasdata::reduce_all(&mut self.session.groups, &pre, &bk, &ft, 1.0);
+        let xr = self.reduction.xftr_params();
+        let n = feffit::xasdata::reduce_all(&mut self.session.groups, &pre, &bk, &ft, &xr, 1.0);
         // Per-group χ outputs, the original Multiple-autobk behaviour: each group
         // writes its own <label>k.chi / <label>r.chi (its label, not the shared
         // "Output file", so batch outputs stay distinct).
@@ -905,7 +900,8 @@ impl XafsViewApp {
             let pre = self.reduction.pre_params();
             let bk = self.reduction.autobk_params();
             let ft = self.reduction.ft_params();
-            feffit::xasdata::reduce_all(&mut self.session.groups[start..], &pre, &bk, &ft, 1.0)
+            let xr = self.reduction.xftr_params();
+            feffit::xasdata::reduce_all(&mut self.session.groups[start..], &pre, &bk, &ft, &xr, 1.0)
         } else {
             0
         };

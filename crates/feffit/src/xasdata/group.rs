@@ -149,27 +149,19 @@ impl XasGroup {
     /// normalize/AUTOBK/FT results are never shown against the new data; the
     /// user re-runs reduction to repopulate them.
     pub fn clear_derived(&mut self) {
-        self.e0 = None;
-        self.edge_step = None;
-        // Reduction-parameter provenance (recorded by normalize/AUTOBK); the raw
-        // `source_header` is kept — it describes the source file, not a stage.
-        self.pre1 = None;
-        self.pre2 = None;
-        self.rbkg = None;
-        self.pre_edge = None;
-        self.post_edge = None;
-        self.norm = None;
-        self.flat = None;
-        self.dmude = None;
-        self.bkg = None;
-        self.delta_bkg = None;
-        self.k = None;
-        self.chi = None;
-        self.delta_chi = None;
-        self.r = None;
-        self.chir_mag = None;
-        self.chir_re = None;
-        self.chir_im = None;
+        let raw = std::mem::take(self);
+        *self = XasGroup {
+            label: raw.label,
+            filename: raw.filename,
+            energy: raw.energy,
+            mu: raw.mu,
+            i0: raw.i0,
+            it: raw.it,
+            iflu: raw.iflu,
+            iref: raw.iref,
+            source_header: raw.source_header,
+            ..XasGroup::default()
+        };
     }
 
     /// True when no spectrum has been loaded.
@@ -346,6 +338,19 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clear_derived_keeps_only_the_raw_spectrum() {
+        let mut g = XasGroup::from_mu("a", vec![1.0, 2.0], vec![0.1, 0.2]);
+        g.source_header = vec!["# beamline".to_owned()];
+        g.k = Some(vec![0.0]);
+        g.q = Some(vec![0.0]);
+        g.chiq_re = Some(vec![0.0]);
+        g.clear_derived();
+        assert!(g.k.is_none() && g.q.is_none() && g.chiq_re.is_none());
+        assert_eq!((g.label.as_str(), g.mu.len()), ("a", 2));
+        assert_eq!(g.source_header, ["# beamline"]);
+    }
 
     #[test]
     fn add_group_sets_current() {

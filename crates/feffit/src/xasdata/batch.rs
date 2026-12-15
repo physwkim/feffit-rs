@@ -6,7 +6,7 @@
 //! UI is a thin wrapper and the logic is unit-testable without a window.
 //!
 //! - [`make_xmu_batch`] — build `mu(E)` for many files under one column mapping.
-//! - [`reduce_all`] — normalize → AUTOBK → FT a whole set with shared settings.
+//! - [`reduce_all`] — [`reduce_group`] a whole set with shared settings.
 //! - [`average_curves`] — the mean of several curves on a common grid.
 //! - [`peak_in_range`] — the maximum of a curve within an x window.
 
@@ -16,7 +16,9 @@ use rayon::prelude::*;
 
 use crate::xasdata::group::XasGroup;
 use crate::xasdata::reader::ColumnFile;
-use crate::xasdata::reduce::{FtParams, autobk_group, normalize, xftf_group};
+use crate::xasdata::reduce::{
+    FtParams, XftrParams, autobk_group, normalize, xftf_group, xftr_group,
+};
 use crate::xasdata::xmu::{MuSpec, XmuError, build_mu};
 use crate::xasproc::{AutobkParams, PreEdgeParams};
 
@@ -76,28 +78,41 @@ pub fn make_xmu_batch(files: &[ColumnFile], spec: &MuSpec) -> Vec<Result<XasGrou
         .collect()
 }
 
-/// Run normalize → AUTOBK → forward-FT on every group that has a raw spectrum,
-/// with one shared set of parameters. Groups with an empty `mu` are skipped.
-/// Returns the number of groups reduced.
+/// The full reduction of one group: normalize → AUTOBK → forward FT → the
+/// R-windowed back FT, so every stage it shows comes from the same parameters.
+pub fn reduce_group(
+    group: &mut XasGroup,
+    pre: &PreEdgeParams,
+    bk: &AutobkParams,
+    ft: &FtParams,
+    xr: &XftrParams,
+    err_sigma: f64,
+) {
+    normalize(group, pre);
+    autobk_group(group, bk, err_sigma);
+    xftf_group(group, ft);
+    xftr_group(group, xr);
+}
+
+/// [`reduce_group`] every group that has a raw spectrum, with one shared set of
+/// parameters. Groups with an empty `mu` are skipped. Returns the number of
+/// groups reduced.
 pub fn reduce_all(
     groups: &mut [XasGroup],
     pre: &PreEdgeParams,
     bk: &AutobkParams,
     ft: &FtParams,
+    xr: &XftrParams,
     err_sigma: f64,
 ) -> usize {
     // Every group reduces independently (each call mutates only its own group and
-    // builds its own FFT planner — no shared state), so fan the slow
-    // normalize → AUTOBK → FT chain across cores. `count()` drives the `map`
-    // side effects and returns the number of groups actually reduced.
+    // builds its own FFT planner — no shared state), so fan the slow chain across
+    // cores. `count()` drives the `map` side effects and returns the number of
+    // groups actually reduced.
     groups
         .par_iter_mut()
         .filter(|g| !g.mu.is_empty())
-        .map(|g| {
-            normalize(g, pre);
-            autobk_group(g, bk, err_sigma);
-            xftf_group(g, ft);
-        })
+        .map(|g| reduce_group(g, pre, bk, ft, xr, err_sigma))
         .count()
 }
 
@@ -268,6 +283,7 @@ mod tests {
             &PreEdgeParams::default(),
             &AutobkParams::default(),
             &FtParams::default(),
+            &XftrParams::default(),
             0.0,
         );
         assert_eq!(n, 2);
@@ -276,6 +292,7 @@ mod tests {
             assert!(g.k.as_ref().is_some_and(|v| !v.is_empty()));
             assert!(g.chi.as_ref().is_some_and(|v| !v.is_empty()));
             assert!(g.r.as_ref().is_some_and(|v| !v.is_empty()));
+            assert!(g.chiq_re.as_ref().is_some_and(|v| !v.is_empty()));
         }
         assert!(groups[2].k.is_none());
     }
