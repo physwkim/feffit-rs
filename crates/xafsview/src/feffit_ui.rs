@@ -243,6 +243,19 @@ impl PathRow {
     }
 }
 
+/// `chi` resampled linearly from `k` onto the transform's grid `kstep·i`, up
+/// to the last data k (larch `xftf_prep`).
+fn on_transform_grid(trans: &Transform, k: &[f64], chi: &[f64]) -> (Vec<f64>, Vec<f64>) {
+    let kmax = k.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let n = ((1.01 + kmax / trans.kstep) as usize).min(trans.k_grid().len());
+    let grid = trans.k_grid()[..n].to_vec();
+    let resampled = grid
+        .iter()
+        .map(|&q| feffit::feffdat::interp_linear(q, k, chi))
+        .collect();
+    (grid, resampled)
+}
+
 /// A spec field is a constant when it parses as a number, else an expression.
 fn parse_spec(s: &str) -> Spec {
     let t = s.trim();
@@ -1367,10 +1380,13 @@ impl FeffitUi {
             return Err("Current group has no chi(k) — run AUTOBK first.".to_owned());
         }
         let rmax_out = self.ft.rmax + 2.0;
+        let transform = self.ft.to_transform();
+        // Every transform below reads χ as sampled on the transform's own grid.
+        let (grid_k, grid_chi) = on_transform_grid(&transform, data_k, data_chi);
 
         // Only FT: transform the data on its own — no paths, no model, no fit.
         if self.fit_mode == FitMode::OnlyFt {
-            let data = xafsft(&self.ft.to_transform(), data_chi, rmax_out);
+            let data = xafsft(&transform, &grid_chi, rmax_out);
             self.plot = Some(FeffitPlot {
                 data_k: data_k.to_vec(),
                 data_chi: data_chi.to_vec(),
@@ -1398,12 +1414,7 @@ impl FeffitUi {
             specs.push(row.to_pathspec());
         }
 
-        let dataset = DataSet::new(
-            data_k.to_vec(),
-            data_chi.to_vec(),
-            feff_paths,
-            self.ft.to_transform(),
-        );
+        let dataset = DataSet::new(grid_k, grid_chi, feff_paths, transform);
         let mut fds = vec![FitDataSet {
             dataset,
             specs,
@@ -2183,6 +2194,26 @@ mod tests {
         );
         let params = ui.fit_params().expect("no clash");
         assert_eq!(params.value("sig1"), Some(0.0047));
+    }
+
+    #[test]
+    fn only_ft_resamples_data_that_is_off_the_transform_grid() {
+        let chi_at = |k: f64| (2.0 * 2.5 * k).sin() * (-0.01 * k * k).exp();
+        let only_ft = |k0: f64| {
+            let k: Vec<f64> = (0..300).map(|i| k0 + 0.05 * i as f64).collect();
+            let chi: Vec<f64> = k.iter().map(|&k| chi_at(k)).collect();
+            let mut ui = FeffitUi::default();
+            ui.run(&k, &chi).expect("only FT");
+            ui.plot.unwrap().data.chir_re
+        };
+        let (on, off) = (only_ft(0.0), only_ft(0.05));
+        let peak = on.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        let worst = on
+            .iter()
+            .zip(&off)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f64::max);
+        assert!(worst < 1e-3 * peak, "χ(R) moved by {worst} (peak {peak})");
     }
 
     #[test]
