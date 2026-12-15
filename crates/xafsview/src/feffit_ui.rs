@@ -287,15 +287,10 @@ const STANDARD_VARS: [(&str, f64, &str); 5] = [
 fn parse_user_funcs(text: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for line in text.lines() {
-        let t = line.trim();
         // Only `%set` definitions; other `%`-lines are comments/directives.
-        if t.len() < 4 || !t[..4].eq_ignore_ascii_case("%set") {
+        let Some(rest) = set_directive_body(line.trim()) else {
             continue;
-        }
-        let rest = &t[4..];
-        if !rest.starts_with(char::is_whitespace) {
-            continue; // e.g. "%setx" is not a "%set" definition
-        }
+        };
         let Some((name, expr)) = rest.split_once('=') else {
             continue;
         };
@@ -306,6 +301,14 @@ fn parse_user_funcs(text: &str) -> Vec<(String, String)> {
         }
     }
     out
+}
+
+/// The text after a case-insensitive `%set` keyword followed by whitespace, or
+/// `None` for any other line (`%setx`, comments, non-ASCII text).
+fn set_directive_body(line: &str) -> Option<&str> {
+    let rest = line.get(4..)?;
+    (line.get(..4)?.eq_ignore_ascii_case("%set") && rest.starts_with(char::is_whitespace))
+        .then_some(rest)
 }
 
 /// One global/local variable from a `feffit.inp`: `guess`/`set NAME = VALUE`.
@@ -370,10 +373,7 @@ pub fn parse_feffit_inp(text: &str) -> FeffitInp {
             continue;
         }
         // `%set NAME = EXPR` is an active user-function directive.
-        if line.len() >= 4
-            && line[..4].eq_ignore_ascii_case("%set")
-            && line[4..].starts_with(char::is_whitespace)
-        {
+        if set_directive_body(line).is_some() {
             inp.user_funcs.push_str(line);
             inp.user_funcs.push('\n');
             continue;
@@ -2069,6 +2069,16 @@ mod tests {
             ],
             "only well-formed %set lines are taken; comments and %setx are skipped"
         );
+    }
+
+    #[test]
+    fn non_ascii_lines_parse_without_panicking() {
+        let text = "% 시료 주석\n한글 줄\n%set x = 1\n";
+        assert_eq!(
+            parse_user_funcs(text),
+            vec![("x".to_owned(), "1".to_owned())]
+        );
+        assert_eq!(parse_feffit_inp(text).user_funcs, "%set x = 1\n");
     }
 
     #[test]
