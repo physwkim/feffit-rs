@@ -833,9 +833,9 @@ pub struct FeffitUi {
     report_view: Option<ReportKind>,
     /// An ad-hoc `(title, body)` text pop-up — a loaded result file or the log.
     text_view: Option<(String, String)>,
-    /// Snapshot of the variable table taken before "Use fit as guess", so that
-    /// the adopt can be reverted with "Undo".
-    param_undo: Option<Vec<ParamRow>>,
+    /// The `(variable, previous value)` pairs the last "Use fit as guess"
+    /// overwrote, so "Undo" can put them back.
+    param_undo: Option<Vec<(String, f64)>>,
     result: Option<FeffitResult>,
     plot: Option<FeffitPlot>,
     /// When set, draw a draggable FT-window band on the graph so the current
@@ -1246,41 +1246,58 @@ impl FeffitUi {
         self.paths.push(row);
     }
 
-    /// Adopt the last fit's best-fit values as the new starting guesses for the
-    /// matching `vary` variables (the EXAFS iterate-the-fit workflow, and how
-    /// the path parameters — being expressions over these variables — pick up
-    /// the new guesses too). Snapshots the previous values first so
-    /// [`undo_guess`](Self::undo_guess) can revert. Returns how many variables
-    /// were updated.
+    /// Adopt the last fit's best-fit values as the new starting guesses of the
+    /// free variables, global or per-path (the EXAFS iterate-the-fit workflow).
+    /// Records the previous values so [`undo_guess`](Self::undo_guess) can
+    /// revert. Returns how many variables were updated.
     pub fn adopt_fit_as_guess(&mut self) -> usize {
         let best: Vec<(String, f64)> = match &self.result {
             Some(res) => res.best.iter().map(|b| (b.name.clone(), b.value)).collect(),
             None => return 0,
         };
-        let snapshot = self.params.clone();
-        let mut updated = 0;
-        for row in self.params.iter_mut().filter(|r| r.kind == ParamKind::Vary) {
-            if let Some((_, v)) = best.iter().find(|(n, _)| *n == row.name) {
-                row.value = *v;
-                updated += 1;
+        let mut previous = Vec::new();
+        for (name, v) in best {
+            if let Some(slot) = self.guess_value_mut(&name) {
+                previous.push((name, std::mem::replace(slot, v)));
             }
         }
+        let updated = previous.len();
         if updated > 0 {
-            self.param_undo = Some(snapshot);
+            self.param_undo = Some(previous);
         }
         updated
     }
 
-    /// Revert the most recent "Use fit as guess" snapshot. Returns `true` if a
-    /// snapshot was restored.
+    /// Revert the values the most recent "Use fit as guess" overwrote. Returns
+    /// `true` if there was one to revert.
     pub fn undo_guess(&mut self) -> bool {
-        match self.param_undo.take() {
-            Some(prev) => {
-                self.params = prev;
-                true
+        let Some(previous) = self.param_undo.take() else {
+            return false;
+        };
+        for (name, v) in previous {
+            if let Some(slot) = self.guess_value_mut(&name) {
+                *slot = v;
             }
-            None => false,
         }
+        true
+    }
+
+    /// The starting value of the free variable `name`: a `Vary` global row or
+    /// an enabled `Vary` per-path local, named as [`fit_params`](Self::fit_params)
+    /// names them.
+    fn guess_value_mut(&mut self, name: &str) -> Option<&mut f64> {
+        if let Some(row) = self
+            .params
+            .iter_mut()
+            .find(|r| r.kind == ParamKind::Vary && r.name == name)
+        {
+            return Some(&mut row.value);
+        }
+        self.paths.iter_mut().filter(|p| p.enabled).find_map(|p| {
+            let li = (0..PATH_LOCALS.len()).find(|&li| p.local_name(li) == name)?;
+            let loc = &mut p.locals[li];
+            (loc.registers() && loc.kind == ParamKind::Vary).then_some(&mut loc.value)
+        })
     }
 
     /// Add a path file the app picked from a dialog.
@@ -2625,6 +2642,31 @@ mod tests {
             "undo brings back the starting guesses"
         );
         assert!(!ui.undo_guess(), "no snapshot left after undo");
+    }
+
+    #[test]
+    fn adopt_fit_as_guess_covers_per_path_variables() {
+        let (k, chi) = cu_kchi();
+        let mut ui = feffit_ui_with_paths();
+        let start = ui.paths[0].locals[LOC_SIG].value;
+        ui.run(&k, &chi).expect("fit");
+        let best = ui
+            .result()
+            .unwrap()
+            .best
+            .iter()
+            .find(|b| b.name == "sig1")
+            .unwrap()
+            .value;
+        assert!(ui.adopt_fit_as_guess() > 0);
+        assert_eq!(ui.paths[0].locals[LOC_SIG].value, best);
+        ui.params.push(ParamRow::var("added_after", 1.0));
+        assert!(ui.undo_guess());
+        assert_eq!(ui.paths[0].locals[LOC_SIG].value, start);
+        assert!(
+            ui.params.iter().any(|r| r.name == "added_after"),
+            "undo keeps later rows"
+        );
     }
 
     #[test]
