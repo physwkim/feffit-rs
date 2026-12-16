@@ -357,6 +357,7 @@ pub struct InpVar {
 pub struct InpPath {
     pub number: usize,
     pub file: String,
+    pub degen: Option<String>,
     pub s02: Option<String>,
     pub e0: Option<String>,
     pub ei: Option<String>,
@@ -390,8 +391,8 @@ pub struct FeffitInp {
 /// non-blank character is `%` is disabled (commented out) — except the `%set`
 /// user-function directive — and a trailing `%`, `!` or `#` comment is
 /// stripped from active lines. Lines are classified by their first token: `set`/`guess`
-/// variables, `path`/`e0`/`delR`/`s02`/`sigma2`/`third`/`fourth`/`ei` path
-/// entries, `Nofit`, and the `kmin = … rmax = …` window-parameter pairs.
+/// variables, `path`/`degen`/`e0`/`delR`/`s02`/`sigma2`/`third`/`fourth`/`ei`
+/// path entries, `Nofit`, and the `kmin = … rmax = …` window-parameter pairs.
 pub fn parse_feffit_inp(text: &str) -> FeffitInp {
     use std::collections::BTreeMap;
 
@@ -442,12 +443,15 @@ pub fn parse_feffit_inp(text: &str) -> FeffitInp {
                     p.file = tok[2..].join(" ");
                 }
             }
-            "e0" | "delr" | "s02" | "sigma2" | "third" | "fourth" | "ei" if tok.len() >= 3 => {
+            "degen" | "e0" | "delr" | "s02" | "sigma2" | "third" | "fourth" | "ei"
+                if tok.len() >= 3 =>
+            {
                 if let Ok(n) = tok[1].parse::<usize>() {
                     let expr = tok[2..].join(" ");
                     let p = paths.entry(n).or_default();
                     p.number = n;
                     match key.as_str() {
+                        "degen" => p.degen = Some(expr),
                         "e0" => p.e0 = Some(expr),
                         "delr" => p.deltar = Some(expr),
                         "s02" => p.s02 = Some(expr),
@@ -1240,7 +1244,8 @@ impl FeffitUi {
 
     /// Add a path loaded for a `Load inp` import, applying the `.inp`'s
     /// per-parameter expression overrides over the default first-shell wiring
-    /// (`degen` stays as read from the `.dat` file). The `.inp` carries its own
+    /// (without a `degen` line, `degen` stays as read from the `.dat` file).
+    /// The `.inp` carries its own
     /// per-path variables (`e1`/`delr1`/`sig1`/…, brought into the global table
     /// by [`apply_inp`](Self::apply_inp)), so the shared expressions and the
     /// σ²/cumulant locals are kept verbatim as `Expr` references to them; the
@@ -1252,6 +1257,9 @@ impl FeffitUi {
         // one of the `.inp`'s own variables.
         let or =
             |v: &Option<String>, default: &str| v.clone().unwrap_or_else(|| default.to_owned());
+        if let Some(degen) = &inp.degen {
+            row.degen = degen.clone();
+        }
         row.e0 = or(&inp.e0, "0");
         row.ei = or(&inp.ei, "0");
         row.deltar = or(&inp.deltar, "0");
@@ -2266,6 +2274,20 @@ mod tests {
         ui.params.push(ParamRow::var("sig1", 0.0047));
         let err = ui.fit_params().expect_err("duplicate sig1 must be refused");
         assert!(err.contains("sig1"), "{err}");
+    }
+
+    #[test]
+    fn an_imported_degen_line_replaces_the_files_degeneracy() {
+        let inp =
+            parse_feffit_inp("set n1 = 4\npath 1 feff0001.dat\ndegen 1 n1\npath 2 feff0002.dat\n");
+        let mut ui = FeffitUi::default();
+        ui.apply_inp(&inp).expect("a feffit.inp");
+        for (ip, file) in inp.paths.iter().zip([FEFF0001, FEFF0002]) {
+            ui.add_inp_path(ip.file.clone(), FeffPath::new(FeffDatFile::parse(file)), ip);
+        }
+        assert!(matches!(ui.paths[0].to_pathspec().degen, Spec::Expr(ref s) if s == "n1"));
+        let file_degen = FeffDatFile::parse(FEFF0002).degen;
+        assert!(matches!(ui.paths[1].to_pathspec().degen, Spec::Const(d) if d == file_degen));
     }
 
     #[test]
