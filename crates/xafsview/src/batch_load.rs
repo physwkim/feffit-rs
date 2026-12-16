@@ -55,9 +55,9 @@ impl BatchLoadWindow {
         self.refresh_available();
     }
 
-    /// List the raw scan files in `dir` (hiding the `.xmu` / `.chi` / `.dat` /
-    /// `.fit` / `.bkg` outputs we write back into the data folder, plus
-    /// dotfiles), excluding the ones already staged. Sorted by name.
+    /// List the raw scan files in `dir` (hiding the files this app writes, see
+    /// [`is_output_file`], plus dotfiles), excluding the ones already staged.
+    /// Sorted by name.
     fn refresh_available(&mut self) {
         self.avail_anchor = None;
         self.sel_anchor = None;
@@ -68,19 +68,24 @@ impl BatchLoadWindow {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             return;
         };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_file() {
+        let files: Vec<(PathBuf, String)> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_file())
+            .map(|path| {
+                let name = file_name_of(&path);
+                (path, name)
+            })
+            .collect();
+        let names: HashSet<&str> = files.iter().map(|(_, n)| n.as_str()).collect();
+        for (path, name) in &files {
+            if name.starts_with('.') || is_output_file(name, |n| names.contains(n)) {
                 continue;
             }
-            let name = file_name_of(&path);
-            if name.starts_with('.') || is_output_file(&name) {
+            if self.staged.contains(path) {
                 continue;
             }
-            if self.staged.contains(&path) {
-                continue;
-            }
-            self.available.push(path);
+            self.available.push(path.clone());
         }
         self.available.sort();
     }
@@ -261,13 +266,34 @@ impl BatchLoadWindow {
     }
 }
 
-/// True for the `.xmu` / `.chi` / `.dat` / `.fit` / `.bkg` files this app writes
-/// back into the data folder, so the picker lists only raw scan files.
-fn is_output_file(name: &str) -> bool {
+/// True for the files this app writes into a folder, so the picker lists the
+/// raw scans, a beamline's `.dat` scans among them: any `.xmu`, `.chi`, `.fit`
+/// or `.bkg`; Feffit's `<stem>k.dat`, `<stem>r.dat` and `<stem>q.dat`, which
+/// are always written together, so only when `in_folder` has all three; FEFF's
+/// `feffNNNN.dat`; and Plot Data's default `plotdata.dat`.
+fn is_output_file(name: &str, in_folder: impl Fn(&str) -> bool) -> bool {
     let lower = name.to_ascii_lowercase();
-    [".xmu", ".chi", ".dat", ".fit", ".bkg"]
+    if [".xmu", ".chi", ".fit", ".bkg"]
         .iter()
         .any(|ext| lower.ends_with(ext))
+        || lower == "plotdata.dat"
+    {
+        return true;
+    }
+    let Some(base) = name.strip_suffix(".dat") else {
+        return false;
+    };
+    if base
+        .strip_prefix("feff")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return true;
+    }
+    base.strip_suffix(['k', 'r', 'q']).is_some_and(|stem| {
+        ["k", "r", "q"]
+            .iter()
+            .all(|space| in_folder(&format!("{stem}{space}.dat")))
+    })
 }
 
 #[cfg(test)]
@@ -276,15 +302,22 @@ mod tests {
 
     #[test]
     fn is_output_file_hides_our_outputs_keeps_raw_scans() {
+        let folder = ["gk.dat", "gr.dat", "gq.dat", "hk.dat", "Fe_powder.dat"];
+        let output = |name: &str| is_output_file(name, |n| folder.contains(&n));
         // Our written outputs are hidden.
-        assert!(is_output_file("sample.xmu"));
-        assert!(is_output_file("samplek.chi"));
-        assert!(is_output_file("RDF.dat"));
-        assert!(is_output_file("fit.FIT"));
-        assert!(is_output_file("samplee.bkg"));
-        // Raw scan files (numeric extensions) are kept.
-        assert!(!is_output_file("PGT_Mn_S2_NCM50_W_Insitu_000"));
-        assert!(!is_output_file("scan.001"));
-        assert!(!is_output_file("data.txt"));
+        assert!(output("sample.xmu"));
+        assert!(output("samplek.chi"));
+        assert!(output("fit.FIT"));
+        assert!(output("samplee.bkg"));
+        assert!(output("gr.dat"), "a Feffit k/r/q set");
+        assert!(output("feff0001.dat"));
+        assert!(output("plotdata.dat"));
+        // Raw scan files are kept, .dat scans included.
+        assert!(!output("PGT_Mn_S2_NCM50_W_Insitu_000"));
+        assert!(!output("scan.001"));
+        assert!(!output("data.txt"));
+        assert!(!output("Fe_powder.dat"), "ends in r.dat, no k/q siblings");
+        assert!(!output("hk.dat"), "no r/q siblings");
+        assert!(!output("feff.dat"));
     }
 }
