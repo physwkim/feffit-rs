@@ -132,10 +132,20 @@ Autobk 탭의 **Edit μ(E)** 버튼(또는 Tools 메뉴)으로 엽니다.
 - **Add loaded groups**: 지금 메모리에 있는 group을 전부 추가합니다.
 - **Display**: k-weight, Stacking, Same height(높이 맞춤), 평균, 5점 스무딩,
   배경색.
+- **2D / 3D lines / 3D surface**(Display 맨 위): `3D lines`는 불러온 파일과
+  group을 곡선마다 한 줄씩 깊이 방향(curve 번호)으로 늘어놓고, `3D surface`는
+  곡선들의 x 범위가 겹치는 구간을 하나의 면으로 이어 그립니다. 면은 높이(y)에
+  따라 색이 바뀌고, 곡선이 두 개 이상이며 x 범위가 겹쳐야 그려집니다. 곡선
+  이름과 색은 그림 아래에 나옵니다. k-weight, Same height, 스무딩은 3D에도
+  적용되지만 Stacking, 평균, Feffit에서 보낸 fit은 2D에서만 그려집니다.
 - **Multiple peak catching**: 지정 구간에서 곡선마다 최대(Max)·최소(Min) 위치
   또는 지정한 y값을 지나는 x(x at y)를 표로 뽑습니다.
 - **Save in single file…**: 그려진 곡선을 한 파일(Origin에서 바로 읽는 형식)로
   저장합니다.
+
+3D 화면은 마우스로 끌면 회전, Ctrl을 누르고 끌면 이동, 휠로 확대·축소합니다.
+**Reset view**는 처음 시점으로 돌아가고, **View** 메뉴는 Front / Back / Top /
+Bottom / Right / Left / Side 방향으로 바로 돌립니다.
 
 ## 8. EXAFS 피팅 (Feffit 탭)
 
@@ -156,6 +166,13 @@ Autobk 탭의 **Edit μ(E)** 버튼(또는 Tools 메뉴)으로 엽니다.
    `Only FT`(데이터만 변환).
 5. **Run**. 그래프에 data와 fit이 겹쳐 그려지고, 상태 표시줄에 χ²ᵣ, R-factor,
    독립 변수 수가 나옵니다. 결과 파일은 Feffit 폴더에 저장됩니다.
+
+**변수 범위**: **Global variables**와 **Per-path parameters**에서 `guess`인 값
+옆에는 칸이 두 개 더 있습니다. 앞 칸이 최솟값(min), 뒤 칸이 최댓값(max)이고,
+피팅은 이 범위 안에서만 값을 찾습니다. 칸을 비우면 그쪽 범위가 없다는 뜻으로
+`-∞` / `∞`가 표시됩니다. 예를 들어 σ²가 음수로 가지 않게 하려면 min에 0을
+넣습니다. 시작값이 범위 밖이면 가까운 끝값에서 시작하고, min이 max보다 크면 두
+값을 바꿔 씁니다. min과 max가 같으면 피팅할 여지가 없어 Run이 오류로 멈춥니다.
 
 전체 보고서는 **Fit report** 탭에 있습니다. 통계, 변수 값 ± 오차, 경로별
 파라미터 순서입니다.
@@ -225,13 +242,17 @@ FWHM 공유, 최대 개수는 peaks max). 피크 위치·FWHM·면적과 오차�
 | Powder weight | 목표 흡광도에 필요한 분말 시료 무게 |
 | XANES tools | 피크·골·반높이 커서, arctangent 단계 빼기 |
 | MBACK / NEXAFS normalization | 원자 산란 인자 표에 맞춘 정규화 |
-| Wavelet transform | χ(k)의 \|W(k,R)\| 웨이블릿 맵 |
+| Wavelet transform | χ(k)의 \|W(k,R)\| 웨이블릿 맵 (2D 또는 3D) |
 | k ↔ E conversion | k와 에너지 환산 |
 | LCF | 표준 스펙트럼의 선형 결합 피팅 |
 | PCA | 주성분 분석 |
 | Extract XAS measured time | 시간 분해 파일들의 측정 시각 표 |
 | In-situ map | 10장의 맵 창 |
 | Plot Sites | feff.inp 클러스터 3D 보기 |
+
+**Wavelet transform** 창에서 **Compute**를 누르면 결과 위에 **2D map** /
+**3D surface** 단추가 생깁니다. 3D surface는 k, R을 바닥에, |W|를 높이와 색으로
+그리며, 마우스 조작은 Plot Data의 3D와 같습니다.
 
 **Periodic table** 메뉴는 원소를 누르면 질량, 밀도, 흡수단, 형광선 에너지를 보여
 줍니다.
