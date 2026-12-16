@@ -213,6 +213,13 @@ fn xftf_group_skips_an_empty_k_grid_and_runs_on_nan_k() {
 }
 
 #[test]
+fn find_energy_step_below_100_points_is_nan_as_in_larch() {
+    let e: Vec<f64> = (0..100).map(|i| 8900.0 + i as f64).collect();
+    assert!(find_energy_step(&e[..99]).is_nan());
+    assert_eq!(find_energy_step(&e), 1.0);
+}
+
+#[test]
 fn find_energy_step_of_descending_energies_is_nan() {
     let e: Vec<f64> = (0..300).rev().map(|i| 8900.0 + i as f64).collect();
     assert!(find_energy_step(&e).is_nan());

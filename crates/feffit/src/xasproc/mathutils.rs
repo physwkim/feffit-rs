@@ -167,10 +167,9 @@ pub fn find_energy_step(energy: &[f64], frac_ignore: f64, nave: usize) -> f64 {
         .filter(|&i| order[i + 1] as i64 - order[i] as i64 == 1)
         .collect();
     let evals: Vec<f64> = e_ordered.iter().map(|&i| energy[i]).collect();
-    // evals[nskip : len-nskip]
-    let lo = nskip.min(evals.len());
-    let hi = evals.len().saturating_sub(nskip).max(lo);
-    let trimmed = &evals[lo..hi];
+    // larch's `[nskip:-nskip]`: below 100 points `nskip` is 0, and `[0:-0]` takes
+    // nothing, so the step is NaN there.
+    let trimmed = &evals[py_slice(evals.len(), nskip as i64, -(nskip as i64))];
     let mut ediff: Vec<f64> = (1..trimmed.len())
         .map(|i| trimmed[i] - trimmed[i - 1])
         .collect();
