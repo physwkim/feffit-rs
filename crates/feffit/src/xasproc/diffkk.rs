@@ -130,9 +130,11 @@ pub fn diffkk(
 ) -> Result<DiffKK, ReduceError> {
     let energy = remove_dups(energy_in, TINY_ENERGY);
     let n = energy.len();
-    assert_eq!(mu_in.len(), n, "energy and mu length mismatch");
-    assert_eq!(f1.len(), n, "energy and f1 length mismatch");
-    assert_eq!(f2.len(), n, "energy and f2 length mismatch");
+    for len in [mu_in.len(), f1.len(), f2.len()] {
+        if len != n {
+            return Err(ReduceError::LengthMismatch { x: n, y: len });
+        }
+    }
 
     let matched = mback(&energy, mu_in, f2, Some(f1), mb)?;
     let fpp = matched.fpp;

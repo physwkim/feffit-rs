@@ -329,3 +329,34 @@ fn mback_norm_refuses_a_nan_residual_as_lmfit_does() {
         Some(ReduceError::NonFinite)
     );
 }
+
+#[test]
+fn mismatched_array_lengths_are_refused_not_asserted() {
+    let (e, mu) = edge(200, 1.0);
+    let f: Vec<f64> = e.iter().map(|&x| 1.0e4 / x).collect();
+    let short = &mu[..199];
+    let mismatch = Some(ReduceError::LengthMismatch { x: 200, y: 199 });
+    assert_eq!(autobk(&e, short, &AutobkParams::default()).err(), mismatch);
+    assert_eq!(
+        mback_norm(&e, &mu, &f[..199], &MbackNormParams::defaults()).err(),
+        mismatch
+    );
+    assert_eq!(
+        diffkk(&e, &mu, &f[..199], &f, &Default::default()).err(),
+        mismatch
+    );
+
+    let with_std = |k: Vec<f64>, chi: Vec<f64>| AutobkParams {
+        k_std: Some(k),
+        chi_std: Some(chi),
+        ..AutobkParams::default()
+    };
+    assert_eq!(
+        autobk(&e, &mu, &with_std(vec![1.0, 2.0], vec![0.0])).err(),
+        Some(ReduceError::LengthMismatch { x: 2, y: 1 })
+    );
+    assert_eq!(
+        autobk(&e, &mu, &with_std(Vec::new(), Vec::new())).err(),
+        Some(too_few(Region::Spectrum, 1, 0))
+    );
+}

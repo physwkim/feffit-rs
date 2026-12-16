@@ -353,11 +353,12 @@ fn resid(
 /// to `kmax` (the spline needs them), and where [`pre_edge`] fails when it has
 /// to supply `ek0` or `edge_step`.
 pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Autobk, ReduceError> {
-    assert_eq!(
-        energy_in.len(),
-        mu_in.len(),
-        "energy and mu length mismatch"
-    );
+    if energy_in.len() != mu_in.len() {
+        return Err(ReduceError::LengthMismatch {
+            x: energy_in.len(),
+            y: mu_in.len(),
+        });
+    }
     let energy = remove_dups(energy_in, TINY_ENERGY);
     let mu = mu_in.to_vec();
     let n = energy.len();
@@ -430,7 +431,20 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
     // Only `resid` consumes this; the reported chi stays the true (mu-bkg)/edge_step.
     let chi_std: Option<Vec<f64>> = match (&p.k_std, &p.chi_std) {
         (Some(ks), Some(cs)) => {
-            assert_eq!(ks.len(), cs.len(), "k_std and chi_std length mismatch");
+            if ks.len() != cs.len() {
+                return Err(ReduceError::LengthMismatch {
+                    x: ks.len(),
+                    y: cs.len(),
+                });
+            }
+            // np.interp refuses an empty standard
+            if ks.is_empty() {
+                return Err(ReduceError::TooFewPoints {
+                    region: Region::Spectrum,
+                    need: 1,
+                    got: 0,
+                });
+            }
             Some(interp_linear(&kout, ks, cs))
         }
         _ => None,
