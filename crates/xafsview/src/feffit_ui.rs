@@ -1146,7 +1146,13 @@ impl FeffitUi {
     /// A `set` expression becomes a constraint row; a `guess` expression is
     /// evaluated once for its starting value. Returns the names of `guess`
     /// variables whose expression could not be evaluated (they start at 0).
-    pub fn apply_inp(&mut self, inp: &FeffitInp) -> Vec<String> {
+    ///
+    /// An input with no variables and no paths is refused, changing nothing: it
+    /// is not a `feffit.inp` (FEFF's `feff.inp` shares the extension).
+    pub fn apply_inp(&mut self, inp: &FeffitInp) -> Result<Vec<String>, String> {
+        if inp.vars.is_empty() && inp.paths.is_empty() {
+            return Err("it has no variables and no paths, so it is not a feffit.inp".to_owned());
+        }
         if let Some(v) = inp.kmin {
             self.ft.kmin = v;
         }
@@ -1217,7 +1223,7 @@ impl FeffitUi {
         self.paths.clear();
         self.selected_path = 0;
         self.clear_outcome();
-        unresolved
+        Ok(unresolved)
     }
 
     /// Forget the last run's result and plot.
@@ -2162,7 +2168,7 @@ mod tests {
             "set a = 0.5\nset drcorr = 0.01 * reff\nguess b = 2 * a\nguess c = nowhere\n",
         );
         let mut ui = FeffitUi::default();
-        let unresolved = ui.apply_inp(&inp);
+        let unresolved = ui.apply_inp(&inp).expect("a feffit.inp");
         let row = |n: &str| ui.params.iter().find(|p| p.name == n).expect(n).clone();
         assert!(matches!(row("a").kind, ParamKind::Fixed) && row("a").value == 0.5);
         assert!(matches!(row("drcorr").kind, ParamKind::Expr));
@@ -2173,10 +2179,21 @@ mod tests {
     }
 
     #[test]
+    fn a_feff_inp_is_refused_and_the_setup_kept() {
+        let mut ui = feffit_ui_with_paths();
+        let (params, paths) = (ui.params.len(), ui.paths.len());
+        let feff = parse_feffit_inp(include_str!("../../feffit/tests/data/feff.inp"));
+        assert!(ui.apply_inp(&feff).is_err());
+        assert_eq!((ui.params.len(), ui.paths.len()), (params, paths));
+    }
+
+    #[test]
     fn an_imported_set_reading_reff_takes_each_paths_reff() {
         let (k, chi) = cu_kchi();
         let mut imported = FeffitUi::default();
-        imported.apply_inp(&parse_feffit_inp("set drcorr = 0.01 * reff\n"));
+        imported
+            .apply_inp(&parse_feffit_inp("set drcorr = 0.01 * reff\n"))
+            .expect("a feffit.inp");
         let mut ui = feffit_ui_with_paths();
         ui.params.extend(imported.params);
         for row in &mut ui.paths {
@@ -2240,7 +2257,7 @@ mod tests {
     fn imported_path_without_sigma2_keeps_the_inp_variable() {
         let inp = parse_feffit_inp("guess sig1 = 0.0047\npath 1 feff0001.dat\n");
         let mut ui = FeffitUi::default();
-        ui.apply_inp(&inp);
+        ui.apply_inp(&inp).expect("a feffit.inp");
         ui.add_inp_path(
             "feff0001.dat".into(),
             FeffPath::new(FeffDatFile::parse(FEFF0001)),
@@ -2681,7 +2698,7 @@ mod tests {
     fn apply_inp_replaces_windows_mode_and_variables() {
         let inp = parse_feffit_inp(INP_SAMPLE);
         let mut ui = FeffitUi::default();
-        ui.apply_inp(&inp);
+        ui.apply_inp(&inp).expect("a feffit.inp");
 
         assert_eq!(ui.fit_mode, FitMode::Fit, "Nofit=false → Fit mode");
         assert_eq!(ui.ft.kmin, 3.0);
@@ -2709,7 +2726,7 @@ mod tests {
         // rather than substitute the default amp·N / per-path locals.
         let inp = parse_feffit_inp(INP_SAMPLE);
         let mut ui = FeffitUi::default();
-        ui.apply_inp(&inp);
+        ui.apply_inp(&inp).expect("a feffit.inp");
         ui.add_inp_path(
             "feff0001.dat".into(),
             FeffPath::new(FeffDatFile::parse(FEFF0001)),
@@ -2734,7 +2751,7 @@ mod tests {
              path 1 feff0001.dat\nsigma2 1 sig1\n",
         );
         let mut ui = FeffitUi::default();
-        ui.apply_inp(&inp);
+        ui.apply_inp(&inp).expect("a feffit.inp");
         ui.add_inp_path(
             "feff0001.dat".into(),
             FeffPath::new(FeffDatFile::parse(FEFF0001)),

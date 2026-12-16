@@ -2011,7 +2011,13 @@ impl XafsViewApp {
             .parent()
             .map(std::path::Path::to_path_buf)
             .unwrap_or_default();
-        let unresolved = self.feffit.apply_inp(&inp);
+        let unresolved = match self.feffit.apply_inp(&inp) {
+            Ok(unresolved) => unresolved,
+            Err(e) => {
+                self.status = format!("Did not load {}: {e}.", path.display());
+                return;
+            }
+        };
 
         let mut loaded = 0usize;
         let mut missing = 0usize;
@@ -2062,6 +2068,7 @@ impl XafsViewApp {
                 unresolved.join(", ")
             ));
         }
+        self.replot_graph();
     }
 
     /// The compact current-group selector in the Autobk sidebar: a combo to
