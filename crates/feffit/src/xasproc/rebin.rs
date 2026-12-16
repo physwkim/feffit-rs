@@ -12,6 +12,7 @@
 //! `solve_banded`; for these well-conditioned interpolation systems the two
 //! agree to round-off (~1e-16 on the Cu foil), see `cubic_spline_at`.
 
+use crate::xasproc::error::{ReduceError, Region};
 use crate::xasproc::mathutils::{etok, index_of, ktoe, remove_dups, remove_nans2};
 
 const TINY_ENERGY: f64 = 0.00050;
@@ -230,11 +231,23 @@ fn std_pop(s: &[f64]) -> f64 {
 }
 
 /// `larch.xafs.rebin_xafs.rebin_xafs`: rebin `mu(E)` onto a standard 3-region
-/// (pre-edge / XANES / EXAFS) grid relative to `e0`.
-pub fn rebin_xafs(energy: &[f64], mu: &[f64], p: &RebinParams) -> Rebinned {
-    assert_eq!(energy.len(), mu.len(), "energy and mu length mismatch");
+/// (pre-edge / XANES / EXAFS) grid relative to `e0`. Fails, as larch does, on an
+/// empty spectrum; a single point rebins to an empty grid, as in larch.
+pub fn rebin_xafs(energy: &[f64], mu: &[f64], p: &RebinParams) -> Result<Rebinned, ReduceError> {
+    if energy.len() != mu.len() {
+        return Err(ReduceError::LengthMismatch {
+            x: energy.len(),
+            y: mu.len(),
+        });
+    }
     let n = energy.len();
-    assert!(n > 1, "need at least 2 data points");
+    if n == 0 {
+        return Err(ReduceError::TooFewPoints {
+            region: Region::Spectrum,
+            need: 1,
+            got: 0,
+        });
+    }
     let e0 = p.e0;
 
     let emin = energy.iter().cloned().fold(f64::INFINITY, f64::min) - e0;
@@ -356,10 +369,10 @@ pub fn rebin_xafs(energy: &[f64], mu: &[f64], p: &RebinParams) -> Rebinned {
         j0 = j1;
     }
 
-    Rebinned {
+    Ok(Rebinned {
         energy: en,
         mu: mu_out,
         delta_mu: err_out,
         e0,
-    }
+    })
 }

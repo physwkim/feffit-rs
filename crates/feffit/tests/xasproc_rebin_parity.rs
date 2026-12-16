@@ -85,7 +85,7 @@ fn rebin_matches_larch() {
     ] {
         let mut p = RebinParams::new(e0);
         p.method = method;
-        let rb = rebin_xafs(&energy, &mu, &p);
+        let rb = rebin_xafs(&energy, &mu, &p).expect("rebin");
         let want = &r.rows[method_name];
 
         assert_eq!(

@@ -4,8 +4,9 @@
 use feffit::xafsft::{Window, ftwindow};
 use feffit::xasdata::{FtParams, XasGroup, XftrParams, reduce_group, xftf_group, xftr_group};
 use feffit::xasproc::{
-    AutobkParams, MbackNormParams, PreEdgeParams, ReduceError, Region, autobk, autobk_delta_chi,
-    diffkk, find_e0, find_energy_step, mback_norm, pca_fit, pca_train, pre_edge,
+    AutobkParams, MbackNormParams, PreEdgeParams, RebinParams, ReduceError, Region, autobk,
+    autobk_delta_chi, diffkk, find_e0, find_energy_step, mback_norm, pca_fit, pca_train, pre_edge,
+    rebin_xafs,
 };
 use rayon::prelude::*;
 
@@ -258,4 +259,17 @@ fn pca_refuses_what_larch_cannot_train_on() {
         Some(ReduceError::TooFewComponents { need: 1, got: 0 })
     );
     assert!(pca_fit(&a, &model, 2, true).is_ok());
+}
+
+#[test]
+fn rebin_takes_one_point_as_larch_does_and_refuses_none() {
+    let p = RebinParams::new(8980.0);
+    assert_eq!(
+        rebin_xafs(&[], &[], &p).err(),
+        Some(too_few(Region::Spectrum, 1, 0))
+    );
+    let one = rebin_xafs(&[8980.0], &[1.0], &p).expect("one point");
+    assert!(one.energy.is_empty() && one.mu.is_empty());
+    let two = rebin_xafs(&[8900.0, 9000.0], &[0.0, 1.0], &p).expect("two points");
+    assert_eq!(two.energy.len(), 159);
 }
