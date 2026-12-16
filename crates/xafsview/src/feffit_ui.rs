@@ -47,6 +47,20 @@ enum ParamKind {
     Expr,
 }
 
+/// The range a free variable is held to; an infinite side has no bound.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Bounds {
+    min: f64,
+    max: f64,
+}
+
+impl Bounds {
+    const NONE: Self = Self {
+        min: f64::NEG_INFINITY,
+        max: f64::INFINITY,
+    };
+}
+
 /// One global fit variable / constraint row.
 #[derive(Clone)]
 struct ParamRow {
@@ -54,6 +68,7 @@ struct ParamRow {
     kind: ParamKind,
     value: f64,
     expr: String,
+    bounds: Bounds,
 }
 
 impl ParamRow {
@@ -63,6 +78,7 @@ impl ParamRow {
             kind: ParamKind::Vary,
             value,
             expr: String::new(),
+            bounds: Bounds::NONE,
         }
     }
 }
@@ -100,6 +116,7 @@ struct PathLocal {
     value: f64,
     expr: String,
     enabled: bool,
+    bounds: Bounds,
 }
 
 impl PathLocal {
@@ -109,23 +126,20 @@ impl PathLocal {
             value,
             expr: String::new(),
             enabled: true,
+            bounds: Bounds::NONE,
         }
     }
     fn set(value: f64) -> Self {
         Self {
             kind: ParamKind::Fixed,
-            value,
-            expr: String::new(),
-            enabled: true,
+            ..Self::guess(value)
         }
     }
     /// A parameter present in the block but unchecked (off): a fixed constant.
     fn off(value: f64) -> Self {
         Self {
-            kind: ParamKind::Vary,
-            value,
-            expr: String::new(),
             enabled: false,
+            ..Self::guess(value)
         }
     }
 
@@ -1235,6 +1249,7 @@ impl FeffitUi {
                     kind,
                     value,
                     expr,
+                    bounds: Bounds::NONE,
                 }
             })
             .collect();
@@ -1282,9 +1297,8 @@ impl FeffitUi {
             row.locals[li] = match ov {
                 Some(v) => PathLocal {
                     kind: ParamKind::Expr,
-                    value: 0.0,
                     expr: v.clone(),
-                    enabled: true,
+                    ..PathLocal::guess(0.0)
                 },
                 None => PathLocal::off(0.0),
             };
@@ -1370,7 +1384,9 @@ impl FeffitUi {
         for row in &self.params {
             claim(&row.name, "a global variable".to_owned())?;
             match row.kind {
-                ParamKind::Vary => params.add_var(&row.name, row.value),
+                ParamKind::Vary => params
+                    .add_var_bounded(&row.name, row.value, row.bounds.min, row.bounds.max)
+                    .map_err(|e| e.to_string())?,
                 ParamKind::Fixed => params.add_fixed(&row.name, row.value),
                 ParamKind::Expr => params.add_expr(&row.name, row.expr.trim()),
             }
@@ -1392,7 +1408,9 @@ impl FeffitUi {
                 let name = row.local_name(li);
                 claim(&name, format!("path {}'s per-path parameter", row.number))?;
                 match loc.kind {
-                    ParamKind::Vary => params.add_var(&name, loc.value),
+                    ParamKind::Vary => params
+                        .add_var_bounded(&name, loc.value, loc.bounds.min, loc.bounds.max)
+                        .map_err(|e| e.to_string())?,
                     _ => params.add_fixed(&name, loc.value),
                 }
             }
@@ -1674,9 +1692,9 @@ impl FeffitUi {
                             ui.checkbox(&mut loc.enabled, "")
                                 .on_hover_text("use this parameter in the fit");
                             ui.add_enabled_ui(loc.enabled, |ui| {
-                                let name = ui
+                                let label = ui
                                     .add(
-                                        egui::Label::new(egui::RichText::new(name).monospace())
+                                        egui::Label::new(egui::RichText::new(&name).monospace())
                                             .selectable(false),
                                     )
                                     .on_hover_text(hint);
@@ -1693,19 +1711,22 @@ impl FeffitUi {
                                         ui.selectable_value(&mut loc.kind, ParamKind::Expr, "expr");
                                     })
                                     .response
-                                    .labelled_by(name.id);
+                                    .labelled_by(label.id);
                                 match loc.kind {
                                     ParamKind::Expr => {
                                         ui.add(
                                             egui::TextEdit::singleline(&mut loc.expr)
                                                 .desired_width(110.0),
                                         )
-                                        .labelled_by(name.id);
+                                        .labelled_by(label.id);
                                     }
                                     _ => {
                                         ui.add(egui::DragValue::new(&mut loc.value).speed(0.001))
-                                            .labelled_by(name.id);
+                                            .labelled_by(label.id);
                                     }
+                                }
+                                if loc.kind == ParamKind::Vary {
+                                    bounds_ui(ui, &mut loc.bounds, &name, 0.001);
                                 }
                             });
                         });
@@ -1831,6 +1852,9 @@ impl FeffitUi {
                             ui.add(egui::TextEdit::singleline(&mut row.expr).desired_width(120.0))
                                 .on_hover_text(format!("{} expression", row.name));
                         }
+                    }
+                    if row.kind == ParamKind::Vary {
+                        bounds_ui(ui, &mut row.bounds, &row.name, 0.01);
                     }
                     if crate::widgets::delete_box(ui).clicked() {
                         remove_param = Some(i);
@@ -2072,6 +2096,30 @@ fn stat_row(ui: &mut egui::Ui, label: &str, value: f64) {
     ui.label(label);
     ui.monospace(format!("{value:.5}"));
     ui.end_row();
+}
+
+/// The min and max fields of the free variable `name`. A cleared field, shown
+/// as ∞, is no bound on that side.
+fn bounds_ui(ui: &mut egui::Ui, bounds: &mut Bounds, name: &str, speed: f64) {
+    for (value, side, none) in [
+        (&mut bounds.min, "min", f64::NEG_INFINITY),
+        (&mut bounds.max, "max", f64::INFINITY),
+    ] {
+        ui.add(
+            egui::DragValue::new(value)
+                .speed(speed)
+                .custom_formatter(|v, decimals| match v {
+                    f64::INFINITY => "∞".to_owned(),
+                    f64::NEG_INFINITY => "-∞".to_owned(),
+                    _ => egui::emath::format_with_decimals_in_range(v, decimals),
+                })
+                .custom_parser(move |text| match text.trim() {
+                    "" => Some(none),
+                    t => t.replace('∞', "inf").parse().ok(),
+                }),
+        )
+        .on_hover_text(format!("{name} {side}; clear it for no bound"));
+    }
 }
 
 /// Combo box for choosing an FT window. Bare (no inline label) so it can sit in
@@ -2421,9 +2469,8 @@ mod tests {
         // An expression local references existing variables, so also registers none.
         row.locals[LOC_SIG] = PathLocal {
             kind: ParamKind::Expr,
-            value: 0.0,
             expr: "sigm_mcm".into(),
-            enabled: true,
+            ..PathLocal::guess(0.0)
         };
         assert!(matches!(row.to_pathspec().sigma2, Spec::Expr(ref s) if s == "sigm_mcm"));
         assert!(!row.locals[LOC_SIG].registers());
@@ -2519,6 +2566,44 @@ mod tests {
         assert_eq!(plot.model.r.len(), plot.model.chir_mag.len());
         assert_eq!(plot.data_k.len(), plot.model_chi.len());
         assert!(plot.has_model, "Fit mode carries a model");
+    }
+
+    #[test]
+    fn bounds_hold_global_and_per_path_variables() {
+        let (k, chi) = cu_kchi();
+        let mut ui = feffit_ui_with_paths();
+        let best = |ui: &FeffitUi, name: &str| {
+            let res = ui.result.as_ref().expect("a fit ran");
+            res.best.iter().find(|b| b.name == name).unwrap().value
+        };
+        ui.run(&k, &chi).expect("free fit");
+        let (amp_max, sig1_min) = (best(&ui, "amp") - 0.1, best(&ui, "sig1") + 0.002);
+        ui.params
+            .iter_mut()
+            .find(|r| r.name == "amp")
+            .unwrap()
+            .bounds
+            .max = amp_max;
+        let path1 = ui.paths.iter_mut().find(|p| p.number == 1).unwrap();
+        assert_eq!(path1.local_name(LOC_SIG), "sig1");
+        path1.locals[LOC_SIG].bounds.min = sig1_min;
+        ui.run(&k, &chi).expect("bounded fit");
+        let (amp, sig1) = (best(&ui, "amp"), best(&ui, "sig1"));
+        assert!(
+            amp <= amp_max && amp > amp_max - 0.01,
+            "amp {amp}, max {amp_max}"
+        );
+        assert!(
+            sig1 >= sig1_min && sig1 < sig1_min + 1e-4,
+            "sig1 {sig1}, min {sig1_min}"
+        );
+
+        let row = ui.params.iter_mut().find(|r| r.name == "amp").unwrap();
+        row.bounds = Bounds { min: 0.5, max: 0.5 };
+        let err = ui
+            .fit_params()
+            .expect_err("min == max leaves nothing to fit");
+        assert!(err.contains("'amp'"), "{err}");
     }
 
     #[test]

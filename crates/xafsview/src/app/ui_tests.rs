@@ -1,6 +1,6 @@
 use super::*;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 
 const CU_XMU: &str = include_str!("../../../feffit/tests/data/cu.xmu");
 const SHORT: &str = "# energy mu\n8900 0.1\n8910 0.1\n8920 1.0\n8930 1.0\n8940 1.0\n";
@@ -123,4 +123,25 @@ fn every_tab_and_window_names_its_inputs() {
         h.run();
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A bound field takes a typed number, and a cleared field is no bound (∞).
+#[test]
+fn a_bound_field_takes_a_number_and_clearing_it_removes_the_bound() {
+    const AMP_MAX: &str = "amp max; clear it for no bound";
+    let mut h = harness();
+    h.state_mut().tab = Tab::Feffit;
+    h.run();
+    let mut enter = |text: &str| {
+        h.get_by_label(AMP_MAX).click();
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.key_press(egui::Key::Backspace);
+        h.get_by_label(AMP_MAX).type_text(text);
+        h.key_press(egui::Key::Enter);
+        h.run();
+        h.get_by_label(AMP_MAX).accesskit_node().numeric_value()
+    };
+    assert_eq!(enter("1.2"), Some(1.2));
+    assert_eq!(enter(""), Some(f64::INFINITY));
 }
