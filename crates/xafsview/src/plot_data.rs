@@ -566,7 +566,7 @@ impl PlotDataWindow {
                     }
                 });
             if let Some(i) = remove {
-                self.loaded.traces_mut().remove(i);
+                self.loaded.remove(i);
                 self.dirty = true;
             }
             if ui
@@ -574,7 +574,7 @@ impl PlotDataWindow {
                 .on_hover_text("Remove the loaded files only")
                 .clicked()
             {
-                self.loaded.traces_mut().clear();
+                self.loaded.clear();
                 self.dirty = true;
             }
         }
@@ -585,7 +585,7 @@ impl PlotDataWindow {
             )
             .clicked()
         {
-            self.loaded.traces_mut().clear();
+            self.loaded.clear();
             self.overlay = None;
             self.show_overlay = false;
             self.dirty = true;
@@ -862,15 +862,14 @@ impl PlotDataWindow {
     fn load_staged(&mut self) {
         let (item, kw) = (self.graph_item, self.kweight);
         let staged = std::mem::take(&mut self.pick_add);
-        let loaded = self.loaded.traces_mut();
-        let failed;
-        (*loaded, failed) = reconcile(std::mem::take(loaded), staged, |path| {
+        let (traces, failed) = reconcile(self.loaded.take(), staged, |path| {
             if item == GraphItem::Result {
                 load_result(path)
             } else {
                 load_trace(path, item, kw).map(|t| vec![t])
             }
         });
+        self.loaded.set(traces);
         let n = self.loaded.len();
         self.pick_status = if failed > 0 {
             format!("Showing {n} file(s); {failed} could not be read.")
@@ -885,16 +884,14 @@ impl PlotDataWindow {
     /// files store unweighted χ).
     fn reload_loaded(&mut self) {
         let kw = self.kweight;
-        for t in self.loaded.traces_mut() {
+        self.loaded.reload(|t| {
             // `*.result` curves carry final saved values (k-weight already baked
             // in), and one path maps to many curves, so they are not re-read.
             if t.item == GraphItem::Result {
-                continue;
+                return None;
             }
-            if let Ok(nt) = load_trace(&t.path, t.item, kw) {
-                *t = nt;
-            }
-        }
+            load_trace(&t.path, t.item, kw).ok()
+        });
     }
 
     fn axis_labels(&self) -> (String, String) {
@@ -1360,9 +1357,9 @@ fn x_at_y_in_range(x: &[f64], y: &[f64], target: f64, lo: f64, hi: f64) -> Optio
     x_at_y(&xs, &ys, target)
 }
 
-/// The loaded files and the peaks last caught on them. The files change only
-/// through [`Loaded::traces_mut`], which drops the peaks: they describe the
-/// files as they were when caught.
+/// The loaded files and the peaks last caught on them. Every change to the
+/// files drops the peaks, which describe the files as they were when caught,
+/// and keeps the files' labels distinct, since a label names one curve.
 mod loaded {
     use crate::plot_files::LoadedTrace;
 
@@ -1373,7 +1370,41 @@ mod loaded {
     }
 
     impl Loaded {
-        pub(super) fn traces_mut(&mut self) -> &mut Vec<LoadedTrace> {
+        pub(super) fn remove(&mut self, i: usize) {
+            self.take_mut().remove(i);
+        }
+
+        pub(super) fn clear(&mut self) {
+            self.take_mut().clear();
+        }
+
+        pub(super) fn take(&mut self) -> Vec<LoadedTrace> {
+            std::mem::take(self.take_mut())
+        }
+
+        /// Replace the files; a label already used by an earlier file is
+        /// numbered (see [`crate::plot::unique_label`]).
+        pub(super) fn set(&mut self, traces: Vec<LoadedTrace>) {
+            let files = self.take_mut();
+            files.clear();
+            for mut t in traces {
+                t.label =
+                    crate::plot::unique_label(t.label, |l| files.iter().any(|f| f.label == l));
+                files.push(t);
+            }
+        }
+
+        /// Replace each file `read` returns a new trace for, keeping its label.
+        pub(super) fn reload(&mut self, mut read: impl FnMut(&LoadedTrace) -> Option<LoadedTrace>) {
+            for t in self.take_mut() {
+                if let Some(mut fresh) = read(t) {
+                    fresh.label = std::mem::take(&mut t.label);
+                    *t = fresh;
+                }
+            }
+        }
+
+        fn take_mut(&mut self) -> &mut Vec<LoadedTrace> {
             self.peaks.clear();
             &mut self.traces
         }
@@ -1439,12 +1470,25 @@ mod tests {
     #[test]
     fn changing_the_loaded_files_drops_their_peaks() {
         let mut loaded = Loaded::default();
-        loaded.traces_mut().push(trace("a.chi", "a"));
+        loaded.set(vec![trace("a.chi", "a")]);
         loaded.set_peaks(vec![("a".to_owned(), 1.0, 2.0)]);
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded.peaks().len(), 1);
-        loaded.traces_mut().clear();
+        loaded.clear();
         assert!(loaded.peaks().is_empty());
+    }
+
+    #[test]
+    fn a_file_label_already_loaded_is_numbered_and_kept_on_reload() {
+        let mut loaded = Loaded::default();
+        loaded.set(vec![
+            trace("a_k.chi", "a_k.chi"),
+            trace("r.result", "a_k.chi"),
+        ]);
+        let labels = |l: &Loaded| l.iter().map(|t| t.label.clone()).collect::<Vec<_>>();
+        assert_eq!(labels(&loaded), ["a_k.chi", "a_k.chi [2]"]);
+        loaded.reload(|t| Some(trace(t.path.to_str().unwrap(), "a_k.chi")));
+        assert_eq!(labels(&loaded), ["a_k.chi", "a_k.chi [2]"]);
     }
 
     #[test]

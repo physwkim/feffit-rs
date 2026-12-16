@@ -268,10 +268,16 @@ impl Plot {
         color: egui::Color32,
         legend: impl Into<String>,
     ) -> ItemHandle {
-        let legend = legend.into();
+        let legend = self.unused_label(legend.into());
         self.legend.push((legend.clone(), color, false));
         self.record_pick_curve(&legend, color, x, y);
         self.inner.add_curve_with_legend(x, y, color, legend)
+    }
+
+    /// rsplot replaces a curve whose legend is reused, so a repeated label is
+    /// made distinct (see [`unique_label`]) and both curves stay drawn.
+    fn unused_label(&self, label: String) -> String {
+        unique_label(label, |l| self.legend.iter().any(|(s, ..)| s == l))
     }
 
     /// Record a curve's samples for click hit-testing. Kept in lockstep with the
@@ -304,7 +310,7 @@ impl Plot {
         // thick line on top of curves added after it.
         const EMPH_WIDTH: f32 = 3.0;
         const EMPH_Z: f32 = 100.0;
-        let legend = legend.into();
+        let legend = self.unused_label(legend.into());
         self.legend.push((legend.clone(), color, true));
         self.record_pick_curve(&legend, color, x, y);
         let handle = self.inner.add_curve_spec(CurveSpec {
@@ -395,6 +401,22 @@ pub fn set_window(plot: &mut Plot, window: AxisWindow) {
                 plot.window_target = Some(window);
             }
         }
+    }
+}
+
+/// `label`, or `label [n]` with the smallest `n ≥ 2` that `taken` does not
+/// hold.
+pub fn unique_label(label: String, taken: impl Fn(&str) -> bool) -> String {
+    if !taken(&label) {
+        return label;
+    }
+    let mut n = 2;
+    loop {
+        let numbered = format!("{label} [{n}]");
+        if !taken(&numbered) {
+            return numbered;
+        }
+        n += 1;
     }
 }
 
@@ -925,6 +947,14 @@ fn symbol_menu(plot: &mut Plot1D, ui: &mut egui::Ui) {
 mod tests {
     use super::*;
     use eframe::egui::{Color32, pos2, vec2};
+
+    #[test]
+    fn a_repeated_label_is_numbered_past_every_taken_one() {
+        let taken = ["a", "a [2]"];
+        let is_taken = |l: &str| taken.contains(&l);
+        assert_eq!(unique_label("b".to_owned(), is_taken), "b");
+        assert_eq!(unique_label("a".to_owned(), is_taken), "a [3]");
+    }
 
     /// Data `[0,10] × [0,10]` mapped onto a 100×100 px area, so `data_to_pixel`
     /// gives round pixel coordinates for the fixtures below.
