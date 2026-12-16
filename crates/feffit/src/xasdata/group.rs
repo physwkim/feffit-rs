@@ -184,11 +184,15 @@ pub struct Folders {
     pub sub_base: Option<PathBuf>,
     /// `Data` — raw/reduced data files are read from here.
     pub data_dir: Option<PathBuf>,
-    /// `Autobk` — AUTOBK χ(k)/χ(R) outputs are written here.
+    /// `Autobk` — AUTOBK χ(k)/χ(R) outputs are written here. Sessions saved by
+    /// 0.1.2 call it `work_dir`.
+    #[serde(alias = "work_dir")]
     pub autobk_dir: Option<PathBuf>,
     /// `Feffit` — FEFFIT data/model (`.dat`/`.fit`) outputs are written here.
     pub feffit_dir: Option<PathBuf>,
     /// `Atoms` — `feff.inp` and the `feffNNNN.dat` path files live here.
+    /// Sessions saved by 0.1.2 call it `feff_dir`.
+    #[serde(alias = "feff_dir")]
     pub atoms_dir: Option<PathBuf>,
     /// `Results` — saved items and exports are written here.
     pub results_dir: Option<PathBuf>,
@@ -505,5 +509,15 @@ mod tests {
         assert_eq!(back.groups[0].label, "cu");
         assert_eq!(back.groups[0].e0, Some(8979.0));
         assert_eq!(back.folders.data_dir, Some(PathBuf::from("/tmp/data")));
+    }
+
+    #[test]
+    fn a_session_saved_by_0_1_2_keeps_its_folders() {
+        let json = r#"{"groups":[],"current":null,"folders":{
+            "data_dir":"/proj/data","work_dir":"/proj/out","feff_dir":"/proj/feff"}}"#;
+        let s = Session::from_json(json).expect("a 0.1.2 session loads");
+        assert_eq!(s.folders.data_dir, Some(PathBuf::from("/proj/data")));
+        assert_eq!(s.folders.autobk_dir, Some(PathBuf::from("/proj/out")));
+        assert_eq!(s.folders.atoms_dir, Some(PathBuf::from("/proj/feff")));
     }
 }
