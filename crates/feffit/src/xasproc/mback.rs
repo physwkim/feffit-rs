@@ -358,16 +358,16 @@ pub struct MbackNorm {
 
 /// `larch.xafs.mback.mback_norm`: simplified MBACK for normalization.
 ///
-/// `f2` is the tabulated `f''(E)` on the deduplicated `energy` grid
-/// (`xraydb.f2_chantler(z, energy)`). Runs `pre_edge` internally for the
-/// polynomial normalization and edge ranges, and fails where [`mback`] does.
+/// `f2` is the tabulated `f''(E)` on `energy` (`xraydb.f2_chantler(z, energy)`).
+/// Unlike [`mback`], larch fits on the energies as given; only its `pre_edge`
+/// steps merge repeats. Runs `pre_edge` internally for the polynomial
+/// normalization and edge ranges, and fails where [`mback`] does.
 pub fn mback_norm(
-    energy_in: &[f64],
+    energy: &[f64],
     mu_in: &[f64],
     f2: &[f64],
     p: &MbackNormParams,
 ) -> Result<MbackNorm, ReduceError> {
-    let energy = remove_dups(energy_in, TINY_ENERGY);
     let n = energy.len();
     assert_eq!(mu_in.len(), n, "energy and mu length mismatch");
     assert_eq!(f2.len(), n, "energy and f2 length mismatch");
@@ -379,7 +379,7 @@ pub fn mback_norm(
     // pre_edge for the polynomial normalization (larch passes nvict through,
     // everything else auto).
     let pe = pre_edge(
-        &energy,
+        energy,
         mu,
         &PreEdgeParams {
             e0: p.e0,
@@ -419,9 +419,9 @@ pub fn mback_norm(
         _ => {}
     }
 
-    let ipre2 = index_of(&energy, e0 + pre2);
-    let inor1 = index_of(&energy, e0 + norm1);
-    let inor2 = (index_of(&energy, e0 + norm2) + 1).min(n);
+    let ipre2 = index_of(energy, e0 + pre2);
+    let inor1 = index_of(energy, e0 + norm1);
+    let inor2 = (index_of(energy, e0 + norm2) + 1).min(n);
 
     let mut weights = vec![1.0f64; n];
     for w in &mut weights[ipre2.min(n)..] {
@@ -452,7 +452,7 @@ pub fn mback_norm(
     let mback_mu: Vec<f64> = (0..n).map(|j| model[j] + pe.pre_edge[j]).collect();
 
     let pre_f2 = preedge_core(
-        &energy,
+        energy,
         &model,
         &PreEdgeParams {
             e0: Some(e0),

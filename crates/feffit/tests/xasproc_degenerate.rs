@@ -291,3 +291,28 @@ fn deconvolve_refuses_what_larch_refuses() {
     let (e, mu) = edge(60, 1.0);
     assert_eq!(xas_deconvolve(&e, &mu, &p).map(|d| d.len()), Ok(60));
 }
+
+#[test]
+fn mback_norm_fits_the_energies_as_given() {
+    // Points closer than the repeat tolerance: larch's mback_norm merges them
+    // only inside pre_edge, so its polynomial step is pre_edge's own.
+    let mut e: Vec<f64> = [0.0, 0.0001, 0.0002, 0.0003, 0.0009]
+        .iter()
+        .map(|d| 8900.0 + d)
+        .collect();
+    e.extend((1..20).map(|i| 8900.0 + i as f64));
+    let mu: Vec<f64> = (0..e.len()).map(|i| i as f64).collect();
+    let f2: Vec<f64> = e.iter().map(|&x| 1.0e4 / x).collect();
+    let p = MbackNormParams::defaults();
+    let pe = pre_edge(
+        &e,
+        &mu,
+        &PreEdgeParams {
+            nvict: p.nvict,
+            ..PreEdgeParams::default()
+        },
+    )
+    .expect("pre_edge");
+    let mb = mback_norm(&e, &mu, &f2, &p).expect("mback_norm");
+    assert_eq!(mb.edge_step_poly, pe.edge_step);
+}
