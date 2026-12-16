@@ -5,6 +5,67 @@ here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 the release version tracks the `xafsview` binary. The `feffit` library crate is
 versioned independently.
 
+## [0.4.0] - 2026-12-16
+
+### Added
+
+- **3D views**: the wavelet map switches between the 2D map and a 3D
+  surface, and Plot Data draws its files and groups as 2D curves, 3D lines
+  or a 3D surface.
+- **Bounds on FEFFIT variables**: each guess takes an optional min and max,
+  set up as lmfit does; a cleared field is no bound.
+- **Multi-path models**: per-path variables are numbered by path number and
+  duplicates are refused; a `feffit.inp` import reads per-path `degen`
+  lines, expression-valued `set`/`guess` lines and `!`/`#` comments, and a
+  definition that reads `reff` is evaluated for each path's own `reff`.
+- Screen tests drive Autobk Start, Multiple AUTOBK, every tab and window,
+  and a background job whose groups are moved or removed while it runs.
+
+### Changed
+
+- **egui / eframe 0.38.1 and rsplot 0.8.2.** eframe 0.38.1 honours a
+  screenshot request on an immediate viewport, so the vendored eframe patch
+  for pop-up screenshots is gone.
+- **feff10 0.2.4**; `ff2x` is written at print level 3.
+- Background jobs, the Edit μ(E) undo, the Autobk output file name and the
+  Feffit tab's run fits follow their group by index when groups are removed,
+  moved or cleared, instead of by label: labels can repeat. Edit μ(E) keeps
+  an undo history per group.
+- The Feffit guess Undo survives removing a path: it restores the remaining
+  paths' values by name.
+- Plot Data numbers a label already plotted (across files and groups), reads
+  each staged file as the item it was staged as, and drops the caught peaks
+  whenever its curves change.
+
+### Fixed
+
+- `feffit`: degenerate spectra, empty ranges and mismatched lengths return
+  errors instead of panicking across `pre_edge`, `find_e0`, `autobk`,
+  `mback`, `mback_norm`, `diffkk`, `rebin_xafs`, `smooth`,
+  `xas_deconvolve`, `lincombo_fit`, `pca_train` and `pca_fit`, matching
+  larch's refusals; the mback fits and `feffit` stop at a non-finite
+  residual as lmfit does; `pca_fit` fits the component counts larch fits;
+  `interp_linear` and the cubic spline return NaN for a NaN abscissa.
+- Every GUI reduction goes through one `reduce_group`, so LCF, PCA and
+  XANES see the points normalize used, and χ(k) is resampled onto the
+  transform's k grid.
+- The PCA components slider stops at the count the training set can fit.
+- `resample_matrix` and `average_curves` sort each curve by x first, so a
+  descending scan averages correctly.
+- Feffit: the previous result is cleared before every run; a non-finite or
+  descending k is refused; the provenance header records the fit's FT
+  window; outputs of a multi-group run get distinct names.
+- Detached windows reopen under a fresh viewport; the FT-window band on the
+  plot is editable and band drags stay within the field ranges.
+- The header-line count re-reads the file once an edit ends and is kept
+  when the re-read fails; `.result` files split their curves at blank lines
+  and are not loaded twice.
+- Folder settings saved by 0.1.2 load, and R/q files 0.1.2 wrote in the
+  four-column layout read |χ| again.
+- The Open data browser hides only the `.dat` files the app writes, not
+  every `.dat`.
+- Every input has an accessible name.
+
 ## [0.3.0] - 2026-10-18
 
 ### Added
