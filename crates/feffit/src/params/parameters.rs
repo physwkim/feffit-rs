@@ -98,6 +98,8 @@ pub enum ParamError {
     Expr(String, ExprError),
     /// The constraint dependency graph contains a cycle.
     Cycle(Vec<String>),
+    /// A variable's bounds leave no range to fit.
+    Bounds { name: String, min: f64, max: f64 },
 }
 
 impl std::fmt::Display for ParamError {
@@ -105,6 +107,12 @@ impl std::fmt::Display for ParamError {
         match self {
             ParamError::Expr(n, e) => write!(f, "parameter '{n}': {e}"),
             ParamError::Cycle(ns) => write!(f, "constraint cycle among: {}", ns.join(", ")),
+            ParamError::Bounds { name, min, max } => {
+                write!(
+                    f,
+                    "parameter '{name}' has no room between min {min} and max {max}"
+                )
+            }
         }
     }
 }
@@ -133,12 +141,31 @@ impl Parameters {
         self.insert(Param::var(name, value));
     }
 
-    /// Add (or replace) a free variable with bounds.
-    pub fn add_var_bounded(&mut self, name: &str, value: f64, min: f64, max: f64) {
+    /// Add (or replace) a free variable with bounds, as lmfit sets them up:
+    /// reversed bounds are swapped, and bounds equal to within 1e-13 (lmfit's
+    /// "min == max") or NaN leave nothing to fit and are refused.
+    pub fn add_var_bounded(
+        &mut self,
+        name: &str,
+        value: f64,
+        min: f64,
+        max: f64,
+    ) -> Result<(), ParamError> {
+        let (min, max) = if min > max { (max, min) } else { (min, max) };
+        let close = min == max
+            || (min.is_finite() && max.is_finite() && max - min <= 1e-13 * (1.0 + max.abs()));
+        if min.is_nan() || max.is_nan() || close {
+            return Err(ParamError::Bounds {
+                name: name.to_owned(),
+                min,
+                max,
+            });
+        }
         let mut p = Param::var(name, value);
         p.min = min;
         p.max = max;
         self.insert(p);
+        Ok(())
     }
 
     /// Add (or replace) a fixed parameter (`vary = false`, no expression).
@@ -443,5 +470,38 @@ impl Parameters {
             }
         }
         Ok(resolved)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounds_are_set_up_as_lmfit_does() {
+        let mut p = Parameters::new();
+        p.add_var_bounded("a", 0.5, 1.0, 0.0)
+            .expect("reversed bounds swap");
+        let a = p.get("a").unwrap();
+        assert_eq!((a.min, a.max), (0.0, 1.0));
+        p.add_var_bounded("b", 0.5, f64::NEG_INFINITY, f64::INFINITY)
+            .expect("no bound on either side");
+        p.add_var_bounded("c", 0.5, 0.0, 1e-12)
+            .expect("a narrow range is a range");
+        for (min, max) in [
+            (1.0, 1.0),
+            (1.0, 1.0 + 1e-14),
+            (f64::NAN, 1.0),
+            (0.0, f64::NAN),
+        ] {
+            assert!(
+                matches!(
+                    p.add_var_bounded("d", 0.5, min, max),
+                    Err(ParamError::Bounds { .. })
+                ),
+                "[{min}, {max}]"
+            );
+        }
+        assert!(p.get("d").is_none());
     }
 }

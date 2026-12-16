@@ -74,7 +74,7 @@ fn constraints_match_lmfit() {
             let val: f64 = it.next().unwrap().parse().unwrap();
             let min: f64 = it.next().unwrap().parse().unwrap();
             let max: f64 = it.next().unwrap().parse().unwrap();
-            p.add_var_bounded(name, val, min, max);
+            p.add_var_bounded(name, val, min, max).unwrap();
         } else if let Some(rest) = line.strip_prefix("#fix ") {
             let mut it = rest.split_whitespace();
             let name = it.next().unwrap();

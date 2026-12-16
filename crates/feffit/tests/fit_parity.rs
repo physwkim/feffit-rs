@@ -408,7 +408,7 @@ fn feffit_bounds_matches_larch() {
     let mut params = Parameters::new();
     for (name, init) in &r.vars {
         match r.bounds.get(name) {
-            Some(&(lo, hi)) => params.add_var_bounded(name, *init, lo, hi),
+            Some(&(lo, hi)) => params.add_var_bounded(name, *init, lo, hi).unwrap(),
             None => params.add_var(name, *init),
         }
     }
