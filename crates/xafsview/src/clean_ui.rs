@@ -174,7 +174,9 @@ impl EditXmuState {
                                 RangeSide::Between,
                                 "between",
                             );
-                        });
+                        })
+                        .response
+                        .on_hover_text("remove the points above, below or between");
                     ui.add(
                         egui::DragValue::new(&mut self.range1)
                             .speed(0.5)

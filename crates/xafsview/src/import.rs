@@ -314,7 +314,7 @@ fn column_combo(
     labels: &[String],
 ) {
     ui.horizontal(|ui| {
-        ui.label(label);
+        let name = ui.label(label);
         let selected = labels.get(*current).cloned().unwrap_or_default();
         egui::ComboBox::from_id_salt(id_salt)
             .selected_text(selected)
@@ -322,7 +322,9 @@ fn column_combo(
                 for (i, l) in labels.iter().enumerate() {
                     ui.selectable_value(current, i, l.as_str());
                 }
-            });
+            })
+            .response
+            .labelled_by(name.id);
     });
 }
 

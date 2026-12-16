@@ -8,9 +8,6 @@ const SHORT: &str = "# energy mu\n8900 0.1\n8910 0.1\n8920 1.0\n8930 1.0\n8940 1
 fn harness() -> Harness<'static, XafsViewApp> {
     Harness::builder()
         .wgpu()
-        // The app's DragValues and ComboBoxes sit beside their labels without
-        // naming them, which this check refuses.
-        .with_accessibility_check(false)
         .with_size(egui::vec2(1400.0, 1600.0))
         .build_eframe(|cc| XafsViewApp::new(cc))
 }
@@ -85,5 +82,45 @@ fn multiple_autobk_reduces_what_it_can_and_names_what_it_cannot() {
     );
     let groups = &h.state().session.groups;
     assert!(groups[0].k.is_some() && groups[1].k.is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The harness checks after every run that each input has an accessible name.
+#[test]
+fn every_tab_and_window_names_its_inputs() {
+    let dir = folder("names", &[("cu.xmu", CU_XMU)]);
+    let mut h = harness();
+    h.state_mut().open_scan_paths(vec![dir.join("cu.xmu")]);
+    h.run();
+    click(&mut h, "Autobk");
+    click(&mut h, "Calc XMU");
+    click(&mut h, "Autobk Start");
+    for tab in Tab::ALL {
+        h.state_mut().tab = tab;
+        h.run();
+    }
+    h.state_mut().tab = Tab::Folders;
+    let windows: [fn(&mut XafsViewApp); 16] = [
+        |a| a.wavelet.open = true,
+        |a| a.plot_data.open(),
+        |a| a.lcf.open = true,
+        |a| a.pca.open = true,
+        |a| a.xanes.open = true,
+        |a| a.mback.open = true,
+        |a| a.periodic.open = true,
+        |a| a.ion_chamber.open = true,
+        |a| a.powder.open = true,
+        |a| a.ke_convert.open = true,
+        |a| a.time_resolved.open = true,
+        |a| a.plot_sites.open = true,
+        |a| a.batch_load.open = true,
+        |a| a.open_edit_xmu(),
+        |a| a.data_window_open = true,
+        |a| a.feffit_batch_open = true,
+    ];
+    for open in windows {
+        open(h.state_mut());
+        h.run();
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }

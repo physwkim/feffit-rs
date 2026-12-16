@@ -109,8 +109,9 @@ impl AtomsTab {
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("Title");
-                    ui.add(egui::TextEdit::singleline(&mut self.title).desired_width(280.0));
+                    let name = ui.label("Title");
+                    ui.add(egui::TextEdit::singleline(&mut self.title).desired_width(280.0))
+                        .labelled_by(name.id);
                 });
 
                 ui.add_space(4.0);
@@ -118,43 +119,49 @@ impl AtomsTab {
                 egui::Grid::new("atoms_lattice")
                     .striped(true)
                     .show(ui, |ui| {
-                        ui.label("a");
+                        let name = ui.label("a");
                         ui.add(
                             egui::DragValue::new(&mut self.a)
                                 .speed(0.01)
                                 .range(0.1..=100.0),
-                        );
-                        ui.label("b");
+                        )
+                        .labelled_by(name.id);
+                        let name = ui.label("b");
                         ui.add(
                             egui::DragValue::new(&mut self.b)
                                 .speed(0.01)
                                 .range(0.1..=100.0),
-                        );
-                        ui.label("c");
+                        )
+                        .labelled_by(name.id);
+                        let name = ui.label("c");
                         ui.add(
                             egui::DragValue::new(&mut self.c)
                                 .speed(0.01)
                                 .range(0.1..=100.0),
-                        );
+                        )
+                        .labelled_by(name.id);
                         ui.end_row();
-                        ui.label("α");
+                        let name = ui.label("α");
                         ui.add(
                             egui::DragValue::new(&mut self.alpha)
                                 .speed(0.1)
                                 .range(1.0..=179.0),
-                        );
-                        ui.label("β");
+                        )
+                        .labelled_by(name.id);
+                        let name = ui.label("β");
                         ui.add(
                             egui::DragValue::new(&mut self.beta)
                                 .speed(0.1)
                                 .range(1.0..=179.0),
-                        );
-                        ui.label("γ");
+                        )
+                        .labelled_by(name.id);
+                        let name = ui.label("γ");
                         ui.add(
                             egui::DragValue::new(&mut self.gamma)
                                 .speed(0.1)
                                 .range(1.0..=179.0),
-                        );
+                        )
+                        .labelled_by(name.id);
                         ui.end_row();
                     });
 
@@ -162,31 +169,35 @@ impl AtomsTab {
                 ui.strong("Sites (fractional coordinates)");
                 let mut remove: Option<usize> = None;
                 egui::Grid::new("atoms_sites").striped(true).show(ui, |ui| {
-                    ui.label("abs");
-                    ui.label("element");
-                    ui.label("x");
-                    ui.label("y");
-                    ui.label("z");
+                    let abs = ui.label("abs").id;
+                    let element = ui.label("element").id;
+                    let x = ui.label("x").id;
+                    let y = ui.label("y").id;
+                    let z = ui.label("z").id;
                     ui.label("");
                     ui.end_row();
                     for (i, row) in self.sites.iter_mut().enumerate() {
-                        ui.radio_value(&mut self.absorber, i, "");
-                        ui.add(egui::TextEdit::singleline(&mut row.element).desired_width(44.0));
+                        ui.radio_value(&mut self.absorber, i, "").labelled_by(abs);
+                        ui.add(egui::TextEdit::singleline(&mut row.element).desired_width(44.0))
+                            .labelled_by(element);
                         ui.add(
                             egui::DragValue::new(&mut row.x)
                                 .speed(0.001)
                                 .range(-1.0..=2.0),
-                        );
+                        )
+                        .labelled_by(x);
                         ui.add(
                             egui::DragValue::new(&mut row.y)
                                 .speed(0.001)
                                 .range(-1.0..=2.0),
-                        );
+                        )
+                        .labelled_by(y);
                         ui.add(
                             egui::DragValue::new(&mut row.z)
                                 .speed(0.001)
                                 .range(-1.0..=2.0),
-                        );
+                        )
+                        .labelled_by(z);
                         if crate::widgets::delete_box(ui).clicked() {
                             remove = Some(i);
                         }
@@ -210,8 +221,9 @@ impl AtomsTab {
 
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    ui.label("Space group (No.)");
+                    let name = ui.label("Space group (No.)");
                     ui.add(egui::DragValue::new(&mut self.space_group).range(1..=230))
+                        .labelled_by(name.id)
                         .on_hover_text("International number 1–230; 1 = P1 (no expansion)");
                 });
                 ui.horizontal(|ui| {
@@ -220,12 +232,13 @@ impl AtomsTab {
                         ui.selectable_value(&mut self.edge, e, lbl);
                     }
                     ui.add_space(12.0);
-                    ui.label("Cluster size (Å)");
+                    let name = ui.label("Cluster size (Å)");
                     ui.add(
                         egui::DragValue::new(&mut self.cluster_size)
                             .speed(0.1)
                             .range(1.0..=12.0),
-                    );
+                    )
+                    .labelled_by(name.id);
                 });
 
                 // Execute row + build status, directly below the cell inputs
@@ -489,7 +502,8 @@ impl FeffTab {
                         .code_editor()
                         .desired_width(f32::INFINITY)
                         .desired_rows(22),
-                );
+                )
+                .on_hover_text("feff.inp");
             });
 
         action
@@ -701,13 +715,14 @@ impl PlotSitesWindow {
 
                 // Marker size + shell selection (그림 1-4-1: PointSize / Shell #).
                 ui.horizontal(|ui| {
-                    ui.label("Point size");
+                    let name = ui.label("Point size");
                     if ui
                         .add(
                             egui::DragValue::new(&mut self.point_size)
                                 .range(2.0..=30.0)
                                 .speed(0.2),
                         )
+                        .labelled_by(name.id)
                         .changed()
                     {
                         self.dirty = true;
@@ -717,10 +732,11 @@ impl PlotSitesWindow {
                         self.dirty = true;
                     }
                     if !self.all_shells && !self.shells.is_empty() {
-                        ui.label("Shell #");
+                        let name = ui.label("Shell #");
                         let nsh = self.shells.len();
                         if ui
                             .add(egui::DragValue::new(&mut self.shell_count).range(1..=nsh))
+                            .labelled_by(name.id)
                             .changed()
                         {
                             self.dirty = true;
@@ -740,10 +756,11 @@ impl PlotSitesWindow {
                             self.dirty = true;
                         }
                         if self.view_path {
-                            ui.label("Path #");
+                            let name = ui.label("Path #");
                             let last = self.paths.len() - 1;
                             if ui
                                 .add(egui::DragValue::new(&mut self.path_idx).range(0..=last))
+                                .labelled_by(name.id)
                                 .changed()
                             {
                                 self.dirty = true;

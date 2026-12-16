@@ -209,10 +209,12 @@ impl FeffitBatch {
                         }
                     });
                 ui.horizontal(|ui| {
-                    ui.label("path index from");
-                    ui.add(egui::DragValue::new(&mut self.save_from).range(1..=99));
-                    ui.label("to");
-                    ui.add(egui::DragValue::new(&mut self.save_to).range(1..=99));
+                    let name = ui.label("path index from");
+                    ui.add(egui::DragValue::new(&mut self.save_from).range(1..=99))
+                        .labelled_by(name.id);
+                    let name = ui.label("to");
+                    ui.add(egui::DragValue::new(&mut self.save_to).range(1..=99))
+                        .labelled_by(name.id);
                 });
                 let any_item = self.save_sel.iter().any(|s| *s);
                 let any_result = self.runs.iter().any(|r| r.ui.result().is_some());

@@ -1532,47 +1532,54 @@ impl FeffitUi {
                 .num_columns(4)
                 .spacing([6.0, 4.0])
                 .show(ui, |ui| {
-                    ui.label("kmin");
+                    let name = ui.label("kmin");
                     ui.add(
                         egui::DragValue::new(&mut self.ft.kmin)
                             .speed(0.1)
                             .range(KMIN_RANGE),
-                    );
-                    ui.label("rmin");
+                    )
+                    .labelled_by(name.id);
+                    let name = ui.label("rmin");
                     ui.add(
                         egui::DragValue::new(&mut self.ft.rmin)
                             .speed(0.05)
                             .range(RMIN_RANGE),
-                    );
+                    )
+                    .labelled_by(name.id);
                     ui.end_row();
-                    ui.label("kmax");
+                    let name = ui.label("kmax");
                     ui.add(
                         egui::DragValue::new(&mut self.ft.kmax)
                             .speed(0.1)
                             .range(KMAX_RANGE),
-                    );
-                    ui.label("rmax");
+                    )
+                    .labelled_by(name.id);
+                    let name = ui.label("rmax");
                     ui.add(
                         egui::DragValue::new(&mut self.ft.rmax)
                             .speed(0.05)
                             .range(RMAX_RANGE),
-                    );
+                    )
+                    .labelled_by(name.id);
                     ui.end_row();
-                    ui.label("dk");
+                    let name = ui.label("dk");
                     ui.add(
                         egui::DragValue::new(&mut self.ft.dk)
                             .speed(0.1)
                             .range(0.0..=4.0),
-                    );
-                    ui.label("dr");
+                    )
+                    .labelled_by(name.id);
+                    let name = ui.label("dr");
                     ui.add(
                         egui::DragValue::new(&mut self.ft.dr)
                             .speed(0.05)
                             .range(0.0..=2.0),
-                    );
+                    )
+                    .labelled_by(name.id);
                     ui.end_row();
-                    ui.label("kweight");
-                    ui.add(egui::DragValue::new(&mut self.ft.kweight).range(0..=4));
+                    let name = ui.label("kweight");
+                    ui.add(egui::DragValue::new(&mut self.ft.kweight).range(0..=4))
+                        .labelled_by(name.id);
                     ui.label("fit space");
                     ui.horizontal(|ui| {
                         ui.selectable_value(&mut self.ft.fitspace, FitSpace::K, "k");
@@ -1580,15 +1587,15 @@ impl FeffitUi {
                         ui.selectable_value(&mut self.ft.fitspace, FitSpace::Q, "q");
                     });
                     ui.end_row();
-                    ui.label("k window");
-                    window_combo(ui, "feffit_kwin", &mut self.ft.kwindow);
-                    ui.label("R window");
-                    window_combo(ui, "feffit_rwin", &mut self.ft.rwindow);
+                    let name = ui.label("k window");
+                    window_combo(ui, "feffit_kwin", &mut self.ft.kwindow).labelled_by(name.id);
+                    let name = ui.label("R window");
+                    window_combo(ui, "feffit_rwin", &mut self.ft.rwindow).labelled_by(name.id);
                     ui.end_row();
                 });
             // Fit mode (the original's "Fit" dropdown: fit / no fit / only FT).
             ui.horizontal(|ui| {
-                ui.label("Fit").on_hover_text(
+                let name = ui.label("Fit").on_hover_text(
                     "Run: No fit = forward model preview; Only FT = transform data; \
                      Fit = least-squares fit",
                 );
@@ -1598,7 +1605,9 @@ impl FeffitUi {
                         for m in FitMode::ALL {
                             ui.selectable_value(&mut self.fit_mode, m, m.label());
                         }
-                    });
+                    })
+                    .response
+                    .labelled_by(name.id);
             });
         });
 
@@ -1621,8 +1630,9 @@ impl FeffitUi {
                 }
                 let mut remove_path = None;
                 ui.horizontal(|ui| {
-                    ui.label("Path index");
-                    ui.add(egui::DragValue::new(&mut self.selected_path).range(0..=n - 1));
+                    let name = ui.label("Path index");
+                    ui.add(egui::DragValue::new(&mut self.selected_path).range(0..=n - 1))
+                        .labelled_by(name.id);
                     let idx = self.selected_path;
                     ui.checkbox(&mut self.paths[idx].enabled, "enable");
                     if crate::widgets::delete_box(ui).clicked() {
@@ -1664,11 +1674,12 @@ impl FeffitUi {
                             ui.checkbox(&mut loc.enabled, "")
                                 .on_hover_text("use this parameter in the fit");
                             ui.add_enabled_ui(loc.enabled, |ui| {
-                                ui.add(
-                                    egui::Label::new(egui::RichText::new(name).monospace())
-                                        .selectable(false),
-                                )
-                                .on_hover_text(hint);
+                                let name = ui
+                                    .add(
+                                        egui::Label::new(egui::RichText::new(name).monospace())
+                                            .selectable(false),
+                                    )
+                                    .on_hover_text(hint);
                                 egui::ComboBox::from_id_salt(("ploc", idx, li))
                                     .selected_text(kind_name(loc.kind))
                                     .width(56.0)
@@ -1680,16 +1691,20 @@ impl FeffitUi {
                                         );
                                         ui.selectable_value(&mut loc.kind, ParamKind::Fixed, "set");
                                         ui.selectable_value(&mut loc.kind, ParamKind::Expr, "expr");
-                                    });
+                                    })
+                                    .response
+                                    .labelled_by(name.id);
                                 match loc.kind {
                                     ParamKind::Expr => {
                                         ui.add(
                                             egui::TextEdit::singleline(&mut loc.expr)
                                                 .desired_width(110.0),
-                                        );
+                                        )
+                                        .labelled_by(name.id);
                                     }
                                     _ => {
-                                        ui.add(egui::DragValue::new(&mut loc.value).speed(0.001));
+                                        ui.add(egui::DragValue::new(&mut loc.value).speed(0.001))
+                                            .labelled_by(name.id);
                                     }
                                 }
                             });
@@ -1710,8 +1725,9 @@ impl FeffitUi {
                                 ("deltar", &mut p.deltar),
                                 ("ei", &mut p.ei),
                             ] {
-                                ui.label(name);
-                                ui.add(egui::TextEdit::singleline(field).desired_width(150.0));
+                                let name = ui.label(name);
+                                ui.add(egui::TextEdit::singleline(field).desired_width(150.0))
+                                    .labelled_by(name.id);
                                 ui.end_row();
                             }
                         });
@@ -1785,7 +1801,11 @@ impl FeffitUi {
             let mut remove_param = None;
             for (i, row) in self.params.iter_mut().enumerate() {
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut row.name).desired_width(72.0));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut row.name)
+                            .desired_width(72.0)
+                            .hint_text("name"),
+                    );
                     egui::ComboBox::from_id_salt(("pkind", i))
                         .selected_text(kind_name(row.kind))
                         .width(64.0)
@@ -1799,13 +1819,17 @@ impl FeffitUi {
                                 .on_hover_text("held fixed at its value");
                             ui.selectable_value(&mut row.kind, ParamKind::Expr, "expr")
                                 .on_hover_text("a constraint expression");
-                        });
+                        })
+                        .response
+                        .on_hover_text(format!("how {} enters the fit", row.name));
                     match row.kind {
                         ParamKind::Vary | ParamKind::Fixed => {
-                            ui.add(egui::DragValue::new(&mut row.value).speed(0.01));
+                            ui.add(egui::DragValue::new(&mut row.value).speed(0.01))
+                                .on_hover_text(format!("{} value", row.name));
                         }
                         ParamKind::Expr => {
-                            ui.add(egui::TextEdit::singleline(&mut row.expr).desired_width(120.0));
+                            ui.add(egui::TextEdit::singleline(&mut row.expr).desired_width(120.0))
+                                .on_hover_text(format!("{} expression", row.name));
                         }
                     }
                     if crate::widgets::delete_box(ui).clicked() {
@@ -2052,7 +2076,7 @@ fn stat_row(ui: &mut egui::Ui, label: &str, value: f64) {
 
 /// Combo box for choosing an FT window. Bare (no inline label) so it can sit in
 /// a labelled grid cell of the "Head param." block.
-fn window_combo(ui: &mut egui::Ui, salt: &str, win: &mut Window) {
+fn window_combo(ui: &mut egui::Ui, salt: &str, win: &mut Window) -> egui::Response {
     egui::ComboBox::from_id_salt(salt)
         .selected_text(window_name(*win))
         .show_ui(ui, |ui| {
@@ -2066,7 +2090,8 @@ fn window_combo(ui: &mut egui::Ui, salt: &str, win: &mut Window) {
             ] {
                 ui.selectable_value(win, w, window_name(w));
             }
-        });
+        })
+        .response
 }
 
 /// The variable-kind labels, in the original XAFSView's terminology: a refined

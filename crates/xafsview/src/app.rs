@@ -2112,7 +2112,7 @@ impl XafsViewApp {
         let n = self.session.groups.len();
         let mut changed = false;
         ui.horizontal(|ui| {
-            ui.label("Group");
+            let name = ui.label("Group");
             let current = self.session.current;
             let text = current
                 .and_then(|i| self.session.groups.get(i))
@@ -2128,7 +2128,9 @@ impl XafsViewApp {
                             select = Some(i);
                         }
                     }
-                });
+                })
+                .response
+                .labelled_by(name.id);
             if let Some(i) = select {
                 self.session.current = Some(i);
                 changed = true;
@@ -2338,10 +2340,11 @@ impl XafsViewApp {
                                 .num_columns(2)
                                 .spacing([6.0, 4.0])
                                 .show(ui, |ui| {
-                                    ui.label("Title");
+                                    let name = ui.label("Title");
                                     match self.session.current_group_mut() {
                                         Some(g) => {
-                                            ui.text_edit_singleline(&mut g.label);
+                                            ui.text_edit_singleline(&mut g.label)
+                                                .labelled_by(name.id);
                                         }
                                         None => {
                                             ui.weak("— no data —");
@@ -2360,12 +2363,13 @@ impl XafsViewApp {
                                     }
                                     ui.end_row();
 
-                                    ui.label("Output file");
+                                    let name = ui.label("Output file");
                                     ui.add(
                                         egui::TextEdit::singleline(&mut self.reduction.output_file)
                                             .desired_width(180.0)
                                             .hint_text("(auto)"),
                                     )
+                                    .labelled_by(name.id)
                                     .on_hover_text(
                                         "AUTOBK Start writes <stem>k.chi (χ(k)) and \
                                      <stem>r.chi (χ(R)) into the Autobk folder",
@@ -2401,7 +2405,7 @@ impl XafsViewApp {
                             // File-loading mode (drives "Open New file"); moved here
                             // from the parameters box so all load settings sit together.
                             ui.horizontal(|ui| {
-                                ui.label("Loading");
+                                let name = ui.label("Loading");
                                 egui::ComboBox::from_id_salt("autobk_loading")
                                     .selected_text(self.reduction.loading.label())
                                     .show_ui(ui, |ui| {
@@ -2412,7 +2416,9 @@ impl XafsViewApp {
                                                 l.label(),
                                             );
                                         }
-                                    });
+                                    })
+                                    .response
+                                    .labelled_by(name.id);
                             });
                         }); // end Data box
                         if group_switched {
@@ -2434,7 +2440,7 @@ impl XafsViewApp {
                             ui.strong("Graph");
                             let n = self.session.groups.len();
                             ui.horizontal(|ui| {
-                                ui.label("Graph type");
+                                let name = ui.label("Graph type");
                                 egui::ComboBox::from_id_salt("autobk_graph")
                                     .selected_text(self.reduction.graph.label())
                                     .show_ui(ui, |ui| {
@@ -2450,7 +2456,9 @@ impl XafsViewApp {
                                                 change.replot = true;
                                             }
                                         }
-                                    });
+                                    })
+                                    .response
+                                    .labelled_by(name.id);
                             });
                             // Overlay every loaded group's curve for this graph type.
                             if n > 1

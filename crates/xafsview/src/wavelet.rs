@@ -239,14 +239,16 @@ impl WaveletWindow {
             [560.0, 560.0],
             |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("k-weight");
-                    ui.add(egui::DragValue::new(&mut self.kweight).range(0..=3));
-                    ui.label("σ");
+                    let name = ui.label("k-weight");
+                    ui.add(egui::DragValue::new(&mut self.kweight).range(0..=3))
+                        .labelled_by(name.id);
+                    let name = ui.label("σ");
                     ui.add(
                         egui::DragValue::new(&mut self.bandwidth)
                             .speed(0.1)
                             .range(0.2..=8.0),
-                    );
+                    )
+                    .labelled_by(name.id);
                 });
                 ui.add(egui::Slider::new(&mut self.rmin, 0.1..=4.0).text("R min (Å)"));
                 ui.add(egui::Slider::new(&mut self.rmax, 1.0..=10.0).text("R max (Å)"));

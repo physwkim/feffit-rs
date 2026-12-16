@@ -291,37 +291,42 @@ impl IonChamberWindow {
                     egui::DragValue::new(&mut g.frac)
                         .speed(0.05)
                         .range(0.0..=1.0),
-                );
+                )
+                .on_hover_text(format!("{} fraction", g.name));
                 ui.end_row();
             }
         });
 
         ui.separator();
         egui::Grid::new("ic_params").num_columns(2).show(ui, |ui| {
-            ui.label("energy (eV)");
+            let name = ui.label("energy (eV)");
             ui.add(
                 egui::DragValue::new(&mut self.energy)
                     .speed(10.0)
                     .range(100.0..=800_000.0),
-            );
+            )
+            .labelled_by(name.id);
             ui.end_row();
-            ui.label("length (cm)");
+            let name = ui.label("length (cm)");
             ui.add(
                 egui::DragValue::new(&mut self.length_cm)
                     .speed(0.5)
                     .range(0.01..=200.0),
-            );
+            )
+            .labelled_by(name.id);
             ui.end_row();
-            ui.label("voltage (V)");
-            ui.add(egui::DragValue::new(&mut self.volts).speed(0.05));
+            let name = ui.label("voltage (V)");
+            ui.add(egui::DragValue::new(&mut self.volts).speed(0.05))
+                .labelled_by(name.id);
             ui.end_row();
-            ui.label("sensitivity (A/V)");
+            let name = ui.label("sensitivity (A/V)");
             ui.add(
                 egui::DragValue::new(&mut self.sensitivity)
                     .speed(1e-8)
                     .range(1e-12..=1.0)
                     .custom_formatter(|n, _| format!("{n:.2e}")),
-            );
+            )
+            .labelled_by(name.id);
             ui.end_row();
         });
         ui.checkbox(&mut self.with_compton, "include Compton electrons");
@@ -433,29 +438,33 @@ impl PowderWindow {
 
     fn body(&mut self, ui: &mut egui::Ui) {
         egui::Grid::new("pw_params").num_columns(2).show(ui, |ui| {
-            ui.label("formula");
-            ui.text_edit_singleline(&mut self.formula);
+            let name = ui.label("formula");
+            ui.text_edit_singleline(&mut self.formula)
+                .labelled_by(name.id);
             ui.end_row();
-            ui.label("energy (eV)");
+            let name = ui.label("energy (eV)");
             ui.add(
                 egui::DragValue::new(&mut self.energy)
                     .speed(10.0)
                     .range(100.0..=800_000.0),
-            );
+            )
+            .labelled_by(name.id);
             ui.end_row();
-            ui.label("area (cm²)");
+            let name = ui.label("area (cm²)");
             ui.add(
                 egui::DragValue::new(&mut self.area_cm2)
                     .speed(0.05)
                     .range(0.001..=100.0),
-            );
+            )
+            .labelled_by(name.id);
             ui.end_row();
-            ui.label("target μx (absorbance)");
+            let name = ui.label("target μx (absorbance)");
             ui.add(
                 egui::DragValue::new(&mut self.absorbance)
                     .speed(0.05)
                     .range(0.01..=20.0),
-            );
+            )
+            .labelled_by(name.id);
             ui.end_row();
         });
         ui.weak("μx is the total absorbance (≈2.5 for transmission samples).");
@@ -575,8 +584,9 @@ impl KeConvertWindow {
             [380.0, 210.0],
             |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("Edge E₀ (eV)");
-                    ui.add(egui::DragValue::new(&mut self.e0).speed(0.1));
+                    let name = ui.label("Edge E₀ (eV)");
+                    ui.add(egui::DragValue::new(&mut self.e0).speed(0.1))
+                        .labelled_by(name.id);
                     if let Some(e0) = group_e0
                         && ui
                             .small_button("use group E₀")
@@ -591,12 +601,13 @@ impl KeConvertWindow {
 
                 // E → k
                 ui.horizontal(|ui| {
-                    ui.label("E");
+                    let name = ui.label("E");
                     ui.add(
                         egui::DragValue::new(&mut self.energy)
                             .speed(0.5)
                             .suffix(" eV"),
-                    );
+                    )
+                    .labelled_by(name.id);
                     ui.label("⇒");
                     let de = self.energy - self.e0;
                     if de > 0.0 {
@@ -609,13 +620,14 @@ impl KeConvertWindow {
 
                 // k → E
                 ui.horizontal(|ui| {
-                    ui.label("k");
+                    let name = ui.label("k");
                     ui.add(
                         egui::DragValue::new(&mut self.k)
                             .speed(0.05)
                             .range(0.0..=1000.0)
                             .suffix(" Å⁻¹"),
-                    );
+                    )
+                    .labelled_by(name.id);
                     ui.label("⇒");
                     ui.strong(format!(
                         "E = {:.3} eV",

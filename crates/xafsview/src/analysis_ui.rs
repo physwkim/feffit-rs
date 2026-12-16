@@ -201,9 +201,11 @@ impl LcfWindow {
             self.dirty = true;
         }
         ui.horizontal(|ui| {
-            ui.label("E range");
-            ui.add(egui::DragValue::new(&mut self.emin).speed(1.0));
-            ui.add(egui::DragValue::new(&mut self.emax).speed(1.0));
+            let name = ui.label("E range");
+            ui.add(egui::DragValue::new(&mut self.emin).speed(1.0))
+                .labelled_by(name.id);
+            ui.add(egui::DragValue::new(&mut self.emax).speed(1.0))
+                .on_hover_text("highest energy");
         });
 
         ui.separator();
@@ -471,9 +473,11 @@ impl PcaWindow {
             self.dirty = true;
         }
         ui.horizontal(|ui| {
-            ui.label("E range");
-            ui.add(egui::DragValue::new(&mut self.emin).speed(1.0));
-            ui.add(egui::DragValue::new(&mut self.emax).speed(1.0));
+            let name = ui.label("E range");
+            ui.add(egui::DragValue::new(&mut self.emin).speed(1.0))
+                .labelled_by(name.id);
+            ui.add(egui::DragValue::new(&mut self.emax).speed(1.0))
+                .on_hover_text("highest energy");
         });
 
         ui.separator();

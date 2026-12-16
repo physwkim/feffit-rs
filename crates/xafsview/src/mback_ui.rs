@@ -171,8 +171,9 @@ impl MbackWindow {
 
         ui.separator();
         ui.horizontal(|ui| {
-            ui.label("element Z");
-            ui.add(egui::DragValue::new(&mut self.z).range(1..=98));
+            let name = ui.label("element Z");
+            ui.add(egui::DragValue::new(&mut self.z).range(1..=98))
+                .labelled_by(name.id);
             let sym = self.db.symbol(&self.z.to_string()).unwrap_or("?");
             ui.monospace(sym);
         });

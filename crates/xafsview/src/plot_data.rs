@@ -401,24 +401,29 @@ impl PlotDataWindow {
     /// The "Multiple peak catching" group: the mode, the x-range, and the caught
     /// peak list.
     fn peak_controls(&mut self, ui: &mut egui::Ui) {
-        ui.strong("Multiple peak catching");
+        let name = ui.strong("Multiple peak catching");
         egui::ComboBox::from_id_salt("peak_mode")
             .selected_text(self.peak_mode.label())
             .show_ui(ui, |ui| {
                 for m in PeakMode::ALL {
                     ui.selectable_value(&mut self.peak_mode, m, m.label());
                 }
-            });
+            })
+            .response
+            .labelled_by(name.id);
         ui.horizontal(|ui| {
-            ui.label("from");
-            ui.add(egui::DragValue::new(&mut self.peak_lo).speed(0.5));
-            ui.label("to");
-            ui.add(egui::DragValue::new(&mut self.peak_hi).speed(0.5));
+            let name = ui.label("from");
+            ui.add(egui::DragValue::new(&mut self.peak_lo).speed(0.5))
+                .labelled_by(name.id);
+            let name = ui.label("to");
+            ui.add(egui::DragValue::new(&mut self.peak_hi).speed(0.5))
+                .labelled_by(name.id);
         });
         if self.peak_mode == PeakMode::AtY {
             ui.horizontal(|ui| {
-                ui.label("target y");
-                ui.add(egui::DragValue::new(&mut self.peak_target).speed(0.01));
+                let name = ui.label("target y");
+                ui.add(egui::DragValue::new(&mut self.peak_target).speed(0.01))
+                    .labelled_by(name.id);
             });
         }
         if ui.button("Catch peaks (loaded)").clicked() {
@@ -508,7 +513,7 @@ impl PlotDataWindow {
         // the item a newly-added file is read as; the item label reads
         // "xmu data type" for `*.xmu` (the original's term) else "graph item".
         ui.horizontal(|ui| {
-            ui.label("file type");
+            let name = ui.label("file type");
             egui::ComboBox::from_id_salt("pd_col_ftype")
                 .selected_text(self.file_type.label())
                 .show_ui(ui, |ui| {
@@ -521,7 +526,9 @@ impl PlotDataWindow {
                             self.refresh_available();
                         }
                     }
-                });
+                })
+                .response
+                .labelled_by(name.id);
         });
         let item_kind = if self.file_type == FileType::Xmu {
             "xmu data type"
@@ -529,7 +536,7 @@ impl PlotDataWindow {
             "graph item"
         };
         ui.horizontal(|ui| {
-            ui.label(item_kind);
+            let name = ui.label(item_kind);
             egui::ComboBox::from_id_salt("pd_col_gitem")
                 .selected_text(self.graph_item.label())
                 .show_ui(ui, |ui| {
@@ -541,7 +548,9 @@ impl PlotDataWindow {
                             self.refresh_available();
                         }
                     }
-                });
+                })
+                .response
+                .labelled_by(name.id);
         });
 
         if self.loaded.is_empty() {
@@ -686,7 +695,9 @@ impl PlotDataWindow {
                                                         self.refresh_available();
                                                     }
                                                 }
-                                            });
+                                            })
+                                            .response
+                                            .on_hover_text("file type");
                                     },
                                 );
                             });
@@ -702,7 +713,9 @@ impl PlotDataWindow {
                                             self.refresh_available();
                                         }
                                     }
-                                });
+                                })
+                                .response
+                                .on_hover_text("graph item");
                             egui::ScrollArea::vertical()
                                 .id_salt("avail_list")
                                 .max_height(list_h)

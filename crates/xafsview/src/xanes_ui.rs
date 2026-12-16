@@ -197,9 +197,10 @@ impl XanesWindow {
         });
 
         ui.separator();
-        ui.strong("x @ y");
+        let name = ui.strong("x @ y");
         ui.horizontal(|ui| {
-            ui.add(egui::DragValue::new(&mut self.yval).speed(0.01));
+            ui.add(egui::DragValue::new(&mut self.yval).speed(0.01))
+                .labelled_by(name.id);
             if ui.button("Find x at y").clicked() {
                 self.cursor_x_at_y(groups);
             }
@@ -215,33 +216,38 @@ impl XanesWindow {
         if self.arc_on {
             let mut ch = false;
             egui::Grid::new("xanes_arc").num_columns(2).show(ui, |ui| {
-                ui.label("amplitude");
+                let name = ui.label("amplitude");
                 ch |= ui
                     .add(egui::DragValue::new(&mut self.amp).speed(0.01))
+                    .labelled_by(name.id)
                     .changed();
                 ui.end_row();
-                ui.label("center (eV)");
+                let name = ui.label("center (eV)");
                 ch |= ui
                     .add(egui::DragValue::new(&mut self.center).speed(0.5))
+                    .labelled_by(name.id)
                     .changed();
                 ui.end_row();
-                ui.label("sigma (eV)");
+                let name = ui.label("sigma (eV)");
                 ch |= ui
                     .add(
                         egui::DragValue::new(&mut self.sigma)
                             .speed(0.1)
                             .range(0.05..=500.0),
                     )
+                    .labelled_by(name.id)
                     .changed();
                 ui.end_row();
-                ui.label("slope");
+                let name = ui.label("slope");
                 ch |= ui
                     .add(egui::DragValue::new(&mut self.slope).speed(1e-5))
+                    .labelled_by(name.id)
                     .changed();
                 ui.end_row();
-                ui.label("intercept");
+                let name = ui.label("intercept");
                 ch |= ui
                     .add(egui::DragValue::new(&mut self.intercept).speed(0.01))
+                    .labelled_by(name.id)
                     .changed();
                 ui.end_row();
             });

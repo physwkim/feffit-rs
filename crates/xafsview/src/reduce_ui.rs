@@ -358,13 +358,15 @@ impl ReductionUi {
                         });
                         ui.end_row();
 
-                        ui.label("Rbkg");
-                        let r = ui.add(
-                            egui::DragValue::new(&mut self.rbkg)
-                                .speed(0.01)
-                                .range(0.2..=2.5)
-                                .suffix(" Å"),
-                        );
+                        let name = ui.label("Rbkg");
+                        let r = ui
+                            .add(
+                                egui::DragValue::new(&mut self.rbkg)
+                                    .speed(0.01)
+                                    .range(0.2..=2.5)
+                                    .suffix(" Å"),
+                            )
+                            .labelled_by(name.id);
                         change.refit |= r.drag_stopped() || r.lost_focus();
                         ui.end_row();
 
@@ -381,18 +383,21 @@ impl ReductionUi {
                             ("Nor1", &mut self.norm1),
                             ("Nor2", &mut self.norm2),
                         ] {
-                            ui.label(label);
-                            let r = ui.add_enabled(
-                                manual,
-                                egui::DragValue::new(value).speed(1.0).suffix(" eV"),
-                            );
+                            let name = ui.label(label);
+                            let r = ui
+                                .add_enabled(
+                                    manual,
+                                    egui::DragValue::new(value).speed(1.0).suffix(" eV"),
+                                )
+                                .labelled_by(name.id);
                             change.refit |= r.drag_stopped() || r.lost_focus();
                             ui.end_row();
                         }
 
-                        ui.label("Nnorm");
+                        let name = ui.label("Nnorm");
                         let r = ui
                             .add_enabled(manual, egui::DragValue::new(&mut self.nnorm).range(0..=3))
+                            .labelled_by(name.id)
                             .on_hover_text(
                                 "post-edge normalization order (0=const … 3=cubic); \
                                  XAFSView uses 2",
@@ -413,35 +418,43 @@ impl ReductionUi {
                     .num_columns(2)
                     .spacing([6.0, 4.0])
                     .show(ui, |ui| {
-                        ui.label("kmin");
-                        let r = ui.add(
-                            egui::DragValue::new(&mut self.kmin)
-                                .speed(0.1)
-                                .range(KMIN_RANGE),
-                        );
+                        let name = ui.label("kmin");
+                        let r = ui
+                            .add(
+                                egui::DragValue::new(&mut self.kmin)
+                                    .speed(0.1)
+                                    .range(KMIN_RANGE),
+                            )
+                            .labelled_by(name.id);
                         change.refit |= r.drag_stopped() || r.lost_focus();
                         ui.end_row();
-                        ui.label("kmax");
-                        let r = ui.add(
-                            egui::DragValue::new(&mut self.kmax)
-                                .speed(0.1)
-                                .range(KMAX_RANGE),
-                        );
+                        let name = ui.label("kmax");
+                        let r = ui
+                            .add(
+                                egui::DragValue::new(&mut self.kmax)
+                                    .speed(0.1)
+                                    .range(KMAX_RANGE),
+                            )
+                            .labelled_by(name.id);
                         change.refit |= r.drag_stopped() || r.lost_focus();
                         ui.end_row();
-                        ui.label("dk");
-                        let r = ui.add(
-                            egui::DragValue::new(&mut self.dk)
-                                .speed(0.1)
-                                .range(0.0..=3.0),
-                        );
+                        let name = ui.label("dk");
+                        let r = ui
+                            .add(
+                                egui::DragValue::new(&mut self.dk)
+                                    .speed(0.1)
+                                    .range(0.0..=3.0),
+                            )
+                            .labelled_by(name.id);
                         change.refit |= r.drag_stopped() || r.lost_focus();
                         ui.end_row();
-                        ui.label("kweight");
-                        let r = ui.add(egui::DragValue::new(&mut self.kweight).range(0..=3));
+                        let name = ui.label("kweight");
+                        let r = ui
+                            .add(egui::DragValue::new(&mut self.kweight).range(0..=3))
+                            .labelled_by(name.id);
                         change.refit |= r.drag_stopped() || r.lost_focus();
                         ui.end_row();
-                        ui.label("Window");
+                        let name = ui.label("Window");
                         egui::ComboBox::from_id_salt("autobk_window")
                             .selected_text(window_name(self.window))
                             .show_ui(ui, |ui| {
@@ -460,22 +473,28 @@ impl ReductionUi {
                                         change.refit = true;
                                     }
                                 }
-                            });
+                            })
+                            .response
+                            .labelled_by(name.id);
                         ui.end_row();
-                        ui.label("clamp lo");
-                        let r = ui.add(
-                            egui::DragValue::new(&mut self.clamp_lo)
-                                .speed(0.5)
-                                .range(0.0..=50.0),
-                        );
+                        let name = ui.label("clamp lo");
+                        let r = ui
+                            .add(
+                                egui::DragValue::new(&mut self.clamp_lo)
+                                    .speed(0.5)
+                                    .range(0.0..=50.0),
+                            )
+                            .labelled_by(name.id);
                         change.refit |= r.drag_stopped() || r.lost_focus();
                         ui.end_row();
-                        ui.label("clamp hi");
-                        let r = ui.add(
-                            egui::DragValue::new(&mut self.clamp_hi)
-                                .speed(0.5)
-                                .range(0.0..=50.0),
-                        );
+                        let name = ui.label("clamp hi");
+                        let r = ui
+                            .add(
+                                egui::DragValue::new(&mut self.clamp_hi)
+                                    .speed(0.5)
+                                    .range(0.0..=50.0),
+                            )
+                            .labelled_by(name.id);
                         change.refit |= r.drag_stopped() || r.lost_focus();
                         ui.end_row();
                     });
@@ -495,13 +514,15 @@ impl ReductionUi {
                             ("rmax", &mut self.rmax, 0.05, R_RANGE),
                             ("dr", &mut self.dr, 0.05, 0.0..=2.0),
                         ] {
-                            ui.label(label);
-                            let r = ui.add(
-                                egui::DragValue::new(value)
-                                    .speed(speed)
-                                    .range(range)
-                                    .suffix(" Å"),
-                            );
+                            let name = ui.label(label);
+                            let r = ui
+                                .add(
+                                    egui::DragValue::new(value)
+                                        .speed(speed)
+                                        .range(range)
+                                        .suffix(" Å"),
+                                )
+                                .labelled_by(name.id);
                             change.refit |= r.drag_stopped() || r.lost_focus();
                             ui.end_row();
                         }
