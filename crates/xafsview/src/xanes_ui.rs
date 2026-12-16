@@ -2,7 +2,7 @@
 //! half-step, half-max, x@y) and an arctangent-step baseline subtraction.
 //!
 //! All tools read the chosen group's normalized or flattened μ(E) (a group must
-//! have been normalized first) and call the headless [`xasdata`] primitives
+//! have been normalized first) and call the headless [`xasdata`](feffit::xasdata) primitives
 //! ([`peak`], [`valley`], [`x_at_y`], [`arctan_step`], [`centroid`]). The window
 //! owns its own plot.
 //!

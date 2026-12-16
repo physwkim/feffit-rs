@@ -3,12 +3,12 @@
 //!
 //! All three share one `feff.inp` text buffer owned by the app: Atoms *writes*
 //! it, Feff *edits and runs* it, Plot Sites *reads* it. The crystal/cluster math
-//! and `feff.inp` parsing live in the headless [`feffinp`] crate; running FEFF is
-//! [`feffrun`] (default in-process FEFF10 backend, so no external executables are
+//! and `feff.inp` parsing live in the headless [`feffinp`](feffit::feffinp) crate; running FEFF is
+//! [`feffrun`](feffit::feffrun) (default in-process FEFF10 backend, so no external executables are
 //! required); the 3D scene is `rsplot`'s [`SceneWidget`].
 //!
 //! **Scope note.** The Atoms tab does *not* apply space-group symmetry — enter
-//! the full unit cell (every atom), not the asymmetric unit. See [`feffinp`]'s
+//! the full unit cell (every atom), not the asymmetric unit. See [`feffinp`](feffit::feffinp)'s
 //! crate docs for the deferred space-group expansion.
 
 use std::path::{Path, PathBuf};

@@ -518,18 +518,18 @@ fn powder_weight(
 }
 
 /// **k ↔ E conversion** (the original XAFSView Tools menu item): convert between
-/// photoelectron wavenumber `k` [Å⁻¹] and photon energy `E` [eV] about an
+/// photoelectron wavenumber `k` [Å⁻¹] and photon energy `E` \[eV\] about an
 /// absorption-edge energy `E₀`, using larch's `KTOE` (`E − E₀ = KTOE·k²`, with
 /// [`feffit::feffdat::ktoe`]/[`feffit::feffdat::etok`]). Handy for locating a glitch or Bragg
 /// peak seen in one space while working in the other. `E₀` is seeded from the
 /// active group's edge energy when the window opens and can be overridden.
 pub struct KeConvertWindow {
     pub open: bool,
-    /// Edge energy `E₀` [eV].
+    /// Edge energy `E₀` \[eV\].
     e0: f64,
     /// Whether `E₀` has been seeded from the active group since the last open.
     seeded: bool,
-    /// Absolute photon energy [eV] for the E→k direction.
+    /// Absolute photon energy \[eV\] for the E→k direction.
     energy: f64,
     /// Photoelectron wavenumber [Å⁻¹] for the k→E direction.
     k: f64,

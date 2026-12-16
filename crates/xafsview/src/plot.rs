@@ -205,7 +205,7 @@ pub struct Plot {
     /// pointer but the button is still down). [`set_window`] leaves the ROI to
     /// rsplot's interaction while this holds — re-syncing to the caller's
     /// still-old bounds would snap the band back and fight the drag — and
-    /// [`show`] defers the [`window_dragged`] commit until the button is
+    /// [`show`] defers the [`window_dragged`](Self::window_dragged) commit until the button is
     /// released, so the reduction recomputes once per drag, not once per frame.
     window_dragging: bool,
     /// The legend entry the user clicked this frame (its label), set in [`show`]
@@ -259,7 +259,7 @@ impl Plot {
     }
 
     /// Add a curve and record its `(label, colour)` for the in-axes legend.
-    /// Shadows [`Plot1D::add_curve_with_legend`], so existing call sites record
+    /// Shadows [`Plot1D::add_curve_with_legend`](rsplot::PlotWidget::add_curve_with_legend), so existing call sites record
     /// their legend entry without change.
     pub fn add_curve_with_legend(
         &mut self,
@@ -317,7 +317,7 @@ impl Plot {
     }
 
     /// Clear all plot items and the recorded legend together. Shadows
-    /// [`Plot1D::clear`], so a rebuild that calls `clear()` also empties the
+    /// [`Plot1D::clear`](rsplot::PlotWidget::clear), so a rebuild that calls `clear()` also empties the
     /// legend (otherwise stale entries would accumulate each frame).
     pub fn clear(&mut self) {
         self.inner.clear();
@@ -327,7 +327,7 @@ impl Plot {
     }
 
     /// Clear curve items and the recorded legend together. Shadows
-    /// [`Plot1D::clear_curves`].
+    /// [`Plot1D::clear_curves`](rsplot::PlotWidget::clear_curves).
     pub fn clear_curves(&mut self) {
         self.inner.clear_curves();
         self.legend.clear();

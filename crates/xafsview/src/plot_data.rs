@@ -12,8 +12,8 @@
 //! [`crate::plot::Plot`] and rebuilds it via [`rebuild`](PlotDataWindow::rebuild)
 //! whenever the loaded files or a control change. Save / zoom / legend come from
 //! the rsplot toolbar; the data work (averaging, peak finding) is the headless
-//! [`xasdata`] code. A Feffit fit can also be sent here for a quick
-//! data-vs-model look ([`set_fit_overlay`]).
+//! [`xasdata`](feffit::xasdata) code. A Feffit fit can also be sent here for a quick
+//! data-vs-model look ([`set_fit_overlay`](PlotDataWindow::set_fit_overlay)).
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -36,7 +36,7 @@ enum PeakMode {
     /// Position of the minimum (the original "Min").
     Min,
     /// Interpolated x where the curve crosses a target y — covers the original
-    /// "Half step" (y = 0.5 on normalized μ) and "x[i] at y".
+    /// "Half step" (y = 0.5 on normalized μ) and "x\[i\] at y".
     AtY,
 }
 
@@ -1314,7 +1314,7 @@ fn same_height_scale(y: &[f64]) -> Vec<f64> {
 /// Fade a curve colour (translucent) so a legend-highlighted selection stands
 /// out: while one curve is emphasized, every *other* curve is drawn dimmed, so
 /// the picked one reads clearly even on a crowded plot. The highlighted curve
-/// keeps its full colour (and thicker line via [`add_emphasized_curve`]), and
+/// keeps its full colour (and thicker line via [`add_emphasized_curve`](crate::plot::Plot::add_emphasized_curve)), and
 /// its legend swatch stays full colour while the dimmed rows fade too.
 fn dim(c: Color32) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 70)

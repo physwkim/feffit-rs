@@ -1,6 +1,6 @@
 //! End-to-end `feffit()`: wire the global [`Parameters`], the per-path
 //! parameter expressions, the [`DataSet`] residual core, and the MINPACK
-//! Levenberg-Marquardt minimiser ([`lm`]) into a single fit, then compute the
+//! Levenberg-Marquardt minimiser ([`lm`](crate::lm)) into a single fit, then compute the
 //! fit statistics. Port of `larch.xafs.feffit.feffit()`.
 //!
 //! Each path parameter (`degen`, `s02`, `e0`, `ei`, `deltar`, `sigma2`,

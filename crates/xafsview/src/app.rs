@@ -114,7 +114,7 @@ pub struct XafsViewApp {
     /// drawn prominently by the base curves and skipped in the overlay.
     feffit_run_overlays: Vec<(String, FeffitPlot)>,
     /// Whether the last Feffit tab run's fits are overlaid on the graph — the
-    /// Feffit-tab twin of [`show_all_groups`]. A multi-group Run turns it on; a
+    /// Feffit-tab twin of [`show_all_groups`](Self::show_all_groups). A multi-group Run turns it on; a
     /// "Show all fits" checkbox by the Run button is its visible owner.
     feffit_show_all_fits: bool,
     /// The Feffit batch state (shown in the detached "Feffit — Batch" window,
@@ -830,7 +830,7 @@ impl XafsViewApp {
     /// Open the "Make μ(E) from files" staging picker (Plot Data-style two-pane
     /// add/remove), so several raw scan files can be chosen — and a wrong pick
     /// moved back out — before the groups are built on OK. Requires an open
-    /// import so the column mapping is known; OK routes to [`build_xmu_from_paths`],
+    /// import so the column mapping is known; OK routes to [`build_xmu_from_paths`](Self::build_xmu_from_paths),
     /// which builds μ(E) and runs AUTOBK on each new group.
     fn make_xmu_from_files(&mut self) {
         if self.import.is_none() {
@@ -1118,7 +1118,7 @@ impl XafsViewApp {
 
     /// The single "principal" curve `(x, y)` a group contributes for `graph` — the
     /// one curve used when overlaying several groups (the same quantity
-    /// [`replot_graph_base`] draws as that group's main curve). `None` when the
+    /// [`replot_graph_base`](Self::replot_graph_base) draws as that group's main curve). `None` when the
     /// stage it needs has not been computed yet.
     fn group_principal_curve(
         g: &XasGroup,
@@ -1169,7 +1169,7 @@ impl XafsViewApp {
     /// Overlay the *other* loaded groups' principal curve for the selected graph
     /// type onto the shared plot — the batch-comparison view behind
     /// [`show_all_groups`]. The current group is skipped (already drawn in full by
-    /// [`replot_graph_base`]); the others use palette colours past the current
+    /// [`replot_graph_base`](Self::replot_graph_base)); the others use palette colours past the current
     /// group's BLUE / ORANGE, legended by group label.
     ///
     /// [`show_all_groups`]: Self::show_all_groups
@@ -1204,7 +1204,7 @@ impl XafsViewApp {
     }
 
     /// Draw the Autobk tab's own base curves for the selected graph type into the
-    /// (already-cleared) shared plot. Called only by [`replot_graph`], which then
+    /// (already-cleared) shared plot. Called only by [`replot_graph`](Self::replot_graph), which then
     /// appends the Plot Data overlay.
     fn replot_graph_base(&mut self) {
         use crate::plot::{BLUE, ORANGE};
@@ -1724,7 +1724,7 @@ impl XafsViewApp {
 
     /// Overlay every Feffit-batch run's data + model curves for the selected
     /// space/part onto the shared graph — the batch-comparison view. The tab's own
-    /// focused fit is already drawn by [`replot_feffit_base`], so the run matching
+    /// focused fit is already drawn by [`replot_feffit_base`](Self::replot_feffit_base), so the run matching
     /// its group is skipped; the others use palette colours past the focused fit's,
     /// each legended by group label (`"<label> data"` / `"<label> fit"`).
     fn overlay_feffit_runs(&mut self) {
@@ -1741,7 +1741,7 @@ impl XafsViewApp {
 
     /// Overlay every fit from the last Feffit tab "Run" — the AUTOBK "Show all
     /// groups" twin for the Feffit tab. The focused group is drawn prominently by
-    /// [`replot_feffit_base`] and skipped here.
+    /// [`replot_feffit_base`](Self::replot_feffit_base) and skipped here.
     fn overlay_tab_run_fits(&mut self) {
         let (space, part) = self.feffit.plot_selection();
         let focused = self.feffit_fit_group.as_deref();
@@ -1759,8 +1759,8 @@ impl XafsViewApp {
     /// Overlay a set of fits `(label, plot)` onto the shared Feffit graph in the
     /// selected `space`/`part`, each in a palette colour and legended by label.
     /// The `focused` group is skipped — its base curves are already drawn. Shared
-    /// by the tab-Run overlay ([`overlay_tab_run_fits`]) and the batch overlay
-    /// ([`overlay_feffit_runs`]).
+    /// by the tab-Run overlay ([`overlay_tab_run_fits`](Self::overlay_tab_run_fits)) and the batch overlay
+    /// ([`overlay_feffit_runs`](Self::overlay_feffit_runs)).
     fn overlay_fit_plots<'a>(
         plot: &mut crate::plot::Plot,
         space: crate::feffit_ui::PlotSpace,
@@ -1790,7 +1790,7 @@ impl XafsViewApp {
     }
 
     /// Draw the Feffit tab's own data-vs-model base curves into the
-    /// (already-cleared) shared plot. Called only by [`replot_feffit`], which
+    /// (already-cleared) shared plot. Called only by [`replot_feffit`](Self::replot_feffit), which
     /// then appends the Plot Data overlay.
     fn replot_feffit_base(&mut self) {
         use crate::feffit_ui::PlotSpace;
@@ -3018,7 +3018,7 @@ fn set_project_folders(folders: &mut Folders, root: &std::path::Path) -> Vec<Str
 
 /// One labelled folder row: the current path (or "(not set)") and a Browse
 /// button that opens a native folder picker. `field_w` is the path field's
-/// forced width — see [`folders_panel`] for why it is forced rather than
+/// forced width — see [`folders_panel`](XafsViewApp::folders_panel) for why it is forced rather than
 /// requested.
 fn folder_row(ui: &mut egui::Ui, label: &str, dir: &mut Option<std::path::PathBuf>, field_w: f32) {
     ui.label(label);
