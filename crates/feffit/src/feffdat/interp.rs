@@ -112,7 +112,7 @@ impl CubicSpline {
     }
 }
 
-/// Natural-spline second derivatives (m[0] = m[n-1] = 0). Used as the small-n
+/// Natural-spline second derivatives (`m[0] = m[n-1] = 0`). Used as the small-n
 /// fallback only.
 fn natural_second_derivs(h: &[f64], y: &[f64], n: usize) -> Vec<f64> {
     let mut m = vec![0.0; n];
