@@ -636,8 +636,12 @@ pub struct FeffitPlot {
     pub model_chi: Vec<f64>,
     pub data: XafsOutput,
     pub model: XafsOutput,
-    /// k-weight the fit used (for the `kʷ·χ(k)` plot).
+    /// The forward-FT window the transforms were made with: `kmin`, `kmax`,
+    /// the k-weight (also for the `kʷ·χ(k)` plot) and the taper `dk`.
+    pub kmin: f64,
+    pub kmax: f64,
     pub kweight: i32,
+    pub dk: f64,
     /// Whether `model`/`model_chi` are meaningful. `false` in "Only FT" mode
     /// (data transformed alone) so consumers skip the model curve and `.fit`
     /// output files.
@@ -645,6 +649,13 @@ pub struct FeffitPlot {
 }
 
 impl FeffitPlot {
+    /// The forward-FT window `(kmin, kmax, kweight, dk)` these transforms were
+    /// made with, for the `.dat`/`.fit` provenance header (see
+    /// [`crate::chi_io::provenance_header`]).
+    pub fn header_ft(&self) -> (f64, f64, i32, f64) {
+        (self.kmin, self.kmax, self.kweight, self.dk)
+    }
+
     /// Build the `(x, data_y, model_y, x-label, y-label)` series for a given
     /// plot space and part. For k-space the part is ignored (`kʷ·χ(k)`); for
     /// R/Q the part selects magnitude / real / imag / phase. `KQ` falls back to
@@ -979,12 +990,6 @@ impl FeffitUi {
     /// The last fit's plot arrays, if a fit has been run.
     pub fn plot(&self) -> Option<&FeffitPlot> {
         self.plot.as_ref()
-    }
-
-    /// The forward-FT window params `(kmin, kmax, kweight, dk)` used for the fit,
-    /// for the `.dat`/`.fit` provenance header (see [`crate::chi_io::provenance_header`]).
-    pub fn header_ft(&self) -> (f64, f64, i32, f64) {
-        (self.ft.kmin, self.ft.kmax, self.ft.kweight, self.ft.dk)
     }
 
     /// The active plot space and part.
@@ -1410,7 +1415,10 @@ impl FeffitUi {
                 // array stays length-consistent without an empty-`XafsOutput`.
                 model: data.clone(),
                 data,
+                kmin: self.ft.kmin,
+                kmax: self.ft.kmax,
                 kweight: self.ft.kweight,
+                dk: self.ft.dk,
                 has_model: false,
             });
             return Ok("Only FT: transformed data χ(k) → χ(R)/χ(q).".to_owned());
@@ -1446,7 +1454,10 @@ impl FeffitUi {
                 model_chi,
                 data: out.data,
                 model: out.model,
+                kmin: self.ft.kmin,
+                kmax: self.ft.kmax,
                 kweight: self.ft.kweight,
+                dk: self.ft.dk,
                 has_model: true,
             });
             return Ok("No fit: forward model at the current guess values.".to_owned());
@@ -1464,7 +1475,10 @@ impl FeffitUi {
             model_chi,
             data: out.data,
             model: out.model,
+            kmin: self.ft.kmin,
+            kmax: self.ft.kmax,
             kweight: self.ft.kweight,
+            dk: self.ft.dk,
             has_model: true,
         });
 

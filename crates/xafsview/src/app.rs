@@ -772,7 +772,7 @@ impl XafsViewApp {
             s => s,
         };
         let dir = self.feffit_output_dir();
-        let (kmin, kmax, kweight, dk) = self.feffit.header_ft();
+        let (kmin, kmax, kweight, dk) = plot.header_ft();
         let header = match self.session.groups.get(group_idx) {
             Some(g) => crate::chi_io::provenance_header(g, kmin, kmax, kweight, dk),
             None => format!("# {stem}\r\n"),
@@ -3221,7 +3221,10 @@ mod tests {
             model_chi: Vec::new(),
             data: out.clone(),
             model: out,
+            kmin: 2.0,
+            kmax: 12.0,
             kweight: 2,
+            dk: 1.0,
             has_model: true,
         }
     }

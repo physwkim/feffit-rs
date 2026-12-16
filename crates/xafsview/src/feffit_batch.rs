@@ -187,7 +187,7 @@ impl FeffitBatch {
             )
             .clicked()
         {
-            let files = self.feffit_output_files(groups, template);
+            let files = self.feffit_output_files(groups);
             if !files.is_empty() {
                 bubble = Some(BatchAction::SaveFeffitOutputs(files));
             }
@@ -310,14 +310,9 @@ impl FeffitBatch {
     /// Collect the FEFFIT k/r/q `.dat`/`.fit` files for every run that has a
     /// fit result, as `(filename, content)` pairs named from the group label.
     /// Each file carries the provenance header built from its source group (for
-    /// the reduction params + raw source header) and the shared `template`'s FT
-    /// params — the same header the single-fit writer produces.
-    fn feffit_output_files(
-        &self,
-        groups: &[XasGroup],
-        template: &FeffitUi,
-    ) -> Vec<(String, String)> {
-        let (kmin, kmax, kweight, dk) = template.header_ft();
+    /// the reduction params + raw source header) and the FT params of its run —
+    /// the same header the single-fit writer produces.
+    fn feffit_output_files(&self, groups: &[XasGroup]) -> Vec<(String, String)> {
         let stems = crate::chi_io::distinct_stems(
             self.runs.iter().map(|run| run.label.as_str()),
             crate::chi_io::FEFFIT_STEM,
@@ -327,6 +322,7 @@ impl FeffitBatch {
             .zip(&stems)
             .filter_map(|(run, stem)| {
                 let plot = run.ui.plot()?;
+                let (kmin, kmax, kweight, dk) = plot.header_ft();
                 let header = match groups.get(run.group_idx) {
                     Some(g) => crate::chi_io::provenance_header(g, kmin, kmax, kweight, dk),
                     None => format!("# {}\r\n", run.label),
@@ -513,7 +509,7 @@ mod tests {
         b.members.extend([0, 1]);
         b.run_all(&groups, &FeffitUi::default());
         let names: Vec<String> = b
-            .feffit_output_files(&groups, &FeffitUi::default())
+            .feffit_output_files(&groups)
             .into_iter()
             .map(|(name, _)| name)
             .collect();
@@ -555,10 +551,29 @@ mod tests {
         assert!(b.take_graph_dirty(), "a finished run marks the graph dirty");
         assert!(!b.take_graph_dirty(), "the flag is cleared after one read");
         // The data .dat transforms are now saveable across the run groups.
-        assert!(
-            !b.feffit_output_files(&groups, &FeffitUi::default())
-                .is_empty()
-        );
+        assert!(!b.feffit_output_files(&groups).is_empty());
+    }
+
+    #[test]
+    fn a_saved_header_names_the_k_range_its_run_used() {
+        use feffit::xasdata::XasGroup;
+        let k: Vec<f64> = (0..400).map(|i| i as f64 * 0.05).collect();
+        let chi: Vec<f64> = k.iter().map(|&k| 0.1 * (2.0 * k).sin()).collect();
+        let groups = vec![XasGroup::from_chi("A", k, chi)];
+        let mut template = FeffitUi::default();
+        template
+            .apply_inp(&crate::feffit_ui::parse_feffit_inp(
+                "kmin = 3 kmax = 11\nset a = 1\n",
+            ))
+            .expect("a feffit.inp");
+        let mut b = FeffitBatch::default();
+        b.members.insert(0);
+        b.run_all(&groups, &template);
+        let files = b.feffit_output_files(&groups);
+        assert!(!files.is_empty());
+        for (name, content) in &files {
+            assert!(content.contains("k range=[3.00 11.00]"), "{name}");
+        }
     }
 
     #[test]
@@ -566,6 +581,6 @@ mod tests {
         // No runs yet → no fitted transforms to save (mirrors the disabled Save
         // buttons; the builder defends the same invariant).
         let b = FeffitBatch::default();
-        assert!(b.feffit_output_files(&[], &FeffitUi::default()).is_empty());
+        assert!(b.feffit_output_files(&[]).is_empty());
     }
 }
