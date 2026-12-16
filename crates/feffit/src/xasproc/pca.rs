@@ -24,6 +24,8 @@
 use crate::lm::{LmConfig, lmdif};
 use nalgebra::{DMatrix, DVector, SymmetricEigen};
 
+use crate::xasproc::error::{ReduceError, Region};
+
 /// A trained PCA model — the output of [`pca_train`], consumed by [`pca_fit`].
 #[derive(Debug, Clone)]
 pub struct PcaModel {
@@ -84,13 +86,30 @@ fn lstsq(a: &DMatrix<f64>, b: &DVector<f64>) -> (DVector<f64>, f64) {
 /// `larch.math.pca.pca_train` (default numpy path).
 ///
 /// `ydat[i]` is training spectrum `i`, all `narr` of them sampled on the same
-/// `nfreq`-point grid. Requires `narr >= 2` and every row the same length.
-pub fn pca_train(ydat: &[Vec<f64>]) -> PcaModel {
+/// `nfreq`-point grid. Fails, where larch raises or returns only NaN, with
+/// fewer than 2 spectra or points, a non-finite value, or a spectrum that does
+/// not vary once the mean is removed.
+pub fn pca_train(ydat: &[Vec<f64>]) -> Result<PcaModel, ReduceError> {
     let narr = ydat.len();
-    assert!(narr >= 2, "need at least 2 training spectra");
+    if narr < 2 {
+        return Err(ReduceError::TooFewComponents { need: 2, got: narr });
+    }
     let nfreq = ydat[0].len();
-    for (i, row) in ydat.iter().enumerate() {
-        assert_eq!(row.len(), nfreq, "spectrum {i} length mismatch");
+    if let Some(row) = ydat.iter().find(|r| r.len() != nfreq) {
+        return Err(ReduceError::LengthMismatch {
+            x: nfreq,
+            y: row.len(),
+        });
+    }
+    if nfreq < 2 {
+        return Err(ReduceError::TooFewPoints {
+            region: Region::FitRange,
+            need: 2,
+            got: nfreq,
+        });
+    }
+    if !ydat.iter().flatten().all(|v| v.is_finite()) {
+        return Err(ReduceError::NonFinite);
     }
     let nf = nfreq as f64;
     let na = narr as f64;
@@ -118,6 +137,9 @@ pub fn pca_train(ydat: &[Vec<f64>]) -> PcaModel {
         let rmean = row.iter().sum::<f64>() / nf;
         let var = row.iter().map(|&v| (v - rmean).powi(2)).sum::<f64>() / nf;
         let rstd = var.sqrt();
+        if rstd == 0.0 {
+            return Err(ReduceError::NoVariation);
+        }
         for (j, &v) in row.iter().enumerate() {
             z[(j, i)] = (v - rmean) / rstd;
         }
@@ -167,7 +189,7 @@ pub fn pca_train(ydat: &[Vec<f64>]) -> PcaModel {
         }
     }
 
-    PcaModel {
+    Ok(PcaModel {
         ydat: ydat.to_vec(),
         mean,
         components,
@@ -175,7 +197,7 @@ pub fn pca_train(ydat: &[Vec<f64>]) -> PcaModel {
         variances,
         ind,
         nsig,
-    }
+    })
 }
 
 /// `np.linalg.eigh` of a symmetric matrix: eigenvalues ascending, eigenvectors
@@ -185,7 +207,7 @@ fn eigh_ascending(cov: &DMatrix<f64>) -> (Vec<f64>, DMatrix<f64>) {
     let n = cov.nrows();
     let se = SymmetricEigen::new(cov.clone());
     let mut idx: Vec<usize> = (0..n).collect();
-    idx.sort_by(|&i, &j| se.eigenvalues[i].partial_cmp(&se.eigenvalues[j]).unwrap());
+    idx.sort_by(|&i, &j| se.eigenvalues[i].total_cmp(&se.eigenvalues[j]));
     let evals: Vec<f64> = idx.iter().map(|&i| se.eigenvalues[i]).collect();
     let mut evecs = DMatrix::<f64>::zeros(n, n);
     for (col, &src) in idx.iter().enumerate() {
@@ -199,10 +221,27 @@ fn eigh_ascending(cov: &DMatrix<f64>) -> (Vec<f64>, DMatrix<f64>) {
 /// Fits `unknown` (already on `model`'s grid) against the first `ncomps`
 /// components. With `rescale`, a non-negative `scale` on the unknown is fitted
 /// by least-squares (lmfit `leastsq`, all tolerances `1e-5`) before the final
-/// component weights are solved.
-pub fn pca_fit(unknown: &[f64], model: &PcaModel, ncomps: usize, rescale: bool) -> PcaFit {
+/// component weights are solved. Fails, as larch does, on a non-finite value;
+/// and with `ncomps == 0`, for which larch returns no fit.
+pub fn pca_fit(
+    unknown: &[f64],
+    model: &PcaModel,
+    ncomps: usize,
+    rescale: bool,
+) -> Result<PcaFit, ReduceError> {
     let nfreq = model.mean.len();
-    assert_eq!(unknown.len(), nfreq, "unknown length mismatch");
+    if unknown.len() != nfreq {
+        return Err(ReduceError::LengthMismatch {
+            x: nfreq,
+            y: unknown.len(),
+        });
+    }
+    if ncomps == 0 {
+        return Err(ReduceError::TooFewComponents { need: 1, got: 0 });
+    }
+    if !unknown.iter().all(|v| v.is_finite()) {
+        return Err(ReduceError::NonFinite);
+    }
     let ncomps = ncomps.min(model.components.len());
 
     // comps = components[:ncomps].T  -> (nfreq, ncomps)
@@ -241,11 +280,11 @@ pub fn pca_fit(unknown: &[f64], model: &PcaModel, ncomps: usize, rescale: bool) 
     let (w, chi_square) = lstsq(&comps, &b);
     let yfit = &comps * &w + &mean;
 
-    PcaFit {
+    Ok(PcaFit {
         weights: w.iter().copied().collect(),
         yfit: yfit.iter().copied().collect(),
         ydat: ydat_scaled.iter().copied().collect(),
         chi_square,
         data_scale: scale,
-    }
+    })
 }

@@ -81,7 +81,7 @@ fn lincombo_matches_larch() {
         .collect();
     assert_eq!(ydat.len(), r.npts);
 
-    let out = lincombo_fit(ydat, &ycomps, &LincomboParams::default());
+    let out = lincombo_fit(ydat, &ycomps, &LincomboParams::default()).expect("fit");
 
     // refined weights: ~1e-9 (lmfit ftol/xtol = 1.5e-8)
     let mut wworst = 0.0_f64;

@@ -5,7 +5,7 @@ use feffit::xafsft::{Window, ftwindow};
 use feffit::xasdata::{FtParams, XasGroup, XftrParams, reduce_group, xftf_group, xftr_group};
 use feffit::xasproc::{
     AutobkParams, MbackNormParams, PreEdgeParams, ReduceError, Region, autobk, autobk_delta_chi,
-    diffkk, find_e0, find_energy_step, mback_norm, pre_edge,
+    diffkk, find_e0, find_energy_step, mback_norm, pca_fit, pca_train, pre_edge,
 };
 use rayon::prelude::*;
 
@@ -223,4 +223,39 @@ fn find_energy_step_below_100_points_is_nan_as_in_larch() {
 fn find_energy_step_of_descending_energies_is_nan() {
     let e: Vec<f64> = (0..300).rev().map(|i| 8900.0 + i as f64).collect();
     assert!(find_energy_step(&e).is_nan());
+}
+
+#[test]
+fn pca_refuses_what_larch_cannot_train_on() {
+    let a: Vec<f64> = (0..10).map(|i| (i as f64 * 0.4).sin()).collect();
+    let b: Vec<f64> = (0..10).map(|i| (i as f64 * 0.7).cos()).collect();
+    assert_eq!(
+        pca_train(std::slice::from_ref(&a)).err(),
+        Some(ReduceError::TooFewComponents { need: 2, got: 1 })
+    );
+    assert_eq!(
+        pca_train(&[vec![1.0], vec![2.0]]).err(),
+        Some(too_few(Region::FitRange, 2, 1))
+    );
+    assert_eq!(
+        pca_train(&[a.clone(), a.clone()]).err(),
+        Some(ReduceError::NoVariation)
+    );
+    let mut nan = b.clone();
+    nan[3] = f64::NAN;
+    assert_eq!(
+        pca_train(&[a.clone(), nan.clone()]).err(),
+        Some(ReduceError::NonFinite)
+    );
+
+    let model = pca_train(&[a.clone(), b.clone()]).expect("two varying spectra");
+    assert_eq!(
+        pca_fit(&nan, &model, 1, true).err(),
+        Some(ReduceError::NonFinite)
+    );
+    assert_eq!(
+        pca_fit(&a, &model, 0, true).err(),
+        Some(ReduceError::TooFewComponents { need: 1, got: 0 })
+    );
+    assert!(pca_fit(&a, &model, 2, true).is_ok());
 }

@@ -37,6 +37,9 @@ pub enum ReduceError {
     TooFewComponents { need: usize, got: usize },
     /// An x array of length `x` was paired with a y array of length `y`.
     LengthMismatch { x: usize, y: usize },
+    /// A spectrum is constant over the fit range once the mean spectrum is
+    /// removed, so PCA cannot standardize it.
+    NoVariation,
 }
 
 impl fmt::Display for Region {
@@ -64,6 +67,9 @@ impl fmt::Display for ReduceError {
             }
             ReduceError::LengthMismatch { x, y } => {
                 write!(f, "{x} x values paired with {y} y values")
+            }
+            ReduceError::NoVariation => {
+                f.write_str("a spectrum is constant over the fit range once the mean is removed")
             }
         }
     }

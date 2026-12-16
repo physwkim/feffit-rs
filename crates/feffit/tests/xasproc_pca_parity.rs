@@ -114,7 +114,7 @@ fn row_diff_upto_sign(got: &[f64], want: &[f64]) -> f64 {
 #[test]
 fn pca_train_matches_larch() {
     let r = load_ref();
-    let model = pca_train(&r.ydat);
+    let model = pca_train(&r.ydat).expect("train");
 
     assert_eq!(model.nsig, r.nsig, "nsig");
     assert_eq!(model.eigenvalues.len(), r.narr);
@@ -159,8 +159,8 @@ fn pca_train_matches_larch() {
 #[test]
 fn pca_fit_matches_larch() {
     let r = load_ref();
-    let model = pca_train(&r.ydat);
-    let fit = pca_fit(&r.unknown, &model, r.ncomps, true);
+    let model = pca_train(&r.ydat).expect("train");
+    let fit = pca_fit(&r.unknown, &model, r.ncomps, true).expect("fit");
 
     let scale = r.scalars["fit_scale"];
     let chisq = r.scalars["fit_chisq"];

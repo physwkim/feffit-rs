@@ -143,20 +143,43 @@ fn lstsq(ycomps: &[Vec<f64>], ydat: &[f64]) -> Vec<f64> {
 
 /// `larch.math.lincombo_fitting.lincombo_fit` (default config).
 ///
-/// `ycomps[i]` is component `i` sampled on the same grid as `ydat`. Requires
-/// `ncomps >= 2` and every component the same length as `ydat`.
-pub fn lincombo_fit(ydat: &[f64], ycomps: &[Vec<f64>], p: &LincomboParams) -> Lincombo {
+/// `ycomps[i]` is component `i` sampled on the same grid as `ydat`. Fails, as
+/// larch does, with no component, fewer points than varied weights, or a
+/// non-finite value.
+pub fn lincombo_fit(
+    ydat: &[f64],
+    ycomps: &[Vec<f64>],
+    p: &LincomboParams,
+) -> Result<Lincombo, ReduceError> {
     let npts = ydat.len();
     let ncomps = ycomps.len();
-    assert!(ncomps >= 2, "need at least 2 components");
-    for (i, c) in ycomps.iter().enumerate() {
-        assert_eq!(c.len(), npts, "component {i} length mismatch");
+    if ncomps == 0 {
+        return Err(ReduceError::TooFewComponents { need: 1, got: 0 });
+    }
+    if let Some(c) = ycomps.iter().find(|c| c.len() != npts) {
+        return Err(ReduceError::LengthMismatch {
+            x: npts,
+            y: c.len(),
+        });
+    }
+    // varying weights: all of them, or all-but-last under sum_to_one
+    let nvary = if p.sum_to_one { ncomps - 1 } else { ncomps };
+    if npts < nvary.max(1) {
+        return Err(ReduceError::TooFewPoints {
+            region: Region::FitRange,
+            need: nvary.max(1),
+            got: npts,
+        });
+    }
+    if !ydat
+        .iter()
+        .chain(ycomps.iter().flatten())
+        .all(|v| v.is_finite())
+    {
+        return Err(ReduceError::NonFinite);
     }
 
     let ls_vals = lstsq(ycomps, ydat);
-
-    // varying weights: all of them, or all-but-last under sum_to_one
-    let nvary = if p.sum_to_one { ncomps - 1 } else { ncomps };
 
     // reconstruct the full weight vector from the varying subset
     let full_weights = |v: &[f64]| -> Vec<f64> {
@@ -194,11 +217,12 @@ pub fn lincombo_fit(ydat: &[f64], ycomps: &[Vec<f64>], p: &LincomboParams) -> Li
     let total: f64 = weights.iter().sum();
 
     let chisqr: f64 = (0..npts).map(|j| (yfit[j] - ydat[j]).powi(2)).sum();
-    let redchi = chisqr / (npts - nvary) as f64;
+    // lmfit divides by max(1, nfree)
+    let redchi = chisqr / (npts - nvary).max(1) as f64;
     let denom: f64 = ydat.iter().map(|&y| y * y).sum();
     let rfactor = (0..npts).map(|j| (ydat[j] - yfit[j]).powi(2)).sum::<f64>() / denom;
 
-    Lincombo {
+    Ok(Lincombo {
         weights,
         weights_lstsq: ls_vals,
         total,
@@ -206,7 +230,7 @@ pub fn lincombo_fit(ydat: &[f64], ycomps: &[Vec<f64>], p: &LincomboParams) -> Li
         redchi,
         rfactor,
         yfit,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -321,8 +345,48 @@ mod tests {
         )
         .expect("matrix");
         let comps = rows[1..].to_vec();
-        let lc = lincombo_fit(&rows[0], &comps, &LincomboParams { sum_to_one: true });
+        let lc = lincombo_fit(&rows[0], &comps, &LincomboParams { sum_to_one: true }).expect("fit");
         assert!((lc.weights[0] - 0.3).abs() < 1e-6, "w0={}", lc.weights[0]);
         assert!((lc.weights[1] - 0.7).abs() < 1e-6, "w1={}", lc.weights[1]);
+    }
+
+    #[test]
+    fn lincombo_fits_one_component_as_larch_does() {
+        let y: Vec<f64> = (0..20).map(|i| (i as f64 * 0.3).sin()).collect();
+        let comp = vec![y.iter().map(|v| 0.9 * v).collect::<Vec<f64>>()];
+        let fixed = lincombo_fit(&y, &comp, &LincomboParams { sum_to_one: true }).expect("fit");
+        assert_eq!(fixed.weights, vec![1.0]);
+        let free = lincombo_fit(&y, &comp, &LincomboParams { sum_to_one: false }).expect("fit");
+        assert!(
+            (free.weights[0] - 1.0 / 0.9).abs() < 1e-9,
+            "{:?}",
+            free.weights
+        );
+    }
+
+    #[test]
+    fn lincombo_refuses_what_larch_refuses() {
+        let y = vec![1.0, 2.0];
+        let comps = vec![vec![1.0, 0.0], vec![0.0, 1.0], vec![1.0, 1.0]];
+        let free = LincomboParams { sum_to_one: false };
+        let summed = LincomboParams { sum_to_one: true };
+        assert_eq!(
+            lincombo_fit(&y, &[], &summed).err(),
+            Some(ReduceError::TooFewComponents { need: 1, got: 0 })
+        );
+        assert_eq!(
+            lincombo_fit(&y, &comps, &free).err(),
+            Some(ReduceError::TooFewPoints {
+                region: Region::FitRange,
+                need: 3,
+                got: 2,
+            })
+        );
+        let fit = lincombo_fit(&y, &comps, &summed).expect("two points, two varied weights");
+        assert!(fit.redchi.is_finite());
+        assert_eq!(
+            lincombo_fit(&[1.0, f64::NAN], &comps, &summed).err(),
+            Some(ReduceError::NonFinite)
+        );
     }
 }

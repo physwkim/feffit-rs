@@ -267,7 +267,13 @@ impl LcfWindow {
             }
         };
         let comps: Vec<Vec<f64>> = rows[1..].to_vec();
-        let lc = lincombo_fit(&rows[0], &comps, &Default::default());
+        let lc = match lincombo_fit(&rows[0], &comps, &Default::default()) {
+            Ok(lc) => lc,
+            Err(e) => {
+                self.error = Some(e.to_string());
+                return;
+            }
+        };
         let weights = labels.into_iter().zip(lc.weights.iter().copied()).collect();
         self.result = Some(LcfResult {
             grid,
@@ -529,7 +535,13 @@ impl PcaWindow {
                 return;
             }
         };
-        let model = pca_train(&rows);
+        let model = match pca_train(&rows) {
+            Ok(m) => m,
+            Err(e) => {
+                self.error = Some(e.to_string());
+                return;
+            }
+        };
         self.ncomps = model.nsig.max(1).min(model.components.len().max(1));
         self.trained = Some(PcaTrained { grid, model });
         self.dirty = true;
@@ -554,7 +566,13 @@ impl PcaWindow {
                 return;
             }
         };
-        let fit = pca_fit(&on_grid, &t.model, self.ncomps, true);
+        let fit = match pca_fit(&on_grid, &t.model, self.ncomps, true) {
+            Ok(fit) => fit,
+            Err(e) => {
+                self.error = Some(e.to_string());
+                return;
+            }
+        };
         self.reco = Some(PcaReco {
             label: groups[ti].label.clone(),
             ydat: fit.ydat,
