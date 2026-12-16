@@ -169,14 +169,19 @@ impl Default for XftrParams {
 
 /// Reverse FT of `chi(R)` into the Fourier-filtered `chi(q)`.
 ///
-/// Fills `q`, `chiq_mag`, `chiq_re`, `chiq_im`. Does nothing (returns `false`)
-/// if the group has no `chi(R)` yet — run [`xftf_group`] first.
+/// Fills `q`, `chiq_mag`, `chiq_re`, `chiq_im`. Clears them and returns `false`
+/// if the group has no `chi(R)` yet — run [`xftf_group`] first — or its R grid
+/// has fewer than two points, so no step to transform with.
 pub fn xftr_group(group: &mut XasGroup, params: &XftrParams) -> bool {
-    let (Some(r), Some(re), Some(im)) = (
-        group.r.as_ref(),
+    let (Some(r @ [_, _, ..]), Some(re), Some(im)) = (
+        group.r.as_deref(),
         group.chir_re.as_ref(),
         group.chir_im.as_ref(),
     ) else {
+        group.q = None;
+        group.chiq_mag = None;
+        group.chiq_re = None;
+        group.chiq_im = None;
         return false;
     };
     let chir: Vec<Complex64> = re
@@ -278,5 +283,25 @@ mod tests {
         let mut g = XasGroup::default();
         assert!(!xftr_group(&mut g, &XftrParams::default()));
         assert!(g.q.is_none());
+    }
+
+    #[test]
+    fn a_one_point_r_grid_gives_no_chiq() {
+        let k: Vec<f64> = (0..=280).map(|i| i as f64 * 0.05).collect();
+        let chi: Vec<f64> = k.iter().map(|&kk| (4.0 * kk).sin()).collect();
+        let mut g = XasGroup {
+            k: Some(k),
+            chi: Some(chi),
+            q: Some(vec![0.0, 0.05]),
+            ..Default::default()
+        };
+        let ft = FtParams {
+            rmax_out: 0.0,
+            ..FtParams::default()
+        };
+        assert!(xftf_group(&mut g, &ft));
+        assert_eq!(g.r.as_ref().map(Vec::len), Some(1));
+        assert!(!xftr_group(&mut g, &XftrParams::default()));
+        assert!(g.q.is_none() && g.chiq_re.is_none());
     }
 }
