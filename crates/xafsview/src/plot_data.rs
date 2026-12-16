@@ -96,8 +96,6 @@ pub struct PlotDataWindow {
     peak_mode: PeakMode,
     /// Target y for the "x at y" mode (0.5 = normalized half-step).
     peak_target: f64,
-    /// One `(file label, x, y)` row per loaded file from the last catch.
-    peaks: Vec<(String, f64, f64)>,
     /// A Feffit fit sent here via "Send to Plot Data", if any.
     overlay: Option<FitOverlay>,
     /// Whether the sent fit is drawn (on top of the loaded files).
@@ -113,8 +111,8 @@ pub struct PlotDataWindow {
     file_type: FileType,
     /// The *Graph item* under `file_type` (its file-name suffix + plot recipe).
     graph_item: GraphItem,
-    /// Files loaded for display.
-    loaded: Vec<LoadedTrace>,
+    /// Files loaded for display, and the peaks last caught on them.
+    loaded: Loaded,
     /// Whether the "Add / remove data files" picker is open.
     picker_open: bool,
     /// The folder the picker browses.
@@ -166,13 +164,12 @@ impl PlotDataWindow {
             peak_hi: 0.0,
             peak_mode: PeakMode::Max,
             peak_target: 0.5,
-            peaks: Vec::new(),
             overlay: None,
             show_overlay: false,
             highlighted: None,
             file_type: FileType::Chi,
             graph_item: FileType::Chi.default_item(),
-            loaded: Vec::new(),
+            loaded: Loaded::default(),
             picker_open: false,
             pick_dir: None,
             available: Vec::new(),
@@ -427,14 +424,14 @@ impl PlotDataWindow {
             self.catch_peaks();
             self.dirty = true;
         }
-        if self.peaks.is_empty() {
+        if self.loaded.peaks().is_empty() {
             ui.weak("no peaks caught");
         } else {
             egui::ScrollArea::vertical()
                 .id_salt("peak_list")
                 .max_height(90.0)
                 .show(ui, |ui| {
-                    for (label, x, y) in &self.peaks {
+                    for (label, x, y) in self.loaded.peaks() {
                         ui.monospace(format!("{label}:  x = {x:.4}, y = {y:.5}"));
                     }
                 });
@@ -460,30 +457,27 @@ impl PlotDataWindow {
     /// catching", which tabulates a peak position across all plotted spectra. A
     /// marker is drawn at each caught x on rebuild.
     fn catch_peaks(&mut self) {
-        self.peaks.clear();
-        for idx in 0..self.loaded.len() {
-            // Borrow one file briefly: clone what the search needs so the push
-            // below does not overlap the `self.loaded` borrow.
-            let t = &self.loaded[idx];
-            let label = t.label.clone();
-            let x = t.x.clone();
+        let mut peaks = Vec::new();
+        for t in self.loaded.iter() {
+            let x = &t.x;
             let y = if self.smooth5 {
                 smooth5(&t.y)
             } else {
                 t.y.clone()
             };
             let found = match self.peak_mode {
-                PeakMode::Max => peak_in_range(&x, &y, self.peak_lo, self.peak_hi),
-                PeakMode::Min => min_in_range(&x, &y, self.peak_lo, self.peak_hi),
+                PeakMode::Max => peak_in_range(x, &y, self.peak_lo, self.peak_hi),
+                PeakMode::Min => min_in_range(x, &y, self.peak_lo, self.peak_hi),
                 PeakMode::AtY => {
-                    x_at_y_in_range(&x, &y, self.peak_target, self.peak_lo, self.peak_hi)
+                    x_at_y_in_range(x, &y, self.peak_target, self.peak_lo, self.peak_hi)
                         .map(|px| (px, self.peak_target))
                 }
             };
             if let Some((px, py)) = found {
-                self.peaks.push((label, px, py));
+                peaks.push((t.label.clone(), px, py));
             }
         }
+        self.loaded.set_peaks(peaks);
     }
 
     /// The "Files" control block: the picker button, the file-type / graph-item
@@ -572,7 +566,7 @@ impl PlotDataWindow {
                     }
                 });
             if let Some(i) = remove {
-                self.loaded.remove(i);
+                self.loaded.traces_mut().remove(i);
                 self.dirty = true;
             }
             if ui
@@ -580,7 +574,7 @@ impl PlotDataWindow {
                 .on_hover_text("Remove the loaded files only")
                 .clicked()
             {
-                self.loaded.clear();
+                self.loaded.traces_mut().clear();
                 self.dirty = true;
             }
         }
@@ -591,7 +585,7 @@ impl PlotDataWindow {
             )
             .clicked()
         {
-            self.loaded.clear();
+            self.loaded.traces_mut().clear();
             self.overlay = None;
             self.show_overlay = false;
             self.dirty = true;
@@ -868,9 +862,9 @@ impl PlotDataWindow {
     fn load_staged(&mut self) {
         let (item, kw) = (self.graph_item, self.kweight);
         let staged = std::mem::take(&mut self.pick_add);
-        let prev = std::mem::take(&mut self.loaded);
+        let loaded = self.loaded.traces_mut();
         let failed;
-        (self.loaded, failed) = reconcile(prev, staged, |path| {
+        (*loaded, failed) = reconcile(std::mem::take(loaded), staged, |path| {
             if item == GraphItem::Result {
                 load_result(path)
             } else {
@@ -891,7 +885,7 @@ impl PlotDataWindow {
     /// files store unweighted χ).
     fn reload_loaded(&mut self) {
         let kw = self.kweight;
-        for t in &mut self.loaded {
+        for t in self.loaded.traces_mut() {
             // `*.result` curves carry final saved values (k-weight already baked
             // in), and one path maps to many curves, so they are not re-read.
             if t.item == GraphItem::Result {
@@ -926,7 +920,7 @@ impl PlotDataWindow {
             crate::plot::PALETTE_LIGHT
         };
         let mut traces: Vec<(String, Vec<f64>, Vec<f64>, Color32)> = Vec::new();
-        for t in &self.loaded {
+        for t in self.loaded.iter() {
             let mut y = if self.smooth5 {
                 smooth5(&t.y)
             } else {
@@ -1047,7 +1041,7 @@ impl PlotDataWindow {
         // so the picked one reads clearly on a crowded plot — a mere thicker line
         // (add_emphasized_curve) was too weak to spot. `dim` fades the rest.
         let dimming = highlighted.is_some();
-        let peaks_x: Vec<f64> = self.peaks.iter().map(|(_, px, _)| *px).collect();
+        let peaks_x: Vec<f64> = self.loaded.peaks().iter().map(|(_, px, _)| *px).collect();
 
         // Draw onto the window's own plot. The rebuild draws curves and peak
         // markers, so it clears both.
@@ -1366,6 +1360,44 @@ fn x_at_y_in_range(x: &[f64], y: &[f64], target: f64, lo: f64, hi: f64) -> Optio
     x_at_y(&xs, &ys, target)
 }
 
+/// The loaded files and the peaks last caught on them. The files change only
+/// through [`Loaded::traces_mut`], which drops the peaks: they describe the
+/// files as they were when caught.
+mod loaded {
+    use crate::plot_files::LoadedTrace;
+
+    #[derive(Default)]
+    pub(super) struct Loaded {
+        traces: Vec<LoadedTrace>,
+        peaks: Vec<(String, f64, f64)>,
+    }
+
+    impl Loaded {
+        pub(super) fn traces_mut(&mut self) -> &mut Vec<LoadedTrace> {
+            self.peaks.clear();
+            &mut self.traces
+        }
+
+        /// One `(file label, x, y)` row per file from the last catch.
+        pub(super) fn peaks(&self) -> &[(String, f64, f64)] {
+            &self.peaks
+        }
+
+        pub(super) fn set_peaks(&mut self, peaks: Vec<(String, f64, f64)>) {
+            self.peaks = peaks;
+        }
+    }
+
+    impl std::ops::Deref for Loaded {
+        type Target = [LoadedTrace];
+
+        fn deref(&self) -> &[LoadedTrace] {
+            &self.traces
+        }
+    }
+}
+use loaded::Loaded;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1402,6 +1434,17 @@ mod tests {
             owned("k (Å⁻¹)", "kʷ·χ(k)"),
             "loaded files keep their own labels"
         );
+    }
+
+    #[test]
+    fn changing_the_loaded_files_drops_their_peaks() {
+        let mut loaded = Loaded::default();
+        loaded.traces_mut().push(trace("a.chi", "a"));
+        loaded.set_peaks(vec![("a".to_owned(), 1.0, 2.0)]);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded.peaks().len(), 1);
+        loaded.traces_mut().clear();
+        assert!(loaded.peaks().is_empty());
     }
 
     #[test]
