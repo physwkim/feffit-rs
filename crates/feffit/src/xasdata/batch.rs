@@ -122,22 +122,38 @@ pub fn reduce_all(
         .collect()
 }
 
+/// `curves` with each one's points in ascending x, as scipy's `interp1d`
+/// (larch `interp`) sorts them; `None` if any is mis-shaped or shorter than two.
+fn ascending(curves: &[(&[f64], &[f64])]) -> Option<Vec<(Vec<f64>, Vec<f64>)>> {
+    curves
+        .iter()
+        .map(|&(x, y)| {
+            if x.len() != y.len() || x.len() < 2 {
+                return None;
+            }
+            let mut idx: Vec<usize> = (0..x.len()).collect();
+            idx.sort_by(|&i, &j| x[i].total_cmp(&x[j]));
+            Some((
+                idx.iter().map(|&i| x[i]).collect(),
+                idx.iter().map(|&i| y[i]).collect(),
+            ))
+        })
+        .collect()
+}
+
 /// The point-wise mean of several `(x, y)` curves on a common grid.
 ///
 /// The shared grid is the first curve's x samples restricted to the overlap
 /// `[max of all x-mins, min of all x-maxes]`; every curve is linearly
 /// interpolated onto it (XAFSView / larch `merge_groups` semantics) and averaged.
-/// Returns `None` if there are no curves, any curve is mis-shaped or shorter than
-/// two points, the x ranges don't overlap, or the overlap grid is degenerate.
+/// The curves may run in any x order. Returns `None` if there are no curves,
+/// any curve is mis-shaped or shorter than two points, the x ranges don't
+/// overlap, or the overlap grid is degenerate.
 pub fn average_curves(curves: &[(&[f64], &[f64])]) -> Option<(Vec<f64>, Vec<f64>)> {
     if curves.is_empty() {
         return None;
     }
-    for (x, y) in curves {
-        if x.len() != y.len() || x.len() < 2 {
-            return None;
-        }
-    }
+    let curves = ascending(curves)?;
     let lo = curves
         .iter()
         .map(|(x, _)| x[0])
@@ -161,7 +177,7 @@ pub fn average_curves(curves: &[(&[f64], &[f64])]) -> Option<(Vec<f64>, Vec<f64>
         return None;
     }
     let mut sum = vec![0.0; grid.len()];
-    for (x, y) in curves {
+    for (x, y) in &curves {
         let yi = crate::xasproc::mathutils::interp_linear(&grid, x, y);
         for (s, v) in sum.iter_mut().zip(yi) {
             *s += v;
@@ -180,9 +196,10 @@ pub fn average_curves(curves: &[(&[f64], &[f64])]) -> Option<(Vec<f64>, Vec<f64>
 /// Each curve is linearly interpolated onto the shared grid (endpoints held
 /// outside its range; see [`interp_linear`](crate::xasproc::mathutils::interp_linear)),
 /// giving a matrix whose rows are directly comparable — the common-grid step LCF
-/// and PCA need before fitting. Returns `(grid, rows)` with `rows[i]` curve `i`
-/// on `grid`, or `None` if there are no curves, `npts < 2`, the overlap is empty
-/// (also rejecting NaN bounds), or any curve is mis-shaped / shorter than two.
+/// and PCA need before fitting. The curves may run in any x order. Returns
+/// `(grid, rows)` with `rows[i]` curve `i` on `grid`, or `None` if there are no
+/// curves, `npts < 2`, the overlap is empty (also rejecting NaN bounds), or any
+/// curve is mis-shaped / shorter than two.
 pub fn resample_matrix(
     curves: &[(&[f64], &[f64])],
     xmin: f64,
@@ -192,11 +209,7 @@ pub fn resample_matrix(
     if curves.is_empty() || npts < 2 {
         return None;
     }
-    for (x, y) in curves {
-        if x.len() != y.len() || x.len() < 2 {
-            return None;
-        }
-    }
+    let curves = ascending(curves)?;
     // Largest lower bound and smallest upper bound, also bounded by the request.
     let lo = curves.iter().map(|(x, _)| x[0]).fold(xmin, f64::max);
     let hi = curves
@@ -355,6 +368,30 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert!((rows[0][1] - 20.0).abs() < 1e-12);
         assert!((rows[1][1] - 200.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn curves_in_any_x_order_resample_and_average_alike() {
+        let xa = [0.0, 1.0, 2.0, 3.0, 4.0];
+        let ya = [0.0, 10.0, 20.0, 30.0, 40.0];
+        let xb = [1.0, 2.0, 3.0, 4.0, 5.0];
+        let yb = [100.0, 200.0, 300.0, 400.0, 500.0];
+        let rev = |v: &[f64]| v.iter().rev().copied().collect::<Vec<f64>>();
+        let (xd, yd) = (rev(&xb), rev(&yb));
+        let (xs, ys) = (
+            [3.0, 1.0, 5.0, 2.0, 4.0],
+            [300.0, 100.0, 500.0, 200.0, 400.0],
+        );
+        let want = resample_matrix(&[(&xa, &ya), (&xb, &yb)], 0.0, 9.0, 4).unwrap();
+        let mean = average_curves(&[(&xa, &ya), (&xb, &yb)]).unwrap();
+        for (x, y) in [(&xd[..], &yd[..]), (&xs[..], &ys[..])] {
+            assert_eq!(
+                resample_matrix(&[(&xa, &ya), (x, y)], 0.0, 9.0, 4),
+                Some(want.clone())
+            );
+            assert_eq!(average_curves(&[(&xa, &ya), (x, y)]), Some(mean.clone()));
+            assert_eq!(average_curves(&[(x, y), (&xa, &ya)]), Some(mean.clone()));
+        }
     }
 
     #[test]

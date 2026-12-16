@@ -1920,5 +1920,16 @@ mod tests {
         h.run();
         assert!(colourful(&h.render().unwrap().into_raw()) < 5_000);
         assert!(h.state().0.note3d.is_some());
+
+        // a file whose x runs downward still shares the range
+        let mut down = edge("down", 10.0);
+        down.x.reverse();
+        down.y.reverse();
+        let w = &mut h.state_mut().0;
+        w.loaded.set(vec![edge("a", 0.0), down]);
+        w.mark_dirty();
+        h.run();
+        assert!(colourful(&h.render().unwrap().into_raw()) > 20_000);
+        assert_eq!(h.state().0.note3d, None);
     }
 }
