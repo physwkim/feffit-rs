@@ -203,6 +203,26 @@ struct TabRunFits {
     fits: Vec<(usize, String, FeffitPlot)>,
 }
 
+impl TabRunFits {
+    /// Follow a change to the group list, dropping the fits of removed groups.
+    /// Returns whether the focused group was removed, so its detailed fit must
+    /// go too.
+    fn remap(&mut self, remap: GroupRemap) -> bool {
+        self.fits.retain_mut(|(idx, ..)| match remap.index(*idx) {
+            Some(i) => {
+                *idx = i;
+                true
+            }
+            None => false,
+        });
+        let Some(focused) = self.focused else {
+            return false;
+        };
+        self.focused = remap.index(focused);
+        self.focused.is_none()
+    }
+}
+
 impl XafsViewApp {
     /// Build the app. Requires the wgpu render state (see [`main`](crate::main)).
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
@@ -1052,6 +1072,9 @@ impl XafsViewApp {
     }
 
     fn remap_groups(&mut self, remap: GroupRemap) {
+        if self.feffit_tab_run.remap(remap) {
+            self.feffit.clear_outcome();
+        }
         self.feffit_batch.remap_groups(remap);
         self.lcf.remap_groups(remap);
         self.pca.remap_groups(remap);
@@ -3194,6 +3217,36 @@ mod tests {
             kweight: 2,
             has_model: true,
         }
+    }
+
+    #[test]
+    fn removing_a_group_drops_its_tab_run_fit() {
+        let fits = || TabRunFits {
+            focused: Some(1),
+            fits: (0..3)
+                .map(|i| (i, format!("g{i}"), empty_fit_plot()))
+                .collect(),
+        };
+        let indices = |t: &TabRunFits| {
+            t.fits
+                .iter()
+                .map(|(i, l, _)| (*i, l.clone()))
+                .collect::<Vec<_>>()
+        };
+
+        let mut t = fits();
+        assert!(!t.remap(GroupRemap::Removed(0)), "the focused group stays");
+        assert_eq!(t.focused, Some(0));
+        assert_eq!(indices(&t), vec![(0, "g1".into()), (1, "g2".into())]);
+
+        let mut t = fits();
+        assert!(t.remap(GroupRemap::Removed(1)), "the focused group is gone");
+        assert_eq!(t.focused, None);
+        assert_eq!(indices(&t), vec![(0, "g0".into()), (1, "g2".into())]);
+
+        let mut t = fits();
+        assert!(t.remap(GroupRemap::Cleared));
+        assert!(t.focused.is_none() && t.fits.is_empty());
     }
 
     #[test]
