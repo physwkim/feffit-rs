@@ -25,6 +25,7 @@ use crate::lm::{LmConfig, lmfit_leastsq};
 use nalgebra::{DMatrix, DVector, SymmetricEigen};
 
 use crate::xasproc::error::{ReduceError, Region};
+use crate::xasproc::mathutils::{Lstsq, lstsq};
 
 /// A trained PCA model — the output of [`pca_train`], consumed by [`pca_fit`].
 #[derive(Debug, Clone)]
@@ -72,15 +73,6 @@ fn from_internal(val: f64) -> f64 {
 fn to_internal(scale: f64) -> f64 {
     // sqrt((self._val - self.min + 1)^2 - 1), with self.min = 0
     ((scale + 1.0).powi(2) - 1.0).sqrt()
-}
-
-/// `np.linalg.lstsq(a, b)` via SVD (`nalgebra` in place of LAPACK `gelsd`).
-/// Returns the minimum-norm solution and `||a@x - b||^2` (numpy's `residuals`).
-fn lstsq(a: &DMatrix<f64>, b: &DVector<f64>) -> (DVector<f64>, f64) {
-    let svd = a.clone().svd(true, true);
-    let x = svd.solve(b, 1.0e-14).expect("lstsq SVD solve failed");
-    let resid = a * &x - b;
-    (x, resid.norm_squared())
 }
 
 /// `larch.math.pca.pca_train` (default numpy path).
@@ -219,10 +211,13 @@ fn eigh_ascending(cov: &DMatrix<f64>) -> (Vec<f64>, DMatrix<f64>) {
 /// `larch.math.pca.pca_fit`.
 ///
 /// Fits `unknown` (already on `model`'s grid) against the first `ncomps`
-/// components. With `rescale`, a non-negative `scale` on the unknown is fitted
-/// by least-squares (lmfit `leastsq`, all tolerances `1e-5`) before the final
-/// component weights are solved. Fails, as larch does, on a non-finite value;
-/// and with `ncomps == 0`, for which larch returns no fit.
+/// components; with none, the mean alone is the fit. With `rescale`, a
+/// non-negative `scale` on the unknown is fitted by least-squares (lmfit
+/// `leastsq`, all tolerances `1e-5`) before the final component weights are
+/// solved. Fails, as larch does, on a non-finite value, and where numpy's
+/// `lstsq` reports no residual for larch's `chi2[0]`: when the components
+/// outnumber the points or depend on each other, as all `narr` of them always
+/// do once the mean is removed.
 pub fn pca_fit(
     unknown: &[f64],
     model: &PcaModel,
@@ -235,9 +230,6 @@ pub fn pca_fit(
             x: nfreq,
             y: unknown.len(),
         });
-    }
-    if ncomps == 0 {
-        return Err(ReduceError::TooFewComponents { need: 1, got: 0 });
     }
     if !unknown.iter().all(|v| v.is_finite()) {
         return Err(ReduceError::NonFinite);
@@ -255,7 +247,7 @@ pub fn pca_fit(
         let resid = |p: &[f64]| -> Vec<f64> {
             let sc = from_internal(p[0]);
             let b = &unk * sc - &mean;
-            let (w, _) = lstsq(&comps, &b);
+            let w = lstsq(&comps, &b, None).x;
             let yfit = &comps * &w + &mean;
             (&unk * sc - yfit).iter().copied().collect()
         };
@@ -277,7 +269,20 @@ pub fn pca_fit(
 
     let ydat_scaled = &unk * scale;
     let b = &ydat_scaled - &mean;
-    let (w, chi_square) = lstsq(&comps, &b);
+    let Lstsq {
+        x: w,
+        rank,
+        residuals,
+    } = lstsq(&comps, &b, None);
+    let chi_square = residuals.ok_or(if nfreq <= ncomps {
+        ReduceError::TooFewPoints {
+            region: Region::FitRange,
+            need: ncomps + 1,
+            got: nfreq,
+        }
+    } else {
+        ReduceError::DependentComponents { rank, ncomps }
+    })?;
     let yfit = &comps * &w + &mean;
 
     Ok(PcaFit {

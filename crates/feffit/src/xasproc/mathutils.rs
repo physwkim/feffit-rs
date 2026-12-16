@@ -9,6 +9,7 @@
 //! (`larch.math.utils.interp` cubic), and [`smooth`] (Lorentzian/Gaussian
 //! convolution smoothing).
 
+use nalgebra::{DMatrix, DVector};
 use rusty_fitpack::{splev, splrep};
 
 use crate::xasproc::error::{ReduceError, Region};
@@ -302,6 +303,43 @@ pub fn interp_linear(xnew: &[f64], x: &[f64], y: &[f64]) -> Vec<f64> {
             y[lo] + t * (y[lo + 1] - y[lo])
         })
         .collect()
+}
+
+/// `np.linalg.lstsq(a, b, rcond)` output.
+pub(crate) struct Lstsq {
+    /// the minimum-norm least-squares solution.
+    pub x: DVector<f64>,
+    /// the effective rank of `a`.
+    pub rank: usize,
+    /// `||a x - b||^2`, which numpy reports only when `a` has full column
+    /// rank and more rows than columns.
+    pub residuals: Option<f64>,
+}
+
+/// `np.linalg.lstsq(a, b, rcond)`, with an `nalgebra` SVD in place of LAPACK
+/// `gelsd`: singular values at or below `rcond` times the largest count as
+/// zero. `None` is numpy's default `eps * max(m, n)`; a negative `rcond` is
+/// machine precision, as `gelsd` takes it.
+pub(crate) fn lstsq(a: &DMatrix<f64>, b: &DVector<f64>, rcond: Option<f64>) -> Lstsq {
+    let (m, n) = a.shape();
+    let rcond = match rcond {
+        None => f64::EPSILON * m.max(n) as f64,
+        Some(r) if r < 0.0 => f64::EPSILON,
+        Some(r) => r,
+    };
+    let (x, rank) = if m == 0 || n == 0 {
+        (DVector::zeros(n), 0)
+    } else {
+        let svd = a.clone().svd(true, true);
+        let cutoff = rcond * svd.singular_values.max();
+        let rank = svd.singular_values.iter().filter(|&&s| s > cutoff).count();
+        let x = svd
+            .solve(b, cutoff)
+            .expect("svd(true, true) computed u and v, and the cutoff is not negative");
+        (x, rank)
+    };
+    let residuals = (rank == n && m > n).then(|| (a * &x - b).norm_squared());
+    Lstsq { x, rank, residuals }
 }
 
 /// `larch.math.utils.interp(x, y, xnew, kind='cubic')`: a FITPACK `splrep(s=0)`

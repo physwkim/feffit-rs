@@ -254,11 +254,76 @@ fn pca_refuses_what_larch_cannot_train_on() {
         pca_fit(&nan, &model, 1, true).err(),
         Some(ReduceError::NonFinite)
     );
-    assert_eq!(
-        pca_fit(&a, &model, 0, true).err(),
-        Some(ReduceError::TooFewComponents { need: 1, got: 0 })
-    );
-    assert!(pca_fit(&a, &model, 2, true).is_ok());
+}
+
+/// larch's `pca_fit` on the same arrays: no component fits the mean alone;
+/// both components, or more than there are, raise IndexError at `chi2[0]`
+/// because the second one depends on the first once the mean is removed.
+#[test]
+fn pca_fit_takes_the_component_counts_larch_takes() {
+    let a: Vec<f64> = (0..10).map(|i| (i as f64 * 0.4).sin()).collect();
+    let b: Vec<f64> = (0..10).map(|i| (i as f64 * 0.7).cos()).collect();
+    let c: Vec<f64> = (0..10)
+        .map(|i| (i as f64 * 0.9).sin() + 0.1 * i as f64)
+        .collect();
+    let model = pca_train(&[a, b]).expect("two varying spectra");
+    let close = |got: f64, want: f64, tol: f64| (got - want).abs() <= tol * want.abs();
+    for (ncomps, rescale, chi, scale, weight, tol) in [
+        (0, false, 5.697019486859055, 1.0, None::<f64>, 1e-12),
+        (
+            0,
+            true,
+            0.47489664398967263,
+            0.25846900173099274,
+            None,
+            1e-6,
+        ),
+        (
+            1,
+            false,
+            4.373900101735535,
+            1.0,
+            Some(0.5144160544002336),
+            1e-9,
+        ),
+        (
+            1,
+            true,
+            0.4736648570974291,
+            0.2515993702287267,
+            Some(-0.018330132992357136),
+            1e-6,
+        ),
+    ] {
+        let fit = pca_fit(&c, &model, ncomps, rescale).expect("larch fits these");
+        let case = format!("ncomps {ncomps}, rescale {rescale}");
+        assert!(
+            close(fit.chi_square, chi, tol),
+            "{case}: chi2 {}",
+            fit.chi_square
+        );
+        assert!(
+            close(fit.data_scale, scale, tol),
+            "{case}: scale {}",
+            fit.data_scale
+        );
+        assert_eq!(fit.weights.len(), ncomps, "{case}");
+        // a component's sign is arbitrary, and so is its weight's
+        if let Some(w) = weight {
+            assert!(
+                close(fit.weights[0].abs(), w.abs(), tol),
+                "{case}: {:?}",
+                fit.weights
+            );
+        }
+    }
+    for ncomps in [2, 5] {
+        assert_eq!(
+            pca_fit(&c, &model, ncomps, true).err(),
+            Some(ReduceError::DependentComponents { rank: 1, ncomps: 2 }),
+            "ncomps {ncomps}"
+        );
+    }
 }
 
 #[test]

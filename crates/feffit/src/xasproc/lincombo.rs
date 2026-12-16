@@ -23,7 +23,7 @@ use crate::lm::{LmConfig, lmfit_leastsq};
 use nalgebra::{DMatrix, DVector};
 
 use crate::xasproc::error::{ReduceError, Region};
-use crate::xasproc::mathutils::{index_of, interp_cubic};
+use crate::xasproc::mathutils::{index_of, interp_cubic, lstsq};
 
 /// `larch.math.lincombo_fitting.groups2matrix` for energy/`norm`-style arrays
 /// (`interp_kind='cubic'`).
@@ -128,19 +128,6 @@ fn lmfit_default_cfg() -> LmConfig {
     }
 }
 
-/// `np.linalg.lstsq(A, b)` where `A`'s columns are `ycomps[i]`: the minimum-norm
-/// least-squares solution via SVD (`nalgebra` in place of LAPACK `gelsd`).
-fn lstsq(ycomps: &[Vec<f64>], ydat: &[f64]) -> Vec<f64> {
-    let npts = ydat.len();
-    let ncomps = ycomps.len();
-    let a = DMatrix::from_fn(npts, ncomps, |r, c| ycomps[c][r]);
-    let b = DVector::from_row_slice(ydat);
-    let svd = a.svd(true, true);
-    // keep all singular values well above round-off (components are independent)
-    let x = svd.solve(&b, 1.0e-14).expect("lstsq SVD solve failed");
-    x.iter().copied().collect()
-}
-
 /// `larch.math.lincombo_fitting.lincombo_fit` (default config).
 ///
 /// `ycomps[i]` is component `i` sampled on the same grid as `ydat`. Fails, as
@@ -179,7 +166,12 @@ pub fn lincombo_fit(
         return Err(ReduceError::NonFinite);
     }
 
-    let ls_vals = lstsq(ycomps, ydat);
+    let a = DMatrix::from_fn(npts, ncomps, |r, c| ycomps[c][r]);
+    let ls_vals: Vec<f64> = lstsq(&a, &DVector::from_row_slice(ydat), Some(-1.0))
+        .x
+        .iter()
+        .copied()
+        .collect();
 
     // reconstruct the full weight vector from the varying subset
     let full_weights = |v: &[f64]| -> Vec<f64> {
