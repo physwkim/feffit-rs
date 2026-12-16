@@ -74,6 +74,9 @@ impl Default for PreEdgeParams {
 #[derive(Debug, Clone)]
 pub struct PreEdge {
     pub energy: Vec<f64>,
+    /// The input row each output point comes from: rows with a non-finite
+    /// energy or μ are dropped, and the rest put in energy order.
+    pub rows: Vec<usize>,
     pub e0: f64,
     pub edge_step: f64,
     pub norm: Vec<f64>,
@@ -282,19 +285,17 @@ pub fn pre_edge(
     mu_in: &[f64],
     p: &PreEdgeParams,
 ) -> Result<PreEdge, ReduceError> {
-    let (mut energy, mut mu) = remove_nans2(energy_in, mu_in);
-    // sort if out of order
-    let mut order: Vec<usize> = (0..energy.len()).collect();
-    order.sort_by(|&i, &j| {
-        energy[i]
-            .partial_cmp(&energy[j])
+    let mut rows: Vec<usize> = (0..energy_in.len().min(mu_in.len()))
+        .filter(|&i| energy_in[i].is_finite() && mu_in[i].is_finite())
+        .collect();
+    rows.sort_by(|&i, &j| {
+        energy_in[i]
+            .partial_cmp(&energy_in[j])
             .unwrap_or(std::cmp::Ordering::Equal)
     });
-    if order.iter().enumerate().any(|(i, &o)| i != o) {
-        energy = order.iter().map(|&i| energy[i]).collect();
-        mu = order.iter().map(|&i| mu[i]).collect();
-    }
-    energy = remove_dups(&energy, TINY_ENERGY);
+    let energy: Vec<f64> = rows.iter().map(|&i| energy_in[i]).collect();
+    let mu: Vec<f64> = rows.iter().map(|&i| mu_in[i]).collect();
+    let energy = remove_dups(&energy, TINY_ENERGY);
 
     let core = preedge_core(&energy, &mu, p)?;
     let ie0 = core.ie0;
@@ -328,6 +329,7 @@ pub fn pre_edge(
 
     Ok(PreEdge {
         energy: core.energy,
+        rows,
         e0: core.e0,
         edge_step: core.edge_step,
         norm: core.norm,

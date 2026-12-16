@@ -19,6 +19,36 @@ fn cu_group() -> XasGroup {
 }
 
 #[test]
+fn normalize_keeps_every_array_on_the_groups_rows() {
+    let mut up = cu_group();
+    normalize(&mut up, &PreEdgeParams::default()).expect("normalize");
+
+    let rev = |v: &[f64]| v.iter().rev().copied().collect::<Vec<_>>();
+    let mut down = XasGroup::from_mu("down", rev(&up.energy), rev(&up.mu));
+    normalize(&mut down, &PreEdgeParams::default()).expect("normalize");
+    assert_eq!(
+        down.norm.as_deref(),
+        Some(&rev(up.norm.as_ref().unwrap())[..])
+    );
+
+    let mut gap = cu_group();
+    gap.mu[300] = f64::NAN;
+    normalize(&mut gap, &PreEdgeParams::default()).expect("normalize");
+    for arr in [
+        &gap.pre_edge,
+        &gap.post_edge,
+        &gap.norm,
+        &gap.flat,
+        &gap.dmude,
+    ] {
+        let arr = arr.as_ref().unwrap();
+        assert_eq!(arr.len(), gap.energy.len());
+        let nan: Vec<usize> = (0..arr.len()).filter(|&i| arr[i].is_nan()).collect();
+        assert_eq!(nan, vec![300]);
+    }
+}
+
+#[test]
 fn normalize_fills_edge_and_norm() {
     let mut g = cu_group();
     let params = PreEdgeParams::default();

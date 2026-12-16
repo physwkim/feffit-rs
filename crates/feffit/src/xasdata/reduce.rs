@@ -18,8 +18,9 @@ use crate::xasdata::group::XasGroup;
 /// Pre-edge subtraction + edge-step normalization.
 ///
 /// Fills `e0`, `edge_step`, `pre_edge`, `post_edge`, `norm`, `flat`, and
-/// `dmude`. If `params.e0` is `None`, `pre_edge` finds the edge itself. On
-/// failure the group is left untouched.
+/// `dmude`, each on the group's own rows and NaN on a row `pre_edge` drops (a
+/// non-finite energy or μ). If `params.e0` is `None`, `pre_edge` finds the edge
+/// itself. On failure the group is left untouched.
 pub fn normalize(group: &mut XasGroup, params: &PreEdgeParams) -> Result<(), ReduceError> {
     let out = pre_edge(&group.energy, &group.mu, params)?;
     group.e0 = Some(out.e0);
@@ -28,11 +29,19 @@ pub fn normalize(group: &mut XasGroup, params: &PreEdgeParams) -> Result<(), Red
     // provenance header — the same kind of provenance as e0/edge_step above.
     group.pre1 = Some(out.pre1);
     group.pre2 = Some(out.pre2);
-    group.pre_edge = Some(out.pre_edge);
-    group.post_edge = Some(out.post_edge);
-    group.norm = Some(out.norm);
-    group.flat = Some(out.flat);
-    group.dmude = Some(out.dmude);
+    let n = group.energy.len();
+    let on_rows = |v: Vec<f64>| {
+        let mut a = vec![f64::NAN; n];
+        for (&i, x) in out.rows.iter().zip(v) {
+            a[i] = x;
+        }
+        Some(a)
+    };
+    group.pre_edge = on_rows(out.pre_edge);
+    group.post_edge = on_rows(out.post_edge);
+    group.norm = on_rows(out.norm);
+    group.flat = on_rows(out.flat);
+    group.dmude = on_rows(out.dmude);
     Ok(())
 }
 
