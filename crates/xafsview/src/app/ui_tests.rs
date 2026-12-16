@@ -1,0 +1,89 @@
+use super::*;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+
+const CU_XMU: &str = include_str!("../../../feffit/tests/data/cu.xmu");
+const SHORT: &str = "# energy mu\n8900 0.1\n8910 0.1\n8920 1.0\n8930 1.0\n8940 1.0\n";
+
+fn harness() -> Harness<'static, XafsViewApp> {
+    Harness::builder()
+        .wgpu()
+        // The app's DragValues and ComboBoxes sit beside their labels without
+        // naming them, which this check refuses.
+        .with_accessibility_check(false)
+        .with_size(egui::vec2(1400.0, 1600.0))
+        .build_eframe(|cc| XafsViewApp::new(cc))
+}
+
+/// A fresh folder holding `files`, since the app writes its outputs beside them.
+fn folder(test: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("xafsview-ui-{test}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, text) in files {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    dir
+}
+
+fn click(h: &mut Harness<'static, XafsViewApp>, label: &str) {
+    h.get_by_label(label).click();
+    h.run();
+}
+
+#[test]
+fn the_app_opens_on_folders() {
+    let mut h = harness();
+    h.run();
+    assert!(h.state().tab == Tab::Folders);
+    click(&mut h, "Autobk");
+    assert!(h.state().tab == Tab::Autobk);
+}
+
+#[test]
+fn autobk_start_reduces_a_scan_and_reports_e0() {
+    let dir = folder("cu", &[("cu.xmu", CU_XMU)]);
+    let mut h = harness();
+    h.state_mut().open_scan_paths(vec![dir.join("cu.xmu")]);
+    click(&mut h, "Autobk");
+    click(&mut h, "Calc XMU");
+    click(&mut h, "Autobk Start");
+    let app = h.state();
+    assert!(app.session.groups[0].k.is_some(), "{}", app.status);
+    assert!(!app.status.contains("failed"), "{}", app.status);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn autobk_start_names_a_scan_too_short_to_reduce() {
+    let dir = folder("short", &[("short5.dat", SHORT)]);
+    let mut h = harness();
+    h.state_mut().open_scan_paths(vec![dir.join("short5.dat")]);
+    click(&mut h, "Autobk");
+    click(&mut h, "Calc XMU");
+    click(&mut h, "Autobk Start");
+    h.get_by_label_contains(
+        "AUTOBK reduced nothing; 1 failed (first: short5: \
+         the spectrum has 5 usable point(s); 14 needed)",
+    );
+    assert!(h.state().session.groups[0].k.is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn multiple_autobk_reduces_what_it_can_and_names_what_it_cannot() {
+    let dir = folder("multi", &[("cu.xmu", CU_XMU), ("short5.dat", SHORT)]);
+    let mut h = harness();
+    h.state_mut()
+        .open_scan_paths(vec![dir.join("cu.xmu"), dir.join("short5.dat")]);
+    h.run();
+    h.get_by_label_contains("AUTOBK reduced 1; 1 failed (first: short5:");
+    click(&mut h, "Autobk");
+    click(&mut h, "Multiple AUTOBK");
+    h.get_by_label_contains(
+        "Multiple AUTOBK: reduced 1 group(s); saved 1 χ pair(s); 1 failed (first: short5:",
+    );
+    let groups = &h.state().session.groups;
+    assert!(groups[0].k.is_some() && groups[1].k.is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}

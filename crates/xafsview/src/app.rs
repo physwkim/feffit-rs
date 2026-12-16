@@ -348,9 +348,13 @@ impl XafsViewApp {
         if let Some(dir) = &self.session.folders.data_dir {
             dlg = dlg.set_directory(dir);
         }
-        let Some(paths) = dlg.pick_files().filter(|p| !p.is_empty()) else {
-            return;
-        };
+        if let Some(paths) = dlg.pick_files().filter(|p| !p.is_empty()) {
+            self.open_scan_paths(paths);
+        }
+    }
+
+    /// Start an import of the first of `paths`; several build the whole set.
+    fn open_scan_paths(&mut self, paths: Vec<std::path::PathBuf>) {
         let first = paths[0].clone();
         self.set_data_dir_from(&first);
         match ColumnFile::from_path(&first) {
@@ -3233,6 +3237,9 @@ fn file_name_of(path: &std::path::Path) -> String {
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default()
 }
+
+#[cfg(test)]
+mod ui_tests;
 
 #[cfg(test)]
 mod tests {

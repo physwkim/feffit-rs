@@ -5,15 +5,15 @@ name: Rust
 # nextest, and doctests. The Windows GUI packaging build lives in
 # windows-build.yml.
 #
-# No system library is installed; nothing links one at build time:
+# Nothing links a system library at build time:
 #   - The GUI stack (egui/eframe/wgpu/winit) loads X11 / Wayland / xkbcommon via
 #     dlopen at runtime (x11rb is pure Rust); arboard's clipboard is pure Rust.
 #   - rfd's default xdg-portal backend needs no GTK.
 #   - feffit's default `feff10` feature pulls feff10-sys, which downloads the
 #     self-contained prebuilt libfeff10-linux-x86_64.a from the feff10-rs
 #     release (libgfortran/quadmath merged in), so the link needs no gfortran.
-# The unit tests are pure logic (no window / GPU / render context), so nextest
-# runs headless.
+# The xafsview screen tests (egui_kittest) render through wgpu with no window;
+# the runner has no GPU, so they need lavapipe, Mesa's software Vulkan.
 
 on:
   push:
@@ -61,6 +61,9 @@ jobs:
 
       - name: Build
         run: cargo build --workspace --verbose
+
+      - name: Install lavapipe
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
 
       - name: Test (nextest)
         run: cargo nextest run --workspace
