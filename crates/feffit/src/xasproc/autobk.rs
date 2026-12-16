@@ -367,19 +367,13 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
     let emax = energy.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
 
     // resolve ek0 and edge_step, running pre_edge if needed
-    let mut ek0 = p.ek0.filter(|&e| e >= emin && e <= emax);
-    let mut edge_step = p.edge_step;
-    if ek0.is_none() || edge_step.is_none() {
-        let pe = pre_edge(&energy, &mu, &PreEdgeParams::default())?;
-        if ek0.is_none() {
-            ek0 = Some(pe.e0);
+    let (ek0, edge_step) = match (p.ek0.filter(|&e| e >= emin && e <= emax), p.edge_step) {
+        (Some(ek0), Some(edge_step)) => (ek0, edge_step),
+        (ek0, edge_step) => {
+            let pe = pre_edge(&energy, &mu, &PreEdgeParams::default())?;
+            (ek0.unwrap_or(pe.e0), edge_step.unwrap_or(pe.edge_step))
         }
-        if edge_step.is_none() {
-            edge_step = Some(pe.edge_step);
-        }
-    }
-    let ek0 = ek0.expect("ek0 could not be determined");
-    let edge_step = edge_step.expect("edge_step could not be determined");
+    };
 
     let kstep = p.kstep;
     let nfft = p.nfft;
