@@ -390,6 +390,12 @@ pub struct PcaWindow {
     dirty: bool,
 }
 
+/// Components [`pca_fit`] can take: all but the last, which depends on the
+/// others once the mean is removed.
+fn fittable(model: &PcaModel) -> usize {
+    model.components.len() - 1
+}
+
 impl PcaWindow {
     /// Follow a change to the session's group list: the target and the
     /// per-group checks stay on their groups, or are dropped with them.
@@ -499,8 +505,7 @@ impl PcaWindow {
         }
 
         if let Some(t) = &self.trained {
-            let maxc = t.model.components.len().max(1);
-            ui.add(egui::Slider::new(&mut self.ncomps, 1..=maxc).text("components"));
+            ui.add(egui::Slider::new(&mut self.ncomps, 1..=fittable(&t.model)).text("components"));
             let target_label = self
                 .target
                 .and_then(|i| groups.get(i))
@@ -552,7 +557,7 @@ impl PcaWindow {
                 return;
             }
         };
-        self.ncomps = model.nsig.max(1).min(model.components.len().max(1));
+        self.ncomps = model.nsig.max(1).min(fittable(&model));
         self.trained = Some(PcaTrained { grid, model });
         self.dirty = true;
     }
@@ -668,7 +673,7 @@ impl PcaWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::{LcfWindow, array_xy};
+    use super::{LcfWindow, PcaWindow, array_xy};
     use feffit::xasdata::{XasGroup, normalize};
     use feffit::xasproc::{PreEdgeParams, pre_edge};
 
@@ -678,6 +683,57 @@ mod tests {
         fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
             self.0.show(ui.ctx(), &self.1);
         }
+    }
+
+    struct ShownPca(PcaWindow, Vec<XasGroup>);
+
+    impl eframe::App for ShownPca {
+        fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+            self.0.show(ui.ctx(), &self.1);
+        }
+    }
+
+    fn edge(label: &str, shift: f64, width: f64) -> XasGroup {
+        let energy: Vec<f64> = (0..300).map(|i| 8900.0 + i as f64).collect();
+        let mu = energy
+            .iter()
+            .map(|&e| 1.0 / (1.0 + (-(e - 9000.0 - shift) / width).exp()))
+            .collect();
+        let mut g = XasGroup::from_mu(label, energy, mu);
+        normalize(&mut g, &PreEdgeParams::default()).expect("normalize");
+        g
+    }
+
+    /// Three training spectra leave two components `pca_fit` can use; the
+    /// slider holds the count there and the fit runs.
+    #[test]
+    fn the_pca_slider_stops_at_the_components_a_fit_can_use() {
+        let groups = vec![
+            edge("a", 0.0, 3.0),
+            edge("b", 2.0, 4.0),
+            edge("c", -3.0, 2.0),
+            edge("u", 1.0, 3.0),
+        ];
+        let mut h = egui_kittest::Harness::builder().wgpu().build_eframe(|cc| {
+            ShownPca(
+                PcaWindow::new(cc.wgpu_render_state.as_ref().unwrap()),
+                groups,
+            )
+        });
+        h.state_mut().0.open = true;
+        h.run();
+        let ShownPca(w, groups) = h.state_mut();
+        w.training = vec![true, true, true, false];
+        w.train(groups);
+        assert_eq!(w.error, None);
+        w.ncomps = 3;
+        w.target = Some(3);
+        h.run();
+        let ShownPca(w, groups) = h.state_mut();
+        assert_eq!(w.ncomps, 2);
+        w.fit_unknown(groups);
+        assert_eq!(w.error, None);
+        assert!(w.reco.is_some());
     }
 
     /// With two standards one weight varies, so a one-point range fits, as in
