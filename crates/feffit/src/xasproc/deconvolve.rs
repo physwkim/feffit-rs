@@ -8,6 +8,7 @@
 //! grid built from the data step, using a cubic spline (FITPACK `splrep(s=0)`)
 //! for interpolation with larch's endpoint extrapolation.
 
+use crate::xasproc::error::ReduceError;
 use crate::xasproc::mathutils::{
     convolve_full, convolve_valid, interp_cubic, remove_dups, solve_linear,
 };
@@ -183,8 +184,13 @@ impl Default for DeconvParams {
 }
 
 /// `larch.xafs.deconvolve.xas_deconvolve`: sharpen `norm(E)` by deconvolving a
-/// peak shape. Returns `deconv` on the input energy grid.
-pub fn xas_deconvolve(energy: &[f64], norm: &[f64], p: &DeconvParams) -> Vec<f64> {
+/// peak shape. Returns `deconv` on the input energy grid, or the reason
+/// [`interp_cubic`] refused the spectrum.
+pub fn xas_deconvolve(
+    energy: &[f64],
+    norm: &[f64],
+    p: &DeconvParams,
+) -> Result<Vec<f64>, ReduceError> {
     assert_eq!(energy.len(), norm.len(), "energy and norm length mismatch");
     let esigma = p.esigma;
     let eshift = p.eshift + 0.5 * esigma;
@@ -206,7 +212,7 @@ pub fn xas_deconvolve(energy: &[f64], norm: &[f64], p: &DeconvParams) -> Vec<f64
     }
 
     let x: Vec<f64> = (0..npts).map(|i| i as f64 * estep).collect();
-    let y = interp_cubic(&en, norm, &x);
+    let y = interp_cubic(&en, norm, &x)?;
 
     // ramp-extended signal
     let ylast = y[y.len() - 1];
@@ -256,8 +262,9 @@ impl Default for ConvParams {
 }
 
 /// `larch.xafs.deconvolve.xas_convolve`: broaden `norm(E)` by convolving a peak
-/// shape. Returns `conv` on the input energy grid.
-pub fn xas_convolve(energy: &[f64], norm: &[f64], p: &ConvParams) -> Vec<f64> {
+/// shape. Returns `conv` on the input energy grid, or the reason
+/// [`interp_cubic`] refused the spectrum.
+pub fn xas_convolve(energy: &[f64], norm: &[f64], p: &ConvParams) -> Result<Vec<f64>, ReduceError> {
     assert_eq!(energy.len(), norm.len(), "energy and norm length mismatch");
     let esigma = p.esigma;
     let eshift = p.eshift + 0.5 * esigma;
@@ -275,13 +282,13 @@ pub fn xas_convolve(energy: &[f64], norm: &[f64], p: &ConvParams) -> Vec<f64> {
     let npts = npad + (enmax / estep) as usize;
 
     let x: Vec<f64> = (0..npts).map(|i| i as f64 * estep).collect();
-    let y = interp_cubic(&en, norm, &x);
+    let y = interp_cubic(&en, norm, &x)?;
 
     let k = kernel(p.form, &x, esigma);
     let ret = convolve_full(&y, &k);
 
     let xshift: Vec<f64> = x.iter().map(|&v| v - eshift).collect();
-    let out = interp_cubic(&xshift, &ret[..x.len()], &en);
+    let out = interp_cubic(&xshift, &ret[..x.len()], &en)?;
     let ksum: f64 = k.iter().sum();
-    out.iter().map(|&v| v / ksum).collect()
+    Ok(out.iter().map(|&v| v / ksum).collect())
 }

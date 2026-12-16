@@ -259,9 +259,12 @@ impl LcfWindow {
                 }
             }
         }
-        let Some((grid, rows)) = groups2matrix(&curves, self.emin, self.emax) else {
-            self.error = Some("empty fit range / no overlap".to_owned());
-            return;
+        let (grid, rows) = match groups2matrix(&curves, self.emin, self.emax) {
+            Ok(m) => m,
+            Err(e) => {
+                self.error = Some(e.to_string());
+                return;
+            }
         };
         let comps: Vec<Vec<f64>> = rows[1..].to_vec();
         let lc = lincombo_fit(&rows[0], &comps, &Default::default());
@@ -519,9 +522,12 @@ impl PcaWindow {
                 curves.push(xy);
             }
         }
-        let Some((grid, rows)) = groups2matrix(&curves, self.emin, self.emax) else {
-            self.error = Some("empty range / no overlap".to_owned());
-            return;
+        let (grid, rows) = match groups2matrix(&curves, self.emin, self.emax) {
+            Ok(m) => m,
+            Err(e) => {
+                self.error = Some(e.to_string());
+                return;
+            }
         };
         let model = pca_train(&rows);
         self.ncomps = model.nsig.max(1).min(model.components.len().max(1));
@@ -539,11 +545,15 @@ impl PcaWindow {
         };
         // larch `pca_fit`: slice the unknown to the model's fit range on its own
         // native grid, then cubic-interpolate onto the model's grid.
-        let Some((xdat, rows)) = groups2matrix(&[(e, a)], self.emin, self.emax) else {
-            self.error = Some("empty range / no overlap".to_owned());
-            return;
+        let on_grid = match groups2matrix(&[(e, a)], self.emin, self.emax)
+            .and_then(|(xdat, rows)| interp_cubic(&xdat, &rows[0], &t.grid))
+        {
+            Ok(y) => y,
+            Err(e) => {
+                self.error = Some(e.to_string());
+                return;
+            }
         };
-        let on_grid = interp_cubic(&xdat, &rows[0], &t.grid);
         let fit = pca_fit(&on_grid, &t.model, self.ncomps, true);
         self.reco = Some(PcaReco {
             label: groups[ti].label.clone(),

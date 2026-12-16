@@ -309,12 +309,39 @@ pub fn interp_linear(xnew: &[f64], x: &[f64], y: &[f64]) -> Vec<f64> {
 /// using an interpolating spline through the first/last 5 points (only when both
 /// `x` and `xnew` are ascending; otherwise out-of-range values are left as NaN).
 ///
-/// Argument order matches larch's `interp`: `(x, y, xnew)`.
-pub fn interp_cubic(x: &[f64], y: &[f64], xnew: &[f64]) -> Vec<f64> {
+/// Argument order matches larch's `interp`: `(x, y, xnew)`. Fails where scipy's
+/// `interp1d` does: `x` and `y` of different lengths, fewer than four points, or
+/// a repeated `x`; and on a non-finite `x`, for which scipy returns meaningless
+/// values.
+pub fn interp_cubic(x: &[f64], y: &[f64], xnew: &[f64]) -> Result<Vec<f64>, ReduceError> {
     let order = 3;
+    if x.len() != y.len() {
+        return Err(ReduceError::LengthMismatch {
+            x: x.len(),
+            y: y.len(),
+        });
+    }
+    if x.len() <= order {
+        return Err(ReduceError::TooFewPoints {
+            region: Region::Spectrum,
+            need: order + 1,
+            got: x.len(),
+        });
+    }
+    // scipy's interp1d sorts the points, and refuses a non-finite or repeated x.
+    let mut idx: Vec<usize> = (0..x.len()).collect();
+    idx.sort_by(|&i, &j| x[i].total_cmp(&x[j]));
+    let xs: Vec<f64> = idx.iter().map(|&i| x[i]).collect();
+    let ys: Vec<f64> = idx.iter().map(|&i| y[i]).collect();
+    if xs.iter().any(|v| !v.is_finite()) {
+        return Err(ReduceError::NonFinite);
+    }
+    if xs.windows(2).any(|w| w[0] >= w[1]) {
+        return Err(ReduceError::NotIncreasing);
+    }
     let (t, c, k) = splrep(
-        x.to_vec(),
-        y.to_vec(),
+        xs.clone(),
+        ys,
         None,
         None,
         None,
@@ -328,18 +355,18 @@ pub fn interp_cubic(x: &[f64], y: &[f64], xnew: &[f64]) -> Vec<f64> {
     );
     // in-range values; out-of-range filled below
     let mut out = splev(t, c, k, xnew.to_vec(), 0);
-    let (x0, xl) = (x[0], x[x.len() - 1]);
+    let (x0, xl) = (xs[0], xs[xs.len() - 1]);
     let below: Vec<usize> = (0..xnew.len()).filter(|&i| xnew[i] < x0).collect();
     let above: Vec<usize> = (0..xnew.len()).filter(|&i| xnew[i] > xl).collect();
     if below.is_empty() && above.is_empty() {
-        return out;
+        return Ok(out);
     }
     let ascending = |a: &[f64]| a.windows(2).all(|w| w[1] >= w[0]);
     if !ascending(x) || !ascending(xnew) {
         for &i in below.iter().chain(&above) {
             out[i] = f64::NAN;
         }
-        return out;
+        return Ok(out);
     }
     let ncoef = 5.min(x.len());
     for (span, sel_lo) in [(below, 0usize), (above, x.len() - ncoef)] {
@@ -368,7 +395,7 @@ pub fn interp_cubic(x: &[f64], y: &[f64], xnew: &[f64]) -> Vec<f64> {
             out[i] = v;
         }
     }
-    out
+    Ok(out)
 }
 
 /// Full discrete convolution `a * v` (numpy `np.convolve(a, v)`), length

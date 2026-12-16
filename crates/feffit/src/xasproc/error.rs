@@ -13,11 +13,12 @@ pub enum Region {
     AboveE0,
     /// The 1 eV grid diffKK transforms on.
     KkGrid,
+    /// The LCF or PCA fit range, on the reference spectrum's grid.
+    FitRange,
 }
 
-/// Why [`pre_edge`](super::pre_edge), [`find_e0`](super::find_e0),
-/// [`autobk`](fn@super::autobk) or the MBACK steps could not reduce a spectrum.
-/// larch raises on these inputs; the port reports them instead of panicking.
+/// Why a reduction, fitting or interpolation step refused its input. larch
+/// raises on these inputs; the port reports them instead of panicking.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReduceError {
     /// `region` holds `got` points where the step needs `need`.
@@ -31,6 +32,11 @@ pub enum ReduceError {
     NotIncreasing,
     /// The spectrum holds a NaN or infinite value the step cannot drop.
     NonFinite,
+    /// `got` components (LCF standards, PCA training spectra or PCA
+    /// components) were given where the step needs `need`.
+    TooFewComponents { need: usize, got: usize },
+    /// An x array of length `x` was paired with a y array of length `y`.
+    LengthMismatch { x: usize, y: usize },
 }
 
 impl fmt::Display for Region {
@@ -40,6 +46,7 @@ impl fmt::Display for Region {
             Region::PostEdge => "the normalization range",
             Region::AboveE0 => "the k range above E0",
             Region::KkGrid => "the 1 eV Kramers-Kronig grid",
+            Region::FitRange => "the fit range",
         })
     }
 }
@@ -52,6 +59,12 @@ impl fmt::Display for ReduceError {
             }
             ReduceError::NotIncreasing => f.write_str("the energies do not increase"),
             ReduceError::NonFinite => f.write_str("the spectrum has NaN or infinite values"),
+            ReduceError::TooFewComponents { need, got } => {
+                write!(f, "{got} component(s) given; {need} needed")
+            }
+            ReduceError::LengthMismatch { x, y } => {
+                write!(f, "{x} x values paired with {y} y values")
+            }
         }
     }
 }

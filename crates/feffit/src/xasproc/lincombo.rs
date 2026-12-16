@@ -22,6 +22,7 @@
 use crate::lm::{LmConfig, lmdif};
 use nalgebra::{DMatrix, DVector};
 
+use crate::xasproc::error::{ReduceError, Region};
 use crate::xasproc::mathutils::{index_of, interp_cubic};
 
 /// `larch.math.lincombo_fitting.groups2matrix` for energy/`norm`-style arrays
@@ -34,8 +35,9 @@ use crate::xasproc::mathutils::{index_of, interp_cubic};
 /// `interp(kind='cubic')`).
 ///
 /// Returns `(xdat, rows)` where `rows[0]` is the reference y on `xdat` and
-/// `rows[i]` is curve `i` interpolated onto `xdat`; `None` if `curves` is empty,
-/// the reference is malformed, or the sliced grid has fewer than 2 points.
+/// `rows[i]` is curve `i` interpolated onto `xdat`. Fails if `curves` is empty,
+/// a curve pairs arrays of different lengths, the sliced grid has fewer than 2
+/// points, or [`interp_cubic`] refuses a curve.
 ///
 /// This is the regridding step shared by LCF ([`lincombo_fit`], reference =
 /// the unknown) and PCA ([`pca_train`](crate::xasproc::pca::pca_train), reference = the
@@ -45,26 +47,39 @@ pub fn groups2matrix(
     curves: &[(&[f64], &[f64])],
     xmin: f64,
     xmax: f64,
-) -> Option<(Vec<f64>, Vec<Vec<f64>>)> {
-    let (x0, y0) = *curves.first()?;
-    if x0.len() < 2 || x0.len() != y0.len() {
-        return None;
+) -> Result<(Vec<f64>, Vec<Vec<f64>>), ReduceError> {
+    let &(x0, y0) = curves
+        .first()
+        .ok_or(ReduceError::TooFewComponents { need: 1, got: 0 })?;
+    if x0.len() != y0.len() {
+        return Err(ReduceError::LengthMismatch {
+            x: x0.len(),
+            y: y0.len(),
+        });
+    }
+    let too_few = |got| ReduceError::TooFewPoints {
+        region: Region::FitRange,
+        need: 2,
+        got,
+    };
+    if x0.len() < 2 {
+        return Err(too_few(x0.len()));
     }
     let imin = index_of(x0, xmin);
     let imax = index_of(x0, xmax) + 1;
     if imax <= imin {
-        return None;
+        return Err(too_few(0));
     }
     let xdat = x0[imin..imax].to_vec();
     if xdat.len() < 2 {
-        return None;
+        return Err(too_few(xdat.len()));
     }
     let mut rows = Vec::with_capacity(curves.len());
     rows.push(y0[imin..imax].to_vec());
     for &(x, y) in &curves[1..] {
-        rows.push(interp_cubic(x, y, &xdat));
+        rows.push(interp_cubic(x, y, &xdat)?);
     }
-    Some((xdat, rows))
+    Ok((xdat, rows))
 }
 
 /// Tunable inputs to [`lincombo_fit`].
@@ -238,12 +253,58 @@ mod tests {
     fn groups2matrix_rejects_empty_or_degenerate_range() {
         let x0 = [0.0, 1.0, 2.0, 3.0];
         let y0 = [0.0, 1.0, 2.0, 3.0];
-        // no curves
-        assert!(groups2matrix(&[], 0.0, 1.0).is_none());
-        // xmin above the whole grid → < 2 points
-        assert!(groups2matrix(&[(&x0[..], &y0[..])], 9.0, 10.0).is_none());
+        let range = |got| {
+            Err(ReduceError::TooFewPoints {
+                region: Region::FitRange,
+                need: 2,
+                got,
+            })
+        };
+        assert_eq!(
+            groups2matrix(&[], 0.0, 1.0),
+            Err(ReduceError::TooFewComponents { need: 1, got: 0 })
+        );
+        // xmin above the whole grid
+        assert_eq!(groups2matrix(&[(&x0[..], &y0[..])], 9.0, 10.0), range(1));
         // inverted range
-        assert!(groups2matrix(&[(&x0[..], &y0[..])], 3.0, 0.0).is_none());
+        assert_eq!(groups2matrix(&[(&x0[..], &y0[..])], 3.0, 0.0), range(0));
+    }
+
+    #[test]
+    fn groups2matrix_refuses_a_component_scipy_cannot_spline() {
+        let x0 = [0.0, 1.0, 2.0, 3.0];
+        let short = [0.0, 1.0, 2.0];
+        let dup = [0.0, 1.0, 1.0, 2.0];
+        let matrix = |x: &[f64], y: &[f64]| groups2matrix(&[(&x0[..], &x0[..]), (x, y)], 0.0, 3.0);
+        assert_eq!(
+            matrix(&short, &short),
+            Err(ReduceError::TooFewPoints {
+                region: Region::Spectrum,
+                need: 4,
+                got: 3,
+            })
+        );
+        assert_eq!(matrix(&dup, &dup), Err(ReduceError::NotIncreasing));
+        assert_eq!(
+            matrix(&x0, &short),
+            Err(ReduceError::LengthMismatch { x: 4, y: 3 })
+        );
+        assert_eq!(
+            matrix(&[0.0, f64::NAN, 2.0, 3.0], &x0),
+            Err(ReduceError::NonFinite)
+        );
+    }
+
+    #[test]
+    fn groups2matrix_sorts_a_component_as_scipy_does() {
+        let x0 = [0.0, 1.0, 2.0, 3.0, 4.0];
+        let xc = [4.0, 3.0, 2.0, 1.0, 0.0];
+        let yc: Vec<f64> = xc.iter().map(|x| 2.0 * x).collect();
+        let (_, rows) =
+            groups2matrix(&[(&x0[..], &x0[..]), (&xc[..], &yc[..])], 0.0, 4.0).expect("matrix");
+        for (got, want) in rows[1].iter().zip([0.0, 2.0, 4.0, 6.0, 8.0]) {
+            assert!((got - want).abs() < 1e-9, "got {got}, want {want}");
+        }
     }
 
     #[test]

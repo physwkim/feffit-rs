@@ -76,14 +76,14 @@ fn deconvolve_matches_larch() {
     let mut p = DeconvParams::default();
     let w1 = check(
         "dec_lor_smooth",
-        &xas_deconvolve(en, norm, &p),
+        &xas_deconvolve(en, norm, &p).expect("transform"),
         &r["dec_lor_smooth"],
         1e-11,
     );
     p.smooth = false;
     let w2 = check(
         "dec_lor_raw",
-        &xas_deconvolve(en, norm, &p),
+        &xas_deconvolve(en, norm, &p).expect("transform"),
         &r["dec_lor_raw"],
         1e-11,
     );
@@ -93,7 +93,7 @@ fn deconvolve_matches_larch() {
     };
     let w3 = check(
         "dec_gau_smooth",
-        &xas_deconvolve(en, norm, &pg),
+        &xas_deconvolve(en, norm, &pg).expect("transform"),
         &r["dec_gau_smooth"],
         1e-11,
     );
@@ -101,7 +101,7 @@ fn deconvolve_matches_larch() {
     let cl = ConvParams::default();
     let w4 = check(
         "con_lor",
-        &xas_convolve(en, norm, &cl),
+        &xas_convolve(en, norm, &cl).expect("transform"),
         &r["con_lor"],
         1e-11,
     );
@@ -111,7 +111,7 @@ fn deconvolve_matches_larch() {
     };
     let w5 = check(
         "con_gau",
-        &xas_convolve(en, norm, &cg),
+        &xas_convolve(en, norm, &cg).expect("transform"),
         &r["con_gau"],
         1e-11,
     );
