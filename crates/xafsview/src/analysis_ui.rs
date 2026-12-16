@@ -668,9 +668,62 @@ impl PcaWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::array_xy;
+    use super::{LcfWindow, array_xy};
     use feffit::xasdata::{XasGroup, normalize};
     use feffit::xasproc::{PreEdgeParams, pre_edge};
+
+    struct Shown(LcfWindow, Vec<XasGroup>);
+
+    impl eframe::App for Shown {
+        fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+            self.0.show(ui.ctx(), &self.1);
+        }
+    }
+
+    /// With two standards one weight varies, so a one-point range fits, as in
+    /// larch, and an empty one is refused.
+    #[test]
+    fn lcf_fits_and_draws_a_one_point_range() {
+        let group = |label: &str, shift: f64| {
+            let energy: Vec<f64> = (0..300).map(|i| 8900.0 + i as f64).collect();
+            let mu = energy
+                .iter()
+                .map(|&e| 1.0 / (1.0 + (-(e - 9000.0 - shift) / 3.0).exp()))
+                .collect();
+            let mut g = XasGroup::from_mu(label, energy, mu);
+            normalize(&mut g, &PreEdgeParams::default()).expect("normalize");
+            g
+        };
+        let groups = vec![group("u", 1.0), group("a", 0.0), group("b", 2.0)];
+        let mut h = egui_kittest::Harness::builder().wgpu().build_eframe(|cc| {
+            Shown(
+                LcfWindow::new(cc.wgpu_render_state.as_ref().unwrap()),
+                groups,
+            )
+        });
+        for (emin, emax, want) in [
+            (9000.0, 9000.0, Ok(1)),
+            (
+                9010.0,
+                9000.0,
+                Err("the fit range has 0 usable point(s); 1 needed"),
+            ),
+        ] {
+            let Shown(w, groups) = h.state_mut();
+            (w.open, w.seeded, w.target) = (true, true, Some(0));
+            w.components = vec![false, true, true];
+            (w.emin, w.emax) = (emin, emax);
+            w.result = None;
+            w.run(groups);
+            let got = match (&w.result, &w.error) {
+                (Some(r), None) => Ok(r.grid.len()),
+                (_, e) => Err(e.clone().unwrap_or_default()),
+            };
+            assert_eq!(got, want.map_err(str::to_owned), "{emin} to {emax}");
+            h.run();
+            h.render().expect("the window draws");
+        }
+    }
 
     #[test]
     fn array_xy_gives_the_points_normalize_used() {

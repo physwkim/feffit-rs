@@ -35,9 +35,10 @@ use crate::xasproc::mathutils::{index_of, interp_cubic, lstsq};
 /// `interp(kind='cubic')`).
 ///
 /// Returns `(xdat, rows)` where `rows[0]` is the reference y on `xdat` and
-/// `rows[i]` is curve `i` interpolated onto `xdat`. Fails if `curves` is empty,
-/// a curve pairs arrays of different lengths, the sliced grid has fewer than 2
-/// points, or [`interp_cubic`] refuses a curve.
+/// `rows[i]` is curve `i` interpolated onto `xdat`. The slice may hold one
+/// point or none, as numpy's does; the fits that read it set their own
+/// minimum. Fails if `curves` is empty, the reference has no point, a curve
+/// pairs arrays of different lengths, or [`interp_cubic`] refuses a curve.
 ///
 /// This is the regridding step shared by LCF ([`lincombo_fit`], reference =
 /// the unknown) and PCA ([`pca_train`](crate::xasproc::pca::pca_train), reference = the
@@ -57,23 +58,16 @@ pub fn groups2matrix(
             y: y0.len(),
         });
     }
-    let too_few = |got| ReduceError::TooFewPoints {
-        region: Region::FitRange,
-        need: 2,
-        got,
-    };
-    if x0.len() < 2 {
-        return Err(too_few(x0.len()));
+    if x0.is_empty() {
+        return Err(ReduceError::TooFewPoints {
+            region: Region::Spectrum,
+            need: 1,
+            got: 0,
+        });
     }
     let imin = index_of(x0, xmin);
-    let imax = index_of(x0, xmax) + 1;
-    if imax <= imin {
-        return Err(too_few(0));
-    }
+    let imax = (index_of(x0, xmax) + 1).max(imin);
     let xdat = x0[imin..imax].to_vec();
-    if xdat.len() < 2 {
-        return Err(too_few(xdat.len()));
-    }
     let mut rows = Vec::with_capacity(curves.len());
     rows.push(y0[imin..imax].to_vec());
     for &(x, y) in &curves[1..] {
@@ -151,10 +145,10 @@ pub fn lincombo_fit(
     }
     // varying weights: all of them, or all-but-last under sum_to_one
     let nvary = if p.sum_to_one { ncomps - 1 } else { ncomps };
-    if npts < nvary.max(1) {
+    if npts < nvary {
         return Err(ReduceError::TooFewPoints {
             region: Region::FitRange,
-            need: nvary.max(1),
+            need: nvary,
             got: npts,
         });
     }
@@ -271,24 +265,86 @@ mod tests {
     }
 
     #[test]
-    fn groups2matrix_rejects_empty_or_degenerate_range() {
+    fn groups2matrix_slices_the_range_as_numpy_does() {
         let x0 = [0.0, 1.0, 2.0, 3.0];
         let y0 = [0.0, 1.0, 2.0, 3.0];
-        let range = |got| {
-            Err(ReduceError::TooFewPoints {
-                region: Region::FitRange,
-                need: 2,
-                got,
-            })
-        };
+        let curves = [(&x0[..], &y0[..]), (&x0[..], &y0[..])];
         assert_eq!(
             groups2matrix(&[], 0.0, 1.0),
             Err(ReduceError::TooFewComponents { need: 1, got: 0 })
         );
-        // xmin above the whole grid
-        assert_eq!(groups2matrix(&[(&x0[..], &y0[..])], 9.0, 10.0), range(1));
-        // inverted range
-        assert_eq!(groups2matrix(&[(&x0[..], &y0[..])], 3.0, 0.0), range(0));
+        assert_eq!(
+            groups2matrix(&[(&[][..], &[][..])], 0.0, 1.0),
+            Err(ReduceError::TooFewPoints {
+                region: Region::Spectrum,
+                need: 1,
+                got: 0,
+            })
+        );
+        // xmin above the whole grid keeps the last point
+        let (grid, rows) = groups2matrix(&curves, 9.0, 10.0).expect("one point");
+        assert_eq!(grid, vec![3.0]);
+        assert_eq!(rows[0], vec![3.0]);
+        assert!((rows[1][0] - 3.0).abs() < 1e-12);
+        // an inverted range is empty
+        let (grid, rows) = groups2matrix(&curves, 3.0, 0.0).expect("no point");
+        assert!(grid.is_empty() && rows.iter().all(|r| r.is_empty()));
+    }
+
+    /// larch's `lincombo_fit` on these curves over the one-point range 9000 to
+    /// 9000 eV and the empty range 9010 to 9000 eV: lmfit fits as long as no
+    /// more weights vary than there are points.
+    #[test]
+    fn lincombo_fits_the_ranges_larch_fits() {
+        let e: Vec<f64> = (0..=100).map(|i| 8950.0 + i as f64).collect();
+        let curve = |a: f64, b: f64| -> Vec<f64> {
+            e.iter()
+                .map(|&x| 1.0 / (1.0 + (-(x - 9000.0 - a) / 3.0).exp()) + b * (x / 7.0).sin())
+                .collect()
+        };
+        let (unknown, g0, g2) = (curve(1.0, 0.015), curve(0.0, 0.01), curve(2.0, 0.02));
+        let fit = |xmin: f64, xmax: f64, ncomps: usize, sum_to_one: bool| {
+            let curves = [(&e[..], &unknown[..]), (&e[..], &g0[..]), (&e[..], &g2[..])];
+            groups2matrix(&curves[..=ncomps], xmin, xmax).and_then(|(_, rows)| {
+                lincombo_fit(&rows[0], &rows[1..], &LincomboParams { sum_to_one })
+            })
+        };
+        let too_few = |need, got| {
+            Some(ReduceError::TooFewPoints {
+                region: Region::FitRange,
+                need,
+                got,
+            })
+        };
+        let close = |got: &[f64], want: &[f64]| {
+            got.len() == want.len() && got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-9)
+        };
+
+        let one = fit(9000.0, 9000.0, 1, true).expect("no weight varies");
+        assert_eq!(one.weights, vec![1.0]);
+        assert!(
+            (one.chisqr - 0.00742475890502249).abs() < 1e-12,
+            "{}",
+            one.chisqr
+        );
+        let two = fit(9000.0, 9000.0, 2, true).expect("one weight, one point");
+        assert!(
+            close(&two.weights, &[0.4869483680080929, 0.5130516319919072]),
+            "{:?}",
+            two.weights
+        );
+        let free = fit(9000.0, 9000.0, 1, false).expect("one weight, one point");
+        assert!(
+            close(&free.weights, &[0.8251502969750927]),
+            "{:?}",
+            free.weights
+        );
+        assert_eq!(fit(9000.0, 9000.0, 2, false).err(), too_few(2, 1));
+
+        let none = fit(9010.0, 9000.0, 1, true).expect("no weight varies");
+        assert_eq!((none.weights, none.chisqr), (vec![1.0], 0.0));
+        assert_eq!(fit(9010.0, 9000.0, 2, true).err(), too_few(1, 0));
+        assert_eq!(fit(9010.0, 9000.0, 1, false).err(), too_few(1, 0));
     }
 
     #[test]
