@@ -273,12 +273,12 @@ impl FeffitBatch {
         self.graph_dirty |= self.runs.len() != before;
     }
 
-    /// Each successful run's `(group label, its fit plot)`, for overlaying the
-    /// whole batch onto the shared Feffit graph.
-    pub fn runs_with_plots(&self) -> impl Iterator<Item = (&str, &FeffitPlot)> + '_ {
+    /// Each successful run's `(group index, group label, its fit plot)`, for
+    /// overlaying the whole batch onto the shared Feffit graph.
+    pub fn runs_with_plots(&self) -> impl Iterator<Item = (usize, &str, &FeffitPlot)> + '_ {
         self.runs
             .iter()
-            .filter_map(|r| r.ui.plot().map(|p| (r.label.as_str(), p)))
+            .filter_map(|r| r.ui.plot().map(|p| (r.group_idx, r.label.as_str(), p)))
     }
 
     /// Rebuild the run list from the current members + template and fit each
@@ -549,7 +549,7 @@ mod tests {
         );
         // The graph overlay reads every fitted run through `runs_with_plots`,
         // labelled by group — the two checked groups, in order.
-        let overlaid: Vec<&str> = b.runs_with_plots().map(|(label, _)| label).collect();
+        let overlaid: Vec<&str> = b.runs_with_plots().map(|(_, label, _)| label).collect();
         assert_eq!(overlaid, vec!["A", "B"]);
         // Run all flagged the graph for a rebuild; the app consumes it once.
         assert!(b.take_graph_dirty(), "a finished run marks the graph dirty");

@@ -105,14 +105,10 @@ pub struct XafsViewApp {
     stack: f64,
     /// FEFFIT tab state: paths, variables, transform, and last fit result.
     feffit: FeffitUi,
-    /// Label of the group the last main-tab Feffit fit was run on, so "Send to
-    /// Plot Data" names the fitted group even after the current group changes.
-    feffit_fit_group: Option<String>,
-    /// Every fit from the last Feffit tab "Run" (`(group label, plot)`), so a
-    /// multi-group run can overlay all fits on the Feffit graph the way AUTOBK's
-    /// "Show all groups" overlays every reduced group. The focused group's fit is
-    /// drawn prominently by the base curves and skipped in the overlay.
-    feffit_run_overlays: Vec<(String, FeffitPlot)>,
+    /// The fits of the last Feffit tab "Run", so a multi-group run can overlay
+    /// all fits on the Feffit graph the way AUTOBK's "Show all groups" overlays
+    /// every reduced group.
+    feffit_tab_run: TabRunFits,
     /// Whether the last Feffit tab run's fits are overlaid on the graph — the
     /// Feffit-tab twin of [`show_all_groups`](Self::show_all_groups). A multi-group Run turns it on; a
     /// "Show all fits" checkbox by the Run button is its visible owner.
@@ -187,6 +183,26 @@ pub struct XafsViewApp {
 /// across frames within a session without any extra app state.
 const DEFAULT_UI_SCALE: f32 = 1.2;
 
+/// `runs` without the `focused` group's, identified by group index.
+fn unfocused_runs<'a>(
+    focused: Option<usize>,
+    runs: impl Iterator<Item = (usize, &'a str, &'a FeffitPlot)>,
+) -> impl Iterator<Item = (&'a str, &'a FeffitPlot)> {
+    runs.filter(move |(idx, ..)| Some(*idx) != focused)
+        .map(|(_, label, p)| (label, p))
+}
+
+/// The fits of the last Feffit tab "Run", each tied to its group by index:
+/// labels can repeat.
+#[derive(Default)]
+struct TabRunFits {
+    /// The group whose fit [`FeffitUi`] holds in detail; its base curves are
+    /// drawn prominently and it is skipped in the overlay.
+    focused: Option<usize>,
+    /// Every fitted group: `(group index, label, plot)`.
+    fits: Vec<(usize, String, FeffitPlot)>,
+}
+
 impl XafsViewApp {
     /// Build the app. Requires the wgpu render state (see [`main`](crate::main)).
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
@@ -243,8 +259,7 @@ impl XafsViewApp {
             show_bkg: true,
             stack: 0.0,
             feffit: FeffitUi::default(),
-            feffit_fit_group: None,
-            feffit_run_overlays: Vec::new(),
+            feffit_tab_run: TabRunFits::default(),
             feffit_show_all_fits: false,
             feffit_batch: FeffitBatch::default(),
             batch_load: BatchLoadWindow::default(),
@@ -1610,13 +1625,10 @@ impl XafsViewApp {
             Some(c) if targets.contains(&c) => c,
             _ => targets[0],
         };
-        // Collect every fitted group's plot so a multi-group run can overlay all
-        // fits (the AUTOBK "Show all groups" twin). Rebuilt each run.
-        self.feffit_run_overlays.clear();
         // The focused fit is this run's or none, also when the focused group has
         // no χ(k) and is never run.
         self.feffit.clear_outcome();
-        self.feffit_fit_group = None;
+        self.feffit_tab_run = TabRunFits::default();
         let mut fit_ok = 0usize;
         let mut saved = 0usize;
         let mut no_chi = 0usize;
@@ -1649,7 +1661,7 @@ impl XafsViewApp {
                     Ok(msg) => {
                         fit_ok += 1;
                         focused_msg = msg;
-                        self.feffit_fit_group = Some(label.clone());
+                        self.feffit_tab_run.focused = Some(idx);
                         // The data .dat files always write; "Only FT" has no model,
                         // so output_pairs omits the .fit files. Keep a plot snapshot
                         // for the overlay (owned, so the write + push don't clash).
@@ -1661,7 +1673,7 @@ impl XafsViewApp {
                                 }
                                 Err(e) => format!(" · .dat/.fit not written: {e}"),
                             };
-                            self.feffit_run_overlays.push((label.clone(), plot));
+                            self.feffit_tab_run.fits.push((idx, label.clone(), plot));
                         }
                     }
                     Err(e) => {
@@ -1680,7 +1692,9 @@ impl XafsViewApp {
                             if self.write_feffit_outputs(plot, stem, idx).is_ok() {
                                 saved += 1;
                             }
-                            self.feffit_run_overlays.push((label.clone(), plot.clone()));
+                            self.feffit_tab_run
+                                .fits
+                                .push((idx, label.clone(), plot.clone()));
                         }
                     }
                     Err(e) => {
@@ -1743,12 +1757,11 @@ impl XafsViewApp {
     /// each legended by group label (`"<label> data"` / `"<label> fit"`).
     fn overlay_feffit_runs(&mut self) {
         let (space, part) = self.feffit.plot_selection();
-        let focused = self.feffit_fit_group.as_deref();
         Self::overlay_fit_plots(
             &mut self.plot,
             space,
             part,
-            focused,
+            self.feffit_tab_run.focused,
             self.feffit_batch.runs_with_plots(),
         );
     }
@@ -1758,36 +1771,34 @@ impl XafsViewApp {
     /// [`replot_feffit_base`](Self::replot_feffit_base) and skipped here.
     fn overlay_tab_run_fits(&mut self) {
         let (space, part) = self.feffit.plot_selection();
-        let focused = self.feffit_fit_group.as_deref();
         Self::overlay_fit_plots(
             &mut self.plot,
             space,
             part,
-            focused,
-            self.feffit_run_overlays
+            self.feffit_tab_run.focused,
+            self.feffit_tab_run
+                .fits
                 .iter()
-                .map(|(l, p)| (l.as_str(), p)),
+                .map(|(i, l, p)| (*i, l.as_str(), p)),
         );
     }
 
-    /// Overlay a set of fits `(label, plot)` onto the shared Feffit graph in the
-    /// selected `space`/`part`, each in a palette colour and legended by label.
-    /// The `focused` group is skipped — its base curves are already drawn. Shared
+    /// Overlay a set of fits `(group index, label, plot)` onto the shared Feffit
+    /// graph in the selected `space`/`part`, each in a palette colour and
+    /// legended by label. The `focused` group is skipped — its base curves are
+    /// already drawn. Shared
     /// by the tab-Run overlay ([`overlay_tab_run_fits`](Self::overlay_tab_run_fits)) and the batch overlay
     /// ([`overlay_feffit_runs`](Self::overlay_feffit_runs)).
     fn overlay_fit_plots<'a>(
         plot: &mut crate::plot::Plot,
         space: crate::feffit_ui::PlotSpace,
         part: crate::feffit_ui::PlotPart,
-        focused: Option<&str>,
-        runs: impl Iterator<Item = (&'a str, &'a FeffitPlot)>,
+        focused: Option<usize>,
+        runs: impl Iterator<Item = (usize, &'a str, &'a FeffitPlot)>,
     ) {
         let palette = &crate::plot::PALETTE;
         let mut j = 0usize;
-        for (label, p) in runs {
-            if Some(label) == focused {
-                continue;
-            }
+        for (label, p) in unfocused_runs(focused, runs) {
             let (x, data_y, model_y, _xl, _yl) = p.series(space, part);
             if x.is_empty() {
                 continue;
@@ -1854,10 +1865,16 @@ impl XafsViewApp {
         }
     }
 
+    /// Label of the group the Feffit tab's detailed fit belongs to.
+    fn feffit_fit_label(&self) -> Option<&str> {
+        let idx = self.feffit_tab_run.focused?;
+        self.session.groups.get(idx).map(|g| g.label.as_str())
+    }
+
     /// Hand the last Feffit fit's data + model curves to the Plot Data panel
     /// (the Feffit form's "Send to plot data"), in the currently-selected space.
     fn send_feffit_to_plot_data(&mut self) {
-        let label = match &self.feffit_fit_group {
+        let label = match self.feffit_fit_label() {
             Some(g) => format!("Feffit fit — {g}"),
             None => "Feffit fit".to_owned(),
         };
@@ -1884,7 +1901,7 @@ impl XafsViewApp {
             self.status = "Run a fit first — there is no result to save.".to_owned();
             return;
         }
-        let stem = self.feffit_fit_group.as_deref().unwrap_or("feffit");
+        let stem = self.feffit_fit_label().unwrap_or("feffit").to_owned();
         let mut dlg = rfd::FileDialog::new()
             .add_filter("Text", &["txt", "log", "out"])
             .set_file_name(format!("{stem}.txt"));
@@ -3154,6 +3171,40 @@ fn file_name_of(path: &std::path::Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn empty_fit_plot() -> FeffitPlot {
+        let out = feffit::outputs::XafsOutput {
+            r: Vec::new(),
+            chir_re: Vec::new(),
+            chir_im: Vec::new(),
+            chir_mag: Vec::new(),
+            chir_pha: Vec::new(),
+            q: Vec::new(),
+            chiq_re: Vec::new(),
+            chiq_im: Vec::new(),
+            chiq_mag: Vec::new(),
+            chiq_pha: Vec::new(),
+        };
+        FeffitPlot {
+            data_k: Vec::new(),
+            data_chi: Vec::new(),
+            model_chi: Vec::new(),
+            data: out.clone(),
+            model: out,
+            kweight: 2,
+            has_model: true,
+        }
+    }
+
+    #[test]
+    fn a_fit_sharing_the_focused_label_is_still_overlaid() {
+        let plot = empty_fit_plot();
+        let runs = [(0, "sample", &plot), (1, "sample", &plot)];
+        let shown: Vec<&str> = unfocused_runs(Some(0), runs.into_iter())
+            .map(|(label, _)| label)
+            .collect();
+        assert_eq!(shown, vec!["sample"]);
+    }
 
     #[test]
     fn group_principal_curve_matches_the_selected_graph_type() {
