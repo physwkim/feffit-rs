@@ -145,3 +145,23 @@ fn a_bound_field_takes_a_number_and_clearing_it_removes_the_bound() {
     assert_eq!(enter("1.2"), Some(1.2));
     assert_eq!(enter(""), Some(f64::INFINITY));
 }
+
+#[test]
+fn the_wavelet_result_switches_to_a_3d_surface() {
+    let dir = folder("wavelet3d", &[("cu.xmu", CU_XMU)]);
+    let mut h = harness();
+    h.state_mut().open_scan_paths(vec![dir.join("cu.xmu")]);
+    h.run();
+    click(&mut h, "Autobk");
+    click(&mut h, "Calc XMU");
+    click(&mut h, "Autobk Start");
+    h.state_mut().wavelet.open = true;
+    h.run();
+    click(&mut h, "Compute");
+    assert!(h.query_by_label("Reset view").is_none());
+    click(&mut h, "3D surface");
+    h.get_by_label("Reset view");
+    click(&mut h, "2D map");
+    assert!(h.query_by_label("Reset view").is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}

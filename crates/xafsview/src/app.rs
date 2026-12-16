@@ -286,7 +286,7 @@ impl XafsViewApp {
             data_window_open: false,
             feffit_batch_open: false,
             edit_xmu: EditXmuState::default(),
-            wavelet: WaveletWindow::default(),
+            wavelet: WaveletWindow::new(render_state),
             plot_data,
             lcf,
             pca,

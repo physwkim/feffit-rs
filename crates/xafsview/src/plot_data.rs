@@ -21,9 +21,11 @@ use std::path::PathBuf;
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
 use egui::Color32;
-use feffit::xasdata::{average_curves, peak_in_range, x_at_y};
+use feffit::xasdata::{average_curves, peak_in_range, resample_matrix, x_at_y};
+use rsplot::{Colormap, ColormapName};
 
 use crate::plot_files::{FileType, GraphItem, LoadedTrace, load_result, load_trace};
+use crate::scene3d::{Axes3d, Axis, Scene3d, finite_span, grid_surface, polyline};
 use crate::widgets::{file_name_of, select_list};
 
 /// The "Items" of the Multiple peaks catching window: which feature to locate
@@ -67,6 +69,16 @@ struct FitOverlay {
     model: Vec<f64>,
     /// The fit's own `(x, y)` axis labels, for its space and part.
     axis: (&'static str, &'static str),
+}
+
+/// How the loaded files are drawn.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum View {
+    Flat,
+    /// Each file as a line at its own depth.
+    Lines,
+    /// The files resampled onto one x grid and joined into a surface.
+    Surface,
 }
 
 /// The Plot Data window state: a detached OS window owning its own graph, the
@@ -142,6 +154,13 @@ pub struct PlotDataWindow {
     /// dialog defaults here, matching the original XAFSView.
     data_dir: Option<PathBuf>,
 
+    view: View,
+    scene: Scene3d,
+    /// The files drawn in 3D, numbered from 1 along the depth axis.
+    legend3d: Vec<(String, Color32)>,
+    /// Why the 3D view is empty, if it is.
+    note3d: Option<&'static str>,
+
     /// Set whenever the overlay needs rebuilding (control change or new files).
     dirty: bool,
 }
@@ -182,6 +201,10 @@ impl PlotDataWindow {
             pick_status: String::new(),
             results_dir: None,
             data_dir: None,
+            view: View::Flat,
+            scene: Scene3d::new(render_state, 2),
+            legend3d: Vec::new(),
+            note3d: None,
             dirty: true,
         }
     }
@@ -290,7 +313,22 @@ impl PlotDataWindow {
                     self.rebuild();
                 }
                 egui::CentralPanel::default().show(ui, |ui| {
-                    crate::plot::show(&mut self.plot, ui);
+                    if self.view == View::Flat {
+                        crate::plot::show(&mut self.plot, ui);
+                        return;
+                    }
+                    egui::Panel::bottom("pd_legend3d").show(ui, |ui| {
+                        if let Some(note) = self.note3d {
+                            ui.weak(note);
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            for (i, (label, color)) in self.legend3d.iter().enumerate() {
+                                ui.colored_label(*color, format!("{} {label}", i + 1));
+                                ui.add_space(8.0);
+                            }
+                        });
+                    });
+                    self.scene.show(ui);
                 });
             },
         );
@@ -351,6 +389,21 @@ impl PlotDataWindow {
     /// smoothing, and the dark/white canvas toggle.
     fn display_controls(&mut self, ui: &mut egui::Ui) {
         ui.strong("Display");
+        ui.horizontal(|ui| {
+            for (view, text) in [
+                (View::Flat, "2D"),
+                (View::Lines, "3D lines"),
+                (View::Surface, "3D surface"),
+            ] {
+                if ui
+                    .selectable_value(&mut self.view, view, text)
+                    .on_hover_text("3D draws the loaded files only; Stacking, the average and a sent fit stay in 2D")
+                    .changed()
+                {
+                    self.dirty = true;
+                }
+            }
+        });
 
         // G_kweight is shown always (like the original), even with no k-space
         // file loaded; a change re-reads any loaded k-space file (their χ is
@@ -1008,13 +1061,87 @@ impl PlotDataWindow {
         };
     }
 
+    fn rebuild(&mut self) {
+        match self.view {
+            View::Flat => self.rebuild_2d(),
+            View::Lines | View::Surface => self.rebuild_3d(),
+        }
+    }
+
+    /// The loaded files in 3D, numbered along the depth axis: one line each,
+    /// or one surface over the x range they share.
+    fn rebuild_3d(&mut self) {
+        let traces = self.built_traces();
+        let (xlabel, ylabel) = self.axis_labels();
+        self.scene.set_light(!self.dark_bg);
+        self.legend3d = traces.iter().map(|(l, .., c)| (l.clone(), *c)).collect();
+        self.note3d = None;
+        let n = traces.len();
+        if n == 0 {
+            self.scene.clear();
+            self.note3d = Some("3D draws the loaded files; none are loaded.");
+            return;
+        }
+        let depth = || Axis::count("file", n);
+        if self.view == View::Lines {
+            let xs = finite_span(traces.iter().flat_map(|t| t.1.iter().copied()));
+            let ys = finite_span(traces.iter().flat_map(|t| t.2.iter().copied()));
+            let (Some((x0, x1)), Some((y0, y1))) = (xs, ys) else {
+                self.scene.clear();
+                return;
+            };
+            let axes = Axes3d::new(
+                Axis::span(xlabel, x0, x1),
+                Axis::span(ylabel, y0, y1),
+                depth(),
+            );
+            self.scene.set_content(&axes, |s| {
+                for (i, (_, x, y, color)) in traces.iter().enumerate() {
+                    let at = x.iter().zip(y).map(|(&x, &y)| [x, y, (i + 1) as f64]);
+                    s.add_item(polyline(&axes, at, *color));
+                }
+            });
+            return;
+        }
+        let curves: Vec<(&[f64], &[f64])> = traces
+            .iter()
+            .map(|(_, x, y, _)| (x.as_slice(), y.as_slice()))
+            .collect();
+        let npts = traces.iter().map(|t| t.1.len()).max().unwrap_or(0);
+        let resampled =
+            resample_matrix(&curves, f64::NEG_INFINITY, f64::INFINITY, npts).filter(|_| n >= 2);
+        let Some(((grid, rows), (y0, y1))) = resampled.and_then(|(grid, rows)| {
+            let ys = finite_span(rows.iter().flatten().copied())?;
+            Some(((grid, rows), ys))
+        }) else {
+            self.scene.clear();
+            self.note3d = Some("A surface needs two or more files that share an x range.");
+            return;
+        };
+        let axes = Axes3d::new(
+            Axis::span(xlabel, grid[0], grid[grid.len() - 1]),
+            Axis::span(ylabel, y0, y1),
+            depth(),
+        );
+        let surface = grid_surface(
+            &axes,
+            n,
+            grid.len(),
+            |row, col| [grid[col], rows[row][col], (row + 1) as f64],
+            Colormap::new(ColormapName::Viridis, y0, y1),
+        );
+        self.scene.set_content(&axes, |s| {
+            s.add_item(surface);
+        });
+    }
+
     /// Rebuild the window's own graph from the current overlay: set the axis
     /// labels and canvas theme, then draw a sent Feffit fit (when shown), the
     /// loaded files (stacked, optionally 5-point-smoothed / same-height), an
     /// optional average, and peak markers. A legend-highlighted curve is drawn
     /// emphasized. The canvas follows the "Change BG color" toggle (dark house
     /// canvas by default).
-    fn rebuild(&mut self) {
+    fn rebuild_2d(&mut self) {
         // Everything read from `self` is captured before mutating `self.plot`, so
         // the draw calls below borrow only `self.plot` (and `self.overlay`, a
         // disjoint field).
@@ -1718,5 +1845,80 @@ mod tests {
         // Third row: second curve exhausted ⇒ its two cells are blank.
         assert_eq!(lines[3], "6341.000000\t1.000000\t\t");
         let _ = std::fs::remove_file(&p);
+    }
+
+    struct Shown(PlotDataWindow);
+
+    impl eframe::App for Shown {
+        fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+            self.0.show_window(ui.ctx());
+        }
+    }
+
+    fn pixels_near(rgba: &[u8], c: Color32) -> usize {
+        rgba.chunks(4)
+            .filter(|p| {
+                p.iter()
+                    .zip([c.r(), c.g(), c.b()])
+                    .all(|(&a, b)| a.abs_diff(b) <= 8)
+            })
+            .count()
+    }
+
+    fn colourful(rgba: &[u8]) -> usize {
+        rgba.chunks(4)
+            .filter(|p| p[..3].iter().max().unwrap() - p[..3].iter().min().unwrap() > 60)
+            .count()
+    }
+
+    fn edge(label: &str, shift: f64) -> LoadedTrace {
+        let x: Vec<f64> = (0..400).map(|i| 8950.0 + 0.5 * i as f64 + shift).collect();
+        let y = x
+            .iter()
+            .map(|&e| 1.0 / (1.0 + (-(e - 8980.0) / 3.0).exp()))
+            .collect();
+        LoadedTrace {
+            path: PathBuf::from(label),
+            label: label.to_owned(),
+            item: GraphItem::XmuNorm,
+            axis: None,
+            x,
+            y,
+        }
+    }
+
+    #[test]
+    fn the_3d_views_draw_the_loaded_files() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let mut h = Harness::builder()
+            .wgpu()
+            .with_size(egui::vec2(1100.0, 760.0))
+            .build_eframe(|cc| Shown(PlotDataWindow::new(cc.wgpu_render_state.as_ref().unwrap())));
+        let w = &mut h.state_mut().0;
+        w.open();
+        w.loaded.set(vec![edge("a", 0.0), edge("b", 10.0)]);
+        w.mark_dirty();
+        h.run();
+        let show = |h: &mut Harness<Shown>, view: &str| {
+            h.get_by_label(view).click();
+            h.run();
+            h.run();
+            h.render().unwrap().into_raw()
+        };
+
+        let lines = show(&mut h, "3D lines");
+        for c in [crate::plot::PALETTE[2], crate::plot::PALETTE[3]] {
+            assert!(pixels_near(&lines, c) > 200, "a line in {c:?}");
+        }
+        let surface = show(&mut h, "3D surface");
+        assert!(colourful(&surface) > 20_000);
+        assert_eq!(h.state().0.note3d, None);
+
+        let w = &mut h.state_mut().0;
+        w.loaded.set(vec![edge("a", 0.0)]);
+        w.mark_dirty();
+        h.run();
+        assert!(colourful(&h.render().unwrap().into_raw()) < 5_000);
+        assert!(h.state().0.note3d.is_some());
     }
 }

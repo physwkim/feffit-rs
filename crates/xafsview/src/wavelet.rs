@@ -4,7 +4,7 @@
 //! `|W(k,R)|` magnitude map, which localizes EXAFS contributions jointly in `k`
 //! and `R` (single-scattering shells appear as blobs at their `R` and their
 //! dominant `k` range). [`morlet_cwt`] is the pure transform (unit-tested);
-//! [`WaveletWindow`] renders the heatmap.
+//! [`WaveletWindow`] renders the heatmap or a 3D surface.
 //!
 //! **R calibration.** `fcwt` analyzes at frequency `f` (cycles per unit-`k`),
 //! and its Morlet carrier has period `scale = fs/f` samples, so it matches a
@@ -15,9 +15,13 @@
 //! grid gives `fs = 20`).
 
 use eframe::egui;
+use eframe::egui_wgpu::RenderState;
 use egui::Color32;
 use fcwt::{FastCwt, LinFreqs, MorletWavelet};
+use rsplot::{Colormap, ColormapMesh3D, ColormapName};
 use std::f64::consts::PI;
+
+use crate::scene3d::{Axes3d, Axis, Scene3d, finite_span, grid_surface};
 
 /// A Morlet wavelet transform of `χ(k)`: a 2-D `|W(k,R)|` magnitude grid.
 pub struct WaveletTransform {
@@ -161,7 +165,7 @@ pub enum WaveletAction {
 }
 
 /// The floating wavelet-transform window: parameters, a Compute button, and the
-/// `|W(k,R)|` heatmap of the last result.
+/// `|W(k,R)|` heatmap or 3D surface of the last result.
 pub struct WaveletWindow {
     /// Whether the window is shown.
     pub open: bool,
@@ -173,10 +177,13 @@ pub struct WaveletWindow {
     wt: Option<WaveletTransform>,
     texture: Option<egui::TextureHandle>,
     info: String,
+    /// Show `|W(k,R)|` as a 3D surface instead of the heatmap.
+    view3d: bool,
+    scene: Scene3d,
 }
 
-impl Default for WaveletWindow {
-    fn default() -> Self {
+impl WaveletWindow {
+    pub fn new(render_state: &RenderState) -> Self {
         Self {
             open: false,
             kweight: 2,
@@ -187,11 +194,11 @@ impl Default for WaveletWindow {
             wt: None,
             texture: None,
             info: String::new(),
+            view3d: false,
+            scene: Scene3d::new(render_state, 1),
         }
     }
-}
 
-impl WaveletWindow {
     /// The transform parameters the app should use to compute the next result.
     pub fn params(&self) -> WaveletParams {
         WaveletParams {
@@ -211,8 +218,18 @@ impl WaveletWindow {
     }
 
     /// Store a freshly computed transform (or `None` if it could not be
-    /// computed), invalidating the cached texture so it rebuilds on next show.
+    /// computed), invalidating the cached texture so it rebuilds on next show,
+    /// and redrawing the 3D surface.
     pub fn set_result(&mut self, wt: Option<WaveletTransform>, info: String) {
+        match wt
+            .as_ref()
+            .and_then(|wt| surface_axes(wt).map(|axes| (surface(&axes, wt), axes)))
+        {
+            Some((surface, axes)) => self.scene.set_content(&axes, |s| {
+                s.add_item(surface);
+            }),
+            None => self.scene.clear(),
+        }
         self.wt = wt;
         self.texture = None;
         self.info = info;
@@ -274,7 +291,14 @@ impl WaveletWindow {
                 }
                 ui.separator();
 
+                if self.wt.is_some() {
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut self.view3d, false, "2D map");
+                        ui.selectable_value(&mut self.view3d, true, "3D surface");
+                    });
+                }
                 match (&self.wt, &self.texture) {
+                    (Some(_), _) if self.view3d => self.scene.show(ui),
                     (Some(wt), Some(tex)) => {
                         ui.weak(format!(
                             "k: {:.1}…{:.1} Å⁻¹   (R increases upward: {:.1}…{:.1} Å)",
@@ -310,6 +334,28 @@ pub struct WaveletParams {
     pub rmax: f64,
     pub nr: usize,
     pub bandwidth: f64,
+}
+
+/// k across, `|W|` up and R in depth, over the transform's ranges.
+fn surface_axes(wt: &WaveletTransform) -> Option<Axes3d> {
+    let (k0, k1) = finite_span(wt.k.iter().copied())?;
+    let (r0, r1) = finite_span(wt.r.iter().copied())?;
+    Some(Axes3d::new(
+        Axis::span("k (Å⁻¹)", k0, k1),
+        Axis::span("|W|", 0.0, wt.max),
+        Axis::span("R (Å)", r0, r1),
+    ))
+}
+
+/// `|W(k,R)|` as a surface coloured like the heatmap.
+fn surface(axes: &Axes3d, wt: &WaveletTransform) -> ColormapMesh3D {
+    grid_surface(
+        axes,
+        wt.r.len(),
+        wt.k.len(),
+        |row, col| [wt.k[col], wt.magnitude[row][col], wt.r[row]],
+        Colormap::new(ColormapName::Plasma, 0.0, wt.max),
+    )
 }
 
 /// Render a [`WaveletTransform`] to an RGBA image: column = k, row = R (row 0 =
@@ -391,6 +437,23 @@ mod tests {
             (r_peak - r0).abs() < 0.35,
             "wavelet ridge should sit at R≈{r0}, got {r_peak:.3}"
         );
+    }
+
+    #[test]
+    fn the_surface_stands_each_sample_at_its_k_and_r() {
+        let wt = WaveletTransform {
+            k: vec![2.0, 3.0, 4.0],
+            r: vec![3.0, 1.0],
+            magnitude: vec![vec![0.0, 2.0, 1.0], vec![4.0, 0.5, 0.0]],
+            max: 4.0,
+        };
+        let axes = surface_axes(&wt).unwrap();
+        let mesh = surface(&axes, &wt);
+        assert_eq!(mesh.value_data(), [0.0, 2.0, 1.0, 4.0, 0.5, 0.0]);
+        let p = mesh.position_data();
+        assert_eq!(p[1], axes.world([3.0, 2.0, 3.0]));
+        assert_eq!(p[3], axes.world([2.0, 4.0, 1.0]));
+        assert_eq!(p[3], [0.0, axes.world([0.0, 4.0, 0.0])[1], 0.0]);
     }
 
     #[test]

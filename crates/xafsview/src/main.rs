@@ -22,6 +22,7 @@ mod plot;
 mod plot_data;
 mod plot_files;
 mod reduce_ui;
+mod scene3d;
 mod timeres_ui;
 mod wavelet;
 mod widgets;
