@@ -394,7 +394,10 @@ impl Parameters {
     /// Topologically order the expression parameters so each is evaluated after
     /// every expression parameter it depends on. Non-expression dependencies are
     /// already-known leaves. Returns `Cycle` if no valid order exists.
-    fn topo_order(&self, asts: &HashMap<String, Expr>) -> Result<Vec<String>, ParamError> {
+    pub(crate) fn topo_order(
+        &self,
+        asts: &HashMap<String, Expr>,
+    ) -> Result<Vec<String>, ParamError> {
         // edges: expr param -> the expr params it references
         let mut deps: HashMap<String, Vec<String>> = HashMap::new();
         for (n, ast) in asts {

@@ -11,7 +11,7 @@
 //! (bound to the path geometry through a [`crate::params::FuncCtx`]).
 //! A global expression parameter that reads any of these, directly or through
 //! another expression parameter, is a per-path definition: it has no global
-//! value and is evaluated inside each path expression that names it.
+//! value and is evaluated once per path, before that path's expressions.
 //! No parameter may take a path-local symbol's name.
 
 use std::collections::{HashMap, HashSet};
@@ -183,37 +183,42 @@ struct CompiledPathSpec {
     fourth: CompiledSpec,
 }
 
-fn compile(spec: &Spec, defs: &HashMap<String, Expr>) -> Result<CompiledSpec, FitError> {
+fn compile(spec: &Spec) -> Result<CompiledSpec, FitError> {
     Ok(match spec {
         Spec::Const(v) => CompiledSpec::Const(*v),
-        Spec::Expr(s) => CompiledSpec::Expr(expand(&parse(s)?, defs, &mut Vec::new())?),
+        Spec::Expr(s) => CompiledSpec::Expr(parse(s)?),
     })
 }
 
 impl CompiledPathSpec {
-    fn from(spec: &PathSpec, defs: &HashMap<String, Expr>) -> Result<Self, FitError> {
+    fn from(spec: &PathSpec) -> Result<Self, FitError> {
         Ok(CompiledPathSpec {
-            degen: compile(&spec.degen, defs)?,
-            s02: compile(&spec.s02, defs)?,
-            e0: compile(&spec.e0, defs)?,
-            ei: compile(&spec.ei, defs)?,
-            deltar: compile(&spec.deltar, defs)?,
-            sigma2: compile(&spec.sigma2, defs)?,
-            third: compile(&spec.third, defs)?,
-            fourth: compile(&spec.fourth, defs)?,
+            degen: compile(&spec.degen)?,
+            s02: compile(&spec.s02)?,
+            e0: compile(&spec.e0)?,
+            ei: compile(&spec.ei)?,
+            deltar: compile(&spec.deltar)?,
+            sigma2: compile(&spec.sigma2)?,
+            third: compile(&spec.third)?,
+            fourth: compile(&spec.fourth)?,
         })
     }
 
     /// Evaluate the eight specs into numeric [`PathParams`], using `base` (the
-    /// global parameter values) augmented with this path's local symbols and
-    /// the path-bound σ² helpers.
+    /// global parameter values) augmented with this path's local symbols, its
+    /// values of `defs`, and the path-bound σ² helpers.
     fn eval(
         &self,
         base: &HashMap<String, f64>,
+        defs: &[PathDef],
         fdat: &FeffDatFile,
     ) -> Result<PathParams, ExprError> {
-        let sym = path_symbols(base, fdat);
+        let mut sym = path_symbols(base, fdat);
         let ctx = PathFuncCtx { fdat };
+        for (name, e) in defs {
+            let v = e.eval_ctx(&sym, &ctx)?;
+            sym.insert(name.clone(), v);
+        }
         let ev = |c: &CompiledSpec| -> Result<f64, ExprError> {
             match c {
                 CompiledSpec::Const(v) => Ok(*v),
@@ -241,15 +246,22 @@ impl CompiledPathSpec {
         &self,
         base: &HashMap<String, f64>,
         grads: &HashMap<String, Vec<f64>>,
+        defs: &[PathDef],
         nvar: usize,
         fdat: &FeffDatFile,
     ) -> Result<[(f64, Vec<f64>); 8], ExprError> {
-        let sym = path_symbols(base, fdat);
+        let mut sym = path_symbols(base, fdat);
+        let mut grads = grads.clone();
         let ctx = PathFuncCtx { fdat };
+        for (name, e) in defs {
+            let (v, g) = e.eval_dual_ctx(&sym, &grads, nvar, &ctx)?;
+            sym.insert(name.clone(), v);
+            grads.insert(name.clone(), g);
+        }
         let ev = |c: &CompiledSpec| -> Result<(f64, Vec<f64>), ExprError> {
             match c {
                 CompiledSpec::Const(v) => Ok((*v, vec![0.0; nvar])),
-                CompiledSpec::Expr(e) => e.eval_dual_ctx(&sym, grads, nvar, &ctx),
+                CompiledSpec::Expr(e) => e.eval_dual_ctx(&sym, &grads, nvar, &ctx),
             }
         };
         Ok([
@@ -308,46 +320,15 @@ fn reads_path(e: &Expr, local: &HashSet<String>) -> bool {
     }
 }
 
-/// `e` with every name in `defs` replaced by its expression, recursively.
-/// `stack` holds the names being expanded, to report a cycle.
-fn expand(
-    e: &Expr,
-    defs: &HashMap<String, Expr>,
-    stack: &mut Vec<String>,
-) -> Result<Expr, ParamError> {
-    Ok(match e {
-        Expr::Var(n) if defs.contains_key(n) => {
-            let cycle = stack.contains(n);
-            stack.push(n.clone());
-            if cycle {
-                return Err(ParamError::Cycle(std::mem::take(stack)));
-            }
-            let out = expand(&defs[n], defs, stack)?;
-            stack.pop();
-            out
-        }
-        Expr::Num(_) | Expr::Var(_) => e.clone(),
-        Expr::Neg(a) => Expr::Neg(Box::new(expand(a, defs, stack)?)),
-        Expr::Bin(op, a, b) => Expr::Bin(
-            *op,
-            Box::new(expand(a, defs, stack)?),
-            Box::new(expand(b, defs, stack)?),
-        ),
-        Expr::Call(f, args) => Expr::Call(
-            f.clone(),
-            args.iter()
-                .map(|a| expand(a, defs, stack))
-                .collect::<Result<_, _>>()?,
-        ),
-    })
-}
+/// A per-path definition: its name and expression.
+type PathDef = (String, Expr);
 
 /// Run `f` on a copy of `params` without its per-path definitions, given those
-/// definitions expanded, then copy the values back: the caller's `params` keeps
-/// every definition, and is unchanged when `f` fails.
+/// definitions, then copy the values back: the caller's `params` keeps every
+/// definition, and is unchanged when `f` fails.
 fn with_path_defs<T>(
     params: &mut Parameters,
-    f: impl FnOnce(&mut Parameters, &HashMap<String, Expr>) -> Result<T, FitError>,
+    f: impl FnOnce(&mut Parameters, &[PathDef]) -> Result<T, FitError>,
 ) -> Result<T, FitError> {
     let names = params.symbols();
     if let Some(n) = PATH_SYMBOLS.into_iter().find(|n| names.contains_key(*n)) {
@@ -361,8 +342,8 @@ fn with_path_defs<T>(
 }
 
 /// Remove from `params` every per-path definition (see the module docs) and
-/// return each one expanded down to global names and path symbols.
-fn take_path_defs(params: &mut Parameters) -> Result<HashMap<String, Expr>, FitError> {
+/// return them in dependency order, each after the definitions it reads.
+fn take_path_defs(params: &mut Parameters) -> Result<Vec<PathDef>, FitError> {
     let mut asts = Vec::new();
     for name in params.expr_names() {
         let src = params
@@ -384,16 +365,15 @@ fn take_path_defs(params: &mut Parameters) -> Result<HashMap<String, Expr>, FitE
         }
         local.extend(found);
     }
-    let raw: HashMap<String, Expr> = asts
+    let mut raw: HashMap<String, Expr> = asts
         .into_iter()
         .filter(|(n, _)| local.contains(n))
         .collect();
-    let mut defs = HashMap::new();
-    for name in params.expr_names() {
-        if let Some(ast) = raw.get(&name) {
-            params.remove(&name);
-            let expanded = expand(ast, &raw, &mut vec![name.clone()])?;
-            defs.insert(name, expanded);
+    let mut defs = Vec::with_capacity(raw.len());
+    for name in params.topo_order(&raw)? {
+        params.remove(&name);
+        if let Some(e) = raw.remove(&name) {
+            defs.push((name, e));
         }
     }
     Ok(defs)
@@ -442,13 +422,14 @@ fn apply_params(
     params: &mut Parameters,
     datasets: &mut [FitDataSet],
     compiled: &[Vec<CompiledPathSpec>],
+    defs: &[PathDef],
     bkg_names: &[Vec<String>],
 ) -> Result<(), FitError> {
     params.update_constraints()?;
     let base = params.symbols();
     for (di, (fds, cds)) in datasets.iter_mut().zip(compiled).enumerate() {
         for (path, cspec) in fds.dataset.paths.iter_mut().zip(cds) {
-            path.params = cspec.eval(&base, &path.feffdat)?;
+            path.params = cspec.eval(&base, defs, &path.feffdat)?;
         }
         // feed the current background spline coefficients (the `bkg*` variables)
         // into the dataset so its residual subtracts the refined background.
@@ -477,7 +458,7 @@ pub fn feffit_eval(params: &mut Parameters, datasets: &mut [FitDataSet]) -> Resu
 fn eval_with(
     params: &mut Parameters,
     datasets: &mut [FitDataSet],
-    defs: &HashMap<String, Expr>,
+    defs: &[PathDef],
 ) -> Result<(), FitError> {
     let mut compiled: Vec<Vec<CompiledPathSpec>> = Vec::with_capacity(datasets.len());
     for fds in datasets.iter_mut() {
@@ -492,7 +473,7 @@ fn eval_with(
         let cspecs = fds
             .specs
             .iter()
-            .map(|spec| CompiledPathSpec::from(spec, defs))
+            .map(CompiledPathSpec::from)
             .collect::<Result<Vec<_>, _>>()?;
         compiled.push(cspecs);
     }
@@ -500,7 +481,7 @@ fn eval_with(
     // name list per dataset so `apply_params` resolves only the path expressions
     // (`apply_params` calls `update_constraints` itself).
     let bkg_names: Vec<Vec<String>> = vec![Vec::new(); datasets.len()];
-    apply_params(params, datasets, &compiled, &bkg_names)
+    apply_params(params, datasets, &compiled, defs, &bkg_names)
 }
 
 /// Fit a sum of Feff paths to one or more datasets (port of larch `feffit()`).
@@ -520,7 +501,7 @@ pub fn feffit(
 fn fit_with(
     params: &mut Parameters,
     datasets: &mut [FitDataSet],
-    defs: &HashMap<String, Expr>,
+    defs: &[PathDef],
 ) -> Result<FeffitResult, FitError> {
     // prepare datasets and pre-parse the path-parameter expressions
     let mut compiled: Vec<Vec<CompiledPathSpec>> = Vec::with_capacity(datasets.len());
@@ -536,7 +517,7 @@ fn fit_with(
         let cspecs = fds
             .specs
             .iter()
-            .map(|spec| CompiledPathSpec::from(spec, defs))
+            .map(CompiledPathSpec::from)
             .collect::<Result<Vec<_>, _>>()?;
         compiled.push(cspecs);
     }
@@ -572,7 +553,7 @@ fn fit_with(
     // back to external values before evaluating, so lmdif stays a plain
     // unconstrained least-squares (matching lmfit/larch with bounds).
     let x0 = params.internal_x0();
-    apply_params(params, datasets, &compiled, &bkg_names)?;
+    apply_params(params, datasets, &compiled, defs, &bkg_names)?;
 
     let cfg = LmConfig {
         ftol: 1.0e-6,
@@ -592,7 +573,7 @@ fn fit_with(
         let bkg_names = &bkg_names;
         let fcn = |vars: &[f64]| -> Vec<f64> {
             params.set_var_internal(vars);
-            apply_params(params, datasets, compiled, bkg_names)
+            apply_params(params, datasets, compiled, defs, bkg_names)
                 .expect("constraint/expression resolution failed mid-fit");
             let mut out = Vec::new();
             for fds in datasets.iter_mut() {
@@ -605,7 +586,7 @@ fn fit_with(
 
     // pin params + paths at the best-fit point (result.x is internal; map back)
     params.set_var_internal(&result.x);
-    apply_params(params, datasets, &compiled, &bkg_names)?;
+    apply_params(params, datasets, &compiled, defs, &bkg_names)?;
 
     // ---- statistics (larch feffit(): rescaled to n_idp) ----
     let ndata = result.fvec.len();
@@ -707,7 +688,7 @@ fn fit_with(
     let mut path_params = Vec::new();
     for (di, (fds, cds)) in datasets.iter().zip(&compiled).enumerate() {
         for (pi, (path, cspec)) in fds.dataset.paths.iter().zip(cds).enumerate() {
-            let vgs = cspec.eval_dual(&base, &grads, nvarys, &path.feffdat)?;
+            let vgs = cspec.eval_dual(&base, &grads, defs, nvarys, &path.feffdat)?;
             for (k, (value, g)) in vgs.iter().enumerate() {
                 path_params.push(PathParam {
                     dataset: di,
@@ -816,6 +797,20 @@ mod path_def_tests {
             "{err}"
         );
         assert!(params.get("a").is_some() && params.get("b").is_some());
+    }
+
+    #[test]
+    fn a_definition_named_many_times_is_evaluated_once_per_path() {
+        let mut params = Parameters::new();
+        params.add_expr("d0", "reff");
+        for i in 1..=40 {
+            params.add_expr(&format!("d{i}"), &format!("d{0} + d{0}", i - 1));
+        }
+        let got = eval(&mut params, "d40 * 1e-13", "0").expect("the chain evaluates");
+        for (pp, file) in got.iter().zip(["feff0001.dat", "feff0002.dat"]) {
+            let want = 2f64.powi(40) * path(file).feffdat.reff * 1e-13;
+            assert!((pp.deltar - want).abs() < 1e-12 * want, "{file}");
+        }
     }
 
     #[test]
