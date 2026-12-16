@@ -390,10 +390,11 @@ pub struct PcaWindow {
     dirty: bool,
 }
 
-/// Components [`pca_fit`] can take: all but the last, which depends on the
-/// others once the mean is removed.
+/// Components [`pca_fit`] can take. Every standardized spectrum has zero mean
+/// over the grid and the spectra sum to the mean, so the components span at
+/// most one less than the spectra and one less than the grid points.
 fn fittable(model: &PcaModel) -> usize {
-    model.components.len() - 1
+    model.components.len().min(model.mean.len()) - 1
 }
 
 impl PcaWindow {
@@ -704,16 +705,14 @@ mod tests {
         g
     }
 
-    /// Three training spectra leave two components `pca_fit` can use; the
-    /// slider holds the count there and the fit runs.
+    /// Three training spectra leave two components `pca_fit` can use, and six
+    /// over a four-point range leave three; the slider holds the count there
+    /// and the fit runs.
     #[test]
     fn the_pca_slider_stops_at_the_components_a_fit_can_use() {
-        let groups = vec![
-            edge("a", 0.0, 3.0),
-            edge("b", 2.0, 4.0),
-            edge("c", -3.0, 2.0),
-            edge("u", 1.0, 3.0),
-        ];
+        let groups: Vec<XasGroup> = (0..7)
+            .map(|i| edge(&format!("g{i}"), i as f64 - 3.0, 2.0 + 0.4 * i as f64))
+            .collect();
         let mut h = egui_kittest::Harness::builder().wgpu().build_eframe(|cc| {
             ShownPca(
                 PcaWindow::new(cc.wgpu_render_state.as_ref().unwrap()),
@@ -722,18 +721,22 @@ mod tests {
         });
         h.state_mut().0.open = true;
         h.run();
-        let ShownPca(w, groups) = h.state_mut();
-        w.training = vec![true, true, true, false];
-        w.train(groups);
-        assert_eq!(w.error, None);
-        w.ncomps = 3;
-        w.target = Some(3);
-        h.run();
-        let ShownPca(w, groups) = h.state_mut();
-        assert_eq!(w.ncomps, 2);
-        w.fit_unknown(groups);
-        assert_eq!(w.error, None);
-        assert!(w.reco.is_some());
+        let (lo, hi) = (h.state().0.emin, h.state().0.emax);
+        for (ntrain, emin, emax, fittable) in [(3, lo, hi, 2), (6, 9000.0, 9003.0, 3)] {
+            let ShownPca(w, groups) = h.state_mut();
+            w.training = (0..7).map(|i| i < ntrain).collect();
+            (w.emin, w.emax) = (emin, emax);
+            w.train(groups);
+            assert_eq!(w.error, None);
+            w.ncomps = ntrain;
+            w.target = Some(6);
+            h.run();
+            let ShownPca(w, groups) = h.state_mut();
+            assert_eq!(w.ncomps, fittable, "{ntrain} spectra");
+            w.fit_unknown(groups);
+            assert_eq!(w.error, None, "{ntrain} spectra");
+            assert!(w.reco.is_some());
+        }
     }
 
     /// With two standards one weight varies, so a one-point range fits, as in
