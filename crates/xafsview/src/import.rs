@@ -1,14 +1,15 @@
-//! Column → role mapping for the Autobk tab's "Open file → Calc XMU" flow.
+//! Column → role mapping for the Autobk "Open data" loader.
 //!
 //! After a [`ColumnFile`] is read, [`ImportState`] holds the user's choice of
 //! energy column, measurement mode, and monitor columns (seeded from the file's
-//! own [`RoleGuess`](feffit::xasdata::RoleGuess)). Its [`ui`](ImportState::ui) renders
-//! the chooser and returns [`ImportAction::CalcXmu`] when the user is ready to
-//! build `mu(E)`; [`to_spec`](ImportState::to_spec) turns the choices into a
+//! own [`RoleGuess`](feffit::xasdata::RoleGuess)). Its [`ui`](ImportState::ui)
+//! renders the reading-format chooser (header-line count, full-file preview,
+//! Mode, column roles) inside the Open-data window; the window's **Autobk Start**
+//! drives the build. [`to_spec`](ImportState::to_spec) turns the choices into a
 //! [`MuSpec`] for [`feffit::xasdata::build_mu`].
 
 use eframe::egui;
-use feffit::xasdata::{ColumnFile, MuSpec};
+use feffit::xasdata::{ColumnFile, MonitorPolicy, MuSpec};
 
 /// The measurement geometry the user selects.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -21,12 +22,6 @@ pub enum ImportMode {
     Reference,
     /// A precomputed mu column, used as-is.
     Raw,
-}
-
-/// What the chooser is asking the app to do.
-pub enum ImportAction {
-    /// Build `mu(E)` from the current selection.
-    CalcXmu,
 }
 
 /// The loaded file plus the in-progress column-role selection.
@@ -50,6 +45,11 @@ pub struct ImportState {
     /// "Output file numbering": when batching several files into μ(E), append a
     /// sequential number to each written `.xmu` so the outputs stay distinct.
     pub number_outputs: bool,
+    /// "Clamp non-positive counts": floor every monitor channel at 1 before the
+    /// ratio or log. Off by default — it edits the recorded data — but a scan
+    /// with a dropped or negative ion-chamber point is otherwise all `NaN`/`inf`
+    /// at that point and drops out of the plot's autoscale.
+    pub clamp_monitors: bool,
     /// Forced header-line count, overriding the reader's auto-detection.
     /// `None` = auto-detect (per file, so a batch with varying header counts is
     /// handled); `Some(n)` = treat the first `n` lines as header for this file
@@ -95,6 +95,7 @@ impl ImportState {
             mu_col: roles.mu.unwrap_or(0),
             channels,
             number_outputs: false,
+            clamp_monitors: false,
             header_skip: None,
             skip_error: None,
             skip_edit: None,
@@ -139,6 +140,15 @@ impl ImportState {
         Ok(())
     }
 
+    /// The monitor-reading policy the current selection asks for.
+    pub fn monitor_policy(&self) -> MonitorPolicy {
+        if self.clamp_monitors {
+            MonitorPolicy::ClampNonPositive
+        } else {
+            MonitorPolicy::AsRecorded
+        }
+    }
+
     /// Turn the current selection into a [`MuSpec`].
     pub fn to_spec(&self) -> MuSpec {
         match self.mode {
@@ -169,8 +179,149 @@ impl ImportState {
         }
     }
 
-    /// Render the chooser; returns an action when the user clicks "Calc XMU".
-    pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<ImportAction> {
+    /// MCP `open_data`: the reading-format chooser's controls — Mode, the role
+    /// columns (an index or a column label), the fluorescence channel set, the
+    /// header-line override, numbering and clamping.
+    pub fn apply_mcp(&mut self, a: &crate::mcp::OpenDataArgs) -> Result<(), String> {
+        if let Some(n) = a.header_lines {
+            let max = (self.file.header.len() + self.file.nrows()) as i64;
+            let skip = match n {
+                -1 => None,
+                0..=i64::MAX if n <= max => Some(n as usize),
+                _ => return Err(format!("header_lines {n} outside -1..={max} (-1 = auto)")),
+            };
+            self.set_header_skip(skip)
+                .map_err(|e| format!("header_lines {n}: {e}"))?;
+            self.skip_error = None;
+        }
+        if let Some(m) = &a.mode {
+            self.mode = match m.to_ascii_lowercase().as_str() {
+                "transmission" => ImportMode::Transmission,
+                "fluorescence" => ImportMode::Fluorescence,
+                "reference" => ImportMode::Reference,
+                "raw" => ImportMode::Raw,
+                other => {
+                    return Err(format!(
+                        "unknown mode {other:?}; one of transmission, fluorescence, reference, raw"
+                    ));
+                }
+            };
+        }
+        for (arg, name) in [
+            (&a.energy, "energy"),
+            (&a.i0, "i0"),
+            (&a.it, "it"),
+            (&a.iref, "iref"),
+            (&a.mu, "mu"),
+        ] {
+            if let Some(col) = arg {
+                let idx = self.column_index(col, name)?;
+                match name {
+                    "energy" => self.energy = idx,
+                    "i0" => self.i0 = idx,
+                    "it" => self.it = idx,
+                    "iref" => self.iref = idx,
+                    _ => self.mu_col = idx,
+                }
+            }
+        }
+        if let Some(chs) = &a.channels {
+            let mut on = vec![false; self.channels.len()];
+            for c in chs {
+                on[self.column_index(c, "channels")?] = true;
+            }
+            self.channels = on;
+        }
+        if let Some(v) = a.number_outputs {
+            self.number_outputs = v;
+        }
+        if let Some(v) = a.clamp_monitors {
+            self.clamp_monitors = v;
+        }
+        Ok(())
+    }
+
+    /// A column given as a 0-based index or a label (exact, then
+    /// case-insensitive), for the field `name`.
+    fn column_index(&self, col: &str, name: &str) -> Result<usize, String> {
+        let labels = &self.file.labels;
+        if let Ok(i) = col.trim().parse::<usize>() {
+            return if i < labels.len() {
+                Ok(i)
+            } else {
+                Err(format!(
+                    "{name}: column index {i} out of range ({} columns)",
+                    labels.len()
+                ))
+            };
+        }
+        labels
+            .iter()
+            .position(|l| l == col)
+            .or_else(|| labels.iter().position(|l| l.eq_ignore_ascii_case(col)))
+            .ok_or_else(|| format!("{name}: no column {col:?}; columns are {labels:?}"))
+    }
+
+    /// The chooser's state as text: file, header lines, shape, Mode, the role
+    /// columns as `index:label`, and the two flags.
+    pub fn summary(&self) -> String {
+        let col = |i: usize| -> String {
+            format!(
+                "{i}:{}",
+                self.file.labels.get(i).map(String::as_str).unwrap_or("?")
+            )
+        };
+        let roles = match self.mode {
+            ImportMode::Transmission => format!(
+                "transmission: energy {}, i0 {}, it {}",
+                col(self.energy),
+                col(self.i0),
+                col(self.it)
+            ),
+            ImportMode::Fluorescence => {
+                let chs: Vec<String> = self
+                    .channels
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, on)| **on)
+                    .map(|(i, _)| col(i))
+                    .collect();
+                format!(
+                    "fluorescence: energy {}, i0 {}, channels [{}]",
+                    col(self.energy),
+                    col(self.i0),
+                    chs.join(", ")
+                )
+            }
+            ImportMode::Reference => format!(
+                "reference: energy {}, it {}, iref {}",
+                col(self.energy),
+                col(self.it),
+                col(self.iref)
+            ),
+            ImportMode::Raw => format!("raw: energy {}, mu {}", col(self.energy), col(self.mu_col)),
+        };
+        let header = match self.header_skip {
+            Some(n) => format!("{n} (forced; auto {})", self.file.header.len()),
+            None => format!("{} (auto)", self.file.header.len()),
+        };
+        format!(
+            "file: {}\nheader lines: {header}; {} columns × {} data points\nmode: {roles}\nnumber outputs = {}; clamp monitors = {}",
+            self.file
+                .path
+                .as_ref()
+                .map_or_else(|| "(text)".to_owned(), |p| p.display().to_string()),
+            self.file.ncols(),
+            self.file.nrows(),
+            self.number_outputs,
+            self.clamp_monitors
+        )
+    }
+
+    /// Render the reading-format chooser (header-line count, full-file preview,
+    /// Mode, column roles). The Open-data window's "Autobk Start" builds μ(E) from
+    /// the current selection, so this renders controls only.
+    pub fn ui(&mut self, ui: &mut egui::Ui) {
         let labels = self.file.labels.clone();
 
         if let Some(p) = self.file.path.as_ref() {
@@ -224,29 +375,35 @@ impl ImportState {
             self.file.nrows()
         ));
 
-        // File preview (the original "File preview" pane): the header metadata
-        // block plus the first few data rows, each line-numbered as XAFSView
-        // does, so the right columns can be picked by inspecting the header.
+        // File preview (the original "File preview" pane): the full file — the
+        // header metadata block followed by *every* data row, each line-numbered
+        // as XAFSView does, so the right columns can be picked by inspecting the
+        // header. Rendered with `show_rows` so only the visible lines are laid out
+        // (a several-hundred-row scan stays cheap).
+        let header_n = self.file.header.len();
+        let ncols = self.file.ncols();
+        let total = header_n + self.file.nrows();
+        let row_h = ui.text_style_height(&egui::TextStyle::Monospace);
         egui::CollapsingHeader::new("File preview")
             .default_open(true)
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
-                    .max_height(150.0)
+                    .max_height(240.0)
                     .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        for (i, line) in self.file.header.iter().enumerate() {
-                            ui.monospace(format!("{:>3}  {}", i + 1, line));
-                        }
-                        let base = self.file.header.len();
-                        let ncols = self.file.ncols();
-                        for r in 0..self.file.nrows().min(6) {
-                            let mut row = String::new();
-                            for c in 0..ncols {
-                                if let Some(col) = self.file.column(c) {
-                                    row.push_str(&format!("{:>12.5}", col[r]));
+                    .show_rows(ui, row_h, total, |ui, range| {
+                        for i in range {
+                            if i < header_n {
+                                ui.monospace(format!("{:>4}  {}", i + 1, self.file.header[i]));
+                            } else {
+                                let r = i - header_n;
+                                let mut row = String::new();
+                                for c in 0..ncols {
+                                    if let Some(col) = self.file.column(c) {
+                                        row.push_str(&format!("{:>12.5}", col[r]));
+                                    }
                                 }
+                                ui.monospace(format!("{:>4} {row}", i + 1));
                             }
-                            ui.monospace(format!("{:>3} {row}", base + r + 1));
                         }
                     });
             });
@@ -287,21 +444,19 @@ impl ImportState {
             }
         }
 
-        ui.separator();
-        ui.checkbox(
-            &mut self.number_outputs,
-            "Output file numbering (batch outputs)",
-        )
-        .on_hover_text(
-            "When making μ(E) from several files at once, append 0001, 0002, … to each \
-             written .xmu so the outputs stay distinct.",
-        );
-        ui.weak("Calc XMU writes a .xmu next to each source file.");
-
-        ui.separator();
-        ui.button("Calc XMU")
-            .clicked()
-            .then_some(ImportAction::CalcXmu)
+        // Raw μ reads a precomputed column and never divides by a monitor, so the
+        // policy has nothing to act on there — don't offer a control that does
+        // nothing.
+        if self.mode != ImportMode::Raw {
+            ui.add_space(4.0);
+            ui.checkbox(&mut self.clamp_monitors, "Clamp non-positive counts to 1")
+                .on_hover_text(
+                    "A monitor reading ≤ 0 (dropped point, over-subtracted baseline) makes the \
+                 ratio non-finite and drops the scan out of the plot's autoscale. Flooring \
+                 those counts at 1 keeps the rest of the scan visible — but it edits the \
+                 recorded data, so leave it off unless the plot needs it.",
+                );
+        }
     }
 }
 
@@ -375,6 +530,60 @@ mod tests {
             MuSpec::Raw { energy, mu } => assert_eq!((energy, mu), (0, 1)),
             _ => panic!("expected Raw spec"),
         }
+    }
+
+    #[test]
+    fn mcp_sets_mode_and_columns_by_index_or_label() {
+        let cf = ColumnFile::from_text("# e i0 c1 c2 c3\n1 100 1 2 3\n2 200 4 5 6\n").unwrap();
+        let mut st = ImportState::new(cf);
+        let args = |mode: &str, energy: &str, chs: Vec<&str>| crate::mcp::OpenDataArgs {
+            dir: None,
+            stage: None,
+            unstage: None,
+            clear: None,
+            mode: Some(mode.into()),
+            energy: Some(energy.into()),
+            i0: Some("I0".into()),
+            it: None,
+            iref: None,
+            mu: None,
+            channels: Some(chs.into_iter().map(String::from).collect()),
+            header_lines: None,
+            number_outputs: Some(true),
+            clamp_monitors: None,
+            start: None,
+        };
+        st.apply_mcp(&args("fluorescence", "0", vec!["c1", "4"]))
+            .unwrap();
+        match st.to_spec() {
+            MuSpec::Fluorescence {
+                energy,
+                i0,
+                channels,
+            } => assert_eq!((energy, i0, channels), (0, 1, vec![2, 4])),
+            _ => panic!("expected Fluorescence spec"),
+        }
+        assert!(st.number_outputs);
+        let text = st.summary();
+        assert!(
+            text.contains("mode: fluorescence: energy 0:e, i0 1:i0, channels [2:c1, 4:c3]"),
+            "{text}"
+        );
+        assert!(
+            st.apply_mcp(&args("raw", "9", vec![]))
+                .unwrap_err()
+                .contains("out of range")
+        );
+        assert!(
+            st.apply_mcp(&args("raw", "nope", vec![]))
+                .unwrap_err()
+                .contains("no column")
+        );
+        assert!(
+            st.apply_mcp(&args("xafs", "0", vec![]))
+                .unwrap_err()
+                .contains("unknown mode")
+        );
     }
 
     #[test]

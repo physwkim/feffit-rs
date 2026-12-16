@@ -9,7 +9,7 @@ fn harness() -> Harness<'static, XafsViewApp> {
     Harness::builder()
         .wgpu()
         .with_size(egui::vec2(1400.0, 1600.0))
-        .build_eframe(|cc| XafsViewApp::new(cc))
+        .build_eframe(|cc| XafsViewApp::new(cc, None))
 }
 
 /// A fresh folder holding `files`, since the app writes its outputs beside them.
@@ -28,6 +28,36 @@ fn click(h: &mut Harness<'static, XafsViewApp>, label: &str) {
     h.run();
 }
 
+/// Step frames until the background job has been applied. The first step
+/// delivers a queued click, which is what starts the job.
+fn settle(h: &mut Harness<'static, XafsViewApp>) {
+    h.step();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while h.state().jobs.busy() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the background job did not finish"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        h.step();
+    }
+    h.run();
+}
+
+/// Stage `files` in the Open data loader, press its Autobk Start, and wait for
+/// the build-and-reduce job.
+fn load(h: &mut Harness<'static, XafsViewApp>, files: &[std::path::PathBuf]) {
+    let app = h.state_mut();
+    app.open_data.open_on(None, Vec::new());
+    let names: Vec<String> = files.iter().map(|p| p.display().to_string()).collect();
+    app.open_data
+        .apply_mcp(None, &names, &[], false)
+        .expect("raw scans");
+    app.sync_import_to_representative();
+    assert_eq!(app.open_data_start(), files.len());
+    settle(h);
+}
+
 #[test]
 fn the_app_opens_on_folders() {
     let mut h = harness();
@@ -38,16 +68,13 @@ fn the_app_opens_on_folders() {
 }
 
 #[test]
-fn autobk_start_reduces_a_scan_and_reports_e0() {
-    let dir = folder("cu", &[("cu.xmu", CU_XMU)]);
+fn autobk_start_reduces_a_scan() {
+    let dir = folder("cu", &[("cu.dat", CU_XMU)]);
     let mut h = harness();
-    h.state_mut().open_scan_paths(vec![dir.join("cu.xmu")]);
-    click(&mut h, "Autobk");
-    click(&mut h, "Calc XMU");
-    click(&mut h, "Autobk Start");
+    load(&mut h, &[dir.join("cu.dat")]);
     let app = h.state();
-    assert!(app.session.groups[0].k.is_some(), "{}", app.status);
-    assert!(!app.status.contains("failed"), "{}", app.status);
+    assert!(app.session.groups[0].k.is_some(), "{}", app.status.line());
+    assert_eq!(app.status.error_count(), 0, "{}", app.status.text(None));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -55,12 +82,9 @@ fn autobk_start_reduces_a_scan_and_reports_e0() {
 fn autobk_start_names_a_scan_too_short_to_reduce() {
     let dir = folder("short", &[("short5.dat", SHORT)]);
     let mut h = harness();
-    h.state_mut().open_scan_paths(vec![dir.join("short5.dat")]);
-    click(&mut h, "Autobk");
-    click(&mut h, "Calc XMU");
-    click(&mut h, "Autobk Start");
+    load(&mut h, &[dir.join("short5.dat")]);
     h.get_by_label_contains(
-        "AUTOBK reduced nothing; 1 failed (first: short5: \
+        "AUTOBK reduced 0; 1 failed (first: short5: \
          the spectrum has 5 usable point(s); 14 needed)",
     );
     assert!(h.state().session.groups[0].k.is_none());
@@ -69,14 +93,15 @@ fn autobk_start_names_a_scan_too_short_to_reduce() {
 
 #[test]
 fn multiple_autobk_reduces_what_it_can_and_names_what_it_cannot() {
-    let dir = folder("multi", &[("cu.xmu", CU_XMU), ("short5.dat", SHORT)]);
+    let dir = folder("multi", &[("cu.dat", CU_XMU), ("short5.dat", SHORT)]);
     let mut h = harness();
-    h.state_mut()
-        .open_scan_paths(vec![dir.join("cu.xmu"), dir.join("short5.dat")]);
-    h.run();
-    h.get_by_label_contains("AUTOBK reduced 1; 1 failed (first: short5:");
+    load(&mut h, &[dir.join("cu.dat"), dir.join("short5.dat")]);
+    h.get_by_label_contains(
+        "AUTOBK reduced 1, saved 1 χ pair(s) (0 not written); 1 failed (first: short5:",
+    );
     click(&mut h, "Autobk");
-    click(&mut h, "Multiple AUTOBK");
+    h.get_by_label("Multiple AUTOBK").click();
+    settle(&mut h);
     h.get_by_label_contains(
         "Multiple AUTOBK: reduced 1 group(s); saved 1 χ pair(s); 1 failed (first: short5:",
     );
@@ -85,22 +110,53 @@ fn multiple_autobk_reduces_what_it_can_and_names_what_it_cannot() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+fn labels(h: &Harness<'static, XafsViewApp>) -> Vec<String> {
+    let groups = &h.state().session.groups;
+    groups.iter().map(|g| g.label.clone()).collect()
+}
+
+#[test]
+fn a_job_result_follows_its_group_moved_while_the_job_runs() {
+    let dir = folder("moved", &[("cu.dat", CU_XMU), ("short5.dat", SHORT)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("short5.dat")]);
+    let app = h.state_mut();
+    assert!(app.run_multi_autobk());
+    assert!(app.move_group(0, false));
+    settle(&mut h);
+    assert_eq!(labels(&h), ["short5", "cu"]);
+    h.get_by_label_contains(
+        "Multiple AUTOBK: reduced 1 group(s); saved 1 χ pair(s); 1 failed (first: short5:",
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_job_result_for_a_group_removed_while_the_job_runs_is_dropped() {
+    let dir = folder("removed", &[("cu.dat", CU_XMU), ("short5.dat", SHORT)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("short5.dat")]);
+    let app = h.state_mut();
+    assert!(app.run_multi_autobk());
+    app.remove_group(0);
+    settle(&mut h);
+    assert_eq!(labels(&h), ["short5"]);
+    h.get_by_label_contains("1 dropped (group list changed); 1 failed (first: short5:");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The harness checks after every run that each input has an accessible name.
 #[test]
 fn every_tab_and_window_names_its_inputs() {
-    let dir = folder("names", &[("cu.xmu", CU_XMU)]);
+    let dir = folder("names", &[("cu.dat", CU_XMU)]);
     let mut h = harness();
-    h.state_mut().open_scan_paths(vec![dir.join("cu.xmu")]);
-    h.run();
-    click(&mut h, "Autobk");
-    click(&mut h, "Calc XMU");
-    click(&mut h, "Autobk Start");
+    load(&mut h, &[dir.join("cu.dat")]);
     for tab in Tab::ALL {
         h.state_mut().tab = tab;
         h.run();
     }
     h.state_mut().tab = Tab::Folders;
-    let windows: [fn(&mut XafsViewApp); 16] = [
+    let windows: [fn(&mut XafsViewApp); 18] = [
         |a| a.wavelet.open = true,
         |a| a.plot_data.open(),
         |a| a.lcf.open = true,
@@ -113,7 +169,9 @@ fn every_tab_and_window_names_its_inputs() {
         |a| a.ke_convert.open = true,
         |a| a.time_resolved.open = true,
         |a| a.plot_sites.open = true,
-        |a| a.batch_load.open = true,
+        |a| a.open_data.open = true,
+        |a| a.insitu.open = true,
+        |a| a.status.open = true,
         |a| a.open_edit_xmu(),
         |a| a.data_window_open = true,
         |a| a.feffit_batch_open = true,
@@ -148,13 +206,9 @@ fn a_bound_field_takes_a_number_and_clearing_it_removes_the_bound() {
 
 #[test]
 fn the_wavelet_result_switches_to_a_3d_surface() {
-    let dir = folder("wavelet3d", &[("cu.xmu", CU_XMU)]);
+    let dir = folder("wavelet3d", &[("cu.dat", CU_XMU)]);
     let mut h = harness();
-    h.state_mut().open_scan_paths(vec![dir.join("cu.xmu")]);
-    h.run();
-    click(&mut h, "Autobk");
-    click(&mut h, "Calc XMU");
-    click(&mut h, "Autobk Start");
+    load(&mut h, &[dir.join("cu.dat")]);
     h.state_mut().wavelet.open = true;
     h.run();
     click(&mut h, "Compute");

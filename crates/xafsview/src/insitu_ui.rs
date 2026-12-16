@@ -1,0 +1,1306 @@
+//! The **In-situ map** window — the series-image viewer ported from the
+//! BL10C_XAFS (PyMca-based) beamline app's IMAGE tab.
+//!
+//! A scan series (an in-situ run) renders as a 2-D map: one row per scan in
+//! series order (first scan at the top), the x axis either energy (XANES) or
+//! `R` (RDF, `|χ(R)|`). A reference scan can be subtracted from every row (the
+//! original's "Sub" checkbox — its hard-coded Δμ-vs-first-scan XANES map is
+//! `reference = scan 1` here), rendered on a diverging colormap since the
+//! difference is signed. Clicking the map extracts a profile: the clicked
+//! scan's curve, or the time trace of the clicked x across the series (the
+//! original's profile-selection widget).
+//!
+//! Two data sources: the session's loaded groups (XANES uses the normalized
+//! μ(E) interpolated onto a common energy grid; RDF uses each group's `|χ(R)|`
+//! from the forward FT), or a legacy BL10C series `.dat` file
+//! ([`parse_series_dat`]). "Save map" writes the *displayed* values (reference
+//! subtraction applied) as a tab-separated matrix — x in the first column, one
+//! named column per scan, exactly the layout of the original's `*_Sub_*.dat`
+//! exports — which OriginPro imports directly (first row = column long names;
+//! worksheet → matrix for a contour plot) and [`parse_series_dat`] re-opens.
+
+use std::fmt::Write as _;
+
+use eframe::egui;
+use eframe::egui_wgpu::RenderState;
+use egui::Color32;
+use feffit::xasdata::XasGroup;
+use feffit::xasproc::mathutils::interp_linear;
+use rsplot::YAxis;
+
+use crate::plot::{BLUE, RED};
+use crate::wavelet::plasma;
+
+/// Which physical axis a series map lives on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SeriesKind {
+    /// μ(E) vs energy (eV).
+    Xanes,
+    /// `|χ(R)|` vs `R` (Å).
+    Rdf,
+}
+
+impl SeriesKind {
+    /// The x-axis label, spelled as the BL10C app's series files spell it so
+    /// exported maps round-trip through [`parse_series_dat`].
+    fn x_label(self) -> &'static str {
+        match self {
+            SeriesKind::Xanes => "Energy (eV)",
+            SeriesKind::Rdf => "R (angstrom)",
+        }
+    }
+}
+
+/// A scan series on a common x grid: `rows[i][j]` is scan `i` (series order) at
+/// `x[j]`; `labels[i]` names scan `i`. Every row has `x.len()` values.
+pub struct SeriesMap {
+    pub kind: SeriesKind,
+    pub x: Vec<f64>,
+    pub labels: Vec<String>,
+    pub rows: Vec<Vec<f64>>,
+}
+
+impl SeriesMap {
+    /// The displayed value at `(row, col)`: the stored value minus the
+    /// reference scan's value at the same x, when a reference is set.
+    fn display(&self, reference: Option<usize>, row: usize, col: usize) -> f64 {
+        let v = self.rows[row][col];
+        match reference {
+            Some(r) => v - self.rows[r][col],
+            None => v,
+        }
+    }
+
+    /// `(min, max)` over all displayed values.
+    fn display_range(&self, reference: Option<usize>) -> (f64, f64) {
+        let mut min = f64::INFINITY;
+        let mut max = f64::NEG_INFINITY;
+        for i in 0..self.rows.len() {
+            for j in 0..self.x.len() {
+                let v = self.display(reference, i, j);
+                min = min.min(v);
+                max = max.max(v);
+            }
+        }
+        (min, max)
+    }
+
+    /// Serialize the displayed map as the tab-separated series layout: header
+    /// `x-label \t scan names…`, then one line per x with the x value and one
+    /// column per scan. This is the BL10C `*_Sub_*.dat` layout, re-openable by
+    /// [`parse_series_dat`] and directly importable in OriginPro (first row as
+    /// column long names; worksheet → matrix → contour for the image).
+    pub fn to_dat(&self, reference: Option<usize>) -> String {
+        let mut s = String::from(self.kind.x_label());
+        for l in &self.labels {
+            s.push('\t');
+            s.push_str(l);
+        }
+        s.push('\n');
+        for j in 0..self.x.len() {
+            let _ = write!(s, "{:.6}", self.x[j]);
+            for i in 0..self.rows.len() {
+                let _ = write!(s, "\t{:.6}", self.display(reference, i, j));
+            }
+            s.push('\n');
+        }
+        s
+    }
+}
+
+/// `n` evenly spaced values over `[a, b]` (`n ≥ 2`).
+fn linspace(a: f64, b: f64, n: usize) -> Vec<f64> {
+    let step = (b - a) / (n - 1) as f64;
+    (0..n).map(|i| a + step * i as f64).collect()
+}
+
+/// Parse a BL10C series `.dat` file. Tab-separated header, whitespace-separated
+/// numeric rows. Three layouts, dispatched on the header:
+///
+/// - first cell starts with `R` → RDF: `x` + one column per scan;
+/// - first cell starts with `E` and the third repeats it → XANES `(E, μ)`
+///   column pairs, one pair per scan, interpolated onto a common grid spanning
+///   the first pair's energies (what the original's `_processData` did —
+///   except its hard-coded Δμ-vs-first-scan, which the reference control
+///   replaces here);
+/// - first cell starts with `E` otherwise → XANES already on one grid
+///   (`x` + one column per scan) — the layout [`SeriesMap::to_dat`] writes.
+///
+/// Returns the series with the skipped-line count folded into the error when
+/// a row cannot be read.
+pub fn parse_series_dat(text: &str) -> Result<SeriesMap, String> {
+    let mut lines = text.lines().enumerate();
+    let (_, header) = lines
+        .by_ref()
+        .find(|(_, l)| !l.trim().is_empty())
+        .ok_or("empty file")?;
+    let mut header: Vec<&str> = header.split('\t').map(str::trim).collect();
+    // The 10C app writes a tab after the last column name (Results/RDF.dat);
+    // drop trailing empty cells so they don't count as a scan column.
+    while header.last().is_some_and(|c| c.is_empty()) {
+        header.pop();
+    }
+    if header.len() < 2 {
+        return Err("header has no scan columns (expected tab-separated names)".into());
+    }
+    let first = header[0].to_ascii_uppercase();
+    let (kind, paired) = if first.starts_with('R') {
+        (SeriesKind::Rdf, false)
+    } else if first.starts_with('E') {
+        // (E, μ) pairs repeat the energy label at every even position.
+        (
+            SeriesKind::Xanes,
+            header.len() >= 4 && header[2] == header[0],
+        )
+    } else {
+        return Err(format!(
+            "unrecognized series header '{}' (expected an R… or E… first column)",
+            header[0]
+        ));
+    };
+
+    let labels: Vec<String> = if paired {
+        header
+            .iter()
+            .skip(1)
+            .step_by(2)
+            .map(|s| s.to_string())
+            .collect()
+    } else {
+        header[1..].iter().map(|s| s.to_string()).collect()
+    };
+    let ncols = if paired {
+        2 * labels.len()
+    } else {
+        1 + labels.len()
+    };
+
+    // Parse the numeric block: data[r] is one file line.
+    let mut data: Vec<Vec<f64>> = Vec::new();
+    for (ln, line) in lines {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let row: Result<Vec<f64>, _> = line.split_whitespace().map(str::parse::<f64>).collect();
+        let row = row.map_err(|e| format!("line {}: {e}", ln + 1))?;
+        if row.len() != ncols {
+            return Err(format!(
+                "line {}: {} values, expected {ncols}",
+                ln + 1,
+                row.len()
+            ));
+        }
+        data.push(row);
+    }
+    if data.len() < 2 {
+        return Err("no data rows".into());
+    }
+
+    if !paired {
+        let x: Vec<f64> = data.iter().map(|r| r[0]).collect();
+        let rows: Vec<Vec<f64>> = (0..labels.len())
+            .map(|i| data.iter().map(|r| r[1 + i]).collect())
+            .collect();
+        return Ok(SeriesMap {
+            kind,
+            x,
+            labels,
+            rows,
+        });
+    }
+
+    // Column pairs: common grid over the first pair's energy span, every scan
+    // interpolated onto it.
+    let e0: Vec<f64> = data.iter().map(|r| r[0]).collect();
+    let (lo, hi) = e0
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| {
+            (lo.min(v), hi.max(v))
+        });
+    if hi <= lo {
+        return Err("the first energy column has no span".into());
+    }
+    let x = linspace(lo, hi, e0.len());
+    let rows: Vec<Vec<f64>> = (0..labels.len())
+        .map(|i| {
+            let e: Vec<f64> = data.iter().map(|r| r[2 * i]).collect();
+            let y: Vec<f64> = data.iter().map(|r| r[2 * i + 1]).collect();
+            interp_linear(&x, &e, &y)
+        })
+        .collect();
+    Ok(SeriesMap {
+        kind,
+        x,
+        labels,
+        rows,
+    })
+}
+
+/// Build the XANES map from the loaded groups: each group's normalized μ(E)
+/// (with `use_flat`, the flattened spectrum when available, else normalized;
+/// without it the plain normalized spectrum; raw μ when neither exists)
+/// interpolated onto `steps` points over `[start, stop]` eV. Returns the map
+/// and the labels of groups skipped for having no spectrum.
+pub fn map_from_groups_xanes(
+    groups: &[XasGroup],
+    start: f64,
+    stop: f64,
+    steps: usize,
+    use_flat: bool,
+) -> Result<(SeriesMap, Vec<String>), String> {
+    if stop <= start || steps < 2 {
+        return Err("energy grid needs stop > start and at least 2 steps".into());
+    }
+    let x = linspace(start, stop, steps);
+    let mut labels = Vec::new();
+    let mut rows = Vec::new();
+    let mut skipped = Vec::new();
+    for g in groups {
+        let normed = if use_flat {
+            g.flat.as_ref().or(g.norm.as_ref())
+        } else {
+            g.norm.as_ref()
+        };
+        let y = normed.unwrap_or(&g.mu);
+        if g.energy.len() < 2 || y.len() != g.energy.len() {
+            skipped.push(g.label.clone());
+            continue;
+        }
+        labels.push(g.label.clone());
+        rows.push(interp_linear(&x, &g.energy, y));
+    }
+    if rows.is_empty() {
+        return Err("no loaded group has a μ(E) spectrum".into());
+    }
+    Ok((
+        SeriesMap {
+            kind: SeriesKind::Xanes,
+            x,
+            labels,
+            rows,
+        },
+        skipped,
+    ))
+}
+
+/// Build the RDF map from the loaded groups: each group's `|χ(R)|` on the
+/// first reduced group's R grid (other grids are interpolated onto it).
+/// Returns the map and the labels of groups skipped for having no FT yet.
+pub fn map_from_groups_rdf(groups: &[XasGroup]) -> Result<(SeriesMap, Vec<String>), String> {
+    let mut x: Option<Vec<f64>> = None;
+    let mut labels = Vec::new();
+    let mut rows = Vec::new();
+    let mut skipped = Vec::new();
+    for g in groups {
+        let (Some(r), Some(mag)) = (g.r.as_ref(), g.chir_mag.as_ref()) else {
+            skipped.push(g.label.clone());
+            continue;
+        };
+        if r.len() < 2 || mag.len() != r.len() {
+            skipped.push(g.label.clone());
+            continue;
+        }
+        let grid = x.get_or_insert_with(|| r.clone());
+        labels.push(g.label.clone());
+        if grid == r {
+            rows.push(mag.clone());
+        } else {
+            rows.push(interp_linear(grid, r, mag));
+        }
+    }
+    let Some(x) = x else {
+        return Err("no loaded group has |χ(R)| — run AUTOBK / reduce first".into());
+    };
+    Ok((
+        SeriesMap {
+            kind: SeriesKind::Rdf,
+            x,
+            labels,
+            rows,
+        },
+        skipped,
+    ))
+}
+
+/// A diverging blue–white–red map for signed (reference-subtracted) values,
+/// `t ∈ [0, 1]` with the zero of the data at `t = 0.5`.
+fn diverging(t: f64) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let lerp = |a: u8, b: u8, f: f64| (a as f64 + (b as f64 - a as f64) * f).round() as u8;
+    let (c0, c1, f) = if t < 0.5 {
+        ([33u8, 102, 172], [247u8, 247, 247], t * 2.0)
+    } else {
+        ([247u8, 247, 247], [178u8, 24, 43], (t - 0.5) * 2.0)
+    };
+    Color32::from_rgb(
+        lerp(c0[0], c1[0], f),
+        lerp(c0[1], c1[1], f),
+        lerp(c0[2], c1[2], f),
+    )
+}
+
+/// Which profile a click on the map extracts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProfileMode {
+    /// The clicked scan's full curve vs x.
+    Scan,
+    /// The clicked x position's value across the series (vs scan number).
+    Trace,
+}
+
+/// A peak fit of one extracted profile, keyed on the profile it was made for
+/// (mode, map cell, reference): it is drawn and listed only while that exact
+/// profile is the one shown, so a stale fit can never overlay another curve.
+struct ProfileFit {
+    mode: ProfileMode,
+    sel: (usize, usize),
+    reference: Option<usize>,
+    x: Vec<f64>,
+    fit: crate::peakfit::PeakFit,
+}
+
+/// What the In-situ window needs the app to do this frame.
+pub enum InsituAction {
+    /// Re-run AUTOBK with the current Autobk-tab parameters (the same run
+    /// Autobk Start does — those parameters live on the app, not here), then
+    /// rebuild the map from the re-reduced groups.
+    ReduceAndBuild,
+}
+
+/// The In-situ map window.
+pub struct InsituWindow {
+    pub open: bool,
+    map: Option<SeriesMap>,
+    /// Channel for "Build from loaded groups".
+    channel: SeriesKind,
+    /// XANES rows from the flattened spectrum (`flat`, falling back to `norm`)
+    /// rather than the plain normalized one. Off by default: the legacy BL10C
+    /// XANES.dat export is plain `norm`, and the XANES tool's own norm/flat
+    /// choice starts on norm too.
+    xanes_flat: bool,
+    /// XANES common-grid fields; `e_steps == 0` means "seed from the data".
+    e_start: f64,
+    e_stop: f64,
+    e_steps: usize,
+    /// Reference scan (row index) subtracted from every row, if any.
+    reference: Option<usize>,
+    autoscale: bool,
+    vmin: f64,
+    vmax: f64,
+    profile: ProfileMode,
+    /// Draw the white selection line on the map.
+    show_marker: bool,
+    /// The clicked map cell `(row, col)` the profile follows.
+    sel: Option<(usize, usize)>,
+    /// The last "Fit peaks" result, see [`ProfileFit`].
+    fit: Option<ProfileFit>,
+    /// Upper bound on the Gaussians "Fit peaks" estimates.
+    fit_max_peaks: usize,
+    plot: crate::plot::Plot,
+    plot_dirty: bool,
+    texture: Option<egui::TextureHandle>,
+    status: String,
+}
+
+impl InsituWindow {
+    /// The profile plot under the map, for gestures made without the pointer
+    /// (MCP `graph`).
+    pub fn plot_mut(&mut self) -> &mut crate::plot::Plot {
+        &mut self.plot
+    }
+
+    /// Select map cell `c = (scan row, x column)` — what a click or drag on
+    /// the map lands on — and re-profile the plot under the map when it moved.
+    fn select_cell(&mut self, c: (usize, usize)) {
+        if self.sel != Some(c) {
+            self.sel = Some(c);
+            self.plot_dirty = true;
+        }
+    }
+
+    /// Build the window with its own profile plot (`PlotId` 8).
+    pub fn new(render_state: &RenderState) -> Self {
+        let mut plot = crate::plot::Plot::new(render_state, 8);
+        plot.set_graph_title("Profile");
+        plot.set_empty_hint("Click or drag the map to extract a profile.");
+        Self {
+            open: false,
+            map: None,
+            channel: SeriesKind::Rdf,
+            xanes_flat: false,
+            e_start: 0.0,
+            e_stop: 0.0,
+            e_steps: 0,
+            reference: None,
+            autoscale: true,
+            vmin: 0.0,
+            vmax: 1.0,
+            profile: ProfileMode::Scan,
+            show_marker: true,
+            sel: None,
+            fit: None,
+            fit_max_peaks: 5,
+            plot,
+            plot_dirty: false,
+            texture: None,
+            status: String::new(),
+        }
+    }
+
+    /// Install a freshly built series, resetting the per-series view state.
+    fn set_map(&mut self, map: SeriesMap, status: String) {
+        self.map = Some(map);
+        self.reference = None;
+        self.sel = None;
+        self.fit = None;
+        self.texture = None;
+        self.plot_dirty = true;
+        self.status = status;
+    }
+
+    /// Apply one `insitu_map` MCP call against the loaded groups: build the map
+    /// (from a series file or the groups), optionally set the reference and
+    /// save the displayed map, and open the window. Returns the report line.
+    pub fn apply_mcp(
+        &mut self,
+        groups: &[XasGroup],
+        args: &crate::mcp::InsituMapArgs,
+    ) -> Result<String, String> {
+        if let Some(file) = &args.file {
+            let file = crate::mcp::native_path(file);
+            let text =
+                std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+            let map = parse_series_dat(&text)?;
+            let n = map.labels.len();
+            self.set_map(map, format!("Opened {}: {n} scan(s).", file.display()));
+        } else if args.channel.is_some() || self.map.is_none() {
+            // A call that names no map (no `channel` / `file`) acts on the shown
+            // one — rebuilding would drop its reference and selection.
+            let channel = args.channel.as_deref().unwrap_or("rdf");
+            match channel.to_ascii_lowercase().as_str() {
+                "rdf" => self.channel = SeriesKind::Rdf,
+                "xanes" => self.channel = SeriesKind::Xanes,
+                other => return Err(format!("unknown channel '{other}' (rdf or xanes)")),
+            }
+            if self.channel == SeriesKind::Xanes {
+                if let Some(v) = args.flat {
+                    self.xanes_flat = v;
+                }
+                if let Some(v) = args.e_start {
+                    self.e_start = v;
+                }
+                if let Some(v) = args.e_stop {
+                    self.e_stop = v;
+                }
+                if let Some(v) = args.e_steps {
+                    self.e_steps = v;
+                }
+                if self.e_steps == 0 || self.e_stop <= self.e_start {
+                    self.seed_grid(groups);
+                }
+            }
+            self.build_from_groups(groups);
+            if self.map.is_none() {
+                return Err(self.status.clone());
+            }
+        }
+        if let Some(r) = args.reference {
+            let n = self.map.as_ref().map_or(0, |m| m.labels.len());
+            if r == 0 || r > n {
+                return Err(format!("reference {r} out of range (1..={n})"));
+            }
+            self.reference = Some(r - 1);
+            self.texture = None;
+            self.plot_dirty = true;
+        }
+        if args.scan.is_some() || args.x.is_some() {
+            let map = self.map.as_ref().expect("map was just set");
+            let (n, m) = (map.labels.len(), map.x.len());
+            if n == 0 || m == 0 {
+                return Err("the map is empty".to_owned());
+            }
+            let (ci, cj) = self.sel.unwrap_or((0, 0));
+            let i = match args.scan {
+                Some(s) if s == 0 || s > n => {
+                    return Err(format!("scan {s} out of range (1..={n})"));
+                }
+                Some(s) => s - 1,
+                None => ci.min(n - 1),
+            };
+            let j = match args.x {
+                Some(x) if !x.is_finite() => return Err("`x` must be finite".to_owned()),
+                Some(x) => map
+                    .x
+                    .iter()
+                    .enumerate()
+                    .min_by(|a, b| (a.1 - x).abs().total_cmp(&(b.1 - x).abs()))
+                    .map_or(0, |(j, _)| j),
+                None => cj.min(m - 1),
+            };
+            self.select_cell((i, j));
+        }
+        let map = self.map.as_ref().expect("map was just set");
+        let mut report = format!(
+            "{} map: {} scan(s) × {} point(s), x {:.4}–{:.4}",
+            match map.kind {
+                SeriesKind::Xanes => "XANES",
+                SeriesKind::Rdf => "RDF",
+            },
+            map.labels.len(),
+            map.x.len(),
+            map.x.first().copied().unwrap_or(0.0),
+            map.x.last().copied().unwrap_or(0.0),
+        );
+        let (lo, hi) = map.display_range(self.reference);
+        let _ = write!(report, ", value {lo:.4}–{hi:.4}");
+        if let Some(r) = self.reference {
+            let _ = write!(report, ", reference scan {} ({})", r + 1, map.labels[r]);
+        }
+        if let Some((i, j)) = self.sel {
+            let _ = write!(
+                report,
+                "; selected scan {} ({}), x = {:.4}, value = {:.5}",
+                i + 1,
+                map.labels[i],
+                map.x[j],
+                map.display(self.reference, i, j)
+            );
+        }
+        if let Some(path) = &args.save {
+            let dat = map.to_dat(self.reference);
+            std::fs::write(path, dat).map_err(|e| format!("save {path}: {e}"))?;
+            let _ = write!(report, "; wrote {path}");
+        }
+        if !self.status.is_empty() {
+            let _ = write!(report, " [{}]", self.status);
+        }
+        self.open = true;
+        Ok(report)
+    }
+
+    /// Seed the XANES grid from the loaded groups: the intersection of their
+    /// energy ranges, sampled at the largest group's point count.
+    fn seed_grid(&mut self, groups: &[XasGroup]) {
+        let mut start = f64::NEG_INFINITY;
+        let mut stop = f64::INFINITY;
+        let mut steps = 0usize;
+        for g in groups {
+            if g.energy.len() < 2 {
+                continue;
+            }
+            start = start.max(g.energy[0]);
+            stop = stop.min(*g.energy.last().expect("non-empty"));
+            steps = steps.max(g.energy.len());
+        }
+        if steps == 0 {
+            return;
+        }
+        if stop <= start {
+            // Disjoint ranges: fall back to the union so the fields stay usable.
+            start = f64::INFINITY;
+            stop = f64::NEG_INFINITY;
+            for g in groups {
+                if g.energy.len() < 2 {
+                    continue;
+                }
+                start = start.min(g.energy[0]);
+                stop = stop.max(*g.energy.last().expect("non-empty"));
+            }
+        }
+        self.e_start = start;
+        self.e_stop = stop;
+        self.e_steps = steps.clamp(50, 2000);
+    }
+
+    /// Build the map from the loaded groups with the current channel settings.
+    pub(crate) fn build_from_groups(&mut self, groups: &[XasGroup]) {
+        let built = match self.channel {
+            SeriesKind::Xanes => map_from_groups_xanes(
+                groups,
+                self.e_start,
+                self.e_stop,
+                self.e_steps,
+                self.xanes_flat,
+            ),
+            SeriesKind::Rdf => map_from_groups_rdf(groups),
+        };
+        match built {
+            Ok((map, skipped)) => {
+                let mut status = format!("Built from {} group(s).", map.labels.len());
+                if !skipped.is_empty() {
+                    let _ = write!(status, " Skipped (no data): {}.", skipped.join(", "));
+                }
+                self.set_map(map, status);
+            }
+            Err(e) => self.status = e,
+        }
+    }
+
+    /// Render the window over `groups`. Returns
+    /// [`InsituAction::ReduceAndBuild`] when the user asks for a re-reduce:
+    /// the reduction parameters live on the app's Autobk tab, so the app runs
+    /// the reduction and calls [`Self::build_from_groups`] back.
+    pub fn show(&mut self, ctx: &egui::Context, groups: &[XasGroup]) -> Option<InsituAction> {
+        if !self.open {
+            return None;
+        }
+        let mut open = self.open;
+        let mut action = None;
+        crate::window::detached_panels(
+            ctx,
+            "insitu",
+            "In-situ map (scan series)",
+            &mut open,
+            [920.0, 640.0],
+            |ui| {
+                egui::Panel::left("insitu_controls")
+                    .resizable(true)
+                    .default_size(300.0)
+                    .show(ui, |ui| {
+                        crate::window::panel_scroll()
+                            .show(ui, |ui| action = self.controls(ui, groups));
+                    });
+                egui::CentralPanel::default().show(ui, |ui| self.map_pane(ui));
+            },
+        );
+        self.open = open;
+        action
+    }
+
+    fn controls(&mut self, ui: &mut egui::Ui, groups: &[XasGroup]) -> Option<InsituAction> {
+        let mut action = None;
+        ui.heading("In-situ map");
+        ui.label("One row per scan in series order (first scan at the top).");
+
+        ui.separator();
+        ui.strong("Build from loaded groups");
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.channel, SeriesKind::Rdf, "RDF |χ(R)|");
+            ui.selectable_value(&mut self.channel, SeriesKind::Xanes, "XANES μ(E)");
+        });
+        if self.channel == SeriesKind::Xanes {
+            if self.e_steps == 0 && !groups.is_empty() {
+                self.seed_grid(groups);
+            }
+            // The same norm/flat choice as the XANES tool's "Array"; the legacy
+            // BL10C XANES.dat was plain norm, so a comparison against it wants
+            // "norm".
+            ui.horizontal(|ui| {
+                ui.label("Array:");
+                ui.selectable_value(&mut self.xanes_flat, false, "norm");
+                ui.selectable_value(&mut self.xanes_flat, true, "flat");
+            })
+            .response
+            .on_hover_text(
+                "norm: edge-step normalized μ(E); flat: the flattened spectrum \
+                 (post-edge curvature removed), falling back to norm",
+            );
+            ui.horizontal(|ui| {
+                ui.label("Start [eV]");
+                ui.add(egui::DragValue::new(&mut self.e_start).speed(1.0));
+                ui.label("Stop [eV]");
+                ui.add(egui::DragValue::new(&mut self.e_stop).speed(1.0));
+            });
+            ui.horizontal(|ui| {
+                ui.label("Steps");
+                ui.add(egui::DragValue::new(&mut self.e_steps).range(2..=20000));
+                if ui
+                    .button("From data")
+                    .on_hover_text("Reset the grid to the loaded groups' common energy range")
+                    .clicked()
+                {
+                    self.seed_grid(groups);
+                }
+            });
+        }
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(!groups.is_empty(), egui::Button::new("Build map"))
+                .clicked()
+            {
+                self.build_from_groups(groups);
+            }
+            // Parameter changes on the Autobk tab need a re-reduce before the
+            // map reflects them; this closes that round-trip in one click.
+            if ui
+                .add_enabled(!groups.is_empty(), egui::Button::new("Re-reduce & build"))
+                .on_hover_text(
+                    "Re-run AUTOBK with the current Autobk-tab parameters \
+                     (the same run Autobk Start does, χ files included), \
+                     then rebuild the map",
+                )
+                .clicked()
+            {
+                action = Some(InsituAction::ReduceAndBuild);
+            }
+        });
+        if groups.is_empty() {
+            ui.weak("Load a scan series first (Open data / batch load).");
+        }
+
+        ui.separator();
+        if ui
+            .button("Open series file (.dat)…")
+            .on_hover_text(
+                "A BL10C series file: RDF (x + one column per scan) or \
+                 XANES ((E, μ) column pairs)",
+            )
+            .clicked()
+            && let Some(path) = rfd::FileDialog::new()
+                .add_filter("series data", &["dat", "txt"])
+                .pick_file()
+        {
+            match std::fs::read_to_string(&path).map_err(|e| e.to_string()) {
+                Ok(text) => match parse_series_dat(&text) {
+                    Ok(map) => {
+                        let n = map.labels.len();
+                        self.set_map(map, format!("Opened {}: {n} scan(s).", path.display()));
+                    }
+                    Err(e) => self.status = format!("{}: {e}", path.display()),
+                },
+                Err(e) => self.status = format!("{}: {e}", path.display()),
+            }
+        }
+
+        let Some(map) = &self.map else {
+            if !self.status.is_empty() {
+                ui.separator();
+                ui.weak(&self.status);
+            }
+            return action;
+        };
+
+        ui.separator();
+        ui.label(format!(
+            "{} scan(s) × {} point(s)",
+            map.labels.len(),
+            map.x.len()
+        ));
+
+        let ref_label = match self.reference {
+            Some(r) => format!("{}: {}", r + 1, map.labels[r]),
+            None => "None".to_owned(),
+        };
+        let before = self.reference;
+        // The label goes first and the combo truncates its text to the width
+        // that is left: a combo that fills the row and then a label after it
+        // overflows the panel, and a resizable panel grows to its content —
+        // every frame, until a long scan name has pushed the map to a sliver.
+        ui.horizontal(|ui| {
+            ui.label("Reference (subtract)");
+            egui::ComboBox::from_id_salt("insitu_reference")
+                .selected_text(ref_label)
+                .truncate()
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.reference, None, "None");
+                    for (i, l) in map.labels.iter().enumerate() {
+                        ui.selectable_value(
+                            &mut self.reference,
+                            Some(i),
+                            format!("{}: {l}", i + 1),
+                        );
+                    }
+                });
+        });
+        if self.reference != before {
+            self.texture = None;
+            self.plot_dirty = true;
+        }
+
+        ui.horizontal(|ui| {
+            if ui.checkbox(&mut self.autoscale, "Autoscale").changed() {
+                self.texture = None;
+            }
+            let step = ((self.vmax - self.vmin).abs() / 200.0).max(1e-6);
+            let lo = ui.add_enabled(
+                !self.autoscale,
+                egui::DragValue::new(&mut self.vmin)
+                    .speed(step)
+                    .prefix("min "),
+            );
+            let hi = ui.add_enabled(
+                !self.autoscale,
+                egui::DragValue::new(&mut self.vmax)
+                    .speed(step)
+                    .prefix("max "),
+            );
+            if lo.changed() || hi.changed() {
+                self.texture = None;
+            }
+        });
+
+        ui.horizontal(|ui| {
+            ui.label("Profile");
+            let before = self.profile;
+            ui.selectable_value(&mut self.profile, ProfileMode::Scan, "Scan curve");
+            ui.selectable_value(&mut self.profile, ProfileMode::Trace, "Time trace");
+            if self.profile != before {
+                self.plot_dirty = true;
+            }
+            ui.checkbox(&mut self.show_marker, "Marker")
+                .on_hover_text("Show the profiled line on the map");
+        });
+        // The BL10C ScanWindow "Simple Fit" on the profile: Gaussians (area
+        // form) on a linear background, peaks estimated from the curve.
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(self.sel.is_some(), egui::Button::new("Fit peaks"))
+                .on_hover_text(
+                    "Fit the profile with up to this many Gaussians on a linear \
+                     background (PyMca Simple Fit: Area Gaussians + Linear)",
+                )
+                .clicked()
+            {
+                self.fit_profile();
+            }
+            ui.add(egui::DragValue::new(&mut self.fit_max_peaks).range(1..=10));
+            ui.label("peaks max");
+        });
+        if let Some(f) = self.current_fit() {
+            let mut text = String::new();
+            for (i, p) in f.fit.peaks.iter().enumerate() {
+                let _ = writeln!(
+                    text,
+                    "{}: x = {:.4} ± {:.4}\n   FWHM = {:.4} ± {:.4}\n   area = {:.4} ± {:.4}",
+                    i + 1,
+                    p.center,
+                    p.center_err,
+                    p.fwhm,
+                    p.fwhm_err,
+                    p.area,
+                    p.area_err
+                );
+            }
+            let _ = write!(
+                text,
+                "background = {:.4} + {:.4}·x\nred. χ² = {:.3e}",
+                f.fit.offset, f.fit.slope, f.fit.chi2_reduced
+            );
+            ui.monospace(text);
+        }
+
+        ui.separator();
+        if ui
+            .button("Save map (.dat, Origin-ready)…")
+            .on_hover_text(
+                "Tab-separated matrix of the displayed values: x in the first \
+                 column, one named column per scan — imports into OriginPro \
+                 (first row = long names) and re-opens here",
+            )
+            .clicked()
+            && let Some(path) = rfd::FileDialog::new()
+                .set_file_name("insitu_map.dat")
+                .save_file()
+            && let Some(map) = &self.map
+        {
+            let dat = map.to_dat(self.reference);
+            self.status = match std::fs::write(&path, dat) {
+                Ok(()) => format!("Saved {}.", path.display()),
+                Err(e) => format!("save {}: {e}", path.display()),
+            };
+        }
+        if !self.status.is_empty() {
+            ui.weak(&self.status);
+        }
+        action
+    }
+
+    /// The central pane: the map image (clickable) above the profile plot.
+    fn map_pane(&mut self, ui: &mut egui::Ui) {
+        let Some(map) = &self.map else {
+            ui.weak("Build a map from the loaded groups, or open a series .dat file.");
+            return;
+        };
+
+        // (Re)build the heatmap texture when the data, reference, or scale
+        // changed. Autoscale writes the realized range back into vmin/vmax so
+        // the manual fields start from it.
+        if self.texture.is_none() {
+            if self.autoscale {
+                let (lo, hi) = map.display_range(self.reference);
+                if self.reference.is_some() {
+                    // Signed Δ map: symmetric range so zero sits on white.
+                    let m = lo.abs().max(hi.abs()).max(f64::MIN_POSITIVE);
+                    self.vmin = -m;
+                    self.vmax = m;
+                } else {
+                    self.vmin = lo;
+                    self.vmax = hi;
+                }
+            }
+            let span = (self.vmax - self.vmin).max(f64::MIN_POSITIVE);
+            let w = map.x.len();
+            let h = map.rows.len();
+            let signed = self.reference.is_some();
+            let mut pixels = Vec::with_capacity(w * h);
+            for i in 0..h {
+                for j in 0..w {
+                    let t = (map.display(self.reference, i, j) - self.vmin) / span;
+                    pixels.push(if signed { diverging(t) } else { plasma(t) });
+                }
+            }
+            let image = egui::ColorImage::new([w, h], pixels);
+            self.texture = Some(ui.ctx().load_texture(
+                "insitu_map",
+                image,
+                egui::TextureOptions::LINEAR,
+            ));
+        }
+
+        let axis = format!(
+            "{}: {:.3} … {:.3}   (scan 1 at the top, scan {} at the bottom)",
+            map.kind.x_label(),
+            map.x.first().copied().unwrap_or(0.0),
+            map.x.last().copied().unwrap_or(0.0),
+            map.rows.len(),
+        );
+
+        let tex = self.texture.as_ref().expect("texture was just built");
+        let w = ui.available_width().clamp(200.0, 1200.0);
+        let img_h = (ui.available_height() * 0.5).clamp(120.0, 420.0);
+        let resp = ui.add(
+            egui::Image::new(tex)
+                .fit_to_exact_size(egui::vec2(w, img_h))
+                .maintain_aspect_ratio(false)
+                .sense(egui::Sense::click_and_drag()),
+        );
+
+        // Map a pointer position to the nearest (row, col) cell. A drag can
+        // leave the image, so both axes clamp (a negative cast saturates to 0).
+        let rect = resp.rect;
+        let (nrows, ncols) = (map.rows.len(), map.x.len());
+        let cell_at = move |pos: egui::Pos2| {
+            let rel = pos - rect.min;
+            let col = ((rel.x / rect.width()) * ncols as f32) as usize;
+            let row = ((rel.y / rect.height()) * nrows as f32) as usize;
+            (row.min(nrows - 1), col.min(ncols - 1))
+        };
+        let cell = resp.hover_pos().map(cell_at);
+        match cell {
+            Some((i, j)) => ui.weak(format!(
+                "{axis}   |   scan {} ({}), x = {:.4}, value = {:.5}",
+                i + 1,
+                map.labels[i],
+                map.x[j],
+                map.display(self.reference, i, j),
+            )),
+            None => ui.weak(axis),
+        };
+        // drag_stopped so the release position wins even when the final
+        // motion and the release arrive in the same frame.
+        if (resp.clicked() || resp.dragged() || resp.drag_stopped())
+            && let Some(pos) = resp.interact_pointer_pos()
+        {
+            self.select_cell(cell_at(pos));
+        }
+
+        // Mark the profiled line on the map (on a dark underlay so it reads on
+        // bright cells), so the plot below is tied to a visible, draggable
+        // position: the selected scan row, or the selected x column in Trace.
+        if self.show_marker
+            && let Some((i, j)) = self.sel
+        {
+            let p = ui.painter_at(rect);
+            let under = egui::Stroke::new(3.0, egui::Color32::from_black_alpha(140));
+            let over = egui::Stroke::new(1.0, egui::Color32::WHITE);
+            match self.profile {
+                ProfileMode::Scan => {
+                    let y = rect.top() + (i as f32 + 0.5) / nrows as f32 * rect.height();
+                    p.hline(rect.x_range(), y, under);
+                    p.hline(rect.x_range(), y, over);
+                }
+                ProfileMode::Trace => {
+                    let x = rect.left() + (j as f32 + 0.5) / ncols as f32 * rect.width();
+                    p.vline(x, rect.y_range(), under);
+                    p.vline(x, rect.y_range(), over);
+                }
+            }
+        }
+
+        ui.separator();
+        if self.plot_dirty {
+            self.rebuild_profile();
+            self.plot_dirty = false;
+        }
+        crate::plot::show(&mut self.plot, ui);
+    }
+
+    /// The displayed profile — `(x, y, legend)` — for the current selection,
+    /// mode and reference; `None` without a map or a clicked cell. The axis
+    /// labels are not part of it: they come from [`profile_axis_labels`], which
+    /// needs no selection.
+    fn profile_xy(&self) -> Option<(Vec<f64>, Vec<f64>, String)> {
+        let map = self.map.as_ref()?;
+        let (i, j) = self.sel?;
+        Some(match self.profile {
+            ProfileMode::Scan => {
+                let y = (0..map.x.len())
+                    .map(|c| map.display(self.reference, i, c))
+                    .collect();
+                (map.x.clone(), y, map.labels[i].clone())
+            }
+            ProfileMode::Trace => {
+                let xs = (1..=map.rows.len()).map(|n| n as f64).collect();
+                let y = (0..map.rows.len())
+                    .map(|r| map.display(self.reference, r, j))
+                    .collect();
+                (xs, y, format!("x = {:.4}", map.x[j]))
+            }
+        })
+    }
+
+    /// The peak fit made for exactly the profile now shown, if any.
+    fn current_fit(&self) -> Option<&ProfileFit> {
+        self.fit.as_ref().filter(|f| {
+            f.mode == self.profile && Some(f.sel) == self.sel && f.reference == self.reference
+        })
+    }
+
+    /// "Fit peaks": fit the shown profile (Gaussians + linear background) and
+    /// key the result on it.
+    fn fit_profile(&mut self) {
+        let Some(sel) = self.sel else { return };
+        let Some((x, y, _)) = self.profile_xy() else {
+            return;
+        };
+        match crate::peakfit::fit_area_gaussians(&x, &y, self.fit_max_peaks) {
+            Ok(fit) => {
+                self.status = format!(
+                    "Fitted {} Gaussian(s) on a linear background.",
+                    fit.peaks.len()
+                );
+                self.fit = Some(ProfileFit {
+                    mode: self.profile,
+                    sel,
+                    reference: self.reference,
+                    x,
+                    fit,
+                });
+            }
+            Err(e) => {
+                self.fit = None;
+                self.status = format!("Fit failed: {e}");
+            }
+        }
+        self.plot_dirty = true;
+    }
+
+    /// Rebuild the profile plot from the current selection. The axis labels are
+    /// written on every rebuild, before the curve, so they follow the current
+    /// map and mode even when nothing is selected: `set_map` clears the
+    /// selection, and `Plot::clear` keeps the graph labels, so a map switch used
+    /// to leave the previous map's x label ("R (angstrom)") on an empty plot.
+    fn rebuild_profile(&mut self) {
+        self.plot.clear();
+        let Some(map) = &self.map else {
+            return;
+        };
+        let (x_label, y_label) = profile_axis_labels(map.kind, self.profile, self.reference);
+        self.plot.set_graph_x_label(x_label);
+        self.plot.set_graph_y_label(y_label, YAxis::Left);
+        let Some((x, y, legend)) = self.profile_xy() else {
+            return;
+        };
+        self.plot.add_curve_with_legend(&x, &y, BLUE, legend);
+        let fit_curve = self
+            .current_fit()
+            .map(|f| (f.x.clone(), f.fit.model.clone(), f.fit.peaks.len()));
+        if let Some((fx, fy, n)) = fit_curve {
+            let legend = format!("fit: {n} Gaussian(s) + linear");
+            self.plot.add_curve_with_legend(&fx, &fy, RED, legend);
+        }
+    }
+}
+
+/// The profile plot's `(x label, y label)` for a map of `kind` shown in `mode`
+/// with `reference` subtracted or not. A function of that state alone — not of
+/// the selection — so the labels are right on an empty plot too.
+fn profile_axis_labels(
+    kind: SeriesKind,
+    mode: ProfileMode,
+    reference: Option<usize>,
+) -> (&'static str, &'static str) {
+    let x = match mode {
+        ProfileMode::Scan => kind.x_label(),
+        ProfileMode::Trace => "scan #",
+    };
+    let y = if reference.is_some() {
+        "Δ value"
+    } else {
+        "value"
+    };
+    (x, y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Boundaries of the label rule: the x label follows the map kind in Scan
+    /// mode and is the scan index in Trace mode; the y label follows the
+    /// reference. None of it takes a selection, which is what lets a map switch
+    /// (selection cleared) relabel the empty plot.
+    #[test]
+    fn profile_axis_labels_follow_kind_mode_and_reference() {
+        assert_eq!(
+            profile_axis_labels(SeriesKind::Rdf, ProfileMode::Scan, None),
+            ("R (angstrom)", "value")
+        );
+        assert_eq!(
+            profile_axis_labels(SeriesKind::Xanes, ProfileMode::Scan, None),
+            ("Energy (eV)", "value")
+        );
+        assert_eq!(
+            profile_axis_labels(SeriesKind::Xanes, ProfileMode::Trace, None),
+            ("scan #", "value")
+        );
+        assert_eq!(
+            profile_axis_labels(SeriesKind::Rdf, ProfileMode::Scan, Some(0)),
+            ("R (angstrom)", "Δ value")
+        );
+    }
+
+    #[test]
+    fn parses_rdf_series_layout() {
+        let text = "R (angstrom)\ta_000\ta_001\n\
+                    0\t0.1\t0.2\n\
+                    0.5\t0.3\t0.4\n\
+                    1.0\t0.5\t0.6\n";
+        let m = parse_series_dat(text).expect("rdf");
+        assert!(matches!(m.kind, SeriesKind::Rdf));
+        assert_eq!(m.labels, vec!["a_000", "a_001"]);
+        assert_eq!(m.x, vec![0.0, 0.5, 1.0]);
+        assert_eq!(m.rows[0], vec![0.1, 0.3, 0.5]);
+        assert_eq!(m.rows[1], vec![0.2, 0.4, 0.6]);
+    }
+
+    #[test]
+    fn parses_header_with_trailing_tab_and_crlf() {
+        // The 10C app's Results/RDF.dat ends the header with "\t\r\n".
+        let text = "R (angstrom)\ta_000\ta_001\t\r\n\
+                    0\t0.1\t0.2\r\n\
+                    0.5\t0.3\t0.4\r\n";
+        let m = parse_series_dat(text).expect("trailing tab header");
+        assert_eq!(m.labels, vec!["a_000", "a_001"]);
+        assert_eq!(m.rows[1], vec![0.2, 0.4]);
+    }
+
+    #[test]
+    fn parses_xanes_pair_layout_onto_common_grid() {
+        // Two scans on slightly different energy grids (the beamline reality):
+        // the common grid spans the FIRST pair's energies.
+        let text = "Energy (eV)\ts0\tEnergy (eV)\ts1\n\
+                    6339.0\t1.0\t6339.5\t2.0\n\
+                    6341.0\t2.0\t6341.5\t3.0\n\
+                    6343.0\t3.0\t6343.5\t4.0\n";
+        let m = parse_series_dat(text).expect("xanes pairs");
+        assert!(matches!(m.kind, SeriesKind::Xanes));
+        assert_eq!(m.labels, vec!["s0", "s1"]);
+        assert_eq!(m.x, vec![6339.0, 6341.0, 6343.0]);
+        // Scan 0 lands exactly on its own grid.
+        assert_eq!(m.rows[0], vec![1.0, 2.0, 3.0]);
+        // Scan 1 is linear in E, so interpolation reproduces the line
+        // (clamped at the left edge below its first point).
+        assert_eq!(m.rows[1], vec![2.0, 2.75, 3.75]);
+    }
+
+    #[test]
+    fn export_round_trips_through_the_parser() {
+        let m = SeriesMap {
+            kind: SeriesKind::Xanes,
+            x: vec![6339.0, 6341.0, 6343.0],
+            labels: vec!["s0".into(), "s1".into()],
+            rows: vec![vec![1.0, 2.0, 3.0], vec![2.0, 2.75, 3.75]],
+        };
+        // The single-x XANES export must NOT re-parse as the pair layout.
+        let back = parse_series_dat(&m.to_dat(None)).expect("round trip");
+        assert!(matches!(back.kind, SeriesKind::Xanes));
+        assert_eq!(back.labels, m.labels);
+        assert_eq!(back.x, m.x);
+        for (a, b) in back.rows.iter().flatten().zip(m.rows.iter().flatten()) {
+            assert!((a - b).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn export_applies_the_reference_subtraction() {
+        let m = SeriesMap {
+            kind: SeriesKind::Rdf,
+            x: vec![0.0, 1.0],
+            labels: vec!["a".into(), "b".into()],
+            rows: vec![vec![1.0, 2.0], vec![1.5, 2.25]],
+        };
+        let back = parse_series_dat(&m.to_dat(Some(0))).expect("round trip");
+        // Row a minus itself is zero; row b carries the difference — the
+        // original's *_Sub_*.dat export.
+        assert_eq!(back.rows[0], vec![0.0, 0.0]);
+        for (v, want) in back.rows[1].iter().zip([0.5, 0.25]) {
+            assert!((v - want).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn parser_rejects_ragged_and_unknown_layouts() {
+        assert!(parse_series_dat("").is_err());
+        assert!(parse_series_dat("Q\ta\n1 2\n3 4\n").is_err());
+        // 3 header names but a 2-value data row: the error names the line.
+        let e = parse_series_dat("R\ta\tb\n0 1\n").err().unwrap();
+        assert!(e.contains("line 2"), "{e}");
+    }
+
+    #[test]
+    fn groups_xanes_map_interpolates_onto_the_grid() {
+        let g0 = XasGroup::from_mu("g0", vec![0.0, 1.0, 2.0], vec![0.0, 1.0, 2.0]);
+        let mut g1 = XasGroup::from_mu("g1", vec![0.0, 2.0], vec![4.0, 0.0]);
+        g1.norm = Some(vec![1.0, 3.0]);
+        let empty = XasGroup::from_mu("none", vec![], vec![]);
+        let (m, skipped) =
+            map_from_groups_xanes(&[g0, g1, empty], 0.0, 2.0, 3, true).expect("xanes map");
+        assert_eq!(m.labels, vec!["g0", "g1"]);
+        assert_eq!(skipped, vec!["none"]);
+        // g0 uses μ directly; g1 prefers its normalized spectrum.
+        assert_eq!(m.rows[0], vec![0.0, 1.0, 2.0]);
+        assert_eq!(m.rows[1], vec![1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn groups_xanes_map_array_choice_picks_flat_or_norm() {
+        let mut g = XasGroup::from_mu("g", vec![0.0, 2.0], vec![4.0, 0.0]);
+        g.norm = Some(vec![1.0, 3.0]);
+        g.flat = Some(vec![5.0, 7.0]);
+        let groups = [g];
+        // "flat": the flattened spectrum when the group has one …
+        let (m, _) = map_from_groups_xanes(&groups, 0.0, 2.0, 2, true).expect("flat");
+        assert_eq!(m.rows[0], vec![5.0, 7.0]);
+        // … "norm": the plain normalized one even though flat exists.
+        let (m, _) = map_from_groups_xanes(&groups, 0.0, 2.0, 2, false).expect("norm");
+        assert_eq!(m.rows[0], vec![1.0, 3.0]);
+    }
+
+    #[test]
+    fn groups_rdf_map_skips_unreduced_groups() {
+        let mut g0 = XasGroup::from_mu("g0", vec![0.0, 1.0], vec![0.0, 0.0]);
+        g0.r = Some(vec![0.0, 0.5, 1.0]);
+        g0.chir_mag = Some(vec![0.1, 0.2, 0.3]);
+        let raw = XasGroup::from_mu("raw", vec![0.0, 1.0], vec![0.0, 0.0]);
+        let (m, skipped) = map_from_groups_rdf(&[g0, raw]).expect("rdf map");
+        assert_eq!(m.labels, vec!["g0"]);
+        assert_eq!(skipped, vec!["raw"]);
+        assert_eq!(m.x, vec![0.0, 0.5, 1.0]);
+        assert_eq!(m.rows[0], vec![0.1, 0.2, 0.3]);
+    }
+
+    #[test]
+    fn display_range_and_reference_subtraction() {
+        let m = SeriesMap {
+            kind: SeriesKind::Rdf,
+            x: vec![0.0, 1.0],
+            labels: vec!["a".into(), "b".into()],
+            rows: vec![vec![1.0, 2.0], vec![0.5, 3.0]],
+        };
+        assert_eq!(m.display_range(None), (0.5, 3.0));
+        // vs reference a: a → 0, b → (-0.5, 1.0).
+        assert_eq!(m.display_range(Some(0)), (-0.5, 1.0));
+        assert_eq!(m.display(Some(0), 1, 1), 1.0);
+    }
+}

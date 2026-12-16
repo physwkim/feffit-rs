@@ -4,12 +4,14 @@
 //! All three share one `feff.inp` text buffer owned by the app: Atoms *writes*
 //! it, Feff *edits and runs* it, Plot Sites *reads* it. The crystal/cluster math
 //! and `feff.inp` parsing live in the headless [`feffinp`](feffit::feffinp) crate; running FEFF is
-//! [`feffrun`](feffit::feffrun) (default in-process FEFF10 backend, so no external executables are
-//! required); the 3D scene is `rsplot`'s [`SceneWidget`].
+//! [`feffrun`](feffit::feffrun) (the in-process FEFF10 pipeline by default; the external FEFF8.5L
+//! pipeline stays selectable — its `feff8l_*` binaries ship bundled under
+//! `assets/feff8l/<platform>/`); the 3D scene is `rsplot`'s [`SceneWidget`].
 //!
-//! **Scope note.** The Atoms tab does *not* apply space-group symmetry — enter
-//! the full unit cell (every atom), not the asymmetric unit. See [`feffinp`](feffit::feffinp)'s
-//! crate docs for the deferred space-group expansion.
+//! **Scope note.** The Atoms tab *does* apply space-group symmetry: enter the
+//! asymmetric unit plus the space-group number, and [`AtomsTab::build`] expands
+//! it to the full cell (`feffinp`'s `expand`, via the `spacegroup` feature)
+//! before building the cluster.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
@@ -64,6 +66,12 @@ pub struct AtomsTab {
     absorber: usize,
     sites: Vec<SiteRow>,
     status: Option<Result<String, String>>,
+    /// Cache behind the right-column preview: the [`input_key`](Self::input_key)
+    /// snapshot `preview` was generated from. The cell is regenerated only when
+    /// the key changes, not every frame.
+    preview_key: String,
+    /// The feff.inp text Build would write right now (or why it can't).
+    preview: Result<String, String>,
 }
 
 impl Default for AtomsTab {
@@ -90,6 +98,9 @@ impl Default for AtomsTab {
                 z: 0.0,
             }],
             status: None,
+            // Never matches a real key, so the first frame computes the preview.
+            preview_key: String::new(),
+            preview: Ok(String::new()),
         }
     }
 }
@@ -108,172 +119,329 @@ impl AtomsTab {
 
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let name = ui.label("Title");
-                    ui.add(egui::TextEdit::singleline(&mut self.title).desired_width(280.0))
-                        .labelled_by(name.id);
-                });
-
-                ui.add_space(4.0);
-                ui.strong("Lattice (Å, degrees)");
-                egui::Grid::new("atoms_lattice")
-                    .striped(true)
-                    .show(ui, |ui| {
-                        let name = ui.label("a");
-                        ui.add(
-                            egui::DragValue::new(&mut self.a)
-                                .speed(0.01)
-                                .range(0.1..=100.0),
-                        )
-                        .labelled_by(name.id);
-                        let name = ui.label("b");
-                        ui.add(
-                            egui::DragValue::new(&mut self.b)
-                                .speed(0.01)
-                                .range(0.1..=100.0),
-                        )
-                        .labelled_by(name.id);
-                        let name = ui.label("c");
-                        ui.add(
-                            egui::DragValue::new(&mut self.c)
-                                .speed(0.01)
-                                .range(0.1..=100.0),
-                        )
-                        .labelled_by(name.id);
-                        ui.end_row();
-                        let name = ui.label("α");
-                        ui.add(
-                            egui::DragValue::new(&mut self.alpha)
-                                .speed(0.1)
-                                .range(1.0..=179.0),
-                        )
-                        .labelled_by(name.id);
-                        let name = ui.label("β");
-                        ui.add(
-                            egui::DragValue::new(&mut self.beta)
-                                .speed(0.1)
-                                .range(1.0..=179.0),
-                        )
-                        .labelled_by(name.id);
-                        let name = ui.label("γ");
-                        ui.add(
-                            egui::DragValue::new(&mut self.gamma)
-                                .speed(0.1)
-                                .range(1.0..=179.0),
-                        )
-                        .labelled_by(name.id);
-                        ui.end_row();
+                // Two balanced columns — the cell inputs left, the FEFF target
+                // settings and the build action right — instead of one narrow
+                // stack leaving the rest of the tab empty.
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(460.0);
+                        self.cell_column(ui);
                     });
-
-                ui.add_space(6.0);
-                ui.strong("Sites (fractional coordinates)");
-                let mut remove: Option<usize> = None;
-                egui::Grid::new("atoms_sites").striped(true).show(ui, |ui| {
-                    let abs = ui.label("abs").id;
-                    let element = ui.label("element").id;
-                    let x = ui.label("x").id;
-                    let y = ui.label("y").id;
-                    let z = ui.label("z").id;
-                    ui.label("");
-                    ui.end_row();
-                    for (i, row) in self.sites.iter_mut().enumerate() {
-                        ui.radio_value(&mut self.absorber, i, "").labelled_by(abs);
-                        ui.add(egui::TextEdit::singleline(&mut row.element).desired_width(44.0))
-                            .labelled_by(element);
-                        ui.add(
-                            egui::DragValue::new(&mut row.x)
-                                .speed(0.001)
-                                .range(-1.0..=2.0),
-                        )
-                        .labelled_by(x);
-                        ui.add(
-                            egui::DragValue::new(&mut row.y)
-                                .speed(0.001)
-                                .range(-1.0..=2.0),
-                        )
-                        .labelled_by(y);
-                        ui.add(
-                            egui::DragValue::new(&mut row.z)
-                                .speed(0.001)
-                                .range(-1.0..=2.0),
-                        )
-                        .labelled_by(z);
-                        if crate::widgets::delete_box(ui).clicked() {
-                            remove = Some(i);
-                        }
-                        ui.end_row();
-                    }
-                });
-                if let Some(i) = remove {
-                    self.sites.remove(i);
-                    if self.absorber >= self.sites.len() {
-                        self.absorber = 0;
-                    }
-                }
-                if ui.button("➕ Add site").clicked() {
-                    self.sites.push(SiteRow {
-                        element: "O".into(),
-                        x: 0.0,
-                        y: 0.0,
-                        z: 0.0,
+                    ui.separator();
+                    ui.vertical(|ui| {
+                        ui.set_width(360.0);
+                        action = self.feff_column(ui, feff_inp);
                     });
-                }
-
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    let name = ui.label("Space group (No.)");
-                    ui.add(egui::DragValue::new(&mut self.space_group).range(1..=230))
-                        .labelled_by(name.id)
-                        .on_hover_text("International number 1–230; 1 = P1 (no expansion)");
                 });
-                ui.horizontal(|ui| {
-                    ui.label("Edge");
-                    for (e, lbl) in EDGES {
-                        ui.selectable_value(&mut self.edge, e, lbl);
-                    }
-                    ui.add_space(12.0);
-                    let name = ui.label("Cluster size (Å)");
-                    ui.add(
-                        egui::DragValue::new(&mut self.cluster_size)
-                            .speed(0.1)
-                            .range(1.0..=12.0),
-                    )
-                    .labelled_by(name.id);
-                });
-
-                // Execute row + build status, directly below the cell inputs
-                // (그림 1-2-4) — no pinned-bottom gap. Reload (re-read atoms.inp
-                // from disk) has no file source for the structured builder, so it
-                // is omitted per the functional-only field rule.
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if crate::widgets::primary(ui, "Execute", crate::widgets::ROW_BTN, true)
-                        .on_hover_text("Build feff.inp from the cell")
-                        .clicked()
-                    {
-                        action = self.build(feff_inp);
-                    }
-                });
-                match &self.status {
-                    Some(Ok(msg)) => {
-                        ui.colored_label(GREEN, msg);
-                    }
-                    Some(Err(e)) => {
-                        ui.colored_label(RED, e);
-                    }
-                    None => {}
-                }
             });
         });
         action
     }
 
-    /// Expand the asymmetric unit by the space group, then build the cluster and
-    /// write its `feff.inp` into `feff_inp`.
+    /// Left column: the crystal cell — title, lattice, and the asymmetric-unit
+    /// sites.
+    fn cell_column(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let name = rsplot::widget::form::label(ui, 36.0, "Title");
+            ui.add(egui::TextEdit::singleline(&mut self.title).desired_width(ui.available_width()))
+                .labelled_by(name.id);
+        });
+
+        ui.add_space(4.0);
+        ui.strong("Lattice (Å, degrees)");
+        egui::Grid::new("atoms_lattice")
+            .striped(true)
+            .show(ui, |ui| {
+                crate::widgets::uniform_num_fields(ui);
+                let name = ui.label("a");
+                ui.add(
+                    egui::DragValue::new(&mut self.a)
+                        .speed(0.01)
+                        .range(0.1..=100.0),
+                )
+                .labelled_by(name.id);
+                let name = ui.label("b");
+                ui.add(
+                    egui::DragValue::new(&mut self.b)
+                        .speed(0.01)
+                        .range(0.1..=100.0),
+                )
+                .labelled_by(name.id);
+                let name = ui.label("c");
+                ui.add(
+                    egui::DragValue::new(&mut self.c)
+                        .speed(0.01)
+                        .range(0.1..=100.0),
+                )
+                .labelled_by(name.id);
+                ui.end_row();
+                let name = ui.label("α");
+                ui.add(
+                    egui::DragValue::new(&mut self.alpha)
+                        .speed(0.1)
+                        .range(1.0..=179.0),
+                )
+                .labelled_by(name.id);
+                let name = ui.label("β");
+                ui.add(
+                    egui::DragValue::new(&mut self.beta)
+                        .speed(0.1)
+                        .range(1.0..=179.0),
+                )
+                .labelled_by(name.id);
+                let name = ui.label("γ");
+                ui.add(
+                    egui::DragValue::new(&mut self.gamma)
+                        .speed(0.1)
+                        .range(1.0..=179.0),
+                )
+                .labelled_by(name.id);
+                ui.end_row();
+            });
+
+        ui.add_space(6.0);
+        ui.strong("Sites (fractional coordinates)");
+        let mut remove: Option<usize> = None;
+        egui::Grid::new("atoms_sites").striped(true).show(ui, |ui| {
+            let abs = ui.label("abs").id;
+            let element = ui.label("element").id;
+            let x = ui.label("x").id;
+            let y = ui.label("y").id;
+            let z = ui.label("z").id;
+            ui.label("");
+            ui.end_row();
+            for (i, row) in self.sites.iter_mut().enumerate() {
+                ui.radio_value(&mut self.absorber, i, "").labelled_by(abs);
+                ui.add(egui::TextEdit::singleline(&mut row.element).desired_width(44.0))
+                    .labelled_by(element);
+                ui.add(
+                    egui::DragValue::new(&mut row.x)
+                        .speed(0.001)
+                        .range(-1.0..=2.0),
+                )
+                .labelled_by(x);
+                ui.add(
+                    egui::DragValue::new(&mut row.y)
+                        .speed(0.001)
+                        .range(-1.0..=2.0),
+                )
+                .labelled_by(y);
+                ui.add(
+                    egui::DragValue::new(&mut row.z)
+                        .speed(0.001)
+                        .range(-1.0..=2.0),
+                )
+                .labelled_by(z);
+                if crate::widgets::delete_box(ui).clicked() {
+                    remove = Some(i);
+                }
+                ui.end_row();
+            }
+        });
+        if let Some(i) = remove {
+            self.sites.remove(i);
+            if self.absorber >= self.sites.len() {
+                self.absorber = 0;
+            }
+        }
+        if ui.button("➕ Add site").clicked() {
+            self.sites.push(SiteRow {
+                element: "O".into(),
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            });
+        }
+    }
+
+    /// Right column: the FEFF target — space group, edge, cluster size — and
+    /// the build action with its status. The original labels the build
+    /// "Execute"; renamed to say what it does. Reload (re-read atoms.inp from
+    /// disk) has no file source for the structured builder, so it is omitted
+    /// per the functional-only field rule.
+    fn feff_column(&mut self, ui: &mut egui::Ui, feff_inp: &mut String) -> Option<AtomsAction> {
+        let mut action = None;
+        ui.horizontal(|ui| {
+            let name = ui.label("Space group (No.)");
+            ui.add(egui::DragValue::new(&mut self.space_group).range(1..=230))
+                .labelled_by(name.id)
+                .on_hover_text("International number 1–230; 1 = P1 (no expansion)");
+        });
+        ui.horizontal(|ui| {
+            ui.label("Edge");
+            for (e, lbl) in EDGES {
+                ui.selectable_value(&mut self.edge, e, lbl);
+            }
+            ui.add_space(12.0);
+            let name = ui.label("Cluster size (Å)");
+            ui.add(
+                egui::DragValue::new(&mut self.cluster_size)
+                    .speed(0.1)
+                    .range(1.0..=12.0),
+            )
+            .labelled_by(name.id);
+        });
+
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if crate::widgets::primary(ui, "Build feff.inp", crate::widgets::ROW_BTN, true)
+                .on_hover_text("Build feff.inp from the cell")
+                .clicked()
+            {
+                action = self.build(feff_inp);
+            }
+        });
+        match &self.status {
+            Some(Ok(msg)) => {
+                ui.colored_label(GREEN, msg);
+            }
+            Some(Err(e)) => {
+                ui.colored_label(RED, e);
+            }
+            None => {}
+        }
+
+        // Live preview of exactly what Build would write (same generator), so
+        // the cell can be tuned without round-tripping through the Feff tab.
+        ui.add_space(8.0);
+        ui.strong("feff.inp preview");
+        let key = self.input_key();
+        if key != self.preview_key {
+            self.preview = self.generate().map(|(text, _status)| text);
+            self.preview_key = key;
+        }
+        match &self.preview {
+            Ok(text) => {
+                egui::ScrollArea::both()
+                    .id_salt("feff_inp_preview")
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        // Extend past the narrow column into the horizontal
+                        // scroll instead of wrapping the ATOMS rows.
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                        ui.monospace(text);
+                    });
+            }
+            Err(e) => {
+                ui.colored_label(RED, e);
+            }
+        }
+        action
+    }
+
+    /// Snapshot of every input that shapes the generated feff.inp; the preview
+    /// regenerates only when this changes.
+    fn input_key(&self) -> String {
+        use std::fmt::Write;
+        let mut k = format!(
+            "{}|{:?} {:?} {:?} {:?} {:?} {:?}|{}|{}|{:?}|{}",
+            self.title,
+            self.a,
+            self.b,
+            self.c,
+            self.alpha,
+            self.beta,
+            self.gamma,
+            self.edge.as_str(),
+            self.space_group,
+            self.cluster_size,
+            self.absorber
+        );
+        for s in &self.sites {
+            let _ = write!(k, "|{} {:?} {:?} {:?}", s.element, s.x, s.y, s.z);
+        }
+        k
+    }
+
+    /// Expand the asymmetric unit by the space group, build the cluster, and
+    /// write its `feff.inp` into `feff_inp`. Uses the same [`generate`](Self::generate)
+    /// the preview renders, so Build writes exactly what the preview showed.
     fn build(&mut self, feff_inp: &mut String) -> Option<AtomsAction> {
+        match self.generate() {
+            Ok((text, status)) => {
+                *feff_inp = text;
+                self.status = Some(Ok(status));
+                Some(AtomsAction::BuiltFeffInp)
+            }
+            Err(e) => {
+                self.status = Some(Err(e));
+                None
+            }
+        }
+    }
+
+    /// MCP `build_feff_inp`: the given cell fields (the rest keep their
+    /// values), then Build feff.inp. Returns the build status line.
+    pub fn apply_mcp(
+        &mut self,
+        a: &crate::mcp::AtomsArgs,
+        feff_inp: &mut String,
+    ) -> Result<String, String> {
+        if let Some(t) = &a.title {
+            self.title = t.clone();
+        }
+        for (v, slot) in [
+            (a.a, &mut self.a),
+            (a.b, &mut self.b),
+            (a.c, &mut self.c),
+            (a.alpha, &mut self.alpha),
+            (a.beta, &mut self.beta),
+            (a.gamma, &mut self.gamma),
+        ] {
+            if let Some(v) = v {
+                *slot = v;
+            }
+        }
+        if let Some(e) = &a.edge {
+            self.edge = Edge::from_str_ci(e)
+                .ok_or_else(|| format!("unknown edge {e:?}; one of K, L1, L2, L3"))?;
+        }
+        if let Some(sg) = a.space_group {
+            if !(1..=230).contains(&sg) {
+                return Err(format!("space_group {sg} outside 1..=230"));
+            }
+            self.space_group = sg;
+        }
+        if let Some(r) = a.cluster_size {
+            if !(1.0..=12.0).contains(&r) {
+                return Err(format!("cluster_size {r} outside 1..=12"));
+            }
+            self.cluster_size = r;
+        }
+        if let Some(sites) = &a.sites {
+            self.sites = sites
+                .iter()
+                .map(|s| SiteRow {
+                    element: s.element.clone(),
+                    x: s.x,
+                    y: s.y,
+                    z: s.z,
+                })
+                .collect();
+        }
+        if let Some(i) = a.absorber {
+            if i >= self.sites.len() {
+                return Err(format!(
+                    "absorber {i} outside the {} site(s)",
+                    self.sites.len()
+                ));
+            }
+            self.absorber = i;
+        }
+        self.build(feff_inp);
+        match &self.status {
+            Some(Ok(s)) => Ok(s.clone()),
+            Some(Err(e)) => Err(e.clone()),
+            None => Err("build did not run".to_owned()),
+        }
+    }
+
+    /// Generate the feff.inp text plus the one-line build status from the
+    /// current cell — the single generator behind both "Build feff.inp" and
+    /// the live preview.
+    fn generate(&self) -> Result<(String, String), String> {
         if self.sites.is_empty() {
-            self.status = Some(Err("Add at least one site.".to_owned()));
-            return None;
+            return Err("Add at least one site.".to_owned());
         }
         let asym = Crystal {
             lattice: Lattice {
@@ -291,13 +459,9 @@ impl AtomsTab {
                 .collect(),
         };
         // Expand the asymmetric unit to the full cell.
-        let full = match asym.expand(self.space_group) {
-            Ok(f) => f,
-            Err(e) => {
-                self.status = Some(Err(format!("Expand failed: {e}")));
-                return None;
-            }
-        };
+        let full = asym
+            .expand(self.space_group)
+            .map_err(|e| format!("Expand failed: {e}"))?;
         // The chosen absorber is an asymmetric-unit site; expansion reorders the
         // list, so locate its image (same element + wrapped position) in the
         // expanded cell.
@@ -316,25 +480,19 @@ impl AtomsTab {
             })
             .unwrap_or(0);
 
-        match full.cluster(abs_idx, self.cluster_size, self.edge) {
-            Ok(mut cluster) => {
-                cluster.title = self.title.clone();
-                *feff_inp = cluster.to_feff_inp();
-                self.status = Some(Ok(format!(
-                    "SG {} expanded {} site(s) → {} in cell; built feff.inp: {} atoms, {} potentials.",
-                    self.space_group,
-                    self.sites.len(),
-                    full.sites.len(),
-                    cluster.atoms.len(),
-                    cluster.potentials.len()
-                )));
-                Some(AtomsAction::BuiltFeffInp)
-            }
-            Err(e) => {
-                self.status = Some(Err(format!("Build failed: {e}")));
-                None
-            }
-        }
+        let mut cluster = full
+            .cluster(abs_idx, self.cluster_size, self.edge)
+            .map_err(|e| format!("Build failed: {e}"))?;
+        cluster.title = self.title.clone();
+        let status = format!(
+            "SG {} expanded {} site(s) → {} in cell; built feff.inp: {} atoms, {} potentials.",
+            self.space_group,
+            self.sites.len(),
+            full.sites.len(),
+            cluster.atoms.len(),
+            cluster.potentials.len()
+        );
+        Ok((cluster.to_feff_inp(), status))
     }
 }
 
@@ -351,19 +509,81 @@ fn wrap01(x: f64) -> f64 {
 /// Which FEFF backend to run.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BackendSel {
-    /// In-process FEFF10 (no external executables).
+    /// In-process FEFF10 (no external executables). The default. (The old
+    /// `Ameyanagi/feff10-rs#1` Linux/Windows breakage that kept this disabled
+    /// is gone in the `feff10 0.2.3` dep — the `feff10_pipeline_*` integration
+    /// test covers it.)
     Feff10,
-    /// External FEFF8L subprocess pipeline (`FEFF8L_DIR`/`PATH`).
+    /// External FEFF8.5L subprocess pipeline; its `feff8l_*` binaries ship
+    /// bundled (see [`bundled_feff8l_bindir`]).
     Feff8l,
 }
 
 impl BackendSel {
-    fn to_engine(self) -> feffit::feffrun::Backend {
+    /// Resolve this choice into a concrete [`Runner`]. FEFF8L prefers the
+    /// bundled binaries, falling back to `FEFF8L_DIR`/`PATH`.
+    fn runner(self) -> Runner {
         match self {
-            BackendSel::Feff10 => feffit::feffrun::Backend::Feff10,
-            BackendSel::Feff8l => feffit::feffrun::Backend::Feff8l,
+            BackendSel::Feff10 => Runner::Feff10,
+            BackendSel::Feff8l => match bundled_feff8l_bindir() {
+                Some(dir) => Runner::Feff8lBundled(dir),
+                None => Runner::Feff8lPath,
+            },
         }
     }
+}
+
+/// A resolved backend, ready to run on the worker thread.
+enum Runner {
+    /// In-process FEFF10 ([`feffit::feffrun::Backend::Feff10`]).
+    Feff10,
+    /// External FEFF8.5L from a specific bundled bin directory.
+    Feff8lBundled(PathBuf),
+    /// External FEFF8.5L resolved from `FEFF8L_DIR`/`PATH`.
+    Feff8lPath,
+}
+
+/// Locate the bundled `feff8l_*` binaries for the current platform.
+///
+/// Resolution order: an explicit `FEFF8L_DIR` override, then a `feff8l/`
+/// directory beside the running executable (the shipped layout), then the repo
+/// `assets/feff8l/<platform>/` (dev builds and tests). Returns `None` when none
+/// of them hold the executables, leaving the caller to fall back to `PATH`.
+fn bundled_feff8l_bindir() -> Option<PathBuf> {
+    let sub = if cfg!(target_os = "windows") {
+        "win64"
+    } else if cfg!(target_os = "macos") {
+        "darwin64"
+    } else {
+        "linux64"
+    };
+    let probe = format!("feff8l_pot{}", std::env::consts::EXE_SUFFIX);
+    let has_exes = |dir: &Path| dir.join(&probe).is_file();
+
+    // 1. Explicit override.
+    if let Some(d) = std::env::var_os(feffit::feffrun::BIN_DIR_ENV) {
+        let p = PathBuf::from(d);
+        if has_exes(&p) {
+            return Some(p);
+        }
+    }
+    // 2. Beside the running executable: <exe_dir>/feff8l/<platform>/.
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let p = dir.join("feff8l").join(sub);
+        if has_exes(&p) {
+            return Some(p);
+        }
+    }
+    // 3. Repo assets (dev builds and tests).
+    let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("assets/feff8l")
+        .join(sub);
+    if has_exes(&p) {
+        return Some(p);
+    }
+    None
 }
 
 /// A finished run's summary (the bits we display).
@@ -411,63 +631,6 @@ impl FeffTab {
         self.poll();
         let mut action = None;
 
-        // The run status and action row are laid out first, from the bottom, so
-        // the editor above only gets the height that is left and a long
-        // feff.inp scrolls instead of pushing Execute out of the window.
-        egui::Panel::bottom("feff_run_row").show(ui, |ui| {
-            match &self.last {
-                Some(Ok(s)) => {
-                    ui.colored_label(
-                        GREEN,
-                        format!(
-                            "Ran OK in {} — {} feffNNNN.dat",
-                            s.workdir.display(),
-                            s.dat_names.len()
-                        ),
-                    );
-                    if !s.dat_names.is_empty() {
-                        ui.label(s.dat_names.join(", "));
-                    }
-                }
-                Some(Err(e)) => {
-                    ui.colored_label(RED, format!("Run failed: {e}"));
-                }
-                None => {
-                    ui.weak("No run yet.");
-                }
-            }
-
-            // Bottom action row (그림 1-2-5: Select Feff Version / View Structure /
-            // Execute), uniform width, with "Execute" (= Run FEFF) as the amber
-            // primary action.
-            ui.separator();
-            ui.horizontal(|ui| {
-                let has_inp = !feff_inp.trim().is_empty();
-                if crate::widgets::action_enabled(
-                    ui,
-                    "View Structure",
-                    crate::widgets::ROW_BTN,
-                    has_inp,
-                )
-                .clicked()
-                {
-                    action = Some(FeffAction::ViewStructure);
-                }
-                let can_run = !self.running && has_inp;
-                if crate::widgets::primary(ui, "Execute", crate::widgets::ROW_BTN, can_run)
-                    .on_hover_text("Run FEFF → feffNNNN.dat")
-                    .clicked()
-                {
-                    self.start_run(feff_inp, work_dir);
-                }
-                if self.running {
-                    ui.spinner();
-                    ui.label("running…");
-                    ui.ctx().request_repaint();
-                }
-            });
-        });
-
         ui.horizontal(|ui| {
             ui.heading("Feff");
             ui.add_space(8.0);
@@ -494,19 +657,91 @@ impl FeffTab {
         });
 
         ui.separator();
-        egui::ScrollArea::vertical()
-            .id_salt("feff_inp_editor")
-            .show(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::multiline(feff_inp)
-                        .code_editor()
-                        .desired_width(f32::INFINITY)
-                        .desired_rows(22),
-                )
-                .on_hover_text("feff.inp");
-            });
+        // The editor fills the tab (a long feff.inp grows it), so the run status
+        // and the action row are pinned in a footer under it.
+        let has_inp = !feff_inp.trim().is_empty();
+        let mut do_run = false;
+        crate::window::fill_with_footer(
+            ui,
+            "feff_tab",
+            self,
+            |s, ui| {
+                s.status_line(ui);
+                // Bottom action row (그림 1-2-5: Select Feff Version / View
+                // Structure / Execute), uniform width, with the run button as the
+                // amber primary action. The original labels it "Execute"; renamed
+                // to say what it does.
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if crate::widgets::action_enabled(
+                        ui,
+                        "View Structure",
+                        crate::widgets::ROW_BTN,
+                        has_inp,
+                    )
+                    .clicked()
+                    {
+                        action = Some(FeffAction::ViewStructure);
+                    }
+                    let can_run = !s.running && has_inp;
+                    if crate::widgets::primary(ui, "Run FEFF", crate::widgets::ROW_BTN, can_run)
+                        .on_hover_text("Run FEFF → feffNNNN.dat")
+                        .clicked()
+                    {
+                        do_run = true;
+                    }
+                    if s.running {
+                        ui.spinner();
+                        ui.label("running…");
+                        ui.ctx().request_repaint();
+                    }
+                });
+            },
+            |_, ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("feff_inp_editor")
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(feff_inp)
+                                .code_editor()
+                                .hint_text("Load a feff.inp, or build one on the Atoms tab.")
+                                .desired_width(f32::INFINITY)
+                                .desired_rows(22),
+                        )
+                        .on_hover_text("feff.inp");
+                    });
+            },
+        );
+        if do_run {
+            self.start_run(feff_inp, work_dir);
+        }
 
         action
+    }
+
+    /// The last run's outcome (or "No run yet.").
+    fn status_line(&self, ui: &mut egui::Ui) {
+        match &self.last {
+            Some(Ok(s)) => {
+                ui.colored_label(
+                    GREEN,
+                    format!(
+                        "Ran OK in {} — {} feffNNNN.dat",
+                        s.workdir.display(),
+                        s.dat_names.len()
+                    ),
+                );
+                if !s.dat_names.is_empty() {
+                    ui.label(s.dat_names.join(", "));
+                }
+            }
+            Some(Err(e)) => {
+                ui.colored_label(RED, format!("Run failed: {e}"));
+            }
+            None => {
+                ui.weak("No run yet.");
+            }
+        }
     }
 
     /// Full paths to the `feffNNNN.dat` files produced by the last successful
@@ -521,6 +756,51 @@ impl FeffTab {
                 .collect(),
             _ => Vec::new(),
         }
+    }
+
+    /// MCP `run_feff`: the backend selector, then Run FEFF — refused like the
+    /// disabled button while a run is in flight or the input is empty.
+    pub fn mcp_start(
+        &mut self,
+        backend: Option<&str>,
+        feff_inp: &str,
+        work_dir: Option<&Path>,
+    ) -> Result<(), String> {
+        if let Some(b) = backend {
+            self.backend = match b.to_ascii_lowercase().as_str() {
+                "feff10" => BackendSel::Feff10,
+                "feff8l" => BackendSel::Feff8l,
+                other => return Err(format!("unknown backend {other:?}; feff10 or feff8l")),
+            };
+        }
+        self.poll();
+        if self.running {
+            return Err("FEFF is already running.".to_owned());
+        }
+        if feff_inp.trim().is_empty() {
+            return Err("feff.inp is empty — build_feff_inp or Load one first.".to_owned());
+        }
+        self.start_run(feff_inp, work_dir);
+        Ok(())
+    }
+
+    /// The outcome of the run `mcp_start` began, once it has finished: the
+    /// status line's text. `None` while it is still running.
+    pub fn mcp_poll(&mut self) -> Option<Result<String, String>> {
+        self.poll();
+        if self.running {
+            return None;
+        }
+        Some(match &self.last {
+            Some(Ok(s)) => Ok(format!(
+                "Ran OK in {} — {} feffNNNN.dat: {}",
+                s.workdir.display(),
+                s.dat_names.len(),
+                s.dat_names.join(", ")
+            )),
+            Some(Err(e)) => Err(format!("Run failed: {e}")),
+            None => Err("No run yet.".to_owned()),
+        })
     }
 
     /// Drain a finished background run, if any.
@@ -543,12 +823,18 @@ impl FeffTab {
             self.last = Some(Err(format!("create {}: {e}", workdir.display())));
             return;
         }
-        let backend = self.backend.to_engine();
+        let runner = self.backend.runner();
         let text = feff_inp.to_owned();
         let (tx, rx) = channel();
         std::thread::spawn(move || {
-            let result = backend
-                .run(&text, &workdir)
+            let out = match runner {
+                Runner::Feff10 => feffit::feffrun::Backend::Feff10.run(&text, &workdir),
+                Runner::Feff8lBundled(dir) => {
+                    feffit::feffrun::Feff8l::with_bin_dir(dir).run(&text, &workdir)
+                }
+                Runner::Feff8lPath => feffit::feffrun::Backend::Feff8l.run(&text, &workdir),
+            };
+            let result = out
                 .map(|out| RunSummary {
                     workdir: out.workdir,
                     dat_names: out
@@ -681,6 +967,40 @@ impl PlotSitesWindow {
         if !self.open {
             return;
         }
+        self.sync_sources(feff_inp, path_files);
+
+        let mut open = self.open;
+        // Own panel layout: the 3D scene fills the window, so the controls go
+        // in a top panel and the ipot legend / path table in a pinned footer.
+        crate::window::detached_panels(
+            ctx,
+            "plot_sites",
+            "Plot Sites (3D cluster)",
+            &mut open,
+            [680.0, 620.0],
+            |ui| {
+                egui::Panel::top("plot_sites_controls").show(ui, |ui| self.controls(ui));
+                if self.dirty {
+                    self.build_scene(render_state);
+                    self.dirty = false;
+                }
+                crate::window::fill_with_footer(
+                    ui,
+                    "plot_sites",
+                    self,
+                    |s, ui| s.footer(ui),
+                    |s, ui| {
+                        s.scene.show(ui);
+                    },
+                );
+            },
+        );
+        self.open = open;
+    }
+
+    /// Re-parse the cluster / the path files when the shared `feff.inp` or the
+    /// last FEFF run's file list changed, marking the scene for a rebuild.
+    fn sync_sources(&mut self, feff_inp: &str, path_files: &[PathBuf]) {
         if self.source != feff_inp {
             self.parse_cluster(feff_inp);
             self.source = feff_inp.to_owned();
@@ -691,139 +1011,250 @@ impl PlotSitesWindow {
             self.paths_source = path_files.to_vec();
             self.dirty = true;
         }
+    }
 
-        let mut open = self.open;
-        crate::window::detached(
-            ctx,
-            "plot_sites",
-            "Plot Sites (3D cluster)",
-            &mut open,
-            [680.0, 620.0],
-            |ui| {
-                ui.horizontal(|ui| {
-                    if ui.button("Reset view").clicked() {
-                        self.scene.reset_camera();
-                    }
-                    rsplot::viewpoint_menu(ui, &mut self.scene);
-                    ui.separator();
-                    if let Some(e) = &self.error {
-                        ui.colored_label(RED, e);
-                    } else {
-                        ui.weak(format!("{} atoms", self.atoms.len()));
-                    }
-                });
+    /// MCP `plot_sites`: the control rows — Reset view / viewpoint, point size,
+    /// All shells / Shell #, View Path / Path # — range-checked like the
+    /// widgets, then the window's state as text. Syncs the sources first so the
+    /// reply describes the current `feff.inp` even before the window has drawn.
+    pub fn apply_mcp(
+        &mut self,
+        feff_inp: &str,
+        path_files: &[PathBuf],
+        a: &crate::mcp::PlotSitesArgs,
+    ) -> Result<String, String> {
+        self.open = true;
+        self.sync_sources(feff_inp, path_files);
+        if a.reset_view == Some(true) {
+            self.scene.reset_camera();
+        }
+        if let Some(v) = &a.viewpoint {
+            let face = match v.to_ascii_lowercase().as_str() {
+                "side" => rsplot::CameraFace::Side,
+                "front" => rsplot::CameraFace::Front,
+                "back" => rsplot::CameraFace::Back,
+                "top" => rsplot::CameraFace::Top,
+                "bottom" => rsplot::CameraFace::Bottom,
+                "right" => rsplot::CameraFace::Right,
+                "left" => rsplot::CameraFace::Left,
+                other => {
+                    return Err(format!(
+                        "unknown viewpoint {other:?}; one of side, front, back, top, bottom, right, left"
+                    ));
+                }
+            };
+            self.scene.set_viewpoint(face);
+        }
+        if let Some(p) = a.point_size {
+            if !(2.0..=30.0).contains(&p) {
+                return Err(format!("point_size {p} outside 2..=30"));
+            }
+            self.point_size = p;
+            self.dirty = true;
+        }
+        if let Some(all) = a.all_shells {
+            self.all_shells = all;
+            self.dirty = true;
+        }
+        if let Some(n) = a.shell_count {
+            let nsh = self.shells.len();
+            if nsh == 0 {
+                return Err("no shells: the feff.inp has no cluster".to_owned());
+            }
+            if !(1..=nsh).contains(&n) {
+                return Err(format!("shell_count {n} outside 1..={nsh}"));
+            }
+            self.shell_count = n;
+            self.dirty = true;
+        }
+        if a.view_path.is_some() || a.path_idx.is_some() {
+            if self.paths.is_empty() {
+                return Err("no path files: run FEFF (run_feff) to enable View Path".to_owned());
+            }
+            if let Some(on) = a.view_path {
+                self.view_path = on;
+                self.dirty = true;
+            }
+            if let Some(i) = a.path_idx {
+                let last = self.paths.len() - 1;
+                if i > last {
+                    return Err(format!("path_idx {i} outside 0..={last}"));
+                }
+                self.path_idx = i;
+                self.dirty = true;
+            }
+        }
+        Ok(self.state_text())
+    }
 
-                // Marker size + shell selection (그림 1-4-1: PointSize / Shell #).
-                ui.horizontal(|ui| {
-                    let name = ui.label("Point size");
+    /// The window as text: the cluster (or its parse error), the potential
+    /// legend, the shells and the current selection, the marker size, and the
+    /// View Path state with the selected path's geometry.
+    fn state_text(&self) -> String {
+        let mut s = match &self.error {
+            Some(e) => format!("cluster: error: {e}\n"),
+            None => format!("cluster: {} atoms\n", self.atoms.len()),
+        };
+        let legend: Vec<String> = self
+            .legend
+            .iter()
+            .map(|(ipot, tag, count)| format!("ipot {ipot} = {tag} ({count})"))
+            .collect();
+        s.push_str(&format!("potentials: {}\n", legend.join(", ")));
+        let radii: Vec<String> = self.shells.iter().map(|r| format!("{r:.3}")).collect();
+        s.push_str(&format!(
+            "shells (Å): [{}]; all shells = {}; shell # = {}\npoint size = {}\n",
+            radii.join(", "),
+            self.all_shells,
+            self.shell_count.clamp(1, self.shells.len().max(1)),
+            self.point_size
+        ));
+        if self.paths.is_empty() {
+            s.push_str("paths: none (run FEFF to enable View Path)");
+        } else {
+            s.push_str(&format!(
+                "paths: {}; view path = {}; path # = {}",
+                self.paths.len(),
+                self.view_path,
+                self.path_idx
+            ));
+            if let Some(p) = self.paths.get(self.path_idx) {
+                s.push_str(&format!(
+                    "\n  reff = {:.3} Å, nleg = {}, degen = {}, {}",
+                    p.reff,
+                    p.nleg,
+                    p.degen,
+                    path_label(p)
+                ));
+                for g in &p.geom {
+                    s.push_str(&format!(
+                        "\n  {:<6} ipot {} ({:.4}, {:.4}, {:.4})",
+                        g.label, g.ipot, g.x, g.y, g.z
+                    ));
+                }
+            }
+        }
+        s
+    }
+
+    /// The window's control rows: view reset / viewpoint, marker size, shell
+    /// selection, and the View Path overlay (그림 1-4-1 / 1-4-2).
+    fn controls(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if ui.button("Reset view").clicked() {
+                self.scene.reset_camera();
+            }
+            rsplot::viewpoint_menu(ui, &mut self.scene);
+            ui.separator();
+            if let Some(e) = &self.error {
+                ui.colored_label(RED, e);
+            } else {
+                ui.weak(format!("{} atoms", self.atoms.len()));
+            }
+        });
+
+        // Marker size + shell selection (그림 1-4-1: PointSize / Shell #).
+        ui.horizontal(|ui| {
+            let name = ui.label("Point size");
+            if ui
+                .add(
+                    egui::DragValue::new(&mut self.point_size)
+                        .range(2.0..=30.0)
+                        .speed(0.2),
+                )
+                .labelled_by(name.id)
+                .changed()
+            {
+                self.dirty = true;
+            }
+            ui.separator();
+            if ui.checkbox(&mut self.all_shells, "All shells").changed() {
+                self.dirty = true;
+            }
+            if !self.all_shells && !self.shells.is_empty() {
+                let name = ui.label("Shell #");
+                let nsh = self.shells.len();
+                if ui
+                    .add(egui::DragValue::new(&mut self.shell_count).range(1..=nsh))
+                    .labelled_by(name.id)
+                    .changed()
+                {
+                    self.dirty = true;
+                }
+                let i = self.shell_count.clamp(1, nsh) - 1;
+                ui.weak(format!("≤ {:.3} Å", self.shells[i]));
+            }
+        });
+
+        // View Path overlay (그림 1-4-2): pick a feffNNNN.dat path and
+        // trace it as a red dotted route through its atoms.
+        if self.paths.is_empty() {
+            ui.weak("Run FEFF (Feff tab) to enable View Path.");
+        } else {
+            ui.horizontal(|ui| {
+                if ui.checkbox(&mut self.view_path, "View Path").changed() {
+                    self.dirty = true;
+                }
+                if self.view_path {
+                    let name = ui.label("Path #");
+                    let last = self.paths.len() - 1;
                     if ui
-                        .add(
-                            egui::DragValue::new(&mut self.point_size)
-                                .range(2.0..=30.0)
-                                .speed(0.2),
-                        )
+                        .add(egui::DragValue::new(&mut self.path_idx).range(0..=last))
                         .labelled_by(name.id)
                         .changed()
                     {
                         self.dirty = true;
                     }
-                    ui.separator();
-                    if ui.checkbox(&mut self.all_shells, "All shells").changed() {
-                        self.dirty = true;
+                    if let Some(p) = self.paths.get(self.path_idx) {
+                        ui.weak(format!(
+                            "reff={:.3} Å · nleg={} · degen={} · {}",
+                            p.reff,
+                            p.nleg,
+                            p.degen,
+                            path_label(p)
+                        ));
                     }
-                    if !self.all_shells && !self.shells.is_empty() {
-                        let name = ui.label("Shell #");
-                        let nsh = self.shells.len();
-                        if ui
-                            .add(egui::DragValue::new(&mut self.shell_count).range(1..=nsh))
-                            .labelled_by(name.id)
-                            .changed()
-                        {
-                            self.dirty = true;
-                        }
-                        let i = self.shell_count.clamp(1, nsh) - 1;
-                        ui.weak(format!("≤ {:.3} Å", self.shells[i]));
-                    }
-                });
-
-                // View Path overlay (그림 1-4-2): pick a feffNNNN.dat path and
-                // trace it as a red dotted route through its atoms.
-                if self.paths.is_empty() {
-                    ui.weak("Run FEFF (Feff tab) to enable View Path.");
-                } else {
-                    ui.horizontal(|ui| {
-                        if ui.checkbox(&mut self.view_path, "View Path").changed() {
-                            self.dirty = true;
-                        }
-                        if self.view_path {
-                            let name = ui.label("Path #");
-                            let last = self.paths.len() - 1;
-                            if ui
-                                .add(egui::DragValue::new(&mut self.path_idx).range(0..=last))
-                                .labelled_by(name.id)
-                                .changed()
-                            {
-                                self.dirty = true;
-                            }
-                            if let Some(p) = self.paths.get(self.path_idx) {
-                                ui.weak(format!(
-                                    "reff={:.3} Å · nleg={} · degen={} · {}",
-                                    p.reff,
-                                    p.nleg,
-                                    p.degen,
-                                    path_label(p)
-                                ));
-                            }
-                        }
-                    });
                 }
+            });
+        }
+    }
 
-                if self.dirty {
-                    self.build_scene(render_state);
-                    self.dirty = false;
-                }
-
-                ui.separator();
-                self.scene.show(ui);
-                ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    for (ipot, tag, count) in &self.legend {
-                        ui.label(format!("ipot {ipot} = {tag} ({count})"));
-                        ui.add_space(8.0);
-                    }
-                });
-
-                // The selected path's geometry, as the original's paths.dat table.
-                if self.view_path
-                    && let Some(p) = self.paths.get(self.path_idx)
-                {
-                    egui::CollapsingHeader::new("Scattering path geometry (paths.dat)")
-                        .default_open(false)
+    /// Under the scene: the ipot legend and, with View Path on, the selected
+    /// path's geometry as the original's paths.dat table.
+    fn footer(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            for (ipot, tag, count) in &self.legend {
+                ui.label(format!("ipot {ipot} = {tag} ({count})"));
+                ui.add_space(8.0);
+            }
+        });
+        if self.view_path
+            && let Some(p) = self.paths.get(self.path_idx)
+        {
+            egui::CollapsingHeader::new("Scattering path geometry (paths.dat)")
+                .default_open(false)
+                .show(ui, |ui| {
+                    egui::Grid::new("path_geom")
+                        .num_columns(5)
+                        .striped(true)
                         .show(ui, |ui| {
-                            egui::Grid::new("path_geom")
-                                .num_columns(5)
-                                .striped(true)
-                                .show(ui, |ui| {
-                                    ui.strong("atom");
-                                    ui.strong("ipot");
-                                    ui.strong("x");
-                                    ui.strong("y");
-                                    ui.strong("z");
-                                    ui.end_row();
-                                    for g in &p.geom {
-                                        ui.label(&g.label);
-                                        ui.monospace(format!("{}", g.ipot));
-                                        ui.monospace(format!("{:.4}", g.x));
-                                        ui.monospace(format!("{:.4}", g.y));
-                                        ui.monospace(format!("{:.4}", g.z));
-                                        ui.end_row();
-                                    }
-                                });
+                            ui.strong("atom");
+                            ui.strong("ipot");
+                            ui.strong("x");
+                            ui.strong("y");
+                            ui.strong("z");
+                            ui.end_row();
+                            for g in &p.geom {
+                                ui.label(&g.label);
+                                ui.monospace(format!("{}", g.ipot));
+                                ui.monospace(format!("{:.4}", g.x));
+                                ui.monospace(format!("{:.4}", g.y));
+                                ui.monospace(format!("{:.4}", g.z));
+                                ui.end_row();
+                            }
                         });
-                }
-            },
-        );
-        self.open = open;
+                });
+        }
     }
 
     /// Parse `feff_inp` into the cached cluster (`atoms`, `absorber`, `shells`,
@@ -960,11 +1391,19 @@ impl PlotSitesWindow {
             );
         }
         if !ax.is_empty() {
-            // The absorber, larger and as a diamond, to mark the cluster centre.
+            // The absorber, larger and as a diamond, to mark the cluster centre —
+            // in its own colour: on the ipot colormap it sat at Viridis 0, the
+            // dark purple that vanishes against the black scene background.
+            let absorber_color = Colormap::from_colors(
+                &[[0xff, 0xff, 0xff, 0xff], [0xff, 0xff, 0xff, 0xff]],
+                0.0,
+                1.0,
+            )
+            .unwrap_or_else(cmap);
             self.scene.add_item(
                 Scatter3D::new()
                     .with_data(&ax, &ay, &az, &av)
-                    .with_colormap(cmap())
+                    .with_colormap(absorber_color)
                     .with_marker(PointMarker::Diamond)
                     .with_size(self.point_size * 1.8),
             );
@@ -1096,5 +1535,14 @@ mod tests {
         };
         f.geom = vec![leg("Cu"), leg("O"), leg("Cu")];
         assert_eq!(path_label(&f), "Cu – O – Cu");
+    }
+
+    #[test]
+    fn bundled_feff8l_bindir_resolves_vendored_assets() {
+        // A dev checkout (via CARGO_MANIFEST_DIR), or CI with FEFF8L_DIR set,
+        // must resolve to a directory that actually holds feff8l_pot.
+        let dir = bundled_feff8l_bindir().expect("feff8l bin dir should resolve");
+        let probe = format!("feff8l_pot{}", std::env::consts::EXE_SUFFIX);
+        assert!(dir.join(&probe).is_file(), "resolved {dir:?} lacks {probe}");
     }
 }

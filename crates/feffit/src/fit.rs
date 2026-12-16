@@ -139,6 +139,8 @@ pub enum FitError {
     PathSymbolName(String),
     /// The residual turned NaN or infinite, which stops lmfit's fit too.
     NonFinite,
+    /// Varied parameters that no path expression references.
+    Unused(Vec<String>),
 }
 
 impl std::fmt::Display for FitError {
@@ -153,6 +155,12 @@ impl std::fmt::Display for FitError {
             FitError::NonFinite => {
                 f.write_str("the model turned NaN or infinite at some parameter values")
             }
+            FitError::Unused(names) => write!(
+                f,
+                "varied parameter(s) not used by any path: {} — fix or remove them \
+                 (an unused variable makes every uncertainty undefined)",
+                names.join(", ")
+            ),
         }
     }
 }
@@ -186,6 +194,41 @@ struct CompiledPathSpec {
     sigma2: CompiledSpec,
     third: CompiledSpec,
     fourth: CompiledSpec,
+}
+
+/// The varied parameters that no compiled path expression reaches, directly or
+/// transitively through constraint-expression parameters. Path-local symbols
+/// (`reff`, …) collected along the way are not parameters and drop out in the
+/// final filter.
+fn unused_vars(params: &Parameters, compiled: &[Vec<CompiledPathSpec>]) -> Vec<String> {
+    let mut pending: Vec<String> = Vec::new();
+    for cspecs in compiled {
+        for c in cspecs {
+            for s in [
+                &c.degen, &c.s02, &c.e0, &c.ei, &c.deltar, &c.sigma2, &c.third, &c.fourth,
+            ] {
+                if let CompiledSpec::Expr(e) = s {
+                    e.vars(&mut pending);
+                }
+            }
+        }
+    }
+    let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
+    while let Some(name) = pending.pop() {
+        if !used.insert(name.clone()) {
+            continue;
+        }
+        if let Some(src) = params.get(&name).and_then(|p| p.expr.as_deref())
+            && let Ok(e) = parse(src)
+        {
+            e.vars(&mut pending);
+        }
+    }
+    params
+        .var_names()
+        .into_iter()
+        .filter(|n| !used.contains(n))
+        .collect()
 }
 
 fn compile(spec: &Spec) -> Result<CompiledSpec, FitError> {
@@ -512,7 +555,7 @@ fn fit_with(
 ) -> Result<FeffitResult, FitError> {
     // prepare datasets and pre-parse the path-parameter expressions
     let mut compiled: Vec<Vec<CompiledPathSpec>> = Vec::with_capacity(datasets.len());
-    for fds in datasets.iter_mut() {
+    for (di, fds) in datasets.iter_mut().enumerate() {
         if fds.dataset.paths.len() != fds.specs.len() {
             return Err(FitError::Shape(format!(
                 "dataset has {} paths but {} specs",
@@ -521,12 +564,37 @@ fn fit_with(
             )));
         }
         fds.dataset.prepare_fit(fds.epsilon_k);
+        // Data ending below `kmin` leave nothing to fit in any space: the
+        // k residual is empty (lmdif then rejects the problem) and the R/q
+        // transforms of an all-zero window give NaN statistics.
+        if fds.dataset.fit_k_range().is_empty() {
+            let t = &fds.dataset.transform;
+            let data_kmax = fds
+                .dataset
+                .data_k
+                .iter()
+                .copied()
+                .fold(f64::NEG_INFINITY, f64::max);
+            return Err(FitError::Shape(format!(
+                "dataset {di}: no data in the fit k-range {:.2}–{:.2} Å⁻¹ (the data end at k = {data_kmax:.2})",
+                t.kmin, t.kmax
+            )));
+        }
         let cspecs = fds
             .specs
             .iter()
             .map(CompiledPathSpec::from)
             .collect::<Result<Vec<_>, _>>()?;
         compiled.push(cspecs);
+    }
+
+    // Reject varied parameters no path references before touching the fit
+    // vector (UWXAFS feffit does the same for unused `guess`es): each one adds
+    // a zero Jacobian column, so the covariance turns singular and every
+    // uncertainty — not just its own — comes back NaN with no diagnostic.
+    let orphans = unused_vars(params, &compiled);
+    if !orphans.is_empty() {
+        return Err(FitError::Unused(orphans));
     }
 
     // refine_bkg: each background-refining dataset contributes `nspline` free
@@ -594,6 +662,13 @@ fn fit_with(
 
     // ---- statistics (larch feffit(): rescaled to n_idp) ----
     let ndata = result.fvec.len();
+    // MINPACK refuses `m < n` (`info = 0`) and leaves `x` at the start point;
+    // scipy's leastsq raises for it, so do not dress that up as a result.
+    if ndata < nvarys {
+        return Err(FitError::Shape(format!(
+            "the fit has {ndata} residual points for {nvarys} variables; widen the k-range or fix some variables"
+        )));
+    }
     let nfree = ndata.saturating_sub(nvarys);
     let chisqr = result.fnorm * result.fnorm; // sum(residual^2)
     let n_idp: f64 = datasets.iter().map(|d| d.dataset.n_idp()).sum();
@@ -835,6 +910,46 @@ mod path_def_tests {
             matches!(&err, FitError::PathSymbolName(n) if n == "reff"),
             "{err}"
         );
+    }
+}
+
+#[cfg(test)]
+mod unused_vars_tests {
+    use super::*;
+
+    /// Variables reached only transitively (through an expr parameter) count
+    /// as used; varied parameters nothing references are reported in
+    /// insertion order; path-local symbols are ignored.
+    #[test]
+    fn transitive_use_and_orphans() {
+        let mut params = Parameters::new();
+        params.add_var("amp", 0.9);
+        params.add_var("del_e0", 0.0); // orphan
+        params.add_var("alpha", 0.0); // orphan
+        params.add_var("e1", 0.0);
+        params.add_var("scale", 1.0); // used via n1
+        params.add_expr("n1", "2*scale");
+        let spec = PathSpec {
+            s02: Spec::Expr("amp*n1".into()),
+            e0: Spec::Expr("e1".into()),
+            deltar: Spec::Expr("0.01*reff".into()),
+            ..PathSpec::defaults(12.0)
+        };
+        let compiled = vec![vec![CompiledPathSpec::from(&spec).unwrap()]];
+        assert_eq!(unused_vars(&params, &compiled), ["del_e0", "alpha"]);
+    }
+
+    /// No orphans when every varied parameter is referenced.
+    #[test]
+    fn all_used_is_empty() {
+        let mut params = Parameters::new();
+        params.add_var("e1", 0.0);
+        let spec = PathSpec {
+            e0: Spec::Expr("e1".into()),
+            ..PathSpec::defaults(12.0)
+        };
+        let compiled = vec![vec![CompiledPathSpec::from(&spec).unwrap()]];
+        assert!(unused_vars(&params, &compiled).is_empty());
     }
 }
 

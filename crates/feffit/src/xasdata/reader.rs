@@ -168,17 +168,27 @@ impl ColumnFile {
             .position(|l| l.eq_ignore_ascii_case(name))
     }
 
+    /// Index of the first column whose label names one of `keys`, comparing
+    /// against the label's match forms — the label itself, the text inside its
+    /// parentheses, and the text before them (see the module notes on
+    /// `Ch2 (IT)` vs `itrans`). `keys` must be lowercase.
+    ///
+    /// This is the same lookup [`Self::guess_roles`] runs, exposed so a caller
+    /// asking for a channel the fixed [`RoleGuess`] roles don't cover — a
+    /// fourth monitor, a multi-element detector's per-element column — resolves
+    /// it under one matching rule rather than a second, divergent one.
+    pub fn role_index(&self, keys: &[&str]) -> Option<usize> {
+        self.labels
+            .iter()
+            .position(|l| match_forms(l).iter().any(|f| keys.contains(&f.as_str())))
+    }
+
     /// Best-guess role → column index assignments from the labels, for seeding
     /// the GUI's column chooser. Looks for energy, I0, transmission (It),
     /// fluorescence, reference, and a precomputed mu column. Absent roles are
     /// left as `None`.
     pub fn guess_roles(&self) -> RoleGuess {
-        let find = |keys: &[&str]| -> Option<usize> {
-            self.labels.iter().position(|l| {
-                let l = l.to_ascii_lowercase();
-                keys.iter().any(|k| l == *k)
-            })
-        };
+        let find = |keys: &[&str]| self.role_index(keys);
         let find_contains = |keys: &[&str]| -> Option<usize> {
             self.labels.iter().position(|l| {
                 let l = l.to_ascii_lowercase();
@@ -192,7 +202,7 @@ impl ColumnFile {
                 .or_else(|| find_contains(&["itrans", "trans"])),
             iflu: find(&["if", "iflu", "ifluor"])
                 .or_else(|| find_contains(&["fluor", "fluo", "iff"])),
-            iref: find(&["iref", "i2", "iref2"]).or_else(|| find_contains(&["iref"])),
+            iref: find(&["iref", "ir", "i2", "iref2"]).or_else(|| find_contains(&["iref"])),
             mu: find(&["mu", "xmu", "mutrans", "norm"])
                 .or_else(|| find_contains(&["mutrans", "xmu"])),
         }
@@ -228,6 +238,30 @@ pub struct RoleGuess {
     pub mu: Option<usize>,
 }
 
+/// The lowercased forms of a column label that role matching may key on: the
+/// label itself, the text inside its parentheses, and the text before them.
+///
+/// Beamlines name a channel by position and put the role in parentheses —
+/// `Ch2 (IT)` — while XDI names it outright — `itrans`. Reducing every label to
+/// this small set of forms lets one exact-match key list serve both, instead of
+/// a per-beamline branch or a substring test loose enough to match by accident.
+/// `Energy(eV)` is why the *before* form is kept as well as the *inside* one:
+/// there the parenthesised text is the unit, not the role.
+fn match_forms(label: &str) -> Vec<String> {
+    let full = label.trim().to_ascii_lowercase();
+    let mut forms = vec![full.clone()];
+    if let Some((before, rest)) = full.split_once('(')
+        && let Some((inside, _)) = rest.split_once(')')
+    {
+        for part in [inside.trim(), before.trim()] {
+            if !part.is_empty() {
+                forms.push(part.to_string());
+            }
+        }
+    }
+    forms
+}
+
 /// Split a line into floats. Returns `None` if the line is empty, begins with a
 /// comment character, or any token fails to parse — i.e. it is *not* a data row.
 fn parse_floats(line: &str) -> Option<Vec<f64>> {
@@ -248,6 +282,14 @@ fn parse_floats(line: &str) -> Option<Vec<f64>> {
         out.push(tok.parse::<f64>().ok()?);
     }
     if out.is_empty() { None } else { Some(out) }
+}
+
+/// Whether `line` reads as a numeric data row under the same tokenization the
+/// reader uses for the data block (whitespace/comma split, every token a
+/// float, comment lines excluded). Public so a host listing candidate scan
+/// files can apply the reader's own notion of a data row without restating it.
+pub fn is_data_row(line: &str) -> bool {
+    parse_floats(line).is_some()
 }
 
 /// Strip a single leading comment character (and following space) from a header
@@ -283,9 +325,24 @@ fn guess_labels(header: &[String], ncols: usize) -> Vec<String> {
         return tagged.into_iter().map(|t| t.unwrap()).collect();
     }
 
-    // 2. Last non-empty header line, split on whitespace, if it has ncols tokens.
+    // 2. Last non-empty header line, split into `ncols` labels. The delimiter is
+    //    whichever of tab / comma / whitespace first yields exactly `ncols`
+    //    tokens. Whitespace cannot be tried first: a beamline label line is
+    //    tab-separated and its labels contain spaces of their own (`Ch1 (I0)`),
+    //    so splitting on whitespace shreds them into the wrong count and the
+    //    whole line is discarded for the `col1..colN` fallback.
     if let Some(last) = header.iter().rev().find(|l| !strip_comment(l).is_empty()) {
-        let toks: Vec<&str> = strip_comment(last).split_whitespace().collect();
+        let body = strip_comment(last);
+        for delim in ['\t', ','] {
+            if !body.contains(delim) {
+                continue;
+            }
+            let toks: Vec<&str> = body.split(delim).map(str::trim).collect();
+            if toks.len() == ncols {
+                return toks.into_iter().map(|s| s.to_string()).collect();
+            }
+        }
+        let toks: Vec<&str> = body.split_whitespace().collect();
         if toks.len() == ncols {
             return toks.into_iter().map(|s| s.to_string()).collect();
         }
@@ -366,6 +423,85 @@ mod tests {
         let roles = cf.guess_roles();
         assert_eq!(roles.energy, Some(0));
         assert_eq!(roles.i0, Some(1));
+    }
+
+    #[test]
+    fn tab_delimited_labels_keep_their_internal_spaces() {
+        // A PLS-II beamline scan: the label line is tab-separated and every
+        // channel label carries a space, so a whitespace split yields 9 tokens
+        // for 6 columns and the line would be discarded.
+        let text = "PLS-II 7D XAFS\nScan start: 2024-01-01\n\
+                    Energy(eV)\tCh1 (I0)\tCh2 (IT)\tCh3 (IF)\tCh4 (IR)\tCh5 (IM)\n\
+                    8900.0\t100000\t50000\t1200\t48000\t900\n\
+                    8901.0\t100100\t50100\t1210\t48100\t910\n";
+        let cf = ColumnFile::from_text(text).unwrap();
+        assert_eq!(cf.ncols(), 6);
+        assert_eq!(
+            cf.labels,
+            vec![
+                "Energy(eV)",
+                "Ch1 (I0)",
+                "Ch2 (IT)",
+                "Ch3 (IF)",
+                "Ch4 (IR)",
+                "Ch5 (IM)"
+            ]
+        );
+    }
+
+    #[test]
+    fn roles_come_from_parenthesised_channel_names() {
+        let text = "Energy(eV)\tCh1 (I0)\tCh2 (IT)\tCh3 (IF)\tCh4 (IR)\tCh5 (IM)\n\
+                    8900.0\t100000\t50000\t1200\t48000\t900\n\
+                    8901.0\t100100\t50100\t1210\t48100\t910\n";
+        let roles = ColumnFile::from_text(text).unwrap().guess_roles();
+        assert_eq!(roles.energy, Some(0));
+        assert_eq!(roles.i0, Some(1));
+        assert_eq!(roles.it, Some(2));
+        assert_eq!(roles.iflu, Some(3));
+        assert_eq!(roles.iref, Some(4));
+    }
+
+    #[test]
+    fn lowercase_channel_names_and_a_read_energy_label_resolve() {
+        // The other spelling the same beamline emits: `Read-Energy(eV)` (no
+        // exact `energy` form — the contains-fallback catches it) and mixed-case
+        // channel names.
+        let text = "Read-Energy(eV)\tCh1 (I0)\tCh2 (It)\tCh3 (If)\tCh4 (Ir)\n\
+                    8900.0\t100000\t50000\t1200\t48000\n\
+                    8901.0\t100100\t50100\t1210\t48100\n";
+        let roles = ColumnFile::from_text(text).unwrap().guess_roles();
+        assert_eq!(roles.energy, Some(0));
+        assert_eq!(roles.i0, Some(1));
+        assert_eq!(roles.it, Some(2));
+        assert_eq!(roles.iflu, Some(3));
+        assert_eq!(roles.iref, Some(4));
+    }
+
+    #[test]
+    fn match_forms_keeps_unit_suffixed_labels_and_drops_nothing_else() {
+        // `Energy(eV)` must resolve through the *before* form: its parenthesised
+        // text is a unit. `Ch2 (IT)` resolves through the *inside* form.
+        assert_eq!(match_forms("Energy(eV)"), ["energy(ev)", "ev", "energy"]);
+        assert_eq!(match_forms("Ch2 (IT)"), ["ch2 (it)", "it", "ch2"]);
+        assert_eq!(match_forms("itrans"), ["itrans"]);
+    }
+
+    #[test]
+    fn comma_delimited_labels_keep_their_internal_spaces() {
+        let text = "# energy (eV), i0 counts, it counts\n1.0,2.0,3.0\n4.0,5.0,6.0\n";
+        let cf = ColumnFile::from_text(text).unwrap();
+        assert_eq!(cf.labels, vec!["energy (eV)", "i0 counts", "it counts"]);
+    }
+
+    #[test]
+    fn single_column_header_line_is_not_swallowed_whole() {
+        // One column and a tab-free header line: the tab branch must not claim
+        // it (split yields 1 token == ncols), or "scan 1" becomes the label.
+        let text = "; scan 1\n1.0\n2.0\n";
+        let cf = ColumnFile::from_text(text).unwrap();
+        assert_eq!(cf.ncols(), 1);
+        assert_eq!(cf.labels, vec!["col1"]);
     }
 
     #[test]

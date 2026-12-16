@@ -4,19 +4,22 @@
 
 use eframe::egui;
 use feffit::xasdata::{ColumnFile, Folders, ReduceError, Session, XasGroup};
+use rsplot::widget::form;
 
 use crate::analysis_ui::{LcfWindow, PcaWindow};
 use crate::atoms_ui::{AtomsAction, AtomsTab, FeffAction, FeffTab, PlotSitesWindow};
-use crate::batch_load::{BatchLoadAction, BatchLoadWindow};
 use crate::calc_ui::{IonChamberWindow, KeConvertWindow, PeriodicTableWindow, PowderWindow};
 use crate::clean_ui::{CleanAction, CleanUndo, EditXmuState};
 use crate::feffit_batch::{BatchAction, FeffitBatch};
-use crate::feffit_ui::{FeffitAction, FeffitPlot, FeffitUi};
+use crate::feffit_ui::{FeffitAction, FeffitPlot, FeffitUi, FitMode};
 use crate::group_remap::GroupRemap;
-use crate::import::{ImportAction, ImportState};
+use crate::import::ImportState;
+use crate::insitu_ui::{InsituAction, InsituWindow};
 use crate::mback_ui::MbackWindow;
+use crate::mcp;
+use crate::open_data::OpenDataBrowser;
 use crate::plot_data::PlotDataWindow;
-use crate::reduce_ui::{ControlsChange, GraphType, LoadingType, ReductionUi, TheoryStd};
+use crate::reduce_ui::{ControlsChange, GraphType, ReductionUi, RefitKey, TheoryStd};
 use crate::timeres_ui::TimeResolvedWindow;
 use crate::wavelet::{WaveletAction, WaveletWindow, morlet_cwt};
 use crate::xanes_ui::XanesWindow;
@@ -39,22 +42,19 @@ enum Tab {
     Atoms,
     /// Edit feff.inp / run FEFF (P9) — only when FEFF paths must be (re)generated.
     Feff,
-    /// Program/version information (mirrors XAFSView's About tab).
-    About,
 }
 
 impl Tab {
     /// All tabs in strip order — the EXAFS analysis flow, left to right:
     /// set up folders → reduce data → fit; the structure-building tabs
     /// (Atoms/Feff), used only when FEFF paths must be regenerated, follow the fit.
-    const ALL: [Tab; 7] = [
+    const ALL: [Tab; 6] = [
         Tab::Folders,
         Tab::Autobk,
         Tab::Feffit,
         Tab::FeffitTxt,
         Tab::Atoms,
         Tab::Feff,
-        Tab::About,
     ];
 
     /// The label shown on the tab button.
@@ -62,17 +62,42 @@ impl Tab {
         match self {
             Tab::Autobk => "Autobk",
             Tab::Feffit => "Feffit",
-            Tab::FeffitTxt => "Feffit_txt",
+            Tab::FeffitTxt => "Fit report",
             Tab::Atoms => "Atoms",
             Tab::Feff => "Feff",
             Tab::Folders => "Folders",
-            Tab::About => "About",
         }
     }
 }
 
 /// The eframe application: the data [`Session`], the active tab, and the shared
 /// plot (one `rsplot::Plot1D` reused across the plot-bearing tabs).
+/// The pop-up an MCP `screenshot` targets: its detached-window id and MCP name.
+struct ShotWindow {
+    id: &'static str,
+    name: String,
+}
+
+/// An MCP `screenshot` awaiting its [`egui::ViewportCommand::Screenshot`]: the viewport
+/// asked for and, for a pop-up, the window, so one closed before the capture
+/// fails the call instead of parking it.
+struct PendingShot {
+    viewport: egui::ViewportId,
+    window: Option<ShotWindow>,
+    reply: mcp::PngReply,
+    /// When the capture was requested; see [`SHOT_TIMEOUT`].
+    since: std::time::Instant,
+}
+
+/// A captured viewport.
+type Shot = (egui::ViewportId, std::sync::Arc<egui::ColorImage>);
+
+/// The longest an MCP `screenshot` stays parked. The capture normally lands
+/// within a few frames; a painter that cannot read its surface back (an
+/// unsupported surface format logs an error and sends no event) would
+/// otherwise hang the call, and with it the client's session.
+const SHOT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 pub struct XafsViewApp {
     session: Session,
     tab: Tab,
@@ -117,12 +142,25 @@ pub struct XafsViewApp {
     /// opened from the Feffit tab's "Batch…" button): runs the tab's config
     /// against several checked groups, tabulates and saves the results.
     feffit_batch: FeffitBatch,
-    /// The "Make μ(E) from files" staging picker (Plot Data-style two-pane add).
-    batch_load: BatchLoadWindow,
+    /// The detached "Open data" loader: the in-app raw-scan browser + two-pane
+    /// staging that replaces both the OS file dialog and the old batch picker.
+    /// Only the browse/staging state lives here; the app hosts the reading-format
+    /// chooser ([`import`](Self::import)) and the Autobk Start build around it.
+    open_data: OpenDataBrowser,
     /// Whether the detached "Data" window (the loaded-group manager: the list,
     /// "Add data files…", and "Clear all") is shown. The Autobk sidebar keeps
     /// only a compact current-group combo; the full list lives here.
     data_window_open: bool,
+    /// Scroll the Data window's list to the current group's row: set whenever
+    /// the window is opened, cleared once that row has been brought into view
+    /// (a 66-scan list opened on scan 40 otherwise showed scans 1–12).
+    data_window_reveal: bool,
+    /// Last plain-clicked Run-checkbox row in the Data window: the anchor a
+    /// shift-click extends from ([`widgets::select_index_list`]'s convention).
+    /// Cleared when rows are removed, which would shift the indices under it.
+    ///
+    /// [`widgets::select_index_list`]: crate::widgets::select_index_list
+    data_check_anchor: Option<usize>,
     /// Whether the detached "Feffit — Batch" window is shown. The Feffit tab
     /// keeps only a "Batch…" button (left controls); the batch panel itself —
     /// an occasional bulk op — opens on demand so the central plot keeps the
@@ -132,9 +170,9 @@ pub struct XafsViewApp {
     edit_xmu: EditXmuState,
     /// The Morlet wavelet-transform window (|W(k,R)| heatmap of χ(k)).
     wavelet: WaveletWindow,
-    /// The Plot Data panel: its controls sit in a strip below the graph on each
-    /// tab and overlay loaded files onto the single shared tab graph (it owns no
-    /// plot).
+    /// The Plot Data window: a detached OS window with its own graph and a
+    /// right-hand control column, overlaying processed files loaded from disk
+    /// (opened from the top bar or Feffit's "Send to Plot Data").
     plot_data: PlotDataWindow,
     /// The linear-combination-fitting window (its own plot).
     lcf: LcfWindow,
@@ -154,6 +192,8 @@ pub struct XafsViewApp {
     ke_convert: KeConvertWindow,
     /// The Extract-XAS-measured-time window (time-resolved series timing).
     time_resolved: TimeResolvedWindow,
+    /// The In-situ map window (scan-series image, the BL10C IMAGE view).
+    insitu: InsituWindow,
     /// The Atoms tab state (crystal cell → feff.inp).
     atoms_tab: AtomsTab,
     /// The Feff tab state (edit feff.inp / run FEFF).
@@ -167,14 +207,56 @@ pub struct XafsViewApp {
     sub_base_draft: Option<String>,
     /// Pre-edit group snapshots for undoing cleanup edits.
     clean_undo: CleanUndo,
+    /// The `(current group, parameters)` the last committed-edit refit ran
+    /// with, so a commit that changed nothing (field entered and left) skips
+    /// the recompute. `None` until the first such refit.
+    last_refit_key: Option<(Option<usize>, RefitKey)>,
     /// The tab shown on the previous frame, to detect tab switches for replot.
     last_tab: Tab,
-    /// Status line shown at the bottom of the window.
-    status: String,
+    /// Whether the About window (Help menu) is open.
+    about_open: bool,
+    /// The status strip's line plus the cumulative session message log — every
+    /// user-visible outcome funnels through it (see [`crate::status_log`]).
+    status: crate::status_log::StatusLog,
+    /// The single background-job slot for the batch operations (Multiple
+    /// AUTOBK, batch μ(E), Feffit runs) — see [`crate::jobs`].
+    jobs: crate::jobs::JobRunner<Self>,
+    /// Where each group of the list the running job started from is now (see
+    /// [`job_group`](Self::job_group)).
+    job_groups: Vec<Option<usize>>,
     /// Working value for the Settings "Font size" slider (the egui zoom factor).
     /// The slider edits this freely; the live zoom is applied only when the drag
     /// ends, so the UI doesn't reflow under the cursor on every drag tick.
     ui_scale: f32,
+    /// Mirror of the active visuals' dark/light choice, kept by the Settings
+    /// toggle so [`Prefs::capture`] can persist it (eframe's `save` has no
+    /// `Context` to read the live visuals from).
+    dark_mode: bool,
+    /// The embedded MCP server when enabled (`--mcp` or the Settings toggle):
+    /// the listener handle plus the channel its tool requests arrive on.
+    /// Dropping it (toggle off) stops the server. See [`crate::mcp`].
+    mcp: Option<(mcp::McpServer, std::sync::mpsc::Receiver<mcp::McpRequest>)>,
+    /// Port the Settings toggle (re)starts the MCP server on: the `--mcp` port
+    /// when one was given, else [`mcp::DEFAULT_PORT`].
+    mcp_port: u16,
+    /// An MCP reply parked while the request's background job runs (`run_fit`,
+    /// batch `load_data` — the single job slot holds at most one); answered by
+    /// the job's finisher ([`finish_feffit`](Self::finish_feffit) /
+    /// [`finish_build_xmu`](Self::finish_build_xmu)) or the job-failure path.
+    mcp_job_reply: Option<mcp::TextReply>,
+    /// A parked MCP `run_feff` reply: the Feff tab's run finishes on its own
+    /// thread and is drained each frame while this is set.
+    mcp_feff_reply: Option<mcp::TextReply>,
+    /// MCP `screenshot` replies awaiting their capture.
+    mcp_shot_replies: Vec<PendingShot>,
+    /// The captures' way back from the painter's screenshot callbacks.
+    mcp_shot_tx: std::sync::mpsc::Sender<Shot>,
+    mcp_shot_rx: std::sync::mpsc::Receiver<Shot>,
+    /// Armed by the In-situ window's "Re-reduce & build" when its reduction
+    /// job starts; [`finish_reduction`](Self::finish_reduction) consumes it to
+    /// rebuild the map from the freshly reduced groups (cleared if the job
+    /// dies, so a later unrelated reduction doesn't rebuild unasked).
+    insitu_rebuild_after_reduce: bool,
 }
 
 /// Default overall UI zoom (scales text *and* spacing together). Set >1.0 so
@@ -223,17 +305,120 @@ impl TabRunFits {
     }
 }
 
+/// What survives a restart, through eframe's storage (written on exit and on
+/// its periodic autosave): the Settings-menu choices and the working folders.
+/// The MCP toggle is deliberately left out — silently re-opening a localhost
+/// server on launch would be surprising, so `--mcp` / the Settings checkbox
+/// opt in per run. Window geometry persists separately via eframe itself.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Prefs {
+    ui_scale: f32,
+    dark: bool,
+    sub_base: Option<std::path::PathBuf>,
+    data_dir: Option<std::path::PathBuf>,
+    autobk_dir: Option<std::path::PathBuf>,
+    feffit_dir: Option<std::path::PathBuf>,
+    atoms_dir: Option<std::path::PathBuf>,
+    results_dir: Option<std::path::PathBuf>,
+}
+
+/// eframe storage key for [`Prefs`].
+const PREFS_KEY: &str = "prefs";
+
+impl Prefs {
+    fn capture(app: &XafsViewApp) -> Self {
+        let f = &app.session.folders;
+        Self {
+            ui_scale: app.ui_scale,
+            dark: app.dark_mode,
+            sub_base: f.sub_base.clone(),
+            data_dir: f.data_dir.clone(),
+            autobk_dir: f.autobk_dir.clone(),
+            feffit_dir: f.feffit_dir.clone(),
+            atoms_dir: f.atoms_dir.clone(),
+            results_dir: f.results_dir.clone(),
+        }
+    }
+
+    fn apply_folders(&self, f: &mut Folders) {
+        f.sub_base = self.sub_base.clone();
+        f.data_dir = self.data_dir.clone();
+        f.autobk_dir = self.autobk_dir.clone();
+        f.feffit_dir = self.feffit_dir.clone();
+        f.atoms_dir = self.atoms_dir.clone();
+        f.results_dir = self.results_dir.clone();
+    }
+}
+
+/// Widen egui's stock spacing to desktop-form density (the Qt layout metrics
+/// the original XAFSView forms were designed around): egui's defaults are
+/// tuned for compact dev tooling — 18 px interact rows, 1 px button padding,
+/// 3 px between rows — which reads cramped next to a QFormLayout. Values are
+/// pre-zoom; [`DEFAULT_UI_SCALE`] scales them with the text. Applied to every
+/// theme so the light/dark toggle keeps the same metrics.
+fn apply_form_density(ctx: &egui::Context) {
+    ctx.all_styles_mut(|style| {
+        let s = &mut style.spacing;
+        s.item_spacing = egui::vec2(8.0, 6.0);
+        s.button_padding = egui::vec2(10.0, 4.0);
+        s.interact_size.y = 24.0;
+        s.icon_width = 16.0;
+        s.icon_spacing = 6.0;
+        s.window_margin = egui::Margin::same(8);
+        s.menu_margin = egui::Margin::same(8);
+        // Combo popups (group / spectrum / target pickers) list every loaded
+        // scan; egui's default caps the popup at 200 px, about seven rows, so a
+        // 66-scan series was mostly behind a scrollbar.
+        s.combo_height = 480.0;
+        // Qt draws a solid scroll bar whenever a view overflows; egui's
+        // floating bar is invisible until hovered, so a height-capped list
+        // (the plot legend, a results table, Plot Data's group list) read as
+        // complete when it was cut.
+        s.scroll = egui::style::ScrollStyle::solid();
+    });
+}
+
+/// Refusal message when a batch trigger fires while the single job slot is
+/// taken ([`crate::jobs::JobRunner::start`] returned `false`).
+const JOB_BUSY: &str = "A background job is already running — wait for it to finish.";
+
+/// Colour of the auto-deglitch candidate markers on the main plot (orange, so
+/// they read as "flagged" rather than as data).
+const GLITCH_MARKER: egui::Color32 = egui::Color32::from_rgb(0xff, 0x8c, 0x00);
+
+/// One Feffit-job target's outcome, from worker to apply: the group's index and
+/// label, with `Ok((run summary, the fitted config clone))` or `Err(message)`.
+type FeffitJobFit = (usize, String, Result<(String, FeffitUi), String>);
+
+/// One AUTOBK-job target's outcome: the group's index when the job started,
+/// the group as the reduction left it, and the reduction's result.
+type Reduced = (usize, XasGroup, Result<(), ReduceError>);
+
 impl XafsViewApp {
     /// Build the app. Requires the wgpu render state (see [`main`](crate::main)).
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    /// `mcp_port` starts the embedded MCP server (`--mcp [port]`).
+    pub fn new(cc: &eframe::CreationContext<'_>, mcp_port: Option<u16>) -> Self {
         // Install the glyph-fallback font before anything draws, so both the egui
         // UI and rsplot axis labels can render the superscript/subscript math
         // glyphs the default font lacks (Å⁻¹, kʷ, χ²ᵣ).
         crate::fonts::install_fallback(&cc.egui_ctx);
+        let (mcp_shot_tx, mcp_shot_rx) = std::sync::mpsc::channel();
 
-        // Start a touch larger than egui's default so the whole UI (text and
-        // spacing) is more legible out of the box; the Settings menu adjusts it.
-        cc.egui_ctx.set_zoom_factor(DEFAULT_UI_SCALE);
+        // Restore the persisted Settings choices before anything draws; first
+        // run (or no storage) falls back to the defaults.
+        let prefs: Option<Prefs> = cc.storage.and_then(|s| eframe::get_value(s, PREFS_KEY));
+        let ui_scale = prefs.as_ref().map_or(DEFAULT_UI_SCALE, |p| p.ui_scale);
+        let dark_mode = prefs.as_ref().is_none_or(|p| p.dark);
+        cc.egui_ctx.set_zoom_factor(ui_scale);
+        if !dark_mode {
+            cc.egui_ctx.set_visuals(egui::Visuals::light());
+        }
+        apply_form_density(&cc.egui_ctx);
+
+        let mut session = Session::new();
+        if let Some(p) = &prefs {
+            p.apply_folders(&mut session.folders);
+        }
 
         let render_state = cc
             .wgpu_render_state
@@ -262,13 +447,14 @@ impl XafsViewApp {
         let pca = PcaWindow::new(render_state);
         let xanes = XanesWindow::new(render_state);
         let mback = MbackWindow::new(render_state);
+        let insitu = InsituWindow::new(render_state);
         let periodic = PeriodicTableWindow::default();
         let ion_chamber = IonChamberWindow::default();
         let powder = PowderWindow::default();
         let plot_sites = PlotSitesWindow::new(render_state);
 
-        Self {
-            session: Session::new(),
+        let mut app = Self {
+            session,
             // Open on Folders — the flow entry point where the working
             // directories are set before any data is loaded.
             tab: Tab::Folders,
@@ -282,8 +468,10 @@ impl XafsViewApp {
             feffit_tab_run: TabRunFits::default(),
             feffit_show_all_fits: false,
             feffit_batch: FeffitBatch::default(),
-            batch_load: BatchLoadWindow::default(),
+            open_data: OpenDataBrowser::default(),
             data_window_open: false,
+            data_window_reveal: false,
+            data_check_anchor: None,
             feffit_batch_open: false,
             edit_xmu: EditXmuState::default(),
             wavelet: WaveletWindow::new(render_state),
@@ -297,16 +485,1481 @@ impl XafsViewApp {
             powder,
             ke_convert: KeConvertWindow::default(),
             time_resolved: TimeResolvedWindow::default(),
+            insitu,
             atoms_tab: AtomsTab::default(),
             feff_tab: FeffTab::default(),
             plot_sites,
             feff_inp: String::new(),
             sub_base_draft: None,
             clean_undo: CleanUndo::default(),
-            last_tab: Tab::Folders,
-            status: "Ready.".to_owned(),
-            ui_scale: DEFAULT_UI_SCALE,
+            last_refit_key: None,
+            last_tab: Tab::Atoms,
+            about_open: false,
+            status: Default::default(),
+            jobs: Default::default(),
+            job_groups: Vec::new(),
+            ui_scale,
+            dark_mode,
+            mcp: None,
+            mcp_port: mcp_port.unwrap_or(mcp::DEFAULT_PORT),
+            mcp_job_reply: None,
+            mcp_feff_reply: None,
+            mcp_shot_replies: Vec::new(),
+            mcp_shot_tx,
+            mcp_shot_rx,
+            insitu_rebuild_after_reduce: false,
+        };
+        if mcp_port.is_some() {
+            app.start_mcp(&cc.egui_ctx);
         }
+        app
+    }
+
+    /// Start the embedded MCP server on [`mcp_port`](Self::mcp_port), reporting
+    /// the endpoint (or the bind failure) on the status line.
+    fn start_mcp(&mut self, ctx: &egui::Context) {
+        match mcp::start(self.mcp_port, ctx.clone()) {
+            Ok((server, rx)) => {
+                self.status.info(format!(
+                    "MCP server listening on http://127.0.0.1:{}/mcp",
+                    server.port
+                ));
+                self.mcp = Some((server, rx));
+            }
+            Err(e) => self.status.error(format!(
+                "MCP server failed to start on port {}: {e}",
+                self.mcp_port
+            )),
+        }
+    }
+
+    /// Resolve parked MCP screenshot requests when the capture event arrives,
+    /// then handle every queued tool request. Runs at the top of each frame.
+    fn poll_mcp(&mut self, ctx: &egui::Context) {
+        if !self.mcp_shot_replies.is_empty() {
+            let shots: Vec<Shot> = self.mcp_shot_rx.try_iter().collect();
+            for (viewport, image) in shots {
+                let png = mcp::encode_png(&image);
+                let (done, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.mcp_shot_replies)
+                    .into_iter()
+                    .partition(|s| s.viewport == viewport);
+                self.mcp_shot_replies = rest;
+                for s in done {
+                    let _ = s.reply.send(png.clone());
+                }
+            }
+            // A pop-up closed between the request and its capture would never
+            // answer; fail the call instead.
+            let (closed, live): (Vec<_>, Vec<_>) = std::mem::take(&mut self.mcp_shot_replies)
+                .into_iter()
+                .partition(|s| {
+                    s.window.as_ref().is_some_and(|w| {
+                        crate::window::open_viewport_id(ctx, w.id) != Some(s.viewport)
+                    })
+                });
+            self.mcp_shot_replies = live;
+            for s in closed {
+                let name = s.window.map(|w| w.name).unwrap_or_default();
+                let _ = s
+                    .reply
+                    .send(Err(format!("{name} closed before the capture")));
+            }
+            let now = std::time::Instant::now();
+            let (late, live): (Vec<_>, Vec<_>) = std::mem::take(&mut self.mcp_shot_replies)
+                .into_iter()
+                .partition(|s| now.duration_since(s.since) > SHOT_TIMEOUT);
+            self.mcp_shot_replies = live;
+            for s in late {
+                let _ = s
+                    .reply
+                    .send(Err(format!("no capture arrived within {SHOT_TIMEOUT:?}")));
+            }
+        }
+        if let Some((_, rx)) = &self.mcp {
+            let requests: Vec<mcp::McpRequest> = rx.try_iter().collect();
+            for req in requests {
+                self.handle_mcp_request(req, ctx);
+            }
+        }
+        // A capture takes frames the app does not otherwise schedule: the
+        // viewport is captured on the frame after the command, wgpu runs the
+        // readback callback on the GPU submit after that, and the image is
+        // read on the frame after the callback. Only that callback asks for a
+        // repaint, and it never runs while nothing submits — an idle app
+        // left the shot parked until some other input drew a frame. Keep the
+        // frames coming until every parked shot is answered.
+        if !self.mcp_shot_replies.is_empty() {
+            ctx.request_repaint();
+        }
+    }
+
+    /// Handle one MCP tool request against the live state — through the same
+    /// methods the GUI buttons call, so an agent and a user produce identical
+    /// sessions (including the written output files).
+    fn handle_mcp_request(&mut self, req: mcp::McpRequest, ctx: &egui::Context) {
+        match req {
+            mcp::McpRequest::LoadData { paths, reply } => self.mcp_load_data(paths, reply),
+            mcp::McpRequest::SetParams { args, reply } => {
+                let _ = reply.send(self.apply_mcp_params(*args));
+            }
+            mcp::McpRequest::AddPath { args, reply } => {
+                let _ = reply.send(self.mcp_add_path(*args));
+            }
+            mcp::McpRequest::SelectGroups { indices, reply } => {
+                let n = self.session.groups.len();
+                if let Some(&bad) = indices.iter().find(|&&i| i >= n) {
+                    let _ = reply.send(Err(format!(
+                        "group index {bad} out of range ({n} group(s) loaded)"
+                    )));
+                } else {
+                    self.session.selected = indices.iter().copied().collect();
+                    if let Some(&first) = indices.first() {
+                        self.session.current = Some(first);
+                    }
+                    self.plot_data.mark_dirty();
+                    self.replot_active_tab();
+                    let mut sorted = indices;
+                    sorted.sort_unstable();
+                    let _ = reply.send(Ok(format!(
+                        "checked {sorted:?}; current group = {:?}",
+                        self.session.current
+                    )));
+                }
+            }
+            mcp::McpRequest::RemoveGroups { indices, reply } => {
+                let n = self.session.groups.len();
+                if let Some(&bad) = indices.iter().find(|&&i| i >= n) {
+                    let _ = reply.send(Err(format!(
+                        "group index {bad} out of range ({n} group(s) loaded)"
+                    )));
+                } else {
+                    // Descending order so each removal leaves the smaller
+                    // indices still pointing at the groups the caller named.
+                    let mut sorted = indices;
+                    sorted.sort_unstable();
+                    sorted.dedup();
+                    for &i in sorted.iter().rev() {
+                        self.remove_group(i);
+                    }
+                    self.replot_active_tab();
+                    let _ = reply.send(Ok(format!(
+                        "removed {} group(s); {} remain; current group = {:?}",
+                        sorted.len(),
+                        self.session.groups.len(),
+                        self.session.current
+                    )));
+                }
+            }
+            mcp::McpRequest::RemovePaths { indices, reply } => {
+                let n = self.feffit.path_count();
+                if let Some(&bad) = indices.iter().find(|&&i| i >= n) {
+                    let _ = reply.send(Err(format!(
+                        "path index {bad} out of range ({n} path(s) loaded)"
+                    )));
+                } else {
+                    let mut sorted = indices;
+                    sorted.sort_unstable();
+                    sorted.dedup();
+                    let removed: Vec<String> = sorted
+                        .iter()
+                        .rev()
+                        .filter_map(|&i| self.feffit.remove_path(i))
+                        .collect();
+                    let _ = reply.send(Ok(format!(
+                        "removed path(s) {:?}; {} remain",
+                        removed,
+                        self.feffit.path_count()
+                    )));
+                }
+            }
+            mcp::McpRequest::SetGraph { args, reply } => {
+                let _ = reply.send(self.apply_mcp_graph(args));
+            }
+            mcp::McpRequest::SetZoom { args, reply } => {
+                let _ = reply.send(self.apply_mcp_zoom(args));
+            }
+            mcp::McpRequest::Deglitch { nsig, apply, reply } => {
+                let _ = reply.send(self.apply_mcp_deglitch(nsig, apply));
+            }
+            mcp::McpRequest::SetTab { tab, reply } => {
+                // "Feffit_txt" stays accepted: the tab's label until the Fit
+                // report rename, so existing MCP drivers keep working.
+                let found = Tab::ALL
+                    .into_iter()
+                    .find(|t| t.label().eq_ignore_ascii_case(&tab))
+                    .or_else(|| {
+                        tab.eq_ignore_ascii_case("Feffit_txt")
+                            .then_some(Tab::FeffitTxt)
+                    });
+                let _ = reply.send(match found {
+                    Some(t) => {
+                        self.tab = t;
+                        Ok(format!("tab = {:?}", t.label()))
+                    }
+                    None => {
+                        let labels: Vec<&str> = Tab::ALL.iter().map(|t| t.label()).collect();
+                        Err(format!("unknown tab {tab:?}; one of {labels:?}"))
+                    }
+                });
+            }
+            mcp::McpRequest::RunAutobk { reply } => {
+                if self.jobs.busy() {
+                    let _ = reply.send(Err(JOB_BUSY.to_owned()));
+                } else if self.run_reduction() {
+                    // Started: park the reply for finish_reduction (or the
+                    // job-failure path in the frame hook).
+                    self.mcp_job_reply = Some(reply);
+                } else {
+                    // Refused synchronously; the status line carries the reason.
+                    let _ = reply.send(Err(self.status.line().to_owned()));
+                }
+            }
+            mcp::McpRequest::RunFit { mode, reply } => {
+                if self.jobs.busy() {
+                    let _ = reply.send(Err(JOB_BUSY.to_owned()));
+                } else {
+                    match Self::parse_fit_mode(&mode) {
+                        Err(e) => {
+                            let _ = reply.send(Err(e));
+                        }
+                        Ok(m) => {
+                            self.feffit.set_fit_mode(m);
+                            self.run_feffit();
+                            if self.jobs.busy() {
+                                // Started: park the reply for finish_feffit (or
+                                // the job-failure path in the frame hook).
+                                self.mcp_job_reply = Some(reply);
+                            } else {
+                                // run_feffit refused synchronously; the status
+                                // line carries its reason.
+                                let _ = reply.send(Err(self.status.line().to_owned()));
+                            }
+                        }
+                    }
+                }
+            }
+            mcp::McpRequest::GetResults { reply } => {
+                let _ = reply.send(Ok(self.mcp_results_text()));
+            }
+            mcp::McpRequest::InsituMap { args, reply } => {
+                let _ = reply.send(self.insitu.apply_mcp(&self.session.groups, &args));
+            }
+            mcp::McpRequest::Graph { args, reply } => {
+                let r = self.apply_mcp_gesture(&args);
+                // The owner consumes the gesture's effect on its next frame.
+                ctx.request_repaint();
+                let _ = reply.send(r);
+            }
+            mcp::McpRequest::Folders { args, reply } => {
+                let _ = reply.send(self.apply_mcp_folders(*args));
+            }
+            mcp::McpRequest::Data { args, reply } => {
+                let _ = reply.send(self.apply_mcp_data(&args));
+            }
+            mcp::McpRequest::OpenData { args, reply } => {
+                self.apply_mcp_open_data(*args, reply, ctx)
+            }
+            mcp::McpRequest::Log { args, reply } => {
+                if args.clear == Some(true) {
+                    self.status.clear();
+                }
+                let _ = reply.send(Ok(self.status.text(args.last)));
+            }
+            mcp::McpRequest::PeriodicTable { element, reply } => {
+                let _ = reply.send(self.periodic.apply_mcp(element.as_deref()));
+            }
+            mcp::McpRequest::IonChamber { args, reply } => {
+                let _ = reply.send(self.ion_chamber.apply_mcp(&args));
+            }
+            mcp::McpRequest::Powder { args, reply } => {
+                let _ = reply.send(self.powder.apply_mcp(&args));
+            }
+            mcp::McpRequest::KeConvert { args, reply } => {
+                let group_e0 = self.session.current_group().and_then(|g| g.e0);
+                let _ = reply.send(self.ke_convert.apply_mcp(&args, group_e0));
+            }
+            mcp::McpRequest::TimeResolved { args, reply } => {
+                let _ = reply.send(self.time_resolved.apply_mcp(&args));
+            }
+            mcp::McpRequest::PlotSites { args, reply } => {
+                let files = self.feff_tab.last_path_files();
+                let _ = reply.send(self.plot_sites.apply_mcp(&self.feff_inp, &files, &args));
+            }
+            mcp::McpRequest::FeffitBatch { args, reply } => {
+                self.apply_mcp_feffit_batch(args, reply)
+            }
+            mcp::McpRequest::About { reply } => {
+                let _ = reply.send(Ok(about_text()));
+            }
+            mcp::McpRequest::Theory { args, reply } => {
+                let _ = reply.send(self.apply_mcp_theory(&args));
+            }
+            mcp::McpRequest::RunMultiAutobk { reply } => {
+                if self.jobs.busy() {
+                    let _ = reply.send(Err(JOB_BUSY.to_owned()));
+                } else if self.run_multi_autobk() {
+                    // Started: finish_multi_autobk answers with the summary.
+                    self.mcp_job_reply = Some(reply);
+                } else {
+                    let _ = reply.send(Err(self.status.line().to_owned()));
+                }
+            }
+            mcp::McpRequest::FeffitFile { args, reply } => {
+                let _ = reply.send(self.apply_mcp_feffit_file(&args));
+            }
+            mcp::McpRequest::SetPath { args, reply } => {
+                let _ = reply.send(self.feffit.apply_mcp_path(&args));
+            }
+            mcp::McpRequest::OpenWindow { name, reply } => {
+                let _ = reply.send(self.mcp_window(&name, true, ctx));
+            }
+            mcp::McpRequest::CloseWindow { name, reply } => {
+                let _ = reply.send(self.mcp_window(&name, false, ctx));
+            }
+            mcp::McpRequest::SetTheme { dark, reply } => {
+                self.set_theme(ctx, dark);
+                let _ = reply.send(Ok(format!(
+                    "theme = {}",
+                    if dark { "dark" } else { "light" }
+                )));
+            }
+            mcp::McpRequest::PlotData { args, reply } => {
+                let _ = reply.send(self.apply_mcp_plot_data(ctx, *args));
+            }
+            mcp::McpRequest::FeffitGraph { args, reply } => {
+                let _ = reply.send(self.apply_mcp_feffit_graph(&args));
+            }
+            mcp::McpRequest::Xanes { args, reply } => {
+                let _ = reply.send(self.xanes.apply_mcp(&self.session.groups, &args));
+            }
+            mcp::McpRequest::Mback { args, reply } => {
+                let _ = reply.send(self.mback.apply_mcp(&self.session.groups, &args));
+            }
+            mcp::McpRequest::Lcf { args, reply } => {
+                let _ = reply.send(self.lcf.apply_mcp(&self.session.groups, &args));
+            }
+            mcp::McpRequest::Pca { args, reply } => {
+                let _ = reply.send(self.pca.apply_mcp(&self.session.groups, &args));
+            }
+            mcp::McpRequest::Wavelet { args, reply } => {
+                let _ = reply.send(
+                    self.wavelet
+                        .apply_mcp(&args)
+                        .and_then(|()| self.run_wavelet()),
+                );
+            }
+            mcp::McpRequest::EditMu { args, reply } => {
+                let _ = reply.send(self.apply_mcp_edit_mu(&args));
+            }
+            mcp::McpRequest::BuildFeffInp { args, reply } => {
+                let built = self.atoms_tab.apply_mcp(&args, &mut self.feff_inp);
+                if built.is_ok() {
+                    // The Atoms tab hands off to the Feff tab on a build.
+                    self.tab = Tab::Feff;
+                }
+                let _ = reply.send(built);
+            }
+            mcp::McpRequest::RunFeff { backend, reply } => {
+                if self.mcp_feff_reply.is_some() {
+                    let _ = reply.send(Err("FEFF is already running.".to_owned()));
+                } else {
+                    match self.feff_tab.mcp_start(
+                        backend.as_deref(),
+                        &self.feff_inp,
+                        self.session.folders.atoms_dir.as_deref(),
+                    ) {
+                        Ok(()) => {
+                            self.tab = Tab::Feff;
+                            self.mcp_feff_reply = Some(reply);
+                        }
+                        Err(e) => {
+                            let _ = reply.send(Err(e));
+                        }
+                    }
+                }
+            }
+            mcp::McpRequest::Screenshot { window, reply } => {
+                match self.mcp_shot_target(window, ctx) {
+                    Ok((viewport, window)) => {
+                        let (tx, repaint) = (self.mcp_shot_tx.clone(), ctx.clone());
+                        ctx.send_viewport_cmd_to(
+                            viewport,
+                            egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(
+                                move |image| {
+                                    let _ = tx.send((viewport, image));
+                                    repaint.request_repaint();
+                                },
+                            )),
+                        );
+                        self.mcp_shot_replies.push(PendingShot {
+                            viewport,
+                            window,
+                            reply,
+                            since: std::time::Instant::now(),
+                        });
+                    }
+                    Err(e) => {
+                        let _ = reply.send(Err(e));
+                    }
+                }
+            }
+        }
+    }
+
+    /// MCP `load_data`: one path goes through the single-file open (import
+    /// seeded from its header, `calc_xmu` builds + adds the group); several go
+    /// through the GUI's staged batch ([`build_xmu_from_paths`]) on the job
+    /// slot, with the reply parked for [`finish_build_xmu`]. Already-loaded
+    /// files are skipped, like the Open-data window skips them.
+    ///
+    /// [`build_xmu_from_paths`]: Self::build_xmu_from_paths
+    /// [`finish_build_xmu`]: Self::finish_build_xmu
+    fn mcp_load_data(&mut self, paths: Vec<std::path::PathBuf>, reply: mcp::TextReply) {
+        if paths.len() == 1 {
+            let path = &paths[0];
+            let before = self.session.groups.len();
+            match ColumnFile::from_path(path) {
+                Ok(cf) => {
+                    // The Open-data flow with this file as representative: the
+                    // import seeds the column mapping from the header, calc_xmu
+                    // builds μ(E), adds the group (making it current), and
+                    // writes the .xmu.
+                    self.import = Some(ImportState::new(cf));
+                    self.set_data_dir_from(path);
+                    self.calc_xmu();
+                    let line = self.status.line().to_owned();
+                    let _ = reply.send(if self.session.groups.len() > before {
+                        Ok(line)
+                    } else {
+                        Err(line)
+                    });
+                }
+                Err(e) => {
+                    let _ = reply.send(Err(format!("Open failed: {e}")));
+                }
+            }
+            return;
+        }
+        if self.jobs.busy() {
+            let _ = reply.send(Err(JOB_BUSY.to_owned()));
+            return;
+        }
+        let loaded: std::collections::HashSet<std::path::PathBuf> = self
+            .session
+            .groups
+            .iter()
+            .filter_map(|g| g.filename.clone())
+            .collect();
+        let to_build: Vec<std::path::PathBuf> = paths
+            .iter()
+            .filter(|p| !loaded.contains(*p))
+            .cloned()
+            .collect();
+        if to_build.is_empty() {
+            let _ = reply.send(Ok(format!("all {} file(s) already loaded", paths.len())));
+            return;
+        }
+        match ColumnFile::from_path(&to_build[0]) {
+            Ok(cf) => {
+                self.import = Some(ImportState::new(cf));
+                self.set_data_dir_from(&to_build[0]);
+                self.build_xmu_from_paths(to_build);
+                if self.jobs.busy() {
+                    self.mcp_job_reply = Some(reply);
+                } else {
+                    let _ = reply.send(Err(self.status.line().to_owned()));
+                }
+            }
+            Err(e) => {
+                let _ = reply.send(Err(format!("Open failed (first file): {e}")));
+            }
+        }
+    }
+
+    /// MCP `add_path`: load the Feff path file and add it to the Feffit model
+    /// with the given wiring overrides.
+    fn mcp_add_path(&mut self, args: mcp::AddPathArgs) -> Result<String, String> {
+        let path = mcp::native_path(&args.path);
+        let fp = feffit::feffdat::FeffPath::from_path(&path)
+            .map_err(|e| format!("Path load failed: {e}"))?;
+        let label = args.label.unwrap_or_else(|| {
+            path.file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "path".to_owned())
+        });
+        let (reff, nleg, degen) = (fp.feffdat.reff, fp.feffdat.nleg, fp.feffdat.degen);
+        let wiring = crate::feffit_ui::PathWiring {
+            degen: args.degen,
+            e0: args.e0,
+            ei: args.ei,
+            deltar: args.deltar,
+            s02: args.s02,
+            n: args.n,
+            sigma2: args.sigma2,
+            third: args.third,
+            fourth: args.fourth,
+        };
+        self.feffit.add_path_wired(label.clone(), fp, wiring);
+        self.status.info(format!("Added Feff path {label}."));
+        Ok(format!(
+            "added path \"{label}\": reff = {reff:.4} Å, nleg = {nleg}, degen = {degen}"
+        ))
+    }
+
+    /// The viewport an MCP `screenshot` captures: the main window (no name or
+    /// "main"), or the named pop-up while it is open and has been drawn — a
+    /// window opened by the previous call has been; one opened this frame has
+    /// not. A pop-up comes with its detached id and name.
+    fn mcp_shot_target(
+        &mut self,
+        window: Option<String>,
+        ctx: &egui::Context,
+    ) -> Result<(egui::ViewportId, Option<ShotWindow>), String> {
+        let name = window
+            .map(|w| w.to_ascii_lowercase())
+            .filter(|w| w != "main");
+        let Some(name) = name else {
+            return Ok((egui::ViewportId::ROOT, None));
+        };
+        let (flag, id) = self.mcp_window_slot(&name)?;
+        if !*flag {
+            return Err(format!("{name} is closed — open_window first"));
+        }
+        match crate::window::open_viewport_id(ctx, id) {
+            Some(viewport) => Ok((viewport, Some(ShotWindow { id, name }))),
+            None => Err(format!(
+                "{name} has not been drawn yet — call screenshot again"
+            )),
+        }
+    }
+
+    /// The open flag and detached-window id behind an MCP window name
+    /// (lower-case). `open_data`'s *open* path goes through
+    /// [`Self::open_new_file`] instead, which seeds the loader.
+    fn mcp_window_slot(&mut self, name: &str) -> Result<(&mut bool, &'static str), String> {
+        Ok(match name {
+            "open_data" => (&mut self.open_data.open, Self::OPEN_DATA_WINDOW),
+            "data" => (&mut self.data_window_open, "data_manager"),
+            "log" => (&mut self.status.open, "status_log"),
+            "plot_data" => (&mut self.plot_data.open, "plot_data"),
+            "edit_mu" => (&mut self.edit_xmu.open, "edit_xmu"),
+            "periodic_table" => (&mut self.periodic.open, "periodic_table"),
+            "ion_chamber" => (&mut self.ion_chamber.open, "ion_chamber"),
+            "powder" => (&mut self.powder.open, "powder"),
+            "xanes" => (&mut self.xanes.open, "xanes"),
+            "mback" => (&mut self.mback.open, "mback"),
+            "wavelet" => (&mut self.wavelet.open, "wavelet"),
+            "ke_convert" => (&mut self.ke_convert.open, "ke_convert"),
+            "lcf" => (&mut self.lcf.open, "lcf"),
+            "pca" => (&mut self.pca.open, "pca"),
+            "time_resolved" => (&mut self.time_resolved.open, "time_resolved"),
+            "insitu_map" => (&mut self.insitu.open, "insitu"),
+            "plot_sites" => (&mut self.plot_sites.open, "plot_sites"),
+            "feffit_batch" => (&mut self.feffit_batch_open, "feffit_batch"),
+            "about" => (&mut self.about_open, "about"),
+            _ => {
+                return Err(format!(
+                    "unknown window {name:?}; one of {:?}",
+                    mcp::WINDOW_NAMES
+                ));
+            }
+        })
+    }
+
+    /// MCP `open_window` / `close_window`: flip the open flag the menu item or
+    /// button flips — through the entry point that seeds the window where one
+    /// exists ("open_data") — and raise a window that is already open, since
+    /// setting a set flag changes nothing on screen.
+    fn mcp_window(
+        &mut self,
+        name: &str,
+        open: bool,
+        ctx: &egui::Context,
+    ) -> Result<String, String> {
+        let name = name.to_ascii_lowercase();
+        if name == "open_data" {
+            if open {
+                // Seeds the staging pane and raises an open loader itself.
+                self.open_new_file(ctx);
+            } else {
+                self.open_data.open = false;
+            }
+            return Ok(format!(
+                "{name}: {}",
+                if open { "opened" } else { "closed" }
+            ));
+        }
+        let (flag, id) = self.mcp_window_slot(&name)?;
+        let was_open = *flag;
+        *flag = open;
+        let outcome = match (open, was_open) {
+            (true, true) => {
+                crate::window::focus(ctx, id);
+                "raised"
+            }
+            (true, false) => "opened",
+            (false, true) => "closed",
+            (false, false) => "already closed",
+        };
+        Ok(format!("{name}: {outcome}"))
+    }
+
+    /// Switch the whole egui UI between the dark and light visuals — the
+    /// Settings toggle and MCP `set_theme`. Every plot canvas follows the
+    /// theme through [`crate::plot::show`].
+    fn set_theme(&mut self, ctx: &egui::Context, dark: bool) {
+        ctx.set_visuals(if dark {
+            egui::Visuals::dark()
+        } else {
+            egui::Visuals::light()
+        });
+        self.dark_mode = dark;
+    }
+
+    /// MCP `plot_data`: "send_fit" is the Feffit tab's Send to Plot Data (it
+    /// needs the fit, so it lives here); everything else is the window's own
+    /// ([`PlotDataWindow::apply_mcp`]).
+    fn apply_mcp_plot_data(
+        &mut self,
+        ctx: &egui::Context,
+        mut args: mcp::PlotDataArgs,
+    ) -> Result<String, String> {
+        let mut done = Vec::new();
+        if args
+            .action
+            .as_deref()
+            .is_some_and(|a| a.eq_ignore_ascii_case("send_fit"))
+        {
+            done.push(self.send_feffit_to_plot_data()?);
+            args.action = None;
+        }
+        done.push(self.plot_data.apply_mcp(ctx, &args, &self.session.groups)?);
+        Ok(done.join("; "))
+    }
+
+    /// MCP `feffit_graph`: the Feffit tab's space / component selectors, then
+    /// the replot their clicks trigger.
+    fn apply_mcp_feffit_graph(&mut self, args: &mcp::FeffitGraphArgs) -> Result<String, String> {
+        use crate::feffit_ui::{PlotPart, PlotSpace};
+        let space = match args.space.to_ascii_lowercase().as_str() {
+            "k" => PlotSpace::K,
+            "r" => PlotSpace::R,
+            "q" => PlotSpace::Q,
+            "kq" | "k+q" => PlotSpace::KQ,
+            other => return Err(format!("unknown space {other:?}; one of k, r, q, kq")),
+        };
+        let part = match args.part.as_deref().map(str::to_ascii_lowercase) {
+            None => None,
+            Some(p) => Some(match p.as_str() {
+                "re" => PlotPart::Re,
+                "im" => PlotPart::Im,
+                "mag" | "am" => PlotPart::Mag,
+                "pha" | "ph" => PlotPart::Pha,
+                other => {
+                    return Err(format!(
+                        "unknown component {other:?}; one of re, im, mag, pha"
+                    ));
+                }
+            }),
+        };
+        self.feffit.set_plot_selection(space, part);
+        if let Some(show) = args.show_range {
+            self.feffit.show_range = show;
+        }
+        self.replot_feffit();
+        let (space, part) = self.feffit.plot_selection();
+        let (xlabel, ylabel) = crate::feffit_ui::space_labels(space, part);
+        Ok(format!(
+            "feffit graph: {ylabel} vs {xlabel}; show k/R range = {}",
+            self.feffit.show_range
+        ))
+    }
+
+    /// MCP `graph`: a pointer gesture on the named window's graph, made through
+    /// the code the pointer path runs ([`crate::plot::gesture`]); the owner
+    /// consumes its effect (pick, band, legend click) on its next frame exactly
+    /// as after a real gesture.
+    fn apply_mcp_gesture(&mut self, a: &mcp::GraphArgs) -> Result<String, String> {
+        use crate::plot::Gesture;
+        let need = |v: Option<f64>, name: &str| {
+            v.ok_or_else(|| format!("graph {:?} needs `{name}`", a.action))
+        };
+        let g = match a.action.to_ascii_lowercase().as_str() {
+            "view" => Gesture::View,
+            "zoom_in" => Gesture::ZoomIn,
+            "zoom_out" => Gesture::ZoomOut,
+            "zoom_back" => Gesture::ZoomBack,
+            "reset" => Gesture::Reset,
+            "zoom_box" => Gesture::ZoomBox {
+                x0: need(a.x, "x")?,
+                y0: need(a.y, "y")?,
+                x1: need(a.x2, "x2")?,
+                y1: need(a.y2, "y2")?,
+            },
+            "pan" => {
+                if a.dx.is_none() && a.dy.is_none() {
+                    return Err("graph \"pan\" needs `dx` and/or `dy`".to_owned());
+                }
+                Gesture::Pan {
+                    dx: a.dx.unwrap_or(0.0),
+                    dy: a.dy.unwrap_or(0.0),
+                }
+            }
+            "click" => Gesture::Click {
+                x: need(a.x, "x")?,
+                y: need(a.y, "y")?,
+            },
+            "drag_window" => Gesture::DragWindow {
+                min: need(a.min, "min")?,
+                max: need(a.max, "max")?,
+            },
+            "legend_click" => Gesture::LegendClick {
+                label: a
+                    .label
+                    .clone()
+                    .ok_or("graph \"legend_click\" needs `label`")?,
+            },
+            other => {
+                return Err(format!(
+                    "unknown graph action {other:?} (view, zoom_in, zoom_out, zoom_box, pan, zoom_back, reset, click, drag_window, legend_click)"
+                ));
+            }
+        };
+        let plot = match a.window.as_deref().unwrap_or("main") {
+            "main" => &mut self.plot,
+            "plot_data" => self.plot_data.plot_mut(),
+            "xanes" => self.xanes.plot_mut(),
+            "mback" => self.mback.plot_mut(),
+            "lcf" => self.lcf.plot_mut(),
+            "pca" => self.pca.plot_mut(),
+            "insitu_map" => self.insitu.plot_mut(),
+            other => {
+                return Err(format!(
+                    "no 1-D graph in window {other:?}; graphs: main, plot_data, xanes, mback, lcf, pca, insitu_map (wavelet shows an image, plot_sites a 3-D scene; edit_mu, time_resolved and the calculators are forms)"
+                ));
+            }
+        };
+        crate::plot::gesture(plot, g)
+    }
+
+    /// MCP `folders`: the Folders tab — the Sub base pick (an existing folder,
+    /// as the typed-path rule requires) through [`apply_sub_base`], then the
+    /// per-folder overrides ("" clears, as emptying a field does); returns the
+    /// six rows.
+    ///
+    /// [`apply_sub_base`]: Self::apply_sub_base
+    fn apply_mcp_folders(&mut self, a: mcp::FoldersArgs) -> Result<String, String> {
+        if let Some(root) = &a.sub_base {
+            let p = mcp::native_path(root);
+            if !p.is_dir() {
+                return Err(format!(
+                    "sub_base {} is not an existing folder",
+                    p.display()
+                ));
+            }
+            self.apply_sub_base(p)?;
+        }
+        let f = &mut self.session.folders;
+        for (arg, slot) in [
+            (a.data, &mut f.data_dir),
+            (a.autobk, &mut f.autobk_dir),
+            (a.feffit, &mut f.feffit_dir),
+            (a.atoms, &mut f.atoms_dir),
+            (a.results, &mut f.results_dir),
+        ] {
+            if let Some(s) = arg {
+                *slot = (!s.trim().is_empty()).then(|| mcp::native_path(s.trim()));
+            }
+        }
+        Ok(self.folders_text())
+    }
+
+    /// The Folders tab's six rows as text, with the tab's "folder does not
+    /// exist yet" note.
+    fn folders_text(&self) -> String {
+        let f = &self.session.folders;
+        [
+            ("sub base", &f.sub_base),
+            ("data", &f.data_dir),
+            ("autobk", &f.autobk_dir),
+            ("feffit", &f.feffit_dir),
+            ("atoms", &f.atoms_dir),
+            ("results", &f.results_dir),
+        ]
+        .iter()
+        .map(|(name, dir)| match dir {
+            Some(d) if d.is_dir() => format!("{name}: {}", d.display()),
+            Some(d) => format!("{name}: {} (folder does not exist yet)", d.display()),
+            None => format!("{name}: (not set)"),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+    }
+
+    /// MCP `data`: the Data window's row click (current), All / None, Move
+    /// current up / down and Clear all — the session calls the window makes,
+    /// with its bookkeeping (check anchor, Plot Data traces, replot); returns
+    /// the group list.
+    fn apply_mcp_data(&mut self, a: &mcp::DataArgs) -> Result<String, String> {
+        let n = self.session.groups.len();
+        let mut changed = false;
+        if let Some(i) = a.current {
+            if i >= n {
+                return Err(format!(
+                    "group index {i} out of range ({n} group(s) loaded)"
+                ));
+            }
+            self.session.current = Some(i);
+            changed = true;
+        }
+        if let Some(c) = &a.check {
+            match c.to_ascii_lowercase().as_str() {
+                "all" => self.session.select_all(),
+                "none" => self.session.clear_selected(),
+                other => return Err(format!("unknown check {other:?}; all or none")),
+            }
+            changed = true;
+        }
+        if let Some(m) = &a.move_current {
+            let up = match m.to_ascii_lowercase().as_str() {
+                "up" => true,
+                "down" => false,
+                other => return Err(format!("unknown move_current {other:?}; up or down")),
+            };
+            let Some(c) = self.session.current else {
+                return Err("no current group to move".to_owned());
+            };
+            if !self.move_group(c, up) {
+                return Err(format!(
+                    "group {c} is already at the {}",
+                    if up { "top" } else { "bottom" }
+                ));
+            }
+            self.data_window_reveal = true;
+            changed = true;
+        }
+        if a.clear_all == Some(true) {
+            self.clear_groups();
+            changed = true;
+        }
+        if changed {
+            self.replot_active_tab();
+        }
+        Ok(self.data_text())
+    }
+
+    /// The Data window's list as text: the check count, the current group,
+    /// then one `>`-marked / `[x]`-checked row per group.
+    fn data_text(&self) -> String {
+        let n = self.session.groups.len();
+        let mut s = format!(
+            "{} of {n} checked for Run; current = {}",
+            self.session.selected.len(),
+            self.session
+                .current
+                .map_or_else(|| "none".to_owned(), |c| c.to_string())
+        );
+        for (i, g) in self.session.groups.iter().enumerate() {
+            s.push_str(&format!(
+                "\n{}{i:>3} [{}] {}",
+                if self.session.current == Some(i) {
+                    ">"
+                } else {
+                    " "
+                },
+                if self.session.is_selected(i) {
+                    "x"
+                } else {
+                    " "
+                },
+                g.label
+            ));
+        }
+        s
+    }
+
+    /// MCP `open_data`: the loader (opened through its own entry point, which
+    /// seeds the staged pane with the loaded files), its browser half
+    /// ([`OpenDataBrowser::apply_mcp`]), the reading-format chooser on the
+    /// representative ([`ImportState::apply_mcp`]), then Autobk Start — the
+    /// batch μ(E) job, whose summary answers the parked reply.
+    fn apply_mcp_open_data(
+        &mut self,
+        a: mcp::OpenDataArgs,
+        reply: mcp::TextReply,
+        ctx: &egui::Context,
+    ) {
+        let state = match self.mcp_open_data_state(&a, ctx) {
+            Ok(text) => text,
+            Err(e) => {
+                let _ = reply.send(Err(e));
+                return;
+            }
+        };
+        if a.start != Some(true) {
+            let _ = reply.send(Ok(state));
+            return;
+        }
+        if !self.open_data.has_staged() {
+            let _ = reply.send(Err(format!(
+                "nothing staged — stage raw scan files first\n{state}"
+            )));
+            return;
+        }
+        if self.jobs.busy() {
+            let _ = reply.send(Err(JOB_BUSY.to_owned()));
+            return;
+        }
+        if self.open_data_start() == 0 {
+            let _ = reply.send(Ok(format!(
+                "Autobk Start: every staged file is already loaded, nothing to build.\n{state}"
+            )));
+        } else if self.jobs.busy() {
+            self.mcp_job_reply = Some(reply);
+        } else {
+            let _ = reply.send(Err(self.status.line().to_owned()));
+        }
+    }
+
+    /// The synchronous part of MCP `open_data` (everything but Autobk Start),
+    /// returning the window's state text.
+    fn mcp_open_data_state(
+        &mut self,
+        a: &mcp::OpenDataArgs,
+        ctx: &egui::Context,
+    ) -> Result<String, String> {
+        if !self.open_data.open {
+            self.open_new_file(ctx);
+        }
+        let none = Vec::new();
+        self.open_data.apply_mcp(
+            a.dir.as_deref().map(mcp::native_path),
+            a.stage.as_ref().unwrap_or(&none),
+            a.unstage.as_ref().unwrap_or(&none),
+            a.clear == Some(true),
+        )?;
+        let rep = self.open_data.representative().cloned();
+        self.sync_import_to_representative();
+        if rep.is_some() && self.import.as_ref().and_then(|i| i.file.path.clone()) != rep {
+            // The representative did not read; the status line has the reason.
+            return Err(self.status.line().to_owned());
+        }
+        let wants_columns = a.mode.is_some()
+            || a.energy.is_some()
+            || a.i0.is_some()
+            || a.it.is_some()
+            || a.iref.is_some()
+            || a.mu.is_some()
+            || a.channels.is_some()
+            || a.header_lines.is_some()
+            || a.number_outputs.is_some()
+            || a.clamp_monitors.is_some();
+        let import = match self.import.as_mut() {
+            Some(imp) => {
+                if wants_columns {
+                    imp.apply_mcp(a)?;
+                }
+                imp.summary()
+            }
+            None if wants_columns => {
+                return Err("stage a raw scan file first to set its columns".to_owned());
+            }
+            None => "(no file staged — no reading format)".to_owned(),
+        };
+        Ok(format!("{}\n{import}", self.open_data.state_text()))
+    }
+
+    /// MCP `feffit_batch`: the window's settings and button
+    /// ([`FeffitBatch::apply_mcp`]), then the app-owned half of the button —
+    /// Run all on the job slot (the reply is parked for its summary) or the
+    /// disk writes, whose outcome prefixes the results table.
+    fn apply_mcp_feffit_batch(&mut self, a: mcp::FeffitBatchArgs, reply: mcp::TextReply) {
+        self.feffit_batch_open = true;
+        let (action, text) =
+            match self
+                .feffit_batch
+                .apply_mcp(&self.session.groups, &self.session.selected, &a)
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    let _ = reply.send(Err(e));
+                    return;
+                }
+            };
+        let outcome = match action {
+            None => Ok(text),
+            Some(BatchAction::RunAll) => {
+                if self.jobs.busy() {
+                    Err(JOB_BUSY.to_owned())
+                } else if self.start_feffit_batch() {
+                    self.mcp_job_reply = Some(reply);
+                    return;
+                } else {
+                    Err(self.status.line().to_owned())
+                }
+            }
+            Some(BatchAction::SaveItems(files)) => self
+                .write_saved_items(files)
+                .map(|m| format!("{m}\n{text}")),
+            Some(BatchAction::SaveFeffitOutputs(files)) => self
+                .write_feffit_output_files(files)
+                .map(|m| format!("{m}\n{text}")),
+        };
+        let _ = reply.send(outcome);
+    }
+
+    /// MCP `theory`: the Autobk Data box's Theory row — the ✕ (clear), then
+    /// Load… with an explicit path; returns the loaded standard.
+    fn apply_mcp_theory(&mut self, a: &mcp::TheoryArgs) -> Result<String, String> {
+        if a.clear == Some(true) {
+            self.reduction.theory = None;
+        }
+        if let Some(p) = &a.path {
+            self.load_theory(mcp::native_path(p))?;
+        }
+        Ok(match &self.reduction.theory {
+            Some(t) => format!("theory: {} ({} points)", t.path.display(), t.k.len()),
+            None => "theory: none".to_owned(),
+        })
+    }
+
+    /// MCP `feffit_file`: the Feffit tab's Save result / Load result / Load inp
+    /// with an explicit path instead of the dialog.
+    fn apply_mcp_feffit_file(&mut self, a: &mcp::FeffitFileArgs) -> Result<String, String> {
+        let path = mcp::native_path(&a.path);
+        match a.action.to_ascii_lowercase().as_str() {
+            "save_result" => self.save_feffit_result_to(&path),
+            "load_result" => self.load_feffit_result_from(&path),
+            "load_inp" => self.load_feffit_inp_from(&path),
+            other => Err(format!(
+                "unknown action {other:?}; one of save_result, load_result, load_inp"
+            )),
+        }
+    }
+
+    /// Put an action's outcome on the status line: `Ok` as info, `Err` as an
+    /// error. For the actions a button and an MCP tool share, so both report
+    /// the same way.
+    fn report_outcome(&mut self, outcome: &Result<String, String>) {
+        match outcome {
+            Ok(m) => self.status.info(m.clone()),
+            Err(e) => self.status.error(e.clone()),
+        }
+    }
+
+    /// MCP `edit_mu`: the named Edit μ(E) button as its [`CleanAction`], through
+    /// the same dispatch as the window.
+    fn apply_mcp_edit_mu(&mut self, a: &mcp::EditMuArgs) -> Result<String, String> {
+        use feffit::xasdata::{RangeSide, SmoothForm};
+        let need = |v: Option<f64>, name: &str| {
+            v.ok_or_else(|| format!("edit_mu {:?} needs `{name}`", a.action))
+        };
+        let action = match a.action.to_ascii_lowercase().as_str() {
+            "find" => CleanAction::AutoFind(a.nsig.unwrap_or(10.0)),
+            "remove_auto" => CleanAction::AutoDeglitch(a.nsig.unwrap_or(10.0)),
+            "remove_point" => CleanAction::DeglitchPoint(match a.energy {
+                Some(e) => e,
+                // The window's "use clicked": the pinned pick, when it is on
+                // the current group's μ(E) (see `graph` click).
+                None => self.picked_energy().ok_or(
+                    "edit_mu \"remove_point\" needs `energy`, or a pinned pick on the current group's μ(E) (graph action \"click\" on the Autobk energy graph)",
+                )?,
+            }),
+            "remove_range" => {
+                let side = match a.side.as_deref().map(str::to_ascii_lowercase).as_deref() {
+                    None | Some("above") => RangeSide::Above,
+                    Some("below") => RangeSide::Below,
+                    Some("between") => RangeSide::Between,
+                    Some(other) => {
+                        return Err(format!(
+                            "unknown side {other:?}; one of above, below, between"
+                        ));
+                    }
+                };
+                let e2 = if side == RangeSide::Between {
+                    need(a.e2, "e2")?
+                } else {
+                    a.e2.unwrap_or(0.0)
+                };
+                CleanAction::DeglitchRange(side, need(a.e1, "e1")?, e2)
+            }
+            "trim" => CleanAction::Trim(need(a.lo, "lo")?, need(a.hi, "hi")?),
+            "smooth" => {
+                let form = match a.form.as_deref().map(str::to_ascii_lowercase).as_deref() {
+                    None | Some("lorentzian") => SmoothForm::Lorentzian,
+                    Some("gaussian") => SmoothForm::Gaussian,
+                    Some(other) => {
+                        return Err(format!("unknown form {other:?}; lorentzian or gaussian"));
+                    }
+                };
+                CleanAction::Smooth(a.sigma.unwrap_or(1.0), form)
+            }
+            "undo" => CleanAction::Undo,
+            other => {
+                return Err(format!(
+                    "unknown action {other:?}; one of find, remove_auto, remove_point, \
+                     remove_range, trim, smooth, undo"
+                ));
+            }
+        };
+        self.dispatch_clean_action(action)
+    }
+
+    /// Route an Edit μ(E) action (the window's buttons and MCP `edit_mu`): the
+    /// auto actions that reach beyond the current group (preview markers, the
+    /// batch over checked groups) are handled here; the single-group edits go
+    /// through the undo-snapshot path. Returns the status message.
+    fn dispatch_clean_action(&mut self, action: CleanAction) -> Result<String, String> {
+        match action {
+            CleanAction::AutoFind(nsig) => self.auto_deglitch_find(nsig),
+            CleanAction::AutoDeglitchChecked(nsig) => self.auto_deglitch_checked(nsig),
+            other => self.apply_clean_action(other),
+        }
+    }
+
+    /// MCP `set_graph`: switch the plotted graph type by its menu label and/or
+    /// toggle the all-groups overlay, then replot — the same state the Graph
+    /// box's combo and checkbox mutate.
+    fn apply_mcp_graph(&mut self, args: mcp::SetGraphArgs) -> Result<String, String> {
+        if let Some(name) = &args.graph {
+            let Some(g) = GraphType::ALL
+                .into_iter()
+                .find(|g| g.label().eq_ignore_ascii_case(name))
+            else {
+                let labels: Vec<&str> = GraphType::ALL.iter().map(|g| g.label()).collect();
+                return Err(format!("unknown graph type {name:?}; one of {labels:?}"));
+            };
+            self.reduction.graph = g;
+        }
+        if let Some(all) = args.show_all_groups {
+            self.show_all_groups = all;
+        }
+        if let Some(show) = args.show_range {
+            self.reduction.show_range = show;
+        }
+        self.replot_active_tab();
+        Ok(format!(
+            "graph = {:?}; show all groups = {}; show k/R range = {}",
+            self.reduction.graph.label(),
+            self.show_all_groups,
+            self.reduction.show_range
+        ))
+    }
+
+    /// MCP `set_zoom`: explicit display limits on the main graph (each axis
+    /// pair independently), or a reset to the data bounds. Reports the
+    /// resulting limits either way.
+    fn apply_mcp_zoom(&mut self, args: mcp::SetZoomArgs) -> Result<String, String> {
+        let pair = |name: &str, min: Option<f64>, max: Option<f64>| match (min, max) {
+            (None, None) => Ok(None),
+            (Some(lo), Some(hi)) => {
+                if !lo.is_finite() || !hi.is_finite() || lo >= hi {
+                    return Err(format!("{name} limits must be finite with min < max"));
+                }
+                Ok(Some((lo, hi)))
+            }
+            _ => Err(format!("give both {name}min and {name}max, or neither")),
+        };
+        let x = pair("x", args.xmin, args.xmax)?;
+        let y = pair("y", args.ymin, args.ymax)?;
+        if args.reset == Some(true) {
+            if x.is_some() || y.is_some() {
+                return Err("reset takes no limits alongside it".to_owned());
+            }
+            self.plot.reset_zoom();
+        } else if x.is_none() && y.is_none() {
+            return Err("nothing to do: give x/y limits or reset:true".to_owned());
+        }
+        if let Some((lo, hi)) = x {
+            self.plot.set_graph_x_limits(lo, hi);
+        }
+        if let Some((lo, hi)) = y {
+            self.plot.set_graph_y_limits(lo, hi, rsplot::YAxis::Left);
+        }
+        let (xmin, xmax) = self.plot.x_limits();
+        let (ymin, ymax) = self
+            .plot
+            .y_limits(rsplot::YAxis::Left)
+            .unwrap_or((f64::NAN, f64::NAN));
+        Ok(format!(
+            "x = [{xmin:.6}, {xmax:.6}], y = [{ymin:.6}, {ymax:.6}]"
+        ))
+    }
+
+    /// MCP `deglitch`: a dry run lists each Run-target group's auto-glitch
+    /// candidates; `apply` removes them through [`Self::deglitch_targets`],
+    /// the same owner the GUI batch button uses.
+    fn apply_mcp_deglitch(&mut self, nsig: f64, apply: bool) -> Result<String, String> {
+        if !nsig.is_finite() || nsig <= 0.0 {
+            return Err(format!("nsig must be a positive number, got {nsig}"));
+        }
+        if apply {
+            let (total, groups, targeted) = self.deglitch_targets(nsig);
+            if targeted == 0 {
+                return Err("no data to deglitch".to_owned());
+            }
+            return Ok(format!(
+                "removed {total} point(s) across {groups}/{targeted} group(s) at {nsig}σ — \
+                 run_autobk to recompute χ"
+            ));
+        }
+        let targets = self.session.run_targets();
+        if targets.is_empty() {
+            return Err("no data to deglitch".to_owned());
+        }
+        let mut lines = Vec::new();
+        let mut total = 0usize;
+        for &idx in &targets {
+            let Some(g) = self.session.groups.get(idx) else {
+                continue;
+            };
+            let energies = feffit::xasdata::find_glitches(g, nsig);
+            if energies.is_empty() {
+                continue;
+            }
+            total += energies.len();
+            let shown: Vec<String> = energies.iter().take(6).map(|e| format!("{e:.1}")).collect();
+            let more = if energies.len() > shown.len() {
+                ", …"
+            } else {
+                ""
+            };
+            lines.push(format!(
+                "  [{idx}] {}: {} at {} eV{more}",
+                g.label,
+                energies.len(),
+                shown.join(", "),
+            ));
+        }
+        if total == 0 {
+            return Ok(format!(
+                "no candidates at {nsig}σ in {} group(s)",
+                targets.len()
+            ));
+        }
+        // A dry run is the MCP counterpart of the GUI "Find": when the current
+        // group is targeted, preview its candidates as markers on the graph
+        // (the per-group lines above already carry its report).
+        if let Some(cur) = self.session.current
+            && targets.contains(&cur)
+        {
+            let _ = self.auto_deglitch_find(nsig);
+        }
+        Ok(format!(
+            "{total} candidate(s) at {nsig}σ in {}/{} group(s) (dry run — apply=true removes):\n{}",
+            lines.len(),
+            targets.len(),
+            lines.join("\n"),
+        ))
+    }
+
+    /// Apply an MCP `set_params` patch to the Autobk and Feffit configuration.
+    /// Returns a summary naming every field set; on a bad field the error names
+    /// it (fields listed before it in the patch are already applied).
+    fn apply_mcp_params(&mut self, args: mcp::SetParamsArgs) -> Result<String, String> {
+        let mut set: Vec<String> = Vec::new();
+        if let Some(a) = args.autobk {
+            let r = &mut self.reduction;
+            if let Some(v) = a.e0 {
+                r.e0 = v;
+                r.e0_auto = false;
+                set.push(format!("e0={v}"));
+            }
+            if let Some(v) = a.e0_auto {
+                r.e0_auto = v;
+                set.push(format!("e0_auto={v}"));
+            }
+            if let Some(v) = a.rbkg {
+                r.rbkg = v;
+                set.push(format!("rbkg={v}"));
+            }
+            if let Some(v) = a.kweight {
+                r.kweight = v;
+                set.push(format!("kweight={v}"));
+            }
+            if let Some(v) = a.kmin {
+                r.kmin = v;
+                set.push(format!("kmin={v}"));
+            }
+            if let Some(v) = a.kmax {
+                r.kmax = v;
+                set.push(format!("kmax={v}"));
+            }
+            if let Some(v) = a.dk {
+                r.dk = v;
+                set.push(format!("dk={v}"));
+            }
+            if let Some(v) = a.rmin {
+                r.rmin = v;
+                set.push(format!("rmin={v}"));
+            }
+            if let Some(v) = a.rmax {
+                r.rmax = v;
+                set.push(format!("rmax={v}"));
+            }
+            if let Some(v) = a.dr {
+                r.dr = v;
+                set.push(format!("dr={v}"));
+            }
+            // Any explicit pre/norm range turns auto-ranging off, like typing
+            // in the GUI fields would take effect only with Auto unchecked.
+            let manual_prenorm =
+                a.pre1.is_some() || a.pre2.is_some() || a.norm1.is_some() || a.norm2.is_some();
+            if let Some(v) = a.pre1 {
+                r.pre1 = v;
+                set.push(format!("pre1={v}"));
+            }
+            if let Some(v) = a.pre2 {
+                r.pre2 = v;
+                set.push(format!("pre2={v}"));
+            }
+            if let Some(v) = a.norm1 {
+                r.norm1 = v;
+                set.push(format!("norm1={v}"));
+            }
+            if let Some(v) = a.norm2 {
+                r.norm2 = v;
+                set.push(format!("norm2={v}"));
+            }
+            if let Some(v) = a.nnorm {
+                if v > 3 {
+                    return Err(format!("nnorm={v} out of range (0–3)"));
+                }
+                r.nnorm = v;
+                set.push(format!("nnorm={v}"));
+            }
+            if manual_prenorm || a.nnorm.is_some() {
+                r.pre_norm_auto = false;
+            }
+            if let Some(v) = a.pre_norm_auto {
+                r.pre_norm_auto = v;
+                set.push(format!("pre_norm_auto={v}"));
+            }
+        }
+        if let Some(f) = args.feffit {
+            if let Some(params) = f.params {
+                for p in params {
+                    self.feffit.set_global_param(
+                        &p.name,
+                        &p.kind,
+                        p.value.unwrap_or(0.0),
+                        p.expr.as_deref().unwrap_or(""),
+                    )?;
+                    set.push(format!("param {}={}", p.name, p.kind));
+                }
+            }
+            {
+                let ft = self.feffit.ft_mut();
+                if let Some(v) = f.kmin {
+                    ft.kmin = v;
+                    set.push(format!("fit kmin={v}"));
+                }
+                if let Some(v) = f.kmax {
+                    ft.kmax = v;
+                    set.push(format!("fit kmax={v}"));
+                }
+                if let Some(v) = f.kweight {
+                    ft.kweight = v;
+                    set.push(format!("fit kweight={v}"));
+                }
+                if let Some(v) = f.dk {
+                    ft.dk = v;
+                    set.push(format!("fit dk={v}"));
+                }
+                if let Some(v) = f.rmin {
+                    ft.rmin = v;
+                    set.push(format!("fit rmin={v}"));
+                }
+                if let Some(v) = f.rmax {
+                    ft.rmax = v;
+                    set.push(format!("fit rmax={v}"));
+                }
+                if let Some(v) = f.dr {
+                    ft.dr = v;
+                    set.push(format!("fit dr={v}"));
+                }
+                if let Some(s) = f.fitspace {
+                    ft.fitspace = match s.as_str() {
+                        "R" | "r" => feffit::FitSpace::R,
+                        "k" | "K" => feffit::FitSpace::K,
+                        "q" | "Q" => feffit::FitSpace::Q,
+                        other => return Err(format!("unknown fitspace \"{other}\" (R, k, or q)")),
+                    };
+                    set.push(format!("fitspace={s}"));
+                }
+            }
+            if let Some(s) = f.fit_mode {
+                self.feffit.set_fit_mode(Self::parse_fit_mode(&s)?);
+                set.push(format!("fit_mode={s}"));
+            }
+        }
+        if set.is_empty() {
+            return Ok("nothing to set (empty patch)".to_owned());
+        }
+        Ok(format!("set: {}", set.join(", ")))
+    }
+
+    /// Parse an MCP fit-mode string — the one mapping shared by `set_params`
+    /// and `run_fit`.
+    fn parse_fit_mode(s: &str) -> Result<FitMode, String> {
+        match s {
+            "fit" => Ok(FitMode::Fit),
+            "nofit" => Ok(FitMode::NoFit),
+            "only_ft" => Ok(FitMode::OnlyFt),
+            other => Err(format!(
+                "unknown fit_mode \"{other}\" (fit, nofit, or only_ft)"
+            )),
+        }
+    }
+
+    /// The MCP `get_results` report: the loaded groups, the current group, and
+    /// the last Feffit report (the same text as "View fit").
+    fn mcp_results_text(&self) -> String {
+        let mut out = String::from("=== Groups ===\n");
+        if self.session.groups.is_empty() {
+            out.push_str("  (none loaded)\n");
+        }
+        for (i, g) in self.session.groups.iter().enumerate() {
+            let cur = if Some(i) == self.session.current {
+                '*'
+            } else {
+                ' '
+            };
+            let chk = if self.session.selected.contains(&i) {
+                "[x]"
+            } else {
+                "[ ]"
+            };
+            let e0 =
+                g.e0.map_or_else(|| "-".to_owned(), |e| format!("{e:.2} eV"));
+            let chi = if g.k.is_some() && g.chi.is_some() {
+                "yes"
+            } else {
+                "no"
+            };
+            out.push_str(&format!(
+                "{cur}{chk} [{i}] {}: {} points, E0 = {e0}, chi(k): {chi}\n",
+                g.label,
+                g.len()
+            ));
+        }
+        match self.feffit.result() {
+            Some(_) => {
+                out.push('\n');
+                // The report describes the group the fit ran on, which the
+                // current-group marker above no longer identifies once the
+                // current group has been switched.
+                if let Some(g) = self.feffit_fit_label() {
+                    out.push_str(&format!("Feffit result for group: {g}\n"));
+                }
+                out.push_str(&self.feffit.report_text());
+                if self.feffit.result_is_stale() {
+                    out.push_str("\n(parameters changed since this fit — run_fit again)\n");
+                }
+            }
+            None => out.push_str("\nNo Feffit result yet.\n"),
+        }
+        out
     }
 
     /// Open a beamline column file via a native dialog and start an import.
@@ -321,163 +1974,186 @@ impl XafsViewApp {
         }
     }
 
-    /// Restrict a file dialog to raw scan files — numeric extensions `.000`–
-    /// `.999`, the beamline scan-number suffix. The `.xmu` / `.chi` we write
-    /// back into the same folder are outputs, so this hides them from the
-    /// raw-data pickers (batch make-μ and single Calc-XMU open). Shared so the
-    /// two stay in sync.
-    fn add_scan_filter(dlg: rfd::FileDialog) -> rfd::FileDialog {
-        let exts: Vec<String> = (0..1000).map(|n| format!("{n:03}")).collect();
-        dlg.add_filter("Scan data (.000–.999)", &exts)
-    }
+    /// The detached loader's `id_source` (see [`crate::window::detached`]).
+    const OPEN_DATA_WINDOW: &str = "open_data";
 
-    /// Open one *or more* data files for the Autobk column-chooser flow.
-    /// `scan_only` restricts the picker to raw scan files (Calc-XMU); Load-μ passes
-    /// `false` so precomputed `.xmu` files stay selectable.
+    /// "Open New file" / "Add data files…": open the unified [`open_data_window`]
+    /// loader (in-app raw-scan browser + two-pane staging + reading-format
+    /// chooser). Autobk loads raw scans from the Folders Data folder; the chooser
+    /// starts fresh and is seeded from the first staged file.
     ///
-    /// A single pick seeds the column chooser ([`import`](Self::import)) and waits
-    /// for "Calc XMU". A multi-select builds every file *immediately* with the
-    /// first file's guessed column mapping — the whole set lands in the Data list
-    /// at once, exactly like [`open_chi_dat`](Self::open_chi_dat) — so there is no
-    /// deferred build step. (To hand-tune columns, open one file at a time.)
-    fn open_file(&mut self, scan_only: bool) {
-        let mut dlg = rfd::FileDialog::new();
-        if scan_only {
-            dlg = Self::add_scan_filter(dlg);
+    /// [`open_data_window`]: Self::open_data_window
+    fn open_new_file(&mut self, ctx: &egui::Context) {
+        self.import = None;
+        // Seed the Selected pane with the files already loaded as groups, so the
+        // loader shows the current session rather than an empty pane.
+        let loaded: Vec<std::path::PathBuf> = self
+            .session
+            .groups
+            .iter()
+            .filter_map(|g| g.filename.clone())
+            .collect();
+        // Already open (behind the main window, say): raise it, since re-opening
+        // an open loader changes nothing on screen by itself.
+        if self.open_data.open {
+            crate::window::focus(ctx, Self::OPEN_DATA_WINDOW);
         }
-        if let Some(dir) = &self.session.folders.data_dir {
-            dlg = dlg.set_directory(dir);
-        }
-        if let Some(paths) = dlg.pick_files().filter(|p| !p.is_empty()) {
-            self.open_scan_paths(paths);
-        }
+        self.open_data
+            .open_on(self.session.folders.data_dir.clone(), loaded);
     }
 
-    /// Start an import of the first of `paths`; several build the whole set.
-    fn open_scan_paths(&mut self, paths: Vec<std::path::PathBuf>) {
-        let first = paths[0].clone();
-        self.set_data_dir_from(&first);
-        match ColumnFile::from_path(&first) {
-            Ok(cf) => {
-                let (ncols, nrows) = (cf.ncols(), cf.nrows());
-                self.import = Some(ImportState::new(cf));
-                if paths.len() > 1 {
-                    // Multi-select: build the whole set now with the first file's
-                    // guessed mapping (build_xmu_from_paths reads self.import), so
-                    // every group lands in the Data list immediately. Clear the
-                    // chooser afterward — the batch is loaded, and a stray "Calc
-                    // XMU" must not re-append the first file as a duplicate.
-                    self.build_xmu_from_paths(paths);
-                    self.import = None;
-                } else {
-                    self.status = format!(
-                        "Loaded {} — {ncols} columns × {nrows} rows",
-                        first.display()
-                    );
-                }
-            }
-            Err(e) => self.status = format!("Open failed: {e}"),
-        }
-    }
-
-    /// "Open New file": route the chosen file by the Loading-file-type ring.
-    /// `chi.dat` loads χ(k) directly; the μ(E) modes go through the column
-    /// chooser (which adapts to a raw multi-column file or a 2-column μ file).
-    fn open_new_file(&mut self) {
-        match self.reduction.loading {
-            LoadingType::ChiDat => self.open_chi_dat(),
-            // Calc-XMU opens raw scan data, so hide the .xmu/.chi outputs;
-            // Load-XMU opens a precomputed .xmu, so it must stay visible.
-            LoadingType::CalcXmu => self.open_file(true),
-            LoadingType::LoadXmu => self.open_file(false),
-        }
-    }
-
-    /// Load one *or more* FEFF `chi.dat` files directly as χ(k)-only groups (no
-    /// μ(E)). Each picked file is read independently — no column mapping is needed
-    /// — so a multi-select just loads them all.
-    fn open_chi_dat(&mut self) {
-        let mut dlg = rfd::FileDialog::new();
-        if let Some(dir) = &self.session.folders.data_dir {
-            dlg = dlg.set_directory(dir);
-        }
-        let Some(paths) = dlg.pick_files().filter(|p| !p.is_empty()) else {
+    /// The detached "Open data" loader window: the in-app browser + two-pane
+    /// staging ([`open_data`](Self::open_data)), the reading-format chooser
+    /// ([`import`](Self::import), previewing the first staged file), and an
+    /// **Autobk Start** button that builds μ(E) for every staged file and reduces
+    /// them ([`build_xmu_from_paths`](Self::build_xmu_from_paths)).
+    fn open_data_window(&mut self, ctx: &egui::Context) {
+        if !self.open_data.open {
             return;
-        };
-        self.set_data_dir_from(&paths[0]);
-        let mut loaded = 0usize;
-        let mut errors = 0usize;
-        let mut last: Option<(String, usize, std::path::PathBuf)> = None;
-        for path in &paths {
-            match feffit::xasdata::read_chi_dat(path) {
-                Ok((k, chi)) => {
-                    let label = path
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| format!("chi{}", self.session.groups.len() + 1));
-                    let n = k.len();
-                    let mut g = XasGroup::from_chi(label.clone(), k, chi);
-                    g.filename = Some(path.clone());
-                    self.session.add_group(g);
-                    last = Some((label, n, path.clone()));
-                    loaded += 1;
+        }
+        let mut keep_open = true;
+        // Deferred out of the render closure (which reads disjoint `self` fields):
+        // the representative re-read and `build_xmu_from_paths` borrow all of self.
+        let mut do_start = false;
+        // Read before the closures: the pinned action row renders first (one
+        // frame stale on the stage-first-file frame) and cannot borrow
+        // `open_data` while the content closure holds it mutably.
+        let has_staged = self.open_data.has_staged();
+        crate::window::detached_with_action(
+            ctx,
+            Self::OPEN_DATA_WINDOW,
+            "Open data",
+            &mut keep_open,
+            [640.0, 720.0],
+            |ui| {
+                self.open_data.ui(ui);
+                ui.separator();
+                match self.import.as_mut() {
+                    Some(import) => import.ui(ui),
+                    None => {
+                        ui.weak("Stage a raw scan file above to set its columns.");
+                    }
                 }
-                Err(_) => errors += 1,
+            },
+            |ui| {
+                let start = crate::widgets::primary(
+                    ui,
+                    "Autobk Start",
+                    crate::widgets::ROW_BTN,
+                    has_staged,
+                )
+                .on_hover_text("Build μ(E) from every staged file, then run AUTOBK");
+                if start.clicked() {
+                    do_start = true;
+                }
+            },
+        );
+        self.open_data.open = self.open_data.open && keep_open;
+        // The browser's delete confirmation is a top-level window so the detached
+        // viewport cannot clip it.
+        self.open_data.confirm_delete(ctx);
+
+        self.sync_import_to_representative();
+        if do_start {
+            self.open_data_start();
+        }
+    }
+
+    /// Keep the reading-format chooser pointed at the representative (first
+    /// staged) file: re-read only when it changes, so the user's column picks
+    /// persist while the representative stays put.
+    fn sync_import_to_representative(&mut self) {
+        let rep = self.open_data.representative().cloned();
+        let cur = self.import.as_ref().and_then(|i| i.file.path.clone());
+        if rep != cur {
+            match rep {
+                Some(path) => match ColumnFile::from_path(&path) {
+                    Ok(cf) => self.import = Some(ImportState::new(cf)),
+                    Err(e) => self.status.error(format!("Open failed: {e}")),
+                },
+                None => self.import = None,
             }
         }
-        if loaded > 0 {
-            self.reduction.graph = GraphType::KChi;
-            // Show every χ(k) just loaded at once, not only the last group.
-            if loaded > 1 {
-                self.show_all_groups = true;
-            }
-            self.plot_data.mark_dirty();
-            self.replot_graph();
+    }
+
+    /// The loader's "Autobk Start": build + reduce every staged file with the
+    /// representative's mapping, on the batch job, and close the loader. Only
+    /// the newly-staged files are built — the Selected pane is seeded with the
+    /// already-loaded files, and rebuilding an existing group would duplicate
+    /// it (groups are keyed by source path). Guarded on a seeded import so a
+    /// failed representative read never drops the staged set. Returns how many
+    /// files went to the job (0 = nothing new, or no import).
+    fn open_data_start(&mut self) -> usize {
+        if self.import.is_none() {
+            return 0;
         }
-        self.status = match (&last, loaded, errors) {
-            (Some((_, n, path)), 1, 0) => {
-                format!("Loaded χ(k): {n} points from {}", path.display())
-            }
-            (Some(_), _, 0) => format!("Loaded {loaded} χ(k) file(s)"),
-            (Some(_), _, _) => format!("Loaded {loaded} χ(k) file(s), {errors} failed"),
-            (None, _, _) => format!("chi.dat open failed: {errors} file(s) unreadable"),
-        };
+        let staged = self.open_data.take_staged();
+        let loaded: std::collections::HashSet<std::path::PathBuf> = self
+            .session
+            .groups
+            .iter()
+            .filter_map(|g| g.filename.clone())
+            .collect();
+        let to_build: Vec<std::path::PathBuf> =
+            staged.into_iter().filter(|p| !loaded.contains(p)).collect();
+        // Track the folder the data came from (as the old single-file open
+        // did), so outputs and the next open default to it.
+        if let Some(first) = to_build.first() {
+            self.set_data_dir_from(first);
+        }
+        self.open_data.open = false;
+        let n = to_build.len();
+        if n > 0 {
+            self.build_xmu_from_paths(to_build);
+        }
+        n
     }
 
     /// Load a FEFF `chi.dat` as the **Theory** standard — the `k_std`/`chi_std`
     /// constraint applied by AUTOBK so the background does not absorb real
-    /// first-shell amplitude.
+    /// first-shell amplitude. Entry point is the "Theory" row in the Autobk tab's
+    /// Data box.
     fn open_theory_file(&mut self) {
-        let mut dlg = rfd::FileDialog::new();
+        let mut dlg = rfd::FileDialog::new().add_filter("FEFF chi.dat", &["dat"]);
         if let Some(dir) = &self.session.folders.data_dir {
             dlg = dlg.set_directory(dir);
         }
-        let Some(path) = dlg.pick_file() else {
-            return;
-        };
-        match feffit::xasdata::read_chi_dat(&path) {
-            Ok((k, chi)) => {
-                let n = k.len();
-                self.reduction.theory = Some(TheoryStd { path, k, chi });
-                self.status = format!("Loaded theory χ(k) standard: {n} points");
-            }
-            Err(e) => self.status = format!("Theory open failed: {e}"),
+        if let Some(path) = dlg.pick_file() {
+            // The outcome is on the status line.
+            let _ = self.load_theory(path);
         }
     }
 
+    /// Load `path` as the Theory standard, reporting the outcome on the status
+    /// line and returning it (the Theory Load… dialog and MCP `theory`).
+    fn load_theory(&mut self, path: std::path::PathBuf) -> Result<String, String> {
+        let outcome = match feffit::xasdata::read_chi_dat(&path) {
+            Ok((k, chi)) => {
+                let n = k.len();
+                self.reduction.theory = Some(TheoryStd { path, k, chi });
+                Ok(format!("Loaded theory χ(k) standard: {n} points"))
+            }
+            Err(e) => Err(format!("Theory open failed: {e}")),
+        };
+        self.report_outcome(&outcome);
+        outcome
+    }
+
     /// Build `mu(E)` from the current import selection and add it as a group.
-    /// (Multi-file opens build immediately in [`open_file`](Self::open_file); this
-    /// handles the single-file chooser flow.)
+    /// Used by the Autobk tab's "Autobk Start" auto-calc fallback (a single
+    /// representative import). The Open-data loader builds staged files directly
+    /// through [`build_xmu_from_paths`](Self::build_xmu_from_paths).
     fn calc_xmu(&mut self) {
         let Some(import) = self.import.as_ref() else {
             return;
         };
         let spec = import.to_spec();
+        let monitors = import.monitor_policy();
         let input_path = import.file.path.clone();
         // Keep the raw source header so the AUTOBK / FEFFIT writers can echo the
         // original beamline metadata into their provenance block.
         let source_header = import.file.header.clone();
-        match feffit::xasdata::build_mu(&import.file, &spec) {
+        match feffit::xasdata::build_mu(&import.file, &spec, monitors) {
             Ok((energy, mu)) => {
                 let label = input_path
                     .as_deref()
@@ -496,9 +2172,9 @@ impl XafsViewApp {
                     Ok(name) => format!(" · wrote {name}"),
                     Err(e) => format!(" · .xmu not written: {e}"),
                 };
-                // Record the source path on the group (as `open_chi_dat` does),
-                // so the "Data File" field shows it and AUTOBK's χ-file writer can
-                // fall back to the source folder instead of the launch directory.
+                // Record the source path on the group, so the "Data File" field
+                // shows it and AUTOBK's χ-file writer can fall back to the source
+                // folder instead of the launch directory.
                 let mut g = XasGroup::from_mu(label, energy, mu);
                 g.filename = input_path;
                 g.source_header = source_header;
@@ -506,15 +2182,15 @@ impl XafsViewApp {
                 if let Some(import) = self.import.as_mut() {
                     import.mark_built();
                 }
-                self.status = format!("Built μ(E): {n} points{xmu}");
+                self.status.info(format!("Built μ(E): {n} points{xmu}"));
                 self.reduction.graph = GraphType::MuBkg;
                 // New spectrum: drop stale undo history and re-seed the editor.
                 self.clean_undo.clear();
                 self.edit_xmu.reset_seed();
                 self.plot_data.mark_dirty();
-                self.replot_graph();
+                self.replot_active_tab();
             }
-            Err(e) => self.status = format!("Calc XMU failed: {e}"),
+            Err(e) => self.status.error(format!("Calc XMU failed: {e}")),
         }
     }
 
@@ -585,11 +2261,13 @@ impl XafsViewApp {
             }
         };
         self.plot_data.mark_dirty();
-        self.replot_graph();
-        self.status = match &info {
-            Ok((e0, npts)) => format!("AUTOBK preview: E₀ = {e0:.2} eV, {npts} k-points"),
-            Err(msg) => msg.clone(),
-        };
+        self.replot_active_tab();
+        match &info {
+            Ok((e0, npts)) => self
+                .status
+                .info(format!("AUTOBK preview: E₀ = {e0:.2} eV, {npts} k-points")),
+            Err(msg) => self.status.error(msg.clone()),
+        }
         info.ok()
     }
 
@@ -598,108 +2276,186 @@ impl XafsViewApp {
     /// each group's χ files. A single target keeps the original single-Autobk
     /// behaviour (the editable "Output file" stem, detailed status); several use
     /// each group's own label so the outputs stay distinct.
-    fn run_reduction(&mut self) {
+    ///
+    /// The reduction runs on a background job (one progress tick per group, the
+    /// UI stays live — a 66-scan series froze the frame for seconds when this
+    /// ran inline); [`finish_reduction`](Self::finish_reduction) applies the
+    /// results, writes the files, and answers a parked MCP reply. Returns
+    /// whether the job started — `false` means the refusal reason is already on
+    /// the status line (nothing to reduce, no μ(E), or the job slot is busy).
+    fn run_reduction(&mut self) -> bool {
         let targets = self.session.run_targets();
         if targets.is_empty() {
-            self.status = "No data to reduce.".to_owned();
-            return;
+            self.status.error("No data to reduce.");
+            return false;
         }
         let pre = self.reduction.pre_params();
         let bk = self.reduction.autobk_params();
         let ft = self.reduction.ft_params();
         let xr = self.reduction.xftr_params();
+        // Snapshot the targets with a μ(E) for the worker; skip any without
+        // (e.g. a directly-loaded χ(k) group), as the inline version did.
+        let items: Vec<(usize, XasGroup)> = targets
+            .iter()
+            .filter_map(|&idx| {
+                let g = self.session.groups.get(idx)?;
+                (!g.mu.is_empty()).then(|| (idx, g.clone()))
+            })
+            .collect();
+        if items.is_empty() {
+            self.status
+                .error("No μ(E) in the selected group(s) — Calc XMU first.");
+            return false;
+        }
         let current = self.session.current;
-        // Reduce each checked group; skip any without μ(E) (e.g. a directly-loaded
-        // χ(k) group). Record the current group's (E₀, k-count) for the status.
-        let mut reduced = 0usize;
-        let mut failed = Vec::new();
-        let mut current_info: Option<(f64, usize)> = None;
-        for &idx in &targets {
-            let Some(g) = self.session.groups.get_mut(idx) else {
-                continue;
-            };
-            if g.mu.is_empty() {
-                continue;
-            }
-            if let Err(e) = feffit::xasdata::reduce_group(g, &pre, &bk, &ft, &xr, 1.0) {
-                failed.push((idx, e));
-                continue;
-            }
-            reduced += 1;
-            if Some(idx) == current {
-                current_info = Some((g.e0.unwrap_or(0.0), g.k.as_ref().map_or(0, |k| k.len())));
-            }
+        let targets_len = targets.len();
+        let total = items.len();
+        let started = self.start_job("AUTOBK", total, move |job| {
+            use rayon::prelude::*;
+            let done = std::sync::atomic::AtomicUsize::new(0);
+            let outcomes: Vec<Reduced> = items
+                .into_par_iter()
+                .map(|(idx, mut g)| {
+                    let r = feffit::xasdata::reduce_group(&mut g, &pre, &bk, &ft, &xr, 1.0);
+                    job.progress(done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
+                    (idx, g, r)
+                })
+                .collect();
+            Box::new(move |app: &mut Self| app.finish_reduction(outcomes, targets_len, current))
+        });
+        if !started {
+            self.status.error(JOB_BUSY);
         }
-        let failed_note = failed_note(&self.session.groups, &failed);
-        if reduced == 0 {
-            self.status = if failed.is_empty() {
-                "No μ(E) in the selected group(s) — Calc XMU first.".to_owned()
-            } else {
-                format!("AUTOBK reduced nothing{failed_note}")
-            };
-            self.plot_data.mark_dirty();
-            self.replot_graph();
-            return;
-        }
-        // Persist χ(k)/χ(R) (+ background) per group. Original single-Autobk
-        // "Output file" behaviour when there is one target; per-group labels when
-        // several, so the batch outputs stay distinct.
-        let single = targets.len() == 1;
+        started
+    }
+
+    /// Apply a finished AUTOBK job: write each reduced group's χ outputs, put
+    /// the groups back into the session (found by [`job_group`](Self::job_group)
+    /// — the session may have changed while the job ran; removed groups are
+    /// dropped with a log entry), refresh the plots, answer a parked MCP
+    /// `run_autobk` reply, and rebuild the In-situ map when its Re-reduce &
+    /// build asked for this run. A group whose reduction failed goes back
+    /// cleared of its stale results, and is neither written nor counted.
+    fn finish_reduction(
+        &mut self,
+        outcomes: Vec<Reduced>,
+        targets_len: usize,
+        current: Option<usize>,
+    ) {
+        let single = targets_len == 1;
         let stems = crate::chi_io::distinct_stems(
-            targets
-                .iter()
-                .map(|&i| self.session.groups.get(i).map_or("", |g| g.label.as_str())),
+            outcomes.iter().map(|(_, g, _)| g.label.as_str()),
             crate::chi_io::CHI_STEM,
         );
+        let mut reduced = 0usize;
+        let mut failed: Vec<String> = Vec::new();
+        let mut current_info: Option<(f64, usize)> = None;
+        let mut dropped = 0usize;
         let mut saved = 0usize;
         let mut write_failed = 0usize;
         let mut single_paths = None;
-        for (&idx, label_stem) in targets.iter().zip(&stems) {
-            let Some(g) = self.session.groups.get(idx) else {
+        for ((idx, g, outcome), label_stem) in outcomes.into_iter().zip(stems) {
+            let Some(now) = self.job_group(idx) else {
+                dropped += 1;
+                self.status.detail_error(format!(
+                    "{}: group removed while AUTOBK ran — its result was dropped",
+                    g.label
+                ));
                 continue;
             };
-            if !(g.k.as_deref().is_some_and(|k| !k.is_empty()) && g.r.is_some()) {
+            if let Err(e) = outcome {
+                let f = format!("{}: {e}", g.label);
+                self.status.detail_error(format!("AUTOBK skipped {f}"));
+                failed.push(f);
+                self.session.groups[now] = g;
                 continue;
             }
-            let stem = if single {
-                self.reduction.output_stem(idx, &g.label)
-            } else {
-                label_stem.clone()
-            };
-            match self.write_chi_files(g, &stem) {
-                Ok(paths) => {
-                    saved += 1;
-                    if single {
-                        single_paths = Some(paths);
+            reduced += 1;
+            if current == Some(idx) {
+                current_info = Some((g.e0.unwrap_or(0.0), g.k.as_ref().map_or(0, |k| k.len())));
+            }
+            // Persist χ(k)/χ(R) (+ background): original single-Autobk "Output
+            // file" behaviour for one target; per-group labels for several, so
+            // the batch outputs stay distinct.
+            if g.k.as_deref().is_some_and(|k| !k.is_empty()) && g.r.is_some() {
+                let stem = if single {
+                    self.reduction.output_stem(now, &g.label)
+                } else {
+                    label_stem
+                };
+                match self.write_chi_files(&g, &stem) {
+                    Ok(paths) => {
+                        saved += 1;
+                        if single {
+                            single_paths = Some(paths);
+                        }
+                    }
+                    Err(e) => {
+                        write_failed += 1;
+                        // Per-file reason into the log; the summary line below
+                        // only carries the count.
+                        self.status
+                            .detail_error(format!("{stem}: χ write failed: {e}"));
                     }
                 }
-                Err(_) => write_failed += 1,
             }
+            self.session.groups[now] = g;
         }
         let fail = if write_failed > 0 {
             format!(", {write_failed} write error(s)")
         } else {
             String::new()
         };
-        self.status = match (single, current_info, single_paths) {
-            (true, Some((e0, npts)), Some((kp, rp))) => format!(
-                "AUTOBK done: E₀ = {e0:.2} eV, {npts} k-points · saved {} + {}",
-                file_name_of(&kp),
-                file_name_of(&rp)
-            ),
-            (true, Some((e0, npts)), None) => {
-                format!("AUTOBK done: E₀ = {e0:.2} eV, {npts} k-points{fail}")
-            }
-            _ => format!(
-                "AUTOBK: reduced {reduced} group(s); saved {saved} χ pair(s){fail}{failed_note}"
-            ),
+        let drop_note = if dropped > 0 {
+            format!(", {dropped} dropped (group list changed)")
+        } else {
+            String::new()
         };
+        let skip_note = if failed.is_empty() {
+            String::new()
+        } else {
+            format!(", {} skipped (reduction failed)", failed.len())
+        };
+        let msg = if single && let Some(f) = failed.first() {
+            format!("AUTOBK: {f}")
+        } else {
+            match (single, current_info, single_paths) {
+                (true, Some((e0, npts)), Some((kp, rp))) => format!(
+                    "AUTOBK done: E₀ = {e0:.2} eV, {npts} k-points · saved {} + {}",
+                    file_name_of(&kp),
+                    file_name_of(&rp)
+                ),
+                (true, Some((e0, npts)), None) => {
+                    format!("AUTOBK done: E₀ = {e0:.2} eV, {npts} k-points{fail}")
+                }
+                _ => format!(
+                    "AUTOBK: reduced {reduced} group(s); saved {saved} χ pair(s){fail}{drop_note}{skip_note}"
+                ),
+            }
+        };
+        let ok = write_failed + dropped + failed.len() == 0;
+        if ok {
+            self.status.info(msg);
+        } else {
+            self.status.error(msg);
+        }
         // Show the whole batch at once when several were reduced.
-        if targets.len() > 1 {
+        if targets_len > 1 {
             self.show_all_groups = true;
         }
         self.plot_data.mark_dirty();
-        self.replot_graph();
+        self.replot_active_tab();
+        // A parked MCP run_autobk reply belongs to this job (single job slot).
+        if let Some(reply) = self.mcp_job_reply.take() {
+            let line = self.status.line().to_owned();
+            let _ = reply.send(if ok { Ok(line) } else { Err(line) });
+        }
+        // The In-situ window's Re-reduce & build: the groups now carry the
+        // fresh reduction, so rebuild its map. A write failure doesn't block
+        // this — the in-memory χ the map reads is valid regardless.
+        if std::mem::take(&mut self.insitu_rebuild_after_reduce) {
+            self.insitu.build_from_groups(&self.session.groups);
+        }
     }
 
     /// Write the AUTOBK outputs the original's "Output file" produces: χ(k) →
@@ -707,8 +2463,9 @@ impl XafsViewApp {
     /// background pair μ0(E) → `<stem>e.bkg` and μ0−μ in k → `<stem>k.bkg`, into
     /// the Autobk folder (falling back to the data folder, then the source
     /// folder). The single-group path passes the editable "Output file" stem; the
-    /// Multiple-autobk path passes each group's own label so the outputs stay
-    /// distinct. Returns the two χ paths (for the status line).
+    /// batch paths (Multiple autobk, the Open-data window's Autobk Start) pass
+    /// each group's own label so the outputs stay distinct. Returns the two χ
+    /// paths (for the status line).
     fn write_chi_files(
         &self,
         g: &XasGroup,
@@ -826,14 +2583,22 @@ impl XafsViewApp {
     /// Write the batch panel's FEFFIT `.dat`/`.fit` transforms (one set per
     /// fitted group) to the Feffit folder — the same destination the single-fit
     /// `write_feffit_outputs` uses — reporting the outcome.
-    fn write_feffit_output_files(&mut self, files: Vec<(String, String)>) {
+    fn write_feffit_output_files(
+        &mut self,
+        files: Vec<(String, String)>,
+    ) -> Result<String, String> {
         let dir = self.feffit_output_dir();
         let mut written = 0usize;
         let mut failed = 0usize;
         for (name, content) in &files {
             match write_file(&dir.join(name), content) {
                 Ok(()) => written += 1,
-                Err(_) => failed += 1,
+                Err(e) => {
+                    failed += 1;
+                    // Per-file reason into the log; the summary line below only
+                    // carries the count.
+                    self.status.detail_error(format!("{name}: {e}"));
+                }
             }
         }
         let extra = if failed > 0 {
@@ -841,26 +2606,80 @@ impl XafsViewApp {
         } else {
             String::new()
         };
-        self.status = format!(
+        let msg = format!(
             "Saved {written} χ data+fit file(s) to {}{extra}.",
             dir.display()
         );
+        let outcome = if failed > 0 { Err(msg) } else { Ok(msg) };
+        self.report_outcome(&outcome);
+        outcome
     }
 
     /// Run normalize → AUTOBK → FT on every loaded group with one shared set of
-    /// parameters (the Autobk tab's current settings), then refresh the plots.
-    fn run_multi_autobk(&mut self) {
+    /// parameters (the Autobk tab's current settings) on a background job, then
+    /// refresh the plots. The reduction runs on cloned groups off-thread (per
+    /// group, in parallel, with progress ticks); [`finish_multi_autobk`] applies
+    /// them back on the main thread.
+    ///
+    /// [`finish_multi_autobk`]: Self::finish_multi_autobk
+    fn run_multi_autobk(&mut self) -> bool {
         if self.session.groups.is_empty() {
-            self.status = "No groups loaded.".to_owned();
-            return;
+            self.status.error("No groups loaded.");
+            return false;
         }
         let pre = self.reduction.pre_params();
         let bk = self.reduction.autobk_params();
         let ft = self.reduction.ft_params();
         let xr = self.reduction.xftr_params();
-        let outcomes =
-            feffit::xasdata::reduce_all(&mut self.session.groups, &pre, &bk, &ft, &xr, 1.0);
-        let (n, failed) = split_outcomes(outcomes, 0);
+        let groups = self.session.groups.clone();
+        let total = groups.len();
+        let started = self.start_job("Multiple AUTOBK", total, move |job| {
+            use rayon::prelude::*;
+            // Each group reduces independently, so the per-group calls keep the
+            // core fan-out while giving a progress tick per finished group. A
+            // group without μ(E) is left as it is.
+            let done = std::sync::atomic::AtomicUsize::new(0);
+            let outcomes: Vec<Reduced> = groups
+                .into_par_iter()
+                .enumerate()
+                .filter(|(_, g)| !g.mu.is_empty())
+                .map(|(idx, mut g)| {
+                    let r = feffit::xasdata::reduce_group(&mut g, &pre, &bk, &ft, &xr, 1.0);
+                    job.progress(done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
+                    (idx, g, r)
+                })
+                .collect();
+            Box::new(move |app: &mut Self| app.finish_multi_autobk(outcomes))
+        });
+        if !started {
+            self.status.error(JOB_BUSY);
+        }
+        started
+    }
+
+    /// Apply a finished Multiple-AUTOBK job: put the reduced groups back into
+    /// the session (found by [`job_group`](Self::job_group) — the session may
+    /// have changed while the job ran; removed groups are dropped with a log
+    /// entry), write each group's χ outputs, and refresh the plots.
+    fn finish_multi_autobk(&mut self, outcomes: Vec<Reduced>) {
+        let mut dropped = 0usize;
+        let mut n = 0usize;
+        let mut failed: Vec<(usize, ReduceError)> = Vec::new();
+        for (idx, g, outcome) in outcomes {
+            let Some(now) = self.job_group(idx) else {
+                dropped += 1;
+                self.status.detail_error(format!(
+                    "{}: group removed while Multiple AUTOBK ran — its result was dropped",
+                    g.label
+                ));
+                continue;
+            };
+            match outcome {
+                Ok(()) => n += 1,
+                Err(e) => failed.push((now, e)),
+            }
+            self.session.groups[now] = g;
+        }
         // Per-group χ outputs, the original Multiple-autobk behaviour: each group
         // writes its own <label>k.chi / <label>r.chi (its label, not the shared
         // "Output file", so batch outputs stay distinct).
@@ -874,38 +2693,48 @@ impl XafsViewApp {
             if g.k.as_deref().is_some_and(|k| !k.is_empty()) && g.r.is_some() {
                 match self.write_chi_files(g, stem) {
                     Ok(_) => saved += 1,
-                    Err(_) => write_failed += 1,
+                    Err(e) => {
+                        write_failed += 1;
+                        // Per-group reason into the log; the summary line below
+                        // only carries the count.
+                        self.status
+                            .detail_error(format!("{}: χ write failed: {e}", g.label));
+                    }
                 }
             }
         }
+        let failed_note = failed_note(&self.session.groups, &failed);
         let fail = if write_failed > 0 {
             format!(", {write_failed} write error(s)")
         } else {
             String::new()
         };
-        let failed_note = failed_note(&self.session.groups, &failed);
-        self.status = format!(
-            "Multiple AUTOBK: reduced {n} group(s); saved {saved} χ pair(s){fail}{failed_note}."
+        let drop_note = if dropped > 0 {
+            format!(", {dropped} dropped (group list changed)")
+        } else {
+            String::new()
+        };
+        let msg = format!(
+            "Multiple AUTOBK: reduced {n} group(s); saved {saved} χ pair(s){fail}{drop_note}{failed_note}."
         );
+        let failed = write_failed + dropped + failed.len() > 0;
+        // Answer a parked MCP run_multi_autobk with the same summary.
+        if let Some(reply) = self.mcp_job_reply.take() {
+            let _ = reply.send(if failed {
+                Err(msg.clone())
+            } else {
+                Ok(msg.clone())
+            });
+        }
+        if failed {
+            self.status.error(msg);
+        } else {
+            self.status.info(msg);
+        }
         // Show the whole batch at once, not just the current group.
         self.show_all_groups = true;
         self.plot_data.mark_dirty();
-        self.replot_graph();
-    }
-
-    /// Open the "Make μ(E) from files" staging picker (Plot Data-style two-pane
-    /// add/remove), so several raw scan files can be chosen — and a wrong pick
-    /// moved back out — before the groups are built on OK. Requires an open
-    /// import so the column mapping is known; OK routes to [`build_xmu_from_paths`](Self::build_xmu_from_paths),
-    /// which builds μ(E) and runs AUTOBK on each new group.
-    fn make_xmu_from_files(&mut self) {
-        if self.import.is_none() {
-            self.status =
-                "Open one file and choose its columns first, then batch the rest.".to_owned();
-            return;
-        }
-        self.batch_load
-            .open_on(self.session.folders.data_dir.clone());
+        self.replot_active_tab();
     }
 
     /// Build a μ(E) group from each path using the active import's column
@@ -913,83 +2742,147 @@ impl XafsViewApp {
     /// The staging picker's OK routes here.
     fn build_xmu_from_paths(&mut self, paths: Vec<std::path::PathBuf>) {
         let Some(spec) = self.import.as_ref().map(|i| i.to_spec()) else {
-            self.status =
-                "Open one file and choose its columns first, then batch the rest.".to_owned();
+            self.status
+                .error("Open one file and choose its columns first, then batch the rest.");
             return;
         };
         // Apply the chooser's header-skip override to every batch file (None =
         // each file auto-detects its own header).
         let skip = self.import.as_ref().and_then(|i| i.header_skip());
-
-        let mut files = Vec::with_capacity(paths.len());
-        let mut read_errors = 0usize;
-        for path in paths {
-            match feffit::xasdata::ColumnFile::from_path_skip(&path, skip) {
-                Ok(cf) => files.push(cf),
-                Err(_) => read_errors += 1,
-            }
-        }
-
+        // One monitor-reading rule for the whole batch, like the column mapping.
+        let monitors = self
+            .import
+            .as_ref()
+            .map_or_else(Default::default, |i| i.monitor_policy());
         // "Output file numbering": append a sequence number to each .xmu so the
         // batch outputs stay distinct (the original toggles this in the dialog).
         let number = self.import.as_ref().is_some_and(|i| i.number_outputs);
-        // The groups built here are appended to `session.groups`, so remember
-        // where they start — the auto-reduce below only touches the new ones.
+        let pre = self.reduction.pre_params();
+        let bk = self.reduction.autobk_params();
+        let ft = self.reduction.ft_params();
+        let xr = self.reduction.xftr_params();
+        let total = paths.len();
+        let started = self.start_job("Batch μ(E)", total, move |job| {
+            // Read + build + auto-reduce on the worker; the built groups are
+            // owned here (nothing shared), so the main-thread apply only writes
+            // the .xmu files and appends them to the session. Failures carry
+            // their per-file reason back for the log.
+            let mut files = Vec::with_capacity(paths.len());
+            let mut read_fail: Vec<String> = Vec::new();
+            for path in paths {
+                match feffit::xasdata::ColumnFile::from_path_skip(&path, skip) {
+                    Ok(cf) => files.push(cf),
+                    Err(e) => read_fail.push(format!("{}: unreadable: {e}", path.display())),
+                }
+            }
+            let mut built: Vec<(XasGroup, Option<usize>)> = Vec::new();
+            let mut build_fail: Vec<String> = Vec::new();
+            for (i, result) in feffit::xasdata::make_xmu_batch(&files, &spec, monitors)
+                .into_iter()
+                .enumerate()
+            {
+                match result {
+                    Ok(mut group) => {
+                        // Record the source path (as the single-file paths do) so
+                        // each group's later χ-file write falls back to its own
+                        // folder; the .xmu write reads it back in the apply.
+                        group.filename = files.get(i).and_then(|f| f.path.clone());
+                        built.push((group, number.then_some(i + 1)));
+                    }
+                    Err(e) => {
+                        let name = files
+                            .get(i)
+                            .and_then(|f| f.path.as_deref())
+                            .map(|p| p.display().to_string())
+                            .unwrap_or_else(|| format!("file {}", i + 1));
+                        build_fail.push(format!("{name}: μ(E) build failed: {e}"));
+                    }
+                }
+            }
+            // Auto-reduce the just-built groups: normalize → AUTOBK → forward-FT
+            // so background/EXAFS graphs show them immediately (not just μ(E)).
+            // The reduce dominates the job's time, so it carries the progress.
+            use rayon::prelude::*;
+            let done = std::sync::atomic::AtomicUsize::new(0);
+            let outcomes: Vec<Result<(), ReduceError>> = built
+                .par_iter_mut()
+                .map(|(g, _)| {
+                    let r = feffit::xasdata::reduce_group(g, &pre, &bk, &ft, &xr, 1.0);
+                    job.progress(done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
+                    r
+                })
+                .collect();
+            Box::new(move |app: &mut Self| {
+                app.finish_build_xmu(built, outcomes, read_fail, build_fail)
+            })
+        });
+        if !started {
+            self.status.error(JOB_BUSY);
+        }
+    }
+
+    /// Apply a finished batch-μ(E) job: log the per-file failures, write each
+    /// built group's `.xmu` (the χ(k)/χ(R) files are not written — that stays
+    /// the explicit "Multiple AUTOBK" action), append the groups to the
+    /// session, and refresh the plots.
+    fn finish_build_xmu(
+        &mut self,
+        groups: Vec<(XasGroup, Option<usize>)>,
+        outcomes: Vec<Result<(), ReduceError>>,
+        read_fail: Vec<String>,
+        build_fail: Vec<String>,
+    ) {
+        let (read_errors, build_errors) = (read_fail.len(), build_fail.len());
+        for m in read_fail.into_iter().chain(build_fail) {
+            self.status.detail_error(m);
+        }
+        let built = groups.len();
         let start = self.session.groups.len();
-        let mut built = 0usize;
-        let mut build_errors = 0usize;
-        let mut written = 0usize;
-        let mut write_failed = 0usize;
-        for (i, result) in feffit::xasdata::make_xmu_batch(&files, &spec)
+        let reduced = outcomes.iter().filter(|r| r.is_ok()).count();
+        let failed: Vec<(usize, ReduceError)> = outcomes
             .into_iter()
             .enumerate()
-        {
-            match result {
-                Ok(mut group) => {
-                    let index = number.then_some(i + 1);
-                    let input = files.get(i).and_then(|f| f.path.as_deref());
-                    // Record the source path (as the single-file paths do) so each
-                    // group's later χ-file write falls back to its own folder.
-                    group.filename = input.map(std::path::Path::to_path_buf);
-                    match self.write_xmu_output(
-                        input,
-                        &group.label,
-                        &group.energy,
-                        &group.mu,
-                        index,
-                    ) {
-                        Ok(_) => written += 1,
-                        Err(_) => write_failed += 1,
-                    }
-                    self.session.add_group(group);
-                    built += 1;
+            .filter_map(|(i, r)| r.err().map(|e| (start + i, e)))
+            .collect();
+        let stems = crate::chi_io::distinct_stems(
+            groups.iter().map(|(g, _)| g.label.as_str()),
+            crate::chi_io::CHI_STEM,
+        );
+        let mut written = 0usize;
+        let mut write_failed = 0usize;
+        let mut chi_saved = 0usize;
+        let mut chi_failed = 0usize;
+        for ((group, index), stem) in groups.into_iter().zip(&stems) {
+            let input = group.filename.clone();
+            match self.write_xmu_output(
+                input.as_deref(),
+                &group.label,
+                &group.energy,
+                &group.mu,
+                index,
+            ) {
+                Ok(_) => written += 1,
+                Err(e) => {
+                    write_failed += 1;
+                    self.status
+                        .detail_error(format!("{}: .xmu not written: {e}", group.label));
                 }
-                Err(_) => build_errors += 1,
             }
+            // A group the job also reduced gets its AUTOBK outputs (<label>k.chi,
+            // <label>r.chi, <label>e.bkg, <label>k.bkg) like the Autobk tab's
+            // Start would — the manual promises them from this button too.
+            if group.k.as_deref().is_some_and(|k| !k.is_empty()) && group.r.is_some() {
+                match self.write_chi_files(&group, stem) {
+                    Ok(_) => chi_saved += 1,
+                    Err(e) => {
+                        chi_failed += 1;
+                        self.status
+                            .detail_error(format!("{}: χ write failed: {e}", group.label));
+                    }
+                }
+            }
+            self.session.add_group(group);
         }
-
-        // Auto-reduce the just-built groups: normalize → AUTOBK → forward-FT on the
-        // new groups only, so background/EXAFS graphs show them immediately (not
-        // just μ(E)). The .xmu were already written above; χ(k)/χ(R) files are not
-        // — that stays the explicit "Multiple AUTOBK" action.
-        let (reduced, failed) = if built > 0 {
-            let pre = self.reduction.pre_params();
-            let bk = self.reduction.autobk_params();
-            let ft = self.reduction.ft_params();
-            let xr = self.reduction.xftr_params();
-            let outcomes = feffit::xasdata::reduce_all(
-                &mut self.session.groups[start..],
-                &pre,
-                &bk,
-                &ft,
-                &xr,
-                1.0,
-            );
-            split_outcomes(outcomes, start)
-        } else {
-            (0, Vec::new())
-        };
-        let failed_note = failed_note(&self.session.groups, &failed);
         if built > 0 {
             self.reduction.graph = GraphType::MuBkg;
             self.clean_undo.clear();
@@ -997,32 +2890,45 @@ impl XafsViewApp {
             // Show every μ(E) just built at once, not just the last group.
             self.show_all_groups = true;
             self.plot_data.mark_dirty();
-            self.replot_graph();
+            self.replot_active_tab();
         }
-        self.status = format!(
+        let chi_note = if reduced > 0 {
+            format!(", saved {chi_saved} χ pair(s) ({chi_failed} not written)")
+        } else {
+            String::new()
+        };
+        let failed_note = failed_note(&self.session.groups, &failed);
+        let msg = format!(
             "Batch μ(E): built {built}, wrote {written} .xmu \
              ({write_failed} not written), build errors {build_errors}, \
-             unreadable {read_errors}, AUTOBK reduced {reduced}{failed_note}."
+             unreadable {read_errors}, AUTOBK reduced {reduced}{chi_note}{failed_note}."
         );
+        let failed = write_failed + chi_failed + build_errors + read_errors + failed.len() > 0;
+        // Answer a parked MCP batch load_data with the same summary.
+        if let Some(reply) = self.mcp_job_reply.take() {
+            let _ = reply.send(if failed {
+                Err(msg.clone())
+            } else {
+                Ok(msg.clone())
+            });
+        }
+        if failed {
+            self.status.error(msg);
+        } else {
+            self.status.info(msg);
+        }
     }
 
-    /// Open the Edit-μ(E) window, seeding its energy widgets from the current
-    /// group's span the first time it is shown against fresh data.
+    /// Open the Edit-μ(E) window; its energy widgets are seeded per frame
+    /// against the current group right before the window is shown.
     fn open_edit_xmu(&mut self) {
-        if let Some((lo, hi)) = self
-            .session
-            .current_group()
-            .filter(|g| !g.energy.is_empty())
-            .map(|g| (g.energy[0], *g.energy.last().unwrap()))
-        {
-            self.edit_xmu.seed_span(lo, hi);
-        }
         self.edit_xmu.open = true;
     }
 
     /// Compute the Morlet wavelet transform of the current group's `χ(k)` using
     /// the wavelet window's parameters, and hand the result back to the window.
-    fn run_wavelet(&mut self) {
+    /// Returns the status message.
+    fn run_wavelet(&mut self) -> Result<String, String> {
         let p = self.wavelet.params();
         let computed = self
             .session
@@ -1042,22 +2948,22 @@ impl XafsViewApp {
                     wt.k.len(),
                     kstep
                 );
-                self.wavelet.set_result(Some(wt), info);
-                self.status = "Wavelet transform computed.".to_owned();
+                self.wavelet.set_result(Some(wt), info.clone());
+                Ok(format!("Wavelet transform computed: {info}."))
             }
             Some((None, _)) => {
                 self.wavelet.set_result(
                     None,
                     "Transform failed — check R range vs k-step (Nyquist).".to_owned(),
                 );
-                self.status = "Wavelet transform failed (R range exceeds Nyquist?).".to_owned();
+                Err("Wavelet transform failed (R range exceeds Nyquist?).".to_owned())
             }
             None => {
                 self.wavelet.set_result(
                     None,
                     "No χ(k) — run AUTOBK on the current group first.".to_owned(),
                 );
-                self.status = "No χ(k) for the wavelet transform — run AUTOBK first.".to_owned();
+                Err("No χ(k) for the wavelet transform — run AUTOBK first.".to_owned())
             }
         }
     }
@@ -1067,7 +2973,8 @@ impl XafsViewApp {
     /// computed yet or the user cancels the dialog.
     fn export_wavelet_csv(&mut self) {
         let Some(csv) = self.wavelet.result_csv() else {
-            self.status = "No wavelet result to export — Compute first.".to_owned();
+            self.status
+                .error("No wavelet result to export — Compute first.");
             return;
         };
         let mut dlg = rfd::FileDialog::new()
@@ -1086,14 +2993,16 @@ impl XafsViewApp {
             return;
         };
         match std::fs::write(&path, csv) {
-            Ok(()) => self.status = format!("Wavelet CSV saved to {}.", path.display()),
-            Err(e) => self.status = format!("Wavelet CSV save failed: {e}"),
+            Ok(()) => self
+                .status
+                .info(format!("Wavelet CSV saved to {}.", path.display())),
+            Err(e) => self.status.error(format!("Wavelet CSV save failed: {e}")),
         }
     }
 
-    /// Remove the group at `idx`. This and [`clear_groups`](Self::clear_groups)
-    /// are the only ways the group list shrinks; both move every stored group
-    /// index with it.
+    /// Remove the group at `idx`. This, [`clear_groups`](Self::clear_groups) and
+    /// [`move_group`](Self::move_group) are the only ways the group list shrinks
+    /// or reorders; each moves every stored group index with it.
     fn remove_group(&mut self, idx: usize) {
         if self.session.remove_group(idx).is_some() {
             self.remap_groups(GroupRemap::Removed(idx));
@@ -1108,10 +3017,18 @@ impl XafsViewApp {
         self.remap_groups(GroupRemap::Cleared);
     }
 
-    fn remap_groups(&mut self, remap: GroupRemap) {
-        if self.feffit_tab_run.remap(remap) {
-            self.feffit.clear_outcome();
+    /// Swap the group at `idx` with its neighbour (`up` = towards index 0);
+    /// `false`, changing nothing, at that end of the list.
+    fn move_group(&mut self, idx: usize, up: bool) -> bool {
+        if !self.session.move_group(idx, up) {
+            return false;
         }
+        let other = if up { idx - 1 } else { idx + 1 };
+        self.remap_groups(GroupRemap::Swapped(idx, other));
+        true
+    }
+
+    fn remap_groups(&mut self, remap: GroupRemap) {
         self.feffit_batch.remap_groups(remap);
         self.lcf.remap_groups(remap);
         self.pca.remap_groups(remap);
@@ -1119,35 +3036,76 @@ impl XafsViewApp {
         self.mback.remap_groups(remap);
         self.clean_undo.remap_groups(remap);
         self.reduction.remap_groups(remap);
+        if self.feffit_tab_run.remap(remap) {
+            self.feffit.clear_outcome();
+        }
+        for g in &mut self.job_groups {
+            *g = g.and_then(|i| remap.index(i));
+        }
+        self.last_refit_key = self.last_refit_key.take().and_then(|(g, key)| match g {
+            Some(i) => remap.index(i).map(|i| (Some(i), key)),
+            None => Some((None, key)),
+        });
+        self.data_check_anchor = None;
         self.plot_data.mark_dirty();
     }
 
+    /// Start `work` on the job slot (see [`crate::jobs::JobRunner::start`]),
+    /// recording the group list it starts from so its results find their
+    /// groups by [`job_group`](Self::job_group) when it ends.
+    fn start_job<F>(&mut self, label: &str, total: usize, work: F) -> bool
+    where
+        F: FnOnce(&crate::jobs::JobHandle<Self>) -> crate::jobs::Apply<Self> + Send + 'static,
+    {
+        let started = self.jobs.start(label, total, work);
+        if started {
+            self.job_groups = (0..self.session.groups.len()).map(Some).collect();
+        }
+        started
+    }
+
+    /// Where the group at `idx` when the running job started is now; `None`
+    /// once it was removed. Labels can repeat, so a result is matched by this.
+    fn job_group(&self, idx: usize) -> Option<usize> {
+        self.job_groups.get(idx).copied().flatten()
+    }
+
     /// Apply a cleanup edit (or undo) to the current group, recording an undo
-    /// snapshot for edits that actually changed the spectrum.
-    fn apply_clean_action(&mut self, action: CleanAction) {
+    /// snapshot for edits that actually changed the spectrum. Returns the
+    /// status message; an edit that did not apply (e.g. grid too short) reads
+    /// as a failure.
+    fn apply_clean_action(&mut self, action: CleanAction) -> Result<String, String> {
         let Some(idx) = self
             .session
             .current
             .filter(|&i| i < self.session.groups.len())
         else {
-            return;
+            return Err("Load a spectrum to edit.".to_owned());
         };
         if let CleanAction::Undo = action {
-            if let Some(prev) = self.clean_undo.pop(idx) {
-                self.session.groups[idx] = prev;
-                self.status = "Undid last edit.".to_owned();
-                self.plot_data.mark_dirty();
-                self.replot_graph();
-            }
-            return;
+            let Some(prev) = self.clean_undo.pop(idx) else {
+                return Err("Nothing to undo.".to_owned());
+            };
+            let mut msg = format!("Undid last edit on {}.", prev.label);
+            self.session.groups[idx] = prev;
+            self.after_mu_edit(idx, &mut msg);
+            return Ok(msg);
         }
 
         let g = &mut self.session.groups[idx];
         if g.mu.is_empty() {
-            return;
+            return Err("Load a spectrum to edit.".to_owned());
         }
         let snapshot = g.clone();
-        let (changed, msg) = match action {
+        let (changed, mut msg) = match action {
+            CleanAction::AutoDeglitch(nsig) => {
+                let n = feffit::xasdata::auto_deglitch(g, nsig);
+                if n > 0 {
+                    (true, format!("Auto deglitch: removed {n} point(s)"))
+                } else {
+                    (false, format!("Auto deglitch: no candidates at {nsig:.0}σ"))
+                }
+            }
             CleanAction::DeglitchPoint(e) => {
                 let n = feffit::xasdata::deglitch_point(g, e);
                 (n > 0, format!("Deglitch: removed {n} point(s)"))
@@ -1170,38 +3128,175 @@ impl XafsViewApp {
                 (ok, m)
             }
             CleanAction::Undo => unreachable!("handled above"),
+            CleanAction::AutoFind(_) | CleanAction::AutoDeglitchChecked(_) => {
+                unreachable!("handled by the caller")
+            }
         };
 
-        self.status = msg;
-        if changed {
-            self.clean_undo.push(idx, snapshot);
+        if !changed {
+            return Err(msg);
+        }
+        self.clean_undo.push(idx, snapshot);
+        self.after_mu_edit(idx, &mut msg);
+        Ok(msg)
+    }
+
+    /// What follows a μ(E) edit, or its undo, once group `edited` holds the
+    /// new spectrum. Any edit moves the data the glitch-candidate markers
+    /// pointed at. And the edit cleared the group's derived arrays
+    /// ([`XasGroup::clear_derived`]: e0, χ(k), the FTs), which left the Autobk
+    /// fields at "0.0 eV" and the k/R graphs blank until the next AUTOBK run;
+    /// so the current group gets the same live-preview reduction a finished
+    /// Autobk parameter edit gets ([`recompute_reduction`](Self::recompute_reduction): no χ file is
+    /// written), with the result's E₀ and k-point count appended to `msg`.
+    fn after_mu_edit(&mut self, edited: usize, msg: &mut String) {
+        self.plot.set_x_markers(&[], GLITCH_MARKER);
+        if self.session.current == Some(edited)
+            && let Some((e0, n)) = self.recompute_reduction()
+        {
+            msg.push_str(&format!(" E₀ = {e0:.2} eV, {n} k-points."));
+            return;
+        }
+        self.plot_data.mark_dirty();
+        self.replot_active_tab();
+    }
+
+    /// Preview automatic glitch candidates on the current group: switch the
+    /// graph to the E-space view, mark each candidate energy, and report the
+    /// count. Removes nothing — "Remove" (or the batch button) does that.
+    fn auto_deglitch_find(&mut self, nsig: f64) -> Result<String, String> {
+        let Some(g) = self.session.current_group() else {
+            return Err("Load a spectrum to edit.".to_owned());
+        };
+        if g.mu.is_empty() {
+            return Err("Load a spectrum to edit.".to_owned());
+        }
+        let energies = feffit::xasdata::find_glitches(g, nsig);
+        if energies.is_empty() {
+            self.plot.set_x_markers(&[], GLITCH_MARKER);
+            return Ok(format!("Auto deglitch: no candidates at {nsig:.0}σ."));
+        }
+        // The markers are energies — show them on the E-space graph, which is
+        // the Autobk tab's (the Edit μ(E) window can be driven from any tab).
+        self.tab = Tab::Autobk;
+        self.reduction.graph = GraphType::MuBkg;
+        self.replot_graph();
+        self.plot.set_x_markers(&energies, GLITCH_MARKER);
+        let shown: Vec<String> = energies.iter().take(6).map(|e| format!("{e:.1}")).collect();
+        let more = if energies.len() > shown.len() {
+            ", …"
+        } else {
+            ""
+        };
+        Ok(format!(
+            "Auto deglitch: {} candidate(s) at {} eV{more} — Remove drops them.",
+            energies.len(),
+            shown.join(", "),
+        ))
+    }
+
+    /// Auto-deglitch every Run-target group at `nsig`; the single owner of the
+    /// batch edit (the Edit-μ(E) button and the MCP `deglitch` tool both come
+    /// through here). Returns `(points removed, groups changed, groups
+    /// targeted)`. On any removal it clears the single-group undo stack (the
+    /// snapshots no longer describe one edit), drops stale candidate markers,
+    /// and replots.
+    fn deglitch_targets(&mut self, nsig: f64) -> (usize, usize, usize) {
+        let targets = self.session.run_targets();
+        let mut total = 0usize;
+        let mut groups = 0usize;
+        for &idx in &targets {
+            let Some(g) = self.session.groups.get_mut(idx) else {
+                continue;
+            };
+            if g.mu.is_empty() {
+                continue;
+            }
+            let n = feffit::xasdata::auto_deglitch(g, nsig);
+            if n > 0 {
+                total += n;
+                groups += 1;
+            }
+        }
+        if total > 0 {
+            self.clean_undo.clear();
+            self.plot.set_x_markers(&[], GLITCH_MARKER);
             self.plot_data.mark_dirty();
-            self.replot_graph();
+            self.replot_active_tab();
+        }
+        (total, groups, targets.len())
+    }
+
+    /// Auto-deglitch every group checked for Run (the batch counterpart of
+    /// [`CleanAction::AutoDeglitch`], for a whole scan series in one pass).
+    fn auto_deglitch_checked(&mut self, nsig: f64) -> Result<String, String> {
+        let (total, groups, targeted) = self.deglitch_targets(nsig);
+        if targeted == 0 {
+            Err("No data to deglitch.".to_owned())
+        } else if total == 0 {
+            Ok(format!(
+                "Auto deglitch: no candidates at {nsig:.0}σ in {targeted} group(s)."
+            ))
+        } else {
+            Ok(format!(
+                "Auto deglitch: removed {total} point(s) across {groups}/{targeted} group(s) — \
+                 re-run Autobk. Undo unavailable after a batch edit.",
+            ))
         }
     }
 
-    /// Redraw the shared plot for the tab showing it; a tab that does not show it
-    /// redraws it when it becomes active.
-    fn replot_graph(&mut self) {
+    /// Repopulate the shared plot for whichever tab is showing it. The Autobk and
+    /// Feffit tabs draw different content onto one `Plot`, so every path that
+    /// changes shared state from outside a tab (the Data window, the Open data
+    /// loader, Edit μ(E), background AUTOBK completions, MCP calls) must replot
+    /// through here: calling `replot_graph` directly while the Feffit tab is
+    /// active overwrote the fit graph with the Autobk μ(E) overlay until the
+    /// next Run. Tabs without the shared plot leave it alone.
+    fn replot_active_tab(&mut self) {
         match self.tab {
-            Tab::Autobk => self.replot_autobk(),
+            Tab::Autobk => self.replot_graph(),
             Tab::Feffit => self.replot_feffit(),
-            _ => {}
+            Tab::Folders | Tab::FeffitTxt | Tab::Atoms | Tab::Feff => {}
         }
     }
 
-    /// Redraw the Autobk tab's graph for the active group according to the
-    /// selected [`GraphType`]. Curves that need a stage not yet computed are
-    /// skipped.
-    fn replot_autobk(&mut self) {
+    /// Redraw the shared plot for the active group according to the selected
+    /// [`GraphType`]. Curves that need a stage not yet computed are skipped.
+    /// Autobk-tab content: callers outside the Autobk tab's own controls go
+    /// through [`replot_active_tab`](Self::replot_active_tab).
+    fn replot_graph(&mut self) {
         // The Autobk tab's own graph: the current group's base curves, plus the
         // other loaded groups overlaid after Multiple_data (the current group is
         // already drawn in full by `replot_graph_base`). Plot Data is a separate
         // window now and draws its loaded files onto its own graph.
-        self.plot.clear_curves();
+        //
+        // Declared rebuild instead of clear-and-re-add: with tens of groups
+        // loaded, recreating every curve's GPU buffers on each replot dominates
+        // the cost of every interaction; the declare diff touches only the
+        // curves that actually changed.
+        self.plot.begin_declare();
         self.replot_graph_base();
         if self.show_all_groups {
             self.overlay_other_groups();
+        }
+        let changed = self.plot.commit_declare();
+        // On the k-weighted χ graphs, y-autoscale over the FT k-window only:
+        // the AUTOBK spline can hook sharply at the data end (parity with the
+        // original tool), and fitting y to the hook squashes the oscillations
+        // the analysis actually uses. Only on a content change, so a no-op
+        // replot preserves the user's zoom like the declare diff does — and
+        // only while the toolbar's Y-autoscale toggle is on, like rsplot's own
+        // content-change refit (an off axis keeps the user's manual limits).
+        if changed
+            && self.plot.plot().y_autoscale()
+            && matches!(self.reduction.graph, GraphType::KChi | GraphType::ChiQ)
+            && let Some((lo, hi)) = self
+                .plot
+                .y_bounds_in_x_window(self.reduction.kmin, self.reduction.kmax)
+        {
+            let pad = if hi > lo { 0.05 * (hi - lo) } else { 1.0 };
+            self.plot
+                .set_graph_y_limits(lo - pad, hi + pad, rsplot::YAxis::Left);
         }
     }
 
@@ -1268,12 +3363,26 @@ impl XafsViewApp {
         let stack = self.stack;
         let cur = self.session.current;
         let palette = &crate::plot::PALETTE;
+        // On an energy axis a group at another edge (Mn at 6.5 keV next to Pt
+        // at 11.5 keV) squeezes both onto slivers of a 5 keV span, so only the
+        // groups whose energy range overlaps the focused group's are compared.
+        // k, R and q axes are shared by every group and need no such cut.
+        let cur_x: Option<Vec<f64>> = if graph.x_is_energy() {
+            cur.and_then(|i| self.session.groups.get(i))
+                .and_then(|g| Self::group_principal_curve(g, graph, kweight))
+                .map(|(x, _)| x)
+        } else {
+            None
+        };
         let mut j = 0usize;
         for (i, g) in self.session.groups.iter().enumerate() {
             if Some(i) == cur {
                 continue;
             }
             if let Some((x, y)) = Self::group_principal_curve(g, graph, kweight) {
+                if cur_x.as_deref().is_some_and(|cx| !spans_overlap(cx, &x)) {
+                    continue;
+                }
                 // Skip BLUE / ORANGE (the current group's colours) so a comparison
                 // curve never shares the focused group's colour.
                 let color = palette[2 + j % (palette.len() - 2)];
@@ -1292,8 +3401,46 @@ impl XafsViewApp {
         }
     }
 
+    /// Whether a click landing on the Autobk graph's curve `label` picked a
+    /// point of the current group (its principal curve, or an auxiliary one
+    /// such as the background) rather than another group's Show-all overlay.
+    /// Overlays are legended by their own group's label
+    /// ([`overlay_other_groups`](Self::overlay_other_groups)), so any other
+    /// group's label marks one; a label the current group shares with another
+    /// group is taken as the current group's own curve.
+    /// Edit μ(E)'s "use clicked": the last clicked data point's energy, only
+    /// when it is an energy of the group being edited — the shared plot must
+    /// be showing the Autobk tab's graph (the Feffit tab draws k/R/q on the
+    /// same plot) in an energy space, and the clicked curve must be the current
+    /// group's, not another group's Show-all overlay.
+    fn picked_energy(&self) -> Option<f64> {
+        (self.tab == Tab::Autobk && self.reduction.graph.x_is_energy())
+            .then(|| self.plot.last_pick())
+            .flatten()
+            .filter(|(label, _)| {
+                !self.show_all_groups
+                    || Self::pick_is_current_group(
+                        &self.session.groups,
+                        self.session.current,
+                        label,
+                    )
+            })
+            .map(|(_, x)| x)
+    }
+
+    fn pick_is_current_group(groups: &[XasGroup], cur: Option<usize>, label: &str) -> bool {
+        let is_current = cur
+            .and_then(|i| groups.get(i))
+            .is_some_and(|g| g.label == label);
+        is_current
+            || !groups
+                .iter()
+                .enumerate()
+                .any(|(i, g)| Some(i) != cur && g.label == label)
+    }
+
     /// Draw the Autobk tab's own base curves for the selected graph type into the
-    /// (already-cleared) shared plot. Called only by [`replot_autobk`](Self::replot_autobk), which then
+    /// (already-cleared) shared plot. Called only by [`replot_graph`](Self::replot_graph), which then
     /// appends the Plot Data overlay.
     fn replot_graph_base(&mut self) {
         use crate::plot::{BLUE, ORANGE};
@@ -1302,8 +3449,12 @@ impl XafsViewApp {
         let kweight = self.reduction.kweight;
         let show_bkg = self.show_bkg;
         let Some(g) = self.session.current_group() else {
+            self.plot.set_graph_title("XAFSView");
             return;
         };
+        // Title the graph with the scan it shows: with tens of groups loaded,
+        // the axis labels say *what* is plotted but not *which* scan.
+        self.plot.set_graph_title(g.label.as_str());
 
         // Derivative w.r.t. x the way the engine computes dμ/dE
         // (`np.gradient(y)/np.gradient(x)`), shared by the derivative graph types.
@@ -1314,8 +3465,11 @@ impl XafsViewApp {
                 self.plot.set_graph_x_label("Energy (eV)");
                 self.plot.set_graph_y_label("μ(E)", rsplot::YAxis::Left);
                 if !g.energy.is_empty() {
+                    // Legend the μ(E) trace with the data's own name (the y-axis
+                    // already says it is μ(E)), so the AUTOBK view identifies which
+                    // scan is shown rather than repeating "μ(E)".
                     self.plot
-                        .add_curve_with_legend(&g.energy, &g.mu, BLUE, "μ(E)");
+                        .add_curve_with_legend(&g.energy, &g.mu, BLUE, &g.label);
                 }
                 if show_bkg && let Some(bkg) = &g.bkg {
                     self.plot
@@ -1331,14 +3485,14 @@ impl XafsViewApp {
                         .zip(chi)
                         .map(|(&kk, &c)| c * kk.powi(kweight))
                         .collect();
-                    self.plot.add_curve_with_legend(k, &y, BLUE, "kʷ·χ(k)");
+                    self.plot.add_curve_with_legend(k, &y, BLUE, &g.label);
                 }
             }
             GraphType::ChiR => {
                 self.plot.set_graph_x_label("R (Å)");
                 self.plot.set_graph_y_label("|χ(R)|", rsplot::YAxis::Left);
                 if let (Some(r), Some(mag)) = (&g.r, &g.chir_mag) {
-                    self.plot.add_curve_with_legend(r, mag, BLUE, "|χ(R)|");
+                    self.plot.add_curve_with_legend(r, mag, BLUE, &g.label);
                 }
             }
             GraphType::ChiQ => {
@@ -1354,7 +3508,7 @@ impl XafsViewApp {
                         .zip(chi)
                         .map(|(&kk, &c)| c * kk.powi(kweight))
                         .collect();
-                    self.plot.add_curve_with_legend(k, &y, BLUE, "kʷ·χ(k)");
+                    self.plot.add_curve_with_legend(k, &y, BLUE, &g.label);
                 }
                 if let (Some(q), Some(re)) = (&g.q, &g.chiq_re) {
                     self.plot
@@ -1371,7 +3525,7 @@ impl XafsViewApp {
                     let d1 = deriv(&g.mu, &g.energy);
                     let d2 = deriv(&d1, &g.energy);
                     self.plot
-                        .add_curve_with_legend(&g.energy, &d1, BLUE, "XMU'");
+                        .add_curve_with_legend(&g.energy, &d1, BLUE, &g.label);
                     self.plot
                         .add_curve_with_legend(&g.energy, &d2, ORANGE, "XMU''");
                 }
@@ -1384,7 +3538,7 @@ impl XafsViewApp {
                 if let Some(bkg) = &g.bkg {
                     let d1 = deriv(bkg, &g.energy);
                     self.plot
-                        .add_curve_with_legend(&g.energy, &d1, BLUE, "BKG(E)'");
+                        .add_curve_with_legend(&g.energy, &d1, BLUE, &g.label);
                 }
             }
             GraphType::BkgKDeriv => {
@@ -1397,7 +3551,7 @@ impl XafsViewApp {
                 if let (Some(k), Some(chi), Some(step)) = (&g.k, &g.chi, g.edge_step) {
                     let bkg_k: Vec<f64> = chi.iter().map(|&c| -step * c).collect();
                     let d1 = deriv(&bkg_k, k);
-                    self.plot.add_curve_with_legend(k, &d1, BLUE, "BKG(k)'");
+                    self.plot.add_curve_with_legend(k, &d1, BLUE, &g.label);
                 }
             }
             GraphType::MuBkgEDeriv => {
@@ -1409,7 +3563,7 @@ impl XafsViewApp {
                 if !g.energy.is_empty() && !g.mu.is_empty() {
                     let dmu = deriv(&g.mu, &g.energy);
                     self.plot
-                        .add_curve_with_legend(&g.energy, &dmu, BLUE, "XMU'");
+                        .add_curve_with_legend(&g.energy, &dmu, BLUE, &g.label);
                 }
                 if let Some(bkg) = &g.bkg {
                     let dbkg = deriv(bkg, &g.energy);
@@ -1426,7 +3580,7 @@ impl XafsViewApp {
                     let d1 = deriv(bkg, &g.energy);
                     let d2 = deriv(&d1, &g.energy);
                     self.plot
-                        .add_curve_with_legend(&g.energy, &d2, BLUE, "BKG(E)''");
+                        .add_curve_with_legend(&g.energy, &d2, BLUE, &g.label);
                 }
             }
             GraphType::Norm => {
@@ -1440,7 +3594,7 @@ impl XafsViewApp {
                 // somehow unavailable — `reduce` always sets them together.
                 if let Some(flat) = g.flat.as_ref().or(g.norm.as_ref()) {
                     self.plot
-                        .add_curve_with_legend(&g.energy, flat, BLUE, "norm");
+                        .add_curve_with_legend(&g.energy, flat, BLUE, &g.label);
                 }
             }
         }
@@ -1459,49 +3613,73 @@ impl XafsViewApp {
             .resizable(true)
             .default_size(380.0)
             .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    // `controls` hosts the Graph section's "Show all fits" checkbox
-                    // (shown only for >1 group); computing the group count up front
-                    // lets it gate that checkbox and this Data… row alike.
-                    let n_groups = self.session.groups.len();
-                    feffit_action =
-                        self.feffit
-                            .controls(ui, &mut self.feffit_show_all_fits, n_groups > 1);
-                    // Exit sits directly below the controls (그림 1-2-2-2), no gap.
-                    ui.add_space(6.0);
-                    // Run fits every checked group (shared with the Autobk tab); this
-                    // row shows and opens that selection.
-                    if n_groups > 0 {
+                // The action rows, pinned below the scrolling form so the
+                // primary Run stays visible however long the form is (the
+                // Autobk tab pins its Start row the same way).
+                egui::Panel::bottom("feffit_actions").show(ui, |ui| {
+                    ui.add_space(4.0);
+                    feffit_action = self.feffit.action_row(ui);
+                    ui.add_space(2.0);
+                });
+                egui::CentralPanel::default().show(ui, |ui| {
+                    crate::window::panel_scroll().show(ui, |ui| {
+                        // `controls` hosts the Graph section's "Show all fits" checkbox
+                        // (shown only for >1 group); computing the group count up front
+                        // lets it gate that checkbox and this Data… row alike.
+                        let n_groups = self.session.groups.len();
+                        // The pinned row rendered first; don't let a None from the
+                        // scrolling form overwrite its click.
+                        feffit_action = self
+                            .feffit
+                            .controls(
+                                ui,
+                                &mut self.feffit_show_all_fits,
+                                n_groups > 1,
+                                self.feffit_tab_run.focused.and_then(|i| {
+                                    self.session.groups.get(i).map(|g| (i, g.label.as_str()))
+                                }),
+                                self.session.current.and_then(|i| {
+                                    self.session.groups.get(i).map(|g| (i, g.label.as_str()))
+                                }),
+                            )
+                            .or(feffit_action.take());
+                        // Exit sits directly below the controls (그림 1-2-2-2), no gap.
+                        ui.add_space(6.0);
+                        // Run fits every checked group (shared with the Autobk tab); this
+                        // row shows and opens that selection.
+                        if n_groups > 0 {
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .button("Data…")
+                                    .on_hover_text(
+                                        "Choose which groups Run fits (shared with the Autobk tab)",
+                                    )
+                                    .clicked()
+                                {
+                                    self.data_window_open = true;
+                                    self.data_window_reveal = true;
+                                }
+                                ui.weak(format!(
+                                    "{}/{n_groups} checked for Run",
+                                    self.session.selected.len()
+                                ));
+                            });
+                        }
                         ui.horizontal(|ui| {
+                            // The batch — an occasional bulk op — opens in its own
+                            // window (data_manager-style) so the central plot keeps
+                            // the full width.
                             if ui
-                                .button("Data…")
+                                .button("Batch…")
                                 .on_hover_text(
-                                    "Choose which groups Run fits (shared with the Autobk tab)",
+                                    "Run this fit setup against several checked groups, \
+                                 in a detached window",
                                 )
                                 .clicked()
                             {
-                                self.data_window_open = true;
+                                self.feffit_batch_open = true;
                             }
-                            ui.weak(format!(
-                                "{}/{n_groups} checked for Run",
-                                self.session.selected.len()
-                            ));
                         });
-                    }
-                    ui.horizontal(|ui| {
-                        // The batch — an occasional bulk op — opens in its own
-                        // window (data_manager-style) so the central plot keeps
-                        // the full width.
-                        if ui
-                            .button("Batch…")
-                            .on_hover_text(
-                                "Run this fit setup against several checked groups, \
-                                 in a detached window",
-                            )
-                            .clicked()
-                        {
-                            self.feffit_batch_open = true;
-                        }
                     });
                 });
             });
@@ -1514,6 +3692,8 @@ impl XafsViewApp {
             let (min, max) = self.feffit.range_window();
             crate::plot::set_window(&mut self.plot, crate::plot::AxisWindow { min, max });
         }
+        self.plot
+            .set_empty_hint("No fit yet — add Feff paths and press Run.");
         egui::CentralPanel::default().show(ui, |ui| {
             crate::plot::show(&mut self.plot, ui);
         });
@@ -1527,7 +3707,10 @@ impl XafsViewApp {
             Some(FeffitAction::AddPath) => self.add_feff_path(),
             Some(FeffitAction::Run) => self.run_feffit(),
             Some(FeffitAction::Replot) => self.replot_feffit(),
-            Some(FeffitAction::SendToPlotData) => self.send_feffit_to_plot_data(),
+            Some(FeffitAction::SendToPlotData) => match self.send_feffit_to_plot_data() {
+                Ok(msg) => self.status.info(msg),
+                Err(e) => self.status.error(e),
+            },
             Some(FeffitAction::SaveResult) => self.save_feffit_result(),
             Some(FeffitAction::LoadResult) => self.load_feffit_result(),
             Some(FeffitAction::LoadInp) => self.load_feffit_inp(),
@@ -1552,21 +3735,20 @@ impl XafsViewApp {
             &mut keep_open,
             [360.0, 520.0],
             |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    action = self
-                        .feffit_batch
-                        .panel(ui, &self.session.groups, &self.feffit);
-                });
+                action =
+                    self.feffit_batch
+                        .panel(ui, &self.session.groups, &mut self.session.selected);
             },
         );
         self.feffit_batch_open = keep_open;
         action
     }
 
-    /// The Feffit_txt tab: a plain-text report of the last fit.
+    /// The Fit report tab (the original's Feffit_txt): a plain-text report of
+    /// the last fit.
     fn feffit_txt_tab(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.heading("Feffit_txt");
+            ui.heading("Fit report");
             ui.add_space(8.0);
             ui.weak("Text report of the last FEFFIT fit");
         });
@@ -1574,6 +3756,9 @@ impl XafsViewApp {
         let report = self.feffit.report_text();
         if report.is_empty() {
             ui.weak("Run a fit on the Feffit tab to see the report.");
+            if ui.button("Go to Feffit").clicked() {
+                self.tab = Tab::Feffit;
+            }
             return;
         }
         egui::ScrollArea::both().show(ui, |ui| {
@@ -1586,27 +3771,26 @@ impl XafsViewApp {
         });
     }
 
-    /// The About tab: program/version information, mirroring XAFSView's About.
-    fn about_tab(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.add_space(8.0);
-            ui.heading("XAFSView");
-            ui.label(format!(
-                "feffit-rs port · version {}",
-                env!("CARGO_PKG_VERSION")
-            ));
-            ui.separator();
-            ui.label(
-                "A Rust reimplementation of the XAFSView GUI on the feffit-rs engines \
-                 (pre-edge / normalize, AUTOBK, FEFFIT, LCF / PCA, FEFF8L / FEFF10), \
-                 with larch-parity math.",
-            );
-        });
+    /// The About window (Help menu): program/version information.
+    fn about_window(&mut self, ctx: &egui::Context) {
+        crate::window::detached(
+            ctx,
+            "about",
+            "About XAFSView",
+            &mut self.about_open,
+            [440.0, 200.0],
+            |ui| {
+                ui.heading("XAFSView");
+                ui.label(about_version());
+                ui.separator();
+                ui.label(ABOUT_BLURB);
+            },
+        );
     }
 
     /// Open a dialog and add the chosen Feff path file(s) to the fit.
     fn add_feff_path(&mut self) {
-        let mut dlg = rfd::FileDialog::new();
+        let mut dlg = rfd::FileDialog::new().add_filter("FEFF path (feffNNNN.dat)", &["dat"]);
         if let Some(dir) = &self.session.folders.atoms_dir {
             dlg = dlg.set_directory(dir);
         }
@@ -1624,17 +3808,17 @@ impl XafsViewApp {
                     self.feffit.add_path(label, fp);
                     added += 1;
                 }
-                Err(e) => self.status = format!("Path load failed: {e}"),
+                Err(e) => self.status.error(format!("Path load failed: {e}")),
             }
         }
         if added > 0 {
-            self.status = format!("Added {added} Feff path(s).");
+            self.status.info(format!("Added {added} Feff path(s)."));
         }
     }
 
     /// Write the batch "Save Items" files to the Results folder (the original's
     /// results folder; falls back to the data folder), reporting the outcome.
-    fn write_saved_items(&mut self, files: Vec<(String, String)>) {
+    fn write_saved_items(&mut self, files: Vec<(String, String)>) -> Result<String, String> {
         let Some(dir) = self
             .session
             .folders
@@ -1642,15 +3826,21 @@ impl XafsViewApp {
             .clone()
             .or_else(|| self.session.folders.data_dir.clone())
         else {
-            self.status = "Set a Results folder (Folders tab) before saving items.".to_owned();
-            return;
+            let outcome = Err("Set a Results folder (Folders tab) before saving items.".to_owned());
+            self.report_outcome(&outcome);
+            return outcome;
         };
         let mut written = 0usize;
         let mut failed = 0usize;
         for (name, content) in &files {
             match write_file(&dir.join(name), content) {
                 Ok(()) => written += 1,
-                Err(_) => failed += 1,
+                Err(e) => {
+                    failed += 1;
+                    // Per-file reason into the log; the summary line below only
+                    // carries the count.
+                    self.status.detail_error(format!("{name}: {e}"));
+                }
             }
         }
         let extra = if failed > 0 {
@@ -1658,130 +3848,273 @@ impl XafsViewApp {
         } else {
             String::new()
         };
-        self.status = format!("Saved {written} item file(s) to {}{extra}.", dir.display());
+        let msg = format!("Saved {written} item file(s) to {}{extra}.", dir.display());
+        let outcome = if failed > 0 { Err(msg) } else { Ok(msg) };
+        self.report_outcome(&outcome);
+        outcome
     }
 
     /// Run the FEFFIT fit on the current group's `chi(k)` and redraw.
     /// Fit the Feffit tab's current config against every group in the run set
     /// ([`Session::run_targets`]: the checked groups, or the current group when
-    /// nothing is checked), writing each group's `.dat`/`.fit` transforms. The
-    /// focused fit — the current group when it is in the set, else the first
-    /// target — lives in `self.feffit` so the tab graph shows it in detail; the
-    /// others are fitted with independent clones of the config.
+    /// nothing is checked), writing each group's `.dat`/`.fit` transforms. Every
+    /// fit runs on an independent config clone on a background job (the editor
+    /// stays usable meanwhile); [`finish_feffit`] then adopts the focused fit —
+    /// the current group when it is in the set, else the first target — into
+    /// `self.feffit` so the tab graph shows it in detail.
+    ///
+    /// [`finish_feffit`]: Self::finish_feffit
     fn run_feffit(&mut self) {
         let targets = self.session.run_targets();
         if targets.is_empty() {
-            self.status = "No group to fit — load data and run AUTOBK first.".to_owned();
+            self.status
+                .error("No group to fit — load data and run AUTOBK first.");
             return;
         }
         let focused = match self.session.current {
             Some(c) if targets.contains(&c) => c,
             _ => targets[0],
         };
+        // Snapshot each target's χ(k) for the worker; the ones without stay
+        // behind as a count for the summary.
+        let mut items: Vec<(usize, String, Vec<f64>, Vec<f64>)> = Vec::new();
+        let mut no_chi = 0usize;
+        for &idx in &targets {
+            match self
+                .session
+                .groups
+                .get(idx)
+                .and_then(|g| match (&g.k, &g.chi) {
+                    (Some(k), Some(chi)) => Some((g.label.clone(), k.clone(), chi.clone())),
+                    _ => None,
+                }) {
+                Some((label, k, chi)) => items.push((idx, label, k, chi)),
+                None => no_chi += 1,
+            }
+        }
+        if items.is_empty() {
+            self.status.error(if targets.len() == 1 {
+                "No χ(k) for the group — run AUTOBK first.".to_owned()
+            } else {
+                format!(
+                    "Feffit: fit 0/{} group(s); {no_chi} without χ(k)",
+                    targets.len()
+                )
+            });
+            return;
+        }
+        let template = self.feffit.config_clone();
+        let targets_len = targets.len();
+        let total = items.len();
+        let started = self.start_job("Feffit", total, move |job| {
+            // Each target fits an independent clone of the config (same
+            // guarantee the batch panel relies on) — including the focused one,
+            // whose fitted clone the apply adopts into the editor.
+            let mut fits: Vec<FeffitJobFit> = Vec::with_capacity(items.len());
+            for (done, (idx, label, k, chi)) in items.into_iter().enumerate() {
+                let mut cfg = template.config_clone();
+                let outcome = cfg.run(&k, &chi).map(|msg| (msg, cfg));
+                fits.push((idx, label, outcome));
+                job.progress(done + 1);
+            }
+            Box::new(move |app: &mut Self| app.finish_feffit(focused, targets_len, no_chi, fits))
+        });
+        if !started {
+            self.status.error(JOB_BUSY);
+        }
+    }
+
+    /// Apply a finished Feffit job: adopt the focused fit into the editor,
+    /// write each fitted group's `.dat`/`.fit` transforms, rebuild the overlay
+    /// list, and report the summary.
+    fn finish_feffit(
+        &mut self,
+        focused: usize,
+        targets_len: usize,
+        no_chi: usize,
+        fits: Vec<FeffitJobFit>,
+    ) {
         // The focused fit is this run's or none, also when the focused group has
         // no χ(k) and is never run.
         self.feffit.clear_outcome();
         self.feffit_tab_run = TabRunFits::default();
         let mut fit_ok = 0usize;
         let mut saved = 0usize;
-        let mut no_chi = 0usize;
         let mut first_err: Option<String> = None;
         // For a single-target run, keep the original detailed status (fit summary
         // plus the write outcome); a multi-target run summarises counts.
         let mut focused_msg = String::new();
         let mut focused_note = String::new();
+        let mut dropped = 0usize;
         let stems = crate::chi_io::distinct_stems(
-            targets
-                .iter()
-                .map(|&i| self.session.groups.get(i).map_or("", |g| g.label.as_str())),
+            fits.iter().map(|(_, label, _)| label.as_str()),
             crate::chi_io::FEFFIT_STEM,
         );
-        for (&idx, stem) in targets.iter().zip(&stems) {
-            let Some((label, k, chi)) =
-                self.session
-                    .groups
-                    .get(idx)
-                    .and_then(|g| match (&g.k, &g.chi) {
-                        (Some(k), Some(chi)) => Some((g.label.clone(), k.clone(), chi.clone())),
-                        _ => None,
-                    })
-            else {
-                no_chi += 1;
+        for ((idx, label, outcome), stem) in fits.into_iter().zip(stems) {
+            let Some(idx_now) = self.job_group(idx) else {
+                dropped += 1;
+                self.status.detail_error(format!(
+                    "{label}: group removed while Feffit ran — its fit was dropped"
+                ));
                 continue;
             };
-            if idx == focused {
-                match self.feffit.run(&k, &chi) {
-                    Ok(msg) => {
-                        fit_ok += 1;
+            match outcome {
+                Ok((msg, cfg)) => {
+                    fit_ok += 1;
+                    // The data .dat files always write; "Only FT" has no model,
+                    // so output_pairs omits the .fit files. Keep a plot snapshot
+                    // for the overlay (owned, so the write + push don't clash).
+                    let plot = cfg.plot().cloned();
+                    if idx == focused {
                         focused_msg = msg;
-                        self.feffit_tab_run.focused = Some(idx);
-                        // The data .dat files always write; "Only FT" has no model,
-                        // so output_pairs omits the .fit files. Keep a plot snapshot
-                        // for the overlay (owned, so the write + push don't clash).
-                        if let Some(plot) = self.feffit.plot().cloned() {
-                            focused_note = match self.write_feffit_outputs(&plot, stem, idx) {
-                                Ok(n) => {
-                                    saved += 1;
-                                    format!(" · saved {n} .dat/.fit files")
-                                }
-                                Err(e) => format!(" · .dat/.fit not written: {e}"),
-                            };
-                            self.feffit_tab_run.fits.push((idx, label.clone(), plot));
-                        }
+                        self.feffit_tab_run.focused = Some(idx_now);
+                        // The fit ran on a clone; adopt its result (and its
+                        // freshness snapshot — the stale badge stays correct
+                        // even if the config was edited while the fit ran).
+                        self.feffit.adopt_run(cfg);
                     }
-                    Err(e) => {
-                        focused_msg = e.clone();
-                        first_err.get_or_insert(e);
+                    if let Some(plot) = plot {
+                        match self.write_feffit_outputs(&plot, &stem, idx_now) {
+                            Ok(n) => {
+                                saved += 1;
+                                if idx == focused {
+                                    focused_note = format!(" · saved {n} .dat/.fit files");
+                                }
+                            }
+                            Err(e) => {
+                                // The fit succeeded but its files did not land —
+                                // classify the run as failed.
+                                let m = format!(".dat/.fit not written: {e}");
+                                self.status.detail_error(format!("{label}: {m}"));
+                                if idx == focused {
+                                    focused_note = format!(" · {m}");
+                                }
+                                first_err.get_or_insert(m);
+                            }
+                        }
+                        self.feffit_tab_run
+                            .fits
+                            .push((idx_now, label.clone(), plot));
                     }
                 }
-            } else {
-                // Independent config clone so each group's fit is isolated (same
-                // guarantee the batch panel relies on).
-                let mut cfg = self.feffit.config_clone();
-                match cfg.run(&k, &chi) {
-                    Ok(_) => {
-                        fit_ok += 1;
-                        if let Some(plot) = cfg.plot() {
-                            if self.write_feffit_outputs(plot, stem, idx).is_ok() {
-                                saved += 1;
-                            }
-                            self.feffit_tab_run
-                                .fits
-                                .push((idx, label.clone(), plot.clone()));
-                        }
+                Err(e) => {
+                    if idx == focused {
+                        focused_msg = e.clone();
                     }
-                    Err(e) => {
-                        first_err.get_or_insert(e);
-                    }
+                    // Per-group reason into the log; the summary line below
+                    // only carries the first error.
+                    self.status.detail_error(format!("{label}: {e}"));
+                    first_err.get_or_insert(e);
                 }
             }
         }
-        self.status = if targets.len() == 1 {
+        let failed = first_err.is_some() || (targets_len > 1 && no_chi > 0) || dropped > 0;
+        let msg = if targets_len == 1 {
             if fit_ok == 1 {
                 format!("{focused_msg}{focused_note}")
             } else {
-                first_err
-                    .clone()
-                    .unwrap_or_else(|| "No χ(k) for the group — run AUTOBK first.".to_owned())
+                first_err.clone().unwrap_or_else(|| {
+                    if dropped > 0 {
+                        "Feffit: the group was removed while it ran — its fit was dropped."
+                    } else {
+                        "No χ(k) for the group — run AUTOBK first."
+                    }
+                    .to_owned()
+                })
             }
         } else {
             let mut m = format!(
-                "Feffit: fit {fit_ok}/{} group(s); saved {saved} .dat/.fit set(s)",
-                targets.len()
+                "Feffit: fit {fit_ok}/{targets_len} group(s); saved {saved} .dat/.fit set(s)"
             );
             if no_chi > 0 {
                 m.push_str(&format!("; {no_chi} without χ(k)"));
+            }
+            if dropped > 0 {
+                m.push_str(&format!("; {dropped} dropped (group list changed)"));
             }
             if let Some(e) = &first_err {
                 m.push_str(&format!("; first error: {e}"));
             }
             m
         };
+        // Answer a parked MCP run_fit with the summary line plus, when a fit
+        // produced one, the full report.
+        if let Some(reply) = self.mcp_job_reply.take() {
+            let _ = reply.send(if failed || fit_ok == 0 {
+                Err(msg.clone())
+            } else {
+                let report = self.feffit.report_text();
+                Ok(if report.is_empty() {
+                    msg.clone()
+                } else {
+                    format!("{msg}\n\n{report}")
+                })
+            });
+        }
+        if failed || fit_ok == 0 {
+            self.status.error(msg);
+        } else {
+            self.status.info(msg);
+        }
         // Show the whole batch at once when several were fit (AUTOBK parity).
-        if targets.len() > 1 {
+        if targets_len > 1 {
             self.feffit_show_all_fits = true;
         }
         self.replot_feffit();
+    }
+
+    /// The batch panel's "Run all" on the background-job slot: fit each checked
+    /// group with the Feffit tab's current config on the worker
+    /// ([`feffit_batch::compute_runs`]), then adopt the runs on the main thread
+    /// (`set_runs` marks the graph overlay dirty; the app replots it).
+    ///
+    /// [`feffit_batch::compute_runs`]: crate::feffit_batch::compute_runs
+    fn start_feffit_batch(&mut self) -> bool {
+        // The batch is the session's checked-for-Run set; "Run all" is disabled
+        // while it is empty, so the current-group fallback of run_targets never
+        // widens it here.
+        let idxs = self.session.run_targets();
+        if idxs.is_empty() {
+            return false;
+        }
+        let groups = self.session.groups.clone();
+        let template = self.feffit.config_clone();
+        let total = idxs.len();
+        let started = self.start_job("Feffit batch", total, move |job| {
+            let runs = crate::feffit_batch::compute_runs(idxs, &groups, &template, &|done| {
+                job.progress(done)
+            });
+            Box::new(move |app: &mut Self| {
+                let job_groups = &app.job_groups;
+                let (total, errors, dropped) = app
+                    .feffit_batch
+                    .set_runs(runs, |idx| job_groups.get(idx).copied().flatten());
+                let mut msg = format!("Feffit batch: fit {}/{total} group(s).", total - errors);
+                if dropped > 0 {
+                    msg.push_str(&format!(
+                        " {dropped} dropped: the group was removed while it ran."
+                    ));
+                }
+                // Answer a parked MCP feffit_batch run_all with the summary and
+                // the results table.
+                if let Some(reply) = app.mcp_job_reply.take() {
+                    let table = app
+                        .feffit_batch
+                        .state_text(&app.session.groups, &app.session.selected);
+                    let text = format!("{msg}\n{table}");
+                    let _ = reply.send(if errors > 0 { Err(text) } else { Ok(text) });
+                }
+                if errors > 0 {
+                    app.status.error(msg);
+                } else {
+                    app.status.info(msg);
+                }
+            })
+        });
+        if !started {
+            self.status.error(JOB_BUSY);
+        }
+        started
     }
 
     /// Redraw the shared plot with the last fit's data vs model in the selected
@@ -1849,19 +4182,16 @@ impl XafsViewApp {
         focused: Option<usize>,
         runs: impl Iterator<Item = (usize, &'a str, &'a FeffitPlot)>,
     ) {
-        let palette = &crate::plot::PALETTE;
         let mut j = 0usize;
         for (label, p) in unfocused_runs(focused, runs) {
             let (x, data_y, model_y, _xl, _yl) = p.series(space, part);
             if x.is_empty() {
                 continue;
             }
-            // Skip the first two palette slots (the focused fit's data/model
-            // colours) so an overlaid curve never matches the focused fit.
-            let color = palette[2 + j % (palette.len() - 2)];
-            plot.add_curve_with_legend(&x, &data_y, color, format!("{label} data"));
+            let (data_color, fit_color) = crate::plot_data::overlay_fit_colors(j);
+            plot.add_curve_with_legend(&x, &data_y, data_color, format!("{label} data"));
             if p.has_model {
-                plot.add_curve_with_legend(&x, &model_y, color, format!("{label} fit"));
+                plot.add_curve_with_legend(&x, &model_y, fit_color, format!("{label} fit"));
             }
             j += 1;
         }
@@ -1877,28 +4207,51 @@ impl XafsViewApp {
 
         let (space, part) = self.feffit.plot_selection();
         let Some(p) = self.feffit.plot() else {
+            self.plot.set_graph_title("XAFSView");
+            // No fit yet: still label the axes for the selected fit space, so
+            // the empty plot doesn't carry the previous tab's μ(E)/Energy axes.
+            let (xl, yl) = crate::feffit_ui::space_labels(space, part);
+            self.plot.set_graph_x_label(xl);
+            self.plot.set_graph_y_label(yl, rsplot::YAxis::Left);
             return;
         };
+        // Same orientation rule as the Autobk graph: name the focused fit.
+        let title = self.feffit_fit_label().unwrap_or("Feffit").to_owned();
+        self.plot.set_graph_title(title);
         let has_model = p.has_model;
 
         // K+Q: kʷ·χ(k) and χ(q) overlaid on the shared Å⁻¹ axis (four curves).
         if space == PlotSpace::KQ {
             let ((kx, kd, km), (qx, qd, qm)) = p.kq_series(part);
-            self.plot.set_graph_x_label("k, q (Å⁻¹)");
-            self.plot
-                .set_graph_y_label("kʷ·χ(k), χ(q)", rsplot::YAxis::Left);
+            let (xl, yl) = crate::feffit_ui::space_labels(space, part);
+            self.plot.set_graph_x_label(xl);
+            self.plot.set_graph_y_label(yl, rsplot::YAxis::Left);
+            // Legend each focused curve with the group name (like the overlaid
+            // fits), keeping the k/q + data/fit qualifier to tell the four apart.
+            let (dk, mk, dq, mq) = match self.feffit_fit_label() {
+                Some(n) => (
+                    format!("{n} data k"),
+                    format!("{n} fit k"),
+                    format!("{n} data q"),
+                    format!("{n} fit q"),
+                ),
+                None => (
+                    "data k".to_owned(),
+                    "model k".to_owned(),
+                    "data q".to_owned(),
+                    "model q".to_owned(),
+                ),
+            };
             if !kx.is_empty() {
-                self.plot
-                    .add_curve_with_legend(&kx, &kd, FIT_DATA, "data k");
+                self.plot.add_curve_with_legend(&kx, &kd, FIT_DATA, dk);
                 if has_model {
-                    self.plot
-                        .add_curve_with_legend(&kx, &km, FIT_MODEL, "model k");
+                    self.plot.add_curve_with_legend(&kx, &km, FIT_MODEL, mk);
                 }
             }
             if !qx.is_empty() {
-                self.plot.add_curve_with_legend(&qx, &qd, GREEN, "data q");
+                self.plot.add_curve_with_legend(&qx, &qd, GREEN, dq);
                 if has_model {
-                    self.plot.add_curve_with_legend(&qx, &qm, ORANGE, "model q");
+                    self.plot.add_curve_with_legend(&qx, &qm, ORANGE, mq);
                 }
             }
             return;
@@ -1907,13 +4260,19 @@ impl XafsViewApp {
         let (x, data_y, model_y, xlabel, ylabel) = p.series(space, part);
         self.plot.set_graph_x_label(xlabel);
         self.plot.set_graph_y_label(ylabel, rsplot::YAxis::Left);
+        // Legend the focused fit with its group name (like the overlaid fits), so
+        // every trace is identified by file name — not a bare "data"/"model".
+        let (data_legend, model_legend) = match self.feffit_fit_label() {
+            Some(n) => (format!("{n} data"), format!("{n} fit")),
+            None => ("data".to_owned(), "model".to_owned()),
+        };
         if !x.is_empty() {
             self.plot
-                .add_curve_with_legend(&x, &data_y, FIT_DATA, "data");
+                .add_curve_with_legend(&x, &data_y, FIT_DATA, data_legend);
             // "Only FT" mode has no model — draw the data alone.
             if has_model {
                 self.plot
-                    .add_curve_with_legend(&x, &model_y, FIT_MODEL, "model");
+                    .add_curve_with_legend(&x, &model_y, FIT_MODEL, model_legend);
             }
         }
     }
@@ -1925,33 +4284,45 @@ impl XafsViewApp {
     }
 
     /// Hand the last Feffit fit's data + model curves to the Plot Data panel
-    /// (the Feffit form's "Send to plot data"), in the currently-selected space.
-    fn send_feffit_to_plot_data(&mut self) {
+    /// (the Feffit form's "Send to plot data" and MCP `plot_data` "send_fit"),
+    /// in the currently-selected space. Returns the status message to show.
+    fn send_feffit_to_plot_data(&mut self) -> Result<String, String> {
         let label = match self.feffit_fit_label() {
             Some(g) => format!("Feffit fit — {g}"),
             None => "Feffit fit".to_owned(),
         };
         let (space, part) = self.feffit.plot_selection();
         let Some(p) = self.feffit.plot() else {
-            self.status = "Run Feffit first, then send it to Plot Data.".to_owned();
-            return;
+            return Err("Run Feffit first, then send it to Plot Data.".to_owned());
         };
         let has_model = p.has_model;
-        let (x, data_y, model_y, xlabel, ylabel) = p.series(space, part);
+        // Plot Data's own graph owns the axis labels; the fit's own labels are
+        // dropped — it is drawn on top of the loaded files on that window's axes.
+        let (x, data_y, model_y, _xlabel, _ylabel) = p.series(space, part);
         // "Only FT" has no model — send an empty model so Plot Data draws data alone.
         let model_y = if has_model { model_y } else { Vec::new() };
+        // The series goes over as the matching .fit graph item, so Plot Data
+        // labels its axes for that space and, for k-space (kʷ·χ(k) at the fit's
+        // k-weight), re-weights to its own G_kweight. The K+Q selection sends
+        // the k series.
+        use crate::feffit_ui::PlotSpace;
+        let item = match space {
+            PlotSpace::K | PlotSpace::KQ => crate::plot_files::GraphItem::FitK,
+            PlotSpace::R => crate::plot_files::GraphItem::FitR,
+            PlotSpace::Q => crate::plot_files::GraphItem::FitQ,
+        };
         self.plot_data
-            .set_fit_overlay(label, x, data_y, model_y, (xlabel, ylabel));
+            .set_fit_overlay(label, item, x, data_y, model_y, p.kweight);
         // Pop the Plot Data window so the sent fit is visible right away.
         self.plot_data.open();
-        self.status = "Sent the Feffit fit (data + model) to Plot Data.".to_owned();
+        Ok("Sent the Feffit fit (data + model) to Plot Data.".to_owned())
     }
 
     /// Save the current fit report to a text file (the original's "Save result").
     fn save_feffit_result(&mut self) {
-        let text = self.feffit.report_text();
-        if text.is_empty() {
-            self.status = "Run a fit first — there is no result to save.".to_owned();
+        if self.feffit.report_text().is_empty() {
+            self.status
+                .error("Run a fit first — there is no result to save.");
             return;
         }
         let stem = self.feffit_fit_label().unwrap_or("feffit").to_owned();
@@ -1968,13 +4339,26 @@ impl XafsViewApp {
             dlg = dlg.set_directory(dir);
         }
         let Some(path) = dlg.save_file() else {
-            self.status = "Save result cancelled.".to_owned();
+            self.status.info("Save result cancelled.");
             return;
         };
-        match std::fs::write(&path, text) {
-            Ok(()) => self.status = format!("Saved fit result to {}", path.display()),
-            Err(e) => self.status = format!("Could not save result: {e}"),
-        }
+        // The outcome is on the status line.
+        let _ = self.save_feffit_result_to(&path);
+    }
+
+    /// Write the fit report to `path`, reporting the outcome on the status line
+    /// and returning it (the Save result dialog and MCP `feffit_file`).
+    fn save_feffit_result_to(&mut self, path: &std::path::Path) -> Result<String, String> {
+        let text = self.feffit.report_text();
+        let outcome = if text.is_empty() {
+            Err("Run a fit first — there is no result to save.".to_owned())
+        } else {
+            std::fs::write(path, text)
+                .map(|()| format!("Saved fit result to {}", path.display()))
+                .map_err(|e| format!("Could not save result: {e}"))
+        };
+        self.report_outcome(&outcome);
+        outcome
     }
 
     /// Load a saved result/text file into the Feffit pop-up viewer ("Load result").
@@ -1991,20 +4375,30 @@ impl XafsViewApp {
             dlg = dlg.set_directory(dir);
         }
         let Some(path) = dlg.pick_file() else {
-            self.status = "Load result cancelled.".to_owned();
+            self.status.info("Load result cancelled.");
             return;
         };
-        match feffit::textio::read_to_string_lenient(&path) {
+        // The outcome is on the status line.
+        let _ = self.load_feffit_result_from(&path);
+    }
+
+    /// Show `path`'s text in the Feffit pop-up viewer, reporting the outcome on
+    /// the status line and returning it (the Load result dialog and MCP
+    /// `feffit_file`).
+    fn load_feffit_result_from(&mut self, path: &std::path::Path) -> Result<String, String> {
+        let outcome = match feffit::textio::read_to_string_lenient(path) {
             Ok(content) => {
                 let name = path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| "result".to_owned());
                 self.feffit.show_text(format!("Loaded: {name}"), content);
-                self.status = format!("Loaded result from {}", path.display());
+                Ok(format!("Loaded result from {}", path.display()))
             }
-            Err(e) => self.status = format!("Could not load result: {e}"),
-        }
+            Err(e) => Err(format!("Could not load result: {e}")),
+        };
+        self.report_outcome(&outcome);
+        outcome
     }
 
     /// Import a UWXAFS `feffit.inp`: parse it, apply its FT windows / fit mode /
@@ -2023,14 +4417,25 @@ impl XafsViewApp {
             dlg = dlg.set_directory(dir);
         }
         let Some(path) = dlg.pick_file() else {
-            self.status = "Load inp cancelled.".to_owned();
+            self.status.info("Load inp cancelled.");
             return;
         };
-        let content = match feffit::textio::read_to_string_lenient(&path) {
+        // The outcome is on the status line.
+        let _ = self.load_feffit_inp_from(&path);
+    }
+
+    /// Import the `feffit.inp` at `path` (see [`load_feffit_inp`]), reporting
+    /// the outcome on the status line and returning it — `Err` when the file
+    /// does not read or a path file is missing (the rest is still applied).
+    ///
+    /// [`load_feffit_inp`]: Self::load_feffit_inp
+    fn load_feffit_inp_from(&mut self, path: &std::path::Path) -> Result<String, String> {
+        let content = match feffit::textio::read_to_string_lenient(path) {
             Ok(c) => c,
             Err(e) => {
-                self.status = format!("Could not read inp: {e}");
-                return;
+                let outcome = Err(format!("Could not read inp: {e}"));
+                self.report_outcome(&outcome);
+                return outcome;
             }
         };
 
@@ -2044,8 +4449,9 @@ impl XafsViewApp {
         let unresolved = match self.feffit.apply_inp(&inp) {
             Ok(unresolved) => unresolved,
             Err(e) => {
-                self.status = format!("Did not load {}: {e}.", path.display());
-                return;
+                let outcome = Err(format!("Did not load {}: {e}.", path.display()));
+                self.report_outcome(&outcome);
+                return outcome;
             }
         };
 
@@ -2081,24 +4487,36 @@ impl XafsViewApp {
                     self.feffit.add_inp_path(label, fp, ip);
                     loaded += 1;
                 }
-                None => missing += 1,
+                None => {
+                    missing += 1;
+                    // Per-path reason into the log; the summary line below only
+                    // carries the count.
+                    self.status
+                        .detail_error(format!("{}: feff path file not found", ip.file));
+                }
             }
         }
 
-        self.status = if missing == 0 {
-            format!("Loaded inp: {nvars} variable(s), {loaded}/{npaths} path(s).")
+        self.replot_active_tab();
+        let unresolved = if unresolved.is_empty() {
+            String::new()
         } else {
             format!(
-                "Loaded inp: {nvars} variable(s), {loaded}/{npaths} path(s) ({missing} file(s) not found)."
-            )
-        };
-        if !unresolved.is_empty() {
-            self.status.push_str(&format!(
                 " Guess start value not evaluable, set to 0: {}.",
                 unresolved.join(", ")
-            ));
-        }
-        self.replot_graph();
+            )
+        };
+        let outcome = if missing == 0 {
+            Ok(format!(
+                "Loaded inp: {nvars} variable(s), {loaded}/{npaths} path(s).{unresolved}"
+            ))
+        } else {
+            Err(format!(
+                "Loaded inp: {nvars} variable(s), {loaded}/{npaths} path(s) ({missing} file(s) not found).{unresolved}"
+            ))
+        };
+        self.report_outcome(&outcome);
+        outcome
     }
 
     /// The compact current-group selector in the Autobk sidebar: a combo to
@@ -2112,7 +4530,7 @@ impl XafsViewApp {
         let n = self.session.groups.len();
         let mut changed = false;
         ui.horizontal(|ui| {
-            let name = ui.label("Group");
+            let name = form::label(ui, INFO_LABEL_W, "Group");
             let current = self.session.current;
             let text = current
                 .and_then(|i| self.session.groups.get(i))
@@ -2141,6 +4559,7 @@ impl XafsViewApp {
                 .clicked()
             {
                 self.data_window_open = true;
+                self.data_window_reveal = true;
             }
         });
         // The shared Run scope, so it is visible without opening the Data window.
@@ -2170,28 +4589,18 @@ impl XafsViewApp {
         let mut keep_open = true;
         let mut changed = false;
         let mut add_clicked = false;
-        crate::window::detached(
+        let reveal = self.data_window_reveal;
+        // Own panel layout: the group list fills the window, so Add + the
+        // checked-count row go in a top panel and "Clear all" in a pinned footer
+        // (in one flow the list pushed "Clear all" past the viewport edge).
+        crate::window::detached_panels(
             ctx,
             "data_manager",
             "Data",
             &mut keep_open,
             [320.0, 420.0],
             |ui| {
-                // ADD opens the Plot Data-style staging picker (needs an open
-                // import for the column mapping); same affordance as Plot Data.
-                if ui
-                    .button("Add data files…")
-                    .on_hover_text("Stage several raw scan files, then build μ(E) for each")
-                    .clicked()
-                {
-                    add_clicked = true;
-                }
-                ui.separator();
                 let n = self.session.groups.len();
-                if n == 0 {
-                    ui.weak("No data — open a file, then Add data files.");
-                    return;
-                }
                 let current = self.session.current;
                 let sel_count = self.session.selected.len();
                 // Snapshot the checked state so the row loop can read it while
@@ -2202,48 +4611,119 @@ impl XafsViewApp {
                 let mut toggle = None;
                 let mut select_all = false;
                 let mut clear_sel = false;
-                // The shared "selected file list": which groups each tab's Run
-                // (Autobk reduce / Feffit fit) acts on. Check none → Run falls back
-                // to the current group.
-                ui.horizontal(|ui| {
-                    ui.strong(format!("{sel_count} of {n} checked for Run"));
-                    if ui.small_button("All").clicked() {
-                        select_all = true;
+                let mut clear_all = false;
+                let mut revealed = false;
+                let mut move_up = None;
+                egui::Panel::top("data_manager_header").show(ui, |ui| {
+                    // ADD opens the Plot Data-style staging picker (needs an open
+                    // import for the column mapping); same affordance as Plot Data.
+                    if ui
+                        .button("Add data files…")
+                        .on_hover_text("Stage several raw scan files, then build μ(E) for each")
+                        .clicked()
+                    {
+                        add_clicked = true;
                     }
-                    if ui.small_button("None").clicked() {
-                        clear_sel = true;
+                    if n > 0 {
+                        ui.separator();
+                        // The shared "selected file list": which groups each tab's
+                        // Run (Autobk reduce / Feffit fit) acts on. Check none →
+                        // Run falls back to the current group.
+                        ui.horizontal(|ui| {
+                            ui.strong(format!("{sel_count} of {n} checked for Run"));
+                            if ui.small_button("All").clicked() {
+                                select_all = true;
+                            }
+                            if ui.small_button("None").clicked() {
+                                clear_sel = true;
+                            }
+                        });
+                        // Series order — the in-situ map's row order and the
+                        // order batches run in (the BL10C file list's Up /
+                        // Down): moves the highlighted (current) group.
+                        ui.horizontal(|ui| {
+                            ui.label("Move current");
+                            let cur = current.filter(|&c| c < n);
+                            if ui
+                                .add_enabled(cur.is_some_and(|c| c > 0), egui::Button::new("▲ Up"))
+                                .on_hover_text("Move the current group one row up")
+                                .clicked()
+                            {
+                                move_up = Some(true);
+                            }
+                            if ui
+                                .add_enabled(
+                                    cur.is_some_and(|c| c + 1 < n),
+                                    egui::Button::new("▼ Down"),
+                                )
+                                .on_hover_text("Move the current group one row down")
+                                .clicked()
+                            {
+                                move_up = Some(false);
+                            }
+                        });
                     }
                 });
-                egui::ScrollArea::vertical()
-                    .id_salt("data_manager_list")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        for (i, g) in self.session.groups.iter().enumerate() {
-                            ui.push_id(i, |ui| {
-                                ui.horizontal(|ui| {
-                                    if crate::widgets::delete_box(ui)
-                                        .on_hover_text("Remove this data")
-                                        .clicked()
-                                    {
-                                        remove = Some(i);
-                                    }
-                                    let mut on = checked[i];
-                                    if ui
-                                        .checkbox(&mut on, "")
-                                        .on_hover_text("Include this group in Run")
-                                        .changed()
-                                    {
-                                        toggle = Some((i, on));
-                                    }
-                                    if ui.selectable_label(current == Some(i), &g.label).clicked() {
-                                        select = Some(i);
-                                    }
-                                });
-                            });
-                        }
+                if n == 0 {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        ui.weak("No data — open a file, then Add data files.");
                     });
-                ui.separator();
-                if ui.button("Clear all").clicked() {
+                    return;
+                }
+                crate::window::fill_with_footer(
+                    ui,
+                    "data_manager",
+                    self,
+                    |_, ui| {
+                        if ui.button("Clear all").clicked() {
+                            clear_all = true;
+                        }
+                    },
+                    |s, ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("data_manager_list")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                for (i, g) in s.session.groups.iter().enumerate() {
+                                    ui.push_id(i, |ui| {
+                                        ui.horizontal(|ui| {
+                                            if crate::widgets::delete_box(ui)
+                                                .on_hover_text("Remove this data")
+                                                .clicked()
+                                            {
+                                                remove = Some(i);
+                                            }
+                                            let mut on = checked[i];
+                                            if ui
+                                                .checkbox(&mut on, "")
+                                                .on_hover_text(
+                                                    "Include this group in Run — shift-click \
+                                                     checks/unchecks the whole range from the \
+                                                     last clicked row",
+                                                )
+                                                .changed()
+                                            {
+                                                toggle = Some((i, on));
+                                            }
+                                            let row =
+                                                ui.selectable_label(current == Some(i), &g.label);
+                                            if reveal && current == Some(i) {
+                                                row.scroll_to_me(Some(egui::Align::Center));
+                                                revealed = true;
+                                            }
+                                            if row.clicked() {
+                                                select = Some(i);
+                                            }
+                                        });
+                                    });
+                                }
+                            });
+                    },
+                );
+                if revealed {
+                    self.data_window_reveal = false;
+                }
+                if clear_all {
                     self.clear_groups();
                     changed = true;
                 }
@@ -2257,7 +4737,21 @@ impl XafsViewApp {
                     changed = true;
                 }
                 if let Some((i, on)) = toggle {
-                    self.session.set_selected(i, on);
+                    // Shift extends the clicked checkbox's new state over the
+                    // inclusive range from the anchor (select_index_list's
+                    // convention, as a checkbox: shift-uncheck clears a range).
+                    let shift = ui.input(|inp| inp.modifiers.shift);
+                    match (shift, self.data_check_anchor) {
+                        (true, Some(a)) if a < n => {
+                            for j in a.min(i)..=a.max(i) {
+                                self.session.set_selected(j, on);
+                            }
+                        }
+                        _ => {
+                            self.session.set_selected(i, on);
+                            self.data_check_anchor = Some(i);
+                        }
+                    }
                     changed = true;
                 }
                 if let Some(i) = select {
@@ -2268,11 +4762,18 @@ impl XafsViewApp {
                     self.remove_group(i);
                     changed = true;
                 }
+                if let (Some(up), Some(c)) = (move_up, self.session.current)
+                    && self.move_group(c, up)
+                {
+                    // Keep the moved row in view.
+                    self.data_window_reveal = true;
+                    changed = true;
+                }
             },
         );
         self.data_window_open = keep_open;
         if add_clicked {
-            self.make_xmu_from_files();
+            self.open_new_file(ctx);
         }
         changed
     }
@@ -2285,7 +4786,6 @@ impl XafsViewApp {
         let mut multi_autobk_clicked = false;
         let mut theory_pick = false;
         let mut theory_clear = false;
-        let mut import_action = None;
         let mut change = ControlsChange::default();
 
         // μ(E)-dependent actions (Autobk Start, Edit μ(E)) need a real spectrum,
@@ -2318,10 +4818,58 @@ impl XafsViewApp {
 
         egui::Panel::left("autobk_controls")
             .resizable(true)
-            .default_size(360.0)
+            // Wide enough for the two-column parameter form at its natural
+            // width: the panel no longer grows to fit it (see
+            // `window::panel_scroll`).
+            .default_size(460.0)
             .show(ui, |ui| {
+                // The action row, pinned below the scrolling form so the
+                // primary Start stays visible however long the form is.
+                // Wrapped: at a narrow panel width the buttons flow onto a
+                // second row instead of clipping.
+                egui::Panel::bottom("autobk_actions").show(ui, |ui| {
+                    ui.add_space(4.0);
+                    use crate::widgets::{self, ROW_BTN};
+                    ui.horizontal_wrapped(|ui| {
+                        if widgets::action(ui, "Open New file", ROW_BTN)
+                            .on_hover_text(
+                                "Open the raw-scan loader: stage files, set columns, \
+                                 then Autobk Start builds μ(E) for each and reduces.",
+                            )
+                            .clicked()
+                        {
+                            open_clicked = true;
+                        }
+                        let start = widgets::primary(ui, "Autobk Start", ROW_BTN, can_start);
+                        let start = if start_autocalc {
+                            start.on_hover_text("No μ(E) yet — builds it, then AUTOBK")
+                        } else {
+                            start
+                        };
+                        if start.clicked() {
+                            start_clicked = true;
+                        }
+                        if widgets::action_enabled(ui, "Edit μ(E)", ROW_BTN, has_mu).clicked() {
+                            edit_clicked = true;
+                        }
+                        // Batch reduce: normalize → AUTOBK → FT every loaded
+                        // group and save each χ(k)/χ(R) (moved here from the
+                        // former "Multiple_data" menu).
+                        let many = self.session.groups.len() > 1;
+                        if widgets::action_enabled(ui, "Multiple AUTOBK", ROW_BTN, many)
+                            .on_hover_text(
+                                "Reduce every loaded group and save each \
+                                 χ(k)/χ(R) file",
+                            )
+                            .clicked()
+                        {
+                            multi_autobk_clicked = true;
+                        }
+                    });
+                    ui.add_space(2.0);
+                });
                 egui::CentralPanel::default().show(ui, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
+                    crate::window::panel_scroll().show(ui, |ui| {
                         ui.heading("Autobk");
 
                         // --- Data: active group, per-group info, loading mode ---
@@ -2331,112 +4879,100 @@ impl XafsViewApp {
                         // plot (deferred to `group_switched` below so the replot is
                         // not called from inside the box closure).
                         let mut group_switched = false;
-                        ui.group(|ui| {
+                        rsplot::widget::form::group(ui, |ui| {
                             ui.strong("Data");
                             group_switched = self.current_group_selector(ui);
 
-                            // info rows: Title (group label) / Data File / Theory
-                            egui::Grid::new("autobk_info")
-                                .num_columns(2)
-                                .spacing([6.0, 4.0])
-                                .show(ui, |ui| {
-                                    let name = ui.label("Title");
-                                    match self.session.current_group_mut() {
-                                        Some(g) => {
-                                            ui.text_edit_singleline(&mut g.label)
-                                                .labelled_by(name.id);
-                                        }
-                                        None => {
-                                            ui.weak("— no data —");
-                                        }
-                                    }
-                                    ui.end_row();
-
-                                    ui.label("Data File");
-                                    match &data_file {
-                                        Some(name) => {
-                                            ui.monospace(name.as_str());
-                                        }
-                                        None => {
-                                            ui.weak("—");
-                                        }
-                                    }
-                                    ui.end_row();
-
-                                    let name = ui.label("Output file");
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut self.reduction.output_file)
-                                            .desired_width(180.0)
-                                            .hint_text("(auto)"),
-                                    )
-                                    .labelled_by(name.id)
-                                    .on_hover_text(
-                                        "AUTOBK Start writes <stem>k.chi (χ(k)) and \
-                                     <stem>r.chi (χ(R)) into the Autobk folder",
-                                    );
-                                    ui.end_row();
-
-                                    ui.label("Theory");
-                                    ui.horizontal(|ui| {
-                                        if ui
-                                        .button("Load…")
-                                        .on_hover_text(
-                                            "FEFF chi.dat standard for the background constraint",
-                                        )
-                                        .clicked()
-                                    {
-                                        theory_pick = true;
-                                    }
-                                        match &theory_name {
-                                            Some(name) => {
-                                                ui.monospace(name.as_str());
-                                                if crate::widgets::delete_box(ui).clicked() {
-                                                    theory_clear = true;
-                                                }
-                                            }
-                                            None => {
-                                                ui.weak("(none)");
-                                            }
-                                        }
-                                    });
-                                    ui.end_row();
-                                });
-
-                            // File-loading mode (drives "Open New file"); moved here
-                            // from the parameters box so all load settings sit together.
+                            // info rows: Title (group label) / Data File / Theory —
+                            // form rows with a fixed label column (QFormLayout
+                            // look): the field grows with the panel.
                             ui.horizontal(|ui| {
-                                let name = ui.label("Loading");
-                                egui::ComboBox::from_id_salt("autobk_loading")
-                                    .selected_text(self.reduction.loading.label())
-                                    .show_ui(ui, |ui| {
-                                        for l in LoadingType::ALL {
-                                            ui.selectable_value(
-                                                &mut self.reduction.loading,
-                                                l,
-                                                l.label(),
-                                            );
+                                let name = form::label(ui, INFO_LABEL_W, "Title");
+                                match self.session.current_group_mut() {
+                                    Some(g) => {
+                                        // The label is the graph title and the
+                                        // group's legend entry; redraw as it is
+                                        // typed so the plot never shows the old name.
+                                        if ui
+                                            .add(
+                                                egui::TextEdit::singleline(&mut g.label)
+                                                    .desired_width(ui.available_width()),
+                                            )
+                                            .labelled_by(name.id)
+                                            .changed()
+                                        {
+                                            change.replot = true;
                                         }
-                                    })
-                                    .response
-                                    .labelled_by(name.id);
+                                    }
+                                    None => {
+                                        ui.weak("— no data —");
+                                    }
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                form::label(ui, INFO_LABEL_W, "Data File");
+                                match &data_file {
+                                    Some(name) => {
+                                        ui.monospace(name.as_str());
+                                    }
+                                    None => {
+                                        ui.weak("—");
+                                    }
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                let name = form::label(ui, INFO_LABEL_W, "Output file");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.reduction.output_file)
+                                        .hint_text("(auto)")
+                                        .desired_width(ui.available_width()),
+                                )
+                                .labelled_by(name.id)
+                                .on_hover_text(
+                                    "AUTOBK Start writes <stem>k.chi (χ(k)) and \
+                                     <stem>r.chi (χ(R)) into the Autobk folder",
+                                );
+                            });
+                            ui.horizontal(|ui| {
+                                form::label(ui, INFO_LABEL_W, "Theory");
+                                if ui
+                                    .button("Load…")
+                                    .on_hover_text(
+                                        "FEFF chi.dat χ(k) standard that constrains \
+                                         the AUTOBK background (k_std/chi_std)",
+                                    )
+                                    .clicked()
+                                {
+                                    theory_pick = true;
+                                }
+                                match &theory_name {
+                                    Some(name) => {
+                                        ui.monospace(name.as_str());
+                                        if crate::widgets::delete_box(ui).clicked() {
+                                            theory_clear = true;
+                                        }
+                                    }
+                                    None => {
+                                        ui.weak("(none)");
+                                    }
+                                }
                             });
                         }); // end Data box
                         if group_switched {
                             self.replot_graph();
                         }
 
-                        // Column chooser, shown while a raw / μ file is open
-                        // (transient — not one of the persistent boxes).
-                        if let Some(import) = self.import.as_mut() {
-                            import_action = import.ui(ui);
-                        }
+                        // The reading-format column chooser moved out of here into
+                        // the detached "Open data" window (see `open_data_window`),
+                        // so "Open New file" opens an in-app browser + chooser
+                        // instead of an OS dialog + inline panel.
 
                         // --- Autobk parameters (already wrapped in its own group) -
-                        change = self.reduction.controls(ui);
+                        change = self.reduction.controls(ui, self.session.current_group());
 
                         // --- Graph: graph type + comparison-overlay display options
                         // (Feffit's panel gathers its graph controls the same way).
-                        ui.group(|ui| {
+                        rsplot::widget::form::group(ui, |ui| {
                             ui.strong("Graph");
                             let n = self.session.groups.len();
                             ui.horizontal(|ui| {
@@ -2505,59 +5041,68 @@ impl XafsViewApp {
                                 change.replot = true;
                             }
                             // Reveal the draggable FT-window band on the kʷ·χ(k)
-                            // (kmin/kmax) and |χ(R)| (rmin/rmax) graphs.
-                            ui.checkbox(&mut self.reduction.show_range, "Show k/R range")
-                                .on_hover_text(
-                                    "Drag the kmin/kmax (kʷ·χ(k) graph) or rmin/rmax \
-                                     (|χ(R)| graph) FT-window band to set the range",
-                                );
+                            // (kmin/kmax) and |χ(R)| (rmin/rmax) graphs — the only
+                            // two that draw it (see `active_window` below), so the
+                            // toggle is disabled elsewhere rather than silently
+                            // doing nothing.
+                            let band_graph =
+                                matches!(self.reduction.graph, GraphType::KChi | GraphType::ChiR);
+                            ui.add_enabled(
+                                band_graph,
+                                egui::Checkbox::new(
+                                    &mut self.reduction.show_range,
+                                    "Show k/R range",
+                                ),
+                            )
+                            .on_hover_text(
+                                "Drag the kmin/kmax (kʷ·χ(k) graph) or rmin/rmax \
+                                 (|χ(R)| graph) FT-window band to set the range",
+                            )
+                            .on_disabled_hover_text(
+                                "The FT-window band is drawn on the *K.CHI and *R.CHI \
+                                 graphs only",
+                            );
                         });
 
-                        // The 2×2 action block (그림 1-2-1-1) sits below the boxes.
-                        ui.add_space(8.0);
-                        use crate::widgets::{self, CHUNKY_BTN};
-                        ui.horizontal(|ui| {
-                            if widgets::action(ui, "Open New file", CHUNKY_BTN)
-                                .on_hover_text(
-                                    "Pick one or more files. For Calc XMU / Load μ(E), \
-                                     the first file sets the columns and Calc XMU then \
-                                     builds them all; χ(k).dat files load directly.",
-                                )
-                                .clicked()
-                            {
-                                open_clicked = true;
-                            }
-                            let start = widgets::primary(ui, "Autobk Start", CHUNKY_BTN, can_start);
-                            let start = if start_autocalc {
-                                start.on_hover_text(
-                                    "No μ(E) yet — builds it (Calc XMU), then AUTOBK",
-                                )
-                            } else {
-                                start
-                            };
-                            if start.clicked() {
-                                start_clicked = true;
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            if widgets::action_enabled(ui, "Edit μ(E)", CHUNKY_BTN, has_mu)
-                                .clicked()
-                            {
-                                edit_clicked = true;
-                            }
-                            // Batch reduce: normalize → AUTOBK → FT every loaded
-                            // group and save each χ(k)/χ(R) (moved here from the
-                            // former "Multiple_data" menu).
-                            let many = self.session.groups.len() > 1;
-                            if widgets::action_enabled(ui, "Multiple AUTOBK", CHUNKY_BTN, many)
-                                .on_hover_text(
-                                    "Reduce every loaded group and save each \
-                                     χ(k)/χ(R) file",
-                                )
-                                .clicked()
-                            {
-                                multi_autobk_clicked = true;
-                            }
+                        // --- Analysis: openers for the windows that consume this
+                        // tab's products (χ(k) → wavelet; the reduced scan series →
+                        // in-situ map; the raw-file series → measured time), so the
+                        // next pipeline stage is reachable where its input appears.
+                        // The same entries stay in the Tools menu.
+                        rsplot::widget::form::group(ui, |ui| {
+                            ui.strong("Analysis");
+                            ui.horizontal_wrapped(|ui| {
+                                if ui
+                                    .button("Wavelet |W(k,R)|…")
+                                    .on_hover_text(
+                                        "Morlet wavelet transform of the current \
+                                         group's χ(k)",
+                                    )
+                                    .clicked()
+                                {
+                                    self.wavelet.open = true;
+                                }
+                                if ui
+                                    .button("In-situ map…")
+                                    .on_hover_text(
+                                        "Scan-series heatmap (XANES μ(E) or RDF \
+                                         |χ(R)|) over the loaded groups",
+                                    )
+                                    .clicked()
+                                {
+                                    self.insitu.open = true;
+                                }
+                                if ui
+                                    .button("Measured time…")
+                                    .on_hover_text(
+                                        "Extract each scan's measured time from a \
+                                         raw-file series (time-resolved XAS)",
+                                    )
+                                    .clicked()
+                                {
+                                    self.time_resolved.open = true;
+                                }
+                            });
                         });
                     });
                 });
@@ -2584,6 +5129,8 @@ impl XafsViewApp {
         if let Some((min, max)) = active_window {
             crate::plot::set_window(&mut self.plot, crate::plot::AxisWindow { min, max });
         }
+        self.plot
+            .set_empty_hint("No data yet — load scans with Open New file, then Autobk Start.");
         egui::CentralPanel::default().show(ui, |ui| {
             crate::plot::show(&mut self.plot, ui);
         });
@@ -2594,22 +5141,14 @@ impl XafsViewApp {
         }
 
         if open_clicked {
-            self.open_new_file();
-        }
-        if theory_pick {
-            self.open_theory_file();
-        }
-        if theory_clear {
-            self.reduction.theory = None;
-        }
-        if let Some(ImportAction::CalcXmu) = import_action {
-            self.calc_xmu();
+            self.open_new_file(ui.ctx());
         }
         // "Autobk Start" runs the full reduction *and* writes the χ files. A
         // finished Autobk parameter edit (change.refit) instead auto-runs a live
         // preview — recompute + replot only, no file write — so the graph tracks
         // the new value the moment the drag/edit ends. A bare graph-type switch is
         // the cheap replot. Start wins when it and an edit land on the same frame.
+        let refit_key = (self.session.current, self.reduction.refit_key());
         if start_clicked {
             // No μ(E) for the current group but a file is open → build it first
             // (the original requires a separate Calc XMU click), then run the
@@ -2618,8 +5157,15 @@ impl XafsViewApp {
                 self.calc_xmu();
             }
             self.run_reduction();
+            self.last_refit_key = Some(refit_key);
         } else if has_mu && change.refit {
-            self.recompute_reduction();
+            // Skip the recompute when the committed edit changed nothing —
+            // entering a field and leaving fires the same commit events as a
+            // real edit. The explicit Start above always runs.
+            if self.last_refit_key.as_ref() != Some(&refit_key) {
+                self.recompute_reduction();
+                self.last_refit_key = Some(refit_key);
+            }
         } else if change.replot {
             self.replot_graph();
         }
@@ -2629,6 +5175,12 @@ impl XafsViewApp {
         if multi_autobk_clicked {
             self.run_multi_autobk();
         }
+        if theory_pick {
+            self.open_theory_file();
+        }
+        if theory_clear {
+            self.reduction.theory = None;
+        }
     }
 
     /// The top menu bar (XAFSView's menus; most entries are stubs until their
@@ -2636,26 +5188,21 @@ impl XafsViewApp {
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
             let mut edit_clicked = false;
-            ui.menu_button("Smoothing", |ui| {
-                if ui.button("Edit μ(E) (deglitch / trim / smooth)…").clicked() {
-                    edit_clicked = true;
-                    ui.close();
-                }
-            });
-            if edit_clicked {
-                self.tab = Tab::Autobk;
-                self.open_edit_xmu();
-            }
             ui.menu_button("Periodic table", |ui| {
                 if ui.button("Periodic table + atom data…").clicked() {
                     self.periodic.open = true;
                     ui.close();
                 }
             });
-            // Grouped by analysis stage, following the data flow: experiment /
-            // sample prep → XANES (energy) → EXAFS (k/R) → multi-spectrum →
-            // structure.
+            // Grouped by analysis stage, following the data flow: edit μ(E) /
+            // experiment / sample prep → XANES (energy) → EXAFS (k/R) →
+            // multi-spectrum → structure.
             ui.menu_button("Tools", |ui| {
+                if ui.button("Edit μ(E) (deglitch / trim / smooth)…").clicked() {
+                    edit_clicked = true;
+                    ui.close();
+                }
+                ui.separator();
                 // Experiment & sample preparation.
                 if ui.button("Ion chamber / gas absorption…").clicked() {
                     self.ion_chamber.open = true;
@@ -2705,6 +5252,10 @@ impl XafsViewApp {
                     self.time_resolved.open = true;
                     ui.close();
                 }
+                if ui.button("In-situ map (scan series)…").clicked() {
+                    self.insitu.open = true;
+                    ui.close();
+                }
                 ui.separator();
                 // Structure visualization.
                 if ui.button("Plot Sites (3D cluster)…").clicked() {
@@ -2733,34 +5284,67 @@ impl XafsViewApp {
                 // light visuals (moved here from the former "Change BG" menu).
                 if ui.button("Toggle dark / light").clicked() {
                     let dark = ui.ctx().global_style().visuals.dark_mode;
-                    ui.ctx().set_visuals(if dark {
-                        egui::Visuals::light()
+                    self.set_theme(ui.ctx(), !dark);
+                }
+                ui.separator();
+                // The embedded MCP server (also startable with `--mcp [port]`),
+                // for driving the app from an MCP client (Claude Code, Codex…).
+                let mut mcp_on = self.mcp.is_some();
+                if ui
+                    .checkbox(
+                        &mut mcp_on,
+                        format!("MCP server (localhost:{})", self.mcp_port),
+                    )
+                    .on_hover_text(
+                        "Expose load/params/autobk/fit/results/screenshot as MCP \
+                         tools over streamable HTTP, for AI-agent control",
+                    )
+                    .changed()
+                {
+                    if mcp_on {
+                        let ctx = ui.ctx().clone();
+                        self.start_mcp(&ctx);
                     } else {
-                        egui::Visuals::dark()
-                    });
+                        // Dropping the handle cancels the sessions and joins
+                        // the listener thread.
+                        self.mcp = None;
+                        self.status.info("MCP server stopped.");
+                    }
                 }
             });
+            ui.menu_button("Help", |ui| {
+                if ui.button("About XAFSView…").clicked() {
+                    self.about_open = true;
+                    ui.close();
+                }
+            });
+            if edit_clicked {
+                self.tab = Tab::Autobk;
+                self.open_edit_xmu();
+            }
         });
     }
 
     /// Point the working folders at a project root and report the outcome to the
     /// status line. The folder creation + field mapping lives in the headless
     /// [`set_project_folders`] so it can be unit-tested.
-    fn apply_sub_base(&mut self, root: std::path::PathBuf) {
+    fn apply_sub_base(&mut self, root: std::path::PathBuf) -> Result<String, String> {
         let errors = set_project_folders(&mut self.session.folders, &root);
         let made = 5 - errors.len();
-        self.status = if errors.is_empty() {
-            format!(
+        let outcome = if errors.is_empty() {
+            Ok(format!(
                 "Sub base set to {} — {made} working folders ready.",
                 root.display()
-            )
+            ))
         } else {
-            format!(
+            Err(format!(
                 "Sub base {} — {made} folder(s) ready, errors: {}",
                 root.display(),
                 errors.join("; ")
-            )
+            ))
         };
+        self.report_outcome(&outcome);
+        outcome
     }
 
     /// The Folders tab: pick a project Sub base folder to create and fill the five
@@ -2775,12 +5359,7 @@ impl XafsViewApp {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.heading("Folders");
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.strong("Change folder");
-                        });
-                    });
+                    ui.heading("Folders");
                     ui.label(
                         "Pick a Sub base (project) folder: it creates and points the five \
                          working folders at <sub base>/{Data, Autobk, Feffit, Atoms, Results}. \
@@ -2788,22 +5367,18 @@ impl XafsViewApp {
                     );
                     ui.add_space(8.0);
 
-                    // Size the path field from the *panel* width here (full width,
-                    // since the scroll area's horizontal auto-shrink is off), not
-                    // from inside the grid cell where the available width is tiny.
-                    // Reserve room for the label + Browse columns, clamp so a narrow
-                    // window still shows a usable field and a wide one doesn't sprawl.
-                    let field_w = (ui.available_width() - 300.0).clamp(360.0, 760.0);
+                    // Form rows: fixed label column, path field filling up to the
+                    // trailing Browse. Cap the row width so a maximized window
+                    // doesn't sprawl the fields.
+                    ui.scope(|ui| {
+                        ui.set_max_width(960.0);
 
-                    // Sub base row: a Browse pick — or a committed typed path that
-                    // already exists and differs from the current one — creates the
-                    // five subfolders and fills the rows below. A half-typed path is
-                    // not turned into a tree: only an existing directory is accepted.
-                    egui::Grid::new("subbase_grid")
-                        .num_columns(3)
-                        .spacing([8.0, 8.0])
-                        .show(ui, |ui| {
-                            ui.label("Sub base folder");
+                        // Sub base row: a Browse pick — or a committed typed path that
+                        // already exists and differs from the current one — creates the
+                        // five subfolders and fills the rows below. A half-typed path is
+                        // not turned into a tree: only an existing directory is accepted.
+                        ui.horizontal(|ui| {
+                            let name = form::label(ui, FOLDER_LABEL_W, "Sub base folder");
                             let mut text = self.sub_base_draft.clone().unwrap_or_else(|| {
                                 self.session
                                     .folders
@@ -2812,10 +5387,28 @@ impl XafsViewApp {
                                     .map(|p| p.display().to_string())
                                     .unwrap_or_default()
                             });
-                            let resp = ui.add_sized(
-                                [field_w, ui.spacing().interact_size.y],
-                                egui::TextEdit::singleline(&mut text)
-                                    .hint_text("(pick a project folder)"),
+                            let resp = form::fill(
+                                ui,
+                                |ui| {
+                                    if crate::widgets::action(
+                                        ui,
+                                        "Browse…",
+                                        crate::widgets::BROWSE_BTN,
+                                    )
+                                    .clicked()
+                                        && let Some(picked) = rfd::FileDialog::new().pick_folder()
+                                    {
+                                        sub_base_pick = Some(picked);
+                                    }
+                                },
+                                |ui| {
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut text)
+                                            .hint_text("(pick a project folder)")
+                                            .desired_width(ui.available_width()),
+                                    )
+                                    .labelled_by(name.id)
+                                },
                             );
                             if resp.changed() {
                                 self.sub_base_draft = Some(text);
@@ -2832,81 +5425,86 @@ impl XafsViewApp {
                                         sub_base_pick = Some(p);
                                     }
                                 } else {
-                                    self.status = format!(
+                                    self.status.error(format!(
                                         "Sub base not changed: {} is not an existing folder.",
                                         p.display()
-                                    );
+                                    ));
                                 }
                             }
-                            if crate::widgets::action(ui, "Browse…", crate::widgets::BROWSE_BTN)
-                                .clicked()
-                                && let Some(picked) = rfd::FileDialog::new().pick_folder()
-                            {
-                                sub_base_pick = Some(picked);
-                            }
-                            ui.end_row();
                         });
 
-                    ui.add_space(6.0);
-                    ui.weak("Working folders (auto-filled from the sub base; each editable):");
-                    ui.add_space(4.0);
+                        ui.add_space(6.0);
+                        ui.weak("Working folders (auto-filled from the sub base; each editable):");
+                        ui.add_space(4.0);
 
-                    egui::Grid::new("folders_grid")
-                        .num_columns(3)
-                        .spacing([8.0, 8.0])
-                        .show(ui, |ui| {
-                            folder_row(
-                                ui,
-                                "Data folder",
-                                &mut self.session.folders.data_dir,
-                                field_w,
-                            );
-                            ui.end_row();
-                            folder_row(
-                                ui,
-                                "Autobk folder",
-                                &mut self.session.folders.autobk_dir,
-                                field_w,
-                            );
-                            ui.end_row();
-                            folder_row(
-                                ui,
-                                "Feffit folder",
-                                &mut self.session.folders.feffit_dir,
-                                field_w,
-                            );
-                            ui.end_row();
-                            folder_row(
-                                ui,
-                                "Atoms folder",
-                                &mut self.session.folders.atoms_dir,
-                                field_w,
-                            );
-                            ui.end_row();
-                            folder_row(
-                                ui,
-                                "Results folder",
-                                &mut self.session.folders.results_dir,
-                                field_w,
-                            );
-                            ui.end_row();
-                        });
+                        folder_row(ui, "Data folder", &mut self.session.folders.data_dir);
+                        folder_row(ui, "Autobk folder", &mut self.session.folders.autobk_dir);
+                        folder_row(ui, "Feffit folder", &mut self.session.folders.feffit_dir);
+                        folder_row(ui, "Atoms folder", &mut self.session.folders.atoms_dir);
+                        folder_row(ui, "Results folder", &mut self.session.folders.results_dir);
+                    });
                 });
         });
         if let Some(root) = sub_base_pick {
-            self.apply_sub_base(root);
+            // The outcome is on the status line.
+            let _ = self.apply_sub_base(root);
         }
     }
 }
 
 impl eframe::App for XafsViewApp {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(storage, PREFS_KEY, &Prefs::capture(self));
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // Apply a finished background job's results first, so this frame draws
+        // the post-job state (the Apply closure runs on this thread — the only
+        // place shared state is mutated).
+        match self.jobs.poll() {
+            Some(crate::jobs::Polled::Apply(apply)) => apply(self),
+            Some(crate::jobs::Polled::Failed(label)) => {
+                let msg = format!("{label}: the background job died unexpectedly — results lost.");
+                // The single job slot means a parked MCP reply belongs to this
+                // job — answer it so the client is not left hanging. Same for
+                // the In-situ rebuild armed on a reduction job: disarm it.
+                if let Some(reply) = self.mcp_job_reply.take() {
+                    let _ = reply.send(Err(msg.clone()));
+                }
+                self.insitu_rebuild_after_reduce = false;
+                self.status.error(msg);
+            }
+            None => {}
+        }
+        // While a job runs, keep repainting so its progress ticks show without
+        // waiting for user input.
+        if self.jobs.busy() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(100));
+        }
+
+        // Handle MCP tool requests after the job poll, so a just-finished job
+        // is applied before a new request checks the job slot.
+        self.poll_mcp(ui.ctx());
+        // A parked run_feff reply: the Feff tab drains its own worker only
+        // while it is shown, so drain it here until the run reports.
+        if self.mcp_feff_reply.is_some() {
+            if let Some(result) = self.feff_tab.mcp_poll() {
+                if let Some(reply) = self.mcp_feff_reply.take() {
+                    let _ = reply.send(result);
+                }
+            } else {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(100));
+            }
+        }
+
         egui::Panel::top("menubar").show(ui, |ui| {
             self.menu_bar(ui);
         });
 
         // Horizontal tab strip directly under the menu bar, in analysis-flow
-        // order (Folders … About) rather than a vertical side list.
+        // order (Folders … Feff) rather than a vertical side list.
         egui::Panel::top("tabs").show(ui, |ui| {
             ui.add_space(2.0);
             ui.horizontal(|ui| {
@@ -2914,11 +5512,11 @@ impl eframe::App for XafsViewApp {
                     ui.selectable_value(&mut self.tab, tab, tab.label());
                 }
                 // Plot Data is a detached viewer, not a tab: set it off past a
-                // separator after the last tab (About) so it reads as a persistent
-                // window opener rather than another tab selection.
+                // separator after the last tab, with the window-opening ellipsis,
+                // so it reads as a window opener rather than another tab.
                 ui.separator();
                 if ui
-                    .button("Plot Data")
+                    .button("Plot Data…")
                     .on_hover_text("Open the Plot Data file-overlay window")
                     .clicked()
                 {
@@ -2931,17 +5529,45 @@ impl eframe::App for XafsViewApp {
         // On a tab switch, repopulate the shared plot for the newly active tab
         // so it shows that tab's curves rather than the previous tab's.
         if self.tab != self.last_tab {
-            self.replot_graph();
+            self.replot_active_tab();
             self.last_tab = self.tab;
         }
 
-        // The common error/status strip at the top of the body (below the tabs),
-        // matching XAFSView's shared text line shown on every tab.
-        egui::Panel::top("status").show(ui, |ui| {
+        // The common error/status strip, shown on every tab. At the bottom of
+        // the window — where users scan for status by convention.
+        egui::Panel::bottom("status").show(ui, |ui| {
+            // Right-to-left so the Log button and group count claim their width
+            // first; the status line then truncates into whatever remains and
+            // cannot run under them on a narrow window.
             ui.horizontal(|ui| {
-                ui.label(&self.status);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // The strip shows only the latest line; the Log window keeps
+                    // the whole session's messages (its error count stays on the
+                    // button so overwritten failures remain discoverable).
+                    let errors = self.status.error_count();
+                    let label = if errors > 0 {
+                        format!("Log ({errors} ⚠)")
+                    } else {
+                        "Log".to_owned()
+                    };
+                    if ui
+                        .button(label)
+                        .on_hover_text("open the session message log")
+                        .clicked()
+                    {
+                        self.status.open = true;
+                    }
                     ui.weak(format!("{} group(s) loaded", self.session.groups.len()));
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        // A running background job shows its spinner + progress
+                        // ahead of the status line.
+                        if let Some((label, done, total)) = self.jobs.status() {
+                            ui.spinner();
+                            ui.label(format!("{label}: {done}/{total}"));
+                            ui.separator();
+                        }
+                        ui.add(egui::Label::new(self.status.line()).truncate());
+                    });
                 });
             });
         });
@@ -2973,19 +5599,38 @@ impl eframe::App for XafsViewApp {
                     None => {}
                 }
             }
-            Tab::About => self.about_tab(ui),
         });
 
+        // The About window (Help menu).
+        self.about_window(ui.ctx());
+
         // The Edit-μ(E) window floats above the panels and is driven from the
-        // Autobk tab button / Smoothing menu.
+        // Autobk tab button / Tools menu. Seed its energy widgets for the
+        // group they will edit — a group switch while the window is open
+        // re-seeds, so another scan's stale energies never target this one.
+        if self.edit_xmu.open
+            && let Some(g) = self.session.current_group()
+            && !g.energy.is_empty()
+        {
+            self.edit_xmu
+                .seed_span(&g.label, g.energy[0], *g.energy.last().unwrap());
+        }
         let has_group = self
             .session
             .current_group()
             .is_some_and(|g| !g.mu.is_empty());
         let npts = self.session.current_group().map_or(0, |g| g.len());
         let can_undo = self.session.current.is_some_and(|c| self.clean_undo.has(c));
-        if let Some(action) = self.edit_xmu.show(ui.ctx(), has_group, npts, can_undo) {
-            self.apply_clean_action(action);
+        let n_checked = self.session.selected.len();
+        let picked = self.picked_energy();
+        if let Some(action) =
+            self.edit_xmu
+                .show(ui.ctx(), has_group, npts, can_undo, n_checked, picked)
+        {
+            match self.dispatch_clean_action(action) {
+                Ok(msg) => self.status.info(msg),
+                Err(e) => self.status.error(e),
+            }
         }
 
         // The wavelet-transform window floats above the panels; Compute reads the
@@ -2995,7 +5640,10 @@ impl eframe::App for XafsViewApp {
             .current_group()
             .is_some_and(|g| g.k.is_some() && g.chi.is_some());
         match self.wavelet.show(ui.ctx(), has_chi) {
-            Some(WaveletAction::Compute) => self.run_wavelet(),
+            Some(WaveletAction::Compute) => match self.run_wavelet() {
+                Ok(msg) => self.status.info(msg),
+                Err(e) => self.status.error(e),
+            },
             Some(WaveletAction::ExportCsv) => self.export_wavelet_csv(),
             None => {}
         }
@@ -3003,22 +5651,39 @@ impl eframe::App for XafsViewApp {
         // The detached Plot Data window (its own graph + control column, like the
         // original XAFSView) and its file-selection sub-window — both render here,
         // independent of the active tab, and only when opened.
-        self.plot_data.show_window(ui.ctx());
-        self.plot_data.file_picker(ui.ctx());
+        self.plot_data.show_window(ui.ctx(), &self.session.groups);
+        self.plot_data.file_picker(ui.ctx(), &mut self.status);
+
+        // The detached Log window: the session's cumulative status/error
+        // messages behind the strip's "Log" button.
+        self.status.show_window(ui.ctx());
 
         // The detached "Data" window: the loaded-group manager (list + Add +
         // Clear all) moved out of the Autobk sidebar. A select/remove/clear
         // here repopulates the plot.
         let ctx = ui.ctx().clone();
         if self.data_manager_window(&ctx) {
-            self.replot_graph();
+            self.replot_active_tab();
         }
+
+        // The detached "Open data" loader: the in-app raw-scan browser + two-pane
+        // staging + reading-format chooser that "Open New file" / "Add data files…"
+        // open; its Autobk Start builds μ(E) for every staged file and reduces.
+        self.open_data_window(&ctx);
 
         // The detached "Feffit — Batch" window: the batch panel moved out of the
         // Feffit tab's right side. Its disk-write actions are app-owned.
+        // The outcomes are on the status line.
         match self.feffit_batch_window(&ctx) {
-            Some(BatchAction::SaveItems(files)) => self.write_saved_items(files),
-            Some(BatchAction::SaveFeffitOutputs(files)) => self.write_feffit_output_files(files),
+            Some(BatchAction::RunAll) => {
+                self.start_feffit_batch();
+            }
+            Some(BatchAction::SaveItems(files)) => {
+                let _ = self.write_saved_items(files);
+            }
+            Some(BatchAction::SaveFeffitOutputs(files)) => {
+                let _ = self.write_feffit_output_files(files);
+            }
             None => {}
         }
         // A batch run / clear / overlay-toggle rebuilds the Feffit graph overlay,
@@ -3026,12 +5691,6 @@ impl eframe::App for XafsViewApp {
         // batch window renders regardless of the active tab).
         if self.tab == Tab::Feffit && self.feffit_batch.take_graph_dirty() {
             self.replot_feffit();
-        }
-
-        // The "Make μ(E) from files" staging picker: OK builds a group per
-        // staged file using the active import's column mapping + header-skip.
-        if let Some(BatchLoadAction::Load(paths)) = self.batch_load.ui(ui.ctx()) {
-            self.build_xmu_from_paths(paths);
         }
 
         // The LCF and PCA windows each overlay several groups onto one common
@@ -3056,6 +5715,16 @@ impl eframe::App for XafsViewApp {
         self.ke_convert.show(ui.ctx(), group_e0);
         // Extract XAS measured time: self-contained (picks its own file series).
         self.time_resolved.show(ui.ctx());
+        // In-situ map: the scan-series image over the loaded groups (or a
+        // legacy BL10C series file it opens itself). Re-reduce & build starts
+        // the Autobk-tab reduction job here (the window has no parameters of
+        // its own); the armed flag makes finish_reduction rebuild the map. A
+        // synchronous refusal keeps the window's map and status untouched.
+        if let Some(InsituAction::ReduceAndBuild) = self.insitu.show(ui.ctx(), &self.session.groups)
+            && self.run_reduction()
+        {
+            self.insitu_rebuild_after_reduce = true;
+        }
 
         // The Plot Sites 3D viewer parses the shared feff.inp into a point cloud.
         // It needs the wgpu render state each frame (unlike the 2D Plot1D, which
@@ -3093,42 +5762,93 @@ fn set_project_folders(folders: &mut Folders, root: &std::path::Path) -> Vec<Str
     errors
 }
 
-/// One labelled folder row: the current path (or "(not set)") and a Browse
-/// button that opens a native folder picker. `field_w` is the path field's
-/// forced width — see [`folders_panel`](XafsViewApp::folders_panel) for why it is forced rather than
-/// requested.
-fn folder_row(ui: &mut egui::Ui, label: &str, dir: &mut Option<std::path::PathBuf>, field_w: f32) {
-    ui.label(label);
-    // Editable path text (mirrors the original's typeable folder field), kept in
-    // sync with the PathBuf; an empty string clears it.
-    let mut text = dir
-        .as_ref()
-        .map(|p| p.display().to_string())
-        .unwrap_or_default();
-    // `add_sized` forces the width: a singleline `TextEdit::desired_width` is only
-    // a *request* that egui clamps to `ui.available_width()` (builder.rs:471-475),
-    // and inside an `egui::Grid` the cell's available width is tiny — which
-    // collapsed the field to a sliver. `add_sized` allocates `field_w` outright.
-    let resp = ui.add_sized(
-        [field_w, ui.spacing().interact_size.y],
-        egui::TextEdit::singleline(&mut text).hint_text("(not set)"),
-    );
-    if resp.changed() {
-        *dir = if text.trim().is_empty() {
-            None
-        } else {
-            Some(std::path::PathBuf::from(text.clone()))
-        };
+/// Label-column width of the Folders form rows ("Sub base folder" is the
+/// widest label).
+const FOLDER_LABEL_W: f32 = 110.0;
+
+/// The About window's description.
+const ABOUT_BLURB: &str = "A Rust reimplementation of the XAFSView GUI on the feffit-rs engines \
+                           (pre-edge / normalize, AUTOBK, FEFFIT, LCF / PCA, FEFF8L / FEFF10), \
+                           with larch-parity math.";
+
+/// The About window's version line.
+fn about_version() -> String {
+    format!("feffit-rs port · version {}", env!("CARGO_PKG_VERSION"))
+}
+
+/// The About window as text (MCP `about`).
+fn about_text() -> String {
+    format!("XAFSView\n{}\n{ABOUT_BLURB}", about_version())
+}
+
+/// Label-column width of the Autobk Data box rows (Group / Title / Data File /
+/// Output file / Theory share one aligned column).
+const INFO_LABEL_W: f32 = 80.0;
+
+/// One labelled folder row — fixed label column, a path field filling up to
+/// the trailing Browse button that opens a native folder picker.
+fn folder_row(ui: &mut egui::Ui, label: &str, dir: &mut Option<std::path::PathBuf>) {
+    ui.horizontal(|ui| {
+        let name = form::label(ui, FOLDER_LABEL_W, label);
+        // Editable path text (mirrors the original's typeable folder field), kept in
+        // sync with the PathBuf; an empty string clears it.
+        let mut text = dir
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        let resp = form::fill(
+            ui,
+            |ui| {
+                if crate::widgets::action(ui, "Browse…", crate::widgets::BROWSE_BTN).clicked()
+                    && let Some(picked) = rfd::FileDialog::new().pick_folder()
+                {
+                    *dir = Some(picked);
+                }
+            },
+            |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut text)
+                        .hint_text("(not set)")
+                        .desired_width(ui.available_width()),
+                )
+                .labelled_by(name.id)
+            },
+        );
+        if resp.changed() {
+            *dir = if text.trim().is_empty() {
+                None
+            } else {
+                Some(std::path::PathBuf::from(text.clone()))
+            };
+        }
+        // A deep path can still outrun the field; show the whole path on hover
+        // so it stays readable.
+        if !text.is_empty() {
+            resp.on_hover_text(text);
+        }
+    });
+    // A typed path is kept as typed (the writers create a missing output folder
+    // on first save), but a path that does not exist yet is said so here, under
+    // its field, instead of a silently accepted typo.
+    if dir.as_ref().is_some_and(|d| !d.is_dir()) {
+        ui.horizontal(|ui| {
+            ui.add_space(FOLDER_LABEL_W + ui.spacing().item_spacing.x);
+            ui.colored_label(ui.visuals().warn_fg_color, "⚠ folder does not exist yet");
+        });
     }
-    // A deep path can still outrun the field; show the whole path on hover so it
-    // stays readable.
-    if !text.is_empty() {
-        resp.on_hover_text(text);
+}
+
+/// Whether the x ranges of two curves overlap (touching counts). An empty or
+/// all-NaN curve overlaps nothing.
+fn spans_overlap(a: &[f64], b: &[f64]) -> bool {
+    fn span(x: &[f64]) -> Option<(f64, f64)> {
+        let lo = x.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = x.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        (lo <= hi).then_some((lo, hi))
     }
-    if crate::widgets::action(ui, "Browse…", crate::widgets::BROWSE_BTN).clicked()
-        && let Some(picked) = rfd::FileDialog::new().pick_folder()
-    {
-        *dir = Some(picked);
+    match (span(a), span(b)) {
+        (Some((alo, ahi)), Some((blo, bhi))) => alo <= bhi && blo <= ahi,
+        _ => false,
     }
 }
 
@@ -3210,23 +5930,6 @@ fn write_file(path: &std::path::Path, content: impl AsRef<[u8]>) -> std::io::Res
         std::fs::create_dir_all(parent)?;
     }
     std::fs::write(path, content)
-}
-
-/// Count a batch's reduced groups and collect its failures, shifting each
-/// group index by `start` (the batch's first index in the session).
-fn split_outcomes(
-    outcomes: Vec<(usize, Result<(), ReduceError>)>,
-    start: usize,
-) -> (usize, Vec<(usize, ReduceError)>) {
-    let mut reduced = 0;
-    let mut failed = Vec::new();
-    for (i, outcome) in outcomes {
-        match outcome {
-            Ok(()) => reduced += 1,
-            Err(e) => failed.push((start + i, e)),
-        }
-    }
-    (reduced, failed)
 }
 
 /// The status-line tail naming a batch's failed reductions: their count and the
@@ -3338,6 +6041,40 @@ mod tests {
 
         // A μ(E)-only group has no χ(R) stage → nothing to overlay in the R view.
         assert!(XafsViewApp::group_principal_curve(&gm, GraphType::ChiR, 2).is_none());
+    }
+
+    #[test]
+    fn spans_overlap_requires_a_shared_x_range() {
+        // Mn (6.3–7.1 keV) and Pt (11.4–12.5 keV) never overlap; a shared edge
+        // does; touching ranges count; an empty curve overlaps nothing.
+        assert!(!spans_overlap(&[6339.0, 7100.0], &[11464.0, 12563.0]));
+        assert!(spans_overlap(&[6339.0, 7100.0], &[6400.0, 6900.0]));
+        assert!(spans_overlap(&[7100.0, 6339.0], &[7100.0, 7500.0]));
+        assert!(!spans_overlap(&[], &[1.0, 2.0]));
+    }
+
+    #[test]
+    fn pick_is_current_group_rejects_other_groups_overlay_labels() {
+        let groups = vec![
+            XasGroup::from_mu("a", vec![1.0], vec![0.1]),
+            XasGroup::from_mu("b", vec![1.0], vec![0.1]),
+        ];
+        // The current group's own curve and its auxiliary curves pass …
+        assert!(XafsViewApp::pick_is_current_group(&groups, Some(1), "b"));
+        assert!(XafsViewApp::pick_is_current_group(
+            &groups,
+            Some(1),
+            "background"
+        ));
+        // … another group's overlay (legended by that group's label) does not.
+        assert!(!XafsViewApp::pick_is_current_group(&groups, Some(1), "a"));
+        // A label the current group shares with another group is the current
+        // group's own curve, not an overlay.
+        let dup = vec![
+            XasGroup::from_mu("a", vec![1.0], vec![0.1]),
+            XasGroup::from_mu("a", vec![1.0], vec![0.1]),
+        ];
+        assert!(XafsViewApp::pick_is_current_group(&dup, Some(0), "a"));
     }
 
     #[test]

@@ -42,7 +42,7 @@ jobs:
     timeout-minutes: 45
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -66,6 +66,17 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
 
       - name: Test (nextest)
+        # Runs the FEFF10 end-to-end tests too (feffit's harness-less
+        # `feff10_pipeline` binary and xafsview's stage-worker test). They were
+        # excluded while feff10 ran its stages in one process and left no
+        # feffNNNN.dat on this runner (Ameyanagi/feff10-rs#1); since feff10 0.2.3
+        # every stage gets its own process. FEFF8L_DIR points the feff8l sibling
+        # test at the vendored linux64 binaries so it *runs* (it self-skips
+        # without them); their DT_NEEDED closure is self-contained ($ORIGIN
+        # RUNPATH + glibc), so no extra apt package is required. Every unit +
+        # larch-parity test runs too.
+        env:
+          FEFF8L_DIR: ${{ github.workspace }}/crates/xafsview/assets/feff8l/linux64
         run: cargo nextest run --workspace
 
       - name: Doctests

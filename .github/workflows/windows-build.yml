@@ -9,23 +9,41 @@ name: Windows build
 # MinGW runtime DLLs it loads, giving a no-install folder -- unzip and run on a
 # clean Windows 10/11, nothing to install.
 #
-# Runs on every push to main (CI signal), on release tags like `0.1.0` (the zip
-# is also attached to the GitHub Release), and on demand from the Actions tab.
+# The default *runtime* backend, though, is the external FEFF8.5L pipeline: the
+# vendored win64 feff8l_* binaries are packaged under dist/feff8l/win64/ beside
+# the exe, where the app's resolver finds them. The in-process FEFF10 backend
+# stays linked but is disabled in the UI, being broken on Windows upstream
+# (Ameyanagi/feff10-rs#1).
+#
+# Runs on every push to main (CI signal) and on release tags like `0.1.0` (the
+# zip is also attached to the GitHub Release); the `test` job additionally runs
+# as a gate on pull requests to main. Also on demand from the Actions tab.
 on:
   push:
     branches: [main]
     tags: ['*.*.*']
+  pull_request:
+    branches: [main]
   workflow_dispatch:
+
+# A busy PR shouldn't pile up Windows minutes: a new push to the same ref cancels
+# the in-flight run (matches rust.yml). Distinct tags keep distinct groups.
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write # attach the zip to the GitHub Release on tag builds
 
 jobs:
   build:
+    # Release packaging (the zip) is for main / tags / manual dispatch. On pull
+    # requests only the `test` job runs as the gate, to keep Windows minutes down.
+    if: github.event_name != 'pull_request'
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install Rust (stable, GNU target)
         uses: dtolnay/rust-toolchain@stable
@@ -79,12 +97,25 @@ jobs:
           echo "--- dist contents ---"
           ls -la dist
 
+      # The default backend is external FEFF8.5L; ship its vendored win64
+      # binaries under dist/feff8l/win64/ (beside the exe), where the app's
+      # resolver looks (`<exe_dir>/feff8l/win64/`). Each feff8l_*.exe finds its
+      # co-located MinGW DLLs there. Only win64 is copied -- the linux64/darwin64
+      # sets in the repo are irrelevant to the Windows zip.
+      - name: Bundle FEFF8.5L win64 binaries
+        shell: msys2 {0}
+        run: |
+          mkdir -p dist/feff8l/win64
+          cp -v crates/xafsview/assets/feff8l/win64/* dist/feff8l/win64/
+          echo "--- dist/feff8l/win64 contents ---"
+          ls -la dist/feff8l/win64
+
       - name: Zip the distribution
         shell: pwsh
         run: Compress-Archive -Path dist/* -DestinationPath xafsview-windows-x86_64.zip -Force
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: xafsview-windows-x86_64
           path: dist/
@@ -92,6 +123,57 @@ jobs:
 
       - name: Attach zip to the GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: xafsview-windows-x86_64.zip
+
+  # Exercise the test suite on Windows, built for x86_64-pc-windows-gnu -- the
+  # same GNU/MinGW toolchain the release exe uses (MSVC cannot link libgfortran).
+  # This is the one gate where FEFF10 cannot fork: feff10 re-executes the test
+  # binary as a single-stage worker, which is exactly what the shipped exe has
+  # to do, so the FEFF10 end-to-end tests (feffit's harness-less `feff10_pipeline`
+  # binary and xafsview's stage-worker test) are the point of this job. They
+  # used to be skipped while feff10 ran all stages in one process and aborted
+  # here with `allocate already allocated variable 'lrstat'`
+  # (Ameyanagi/feff10-rs#1); feff10 0.2.3 moved to a process per stage.
+  # FEFF8L_DIR points the feff8l pipeline test at the vendored win64 binaries.
+  # Independent of `build` (no `needs:`), so a red test never blocks the release
+  # zip. Runs on the same events as `build`.
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust (stable, GNU target)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - name: Install MSYS2 + gfortran runtime
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: mingw-w64-x86_64-gcc-fortran curl
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+
+      # Same PATH/pin as the build step: the test binaries link feff10-sys ->
+      # libgfortran under /mingw64, and feff10-sys fetches the prebuilt
+      # libfeff10-windows-x86_64.a (verified against this hash) on first build.
+      # FEFF8L_DIR points the feff8l pipeline test at the vendored win64 exes.
+      # --nocapture surfaces the "RAN feff8l pipeline: N feffNNNN.dat" and
+      # "RAN feff10 pipeline ..." stderr lines (and, if feff8l ever regressed,
+      # its "SKIP" line), so the log proves both backends actually ran on
+      # Windows rather than self-skipping — which would otherwise still count
+      # as a green pass.
+      - name: Test workspace (GNU target)
+        shell: msys2 {0}
+        env:
+          FEFF10_LIB_SHA256: 1eb28ccd35ff4214b4ebbbb97f669efb27cdc31f882ebe65f5d6098040b4d4c5
+          FEFF8L_DIR: ${{ github.workspace }}/crates/xafsview/assets/feff8l/win64
+        run: |
+          export PATH="/c/Users/runneradmin/.cargo/bin:/mingw64/bin:$PATH"
+          cargo test --workspace --target x86_64-pc-windows-gnu -- --nocapture

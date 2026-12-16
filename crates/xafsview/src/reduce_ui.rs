@@ -1,6 +1,6 @@
 //! Autobk-tab reduction controls: edge/background/FT parameters laid out as the
-//! original XAFSView "Autobk parameters" 3-column grid, plus the file-loading
-//! mode and graph selector. [`ReductionUi`] holds the editable values and
+//! original XAFSView "Autobk parameters" 3-column grid, plus the graph selector.
+//! [`ReductionUi`] holds the editable values and
 //! renders the parameter grid; the app turns its
 //! [`pre_params`](ReductionUi::pre_params) /
 //! [`autobk_params`](ReductionUi::autobk_params) / [`ft_params`](ReductionUi::ft_params)
@@ -57,6 +57,15 @@ impl GraphType {
         GraphType::Norm,
     ];
 
+    /// Whether this graph's x axis is energy (eV) — the spaces where a plot
+    /// click can seed the Edit-μ(E) energy fields.
+    pub fn x_is_energy(self) -> bool {
+        !matches!(
+            self,
+            GraphType::KChi | GraphType::ChiR | GraphType::ChiQ | GraphType::BkgKDeriv
+        )
+    }
+
     /// Short menu label (matches the original's "Graph type" radio text).
     pub fn label(self) -> &'static str {
         match self {
@@ -74,37 +83,6 @@ impl GraphType {
     }
 }
 
-/// How the "Open New file" button interprets the chosen file (the original
-/// "Loading file type" ring: Calc. XMU / Load XMU / chi.dat).
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum LoadingType {
-    /// Raw beamline columns → build μ(E) via the column chooser.
-    CalcXmu,
-    /// An already-built μ(E) file → load via the same column chooser (it adapts
-    /// to a 2-column energy/μ file).
-    LoadXmu,
-    /// A FEFF `chi.dat` (k, χ) → load χ(k) directly as the working data.
-    ChiDat,
-}
-
-impl LoadingType {
-    /// All modes in display order.
-    pub const ALL: [LoadingType; 3] = [
-        LoadingType::CalcXmu,
-        LoadingType::LoadXmu,
-        LoadingType::ChiDat,
-    ];
-
-    /// Menu label, matching the original ring text.
-    pub fn label(self) -> &'static str {
-        match self {
-            LoadingType::CalcXmu => "Calc. XMU",
-            LoadingType::LoadXmu => "Load XMU",
-            LoadingType::ChiDat => "chi.dat",
-        }
-    }
-}
-
 /// A loaded theoretical χ(k) standard (a FEFF `chi.dat`) used to constrain the
 /// background fit via autobk's `k_std`/`chi_std` — the original "Theory" field.
 pub struct TheoryStd {
@@ -116,8 +94,37 @@ pub struct TheoryStd {
     pub chi: Vec<f64>,
 }
 
-/// Editable reduction parameters plus the active graph type, loading mode, and
-/// the optional theory standard.
+/// The parameter state a refit depends on, comparable so the app can skip a
+/// committed edit that changed nothing — entering a field and leaving fires
+/// the same commit events (`drag_stopped`/`lost_focus`) as a real edit. Built
+/// by [`ReductionUi::refit_key`]; display-only state (graph type, band
+/// visibility) is deliberately absent.
+#[derive(PartialEq, Clone)]
+pub struct RefitKey {
+    e0_auto: bool,
+    e0: f64,
+    rbkg: f64,
+    kweight: i32,
+    kmin: f64,
+    kmax: f64,
+    dk: f64,
+    window: Window,
+    rmin: f64,
+    rmax: f64,
+    dr: f64,
+    clamp_lo: f64,
+    clamp_hi: f64,
+    pre_norm_auto: bool,
+    pre1: f64,
+    pre2: f64,
+    norm1: f64,
+    norm2: f64,
+    nnorm: usize,
+    theory: Option<PathBuf>,
+}
+
+/// Editable reduction parameters plus the active graph type and the optional
+/// theory standard.
 pub struct ReductionUi {
     /// Let `pre_edge`/`autobk` find E0 automatically.
     pub e0_auto: bool,
@@ -169,8 +176,6 @@ pub struct ReductionUi {
     /// the auto rule picks 1 for a <300 eV norm window, which underestimates the
     /// edge step by ~1.6% on the KSW Mn data — exposing this lets the user match.
     pub nnorm: usize,
-    /// How "Open New file" interprets the chosen file.
-    pub loading: LoadingType,
     /// Optional theoretical χ(k) standard constraining the background fit.
     pub theory: Option<TheoryStd>,
     /// The "Output file" chi base name (original Autobk "Output file" field):
@@ -217,7 +222,6 @@ impl Default for ReductionUi {
             norm1: 150.0,
             norm2: 400.0,
             nnorm: 2,
-            loading: LoadingType::CalcXmu,
             theory: None,
             output_file: String::new(),
             output_for: None,
@@ -257,13 +261,18 @@ impl ReductionUi {
     }
 
     /// Make the "Output file" field the current group's, seeding it from the
-    /// group's label when it belonged to another group.
+    /// group's label when it belonged to another group; blank without a group.
     pub fn follow_current(&mut self, current: Option<(usize, &str)>) {
-        if let Some((idx, label)) = current
-            && self.output_for != Some(idx)
-        {
-            self.output_file = format!("{label}.chi");
-            self.output_for = Some(idx);
+        match current {
+            Some((idx, label)) if self.output_for != Some(idx) => {
+                self.output_file = format!("{label}.chi");
+                self.output_for = Some(idx);
+            }
+            Some(_) => {}
+            None => {
+                self.output_file.clear();
+                self.output_for = None;
+            }
         }
     }
 
@@ -307,6 +316,32 @@ impl ReductionUi {
         }
     }
 
+    /// The comparable refit-relevant parameter state (see [`RefitKey`]).
+    pub fn refit_key(&self) -> RefitKey {
+        RefitKey {
+            e0_auto: self.e0_auto,
+            e0: self.e0,
+            rbkg: self.rbkg,
+            kweight: self.kweight,
+            kmin: self.kmin,
+            kmax: self.kmax,
+            dk: self.dk,
+            window: self.window,
+            rmin: self.rmin,
+            rmax: self.rmax,
+            dr: self.dr,
+            clamp_lo: self.clamp_lo,
+            clamp_hi: self.clamp_hi,
+            pre_norm_auto: self.pre_norm_auto,
+            pre1: self.pre1,
+            pre2: self.pre2,
+            norm1: self.norm1,
+            norm2: self.norm2,
+            nnorm: self.nnorm,
+            theory: self.theory.as_ref().map(|t| t.path.clone()),
+        }
+    }
+
     /// Forward-FT parameters for the χ(R) plot.
     pub fn ft_params(&self) -> FtParams {
         FtParams {
@@ -332,29 +367,88 @@ impl ReductionUi {
         }
     }
 
-    /// Render the "Autobk parameters" grid plus the loading-mode and graph-type
-    /// selectors, mirroring the original 3-column layout. The returned
-    /// [`ControlsChange`] reports whether a reduction parameter's edit just
-    /// finished (`refit`, re-run Autobk) and/or only the graph type changed
-    /// (`replot`, a cheap re-render).
-    pub fn controls(&mut self, ui: &mut egui::Ui) -> ControlsChange {
+    /// Leaving "auto": start the manual E0 at the value the reduction found for
+    /// the current group (`detected_e0`), not at whatever the field last held
+    /// (0.0 on a fresh session), so the next Run does not silently fit with
+    /// E0 = 0. A group without a detected E0 keeps the field as is.
+    fn seed_manual_e0(&mut self, detected_e0: Option<f64>) {
+        if !self.e0_auto
+            && let Some(e0) = detected_e0
+        {
+            self.e0 = e0;
+        }
+    }
+
+    /// Leaving "auto pre/norm": start the manual ranges (and Nnorm) at the
+    /// values the reduction resolved for the current group, not at whatever the
+    /// fields last held, so the first manual Run reproduces the auto result and
+    /// the user edits from there. Values the group has not recorded stay as is.
+    fn seed_manual_ranges(&mut self, found: Option<&feffit::xasdata::XasGroup>) {
+        if self.pre_norm_auto {
+            return;
+        }
+        let Some(g) = found else {
+            return;
+        };
+        for (field, value) in [
+            (&mut self.pre1, g.pre1),
+            (&mut self.pre2, g.pre2),
+            (&mut self.norm1, g.norm1),
+            (&mut self.norm2, g.norm2),
+        ] {
+            if let Some(v) = value {
+                *field = v;
+            }
+        }
+        if let Some(n) = g.nnorm {
+            self.nnorm = n;
+        }
+    }
+
+    /// Render the "Autobk parameters" grid plus the graph-type selector,
+    /// mirroring the original 3-column layout. `found` is the current group as
+    /// the reduction left it: its E0, pre/norm ranges and Nnorm are shown in the
+    /// disabled fields while the matching "auto" is on, and copied into the
+    /// manual fields when that "auto" is unchecked.
+    /// The returned [`ControlsChange`] reports whether a reduction parameter's
+    /// edit just finished (`refit`, re-run Autobk) and/or only the graph type
+    /// changed (`replot`, a cheap re-render).
+    pub fn controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        found: Option<&feffit::xasdata::XasGroup>,
+    ) -> ControlsChange {
         let mut change = ControlsChange::default();
-        ui.group(|ui| {
+        let detected_e0 = found.and_then(|g| g.e0);
+        rsplot::widget::form::group(ui, |ui| {
             ui.strong("Autobk parameters");
             ui.horizontal_top(|ui| {
                 // column 1: edge energy + pre-edge / normalization ranges
                 egui::Grid::new("autobk_col1")
                     .num_columns(2)
+                    .min_col_width(crate::widgets::NUM_FIELD_W)
                     .spacing([6.0, 4.0])
                     .show(ui, |ui| {
+                        crate::widgets::uniform_num_fields(ui);
                         ui.label("Eo");
                         ui.horizontal(|ui| {
-                            change.refit |= ui.checkbox(&mut self.e0_auto, "auto").changed();
-                            let r = ui.add_enabled(
-                                !self.e0_auto,
-                                egui::DragValue::new(&mut self.e0).speed(0.1).suffix(" eV"),
-                            );
-                            change.refit |= r.drag_stopped() || r.lost_focus();
+                            if ui.checkbox(&mut self.e0_auto, "auto").changed() {
+                                self.seed_manual_e0(detected_e0);
+                                change.refit = true;
+                            }
+                            if self.e0_auto {
+                                // Read-only: the value the reduction found.
+                                let mut shown = detected_e0.unwrap_or(self.e0);
+                                ui.add_enabled(
+                                    false,
+                                    egui::DragValue::new(&mut shown).speed(0.1).suffix(" eV"),
+                                );
+                            } else {
+                                let r = ui.add(
+                                    egui::DragValue::new(&mut self.e0).speed(0.1).suffix(" eV"),
+                                );
+                                change.refit |= r.drag_stopped() || r.lost_focus();
+                            }
                         });
                         ui.end_row();
 
@@ -371,38 +465,58 @@ impl ReductionUi {
                         ui.end_row();
 
                         ui.label("ranges");
-                        change.refit |= ui
+                        if ui
                             .checkbox(&mut self.pre_norm_auto, "auto pre/norm")
-                            .changed();
+                            .changed()
+                        {
+                            self.seed_manual_ranges(found);
+                            change.refit = true;
+                        }
                         ui.end_row();
 
+                        // While "auto" is on the disabled fields show the ranges
+                        // the reduction resolved for this group (not the manual
+                        // values, which would be stale); without a reduction yet
+                        // they fall back to the manual values.
                         let manual = !self.pre_norm_auto;
-                        for (label, value) in [
-                            ("Pre1", &mut self.pre1),
-                            ("Pre2", &mut self.pre2),
-                            ("Nor1", &mut self.norm1),
-                            ("Nor2", &mut self.norm2),
+                        for (label, value, resolved) in [
+                            ("Pre1", &mut self.pre1, found.and_then(|g| g.pre1)),
+                            ("Pre2", &mut self.pre2, found.and_then(|g| g.pre2)),
+                            ("Nor1", &mut self.norm1, found.and_then(|g| g.norm1)),
+                            ("Nor2", &mut self.norm2, found.and_then(|g| g.norm2)),
                         ] {
                             let name = ui.label(label);
-                            let r = ui
-                                .add_enabled(
-                                    manual,
-                                    egui::DragValue::new(value).speed(1.0).suffix(" eV"),
+                            if manual {
+                                let r = ui
+                                    .add(egui::DragValue::new(value).speed(1.0).suffix(" eV"))
+                                    .labelled_by(name.id);
+                                change.refit |= r.drag_stopped() || r.lost_focus();
+                            } else {
+                                let mut shown = resolved.unwrap_or(*value);
+                                ui.add_enabled(
+                                    false,
+                                    egui::DragValue::new(&mut shown).speed(1.0).suffix(" eV"),
                                 )
                                 .labelled_by(name.id);
-                            change.refit |= r.drag_stopped() || r.lost_focus();
+                            }
                             ui.end_row();
                         }
 
                         let name = ui.label("Nnorm");
-                        let r = ui
-                            .add_enabled(manual, egui::DragValue::new(&mut self.nnorm).range(0..=3))
-                            .labelled_by(name.id)
-                            .on_hover_text(
-                                "post-edge normalization order (0=const … 3=cubic); \
-                                 XAFSView uses 2",
-                            );
-                        change.refit |= r.drag_stopped() || r.lost_focus();
+                        let hover = "post-edge normalization order (0=const … 3=cubic); \
+                                     XAFSView uses 2";
+                        if manual {
+                            let r = ui
+                                .add(egui::DragValue::new(&mut self.nnorm).range(0..=3))
+                                .labelled_by(name.id)
+                                .on_hover_text(hover);
+                            change.refit |= r.drag_stopped() || r.lost_focus();
+                        } else {
+                            let mut shown = found.and_then(|g| g.nnorm).unwrap_or(self.nnorm);
+                            ui.add_enabled(false, egui::DragValue::new(&mut shown).range(0..=3))
+                                .labelled_by(name.id)
+                                .on_hover_text(hover);
+                        }
                         ui.end_row();
                     });
 
@@ -416,8 +530,10 @@ impl ReductionUi {
                 // column 2: k-range, FT window, spline clamps
                 egui::Grid::new("autobk_col2")
                     .num_columns(2)
+                    .min_col_width(crate::widgets::NUM_FIELD_W)
                     .spacing([6.0, 4.0])
                     .show(ui, |ui| {
+                        crate::widgets::uniform_num_fields(ui);
                         let name = ui.label("kmin");
                         let r = ui
                             .add(
@@ -460,7 +576,9 @@ impl ReductionUi {
                             .show_ui(ui, |ui| {
                                 for w in [
                                     Window::Hanning,
+                                    Window::Fha,
                                     Window::Kaiser,
+                                    Window::Bes,
                                     Window::Parzen,
                                     Window::Welch,
                                     Window::Sine,
@@ -500,13 +618,15 @@ impl ReductionUi {
                     });
 
                 ui.add_space(16.0);
-                // column 3: the reverse-FT R-window. (The file-loading mode and the
-                // graph-type / k-R-range display controls moved to the Autobk tab's
-                // "Data" and "Graph" boxes, mirroring the Feffit panel's grouping.)
+                // column 3: the reverse-FT R-window. (The graph-type / k-R-range
+                // display controls moved to the Autobk tab's "Graph" box, mirroring
+                // the Feffit panel's grouping.)
                 egui::Grid::new("autobk_col3")
                     .num_columns(2)
+                    .min_col_width(crate::widgets::NUM_FIELD_W)
                     .spacing([6.0, 4.0])
                     .show(ui, |ui| {
+                        crate::widgets::uniform_num_fields(ui);
                         // Reverse-FT R-window (the back-transform peak selection
                         // for the *Q.CHI graph; also the band draggable on *R.CHI).
                         for (label, value, speed, range) in [
@@ -589,6 +709,76 @@ mod tests {
         assert_eq!(r.output_file, "A.chi");
         r.remap_groups(GroupRemap::Removed(0));
         assert_eq!(r.output_stem(0, "B"), "B", "the field's group is gone");
+    }
+
+    /// Unchecking "auto pre/norm" seeds the manual ranges and Nnorm from what the
+    /// reduction resolved for the group; checking it back, or a group without a
+    /// reduction, leaves the fields alone.
+    #[test]
+    fn manual_ranges_seed_from_the_resolved_values() {
+        let mut g = feffit::xasdata::XasGroup::from_mu("g", vec![], vec![]);
+        let mut r = ReductionUi::default();
+        let before = (r.pre1, r.pre2, r.norm1, r.norm2, r.nnorm);
+        // No reduction recorded on the group: nothing to seed from.
+        r.pre_norm_auto = false;
+        r.seed_manual_ranges(Some(&g));
+        assert_eq!((r.pre1, r.pre2, r.norm1, r.norm2, r.nnorm), before);
+        (g.pre1, g.pre2, g.norm1, g.norm2, g.nnorm) =
+            (Some(-150.0), Some(-40.0), Some(120.0), Some(600.0), Some(1));
+        r.seed_manual_ranges(Some(&g));
+        assert_eq!(
+            (r.pre1, r.pre2, r.norm1, r.norm2, r.nnorm),
+            (-150.0, -40.0, 120.0, 600.0, 1)
+        );
+        // Going back to "auto" keeps the manual values for the next time.
+        r.pre_norm_auto = true;
+        g.pre1 = Some(-99.0);
+        r.seed_manual_ranges(Some(&g));
+        assert_eq!(r.pre1, -150.0);
+        r.pre_norm_auto = false;
+        r.seed_manual_ranges(None);
+        assert_eq!(r.pre1, -150.0);
+    }
+
+    /// Unchecking "auto" seeds the manual E0 from the detected value; checking
+    /// it back, or a group without a detected E0, leaves the field alone.
+    #[test]
+    fn manual_e0_seeds_from_the_detected_value() {
+        let mut r = ReductionUi::default();
+        assert!(r.e0_auto);
+        r.e0_auto = false;
+        r.seed_manual_e0(Some(6551.2));
+        assert_eq!(r.e0, 6551.2);
+        r.seed_manual_e0(None);
+        assert_eq!(r.e0, 6551.2);
+        r.e0_auto = true;
+        r.seed_manual_e0(Some(11564.3));
+        assert_eq!(r.e0, 6551.2);
+        assert_eq!(r.autobk_params().ek0, None);
+        r.e0_auto = false;
+        assert_eq!(r.autobk_params().ek0, Some(6551.2));
+    }
+
+    /// The "Output file" stem follows a group switch, keeps an edit made under
+    /// the same group, falls back to the label when blank, and blanks without
+    /// a group.
+    #[test]
+    fn output_file_follows_the_current_group() {
+        let mut r = ReductionUi::default();
+        assert_eq!(r.output_stem(0, "Mn_000"), "Mn_000");
+        r.follow_current(Some((1, "Pt_000")));
+        assert_eq!(r.output_file, "Pt_000.chi");
+        r.output_file = "pt_foil_run2.chi".into();
+        r.follow_current(Some((1, "Pt_000")));
+        assert_eq!(r.output_stem(1, "Pt_000"), "pt_foil_run2");
+        r.output_file = "  ".into();
+        assert_eq!(r.output_stem(1, "Pt_000"), "Pt_000");
+        r.follow_current(Some((0, "Mn_000")));
+        assert_eq!(r.output_file, "Mn_000.chi");
+        r.follow_current(None);
+        assert!(r.output_file.is_empty());
+        r.follow_current(Some((0, "Mn_000")));
+        assert_eq!(r.output_file, "Mn_000.chi");
     }
 
     /// The Graph-type selector must mirror the original XAFSView list: the nine

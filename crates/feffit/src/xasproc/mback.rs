@@ -25,7 +25,7 @@
 use crate::lm::{LmConfig, lmfit_leastsq};
 
 use crate::xasproc::e0::resolve_e0;
-use crate::xasproc::error::ReduceError;
+use crate::xasproc::error::{ReduceError, Region};
 use crate::xasproc::mathutils::{index_nearest, index_of, remove_dups};
 use crate::xasproc::preedge::{PreEdgeParams, pre_edge, preedge_core};
 
@@ -422,18 +422,25 @@ pub fn mback_norm(
         norm2 = emax - e0 - norm2;
     }
     // avoid L2 and higher edges
-    match p.edge {
-        Edge::L3 | Edge::L2 => {
-            if let Some(en) = p.next_edge_energy {
-                norm2 = norm2.min(en - e0);
-            }
-        }
-        _ => {}
+    let next_edge = match p.edge {
+        Edge::L3 | Edge::L2 => p.next_edge_energy,
+        Edge::K | Edge::L1 => None,
+    };
+    if let Some(en) = next_edge {
+        norm2 = norm2.min(en - e0);
     }
-
     let ipre2 = index_of(energy, e0 + pre2);
     let inor1 = index_of(energy, e0 + norm1);
     let inor2 = (index_of(energy, e0 + norm2) + 1).min(n);
+    // numpy's linspace refuses the negative count of a reversed range, as when
+    // an L2/L3 cap at a next edge below e0 pulls norm2 under norm1.
+    if inor2 < inor1 {
+        return Err(ReduceError::TooFewPoints {
+            region: Region::PostEdge,
+            need: 1,
+            got: 0,
+        });
+    }
 
     let mut weights = vec![1.0f64; n];
     for w in &mut weights[ipre2.min(n)..] {
@@ -497,4 +504,73 @@ pub fn mback_norm(
         scale,
         weights,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A synthetic K edge at 6539 eV on a 6400–7000 eV grid, with a `f2` of the
+    /// same step shape (the fit only has to run, not match larch).
+    fn edge_spectrum() -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+        let energy: Vec<f64> = (0..301).map(|i| 6400.0 + 2.0 * i as f64).collect();
+        let step = |e: f64, lo: f64, hi: f64| {
+            if e < 6539.0 {
+                lo + 1e-5 * (e - 6400.0)
+            } else {
+                hi - 2e-5 * (e - 6539.0)
+            }
+        };
+        let mu = energy.iter().map(|&e| step(e, 0.1, 1.1)).collect();
+        let f2 = energy.iter().map(|&e| step(e, 0.5, 4.0)).collect();
+        (energy, mu, f2)
+    }
+
+    /// The L3 cap at a next-higher edge below `e0` (Mn L2 at 650 eV against Mn
+    /// K data) reverses the normalization range, which larch's
+    /// `numpy.linspace` refuses with a negative sample count.
+    #[test]
+    fn mback_norm_rejects_a_next_edge_below_e0() {
+        let (energy, mu, f2) = edge_spectrum();
+        let p = MbackNormParams {
+            e0: Some(6539.0),
+            edge: Edge::L3,
+            next_edge_energy: Some(650.0),
+            ..MbackNormParams::defaults()
+        };
+        assert_eq!(
+            mback_norm(&energy, &mu, &f2, &p).err(),
+            Some(ReduceError::TooFewPoints {
+                region: Region::PostEdge,
+                need: 1,
+                got: 0,
+            })
+        );
+    }
+
+    /// Boundary on the range's indices, as larch's: `norm2 == norm1` still
+    /// spans one grid point and fits a one-point ramp; a range reversed by more
+    /// than a grid step is refused.
+    #[test]
+    fn mback_norm_norm_range_boundary() {
+        let (energy, mu, f2) = edge_spectrum();
+        let at = |norm2: f64| {
+            mback_norm(
+                &energy,
+                &mu,
+                &f2,
+                &MbackNormParams {
+                    e0: Some(6539.0),
+                    norm1: Some(100.0),
+                    norm2: Some(norm2),
+                    ..MbackNormParams::defaults()
+                },
+            )
+        };
+        let one = at(100.0).expect("one grid point is a range");
+        // The ramp is `linspace(0.1, 1.0, 1)` on that point.
+        assert!(one.weights.contains(&0.1), "{:?}", one.weights);
+        assert!(one.edge_step.is_finite());
+        assert!(at(90.0).is_err());
+    }
 }

@@ -1,24 +1,31 @@
-//! Shared action-button styling, so buttons match the original XAFSView (LabVIEW)
-//! forms instead of being default-sized and scattered: a group of action buttons
-//! is uniform width and the form's main verb is an amber *primary* button — the
-//! colour/size language visible in 그림 1-2-1-1 (Autobk), 그림 1-2-2-2 (Feffit),
-//! 그림 1-2-4 (Atoms), 그림 1-2-5 (Feff), 그림 1-2-6 (Folders).
+//! Shared action-button styling: a group of action buttons is uniform width and
+//! the form's main verb is a *primary* button filled with the theme's selection
+//! colour — the same accent that marks the selected tab and toggles, so the UI
+//! has one accent language instead of a second competing one.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{self, Color32, Response, Vec2};
+use eframe::egui::{self, Response, Vec2};
 
-/// Uniform button size for a bottom action row (Feffit / Feff / Atoms forms).
+/// Uniform button size for a form's action row (Autobk / Feffit / Feff / Atoms).
 pub const ROW_BTN: Vec2 = Vec2::new(112.0, 28.0);
-/// Chunky button size for the Autobk 2×2 cluster (그림 1-2-1-1).
-pub const CHUNKY_BTN: Vec2 = Vec2::new(124.0, 40.0);
 /// "Browse…" button size for the Folders rows (그림 1-2-6 labelled these "push";
 /// relabelled to the conventional Browse verb so the action reads clearly).
 pub const BROWSE_BTN: Vec2 = Vec2::new(76.0, 22.0);
 
-/// Amber primary-action fill (Autobk Start / Run / Execute / OK in the originals).
-const PRIMARY_FILL: Color32 = Color32::from_rgb(0x9a, 0x7d, 0x2e);
+/// Uniform numeric-field width for the parameter form grids. Qt spin boxes in
+/// a form are equal-width; egui's `DragValue` hugs its text, so a column of
+/// them renders ragged ("3.0" narrower than "14.0"). Doubles as the grids'
+/// `min_col_width` so the label columns line up across side-by-side grids.
+pub const NUM_FIELD_W: f32 = 64.0;
+
+/// Make every `DragValue` in this scope render [`NUM_FIELD_W`] wide instead of
+/// hugging its text (a DragValue's minimum width is `interact_size.x`). Call
+/// at the top of a form grid's closure; the tweak ends with that scope.
+pub fn uniform_num_fields(ui: &mut egui::Ui) {
+    ui.spacing_mut().interact_size.x = NUM_FIELD_W;
+}
 
 /// A fixed-minimum-size plain button, so a row of action buttons is uniform.
 pub fn action(ui: &mut egui::Ui, text: &str, size: Vec2) -> Response {
@@ -30,12 +37,12 @@ pub fn action_enabled(ui: &mut egui::Ui, text: &str, size: Vec2, enabled: bool) 
     ui.add_enabled(enabled, egui::Button::new(text).min_size(size))
 }
 
-/// The amber primary-action button (the form's main verb), enabled-gated.
+/// The primary-action button (the form's main verb), enabled-gated. Filled with
+/// the theme's selection colour so the one accent marks tabs, toggles, and the
+/// main verb alike — and tracks the dark/light toggle for free.
 pub fn primary(ui: &mut egui::Ui, text: &str, size: Vec2, enabled: bool) -> Response {
-    ui.add_enabled(
-        enabled,
-        egui::Button::new(text).fill(PRIMARY_FILL).min_size(size),
-    )
+    let fill = ui.visuals().selection.bg_fill;
+    ui.add_enabled(enabled, egui::Button::new(text).fill(fill).min_size(size))
 }
 
 /// The bare file name of `path`, for picker lists and legends.
@@ -125,12 +132,15 @@ pub fn select_index_list<'a>(
     }
 }
 
+/// Maximum side length of a [`delete_box`] (shrinks to the interact height).
+const DELETE_BOX_SIDE: f32 = 18.0;
+
 /// A small square "remove" button: a bordered box with an ✕ painted inside.
 /// Painted rather than set from a glyph because the default UI fonts lack ✕
 /// (U+2715) and every box-with-✕ codepoint (☒/⊠/╳), which would render as a
 /// missing-glyph tofu box. Use for any "remove this row" affordance.
 pub fn delete_box(ui: &mut egui::Ui) -> Response {
-    let side = ui.spacing().interact_size.y.min(18.0);
+    let side = ui.spacing().interact_size.y.min(DELETE_BOX_SIDE);
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(side), egui::Sense::click());
     if ui.is_rect_visible(rect) {
         let stroke = ui.style().interact(&resp).fg_stroke;

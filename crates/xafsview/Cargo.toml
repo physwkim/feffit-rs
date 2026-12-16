@@ -1,6 +1,6 @@
 [package]
 name = "xafsview"
-version = "0.1.2"
+version = "0.3.0"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -39,6 +39,9 @@ eframe = { version = "0.38.1", default-features = false, features = [
     "wayland",
     "clipboard",
     "links",
+    # Settings/window persistence across runs (Prefs in app.rs): enables
+    # `cc.storage` + `App::save` and the automatic window-geometry restore.
+    "persistence",
 ] }
 egui = "0.38.1"
 rsplot = "0.8.2"
@@ -57,7 +60,24 @@ xraydb = { workspace = true }
 # Run the per-group Feffit batch fits in parallel (each fit is independent).
 rayon = { workspace = true }
 
+# The GUI-embedded MCP server (see src/mcp.rs): rmcp provides the protocol +
+# streamable-HTTP session layer as a plain `tower` service, so the HTTP stack
+# is ours — hyper serves it on a tokio runtime in a background thread.
+rmcp = { version = "3.5.1", features = ["transport-streamable-http-server", "transport-worker"] }
+tokio = { version = "1.53.3", features = ["rt-multi-thread", "sync", "macros", "net", "time"] }
+tokio-util = "0.7"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+base64 = "0.23"
+png = "0.18.1"
+
+# Font-chain glyph-coverage test (src/fonts.rs): parse the vendored + egui
+# default fonts' cmaps. Already in the dependency tree via epaint.
 [dev-dependencies]
+skrifa = "0.44"
+
 # Drives the real app frame by frame through its AccessKit tree. `wgpu` gives
 # the app the render state rsplot paints with; it picks a software adapter
 # (lavapipe) when one is installed.

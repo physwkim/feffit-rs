@@ -13,7 +13,8 @@
 //! whenever the loaded files or a control change. Save / zoom / legend come from
 //! the rsplot toolbar; the data work (averaging, peak finding) is the headless
 //! [`xasdata`](feffit::xasdata) code. A Feffit fit can also be sent here for a quick
-//! data-vs-model look ([`set_fit_overlay`](PlotDataWindow::set_fit_overlay)).
+//! data-vs-model look ([`set_fit_overlay`](PlotDataWindow::set_fit_overlay)), and "Add loaded groups" overlays
+//! the in-memory session groups directly — no save-then-re-add round-trip.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -21,12 +22,15 @@ use std::path::PathBuf;
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
 use egui::Color32;
-use feffit::xasdata::{average_curves, peak_in_range, resample_matrix, x_at_y};
+use feffit::xasdata::{
+    MonitorPolicy, XasGroup, average_curves, peak_in_range, resample_matrix, x_at_y,
+};
 use rsplot::{Colormap, ColormapName};
 
-use crate::plot_files::{FileType, GraphItem, LoadedTrace, load_result, load_trace};
+use crate::file_browser::FileBrowser;
+use crate::plot_files::{FileType, GraphItem, LoadedTrace, derivative, load_result, load_trace};
 use crate::scene3d::{Axes3d, Axis, Scene3d, finite_span, grid_surface, polyline};
-use crate::widgets::{file_name_of, select_list};
+use crate::widgets::file_name_of;
 
 /// The "Items" of the Multiple peaks catching window: which feature to locate
 /// in the search range. (The original's derivative-based "Peak @ x" needs the
@@ -59,25 +63,131 @@ impl PeakMode {
 pub(crate) const FIT_DATA: Color32 = crate::plot::BLUE;
 pub(crate) const FIT_MODEL: Color32 = crate::plot::RED;
 
+/// The colours of the `j`-th overlaid group's data and fit on the Feffit
+/// graph: successive pairs from [`crate::plot::PALETTE`] minus the focused
+/// fit's own [`FIT_DATA`] / [`FIT_MODEL`], so an overlaid pair never matches
+/// the focused fit and a group's two curves never match each other (the pairs
+/// repeat after the palette is used up).
+pub(crate) fn overlay_fit_colors(j: usize) -> (Color32, Color32) {
+    let free: Vec<Color32> = crate::plot::PALETTE
+        .iter()
+        .copied()
+        .filter(|c| *c != FIT_DATA && *c != FIT_MODEL)
+        .collect();
+    let n = free.len();
+    (free[(2 * j) % n], free[(2 * j + 1) % n])
+}
+
 /// A Feffit fit handed over from the Feffit tab's "Send to Plot Data": its data
 /// and model curves in the chosen space. Drawn on top of the loaded files on the
-/// Plot Data window's own graph.
+/// Plot Data window's own graph — only while that graph's x axis is the fit's
+/// own ([`overlay_shares_axis`]); an R-space fit never lands on a k axis.
 struct FitOverlay {
     label: String,
+    /// The graph item the fit's series is — [`GraphItem::FitK`], `FitR` or
+    /// `FitQ` — so the window's axis labels (and k-weight handling) follow the
+    /// sent space when nothing else is loaded, like a loaded `.fit` file's would.
+    item: GraphItem,
     x: Vec<f64>,
     data: Vec<f64>,
     model: Vec<f64>,
-    /// The fit's own `(x, y)` axis labels, for its space and part.
-    axis: (&'static str, &'static str),
+    /// `Some(kw)` when the series is k-space `kʷ·χ(k)` at the fit's k-weight
+    /// `kw`; the draw re-weights it to the graph's G_kweight on a k-space graph.
+    /// `None` for an R/q-space series, which has no k-weight to reconcile.
+    /// Derived from `item` in [`FitOverlay::new`], the only constructor.
+    kweight: Option<i32>,
 }
 
-/// How the loaded files are drawn.
+impl FitOverlay {
+    /// A sent fit's series as `item`, at the fit's k-weight `fit_kweight`
+    /// (meaningful only for a k-space item; see [`FitOverlay::kweight`]).
+    fn new(
+        label: String,
+        item: GraphItem,
+        x: Vec<f64>,
+        data: Vec<f64>,
+        model: Vec<f64>,
+        fit_kweight: i32,
+    ) -> Self {
+        Self {
+            label,
+            item,
+            x,
+            data,
+            model,
+            kweight: item.applies_kweight().then_some(fit_kweight),
+        }
+    }
+}
+
+/// Whether a sent fit belongs on a graph displaying `displayed`: the two share
+/// an x axis (k, R, q or E). The one rule deciding whether the overlay is drawn,
+/// so an R-space fit and k-space files are never mixed on one axis.
+fn overlay_shares_axis(ov: &FitOverlay, displayed: GraphItem) -> bool {
+    ov.item.x_label() == displayed.x_label()
+}
+
+/// A session group's curve added via "Add loaded groups": its y is kept
+/// unweighted so the G_kweight slider re-derives k-space traces at build time
+/// (a loaded file is re-read from disk instead; a group has no file to
+/// re-read).
+struct GroupTrace {
+    /// Legend label (the group label).
+    label: String,
+    /// The graph item this curve was derived as (carries the axis labels).
+    item: GraphItem,
+    x: Vec<f64>,
+    y: Vec<f64>,
+}
+
+/// Derive `item`'s curve from a session group: `None` when the group lacks
+/// that stage (χ before AUTOBK, norm before pre-edge) or when the item is a
+/// file product (dat / fit / bkg / raw / result have no group equivalent).
+/// Mirrors what [`load_trace`] reads from the corresponding file.
+fn group_trace(g: &XasGroup, item: GraphItem) -> Option<GroupTrace> {
+    let (x, y) = match item {
+        GraphItem::XmuF => (g.energy.clone(), g.mu.clone()),
+        GraphItem::XmuNorm => (g.energy.clone(), g.norm.clone()?),
+        GraphItem::XmuD1 => (g.energy.clone(), derivative(&g.energy, &g.mu)),
+        GraphItem::XmuD2 => {
+            let d1 = derivative(&g.energy, &g.mu);
+            (g.energy.clone(), derivative(&g.energy, &d1))
+        }
+        GraphItem::ChiK => (g.k.clone()?, g.chi.clone()?),
+        GraphItem::ChiR => (g.r.clone()?, g.chir_mag.clone()?),
+        _ => return None,
+    };
+    if x.is_empty() || x.len() != y.len() {
+        return None;
+    }
+    Some(GroupTrace {
+        label: g.label.clone(),
+        item,
+        x,
+        y,
+    })
+}
+
+/// Whether "Add loaded groups" can derive `item` from a session group at all.
+fn item_derivable(item: GraphItem) -> bool {
+    matches!(
+        item,
+        GraphItem::XmuF
+            | GraphItem::XmuNorm
+            | GraphItem::XmuD1
+            | GraphItem::XmuD2
+            | GraphItem::ChiK
+            | GraphItem::ChiR
+    )
+}
+
+/// How the loaded curves are drawn.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum View {
     Flat,
-    /// Each file as a line at its own depth.
+    /// Each curve as a line at its own depth.
     Lines,
-    /// The files resampled onto one x grid and joined into a surface.
+    /// The curves resampled onto one x grid and joined into a surface.
     Surface,
 }
 
@@ -88,8 +198,8 @@ pub struct PlotDataWindow {
     /// plot). Rebuilt by [`rebuild`](Self::rebuild) when the overlay changes.
     plot: crate::plot::Plot,
     /// Whether the detached window is shown. Opened from the main window's top
-    /// bar (or "Send to Plot Data"); the window's close button clears it.
-    open: bool,
+    /// bar (or "Send to Plot Data", or MCP); the window's close button clears it.
+    pub open: bool,
     /// k-weight applied to any loaded k-space file (their χ is stored unweighted).
     kweight: i32,
     /// Vertical offset added to trace `i` (`i · stack`), in data units.
@@ -100,8 +210,14 @@ pub struct PlotDataWindow {
     show_average: bool,
     /// "Average (5 points)": display-smooth each curve (5-point moving average).
     smooth5: bool,
-    /// "Change BG color": dark plot background (the original's black/white swap).
-    dark_bg: bool,
+    /// "Change BG color": swap the canvas against the UI theme — a white canvas
+    /// under the dark theme, a dark one under the light theme (the original's
+    /// black/white swap, relative to the theme rather than absolute).
+    swap_bg: bool,
+    /// The egui theme observed on the last paint (`true` = dark). Written only
+    /// by [`show_window`](Self::show_window) from the context, so the canvas
+    /// follows the Settings theme toggle like every other plot.
+    theme_dark: bool,
     peak_lo: f64,
     peak_hi: f64,
     /// Which feature the Multiple peaks catching window locates.
@@ -123,26 +239,19 @@ pub struct PlotDataWindow {
     file_type: FileType,
     /// The *Graph item* under `file_type` (its file-name suffix + plot recipe).
     graph_item: GraphItem,
-    /// Files loaded for display, and the peaks last caught on them.
+    /// Raw-scan intensity ratios only: floor non-positive monitor counts at 1 so
+    /// a dropped point does not take the whole scan out of the autoscale. Off by
+    /// default — it edits the recorded data.
+    clamp_monitors: bool,
+    /// The loaded files, the session groups overlaid via "Add loaded groups"
+    /// (no file round-trip), and the peaks last caught on them.
     loaded: Loaded,
     /// Whether the "Add / remove data files" picker is open.
     picker_open: bool,
-    /// The folder the picker browses.
-    pick_dir: Option<PathBuf>,
-    /// Files in `pick_dir` matching the current graph item, minus `pick_add`.
-    available: Vec<PathBuf>,
-    /// Files staged in the picker (the "Selected Data" pane), loaded on OK,
-    /// each with the graph item it was staged as.
-    pick_add: Vec<(PathBuf, GraphItem)>,
-    /// Multi-selection highlight in the "Available Data" pane.
-    avail_hi: HashSet<PathBuf>,
-    /// Multi-selection highlight in the "Selected Data" pane.
-    sel_hi: HashSet<PathBuf>,
-    /// Anchor row (the last plain click) in each pane; a shift-click selects the
-    /// whole inclusive range between it and the clicked row. `None` until the
-    /// first plain click, and reset whenever the list contents change.
-    avail_anchor: Option<usize>,
-    sel_anchor: Option<usize>,
+    /// Folder navigation + the two-pane staging list (shared with the Open-data
+    /// loader, so both windows browse and delete through the same code), each
+    /// staged file tagged with the graph item it is read as.
+    browser: FileBrowser<GraphItem>,
     /// Outcome of the last load (shown in the Files section).
     pick_status: String,
     /// The configured "Results" folder (`Folders.results_dir`), kept in sync by
@@ -156,7 +265,7 @@ pub struct PlotDataWindow {
 
     view: View,
     scene: Scene3d,
-    /// The files drawn in 3D, numbered from 1 along the depth axis.
+    /// The curves drawn in 3D, numbered from 1 along the depth axis.
     legend3d: Vec<(String, Color32)>,
     /// Why the 3D view is empty, if it is.
     note3d: Option<&'static str>,
@@ -166,20 +275,27 @@ pub struct PlotDataWindow {
 }
 
 impl PlotDataWindow {
+    /// The window's plot, for gestures made without the pointer (MCP `graph`).
+    pub fn plot_mut(&mut self) -> &mut crate::plot::Plot {
+        &mut self.plot
+    }
+
     /// Build the window state with its own plot (id 7, distinct from the main
     /// plot's 0 and the other windows' ids). Closed until opened from the top bar.
     pub fn new(render_state: &RenderState) -> Self {
+        let mut plot = crate::plot::Plot::new(render_state, 7);
+        plot.set_empty_hint("Add data files (or the loaded groups) to overlay them.");
         Self {
-            plot: crate::plot::Plot::new(render_state, 7),
+            plot,
             open: false,
             kweight: 2,
             stack: 0.0,
             same_height: false,
             show_average: false,
             smooth5: false,
-            // Dark by default, matching the cohesive dark canvas every other
-            // plot uses (the checkbox still flips to the white "Change BG" mode).
-            dark_bg: true,
+            swap_bg: false,
+            // Corrected from the context on the first paint (dirty anyway).
+            theme_dark: true,
             peak_lo: 0.0,
             peak_hi: 0.0,
             peak_mode: PeakMode::Max,
@@ -189,15 +305,10 @@ impl PlotDataWindow {
             highlighted: None,
             file_type: FileType::Chi,
             graph_item: FileType::Chi.default_item(),
+            clamp_monitors: false,
             loaded: Loaded::default(),
             picker_open: false,
-            pick_dir: None,
-            available: Vec::new(),
-            pick_add: Vec::new(),
-            avail_hi: HashSet::new(),
-            sel_hi: HashSet::new(),
-            avail_anchor: None,
-            sel_anchor: None,
+            browser: FileBrowser::new("pd"),
             pick_status: String::new(),
             results_dir: None,
             data_dir: None,
@@ -223,6 +334,12 @@ impl PlotDataWindow {
         std::mem::take(&mut self.dirty)
     }
 
+    /// Whether the canvas is dark: the UI theme, flipped by "Change BG color".
+    /// The one rule behind both the canvas theme and the curve palette.
+    fn canvas_dark(&self) -> bool {
+        self.theme_dark != self.swap_bg
+    }
+
     /// Open (show) the detached Plot Data window. Called from the main window's
     /// top-bar button and from the Feffit form's "Send to Plot Data".
     pub fn open(&mut self) {
@@ -234,7 +351,7 @@ impl PlotDataWindow {
     /// disturb a loaded-file highlight. Marks the graph dirty when it changes
     /// anything.
     fn toggle_highlight(&mut self, label: String) {
-        let is_overlay = label == "average" || self.loaded.iter().any(|t| t.label == label);
+        let is_overlay = label == "average" || self.loaded.files().iter().any(|t| t.label == label);
         if !is_overlay {
             return;
         }
@@ -247,23 +364,20 @@ impl PlotDataWindow {
     }
 
     /// Take a Feffit fit's data + model curves (the Feffit form's "Send to plot
-    /// data"). The fit is drawn on top of the loaded files; untick "Show Feffit
-    /// fit" or "Clear fit" to remove it.
+    /// data") as the graph item `item` (`FitK`/`FitR`/`FitQ`) at the fit's
+    /// k-weight `fit_kweight`. The fit is drawn on top of the loaded files, and
+    /// owns the axis labels only when no file or group is loaded; untick "Show
+    /// Feffit fit" or "Clear fit" to remove it.
     pub fn set_fit_overlay(
         &mut self,
         label: String,
+        item: GraphItem,
         x: Vec<f64>,
         data: Vec<f64>,
         model: Vec<f64>,
-        axis: (&'static str, &'static str),
+        fit_kweight: i32,
     ) {
-        self.overlay = Some(FitOverlay {
-            label,
-            x,
-            data,
-            model,
-            axis,
-        });
+        self.overlay = Some(FitOverlay::new(label, item, x, data, model, fit_kweight));
         self.show_overlay = true;
         self.dirty = true;
     }
@@ -285,14 +399,15 @@ impl PlotDataWindow {
     /// when closed. Rebuilds the graph when the overlay is dirty just before
     /// drawing it, so a control edit shows the same frame; a legend click toggles
     /// the clicked curve's highlight for the next rebuild.
-    pub fn show_window(&mut self, ctx: &egui::Context) {
+    pub fn show_window(&mut self, ctx: &egui::Context, groups: &[XasGroup]) {
         if !self.open {
             return;
         }
+        self.sync_theme(ctx);
         // A separate local so the closure can borrow `self` mutably; the window's
         // own close button flips it and we copy it back afterwards.
         let mut keep_open = true;
-        crate::window::detached(
+        crate::window::detached_panels(
             ctx,
             "plot_data",
             "Plot Data",
@@ -303,8 +418,8 @@ impl PlotDataWindow {
                     .resizable(true)
                     .default_size(300.0)
                     .show(ui, |ui| {
-                        egui::ScrollArea::vertical().show(ui, |ui| {
-                            self.controls_column(ui);
+                        crate::window::panel_scroll().show(ui, |ui| {
+                            self.controls_column(ui, groups);
                         });
                     });
                 // Rebuild after the controls (so this frame's edits land) and
@@ -343,8 +458,8 @@ impl PlotDataWindow {
     /// The control column (right panel of the window), one vertical stack in the
     /// original's order: Files, Display (G_kweight / Stacking / Same height / …),
     /// the sent-fit toggle, Multiple peak catching, and the Redraw / Save actions.
-    fn controls_column(&mut self, ui: &mut egui::Ui) {
-        self.files_controls(ui);
+    fn controls_column(&mut self, ui: &mut egui::Ui, groups: &[XasGroup]) {
+        self.files_controls(ui, groups);
         ui.separator();
         self.display_controls(ui);
         self.fit_overlay_controls(ui);
@@ -362,7 +477,6 @@ impl PlotDataWindow {
             return;
         };
         let label = ov.label.clone();
-        let fit_x = ov.axis.0;
         ui.strong("Feffit fit");
         if ui
             .checkbox(&mut self.show_overlay, "Show Feffit fit (data + model)")
@@ -371,17 +485,20 @@ impl PlotDataWindow {
             self.dirty = true;
         }
         ui.weak(label);
-        let (files_x, _) = self.axis_labels();
-        if self.show_overlay && !self.loaded.is_empty() && files_x != fit_x {
-            ui.colored_label(
-                ui.visuals().warn_fg_color,
-                format!("The fit's x axis is {fit_x}, the loaded files' is {files_x}."),
-            );
+        // Say why nothing is drawn when the files are in another space, instead
+        // of drawing the fit on an axis that is not its own.
+        if self.show_overlay
+            && let Some(ov) = &self.overlay
+            && !overlay_shares_axis(ov, self.displayed_item())
+        {
+            ui.weak(format!(
+                "hidden: the graph's x axis is {}, the fit's is {}",
+                self.displayed_item().x_label(),
+                ov.item.x_label()
+            ));
         }
         if ui.button("Clear fit").clicked() {
-            self.overlay = None;
-            self.show_overlay = false;
-            self.dirty = true;
+            self.clear_fit();
         }
     }
 
@@ -397,7 +514,10 @@ impl PlotDataWindow {
             ] {
                 if ui
                     .selectable_value(&mut self.view, view, text)
-                    .on_hover_text("3D draws the loaded files only; Stacking, the average and a sent fit stay in 2D")
+                    .on_hover_text(
+                        "3D draws the loaded files and groups only; Stacking, the \
+                         average and a sent fit stay in 2D",
+                    )
                     .changed()
                 {
                     self.dirty = true;
@@ -412,7 +532,7 @@ impl PlotDataWindow {
             .add(egui::Slider::new(&mut self.kweight, 0..=3).text("G_kweight"))
             .changed()
         {
-            if self.loaded.iter().any(|t| t.item.applies_kweight()) {
+            if self.loaded.files().iter().any(|t| t.item.applies_kweight()) {
                 self.reload_loaded();
             }
             self.dirty = true;
@@ -444,7 +564,11 @@ impl PlotDataWindow {
             self.dirty = true;
         }
         if ui
-            .checkbox(&mut self.dark_bg, "Change BG color (dark)")
+            .checkbox(&mut self.swap_bg, "Change BG color")
+            .on_hover_text(
+                "Swap the canvas against the UI theme: white under the dark theme, \
+                 dark under the light theme",
+            )
             .changed()
         {
             self.dirty = true;
@@ -516,23 +640,28 @@ impl PlotDataWindow {
     /// catching", which tabulates a peak position across all plotted spectra. A
     /// marker is drawn at each caught x on rebuild.
     fn catch_peaks(&mut self) {
+        let find = |x: &[f64], y: &[f64]| match self.peak_mode {
+            PeakMode::Max => peak_in_range(x, y, self.peak_lo, self.peak_hi),
+            PeakMode::Min => min_in_range(x, y, self.peak_lo, self.peak_hi),
+            PeakMode::AtY => x_at_y_in_range(x, y, self.peak_target, self.peak_lo, self.peak_hi)
+                .map(|px| (px, self.peak_target)),
+        };
         let mut peaks = Vec::new();
-        for t in self.loaded.iter() {
-            let x = &t.x;
+        for t in self.loaded.files() {
             let y = if self.smooth5 {
                 smooth5(&t.y)
             } else {
                 t.y.clone()
             };
-            let found = match self.peak_mode {
-                PeakMode::Max => peak_in_range(x, &y, self.peak_lo, self.peak_hi),
-                PeakMode::Min => min_in_range(x, &y, self.peak_lo, self.peak_hi),
-                PeakMode::AtY => {
-                    x_at_y_in_range(x, &y, self.peak_target, self.peak_lo, self.peak_hi)
-                        .map(|px| (px, self.peak_target))
-                }
-            };
-            if let Some((px, py)) = found {
+            if let Some((px, py)) = find(&t.x, &y) {
+                peaks.push((t.label.clone(), px, py));
+            }
+        }
+        // The added groups join the catch, k-weighted like their drawn traces.
+        for t in self.loaded.groups() {
+            let y0 = self.group_y(t);
+            let y = if self.smooth5 { smooth5(&y0) } else { y0 };
+            if let Some((px, py)) = find(&t.x, &y) {
                 peaks.push((t.label.clone(), px, py));
             }
         }
@@ -542,7 +671,7 @@ impl PlotDataWindow {
     /// The "Files" control block: the picker button, the file-type / graph-item
     /// selectors (which drive the picker's filter), the loaded-file list, and
     /// Clear Graph / Clear All.
-    fn files_controls(&mut self, ui: &mut egui::Ui) {
+    fn files_controls(&mut self, ui: &mut egui::Ui, groups: &[XasGroup]) {
         ui.strong("Files");
 
         if ui.button("ADD or DEL Data Files…").clicked() {
@@ -550,15 +679,34 @@ impl PlotDataWindow {
             // Open on the Data folder (under the Sub base) so the picker lists the
             // data files straight away, like the original XAFSView. Only seed it
             // the first time — keep wherever the user last browsed.
-            if self.pick_dir.is_none() {
-                self.pick_dir = self.data_dir.clone();
+            if self.browser.dir().is_none() {
+                self.browser.set_dir(self.data_dir.clone());
             }
             // Seed "Selected Data" with the currently-loaded (plotted) files so
-            // they can be removed here: OK reconciles the loaded set to whatever
-            // remains selected, so `<=` actually un-plots a file.
-            self.pick_add = staged_files(&self.loaded);
-            self.sel_hi.clear();
+            // they can be removed here: Append reconciles the loaded set to
+            // whatever remains selected, so `<=` actually un-plots a file.
+            self.browser.set_staged(staged_files(self.loaded.files()));
             self.refresh_available();
+        }
+        // The in-memory session groups, overlaid directly — no χ-file save +
+        // re-add round-trip. Replaces the previously added set (idempotent).
+        if ui
+            .add_enabled(
+                !groups.is_empty() && item_derivable(self.graph_item),
+                egui::Button::new("Add loaded groups"),
+            )
+            .on_hover_text(
+                "Overlay every loaded session group as the selected graph item, \
+                 without saving χ files first",
+            )
+            .on_disabled_hover_text(
+                "Needs loaded groups and an xmu / chi graph item — dat / fit / \
+                 bkg / raw / result items are file products",
+            )
+            .clicked()
+            && let Err(e) = self.add_loaded_groups(groups)
+        {
+            self.pick_status = e;
         }
 
         // File type + graph item — surfaced here (also in the picker; both share
@@ -605,18 +753,34 @@ impl PlotDataWindow {
                 .response
                 .labelled_by(name.id);
         });
+        // Only the raw-scan ratios read monitor counts; for every other item the
+        // toggle would do nothing, so it is not offered.
+        if self.file_type == FileType::Raw
+            && ui
+                .checkbox(&mut self.clamp_monitors, "Clamp non-positive counts to 1")
+                .on_hover_text(
+                    "A monitor reading ≤ 0 makes the ratio non-finite and takes the scan out \
+                     of the autoscale. Flooring those counts at 1 keeps the rest visible — it \
+                     edits the recorded data, and never applies to a bare channel.",
+                )
+                .changed()
+        {
+            self.reload_loaded();
+            self.dirty = true;
+        }
 
         if self.loaded.is_empty() {
-            ui.weak("No files loaded — ADD Data Files to plot.");
-        } else {
+            ui.weak("Nothing plotted — ADD Data Files or Add loaded groups.");
+        }
+        if !self.loaded.groups().is_empty() {
             ui.add_space(2.0);
-            ui.label(format!("{} file(s) loaded:", self.loaded.len()));
+            ui.label(format!("{} group(s) added:", self.loaded.groups().len()));
             let mut remove = None;
             egui::ScrollArea::vertical()
-                .id_salt("loaded_list")
+                .id_salt("group_list")
                 .max_height(90.0)
                 .show(ui, |ui| {
-                    for (i, t) in self.loaded.iter().enumerate() {
+                    for (i, t) in self.loaded.groups().iter().enumerate() {
                         ui.horizontal(|ui| {
                             if crate::widgets::delete_box(ui)
                                 .on_hover_text("Remove")
@@ -629,363 +793,476 @@ impl PlotDataWindow {
                     }
                 });
             if let Some(i) = remove {
-                self.loaded.remove(i);
-                self.dirty = true;
+                self.loaded.remove_group(i);
+                self.traces_changed();
+            }
+        }
+        if !self.loaded.files().is_empty() {
+            ui.add_space(2.0);
+            ui.label(format!("{} file(s) loaded:", self.loaded.files().len()));
+            let mut remove = None;
+            egui::ScrollArea::vertical()
+                .id_salt("loaded_list")
+                .max_height(90.0)
+                .show(ui, |ui| {
+                    for (i, t) in self.loaded.files().iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            if crate::widgets::delete_box(ui)
+                                .on_hover_text("Remove")
+                                .clicked()
+                            {
+                                remove = Some(i);
+                            }
+                            ui.label(&t.label).on_hover_text(t.item.label());
+                        });
+                    }
+                });
+            if let Some(i) = remove {
+                self.loaded.remove_file(i);
+                self.traces_changed();
             }
             if ui
                 .button("Clear Graph")
-                .on_hover_text("Remove the loaded files only")
+                .on_hover_text("Remove the loaded files and added groups")
                 .clicked()
             {
                 self.loaded.clear();
-                self.dirty = true;
+                self.traces_changed();
             }
         }
         if ui
             .button("Clear All")
             .on_hover_text(
-                "Remove everything from the graph: the loaded files and any sent Feffit fit",
+                "Remove everything from the graph: the loaded files, added groups, \
+                 and any sent Feffit fit",
             )
             .clicked()
         {
-            self.loaded.clear();
-            self.overlay = None;
-            self.show_overlay = false;
-            self.dirty = true;
+            self.clear_all();
         }
         if !self.pick_status.is_empty() {
             ui.weak(&self.pick_status);
         }
     }
 
-    /// The original **File selection** window: a two-pane transfer list. The left
-    /// "Available Data" pane lists the folder's files of the chosen type/item; the
-    /// right "Selected Data" pane holds the staged picks. `=>` / `<=` move the
-    /// highlighted rows between panes (multi-select by clicking), `OK` loads the
-    /// selection. Shown as its own OS viewport (via [`crate::window::detached`])
-    /// so it can be dragged outside the Plot Data window.
-    pub fn file_picker(&mut self, ctx: &egui::Context) {
+    /// The original **File selection** window: a two-pane transfer list over the
+    /// shared [`FileBrowser`] — Up / sub-folder / Browse navigation on the left,
+    /// the folder's files of the chosen type/item in "Available Data", the staged
+    /// picks in "Selected Data", `=>` / `<=` to move the highlighted rows, and
+    /// Delete to remove highlighted files from disk (behind a confirmation).
+    ///
+    /// **OK** loads: the plotted set becomes exactly the staged set. The pane is
+    /// seeded with what is already plotted when the picker opens, so `=>` adds to
+    /// the plot and `<=` un-plots — the original browser's Open and Append in one
+    /// action, which is why there are not two buttons here for them.
+    ///
+    /// Shown as its own OS viewport (via [`crate::window::detached_panels`],
+    /// the OK row pinned under the height-filling panes) so it can be dragged
+    /// outside the Plot Data window. `log` receives the per-file reasons when
+    /// staged files fail to load (the in-window `pick_status` line only carries
+    /// the count).
+    pub fn file_picker(&mut self, ctx: &egui::Context, log: &mut crate::status_log::StatusLog) {
         if !self.picker_open {
             return;
         }
         let mut keep_open = true;
-        crate::window::detached(
+        let mut do_ok = false;
+        crate::window::detached_panels(
             ctx,
             "plot_data_picker",
             "File selection",
             &mut keep_open,
             [660.0, 460.0],
             |ui| {
-                egui::CentralPanel::default().show(ui, |ui| {
-                    // Folder path bar.
-                    ui.horizontal(|ui| {
-                        if ui.button("📁 Browse…").clicked() {
-                            // Default to where the picker is looking now, else the
-                            // Data folder (under the Sub base).
-                            let mut fd = rfd::FileDialog::new();
-                            if let Some(dir) = self.pick_dir.as_ref().or(self.data_dir.as_ref()) {
-                                fd = fd.set_directory(dir);
-                            }
-                            if let Some(dir) = fd.pick_folder() {
-                                self.pick_dir = Some(dir);
-                                // Keep the current selection (it may span folders);
-                                // only the Available list and highlights follow the
-                                // new folder.
-                                self.avail_hi.clear();
-                                self.sel_hi.clear();
-                                self.refresh_available();
-                            }
+                crate::window::fill_with_footer(
+                    ui,
+                    "plot_data_picker",
+                    self,
+                    |_, ui| {
+                        // Always enabled: OK with an emptied Selected pane
+                        // un-plots everything (the pane is seeded with the
+                        // loaded set).
+                        if crate::widgets::primary(ui, "OK", crate::widgets::ROW_BTN, true)
+                            .on_hover_text("Plot exactly the staged files")
+                            .clicked()
+                        {
+                            do_ok = true;
                         }
-                        match &self.pick_dir {
-                            Some(dir) => {
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(dir.display().to_string()).weak(),
-                                    )
-                                    .truncate(),
-                                );
-                            }
-                            None => {
-                                ui.weak("(pick a folder)");
-                            }
+                    },
+                    |s, ui| {
+                        let item = s.graph_item;
+                        if s.browser.nav_bar(ui, "(pick a folder)") {
+                            s.browser.refresh(|p| item.matches(p));
                         }
-                    });
-                    ui.separator();
+                        ui.separator();
 
-                    let mut do_add = false;
-                    let mut do_remove = false;
-                    let mut do_ok = false;
-                    let mut do_sort = false;
-                    let mut do_clear = false;
-
-                    let pane_w = ((ui.available_width() - 72.0) * 0.5).max(150.0);
-                    let list_h = (ui.available_height() - 36.0).max(160.0);
-
-                    ui.horizontal_top(|ui| {
-                        // LEFT — Available Data, with the file-type / graph-item filters.
-                        ui.vertical(|ui| {
-                            ui.set_width(pane_w);
-                            ui.horizontal(|ui| {
-                                ui.strong("Available Data");
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        egui::ComboBox::from_id_salt("pd_ftype")
-                                            .selected_text(self.file_type.label())
-                                            .show_ui(ui, |ui| {
-                                                for ft in FileType::ALL {
-                                                    if ui
-                                                        .selectable_value(
-                                                            &mut self.file_type,
-                                                            ft,
-                                                            ft.label(),
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        self.graph_item =
-                                                            self.file_type.default_item();
-                                                        self.avail_hi.clear();
-                                                        self.refresh_available();
-                                                    }
-                                                }
-                                            })
-                                            .response
-                                            .on_hover_text("file type");
-                                    },
-                                );
-                            });
-                            egui::ComboBox::from_id_salt("pd_gitem")
-                                .selected_text(self.graph_item.label())
+                        // The type / item filters sit above the panes: they
+                        // decide what "Available Data" lists, so they belong to
+                        // the whole row rather than to one column of it.
+                        // Labelled like the Plot Data window's own Files block,
+                        // which shares these two fields.
+                        ui.horizontal(|ui| {
+                            let name = ui.label("file type");
+                            egui::ComboBox::from_id_salt("pd_ftype")
+                                .selected_text(s.file_type.label())
                                 .show_ui(ui, |ui| {
-                                    for &gi in self.file_type.items() {
+                                    for ft in FileType::ALL {
                                         if ui
-                                            .selectable_value(&mut self.graph_item, gi, gi.label())
+                                            .selectable_value(&mut s.file_type, ft, ft.label())
                                             .changed()
                                         {
-                                            self.avail_hi.clear();
-                                            self.refresh_available();
+                                            s.graph_item = s.file_type.default_item();
+                                            s.refresh_available();
                                         }
                                     }
                                 })
                                 .response
-                                .on_hover_text("graph item");
-                            egui::ScrollArea::vertical()
-                                .id_salt("avail_list")
-                                .max_height(list_h)
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
-                                    ui.set_min_width(pane_w);
-                                    let avail = self.available.clone();
-                                    select_list(
-                                        ui,
-                                        &avail,
-                                        &mut self.avail_hi,
-                                        &mut self.avail_anchor,
-                                    );
-                                });
-                        });
-
-                        // MIDDLE — transfer buttons.
-                        ui.vertical(|ui| {
-                            ui.add_space(28.0);
-                            if ui
-                                .button("=>")
-                                .on_hover_text("Move highlighted to Selected")
-                                .clicked()
-                            {
-                                do_add = true;
-                            }
-                            if ui
-                                .button("<=")
-                                .on_hover_text("Remove highlighted from Selected")
-                                .clicked()
-                            {
-                                do_remove = true;
-                            }
-                            ui.add_space(10.0);
-                            if ui.button("OK").clicked() {
-                                do_ok = true;
-                            }
-                        });
-
-                        // RIGHT — Selected Data, with Sort / Clear all.
-                        ui.vertical(|ui| {
-                            ui.set_width(pane_w);
-                            ui.horizontal(|ui| {
-                                ui.strong("Selected Data");
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui.button("Clear all").clicked() {
-                                            do_clear = true;
-                                        }
-                                        if ui.button("Sort").clicked() {
-                                            do_sort = true;
-                                        }
-                                    },
-                                );
+                                .labelled_by(name.id);
+                            let name = ui.label(if s.file_type == FileType::Xmu {
+                                "xmu data type"
+                            } else {
+                                "graph item"
                             });
-                            // Pad to align the list top with the left pane (two header rows).
-                            ui.add_space(
-                                ui.spacing().interact_size.y + ui.spacing().item_spacing.y,
-                            );
-                            egui::ScrollArea::vertical()
-                                .id_salt("sel_list")
-                                .max_height(list_h)
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
-                                    ui.set_min_width(pane_w);
-                                    let staged: Vec<PathBuf> =
-                                        self.pick_add.iter().map(|(p, _)| p.clone()).collect();
-                                    select_list(
-                                        ui,
-                                        &staged,
-                                        &mut self.sel_hi,
-                                        &mut self.sel_anchor,
-                                    );
-                                });
+                            egui::ComboBox::from_id_salt("pd_gitem")
+                                .selected_text(s.graph_item.label())
+                                .show_ui(ui, |ui| {
+                                    for &gi in s.file_type.items() {
+                                        if ui
+                                            .selectable_value(&mut s.graph_item, gi, gi.label())
+                                            .changed()
+                                        {
+                                            s.refresh_available();
+                                        }
+                                    }
+                                })
+                                .response
+                                .labelled_by(name.id);
                         });
-                    });
 
-                    if do_add {
-                        let moving: Vec<PathBuf> = self
-                            .available
-                            .iter()
-                            .filter(|p| self.avail_hi.contains(*p))
-                            .cloned()
-                            .collect();
-                        for p in moving {
-                            if !self.pick_add.iter().any(|(s, _)| *s == p) {
-                                self.pick_add.push((p, self.graph_item));
-                            }
+                        crate::file_browser::pane_headers(ui);
+                        // The pinned OK panel already took its height, so the
+                        // panes get exactly what is left.
+                        let list_h = ui.available_height().max(160.0);
+                        let item = s.graph_item;
+                        if s.browser.panes(ui, list_h, item, |p| item.matches(p)) {
+                            // The staged set is what OK/Append will load;
+                            // nothing to do until then, but a stale status line
+                            // would mislead.
+                            s.pick_status.clear();
                         }
-                        self.avail_hi.clear();
-                        self.refresh_available();
-                    }
-                    if do_remove {
-                        self.pick_add.retain(|(p, _)| !self.sel_hi.contains(p));
-                        self.sel_hi.clear();
-                        self.refresh_available();
-                    }
-                    if do_sort {
-                        self.pick_add.sort_by(|a, b| a.0.cmp(&b.0));
-                        self.sel_anchor = None;
-                    }
-                    if do_clear {
-                        self.pick_add.clear();
-                        self.sel_hi.clear();
-                        self.refresh_available();
-                    }
-                    if do_ok {
-                        self.load_staged();
-                        self.avail_hi.clear();
-                        self.sel_hi.clear();
-                        self.picker_open = false;
-                    }
-                });
+                    },
+                );
             },
         );
+        if do_ok {
+            self.load_staged(log);
+            self.picker_open = false;
+        }
         // The OS window's close button (keep_open=false) closes the picker too.
         self.picker_open = self.picker_open && keep_open;
-    }
-
-    /// List the files in `pick_dir` that match the current graph item, excluding
-    /// the ones already staged in "Selected Data" (which holds the loaded set
-    /// while the picker is open). Sorted by name.
-    fn refresh_available(&mut self) {
-        // The lists are about to change, so any anchored row index is stale.
-        self.avail_anchor = None;
-        self.sel_anchor = None;
-        self.available.clear();
-        let Some(dir) = self.pick_dir.clone() else {
-            return;
-        };
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_file() {
-                continue;
-            }
-            let name = file_name_of(&path);
-            // Skip hidden/metadata files: dotfiles like macOS AppleDouble "._*"
-            // sidecars (created when copying to FAT/exFAT/SMB, visible on Windows)
-            // and ".DS_Store" are not data and only clutter the list.
-            if name.starts_with('.') {
-                continue;
-            }
-            let taken = self.pick_add.iter().any(|(p, _)| *p == path);
-            if self.graph_item.matches(&name) && !taken {
-                self.available.push(path);
+        // The confirmation is a top-level window so the detached viewport does
+        // not clip it. A deletion can invalidate loaded traces, so drop those.
+        let item = self.graph_item;
+        if self.browser.confirm_delete(ctx, |p| item.matches(p)) {
+            let removed = self.loaded.retain_files(|t| t.path.exists());
+            if removed > 0 {
+                self.traces_changed();
+                self.pick_status = format!("{removed} file(s) deleted.");
             }
         }
-        self.available.sort();
     }
 
-    /// Reconcile the loaded set to the staged selection (`pick_add`): reuse the
-    /// traces still selected (no re-read, so their original graph item is kept),
-    /// load the newly-staged files as the graph item each was staged as, and drop
-    /// the ones removed in the picker. Display order follows the staged list.
-    fn load_staged(&mut self) {
-        let kw = self.kweight;
-        let staged = std::mem::take(&mut self.pick_add);
-        let (traces, failed) = reconcile(self.loaded.take(), staged, |path, item| {
-            if item == GraphItem::Result {
-                load_result(path)
-            } else {
-                load_trace(path, item, kw).map(|t| vec![t])
-            }
-        });
-        self.loaded.set(traces);
-        let n = self.loaded.len();
-        self.pick_status = if failed > 0 {
-            format!("Showing {n} file(s); {failed} could not be read.")
-        } else {
-            format!("Showing {n} file(s).")
-        };
-        self.refresh_available();
+    /// Every change to the plotted trace set ends here. The status line
+    /// described the previous set, so it is cleared (a load writes its own
+    /// afterwards), and the graph is marked for rebuild. [`Loaded`] drops the
+    /// caught peaks itself.
+    fn traces_changed(&mut self) {
+        self.pick_status.clear();
         self.dirty = true;
     }
 
+    /// Follow the UI theme: a Settings toggle re-themes the canvas (and
+    /// re-palettes the curves) on the next rebuild. The only writer of
+    /// `theme_dark`; called on every paint and before MCP reads the state.
+    fn sync_theme(&mut self, ctx: &egui::Context) {
+        let theme_dark = ctx.global_style().visuals.dark_mode;
+        if self.theme_dark != theme_dark {
+            self.theme_dark = theme_dark;
+            self.dirty = true;
+        }
+    }
+
+    /// "Add loaded groups": overlay every session group as the current graph
+    /// item, replacing the previously added set. The button is disabled for
+    /// the two `Err` cases; MCP reports them.
+    fn add_loaded_groups(&mut self, groups: &[XasGroup]) -> Result<String, String> {
+        if groups.is_empty() {
+            return Err("No loaded groups to add.".to_owned());
+        }
+        if !item_derivable(self.graph_item) {
+            return Err(format!(
+                "{:?} is a file product — Add loaded groups needs an xmu / chi graph item.",
+                self.graph_item.label()
+            ));
+        }
+        let added: Vec<GroupTrace> = groups
+            .iter()
+            .filter_map(|g| group_trace(g, self.graph_item))
+            .collect();
+        let skipped = groups.len() - added.len();
+        self.loaded.set_groups(added);
+        self.traces_changed();
+        self.pick_status = if skipped > 0 {
+            format!(
+                "Added {} group(s); {skipped} without data for this item.",
+                self.loaded.groups().len()
+            )
+        } else {
+            format!("Added {} group(s).", self.loaded.groups().len())
+        };
+        Ok(self.pick_status.clone())
+    }
+
+    /// "Clear All": the loaded files, the added groups and any sent fit.
+    fn clear_all(&mut self) {
+        self.loaded.clear();
+        self.overlay = None;
+        self.show_overlay = false;
+        self.traces_changed();
+    }
+
+    /// "Clear fit": drop the sent Feffit fit.
+    fn clear_fit(&mut self) {
+        self.overlay = None;
+        self.show_overlay = false;
+        self.dirty = true;
+    }
+
+    /// MCP `plot_data`: the window's controls by name, in the order the
+    /// arguments are listed (graph item before the action, so "add_groups"
+    /// adds the item just chosen), then the window's text state. Opens the
+    /// window like the top-bar button. "send_fit" is the app's (it needs the
+    /// Feffit fit) and never arrives here.
+    pub fn apply_mcp(
+        &mut self,
+        ctx: &egui::Context,
+        a: &crate::mcp::PlotDataArgs,
+        groups: &[XasGroup],
+    ) -> Result<String, String> {
+        self.sync_theme(ctx);
+        let mut done = Vec::new();
+        if let Some(label) = &a.graph_item {
+            let found = FileType::ALL.into_iter().find_map(|ft| {
+                ft.items()
+                    .iter()
+                    .find(|gi| gi.label().eq_ignore_ascii_case(label))
+                    .map(|&gi| (ft, gi))
+            });
+            let Some((ft, gi)) = found else {
+                let all: Vec<String> = FileType::ALL
+                    .into_iter()
+                    .flat_map(|ft| ft.items().iter().map(|gi| gi.label()))
+                    .collect();
+                return Err(format!(
+                    "unknown graph item {label:?}; one of {}",
+                    all.join(", ")
+                ));
+            };
+            self.file_type = ft;
+            self.graph_item = gi;
+            self.refresh_available();
+            done.push(format!("graph item {} ({})", gi.label(), ft.label()));
+        }
+        if let Some(kw) = a.kweight {
+            if !(0..=3).contains(&kw) {
+                return Err(format!("kweight {kw} outside 0..=3"));
+            }
+            if self.kweight != kw {
+                self.kweight = kw;
+                if self.loaded.files().iter().any(|t| t.item.applies_kweight()) {
+                    self.reload_loaded();
+                }
+                self.dirty = true;
+            }
+            done.push(format!("kweight {kw}"));
+        }
+        if let Some(stack) = a.stack {
+            if !(0.0..=5.0).contains(&stack) {
+                return Err(format!("stack {stack} outside 0..=5"));
+            }
+            self.stack = stack;
+            self.dirty = true;
+            done.push(format!("stack {stack}"));
+        }
+        if let Some(v) = a.same_height {
+            self.same_height = v;
+            self.dirty = true;
+            done.push(format!("same_height {v}"));
+        }
+        if let Some(v) = a.swap_bg {
+            self.swap_bg = v;
+            self.dirty = true;
+            done.push(format!("swap_bg {v}"));
+        }
+        if let Some(v) = a.show_fit {
+            if self.overlay.is_none() {
+                return Err("No Feffit fit has been sent to Plot Data.".to_owned());
+            }
+            self.show_overlay = v;
+            self.dirty = true;
+            done.push(format!("show_fit {v}"));
+        }
+        if let Some(action) = &a.action {
+            match action.to_ascii_lowercase().as_str() {
+                "add_groups" => done.push(self.add_loaded_groups(groups)?),
+                "clear" => {
+                    self.clear_all();
+                    done.push("cleared".to_owned());
+                }
+                "clear_fit" => {
+                    self.clear_fit();
+                    done.push("fit cleared".to_owned());
+                }
+                other => {
+                    return Err(format!(
+                        "unknown action {other:?}; one of add_groups, clear, clear_fit, send_fit"
+                    ));
+                }
+            }
+        }
+        self.open = true;
+        let fit = match (&self.overlay, self.show_overlay) {
+            (None, _) => "none".to_owned(),
+            (Some(ov), false) => format!("{} (hidden)", ov.label),
+            (Some(ov), true) if overlay_shares_axis(ov, self.displayed_item()) => {
+                format!("{} (shown)", ov.label)
+            }
+            (Some(ov), true) => format!("{} (hidden: off-axis)", ov.label),
+        };
+        done.push(format!(
+            "displayed {} vs {}: {} file(s), {} group(s), fit {fit}, kweight {}, canvas {}",
+            self.displayed_item().label(),
+            self.displayed_item().x_label(),
+            self.loaded.files().len(),
+            self.loaded.groups().len(),
+            self.kweight,
+            if self.canvas_dark() { "dark" } else { "light" },
+        ));
+        Ok(done.join("; "))
+    }
+
+    /// Re-list the picker's folder under the current graph item, excluding the
+    /// staged files (which hold the loaded set while the picker is open).
+    fn refresh_available(&mut self) {
+        let item = self.graph_item;
+        self.browser.refresh(|p| item.matches(p));
+    }
+
+    /// Reconcile the loaded set to the staged selection: reuse the traces
+    /// still selected (no re-read, so their original graph item is kept), load
+    /// the newly-staged files as the graph item each was staged as, and drop
+    /// the ones removed in the picker. Display order follows the staged list.
+    /// Per-file load failures go to `log`; `pick_status` only carries the
+    /// count.
+    fn load_staged(&mut self, log: &mut crate::status_log::StatusLog) {
+        let (kw, mon) = (self.kweight, self.monitor_policy());
+        let staged = self.browser.take_staged();
+        let (traces, failures) = reconcile(self.loaded.take_files(), staged, |path, item| {
+            if item == GraphItem::Result {
+                load_result(path)
+            } else {
+                load_trace(path, item, kw, mon).map(|t| vec![t])
+            }
+        });
+        self.loaded.set_files(traces);
+        for (path, e) in &failures {
+            log.detail_error(format!("{}: {e}", path.display()));
+        }
+        self.traces_changed();
+        let n = self.loaded.files().len();
+        self.pick_status = if failures.is_empty() {
+            format!("Showing {n} file(s).")
+        } else {
+            format!("Showing {n} file(s); {} could not be read.", failures.len())
+        };
+        self.refresh_available();
+    }
+
+    /// The monitor-reading policy the raw-scan ratios are built under.
+    fn monitor_policy(&self) -> MonitorPolicy {
+        if self.clamp_monitors {
+            MonitorPolicy::ClampNonPositive
+        } else {
+            MonitorPolicy::AsRecorded
+        }
+    }
+
     /// Re-read every loaded file (e.g. after a k-weight change, since k-space
-    /// files store unweighted χ).
+    /// files store unweighted χ, or a monitor-policy change).
     fn reload_loaded(&mut self) {
         let kw = self.kweight;
-        self.loaded.reload(|t| {
+        let mon = self.monitor_policy();
+        self.loaded.reload_files(|t| {
             // `*.result` curves carry final saved values (k-weight already baked
             // in), and one path maps to many curves, so they are not re-read.
             if t.item == GraphItem::Result {
                 return None;
             }
-            load_trace(&t.path, t.item, kw).ok()
+            load_trace(&t.path, t.item, kw, mon).ok()
         });
     }
 
+    /// The current x/y axis labels — from a loaded `*.result`'s saved labels if
+    /// present, else the loaded files' own graph item (so they track the data
+    /// even if the picker's selector has since moved); falls back to the selector
+    /// when nothing is loaded.
     fn axis_labels(&self) -> (String, String) {
-        pick_axis_labels(
-            self.loaded.first(),
-            self.overlay
-                .as_ref()
-                .filter(|_| self.show_overlay)
-                .map(|ov| ov.axis),
-            self.graph_item,
-        )
+        // A loaded file may carry its own axis labels (a saved .result).
+        if let Some(t) = self.loaded.files().first()
+            && let Some((x, y)) = &t.axis
+        {
+            return (x.clone(), y.clone());
+        }
+        let item = self.displayed_item();
+        (item.x_label().to_owned(), item.y_label().to_owned())
+    }
+
+    /// The graph item the displayed curves were derived as — the precedence
+    /// behind [`axis_labels`](Self::axis_labels) too: the loaded files, then
+    /// the added groups, then a shown sent fit, then the picker's selector when
+    /// nothing at all is displayed.
+    fn displayed_item(&self) -> GraphItem {
+        self.loaded
+            .files()
+            .first()
+            .map(|t| t.item)
+            .or_else(|| self.loaded.groups().first().map(|t| t.item))
+            .or_else(|| self.shown_overlay().map(|ov| ov.item))
+            .unwrap_or(self.graph_item)
+    }
+
+    /// The sent fit, when there is one and "Show Feffit fit" is on.
+    fn shown_overlay(&self) -> Option<&FitOverlay> {
+        self.overlay.as_ref().filter(|_| self.show_overlay)
     }
 
     /// Build the displayed traces from the loaded files — palette colours,
     /// 5-point smoothing, and "same height" applied, before any stacking offset.
     /// One source of truth for both drawing and saving.
     fn built_traces(&self) -> Vec<(String, Vec<f64>, Vec<f64>, Color32)> {
-        // Bright curves on the dark canvas; the muted tab10 on the white "Change
-        // BG" canvas, where the bright palette would wash out.
-        let palette = if self.dark_bg {
+        // Bright curves on a dark canvas; the muted tab10 on a white one, where
+        // the bright palette would wash out.
+        let palette = if self.canvas_dark() {
             crate::plot::PALETTE
         } else {
             crate::plot::PALETTE_LIGHT
         };
+        // A sent Feffit fit uses BLUE (data) and RED (model); start the file
+        // palette past PALETTE[0]=BLUE (and [1]=ORANGE) so a loaded file does
+        // not share the sent-fit data colour.
+        const FIT_PALETTE_SPAN: usize = 2;
         let mut traces: Vec<(String, Vec<f64>, Vec<f64>, Color32)> = Vec::new();
-        for t in self.loaded.iter() {
+        for t in self.loaded.files() {
             let mut y = if self.smooth5 {
                 smooth5(&t.y)
             } else {
@@ -996,14 +1273,37 @@ impl PlotDataWindow {
             if self.same_height {
                 y = same_height_scale(&y);
             }
-            // A sent Feffit fit uses BLUE (data) and RED (model); start the file
-            // palette past PALETTE[0]=BLUE (and [1]=ORANGE) so a loaded file does
-            // not share the sent-fit data colour.
-            const FIT_PALETTE_SPAN: usize = 2;
+            let color = palette[(traces.len() + FIT_PALETTE_SPAN) % palette.len()];
+            traces.push((t.label.clone(), t.x.clone(), y, color));
+        }
+        // The added session groups, after the files — k-weight applied here at
+        // build time (their χ is stored unweighted, see [`GroupTrace`]), then
+        // the same smoothing / same-height treatment as the files above.
+        for t in self.loaded.groups() {
+            let mut y = self.group_y(t);
+            if self.smooth5 {
+                y = smooth5(&y);
+            }
+            if self.same_height {
+                y = same_height_scale(&y);
+            }
             let color = palette[(traces.len() + FIT_PALETTE_SPAN) % palette.len()];
             traces.push((t.label.clone(), t.x.clone(), y, color));
         }
         traces
+    }
+
+    /// A group trace's y with the current G_kweight applied — the group store
+    /// keeps χ unweighted, like the k-space files on disk.
+    fn group_y(&self, t: &GroupTrace) -> Vec<f64> {
+        if t.item.applies_kweight() {
+            t.x.iter()
+                .zip(&t.y)
+                .map(|(&k, &c)| c * k.powi(self.kweight))
+                .collect()
+        } else {
+            t.y.clone()
+        }
     }
 
     /// Every displayed curve with its stacking offset applied — exactly what is
@@ -1068,21 +1368,21 @@ impl PlotDataWindow {
         }
     }
 
-    /// The loaded files in 3D, numbered along the depth axis: one line each,
+    /// The loaded curves in 3D, numbered along the depth axis: one line each,
     /// or one surface over the x range they share.
     fn rebuild_3d(&mut self) {
         let traces = self.built_traces();
         let (xlabel, ylabel) = self.axis_labels();
-        self.scene.set_light(!self.dark_bg);
+        self.scene.set_light(!self.canvas_dark());
         self.legend3d = traces.iter().map(|(l, .., c)| (l.clone(), *c)).collect();
         self.note3d = None;
         let n = traces.len();
         if n == 0 {
             self.scene.clear();
-            self.note3d = Some("3D draws the loaded files; none are loaded.");
+            self.note3d = Some("3D draws the loaded files and groups; none are loaded.");
             return;
         }
-        let depth = || Axis::count("file", n);
+        let depth = || Axis::count("curve", n);
         if self.view == View::Lines {
             let xs = finite_span(traces.iter().flat_map(|t| t.1.iter().copied()));
             let ys = finite_span(traces.iter().flat_map(|t| t.2.iter().copied()));
@@ -1115,7 +1415,7 @@ impl PlotDataWindow {
             Some(((grid, rows), ys))
         }) else {
             self.scene.clear();
-            self.note3d = Some("A surface needs two or more files that share an x range.");
+            self.note3d = Some("A surface needs two or more curves that share an x range.");
             return;
         };
         let axes = Axes3d::new(
@@ -1139,13 +1439,13 @@ impl PlotDataWindow {
     /// labels and canvas theme, then draw a sent Feffit fit (when shown), the
     /// loaded files (stacked, optionally 5-point-smoothed / same-height), an
     /// optional average, and peak markers. A legend-highlighted curve is drawn
-    /// emphasized. The canvas follows the "Change BG color" toggle (dark house
-    /// canvas by default).
+    /// emphasized. The canvas follows the UI theme, flipped by the "Change BG
+    /// color" toggle.
     fn rebuild_2d(&mut self) {
         // Everything read from `self` is captured before mutating `self.plot`, so
         // the draw calls below borrow only `self.plot` (and `self.overlay`, a
         // disjoint field).
-        let dark = self.dark_bg;
+        let dark = self.canvas_dark();
         // `fg` is the average-overlay colour, kept legible against the chosen
         // background.
         let fg = if dark {
@@ -1155,7 +1455,15 @@ impl PlotDataWindow {
         };
         let (xlabel, ylabel) = self.axis_labels();
         let stack = self.stack;
-        let show_overlay = self.show_overlay;
+        // The sent fit is drawn only on a graph whose x axis is its own.
+        let draw_overlay = self
+            .shown_overlay()
+            .is_some_and(|ov| overlay_shares_axis(ov, self.displayed_item()));
+        let (g_kweight, k_graph, same_height) = (
+            self.kweight,
+            self.displayed_item().applies_kweight(),
+            self.same_height,
+        );
 
         // Palette colours, smoothing and same-height, before any stacking offset
         // (shared with the "Save in single file" path).
@@ -1182,18 +1490,18 @@ impl PlotDataWindow {
         let dimming = highlighted.is_some();
         let peaks_x: Vec<f64> = self.loaded.peaks().iter().map(|(_, px, _)| *px).collect();
 
-        // Draw onto the window's own plot. The rebuild draws curves and peak
-        // markers, so it clears both.
-        self.plot.clear_curves();
-        self.plot.clear_markers();
-        crate::plot::set_theme(&mut self.plot, !dark);
+        // Draw onto the window's own plot — a declared rebuild, so curves that
+        // did not change (e.g. a highlight toggle touching two of sixty traces)
+        // keep their GPU buffers instead of being recreated.
+        self.plot.begin_declare();
+        self.plot.set_light(!dark);
         self.plot.set_graph_x_label(xlabel.as_str());
         self.plot
             .set_graph_y_label(ylabel.as_str(), rsplot::YAxis::Left);
 
         // A sent Feffit fit, drawn under the files (disjoint-field borrow: reads
         // `self.overlay`, writes `self.plot`).
-        if show_overlay
+        if draw_overlay
             && let Some(ov) = &self.overlay
             && !ov.x.is_empty()
         {
@@ -1202,12 +1510,15 @@ impl PlotDataWindow {
             } else {
                 (FIT_DATA, FIT_MODEL)
             };
+            // The fit follows the files' G_kweight and "Same height" treatment,
+            // so it sits on the same scale as the curves it is compared with.
+            let (data, model) = overlay_curves(ov, g_kweight, k_graph, same_height);
             self.plot
-                .add_curve_with_legend(&ov.x, &ov.data, data_c, "fit data");
+                .add_curve_with_legend(&ov.x, &data, data_c, "fit data");
             // "Only FT" overlays carry no model curve.
-            if !ov.model.is_empty() {
+            if !model.is_empty() {
                 self.plot
-                    .add_curve_with_legend(&ov.x, &ov.model, model_c, "fit model");
+                    .add_curve_with_legend(&ov.x, &model, model_c, "fit model");
             }
         }
 
@@ -1231,69 +1542,11 @@ impl PlotDataWindow {
                 self.plot.add_curve_with_legend(&x, &y, c, "average");
             }
         }
+        self.plot.commit_declare();
 
-        for px in peaks_x {
-            self.plot
-                .add_x_marker(px, Color32::from_rgb(0x80, 0x80, 0x80));
-        }
+        self.plot
+            .set_x_markers(&peaks_x, Color32::from_rgb(0x80, 0x80, 0x80));
     }
-}
-
-/// The plot's x/y axis labels: a loaded `*.result`'s saved labels if present,
-/// else the loaded files' own graph item (so they track the data even if the
-/// picker's selector has since moved). With no file loaded, a shown Feffit
-/// fit's own labels, else the selector's.
-fn pick_axis_labels(
-    first_loaded: Option<&LoadedTrace>,
-    shown_fit: Option<(&str, &str)>,
-    selector: GraphItem,
-) -> (String, String) {
-    let owned = |(x, y): (&str, &str)| (x.to_owned(), y.to_owned());
-    match (first_loaded, shown_fit) {
-        (Some(t), _) => match &t.axis {
-            Some((x, y)) => (x.clone(), y.clone()),
-            None => owned((t.item.x_label(), t.item.y_label())),
-        },
-        (None, Some(axis)) => owned(axis),
-        (None, None) => owned((selector.x_label(), selector.y_label())),
-    }
-}
-
-/// The distinct files behind `loaded` with the item each was read as, in
-/// display order: a `*.result` is one file behind several curves.
-fn staged_files(loaded: &[LoadedTrace]) -> Vec<(PathBuf, GraphItem)> {
-    let mut seen = HashSet::new();
-    loaded
-        .iter()
-        .filter(|t| seen.insert(&t.path))
-        .map(|t| (t.path.clone(), t.item))
-        .collect()
-}
-
-/// The traces for the `staged` files, in staged order: a file already in
-/// `prev` keeps all its traces as they are, any other is `read` as the item it
-/// was staged as. Returns the traces and how many files failed to read;
-/// unstaged traces are dropped.
-fn reconcile(
-    mut prev: Vec<LoadedTrace>,
-    staged: Vec<(PathBuf, GraphItem)>,
-    mut read: impl FnMut(&std::path::Path, GraphItem) -> Result<Vec<LoadedTrace>, String>,
-) -> (Vec<LoadedTrace>, usize) {
-    let mut loaded = Vec::new();
-    let mut failed = 0;
-    for (path, item) in staged {
-        let (kept, rest): (Vec<_>, Vec<_>) = prev.into_iter().partition(|t| t.path == path);
-        prev = rest;
-        if !kept.is_empty() {
-            loaded.extend(kept);
-            continue;
-        }
-        match read(&path, item) {
-            Ok(traces) => loaded.extend(traces),
-            Err(_) => failed += 1,
-        }
-    }
-    (loaded, failed)
 }
 
 /// Render a click-selectable file list with toggle + shift-range multi-select.
@@ -1432,19 +1685,68 @@ fn smooth5(y: &[f64]) -> Vec<f64> {
         .collect()
 }
 
+/// The `(min, span)` of `y` that [`same_height_scale`] maps onto `[0, 1]`;
+/// `None` for a flat curve (zero span) or an empty slice, which stay unscaled.
+fn same_height_span(y: &[f64]) -> Option<(f64, f64)> {
+    let mn = y.iter().copied().fold(f64::INFINITY, f64::min);
+    let mx = y.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let span = mx - mn;
+    (span.is_finite() && span != 0.0).then_some((mn, span))
+}
+
 /// Normalize `y` to unit peak-to-peak height, mapping its range onto `[0, 1]`
 /// (min → 0, max → 1) — the original's waterfall "Same height", so every stacked
 /// curve reaches the same height regardless of its native amplitude. A flat
 /// curve (zero span) and an empty slice are returned unchanged. Our
 /// interpretation: no local UWXAFS reference exists for the exact scaling.
 fn same_height_scale(y: &[f64]) -> Vec<f64> {
-    let mn = y.iter().copied().fold(f64::INFINITY, f64::min);
-    let mx = y.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let span = mx - mn;
-    if !span.is_finite() || span == 0.0 {
-        return y.to_vec();
+    match same_height_span(y) {
+        Some((mn, span)) => y.iter().map(|v| (v - mn) / span).collect(),
+        None => y.to_vec(),
     }
-    y.iter().map(|v| (v - mn) / span).collect()
+}
+
+/// A sent Feffit fit's data and model as drawn next to the files. On a k-space
+/// graph a k-space fit (`ov.kweight == Some(fit_kw)`) is re-weighted from
+/// `k^fit_kw` to the graph's `k^g_kweight`; under "Same height" both curves are
+/// then scaled by the *data* curve's span, so the model keeps its misfit
+/// against the data rather than being normalized to unit height on its own.
+fn overlay_curves(
+    ov: &FitOverlay,
+    g_kweight: i32,
+    k_graph: bool,
+    same_height: bool,
+) -> (Vec<f64>, Vec<f64>) {
+    let mut data = ov.data.clone();
+    let mut model = ov.model.clone();
+    if let Some(fit_kw) = ov.kweight
+        && k_graph
+    {
+        let dkw = g_kweight - fit_kw;
+        if dkw != 0 {
+            // χ(0) is 0, so dividing out a k power at k = 0 stays 0, not NaN.
+            let reweight = |y: &[f64]| -> Vec<f64> {
+                ov.x.iter()
+                    .zip(y)
+                    .map(|(&k, &v)| {
+                        if k == 0.0 && dkw < 0 {
+                            0.0
+                        } else {
+                            v * k.powi(dkw)
+                        }
+                    })
+                    .collect()
+            };
+            data = reweight(&data);
+            model = reweight(&model);
+        }
+    }
+    if same_height && let Some((mn, span)) = same_height_span(&data) {
+        let scale = |y: &[f64]| -> Vec<f64> { y.iter().map(|v| (v - mn) / span).collect() };
+        data = scale(&data);
+        model = scale(&model);
+    }
+    (data, model)
 }
 
 /// Fade a curve colour (translucent) so a legend-highlighted selection stands
@@ -1500,46 +1802,138 @@ fn x_at_y_in_range(x: &[f64], y: &[f64], target: f64, lo: f64, hi: f64) -> Optio
     x_at_y(&xs, &ys, target)
 }
 
-/// The loaded files and the peaks last caught on them. Every change to the
-/// files drops the peaks, which describe the files as they were when caught,
-/// and keeps the files' labels distinct, since a label names one curve.
+/// The distinct files behind `loaded` with the item each was read as, in
+/// display order: a `*.result` is one file behind several curves.
+fn staged_files(loaded: &[LoadedTrace]) -> Vec<(PathBuf, GraphItem)> {
+    let mut seen = HashSet::new();
+    loaded
+        .iter()
+        .filter(|t| seen.insert(&t.path))
+        .map(|t| (t.path.clone(), t.item))
+        .collect()
+}
+
+/// The traces for the `staged` files, in staged order: a file already in
+/// `prev` keeps all its traces as they are, any other is `read` as the item it
+/// was staged as. Returns the traces and the files that failed to read, with
+/// the reason; unstaged traces are dropped.
+fn reconcile(
+    mut prev: Vec<LoadedTrace>,
+    staged: Vec<(PathBuf, GraphItem)>,
+    mut read: impl FnMut(&std::path::Path, GraphItem) -> Result<Vec<LoadedTrace>, String>,
+) -> (Vec<LoadedTrace>, Vec<(PathBuf, String)>) {
+    let mut loaded = Vec::new();
+    let mut failures = Vec::new();
+    for (path, item) in staged {
+        let (kept, rest): (Vec<_>, Vec<_>) = prev.into_iter().partition(|t| t.path == path);
+        prev = rest;
+        if !kept.is_empty() {
+            loaded.extend(kept);
+            continue;
+        }
+        match read(&path, item) {
+            Ok(traces) => loaded.extend(traces),
+            Err(e) => failures.push((path, e)),
+        }
+    }
+    (loaded, failures)
+}
+
+/// The plotted files and session groups, and the peaks last caught on them.
+/// Every change to the curves drops the peaks, which describe the curves as
+/// they were when caught, and keeps every label distinct, since a label names
+/// one curve (its legend entry, highlight and peak row).
 mod loaded {
+    use super::GroupTrace;
+    use crate::plot::unique_label;
     use crate::plot_files::LoadedTrace;
 
     #[derive(Default)]
     pub(super) struct Loaded {
-        traces: Vec<LoadedTrace>,
+        files: Vec<LoadedTrace>,
+        groups: Vec<GroupTrace>,
         peaks: Vec<(String, f64, f64)>,
     }
 
     impl Loaded {
-        pub(super) fn remove(&mut self, i: usize) {
-            self.take_mut().remove(i);
+        pub(super) fn files(&self) -> &[LoadedTrace] {
+            &self.files
+        }
+
+        pub(super) fn groups(&self) -> &[GroupTrace] {
+            &self.groups
+        }
+
+        pub(super) fn is_empty(&self) -> bool {
+            self.files.is_empty() && self.groups.is_empty()
+        }
+
+        fn taken(&self, label: &str) -> bool {
+            self.files.iter().any(|t| t.label == label)
+                || self.groups.iter().any(|t| t.label == label)
+        }
+
+        pub(super) fn remove_file(&mut self, i: usize) {
+            self.peaks.clear();
+            self.files.remove(i);
+        }
+
+        pub(super) fn remove_group(&mut self, i: usize) {
+            self.peaks.clear();
+            self.groups.remove(i);
         }
 
         pub(super) fn clear(&mut self) {
-            self.take_mut().clear();
+            self.peaks.clear();
+            self.files.clear();
+            self.groups.clear();
         }
 
-        pub(super) fn take(&mut self) -> Vec<LoadedTrace> {
-            std::mem::take(self.take_mut())
+        pub(super) fn take_files(&mut self) -> Vec<LoadedTrace> {
+            self.peaks.clear();
+            std::mem::take(&mut self.files)
         }
 
-        /// Replace the files; a label already used by an earlier file is
-        /// numbered (see [`crate::plot::unique_label`]).
-        pub(super) fn set(&mut self, traces: Vec<LoadedTrace>) {
-            let files = self.take_mut();
-            files.clear();
+        /// Replace the files; a label already used by a group or an earlier
+        /// file is numbered (see [`unique_label`]).
+        pub(super) fn set_files(&mut self, traces: Vec<LoadedTrace>) {
+            self.peaks.clear();
+            self.files.clear();
             for mut t in traces {
-                t.label =
-                    crate::plot::unique_label(t.label, |l| files.iter().any(|f| f.label == l));
-                files.push(t);
+                t.label = unique_label(t.label, |l| self.taken(l));
+                self.files.push(t);
             }
         }
 
+        /// Replace the groups, numbering labels as [`set_files`](Self::set_files)
+        /// does.
+        pub(super) fn set_groups(&mut self, groups: Vec<GroupTrace>) {
+            self.peaks.clear();
+            self.groups.clear();
+            for mut t in groups {
+                t.label = unique_label(t.label, |l| self.taken(l));
+                self.groups.push(t);
+            }
+        }
+
+        /// Keep the files `keep` accepts; returns how many were dropped.
+        pub(super) fn retain_files(&mut self, keep: impl FnMut(&LoadedTrace) -> bool) -> usize {
+            let before = self.files.len();
+            self.files.retain(keep);
+            let removed = before - self.files.len();
+            if removed > 0 {
+                self.peaks.clear();
+            }
+            removed
+        }
+
         /// Replace each file `read` returns a new trace for, keeping its label.
-        pub(super) fn reload(&mut self, mut read: impl FnMut(&LoadedTrace) -> Option<LoadedTrace>) {
-            for t in self.take_mut() {
+        pub(super) fn reload_files(
+            &mut self,
+            mut read: impl FnMut(&LoadedTrace) -> Option<LoadedTrace>,
+        ) {
+            self.peaks.clear();
+            for t in &mut self.files {
                 if let Some(mut fresh) = read(t) {
                     fresh.label = std::mem::take(&mut t.label);
                     *t = fresh;
@@ -1547,12 +1941,7 @@ mod loaded {
             }
         }
 
-        fn take_mut(&mut self) -> &mut Vec<LoadedTrace> {
-            self.peaks.clear();
-            &mut self.traces
-        }
-
-        /// One `(file label, x, y)` row per file from the last catch.
+        /// One `(label, x, y)` row per curve from the last catch.
         pub(super) fn peaks(&self) -> &[(String, f64, f64)] {
             &self.peaks
         }
@@ -1561,19 +1950,27 @@ mod loaded {
             self.peaks = peaks;
         }
     }
-
-    impl std::ops::Deref for Loaded {
-        type Target = [LoadedTrace];
-
-        fn deref(&self) -> &[LoadedTrace] {
-            &self.traces
-        }
-    }
 }
 use loaded::Loaded;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn overlay_fit_colors_avoid_the_focused_fit_and_each_other() {
+        use super::{FIT_DATA, FIT_MODEL, overlay_fit_colors};
+        for j in 0..8 {
+            let (data, fit) = overlay_fit_colors(j);
+            assert_ne!(data, fit, "group {j}");
+            for c in [data, fit] {
+                assert_ne!(c, FIT_DATA, "group {j}");
+                assert_ne!(c, FIT_MODEL, "group {j}");
+            }
+        }
+        // The reported case: two overlaid groups share no colour.
+        let (a, b) = (overlay_fit_colors(0), overlay_fit_colors(1));
+        assert!(![b.0, b.1].contains(&a.0) && ![b.0, b.1].contains(&a.1));
+    }
+
     use super::*;
 
     fn trace(path: &str, label: &str) -> LoadedTrace {
@@ -1588,50 +1985,38 @@ mod tests {
     }
 
     #[test]
-    fn a_sent_fit_is_labelled_by_its_own_space_until_files_are_loaded() {
-        let r_fit = Some(("R (Å)", "|χ(R)| (Å⁻³)"));
-        let owned = |x: &str, y: &str| (x.to_owned(), y.to_owned());
-        assert_eq!(
-            pick_axis_labels(None, r_fit, GraphItem::ChiK),
-            owned("R (Å)", "|χ(R)| (Å⁻³)"),
-            "an R fit shown over a k selector"
-        );
-        assert_eq!(
-            pick_axis_labels(None, None, GraphItem::ChiK),
-            owned("k (Å⁻¹)", "kʷ·χ(k)"),
-            "no fit shown: the selector"
-        );
-        let mut k_file = trace("a.chi", "a");
-        k_file.item = GraphItem::ChiK;
-        assert_eq!(
-            pick_axis_labels(Some(&k_file), r_fit, GraphItem::ChiR),
-            owned("k (Å⁻¹)", "kʷ·χ(k)"),
-            "loaded files keep their own labels"
-        );
-    }
-
-    #[test]
-    fn changing_the_loaded_files_drops_their_peaks() {
+    fn changing_the_curves_drops_their_peaks() {
         let mut loaded = Loaded::default();
-        loaded.set(vec![trace("a.chi", "a")]);
+        loaded.set_files(vec![trace("a.chi", "a")]);
         loaded.set_peaks(vec![("a".to_owned(), 1.0, 2.0)]);
-        assert_eq!(loaded.len(), 1);
-        assert_eq!(loaded.peaks().len(), 1);
-        loaded.clear();
+        assert_eq!(loaded.retain_files(|_| true), 0);
+        assert_eq!(loaded.peaks().len(), 1, "nothing changed");
+        loaded.set_groups(Vec::new());
         assert!(loaded.peaks().is_empty());
     }
 
     #[test]
-    fn a_file_label_already_loaded_is_numbered_and_kept_on_reload() {
+    fn a_label_already_plotted_is_numbered_and_kept_on_reload() {
         let mut loaded = Loaded::default();
-        loaded.set(vec![
+        loaded.set_groups(vec![GroupTrace {
+            label: "a_k.chi".to_owned(),
+            item: GraphItem::ChiK,
+            x: vec![0.0],
+            y: vec![0.0],
+        }]);
+        loaded.set_files(vec![
             trace("a_k.chi", "a_k.chi"),
             trace("r.result", "a_k.chi"),
         ]);
-        let labels = |l: &Loaded| l.iter().map(|t| t.label.clone()).collect::<Vec<_>>();
-        assert_eq!(labels(&loaded), ["a_k.chi", "a_k.chi [2]"]);
-        loaded.reload(|t| Some(trace(t.path.to_str().unwrap(), "a_k.chi")));
-        assert_eq!(labels(&loaded), ["a_k.chi", "a_k.chi [2]"]);
+        let labels = |l: &Loaded| {
+            l.files()
+                .iter()
+                .map(|t| t.label.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(labels(&loaded), ["a_k.chi [2]", "a_k.chi [3]"]);
+        loaded.reload_files(|t| Some(trace(t.path.to_str().unwrap(), "a_k.chi")));
+        assert_eq!(labels(&loaded), ["a_k.chi [2]", "a_k.chi [3]"]);
     }
 
     #[test]
@@ -1640,16 +2025,14 @@ mod tests {
             (PathBuf::from("a_k.chi"), GraphItem::ChiK),
             (PathBuf::from("r.result"), GraphItem::Result),
         ];
-        let (loaded, failed) = reconcile(Vec::new(), staged, |path, item| {
+        let (loaded, failures) = reconcile(Vec::new(), staged, |path, item| {
             let mut t = trace(path.to_str().unwrap(), "t");
             t.item = item;
             Ok(vec![t])
         });
         let items: Vec<GraphItem> = loaded.iter().map(|t| t.item).collect();
-        assert_eq!(
-            (items, failed),
-            (vec![GraphItem::ChiK, GraphItem::Result], 0)
-        );
+        assert_eq!(items, [GraphItem::ChiK, GraphItem::Result]);
+        assert!(failures.is_empty());
     }
 
     #[test]
@@ -1662,9 +2045,26 @@ mod tests {
         let staged = staged_files(&prev);
         let paths: Vec<&PathBuf> = staged.iter().map(|(p, _)| p).collect();
         assert_eq!(paths, [&PathBuf::from("r.result"), &PathBuf::from("x.chi")]);
-        let (loaded, failed) = reconcile(prev, staged, |_, _| panic!("nothing new to read"));
+        let (loaded, failures) = reconcile(prev, staged, |_, _| panic!("nothing new to read"));
         let labels: Vec<&str> = loaded.iter().map(|t| t.label.as_str()).collect();
-        assert_eq!((labels, failed), (vec!["a", "b", "x"], 0));
+        assert_eq!(labels, ["a", "b", "x"]);
+        assert!(failures.is_empty());
+    }
+
+    /// "Add loaded groups" derives exactly the stages a group carries: χ items
+    /// come from `from_chi` unweighted (the build applies G_kweight), and the
+    /// items whose stage is missing (|χ(R)| before FT, norm before pre-edge)
+    /// or that are file products (DatK) yield nothing.
+    #[test]
+    fn group_trace_derives_present_stages_only() {
+        let g = XasGroup::from_chi("s1", vec![1.0, 2.0, 3.0], vec![0.1, 0.2, 0.3]);
+        let t = group_trace(&g, GraphItem::ChiK).expect("χ(k) present");
+        assert_eq!(t.label, "s1");
+        assert_eq!(t.y, vec![0.1, 0.2, 0.3], "stored unweighted");
+        assert!(group_trace(&g, GraphItem::ChiR).is_none(), "no FT yet");
+        assert!(group_trace(&g, GraphItem::XmuNorm).is_none(), "no pre-edge");
+        assert!(group_trace(&g, GraphItem::XmuF).is_none(), "no μ(E)");
+        assert!(group_trace(&g, GraphItem::DatK).is_none(), "file product");
     }
 
     #[test]
@@ -1743,6 +2143,94 @@ mod tests {
         assert_eq!(stack_offset_y(y.clone(), 2, 2.5), vec![6.0, 7.0, 8.0]);
         // A zero offset leaves the values untouched (no stacking, no change).
         assert_eq!(stack_offset_y(y.clone(), 3, 0.0), y);
+    }
+
+    fn overlay(
+        item: GraphItem,
+        x: Vec<f64>,
+        data: Vec<f64>,
+        model: Vec<f64>,
+        fit_kweight: i32,
+    ) -> FitOverlay {
+        FitOverlay::new("fit".into(), item, x, data, model, fit_kweight)
+    }
+
+    /// A sent fit is drawn only on a graph sharing its x axis: each space
+    /// against its own and against a neighbour (k and q both in Å⁻¹ are still
+    /// different axes).
+    #[test]
+    fn overlay_is_drawn_only_on_its_own_x_axis() {
+        let fit = |item| overlay(item, vec![1.0], vec![1.0], vec![1.0], 2);
+        assert!(overlay_shares_axis(&fit(GraphItem::FitK), GraphItem::ChiK));
+        assert!(overlay_shares_axis(&fit(GraphItem::FitK), GraphItem::DatK));
+        assert!(overlay_shares_axis(&fit(GraphItem::FitR), GraphItem::ChiR));
+        assert!(overlay_shares_axis(&fit(GraphItem::FitQ), GraphItem::DatQ));
+        assert!(!overlay_shares_axis(&fit(GraphItem::FitR), GraphItem::ChiK));
+        assert!(!overlay_shares_axis(&fit(GraphItem::FitK), GraphItem::ChiR));
+        assert!(!overlay_shares_axis(&fit(GraphItem::FitK), GraphItem::DatQ));
+        assert!(!overlay_shares_axis(
+            &fit(GraphItem::FitR),
+            GraphItem::XmuNorm
+        ));
+    }
+
+    #[test]
+    fn fit_overlay_keeps_a_kweight_only_for_a_k_space_item() {
+        // The k-weight to reconcile exists only for kʷ·χ(k); an R- or q-space
+        // series carries none, whatever the fit's k-weight was.
+        let k = overlay(GraphItem::FitK, vec![1.0], vec![1.0], vec![], 2);
+        assert_eq!((k.item, k.kweight), (GraphItem::FitK, Some(2)));
+        let r = overlay(GraphItem::FitR, vec![1.0], vec![1.0], vec![], 2);
+        assert_eq!((r.item, r.kweight), (GraphItem::FitR, None));
+        let q = overlay(GraphItem::FitQ, vec![1.0], vec![1.0], vec![], 3);
+        assert_eq!((q.item, q.kweight), (GraphItem::FitQ, None));
+    }
+
+    #[test]
+    fn overlay_curves_reweights_a_k_space_fit_to_the_graph_kweight() {
+        // A k²-weighted fit on a G_kweight = 3 k-space graph gains one power of k
+        // (k = 0 stays 0); R-space (`kweight: None`) and a non-k graph are untouched.
+        let ov = overlay(
+            GraphItem::FitK,
+            vec![0.0, 1.0, 2.0],
+            vec![0.0, 1.0, 4.0],
+            vec![0.0, 2.0, 8.0],
+            2,
+        );
+        let (d, m) = overlay_curves(&ov, 3, true, false);
+        assert_eq!(d, vec![0.0, 1.0, 8.0]);
+        assert_eq!(m, vec![0.0, 2.0, 16.0]);
+        // Lower G_kweight divides a power out, with k = 0 held at 0.
+        let (d, _) = overlay_curves(&ov, 1, true, false);
+        assert_eq!(d, vec![0.0, 1.0, 2.0]);
+        assert_eq!(overlay_curves(&ov, 3, false, false).0, vec![0.0, 1.0, 4.0]);
+        let r = overlay(
+            GraphItem::FitR,
+            vec![0.0, 1.0, 2.0],
+            vec![0.0, 1.0, 4.0],
+            vec![],
+            2,
+        );
+        assert_eq!(
+            overlay_curves(&r, 3, true, false),
+            (vec![0.0, 1.0, 4.0], vec![])
+        );
+    }
+
+    #[test]
+    fn overlay_curves_same_height_scales_model_by_the_data_span() {
+        // Data spans [0, 4] → [0, 1]; the model is scaled by that same span, so a
+        // model twice the data stays twice as tall instead of also topping at 1.
+        let ov = overlay(
+            GraphItem::FitR,
+            vec![1.0, 2.0, 3.0],
+            vec![0.0, 2.0, 4.0],
+            vec![0.0, 4.0, 8.0],
+            2,
+        );
+        let (d, m) = overlay_curves(&ov, 2, true, true);
+        assert_eq!(d, vec![0.0, 0.5, 1.0]);
+        assert_eq!(m, vec![0.0, 1.0, 2.0]);
     }
 
     #[test]
@@ -1851,7 +2339,7 @@ mod tests {
 
     impl eframe::App for Shown {
         fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-            self.0.show_window(ui.ctx());
+            self.0.show_window(ui.ctx(), &[]);
         }
     }
 
@@ -1896,7 +2384,7 @@ mod tests {
             .build_eframe(|cc| Shown(PlotDataWindow::new(cc.wgpu_render_state.as_ref().unwrap())));
         let w = &mut h.state_mut().0;
         w.open();
-        w.loaded.set(vec![edge("a", 0.0), edge("b", 10.0)]);
+        w.loaded.set_files(vec![edge("a", 0.0), edge("b", 10.0)]);
         w.mark_dirty();
         h.run();
         let show = |h: &mut Harness<Shown>, view: &str| {
@@ -1915,7 +2403,7 @@ mod tests {
         assert_eq!(h.state().0.note3d, None);
 
         let w = &mut h.state_mut().0;
-        w.loaded.set(vec![edge("a", 0.0)]);
+        w.loaded.set_files(vec![edge("a", 0.0)]);
         w.mark_dirty();
         h.run();
         assert!(colourful(&h.render().unwrap().into_raw()) < 5_000);
@@ -1926,7 +2414,7 @@ mod tests {
         down.x.reverse();
         down.y.reverse();
         let w = &mut h.state_mut().0;
-        w.loaded.set(vec![edge("a", 0.0), down]);
+        w.loaded.set_files(vec![edge("a", 0.0), down]);
         w.mark_dirty();
         h.run();
         assert!(colourful(&h.render().unwrap().into_raw()) > 20_000);

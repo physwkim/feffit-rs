@@ -28,16 +28,28 @@
 //!
 //! - [`Feff8l`] — the FEFF8L subprocess pipeline described above; always
 //!   available, needs the external `feff8l_*` executables.
-//! - [`Feff10`] — the in-process FEFF10 pipeline from the `feff10` crate,
-//!   gated behind the **`feff10`** cargo feature, which is **on by default**.
-//!   It runs the FEFF10 Fortran compiled into the binary (one child process per
-//!   stage), so it needs no external executables; on Windows and in a macOS GUI
-//!   the host must call [`feff10_worker_init`] first in `main()`. Build with
-//!   `--no-default-features` to drop it and keep only [`Feff8l`].
+//! - [`Feff10`] — the FEFF10 pipeline from the `feff10` crate, gated behind
+//!   the **`feff10`** cargo feature, which is **on by default**. The FEFF10
+//!   Fortran is compiled into the host binary, so it needs no external
+//!   executables; each stage still runs in a fresh process (see
+//!   [`init_worker`]). Build with `--no-default-features` to drop it and keep
+//!   only [`Feff8l`].
 //!
 //! Pick one directly, or select at run time with [`Backend`] — whose
 //! [`Default`] is [`Backend::Feff10`] in the default build. Both return a
 //! [`RunOutput`] and write `feffNNNN.dat` into the working directory.
+//!
+//! # The FEFF10 stage worker
+//!
+//! FEFF's Fortran modules keep allocated state between stages, so [`Feff10`]
+//! gives every stage its own process: a `fork()` on Unix, and otherwise a
+//! re-execution of the host executable as a single-stage worker — always on
+//! Windows, and on macOS once AppKit is initialized (a forked GUI process
+//! aborts in the Objective-C runtime). The re-execution only works if the
+//! host recognises when it *is* the worker, which is what [`init_worker`]
+//! does: every executable that runs [`Feff10`] must call it as the first
+//! statement of `main()`. Without it the pipeline fails on those hosts with
+//! a configuration error before any stage runs.
 //!
 //! # Locating the executables
 //!
@@ -185,18 +197,22 @@ impl Feff8l {
 
         if dirs.is_empty() {
             // Nothing configured: hand a bare name to the OS and let it search
-            // PATH at spawn time.
+            // PATH at spawn time (Windows' PATH search appends `.exe` itself).
             return Ok(Command::new(module));
         }
+        // A configured directory holds the on-disk file, whose name carries the
+        // platform executable suffix: `feff8l_pot.exe` on Windows, `feff8l_pot`
+        // elsewhere (`EXE_SUFFIX` is empty on non-Windows).
+        let file_name = format!("{module}{}", std::env::consts::EXE_SUFFIX);
         for d in &dirs {
-            let p = d.join(module);
+            let p = d.join(&file_name);
             if p.is_file() {
                 return Ok(Command::new(p));
             }
         }
         Err(FeffError::ExeNotFound {
             module: module.to_string(),
-            searched: dirs.iter().map(|d| d.join(module)).collect(),
+            searched: dirs.iter().map(|d| d.join(&file_name)).collect(),
         })
     }
 
@@ -246,28 +262,32 @@ impl Feff8l {
     }
 }
 
-/// An in-process FEFF10 runner backed by the `feff10` crate.
+/// A FEFF10 runner backed by the `feff10` crate.
 ///
 /// Available only with the **`feff10`** cargo feature. Unlike [`Feff8l`],
 /// FEFF10 needs no external executables: the `feff10` crate compiles the FEFF10
-/// Fortran into this binary and runs each stage in a child process, writing the
-/// same `feffNNNN.dat` files into the working directory. On Windows and in a
-/// macOS GUI the child is the host program re-executed, which works only after
-/// [`feff10_worker_init`] ran first in its `main()`.
+/// Fortran into this binary and runs each stage in a fresh process (a fork, or
+/// a re-execution of this binary as a stage worker), writing the same
+/// `feffNNNN.dat` files into the working directory. The host executable must
+/// call [`init_worker`] first thing in `main()`; see the module docs.
 #[cfg(feature = "feff10")]
 #[derive(Debug, Clone, Default)]
 pub struct Feff10 {
     _priv: (),
 }
 
-/// Install the FEFF10 stage-worker hook. Call it first in `main()`, before any
-/// GUI setup, in a program that runs [`Feff10`] on Windows or from a macOS GUI;
-/// without it every run there fails with a configuration error.
+/// Install the FEFF10 stage-worker hook. Call it as the first statement of
+/// `main()` in every executable that runs [`Feff10`], before any GUI, logging
+/// or other application set-up.
 ///
-/// In a process started as a stage worker it runs that stage and exits;
-/// otherwise it returns at once.
-#[cfg(feature = "feff10")]
-pub fn feff10_worker_init() {
+/// When the current process was spawned by [`Feff10`] as a stage worker, this
+/// runs that single FEFF stage and exits — it never returns. Otherwise it
+/// records that the hook is installed and returns at once. Without the hook,
+/// [`Feff10`] fails with a configuration error wherever a fork is not an
+/// option (Windows; macOS with AppKit initialized). A no-op without the
+/// `feff10` feature.
+pub fn init_worker() {
+    #[cfg(feature = "feff10")]
     feff10::worker::init();
 }
 
@@ -291,6 +311,10 @@ impl Feff10 {
             action: format!("read {}", inp.display()),
             source: e,
         })?;
+        // FEFF10 writes feffNNNN.dat only when asked via the PRINT card —
+        // normalize the input so this runner's contract (the feffNNNN.dat
+        // interface) holds for any feff.inp.
+        let content = ensure_path_output(&content);
         feff10::run_str(&content, workdir).map_err(|e| FeffError::Backend {
             backend: "feff10",
             message: e.to_string(),
@@ -347,6 +371,46 @@ impl Backend {
     }
 }
 
+/// FEFF10 writes `feffNNNN.dat` only when the `PRINT` card's sixth (ff2chi)
+/// field is at least 3, unlike FEFF8L whose genfmt always writes them. The
+/// runner promises those files, so make the input keep that promise: raise
+/// every lower ff2chi field, or prepend the card when absent.
+#[cfg(feature = "feff10")]
+fn ensure_path_output(inp: &str) -> String {
+    let mut saw_print = false;
+    let mut changed = false;
+    let mut out = String::with_capacity(inp.len() + 24);
+    for line in inp.lines() {
+        let toks: Vec<&str> = line.split_whitespace().collect();
+        if toks
+            .first()
+            .is_some_and(|t| t.eq_ignore_ascii_case("PRINT"))
+        {
+            saw_print = true;
+            let ff2chi = toks.get(6).and_then(|t| t.parse::<i64>().ok());
+            if ff2chi.is_some_and(|v| v >= 3) {
+                out.push_str(line);
+            } else {
+                changed = true;
+                let mut fields: Vec<&str> = toks[1..].iter().copied().take(6).collect();
+                while fields.len() < 6 {
+                    fields.push("0");
+                }
+                fields[5] = "3";
+                out.push_str("PRINT ");
+                out.push_str(&fields.join(" "));
+            }
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    if !saw_print {
+        return format!("PRINT 1 0 0 0 0 3\n{inp}");
+    }
+    if changed { out } else { inp.to_string() }
+}
+
 /// Collect and sort the `feffNNNN.dat` files a pipeline left in `workdir`.
 fn collect_dat_files(workdir: &Path) -> Result<Vec<PathBuf>, FeffError> {
     let mut dat_files: Vec<PathBuf> = std::fs::read_dir(workdir)
@@ -382,6 +446,30 @@ fn is_feff_dat(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::is_feff_dat;
+
+    #[cfg(feature = "feff10")]
+    #[test]
+    fn ensure_path_output_rules() {
+        use super::ensure_path_output;
+        // Missing card: prepended.
+        assert_eq!(
+            ensure_path_output("TITLE t\nATOMS\nEND\n"),
+            "PRINT 1 0 0 0 0 3\nTITLE t\nATOMS\nEND\n"
+        );
+        // ff2chi below 3: raised in place, other fields kept.
+        assert_eq!(
+            ensure_path_output("TITLE t\nPRINT     1 0 0 0 0 0\nATOMS\n"),
+            "TITLE t\nPRINT 1 0 0 0 0 3\nATOMS\n"
+        );
+        // Short card: padded then raised.
+        assert_eq!(
+            ensure_path_output("print 2 1\nATOMS\n"),
+            "PRINT 2 1 0 0 0 3\nATOMS\n"
+        );
+        // Already requesting path files: untouched.
+        let ok = "TITLE t\nPRINT 1 0 0 0 0 3\nATOMS\n";
+        assert_eq!(ensure_path_output(ok), ok);
+    }
 
     #[test]
     fn feff_dat_name_matching() {

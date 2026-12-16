@@ -13,6 +13,13 @@ use crate::group_remap::GroupRemap;
 
 /// What the dialog is asking the app to do to the current group this frame.
 pub enum CleanAction {
+    /// Mark automatic glitch candidates (threshold in robust σ) on the graph
+    /// without removing anything.
+    AutoFind(f64),
+    /// Remove the automatic glitch candidates from the current group.
+    AutoDeglitch(f64),
+    /// Remove the automatic glitch candidates from every group checked for Run.
+    AutoDeglitchChecked(f64),
     /// Remove the single point nearest this energy (eV).
     DeglitchPoint(f64),
     /// Remove a range relative to the reference energies (eV); the second value
@@ -75,6 +82,8 @@ impl CleanUndo {
 pub struct EditXmuState {
     /// Whether the window is shown.
     pub open: bool,
+    /// Automatic spike-detection threshold, in robust σ of the rolling window.
+    auto_nsig: f64,
     deglitch_e: f64,
     range_side: RangeSide,
     range1: f64,
@@ -83,14 +92,15 @@ pub struct EditXmuState {
     trim_hi: f64,
     smooth_sigma: f64,
     smooth_form: SmoothForm,
-    /// True once the energy widgets have been seeded from a group's span.
-    seeded: bool,
+    /// The label of the group the energy widgets were seeded from, once seeded.
+    seeded: Option<String>,
 }
 
 impl Default for EditXmuState {
     fn default() -> Self {
         Self {
             open: false,
+            auto_nsig: 10.0,
             deglitch_e: 0.0,
             range_side: RangeSide::Above,
             range1: 0.0,
@@ -99,16 +109,20 @@ impl Default for EditXmuState {
             trim_hi: 0.0,
             smooth_sigma: 1.0,
             smooth_form: SmoothForm::Lorentzian,
-            seeded: false,
+            seeded: None,
         }
     }
 }
 
 impl EditXmuState {
-    /// Seed the energy-valued widgets from a group's `[lo, hi]` span the first
-    /// time the dialog opens against fresh data (no-op once seeded).
-    pub fn seed_span(&mut self, lo: f64, hi: f64) {
-        if self.seeded {
+    /// Seed the energy-valued widgets from `label`'s `[lo, hi]` span, unless
+    /// already seeded for that group. Called every frame the window is shown:
+    /// repeated calls for the same group keep the user's typed values, while a
+    /// group switch re-seeds — stale energies from another scan would
+    /// otherwise silently target the wrong points (the deglitch/trim actions
+    /// snap to the *nearest* point, so they never error out of range).
+    pub fn seed_span(&mut self, label: &str, lo: f64, hi: f64) {
+        if self.seeded.as_deref() == Some(label) {
             return;
         }
         let mid = 0.5 * (lo + hi);
@@ -117,23 +131,29 @@ impl EditXmuState {
         self.range2 = mid + (hi - mid) * 0.25;
         self.trim_lo = lo;
         self.trim_hi = hi;
-        self.seeded = true;
+        self.seeded = Some(label.to_owned());
     }
 
-    /// Allow the next open to re-seed (call after loading/switching data).
+    /// Allow the next seed to re-seed even for the same group (call after
+    /// loading/reloading data, whose span may have changed).
     pub fn reset_seed(&mut self) {
-        self.seeded = false;
+        self.seeded = None;
     }
 
     /// Render the window. Returns a [`CleanAction`] when an action button is
-    /// pressed. `npts` is the current group's point count and `can_undo`
-    /// enables the undo button.
+    /// pressed. `npts` is the current group's point count, `can_undo` enables
+    /// the undo button, `n_checked` (groups checked for Run) enables the
+    /// batch auto-deglitch, and `picked` — the energy of the data point last
+    /// clicked on the graph, when the graph is in an energy space — enables
+    /// "use clicked".
     pub fn show(
         &mut self,
         ctx: &egui::Context,
         has_group: bool,
         npts: usize,
         can_undo: bool,
+        n_checked: usize,
+        picked: Option<f64>,
     ) -> Option<CleanAction> {
         let mut action = None;
         let mut open = self.open;
@@ -151,14 +171,67 @@ impl EditXmuState {
                 ui.label(format!("{npts} points"));
                 ui.separator();
 
-                // --- Deglitch (point / range removal) ------------------------
+                // --- Deglitch: automatic spike detection ----------------------
                 ui.heading("Deglitch");
+                ui.horizontal(|ui| {
+                    ui.label("auto");
+                    ui.add(
+                        egui::DragValue::new(&mut self.auto_nsig)
+                            .speed(0.5)
+                            .range(2.0..=100.0)
+                            .suffix(" σ"),
+                    )
+                    .on_hover_text(
+                        "Spike threshold: points deviating from their rolling \
+                         median by more than this many robust σ are glitches",
+                    );
+                    if ui
+                        .button("Find")
+                        .on_hover_text("Mark the candidates on the graph without removing them")
+                        .clicked()
+                    {
+                        action = Some(CleanAction::AutoFind(self.auto_nsig));
+                    }
+                    if ui
+                        .button("Remove")
+                        .on_hover_text("Remove the candidates from this group")
+                        .clicked()
+                    {
+                        action = Some(CleanAction::AutoDeglitch(self.auto_nsig));
+                    }
+                });
+                if ui
+                    .add_enabled(
+                        n_checked > 1,
+                        egui::Button::new(format!("Remove in {n_checked} checked groups")),
+                    )
+                    .on_hover_text(
+                        "Auto-deglitch every group checked for Run — a whole scan \
+                         series in one pass (undo unavailable for a batch edit)",
+                    )
+                    .clicked()
+                {
+                    action = Some(CleanAction::AutoDeglitchChecked(self.auto_nsig));
+                }
+
+                ui.separator();
+                // --- Deglitch (manual point / range removal) ------------------
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::DragValue::new(&mut self.deglitch_e)
                             .speed(0.5)
                             .suffix(" eV"),
                     );
+                    if ui
+                        .add_enabled(picked.is_some(), egui::Button::new("use clicked"))
+                        .on_hover_text(
+                            "Fill in the energy of the data point last clicked on the graph",
+                        )
+                        .clicked()
+                        && let Some(e) = picked
+                    {
+                        self.deglitch_e = e;
+                    }
                     if ui.button("Remove point").clicked() {
                         action = Some(CleanAction::DeglitchPoint(self.deglitch_e));
                     }
