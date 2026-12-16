@@ -1049,8 +1049,10 @@ impl PlotDataWindow {
         let dimming = highlighted.is_some();
         let peaks_x: Vec<f64> = self.peaks.iter().map(|(_, px, _)| *px).collect();
 
-        // Draw onto the window's own plot.
+        // Draw onto the window's own plot. The rebuild draws curves and peak
+        // markers, so it clears both.
         self.plot.clear_curves();
+        self.plot.clear_markers();
         crate::plot::set_theme(&mut self.plot, !dark);
         self.plot.set_graph_x_label(xlabel.as_str());
         self.plot
