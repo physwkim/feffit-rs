@@ -8,9 +8,9 @@
 //! grid built from the data step, using a cubic spline (FITPACK `splrep(s=0)`)
 //! for interpolation with larch's endpoint extrapolation.
 
-use crate::xasproc::error::ReduceError;
+use crate::xasproc::error::{ReduceError, Region};
 use crate::xasproc::mathutils::{
-    convolve_full, convolve_valid, interp_cubic, remove_dups, solve_linear,
+    convolve_full, convolve_valid, interp_cubic, py_slice, remove_dups, solve_linear,
 };
 
 const TINY_ENERGY: f64 = 0.00050;
@@ -138,18 +138,23 @@ fn savitzky_golay(y: &[f64], window: usize, order: usize) -> Vec<f64> {
         })
         .collect();
 
-    // edge reflection: firstvals = y[0] - |y[1..=half] reversed - y[0]|
+    // Edge reflection with numpy's slices, which shorten on data shorter than
+    // the window; the caller's length check then refuses it, as larch's does.
     let n = y.len();
-    let mut padded = Vec::with_capacity(n + 2 * half);
-    for k in 0..half {
-        // reversed y[1..=half] -> y[half-k]
-        padded.push(y[0] - (y[half - k] - y[0]).abs());
-    }
+    let half = half as i64;
+    let (first, last) = (y[0], y[n - 1]);
+    let mut padded: Vec<f64> = y[py_slice(n, 1, half + 1)]
+        .iter()
+        .rev()
+        .map(|v| first - (v - first).abs())
+        .collect();
     padded.extend_from_slice(y);
-    for k in 0..half {
-        // reversed y[n-1-half .. n-1] -> y[n-2-k]
-        padded.push(y[n - 1] + (y[n - 2 - k] - y[n - 1]).abs());
-    }
+    padded.extend(
+        y[py_slice(n, -half - 1, -1)]
+            .iter()
+            .rev()
+            .map(|v| last + (v - last).abs()),
+    );
     convolve_valid(&m, &padded)
 }
 
@@ -184,20 +189,33 @@ impl Default for DeconvParams {
 }
 
 /// `larch.xafs.deconvolve.xas_deconvolve`: sharpen `norm(E)` by deconvolving a
-/// peak shape. Returns `deconv` on the input energy grid, or the reason
-/// [`interp_cubic`] refused the spectrum.
+/// peak shape. Returns `deconv` on the input energy grid. Fails, as larch does,
+/// on an empty spectrum or one [`interp_cubic`] refuses, including a grid
+/// shorter than the smoothing window.
 pub fn xas_deconvolve(
     energy: &[f64],
     norm: &[f64],
     p: &DeconvParams,
 ) -> Result<Vec<f64>, ReduceError> {
-    assert_eq!(energy.len(), norm.len(), "energy and norm length mismatch");
+    if energy.len() != norm.len() {
+        return Err(ReduceError::LengthMismatch {
+            x: energy.len(),
+            y: norm.len(),
+        });
+    }
     let esigma = p.esigma;
     let eshift = p.eshift + 0.5 * esigma;
 
     let en0 = remove_dups(energy, TINY_ENERGY);
-    let estep1 = (0.1 * en0[0]) as i64 as f64 * 2.0e-5;
-    let en: Vec<f64> = en0.iter().map(|&e| e - en0[0]).collect();
+    let Some(&first) = en0.first() else {
+        return Err(ReduceError::TooFewPoints {
+            region: Region::Spectrum,
+            need: 4,
+            got: 0,
+        });
+    };
+    let estep1 = (0.1 * first) as i64 as f64 * 2.0e-5;
+    let en: Vec<f64> = en0.iter().map(|&e| e - first).collect();
     let min_step = en
         .windows(2)
         .map(|w| w[1] - w[0])
@@ -265,7 +283,12 @@ impl Default for ConvParams {
 /// shape. Returns `conv` on the input energy grid, or the reason
 /// [`interp_cubic`] refused the spectrum.
 pub fn xas_convolve(energy: &[f64], norm: &[f64], p: &ConvParams) -> Result<Vec<f64>, ReduceError> {
-    assert_eq!(energy.len(), norm.len(), "energy and norm length mismatch");
+    if energy.len() != norm.len() {
+        return Err(ReduceError::LengthMismatch {
+            x: energy.len(),
+            y: norm.len(),
+        });
+    }
     let esigma = p.esigma;
     let eshift = p.eshift + 0.5 * esigma;
 

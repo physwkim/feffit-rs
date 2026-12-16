@@ -4,9 +4,9 @@
 use feffit::xafsft::{Window, ftwindow};
 use feffit::xasdata::{FtParams, XasGroup, XftrParams, reduce_group, xftf_group, xftr_group};
 use feffit::xasproc::{
-    AutobkParams, MbackNormParams, PreEdgeParams, RebinParams, ReduceError, Region, autobk,
-    autobk_delta_chi, diffkk, find_e0, find_energy_step, mback_norm, pca_fit, pca_train, pre_edge,
-    rebin_xafs,
+    AutobkParams, DeconvParams, MbackNormParams, PreEdgeParams, RebinParams, ReduceError, Region,
+    autobk, autobk_delta_chi, diffkk, find_e0, find_energy_step, mback_norm, pca_fit, pca_train,
+    pre_edge, rebin_xafs, xas_deconvolve,
 };
 use rayon::prelude::*;
 
@@ -272,4 +272,22 @@ fn rebin_takes_one_point_as_larch_does_and_refuses_none() {
     assert!(one.energy.is_empty() && one.mu.is_empty());
     let two = rebin_xafs(&[8900.0, 9000.0], &[0.0, 1.0], &p).expect("two points");
     assert_eq!(two.energy.len(), 159);
+}
+
+#[test]
+fn deconvolve_refuses_what_larch_refuses() {
+    let p = DeconvParams::default();
+    assert_eq!(
+        xas_deconvolve(&[], &[], &p).err(),
+        Some(too_few(Region::Spectrum, 4, 0))
+    );
+    // 0.0005 eV steps give a grid shorter than the smoothing window; numpy's
+    // padding then returns the wrong length and larch's interp refuses it.
+    let (e, mu) = edge(8, 0.0005);
+    assert!(matches!(
+        xas_deconvolve(&e, &mu, &p),
+        Err(ReduceError::LengthMismatch { .. })
+    ));
+    let (e, mu) = edge(60, 1.0);
+    assert_eq!(xas_deconvolve(&e, &mu, &p).map(|d| d.len()), Ok(60));
 }
