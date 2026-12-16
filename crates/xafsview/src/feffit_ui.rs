@@ -1227,6 +1227,7 @@ impl FeffitUi {
             .collect();
         self.paths.clear();
         self.selected_path = 0;
+        self.param_undo = None;
         self.clear_outcome();
         Ok(unresolved)
     }
@@ -2843,6 +2844,31 @@ mod tests {
             ui.params.iter().any(|r| r.name == "added_after"),
             "undo keeps later rows"
         );
+    }
+
+    #[test]
+    fn load_inp_leaves_nothing_to_undo() {
+        let (k, chi) = cu_kchi();
+        let mut ui = feffit_ui_with_paths();
+        ui.run(&k, &chi).expect("fit");
+        let adopted: Vec<String> = ui
+            .result()
+            .expect("fit result")
+            .best
+            .iter()
+            .map(|b| b.name.clone())
+            .collect();
+        assert!(ui.adopt_fit_as_guess() > 0);
+        let inp: String = adopted
+            .iter()
+            .map(|n| format!("guess {n} = 0.75\n"))
+            .collect();
+        ui.apply_inp(&parse_feffit_inp(&inp)).expect("a feffit.inp");
+        assert!(
+            !ui.undo_guess(),
+            "the imported values have no guess to undo"
+        );
+        assert!(ui.params.iter().all(|r| r.value == 0.75));
     }
 
     #[test]
