@@ -114,6 +114,18 @@ pub(crate) struct PreedgeCore {
     pub(crate) pre2: f64,
 }
 
+/// The rows [`pre_edge`] reduces, as [`PreEdge::rows`] gives them: those with a
+/// finite energy and `y`, in energy order (ties kept in row order). Returns them
+/// with their energies, repeats nudged apart as larch's `remove_dups` does.
+pub fn energy_rows(energy: &[f64], y: &[f64]) -> (Vec<usize>, Vec<f64>) {
+    let mut rows: Vec<usize> = (0..energy.len().min(y.len()))
+        .filter(|&i| energy[i].is_finite() && y[i].is_finite())
+        .collect();
+    rows.sort_by(|&i, &j| energy[i].total_cmp(&energy[j]));
+    let e: Vec<f64> = rows.iter().map(|&i| energy[i]).collect();
+    (rows, remove_dups(&e, TINY_ENERGY))
+}
+
 /// `larch.xafs.pre_edge.preedge`: the pure-numeric pre/post-edge fit.
 pub(crate) fn preedge_core(
     energy_in: &[f64],
@@ -285,17 +297,8 @@ pub fn pre_edge(
     mu_in: &[f64],
     p: &PreEdgeParams,
 ) -> Result<PreEdge, ReduceError> {
-    let mut rows: Vec<usize> = (0..energy_in.len().min(mu_in.len()))
-        .filter(|&i| energy_in[i].is_finite() && mu_in[i].is_finite())
-        .collect();
-    rows.sort_by(|&i, &j| {
-        energy_in[i]
-            .partial_cmp(&energy_in[j])
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    let energy: Vec<f64> = rows.iter().map(|&i| energy_in[i]).collect();
+    let (rows, energy) = energy_rows(energy_in, mu_in);
     let mu: Vec<f64> = rows.iter().map(|&i| mu_in[i]).collect();
-    let energy = remove_dups(&energy, TINY_ENERGY);
 
     let core = preedge_core(&energy, &mu, p)?;
     let ie0 = core.ie0;

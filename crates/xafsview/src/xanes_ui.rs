@@ -118,7 +118,7 @@ impl XanesWindow {
     }
 
     /// The selected group's (energy, array) as normalized or flattened μ(E).
-    fn target_xy<'a>(&self, groups: &'a [XasGroup]) -> Option<(&'a [f64], &'a [f64])> {
+    fn target_xy(&self, groups: &[XasGroup]) -> Option<(Vec<f64>, Vec<f64>)> {
         self.target
             .and_then(|i| groups.get(i))
             .and_then(|g| array_xy(g, self.use_flat))
@@ -277,9 +277,9 @@ impl XanesWindow {
             return;
         };
         let found = if want_max {
-            peak(e, y, self.rlo, self.rhi)
+            peak(&e, &y, self.rlo, self.rhi)
         } else {
-            valley(e, y, self.rlo, self.rhi)
+            valley(&e, &y, self.rlo, self.rhi)
         };
         if let Some((px, py)) = found {
             let label = if want_max { "peak" } else { "valley" };
@@ -292,7 +292,7 @@ impl XanesWindow {
             return;
         };
         // half the edge step: on normalized/flattened μ the step is 1.0.
-        if let Some(px) = x_at_y(e, y, 0.5) {
+        if let Some(px) = x_at_y(&e, &y, 0.5) {
             self.push_readout("half-step".to_owned(), px, Some(0.5));
         }
     }
@@ -301,7 +301,7 @@ impl XanesWindow {
         let Some((e, y)) = self.target_xy(groups) else {
             return;
         };
-        let Some((px, py)) = peak(e, y, self.rlo, self.rhi) else {
+        let Some((px, py)) = peak(&e, &y, self.rlo, self.rhi) else {
             return;
         };
         // Rising-edge crossing of half the peak height: scan from the region low
@@ -319,7 +319,7 @@ impl XanesWindow {
         let Some((e, y)) = self.target_xy(groups) else {
             return;
         };
-        if let Some(px) = x_at_y(e, y, self.yval) {
+        if let Some(px) = x_at_y(&e, &y, self.yval) {
             self.push_readout(format!("x@{:.3}", self.yval), px, Some(self.yval));
         }
     }
@@ -346,13 +346,13 @@ impl XanesWindow {
         self.plot.set_graph_x_label("Energy (eV)");
         self.plot
             .set_graph_y_label(if self.use_flat { "flat" } else { "norm" }, YAxis::Left);
-        self.plot.add_curve_with_legend(e, y, BLUE, "μ(E)");
+        self.plot.add_curve_with_legend(&e, &y, BLUE, "μ(E)");
 
         if self.arc_on {
-            let (baseline, peaks) = self.arc_overlay(e, y);
+            let (baseline, peaks) = self.arc_overlay(&e, &y);
             self.plot
-                .add_curve_with_legend(e, &baseline, ORANGE, "baseline");
-            self.plot.add_curve_with_legend(e, &peaks, GREEN, "peaks");
+                .add_curve_with_legend(&e, &baseline, ORANGE, "baseline");
+            self.plot.add_curve_with_legend(&e, &peaks, GREEN, "peaks");
             // centroid over the region.
             let i_lo = e.iter().position(|&x| x >= self.rlo).unwrap_or(0);
             let i_hi = e

@@ -14,6 +14,7 @@ use egui::Color32;
 use feffit::xasdata::{
     PcaModel, XasGroup, groups2matrix, interp_cubic, lincombo_fit, pca_fit, pca_train,
 };
+use feffit::xasproc::energy_rows;
 use rsplot::YAxis;
 
 use crate::group_remap::GroupRemap;
@@ -22,15 +23,17 @@ use crate::plot::{BLUE, CYAN, GREEN, ORANGE, PURPLE, RED};
 /// Tab10-order palette (brightened, shared) cycled across the fit components.
 const PALETTE: [Color32; 6] = [BLUE, ORANGE, GREEN, RED, PURPLE, CYAN];
 
-/// The spectrum (energy, array) for a group as normalized or flattened μ(E), or
-/// `None` if it hasn't been normalized.
-pub(crate) fn array_xy(g: &XasGroup, use_flat: bool) -> Option<(&[f64], &[f64])> {
+/// The spectrum (energy, array) for a group as normalized or flattened μ(E), on
+/// the points normalization used ([`energy_rows`]), or `None` if it hasn't been
+/// normalized or no point is finite.
+pub(crate) fn array_xy(g: &XasGroup, use_flat: bool) -> Option<(Vec<f64>, Vec<f64>)> {
     let arr = if use_flat {
         g.flat.as_ref()
     } else {
         g.norm.as_ref()
-    };
-    arr.map(|a| (g.energy.as_slice(), a.as_slice()))
+    }?;
+    let (rows, energy) = energy_rows(&g.energy, arr);
+    (!rows.is_empty()).then(|| (energy, rows.iter().map(|&i| arr[i]).collect()))
 }
 
 /// A group selector backed by a per-group `Vec<bool>`, kept the length of the
@@ -239,18 +242,18 @@ impl LcfWindow {
     fn run(&mut self, groups: &[XasGroup]) {
         self.error = None;
         let Some(ti) = self.target else { return };
-        let Some((te, ta)) = groups.get(ti).and_then(|g| array_xy(g, self.use_flat)) else {
+        let Some(target) = groups.get(ti).and_then(|g| array_xy(g, self.use_flat)) else {
             self.error = Some("target not normalized".to_owned());
             return;
         };
         let comp_idx = self.selected_components(groups);
         let mut labels = Vec::new();
-        let mut curves: Vec<(&[f64], &[f64])> = vec![(te, ta)];
+        let mut spectra = vec![target];
         for &ci in &comp_idx {
             let g = &groups[ci];
             match array_xy(g, self.use_flat) {
                 Some(xy) => {
-                    curves.push(xy);
+                    spectra.push(xy);
                     labels.push(g.label.clone());
                 }
                 None => {
@@ -259,6 +262,7 @@ impl LcfWindow {
                 }
             }
         }
+        let curves: Vec<(&[f64], &[f64])> = spectra.iter().map(|(e, a)| (&e[..], &a[..])).collect();
         let (grid, rows) = match groups2matrix(&curves, self.emin, self.emax) {
             Ok(m) => m,
             Err(e) => {
@@ -314,13 +318,13 @@ impl LcfWindow {
             .and_then(|i| groups.get(i))
             .and_then(|g| array_xy(g, self.use_flat))
         {
-            self.plot.add_curve_with_legend(e, a, BLUE, "target");
+            self.plot.add_curve_with_legend(&e, &a, BLUE, "target");
         }
         for (n, ci) in self.selected_components(groups).into_iter().enumerate() {
             if let Some((e, a)) = groups.get(ci).and_then(|g| array_xy(g, self.use_flat)) {
                 let c = PALETTE[(n + 1) % PALETTE.len()];
                 self.plot
-                    .add_curve_with_legend(e, a, c, groups[ci].label.clone());
+                    .add_curve_with_legend(&e, &a, c, groups[ci].label.clone());
             }
         }
     }
@@ -522,12 +526,14 @@ impl PcaWindow {
     fn train(&mut self, groups: &[XasGroup]) {
         self.error = None;
         self.reco = None;
-        let mut curves: Vec<(&[f64], &[f64])> = Vec::new();
-        for (i, on) in self.training.iter().enumerate() {
-            if *on && let Some(xy) = groups.get(i).and_then(|g| array_xy(g, self.use_flat)) {
-                curves.push(xy);
-            }
-        }
+        let spectra: Vec<(Vec<f64>, Vec<f64>)> = self
+            .training
+            .iter()
+            .enumerate()
+            .filter(|&(_, on)| *on)
+            .filter_map(|(i, _)| groups.get(i).and_then(|g| array_xy(g, self.use_flat)))
+            .collect();
+        let curves: Vec<(&[f64], &[f64])> = spectra.iter().map(|(e, a)| (&e[..], &a[..])).collect();
         let (grid, rows) = match groups2matrix(&curves, self.emin, self.emax) {
             Ok(m) => m,
             Err(e) => {
@@ -557,7 +563,7 @@ impl PcaWindow {
         };
         // larch `pca_fit`: slice the unknown to the model's fit range on its own
         // native grid, then cubic-interpolate onto the model's grid.
-        let on_grid = match groups2matrix(&[(e, a)], self.emin, self.emax)
+        let on_grid = match groups2matrix(&[(&e, &a)], self.emin, self.emax)
             .and_then(|(xdat, rows)| interp_cubic(&xdat, &rows[0], &t.grid))
         {
             Ok(y) => y,
@@ -601,7 +607,7 @@ impl PcaWindow {
                 if let Some((e, a)) = groups.get(i).and_then(|g| array_xy(g, self.use_flat)) {
                     let c = PALETTE[n % PALETTE.len()];
                     self.plot
-                        .add_curve_with_legend(e, a, c, groups[i].label.clone());
+                        .add_curve_with_legend(&e, &a, c, groups[i].label.clone());
                 }
             }
             return;
@@ -653,5 +659,34 @@ impl PcaWindow {
                 ui.end_row();
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::array_xy;
+    use feffit::xasdata::{XasGroup, normalize};
+    use feffit::xasproc::{PreEdgeParams, pre_edge};
+
+    #[test]
+    fn array_xy_gives_the_points_normalize_used() {
+        let energy: Vec<f64> = (0..300).rev().map(|i| 8900.0 + i as f64).collect();
+        let mut mu: Vec<f64> = energy
+            .iter()
+            .map(|&e| {
+                if e < 9000.0 {
+                    0.1
+                } else {
+                    1.0 + 1e-4 * (e - 9000.0)
+                }
+            })
+            .collect();
+        mu[40] = f64::NAN;
+        let mut g = XasGroup::from_mu("down", energy.clone(), mu.clone());
+        normalize(&mut g, &PreEdgeParams::default()).expect("normalize");
+        let want = pre_edge(&energy, &mu, &PreEdgeParams::default()).expect("pre_edge");
+        let (e, norm) = array_xy(&g, false).expect("normalized");
+        assert_eq!(e, want.energy);
+        assert_eq!(norm, want.norm);
     }
 }
