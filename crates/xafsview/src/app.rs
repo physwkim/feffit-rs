@@ -1105,9 +1105,20 @@ impl XafsViewApp {
         }
     }
 
-    /// Redraw the shared plot for the active group according to the selected
-    /// [`GraphType`]. Curves that need a stage not yet computed are skipped.
+    /// Redraw the shared plot for the tab showing it; a tab that does not show it
+    /// redraws it when it becomes active.
     fn replot_graph(&mut self) {
+        match self.tab {
+            Tab::Autobk => self.replot_autobk(),
+            Tab::Feffit => self.replot_feffit(),
+            _ => {}
+        }
+    }
+
+    /// Redraw the Autobk tab's graph for the active group according to the
+    /// selected [`GraphType`]. Curves that need a stage not yet computed are
+    /// skipped.
+    fn replot_autobk(&mut self) {
         // The Autobk tab's own graph: the current group's base curves, plus the
         // other loaded groups overlaid after Multiple_data (the current group is
         // already drawn in full by `replot_graph_base`). Plot Data is a separate
@@ -1207,7 +1218,7 @@ impl XafsViewApp {
     }
 
     /// Draw the Autobk tab's own base curves for the selected graph type into the
-    /// (already-cleared) shared plot. Called only by [`replot_graph`](Self::replot_graph), which then
+    /// (already-cleared) shared plot. Called only by [`replot_autobk`](Self::replot_autobk), which then
     /// appends the Plot Data overlay.
     fn replot_graph_base(&mut self) {
         use crate::plot::{BLUE, ORANGE};
@@ -2852,11 +2863,7 @@ impl eframe::App for XafsViewApp {
         // On a tab switch, repopulate the shared plot for the newly active tab
         // so it shows that tab's curves rather than the previous tab's.
         if self.tab != self.last_tab {
-            match self.tab {
-                Tab::Autobk => self.replot_graph(),
-                Tab::Feffit => self.replot_feffit(),
-                _ => {}
-            }
+            self.replot_graph();
             self.last_tab = self.tab;
         }
 
