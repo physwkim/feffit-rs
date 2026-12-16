@@ -316,3 +316,16 @@ fn mback_norm_fits_the_energies_as_given() {
     let mb = mback_norm(&e, &mu, &f2, &p).expect("mback_norm");
     assert_eq!(mb.edge_step_poly, pe.edge_step);
 }
+
+#[test]
+fn mback_norm_refuses_a_nan_residual_as_lmfit_does() {
+    // Repeats 0.0005 eV apart leave pre_edge an empty pre-edge range, whose
+    // NaN line makes every residual NaN.
+    let (_, mu) = edge(20, 0.0005);
+    let e: Vec<f64> = (0..20).map(|i| 8900.0 + (i / 2) as f64 * 0.0005).collect();
+    let f2: Vec<f64> = e.iter().map(|&x| 1.0e4 / x).collect();
+    assert_eq!(
+        mback_norm(&e, &mu, &f2, &MbackNormParams::defaults()).err(),
+        Some(ReduceError::NonFinite)
+    );
+}

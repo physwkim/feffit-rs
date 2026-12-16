@@ -22,7 +22,7 @@
 //! and none bounded, which reduces exactly to `scipy.optimize.leastsq` — the
 //! `lm` crate reproduces that bit-for-bit.
 
-use crate::lm::{LmConfig, lmdif};
+use crate::lm::{LmConfig, LmResult, lmdif};
 
 use crate::xasproc::e0::resolve_e0;
 use crate::xasproc::error::ReduceError;
@@ -45,6 +45,34 @@ fn mback_lmcfg() -> LmConfig {
         maxfev: 200_000,
         epsfcn: 1.0e-5,
         factor: 100.0,
+    }
+}
+
+/// lmfit's `leastsq` with [`mback_lmcfg`] under its default
+/// `nan_policy='raise'`: the fit fails once a residual sums to a non-finite
+/// value.
+fn lmfit_leastsq(
+    mut resid: impl FnMut(&[f64]) -> Vec<f64>,
+    x0: &[f64],
+) -> Result<LmResult, ReduceError> {
+    let finite = |r: &[f64]| r.iter().sum::<f64>().is_finite();
+    if !finite(&resid(x0)) {
+        return Err(ReduceError::NonFinite);
+    }
+    let mut ok = true;
+    let result = lmdif(
+        |v: &[f64]| {
+            let r = resid(v);
+            ok &= finite(&r);
+            r
+        },
+        x0,
+        &mback_lmcfg(),
+    );
+    if ok {
+        Ok(result)
+    } else {
+        Err(ReduceError::NonFinite)
     }
 }
 
@@ -126,8 +154,9 @@ pub struct Mback {
 /// `xraydb.f2_chantler(z, energy)`); `f1` is the optional `f'(E)`, echoed back
 /// untouched. `energy`/`mu`/`f2` must share the same length.
 ///
-/// Fails on non-finite `energy`/`mu`, which larch cannot align either, and on
-/// the [`pre_edge`] failures.
+/// Fails on non-finite `energy`/`mu`, which larch cannot align either, on the
+/// [`pre_edge`] failures, and, as lmfit does, on a fit residual that turns
+/// non-finite.
 pub fn mback(
     energy_in: &[f64],
     mu_in: &[f64],
@@ -230,7 +259,7 @@ pub fn mback(
 
     let mut v0 = vec![0.0f64; order + 2];
     v0[0] = 1.0; // s
-    let result = lmdif(resid, &v0, &mback_lmcfg());
+    let result = lmfit_leastsq(resid, &v0)?;
     let s = result.x[0];
     let coefs: Vec<f64> = result.x[1..].to_vec();
 
@@ -443,7 +472,7 @@ pub fn mback_norm(
             .collect()
     };
     let v0 = vec![0.0, -f2[0], f2[n - 1]];
-    let result = lmdif(resid, &v0, &mback_lmcfg());
+    let result = lmfit_leastsq(resid, &v0)?;
     let (slope, offset, scale) = (result.x[0], result.x[1], result.x[2]);
 
     let model: Vec<f64> = (0..n)
