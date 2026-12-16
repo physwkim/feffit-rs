@@ -59,6 +59,9 @@ pub struct ImportState {
     header_skip: Option<usize>,
     /// Why the last header-count change was refused, shown under the field.
     skip_error: Option<String>,
+    /// The header count shown while its field is dragged or typed; the file
+    /// is re-read with it once, when the edit ends.
+    skip_edit: Option<usize>,
     /// The mapping and header count Calc XMU last built a group from.
     built: Option<(MuSpec, Option<usize>)>,
 }
@@ -94,6 +97,7 @@ impl ImportState {
             number_outputs: false,
             header_skip: None,
             skip_error: None,
+            skip_edit: None,
             built: None,
             file,
         }
@@ -182,14 +186,16 @@ impl ImportState {
         let mut new_skip = None;
         ui.horizontal(|ui| {
             ui.label("Header lines:");
-            let mut n = self.header_skip.unwrap_or(auto);
+            let mut n = self.skip_edit.or(self.header_skip).unwrap_or(auto);
             let max = self.file.header.len() + self.file.nrows();
-            if ui
+            let r = ui
                 .add(egui::DragValue::new(&mut n).range(0..=max))
-                .on_hover_text("Lines to treat as header (skip) before the data")
-                .changed()
-            {
-                new_skip = Some(Some(n));
+                .on_hover_text("Lines to treat as header (skip) before the data");
+            if r.changed() {
+                self.skip_edit = Some(n);
+            }
+            if r.drag_stopped() || r.lost_focus() {
+                new_skip = self.skip_edit.take().map(Some);
             }
             match self.header_skip {
                 Some(_) => {
