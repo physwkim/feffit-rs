@@ -851,7 +851,7 @@ fn feffit_sigma2_debye_propagation_consistent() {
 
 /// One Cu path fitted to its own χ(k) at `s02 = 0.9`, `σ² = 0.004`, with
 /// `σ² = sigma2` over the variable `x` guessed at `x0`.
-fn fit_sigma2_of_x(sigma2: &str, x0: f64) -> Result<FeffitResult, feffit::FitError> {
+fn fit_of_x(e0: &str, sigma2: &str, x0: f64) -> Result<FeffitResult, feffit::FitError> {
     let k: Vec<f64> = (0..300).map(|i| 0.05 * i as f64).collect();
     let transform = || {
         Transform::new(
@@ -894,6 +894,7 @@ fn fit_sigma2_of_x(sigma2: &str, x0: f64) -> Result<FeffitResult, feffit::FitErr
         dataset: DataSet::new(k, chi, vec![path()], transform()),
         specs: vec![PathSpec {
             s02: Spec::Expr("amp".into()),
+            e0: Spec::Expr(e0.into()),
             sigma2: Spec::Expr(sigma2.into()),
             ..PathSpec::defaults(degen)
         }],
@@ -904,19 +905,24 @@ fn fit_sigma2_of_x(sigma2: &str, x0: f64) -> Result<FeffitResult, feffit::FitErr
 
 /// larch (lmfit `nan_policy='raise'`) stops with a ValueError when `sqrt(x)`
 /// is NaN at the guess `x = -1e-3`, and also from `x = 1e-3`, where the fit
-/// steps `x` below zero; `σ² = x` from the same guess fits to 0.004.
+/// steps `x` below zero; `σ² = x` from the same guess fits to 0.004. A NaN E0
+/// reaches the feff.dat interpolation first, where numpy and FITPACK give NaN.
 #[test]
 fn feffit_stops_on_a_nan_model_as_larch_does() {
-    let ok = fit_sigma2_of_x("x", 1e-3).expect("a finite model fits");
+    let ok = fit_of_x("0", "x", 1e-3).expect("a finite model fits");
     let x = ok.best.iter().find(|b| b.name == "x").unwrap().value;
     assert!((x - 0.004).abs() < 1e-9, "x = {x}");
     for x0 in [-1e-3, 1e-3] {
         assert!(
             matches!(
-                fit_sigma2_of_x("sqrt(x)", x0),
+                fit_of_x("0", "sqrt(x)", x0),
                 Err(feffit::FitError::NonFinite)
             ),
             "sqrt(x) from x = {x0}"
         );
     }
+    assert!(matches!(
+        fit_of_x("sqrt(x)", "0.004", -1e-3),
+        Err(feffit::FitError::NonFinite)
+    ));
 }

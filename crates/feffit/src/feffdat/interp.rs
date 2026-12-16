@@ -21,12 +21,12 @@ pub enum Interp {
 }
 
 /// Exact reproduction of `numpy.interp(xq, xp, fp)`:
-/// linear interpolation, clamped to `fp[0]` / `fp[last]` outside `[xp[0], xp[last]]`.
-/// `xp` must be sorted ascending (the feff.dat k grid is).
+/// linear interpolation, clamped to `fp[0]` / `fp[last]` outside `[xp[0], xp[last]]`,
+/// and NaN at a NaN `xq`. `xp` must be sorted ascending (the feff.dat k grid is).
 pub fn interp_linear(xq: f64, xp: &[f64], fp: &[f64]) -> f64 {
     let n = xp.len();
     debug_assert_eq!(n, fp.len());
-    if n == 0 {
+    if n == 0 || xq.is_nan() {
         return f64::NAN;
     }
     if xq <= xp[0] {
@@ -36,10 +36,10 @@ pub fn interp_linear(xq: f64, xp: &[f64], fp: &[f64]) -> f64 {
         return fp[n - 1];
     }
     // first index with xp[i] >= xq
-    let i = match xp.binary_search_by(|v| v.partial_cmp(&xq).unwrap()) {
-        Ok(i) => return fp[i],
-        Err(i) => i,
-    };
+    let i = xp.partition_point(|&v| v < xq);
+    if xp[i] == xq {
+        return fp[i];
+    }
     let (x0, x1) = (xp[i - 1], xp[i]);
     let (y0, y1) = (fp[i - 1], fp[i]);
     y0 + (y1 - y0) * (xq - x0) / (x1 - x0)
@@ -97,15 +97,16 @@ impl CubicSpline {
         }
     }
 
-    /// Evaluate the spline at `t` (extrapolating beyond the data range).
+    /// Evaluate the spline at `t` (extrapolating beyond the data range); NaN
+    /// at a NaN `t`, as FITPACK's `splev` gives.
     pub fn eval(&self, t: f64) -> f64 {
         let nseg = self.a.len();
         // locate segment: largest i with x[i] <= t, clamped to [0, nseg-1]
-        let i = match self.x.binary_search_by(|v| v.partial_cmp(&t).unwrap()) {
-            Ok(i) => i.min(nseg - 1),
-            Err(0) => 0,
-            Err(pos) => (pos - 1).min(nseg - 1),
-        };
+        let i = self
+            .x
+            .partition_point(|&v| v <= t)
+            .saturating_sub(1)
+            .min(nseg - 1);
         let dx = t - self.x[i];
         ((self.d[i] * dx + self.c[i]) * dx + self.b[i]) * dx + self.a[i]
     }
@@ -205,5 +206,21 @@ fn thomas(sub: &[f64], diag: &[f64], sup: &[f64], rhs: &[f64], out: &mut [f64]) 
     out[n - 1] = dp[n - 1];
     for i in (0..n - 1).rev() {
         out[i] = dp[i] - cp[i] * out[i + 1];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_nan_abscissa_gives_nan_as_numpy_and_fitpack_do() {
+        let x: Vec<f64> = (0..8).map(|i| i as f64 * 0.5).collect();
+        let y: Vec<f64> = x.iter().map(|v| v.sin()).collect();
+        assert!(interp_linear(f64::NAN, &x, &y).is_nan());
+        assert_eq!(interp_linear(1.0, &x, &y), y[2]);
+        let spline = CubicSpline::new(&x, &y);
+        assert!(spline.eval(f64::NAN).is_nan());
+        assert!((spline.eval(1.0) - y[2]).abs() < 1e-12);
     }
 }
