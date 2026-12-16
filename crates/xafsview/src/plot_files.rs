@@ -298,6 +298,27 @@ pub fn load_trace(path: &Path, item: GraphItem, kweight: i32) -> Result<LoadedTr
     })
 }
 
+/// The runs of lines between blank lines (blank after trimming, so a CRLF file
+/// or a line of spaces separates too), each with `\n` line ends.
+fn blank_line_blocks(text: &str) -> Vec<String> {
+    let mut blocks = Vec::new();
+    let mut block = String::new();
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            if !block.is_empty() {
+                blocks.push(std::mem::take(&mut block));
+            }
+        } else {
+            block.push_str(line);
+            block.push('\n');
+        }
+    }
+    if !block.is_empty() {
+        blocks.push(block);
+    }
+    blocks
+}
+
 /// Read a `*.result` composite — the multi-curve file written by Plot Data's
 /// "Save in single file" — into one [`LoadedTrace`] per saved curve. The file's
 /// `# x-axis:` / `# y-axis:` header lines restore the axis labels (shared by
@@ -322,12 +343,9 @@ pub fn load_result(path: &Path) -> Result<Vec<LoadedTrace>, String> {
     };
 
     let mut out: Vec<LoadedTrace> = Vec::new();
-    // Blocks are separated by a blank line; the first block also carries the
-    // file header comments (ignored by the column reader).
-    for block in text.split("\n\n") {
-        if block.trim().is_empty() {
-            continue;
-        }
+    // The first block also carries the file header comments (ignored by the
+    // column reader).
+    for block in blank_line_blocks(&text) {
         let label = block
             .lines()
             .find_map(|l| l.trim_start().strip_prefix("# curve"))
@@ -336,7 +354,7 @@ pub fn load_result(path: &Path) -> Result<Vec<LoadedTrace>, String> {
             .unwrap_or_else(|| format!("{name} [{}]", out.len() + 1));
 
         // A header-only block (no numeric rows) is skipped, not an error.
-        let Ok(cf) = ColumnFile::from_text(block) else {
+        let Ok(cf) = ColumnFile::from_text(&block) else {
             continue;
         };
         let (Some(x), Some(y)) = (cf.column(0), cf.column(1)) else {
@@ -392,6 +410,21 @@ mod tests {
 
     fn tmp(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("xafsview_pf_{}_{name}", std::process::id()))
+    }
+
+    #[test]
+    fn a_crlf_result_with_a_spaced_blank_line_keeps_its_curves_apart() {
+        let p = tmp("crlf.result");
+        let text = "# x-axis: k\r\n# y-axis: chi\r\n# curve 1: a\r\n0 1\r\n1 2\r\n  \r\n\
+                    # curve 2: b\r\n0 3\r\n1 4\r\n";
+        std::fs::write(&p, text).expect("write result");
+        let loaded = load_result(&p).expect("load result");
+        std::fs::remove_file(&p).ok();
+        let curves: Vec<(&str, &[f64])> = loaded
+            .iter()
+            .map(|t| (t.label.as_str(), t.y.as_slice()))
+            .collect();
+        assert_eq!(curves, [("a", &[1.0, 2.0][..]), ("b", &[3.0, 4.0][..])]);
     }
 
     #[test]
