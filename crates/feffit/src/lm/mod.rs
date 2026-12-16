@@ -19,4 +19,4 @@
 
 mod lmdif;
 
-pub use lmdif::{LmConfig, LmResult, enorm, lmdif};
+pub use lmdif::{LmConfig, LmResult, enorm, lmdif, lmfit_leastsq, try_lmdif};

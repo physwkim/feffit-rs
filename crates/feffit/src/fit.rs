@@ -17,7 +17,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::feffdat::{FeffDatFile, PathParams, gnxas, sigma2_debye, sigma2_eins};
-use crate::lm::{LmConfig, lmdif};
+use crate::lm::{LmConfig, lmfit_leastsq};
 use crate::params::{Expr, ExprError, FuncCtx, ParamError, Parameters, parse};
 
 use crate::dataset::DataSet;
@@ -137,6 +137,8 @@ pub enum FitError {
     /// A parameter has the name of a path-local symbol, which every
     /// expression in the fit reads as the path's own value.
     PathSymbolName(String),
+    /// The residual turned NaN or infinite, which stops lmfit's fit too.
+    NonFinite,
 }
 
 impl std::fmt::Display for FitError {
@@ -147,6 +149,9 @@ impl std::fmt::Display for FitError {
             FitError::Shape(s) => write!(f, "{s}"),
             FitError::PathSymbolName(n) => {
                 write!(f, "parameter '{n}' has the name of a path value; rename it")
+            }
+            FitError::NonFinite => {
+                f.write_str("the model turned NaN or infinite at some parameter values")
             }
         }
     }
@@ -490,7 +495,9 @@ fn eval_with(
 /// return, `params` and each path hold their best-fit values. A per-path
 /// definition (see the module docs) keeps its expression in `params` and is not
 /// in [`FeffitResult::derived`]. The lmfit/larch
-/// tolerances are used (`ftol = xtol = gtol = 1e-6`, `epsfcn = 1e-10`).
+/// tolerances are used (`ftol = xtol = gtol = 1e-6`, `epsfcn = 1e-10`), and as
+/// in lmfit the fit stops with [`FitError::NonFinite`] once the residual turns
+/// NaN or infinite.
 pub fn feffit(
     params: &mut Parameters,
     datasets: &mut [FitDataSet],
@@ -544,8 +551,6 @@ fn fit_with(
     let var_names = params.var_names();
     let nvarys = var_names.len();
 
-    // validate constraints/expressions once at the start point (so the inner
-    // residual loop can treat resolution as infallible)
     params.update_constraints()?;
     // The minimiser optimises in internal (unbounded) coordinates; for an
     // unbounded variable this equals its value, for a bounded one it is the
@@ -565,23 +570,22 @@ fn fit_with(
     };
 
     // run the fit; the closure mutably borrows params + datasets only for the
-    // duration of lmdif, which returns owned data.
+    // duration of the fit, which returns owned data.
     let result = {
         let params = &mut *params;
         let datasets = &mut *datasets;
         let compiled = &compiled;
         let bkg_names = &bkg_names;
-        let fcn = |vars: &[f64]| -> Vec<f64> {
+        let fcn = |vars: &[f64]| -> Result<Vec<f64>, FitError> {
             params.set_var_internal(vars);
-            apply_params(params, datasets, compiled, defs, bkg_names)
-                .expect("constraint/expression resolution failed mid-fit");
+            apply_params(params, datasets, compiled, defs, bkg_names)?;
             let mut out = Vec::new();
             for fds in datasets.iter_mut() {
                 out.extend(fds.dataset.residual(false));
             }
-            out
+            Ok(out)
         };
-        lmdif(fcn, &x0, &cfg)
+        lmfit_leastsq(fcn, &x0, &cfg, || FitError::NonFinite)?
     };
 
     // pin params + paths at the best-fit point (result.x is internal; map back)

@@ -66,7 +66,7 @@ pub fn enorm(x: &[f64]) -> f64 {
 
 /// MINPACK `fdjac2`: forward-difference Jacobian. `fjac[j]` (column `j`) receives
 /// `(fcn(x + h e_j) - fvec) / h`. Returns the number of `fcn` calls made (`n`).
-fn fdjac2<F>(
+fn fdjac2<F, E>(
     fcn: &mut F,
     m: usize,
     n: usize,
@@ -74,9 +74,9 @@ fn fdjac2<F>(
     fvec: &[f64],
     fjac: &mut [Vec<f64>],
     epsfcn: f64,
-) -> i32
+) -> Result<i32, E>
 where
-    F: FnMut(&[f64]) -> Vec<f64>,
+    F: FnMut(&[f64]) -> Result<Vec<f64>, E>,
 {
     let eps = epsfcn.max(EPSMCH).sqrt();
     for j in 0..n {
@@ -88,11 +88,12 @@ where
         x[j] = temp + h;
         let wa = fcn(x);
         x[j] = temp;
+        let wa = wa?;
         for i in 0..m {
             fjac[j][i] = (wa[i] - fvec[i]) / h;
         }
     }
-    n as i32
+    Ok(n as i32)
 }
 
 /// MINPACK `qrfac` with column pivoting (`pivot = true`). Reduces `a` (m×n,
@@ -503,6 +504,18 @@ pub fn lmdif<F>(mut fcn: F, x0: &[f64], cfg: &LmConfig) -> LmResult
 where
     F: FnMut(&[f64]) -> Vec<f64>,
 {
+    match try_lmdif(|x| Ok::<_, std::convert::Infallible>(fcn(x)), x0, cfg) {
+        Ok(result) => result,
+        Err(never) => match never {},
+    }
+}
+
+/// [`lmdif`] with a residual that can fail: the first `Err` from `fcn` ends
+/// the fit and is returned, as a MINPACK `fcn` that sets `iflag < 0` does.
+pub fn try_lmdif<F, E>(mut fcn: F, x0: &[f64], cfg: &LmConfig) -> Result<LmResult, E>
+where
+    F: FnMut(&[f64]) -> Result<Vec<f64>, E>,
+{
     const P1: f64 = 0.1;
     const P5: f64 = 0.5;
     const P25: f64 = 0.25;
@@ -517,7 +530,7 @@ where
         200 * (n as i32 + 1)
     };
 
-    let mut fvec = fcn(&x);
+    let mut fvec = fcn(&x)?;
     let m = fvec.len();
     let mut nfev = 1;
 
@@ -553,7 +566,7 @@ where
 
         loop {
             // Jacobian
-            nfev += fdjac2(&mut fcn, m, n, &mut x, &fvec, &mut fjac, cfg.epsfcn);
+            nfev += fdjac2(&mut fcn, m, n, &mut x, &fvec, &mut fjac, cfg.epsfcn)?;
 
             // QR factorization (rdiag -> wa1, acnorm -> wa2, wa -> wa3)
             qrfac(m, n, &mut fjac, &mut ipvt, &mut wa1, &mut wa2, &mut wa3);
@@ -639,7 +652,7 @@ where
                 }
 
                 // evaluate at x + p
-                let fwa = fcn(&wa2[0..n]);
+                let fwa = fcn(&wa2[0..n])?;
                 wa4.copy_from_slice(&fwa);
                 nfev += 1;
                 let fnorm1 = enorm(&wa4);
@@ -740,7 +753,7 @@ where
     }
 
     fnorm = enorm(&fvec);
-    LmResult {
+    Ok(LmResult {
         x,
         fvec,
         fnorm,
@@ -748,5 +761,89 @@ where
         info,
         ipvt,
         fjac,
+    })
+}
+
+/// lmfit's `leastsq` under its default `nan_policy='raise'`: the fit stops with
+/// `nonfinite()` at the first residual whose sum is not finite, seed included.
+pub fn lmfit_leastsq<F, E>(
+    mut resid: F,
+    x0: &[f64],
+    cfg: &LmConfig,
+    nonfinite: impl Fn() -> E,
+) -> Result<LmResult, E>
+where
+    F: FnMut(&[f64]) -> Result<Vec<f64>, E>,
+{
+    try_lmdif(
+        |x| {
+            let r = resid(x)?;
+            if r.iter().sum::<f64>().is_finite() {
+                Ok(r)
+            } else {
+                Err(nonfinite())
+            }
+        },
+        x0,
+        cfg,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(p: &[f64]) -> Vec<f64> {
+        [0.0, 1.0, 2.0, 3.0]
+            .iter()
+            .zip([1.0, 3.2, 4.9, 7.1])
+            .map(|(t, y)| p[0] + p[1] * t - y)
+            .collect()
+    }
+
+    #[test]
+    fn an_error_from_the_residual_ends_the_fit_at_that_call() {
+        let mut calls = 0;
+        let got = try_lmdif(
+            |p: &[f64]| {
+                calls += 1;
+                if calls == 3 { Err(calls) } else { Ok(line(p)) }
+            },
+            &[0.0, 0.0],
+            &LmConfig::default(),
+        );
+        assert_eq!(got.unwrap_err(), 3);
+        assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn a_finite_fit_is_unchanged_by_the_nan_rule() {
+        let plain = lmdif(line, &[0.0, 0.0], &LmConfig::default());
+        let raised = lmfit_leastsq(|p| Ok(line(p)), &[0.0, 0.0], &LmConfig::default(), || ())
+            .expect("finite");
+        assert_eq!(
+            (raised.x, raised.nfev, raised.info),
+            (plain.x, plain.nfev, plain.info)
+        );
+    }
+
+    /// `sqrt(p) + 1` is NaN at a negative seed, and from `p = 4` the first
+    /// Gauss-Newton trial lands at `p = -8`.
+    #[test]
+    fn the_nan_rule_stops_at_the_first_non_finite_residual() {
+        for (seed, first_nan) in [(-1.0, 1), (4.0, 3)] {
+            let calls = std::cell::Cell::new(0);
+            let got = lmfit_leastsq(
+                |p: &[f64]| {
+                    calls.set(calls.get() + 1);
+                    Ok(vec![p[0].sqrt() + 1.0])
+                },
+                &[seed],
+                &LmConfig::default(),
+                || calls.get(),
+            );
+            assert_eq!(got.unwrap_err(), first_nan, "seed {seed}");
+            assert_eq!(calls.get(), first_nan, "seed {seed}");
+        }
     }
 }

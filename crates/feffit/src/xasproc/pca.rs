@@ -21,7 +21,7 @@
 //!   * `pca_fit(rescale=true)` fits a `scale` parameter bounded `min=0`; lmfit's
 //!     MINUIT lower-bound transform is reproduced exactly (see `from_internal`).
 
-use crate::lm::{LmConfig, lmdif};
+use crate::lm::{LmConfig, lmfit_leastsq};
 use nalgebra::{DMatrix, DVector, SymmetricEigen};
 
 use crate::xasproc::error::{ReduceError, Region};
@@ -269,7 +269,7 @@ pub fn pca_fit(
             factor: 100.0,
         };
         let seed = [to_internal(1.0)];
-        let result = lmdif(resid, &seed, &cfg);
+        let result = lmfit_leastsq(|p| Ok(resid(p)), &seed, &cfg, || ReduceError::NonFinite)?;
         from_internal(result.x[0])
     } else {
         1.0

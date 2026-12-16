@@ -848,3 +848,75 @@ fn feffit_sigma2_debye_propagation_consistent() {
         "debye σ² stderr propagation"
     );
 }
+
+/// One Cu path fitted to its own χ(k) at `s02 = 0.9`, `σ² = 0.004`, with
+/// `σ² = sigma2` over the variable `x` guessed at `x0`.
+fn fit_sigma2_of_x(sigma2: &str, x0: f64) -> Result<FeffitResult, feffit::FitError> {
+    let k: Vec<f64> = (0..300).map(|i| 0.05 * i as f64).collect();
+    let transform = || {
+        Transform::new(
+            3.0,
+            13.0,
+            vec![2],
+            1.0,
+            None,
+            Window::Hanning,
+            2048,
+            0.05,
+            1.4,
+            3.0,
+            0.0,
+            None,
+            Window::Hanning,
+            0.0,
+            FitSpace::R,
+        )
+    };
+    let path = || FeffPath::from_path(data_dir().join("feff0001.dat")).unwrap();
+    let truth = path();
+    let degen = truth.feffdat.degen;
+    let mut model = [FitDataSet {
+        dataset: DataSet::new(k.clone(), vec![0.0; k.len()], vec![truth], transform()),
+        specs: vec![PathSpec {
+            s02: Spec::Const(0.9),
+            sigma2: Spec::Const(0.004),
+            ..PathSpec::defaults(degen)
+        }],
+        epsilon_k: Some(1.0),
+    }];
+    feffit::feffit_eval(&mut Parameters::new(), &mut model).unwrap();
+    let chi = model[0].dataset.model_chi_sum();
+
+    let mut params = Parameters::new();
+    params.add_var("amp", 1.0);
+    params.add_var("x", x0);
+    let mut fit = [FitDataSet {
+        dataset: DataSet::new(k, chi, vec![path()], transform()),
+        specs: vec![PathSpec {
+            s02: Spec::Expr("amp".into()),
+            sigma2: Spec::Expr(sigma2.into()),
+            ..PathSpec::defaults(degen)
+        }],
+        epsilon_k: None,
+    }];
+    feffit(&mut params, &mut fit)
+}
+
+/// larch (lmfit `nan_policy='raise'`) stops with a ValueError when `sqrt(x)`
+/// is NaN at the guess `x = -1e-3`, and also from `x = 1e-3`, where the fit
+/// steps `x` below zero; `σ² = x` from the same guess fits to 0.004.
+#[test]
+fn feffit_stops_on_a_nan_model_as_larch_does() {
+    let ok = fit_sigma2_of_x("x", 1e-3).expect("a finite model fits");
+    let x = ok.best.iter().find(|b| b.name == "x").unwrap().value;
+    assert!((x - 0.004).abs() < 1e-9, "x = {x}");
+    for x0 in [-1e-3, 1e-3] {
+        assert!(
+            matches!(
+                fit_sigma2_of_x("sqrt(x)", x0),
+                Err(feffit::FitError::NonFinite)
+            ),
+            "sqrt(x) from x = {x0}"
+        );
+    }
+}

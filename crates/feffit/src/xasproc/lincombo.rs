@@ -19,7 +19,7 @@
 //! additionally need lmfit's MINUIT-style bounded-parameter transform and an
 //! energy-shift cubic re-interpolation; those are intentionally omitted.
 
-use crate::lm::{LmConfig, lmdif};
+use crate::lm::{LmConfig, lmfit_leastsq};
 use nalgebra::{DMatrix, DVector};
 
 use crate::xasproc::error::{ReduceError, Region};
@@ -210,7 +210,12 @@ pub fn lincombo_fit(
     };
 
     let seed: Vec<f64> = ls_vals[..nvary].to_vec();
-    let result = lmdif(resid, &seed, &lmfit_default_cfg());
+    let result = lmfit_leastsq(
+        |v| Ok(resid(v)),
+        &seed,
+        &lmfit_default_cfg(),
+        || ReduceError::NonFinite,
+    )?;
 
     let weights = full_weights(&result.x);
     let yfit = model(&weights);
