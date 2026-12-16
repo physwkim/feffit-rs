@@ -1483,14 +1483,7 @@ impl XafsViewApp {
         if self.feffit.show_range
             && let Some(w) = crate::plot::take_window_drag(&mut self.plot)
         {
-            // A left-edge drag past the right (or vice versa) inverts the pair;
-            // re-order so min < max and keep the lower bound off negative k/R.
-            let (lo, hi) = if w.min <= w.max {
-                (w.min, w.max)
-            } else {
-                (w.max, w.min)
-            };
-            self.feffit.set_range_window(lo.max(0.0), hi);
+            self.feffit.set_range_window(w.min, w.max);
         }
 
         match feffit_action {
@@ -2549,26 +2542,9 @@ impl XafsViewApp {
         egui::CentralPanel::default().show(ui, |ui| {
             crate::plot::show(&mut self.plot, ui);
         });
-        if let Some(w) = crate::plot::take_window_drag(&mut self.plot) {
-            // A left-edge drag past the right (or vice versa) inverts the pair;
-            // re-order so min < max, and keep the lower bound off negative k/R.
-            let (lo, hi) = if w.min <= w.max {
-                (w.min, w.max)
-            } else {
-                (w.max, w.min)
-            };
-            let lo = lo.max(0.0);
-            match self.reduction.graph {
-                GraphType::KChi => {
-                    self.reduction.kmin = lo;
-                    self.reduction.kmax = hi;
-                }
-                GraphType::ChiR => {
-                    self.reduction.rmin = lo;
-                    self.reduction.rmax = hi;
-                }
-                _ => {}
-            }
+        if let Some(w) = crate::plot::take_window_drag(&mut self.plot)
+            && self.reduction.set_range_window(w.min, w.max)
+        {
             change.refit = true;
         }
 

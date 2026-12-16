@@ -398,6 +398,20 @@ pub fn set_window(plot: &mut Plot, window: AxisWindow) {
     }
 }
 
+/// The `(min, max)` window a band drag from edge `a` to edge `b` sets: its
+/// edges in order, the lower held to `lo_range` and the upper to `hi_range` (the
+/// ranges of the fields the band mirrors), or `None` when that leaves no width.
+pub fn dragged_window(
+    a: f64,
+    b: f64,
+    lo_range: std::ops::RangeInclusive<f64>,
+    hi_range: std::ops::RangeInclusive<f64>,
+) -> Option<(f64, f64)> {
+    let lo = a.min(b).clamp(*lo_range.start(), *lo_range.end());
+    let hi = a.max(b).clamp(*hi_range.start(), *hi_range.end());
+    (lo < hi).then_some((lo, hi))
+}
+
 /// Take the FT-window drag committed during the last [`show`], if any: the new
 /// `[min, max]` bounds the user dragged the band to. Returns `Some` exactly once
 /// per drag — on the frame the edge-drag ends (button released) — so the caller

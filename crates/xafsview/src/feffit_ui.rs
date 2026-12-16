@@ -83,6 +83,13 @@ const LOC_SIG: usize = 1;
 const LOC_THIRD: usize = 2;
 const LOC_FOURTH: usize = 3;
 
+/// The ranges of the FT-window fields, which a band drag on the graph is held
+/// to as well.
+const KMIN_RANGE: std::ops::RangeInclusive<f64> = 0.0..=8.0;
+const KMAX_RANGE: std::ops::RangeInclusive<f64> = 6.0..=20.0;
+const RMIN_RANGE: std::ops::RangeInclusive<f64> = 0.0..=4.0;
+const RMAX_RANGE: std::ops::RangeInclusive<f64> = 1.0..=8.0;
+
 /// One per-path fit parameter: a refined (`Vary` = "guess") or held
 /// (`Fixed` = "set") value, an `Expr` override (an expression over other
 /// variables, used by `.inp` import), and an enable flag. When disabled the path
@@ -944,19 +951,21 @@ impl FeffitUi {
         }
     }
 
-    /// Write a band drag back onto the current graph's FT window, mirroring the
-    /// numeric kmin/kmax/rmin/rmax fields. `lo`/`hi` must be pre-ordered and the
-    /// lower bound clamped ≥ 0 by the caller.
-    pub fn set_range_window(&mut self, lo: f64, hi: f64) {
-        match self.space {
-            PlotSpace::R => {
-                self.ft.rmin = lo;
-                self.ft.rmax = hi;
+    /// Write a band drag back onto the current graph's FT window, held to the
+    /// ranges of the kmin/kmax/rmin/rmax fields (see
+    /// [`crate::plot::dragged_window`]). Returns whether the window changed.
+    pub fn set_range_window(&mut self, a: f64, b: f64) -> bool {
+        let (lo, hi, lo_range, hi_range) = match self.space {
+            PlotSpace::R => (&mut self.ft.rmin, &mut self.ft.rmax, RMIN_RANGE, RMAX_RANGE),
+            _ => (&mut self.ft.kmin, &mut self.ft.kmax, KMIN_RANGE, KMAX_RANGE),
+        };
+        match crate::plot::dragged_window(a, b, lo_range, hi_range) {
+            Some((l, h)) => {
+                *lo = l;
+                *hi = h;
+                true
             }
-            _ => {
-                self.ft.kmin = lo;
-                self.ft.kmax = hi;
-            }
+            None => false,
         }
     }
 
@@ -1527,26 +1536,26 @@ impl FeffitUi {
                     ui.add(
                         egui::DragValue::new(&mut self.ft.kmin)
                             .speed(0.1)
-                            .range(0.0..=8.0),
+                            .range(KMIN_RANGE),
                     );
                     ui.label("rmin");
                     ui.add(
                         egui::DragValue::new(&mut self.ft.rmin)
                             .speed(0.05)
-                            .range(0.0..=4.0),
+                            .range(RMIN_RANGE),
                     );
                     ui.end_row();
                     ui.label("kmax");
                     ui.add(
                         egui::DragValue::new(&mut self.ft.kmax)
                             .speed(0.1)
-                            .range(6.0..=20.0),
+                            .range(KMAX_RANGE),
                     );
                     ui.label("rmax");
                     ui.add(
                         egui::DragValue::new(&mut self.ft.rmax)
                             .speed(0.05)
-                            .range(1.0..=8.0),
+                            .range(RMAX_RANGE),
                     );
                     ui.end_row();
                     ui.label("dk");
@@ -2917,6 +2926,10 @@ mod tests {
         }
         // Writing the k-window must leave the earlier R-window untouched.
         assert_eq!((ui.ft.rmin, ui.ft.rmax), (1.1, 3.3));
+        // A drag past a field's range stops at it, as typing does.
+        assert!(ui.set_range_window(1.0, 30.0));
+        assert_eq!((ui.ft.kmin, ui.ft.kmax), (1.0, *KMAX_RANGE.end()));
+        assert!(!ui.set_range_window(7.0, 7.0), "a window without width");
     }
 
     #[test]

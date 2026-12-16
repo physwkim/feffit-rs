@@ -183,6 +183,12 @@ pub struct ReductionUi {
     output_for: Option<usize>,
 }
 
+/// The ranges of the k- and R-window fields, which a band drag on the graph
+/// is held to as well.
+const KMIN_RANGE: std::ops::RangeInclusive<f64> = 0.0..=6.0;
+const KMAX_RANGE: std::ops::RangeInclusive<f64> = 5.0..=20.0;
+const R_RANGE: std::ops::RangeInclusive<f64> = 0.0..=8.0;
+
 impl Default for ReductionUi {
     fn default() -> Self {
         Self {
@@ -220,6 +226,25 @@ impl Default for ReductionUi {
 }
 
 impl ReductionUi {
+    /// Apply a band drag on the k (kmin/kmax) or R (rmin/rmax) graph, held to the
+    /// ranges of those fields (see [`crate::plot::dragged_window`]). Returns
+    /// whether the window changed.
+    pub fn set_range_window(&mut self, a: f64, b: f64) -> bool {
+        let (lo, hi, lo_range, hi_range) = match self.graph {
+            GraphType::KChi => (&mut self.kmin, &mut self.kmax, KMIN_RANGE, KMAX_RANGE),
+            GraphType::ChiR => (&mut self.rmin, &mut self.rmax, R_RANGE, R_RANGE),
+            _ => return false,
+        };
+        match crate::plot::dragged_window(a, b, lo_range, hi_range) {
+            Some((l, h)) => {
+                *lo = l;
+                *hi = h;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// The χ-file stem for group `idx`: the "Output file" text when it belongs
     /// to that group and is not empty, else `label`.
     pub fn output_stem(&self, idx: usize, label: &str) -> String {
@@ -392,7 +417,7 @@ impl ReductionUi {
                         let r = ui.add(
                             egui::DragValue::new(&mut self.kmin)
                                 .speed(0.1)
-                                .range(0.0..=6.0),
+                                .range(KMIN_RANGE),
                         );
                         change.refit |= r.drag_stopped() || r.lost_focus();
                         ui.end_row();
@@ -400,7 +425,7 @@ impl ReductionUi {
                         let r = ui.add(
                             egui::DragValue::new(&mut self.kmax)
                                 .speed(0.1)
-                                .range(5.0..=20.0),
+                                .range(KMAX_RANGE),
                         );
                         change.refit |= r.drag_stopped() || r.lost_focus();
                         ui.end_row();
@@ -466,8 +491,8 @@ impl ReductionUi {
                         // Reverse-FT R-window (the back-transform peak selection
                         // for the *Q.CHI graph; also the band draggable on *R.CHI).
                         for (label, value, speed, range) in [
-                            ("rmin", &mut self.rmin, 0.05, 0.0..=8.0),
-                            ("rmax", &mut self.rmax, 0.05, 0.0..=8.0),
+                            ("rmin", &mut self.rmin, 0.05, R_RANGE),
+                            ("rmax", &mut self.rmax, 0.05, R_RANGE),
                             ("dr", &mut self.dr, 0.05, 0.0..=2.0),
                         ] {
                             ui.label(label);
@@ -515,6 +540,22 @@ fn window_name(w: Window) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_band_drag_keeps_the_window_inside_its_fields_ranges() {
+        let mut r = ReductionUi {
+            graph: GraphType::KChi,
+            ..ReductionUi::default()
+        };
+        let kmin = r.kmin;
+        assert!(r.set_range_window(kmin, 3.5));
+        assert_eq!((r.kmin, r.kmax), (kmin, *KMAX_RANGE.start()));
+        assert!(!r.set_range_window(5.5, 5.5), "a window without width");
+        assert_eq!((r.kmin, r.kmax), (kmin, *KMAX_RANGE.start()));
+        r.graph = GraphType::ChiR;
+        assert!(r.set_range_window(9.0, 1.0));
+        assert_eq!((r.rmin, r.rmax), (1.0, *R_RANGE.end()));
+    }
 
     #[test]
     fn output_file_names_only_the_group_it_belongs_to() {
