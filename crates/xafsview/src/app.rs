@@ -3,7 +3,7 @@
 //! Phase 0 wires the skeleton and makes the **Folders** tab functional.
 
 use eframe::egui;
-use feffit::xasdata::{ColumnFile, Folders, Session, XasGroup};
+use feffit::xasdata::{ColumnFile, Folders, ReduceError, Session, XasGroup};
 
 use crate::analysis_ui::{LcfWindow, PcaWindow};
 use crate::atoms_ui::{AtomsAction, AtomsTab, FeffAction, FeffTab, PlotSitesWindow};
@@ -561,7 +561,8 @@ impl XafsViewApp {
     /// and refresh the plots. This is the live-preview path used when an Autobk
     /// parameter changes: it does NOT write χ files to disk — that stays the
     /// explicit "Autobk Start" action. Returns `(E₀, k-point count)`, or `None`
-    /// when there is no μ(E) to reduce.
+    /// when there is no μ(E) to reduce or the reduction failed. The status line
+    /// reports either outcome, so a failure's message never outlives it.
     fn recompute_reduction(&mut self) -> Option<(f64, usize)> {
         let pre = self.reduction.pre_params();
         let bk = self.reduction.autobk_params();
@@ -574,12 +575,18 @@ impl XafsViewApp {
             }
             // The reduction also records the pre-edge range and rbkg it used onto
             // the group (for the output provenance header).
-            feffit::xasdata::reduce_group(g, &pre, &bk, &ft, &xr, 1.0);
-            (g.e0.unwrap_or(0.0), g.k.as_ref().map_or(0, |k| k.len()))
+            match feffit::xasdata::reduce_group(g, &pre, &bk, &ft, &xr, 1.0) {
+                Ok(()) => Ok((g.e0.unwrap_or(0.0), g.k.as_ref().map_or(0, |k| k.len()))),
+                Err(e) => Err(format!("AUTOBK failed for {}: {e}", g.label)),
+            }
         };
         self.plot_data.mark_dirty();
         self.replot_graph();
-        Some(info)
+        self.status = match &info {
+            Ok((e0, npts)) => format!("AUTOBK preview: E₀ = {e0:.2} eV, {npts} k-points"),
+            Err(msg) => msg.clone(),
+        };
+        info.ok()
     }
 
     /// Run AUTOBK on every group in the run set ([`Session::run_targets`]: the
@@ -601,6 +608,7 @@ impl XafsViewApp {
         // Reduce each checked group; skip any without μ(E) (e.g. a directly-loaded
         // χ(k) group). Record the current group's (E₀, k-count) for the status.
         let mut reduced = 0usize;
+        let mut failed = Vec::new();
         let mut current_info: Option<(f64, usize)> = None;
         for &idx in &targets {
             let Some(g) = self.session.groups.get_mut(idx) else {
@@ -609,14 +617,24 @@ impl XafsViewApp {
             if g.mu.is_empty() {
                 continue;
             }
-            feffit::xasdata::reduce_group(g, &pre, &bk, &ft, &xr, 1.0);
+            if let Err(e) = feffit::xasdata::reduce_group(g, &pre, &bk, &ft, &xr, 1.0) {
+                failed.push((idx, e));
+                continue;
+            }
             reduced += 1;
             if Some(idx) == current {
                 current_info = Some((g.e0.unwrap_or(0.0), g.k.as_ref().map_or(0, |k| k.len())));
             }
         }
+        let failed_note = failed_note(&self.session.groups, &failed);
         if reduced == 0 {
-            self.status = "No μ(E) in the selected group(s) — Calc XMU first.".to_owned();
+            self.status = if failed.is_empty() {
+                "No μ(E) in the selected group(s) — Calc XMU first.".to_owned()
+            } else {
+                format!("AUTOBK reduced nothing{failed_note}")
+            };
+            self.plot_data.mark_dirty();
+            self.replot_graph();
             return;
         }
         // Persist χ(k)/χ(R) (+ background) per group. Original single-Autobk
@@ -668,7 +686,9 @@ impl XafsViewApp {
             (true, Some((e0, npts)), None) => {
                 format!("AUTOBK done: E₀ = {e0:.2} eV, {npts} k-points{fail}")
             }
-            _ => format!("AUTOBK: reduced {reduced} group(s); saved {saved} χ pair(s){fail}"),
+            _ => format!(
+                "AUTOBK: reduced {reduced} group(s); saved {saved} χ pair(s){fail}{failed_note}"
+            ),
         };
         // Show the whole batch at once when several were reduced.
         if targets.len() > 1 {
@@ -834,7 +854,9 @@ impl XafsViewApp {
         let bk = self.reduction.autobk_params();
         let ft = self.reduction.ft_params();
         let xr = self.reduction.xftr_params();
-        let n = feffit::xasdata::reduce_all(&mut self.session.groups, &pre, &bk, &ft, &xr, 1.0);
+        let outcomes =
+            feffit::xasdata::reduce_all(&mut self.session.groups, &pre, &bk, &ft, &xr, 1.0);
+        let (n, failed) = split_outcomes(outcomes, 0);
         // Per-group χ outputs, the original Multiple-autobk behaviour: each group
         // writes its own <label>k.chi / <label>r.chi (its label, not the shared
         // "Output file", so batch outputs stay distinct).
@@ -857,8 +879,10 @@ impl XafsViewApp {
         } else {
             String::new()
         };
-        self.status =
-            format!("Multiple AUTOBK: reduced {n} group(s); saved {saved} χ pair(s){fail}.");
+        let failed_note = failed_note(&self.session.groups, &failed);
+        self.status = format!(
+            "Multiple AUTOBK: reduced {n} group(s); saved {saved} χ pair(s){fail}{failed_note}."
+        );
         // Show the whole batch at once, not just the current group.
         self.show_all_groups = true;
         self.plot_data.mark_dirty();
@@ -944,15 +968,24 @@ impl XafsViewApp {
         // new groups only, so background/EXAFS graphs show them immediately (not
         // just μ(E)). The .xmu were already written above; χ(k)/χ(R) files are not
         // — that stays the explicit "Multiple AUTOBK" action.
-        let reduced = if built > 0 {
+        let (reduced, failed) = if built > 0 {
             let pre = self.reduction.pre_params();
             let bk = self.reduction.autobk_params();
             let ft = self.reduction.ft_params();
             let xr = self.reduction.xftr_params();
-            feffit::xasdata::reduce_all(&mut self.session.groups[start..], &pre, &bk, &ft, &xr, 1.0)
+            let outcomes = feffit::xasdata::reduce_all(
+                &mut self.session.groups[start..],
+                &pre,
+                &bk,
+                &ft,
+                &xr,
+                1.0,
+            );
+            split_outcomes(outcomes, start)
         } else {
-            0
+            (0, Vec::new())
         };
+        let failed_note = failed_note(&self.session.groups, &failed);
         if built > 0 {
             self.reduction.graph = GraphType::MuBkg;
             self.clean_undo.clear();
@@ -965,7 +998,7 @@ impl XafsViewApp {
         self.status = format!(
             "Batch μ(E): built {built}, wrote {written} .xmu \
              ({write_failed} not written), build errors {build_errors}, \
-             unreadable {read_errors}, AUTOBK reduced {reduced}."
+             unreadable {read_errors}, AUTOBK reduced {reduced}{failed_note}."
         );
     }
 
@@ -3165,6 +3198,33 @@ fn write_file(path: &std::path::Path, content: impl AsRef<[u8]>) -> std::io::Res
         std::fs::create_dir_all(parent)?;
     }
     std::fs::write(path, content)
+}
+
+/// Count a batch's reduced groups and collect its failures, shifting each
+/// group index by `start` (the batch's first index in the session).
+fn split_outcomes(
+    outcomes: Vec<(usize, Result<(), ReduceError>)>,
+    start: usize,
+) -> (usize, Vec<(usize, ReduceError)>) {
+    let mut reduced = 0;
+    let mut failed = Vec::new();
+    for (i, outcome) in outcomes {
+        match outcome {
+            Ok(()) => reduced += 1,
+            Err(e) => failed.push((start + i, e)),
+        }
+    }
+    (reduced, failed)
+}
+
+/// The status-line tail naming a batch's failed reductions: their count and the
+/// first one's group and reason, or nothing when none failed.
+fn failed_note(groups: &[XasGroup], failed: &[(usize, ReduceError)]) -> String {
+    let Some((i, e)) = failed.first() else {
+        return String::new();
+    };
+    let label = groups.get(*i).map_or("?", |g| g.label.as_str());
+    format!("; {} failed (first: {label}: {e})", failed.len())
 }
 
 /// The file-name portion of a path as an owned string (for status messages).

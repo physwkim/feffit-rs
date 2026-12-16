@@ -88,7 +88,7 @@ fn find_energy_step_matches_larch() {
 fn find_e0_matches_larch() {
     let (energy, mu) = load_xmu();
     let r = load_ref();
-    let got = find_e0(&energy, &mu);
+    let got = find_e0(&energy, &mu).expect("find_e0");
     let want = r.scalars["find_e0"];
     // E0 lands on a grid energy value; require an exact bit match.
     assert_eq!(got, want, "e0 {got} vs {want}");

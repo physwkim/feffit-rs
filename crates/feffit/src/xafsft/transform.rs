@@ -79,7 +79,7 @@ fn interp(xq: f64, xp: &[f64], fp: &[f64]) -> f64 {
     if xq >= xp[n - 1] {
         return fp[n - 1];
     }
-    let i = match xp.binary_search_by(|v| v.partial_cmp(&xq).unwrap()) {
+    let i = match xp.binary_search_by(|v| v.total_cmp(&xq)) {
         Ok(i) => return fp[i],
         Err(i) => i,
     };
@@ -143,7 +143,7 @@ pub fn xftf(
     nfft: usize,
     kstep: Option<f64>,
 ) -> XftfOut {
-    let kstep = kstep.unwrap_or(k[1] - k[0]);
+    let kstep = kstep.unwrap_or_else(|| k[1] - k[0]);
     let (cchi, win) = xftf_prep(k, chi, kmin, kmax, kweight, dk, dk2, window, nfft, kstep);
     let weighted: Vec<Complex64> = cchi
         .iter()

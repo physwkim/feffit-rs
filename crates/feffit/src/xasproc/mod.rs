@@ -11,6 +11,7 @@ pub mod clean;
 pub mod deconvolve;
 pub mod diffkk;
 pub mod e0;
+pub mod error;
 pub mod lincombo;
 pub mod mathutils;
 pub mod mback;
@@ -27,6 +28,7 @@ pub use clean::{
 pub use deconvolve::{ConvParams, DeconvForm, DeconvParams, xas_convolve, xas_deconvolve};
 pub use diffkk::{DiffKK, diffkk};
 pub use e0::{find_e0, find_energy_step};
+pub use error::{ReduceError, Region};
 pub use lincombo::{Lincombo, LincomboParams, groups2matrix, lincombo_fit};
 pub use mback::{Edge, Mback, MbackNorm, MbackNormParams, MbackParams, mback, mback_norm};
 pub use pca::{PcaFit, PcaModel, pca_fit, pca_train};

@@ -17,6 +17,7 @@
 
 use std::f64::consts::PI;
 
+use crate::xasproc::error::{ReduceError, Region};
 use crate::xasproc::mathutils::remove_dups;
 use crate::xasproc::mback::{MbackParams, mback};
 
@@ -119,25 +120,33 @@ pub struct DiffKK {
 /// `f1`/`f2` are the tabulated `f'(E)`/`f''(E)` on the deduplicated `energy`
 /// grid (`xraydb.f1_chantler`/`f2_chantler(z, energy)`). `mb` are the MBACK
 /// parameters (larch's diffKK uses the defaults: `order=3`, `fit_erfc=False`).
+/// Fails where [`mback`] does.
 pub fn diffkk(
     energy_in: &[f64],
     mu_in: &[f64],
     f1: &[f64],
     f2: &[f64],
     mb: &MbackParams,
-) -> DiffKK {
+) -> Result<DiffKK, ReduceError> {
     let energy = remove_dups(energy_in, TINY_ENERGY);
     let n = energy.len();
     assert_eq!(mu_in.len(), n, "energy and mu length mismatch");
     assert_eq!(f1.len(), n, "energy and f1 length mismatch");
     assert_eq!(f2.len(), n, "energy and f2 length mismatch");
 
-    let matched = mback(&energy, mu_in, f2, Some(f1), mb);
+    let matched = mback(&energy, mu_in, f2, Some(f1), mb)?;
     let fpp = matched.fpp;
 
     // even grid with an even number of points, ~1 eV spacing
     let span = (energy[n - 1] - energy[0]).trunc() as i64;
     let npts = (span + span % 2) as usize;
+    if npts < 2 {
+        return Err(ReduceError::TooFewPoints {
+            region: Region::KkGrid,
+            need: 2,
+            got: npts,
+        });
+    }
     let grid = linspace(energy[0], energy[n - 1], npts);
 
     // diffKK on (f2 - fpp): forward interp, reverse KK, back interp
@@ -147,12 +156,12 @@ pub fn diffkk(
     let fp_back = interp1d_linear(&grid, &fp_grid, &energy, 0.0);
     let fp: Vec<f64> = (0..n).map(|j| f1[j] + fp_back[j]).collect();
 
-    DiffKK {
+    Ok(DiffKK {
         f1: f1.to_vec(),
         f2: f2.to_vec(),
         fpp,
         fp,
         grid,
         e0: matched.e0,
-    }
+    })
 }

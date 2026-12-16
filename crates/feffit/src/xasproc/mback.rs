@@ -24,7 +24,8 @@
 
 use crate::lm::{LmConfig, lmdif};
 
-use crate::xasproc::e0::find_e0;
+use crate::xasproc::e0::resolve_e0;
+use crate::xasproc::error::ReduceError;
 use crate::xasproc::mathutils::{index_nearest, index_of, remove_dups};
 use crate::xasproc::preedge::{PreEdgeParams, pre_edge, preedge_core};
 
@@ -124,30 +125,32 @@ pub struct Mback {
 /// `f2` is the tabulated `f''(E)` on the deduplicated `energy` grid (larch:
 /// `xraydb.f2_chantler(z, energy)`); `f1` is the optional `f'(E)`, echoed back
 /// untouched. `energy`/`mu`/`f2` must share the same length.
+///
+/// Fails on non-finite `energy`/`mu`, which larch cannot align either, and on
+/// the [`pre_edge`] failures.
 pub fn mback(
     energy_in: &[f64],
     mu_in: &[f64],
     f2: &[f64],
     f1: Option<&[f64]>,
     p: &MbackParams,
-) -> Mback {
+) -> Result<Mback, ReduceError> {
     let order = p.order.min(MAXORDER);
 
     let energy = remove_dups(energy_in, TINY_ENERGY);
     let n = energy.len();
-    assert!(n > 1, "energy array must have at least 2 points");
     assert_eq!(mu_in.len(), n, "energy and mu length mismatch");
     assert_eq!(f2.len(), n, "energy and f2 length mismatch");
     let mu = mu_in;
+    if energy.iter().chain(mu).any(|v| !v.is_finite()) {
+        return Err(ReduceError::NonFinite);
+    }
 
     let emin = energy.iter().cloned().fold(f64::INFINITY, f64::min);
     let emax = energy.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
 
     // resolve e0, then snap to the nearest grid point
-    let mut e0 = p.e0.unwrap_or(f64::NAN);
-    if e0.is_nan() || e0 < energy[1] || e0 > energy[n - 2] {
-        e0 = find_e0(&energy, mu);
-    }
+    let e0 = resolve_e0(&energy, mu, p.e0)?;
     let ie0 = index_nearest(&energy, e0);
     let e0 = energy[ie0];
 
@@ -262,13 +265,13 @@ pub fn mback(
             norm2: Some(norm2),
             ..Default::default()
         },
-    );
+    )?;
     let edge_step = pre_f2.edge_step / s;
     let norm: Vec<f64> = (0..n)
         .map(|j| (s * mu[j] - pre_f2.pre_edge[j]) / pre_f2.edge_step)
         .collect();
 
-    Mback {
+    Ok(Mback {
         e0,
         edge_step,
         fpp,
@@ -278,7 +281,7 @@ pub fn mback(
         coefs,
         f2: f2.to_vec(),
         f1: f1.map(|a| a.to_vec()),
-    }
+    })
 }
 
 /// Tunable inputs to [`mback_norm`]; `None` reproduces larch's auto-defaults.
@@ -357,14 +360,21 @@ pub struct MbackNorm {
 ///
 /// `f2` is the tabulated `f''(E)` on the deduplicated `energy` grid
 /// (`xraydb.f2_chantler(z, energy)`). Runs `pre_edge` internally for the
-/// polynomial normalization and edge ranges.
-pub fn mback_norm(energy_in: &[f64], mu_in: &[f64], f2: &[f64], p: &MbackNormParams) -> MbackNorm {
+/// polynomial normalization and edge ranges, and fails where [`mback`] does.
+pub fn mback_norm(
+    energy_in: &[f64],
+    mu_in: &[f64],
+    f2: &[f64],
+    p: &MbackNormParams,
+) -> Result<MbackNorm, ReduceError> {
     let energy = remove_dups(energy_in, TINY_ENERGY);
     let n = energy.len();
-    assert!(n > 1, "energy array must have at least 2 points");
     assert_eq!(mu_in.len(), n, "energy and mu length mismatch");
     assert_eq!(f2.len(), n, "energy and f2 length mismatch");
     let mu = mu_in;
+    if energy.iter().chain(mu).any(|v| !v.is_finite()) {
+        return Err(ReduceError::NonFinite);
+    }
 
     // pre_edge for the polynomial normalization (larch passes nvict through,
     // everything else auto).
@@ -383,7 +393,7 @@ pub fn mback_norm(energy_in: &[f64], mu_in: &[f64], f2: &[f64], p: &MbackNormPar
             make_flat: true,
             ..Default::default()
         },
-    );
+    )?;
 
     let e0 = p.e0.unwrap_or(pe.e0);
     let pre1 = p.pre1.unwrap_or(pe.pre1);
@@ -455,11 +465,11 @@ pub fn mback_norm(energy_in: &[f64], mu_in: &[f64], f2: &[f64], p: &MbackNormPar
             norm2: Some(norm2),
             ..Default::default()
         },
-    );
+    )?;
     let step_new = pre_f2.edge_step;
     let norm: Vec<f64> = mu_pre.iter().map(|&m| m / step_new).collect();
 
-    MbackNorm {
+    Ok(MbackNorm {
         norm,
         edge_step: step_new,
         edge_step_poly: pe.edge_step,
@@ -469,5 +479,5 @@ pub fn mback_norm(energy_in: &[f64], mu_in: &[f64], f2: &[f64], p: &MbackNormPar
         offset,
         scale,
         weights,
-    }
+    })
 }

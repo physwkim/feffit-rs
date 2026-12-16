@@ -9,16 +9,19 @@
 use num_complex::Complex64;
 
 use crate::xafsft::{Window, xftf, xftr};
-use crate::xasproc::{AutobkParams, PreEdgeParams, autobk, autobk_delta_chi, pre_edge};
+use crate::xasproc::{
+    AutobkParams, PreEdgeParams, ReduceError, autobk, autobk_delta_chi, pre_edge,
+};
 
 use crate::xasdata::group::XasGroup;
 
 /// Pre-edge subtraction + edge-step normalization.
 ///
 /// Fills `e0`, `edge_step`, `pre_edge`, `post_edge`, `norm`, `flat`, and
-/// `dmude`. If `params.e0` is `None`, `pre_edge` finds the edge itself.
-pub fn normalize(group: &mut XasGroup, params: &PreEdgeParams) {
-    let out = pre_edge(&group.energy, &group.mu, params);
+/// `dmude`. If `params.e0` is `None`, `pre_edge` finds the edge itself. On
+/// failure the group is left untouched.
+pub fn normalize(group: &mut XasGroup, params: &PreEdgeParams) -> Result<(), ReduceError> {
+    let out = pre_edge(&group.energy, &group.mu, params)?;
     group.e0 = Some(out.e0);
     group.edge_step = Some(out.edge_step);
     // Record the (resolved, e0-relative) pre-edge range used, for the output
@@ -30,6 +33,7 @@ pub fn normalize(group: &mut XasGroup, params: &PreEdgeParams) {
     group.norm = Some(out.norm);
     group.flat = Some(out.flat);
     group.dmude = Some(out.dmude);
+    Ok(())
 }
 
 /// AUTOBK background removal.
@@ -37,8 +41,13 @@ pub fn normalize(group: &mut XasGroup, params: &PreEdgeParams) {
 /// Fills `bkg`, `k`, `chi`, and (when `err_sigma > 0`) the uncertainty bands
 /// `delta_bkg` / `delta_chi`. Missing `ek0`/`edge_step` in `params` default to
 /// the group's `e0`/`edge_step` (so call [`normalize`] first), and the values
-/// AUTOBK settles on are written back to the group.
-pub fn autobk_group(group: &mut XasGroup, params: &AutobkParams, err_sigma: f64) {
+/// AUTOBK settles on are written back to the group. On failure the group is
+/// left untouched.
+pub fn autobk_group(
+    group: &mut XasGroup,
+    params: &AutobkParams,
+    err_sigma: f64,
+) -> Result<(), ReduceError> {
     let mut p = params.clone();
     if p.ek0.is_none() {
         p.ek0 = group.e0;
@@ -47,7 +56,7 @@ pub fn autobk_group(group: &mut XasGroup, params: &AutobkParams, err_sigma: f64)
         p.edge_step = group.edge_step;
     }
 
-    let out = autobk(&group.energy, &group.mu, &p);
+    let out = autobk(&group.energy, &group.mu, &p)?;
 
     if err_sigma > 0.0 {
         if let Some(delta) = autobk_delta_chi(&out, err_sigma) {
@@ -66,6 +75,7 @@ pub fn autobk_group(group: &mut XasGroup, params: &AutobkParams, err_sigma: f64)
     group.bkg = Some(out.bkg);
     group.k = Some(out.k);
     group.chi = Some(out.chi);
+    Ok(())
 }
 
 /// Parameters for the forward Fourier transform `chi(k) → chi(R)`.
@@ -107,9 +117,10 @@ impl Default for FtParams {
 /// Forward FT of `chi(k)` into `chi(R)`.
 ///
 /// Fills `r`, `chir_mag`, `chir_re`, `chir_im`. Does nothing (returns `false`)
-/// if the group has no `k`/`chi` yet — run [`autobk_group`] first.
+/// if the group has no `k`/`chi` yet — run [`autobk_group`] first — or its
+/// `k` grid is empty.
 pub fn xftf_group(group: &mut XasGroup, params: &FtParams) -> bool {
-    let (Some(k), Some(chi)) = (group.k.as_ref(), group.chi.as_ref()) else {
+    let (Some(k @ [_, ..]), Some(chi)) = (group.k.as_deref(), group.chi.as_ref()) else {
         return false;
     };
     let out = xftf(

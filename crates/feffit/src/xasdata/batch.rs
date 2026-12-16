@@ -20,7 +20,7 @@ use crate::xasdata::reduce::{
     FtParams, XftrParams, autobk_group, normalize, xftf_group, xftr_group,
 };
 use crate::xasdata::xmu::{MuSpec, XmuError, build_mu};
-use crate::xasproc::{AutobkParams, PreEdgeParams};
+use crate::xasproc::{AutobkParams, PreEdgeParams, ReduceError};
 
 /// Derive a group's base name from its source file path.
 ///
@@ -80,6 +80,8 @@ pub fn make_xmu_batch(files: &[ColumnFile], spec: &MuSpec) -> Vec<Result<XasGrou
 
 /// The full reduction of one group: normalize → AUTOBK → forward FT → the
 /// R-windowed back FT, so every stage it shows comes from the same parameters.
+/// A failed stage drops every derived stage, so no result from earlier
+/// parameters is left beside the new ones.
 pub fn reduce_group(
     group: &mut XasGroup,
     pre: &PreEdgeParams,
@@ -87,16 +89,20 @@ pub fn reduce_group(
     ft: &FtParams,
     xr: &XftrParams,
     err_sigma: f64,
-) {
-    normalize(group, pre);
-    autobk_group(group, bk, err_sigma);
+) -> Result<(), ReduceError> {
+    let reduced = normalize(group, pre).and_then(|()| autobk_group(group, bk, err_sigma));
+    if reduced.is_err() {
+        group.clear_derived();
+        return reduced;
+    }
     xftf_group(group, ft);
     xftr_group(group, xr);
+    Ok(())
 }
 
 /// [`reduce_group`] every group that has a raw spectrum, with one shared set of
-/// parameters. Groups with an empty `mu` are skipped. Returns the number of
-/// groups reduced.
+/// parameters. Groups with an empty `mu` are skipped. Returns each reduced
+/// group's index in `groups` with its outcome, in order.
 pub fn reduce_all(
     groups: &mut [XasGroup],
     pre: &PreEdgeParams,
@@ -104,16 +110,16 @@ pub fn reduce_all(
     ft: &FtParams,
     xr: &XftrParams,
     err_sigma: f64,
-) -> usize {
+) -> Vec<(usize, Result<(), ReduceError>)> {
     // Every group reduces independently (each call mutates only its own group and
     // builds its own FFT planner — no shared state), so fan the slow chain across
-    // cores. `count()` drives the `map` side effects and returns the number of
-    // groups actually reduced.
+    // cores; `collect` keeps the input order.
     groups
         .par_iter_mut()
-        .filter(|g| !g.mu.is_empty())
-        .map(|g| reduce_group(g, pre, bk, ft, xr, err_sigma))
-        .count()
+        .enumerate()
+        .filter(|(_, g)| !g.mu.is_empty())
+        .map(|(i, g)| (i, reduce_group(g, pre, bk, ft, xr, err_sigma)))
+        .collect()
 }
 
 /// The point-wise mean of several `(x, y)` curves on a common grid.
@@ -278,7 +284,7 @@ mod tests {
             XasGroup::from_mu("b", energy, mu),
             XasGroup::default(), // empty: must be skipped
         ];
-        let n = reduce_all(
+        let outcomes = reduce_all(
             &mut groups,
             &PreEdgeParams::default(),
             &AutobkParams::default(),
@@ -286,7 +292,7 @@ mod tests {
             &XftrParams::default(),
             0.0,
         );
-        assert_eq!(n, 2);
+        assert_eq!(outcomes, vec![(0, Ok(())), (1, Ok(()))]);
         for g in &groups[..2] {
             assert!(g.norm.as_ref().is_some_and(|v| !v.is_empty()));
             assert!(g.k.as_ref().is_some_and(|v| !v.is_empty()));

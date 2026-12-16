@@ -3,12 +3,17 @@
 //! larch's guards against pre-edge glitches: a coarse pass, then a smoothed
 //! refinement over a window around the coarse estimate.
 
+use crate::xasproc::error::{ReduceError, Region};
 use crate::xasproc::mathutils::{
     SmoothForm, dmude, find_energy_step as fes, remove_dups, remove_nans2, smooth,
 };
 
 /// Smallest tolerated energy step, in eV (`larch.xafs.xafsutils.TINY_ENERGY`).
 const TINY_ENERGY: f64 = 0.00050;
+
+/// Fewest finite points [`find_e0`] accepts: its refinement window `[3, n-3)`
+/// must keep two points.
+const MIN_POINTS: usize = 8;
 
 /// Re-export of [`crate::xasproc::mathutils::find_energy_step`] with larch's defaults
 /// (`frac_ignore=0.01`, `nave=10`).
@@ -32,19 +37,27 @@ fn ordered_indices(en: &[f64]) -> Vec<usize> {
 }
 
 /// Internal `_finde0`: returns `(e0_value, e0_index, estep)` on the array after
-/// dedup/ordering. `estep = None` triggers [`find_energy_step`].
+/// dedup/ordering. `estep = None` triggers [`find_energy_step`]. Fails when no
+/// point survives the ordering, which keeps only steps that are in order.
 fn finde0(
     energy: &[f64],
     mu_input: &[f64],
     estep: Option<f64>,
     use_smooth: bool,
-) -> (f64, usize, f64) {
+) -> Result<(f64, usize, f64), ReduceError> {
     let en_dd = remove_dups(energy, TINY_ENERGY);
     let ordered = ordered_indices(&en_dd);
     let en: Vec<f64> = ordered.iter().map(|&i| en_dd[i]).collect();
     let mu: Vec<f64> = ordered.iter().map(|&i| mu_input[i]).collect();
     let n = en.len();
+    if n == 0 {
+        return Err(ReduceError::NotIncreasing);
+    }
     let estep = estep.unwrap_or_else(|| find_energy_step(&en));
+    // Too few in-order steps leave no step to measure, and `smooth` needs one.
+    if estep.is_nan() || estep <= 0.0 {
+        return Err(ReduceError::NotIncreasing);
+    }
 
     let nmin = (n as f64 * 0.02) as usize;
     let nmin = nmin.max(3);
@@ -62,7 +75,7 @@ fn finde0(
     }
     // normalize over the interior [nmin : n-nmin]
     if n <= 2 * nmin {
-        return (en[0], 0, estep);
+        return Ok((en[0], 0, estep));
     }
     let interior = &dmu[nmin..n - nmin];
     let dm_min = interior.iter().cloned().fold(f64::INFINITY, f64::min);
@@ -102,7 +115,21 @@ fn finde0(
             dmax = dmu[i];
         }
     }
-    (en[imax], imax, estep)
+    Ok((en[imax], imax, estep))
+}
+
+/// The edge energy a step uses: `given` when it lies within
+/// `[energy[1], energy[n-2]]` (larch's test), else [`find_e0`]'s.
+pub(crate) fn resolve_e0(
+    energy: &[f64],
+    mu: &[f64],
+    given: Option<f64>,
+) -> Result<f64, ReduceError> {
+    let n = energy.len();
+    match given {
+        Some(e0) if n >= 3 && e0 >= energy[1] && e0 <= energy[n - 2] => Ok(e0),
+        _ => find_e0(energy, mu),
+    }
 }
 
 /// `larch.xafs.pre_edge.find_e0`: the edge energy `E0` of `mu(E)`.
@@ -110,11 +137,20 @@ fn finde0(
 /// A coarse unsmoothed pass locates the maximum-derivative point; a second pass
 /// over a ±75-point window (or the tail, if the coarse estimate falls in the
 /// first 5% of points) with derivative smoothing refines it.
-pub fn find_e0(energy: &[f64], mu: &[f64]) -> f64 {
+///
+/// Fails on fewer than 8 finite points, or on energies with no step in order.
+pub fn find_e0(energy: &[f64], mu: &[f64]) -> Result<f64, ReduceError> {
     let (energy, mu) = remove_nans2(energy, mu);
     let n = energy.len();
+    if n < MIN_POINTS {
+        return Err(ReduceError::TooFewPoints {
+            region: Region::Spectrum,
+            need: MIN_POINTS,
+            got: n,
+        });
+    }
 
-    let (mut e1, ie0, estep1) = finde0(&energy, &mu, None, false);
+    let (mut e1, ie0, estep1) = finde0(&energy, &mu, None, false)?;
     let mut istart = (ie0 as i64 - 75).max(3) as usize;
     let mut istop = (ie0 + 75).min(n - 3);
     if (ie0 as f64) < 0.05 * n as f64 {
@@ -129,9 +165,9 @@ pub fn find_e0(energy: &[f64], mu: &[f64]) -> f64 {
         &mu[istart..istop],
         Some(estep),
         true,
-    );
+    )?;
     if ix < 1 {
         e0 = energy[istart + 2];
     }
-    e0
+    Ok(e0)
 }

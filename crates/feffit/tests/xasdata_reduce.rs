@@ -22,7 +22,7 @@ fn cu_group() -> XasGroup {
 fn normalize_fills_edge_and_norm() {
     let mut g = cu_group();
     let params = PreEdgeParams::default();
-    normalize(&mut g, &params);
+    normalize(&mut g, &params).expect("normalize");
 
     // Physical sanity: the Cu K edge sits near 8979 eV with a positive jump.
     let e0 = g.e0.expect("e0");
@@ -50,7 +50,7 @@ fn normalize_fills_edge_and_norm() {
     );
 
     // Orchestration contract: the group fields must equal a direct pre_edge call.
-    let direct = feffit::xasproc::pre_edge(&g.energy, &g.mu, &params);
+    let direct = feffit::xasproc::pre_edge(&g.energy, &g.mu, &params).expect("pre_edge");
     assert_eq!(g.norm.as_ref().unwrap(), &direct.norm);
     assert_eq!(g.flat.as_ref().unwrap(), &direct.flat);
     assert_eq!(g.dmude.as_ref().unwrap(), &direct.dmude);
@@ -61,8 +61,8 @@ fn normalize_fills_edge_and_norm() {
 #[test]
 fn autobk_then_xftf_gives_cu_first_shell_peak() {
     let mut g = cu_group();
-    normalize(&mut g, &PreEdgeParams::default());
-    autobk_group(&mut g, &AutobkParams::default(), 1.0);
+    normalize(&mut g, &PreEdgeParams::default()).expect("normalize");
+    autobk_group(&mut g, &AutobkParams::default(), 1.0).expect("autobk");
 
     let k = g.k.as_ref().expect("k grid");
     let chi = g.chi.as_ref().expect("chi");

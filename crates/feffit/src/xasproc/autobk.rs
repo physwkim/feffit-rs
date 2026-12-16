@@ -16,6 +16,7 @@ use crate::xafsft::{Window, ftwindow, xftf_fast};
 use num_complex::Complex64;
 use rusty_fitpack::{splev, splrep};
 
+use crate::xasproc::error::{ReduceError, Region};
 use crate::xasproc::mathutils::{ETOK, index_nearest, index_of, interp_linear, remove_dups};
 use crate::xasproc::preedge::{PreEdgeParams, pre_edge};
 use crate::xasproc::special::{erf, t_ppf};
@@ -173,6 +174,10 @@ pub fn autobk_delta_chi(out: &Autobk, err_sigma: f64) -> Option<AutobkDelta> {
     let nspl = out.nspl;
     let nchi = out.k.len();
     let nmue = out.iemax - out.iek0 + 1;
+    // No degrees of freedom: larch's t.ppf gives NaN there, which drops the band.
+    if nchi <= nspl || nmue <= nspl {
+        return None;
+    }
     let ncoefs = out.coefs.len();
 
     // central-difference Jacobian of (bkg, chi) w.r.t. each knot coefficient,
@@ -343,7 +348,11 @@ fn resid(
 
 /// `larch.xafs.autobk.autobk`: remove the XAFS background, returning the
 /// background `mu_0(E)`, the output k grid, and `chi(k)`.
-pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Autobk {
+///
+/// Fails on energies that do not increase, on fewer than four points from E0
+/// to `kmax` (the spline needs them), and where [`pre_edge`] fails when it has
+/// to supply `ek0` or `edge_step`.
+pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Autobk, ReduceError> {
     assert_eq!(
         energy_in.len(),
         mu_in.len(),
@@ -352,7 +361,9 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Autobk {
     let energy = remove_dups(energy_in, TINY_ENERGY);
     let mu = mu_in.to_vec();
     let n = energy.len();
-    assert!(n > 2, "need at least 3 data points");
+    if energy.windows(2).any(|w| w[0] >= w[1]) {
+        return Err(ReduceError::NotIncreasing);
+    }
 
     let emin = energy.iter().cloned().fold(f64::INFINITY, f64::min);
     let emax = energy.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
@@ -361,7 +372,7 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Autobk {
     let mut ek0 = p.ek0.filter(|&e| e >= emin && e <= emax);
     let mut edge_step = p.edge_step;
     if ek0.is_none() || edge_step.is_none() {
-        let pe = pre_edge(&energy, &mu, &PreEdgeParams::default());
+        let pe = pre_edge(&energy, &mu, &PreEdgeParams::default())?;
         if ek0.is_none() {
             ek0 = Some(pe.e0);
         }
@@ -400,6 +411,17 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Autobk {
     let kout: Vec<f64> = (0..nkout).map(|i| kstep * i as f64).collect();
 
     let iemax = n.min(2 + index_of(&energy, ek0 + kmax * kmax / ETOK)) - 1;
+    let order = 3;
+    // The spline needs order+1 data points above E0, and the FT window as many
+    // output points from kmin up.
+    let got = (iemax - iek0 + 1).min(kout.iter().filter(|&&k| k >= kmin).count());
+    if got <= order {
+        return Err(ReduceError::TooFewPoints {
+            region: Region::AboveE0,
+            need: order + 1,
+            got,
+        });
+    }
 
     // interpolate an optional standard chi(k) onto the output grid (larch:
     // `if chi_std is not None and k_std is not None: chi_std = np.interp(kout, k_std, chi_std)`).
@@ -441,7 +463,6 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Autobk {
         spl_y[i] = (2.0 * mu[ik + iek0] + mu[i1 + iek0] + mu[i2 + iek0]) / 4.0;
     }
 
-    let order = 3;
     let (knots, mut coefs, _k) = splrep(
         spl_k.clone(),
         spl_y.clone(),
@@ -500,7 +521,7 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Autobk {
         p.nclamp, p.clamp_lo, p.clamp_hi,
     );
     let chisqr: f64 = final_resid.iter().map(|r| r * r).sum();
-    let redchi = chisqr / (2 * irbkg + 2 * p.nclamp - nspl) as f64;
+    let redchi = chisqr / ((2 * irbkg + 2 * p.nclamp) as f64 - nspl as f64);
     let coefs_std: Vec<f64> = (0..nspl)
         .map(|i| match &covar {
             Some(c) => (redchi * c[i][i]).sqrt(),
@@ -533,7 +554,7 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Autobk {
     let chi_out: Vec<f64> = chi.iter().map(|&c| c / edge_step).collect();
     let init_chi: Vec<f64> = initchi.iter().map(|&c| c / edge_step).collect();
 
-    Autobk {
+    Ok(Autobk {
         bkg: obkg,
         chie,
         k: kout,
@@ -558,5 +579,5 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Autobk {
         redchi,
         covar,
         coefs_std,
-    }
+    })
 }

@@ -6,7 +6,8 @@
 //! extrapolated jump at `E0` as the edge step, and normalize. The wrapper adds
 //! the flattened spectrum and the first/second derivatives.
 
-use crate::xasproc::e0::find_e0;
+use crate::xasproc::e0::resolve_e0;
+use crate::xasproc::error::{ReduceError, Region};
 use crate::xasproc::mathutils::{
     gradient, index_nearest, index_of, polyfit, remove_dups, remove_nans2,
 };
@@ -111,17 +112,19 @@ pub(crate) struct PreedgeCore {
 }
 
 /// `larch.xafs.pre_edge.preedge`: the pure-numeric pre/post-edge fit.
-pub(crate) fn preedge_core(energy_in: &[f64], mu_in: &[f64], p: &PreEdgeParams) -> PreedgeCore {
+pub(crate) fn preedge_core(
+    energy_in: &[f64],
+    mu_in: &[f64],
+    p: &PreEdgeParams,
+) -> Result<PreedgeCore, ReduceError> {
     let (energy, mu) = remove_nans2(energy_in, mu_in);
     let energy = remove_dups(&energy, TINY_ENERGY);
     let n = energy.len();
-    assert!(n > 1, "energy array must have at least 2 points");
-
-    // E0
-    let mut e0 = p.e0.unwrap_or(f64::NAN);
-    if e0.is_nan() || e0 < energy[1] || e0 > energy[n - 2] {
-        e0 = find_e0(&energy, &mu);
+    if energy.windows(2).any(|w| w[0] >= w[1]) {
+        return Err(ReduceError::NotIncreasing);
     }
+
+    let e0 = resolve_e0(&energy, &mu, p.e0)?;
     let ie0 = index_nearest(&energy, e0);
     let e0 = energy[ie0];
 
@@ -214,6 +217,13 @@ pub(crate) fn preedge_core(energy_in: &[f64], mu_in: &[f64], p: &PreEdgeParams) 
         p1 = n - 3;
     }
     if (p2 as i64 - p1 as i64) < 2 {
+        if p1 < 2 {
+            return Err(ReduceError::TooFewPoints {
+                region: Region::PostEdge,
+                need: 2,
+                got: p2.saturating_sub(p1),
+            });
+        }
         p1 -= 2;
         nnorm = 0;
     } else if (p2 as i64 - p1 as i64) < 5 {
@@ -239,7 +249,7 @@ pub(crate) fn preedge_core(energy_in: &[f64], mu_in: &[f64], p: &PreEdgeParams) 
         .map(|(&m, &pe)| (m - pe) / edge_step)
         .collect();
 
-    PreedgeCore {
+    Ok(PreedgeCore {
         energy,
         e0,
         ie0,
@@ -255,12 +265,19 @@ pub(crate) fn preedge_core(energy_in: &[f64], mu_in: &[f64], p: &PreEdgeParams) 
         norm2,
         pre1,
         pre2,
-    }
+    })
 }
 
 /// `larch.xafs.pre_edge.pre_edge`: full pre-edge subtraction + normalization,
 /// adding the flattened spectrum and first/second derivatives.
-pub fn pre_edge(energy_in: &[f64], mu_in: &[f64], p: &PreEdgeParams) -> PreEdge {
+///
+/// Fails on energies that do not increase once sorted, on too few points to
+/// find E0 or to fit the post-edge, as larch's own step would.
+pub fn pre_edge(
+    energy_in: &[f64],
+    mu_in: &[f64],
+    p: &PreEdgeParams,
+) -> Result<PreEdge, ReduceError> {
     let (mut energy, mut mu) = remove_nans2(energy_in, mu_in);
     // sort if out of order
     let mut order: Vec<usize> = (0..energy.len()).collect();
@@ -275,7 +292,7 @@ pub fn pre_edge(energy_in: &[f64], mu_in: &[f64], p: &PreEdgeParams) -> PreEdge 
     }
     energy = remove_dups(&energy, TINY_ENERGY);
 
-    let core = preedge_core(&energy, &mu, p);
+    let core = preedge_core(&energy, &mu, p)?;
     let ie0 = core.ie0;
 
     // flattened spectrum: subtract (post_edge - pre_edge)/edge_step, pinned at ie0
@@ -305,7 +322,7 @@ pub fn pre_edge(energy_in: &[f64], mu_in: &[f64], p: &PreEdgeParams) -> PreEdge 
         gd.iter().zip(&ge).map(|(a, b)| a / b).collect::<Vec<_>>()
     };
 
-    PreEdge {
+    Ok(PreEdge {
         energy: core.energy,
         e0: core.e0,
         edge_step: core.edge_step,
@@ -323,5 +340,5 @@ pub fn pre_edge(energy_in: &[f64], mu_in: &[f64], p: &PreEdgeParams) -> PreEdge 
         norm2: core.norm2,
         pre1: core.pre1,
         pre2: core.pre2,
-    }
+    })
 }

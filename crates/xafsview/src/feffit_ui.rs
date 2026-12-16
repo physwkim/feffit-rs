@@ -2141,8 +2141,8 @@ mod tests {
         let cf = ColumnFile::from_text(CU_XMU).expect("parse cu.xmu");
         let (energy, mu) = build_mu(&cf, &MuSpec::Raw { energy: 0, mu: 1 }).unwrap();
         let mut g = XasGroup::from_mu("cu", energy, mu);
-        normalize(&mut g, &PreEdgeParams::default());
-        autobk_group(&mut g, &AutobkParams::default(), 0.0);
+        normalize(&mut g, &PreEdgeParams::default()).expect("normalize");
+        autobk_group(&mut g, &AutobkParams::default(), 0.0).expect("autobk");
         (g.k.clone().unwrap(), g.chi.clone().unwrap())
     }
 

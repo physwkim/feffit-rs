@@ -103,7 +103,7 @@ fn rel(g: f64, w: f64) -> f64 {
 fn autobk_delta_chi_matches_larch() {
     let (energy, mu) = load_xmu();
     let r = load_ref();
-    let ab = autobk(&energy, &mu, &AutobkParams::default());
+    let ab = autobk(&energy, &mu, &AutobkParams::default()).expect("autobk");
     let delta = autobk_delta_chi(&ab, 1.0).expect("delta should be computed");
 
     // structural integers (exact)

@@ -96,10 +96,11 @@ pub fn ftwindow(
 
     let asint = |val: f64| -> i64 { ((val + xeps) / xstep) as i64 };
     let (mut i1, mut i2, mut i3, mut i4) = (asint(x1), asint(x2), asint(x3), asint(x4));
-    i1 = i1.max(0);
-    i2 = i2.max(0);
-    i3 = i3.min(n as i64 - 1);
-    i4 = i4.min(n as i64 - 1);
+    let last = n as i64 - 1;
+    i1 = i1.clamp(0, last);
+    i2 = i2.clamp(0, last);
+    i3 = i3.clamp(0, last);
+    i4 = i4.clamp(0, last);
     if i2 == i1 {
         i1 = (i2 - 1).max(0);
     }

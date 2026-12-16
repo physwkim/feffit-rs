@@ -158,8 +158,8 @@ pub fn find_energy_step(energy: &[f64], frac_ignore: f64, nave: usize) -> f64 {
         .collect();
     let evals: Vec<f64> = e_ordered.iter().map(|&i| energy[i]).collect();
     // evals[nskip : len-nskip]
-    let lo = nskip;
-    let hi = evals.len().saturating_sub(nskip);
+    let lo = nskip.min(evals.len());
+    let hi = evals.len().saturating_sub(nskip).max(lo);
     let trimmed = &evals[lo..hi];
     let mut ediff: Vec<f64> = (1..trimmed.len())
         .map(|i| trimmed[i] - trimmed[i - 1])

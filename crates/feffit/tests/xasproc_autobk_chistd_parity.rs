@@ -95,7 +95,7 @@ fn autobk_chistd_matches_larch() {
         chi_std: Some(chi_std.clone()),
         ..AutobkParams::default()
     };
-    let ab = autobk(&energy, &mu, &params);
+    let ab = autobk(&energy, &mu, &params).expect("autobk");
 
     // integer / structural scalars (exact) — unchanged by the standard, which
     // only enters the fit residual.
@@ -143,7 +143,7 @@ fn autobk_chistd_matches_larch() {
     // guard: the standard must actually change the fit. Compare against the
     // no-standard default run — a regression that ignored chi_std would leave
     // these identical.
-    let ab0 = autobk(&energy, &mu, &AutobkParams::default());
+    let ab0 = autobk(&energy, &mu, &AutobkParams::default()).expect("autobk");
     let max_chi_diff = ab
         .chi
         .iter()

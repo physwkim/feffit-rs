@@ -67,7 +67,7 @@ fn rel(g: f64, w: f64) -> f64 {
 fn autobk_matches_larch() {
     let (energy, mu) = load_xmu();
     let r = load_ref();
-    let ab = autobk(&energy, &mu, &AutobkParams::default());
+    let ab = autobk(&energy, &mu, &AutobkParams::default()).expect("autobk");
 
     // integer / structural scalars (exact)
     assert_eq!(ab.ek0, r.scalars["ek0"], "ek0");

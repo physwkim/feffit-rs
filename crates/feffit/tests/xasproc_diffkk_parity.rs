@@ -93,7 +93,7 @@ fn diffkk_matches_larch() {
     let (energy, mu) = load_xmu();
     let r = load_ref(energy.len());
 
-    let dkk = diffkk(&energy, &mu, &r.f1, &r.f2, &MbackParams::default());
+    let dkk = diffkk(&energy, &mu, &r.f1, &r.f2, &MbackParams::default()).expect("diffkk");
 
     let d_e0 = (dkk.e0 - r.scalars["e0"]).abs();
     assert!(d_e0 < 1e-12, "e0 {} vs {}", dkk.e0, r.scalars["e0"]);

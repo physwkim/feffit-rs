@@ -1,0 +1,203 @@
+//! Short, disordered or out-of-range spectra are refused with a `ReduceError`
+//! instead of panicking anywhere in the reduction chain.
+
+use feffit::xafsft::{Window, ftwindow};
+use feffit::xasdata::{FtParams, XasGroup, XftrParams, reduce_group, xftf_group, xftr_group};
+use feffit::xasproc::{
+    AutobkParams, MbackNormParams, PreEdgeParams, ReduceError, Region, autobk, autobk_delta_chi,
+    diffkk, find_e0, find_energy_step, mback_norm, pre_edge,
+};
+use rayon::prelude::*;
+
+/// A step edge at the midpoint over `n` points `step` eV apart from 8900 eV.
+fn edge(n: usize, step: f64) -> (Vec<f64>, Vec<f64>) {
+    let e = (0..n).map(|i| 8900.0 + i as f64 * step).collect();
+    let mu = (0..n)
+        .map(|i| {
+            if i < n / 2 {
+                0.1
+            } else {
+                1.0 + 0.01 * i as f64
+            }
+        })
+        .collect();
+    (e, mu)
+}
+
+fn too_few(region: Region, need: usize, got: usize) -> ReduceError {
+    ReduceError::TooFewPoints { region, need, got }
+}
+
+#[test]
+fn every_short_or_disordered_spectrum_reduces_or_is_refused() {
+    let mut cases = Vec::new();
+    for n in [0, 1, 2, 3, 4, 5, 7, 8, 9, 12, 16, 21, 40] {
+        for step in [0.0005, 1.0, 10.0] {
+            let (e, edge_mu) = edge(n, step);
+            let mut nan_mu = edge_mu.clone();
+            nan_mu.iter_mut().step_by(3).for_each(|v| *v = f64::NAN);
+            let flat = vec![1.0; n];
+            let dup_e: Vec<f64> = (0..n).map(|i| 8900.0 + (i / 2) as f64 * step).collect();
+            let desc_e: Vec<f64> = e.iter().rev().copied().collect();
+            cases.push((e.clone(), edge_mu.clone()));
+            cases.push((e.clone(), nan_mu));
+            cases.push((e, flat));
+            cases.push((dup_e, edge_mu.clone()));
+            cases.push((desc_e, edge_mu));
+        }
+    }
+    cases.par_iter().for_each(|(e, mu)| {
+        let mut g = XasGroup::from_mu("g", e.clone(), mu.clone());
+        // Stages from an earlier reduction, which a failed one must not keep.
+        g.norm = Some(vec![0.0]);
+        g.k = Some(vec![0.0]);
+        g.r = Some(vec![0.0]);
+        let outcome = reduce_group(
+            &mut g,
+            &PreEdgeParams::default(),
+            &AutobkParams::default(),
+            &FtParams::default(),
+            &XftrParams::default(),
+            1.0,
+        );
+        if outcome.is_err() {
+            assert!(g.norm.is_none() && g.k.is_none() && g.r.is_none());
+            let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            assert_eq!((bits(&g.energy), bits(&g.mu)), (bits(e), bits(mu)));
+        }
+        let f2: Vec<f64> = e.iter().map(|&x| 1.0e4 / x).collect();
+        let f1: Vec<f64> = e.iter().map(|&x| -1.0e3 / x).collect();
+        let _ = mback_norm(e, mu, &f2, &MbackNormParams::defaults());
+        let _ = diffkk(e, mu, &f1, &f2, &Default::default());
+        let _ = find_e0(e, mu);
+
+        let k: Vec<f64> = (0..e.len()).map(|i| i as f64 * 0.05).collect();
+        let mut chi_only = XasGroup::from_chi("c", k, mu.clone());
+        xftf_group(&mut chi_only, &FtParams::default());
+        xftr_group(&mut chi_only, &XftrParams::default());
+    });
+}
+
+#[test]
+fn find_e0_needs_eight_points() {
+    let (e, mu) = edge(7, 1.0);
+    assert_eq!(find_e0(&e, &mu), Err(too_few(Region::Spectrum, 8, 7)));
+    let (e, mu) = edge(8, 1.0);
+    assert!(find_e0(&e, &mu).is_ok());
+}
+
+#[test]
+fn find_e0_refuses_energies_with_no_step_in_order() {
+    let (e, mu) = edge(20, 1.0);
+    let desc: Vec<f64> = e.iter().rev().copied().collect();
+    assert_eq!(find_e0(&desc, &mu), Err(ReduceError::NotIncreasing));
+}
+
+#[test]
+fn pre_edge_needs_two_points_in_the_normalization_range() {
+    let (e, mu) = edge(3, 1.0);
+    let p = PreEdgeParams {
+        e0: Some(e[1]),
+        ..PreEdgeParams::default()
+    };
+    assert_eq!(
+        pre_edge(&e, &mu, &p).err(),
+        Some(too_few(Region::PostEdge, 2, 1))
+    );
+}
+
+#[test]
+fn pre_edge_refuses_points_nudged_out_of_order() {
+    // Three steps closer than 0.5 meV push their points up by 0.5 meV each;
+    // the next point, 0.6 meV on, is left below them.
+    let mut e: Vec<f64> = [0.0, 0.0001, 0.0002, 0.0003, 0.0009]
+        .iter()
+        .map(|d| 8900.0 + d)
+        .collect();
+    e.extend((1..20).map(|i| 8900.0 + i as f64));
+    let mu: Vec<f64> = (0..e.len()).map(|i| i as f64).collect();
+    assert_eq!(
+        pre_edge(&e, &mu, &PreEdgeParams::default()).err(),
+        Some(ReduceError::NotIncreasing)
+    );
+}
+
+#[test]
+fn autobk_needs_four_points_above_e0() {
+    let (e, mu) = edge(31, 1.0);
+    let params = |ek0: f64| AutobkParams {
+        ek0: Some(ek0),
+        edge_step: Some(1.0),
+        ..AutobkParams::default()
+    };
+    assert_eq!(
+        autobk(&e, &mu, &params(e[28])).err(),
+        Some(too_few(Region::AboveE0, 4, 3))
+    );
+    assert!(autobk(&e, &mu, &params(e[27])).is_ok());
+}
+
+#[test]
+fn autobk_refuses_a_kmin_beyond_the_data() {
+    let (e, mu) = edge(200, 1.0);
+    let p = AutobkParams {
+        kmin: 6.0,
+        ..AutobkParams::default()
+    };
+    assert_eq!(
+        autobk(&e, &mu, &p).err(),
+        Some(too_few(Region::AboveE0, 4, 0))
+    );
+}
+
+#[test]
+fn autobk_drops_the_band_without_degrees_of_freedom() {
+    let (e, mu) = edge(9, 1.0);
+    let out = autobk(&e, &mu, &AutobkParams::default()).expect("autobk");
+    assert!(out.iemax - out.iek0 < out.nspl);
+    assert!(autobk_delta_chi(&out, 1.0).is_none());
+}
+
+#[test]
+fn diffkk_needs_two_points_on_its_kk_grid() {
+    let (e, mu) = edge(8, 0.0005);
+    let f2: Vec<f64> = e.iter().map(|&x| 1.0e4 / x).collect();
+    let f1: Vec<f64> = e.iter().map(|&x| -1.0e3 / x).collect();
+    assert_eq!(
+        diffkk(&e, &mu, &f1, &f2, &Default::default()).err(),
+        Some(too_few(Region::KkGrid, 2, 0))
+    );
+}
+
+#[test]
+fn ftwindow_off_the_grid_stays_on_the_grid() {
+    let x: Vec<f64> = (0..21).map(|i| i as f64 * 0.05).collect();
+    // window entirely above the grid
+    let w = ftwindow(&x, Some(2.0), Some(12.0), 1.0, None, Window::Hanning);
+    assert_eq!(w.len(), x.len());
+    // window ending below the grid's start
+    let w = ftwindow(&x, Some(0.0), Some(0.1), 1.0, None, Window::Hanning);
+    assert_eq!(w.len(), x.len());
+    // a one-point grid
+    let w = ftwindow(&[0.0], Some(0.0), Some(1.0), 0.1, None, Window::Hanning);
+    assert_eq!(w.len(), 1);
+}
+
+#[test]
+fn xftf_group_skips_an_empty_k_grid_and_runs_on_nan_k() {
+    let mut empty = XasGroup::from_chi("e", vec![], vec![]);
+    assert!(!xftf_group(&mut empty, &FtParams::default()));
+
+    let k: Vec<f64> = (0..200)
+        .map(|i| if i == 50 { f64::NAN } else { i as f64 * 0.05 })
+        .collect();
+    let chi = vec![0.1; 200];
+    let mut g = XasGroup::from_chi("n", k, chi);
+    assert!(xftf_group(&mut g, &FtParams::default()));
+}
+
+#[test]
+fn find_energy_step_of_descending_energies_is_nan() {
+    let e: Vec<f64> = (0..300).rev().map(|i| 8900.0 + i as f64).collect();
+    assert!(find_energy_step(&e).is_nan());
+}
