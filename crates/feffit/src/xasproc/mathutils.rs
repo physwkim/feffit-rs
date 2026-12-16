@@ -349,8 +349,7 @@ pub(crate) fn lstsq(a: &DMatrix<f64>, b: &DVector<f64>, rcond: Option<f64>) -> L
 ///
 /// Argument order matches larch's `interp`: `(x, y, xnew)`. Fails where scipy's
 /// `interp1d` does: `x` and `y` of different lengths, fewer than four points, or
-/// a repeated `x`; and on a non-finite `x`, for which scipy returns meaningless
-/// values.
+/// a repeated `x`; and on a non-finite `x`, for which larch returns NaN.
 pub fn interp_cubic(x: &[f64], y: &[f64], xnew: &[f64]) -> Result<Vec<f64>, ReduceError> {
     let order = 3;
     if x.len() != y.len() {
@@ -366,7 +365,7 @@ pub fn interp_cubic(x: &[f64], y: &[f64], xnew: &[f64]) -> Result<Vec<f64>, Redu
             got: x.len(),
         });
     }
-    // scipy's interp1d sorts the points, and refuses a non-finite or repeated x.
+    // scipy's interp1d sorts the points and refuses a repeated x.
     let mut idx: Vec<usize> = (0..x.len()).collect();
     idx.sort_by(|&i, &j| x[i].total_cmp(&x[j]));
     let xs: Vec<f64> = idx.iter().map(|&i| x[i]).collect();
