@@ -59,7 +59,7 @@ fn finde0(
 
     let mut dmu = if use_smooth {
         let raw = dmude(&mu, &en);
-        smooth(&en, &raw, estep, estep, 5, SmoothForm::Lorentzian)
+        smooth(&en, &raw, estep, estep, 5, SmoothForm::Lorentzian)?
     } else {
         dmude(&mu, &en)
     };

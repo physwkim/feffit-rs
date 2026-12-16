@@ -109,7 +109,7 @@ fn smooth_matches_larch() {
     let (energy, mu) = load_xmu();
     let r = load_ref();
     let dmu = feffit::xasproc::mathutils::dmude(&mu, &energy);
-    let sm = smooth(&energy, &dmu, 0.5, 0.5, 5, SmoothForm::Lorentzian);
+    let sm = smooth(&energy, &dmu, 0.5, 0.5, 5, SmoothForm::Lorentzian).expect("smooth");
     for (i, want) in r.smooth {
         let got = sm[i];
         assert!(

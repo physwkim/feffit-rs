@@ -71,20 +71,20 @@ pub fn trim(group: &mut XasGroup, lo: f64, hi: f64) -> usize {
 /// (leaving `group` untouched) when the grid has fewer than two points or is not
 /// strictly increasing.
 pub fn smooth_mu(group: &mut XasGroup, sigma: f64, form: SmoothForm) -> bool {
-    if group.energy.len() < 2 {
-        return false;
-    }
     let min_step = group
         .energy
         .windows(2)
         .map(|w| w[1] - w[0])
-        .fold(f64::INFINITY, f64::min);
-    if min_step < 1e-12 {
-        return false;
+        .reduce(f64::min)
+        .unwrap_or(f64::NAN);
+    match smooth(&group.energy, &group.mu, sigma, min_step, 5, form) {
+        Ok(mu) => {
+            group.mu = mu;
+            group.clear_derived();
+            true
+        }
+        Err(_) => false,
     }
-    group.mu = smooth(&group.energy, &group.mu, sigma, min_step, 5, form);
-    group.clear_derived();
-    true
 }
 
 #[cfg(test)]

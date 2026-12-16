@@ -11,6 +11,8 @@
 
 use rusty_fitpack::{splev, splrep};
 
+use crate::xasproc::error::{ReduceError, Region};
+
 /// `larch.xafs.xafsutils.KTOE` — `1e20 * hbar^2 / (2 m_e e)`, taken at the
 /// exact live `scipy.constants` value (the larch source comment
 /// `3.8099819442818976` is stale from an older CODATA set). Single source of
@@ -270,12 +272,15 @@ pub fn polyfit(x: &[f64], y: &[f64], deg: usize) -> Vec<f64> {
 }
 
 /// `np.interp(xnew, x, y)`: piecewise-linear interpolation with the endpoints
-/// held constant outside `[x[0], x[-1]]` (no extrapolation). `x` must be
-/// increasing.
+/// held constant outside `[x[0], x[-1]]` (no extrapolation), and NaN at a NaN
+/// `xnew`. `x` must be increasing and, as numpy requires, not empty.
 pub fn interp_linear(xnew: &[f64], x: &[f64], y: &[f64]) -> Vec<f64> {
     let n = x.len();
     xnew.iter()
         .map(|&xv| {
+            if xv.is_nan() {
+                return f64::NAN;
+            }
             if xv <= x[0] {
                 return y[0];
             }
@@ -400,6 +405,8 @@ pub enum SmoothForm {
 /// Gaussian of width `sigma` (in x-units), on a uniform grid of step `xstep`
 /// with `npad` padding points, then interpolate back onto the input `x`.
 /// The window is sum-normalized, so the line-shape prefactors cancel.
+///
+/// Fails, as larch does, on an empty `x` or an `xstep` below `1e-12` or NaN.
 pub fn smooth(
     x: &[f64],
     y: &[f64],
@@ -407,7 +414,18 @@ pub fn smooth(
     xstep: f64,
     npad: usize,
     form: SmoothForm,
-) -> Vec<f64> {
+) -> Result<Vec<f64>, ReduceError> {
+    if x.is_empty() {
+        return Err(ReduceError::TooFewPoints {
+            region: Region::Spectrum,
+            need: 1,
+            got: 0,
+        });
+    }
+    // larch refuses a step below 1e-12, and a NaN one fails its grid.
+    if xstep.is_nan() || xstep < 1.0e-12 {
+        return Err(ReduceError::NotIncreasing);
+    }
     let xmin0 = x.iter().cloned().fold(f64::INFINITY, f64::min);
     let xmax0 = x.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
     // xmin/xmax snapped to the xstep grid (Python int() truncates toward zero)
@@ -458,7 +476,7 @@ pub fn smooth(
         y2 = y2[nex..nex + x0.len()].to_vec();
     }
     // interp back to x (in-range -> linear)
-    interp_linear(x, &x0, &y2)
+    Ok(interp_linear(x, &x0, &y2))
 }
 
 #[cfg(test)]
@@ -505,6 +523,22 @@ mod tests {
         assert_eq!(interp_linear(&[-1.0], &x, &y)[0], 0.0);
         assert_eq!(interp_linear(&[3.0], &x, &y)[0], 20.0);
         assert_eq!(interp_linear(&[0.5], &x, &y)[0], 5.0);
+    }
+
+    #[test]
+    fn smooth_refuses_what_larch_refuses() {
+        let f = SmoothForm::Lorentzian;
+        let refused = |x: &[f64], step: f64| smooth(x, x, 1.0, step, 5, f).is_err();
+        assert!(refused(&[], 1.0));
+        assert!(refused(&[1.0, 2.0], 0.0));
+        assert!(refused(&[1.0, 2.0], f64::NAN));
+        assert_eq!(smooth(&[1.0], &[3.0], 1.0, 1.0, 5, f), Ok(vec![3.0]));
+    }
+
+    #[test]
+    fn interp_linear_gives_nan_at_a_nan_point() {
+        assert!(interp_linear(&[f64::NAN], &[1.0], &[2.0])[0].is_nan());
+        assert!(interp_linear(&[f64::NAN], &[1.0, 2.0], &[2.0, 3.0])[0].is_nan());
     }
 
     #[test]
