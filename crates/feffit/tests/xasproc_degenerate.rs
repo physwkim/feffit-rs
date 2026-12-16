@@ -1,5 +1,5 @@
-//! Short, disordered or out-of-range spectra are refused with a `ReduceError`
-//! instead of panicking anywhere in the reduction chain.
+//! Short, disordered or out-of-range spectra reduce where larch reduces them and
+//! are refused with a `ReduceError` where larch raises, never panicking.
 
 use feffit::xafsft::{Window, ftwindow};
 use feffit::xasdata::{FtParams, XasGroup, XftrParams, reduce_group, xftf_group, xftr_group};
@@ -79,11 +79,11 @@ fn every_short_or_disordered_spectrum_reduces_or_is_refused() {
 }
 
 #[test]
-fn find_e0_needs_eight_points() {
-    let (e, mu) = edge(7, 1.0);
-    assert_eq!(find_e0(&e, &mu), Err(too_few(Region::Spectrum, 8, 7)));
-    let (e, mu) = edge(8, 1.0);
-    assert!(find_e0(&e, &mu).is_ok());
+fn find_e0_needs_fourteen_points() {
+    let (e, mu) = edge(13, 1.0);
+    assert_eq!(find_e0(&e, &mu), Err(too_few(Region::Spectrum, 14, 13)));
+    let (e, mu) = edge(14, 1.0);
+    assert_eq!(find_e0(&e, &mu), Ok(8905.0));
 }
 
 #[test]
@@ -94,7 +94,7 @@ fn find_e0_refuses_energies_with_no_step_in_order() {
 }
 
 #[test]
-fn pre_edge_needs_two_points_in_the_normalization_range() {
+fn pre_edge_needs_a_point_in_the_normalization_range() {
     let (e, mu) = edge(3, 1.0);
     let p = PreEdgeParams {
         e0: Some(e[1]),
@@ -102,12 +102,12 @@ fn pre_edge_needs_two_points_in_the_normalization_range() {
     };
     assert_eq!(
         pre_edge(&e, &mu, &p).err(),
-        Some(too_few(Region::PostEdge, 2, 1))
+        Some(too_few(Region::PostEdge, 1, 0))
     );
 }
 
 #[test]
-fn pre_edge_refuses_points_nudged_out_of_order() {
+fn points_nudged_out_of_order_reduce_as_in_larch() {
     // Three steps closer than 0.5 meV push their points up by 0.5 meV each;
     // the next point, 0.6 meV on, is left below them.
     let mut e: Vec<f64> = [0.0, 0.0001, 0.0002, 0.0003, 0.0009]
@@ -116,8 +116,18 @@ fn pre_edge_refuses_points_nudged_out_of_order() {
         .collect();
     e.extend((1..20).map(|i| 8900.0 + i as f64));
     let mu: Vec<f64> = (0..e.len()).map(|i| i as f64).collect();
+    let p = pre_edge(&e, &mu, &PreEdgeParams::default()).expect("pre_edge");
+    assert_eq!((p.e0, p.edge_step), (8901.0, 11.0));
+    let a = autobk(&e, &mu, &AutobkParams::default()).expect("autobk");
+    assert_eq!(a.k.len(), 43);
+}
+
+#[test]
+fn autobk_needs_increasing_energies_above_e0() {
+    // Steps at the 0.5 meV duplicate tolerance, which nudging leaves out of order.
+    let (e, _) = edge(200, 0.0005);
     assert_eq!(
-        pre_edge(&e, &mu, &PreEdgeParams::default()).err(),
+        autobk(&e, &[1.0; 200], &AutobkParams::default()).err(),
         Some(ReduceError::NotIncreasing)
     );
 }
@@ -153,14 +163,20 @@ fn autobk_refuses_a_kmin_beyond_the_data() {
 #[test]
 fn autobk_drops_the_band_without_degrees_of_freedom() {
     let (e, mu) = edge(9, 1.0);
-    let out = autobk(&e, &mu, &AutobkParams::default()).expect("autobk");
+    let p = AutobkParams {
+        ek0: Some(e[4]),
+        edge_step: Some(1.0),
+        ..AutobkParams::default()
+    };
+    let out = autobk(&e, &mu, &p).expect("autobk");
+    assert_eq!(out.k.len(), 21);
     assert!(out.iemax - out.iek0 < out.nspl);
     assert!(autobk_delta_chi(&out, 1.0).is_none());
 }
 
 #[test]
 fn diffkk_needs_two_points_on_its_kk_grid() {
-    let (e, mu) = edge(8, 0.0005);
+    let (e, mu) = edge(14, 0.0005);
     let f2: Vec<f64> = e.iter().map(|&x| 1.0e4 / x).collect();
     let f1: Vec<f64> = e.iter().map(|&x| -1.0e3 / x).collect();
     assert_eq!(

@@ -9,7 +9,7 @@
 use crate::xasproc::e0::resolve_e0;
 use crate::xasproc::error::{ReduceError, Region};
 use crate::xasproc::mathutils::{
-    gradient, index_nearest, index_of, polyfit, remove_dups, remove_nans2,
+    gradient, index_nearest, index_of, polyfit, py_slice, remove_dups, remove_nans2,
 };
 
 const TINY_ENERGY: f64 = 0.00050;
@@ -120,9 +120,6 @@ pub(crate) fn preedge_core(
     let (energy, mu) = remove_nans2(energy_in, mu_in);
     let energy = remove_dups(&energy, TINY_ENERGY);
     let n = energy.len();
-    if energy.windows(2).any(|w| w[0] >= w[1]) {
-        return Err(ReduceError::NotIncreasing);
-    }
 
     let e0 = resolve_e0(&energy, &mu, p.e0)?;
     let ie0 = index_nearest(&energy, e0);
@@ -180,27 +177,32 @@ pub(crate) fn preedge_core(
     nnorm = nnorm.min(MAX_NNORM);
 
     // ---- pre-edge fit ----
-    let mut p1 = index_of(&energy, pre1 + e0);
-    let mut p2 = index_nearest(&energy, pre2 + e0);
+    // The indices are larch's Python ints, sliced by Python's rules.
+    let n_i = n as i64;
+    let mut p1 = index_of(&energy, pre1 + e0) as i64;
+    let mut p2 = index_nearest(&energy, pre2 + e0) as i64;
     let mut precoefs = [0.0f64; 2];
     let pre_edge: Vec<f64> = if npre == 0 {
         if p2 == p1 {
             p2 += 1;
         }
-        let mu_mean = mu[p1..p2].iter().sum::<f64>() / (p2 - p1) as f64;
+        // An empty range gives a NaN mean, as numpy's does.
+        let mu_pre = &mu[py_slice(n, p1, p2)];
+        let mu_mean = mu_pre.iter().sum::<f64>() / mu_pre.len() as f64;
         precoefs = [mu_mean, 0.0];
         vec![mu_mean; n]
     } else {
         if p2 - p1 < 2 {
-            p2 = n.min(p1 + 2);
+            p2 = n_i.min(p1 + 2);
         }
         let omu: Vec<f64> = energy
             .iter()
             .zip(&mu)
             .map(|(&e, &m)| m * e.powi(nvict))
             .collect();
-        let ex = &energy[p1..p2];
-        let mx = &omu[p1..p2];
+        let pre = py_slice(n, p1, p2);
+        let ex = &energy[pre.clone()];
+        let mx = &omu[pre];
         let c = polyfit(ex, mx, 1);
         precoefs[0] = c[0];
         precoefs[1] = if c.len() > 1 { c[1] } else { 0.0 };
@@ -211,26 +213,28 @@ pub(crate) fn preedge_core(
     };
 
     // ---- normalization (post-edge) fit ----
-    p1 = index_of(&energy, norm1 + e0);
-    p2 = index_nearest(&energy, norm2 + e0);
-    if p1 > n - 3 {
-        p1 = n - 3;
+    p1 = index_of(&energy, norm1 + e0) as i64;
+    p2 = index_nearest(&energy, norm2 + e0) as i64;
+    if p1 > n_i - 3 {
+        p1 = n_i - 3;
     }
-    if (p2 as i64 - p1 as i64) < 2 {
-        if p1 < 2 {
-            return Err(ReduceError::TooFewPoints {
-                region: Region::PostEdge,
-                need: 2,
-                got: p2.saturating_sub(p1),
-            });
-        }
+    if p2 - p1 < 2 {
         p1 -= 2;
         nnorm = 0;
-    } else if (p2 as i64 - p1 as i64) < 5 {
+    } else if p2 - p1 < 5 {
         nnorm = nnorm.min(1);
     }
-    let presub: Vec<f64> = (p1..p2).map(|i| mu[i] - pre_edge[i]).collect();
-    let coefs = polyfit(&energy[p1..p2], &presub, nnorm);
+    let post = py_slice(n, p1, p2);
+    if post.is_empty() {
+        // numpy's polynomial fit refuses an empty range.
+        return Err(ReduceError::TooFewPoints {
+            region: Region::PostEdge,
+            need: 1,
+            got: 0,
+        });
+    }
+    let presub: Vec<f64> = post.clone().map(|i| mu[i] - pre_edge[i]).collect();
+    let coefs = polyfit(&energy[post], &presub, nnorm);
 
     let mut post_edge = pre_edge.clone();
     for (deg, &c) in coefs.iter().enumerate() {
@@ -271,8 +275,8 @@ pub(crate) fn preedge_core(
 /// `larch.xafs.pre_edge.pre_edge`: full pre-edge subtraction + normalization,
 /// adding the flattened spectrum and first/second derivatives.
 ///
-/// Fails on energies that do not increase once sorted, on too few points to
-/// find E0 or to fit the post-edge, as larch's own step would.
+/// Fails on too few points to find E0 or to fit the post-edge, as larch's own
+/// step would.
 pub fn pre_edge(
     energy_in: &[f64],
     mu_in: &[f64],

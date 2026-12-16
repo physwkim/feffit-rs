@@ -34,6 +34,16 @@ pub fn ktoe(k: f64) -> f64 {
     k * k * KTOE
 }
 
+/// The indices Python's `seq[start:stop]` takes from a sequence of `len` items:
+/// a negative bound counts from the end, bounds clamp to the sequence, and a
+/// stop at or before the start takes nothing.
+pub(crate) fn py_slice(len: usize, start: i64, stop: i64) -> std::ops::Range<usize> {
+    let len = len as i64;
+    let bound = |i: i64| (if i < 0 { (i + len).max(0) } else { i.min(len) }) as usize;
+    let (a, b) = (bound(start), bound(stop));
+    a..b.max(a)
+}
+
 /// `larch.math.index_of`: index of `array` *at or below* `value`; `0` if
 /// `value < min(array)`. Works on unsorted arrays (max index satisfying `<=`).
 pub fn index_of(array: &[f64], value: f64) -> usize {
@@ -496,6 +506,16 @@ mod tests {
         assert_eq!(interp_linear(&[-1.0], &x, &y)[0], 0.0);
         assert_eq!(interp_linear(&[3.0], &x, &y)[0], 20.0);
         assert_eq!(interp_linear(&[0.5], &x, &y)[0], 5.0);
+    }
+
+    #[test]
+    fn py_slice_follows_python() {
+        assert_eq!(py_slice(5, 1, 3), 1..3);
+        assert_eq!(py_slice(5, -2, 5), 3..5);
+        assert_eq!(py_slice(5, -9, 2), 0..2);
+        assert_eq!(py_slice(5, 2, 9), 2..5);
+        assert_eq!(py_slice(5, 3, 1), 3..3);
+        assert_eq!(py_slice(5, -1, 2), 4..4);
     }
 
     #[test]

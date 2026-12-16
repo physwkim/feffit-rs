@@ -361,9 +361,6 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
     let energy = remove_dups(energy_in, TINY_ENERGY);
     let mu = mu_in.to_vec();
     let n = energy.len();
-    if energy.windows(2).any(|w| w[0] >= w[1]) {
-        return Err(ReduceError::NotIncreasing);
-    }
 
     let emin = energy.iter().cloned().fold(f64::INFINITY, f64::min);
     let emax = energy.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
@@ -412,15 +409,20 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
 
     let iemax = n.min(2 + index_of(&energy, ek0 + kmax * kmax / ETOK)) - 1;
     let order = 3;
-    // The spline needs order+1 data points above E0, and the FT window as many
-    // output points from kmin up.
-    let got = (iemax - iek0 + 1).min(kout.iter().filter(|&&k| k >= kmin).count());
+    // larch's interpolating spline through the fit range needs order+1 points
+    // there, strictly increasing, and the FT window as many output points from
+    // kmin up.
+    let fit_k = &kraw[..iemax - iek0 + 1];
+    let got = fit_k.len().min(kout.iter().filter(|&&k| k >= kmin).count());
     if got <= order {
         return Err(ReduceError::TooFewPoints {
             region: Region::AboveE0,
             need: order + 1,
             got,
         });
+    }
+    if fit_k.windows(2).any(|w| w[0] >= w[1]) {
+        return Err(ReduceError::NotIncreasing);
     }
 
     // interpolate an optional standard chi(k) onto the output grid (larch:

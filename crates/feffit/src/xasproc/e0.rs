@@ -12,8 +12,8 @@ use crate::xasproc::mathutils::{
 const TINY_ENERGY: f64 = 0.00050;
 
 /// Fewest finite points [`find_e0`] accepts: its refinement window `[3, n-3)`
-/// must keep two points.
-const MIN_POINTS: usize = 8;
+/// must keep more than `2·3` points in order for [`finde0`] to search.
+const MIN_POINTS: usize = 14;
 
 /// Re-export of [`crate::xasproc::mathutils::find_energy_step`] with larch's defaults
 /// (`frac_ignore=0.01`, `nave=10`).
@@ -37,8 +37,9 @@ fn ordered_indices(en: &[f64]) -> Vec<usize> {
 }
 
 /// Internal `_finde0`: returns `(e0_value, e0_index, estep)` on the array after
-/// dedup/ordering. `estep = None` triggers [`find_energy_step`]. Fails when no
-/// point survives the ordering, which keeps only steps that are in order.
+/// dedup/ordering. `estep = None` triggers [`find_energy_step`]. Fails, as
+/// larch's minimum over the search interior `[nmin, n-nmin)` does, when that
+/// interior is empty once the ordering keeps only steps that are in order.
 fn finde0(
     energy: &[f64],
     mu_input: &[f64],
@@ -50,17 +51,11 @@ fn finde0(
     let en: Vec<f64> = ordered.iter().map(|&i| en_dd[i]).collect();
     let mu: Vec<f64> = ordered.iter().map(|&i| mu_input[i]).collect();
     let n = en.len();
-    if n == 0 {
+    let nmin = ((n as f64 * 0.02) as usize).max(3);
+    if n <= 2 * nmin {
         return Err(ReduceError::NotIncreasing);
     }
     let estep = estep.unwrap_or_else(|| find_energy_step(&en));
-    // Too few in-order steps leave no step to measure, and `smooth` needs one.
-    if estep.is_nan() || estep <= 0.0 {
-        return Err(ReduceError::NotIncreasing);
-    }
-
-    let nmin = (n as f64 * 0.02) as usize;
-    let nmin = nmin.max(3);
 
     let mut dmu = if use_smooth {
         let raw = dmude(&mu, &en);
@@ -74,9 +69,6 @@ fn finde0(
         }
     }
     // normalize over the interior [nmin : n-nmin]
-    if n <= 2 * nmin {
-        return Ok((en[0], 0, estep));
-    }
     let interior = &dmu[nmin..n - nmin];
     let dm_min = interior.iter().cloned().fold(f64::INFINITY, f64::min);
     let dm_max = interior.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
@@ -138,7 +130,8 @@ pub(crate) fn resolve_e0(
 /// over a ±75-point window (or the tail, if the coarse estimate falls in the
 /// first 5% of points) with derivative smoothing refines it.
 ///
-/// Fails on fewer than 8 finite points, or on energies with no step in order.
+/// Fails on fewer than 14 finite points, or on energies too far out of order
+/// to search.
 pub fn find_e0(energy: &[f64], mu: &[f64]) -> Result<f64, ReduceError> {
     let (energy, mu) = remove_nans2(energy, mu);
     let n = energy.len();
@@ -159,7 +152,9 @@ pub fn find_e0(energy: &[f64], mu: &[f64]) -> Result<f64, ReduceError> {
         istop = n - 3;
     }
 
-    let estep = 0.5 * (estep1.clamp(0.01, 1.0) + (e1 / 25000.0).clamp(0.01, 1.0));
+    // Python's `max(0.01, min(1.0, x))`, which gives 1.0 for a NaN step.
+    let clip = |x: f64| if x.is_nan() { 1.0 } else { x.clamp(0.01, 1.0) };
+    let estep = 0.5 * (clip(estep1) + clip(e1 / 25000.0));
     let (mut e0, ix, _ex) = finde0(
         &energy[istart..istop],
         &mu[istart..istop],
