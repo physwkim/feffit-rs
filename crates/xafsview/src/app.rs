@@ -3165,7 +3165,7 @@ fn write_complex5(
 }
 
 /// Serialize χ(R) as a five-column `.chi` file: `r` (Å), `real`, `imag`, `ampl`,
-/// `phase`, all on the same `R` grid (`phase = atan2(imag, real)`).
+/// `phase`, all on the same `R` grid.
 fn write_chir(
     path: &std::path::Path,
     header: &str,

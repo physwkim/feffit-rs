@@ -172,7 +172,8 @@ pub(crate) fn xy_string(header: &str, columns: &str, x: &[f64], y: &[f64]) -> St
 /// transform lives on a k-grid, so its axis column is named `k` with `chi(k)`
 /// titles) — in both the column name and the bracketed symbol are the same
 /// letter, matching the reference. `ampl` is the supplied magnitude (≡ |re+i·im|)
-/// and `phase` is derived as `atan2(im, re)`.
+/// and `phase` is the continuous phase the graphs show
+/// ([`feffit::outputs::complex_phase`]).
 pub(crate) fn complex5_string(
     header: &str,
     sym: &str,
@@ -189,11 +190,12 @@ pub(crate) fn complex5_string(
             "#     {sym}          real[chi({sym})]   imag[chi({sym})]   ampl[chi({sym})]   phase[chi({sym})] "
         ),
     );
+    let phase = feffit::outputs::complex_phase(re, im);
     for (i, &xx) in x.iter().enumerate() {
         let m = mag.get(i).copied().unwrap_or(0.0);
         let re_i = re.get(i).copied().unwrap_or(0.0);
         let im_i = im.get(i).copied().unwrap_or(0.0);
-        let ph = im_i.atan2(re_i);
+        let ph = phase.get(i).copied().unwrap_or(0.0);
         push_crlf(
             &mut s,
             &format!(
@@ -316,5 +318,23 @@ mod tests {
         assert_eq!(cols[3], "0.5000000E+00", "ampl");
         let phase: f64 = cols[4].parse().expect("phase parses");
         assert!((phase - 0.4_f64.atan2(0.3)).abs() < 1e-6, "phase={phase}");
+    }
+
+    #[test]
+    fn the_saved_phase_does_not_jump_at_pi() {
+        let angle: Vec<f64> = (0..20).map(|i| 0.5 * i as f64).collect();
+        let re: Vec<f64> = angle.iter().map(|a| a.cos()).collect();
+        let im: Vec<f64> = angle.iter().map(|a| a.sin()).collect();
+        let mag = vec![1.0; angle.len()];
+        let s = complex5_string("# t\r\n", "r", &angle, &mag, &re, &im);
+        let saved: Vec<f64> = s
+            .split("\r\n")
+            .filter(|l| l.starts_with("  "))
+            .map(|l| l.split_whitespace().nth(4).unwrap().parse().unwrap())
+            .collect();
+        assert_eq!(saved.len(), angle.len());
+        for (got, want) in saved.iter().zip(&angle) {
+            assert!((got - want).abs() < 1e-6, "{got} vs {want}");
+        }
     }
 }

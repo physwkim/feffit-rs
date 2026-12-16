@@ -7,8 +7,6 @@
 //! These are the arrays a caller plots or stores after `feffit()`; they are not
 //! part of the residual/minimisation.
 
-use num_complex::Complex64;
-
 use crate::transform::Transform;
 
 /// The forward/back-FT outputs for one χ(k) (larch `_xafsft`): χ(R) on the
@@ -60,10 +58,10 @@ fn round_half_even(x: f64) -> f64 {
 }
 
 /// Phase modulo 2π jumps, larch's `complex_phase` (larch/math/utils.py): the
-/// `arctan2` phase with cumulative π-jumps removed. `np.round` rounds half to
-/// even, matched by [`round_half_even`].
-fn complex_phase(z: &[Complex64]) -> Vec<f64> {
-    let phase: Vec<f64> = z.iter().map(|c| c.im.atan2(c.re)).collect();
+/// `arctan2` phase of `re + i·im` with cumulative π-jumps removed. `np.round`
+/// rounds half to even, matched by `round_half_even`.
+pub fn complex_phase(re: &[f64], im: &[f64]) -> Vec<f64> {
+    let phase: Vec<f64> = re.iter().zip(im).map(|(&r, &i)| i.atan2(r)).collect();
     let mut out = phase.clone();
     let mut cum = 0.0;
     for i in 1..phase.len() {
@@ -109,7 +107,7 @@ pub fn xafsft(trans: &Transform, chi: &[f64], rmax_out: f64) -> XafsOutput {
     let chir_re: Vec<f64> = outr[..irmax].iter().map(|c| c.re).collect();
     let chir_im: Vec<f64> = outr[..irmax].iter().map(|c| c.im).collect();
     let chir_mag: Vec<f64> = outr[..irmax].iter().map(|c| c.norm()).collect();
-    let chir_pha = complex_phase(&outr[..irmax]);
+    let chir_pha = complex_phase(&chir_re, &chir_im);
 
     // χ(q): back-transform the *full* outr (larch passes the un-sliced outr to
     // fftr), then take the first nq points on the q-grid.
@@ -120,7 +118,7 @@ pub fn xafsft(trans: &Transform, chi: &[f64], rmax_out: f64) -> XafsOutput {
     let chiq_re: Vec<f64> = outq[..nq].iter().map(|c| c.re).collect();
     let chiq_im: Vec<f64> = outq[..nq].iter().map(|c| c.im).collect();
     let chiq_mag: Vec<f64> = outq[..nq].iter().map(|c| c.norm()).collect();
-    let chiq_pha = complex_phase(&outq[..nq]);
+    let chiq_pha = complex_phase(&chiq_re, &chiq_im);
 
     XafsOutput {
         r,
