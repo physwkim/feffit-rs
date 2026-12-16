@@ -18,7 +18,7 @@
 use crate::xasdata::reader::ColumnFile;
 
 /// How to turn the monitor columns into `mu(E)`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum MuSpec {
     /// Transmission: `mu = ln(i0 / it)`.
     Transmission {

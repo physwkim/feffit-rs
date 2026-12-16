@@ -464,6 +464,9 @@ impl XafsViewApp {
                 g.filename = input_path;
                 g.source_header = source_header;
                 self.session.add_group(g);
+                if let Some(import) = self.import.as_mut() {
+                    import.mark_built();
+                }
                 self.status = format!("Built μ(E): {n} points{xmu}");
                 self.reduction.graph = GraphType::MuBkg;
                 // New spectrum: drop stale undo history and re-seed the editor.
@@ -2205,9 +2208,8 @@ impl XafsViewApp {
         // μ(E) yet, it builds μ(E) first (auto Calc XMU) so one click does the
         // whole reduction. Edit μ(E) keeps the stricter `has_mu` gate — it edits
         // an existing spectrum, so there is nothing to auto-build.
-        let import_open = self.import.is_some();
-        let start_autocalc = !has_mu && import_open;
-        let can_start = has_mu || import_open;
+        let start_autocalc = !has_mu && self.import.as_ref().is_some_and(|i| !i.is_built());
+        let can_start = has_mu || start_autocalc;
         let current = self.session.current;
         self.reduction
             .follow_current(current.zip(self.session.current_group().map(|g| g.label.as_str())));

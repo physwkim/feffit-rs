@@ -55,6 +55,8 @@ pub struct ImportState {
     /// handled); `Some(n)` = treat the first `n` lines as header for this file
     /// *and* every batch file, the escape hatch for mis-detected headers.
     pub header_skip: Option<usize>,
+    /// The mapping and header count Calc XMU last built a group from.
+    built: Option<(MuSpec, Option<usize>)>,
 }
 
 impl ImportState {
@@ -87,8 +89,19 @@ impl ImportState {
             channels,
             number_outputs: false,
             header_skip: None,
+            built: None,
             file,
         }
+    }
+
+    /// Record that Calc XMU built a group from the current mapping.
+    pub fn mark_built(&mut self) {
+        self.built = Some((self.to_spec(), self.header_skip));
+    }
+
+    /// Whether Calc XMU already built a group from the current mapping.
+    pub fn is_built(&self) -> bool {
+        self.built == Some((self.to_spec(), self.header_skip))
     }
 
     /// Re-read the source file with the current [`header_skip`](Self::header_skip),
@@ -358,5 +371,19 @@ mod tests {
             }
             _ => panic!("expected Fluorescence spec"),
         }
+    }
+
+    #[test]
+    fn a_built_mapping_stays_built_until_the_mapping_changes() {
+        let cf = ColumnFile::from_text("# a b c\n10 1 0.5\n20 2 0.9\n").unwrap();
+        let mut st = ImportState::new(cf);
+        assert!(!st.is_built());
+        st.mark_built();
+        assert!(st.is_built());
+        st.it = 1;
+        assert!(!st.is_built(), "another column is another spectrum");
+        st.it = 2;
+        st.header_skip = Some(1);
+        assert!(!st.is_built(), "another header count is another spectrum");
     }
 }
