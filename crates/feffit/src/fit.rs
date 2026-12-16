@@ -12,6 +12,7 @@
 //! A global expression parameter that reads any of these, directly or through
 //! another expression parameter, is a per-path definition: it has no global
 //! value and is evaluated inside each path expression that names it.
+//! No parameter may take a path-local symbol's name.
 
 use std::collections::{HashMap, HashSet};
 
@@ -133,6 +134,9 @@ pub enum FitError {
     Expr(ExprError),
     /// Mismatched path/spec counts or other structural problem.
     Shape(String),
+    /// A parameter has the name of a path-local symbol, which every
+    /// expression in the fit reads as the path's own value.
+    PathSymbolName(String),
 }
 
 impl std::fmt::Display for FitError {
@@ -141,6 +145,9 @@ impl std::fmt::Display for FitError {
             FitError::Param(e) => write!(f, "{e}"),
             FitError::Expr(e) => write!(f, "path parameter expression: {e}"),
             FitError::Shape(s) => write!(f, "{s}"),
+            FitError::PathSymbolName(n) => {
+                write!(f, "parameter '{n}' has the name of a path value; rename it")
+            }
         }
     }
 }
@@ -342,6 +349,10 @@ fn with_path_defs<T>(
     params: &mut Parameters,
     f: impl FnOnce(&mut Parameters, &HashMap<String, Expr>) -> Result<T, FitError>,
 ) -> Result<T, FitError> {
+    let names = params.symbols();
+    if let Some(n) = PATH_SYMBOLS.into_iter().find(|n| names.contains_key(*n)) {
+        return Err(FitError::PathSymbolName(n.to_owned()));
+    }
     let mut work = params.clone();
     let defs = take_path_defs(&mut work)?;
     let out = f(&mut work, &defs)?;
@@ -805,6 +816,26 @@ mod path_def_tests {
             "{err}"
         );
         assert!(params.get("a").is_some() && params.get("b").is_some());
+    }
+
+    #[test]
+    fn a_parameter_named_after_a_path_symbol_is_refused() {
+        let mut params = Parameters::new();
+        params.add_fixed("degen", 6.0);
+        params.add_expr("x", "0.001*degen");
+        let err = eval(&mut params, "x", "0").expect_err("a global degen must be refused");
+        assert!(
+            matches!(&err, FitError::PathSymbolName(n) if n == "degen"),
+            "{err}"
+        );
+
+        let mut params = Parameters::new();
+        params.set_const("reff", 2.0);
+        let err = eval(&mut params, "0", "0").expect_err("a constant reff must be refused");
+        assert!(
+            matches!(&err, FitError::PathSymbolName(n) if n == "reff"),
+            "{err}"
+        );
     }
 }
 
