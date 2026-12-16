@@ -379,6 +379,8 @@ pub fn set_window(plot: &mut Plot, window: AxisWindow) {
             plot.inner.set_roi_color(idx, WINDOW_COLOR);
             if let Some(managed) = plot.inner.rois_mut().get_mut(idx) {
                 managed.fill = true;
+                // rsplot gives a non-editable ROI no handles, so it cannot be dragged.
+                managed.editable = true;
             }
             plot.window_roi = Some(idx);
             plot.window_target = Some(window);
