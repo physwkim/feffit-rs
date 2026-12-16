@@ -54,7 +54,11 @@ pub struct ImportState {
     /// `None` = auto-detect (per file, so a batch with varying header counts is
     /// handled); `Some(n)` = treat the first `n` lines as header for this file
     /// *and* every batch file, the escape hatch for mis-detected headers.
-    pub header_skip: Option<usize>,
+    /// Changed only by [`set_header_skip`](Self::set_header_skip), so it is
+    /// always the count `file` was read with.
+    header_skip: Option<usize>,
+    /// Why the last header-count change was refused, shown under the field.
+    skip_error: Option<String>,
     /// The mapping and header count Calc XMU last built a group from.
     built: Option<(MuSpec, Option<usize>)>,
 }
@@ -89,6 +93,7 @@ impl ImportState {
             channels,
             number_outputs: false,
             header_skip: None,
+            skip_error: None,
             built: None,
             file,
         }
@@ -104,23 +109,30 @@ impl ImportState {
         self.built == Some((self.to_spec(), self.header_skip))
     }
 
-    /// Re-read the source file with the current [`header_skip`](Self::header_skip),
+    pub fn header_skip(&self) -> Option<usize> {
+        self.header_skip
+    }
+
+    /// Re-read the source file with `skip` header lines (`None` = auto-detect),
     /// keeping the user's column-role picks (clamped to the new column count).
-    /// A no-op when the file was not read from a path.
-    fn reread_with_skip(&mut self) {
-        let Some(path) = self.file.path.clone() else {
-            return;
-        };
-        if let Ok(cf) = ColumnFile::from_path_skip(&path, self.header_skip) {
-            let last = cf.ncols().saturating_sub(1);
-            self.file = cf;
-            self.energy = self.energy.min(last);
-            self.i0 = self.i0.min(last);
-            self.it = self.it.min(last);
-            self.iref = self.iref.min(last);
-            self.mu_col = self.mu_col.min(last);
-            self.channels.resize(self.file.ncols().max(1), false);
-        }
+    /// When the file cannot be read that way nothing changes.
+    pub fn set_header_skip(&mut self, skip: Option<usize>) -> Result<(), String> {
+        let path = self
+            .file
+            .path
+            .clone()
+            .ok_or("the data was not read from a file")?;
+        let cf = ColumnFile::from_path_skip(&path, skip).map_err(|e| e.to_string())?;
+        let last = cf.ncols().saturating_sub(1);
+        self.header_skip = skip;
+        self.file = cf;
+        self.energy = self.energy.min(last);
+        self.i0 = self.i0.min(last);
+        self.it = self.it.min(last);
+        self.iref = self.iref.min(last);
+        self.mu_col = self.mu_col.min(last);
+        self.channels.resize(self.file.ncols().max(1), false);
+        Ok(())
     }
 
     /// Turn the current selection into a [`MuSpec`].
@@ -167,7 +179,7 @@ impl ImportState {
         // re-reads; "auto" returns to detection (the only mode that copes with a
         // batch whose files have differing header counts).
         let auto = self.file.header.len();
-        let mut reread = false;
+        let mut new_skip = None;
         ui.horizontal(|ui| {
             ui.label("Header lines:");
             let mut n = self.header_skip.unwrap_or(auto);
@@ -177,15 +189,13 @@ impl ImportState {
                 .on_hover_text("Lines to treat as header (skip) before the data")
                 .changed()
             {
-                self.header_skip = Some(n);
-                reread = true;
+                new_skip = Some(Some(n));
             }
             match self.header_skip {
                 Some(_) => {
                     ui.weak(format!("(auto: {auto})"));
                     if ui.small_button("auto").on_hover_text("Re-detect").clicked() {
-                        self.header_skip = None;
-                        reread = true;
+                        new_skip = Some(None);
                     }
                 }
                 None => {
@@ -193,8 +203,14 @@ impl ImportState {
                 }
             }
         });
-        if reread {
-            self.reread_with_skip();
+        if let Some(skip) = new_skip {
+            self.skip_error = self
+                .set_header_skip(skip)
+                .err()
+                .map(|e| format!("Header lines not changed: {e}"));
+        }
+        if let Some(e) = &self.skip_error {
+            ui.colored_label(ui.visuals().error_fg_color, e);
         }
         ui.weak(format!(
             "{} columns × {} data points",
@@ -373,17 +389,35 @@ mod tests {
         }
     }
 
+    fn temp_file(name: &str, text: &str) -> std::path::PathBuf {
+        let p = std::env::temp_dir().join(format!("xafsview_import_{}_{name}", std::process::id()));
+        std::fs::write(&p, text).expect("write temp file");
+        p
+    }
+
+    #[test]
+    fn a_header_count_the_file_cannot_be_read_with_is_refused() {
+        let p = temp_file("skip.dat", "# a b c\n10 1 0.5\n20 2 0.9\n");
+        let mut st = ImportState::new(ColumnFile::from_path(&p).unwrap());
+        st.set_header_skip(Some(2)).expect("one data row left");
+        assert_eq!((st.header_skip(), st.file.nrows()), (Some(2), 1));
+        assert!(st.set_header_skip(Some(3)).is_err(), "no data rows left");
+        std::fs::remove_file(&p).ok();
+        assert_eq!((st.header_skip(), st.file.nrows()), (Some(2), 1));
+    }
+
     #[test]
     fn a_built_mapping_stays_built_until_the_mapping_changes() {
-        let cf = ColumnFile::from_text("# a b c\n10 1 0.5\n20 2 0.9\n").unwrap();
-        let mut st = ImportState::new(cf);
+        let p = temp_file("built.dat", "# a b c\n10 1 0.5\n20 2 0.9\n");
+        let mut st = ImportState::new(ColumnFile::from_path(&p).unwrap());
         assert!(!st.is_built());
         st.mark_built();
         assert!(st.is_built());
         st.it = 1;
         assert!(!st.is_built(), "another column is another spectrum");
         st.it = 2;
-        st.header_skip = Some(1);
+        st.set_header_skip(Some(1)).expect("header count 1");
+        std::fs::remove_file(&p).ok();
         assert!(!st.is_built(), "another header count is another spectrum");
     }
 }

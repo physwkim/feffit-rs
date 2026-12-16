@@ -891,7 +891,7 @@ impl XafsViewApp {
         };
         // Apply the chooser's header-skip override to every batch file (None =
         // each file auto-detects its own header).
-        let skip = self.import.as_ref().and_then(|i| i.header_skip);
+        let skip = self.import.as_ref().and_then(|i| i.header_skip());
 
         let mut files = Vec::with_capacity(paths.len());
         let mut read_errors = 0usize;
