@@ -904,8 +904,8 @@ pub fn show(plot: &mut Plot, ui: &mut egui::Ui) {
     }
 
     // `graph_cursor` is the options menu's crosshair toggle. rsplot's own
-    // crosshair (black, or red once toggled from the menu) has no readout, so
-    // it is suppressed for the render and xafsview draws the overlay instead.
+    // crosshair is suppressed for the render so it does not draw under
+    // xafsview's overlay.
     let cursor_on = plot.inner.graph_cursor();
     plot.inner.set_graph_cursor(false);
     let resp = plot.inner.show(ui);

@@ -3760,9 +3760,9 @@ dependencies = [
 
 [[package]]
 name = "rsplot"
-version = "0.8.3"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1f8324cfc6691585234ef6bce51409b2d0b0aab9d04ce9f679839a7c047c3ba0"
+checksum = "820497bf036c66d577df00ee498dc9013221f8914cb5342d3f4988eec0b381c6"
 dependencies = [
  "arboard",
  "bytemuck",
