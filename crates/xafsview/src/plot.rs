@@ -12,7 +12,7 @@ use std::collections::{HashMap, VecDeque};
 
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
-use rsplot::{CurveSpec, DataMargins, ItemHandle, Plot1D, PlotId, Roi, Symbol};
+use rsplot::{CurveSpec, DataMargins, ItemHandle, Plot1D, PlotId, Roi};
 
 /// Fraction of the data range left blank on each side of the data extent, so
 /// samples at the extremes are lifted just off the axis frame without wasting
@@ -35,13 +35,8 @@ pub fn new_plot1d(render_state: &RenderState, id: PlotId) -> Plot1D {
     // momentum guard repeatedly, so zoom is done through box-drag, the toolbar
     // Home/Zoom buttons, and the context menu instead. (rsplot `scroll_zoom`.)
     plot.plot_mut().scroll_zoom = false;
-    // Coordinate-readout toggle state. rsplot fuses the crosshair guide lines and
-    // the coordinate readout behind this single `graph_cursor` flag (drawing both
-    // or neither); xafsview instead draws the cursor overlay itself and splits the
-    // two controls — `graph_cursor` now backs only the toolbar's "Show cursor
-    // coordinates" button as the *readout* toggle, while a separate
-    // `Plot::crosshair` field backs our own crosshair-lines toggle (see [`show`],
-    // [`toolbar`], and [`draw_cursor_overlay`]). The readout is on by default.
+    // The crosshair toggle of rsplot's options menu: xafsview draws the guide
+    // lines and readout itself (see [`draw_cursor_overlay`]). On by default.
     plot.set_graph_cursor(true);
     // House colour scheme: a cohesive dark canvas (see [`set_theme`]) — the plot
     // chrome matches the egui dark panel so it blends in, with a slightly
@@ -181,11 +176,6 @@ pub struct Plot {
     /// the plot is resized. `None` until first shown (defaults to top-right);
     /// updated whenever the user drags the legend. See [`show`].
     legend_frac: Option<egui::Pos2>,
-    /// Whether the crosshair guide lines are drawn under the pointer. Toggled by
-    /// the toolbar's own crosshair button ([`crosshair_button`]); independent of
-    /// the coordinate readout, which is gated by rsplot's `graph_cursor` flag.
-    /// On by default. See [`show`] and [`draw_cursor_overlay`].
-    crosshair: bool,
     /// The draggable FT-window band, a rsplot `VRange` ROI: `Some(index)` once
     /// added. Managed entirely by [`set_window`]/[`show`] — the band is shown
     /// only on frames where [`set_window`] was called and removed otherwise, so
@@ -253,10 +243,6 @@ pub struct Plot {
     /// deref'd `Plot1D::add_x_marker` are NOT tracked here — their caller owns
     /// their removal (the XANES tab clears its whole plot per rebuild).
     marker_handles: Vec<ItemHandle>,
-    /// Whether the editable X/Y limits row (rsplot's silx `LimitsToolBar`) is
-    /// drawn under the toolbar — typed limits for users who control the view
-    /// by hand. Toggled by the toolbar's "Limits" button; off by default.
-    limits_row: bool,
     /// Hint drawn centered over the data area while the plot has no curves, so
     /// an empty canvas says what fills it instead of looking like missing data.
     /// Set by the owning tab each frame ([`set_empty_hint`](Self::set_empty_hint)).
@@ -317,7 +303,6 @@ impl Plot {
             inner: new_plot1d(render_state, id),
             legend: Vec::new(),
             legend_frac: None,
-            crosshair: true,
             window_roi: None,
             window_target: None,
             window_requested: false,
@@ -332,7 +317,6 @@ impl Plot {
             legend_folded: None,
             legend_row_h: None,
             marker_handles: Vec::new(),
-            limits_row: false,
             empty_hint: None,
             theme_synced: None,
             theme_override: None,
@@ -633,36 +617,6 @@ impl Plot {
     }
 }
 
-/// Draw `plot`'s standard toolbar plus the house extras on one row, then leave
-/// the plot itself to a following [`show`]. Every plot-bearing tab/window draws
-/// its toolbar through this (instead of `plot.show_toolbar` directly) so they all
-/// expose the same controls beyond rsplot's built-ins:
-///
-/// - a [`crosshair_button`] that toggles the crosshair guide lines (rsplot's own
-///   cursor button is repurposed as the coordinate-readout toggle, see [`show`]);
-/// - a "Symbol" menu that toggles data-point markers (size + shape) on every
-///   curve, which the bare toolbar omits. rsplot's ready-made `symbol_tool_button`
-///   is a `Plot2D` (image) method, so for the curve `Plot1D` the same control is
-///   built here on top of `PlotWidget::set_all_symbols` / `set_all_symbol_sizes`.
-pub fn toolbar(plot: &mut Plot, ui: &mut egui::Ui) {
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        plot.inner.show_toolbar(ui);
-        crosshair_button(&mut plot.crosshair, ui);
-        symbol_menu(&mut plot.inner, ui);
-        if ui
-            .selectable_label(plot.limits_row, "Limits")
-            .on_hover_text("Edit the axis limits numerically")
-            .clicked()
-        {
-            plot.limits_row = !plot.limits_row;
-        }
-    });
-    if plot.limits_row {
-        plot.inner.show_limits_toolbar(ui);
-    }
-}
-
 /// Request the draggable FT-window band at `window` for this frame, drawn as a
 /// shaded vertical band on the active graph's x-axis. Call once per frame
 /// *before* [`show`] for every frame the band should appear; a frame with no
@@ -918,8 +872,8 @@ fn view_report(plot: &Plot) -> String {
 /// the full width with the legend *overlaid* in the top-right corner of the data
 /// area (matplotlib-style), mapping each curve's color/symbol to the name set
 /// with `set_item_legend`. Every plot-bearing tab/window draws through this
-/// (instead of `toolbar` + `plot.show` by hand) so they all get the same toolbar
-/// *and* a visible legend — rsplot draws no in-axes legend, so without this call
+/// (instead of `show_toolbar` + `plot.show` by hand) so they all get the same
+/// toolbar *and* a visible legend — rsplot draws no in-axes legend, so without this call
 /// the curve names never appear. The legend floats over the canvas (an egui
 /// `Area`) instead of taking a separate column, so it no longer steals width.
 pub fn show(plot: &mut Plot, ui: &mut egui::Ui) {
@@ -934,7 +888,7 @@ pub fn show(plot: &mut Plot, ui: &mut egui::Ui) {
         plot.theme_synced = Some(dark);
     }
 
-    toolbar(plot, ui);
+    plot.inner.show_toolbar(ui);
 
     // An emptied plot shows the empty home view, not the last curves' limits
     // (see `empty_view`). Once per emptying, so a later manual zoom on an
@@ -949,18 +903,13 @@ pub fn show(plot: &mut Plot, ui: &mut egui::Ui) {
         plot.empty_view = false;
     }
 
-    // rsplot fuses the crosshair guide lines and the coordinate readout behind a
-    // single `graph_cursor` flag, drawing both or neither. The GUI splits them so
-    // each has its own toolbar toggle: `graph_cursor` (the toolbar's "Show cursor
-    // coordinates" button) gates the *readout*, and `Plot::crosshair` (our own
-    // toolbar button) gates the *lines*. xafsview draws the overlay itself: read
-    // the readout toggle off the flag, suppress rsplot's own (fused) cursor for
-    // this frame's render, then restore the flag so the toolbar button keeps its
-    // state. `set_graph_cursor` only flips a bool, so this is cheap.
-    let readout_on = plot.inner.graph_cursor();
+    // `graph_cursor` is the options menu's crosshair toggle. rsplot's own
+    // crosshair (black, or red once toggled from the menu) has no readout, so
+    // it is suppressed for the render and xafsview draws the overlay instead.
+    let cursor_on = plot.inner.graph_cursor();
     plot.inner.set_graph_cursor(false);
     let resp = plot.inner.show(ui);
-    plot.inner.set_graph_cursor(readout_on);
+    plot.inner.set_graph_cursor(cursor_on);
 
     // FT-window band. rsplot drives the VRange edge drag inside the inner `show`
     // above, mutating the ROI in place; detect that by comparing the post-show
@@ -1000,7 +949,6 @@ pub fn show(plot: &mut Plot, ui: &mut egui::Ui) {
     }
     plot.window_requested = false;
 
-    let crosshair_on = plot.crosshair;
     // `PlotResponse::transform` carries the data-area rectangle (screen points)
     // that we anchor the legend overlay to and map the pointer through.
     let transform = resp.transform;
@@ -1012,15 +960,13 @@ pub fn show(plot: &mut Plot, ui: &mut egui::Ui) {
     // legible whether the canvas is light or dark.
     let data_bg = plot.inner.data_background_color();
 
-    // Cursor overlay following the pointer over the data area: the coordinate
-    // readout when its toggle is on, and the crosshair guide lines when theirs
-    // is. Skip the hit-test entirely when both are off.
-    if (readout_on || crosshair_on)
+    // Crosshair overlay following the pointer over the data area.
+    if cursor_on
         && let Some(pos) = resp.response.hover_pos()
         && area.contains(pos)
     {
         let data = transform.pixel_to_data(pos);
-        draw_cursor_overlay(ui, area, pos, data, readout_on, crosshair_on, data_bg);
+        draw_cursor_overlay(ui, area, pos, data, data_bg);
     }
 
     // Left-click on the data area pins the nearest curve's name and (x, y) as a
@@ -1534,12 +1480,9 @@ fn draw_legend(
     clicked
 }
 
-/// Draw the cursor overlay over the data area `area` while the pointer is at
-/// `pos`: the `(x, y)` coordinate readout in a small box near the pointer when
-/// `readout` is on, and thin guide lines through the pointer spanning the data
-/// area when `crosshair` is on. xafsview draws this itself rather than using
-/// rsplot's `graph_cursor`, which fuses the lines and the readout behind one
-/// flag; splitting it lets each get its own toolbar toggle (see [`show`]).
+/// Draw the crosshair over the data area `area` while the pointer is at
+/// `pos`: thin guide lines through the pointer spanning the data area, and
+/// the `(x, y)` coordinate readout in a small box near the pointer.
 ///
 /// `data` is the pointer's data-space coordinate (`Transform::pixel_to_data`);
 /// the caller passes it pre-computed and only calls this while `pos` is inside
@@ -1553,8 +1496,6 @@ fn draw_cursor_overlay(
     area: egui::Rect,
     pos: egui::Pos2,
     data: (f64, f64),
-    readout: bool,
-    crosshair: bool,
     data_bg: egui::Color32,
 ) {
     // Clipped to the data area: the readout box flips to stay inside, but on a
@@ -1568,45 +1509,41 @@ fn draw_cursor_overlay(
         egui::Color32::from_gray(0x20)
     };
 
-    if crosshair {
-        // Semi-transparent so the guide marks the position without burying the
-        // curve beneath it (the static grid is fainter still).
-        let line = egui::Stroke::new(1.0, fg.gamma_multiply(0.55));
-        painter.vline(pos.x, area.y_range(), line);
-        painter.hline(area.x_range(), pos.y, line);
-    }
+    // Semi-transparent so the guide marks the position without burying the
+    // curve beneath it (the static grid is fainter still).
+    let line = egui::Stroke::new(1.0, fg.gamma_multiply(0.55));
+    painter.vline(pos.x, area.y_range(), line);
+    painter.hline(area.x_range(), pos.y, line);
 
-    if readout {
-        let label = format!(
-            "{}, {}",
-            rsplot::format_value(data.0),
-            rsplot::format_value(data.1)
-        );
-        let font = egui::FontId::proportional(11.0);
-        let galley = painter.layout_no_wrap(label, font, fg);
-        let pad = egui::vec2(4.0, 2.0);
-        let size = galley.size() + pad * 2.0;
-        // Prefer the lower-right of the cursor; flip to stay inside the data area.
-        let mut min = pos + egui::vec2(10.0, 10.0);
-        if min.x + size.x > area.right() {
-            min.x = pos.x - 10.0 - size.x;
-        }
-        if min.y + size.y > area.bottom() {
-            min.y = pos.y - 10.0 - size.y;
-        }
-        // A near-opaque box in the opposite tone so the value reads over any curve.
-        let box_bg = if dark_canvas {
-            egui::Color32::from_black_alpha(0xc8)
-        } else {
-            egui::Color32::from_white_alpha(0xc8)
-        };
-        painter.rect_filled(
-            egui::Rect::from_min_size(min, size),
-            egui::CornerRadius::same(2),
-            box_bg,
-        );
-        painter.galley(min + pad, galley, fg);
+    let label = format!(
+        "{}, {}",
+        rsplot::format_value(data.0),
+        rsplot::format_value(data.1)
+    );
+    let font = egui::FontId::proportional(11.0);
+    let galley = painter.layout_no_wrap(label, font, fg);
+    let pad = egui::vec2(4.0, 2.0);
+    let size = galley.size() + pad * 2.0;
+    // Prefer the lower-right of the cursor; flip to stay inside the data area.
+    let mut min = pos + egui::vec2(10.0, 10.0);
+    if min.x + size.x > area.right() {
+        min.x = pos.x - 10.0 - size.x;
     }
+    if min.y + size.y > area.bottom() {
+        min.y = pos.y - 10.0 - size.y;
+    }
+    // A near-opaque box in the opposite tone so the value reads over any curve.
+    let box_bg = if dark_canvas {
+        egui::Color32::from_black_alpha(0xc8)
+    } else {
+        egui::Color32::from_white_alpha(0xc8)
+    };
+    painter.rect_filled(
+        egui::Rect::from_min_size(min, size),
+        egui::CornerRadius::same(2),
+        box_bg,
+    );
+    painter.galley(min + pad, galley, fg);
 }
 
 /// The vertex nearest to `cursor` (screen pixels) across every curve in `curves`,
@@ -1701,83 +1638,6 @@ fn draw_pick_readout(ui: &egui::Ui, area: egui::Rect, pick: &Pick, data_bg: egui
     let label_w = label.size().x;
     painter.galley(text_min, label, fg);
     painter.galley(text_min + egui::vec2(label_w, 0.0), coords, fg);
-}
-
-/// A toolbar toggle button for the crosshair guide lines drawn by
-/// [`draw_cursor_overlay`]. rsplot's built-in cursor button (a
-/// crosshair-with-circle icon) is repurposed as the coordinate-*readout* toggle,
-/// so this separate button owns the *lines*. It is styled to match rsplot's own
-/// icon buttons (same 28×24 footprint, hover/selected fill + stroke, 1.6px icon
-/// stroke inset by 5px) and draws a plain crosshair — no circle — to read
-/// distinctly from rsplot's cursor icon. `on` is [`Plot::crosshair`].
-fn crosshair_button(on: &mut bool, ui: &mut egui::Ui) {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(28.0, 24.0), egui::Sense::click());
-    let response = response.on_hover_text("Toggle crosshair");
-    if response.clicked() {
-        *on = !*on;
-    }
-    if ui.is_rect_visible(rect) {
-        let visuals = ui.style().interact_selectable(&response, *on);
-        let color = if *on {
-            ui.visuals().selection.stroke.color
-        } else {
-            visuals.fg_stroke.color
-        };
-        let painter = ui.painter();
-        let button_rect = rect.shrink(1.0);
-        if *on || response.hovered() || response.has_focus() {
-            painter.rect_filled(button_rect, 2.0, visuals.weak_bg_fill);
-            painter.rect_stroke(
-                button_rect,
-                2.0,
-                visuals.bg_stroke,
-                egui::StrokeKind::Inside,
-            );
-        }
-        let icon = rect.shrink(5.0);
-        let c = icon.center();
-        let stroke = egui::Stroke::new(1.6, color);
-        painter.line_segment(
-            [egui::pos2(icon.left(), c.y), egui::pos2(icon.right(), c.y)],
-            stroke,
-        );
-        painter.line_segment(
-            [egui::pos2(c.x, icon.top()), egui::pos2(c.x, icon.bottom())],
-            stroke,
-        );
-    }
-}
-
-/// A "Symbol" menu that toggles data-point markers (shape + size) on every curve
-/// of `plot`, mirroring rsplot's `Plot2D::symbol_tool_button` for the curve
-/// widget. The chosen size is remembered in egui temp memory, keyed by plot id.
-fn symbol_menu(plot: &mut Plot1D, ui: &mut egui::Ui) {
-    let size_id = egui::Id::unique(plot.backend().plot().id).with("symbol_menu_size");
-    let mut size = ui.data(|d| d.get_temp::<f32>(size_id)).unwrap_or(7.0);
-    ui.menu_button("Symbol", |ui| {
-        ui.horizontal(|ui| {
-            ui.label("Size:");
-            if ui
-                .add(egui::DragValue::new(&mut size).range(1.0..=20.0).speed(0.5))
-                .on_hover_text("Marker size for every curve")
-                .changed()
-            {
-                plot.set_all_symbol_sizes(size);
-            }
-        });
-        ui.separator();
-        if ui.button("None (line only)").clicked() {
-            plot.set_all_symbols(None);
-            ui.close();
-        }
-        for symbol in Symbol::ALL {
-            if ui.button(symbol.name()).clicked() {
-                plot.set_all_symbols(Some(symbol));
-                ui.close();
-            }
-        }
-    });
-    ui.data_mut(|d| d.insert_temp(size_id, size));
 }
 
 #[cfg(test)]
