@@ -74,12 +74,11 @@ pub fn set_theme(plot: &mut Plot1D, light: bool) {
         )
     } else {
         // Cohesive dark: chrome == the egui dark panel fill (`from_gray(27)`) so
-        // the plot blends into the surrounding panel, the data area one shade
-        // lighter so it still reads as a distinct region, light-grey axes, and a
-        // faint translucent grid.
+        // the plot and its rows blend into the surrounding panel, a black data
+        // area, light-grey axes, and a faint translucent grid.
         (
             egui::Color32::from_gray(0x1b),
-            egui::Color32::from_gray(0x24),
+            egui::Color32::BLACK,
             egui::Color32::from_gray(0xc8),
             egui::Color32::from_white_alpha(0x12),
         )
