@@ -5,6 +5,22 @@ here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 the release version tracks the `xafsview` binary. The `feffit` library crate is
 versioned independently.
 
+## [0.4.1] - 2026-12-17
+
+### Changed
+
+- **rsplot 0.9.0.** A graph's toolbar, pointer readout and Limits rows take
+  the palette of the graph's own background, so on the dark canvas they are
+  dark as well; the dark canvas's data area is black. The pointer readout
+  and crosshair no longer lag behind the pointer.
+- The graph shows rsplot's toolbar alone. The crosshair, Symbol and Limits
+  buttons on a row beside it are gone: the crosshair stays in the toolbar's
+  options menu, which now turns its guide lines and readout on and off
+  together, and the curve style button stays in the toolbar; the symbol size
+  and shape choice went with the Symbol button.
+- The manual describes the current graph toolbar, no longer offers wheel
+  zoom (it is off), and its screenshots are retaken.
+
 ## [0.4.0] - 2026-12-16
 
 ### Added
@@ -346,6 +362,8 @@ Earlier releases predate this changelog; see the GitHub release notes.
 
 See the GitHub release notes.
 
+[0.4.1]: https://github.com/physwkim/feffit-rs/compare/0.4.0...0.4.1
+[0.4.0]: https://github.com/physwkim/feffit-rs/compare/0.3.0...0.4.0
 [0.3.0]: https://github.com/physwkim/feffit-rs/compare/0.2.0...0.3.0
 [0.2.0]: https://github.com/physwkim/feffit-rs/compare/0.1.5...0.2.0
 [0.1.5]: https://github.com/physwkim/feffit-rs/compare/0.1.4...0.1.5
