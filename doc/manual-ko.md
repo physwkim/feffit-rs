@@ -221,6 +221,12 @@ Tools › **In-situ map (scan series)…** 또는 Autobk 탭의 Analysis 묶음�
 - **Reference (subtract)**: 기준 스캔을 골라 모든 줄에서 빼면 변화량만 보입니다.
 - **Autoscale** 또는 min / max로 색 범위를 정합니다.
 
+맵 위의 **2D map** / **3D surface** 단추로 맵을 3D 면으로 바꿔 볼 수 있습니다.
+x(R 또는 에너지)를 가로로, 스캔 번호를 깊이로, 값을 높이로 그리고, 색은 2D
+맵과 같습니다(기준 스캔을 빼면 파랑-흰색-빨강). Reference, Autoscale, min / max를
+바꾸면 3D에도 바로 반영됩니다. 마우스 조작은 Plot Data의 3D와 같고, 프로파일을
+고르는 클릭과 Marker 선은 2D에서만 됩니다.
+
 ![In-situ XANES 맵](images/xv-insitu-xanes.png)
 
 맵을 클릭하거나 드래그하면 아래에 **Profile**이 나옵니다. `Scan curve`는 클릭한

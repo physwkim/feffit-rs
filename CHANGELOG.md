@@ -5,6 +5,20 @@ here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 the release version tracks the `xafsview` binary. The `feffit` library crate is
 versioned independently.
 
+## [Unreleased]
+
+### Added
+
+- **In-situ map in 3D**: a 2D map / 3D surface switch over the map draws the
+  scans as a surface, x across, scan number in depth and the value up, in the
+  map's own colours; the reference, Autoscale and min / max apply to it.
+
+### Fixed
+
+- The In-situ window's reference combo, peaks-max field and XANES grid
+  fields, and the Settings menu's font-size slider, are named by their labels
+  for screen readers.
+
 ## [0.4.1] - 2026-12-17
 
 ### Changed
@@ -362,6 +376,7 @@ Earlier releases predate this changelog; see the GitHub release notes.
 
 See the GitHub release notes.
 
+[Unreleased]: https://github.com/physwkim/feffit-rs/compare/0.4.1...HEAD
 [0.4.1]: https://github.com/physwkim/feffit-rs/compare/0.4.0...0.4.1
 [0.4.0]: https://github.com/physwkim/feffit-rs/compare/0.3.0...0.4.0
 [0.3.0]: https://github.com/physwkim/feffit-rs/compare/0.2.0...0.3.0
