@@ -26,9 +26,10 @@ use eframe::egui_wgpu::RenderState;
 use egui::Color32;
 use feffit::xasdata::XasGroup;
 use feffit::xasproc::mathutils::interp_linear;
-use rsplot::YAxis;
+use rsplot::{Colormap, ColormapMesh3D, YAxis};
 
 use crate::plot::{BLUE, RED};
+use crate::scene3d::{Axes3d, Axis, Scene3d, finite_span, grid_surface};
 use crate::wavelet::plasma;
 
 /// Which physical axis a series map lives on.
@@ -339,6 +340,43 @@ fn diverging(t: f64) -> Color32 {
     )
 }
 
+/// The map's colour at `t ∈ [0, 1]` of its range: diverging once a reference
+/// is subtracted, plasma otherwise.
+fn map_color(signed: bool, t: f64) -> Color32 {
+    if signed { diverging(t) } else { plasma(t) }
+}
+
+/// The displayed map as a surface: x across, the value up and the scans in
+/// depth, coloured over `[vmin, vmax]` as the 2D map is.
+fn map_surface(
+    map: &SeriesMap,
+    reference: Option<usize>,
+    (vmin, vmax): (f64, f64),
+) -> Option<(Axes3d, ColormapMesh3D)> {
+    let (rows, cols) = (map.rows.len(), map.x.len());
+    let (x0, x1) = finite_span(map.x.iter().copied())?;
+    let values = (0..rows).flat_map(|i| (0..cols).map(move |j| map.display(reference, i, j)));
+    let (y0, y1) = finite_span(values)?;
+    let (x_label, y_label) = profile_axis_labels(map.kind, ProfileMode::Scan, reference);
+    let axes = Axes3d::new(
+        Axis::span(x_label, x0, x1),
+        Axis::span(y_label, y0, y1),
+        Axis::count("scan #", rows),
+    );
+    let lut: Vec<[u8; 4]> = (0..256)
+        .map(|i| map_color(reference.is_some(), i as f64 / 255.0).to_array())
+        .collect();
+    let colormap = Colormap::from_colors(&lut, vmin, vmax)?;
+    let mesh = grid_surface(
+        &axes,
+        rows,
+        cols,
+        |i, j| [map.x[j], map.display(reference, i, j), (i + 1) as f64],
+        colormap,
+    );
+    Some((axes, mesh))
+}
+
 /// Which profile a click on the map extracts.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ProfileMode {
@@ -398,7 +436,12 @@ pub struct InsituWindow {
     fit_max_peaks: usize,
     plot: crate::plot::Plot,
     plot_dirty: bool,
+    /// `None` when the map's rendering is stale: the next frame rebuilds this
+    /// texture and the 3D surface together.
     texture: Option<egui::TextureHandle>,
+    /// Show the map as a 3D surface instead of the image.
+    view3d: bool,
+    scene: Scene3d,
     status: String,
 }
 
@@ -418,7 +461,8 @@ impl InsituWindow {
         }
     }
 
-    /// Build the window with its own profile plot (`PlotId` 8).
+    /// Build the window with its own profile plot (`PlotId` 8) and 3D scene
+    /// (`Scene3dId` 3).
     pub fn new(render_state: &RenderState) -> Self {
         let mut plot = crate::plot::Plot::new(render_state, 8);
         plot.set_graph_title("Profile");
@@ -443,6 +487,8 @@ impl InsituWindow {
             plot,
             plot_dirty: false,
             texture: None,
+            view3d: false,
+            scene: Scene3d::new(render_state, 3),
             status: String::new(),
         }
     }
@@ -911,16 +957,17 @@ impl InsituWindow {
         action
     }
 
-    /// The central pane: the map image (clickable) above the profile plot.
+    /// The central pane: the map, as a clickable image or a 3D surface, above
+    /// the profile plot.
     fn map_pane(&mut self, ui: &mut egui::Ui) {
         let Some(map) = &self.map else {
             ui.weak("Build a map from the loaded groups, or open a series .dat file.");
             return;
         };
 
-        // (Re)build the heatmap texture when the data, reference, or scale
-        // changed. Autoscale writes the realized range back into vmin/vmax so
-        // the manual fields start from it.
+        // (Re)build the heatmap texture and the 3D surface when the data,
+        // reference, or scale changed. Autoscale writes the realized range
+        // back into vmin/vmax so the manual fields start from it.
         if self.texture.is_none() {
             if self.autoscale {
                 let (lo, hi) = map.display_range(self.reference);
@@ -942,7 +989,7 @@ impl InsituWindow {
             for i in 0..h {
                 for j in 0..w {
                     let t = (map.display(self.reference, i, j) - self.vmin) / span;
-                    pixels.push(if signed { diverging(t) } else { plasma(t) });
+                    pixels.push(map_color(signed, t));
                 }
             }
             let image = egui::ColorImage::new([w, h], pixels);
@@ -951,74 +998,88 @@ impl InsituWindow {
                 image,
                 egui::TextureOptions::LINEAR,
             ));
+            match map_surface(map, self.reference, (self.vmin, self.vmax)) {
+                Some((axes, mesh)) => self.scene.set_content(&axes, |s| {
+                    s.add_item(mesh);
+                }),
+                None => self.scene.clear(),
+            }
         }
 
-        let axis = format!(
-            "{}: {:.3} … {:.3}   (scan 1 at the top, scan {} at the bottom)",
-            map.kind.x_label(),
-            map.x.first().copied().unwrap_or(0.0),
-            map.x.last().copied().unwrap_or(0.0),
-            map.rows.len(),
-        );
-
-        let tex = self.texture.as_ref().expect("texture was just built");
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.view3d, false, "2D map");
+            ui.selectable_value(&mut self.view3d, true, "3D surface");
+        });
         let w = ui.available_width().clamp(200.0, 1200.0);
         let img_h = (ui.available_height() * 0.5).clamp(120.0, 420.0);
-        let resp = ui.add(
-            egui::Image::new(tex)
-                .fit_to_exact_size(egui::vec2(w, img_h))
-                .maintain_aspect_ratio(false)
-                .sense(egui::Sense::click_and_drag()),
-        );
+        if self.view3d {
+            ui.allocate_ui(egui::vec2(w, img_h), |ui| self.scene.show(ui));
+        } else {
+            let axis = format!(
+                "{}: {:.3} … {:.3}   (scan 1 at the top, scan {} at the bottom)",
+                map.kind.x_label(),
+                map.x.first().copied().unwrap_or(0.0),
+                map.x.last().copied().unwrap_or(0.0),
+                map.rows.len(),
+            );
 
-        // Map a pointer position to the nearest (row, col) cell. A drag can
-        // leave the image, so both axes clamp (a negative cast saturates to 0).
-        let rect = resp.rect;
-        let (nrows, ncols) = (map.rows.len(), map.x.len());
-        let cell_at = move |pos: egui::Pos2| {
-            let rel = pos - rect.min;
-            let col = ((rel.x / rect.width()) * ncols as f32) as usize;
-            let row = ((rel.y / rect.height()) * nrows as f32) as usize;
-            (row.min(nrows - 1), col.min(ncols - 1))
-        };
-        let cell = resp.hover_pos().map(cell_at);
-        match cell {
-            Some((i, j)) => ui.weak(format!(
-                "{axis}   |   scan {} ({}), x = {:.4}, value = {:.5}",
-                i + 1,
-                map.labels[i],
-                map.x[j],
-                map.display(self.reference, i, j),
-            )),
-            None => ui.weak(axis),
-        };
-        // drag_stopped so the release position wins even when the final
-        // motion and the release arrive in the same frame.
-        if (resp.clicked() || resp.dragged() || resp.drag_stopped())
-            && let Some(pos) = resp.interact_pointer_pos()
-        {
-            self.select_cell(cell_at(pos));
-        }
+            let tex = self.texture.as_ref().expect("texture was just built");
+            let resp = ui.add(
+                egui::Image::new(tex)
+                    .fit_to_exact_size(egui::vec2(w, img_h))
+                    .maintain_aspect_ratio(false)
+                    .sense(egui::Sense::click_and_drag()),
+            );
 
-        // Mark the profiled line on the map (on a dark underlay so it reads on
-        // bright cells), so the plot below is tied to a visible, draggable
-        // position: the selected scan row, or the selected x column in Trace.
-        if self.show_marker
-            && let Some((i, j)) = self.sel
-        {
-            let p = ui.painter_at(rect);
-            let under = egui::Stroke::new(3.0, egui::Color32::from_black_alpha(140));
-            let over = egui::Stroke::new(1.0, egui::Color32::WHITE);
-            match self.profile {
-                ProfileMode::Scan => {
-                    let y = rect.top() + (i as f32 + 0.5) / nrows as f32 * rect.height();
-                    p.hline(rect.x_range(), y, under);
-                    p.hline(rect.x_range(), y, over);
-                }
-                ProfileMode::Trace => {
-                    let x = rect.left() + (j as f32 + 0.5) / ncols as f32 * rect.width();
-                    p.vline(x, rect.y_range(), under);
-                    p.vline(x, rect.y_range(), over);
+            // Map a pointer position to the nearest (row, col) cell. A drag can
+            // leave the image, so both axes clamp (a negative cast saturates to 0).
+            let rect = resp.rect;
+            let (nrows, ncols) = (map.rows.len(), map.x.len());
+            let cell_at = move |pos: egui::Pos2| {
+                let rel = pos - rect.min;
+                let col = ((rel.x / rect.width()) * ncols as f32) as usize;
+                let row = ((rel.y / rect.height()) * nrows as f32) as usize;
+                (row.min(nrows - 1), col.min(ncols - 1))
+            };
+            let cell = resp.hover_pos().map(cell_at);
+            match cell {
+                Some((i, j)) => ui.weak(format!(
+                    "{axis}   |   scan {} ({}), x = {:.4}, value = {:.5}",
+                    i + 1,
+                    map.labels[i],
+                    map.x[j],
+                    map.display(self.reference, i, j),
+                )),
+                None => ui.weak(axis),
+            };
+            // drag_stopped so the release position wins even when the final
+            // motion and the release arrive in the same frame.
+            if (resp.clicked() || resp.dragged() || resp.drag_stopped())
+                && let Some(pos) = resp.interact_pointer_pos()
+            {
+                self.select_cell(cell_at(pos));
+            }
+
+            // Mark the profiled line on the map (on a dark underlay so it reads on
+            // bright cells), so the plot below is tied to a visible, draggable
+            // position: the selected scan row, or the selected x column in Trace.
+            if self.show_marker
+                && let Some((i, j)) = self.sel
+            {
+                let p = ui.painter_at(rect);
+                let under = egui::Stroke::new(3.0, egui::Color32::from_black_alpha(140));
+                let over = egui::Stroke::new(1.0, egui::Color32::WHITE);
+                match self.profile {
+                    ProfileMode::Scan => {
+                        let y = rect.top() + (i as f32 + 0.5) / nrows as f32 * rect.height();
+                        p.hline(rect.x_range(), y, under);
+                        p.hline(rect.x_range(), y, over);
+                    }
+                    ProfileMode::Trace => {
+                        let x = rect.left() + (j as f32 + 0.5) / ncols as f32 * rect.width();
+                        p.vline(x, rect.y_range(), under);
+                        p.vline(x, rect.y_range(), over);
+                    }
                 }
             }
         }
@@ -1308,5 +1369,101 @@ mod tests {
         // vs reference a: a → 0, b → (-0.5, 1.0).
         assert_eq!(m.display_range(Some(0)), (-0.5, 1.0));
         assert_eq!(m.display(Some(0), 1, 1), 1.0);
+    }
+
+    #[test]
+    fn the_surface_stands_each_value_at_its_x_and_scan_in_the_maps_colours() {
+        let m = SeriesMap {
+            kind: SeriesKind::Rdf,
+            x: vec![1.0, 2.0, 3.0],
+            labels: vec!["a".into(), "b".into()],
+            rows: vec![vec![0.0, 2.0, 1.0], vec![4.0, 0.5, 0.0]],
+        };
+        let (axes, plain) = map_surface(&m, None, (0.0, 4.0)).unwrap();
+        assert_eq!(plain.value_data(), [0.0, 2.0, 1.0, 4.0, 0.5, 0.0]);
+        assert_eq!(plain.position_data()[1], axes.world([2.0, 2.0, 1.0]));
+        assert_eq!(plain.position_data()[3], axes.world([1.0, 4.0, 2.0]));
+        let (_, signed) = map_surface(&m, Some(0), (-4.0, 4.0)).unwrap();
+        assert_eq!(signed.value_data(), [0.0, 0.0, 0.0, 4.0, -1.5, -1.0]);
+
+        for (mesh, reference, (lo, hi)) in
+            [(&plain, false, (0.0, 4.0)), (&signed, true, (-4.0, 4.0))]
+        {
+            for i in [0, 64, 128, 191, 255] {
+                let t = i as f64 / 255.0;
+                assert_eq!(
+                    mesh.colormap().shader_color_at(lo + t * (hi - lo)),
+                    map_color(reference, t).to_array(),
+                    "t = {t}, reference {reference}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_map_switches_to_a_3d_surface_that_follows_the_reference() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        struct Shown(InsituWindow);
+        impl eframe::App for Shown {
+            fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+                self.0.show(ui.ctx(), &[]);
+            }
+        }
+        // Plasma's purples, and the pale-to-strong blue of the diverging
+        // map's negative half; the window's own selected buttons are blue too.
+        let count = |rgba: &[u8], hue: fn(i32, i32, i32) -> bool| {
+            rgba.chunks(4)
+                .filter(|p| hue(p[0].into(), p[1].into(), p[2].into()))
+                .count()
+        };
+        let purple = |rgba: &[u8]| count(rgba, |r, g, b| r > g + 40 && b > g + 40);
+        let blue = |rgba: &[u8]| count(rgba, |r, g, b| g > r + 15 && b > g + 15);
+        let mut h = Harness::builder()
+            .wgpu()
+            .with_size(egui::vec2(1100.0, 760.0))
+            .build_eframe(|cc| Shown(InsituWindow::new(cc.wgpu_render_state.as_ref().unwrap())));
+        let x = linspace(0.0, 6.0, 120);
+        // Every scan sits lower than the one before, so against scan 1 the
+        // whole map is negative.
+        let rows = (0..20)
+            .map(|i| {
+                x.iter()
+                    .map(|&r| 1.0 - 0.04 * i as f64 + 0.5 * (-(r - 3.0).powi(2)).exp())
+                    .collect()
+            })
+            .collect();
+        let labels = (1..=20).map(|i| format!("s{i}")).collect();
+        let w = &mut h.state_mut().0;
+        w.set_map(
+            SeriesMap {
+                kind: SeriesKind::Rdf,
+                x,
+                labels,
+                rows,
+            },
+            String::new(),
+        );
+        w.open = true;
+        h.run();
+        assert!(h.query_by_label("Reset view").is_none());
+
+        h.get_by_label("3D surface").click();
+        h.run();
+        h.run();
+        h.get_by_label("Reset view");
+        let plain = h.render().unwrap().into_raw();
+
+        let args = serde_json::from_value(serde_json::json!({ "reference": 1 })).unwrap();
+        h.state_mut().0.apply_mcp(&[], &args).unwrap();
+        h.run();
+        h.run();
+        let signed = h.render().unwrap().into_raw();
+        assert!(purple(&plain) > 4_000, "a plasma surface");
+        assert!(purple(&signed) < 500, "no plasma once the reference is set");
+        assert!(blue(&signed) > blue(&plain) + 8_000, "a diverging surface");
+
+        h.get_by_label("2D map").click();
+        h.run();
+        assert!(h.query_by_label("Reset view").is_none());
     }
 }
