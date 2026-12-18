@@ -5267,8 +5267,10 @@ impl XafsViewApp {
                 ui.set_min_width(200.0);
                 // Overall UI scale (font size): scales text and spacing together
                 // via egui's zoom factor, which the Context keeps across frames.
-                ui.label("Font size");
-                let resp = ui.add(egui::Slider::new(&mut self.ui_scale, 0.8..=2.0).step_by(0.05));
+                let name = ui.label("Font size");
+                let resp = ui
+                    .add(egui::Slider::new(&mut self.ui_scale, 0.8..=2.0).step_by(0.05))
+                    .labelled_by(name.id);
                 // Apply only when the adjustment finishes — the drag is released
                 // or a typed value is committed — so the whole UI doesn't rescale
                 // (and the slider slip out from under the cursor) on every tick.

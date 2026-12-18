@@ -156,6 +156,15 @@ fn every_tab_and_window_names_its_inputs() {
         h.run();
     }
     h.state_mut().tab = Tab::Folders;
+    // Before the windows below cover them: the Settings menu, and what only a
+    // built In-situ map shows, with the XANES grid.
+    click(&mut h, "Settings");
+    h.key_press(egui::Key::Escape);
+    h.run();
+    h.state_mut().insitu.open = true;
+    h.run();
+    click(&mut h, "XANES μ(E)");
+    click(&mut h, "Build map");
     let windows: [fn(&mut XafsViewApp); 18] = [
         |a| a.wavelet.open = true,
         |a| a.plot_data.open(),

@@ -696,14 +696,17 @@ impl InsituWindow {
                  (post-edge curvature removed), falling back to norm",
             );
             ui.horizontal(|ui| {
-                ui.label("Start [eV]");
-                ui.add(egui::DragValue::new(&mut self.e_start).speed(1.0));
-                ui.label("Stop [eV]");
-                ui.add(egui::DragValue::new(&mut self.e_stop).speed(1.0));
+                let name = ui.label("Start [eV]");
+                ui.add(egui::DragValue::new(&mut self.e_start).speed(1.0))
+                    .labelled_by(name.id);
+                let name = ui.label("Stop [eV]");
+                ui.add(egui::DragValue::new(&mut self.e_stop).speed(1.0))
+                    .labelled_by(name.id);
             });
             ui.horizontal(|ui| {
-                ui.label("Steps");
-                ui.add(egui::DragValue::new(&mut self.e_steps).range(2..=20000));
+                let name = ui.label("Steps");
+                ui.add(egui::DragValue::new(&mut self.e_steps).range(2..=20000))
+                    .labelled_by(name.id);
                 if ui
                     .button("From data")
                     .on_hover_text("Reset the grid to the loaded groups' common energy range")
@@ -787,7 +790,7 @@ impl InsituWindow {
         // overflows the panel, and a resizable panel grows to its content —
         // every frame, until a long scan name has pushed the map to a sliver.
         ui.horizontal(|ui| {
-            ui.label("Reference (subtract)");
+            let name = ui.label("Reference (subtract)");
             egui::ComboBox::from_id_salt("insitu_reference")
                 .selected_text(ref_label)
                 .truncate()
@@ -800,7 +803,9 @@ impl InsituWindow {
                             format!("{}: {l}", i + 1),
                         );
                     }
-                });
+                })
+                .response
+                .labelled_by(name.id);
         });
         if self.reference != before {
             self.texture = None;
@@ -853,8 +858,9 @@ impl InsituWindow {
             {
                 self.fit_profile();
             }
-            ui.add(egui::DragValue::new(&mut self.fit_max_peaks).range(1..=10));
-            ui.label("peaks max");
+            let field = ui.add(egui::DragValue::new(&mut self.fit_max_peaks).range(1..=10));
+            let name = ui.label("peaks max");
+            field.labelled_by(name.id);
         });
         if let Some(f) = self.current_fit() {
             let mut text = String::new();
