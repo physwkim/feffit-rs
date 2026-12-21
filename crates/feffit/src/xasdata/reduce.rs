@@ -100,15 +100,13 @@ pub fn autobk_group(
     let out = autobk(&group.energy, &group.mu, &p)?;
     group.reduced_with = None;
 
-    if err_sigma > 0.0 {
-        if let Some(delta) = autobk_delta_chi(&out, err_sigma) {
-            group.delta_bkg = Some(delta.delta_bkg);
-            group.delta_chi = Some(delta.delta_chi);
-        }
-    } else {
-        group.delta_bkg = None;
-        group.delta_chi = None;
-    }
+    let delta = (err_sigma > 0.0)
+        .then(|| autobk_delta_chi(&out, err_sigma))
+        .flatten();
+    (group.delta_bkg, group.delta_chi) = match delta {
+        Some(d) => (Some(d.delta_bkg), Some(d.delta_chi)),
+        None => (None, None),
+    };
 
     group.e0 = Some(out.ek0);
     group.edge_step = Some(out.edge_step);
@@ -266,6 +264,32 @@ pub fn xftr_group(group: &mut XasGroup, params: &XftrParams) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A run whose fit gives no uncertainty leaves no band from an earlier
+    /// run beside its χ(k).
+    #[test]
+    fn a_run_without_uncertainty_drops_the_old_bands() {
+        let cf =
+            crate::xasdata::ColumnFile::from_text(include_str!("../../tests/data/cu.xmu")).unwrap();
+        let (energy, mu) = crate::xasdata::build_mu(
+            &cf,
+            &crate::xasdata::MuSpec::Raw { energy: 0, mu: 1 },
+            crate::xasdata::MonitorPolicy::AsRecorded,
+        )
+        .unwrap();
+        let mut g = XasGroup::from_mu("cu", energy, mu);
+        let pre = PreEdgeParams::default();
+        normalize(&mut g, &pre).unwrap();
+        g.delta_chi = Some(vec![9.0]);
+        g.delta_bkg = Some(vec![9.0]);
+        let bk = AutobkParams {
+            kmax: Some(1.0),
+            rbkg: 40.0,
+            ..AutobkParams::default()
+        };
+        autobk_group(&mut g, &bk, 1.0).unwrap();
+        assert_eq!((g.delta_chi, g.delta_bkg), (None, None));
+    }
 
     /// A set E0 outside a normalized group's energies is found again, as
     /// for a group normalized here.
