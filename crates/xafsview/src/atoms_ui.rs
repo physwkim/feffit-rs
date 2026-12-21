@@ -204,9 +204,7 @@ impl AtomsTab {
         });
         if let Some(i) = remove {
             self.sites.remove(i);
-            if self.absorber >= self.sites.len() {
-                self.absorber = 0;
-            }
+            self.keep_absorber();
         }
         if ui.button("➕ Add site").clicked() {
             self.sites.push(SiteRow {
@@ -376,11 +374,19 @@ impl AtomsTab {
         if let Some(i) = a.absorber {
             self.absorber = i;
         }
+        self.keep_absorber();
         self.build(feff_inp);
         match &self.status {
             Some(Ok(s)) => Ok(s.clone()),
             Some(Err(e)) => Err(e.clone()),
             None => Err("build did not run".to_owned()),
+        }
+    }
+
+    /// The absorber kept when it is still a site, else the first site.
+    fn keep_absorber(&mut self) {
+        if self.absorber >= self.sites.len() {
+            self.absorber = 0;
         }
     }
 
@@ -1496,6 +1502,37 @@ fn path_label(p: &FeffDatFile) -> String {
 mod tests {
     use super::*;
     use feffit::feffdat::GeomAtom;
+
+    /// Sites given without an absorber keep the tab's when it is still a
+    /// site, else take the first, as removing a site in the tab does.
+    #[test]
+    fn new_sites_keep_an_absorber_that_is_still_a_site() {
+        let site = |e: &str, x: f64| serde_json::json!({"element": e, "x": x, "y": 0.0, "z": 0.0});
+        let args =
+            |v: serde_json::Value| -> crate::mcp::AtomsArgs { serde_json::from_value(v).unwrap() };
+        let mut tab = AtomsTab::default();
+        let mut inp = String::new();
+        let three = serde_json::json!([site("Cu", 0.0), site("O", 0.5), site("Fe", 0.25)]);
+        tab.apply_mcp(
+            &args(serde_json::json!({"sites": three, "absorber": 2})),
+            &mut inp,
+        )
+        .unwrap();
+        tab.apply_mcp(
+            &args(serde_json::json!({"sites": [site("Cu", 0.0), site("O", 0.5)]})),
+            &mut inp,
+        )
+        .unwrap();
+        assert_eq!(tab.absorber, 0);
+        tab.apply_mcp(&args(serde_json::json!({"absorber": 1})), &mut inp)
+            .unwrap();
+        tab.apply_mcp(
+            &args(serde_json::json!({"sites": [site("Cu", 0.0), site("Fe", 0.5)]})),
+            &mut inp,
+        )
+        .unwrap();
+        assert_eq!(tab.absorber, 1);
+    }
 
     /// A run refused before it starts keeps the backend the tab had.
     #[test]

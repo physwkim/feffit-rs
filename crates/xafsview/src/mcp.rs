@@ -1039,7 +1039,8 @@ pub struct AtomsArgs {
     pub space_group: Option<u32>,
     /// Cluster radius (Å, 1–12).
     pub cluster_size: Option<f64>,
-    /// Index of the absorber among `sites` (0-based).
+    /// Index of the absorber among `sites` (0-based); left out, the tab's,
+    /// or the first site when the `sites` given are fewer.
     pub absorber: Option<usize>,
     /// The asymmetric unit — replaces the site table when given.
     pub sites: Option<Vec<SiteArg>>,
