@@ -208,7 +208,9 @@ pub fn align_groups(
 /// Move `group` `delta` eV along its energy axis, as Athena's energy shift
 /// does, and compute again the stages it had, with its own settings (else
 /// `fallback`'s). Its E0 stays where those settings put it; `e0` gives it a
-/// new one, as a calibration does.
+/// new one, as a calibration does. Settings that find E0 find it again on the
+/// moved energies, where Athena keeps the number it found when it read the
+/// data; a group read from a project holds that number as its setting.
 pub fn shift_group(
     group: &mut XasGroup,
     delta: f64,
