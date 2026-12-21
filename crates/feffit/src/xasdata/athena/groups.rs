@@ -394,10 +394,17 @@ impl AthenaProject {
                 Some((group, key))
             })
             .collect();
-        let chis: Vec<(&str, &[f64], &[f64])> = groups
+        let chis: Vec<Chi> = groups
             .iter()
             .zip(&keys)
-            .filter_map(|(g, key)| Some((key.as_str(), g.k.as_deref()?, g.chi.as_deref()?)))
+            .filter_map(|(g, key)| {
+                Some(Chi {
+                    key,
+                    project: g.athena.as_ref().map_or(0, |a| a.project),
+                    k: g.k.as_deref()?,
+                    chi: g.chi.as_deref()?,
+                })
+            })
             .collect();
         let tie = |r: &mut AthenaRecord, to: &str| {
             for link in LINKS {
@@ -743,13 +750,22 @@ pub(crate) fn group_settings<'a>(
     Source::of(g).params(fallback)
 }
 
+/// A saved group's χ(k), which a record may name as its background standard.
+struct Chi<'a> {
+    key: &'a str,
+    /// The reading of a project it came with, as [`AthenaArgs::project`].
+    project: u64,
+    k: &'a [f64],
+    chi: &'a [f64],
+}
+
 /// `g` as the record `key`. `chis` holds each saved group's key and χ(k),
 /// which a record names as its background standard.
 fn export(
     g: &XasGroup,
     key: &str,
     renamed: &HashMap<(u64, String), String>,
-    chis: &[(&str, &[f64], &[f64])],
+    chis: &[Chi],
     fallback: &ReduceParams,
     notes: &mut Vec<String>,
 ) -> AthenaRecord {
@@ -764,9 +780,12 @@ fn export(
             .and_then(|(_, v)| renamed.get(&(a.project, v.as_str()?.trim().to_owned())))
             .cloned(),
         (.., Some(k_std), Some(chi_std)) => {
-            let found = chis.iter().find(|&&(other, k, chi)| {
-                other != key && k == k_std.as_slice() && chi == chi_std.as_slice()
-            });
+            // A twin from another reading of the project has the same χ.
+            let mine = g.athena.as_ref().map_or(0, |a| a.project);
+            let found = chis
+                .iter()
+                .filter(|c| c.key != key && c.k == k_std.as_slice() && c.chi == chi_std.as_slice())
+                .min_by_key(|c| c.project != mine);
             if found.is_none() {
                 note(
                     "its χ(k) background standard is not a group saved with it, \
@@ -774,7 +793,7 @@ fn export(
                         .to_owned(),
                 );
             }
-            found.map(|&(other, ..)| other.to_owned())
+            found.map(|c| c.key.to_owned())
         }
         _ => None,
     };

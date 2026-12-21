@@ -234,6 +234,31 @@ fn a_narrow_kaiser_taper_is_athenas() {
     assert_eq!((p.autobk.dk, p.ft.dk, p.xftr.dr), (0.1, 0.1, 0.1));
 }
 
+/// Two readings of one project, both reduced, have twin standards of the
+/// same χ(k): each saved group names the standard of its own reading.
+#[test]
+fn a_standard_is_named_from_its_own_reading() {
+    let mut project = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+    let key = project.records[0].key.clone();
+    project.records[1].set_arg("bkg_stan", key.as_str());
+    let reading = || {
+        let mut groups: Vec<XasGroup> = project
+            .to_groups(&base())
+            .reduce(|| {})
+            .groups
+            .into_iter()
+            .map(|(g, _)| g)
+            .collect();
+        groups.truncate(2);
+        groups
+    };
+    let (one, two) = (reading(), reading());
+    let saved = AthenaProject::from_groups(one.iter().chain(&two), &base(), "test");
+    let r = &saved.project.records;
+    assert_eq!(r[1].arg_str("bkg_stan"), Some(r[0].key.as_str()));
+    assert_eq!(r[3].arg_str("bkg_stan"), Some(r[2].key.as_str()));
+}
+
 #[test]
 fn each_record_is_computed_as_athena_does_for_its_kind() {
     use feffit::xasdata::Stages;
