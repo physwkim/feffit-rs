@@ -1003,7 +1003,7 @@ impl PcaWindow {
             let maxc = self
                 .trained
                 .as_ref()
-                .map_or(1, |t| t.model.components.len().max(1));
+                .map_or(1, |t| fittable(&t.model).max(1));
             if !(1..=maxc).contains(&n) {
                 return Err(format!("ncomps {n} outside 1..={maxc}"));
             }

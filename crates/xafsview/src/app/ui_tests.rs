@@ -1474,6 +1474,53 @@ fn the_spectra_set_up_for_a_fit_are_drawn_as_they_are_now() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// PCA takes over MCP the components its slider offers: one fewer than the
+/// spectra trained on.
+#[test]
+fn pca_takes_the_components_its_slider_offers() {
+    use crate::mcp::PcaArgs;
+    let dir = folder(
+        "pcan",
+        &[
+            ("cu.dat", CU_XMU),
+            ("low.dat", &shifted(-2.0)),
+            ("other.dat", &shifted(1.0)),
+        ],
+    );
+    let mut h = harness();
+    load(
+        &mut h,
+        &[
+            dir.join("cu.dat"),
+            dir.join("low.dat"),
+            dir.join("other.dat"),
+        ],
+    );
+    let app = h.state_mut();
+    let pca = |action: Option<&str>, ncomps| PcaArgs {
+        training: Some(vec!["cu".into(), "low".into(), "other".into()]),
+        array: Some("norm".into()),
+        emin: None,
+        emax: None,
+        action: action.map(Into::into),
+        ncomps,
+        unknown: None,
+    };
+    app.pca
+        .apply_mcp(&app.session.groups, &pca(Some("train"), None))
+        .unwrap();
+    assert_eq!(
+        app.pca
+            .apply_mcp(&app.session.groups, &pca(None, Some(3)))
+            .unwrap_err(),
+        "ncomps 3 outside 1..=2"
+    );
+    app.pca
+        .apply_mcp(&app.session.groups, &pca(None, Some(2)))
+        .unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The XANES cursors are readings of a spectrum: a change of its group
 /// drops them.
 #[test]
