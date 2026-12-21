@@ -61,8 +61,10 @@ impl CleanUndo {
         self.entries.iter().any(|(g, _)| *g == group)
     }
 
-    pub fn clear(&mut self) {
-        self.entries.clear();
+    /// Drop the snapshots of `group`, changed by something other than an
+    /// edit of μ(E): an undo would also undo that change.
+    pub fn forget(&mut self, group: usize) {
+        self.entries.retain(|(g, _)| *g != group);
     }
 
     /// Follow a change to the session's group list: snapshots stay with their

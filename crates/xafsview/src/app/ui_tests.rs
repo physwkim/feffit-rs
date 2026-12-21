@@ -1052,6 +1052,38 @@ fn a_tool_that_changes_no_group_says_so_over_mcp() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// An edit of μ(E) can be undone after a tool adds a group or changes
+/// another, not after a tool changed the group edited.
+#[test]
+fn an_edit_is_undone_unless_a_tool_changed_its_group() {
+    let dir = folder("undo", &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("low.dat")]);
+    let app = h.state_mut();
+    let edit = |app: &mut XafsViewApp| {
+        app.session.current = Some(0);
+        let e = app.session.groups[0].energy.clone();
+        app.apply_clean_action(CleanAction::Trim(f64::NEG_INFINITY, e[e.len() - 2]))
+            .unwrap();
+    };
+    let undo = |app: &mut XafsViewApp| {
+        app.session.current = Some(0);
+        app.apply_clean_action(CleanAction::Undo)
+    };
+    edit(app);
+    let added = app.session.groups[1].clone();
+    app.apply_group_changes(vec![GroupChange::Add(added)]);
+    let other = app.session.groups[1].clone();
+    app.apply_group_changes(vec![GroupChange::Replace(1, other)]);
+    undo(app).unwrap();
+
+    edit(app);
+    let same = app.session.groups[0].clone();
+    app.apply_group_changes(vec![GroupChange::Replace(0, same)]);
+    assert_eq!(undo(app).unwrap_err(), "Nothing to undo.");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A merge that fails shows its error, not the report of the merge before.
 #[test]
 fn a_failed_merge_leaves_no_old_report() {

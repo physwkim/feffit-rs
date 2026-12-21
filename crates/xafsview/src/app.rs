@@ -2390,7 +2390,6 @@ impl XafsViewApp {
                 .detail_error(format!("{}: {note}", file_name_of(path)));
         }
         if n > 0 {
-            self.clean_undo.clear();
             self.edit_xmu.reset_seed();
             self.show_all_groups = true;
             self.plot_data.mark_dirty();
@@ -2541,8 +2540,7 @@ impl XafsViewApp {
                 }
                 self.status.info(format!("Built μ(E): {n} points{xmu}"));
                 self.reduction.graph = GraphType::MuBkg;
-                // New spectrum: drop stale undo history and re-seed the editor.
-                self.clean_undo.clear();
+                // New spectrum: re-seed the editor.
                 self.edit_xmu.reset_seed();
                 self.plot_data.mark_dirty();
                 self.replot_active_tab();
@@ -3311,7 +3309,6 @@ impl XafsViewApp {
         }
         if built > 0 {
             self.reduction.graph = GraphType::MuBkg;
-            self.clean_undo.clear();
             self.edit_xmu.reset_seed();
             // Show every μ(E) just built at once, not just the last group.
             self.show_all_groups = true;
@@ -3619,7 +3616,8 @@ impl XafsViewApp {
 
     /// Put a group tool's changes into the session: a group made is added
     /// (and becomes current), a group changed goes back at its index. The
-    /// Edit μ(E) undo snapshots no longer describe the groups, so they go.
+    /// Edit μ(E) undo snapshots of a group changed no longer describe it, so
+    /// they go.
     fn apply_group_changes(&mut self, changes: Vec<GroupChange>) {
         if changes.is_empty() {
             return;
@@ -3634,11 +3632,11 @@ impl XafsViewApp {
                     if let Some(slot) = self.session.groups.get_mut(i) {
                         *slot = g;
                         self.group_changed(i);
+                        self.clean_undo.forget(i);
                     }
                 }
             }
         }
-        self.clean_undo.clear();
         self.edit_xmu.reset_seed();
         self.plot.set_x_markers(&[], GLITCH_MARKER);
         self.plot_data.mark_dirty();
@@ -3713,9 +3711,9 @@ impl XafsViewApp {
     /// Auto-deglitch every Run-target group at `nsig`; the single owner of the
     /// batch edit (the Edit-μ(E) button and the MCP `deglitch` tool both come
     /// through here). Returns `(points removed, groups changed, groups
-    /// targeted)`. On any removal it clears the single-group undo stack (the
-    /// snapshots no longer describe one edit), drops stale candidate markers,
-    /// and replots.
+    /// targeted)`. It drops the undo snapshots of each group it changed (they
+    /// no longer describe one edit) and, on any removal, stale candidate
+    /// markers, and replots.
     fn deglitch_targets(&mut self, nsig: f64) -> (usize, usize, usize) {
         let targets = self.session.run_targets();
         let mut total = 0usize;
@@ -3732,10 +3730,10 @@ impl XafsViewApp {
                 total += n;
                 groups += 1;
                 self.group_changed(idx);
+                self.clean_undo.forget(idx);
             }
         }
         if total > 0 {
-            self.clean_undo.clear();
             self.plot.set_x_markers(&[], GLITCH_MARKER);
             self.plot_data.mark_dirty();
             self.replot_active_tab();
