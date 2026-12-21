@@ -563,7 +563,7 @@ pub struct InsituMapArgs {
     pub e_start: Option<f64>,
     /// XANES grid stop (eV); seeded from the data when omitted.
     pub e_stop: Option<f64>,
-    /// XANES grid point count; seeded from the data when omitted.
+    /// XANES grid point count (2–20000); seeded from the data when omitted.
     pub e_steps: Option<usize>,
     /// XANES rows from the flattened spectrum (true) or the plain normalized
     /// one (false, the window's default — what the legacy BL10C XANES.dat holds).
