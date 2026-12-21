@@ -878,6 +878,52 @@ fn the_group_values_list_each_groups_edge_shift_and_white_line() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Calibrate moves a group's edge as it is when it runs: after its E0
+/// moved, with the group picked again or left picked.
+#[test]
+fn calibrate_moves_the_edge_the_group_has_now() {
+    use crate::mcp::AlignArgs;
+    let dir = folder("recal", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let fallback = h.state().reduction.reduce_params();
+    let calibrate = |app: &mut XafsViewApp, group: Option<&str>| {
+        let r = app.align.apply_mcp(
+            &app.session.groups,
+            &fallback,
+            &AlignArgs {
+                mode: Some("calibrate".into()),
+                compare: None,
+                standard: None,
+                data: None,
+                apply: None,
+                emin: None,
+                emax: None,
+                smooth: None,
+                group: group.map(Into::into),
+                from: None,
+                to: None,
+            },
+        );
+        app.apply_group_tool(r).unwrap()
+    };
+    let move_e0 = |app: &mut XafsViewApp, e0: f64| {
+        let mut g = app.session.groups[0].clone();
+        g.e0 = Some(e0);
+        app.apply_group_changes(vec![GroupChange::Replace(0, g)]);
+    };
+    let app = h.state_mut();
+    calibrate(app, Some("cu"));
+    assert_eq!(app.session.groups[0].e0, Some(8979.0));
+    move_e0(app, 8981.0);
+    let msg = calibrate(app, None);
+    assert!(msg.contains("8981.00 → 8979.00"), "{msg}");
+    move_e0(app, 8983.0);
+    let msg = calibrate(app, Some("cu"));
+    assert!(msg.contains("8983.00 → 8979.00"), "{msg}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A tool's result goes when a group it was computed from changes, by a tool
 /// or by AUTOBK, and stays when another group changes.
 #[test]

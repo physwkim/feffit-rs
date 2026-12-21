@@ -95,12 +95,19 @@ impl AlignWindow {
     }
 
     /// The group at `i` changed: a shift of it, or every shift when it is the
-    /// standard, no longer holds.
-    pub fn group_changed(&mut self, i: usize) {
+    /// standard, no longer holds, and Calibrate moves its edge as it is now
+    /// (`to`, where the user moves it, stays).
+    pub fn group_changed(&mut self, i: usize, groups: &[XasGroup]) {
         if self.standard == Some(i) {
             self.rows.clear();
         } else {
             self.rows.retain(|r| r.group != i);
+        }
+        if self.seeded.is_some_and(|(g, _)| g == i)
+            && let Some(g) = groups.get(i)
+            && let Ok((_, e0)) = self.with.edge(g)
+        {
+            self.from = e0;
         }
         self.dirty = true;
     }
@@ -618,6 +625,8 @@ impl AlignWindow {
                 self.mode = Mode::Calibrate;
                 if let Some(l) = &a.group {
                     self.target = Some(pick(groups, l, &usable, what)?);
+                    // A pick seeds `from` and `to`, the same group's too.
+                    self.seeded = None;
                 }
                 self.reseed(groups);
                 if let Some(v) = a.from {
