@@ -1347,6 +1347,58 @@ fn a_refused_call_leaves_every_window_as_it_was() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// An LCF target picked over MCP seeds the E range from its energies, and a
+/// target named again seeds it again, before the series checks the range.
+#[test]
+fn an_lcf_target_picked_seeds_the_e_range() {
+    let dir = folder(
+        "lcfseed",
+        &[
+            ("cu.dat", CU_XMU),
+            ("low.dat", &shifted(-2.0)),
+            ("other.dat", &shifted(1.0)),
+        ],
+    );
+    let mut h = harness();
+    load(
+        &mut h,
+        &[
+            dir.join("cu.dat"),
+            dir.join("low.dat"),
+            dir.join("other.dat"),
+        ],
+    );
+    let app = h.state_mut();
+    let groups = app.session.groups.clone();
+    let args = |v: serde_json::Value| -> crate::mcp::LcfArgs { serde_json::from_value(v).unwrap() };
+    let e = &groups[0].energy;
+    let range = format!("E range [{:.1}, {:.1}] eV", e[0], e[e.len() - 1]);
+    let r = app
+        .lcf
+        .apply_mcp(
+            &groups,
+            &[],
+            &args(serde_json::json!({"target": "cu", "standards": ["low", "other"], "run": false})),
+        )
+        .unwrap();
+    assert!(r.contains(&range), "{r}");
+    app.lcf
+        .apply_mcp(
+            &groups,
+            &[],
+            &args(serde_json::json!({"emin": 9000.0, "emax": 8900.0, "run": false})),
+        )
+        .unwrap();
+    app.lcf
+        .apply_mcp(
+            &groups,
+            &[0],
+            &args(serde_json::json!({"target": "cu", "series": true})),
+        )
+        .unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// An in-situ XANES map takes the grid the call gives, in a window with no
 /// grid yet too, and a stop below the start is refused, not reseeded.
 #[test]

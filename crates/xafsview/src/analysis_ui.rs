@@ -283,7 +283,7 @@ impl LcfWindow {
                     }
                 }
             });
-        self.reseed(groups);
+        self.reseed(groups, false);
 
         if array_toggle(ui, &mut self.use_flat) {
             self.dirty = true;
@@ -383,22 +383,23 @@ impl LcfWindow {
     /// what is shown, and the fit range is reseeded from the new span (keyed
     /// to the picked index, not a one-shot flag — a Pt-seeded range kept
     /// across a switch to a Mn target has no overlap with it).
-    fn reseed(&mut self, groups: &[XasGroup]) {
-        if self.seeded_for == self.target {
+    /// `named`: picked by name over MCP, which reseeds the same group too.
+    fn reseed(&mut self, groups: &[XasGroup], named: bool) {
+        if !named && self.seeded_for == self.target {
             return;
         }
+        (self.emin, self.emax) = self.seeded_range(groups, self.target, named);
         self.seeded_for = self.target;
         self.result = None;
         self.error = None;
         self.dirty = true;
-        (self.emin, self.emax) = self.seeded_range(groups, self.target);
     }
 
     /// The E range [`reseed`](Self::reseed) leaves for `target`: the
-    /// target's energies when it is a new target with an array, else the
-    /// range as it is.
-    fn seeded_range(&self, groups: &[XasGroup], target: Option<usize>) -> (f64, f64) {
-        if self.seeded_for != target
+    /// target's energies when it is a new target, or one `named`, with an
+    /// array, else the range as it is.
+    fn seeded_range(&self, groups: &[XasGroup], target: Option<usize>, named: bool) -> (f64, f64) {
+        if (named || self.seeded_for != target)
             && let Some((e, _)) = target
                 .and_then(|i| groups.get(i))
                 .and_then(|g| array_xy(g, self.use_flat))
@@ -426,11 +427,7 @@ impl LcfWindow {
         self.open = true;
         self.components.resize(groups.len(), false);
         self.target = target;
-        if a.target.is_some() {
-            // A pick reseeds the E range, the same group's too.
-            self.seeded_for = None;
-        }
-        self.reseed(groups);
+        self.reseed(groups, a.target.is_some());
         if let Some(flat) = use_flat {
             self.use_flat = flat;
             self.dirty = true;
@@ -519,7 +516,7 @@ impl LcfWindow {
             if checked.is_empty() || counted(None) < 2 {
                 return Err("Check groups to fit and pick ≥2 standards.".to_owned());
             }
-            let (lo, hi) = self.seeded_range(groups, target);
+            let (lo, hi) = self.seeded_range(groups, target, a.target.is_some());
             if a.emin.unwrap_or(lo) >= a.emax.unwrap_or(hi) {
                 return Err("Set the E range, emin below emax.".to_owned());
             }
