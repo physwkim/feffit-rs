@@ -571,18 +571,33 @@ impl WatcherWindow {
         import: Option<&ImportState>,
         a: &crate::mcp::WatcherArgs,
     ) -> Result<String, String> {
+        let kind = match a.kind.as_deref() {
+            None => None,
+            Some("basename") => Some(PatternKind::Basename),
+            Some("wildcard") => Some(PatternKind::Wildcard),
+            Some(other) => {
+                return Err(format!("kind {other:?}: give \"basename\" or \"wildcard\""));
+            }
+        };
+        // A running watch keeps the folder, pattern and interval it started
+        // with, as the window's fields do.
+        if let Some(r) = &self.running
+            && (a.dir.as_ref().is_some_and(|d| Path::new(d.trim()) != r.dir)
+                || a.pattern.as_ref().is_some_and(|p| p.trim() != r.pattern)
+                || kind.is_some_and(|k| k != r.kind)
+                || a.interval
+                    .is_some_and(|v| Duration::from_secs(v) != r.interval))
+        {
+            return Err("stop the watch to change its folder, pattern or interval".to_owned());
+        }
         if let Some(d) = &a.dir {
             self.dir.clone_from(d);
         }
         if let Some(p) = &a.pattern {
             self.pattern.clone_from(p);
         }
-        if let Some(k) = &a.kind {
-            self.kind = match k.as_str() {
-                "basename" => PatternKind::Basename,
-                "wildcard" => PatternKind::Wildcard,
-                other => return Err(format!("kind {other:?}: give \"basename\" or \"wildcard\"")),
-            };
+        if let Some(k) = kind {
+            self.kind = k;
         }
         if let Some(v) = a.interval {
             if !INTERVAL.contains(&v) {
@@ -781,6 +796,38 @@ mod tests {
         let e = w.apply_mcp(&[], None, &a).unwrap_err();
         assert_eq!(e, format!("interval {} outside 1..=3600 seconds", u64::MAX));
         assert_eq!(w.interval, 120);
+    }
+
+    /// A running watch's folder, pattern and interval are not changed over
+    /// MCP; the same values are taken.
+    #[test]
+    fn a_running_watch_keeps_its_folder_pattern_and_interval() {
+        let dir = std::env::temp_dir().join(format!("xv_watch_keep_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut w = WatcherWindow::new();
+        w.dir = dir.display().to_string();
+        w.pattern = "scan".to_owned();
+        w.start(&[], Some(&two_columns())).unwrap();
+        let args = |interval| crate::mcp::WatcherArgs {
+            action: "status".into(),
+            dir: Some(dir.display().to_string()),
+            pattern: Some("scan".into()),
+            kind: Some("basename".into()),
+            interval: Some(interval),
+            stop_after: None,
+            align: None,
+            emin: None,
+            emax: None,
+            standard: None,
+        };
+        w.apply_mcp(&[], None, &args(120)).unwrap();
+        let e = w.apply_mcp(&[], None, &args(10)).unwrap_err();
+        assert_eq!(
+            e,
+            "stop the watch to change its folder, pattern or interval"
+        );
+        assert_eq!(w.interval, 120);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// An interval of any length is waited out, never added to the clock.
