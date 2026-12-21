@@ -68,6 +68,19 @@ fn normalized_index(groups: &[XasGroup], label: &str) -> Result<usize, String> {
         .ok_or_else(|| format!("no normalized group {label:?}"))
 }
 
+/// [`normalized_index`] of each of `labels`, a group named twice once, in
+/// the order first named.
+fn normalized_indices(groups: &[XasGroup], labels: &[String]) -> Result<Vec<usize>, String> {
+    let mut out = Vec::new();
+    for l in labels {
+        let i = normalized_index(groups, l)?;
+        if !out.contains(&i) {
+            out.push(i);
+        }
+    }
+    Ok(out)
+}
+
 /// The MCP form of the array toggle: "norm" → false, "flat" → true.
 fn parse_array(name: &str) -> Result<bool, String> {
     match name.to_ascii_lowercase().as_str() {
@@ -495,12 +508,7 @@ impl LcfWindow {
         let standards = a
             .standards
             .as_ref()
-            .map(|labels| {
-                labels
-                    .iter()
-                    .map(|l| normalized_index(groups, l))
-                    .collect::<Result<Vec<_>, _>>()
-            })
+            .map(|labels| normalized_indices(groups, labels))
             .transpose()?;
         // The standards checked once the call is applied, but `except`.
         let counted = |except: Option<usize>| match &standards {
@@ -1017,12 +1025,7 @@ impl PcaWindow {
         let training = a
             .training
             .as_ref()
-            .map(|labels| {
-                labels
-                    .iter()
-                    .map(|l| normalized_index(groups, l))
-                    .collect::<Result<Vec<_>, _>>()
-            })
+            .map(|labels| normalized_indices(groups, labels))
             .transpose()?;
         let use_flat = a.array.as_deref().map(parse_array).transpose()?;
         let target = match &a.unknown {

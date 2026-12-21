@@ -1217,6 +1217,12 @@ fn a_refused_call_leaves_every_window_as_it_was() {
         .lcf
         .apply_mcp(&groups, none, &args(serde_json::json!({"series": true})));
     assert!(r.is_err() && !app.lcf.open, "lcf {r:?}");
+    let r = app.lcf.apply_mcp(
+        &groups,
+        none,
+        &args(serde_json::json!({"target": "cu", "standards": ["low", "low"]})),
+    );
+    assert!(r.is_err() && !app.lcf.open, "lcf {r:?}");
     let r = app
         .pca
         .apply_mcp(&groups, &args(serde_json::json!({"action": "fit"})));
