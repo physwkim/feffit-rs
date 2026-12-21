@@ -512,6 +512,9 @@ impl LcfWindow {
             Some(picked) => picked.iter().filter(|&&i| Some(i) != except).count(),
             None => self.standards(groups, except).len(),
         };
+        if a.save.is_some() && a.series != Some(true) {
+            return Err("save writes the series table: give series true".to_owned());
+        }
         if a.series == Some(true) {
             if checked.is_empty() || counted(None) < 2 {
                 return Err("Check groups to fit and pick ≥2 standards.".to_owned());

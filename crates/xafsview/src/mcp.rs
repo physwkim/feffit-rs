@@ -703,7 +703,8 @@ pub struct LcfArgs {
     /// `true` fits each group checked in the list in turn with the standards
     /// instead (Athena's LCF sequence) and returns the series table.
     pub series: Option<bool>,
-    /// With `series`, write the series table to this file.
+    /// With `series` (refused without it), write the series table to this
+    /// file.
     pub save: Option<McpPath>,
 }
 
@@ -836,7 +837,7 @@ pub struct PeakFitArgs {
     /// false: only sum the lineshapes as they are (Athena's "Plot sum").
     pub fit: Option<bool>,
     /// Write the fit to this file: the report as comments, then energy, data,
-    /// fit, residual and each lineshape.
+    /// fit, residual and each lineshape. Not with `fit` false.
     pub save: Option<McpPath>,
 }
 

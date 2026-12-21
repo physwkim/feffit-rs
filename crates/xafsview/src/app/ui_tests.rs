@@ -1223,6 +1223,12 @@ fn a_refused_call_leaves_every_window_as_it_was() {
         &args(serde_json::json!({"target": "cu", "standards": ["low", "low"]})),
     );
     assert!(r.is_err() && !app.lcf.open, "lcf {r:?}");
+    let r = app.lcf.apply_mcp(
+        &groups,
+        none,
+        &args(serde_json::json!({"target": "cu", "run": false, "save": dir.join("l.txt")})),
+    );
+    assert!(r.is_err() && !app.lcf.open, "lcf {r:?}");
     let r = app
         .pca
         .apply_mcp(&groups, &args(serde_json::json!({"action": "fit"})));
@@ -1242,6 +1248,11 @@ fn a_refused_call_leaves_every_window_as_it_was() {
     let r = app.peak_fit.apply_mcp(
         &groups,
         &args(serde_json::json!({"group": "cu", "lineshapes": [{"shape": "bogus"}]})),
+    );
+    assert!(r.is_err() && !app.peak_fit.open, "peak_fit {r:?}");
+    let r = app.peak_fit.apply_mcp(
+        &groups,
+        &args(serde_json::json!({"group": "cu", "fit": false, "lineshapes": [{"shape": "atan"}], "save": dir.join("p.txt")})),
     );
     assert!(r.is_err() && !app.peak_fit.open, "peak_fit {r:?}");
     let r = app
