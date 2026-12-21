@@ -854,7 +854,7 @@ impl XafsViewApp {
                 let _ = reply.send(self.apply_mcp_theory(&args));
             }
             mcp::McpRequest::Athena { args, reply } => {
-                let path = std::path::PathBuf::from(&args.path);
+                let path = mcp::native_path(&args.path);
                 match args.action.as_str() {
                     "open" if self.jobs.busy() => {
                         let _ = reply.send(Err(JOB_BUSY.to_owned()));

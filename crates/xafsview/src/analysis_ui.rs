@@ -433,7 +433,7 @@ impl LcfWindow {
             self.run_series(groups, checked);
             let mut text = self.series_text();
             if let Some(path) = &a.save {
-                text.push_str(&self.save_series(Path::new(path))?);
+                text.push_str(&self.save_series(&crate::mcp::native_path(path))?);
             }
             return Ok(text);
         }

@@ -821,7 +821,7 @@ impl PeakFitWindow {
         }
         if let Some(p) = &a.save {
             msg.push('\n');
-            msg.push_str(&self.save_to(Path::new(p))?);
+            msg.push_str(&self.save_to(&crate::mcp::native_path(p))?);
         }
         Ok(msg)
     }

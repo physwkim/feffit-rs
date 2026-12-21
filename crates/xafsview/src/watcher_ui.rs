@@ -586,7 +586,10 @@ impl WatcherWindow {
         // A running watch keeps the folder, pattern and interval it started
         // with, as the window's fields do.
         if let Some(r) = &self.running
-            && (a.dir.as_ref().is_some_and(|d| Path::new(d.trim()) != r.dir)
+            && (a
+                .dir
+                .as_ref()
+                .is_some_and(|d| crate::mcp::native_path(d.trim()) != r.dir)
                 || a.pattern.as_ref().is_some_and(|p| p.trim() != r.pattern)
                 || kind.is_some_and(|k| k != r.kind)
                 || a.interval
@@ -595,7 +598,7 @@ impl WatcherWindow {
             return Err("stop the watch to change its folder, pattern or interval".to_owned());
         }
         if let Some(d) = &a.dir {
-            self.dir.clone_from(d);
+            self.dir = crate::mcp::native_path(d.trim()).display().to_string();
         }
         if let Some(p) = &a.pattern {
             self.pattern.clone_from(p);
@@ -800,6 +803,30 @@ mod tests {
         let e = w.apply_mcp(&[], None, &a).unwrap_err();
         assert_eq!(e, format!("interval {} outside 1..=3600 seconds", u64::MAX));
         assert_eq!(w.interval, 120);
+    }
+
+    /// A folder given over MCP is spelled natively, as every MCP path is.
+    #[test]
+    fn a_folder_over_mcp_is_spelled_natively() {
+        let mut w = WatcherWindow::new();
+        let a = crate::mcp::WatcherArgs {
+            action: "status".into(),
+            dir: Some("/data/./run1".into()),
+            pattern: None,
+            kind: None,
+            interval: None,
+            stop_after: None,
+            align: None,
+            emin: None,
+            emax: None,
+            standard: None,
+        };
+        w.apply_mcp(&[], None, &a).unwrap();
+        assert_eq!(
+            w.dir,
+            crate::mcp::native_path("/data/run1").display().to_string()
+        );
+        assert!(!w.dir.contains("/./"));
     }
 
     /// A watch does not start while the last one's scans wait for the import.
