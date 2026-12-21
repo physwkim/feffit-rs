@@ -1814,6 +1814,48 @@ fn the_data_type_window_changes_what_the_group_is_computed_as() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A merge of groups normalized already is normalized already, as Demeter's
+/// merge is a clone of its standard.
+#[test]
+fn a_merge_of_normalized_groups_is_normalized() {
+    use crate::mcp::{DataTypeArgs, MergeArgs};
+    let dir = folder(
+        "normmerge",
+        &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))],
+    );
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("low.dat")]);
+    let fallback = h.state().reduction.reduce_params();
+    let app = h.state_mut();
+    let r = app.data_type.apply_mcp(
+        &app.session.groups,
+        app.session.current,
+        &[],
+        &fallback,
+        &DataTypeArgs {
+            to: "norm".into(),
+            groups: None,
+            scope: Some("all".into()),
+        },
+    );
+    app.apply_group_tool(r).unwrap();
+    let r = app.merge.apply_mcp(
+        &app.session.groups,
+        &fallback,
+        &MergeArgs {
+            space: Some("mu".into()),
+            weight: None,
+            groups: Some(vec!["cu".into(), "low".into()]),
+            standard: None,
+        },
+    );
+    app.apply_group_tool(r).unwrap();
+    let merged = app.session.current_group().unwrap();
+    assert!(merged.normalized);
+    assert_eq!(merged.edge_step, Some(1.0));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A merge or a self-absorption correction of XANES groups is XANES too.
 #[test]
 fn groups_made_from_xanes_groups_are_xanes() {

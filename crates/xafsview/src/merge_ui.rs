@@ -218,7 +218,8 @@ impl MergeWindow {
 
     /// Merge the checked groups and compute the merge as the standard is
     /// computed: from χ(k) its transforms, else as μ(E) of the standard's data
-    /// type, with the standard's E0.
+    /// type, normalized already when it is, with the standard's E0, as
+    /// Demeter's merge starts from a clone of the standard.
     fn merged(&mut self, groups: &[XasGroup], fallback: &ReduceParams) -> Result<XasGroup, String> {
         let order = self.order(groups);
         let refs: Vec<&XasGroup> = order.iter().map(|&i| &groups[i]).collect();
@@ -229,6 +230,7 @@ impl MergeWindow {
             MergeSpace::Chi => (Stages::Transform, None),
             MergeSpace::Mu | MergeSpace::Norm => {
                 g.data_type = standard.data_type;
+                g.normalized = standard.normalized;
                 (Stages::Background, standard.e0)
             }
         };
