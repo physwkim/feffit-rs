@@ -126,6 +126,21 @@ pub fn energy_rows(energy: &[f64], y: &[f64]) -> (Vec<usize>, Vec<f64>) {
     (rows, remove_dups(&e, TINY_ENERGY))
 }
 
+/// larch's normalization range, relative to E0, for data reaching `above`
+/// eV past E0: `norm1` and `norm2` as given, each on "auto" when `None`.
+pub fn norm_range(above: f64, norm1: Option<f64>, norm2: Option<f64>) -> (f64, f64) {
+    let mut norm2 = norm2.unwrap_or_else(|| 5.0 * round_half_even(above / 5.0));
+    if norm2 < 0.0 {
+        norm2 = above - norm2;
+    }
+    norm2 = norm2.min(above);
+    let mut norm1 = norm1.unwrap_or_else(|| 25.0_f64.min(5.0 * round_half_even(norm2 / 15.0)));
+    if norm1 > norm2 {
+        std::mem::swap(&mut norm1, &mut norm2);
+    }
+    (norm1.min(norm2 - 2.0), norm2)
+}
+
 /// `larch.xafs.pre_edge.preedge`: the pure-numeric pre/post-edge fit.
 pub(crate) fn preedge_core(
     energy_in: &[f64],
@@ -166,21 +181,7 @@ pub(crate) fn preedge_core(
         npre = 0;
     }
 
-    // post-edge range
-    let mut norm2 = p
-        .norm2
-        .unwrap_or_else(|| 5.0 * round_half_even((emax - e0) / 5.0));
-    if norm2 < 0.0 {
-        norm2 = emax - e0 - norm2;
-    }
-    norm2 = norm2.min(emax - e0);
-    let mut norm1 = p
-        .norm1
-        .unwrap_or_else(|| 25.0_f64.min(5.0 * round_half_even(norm2 / 15.0)));
-    if norm1 > norm2 {
-        std::mem::swap(&mut norm1, &mut norm2);
-    }
-    norm1 = norm1.min(norm2 - 2.0);
+    let (norm1, norm2) = norm_range(emax - e0, p.norm1, p.norm2);
 
     let mut nnorm = match p.nnorm {
         Some(v) => v,
