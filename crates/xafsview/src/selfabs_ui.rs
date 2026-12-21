@@ -465,8 +465,9 @@ impl SelfAbsWindow {
         })
     }
 
-    /// The correction as a new group computed with the source's settings, as
-    /// Athena makes one: from μ(E) normalized again, with the source's E0.
+    /// The correction as a new group computed with the source's settings:
+    /// from μ(E) normalized again with the source's E0, of the source's data
+    /// type, where Athena makes every Fluo correction μ(E).
     fn make_group(&mut self, groups: &[XasGroup], fallback: &ReduceParams) -> Option<GroupChange> {
         let c = self.corrected.as_ref()?;
         let src = self.target.and_then(|i| groups.get(i))?;
