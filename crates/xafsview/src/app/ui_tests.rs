@@ -1101,6 +1101,42 @@ fn an_edit_is_undone_unless_a_tool_changed_its_group() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The XANES cursors are readings of a spectrum: a change of its group
+/// drops them.
+#[test]
+fn xanes_cursors_go_with_a_change_of_their_group() {
+    use crate::mcp::XanesArgs;
+    let dir = folder("xanescursor", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let xanes = |h: &mut Harness<'static, XafsViewApp>, cursor: Option<&str>| {
+        let app = h.state_mut();
+        let a = XanesArgs {
+            spectrum: Some("cu".into()),
+            array: None,
+            rlo: None,
+            rhi: None,
+            cursor: cursor.map(Into::into),
+            y: None,
+            arctan: None,
+            amp: None,
+            center: None,
+            sigma: None,
+            slope: None,
+            intercept: None,
+        };
+        app.xanes.apply_mcp(&app.session.groups, &a).unwrap()
+    };
+    let read = xanes(&mut h, Some("peak"));
+    assert!(read.contains("cursors: 1"), "{read}");
+    let app = h.state_mut();
+    let same = app.session.groups[0].clone();
+    app.apply_group_changes(vec![GroupChange::Replace(0, same)]);
+    let read = xanes(&mut h, None);
+    assert!(read.contains("cursors: 0"), "{read}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A merge that fails shows its error, not the report of the merge before.
 #[test]
 fn a_failed_merge_leaves_no_old_report() {

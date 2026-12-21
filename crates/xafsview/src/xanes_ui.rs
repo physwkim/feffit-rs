@@ -63,9 +63,13 @@ impl XanesWindow {
         self.dirty = true;
     }
 
-    /// The group at `i` changed: the plot and centroid of it are redrawn.
+    /// The group at `i` changed: the plot and centroid of it are redrawn,
+    /// and the cursors read from it before go.
     pub fn group_changed(&mut self, i: usize) {
-        self.dirty |= self.target == Some(i);
+        if self.target == Some(i) {
+            self.readouts.clear();
+            self.dirty = true;
+        }
     }
 
     /// The window's plot, for gestures made without the pointer (MCP `graph`).
