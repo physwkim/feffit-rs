@@ -15,6 +15,9 @@ versioned independently.
 
 ### Fixed
 
+- **rsplot 0.9.1.** Graph titles, axis labels and legends in Korean (or any
+  script the plot font lacks) are drawn in the app's font instead of as
+  boxes.
 - The In-situ window's reference combo, peaks-max field and XANES grid
   fields, and the Settings menu's font-size slider, are named by their labels
   for screen readers.
