@@ -559,11 +559,14 @@ pub struct InsituMapArgs {
     /// Reference scan (1-based, series order): the map shows value − reference
     /// (the Sub map, diverging colors). Omit for the plain map.
     pub reference: Option<usize>,
-    /// XANES grid start (eV); seeded from the data when omitted.
+    /// XANES grid start (eV); left out, the window's, which a window with no
+    /// grid yet seeds from the groups' common energy range.
     pub e_start: Option<f64>,
-    /// XANES grid stop (eV); seeded from the data when omitted.
+    /// XANES grid stop (eV), above e_start; left out, the window's, seeded
+    /// as e_start is.
     pub e_stop: Option<f64>,
-    /// XANES grid point count (2–20000); seeded from the data when omitted.
+    /// XANES grid point count (2–20000); left out, the window's, seeded as
+    /// e_start is.
     pub e_steps: Option<usize>,
     /// XANES rows from the flattened spectrum (true) or the plain normalized
     /// one (false, the window's default — what the legacy BL10C XANES.dat holds).

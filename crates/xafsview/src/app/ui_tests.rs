@@ -1341,6 +1341,39 @@ fn a_refused_call_leaves_every_window_as_it_was() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// An in-situ XANES map takes the grid the call gives, in a window with no
+/// grid yet too, and a stop below the start is refused, not reseeded.
+#[test]
+fn an_insitu_map_takes_the_grid_given() {
+    let dir = folder(
+        "insitugrid",
+        &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))],
+    );
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("low.dat")]);
+    let app = h.state_mut();
+    let groups = app.session.groups.clone();
+    let args =
+        |v: serde_json::Value| -> crate::mcp::InsituMapArgs { serde_json::from_value(v).unwrap() };
+    let e = app
+        .insitu
+        .apply_mcp(
+            &groups,
+            &args(serde_json::json!({"channel": "xanes", "e_start": 9020.0, "e_stop": 8960.0})),
+        )
+        .unwrap_err();
+    assert!(e.starts_with("energy grid needs stop > start"), "{e}");
+    let report = app
+        .insitu
+        .apply_mcp(
+            &groups,
+            &args(serde_json::json!({"channel": "xanes", "e_start": 8960.0, "e_stop": 9020.0})),
+        )
+        .unwrap();
+    assert!(report.contains("x 8960.0000–9020.0000"), "{report}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A wavelet call refused for want of χ(k) leaves the window, its parameters
 /// and the transform shown as they were.
 #[test]

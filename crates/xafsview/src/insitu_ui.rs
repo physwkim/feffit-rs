@@ -628,14 +628,16 @@ impl InsituWindow {
             let mut grid = (self.xanes_flat, self.e_start, self.e_stop, self.e_steps);
             if channel == SeriesKind::Xanes {
                 let (flat, start, stop, steps) = &mut grid;
+                // A window with no grid seeds it, as showing the XANES fields
+                // does; what the call gives then goes on top.
+                if *steps == 0 {
+                    (*start, *stop, *steps) =
+                        seeded_grid(groups).unwrap_or((*start, *stop, *steps));
+                }
                 *flat = args.flat.unwrap_or(*flat);
                 *start = args.e_start.unwrap_or(*start);
                 *stop = args.e_stop.unwrap_or(*stop);
                 *steps = args.e_steps.unwrap_or(*steps);
-                if *steps == 0 || *stop <= *start {
-                    (*start, *stop, *steps) =
-                        seeded_grid(groups).unwrap_or((*start, *stop, *steps));
-                }
             }
             let (map, status) = build_map(groups, channel, grid)?;
             Some(Built {
