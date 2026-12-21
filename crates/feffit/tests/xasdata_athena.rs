@@ -180,9 +180,22 @@ fn a_non_finite_setting_is_not_used() {
     r.set_arg("bkg_clamp1", "nan");
     let imported = project.to_groups(&base());
     let p = &imported.groups[0].params;
-    assert_eq!(p.pre.nnorm, base().pre.nnorm);
+    assert_eq!(p.pre.nnorm, Some(2), "Demeter's 3 terms");
     assert_eq!(p.pre.e0, base().pre.e0);
     assert_eq!(p.autobk.clamp_lo, 0.0);
+}
+
+/// A record without `bkg_nnorm`, as Athena 0.8 wrote every one, is
+/// normalized as Demeter reads it: with 3 terms, a quadratic, whatever the
+/// settings it is read beside.
+#[test]
+fn a_record_without_its_post_edge_order_takes_athenas() {
+    let mut project = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+    project.records[0].args.retain(|(k, _)| k != "bkg_nnorm");
+    let mut auto = base();
+    auto.pre.nnorm = None;
+    let imported = project.to_groups(&auto);
+    assert_eq!(imported.groups[0].params.pre.nnorm, Some(2));
 }
 
 /// A Kaiser window's taper below 0.1 is widened to 0.1 for the spline and

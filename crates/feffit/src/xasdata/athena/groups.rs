@@ -160,6 +160,10 @@ pub struct Exported {
 /// says.
 const ATHENA_NCLAMP: usize = 5;
 
+/// The post-edge terms Demeter reads a record without `bkg_nnorm` with, as
+/// Athena 0.8 wrote every record: its default of 3.
+const ATHENA_NNORM: f64 = 3.0;
+
 /// Demeter's clamp words and their values (`clamp.demeter_conf`).
 const CLAMP_WORDS: [(&str, f64); 6] = [
     ("none", 0.0),
@@ -535,15 +539,14 @@ fn record_params(
     pre.norm2 = f("bkg_nor2").or(pre.norm2);
     // Demeter's bkg_nnorm counts the post-edge polynomial's terms (1-3); its
     // templates pass bkg_nnorm - 1 as the order.
-    if let Some(n) = f("bkg_nnorm") {
-        let terms = n.round().clamp(1.0, 3.0);
-        if terms != n {
-            note(format!(
-                "bkg_nnorm '{n}' is not one of 1, 2, 3; {terms} used"
-            ));
-        }
-        pre.nnorm = Some(terms as usize - 1);
+    let n = f("bkg_nnorm").unwrap_or(ATHENA_NNORM);
+    let terms = n.round().clamp(1.0, 3.0);
+    if terms != n {
+        note(format!(
+            "bkg_nnorm '{n}' is not one of 1, 2, 3; {terms} used"
+        ));
     }
+    pre.nnorm = Some(terms as usize - 1);
     pre.step = if record.arg_flag("bkg_fixstep") {
         f("bkg_step").or(pre.step)
     } else {
