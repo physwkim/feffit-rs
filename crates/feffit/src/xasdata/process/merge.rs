@@ -1,6 +1,10 @@
 //! Athena's merge (Demeter `Data/Process.pm` `merge`, `mergeE`, `mergek` and
 //! the `process/larch/merge*` templates): scans averaged on the first one's
 //! grid, with the spread of the scans about the mean.
+//!
+//! The range every scan covers is taken on the scans' own, shifted energies.
+//! Demeter takes it on their unshifted energies and trims the shifted grid
+//! to it; with no shift the two are the same.
 
 use super::{ProcessError, interp_extrapolated};
 use crate::xasdata::XasGroup;

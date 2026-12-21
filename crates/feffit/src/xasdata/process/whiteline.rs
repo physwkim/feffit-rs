@@ -5,6 +5,10 @@
 //! Demeter reports `emin + grid·(index − 1)`, an index its template took
 //! 1-based from Ifeffit; under larch that is one grid step low. This gives
 //! the grid point of the maximum itself.
+//!
+//! The maximum is looked for above E0 on the group's own, shifted energies.
+//! Demeter looks for it above E0 on the unshifted energies; with no shift
+//! the two are the same.
 
 use super::ProcessError;
 use crate::xasdata::XasGroup;
