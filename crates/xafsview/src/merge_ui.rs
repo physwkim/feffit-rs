@@ -203,21 +203,23 @@ impl MergeWindow {
     }
 
     fn merge(&mut self, groups: &[XasGroup], fallback: &ReduceParams) -> Option<GroupChange> {
-        match self.run(groups, fallback) {
-            Ok(g) => Some(GroupChange::Add(g)),
-            Err(e) => {
-                self.error = Some(e);
-                None
-            }
-        }
+        self.run(groups, fallback).ok().map(GroupChange::Add)
+    }
+
+    /// Merge the checked groups as [`merged`](Self::merged) does; the window
+    /// shows this merge's report or its error, never the one before.
+    fn run(&mut self, groups: &[XasGroup], fallback: &ReduceParams) -> Result<XasGroup, String> {
+        self.dirty = true;
+        self.made = None;
+        let r = self.merged(groups, fallback);
+        self.error = r.as_ref().err().cloned();
+        r
     }
 
     /// Merge the checked groups and compute the merge as the standard is
     /// computed: from χ(k) its transforms, else as μ(E) of the standard's data
     /// type, with the standard's E0.
-    fn run(&mut self, groups: &[XasGroup], fallback: &ReduceParams) -> Result<XasGroup, String> {
-        self.error = None;
-        self.dirty = true;
+    fn merged(&mut self, groups: &[XasGroup], fallback: &ReduceParams) -> Result<XasGroup, String> {
         let order = self.order(groups);
         let refs: Vec<&XasGroup> = order.iter().map(|&i| &groups[i]).collect();
         let m = merge_groups(&refs, self.space, self.weight).map_err(|e| e.to_string())?;

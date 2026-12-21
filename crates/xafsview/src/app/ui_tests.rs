@@ -1052,6 +1052,41 @@ fn a_tool_that_changes_no_group_says_so_over_mcp() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A merge that fails shows its error, not the report of the merge before.
+#[test]
+fn a_failed_merge_leaves_no_old_report() {
+    use crate::mcp::MergeArgs;
+    let dir = folder(
+        "mergefail",
+        &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))],
+    );
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("low.dat")]);
+    let fallback = h.state().reduction.reduce_params();
+    let merge = |h: &mut Harness<'static, XafsViewApp>, groups: &[&str]| {
+        let app = h.state_mut();
+        let r = app.merge.apply_mcp(
+            &app.session.groups,
+            &fallback,
+            &MergeArgs {
+                space: Some("mu".into()),
+                weight: None,
+                groups: Some(groups.iter().map(|&g| g.into()).collect()),
+                standard: None,
+            },
+        );
+        let r = app.apply_group_tool(r);
+        h.run();
+        r
+    };
+    merge(&mut h, &["cu", "low"]).unwrap();
+    h.get_by_label("data merged as μ(E): 2 scans");
+    let e = merge(&mut h, &["cu"]).unwrap_err();
+    assert!(h.query_by_label("data merged as μ(E): 2 scans").is_none());
+    h.get_by_label(&e);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A difference that cannot be reduced as a group says why over MCP, and
 /// adds nothing.
 #[test]
