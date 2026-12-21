@@ -1,0 +1,460 @@
+//! Athena's peak fit of normalized XANES, as Demeter 0.9.26 does it with
+//! larch (PeakFit.pm, PeakFit/Larch.pm, analysis/larch/peak_*.tmpl): a sum of
+//! step and peak lineshapes, each `a0 · shape(E; a1, a2, a3)`, fitted to the
+//! flattened (or normalized) μ(E) over E0 + emin < E ≤ E0 + emax, weighted by
+//! the group's stddev when it has one, by lmfit's `leastsq`.
+//!
+//! The peak shapes are lmfit's, called by name with unit amplitude: Demeter's
+//! template passes them positionally as larch 0.9 defined them, and larch now
+//! takes the amplitude first.
+
+use std::f64::consts::PI;
+use std::sync::OnceLock;
+
+use num_complex::Complex64;
+use serde::{Deserialize, Serialize};
+
+use super::ProcessError;
+use crate::lm::lmfit_leastsq;
+use crate::xasdata::XasGroup;
+use crate::xasproc::lincombo::lmfit_default_cfg;
+use crate::xasproc::special::{erf, gamma};
+
+/// lmfit's `tiny`, the floor of a denominator.
+const TINY: f64 = 1.0e-15;
+
+/// The lineshapes Athena offers with larch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Shape {
+    Atan,
+    Erf,
+    Logistic,
+    Gaussian,
+    Lorentzian,
+    Voigt,
+    PseudoVoigt,
+    Pearson7,
+    StudentsT,
+}
+
+impl Shape {
+    pub const ALL: [Shape; 9] = [
+        Shape::Atan,
+        Shape::Erf,
+        Shape::Logistic,
+        Shape::Gaussian,
+        Shape::Lorentzian,
+        Shape::Voigt,
+        Shape::PseudoVoigt,
+        Shape::Pearson7,
+        Shape::StudentsT,
+    ];
+
+    /// Demeter's name of the function.
+    pub fn name(self) -> &'static str {
+        match self {
+            Shape::Atan => "atan",
+            Shape::Erf => "erf",
+            Shape::Logistic => "logistic",
+            Shape::Gaussian => "gaussian",
+            Shape::Lorentzian => "lorentzian",
+            Shape::Voigt => "voigt",
+            Shape::PseudoVoigt => "pvoigt",
+            Shape::Pearson7 => "pearson7",
+            Shape::StudentsT => "students_t",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Shape::Atan => "Arctan",
+            Shape::Erf => "Error function",
+            Shape::Logistic => "Logistic",
+            Shape::Gaussian => "Gaussian",
+            Shape::Lorentzian => "Lorentzian",
+            Shape::Voigt => "Voigt",
+            Shape::PseudoVoigt => "Pseudo-Voigt",
+            Shape::Pearson7 => "Pearson7",
+            Shape::StudentsT => "Student's t",
+        }
+    }
+
+    /// A step (edge) rather than a peak.
+    pub fn is_step(self) -> bool {
+        matches!(self, Shape::Atan | Shape::Erf | Shape::Logistic)
+    }
+
+    /// The parameters it uses: height, centre, width and, for Voigt (γ),
+    /// pseudo-Voigt (fraction) and Pearson7 (exponent), a fourth.
+    pub fn nparams(self) -> usize {
+        match self {
+            Shape::Voigt | Shape::PseudoVoigt | Shape::Pearson7 => 4,
+            _ => 3,
+        }
+    }
+
+    /// The name of parameter `i`.
+    pub fn param_name(self, i: usize) -> &'static str {
+        match (i, self) {
+            (0, _) => "height",
+            (1, s) if s.is_step() => "center",
+            (1, _) => "e0",
+            (2, s) if s.is_step() => "width",
+            (2, _) => "sigma",
+            (3, Shape::Voigt) => "gamma",
+            (3, Shape::PseudoVoigt) => "fraction",
+            (3, Shape::Pearson7) => "exponent",
+            _ => "",
+        }
+    }
+
+    /// `a[0] · shape(x; a[1], a[2], a[3])`.
+    pub fn eval(self, x: &[f64], a: [f64; 4]) -> Vec<f64> {
+        let [h, c, w, p] = a;
+        x.iter().map(|&x| h * self.unit(x, c, w, p)).collect()
+    }
+
+    fn unit(self, x: f64, c: f64, w: f64, p: f64) -> f64 {
+        match self {
+            Shape::Atan => ((x - c) / w).atan() / PI + 0.5,
+            Shape::Erf => erf((x - c) / w) + 1.0,
+            Shape::Logistic => 1.0 - 1.0 / (1.0 + ((x - c) / w.max(TINY)).exp()),
+            Shape::Gaussian => gaussian(x, c, w),
+            Shape::Lorentzian => lorentzian(x, c, w),
+            Shape::Voigt => {
+                let z = Complex64::new(x - c, p) / (w * 2f64.sqrt()).max(TINY);
+                faddeeva_re(z) / (w * (2.0 * PI).sqrt()).max(TINY)
+            }
+            Shape::PseudoVoigt => {
+                let sigma_g = w / (2.0 * 2f64.ln()).sqrt();
+                (1.0 - p) * gaussian(x, c, sigma_g) + p * lorentzian(x, c, w)
+            }
+            Shape::Pearson7 => {
+                let expon = p.max(TINY);
+                let arg = (x - c) / w.max(TINY);
+                let scale = gamma(expon) / (gamma(0.5) * gamma(expon - 0.5));
+                scale * (1.0 + arg * arg).powf(-expon) / w.max(TINY)
+            }
+            Shape::StudentsT => {
+                let s1 = (w + 1.0) / 2.0;
+                let denom = ((w * PI).sqrt() * gamma((w / 2.0).max(TINY))).max(TINY);
+                (1.0 + (x - c).powi(2) / w.max(TINY)).powf(-s1) * gamma(s1) / denom
+            }
+        }
+    }
+}
+
+fn gaussian(x: f64, c: f64, s: f64) -> f64 {
+    (1.0 / ((2.0 * PI).sqrt() * s).max(TINY)) * (-(x - c).powi(2) / (2.0 * s * s).max(TINY)).exp()
+}
+
+fn lorentzian(x: f64, c: f64, s: f64) -> f64 {
+    (1.0 / (1.0 + ((x - c) / s.max(TINY)).powi(2))) / (PI * s).max(TINY)
+}
+
+/// Weideman's coefficients (SIAM J. Numer. Anal. 31, 1497, 1994) for
+/// `N = 40`, and its `L`.
+fn weideman() -> &'static (Vec<f64>, f64) {
+    static C: OnceLock<(Vec<f64>, f64)> = OnceLock::new();
+    C.get_or_init(|| {
+        const N: usize = 40;
+        let m = 2 * N;
+        let l = (N as f64 / 2f64.sqrt()).sqrt();
+        // f over k = -M+1 … M-1, with a 0 in front: 2M samples.
+        let mut f = vec![0.0; 2 * m];
+        for (j, k) in (-(m as i64) + 1..m as i64).enumerate() {
+            let t = l * (k as f64 * PI / m as f64 / 2.0).tan();
+            f[j + 1] = (-t * t).exp() * (l * l + t * t);
+        }
+        // fftshift, then the real part of the DFT, over 2M.
+        let n2 = 2 * m;
+        let shifted: Vec<f64> = (0..n2).map(|i| f[(i + n2 / 2) % n2]).collect();
+        let a: Vec<f64> = (1..=N)
+            .rev()
+            .map(|k| {
+                let s: f64 = shifted
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| v * (2.0 * PI * (k * i) as f64 / n2 as f64).cos())
+                    .sum();
+                s / n2 as f64
+            })
+            .collect();
+        (a, l)
+    })
+}
+
+/// The real part of the Faddeeva function w(z), Im z ≥ 0: e^(−x²) on the
+/// real axis, Weideman's rational approximation off it (within 1e-15 of
+/// scipy's `wofz` where Voigt profiles are evaluated).
+fn faddeeva_re(z: Complex64) -> f64 {
+    if z.im == 0.0 {
+        return (-z.re * z.re).exp();
+    }
+    let (a, l) = weideman();
+    let i = Complex64::i();
+    let d = Complex64::from(*l) - i * z;
+    let big_z = (Complex64::from(*l) + i * z) / d;
+    let p = a
+        .iter()
+        .fold(Complex64::from(0.0), |acc, &c| acc * big_z + c);
+    (2.0 * p / (d * d) + (1.0 / PI.sqrt()) / d).re
+}
+
+/// One lineshape of a fit: its values, and which are held fixed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Lineshape {
+    pub name: String,
+    pub shape: Shape,
+    pub values: [f64; 4],
+    pub fixed: [bool; 4],
+}
+
+/// What a peak fit reads of the group.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PeakSpace {
+    /// Flattened normalized μ(E), Athena's.
+    #[default]
+    Flat,
+    /// Normalized μ(E).
+    Norm,
+}
+
+/// The outcome of a peak fit.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PeakFit {
+    pub energy: Vec<f64>,
+    pub data: Vec<f64>,
+    pub model: Vec<f64>,
+    /// Each lineshape's curve, in order.
+    pub components: Vec<Vec<f64>>,
+    /// The lineshapes with their fitted values.
+    pub lineshapes: Vec<Lineshape>,
+    /// The standard error of each value; `None` where it is fixed or the
+    /// fit gives none.
+    pub errors: Vec<[Option<f64>; 4]>,
+    /// Σ residual² / Σ model², Demeter's R-factor.
+    pub rfactor: f64,
+    pub chi_square: f64,
+    pub chi_reduced: f64,
+    pub ndata: usize,
+    pub nvarys: usize,
+}
+
+/// Fit `lineshapes` to `group` over E0 + `emin` < E ≤ E0 + `emax`, or with
+/// `fit` false only sum them (Athena's "Plot sum").
+pub fn peak_fit(
+    group: &XasGroup,
+    space: PeakSpace,
+    emin: f64,
+    emax: f64,
+    lineshapes: &[Lineshape],
+    fit: bool,
+) -> Result<PeakFit, ProcessError> {
+    let missing = |what| ProcessError::Missing {
+        label: group.label.clone(),
+        what,
+    };
+    if lineshapes.is_empty() {
+        return Err(ProcessError::Invalid("add a lineshape to fit".into()));
+    }
+    let e0 = group.e0.ok_or_else(|| missing("E0"))?;
+    let y = match space {
+        PeakSpace::Flat => group
+            .flat
+            .as_ref()
+            .ok_or_else(|| missing("flattened μ(E)"))?,
+        PeakSpace::Norm => group
+            .norm
+            .as_ref()
+            .ok_or_else(|| missing("normalized μ(E)"))?,
+    };
+    let at = |e: f64| group.energy.iter().take_while(|&&x| e >= x).count();
+    let (i1, i2) = (at(e0 + emin), at(e0 + emax));
+    if i2 <= i1 + 1 {
+        return Err(ProcessError::TooFewPoints {
+            what: "the fit range",
+            need: 2,
+        });
+    }
+    let energy = group.energy[i1..i2].to_vec();
+    let data = y[i1..i2].to_vec();
+    let epsilon = match &group.stddev {
+        Some(s) if s.len() == group.energy.len() => s[i1..i2].to_vec(),
+        _ => vec![1.0; energy.len()],
+    };
+    let free: Vec<(usize, usize)> = lineshapes
+        .iter()
+        .enumerate()
+        .flat_map(|(l, ls)| (0..ls.shape.nparams()).map(move |i| (l, i)))
+        .filter(|&(l, i)| !lineshapes[l].fixed[i])
+        .collect();
+    let with = |x: &[f64]| {
+        let mut ls = lineshapes.to_vec();
+        for (&(l, i), &v) in free.iter().zip(x) {
+            ls[l].values[i] = v;
+        }
+        ls
+    };
+    let model_of = |ls: &[Lineshape]| {
+        let parts: Vec<Vec<f64>> = ls.iter().map(|l| l.shape.eval(&energy, l.values)).collect();
+        let sum: Vec<f64> = (0..energy.len())
+            .map(|j| parts.iter().map(|p| p[j]).sum())
+            .collect();
+        (parts, sum)
+    };
+    let resid = |model: &[f64]| -> Vec<f64> {
+        data.iter()
+            .zip(model)
+            .zip(&epsilon)
+            .map(|((d, m), e)| (d - m) / e)
+            .collect()
+    };
+    let x0: Vec<f64> = free.iter().map(|&(l, i)| lineshapes[l].values[i]).collect();
+    let ndata = energy.len();
+    let (best, covar) = if fit && !free.is_empty() {
+        if ndata <= free.len() {
+            return Err(ProcessError::TooFewPoints {
+                what: "the fit range",
+                need: free.len() + 1,
+            });
+        }
+        let out = lmfit_leastsq(
+            |x| Ok(resid(&model_of(&with(x)).1)),
+            &x0,
+            &lmfit_default_cfg(),
+            || ProcessError::NonFinite,
+        )?;
+        let covar = out.covar();
+        (out.x, covar)
+    } else {
+        (x0, None)
+    };
+    let fitted = with(&best);
+    let (components, model) = model_of(&fitted);
+    let r = resid(&model);
+    let chi_square: f64 = r.iter().map(|v| v * v).sum();
+    let nfree = ndata.saturating_sub(free.len());
+    let chi_reduced = if nfree > 0 {
+        chi_square / nfree as f64
+    } else {
+        f64::NAN
+    };
+    let rfactor = chi_square / model.iter().map(|m| m * m).sum::<f64>();
+    let mut errors = vec![[None; 4]; lineshapes.len()];
+    if let Some(c) = covar {
+        for (k, &(l, i)) in free.iter().enumerate() {
+            let v = c[k][k] * chi_reduced;
+            errors[l][i] = (v >= 0.0 && v.is_finite()).then(|| v.sqrt());
+        }
+    }
+    Ok(PeakFit {
+        energy,
+        data,
+        model,
+        components,
+        lineshapes: fitted,
+        errors,
+        rfactor,
+        chi_square,
+        chi_reduced,
+        ndata,
+        nvarys: if fit { free.len() } else { 0 },
+    })
+}
+
+impl PeakFit {
+    /// Athena's report: the statistics, then each lineshape's values and
+    /// errors, and a peak's area.
+    pub fn report(&self) -> String {
+        let mut s = format!(
+            "R-factor = {:.7}\nchi-square = {:.5}\nreduced chi-square = {:.7}\n\
+             {} data points, {} varied\n",
+            self.rfactor, self.chi_square, self.chi_reduced, self.ndata, self.nvarys
+        );
+        for (ls, err) in self.lineshapes.iter().zip(&self.errors) {
+            s.push_str(&format!("{} ({})\n ", ls.name, ls.shape.name()));
+            for (i, e) in err.iter().enumerate().take(ls.shape.nparams()) {
+                let name = ls.shape.param_name(i);
+                let e = match e {
+                    Some(e) => format!("({e:.3})"),
+                    None if ls.fixed[i] => "(fixed)".to_owned(),
+                    None => String::new(),
+                };
+                if i == 1 {
+                    s.push_str(&format!(" {name} = {:.2}{e}", ls.values[i]));
+                } else {
+                    s.push_str(&format!(" {name} = {:.3}{e}", ls.values[i]));
+                }
+            }
+            if !ls.shape.is_step() {
+                s.push_str(&format!("\n  area = {:.3}", ls.values[0]));
+            }
+            s.push('\n');
+        }
+        s
+    }
+
+    /// The fit as columns: energy, data, fit, residual and each lineshape.
+    pub fn columns(&self) -> String {
+        let mut s = String::from("# energy data fit residual");
+        for ls in &self.lineshapes {
+            s.push(' ');
+            s.push_str(&ls.name.split_whitespace().collect::<Vec<_>>().join("_"));
+        }
+        s.push('\n');
+        for j in 0..self.energy.len() {
+            s.push_str(&format!(
+                "{:.4} {:.8e} {:.8e} {:.8e}",
+                self.energy[j],
+                self.data[j],
+                self.model[j],
+                self.data[j] - self.model[j]
+            ));
+            for c in &self.components {
+                s.push_str(&format!(" {:.8e}", c[j]));
+            }
+            s.push('\n');
+        }
+        s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The real part of scipy 1.18.1's `wofz` at these points.
+    #[test]
+    fn the_faddeeva_function_is_scipys() {
+        for (z, want) in [
+            (Complex64::new(0.0, 0.0), 1.0),
+            (Complex64::new(1.0, 0.5), 0.354_900_332_867_577_83),
+            (Complex64::new(-3.0, 0.1), 0.007_942_680_998_770_001),
+            (Complex64::new(20.0, 2.0), 0.002_803_313_124_932_209),
+        ] {
+            assert!((faddeeva_re(z) - want).abs() < 1e-14, "{z}");
+        }
+    }
+
+    #[test]
+    fn a_fixed_lineshape_is_only_summed() {
+        let mut g = XasGroup::from_mu("g", (0..50).map(f64::from).collect(), vec![0.0; 50]);
+        g.e0 = Some(25.0);
+        g.flat = Some(vec![0.0; 50]);
+        let ls = Lineshape {
+            name: "step".into(),
+            shape: Shape::Atan,
+            values: [1.0, 25.0, 2.0, 0.0],
+            fixed: [true; 4],
+        };
+        let out = peak_fit(&g, PeakSpace::Flat, -10.0, 10.0, &[ls], true).unwrap();
+        assert_eq!(out.energy.first(), Some(&16.0));
+        assert_eq!(out.energy.last(), Some(&35.0));
+        assert_eq!(out.nvarys, 0);
+        assert!((out.model[9] - 0.5).abs() < 1e-12);
+        assert_eq!(out.errors, vec![[None; 4]]);
+        // Against a zero spectrum the residual is the model itself.
+        assert!((out.rfactor - 1.0).abs() < 1e-12, "{}", out.rfactor);
+    }
+}

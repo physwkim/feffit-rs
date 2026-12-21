@@ -9,6 +9,7 @@ use feffit::xasdata::process::align::{Spectrum, align_spectra};
 use feffit::xasdata::process::difference::{DiffForm, difference, spline_area};
 use feffit::xasdata::process::logratio::{ChiQ, log_ratio};
 use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
+use feffit::xasdata::process::peakfit::{Lineshape, PeakSpace, Shape, peak_fit};
 use feffit::xasdata::process::rebin::{RebinGrid, rebin_group};
 use feffit::xasdata::process::selfabs::{Sample, XrayTables, atoms, booth, fluo, troger};
 
@@ -299,4 +300,102 @@ fn rebins_as_athena_does() {
     let out = rebin_group(&g, &RebinGrid::default()).unwrap();
     assert_close("energy", &out.energy, &r["energy"], 1e-12);
     assert_close("mu", &out.mu, &r["mu"], 1e-12);
+}
+
+/// A lineshape's shape, start values and fixed flags.
+type Start = (Shape, [f64; 4], [bool; 4]);
+
+/// The script's `PEAK_CASES`: a step and a peak.
+fn peak_cases() -> Vec<[Start; 2]> {
+    let (t, f) = (true, false);
+    let atan = |fix_c| (Shape::Atan, [1.0, 8980.0, 2.0, 0.0], [f, fix_c, f, t]);
+    vec![
+        [
+            atan(t),
+            (Shape::Gaussian, [0.3, 8984.0, 1.0, 0.0], [f, f, f, t]),
+        ],
+        [
+            (Shape::Erf, [0.45, 8981.0, 1.5, 0.0], [f, f, f, t]),
+            (Shape::Lorentzian, [0.3, 8984.0, 1.0, 0.0], [f, f, f, t]),
+        ],
+        [
+            (Shape::Logistic, [0.9, 8981.0, 1.5, 0.0], [f, f, f, t]),
+            (Shape::Voigt, [0.3, 8984.0, 1.0, 0.5], [f; 4]),
+        ],
+        [
+            (Shape::Atan, [0.9, 8981.0, 2.0, 0.0], [f, f, f, t]),
+            (Shape::PseudoVoigt, [0.3, 8984.0, 1.0, 0.5], [f; 4]),
+        ],
+        [atan(t), (Shape::Pearson7, [0.3, 8984.0, 1.0, 1.5], [f; 4])],
+        [
+            atan(t),
+            (Shape::StudentsT, [0.3, 8984.0, 2.0, 0.0], [f, f, f, t]),
+        ],
+    ]
+}
+
+/// The last case is the first, weighted by the group's stddev.
+#[test]
+fn peak_fits_as_athena_does() {
+    let r = reference("ref_peakfit.txt");
+    let mut cases = peak_cases();
+    cases.push(cases[0]);
+    let weighted = cases.len() - 1;
+    for (c, case) in cases.into_iter().enumerate() {
+        let y = r[&format!("case{c}_y")].clone();
+        let mut g = XasGroup::from_mu("made", r["energy"].clone(), y.clone());
+        g.e0 = Some(8979.0);
+        g.flat = Some(y);
+        if c == weighted {
+            g.stddev = Some(r["stddev"].clone());
+        }
+        let lineshapes: Vec<Lineshape> = case
+            .iter()
+            .map(|&(shape, values, fixed)| Lineshape {
+                name: shape.name().into(),
+                shape,
+                values,
+                fixed,
+            })
+            .collect();
+        let out = peak_fit(&g, PeakSpace::Flat, -20.0, 30.0, &lineshapes, true).unwrap();
+        let values: Vec<f64> = out.lineshapes.iter().flat_map(|l| l.values).collect();
+        let errors: Vec<f64> = out
+            .errors
+            .iter()
+            .flatten()
+            .map(|e| e.unwrap_or(-1.0))
+            .collect();
+        let stats = [
+            out.chi_square,
+            out.chi_reduced,
+            out.rfactor,
+            out.ndata as f64,
+            out.nvarys as f64,
+        ];
+        assert_close(
+            &format!("case{c} values"),
+            &values,
+            &r[&format!("case{c}_values")],
+            1e-7,
+        );
+        assert_close(
+            &format!("case{c} errors"),
+            &errors,
+            &r[&format!("case{c}_errors")],
+            1e-6,
+        );
+        assert_close(
+            &format!("case{c} stats"),
+            &stats,
+            &r[&format!("case{c}_stats")],
+            1e-7,
+        );
+        assert_close(
+            &format!("case{c} model"),
+            &out.model,
+            &r[&format!("case{c}_model")],
+            1e-8,
+        );
+    }
 }

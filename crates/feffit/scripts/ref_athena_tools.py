@@ -10,13 +10,16 @@ process/larch/sa_*.tmpl with the Ifeffit Booth thin-sample formula, and
 Xray/FluorescenceEXAFS.pm, with the McMaster, I0 and self-absorption sigma^2
 summed as Atoms.pm sums netsig), on xraydb's Elam tables, and the rebinning
 of mu(E) onto Athena's three-region grid (Data/Process.pm rebin,
-process/larch/rebin.tmpl, with Athena's default grid and 3-point box).
+process/larch/rebin.tmpl, with Athena's default grid and 3-point box), and
+the peak fit (PeakFit/Larch.pm, analysis/larch/peak_*.tmpl) with lmfit's
+lineshapes called by name, as the Rust port calls them.
 
 The inputs are the Cu foil mu(E) and curves made from formulas, which the Rust
 tests rebuild.
 
 Writes crates/feffit/tests/data/ref_merge.txt, ref_align.txt, ref_diff.txt,
-ref_logratio.txt, ref_selfabs.txt and ref_athena_rebin.txt.
+ref_logratio.txt, ref_selfabs.txt, ref_athena_rebin.txt and
+ref_peakfit.txt.
 
 Run from the repo root with the project venv:
     .venv/bin/python crates/feffit/scripts/ref_athena_tools.py
@@ -515,3 +518,101 @@ with open(os.path.join(data, "ref_athena_rebin.txt"), "w") as f:
     grid, rebinned = demeter_rebin(energy, mu, 8979.0)
     row(f, "energy", grid)
     row(f, "mu", rebinned)
+
+
+from lmfit import lineshapes as LS
+from scipy.special import erf as sp_erf
+
+
+def unit(shape, x, c, w, p):
+    if shape == "atan":
+        return np.arctan((x - c) / w) / np.pi + 0.5
+    if shape == "erf":
+        return sp_erf((x - c) / w) + 1
+    if shape == "logistic":
+        return LS.logistic(x, center=c, sigma=w)
+    if shape == "gaussian":
+        return LS.gaussian(x, center=c, sigma=w)
+    if shape == "lorentzian":
+        return LS.lorentzian(x, center=c, sigma=w)
+    if shape == "voigt":
+        return LS.voigt(x, center=c, sigma=w, gamma=p)
+    if shape == "pvoigt":
+        return LS.pvoigt(x, center=c, sigma=w, fraction=p)
+    if shape == "pearson7":
+        return LS.pearson7(x, center=c, sigma=w, expon=p)
+    if shape == "students_t":
+        return LS.students_t(x, center=c, sigma=w)
+    raise ValueError(shape)
+
+
+NPARAMS = {"voigt": 4, "pvoigt": 4, "pearson7": 4}
+
+# Each case: a step and a peak as (shape, true [a0..a3], start [a0..a3],
+# fixed flags); the spectrum is their sum on a 0.5 eV grid with a small
+# ripple, written out with the fit.
+PEAK_CASES = [
+    [("atan", [1.0, 8980.0, 1.5, 0.0], [1.0, 8980.0, 2.0, 0.0], [0, 1, 0, 1]),
+     ("gaussian", [0.4, 8985.0, 1.2, 0.0], [0.3, 8984.0, 1.0, 0.0], [0, 0, 0, 1])],
+    [("erf", [0.5, 8980.0, 2.0, 0.0], [0.45, 8981.0, 1.5, 0.0], [0, 0, 0, 1]),
+     ("lorentzian", [0.4, 8985.0, 1.2, 0.0], [0.3, 8984.0, 1.0, 0.0], [0, 0, 0, 1])],
+    [("logistic", [1.0, 8980.0, 1.0, 0.0], [0.9, 8981.0, 1.5, 0.0], [0, 0, 0, 1]),
+     ("voigt", [0.4, 8985.0, 0.8, 0.6], [0.3, 8984.0, 1.0, 0.5], [0, 0, 0, 0])],
+    [("atan", [1.0, 8980.0, 1.5, 0.0], [0.9, 8981.0, 2.0, 0.0], [0, 0, 0, 1]),
+     ("pvoigt", [0.4, 8985.0, 1.2, 0.3], [0.3, 8984.0, 1.0, 0.5], [0, 0, 0, 0])],
+    [("atan", [1.0, 8980.0, 1.5, 0.0], [1.0, 8980.0, 2.0, 0.0], [0, 1, 0, 1]),
+     ("pearson7", [0.4, 8985.0, 1.2, 2.0], [0.3, 8984.0, 1.0, 1.5], [0, 0, 0, 0])],
+    [("atan", [1.0, 8980.0, 1.5, 0.0], [1.0, 8980.0, 2.0, 0.0], [0, 1, 0, 1]),
+     ("students_t", [0.4, 8985.0, 3.0, 0.0], [0.3, 8984.0, 2.0, 0.0], [0, 0, 0, 1])],
+]
+
+
+def demeter_peakfit(x, y, eps, case):
+    params = Parameters()
+    for n, (shape, true, a, fixed) in enumerate(case):
+        for i in range(4):
+            params.add("p%d_%d" % (n, i), value=a[i], vary=not fixed[i])
+
+    def model(par):
+        parts = []
+        for n, (shape, true, a, fixed) in enumerate(case):
+            v = [par["p%d_%d" % (n, i)].value for i in range(4)]
+            parts.append(v[0] * unit(shape, x, v[1], v[2], v[3]))
+        return parts
+
+    def resid(par):
+        return (y - sum(model(par))) / eps
+
+    out = Minimizer(resid, params).leastsq()
+    func = sum(model(out.params))
+    r = (y - func) / eps
+    return out, func, sum(r**2) / sum(func**2)
+
+
+pk_e = np.arange(8940.0, 9040.0, 0.5)
+pk_e0 = 8979.0
+i1 = np.searchsorted(pk_e, pk_e0 - 20, side="right")
+i2 = np.searchsorted(pk_e, pk_e0 + 30, side="right")
+with open(os.path.join(data, "ref_peakfit.txt"), "w") as f:
+    f.write("# Demeter's peak fit (larch templates, lmfit leastsq) of made spectra, E0 8979, -20..30 eV\n")
+    row(f, "energy", pk_e)
+    # The last case again, weighted by a stddev as a group's.
+    pk_eps = 0.01 * (1.0 + 0.5 * np.sin(pk_e / 3.0))
+    row(f, "stddev", pk_eps)
+    for c, case in enumerate(PEAK_CASES + [PEAK_CASES[0]]):
+        y = 0.005 * np.sin(pk_e / 2.7)
+        for shape, true, a, fixed in case:
+            y = y + true[0] * unit(shape, pk_e, true[1], true[2], true[3])
+        eps = pk_eps[i1:i2] if c == len(PEAK_CASES) else np.ones(i2 - i1)
+        out, func, rfac = demeter_peakfit(pk_e[i1:i2], y[i1:i2], eps, case)
+        vals, errs = [], []
+        for n, (shape, true, a, fixed) in enumerate(case):
+            for i in range(4):
+                p = out.params["p%d_%d" % (n, i)]
+                vals.append(p.value)
+                errs.append(p.stderr if (p.vary and p.stderr is not None) else -1.0)
+        row(f, "case%d_y" % c, y)
+        row(f, "case%d_values" % c, vals)
+        row(f, "case%d_errors" % c, errs)
+        row(f, "case%d_stats" % c, [out.chisqr, out.redchi, rfac, out.ndata, out.nvarys])
+        row(f, "case%d_model" % c, func)
