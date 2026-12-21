@@ -57,6 +57,10 @@ struct Stamp {
 
 type Listing = BTreeMap<PathBuf, Stamp>;
 
+/// The Interval and Stop after fields' ranges, seconds and scans.
+const INTERVAL: std::ops::RangeInclusive<u64> = 1..=3600;
+const STOP_AFTER: std::ops::RangeInclusive<usize> = 0..=100_000;
+
 /// The scans in `dir` matching the pattern; this app's own outputs, written
 /// beside each scan imported, are none.
 fn listing(dir: &Path, kind: PatternKind, pattern: &str) -> std::io::Result<Listing> {
@@ -497,10 +501,10 @@ impl WatcherWindow {
             });
             ui.horizontal(|ui| {
                 let l = ui.label("Interval");
-                ui.add(crate::widgets::bounded(&mut self.interval, 1..=3600).suffix(" s"))
+                ui.add(crate::widgets::bounded(&mut self.interval, INTERVAL).suffix(" s"))
                     .labelled_by(l.id);
                 let l = ui.label("Stop after");
-                ui.add(crate::widgets::bounded(&mut self.stop_after, 0..=100_000).suffix(" scans"))
+                ui.add(crate::widgets::bounded(&mut self.stop_after, STOP_AFTER).suffix(" scans"))
                     .labelled_by(l.id)
                     .on_hover_text("0: keep watching");
             });
@@ -581,9 +585,15 @@ impl WatcherWindow {
             };
         }
         if let Some(v) = a.interval {
+            if !INTERVAL.contains(&v) {
+                return Err(format!("interval {v} outside 1..=3600 seconds"));
+            }
             self.interval = v;
         }
         if let Some(v) = a.stop_after {
+            if !STOP_AFTER.contains(&v) {
+                return Err(format!("stop_after {v} outside 0..=100000"));
+            }
             self.stop_after = v;
         }
         if let Some(v) = a.align {
@@ -749,6 +759,28 @@ mod tests {
         assert!(w.running.as_ref().unwrap().failed.is_none());
         assert!(w.error.is_none());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// An interval beyond the field's range is refused over MCP: the frame
+    /// asked for after it would lie past what the clock holds.
+    #[test]
+    fn an_interval_beyond_the_fields_range_is_refused() {
+        let mut w = WatcherWindow::new();
+        let a = crate::mcp::WatcherArgs {
+            action: "status".into(),
+            dir: None,
+            pattern: None,
+            kind: None,
+            interval: Some(u64::MAX),
+            stop_after: None,
+            align: None,
+            emin: None,
+            emax: None,
+            standard: None,
+        };
+        let e = w.apply_mcp(&[], None, &a).unwrap_err();
+        assert_eq!(e, format!("interval {} outside 1..=3600 seconds", u64::MAX));
+        assert_eq!(w.interval, 120);
     }
 
     /// An interval of any length is waited out, never added to the clock.

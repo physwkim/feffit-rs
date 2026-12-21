@@ -843,9 +843,10 @@ pub struct WatcherArgs {
     /// "basename" (files named `<pattern>.<anything>`, the default) or
     /// "wildcard" (* any run of characters, ? any one).
     pub kind: Option<String>,
-    /// Seconds between checks (Athena's 120).
+    /// Seconds between checks, 1–3600 (Athena's 120).
     pub interval: Option<u64>,
-    /// Stop after this many scans are imported (0: keep watching).
+    /// Stop after this many scans are imported (0: keep watching), up to
+    /// 100000.
     pub stop_after: Option<usize>,
     /// Align each imported scan to `standard` (default true), as Athena
     /// does: by the foils when both have one, else by μ(E), on smoothed
