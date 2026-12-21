@@ -387,22 +387,22 @@ impl XanesWindow {
             if self.target_xy(groups).is_none() {
                 return Err("Pick a normalized spectrum.".to_owned());
             }
-            let before = self.readouts.len();
-            match cursor {
+            let found = match cursor {
                 Cursor::Peak => self.cursor_peak(groups, true),
                 Cursor::Valley => self.cursor_peak(groups, false),
                 Cursor::HalfStep => self.cursor_half_step(groups),
                 Cursor::HalfMax => self.cursor_half_max(groups),
                 Cursor::XAtY(y) => {
                     self.yval = y;
-                    self.cursor_x_at_y(groups);
+                    self.cursor_x_at_y(groups)
                 }
                 Cursor::Clear => {
                     self.readouts.clear();
                     self.dirty = true;
+                    true
                 }
-            }
-            if name != "clear" && self.readouts.len() == before {
+            };
+            if !found {
                 return Err(format!(
                     "{name}: nothing found in [{:.1}, {:.1}] eV",
                     self.rlo, self.rhi
@@ -446,56 +446,66 @@ impl XanesWindow {
         self.dirty = true;
     }
 
-    fn cursor_peak(&mut self, groups: &[XasGroup], want_max: bool) {
+    /// The cursor functions place a cursor and say whether one was found.
+    fn cursor_peak(&mut self, groups: &[XasGroup], want_max: bool) -> bool {
         let Some((e, y)) = self.target_xy(groups) else {
-            return;
+            return false;
         };
         let found = if want_max {
             peak(&e, &y, self.rlo, self.rhi)
         } else {
             valley(&e, &y, self.rlo, self.rhi)
         };
-        if let Some((px, py)) = found {
-            let label = if want_max { "peak" } else { "valley" };
-            self.push_readout(label.to_owned(), px, Some(py));
-        }
+        let Some((px, py)) = found else {
+            return false;
+        };
+        let label = if want_max { "peak" } else { "valley" };
+        self.push_readout(label.to_owned(), px, Some(py));
+        true
     }
 
-    fn cursor_half_step(&mut self, groups: &[XasGroup]) {
+    fn cursor_half_step(&mut self, groups: &[XasGroup]) -> bool {
         let Some((e, y)) = self.target_xy(groups) else {
-            return;
+            return false;
         };
         // half the edge step: on normalized/flattened μ the step is 1.0.
-        if let Some(px) = x_at_y(&e, &y, 0.5) {
-            self.push_readout("half-step".to_owned(), px, Some(0.5));
-        }
+        let Some(px) = x_at_y(&e, &y, 0.5) else {
+            return false;
+        };
+        self.push_readout("half-step".to_owned(), px, Some(0.5));
+        true
     }
 
-    fn cursor_half_max(&mut self, groups: &[XasGroup]) {
+    fn cursor_half_max(&mut self, groups: &[XasGroup]) -> bool {
         let Some((e, y)) = self.target_xy(groups) else {
-            return;
+            return false;
         };
         let Some((px, py)) = peak(&e, &y, self.rlo, self.rhi) else {
-            return;
+            return false;
         };
         // Rising-edge crossing of half the peak height: scan from the region low
         // bound up to the peak index.
         let i_peak = e.iter().position(|&x| x >= px).unwrap_or(0);
         let i_lo = e.iter().position(|&x| x >= self.rlo).unwrap_or(0);
-        if i_peak > i_lo
-            && let Some(hx) = x_at_y(&e[i_lo..=i_peak], &y[i_lo..=i_peak], py * 0.5)
-        {
-            self.push_readout("half-max".to_owned(), hx, Some(py * 0.5));
-        }
+        let Some(hx) = (i_peak > i_lo)
+            .then(|| x_at_y(&e[i_lo..=i_peak], &y[i_lo..=i_peak], py * 0.5))
+            .flatten()
+        else {
+            return false;
+        };
+        self.push_readout("half-max".to_owned(), hx, Some(py * 0.5));
+        true
     }
 
-    fn cursor_x_at_y(&mut self, groups: &[XasGroup]) {
+    fn cursor_x_at_y(&mut self, groups: &[XasGroup]) -> bool {
         let Some((e, y)) = self.target_xy(groups) else {
-            return;
+            return false;
         };
-        if let Some(px) = x_at_y(&e, &y, self.yval) {
-            self.push_readout(format!("x@{:.3}", self.yval), px, Some(self.yval));
-        }
+        let Some(px) = x_at_y(&e, &y, self.yval) else {
+            return false;
+        };
+        self.push_readout(format!("x@{:.3}", self.yval), px, Some(self.yval));
+        true
     }
 
     /// Baseline (arctangent step + line) and the peaks `y - baseline` over the

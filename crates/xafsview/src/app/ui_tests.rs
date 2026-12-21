@@ -1507,6 +1507,12 @@ fn xanes_cursors_go_with_a_change_of_their_group() {
     app.apply_group_changes(vec![GroupChange::Replace(0, same)]);
     let read = xanes(&mut h, None);
     assert!(read.contains("cursors: 0"), "{read}");
+    // A cursor found past the twelve kept is found, the oldest dropped.
+    for _ in 0..13 {
+        xanes(&mut h, Some("peak"));
+    }
+    let read = xanes(&mut h, None);
+    assert!(read.contains("cursors: 12"), "{read}");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
