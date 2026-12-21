@@ -454,6 +454,21 @@ mod tests {
         assert_eq!(g.e0_or_setting(), Some(8979.0));
     }
 
+    /// A calibrated group whose spectrum is then edited keeps, for the next
+    /// tool, the E0 the calibration gave it.
+    #[test]
+    fn an_edit_keeps_the_e0_a_calibration_gave() {
+        let mut g = edge();
+        normalize(&mut g, &params().pre).unwrap();
+        g.reduced_with = Some(params());
+        let found = g.e0.unwrap();
+        calibrate_group(&mut g, found, 8979.0, AlignWith::Mu, &params()).unwrap();
+        assert_eq!(crate::xasdata::deglitch_point(&mut g, 8900.0), 1);
+        assert!(g.norm.is_none());
+        assert_eq!(g.settings(&params()).pre.e0, Some(8979.0));
+        assert_eq!(g.e0_or_find().unwrap(), 8979.0);
+    }
+
     /// The tools' E0 is the one the group has or holds, else the one found.
     #[test]
     fn the_tools_e0_is_held_else_found() {

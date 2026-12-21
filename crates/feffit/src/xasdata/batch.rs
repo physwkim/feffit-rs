@@ -122,7 +122,7 @@ pub struct ReduceParams {
 /// which it records in [`XasGroup::reduced_with`]. A XANES group
 /// ([`DataType::Xanes`]) is normalized only. A failed stage drops every
 /// derived stage, so no result from earlier parameters is left beside the new
-/// ones.
+/// ones; the group keeps the settings it had.
 pub fn reduce_group(
     group: &mut XasGroup,
     pre: &PreEdgeParams,
@@ -131,6 +131,7 @@ pub fn reduce_group(
     xr: &XftrParams,
     err_sigma: f64,
 ) -> Result<(), ReduceError> {
+    let settings = group.reduced_with.clone();
     let xanes = group.data_type == DataType::Xanes;
     if xanes {
         group.clear_derived();
@@ -144,6 +145,7 @@ pub fn reduce_group(
     });
     if reduced.is_err() {
         group.clear_derived();
+        group.reduced_with = settings;
         return reduced;
     }
     if !xanes {
@@ -430,9 +432,9 @@ mod tests {
     }
 
     /// `reduced_with` names the parameters of the stages shown, so it goes
-    /// when any stage is recomputed alone or the stages are cleared.
+    /// when any stage is recomputed alone; with none left, it stays.
     #[test]
-    fn reduced_with_holds_only_while_one_run_made_every_stage() {
+    fn reduced_with_holds_while_no_stage_shown_has_other_settings() {
         let (pre, bk) = (PreEdgeParams::default(), AutobkParams::default());
         let (ft, xr) = (FtParams::default(), XftrParams::default());
         let ran = |g: &mut XasGroup| {
@@ -450,7 +452,7 @@ mod tests {
         let mut g = cu_group();
         assert_eq!(g.reduced_with, None);
         type Step = fn(&mut XasGroup);
-        let steps: [(&str, Step); 5] = [
+        let steps: [(&str, Step); 4] = [
             ("normalize", |g| {
                 normalize(g, &PreEdgeParams::default()).unwrap()
             }),
@@ -459,21 +461,25 @@ mod tests {
             }),
             ("xftf", |g| assert!(xftf_group(g, &FtParams::default()))),
             ("xftr", |g| assert!(xftr_group(g, &XftrParams::default()))),
-            ("clear_derived", XasGroup::clear_derived),
         ];
         for (name, step) in steps {
             ran(&mut g);
             step(&mut g);
             assert_eq!(g.reduced_with, None, "after {name}");
         }
-        // A failed run leaves no record either.
+        ran(&mut g);
+        let had = g.reduced_with.clone();
+        g.clear_derived();
+        assert_eq!(g.reduced_with, had);
+        // A failed run leaves none of its stages, and the settings the group had.
         ran(&mut g);
         let bad = AutobkParams {
             kmin: 30.0,
             ..AutobkParams::default()
         };
         assert!(reduce_group(&mut g, &pre, &bad, &ft, &xr, 0.0).is_err());
-        assert_eq!(g.reduced_with, None);
+        assert!(g.norm.is_none() && g.chi.is_none());
+        assert_eq!(g.reduced_with, had);
     }
 
     #[test]

@@ -154,9 +154,11 @@ pub struct XasGroup {
     /// header. `None` until AUTOBK has run.
     #[serde(default)]
     pub rbkg: Option<f64>,
-    /// The parameters the derived stages were computed with, when one
-    /// [`reduce_group`](crate::xasdata::reduce_group) run computed them all;
-    /// `None` otherwise.
+    /// The parameters every derived stage it shows was computed with, set by
+    /// one [`reduce_group`](crate::xasdata::reduce_group) run of them all and
+    /// dropped when a stage is computed alone. With no stage shown (its
+    /// spectrum edited, a run failed) it keeps the ones it last had, which the
+    /// group tools and an Athena export take as its own settings.
     #[serde(default)]
     pub reduced_with: Option<ReduceParams>,
     /// The Athena record this group was read from, so an Athena export keeps
@@ -242,8 +244,9 @@ impl XasGroup {
         self.energy.len()
     }
 
-    /// Drop every derived reduction stage, leaving only the raw spectrum
-    /// (`energy`/`mu` and the source columns). Called after any edit that
+    /// Drop every derived reduction stage, leaving the raw spectrum
+    /// (`energy`/`mu` and the source columns) and the group's settings
+    /// ([`reduced_with`](Self::reduced_with)). Called after any edit that
     /// changes the raw spectrum — deglitch, trim, smooth — so stale
     /// normalize/AUTOBK/FT results are never shown against the new data; the
     /// user re-runs reduction to repopulate them.
@@ -266,6 +269,7 @@ impl XasGroup {
             data_type: raw.data_type,
             normalized: raw.normalized,
             source_header: raw.source_header,
+            reduced_with: raw.reduced_with,
             athena: raw.athena,
             ..XasGroup::default()
         };
@@ -484,8 +488,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clear_derived_keeps_only_the_raw_spectrum() {
+    fn clear_derived_keeps_the_raw_spectrum_and_its_settings() {
         let mut g = XasGroup::from_mu("a", vec![1.0, 2.0], vec![0.1, 0.2]);
+        let mut settings = ReduceParams {
+            pre: Default::default(),
+            autobk: Default::default(),
+            ft: Default::default(),
+            xftr: Default::default(),
+        };
+        settings.pre.e0 = Some(1.5);
+        g.reduced_with = Some(settings.clone());
         g.source_header = vec!["# beamline".to_owned()];
         g.k = Some(vec![0.0]);
         g.q = Some(vec![0.0]);
@@ -503,6 +515,7 @@ mod tests {
         assert_eq!(g.source_header, ["# beamline"]);
         assert_eq!(g.reference, Some(foil));
         assert_eq!((g.energy_shift, g.energy_shift_error), (1.5, Some(0.01)));
+        assert_eq!(g.reduced_with, Some(settings));
     }
 
     #[test]
