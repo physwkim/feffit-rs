@@ -185,6 +185,25 @@ fn a_non_finite_setting_is_not_used() {
     assert_eq!(p.autobk.clamp_lo, 0.0);
 }
 
+/// A Kaiser window's taper below 0.1 is widened to 0.1 for the spline and
+/// both transforms, as Demeter does before calling larch.
+#[test]
+fn a_narrow_kaiser_taper_is_athenas() {
+    let mut project = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+    let r = &mut project.records[0];
+    for (w, t) in [
+        ("bkg_kwindow", "bkg_dk"),
+        ("fft_kwindow", "fft_dk"),
+        ("bft_rwindow", "bft_dr"),
+    ] {
+        r.set_arg(w, "kaiser-bessel");
+        r.set_arg(t, "0");
+    }
+    let imported = project.to_groups(&base());
+    let p = &imported.groups[0].params;
+    assert_eq!((p.autobk.dk, p.ft.dk, p.xftr.dr), (0.1, 0.1, 0.1));
+}
+
 #[test]
 fn each_record_is_computed_as_athena_does_for_its_kind() {
     use feffit::xasdata::Stages;

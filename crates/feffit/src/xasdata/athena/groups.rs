@@ -553,10 +553,7 @@ fn record_params(
     autobk.kweight = f("bkg_kw").map_or(autobk.kweight, |w| w.round() as i32);
     autobk.dk = f("bkg_dk").unwrap_or(autobk.dk);
     autobk.win = window(record, &["bkg_kwindow", "bkg_win"], autobk.win, &mut note);
-    if autobk.win == Window::Kaiser && autobk.dk < 0.1 {
-        // Demeter does the same before calling larch's AUTOBK.
-        autobk.dk = 0.1;
-    }
+    autobk.dk = kaiser_taper(autobk.win, autobk.dk);
     autobk.nclamp = ATHENA_NCLAMP;
     autobk.clamp_lo = clamp(record, "bkg_clamp1", 0.0, &mut note);
     autobk.clamp_hi = clamp(record, "bkg_clamp2", 24.0, &mut note);
@@ -569,12 +566,14 @@ fn record_params(
     ft.kweight = f("fft_kw").map_or(ft.kweight, |w| w.round() as i32);
     ft.dk = f("fft_dk").unwrap_or(ft.dk);
     ft.window = window(record, &["fft_kwindow", "fft_win"], ft.window, &mut note);
+    ft.dk = kaiser_taper(ft.window, ft.dk);
 
     let mut xftr = base.xftr.clone();
     xftr.rmin = f("bft_rmin").unwrap_or(xftr.rmin);
     xftr.rmax = f("bft_rmax").unwrap_or(xftr.rmax);
     xftr.dr = f("bft_dr").unwrap_or(xftr.dr);
     xftr.window = window(record, &["bft_rwindow", "bft_win"], xftr.window, &mut note);
+    xftr.dr = kaiser_taper(xftr.window, xftr.dr);
     // larch's rule, which XAFSView follows too.
     xftr.qmax_out = ft.kmax + 2.0;
 
@@ -600,6 +599,16 @@ fn window(
         note(format!("window '{name}' is not known, {fallback:?} used"));
         fallback
     })
+}
+
+/// The taper Athena computes with: Demeter widens a Kaiser window's below
+/// 0.1 before each larch AUTOBK and transform, which would otherwise be zero.
+fn kaiser_taper(w: Window, taper: f64) -> f64 {
+    if w == Window::Kaiser && taper < 0.1 {
+        0.1
+    } else {
+        taper
+    }
 }
 
 /// A clamp written as a number or as one of Demeter's words, else Demeter's
