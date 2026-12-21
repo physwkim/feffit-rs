@@ -872,6 +872,14 @@ fn the_group_values_list_each_groups_edge_shift_and_white_line() {
     );
     assert_eq!(low.energy_shift_error, None);
 
+    // A group unchecked after Fit shifts is not shifted by Apply.
+    align(&mut h, false);
+    h.run();
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "low")
+        .click();
+    h.run();
+    assert!(h.query_by_role_and_label(spin, "low").is_none());
+
     h.state_mut().session.selected = [1].into_iter().collect();
     let text = values(&mut h, Some("checked"), None).unwrap();
     assert_eq!(text.lines().filter(|l| !l.starts_with('#')).count(), 1);

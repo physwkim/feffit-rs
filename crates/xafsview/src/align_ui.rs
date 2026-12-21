@@ -231,7 +231,12 @@ impl AlignWindow {
                     AlignWith::Mu => "no μ(E)",
                     AlignWith::Reference => "no reference foil: pick I_ref when opening the file",
                 };
-                self.dirty |= group_checkboxes(ui, groups, &mut self.data, &usable, why);
+                if group_checkboxes(ui, groups, &mut self.data, &usable, why) {
+                    let data = &self.data;
+                    self.rows
+                        .retain(|r| data.get(r.group).copied().unwrap_or(false));
+                    self.dirty = true;
+                }
                 ui.separator();
                 let can = self.standard.is_some() && !self.data_groups(groups).is_empty();
                 ui.horizontal(|ui| {
