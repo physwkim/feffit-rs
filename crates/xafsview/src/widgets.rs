@@ -34,9 +34,21 @@ pub fn bounded<N: egui::emath::Numeric>(
     value: &mut N,
     range: std::ops::RangeInclusive<N>,
 ) -> egui::DragValue<'_> {
-    egui::DragValue::new(value)
-        .range(range)
-        .clamp_existing_to_range(false)
+    let (a, b) = (range.start().to_f64(), range.end().to_f64());
+    let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+    // egui clamps a drag or a typed number, but not an arrow-key step.
+    let field = egui::DragValue::from_get_set(move |v| {
+        if let Some(v) = v {
+            *value = N::from_f64(v.clamp(lo, hi));
+        }
+        value.to_f64()
+    });
+    let field = if N::INTEGRAL {
+        field.max_decimals(0).speed(0.25)
+    } else {
+        field
+    };
+    field.range(range).clamp_existing_to_range(false)
 }
 
 /// A fixed-minimum-size plain button, so a row of action buttons is uniform.
@@ -184,5 +196,26 @@ mod tests {
         );
         h.run();
         assert_eq!(*h.state(), 0.005);
+    }
+
+    /// The arrow keys step a field to its range's end, never past it.
+    #[test]
+    fn an_arrow_key_steps_no_further_than_the_range() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, v: &mut f64| {
+                let name = ui.label("a");
+                ui.add(super::bounded(v, 0.1..=100.0).speed(0.5))
+                    .labelled_by(name.id);
+            },
+            0.6,
+        );
+        h.get_by_label("a").click();
+        h.run();
+        for _ in 0..4 {
+            h.key_press(egui::Key::ArrowDown);
+        }
+        h.run();
+        assert_eq!(*h.state(), 0.1);
     }
 }
