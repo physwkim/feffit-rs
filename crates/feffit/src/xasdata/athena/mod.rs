@@ -467,13 +467,11 @@ fn record_array(
 
 /// A closed record, once its spectrum is whole. Its other arrays are kept
 /// whatever their length: Athena leaves them as they were when it cuts the
-/// spectrum.
+/// spectrum. One without `@x`, as old projects' `Default Parameters`, is
+/// kept as read; it holds no group.
 fn finish(record: AthenaRecord) -> Result<AthenaRecord, AthenaError> {
     let (n, len) = (record.x.len(), record.y.len());
-    if n == 0 {
-        return Err(record_error(&record, "no @x data"));
-    }
-    if len != n {
+    if n > 0 && len != n {
         return Err(record_error(
             &record,
             format!("@y has {len} points, @x has {n}"),
@@ -570,6 +568,26 @@ $xdi = "a;b"; # a comment
             ft: FtParams::default(),
             xftr: XftrParams::default(),
         }
+    }
+
+    /// A record without data, as old projects' `Default Parameters`, is
+    /// skipped as Athena skips it, with a note; the rest are read.
+    #[test]
+    fn a_record_without_data_is_skipped() {
+        let text = DEMETER.replacen(
+            "$old_group = 'abcde';",
+            "$old_group = 'Default Parameters';\n@args = ('bkg_e0', 0);\n[record]\n\n$old_group = 'abcde';",
+            1,
+        );
+        let p = AthenaProject::parse(&text).unwrap();
+        assert_eq!(p.records.len(), 2);
+        let read = p.to_groups(&base());
+        assert_eq!(read.groups.len(), 1);
+        assert_eq!(read.groups[0].group.athena.as_ref().unwrap().key, "abcde");
+        assert_eq!(
+            read.notes,
+            ["'Default Parameters': it holds no data, so it is not read"]
+        );
     }
 
     /// A record's `$xdi` is saved again with the group read from it.

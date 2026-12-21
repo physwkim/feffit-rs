@@ -445,6 +445,10 @@ fn import(
         notes.push(format!("'{label}': {kind} records are not read"));
         return None;
     }
+    if record.x.is_empty() {
+        notes.push(format!("'{label}': it holds no data, so it is not read"));
+        return None;
+    }
     // Demeter's datatype: XANES over the rest, then μ(E), χ(k), μ(E) data.
     let flag = |k: &str| record.arg_flag(k);
     let stages = if flag("is_xanes") {
