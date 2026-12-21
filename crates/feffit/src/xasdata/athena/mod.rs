@@ -1013,6 +1013,44 @@ $xdi = bless( {'comments' => 'a;b', 'npts' => 0}, 'Xray::XDI' );
         assert_eq!(read, [(Xanes, false), (Mu, true), (Mu, false)]);
     }
 
+    /// A foil is saved as Athena has it: of the type its own record gives it,
+    /// else of its data's, and normalized when its record says so.
+    #[test]
+    fn a_foil_keeps_its_type_and_normalization() {
+        use crate::xasdata::{DataType, Reference};
+        let energy: Vec<f64> = (0..400).map(|i| 8800.0 + 2.0 * f64::from(i)).collect();
+        let step: Vec<f64> = energy
+            .iter()
+            .map(|&e| 0.5 + ((e - 8979.0) / 3.0).atan() / std::f64::consts::PI)
+            .collect();
+        let mut built = XasGroup::from_mu("built", energy.clone(), step.clone());
+        built.data_type = DataType::Xanes;
+        built.reference = Some(Reference {
+            mu: step.clone(),
+            athena: None,
+        });
+        let mut read = XasGroup::from_mu("read", energy.clone(), step.clone());
+        read.reference = Some(Reference {
+            mu: step.clone(),
+            athena: Some(AthenaArgs {
+                key: "rrrrr".to_owned(),
+                args: vec![
+                    ("is_xanes".to_owned(), "1".into()),
+                    ("is_nor".to_owned(), "1".into()),
+                ],
+                ..Default::default()
+            }),
+        });
+        let out = AthenaProject::from_groups([&built, &read], &base(), "test");
+        let r = &out.project.records;
+        let flags = |i: usize| (r[i].arg_str("is_xanes"), r[i].arg_str("is_nor"));
+        assert_eq!(r[1].arg_str("label"), Some("  Ref built"));
+        assert_eq!(flags(1), (Some("1"), Some("0")));
+        assert_eq!(r[3].arg_str("label"), Some("  Ref read"));
+        assert_eq!(flags(3), (Some("1"), Some("1")));
+        assert_eq!(r[3].arg_f64("bkg_step"), Some(1.0));
+    }
+
     /// A reference record folds into its partner only when the names tell
     /// which is the foil; on other energies it is interpolated.
     #[test]

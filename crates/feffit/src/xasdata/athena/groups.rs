@@ -359,12 +359,26 @@ impl AthenaProject {
                     _ => fresh_key(&used, &label, i),
                 };
                 used.insert(key.clone());
+                // The foil as Athena has it: as its record says, else of its
+                // data's type, as Athena types a foil read from columns.
+                let says = |flag: &str| {
+                    let a = foil.athena.as_ref()?;
+                    let v = a.args.iter().find(|(k, _)| k == flag);
+                    Some(v.and_then(|(_, v)| v.as_f64()).is_some_and(|v| v != 0.0))
+                };
+                let data_type = match says("is_xanes") {
+                    Some(true) => DataType::Xanes,
+                    Some(false) => DataType::Mu,
+                    None => g.data_type,
+                };
                 let group = XasGroup {
                     label,
                     energy: g.energy.clone(),
                     energy_shift: g.energy_shift,
                     energy_shift_error: g.energy_shift_error,
                     mu: foil.mu.clone(),
+                    data_type,
+                    normalized: says("is_nor").unwrap_or(false),
                     athena: foil.athena.clone(),
                     ..Default::default()
                 };
