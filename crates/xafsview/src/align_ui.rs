@@ -135,13 +135,16 @@ impl AlignWindow {
                         crate::window::panel_scroll()
                             .show(ui, |ui| out.extend(self.controls(ui, groups, fallback)));
                     });
+                // `groups` is the session before this frame's changes, so a
+                // plot of the groups they move waits for the next frame.
+                let pending = !out.is_empty();
                 crate::window::fill_with_footer(
                     ui,
                     "align",
                     self,
                     |s, ui| s.report(ui, groups),
                     |s, ui| {
-                        if s.dirty {
+                        if s.dirty && !pending {
                             s.rebuild_plot(groups);
                             s.dirty = false;
                         }
@@ -151,6 +154,9 @@ impl AlignWindow {
             },
         );
         self.open = open;
+        if !out.is_empty() {
+            ctx.request_repaint();
+        }
         out
     }
 
