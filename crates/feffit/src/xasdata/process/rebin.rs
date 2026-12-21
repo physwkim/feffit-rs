@@ -51,12 +51,10 @@ impl Default for RebinGrid {
 }
 
 impl RebinGrid {
-    /// The grid from `first` to `last` about `e0`: `pre` steps up to
-    /// e0 + emin, `xanes` steps up to e0 + emax, `exafs` steps in k above,
-    /// and `last`; no point lies outside `first` … `last`. Reversed bounds
-    /// are taken the right way round and equal ones refused, as Demeter's
-    /// `rebin_is_sensible` does.
-    pub fn energies(&self, first: f64, last: f64, e0: f64) -> Result<Vec<f64>, ProcessError> {
+    /// What [`energies`](Self::energies) refuses of the grid alone, before
+    /// any data: a step not a positive number, a bound not finite, equal
+    /// bounds.
+    pub fn check(&self) -> Result<(), ProcessError> {
         for (name, step) in [
             ("pre", self.pre),
             ("xanes", self.xanes),
@@ -68,10 +66,25 @@ impl RebinGrid {
                 )));
             }
         }
-        if ![self.emin, self.emax, first, last, e0]
-            .iter()
-            .all(|v| v.is_finite())
-        {
+        if !(self.emin.is_finite() && self.emax.is_finite()) {
+            return Err(ProcessError::NonFinite);
+        }
+        if self.emin == self.emax {
+            return Err(ProcessError::Invalid(
+                "The XANES region is of zero length (emin = emax)".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The grid from `first` to `last` about `e0`: `pre` steps up to
+    /// e0 + emin, `xanes` steps up to e0 + emax, `exafs` steps in k above,
+    /// and `last`; no point lies outside `first` … `last`. Reversed bounds
+    /// are taken the right way round and equal ones refused, as Demeter's
+    /// `rebin_is_sensible` does.
+    pub fn energies(&self, first: f64, last: f64, e0: f64) -> Result<Vec<f64>, ProcessError> {
+        self.check()?;
+        if ![first, last, e0].iter().all(|v| v.is_finite()) {
             return Err(ProcessError::NonFinite);
         }
         let (emin, emax) = if self.emax < self.emin {
@@ -79,11 +92,6 @@ impl RebinGrid {
         } else {
             (self.emin, self.emax)
         };
-        if emin == emax {
-            return Err(ProcessError::Invalid(
-                "The XANES region is of zero length (emin = emax)".to_owned(),
-            ));
-        }
         let mut grid = Vec::new();
         let mut laid = 0usize;
         let mut push = |e: f64| {
@@ -231,6 +239,13 @@ mod tests {
             assert!(g.windows(2).all(|w| w[0] < w[1]), "{lo} {hi}");
         }
         assert!(grid(20.0, 20.0).is_err());
+        let equal = RebinGrid {
+            emin: 20.0,
+            emax: 20.0,
+            ..RebinGrid::default()
+        };
+        assert!(equal.check().is_err());
+        assert_eq!(RebinGrid::default().check(), Ok(()));
     }
 
     /// A step that cannot move the grid on is refused below the data's
