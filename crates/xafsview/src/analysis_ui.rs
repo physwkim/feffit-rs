@@ -1032,21 +1032,26 @@ impl PcaWindow {
             Some(label) => Some(normalized_index(groups, label)?),
             None => self.target,
         };
-        if let Some(n) = a.ncomps {
-            let maxc = self
-                .trained
-                .as_ref()
-                .map_or(1, |t| fittable(&t.model).max(1));
-            if !(1..=maxc).contains(&n) {
-                return Err(format!("ncomps {n} outside 1..={maxc}"));
-            }
-        }
         let action = match a.action.as_deref().map(str::to_ascii_lowercase).as_deref() {
             None => None,
             Some("train") => Some(PcaAction::Train),
             Some("fit") => Some(PcaAction::Fit),
             Some(other) => return Err(format!("unknown action {other:?}; train or fit")),
         };
+        // The slider offers the components of the model trained, which a
+        // training sets afresh.
+        if let Some(n) = a.ncomps {
+            let Some(t) = &self.trained else {
+                return Err("Train first: ncomps picks among the trained components.".to_owned());
+            };
+            if matches!(action, Some(PcaAction::Train)) {
+                return Err("a training sets ncomps: give it in a later call".to_owned());
+            }
+            let maxc = fittable(&t.model).max(1);
+            if !(1..=maxc).contains(&n) {
+                return Err(format!("ncomps {n} outside 1..={maxc}"));
+            }
+        }
         let ntrain = match &training {
             Some(picked) => {
                 let mut on = vec![false; groups.len()];

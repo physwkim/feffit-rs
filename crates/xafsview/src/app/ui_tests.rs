@@ -1843,9 +1843,19 @@ fn pca_takes_the_components_its_slider_offers() {
         ncomps,
         unknown: None,
     };
+    let e = app
+        .pca
+        .apply_mcp(&app.session.groups, &pca(None, Some(1)))
+        .unwrap_err();
+    assert!(e.starts_with("Train first"), "{e}");
     app.pca
         .apply_mcp(&app.session.groups, &pca(Some("train"), None))
         .unwrap();
+    let e = app
+        .pca
+        .apply_mcp(&app.session.groups, &pca(Some("train"), Some(1)))
+        .unwrap_err();
+    assert!(e.starts_with("a training sets ncomps"), "{e}");
     assert_eq!(
         app.pca
             .apply_mcp(&app.session.groups, &pca(None, Some(3)))

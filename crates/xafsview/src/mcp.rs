@@ -961,7 +961,8 @@ pub struct PcaArgs {
     /// trained model and `unknown`). Applied after the settings.
     pub action: Option<String>,
     /// Number of components for the reconstruction: 1 to one fewer than the
-    /// trained spectra (or grid points), as the window's slider offers.
+    /// trained spectra (or grid points), as the window's slider offers. Not
+    /// before a training, nor with action "train", which sets it.
     pub ncomps: Option<usize>,
     /// The unknown spectrum to reconstruct, by group label.
     pub unknown: Option<String>,
