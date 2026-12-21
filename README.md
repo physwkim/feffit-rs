@@ -45,15 +45,15 @@ porting spec, and the section numbers below follow it.
 cargo run -p xafsview --release
 ```
 
-Path fitting (the Feff tab) needs the FEFF8L `feff8l_*` executables on `PATH` (or
-`FEFF8L_DIR`), as above; data reduction, plotting, and the calculators are
-self-contained.
+The Feff tab runs FEFF10 in-process by default; its FEFF8L choice runs the
+bundled `feff8l_*` executables (or those on `FEFF8L_DIR` / `PATH`, as above).
+Data reduction, plotting, and the calculators are self-contained.
 
 A short user manual with screenshots (Korean): [`doc/manual-ko.md`](doc/manual-ko.md).
 
 **Tabs** — Folders (working directories), Autobk (import + pre-edge/normalize +
 AUTOBK), Feffit (path fitting), Fit report, Atoms (crystal → `feff.inp`), Feff
-(edit `feff.inp` / run FEFF8L). Past the tabs, *Plot Data…* opens the
+(edit `feff.inp` / run FEFF10 or FEFF8L). Past the tabs, *Plot Data…* opens the
 multi-group overlay window (stacking, average, 5-point smoothing, NEXAFS
 normalize options, multiple-peak catching). The Autobk tab's *Open New file*
 stages raw scans and builds their μ(E), *Edit μ(E)* deglitches / trims /
