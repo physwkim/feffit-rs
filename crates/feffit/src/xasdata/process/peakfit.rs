@@ -394,12 +394,18 @@ impl PeakFit {
         s
     }
 
-    /// The fit as columns: energy, data, fit, residual and each lineshape.
+    /// The fit as columns: energy, data, fit, residual and each lineshape,
+    /// headed by its name, else its shape and place.
     pub fn columns(&self) -> String {
         let mut s = String::from("# energy data fit residual");
-        for ls in &self.lineshapes {
+        for (i, ls) in self.lineshapes.iter().enumerate() {
+            let word = ls.name.split_whitespace().collect::<Vec<_>>().join("_");
             s.push(' ');
-            s.push_str(&ls.name.split_whitespace().collect::<Vec<_>>().join("_"));
+            if word.is_empty() {
+                s.push_str(&format!("{}{}", ls.shape.name(), i + 1));
+            } else {
+                s.push_str(&word);
+            }
         }
         s.push('\n');
         for j in 0..self.energy.len() {
@@ -455,5 +461,32 @@ mod tests {
         assert_eq!(out.errors, vec![[None; 4]]);
         // Against a zero spectrum the residual is the model itself.
         assert!((out.rfactor - 1.0).abs() < 1e-12, "{}", out.rfactor);
+    }
+
+    /// A lineshape without a name still heads its column.
+    #[test]
+    fn every_column_has_a_heading() {
+        let mut g = XasGroup::from_mu("g", (0..50).map(f64::from).collect(), vec![0.0; 50]);
+        g.e0 = Some(25.0);
+        g.flat = Some(vec![0.0; 50]);
+        let ls = |name: &str| Lineshape {
+            name: name.into(),
+            shape: Shape::Atan,
+            values: [1.0, 25.0, 2.0, 0.0],
+            fixed: [true; 4],
+        };
+        let out = peak_fit(
+            &g,
+            PeakSpace::Flat,
+            -10.0,
+            10.0,
+            &[ls(" "), ls("a b")],
+            false,
+        )
+        .unwrap();
+        let text = out.columns();
+        let mut lines = text.lines();
+        assert_eq!(lines.next(), Some("# energy data fit residual atan1 a_b"));
+        assert_eq!(lines.next().unwrap().split_whitespace().count(), 6);
     }
 }
