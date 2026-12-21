@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use feffit::xasdata::XasGroup;
-use feffit::xasdata::process::align::{Spectrum, align_spectra};
+use feffit::xasdata::process::align::{ALIGN_RANGE, AlignFit, Spectrum, align_spectra};
 use feffit::xasdata::process::difference::{DiffForm, difference, spline_area};
 use feffit::xasdata::process::logratio::{ChiQ, log_ratio};
 use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
@@ -139,23 +139,39 @@ fn aligns_as_athena_does() {
         .enumerate()
         .map(|(i, m)| 0.83 * m + 0.01 + 0.002 * (0.9 * i as f64).sin())
         .collect();
-    let a = align_spectra(
-        Spectrum {
-            energy: &e,
-            mu: &mu,
-            e0: r["e0_std"][0],
-        },
-        Spectrum {
-            energy: &de,
-            mu: &dmu,
-            e0: r["e0_dat"][0],
-        },
-    )
-    .unwrap();
-    assert!((a.shift - r["esh"][0]).abs() < 1e-6, "{a:?}");
-    assert!((a.scale - r["scale"][0]).abs() < 1e-6, "{a:?}");
-    let d = a.delta_shift.unwrap();
-    assert!((d - r["delta_esh"][0]).abs() < 1e-3 * d, "{a:?}");
+    let plain = AlignFit {
+        range: ALIGN_RANGE,
+        smooth: false,
+    };
+    let short = AlignFit {
+        range: (-20.0, 10.0),
+        smooth: true,
+    };
+    for (case, fit) in [
+        ("", plain),
+        ("_smooth", AlignFit::default()),
+        ("_short", short),
+    ] {
+        let a = align_spectra(
+            Spectrum {
+                energy: &e,
+                mu: &mu,
+                e0: r["e0_std"][0],
+            },
+            Spectrum {
+                energy: &de,
+                mu: &dmu,
+                e0: r["e0_dat"][0],
+            },
+            &fit,
+        )
+        .unwrap();
+        let want = |name: &str| r[&format!("{name}{case}")][0];
+        assert!((a.shift - want("esh")).abs() < 1e-6, "{case}: {a:?}");
+        assert!((a.scale - want("scale")).abs() < 1e-6, "{case}: {a:?}");
+        let d = a.delta_shift.unwrap();
+        assert!((d - want("delta_esh")).abs() < 1e-3 * d, "{case}: {a:?}");
+    }
 }
 
 fn f_std(e: f64) -> f64 {

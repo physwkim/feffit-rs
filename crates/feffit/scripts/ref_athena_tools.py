@@ -1,7 +1,8 @@
 #!/usr/bin/env python
 """Reference values for Athena's processing tools, computed as Demeter 0.9.26
 does them with larch: merge (Data/Process.pm, process/larch/merge*.tmpl),
-alignment (Data/E0.pm, process/larch/align.tmpl), the difference spectrum and
+alignment (Data/E0.pm, process/larch/align.tmpl, plain and smoothed, and
+over a shorter range), the difference spectrum and
 its area (Diff.pm, analysis/larch/diff_diff.tmpl, with Math::Spline's natural
 spline), the log-ratio / phase-difference fit (LogRatio.pm with the
 analysis/ifeffit/lr_fit.tmpl model: the larch template drops the log of the
@@ -28,7 +29,7 @@ import os
 import numpy as np
 from lmfit import Minimizer, Parameters
 from larch import Group
-from larch.math import index_of, interp
+from larch.math import index_of, interp, savitzky_golay
 from larch.xafs import autobk, find_e0, xftf, xftr
 
 here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -130,17 +131,24 @@ e0_std = find_e0(energy, mu)
 e0_dat = find_e0(dat_e, dat_mu)
 
 
-def demeter_align(xs, ys, e0s, xd, yd, e0d):
-    emin, emax = e0s - 20, e0s + 50
+def demeter_align(xs, ys, e0s, xd, yd, e0d, lo=-20, hi=50, smooth=False):
+    """The template's range is fixed at -20..50; lo and hi move it, as the
+    Rust port lets them. smooth is Athena's "smoothed deriv(E)" (e_smooth):
+    savitzky_golay with smooth.sg_size 31 and sg_order 4 on both sides."""
+    emin, emax = e0s + lo, e0s + hi
     i1, i2 = index_of(xs, emin), index_of(xs, emax)
     params = Parameters()
     params.add("esh", value=e0s - e0d, vary=True)
     params.add("scale", value=1, vary=True)
-    dstd = deriv(ys) / deriv(xs)
+
+    def sg(a):
+        return savitzky_golay(a, window_size=31, order=4) if smooth else a
+
+    dstd = sg(deriv(ys) / deriv(xs))
 
     def resid(par):
         xmui = interp(xd + par["esh"].value, yd, xs, fill_value=0.0)
-        return (dstd - par["scale"].value * (deriv(xmui) / deriv(xs)))[i1:i2]
+        return (dstd - par["scale"].value * sg(deriv(xmui) / deriv(xs)))[i1:i2]
 
     out = minimize(resid, params)
     return out.params["esh"].value, out.params["scale"].value, out.params["esh"].stderr
@@ -154,6 +162,11 @@ with open(os.path.join(data, "ref_align.txt"), "w") as f:
     row(f, "esh", esh)
     row(f, "scale", scale)
     row(f, "delta_esh", desh)
+    for name, kw in (("smooth", dict(smooth=True)), ("short", dict(hi=10, smooth=True))):
+        esh, scale, desh = demeter_align(energy, mu, e0_std, dat_e, dat_mu, e0_dat, **kw)
+        row(f, "esh_" + name, esh)
+        row(f, "scale_" + name, scale)
+        row(f, "delta_esh_" + name, desh)
 
 # ---------------------------------------------------------------- difference
 

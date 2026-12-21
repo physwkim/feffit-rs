@@ -8,7 +8,7 @@ use eframe::egui_wgpu::RenderState;
 use feffit::xasdata::XasGroup;
 use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::align::{
-    ALIGN_RANGE, AlignWith, Alignment, align_groups, calibrate_group, shift_group,
+    ALIGN_RANGE, AlignFit, AlignWith, Alignment, align_groups, calibrate_group, shift_group,
 };
 use feffit::xasproc::mathutils::dmude;
 use rsplot::YAxis;
@@ -277,7 +277,7 @@ impl AlignWindow {
         };
         let mut failed = Vec::new();
         for i in self.data_groups(groups) {
-            match align_groups(s, &groups[i], self.with) {
+            match align_groups(s, &groups[i], self.with, &AlignFit::default()) {
                 Ok(fit) => self.rows.push(Row {
                     group: i,
                     shift: fit.shift,

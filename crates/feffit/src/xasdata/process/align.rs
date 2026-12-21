@@ -1,17 +1,55 @@
 //! Athena's energy alignment and calibration (Demeter `Data/E0.pm` `align`,
 //! `align_with_reference` and `calibrate`, `process/larch/align.tmpl`).
+//!
+//! The fit range is Athena's by default; unlike Athena's, it can be moved,
+//! for a foil whose signal carries the sample's edge inside that range.
 
 use super::{ProcessError, interp_extrapolated};
 use crate::lm::lmfit_leastsq;
 use crate::xasdata::XasGroup;
 use crate::xasdata::athena::Stages;
 use crate::xasdata::batch::ReduceParams;
+use crate::xasproc::deconvolve::savitzky_golay;
 use crate::xasproc::lincombo::lmfit_default_cfg;
 use crate::xasproc::mathutils::{dmude, index_of};
 use crate::xasproc::{ReduceError, find_e0};
 
-/// The range the alignment compares, eV about the standard's E0.
+/// Athena's alignment range, eV about the standard's E0.
 pub const ALIGN_RANGE: (f64, f64) = (-20.0, 50.0);
+
+/// Athena's Savitzky–Golay window and order (`smooth.sg_size`, `sg_order`).
+const SMOOTHING: (usize, usize) = (31, 4);
+
+/// How [`align_spectra`] fits.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AlignFit {
+    /// The range compared, eV about the standard's E0.
+    pub range: (f64, f64),
+    /// Compare the derivatives smoothed, Athena's "smoothed deriv(E)", which
+    /// its Align tool and its alignment on import use by default.
+    pub smooth: bool,
+}
+
+impl Default for AlignFit {
+    fn default() -> Self {
+        AlignFit {
+            range: ALIGN_RANGE,
+            smooth: true,
+        }
+    }
+}
+
+impl AlignFit {
+    /// dμ/dE of `mu` on `energy`, smoothed when this fit smooths.
+    pub fn derivative(&self, mu: &[f64], energy: &[f64]) -> Vec<f64> {
+        let d = dmude(mu, energy);
+        if self.smooth {
+            savitzky_golay(&d, SMOOTHING.0, SMOOTHING.1)
+        } else {
+            d
+        }
+    }
+}
 
 /// One spectrum to align: its energies, μ(E) and E0.
 #[derive(Clone, Copy, Debug)]
@@ -77,43 +115,65 @@ impl AlignWith {
             AlignWith::Reference => "reference foil",
         }
     }
+
+    /// What Athena aligns a group to a standard by as it imports it: their
+    /// foils when both have one, else their μ(E).
+    pub fn for_pair(standard: &XasGroup, data: &XasGroup) -> AlignWith {
+        let foil = AlignWith::Reference;
+        if foil.spectrum(standard).is_some() && foil.spectrum(data).is_some() {
+            foil
+        } else {
+            AlignWith::Mu
+        }
+    }
 }
 
 /// The shift that brings `data` onto `standard`: a fit of the data's dμ/dE,
-/// shifted and scaled, to the standard's over [`ALIGN_RANGE`] about the
+/// shifted and scaled, to the standard's over `fit`'s range about the
 /// standard's E0, starting from the difference of the two E0s.
-pub fn align_spectra(standard: Spectrum, data: Spectrum) -> Result<Alignment, ProcessError> {
+pub fn align_spectra(
+    standard: Spectrum,
+    data: Spectrum,
+    fit: &AlignFit,
+) -> Result<Alignment, ProcessError> {
     let xs = standard.energy;
-    let i1 = index_of(xs, standard.e0 + ALIGN_RANGE.0);
-    let i2 = index_of(xs, standard.e0 + ALIGN_RANGE.1);
+    let i1 = index_of(xs, standard.e0 + fit.range.0);
+    let i2 = index_of(xs, standard.e0 + fit.range.1);
     if i2 < i1 + 2 || data.energy.len() < 2 {
         return Err(ProcessError::TooFewPoints {
             what: "the alignment range",
             need: 2,
         });
     }
-    let target = dmude(standard.mu, xs);
+    // Shorter than half the window, larch's edge reflection runs out.
+    if fit.smooth && xs.len() <= SMOOTHING.0 / 2 {
+        return Err(ProcessError::TooFewPoints {
+            what: "the smoothed derivative",
+            need: SMOOTHING.0 / 2 + 1,
+        });
+    }
+    let target = fit.derivative(standard.mu, xs);
     let resid = |p: &[f64]| {
         let shifted: Vec<f64> = data.energy.iter().map(|e| e + p[0]).collect();
         let on_grid = interp_extrapolated(&shifted, data.mu, xs, 0.0);
-        let d = dmude(&on_grid, xs);
+        let d = fit.derivative(&on_grid, xs);
         Ok((i1..i2).map(|i| target[i] - p[1] * d[i]).collect())
     };
-    let fit = lmfit_leastsq(
+    let lm = lmfit_leastsq(
         resid,
         &[standard.e0 - data.e0, 1.0],
         &lmfit_default_cfg(),
         || ProcessError::NonFinite,
     )?;
     let nfree = (i2 - i1 - 2) as f64;
-    let delta_shift = fit
+    let delta_shift = lm
         .covar()
         .filter(|_| nfree > 0.0)
-        .map(|c| (c[0][0] * fit.fnorm.powi(2) / nfree).sqrt());
+        .map(|c| (c[0][0] * lm.fnorm.powi(2) / nfree).sqrt());
     Ok(Alignment {
-        shift: fit.x[0],
+        shift: lm.x[0],
         delta_shift,
-        scale: fit.x[1],
+        scale: lm.x[1],
     })
 }
 
@@ -123,6 +183,7 @@ pub fn align_groups(
     standard: &XasGroup,
     data: &XasGroup,
     with: AlignWith,
+    fit: &AlignFit,
 ) -> Result<Alignment, ProcessError> {
     let (smu, se0) = with.edge(standard)?;
     let (dmu, de0) = with.edge(data)?;
@@ -137,6 +198,7 @@ pub fn align_groups(
             mu: &dmu,
             e0: de0,
         },
+        fit,
     )
 }
 
@@ -247,7 +309,7 @@ mod tests {
     fn a_group_without_a_reference_foil_is_named() {
         let g = edge();
         assert_eq!(
-            align_groups(&g, &g, AlignWith::Reference)
+            align_groups(&g, &g, AlignWith::Reference, &AlignFit::default())
                 .unwrap_err()
                 .to_string(),
             "'edge' has no reference foil"
@@ -259,10 +321,46 @@ mod tests {
     #[test]
     fn aligning_by_reference_fits_the_foils() {
         let (standard, data) = (with_foil(8980.0, 8990.0), with_foil(8985.0, 8992.0));
-        let by_mu = align_groups(&standard, &data, AlignWith::Mu).unwrap();
-        let by_foil = align_groups(&standard, &data, AlignWith::Reference).unwrap();
+        let fit = AlignFit::default();
+        let by_mu = align_groups(&standard, &data, AlignWith::Mu, &fit).unwrap();
+        let by_foil = align_groups(&standard, &data, AlignWith::Reference, &fit).unwrap();
         assert!((by_mu.shift + 5.0).abs() < 1e-3, "{by_mu:?}");
         assert!((by_foil.shift + 2.0).abs() < 1e-3, "{by_foil:?}");
+    }
+
+    /// A feature past the range's end, and past the smoothing window's reach
+    /// beyond it, does not pull the shift: the step 2 eV apart is all a short
+    /// range sees; Athena's range also meets the bumps, 20 eV apart.
+    #[test]
+    fn the_range_leaves_out_what_lies_past_it() {
+        let bumped = |at: f64, bump: f64| {
+            let mut g = edge();
+            g.mu = step(&g.energy, at)
+                .iter()
+                .zip(&g.energy)
+                .map(|(m, e)| m + 0.3 * (-((e - bump) / 3.0).powi(2)).exp())
+                .collect();
+            g.e0 = Some(at);
+            g
+        };
+        let (standard, data) = (bumped(8980.0, 9025.0), bumped(8982.0, 9045.0));
+        let short = AlignFit {
+            range: (-20.0, 15.0),
+            ..AlignFit::default()
+        };
+        let near = align_groups(&standard, &data, AlignWith::Mu, &short).unwrap();
+        let athena = align_groups(&standard, &data, AlignWith::Mu, &AlignFit::default()).unwrap();
+        assert!((near.shift + 2.0).abs() < 1e-3, "{near:?}");
+        assert!((athena.shift + 2.0).abs() > 0.05, "{athena:?}");
+    }
+
+    /// As Athena aligns on import: by the foils only when both have one.
+    #[test]
+    fn a_pair_is_aligned_by_its_foils_when_both_have_one() {
+        let (foil, bare) = (with_foil(8980.0, 8990.0), edge());
+        assert_eq!(AlignWith::for_pair(&foil, &foil), AlignWith::Reference);
+        assert_eq!(AlignWith::for_pair(&foil, &bare), AlignWith::Mu);
+        assert_eq!(AlignWith::for_pair(&bare, &foil), AlignWith::Mu);
     }
 
     /// Calibrated by its foil, a group moves with the foil onto the edge

@@ -95,7 +95,7 @@ fn deconvolve_quotient(signal: &[f64], divisor: &[f64]) -> Vec<f64> {
 /// `larch.math.savitzky_golay(y, window, order, deriv=0)`: polynomial-window
 /// smoothing with edge reflection. `pinv` of the Vandermonde is computed via the
 /// normal equations (well-conditioned for the small window).
-fn savitzky_golay(y: &[f64], window: usize, order: usize) -> Vec<f64> {
+pub(crate) fn savitzky_golay(y: &[f64], window: usize, order: usize) -> Vec<f64> {
     let mut window = window;
     if window < order + 2 {
         window = order + 3;
