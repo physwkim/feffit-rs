@@ -948,6 +948,40 @@ fn a_tools_result_goes_with_a_change_of_its_groups() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A difference that cannot be reduced as a group says why over MCP, and
+/// adds nothing.
+#[test]
+fn a_difference_group_that_cannot_be_made_says_why() {
+    use crate::mcp::DifferenceArgs;
+    let dir = folder("diffshort", &[("cu.dat", CU_XMU), ("short5.dat", SHORT)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("short5.dat")]);
+    let fallback = h.state().reduction.reduce_params();
+    let app = h.state_mut();
+    let r = app.difference.apply_mcp(
+        &app.session.groups,
+        &fallback,
+        &DifferenceArgs {
+            mode: None,
+            standard: Some("short5".into()),
+            data: Some("cu".into()),
+            form: Some("mu".into()),
+            multiplier: None,
+            invert: None,
+            xmin: None,
+            xmax: None,
+            make_group: Some(true),
+            qmin: None,
+            qmax: None,
+            twopi: None,
+        },
+    );
+    let e = app.apply_group_tool(r).unwrap_err();
+    assert!(e.starts_with("diff cu - short5: "), "{e}");
+    assert_eq!(app.session.groups.len(), 2);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Each Athena group tool, driven as over MCP, adds or changes the groups it
 /// says it does.
 #[test]
@@ -1024,6 +1058,7 @@ fn the_group_tools_add_and_change_groups() {
     assert!(msg.contains("area"), "{msg}");
     let diff = app.session.current_group().unwrap();
     assert_eq!(diff.label, "diff low - cu");
+
     assert_eq!(
         (diff.data_type, diff.normalized),
         (feffit::xasdata::DataType::Xanes, true)

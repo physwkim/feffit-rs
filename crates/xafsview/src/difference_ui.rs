@@ -240,7 +240,10 @@ impl DifferenceWindow {
                     )
                     .clicked()
                 {
-                    out = self.make_group(groups, fallback);
+                    match self.make_group(groups, fallback) {
+                        Ok(c) => out = Some(c),
+                        Err(e) => self.error = Some(e),
+                    }
                 }
             }
             Mode::LogRatio => {
@@ -329,9 +332,16 @@ impl DifferenceWindow {
     /// The difference as a new group computed with the data's settings and
     /// E0, as Athena makes one: a difference of μ(E) is μ(E), any other form
     /// XANES normalized already.
-    fn make_group(&mut self, groups: &[XasGroup], fallback: &ReduceParams) -> Option<GroupChange> {
-        let (s, d) = self.pair(groups)?;
-        let diff = self.diff.as_ref()?;
+    fn make_group(
+        &mut self,
+        groups: &[XasGroup],
+        fallback: &ReduceParams,
+    ) -> Result<GroupChange, String> {
+        let (s, d) = self.pair(groups).ok_or("pick a standard and data")?;
+        let diff = self
+            .diff
+            .as_ref()
+            .ok_or("no difference to make a group of")?;
         let label = crate::plot::unique_label(format!("diff {} - {}", d.label, s.label), |l| {
             groups.iter().any(|g| g.label == l)
         });
@@ -340,12 +350,10 @@ impl DifferenceWindow {
             g.data_type = DataType::Xanes;
             g.normalized = true;
         }
-        if let Err(e) = compute_like(&mut g, d, Stages::Background, d.e0, fallback) {
-            self.error = Some(format!("{}: {e}", g.label));
-            return None;
-        }
+        compute_like(&mut g, d, Stages::Background, d.e0, fallback)
+            .map_err(|e| format!("{}: {e}", g.label))?;
         self.note = Some(format!("made {:?}", g.label));
-        Some(GroupChange::Add(g))
+        Ok(GroupChange::Add(g))
     }
 
     fn fit_log_ratio(&mut self, groups: &[XasGroup], fallback: &ReduceParams) {
@@ -509,7 +517,7 @@ impl DifferenceWindow {
                     None => "no difference".to_owned(),
                 };
                 let out: Vec<GroupChange> = if a.make_group.unwrap_or(false) {
-                    self.make_group(groups, fallback).into_iter().collect()
+                    vec![self.make_group(groups, fallback)?]
                 } else {
                     Vec::new()
                 };
