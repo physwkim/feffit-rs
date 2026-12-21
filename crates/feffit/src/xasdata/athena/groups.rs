@@ -277,6 +277,22 @@ fn fold_references(read: &mut Vec<(&AthenaRecord, ImportedGroup)>, notes: &mut V
                 ));
                 interp_linear(&data.energy, &foil.energy, &foil.mu)
             };
+            let dropped: Vec<&str> = [
+                ("I0", foil.i0.is_some()),
+                ("signal", foil.signal.is_some()),
+                ("spread", foil.stddev.is_some()),
+            ]
+            .into_iter()
+            .filter_map(|(what, held)| held.then_some(what))
+            .collect();
+            if !dropped.is_empty() {
+                notes.push(format!(
+                    "'{}': its reference '{}' is kept as its μ(E), without its {}",
+                    label(d),
+                    label(f),
+                    dropped.join(", ")
+                ));
+            }
             let e0 = read[f].0.arg_f64("bkg_e0").filter(|e| e.is_finite());
             let athena = foil.athena.clone();
             (d, Reference { mu, e0, athena })

@@ -1049,6 +1049,15 @@ $xdi = bless( {'comments' => 'a;b', 'npts' => 0}, 'Xray::XDI' );
         let again = AthenaProject::from_groups(back.groups.iter().map(|i| &i.group), &base(), "t");
         assert_eq!(again.project.records[1].key, r[1].key);
 
+        // A foil's arrays other than μ(E) are not kept, and said so.
+        let mut with_i0 = out.project.clone();
+        with_i0.records[1].i0 = Some(vec![1.0; energy.len()]);
+        let read = with_i0.to_groups(&base());
+        assert_eq!(
+            read.notes,
+            ["'cu': its reference 'Ref cu' is kept as its μ(E), without its I0"]
+        );
+
         // A foil's E0 setting is saved as its record's E0.
         let mut set = back.groups[0].group.clone();
         set.reference.as_mut().unwrap().e0 = Some(8977.25);
