@@ -310,6 +310,7 @@ FWHM 공유, 최대 개수는 peaks max). 피크 위치·FWHM·면적과 오차�
 | Align / Calibrate | 표준에 맞춘 에너지 정렬, 흡수단 에너지 보정 |
 | Difference / Log-ratio | 차이 스펙트럼과 넓이, 로그비·위상차 cumulant |
 | Self-absorption | 형광 데이터의 자기흡수 보정 |
+| Data type | 그룹의 데이터 종류(μ(E), XANES, norm(E)) 바꾸기 |
 | Wavelet transform | χ(k)의 \|W(k,R)\| 웨이블릿 맵 (2D 또는 3D) |
 | k ↔ E conversion | k와 에너지 환산 |
 | LCF | 표준 스펙트럼의 선형 결합 피팅 |
@@ -327,7 +328,7 @@ FWHM 공유, 최대 개수는 peaks max). 피크 위치·FWHM·면적과 오차�
 
 ### Athena의 그룹 도구
 
-아래 네 창은 Athena(Demeter)가 하는 계산을 그대로 따릅니다. 새로 만든 그룹은
+아래 다섯 창은 Athena(Demeter)가 하는 계산을 그대로 따릅니다. 새로 만든 그룹은
 그룹 목록 끝에 붙고 현재 그룹이 됩니다. 새 그룹은 원래 그룹(병합에서는 표준)의
 설정으로 계산되고, 그런 설정이 없으면 Autobk 탭의 값을 씁니다.
 
@@ -359,7 +360,9 @@ reference이면 포일의 흡수단(from, 기본은 포일에서 찾은 E₀)을
 **Difference / Log-ratio**의 Difference는 데이터 − m × 표준을 표준의 에너지에서
 구합니다. 형태는 μ(E), 정규화, flatten, 1차·2차 미분 가운데 고릅니다. 데이터
 E₀ 기준 min ~ max(기본 −20 ~ 30 eV, 빨간 선) 사이의 넓이가 아래에 나오고,
-**Make group**은 차이를 정규화된 스펙트럼 그룹으로 만듭니다.
+**Make group**은 차이를 데이터의 설정과 E₀로 계산한 그룹으로 만듭니다. Athena처럼
+μ(E)의 차이는 μ(E) 그룹이 되어 다시 정규화되고, 그 밖의 형태는 이미 정규화된
+XANES 그룹이 됩니다.
 
 ![Difference 창](images/xv-difference.png)
 
@@ -387,6 +390,24 @@ Booth는 두께/sin(입사각)이 90 µm보다 작으면 얇은 시료 식을 �
 있다는 경고가 나옵니다. 단면적은 xraydb의 Elam 표를 씁니다.
 
 ![Self-absorption 창](images/xv-selfabs.png)
+
+**Data type**은 Athena처럼 그룹의 데이터 종류를 바꿉니다. 대상은 현재 그룹,
+체크한 그룹, 모든 그룹 가운데 고르고, 종류는 아래 셋 가운데 고릅니다.
+**Change**를 누르면 각 그룹이 새 종류로 자기 설정에 따라 다시 계산됩니다.
+다시 계산이 안 되는 그룹은 종류가 그대로 남고 이름이 나옵니다.
+
+| 종류 | 계산 |
+| --- | --- |
+| μ(E) | 정규화, 배경 제거, 푸리에 변환 |
+| XANES | 정규화만 (χ(k) 없음) |
+| norm(E) | 이미 정규화된 데이터: μ(E)를 그대로 정규화 값으로 쓰고 edge step은 1, 배경은 제거 |
+
+종류가 μ(E)가 아닌 그룹은 그룹 목록에서 이름 옆에 종류가 나오고, Autobk 탭의
+매개변수 위에도 표시됩니다. XANES 그룹은 Autobk를 돌려도 정규화만 하고 χ 파일을
+쓰지 않습니다. 종류는 Athena 프로젝트의 is_xanes, is_nor로 저장되고 읽힙니다.
+병합과 자기흡수 보정으로 만든 그룹은 원래 그룹(병합에서는 표준)의 종류를 따릅니다.
+
+![Data type 창](images/xv-data-type.png)
 
 ## 12. 설정
 

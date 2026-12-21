@@ -11,6 +11,7 @@ use crate::analysis_ui::{LcfWindow, PcaWindow};
 use crate::atoms_ui::{AtomsAction, AtomsTab, FeffAction, FeffTab, PlotSitesWindow};
 use crate::calc_ui::{IonChamberWindow, KeConvertWindow, PeriodicTableWindow, PowderWindow};
 use crate::clean_ui::{CleanAction, CleanUndo, EditXmuState};
+use crate::data_type_ui::DataTypeWindow;
 use crate::difference_ui::DifferenceWindow;
 use crate::feffit_batch::{BatchAction, FeffitBatch};
 use crate::feffit_ui::{FeffitAction, FeffitPlot, FeffitUi, FitMode};
@@ -193,6 +194,7 @@ pub struct XafsViewApp {
     align: AlignWindow,
     difference: DifferenceWindow,
     selfabs: SelfAbsWindow,
+    data_type: DataTypeWindow,
     /// The periodic-table + atom-data window.
     periodic: PeriodicTableWindow,
     /// The ion-chamber / gas-absorption calculator.
@@ -499,6 +501,7 @@ impl XafsViewApp {
             align,
             difference,
             selfabs,
+            data_type: DataTypeWindow::default(),
             periodic,
             ion_chamber,
             powder,
@@ -905,6 +908,18 @@ impl XafsViewApp {
                     .apply_mcp(&self.session.groups, &fallback, &args);
                 let _ = reply.send(self.apply_group_tool(r));
             }
+            mcp::McpRequest::DataType { args, reply } => {
+                let fallback = self.reduction.reduce_params();
+                let checked = self.session.checked();
+                let r = self.data_type.apply_mcp(
+                    &self.session.groups,
+                    self.session.current,
+                    &checked,
+                    &fallback,
+                    &args,
+                );
+                let _ = reply.send(self.apply_group_tool(r));
+            }
             mcp::McpRequest::Pca { args, reply } => {
                 let _ = reply.send(self.pca.apply_mcp(&self.session.groups, &args));
             }
@@ -1123,6 +1138,7 @@ impl XafsViewApp {
             "align" => (&mut self.align.open, "align"),
             "difference" => (&mut self.difference.open, "difference"),
             "self_absorption" => (&mut self.selfabs.open, "selfabs"),
+            "data_type" => (&mut self.data_type.open, "data_type"),
             "time_resolved" => (&mut self.time_resolved.open, "time_resolved"),
             "insitu_map" => (&mut self.insitu.open, "insitu"),
             "plot_sites" => (&mut self.plot_sites.open, "plot_sites"),
@@ -2516,20 +2532,28 @@ impl XafsViewApp {
             }
             // The reduction also records the pre-edge range and rbkg it used onto
             // the group (for the output provenance header).
+            let xanes = g.data_type == feffit::xasdata::DataType::Xanes;
             match feffit::xasdata::reduce_group(g, &pre, &bk, &ft, &xr, 1.0) {
-                Ok(()) => Ok((g.e0.unwrap_or(0.0), g.k.as_ref().map_or(0, |k| k.len()))),
+                Ok(()) => Ok((
+                    g.e0.unwrap_or(0.0),
+                    g.k.as_ref().map_or(0, |k| k.len()),
+                    xanes,
+                )),
                 Err(e) => Err(format!("AUTOBK failed for {}: {e}", g.label)),
             }
         };
         self.plot_data.mark_dirty();
         self.replot_active_tab();
         match &info {
-            Ok((e0, npts)) => self
+            Ok((e0, _, true)) => self.status.info(format!(
+                "XANES, normalized only (no background): E₀ = {e0:.2} eV"
+            )),
+            Ok((e0, npts, false)) => self
                 .status
                 .info(format!("AUTOBK preview: E₀ = {e0:.2} eV, {npts} k-points")),
             Err(msg) => self.status.error(msg.clone()),
         }
-        info.ok()
+        info.ok().map(|(e0, npts, _)| (e0, npts))
     }
 
     /// Run AUTOBK on every group in the run set ([`Session::run_targets`]: the
@@ -2614,6 +2638,8 @@ impl XafsViewApp {
         let mut dropped = 0usize;
         let mut saved = 0usize;
         let mut write_failed = 0usize;
+        let mut xanes = 0usize;
+        let mut xanes_e0 = None;
         let mut single_paths = None;
         for ((idx, g, outcome), label_stem) in outcomes.into_iter().zip(stems) {
             let Some(now) = self.job_group(idx) else {
@@ -2632,6 +2658,10 @@ impl XafsViewApp {
                 continue;
             }
             reduced += 1;
+            if g.data_type == feffit::xasdata::DataType::Xanes {
+                xanes += 1;
+                xanes_e0 = g.e0;
+            }
             if current == Some(idx) {
                 current_info = Some((g.e0.unwrap_or(0.0), g.k.as_ref().map_or(0, |k| k.len())));
             }
@@ -2679,6 +2709,8 @@ impl XafsViewApp {
         };
         let msg = if single && let Some(f) = failed.first() {
             format!("AUTOBK: {f}")
+        } else if single && let Some(e0) = xanes_e0 {
+            format!("XANES, normalized only (no background, no χ written): E₀ = {e0:.2} eV")
         } else {
             match (single, current_info, single_paths) {
                 (true, Some((e0, npts)), Some((kp, rp))) => format!(
@@ -2689,9 +2721,16 @@ impl XafsViewApp {
                 (true, Some((e0, npts)), None) => {
                     format!("AUTOBK done: E₀ = {e0:.2} eV, {npts} k-points{fail}")
                 }
-                _ => format!(
-                    "AUTOBK: reduced {reduced} group(s); saved {saved} χ pair(s){fail}{drop_note}{skip_note}"
-                ),
+                _ => {
+                    let xanes_note = if xanes > 0 {
+                        format!(", {xanes} XANES normalized only")
+                    } else {
+                        String::new()
+                    };
+                    format!(
+                        "AUTOBK: reduced {reduced} group(s); saved {saved} χ pair(s){xanes_note}{fail}{drop_note}{skip_note}"
+                    )
+                }
             }
         };
         let ok = write_failed + dropped + failed.len() == 0;
@@ -2925,6 +2964,7 @@ impl XafsViewApp {
     fn finish_multi_autobk(&mut self, outcomes: Vec<Reduced>) {
         let mut dropped = 0usize;
         let mut n = 0usize;
+        let mut xanes = 0usize;
         let mut failed: Vec<(usize, ReduceError)> = Vec::new();
         for (idx, g, outcome) in outcomes {
             let Some(now) = self.job_group(idx) else {
@@ -2936,7 +2976,10 @@ impl XafsViewApp {
                 continue;
             };
             match outcome {
-                Ok(()) => n += 1,
+                Ok(()) => {
+                    n += 1;
+                    xanes += usize::from(g.data_type == feffit::xasdata::DataType::Xanes);
+                }
                 Err(e) => failed.push((now, e)),
             }
             self.session.groups[now] = g;
@@ -2975,8 +3018,13 @@ impl XafsViewApp {
         } else {
             String::new()
         };
+        let xanes_note = if xanes > 0 {
+            format!(", {xanes} XANES normalized only")
+        } else {
+            String::new()
+        };
         let msg = format!(
-            "Multiple AUTOBK: reduced {n} group(s); saved {saved} χ pair(s){fail}{drop_note}{failed_note}."
+            "Multiple AUTOBK: reduced {n} group(s); saved {saved} χ pair(s){xanes_note}{fail}{drop_note}{failed_note}."
         );
         let failed = write_failed + dropped + failed.len() > 0;
         // Answer a parked MCP run_multi_autobk with the same summary.
@@ -5015,6 +5063,11 @@ impl XafsViewApp {
                                             {
                                                 toggle = Some((i, on));
                                             }
+                                            if (g.data_type, g.normalized)
+                                                != (feffit::xasdata::DataType::Mu, false)
+                                            {
+                                                ui.weak(crate::data_type_ui::describe(g));
+                                            }
                                             let row =
                                                 ui.selectable_label(current == Some(i), &g.label);
                                             if reveal && current == Some(i) {
@@ -5563,6 +5616,10 @@ impl XafsViewApp {
                     self.selfabs.open = true;
                     ui.close();
                 }
+                if ui.button("Data type…").clicked() {
+                    self.data_type.open = true;
+                    ui.close();
+                }
                 ui.separator();
                 // EXAFS (k / R-domain) analysis.
                 if ui.button("Wavelet transform |W(k,R)|…").clicked() {
@@ -6056,6 +6113,14 @@ impl eframe::App for XafsViewApp {
                 .show(ui.ctx(), &self.session.groups, &fallback),
         );
         changes.extend(self.selfabs.show(ui.ctx(), &self.session.groups, &fallback));
+        let checked = self.session.checked();
+        changes.extend(self.data_type.show(
+            ui.ctx(),
+            &self.session.groups,
+            self.session.current,
+            &checked,
+            &fallback,
+        ));
         self.apply_group_changes(changes);
 
         // The Phase-8 atomic-data calculators are self-contained (no session,

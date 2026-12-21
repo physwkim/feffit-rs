@@ -518,6 +518,21 @@ impl ReductionUi {
         let detected_e0 = found.and_then(|g| g.e0);
         rsplot::widget::form::group(ui, |ui| {
             ui.strong("Autobk parameters");
+            if let Some(g) = found {
+                use feffit::xasdata::DataType;
+                match (g.data_type, g.normalized) {
+                    (DataType::Mu, false) => {}
+                    (DataType::Xanes, false) => {
+                        ui.weak("XANES: normalized only, no background (Tools ▸ Data type)");
+                    }
+                    (_, true) => {
+                        ui.weak(
+                            "Normalized already: no pre-edge line, edge step 1 \
+                             (Tools ▸ Data type)",
+                        );
+                    }
+                }
+            }
             ui.horizontal_top(|ui| {
                 // column 1: edge energy + pre-edge / normalization ranges
                 egui::Grid::new("autobk_col1")

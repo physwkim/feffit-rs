@@ -142,6 +142,10 @@ pub enum McpRequest {
         args: Box<SelfAbsArgs>,
         reply: TextReply,
     },
+    DataType {
+        args: DataTypeArgs,
+        reply: TextReply,
+    },
     Pca {
         args: Box<PcaArgs>,
         reply: TextReply,
@@ -240,7 +244,7 @@ pub enum McpRequest {
 
 /// The pop-up windows `open_window` / `close_window` address, by name — the
 /// same windows the Tools menu, the top bar and the Log / Data buttons open.
-pub const WINDOW_NAMES: [&str; 23] = [
+pub const WINDOW_NAMES: [&str; 24] = [
     "open_data",
     "data",
     "log",
@@ -259,6 +263,7 @@ pub const WINDOW_NAMES: [&str; 23] = [
     "align",
     "difference",
     "self_absorption",
+    "data_type",
     "time_resolved",
     "insitu_map",
     "plot_sites",
@@ -553,7 +558,7 @@ pub struct WindowArgs {
     /// Window name (see [`WINDOW_NAMES`]): "open_data", "data", "log",
     /// "plot_data", "edit_mu", "periodic_table", "ion_chamber", "powder",
     /// "xanes", "mback", "wavelet", "ke_convert", "lcf", "pca", "merge",
-    /// "align", "difference", "self_absorption", "time_resolved",
+    /// "align", "difference", "self_absorption", "data_type", "time_resolved",
     /// "insitu_map", "plot_sites", "feffit_batch", "about".
     pub name: String,
 }
@@ -723,6 +728,18 @@ pub struct DifferenceArgs {
     pub qmax: Option<f64>,
     /// log_ratio: the number of 2π jumps added to the phase difference.
     pub twopi: Option<i32>,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub struct DataTypeArgs {
+    /// The data type: "mu" (normalized, background removed), "xanes"
+    /// (normalized only) or "norm" (normalized already: its normalization is
+    /// μ(E) itself, edge step 1).
+    pub to: String,
+    /// The groups, by label; else those of `scope`.
+    pub groups: Option<Vec<String>>,
+    /// "current" (default), "checked" or "all".
+    pub scope: Option<String>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -1500,6 +1517,17 @@ impl XafsMcp {
             reply,
         })
         .await
+    }
+
+    #[tool(
+        description = "Change the data type of groups with μ(E), as Athena does (opens the Data type window): \"mu\" is normalized and has its background removed, \"xanes\" is normalized only, \"norm\" is normalized already (its normalization is μ(E) itself, edge step 1). Each group is computed again as its new type with its own settings; one that fails to compute keeps its old type."
+    )]
+    async fn data_type(
+        &self,
+        Parameters(a): Parameters<DataTypeArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.roundtrip(|reply| McpRequest::DataType { args: a, reply })
+            .await
     }
 
     #[tool(

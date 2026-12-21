@@ -5,10 +5,12 @@
 
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
-use feffit::xasdata::XasGroup;
+use feffit::xasdata::athena::Stages;
 use feffit::xasdata::batch::ReduceParams;
+use feffit::xasdata::process::compute_like;
 use feffit::xasdata::process::difference::{DiffForm, difference, spline_area};
 use feffit::xasdata::process::logratio::{LogRatio, log_ratio_groups};
+use feffit::xasdata::{DataType, XasGroup};
 use rsplot::YAxis;
 
 use crate::group_remap::GroupRemap;
@@ -225,10 +227,13 @@ impl DifferenceWindow {
                 ui.separator();
                 if ui
                     .add_enabled(self.diff.is_some(), egui::Button::new("Make group"))
-                    .on_hover_text("Add the difference as a normalized spectrum")
+                    .on_hover_text(
+                        "Add the difference as a group with the data's settings: \
+                         from μ(E), μ(E) normalized again; else XANES normalized already",
+                    )
                     .clicked()
                 {
-                    out = self.make_group(groups);
+                    out = self.make_group(groups, fallback);
                 }
             }
             Mode::LogRatio => {
@@ -314,19 +319,24 @@ impl DifferenceWindow {
         }
     }
 
-    /// The difference as a new group, normalized as it stands, with the
-    /// data's E0, as Athena makes one.
-    fn make_group(&mut self, groups: &[XasGroup]) -> Option<GroupChange> {
+    /// The difference as a new group computed with the data's settings and
+    /// E0, as Athena makes one: a difference of μ(E) is μ(E), any other form
+    /// XANES normalized already.
+    fn make_group(&mut self, groups: &[XasGroup], fallback: &ReduceParams) -> Option<GroupChange> {
         let (s, d) = self.pair(groups)?;
         let diff = self.diff.as_ref()?;
         let label = crate::plot::unique_label(format!("diff {} - {}", d.label, s.label), |l| {
             groups.iter().any(|g| g.label == l)
         });
         let mut g = XasGroup::from_mu(label, diff.energy.clone(), diff.diff.clone());
-        g.e0 = d.e0;
-        g.edge_step = Some(1.0);
-        g.norm = Some(diff.diff.clone());
-        g.flat = Some(diff.diff.clone());
+        if self.form != DiffForm::Mu {
+            g.data_type = DataType::Xanes;
+            g.normalized = true;
+        }
+        if let Err(e) = compute_like(&mut g, d, Stages::Background, d.e0, fallback) {
+            self.error = Some(format!("{}: {e}", g.label));
+            return None;
+        }
         self.note = Some(format!("made {:?}", g.label));
         Some(GroupChange::Add(g))
     }
@@ -492,7 +502,7 @@ impl DifferenceWindow {
                     None => "no difference".to_owned(),
                 };
                 let out: Vec<GroupChange> = if a.make_group.unwrap_or(false) {
-                    self.make_group(groups).into_iter().collect()
+                    self.make_group(groups, fallback).into_iter().collect()
                 } else {
                     Vec::new()
                 };

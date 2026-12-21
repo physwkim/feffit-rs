@@ -44,14 +44,20 @@ versioned independently.
     energy, which becomes E0, or a point on the foil's edge to the foil's,
     the group following with the E0 its settings give, as Athena does.
   - **Difference** spectra in seven forms of μ(E), with the area under them
-    (Romberg on a natural spline, as Athena), made into a group on request;
+    (Romberg on a natural spline, as Athena), made into a group on request
+    (of μ(E) a μ(E) group, of any other form XANES normalized already);
     **Log-ratio / phase-difference** fits of ΔR, Δσ², ΔC3 and ΔC4 of one
     shell, on Ifeffit's model of the log of the amplitude ratio.
   - **Self-absorption** corrections by Fluo, Booth (thick and thin), Tröger
     and Atoms, on xraydb's Elam cross sections; Atoms sums its self, McMaster
     and I0 σ² as Atoms does.
+  - **Data type** (MCP `data_type`): the current, checked or every group
+    made μ(E), XANES (normalized only) or norm(E) (normalized already: its
+    μ(E) is its normalization, edge step 1), and computed again as it; saved
+    in Athena projects as `is_xanes` / `is_nor` and read back. Autobk
+    normalizes a XANES group only and writes no χ for it.
   A group a tool makes or shifts is computed with the settings of the group
-  it came from.
+  it came from, and a merge or a correction is of its source's data type.
 - Autobk's fixed edge step (step: auto or a value) and clamp count
   (nclamp) fields, also MCP `set_params` `edge_step`, `edge_step_auto` and
   `nclamp`.

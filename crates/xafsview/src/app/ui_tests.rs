@@ -441,7 +441,14 @@ fn the_group_tools_add_and_change_groups() {
     );
     let msg = app.apply_group_tool(r).unwrap();
     assert!(msg.contains("area"), "{msg}");
-    assert_eq!(app.session.current_group().unwrap().label, "diff low - cu");
+    let diff = app.session.current_group().unwrap();
+    assert_eq!(diff.label, "diff low - cu");
+    assert_eq!(
+        (diff.data_type, diff.normalized),
+        (feffit::xasdata::DataType::Xanes, true)
+    );
+    assert_eq!(diff.norm.as_ref(), Some(&diff.mu));
+    assert_eq!(diff.e0, app.session.groups[1].e0);
 
     let r = app.selfabs.apply_mcp(
         &app.session.groups,
@@ -469,6 +476,112 @@ fn the_group_tools_add_and_change_groups() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Tools ▸ Data type computes the group again as its new type, and AUTOBK
+/// then keeps to it: a XANES group is normalized only and writes no χ; a group
+/// normalized already is its own normalization, with a step of 1.
+#[test]
+fn the_data_type_window_changes_what_the_group_is_computed_as() {
+    use feffit::xasdata::DataType;
+    let dir = folder("datatype", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let chi = dir.join("cuk.chi");
+    std::fs::remove_file(&chi).unwrap();
+    h.state_mut().data_type.open = true;
+    h.run();
+    click(&mut h, "XANES");
+    click(&mut h, "Change");
+    let g = &h.state().session.groups[0];
+    assert_eq!((g.data_type, g.normalized), (DataType::Xanes, false));
+    assert!(g.norm.is_some() && g.chi.is_none() && g.k.is_none());
+    h.get_by_label("1 group(s) changed to XANES");
+
+    assert!(h.state_mut().run_reduction());
+    settle(&mut h);
+    h.get_by_label_contains("XANES, normalized only (no background, no χ written)");
+    assert!(h.state().session.groups[0].chi.is_none() && !chi.exists());
+
+    click(&mut h, "norm(E)");
+    click(&mut h, "Change");
+    let g = &h.state().session.groups[0];
+    assert_eq!((g.data_type, g.normalized), (DataType::Mu, true));
+    assert_eq!(g.norm.as_ref(), Some(&g.mu));
+    assert_eq!(g.edge_step, Some(1.0));
+    assert!(g.chi.is_some());
+    let shown = |h: &Harness<'static, XafsViewApp>| h.get_all_by_label("norm(E)").count();
+    assert_eq!(shown(&h), 1, "the radio");
+    h.state_mut().data_window_open = true;
+    h.run();
+    assert_eq!(shown(&h), 2, "and the group's row in the Data window");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A merge or a self-absorption correction of XANES groups is XANES too.
+#[test]
+fn groups_made_from_xanes_groups_are_xanes() {
+    use crate::mcp::{DataTypeArgs, MergeArgs, SelfAbsArgs};
+    use feffit::xasdata::DataType;
+    let dir = folder(
+        "xanesmade",
+        &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))],
+    );
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("low.dat")]);
+    let fallback = h.state().reduction.reduce_params();
+    let app = h.state_mut();
+    let r = app.data_type.apply_mcp(
+        &app.session.groups,
+        app.session.current,
+        &[],
+        &fallback,
+        &DataTypeArgs {
+            to: "xanes".into(),
+            groups: None,
+            scope: Some("all".into()),
+        },
+    );
+    assert_eq!(
+        app.apply_group_tool(r).unwrap(),
+        "2 group(s) changed to XANES"
+    );
+    let r = app.merge.apply_mcp(
+        &app.session.groups,
+        &fallback,
+        &MergeArgs {
+            space: Some("mu".into()),
+            weight: None,
+            groups: Some(vec!["cu".into(), "low".into()]),
+            standard: None,
+        },
+    );
+    app.apply_group_tool(r).unwrap();
+    let merged = app.session.current_group().unwrap();
+    assert_eq!(merged.data_type, DataType::Xanes);
+    assert!(merged.norm.is_some() && merged.chi.is_none());
+    let r = app.selfabs.apply_mcp(
+        &app.session.groups,
+        &fallback,
+        &SelfAbsArgs {
+            algorithm: Some("fluo".into()),
+            group: Some("cu".into()),
+            formula: Some("CuO".into()),
+            absorber: None,
+            edge: None,
+            angle_in: None,
+            angle_out: None,
+            density: None,
+            thickness: None,
+            make_group: Some(true),
+        },
+    );
+    app.apply_group_tool(r).unwrap();
+    let sa = app.session.current_group().unwrap();
+    assert_eq!(sa.label, "SA cu");
+    assert_eq!(sa.data_type, DataType::Xanes);
+    assert!(sa.norm.is_some() && sa.chi.is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The harness checks after every run that each input has an accessible name.
 #[test]
 fn every_tab_and_window_names_its_inputs() {
@@ -489,7 +602,8 @@ fn every_tab_and_window_names_its_inputs() {
     h.run();
     click(&mut h, "XANES μ(E)");
     click(&mut h, "Build map");
-    let windows: [fn(&mut XafsViewApp); 22] = [
+    let windows: [fn(&mut XafsViewApp); 23] = [
+        |a| a.data_type.open = true,
         |a| a.merge.open = true,
         |a| a.align.open = true,
         |a| a.difference.open = true,

@@ -12,6 +12,7 @@ mod atoms_ui;
 mod calc_ui;
 mod chi_io;
 mod clean_ui;
+mod data_type_ui;
 mod difference_ui;
 mod feffit_batch;
 mod feffit_ui;

@@ -469,12 +469,9 @@ impl SelfAbsWindow {
             groups.iter().any(|g| g.label == l)
         });
         let (mut g, stages, e0) = if c.algorithm == Algorithm::Fluo {
-            let g = XasGroup::from_mu(label, c.x.clone(), c.after.clone());
-            let stages = match Stages::of(src) {
-                Stages::Normalize => Stages::Normalize,
-                _ => Stages::Background,
-            };
-            (g, stages, src.e0)
+            let mut g = XasGroup::from_mu(label, c.x.clone(), c.after.clone());
+            g.data_type = src.data_type;
+            (g, Stages::Background, src.e0)
         } else {
             (
                 XasGroup::from_chi(label, c.x.clone(), c.after.clone()),
