@@ -75,7 +75,7 @@ impl MergeWindow {
             open: false,
             plot,
             space: MergeSpace::Mu,
-            weight: MergeWeight::Equal,
+            weight: MergeWeight::Importance,
             picked: Vec::new(),
             standard: None,
             made: None,
@@ -169,7 +169,7 @@ impl MergeWindow {
         });
         ui.horizontal(|ui| {
             ui.label("Weight:");
-            ui.selectable_value(&mut self.weight, MergeWeight::Equal, "equal");
+            ui.selectable_value(&mut self.weight, MergeWeight::Importance, "equal");
             ui.selectable_value(&mut self.weight, MergeWeight::EdgeStep, "edge step");
         });
         ui.separator();
@@ -337,7 +337,7 @@ impl MergeWindow {
         };
         let weight = match a.weight.as_deref().map(str::to_ascii_lowercase).as_deref() {
             None => self.weight,
-            Some("equal") => MergeWeight::Equal,
+            Some("equal") => MergeWeight::Importance,
             Some("edge_step") => MergeWeight::EdgeStep,
             Some(other) => return Err(format!("unknown weight {other:?}; equal or edge_step")),
         };

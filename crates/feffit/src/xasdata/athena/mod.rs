@@ -141,6 +141,12 @@ impl AthenaArgs {
         e0_setting(&self.args)
     }
 
+    /// The record's weight in a merge, its `importance`.
+    pub(crate) fn importance(&self) -> Option<f64> {
+        let (_, v) = self.args.iter().find(|(k, _)| k == "importance")?;
+        v.as_f64().filter(|w| w.is_finite())
+    }
+
     /// Hold `e0` as the record's E0 setting, as Athena sets its `bkg_e0`; one
     /// it already holds is left as written.
     pub(crate) fn hold_e0(&mut self, e0: f64) {

@@ -83,7 +83,7 @@ fn merges_as_athena_does() {
         XasGroup::from_mu("s3", e[..n - 25].to_vec(), mu[..n - 25].to_vec()),
     ];
     let refs: Vec<&XasGroup> = scans.iter().collect();
-    let m = merge_groups(&refs, MergeSpace::Mu, MergeWeight::Equal).unwrap();
+    let m = merge_groups(&refs, MergeSpace::Mu, MergeWeight::Importance).unwrap();
     assert_eq!(m.used, [0, 1, 2]);
     assert_eq!(m.excluded, [3]);
     assert_close("μ grid", &m.group.energy, &r["mu_equal.x"], 1e-12);

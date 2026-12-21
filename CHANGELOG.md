@@ -33,7 +33,8 @@ versioned independently.
 - **Athena's group tools** (Tools menu, MCP `merge`, `align`, `difference`,
   `self_absorption`), each computing as Demeter does:
   - **Merge** of μ(E), normalized μ(E) or χ(k) on the standard's grid,
-    weighted equally or by edge step, with the spread of the scans kept as
+    weighted by importance (Athena's, 1 unless a project sets another) or
+    by edge step, with the spread of the scans kept as
     the group's stddev (saved in Athena projects, for χ(k) too). A scan more
     than 10 points shorter than the standard is left out and named.
   - **Align** by a fit of shifted, scaled dμ/dE to the standard's, of μ(E)

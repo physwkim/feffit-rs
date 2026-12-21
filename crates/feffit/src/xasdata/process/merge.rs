@@ -8,6 +8,7 @@
 
 use super::{ProcessError, interp_extrapolated};
 use crate::xasdata::XasGroup;
+use crate::xasdata::athena::AthenaArgs;
 use crate::xasproc::mathutils::index_of;
 
 /// The spectrum a merge averages.
@@ -25,8 +26,9 @@ pub enum MergeSpace {
 /// How the scans are weighted in the mean.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MergeWeight {
-    /// Every scan alike: Athena's default, its importance of 1.
-    Equal,
+    /// By each scan's importance, Athena's default: the one its Athena
+    /// record holds, else 1.
+    Importance,
     /// By each scan's edge step.
     EdgeStep,
 }
@@ -100,13 +102,22 @@ pub fn merge_groups(
     let weights = used
         .iter()
         .map(|&i| match weight {
-            MergeWeight::Equal => Ok(1.0),
+            MergeWeight::Importance => Ok(groups[i]
+                .athena
+                .as_ref()
+                .and_then(AthenaArgs::importance)
+                .unwrap_or(1.0)),
             MergeWeight::EdgeStep => groups[i]
                 .edge_step
                 .ok_or_else(|| missing(groups[i], "edge step")),
         })
         .collect::<Result<Vec<f64>, _>>()?;
     let total: f64 = weights.iter().sum();
+    if total.is_nan() || total <= 0.0 {
+        return Err(ProcessError::Invalid(format!(
+            "the scans' weights sum to {total}; a merge needs more than 0"
+        )));
+    }
 
     let lo = used
         .iter()
@@ -169,14 +180,41 @@ mod tests {
         let a = scan("a", &x, &y);
         let b = scan("b", &x[..30], &y[..30]);
         let c = scan("c", &x[..29], &y[..29]);
-        let m = merge_groups(&[&a, &b, &c], MergeSpace::Mu, MergeWeight::Equal).unwrap();
+        let m = merge_groups(&[&a, &b, &c], MergeSpace::Mu, MergeWeight::Importance).unwrap();
         assert_eq!((m.used, m.excluded), (vec![0, 1], vec![2]));
         assert_eq!(m.group.energy, x[..29].to_vec());
         assert_eq!(m.group.stddev, Some(vec![0.0; 29]));
         assert_eq!(
-            merge_groups(&[&a, &c], MergeSpace::Mu, MergeWeight::Equal).unwrap_err(),
+            merge_groups(&[&a, &c], MergeSpace::Mu, MergeWeight::Importance).unwrap_err(),
             ProcessError::TooFewGroups { need: 2, got: 1 }
         );
+    }
+
+    /// Each scan weighs its Athena importance, 1 when it has none; weights
+    /// summing to 0 make no merge.
+    #[test]
+    fn a_scan_weighs_its_importance() {
+        let x = [1.0, 2.0, 3.0];
+        let weighed = |label: &str, y: f64, importance: &str| {
+            let mut g = scan(label, &x, &[y; 3]);
+            g.athena = Some(AthenaArgs {
+                args: vec![("importance".to_owned(), importance.into())],
+                ..Default::default()
+            });
+            g
+        };
+        let (a, b) = (scan("a", &x, &[0.0; 3]), weighed("b", 1.0, "3"));
+        let m = merge_groups(&[&a, &b], MergeSpace::Mu, MergeWeight::Importance).unwrap();
+        assert!(
+            !m.group.mu.is_empty() && m.group.mu.iter().all(|&v| v == 0.75),
+            "{:?}",
+            m.group.mu
+        );
+        let (c, d) = (weighed("c", 0.0, "0"), weighed("d", 1.0, "0"));
+        assert!(matches!(
+            merge_groups(&[&c, &d], MergeSpace::Mu, MergeWeight::Importance),
+            Err(ProcessError::Invalid(_))
+        ));
     }
 
     #[test]
@@ -190,10 +228,13 @@ mod tests {
                 .to_string()
         };
         assert_eq!(
-            err(MergeSpace::Norm, MergeWeight::Equal),
+            err(MergeSpace::Norm, MergeWeight::Importance),
             "'a' has no normalized μ(E)"
         );
-        assert_eq!(err(MergeSpace::Chi, MergeWeight::Equal), "'a' has no χ(k)");
+        assert_eq!(
+            err(MergeSpace::Chi, MergeWeight::Importance),
+            "'a' has no χ(k)"
+        );
         assert_eq!(
             err(MergeSpace::Mu, MergeWeight::EdgeStep),
             "'a' has no edge step"
