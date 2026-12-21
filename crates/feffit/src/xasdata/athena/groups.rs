@@ -287,11 +287,16 @@ impl AthenaProject {
     /// foil. `base` supplies what a record does not say: the FFT size, the
     /// output grids, any missing setting.
     pub fn to_groups(&self, base: &ReduceParams) -> Imported {
+        use std::hash::{BuildHasher, Hasher};
         let mut notes = Vec::new();
+        // Distinct for every reading, in this process and the next.
+        let project = std::collections::hash_map::RandomState::new()
+            .build_hasher()
+            .finish();
         let mut read: Vec<(&AthenaRecord, ImportedGroup)> = self
             .records
             .iter()
-            .filter_map(|r| Some((r, import(r, base, &mut notes)?)))
+            .filter_map(|r| Some((r, import(r, project, base, &mut notes)?)))
             .collect();
         fold_references(&mut read, &mut notes);
         let index: HashMap<&str, usize> = read
@@ -341,8 +346,10 @@ impl AthenaProject {
                     Some(k) if !k.is_empty() && !used.contains(k) => k.to_owned(),
                     _ => fresh_key(&used, &g.label, i),
                 };
-                if let Some(old) = old {
-                    renamed.entry(old.to_owned()).or_insert_with(|| key.clone());
+                if let Some(a) = &g.athena {
+                    renamed
+                        .entry((a.project, a.key.clone()))
+                        .or_insert_with(|| key.clone());
                 }
                 used.insert(key.clone());
                 key
@@ -451,6 +458,7 @@ impl AthenaProject {
 
 fn import(
     record: &AthenaRecord,
+    project: u64,
     base: &ReduceParams,
     notes: &mut Vec<String>,
 ) -> Option<ImportedGroup> {
@@ -523,6 +531,7 @@ fn import(
         key: record.key.clone(),
         args: record.args.clone(),
         other: record.other.clone(),
+        project,
     });
     if record.arg_flag("bkg_funnorm") {
         note("its functional normalization is not done; the usual one is".to_owned());
@@ -724,7 +733,7 @@ pub(crate) fn group_settings<'a>(
 fn export(
     g: &XasGroup,
     key: &str,
-    renamed: &HashMap<String, String>,
+    renamed: &HashMap<(u64, String), String>,
     chis: &[(&str, &[f64], &[f64])],
     fallback: &ReduceParams,
     notes: &mut Vec<String>,
@@ -737,7 +746,7 @@ fn export(
             .args
             .iter()
             .find(|(k, _)| k == "bkg_stan")
-            .and_then(|(_, v)| renamed.get(v.as_str()?.trim()))
+            .and_then(|(_, v)| renamed.get(&(a.project, v.as_str()?.trim().to_owned())))
             .cloned(),
         (.., Some(k_std), Some(chi_std)) => {
             let found = chis.iter().find(|&&(other, k, chi)| {
@@ -769,9 +778,13 @@ fn export(
     for k in ["datagroup", "tag", "old_group"] {
         r.set_arg(k, key);
     }
+    let project = g.athena.as_ref().map_or(0, |a| a.project);
     for link in LINKS {
         if let Some(target) = r.arg_str(link).filter(|t| !t.is_empty()) {
-            let target = renamed.get(target).cloned().unwrap_or_default();
+            let target = renamed
+                .get(&(project, target.to_owned()))
+                .cloned()
+                .unwrap_or_default();
             r.set_arg(link, target);
         }
     }

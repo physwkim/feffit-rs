@@ -67,6 +67,10 @@ pub struct AthenaArgs {
     pub args: Vec<(String, PerlValue)>,
     #[serde(default)]
     pub other: Vec<String>,
+    /// The reading of the project it came with: its links name keys of that
+    /// reading's records, which a second reading of the project shares.
+    #[serde(default)]
+    pub project: u64,
 }
 
 /// One spectrum of a project.
@@ -1011,6 +1015,36 @@ $xdi = bless( {'comments' => 'a;b', 'npts' => 0}, 'Xray::XDI' );
             .collect();
         use crate::xasdata::DataType::{Mu, Xanes};
         assert_eq!(read, [(Xanes, false), (Mu, true), (Mu, false)]);
+    }
+
+    /// Two readings of one project share its keys: each group saved stays
+    /// tied to the partner read with it, not to the other reading's.
+    #[test]
+    fn a_project_read_twice_keeps_each_readings_ties() {
+        let record = |key: &str, label: &str, tied: &str| AthenaRecord {
+            key: key.to_owned(),
+            args: vec![
+                ("label".to_owned(), label.into()),
+                ("is_xmu".to_owned(), "1".into()),
+                ("reference".to_owned(), tied.into()),
+            ],
+            x: (0..5).map(|i| 100.0 + f64::from(i)).collect(),
+            y: (0..5).map(f64::from).collect(),
+            ..Default::default()
+        };
+        let project = AthenaProject {
+            records: vec![record("ccccc", "Y", "ddddd"), record("ddddd", "Z", "ccccc")],
+            ..Default::default()
+        };
+        let (one, two) = (project.to_groups(&base()), project.to_groups(&base()));
+        let groups = one.groups.iter().chain(&two.groups).map(|i| &i.group);
+        let out = AthenaProject::from_groups(groups, &base(), "test");
+        let r = &out.project.records;
+        let tied = |i: usize| r[i].arg_str("reference");
+        for (a, b) in [(0, 1), (1, 0), (2, 3), (3, 2)] {
+            assert_eq!(tied(a), Some(r[b].key.as_str()), "{a} → {b}");
+        }
+        assert_ne!(r[2].key, r[0].key);
     }
 
     /// A foil is saved as Athena has it: of the type its own record gives it,
