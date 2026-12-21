@@ -172,6 +172,11 @@ impl PeakFitWindow {
     /// a step as wide as the core hole, a peak 1 eV.
     fn new_row(&mut self, shape: Shape, e0: Option<f64>) -> Row {
         self.added += 1;
+        self.row(shape, e0, self.added)
+    }
+
+    /// A row of `shape` at `e0`, the `n`th added, which its name counts.
+    fn row(&self, shape: Shape, e0: Option<f64>, n: usize) -> Row {
         let width = if shape.is_step() {
             self.step_width(e0)
         } else {
@@ -179,7 +184,7 @@ impl PeakFitWindow {
         };
         Row {
             ls: Lineshape {
-                name: format!("{} {}", shape.label().to_lowercase(), self.added),
+                name: format!("{} {}", shape.label().to_lowercase(), n),
                 shape,
                 values: [1.0, e0.unwrap_or(0.0), width, fourth(shape)],
                 fixed: [false, true, false, false],
@@ -763,48 +768,13 @@ impl PeakFitWindow {
         groups: &[XasGroup],
         a: &crate::mcp::PeakFitArgs,
     ) -> Result<String, String> {
-        let space = match a.space.as_deref() {
-            None => self.space,
-            Some("flat") => PeakSpace::Flat,
-            Some("norm") => PeakSpace::Norm,
-            Some(other) => return Err(format!("space {other:?}: give \"flat\" or \"norm\"")),
-        };
-        let which: Vec<usize> = match (&a.group, &a.groups) {
-            (Some(_), Some(_)) => return Err("give group or groups, not both".to_owned()),
-            (Some(l), None) => vec![pick(groups, l, has_norm, "normalized μ(E)")?],
-            (None, Some(ls)) => pick_each(groups, ls, has_norm, "normalized μ(E)")?,
-            (None, None) => self
-                .target
-                .or_else(|| groups.iter().position(has_norm))
-                .into_iter()
-                .collect(),
-        };
-        let Some(&first) = which.first() else {
-            return Err("pick a group with normalized μ(E)".to_owned());
-        };
-        let fit = a.fit.unwrap_or(true);
-        if a.groups.is_some() && !fit {
-            return Err("groups are fitted in turn: leave fit out".to_owned());
-        }
-        let added = self.added;
-        let rows = match &a.lineshapes {
-            Some(list) => {
-                let e0 = groups[first].e0;
-                let rows: Result<Vec<Row>, String> =
-                    list.iter().map(|l| self.mcp_row(l, e0)).collect();
-                Some(rows.inspect_err(|_| self.added = added)?)
-            }
-            None => None,
-        };
-        if rows
-            .as_ref()
-            .unwrap_or(&self.rows)
-            .iter()
-            .all(|r| r.exclude)
-        {
-            self.added = added;
-            return Err("add a lineshape to fit".to_owned());
-        }
+        let PeakCall {
+            space,
+            which,
+            rows,
+            fit,
+        } = self.check_mcp(groups, a)?;
+        let first = which[0];
         self.open = true;
         self.space = space;
         if let Some(v) = a.emin {
@@ -814,8 +784,9 @@ impl PeakFitWindow {
             self.emax = v;
         }
         self.target = Some(first);
-        if let Some(rows) = rows {
+        if let Some((rows, added)) = rows {
             self.rows = rows;
+            self.added = added;
         }
         let mut msg = if a.groups.is_some() {
             self.fit_sequence(groups, &which);
@@ -848,9 +819,75 @@ impl PeakFitWindow {
         Ok(msg)
     }
 
-    fn mcp_row(&mut self, l: &crate::mcp::LineshapeArg, e0: Option<f64>) -> Result<Row, String> {
+    /// Every argument of a `peak_fit` call checked, the window left as it
+    /// is.
+    fn check_mcp(
+        &self,
+        groups: &[XasGroup],
+        a: &crate::mcp::PeakFitArgs,
+    ) -> Result<PeakCall, String> {
+        let space = match a.space.as_deref() {
+            None => self.space,
+            Some("flat") => PeakSpace::Flat,
+            Some("norm") => PeakSpace::Norm,
+            Some(other) => return Err(format!("space {other:?}: give \"flat\" or \"norm\"")),
+        };
+        let which: Vec<usize> = match (&a.group, &a.groups) {
+            (Some(_), Some(_)) => return Err("give group or groups, not both".to_owned()),
+            (Some(l), None) => vec![pick(groups, l, has_norm, "normalized μ(E)")?],
+            (None, Some(ls)) => pick_each(groups, ls, has_norm, "normalized μ(E)")?,
+            (None, None) => self
+                .target
+                .or_else(|| groups.iter().position(has_norm))
+                .into_iter()
+                .collect(),
+        };
+        if which.is_empty() {
+            return Err("pick a group with normalized μ(E)".to_owned());
+        }
+        let fit = a.fit.unwrap_or(true);
+        if a.groups.is_some() && !fit {
+            return Err("groups are fitted in turn: leave fit out".to_owned());
+        }
+        let rows = match &a.lineshapes {
+            Some(list) => {
+                let e0 = groups[which[0]].e0;
+                let mut added = self.added;
+                let rows = list
+                    .iter()
+                    .map(|l| {
+                        added += 1;
+                        self.mcp_row(l, e0, added)
+                    })
+                    .collect::<Result<Vec<Row>, String>>()?;
+                Some((rows, added))
+            }
+            None => None,
+        };
+        if rows
+            .as_ref()
+            .map_or(&self.rows, |(r, _)| r)
+            .iter()
+            .all(|r| r.exclude)
+        {
+            return Err("add a lineshape to fit".to_owned());
+        }
+        Ok(PeakCall {
+            space,
+            which,
+            rows,
+            fit,
+        })
+    }
+
+    fn mcp_row(
+        &self,
+        l: &crate::mcp::LineshapeArg,
+        e0: Option<f64>,
+        n: usize,
+    ) -> Result<Row, String> {
         let shape = parse_shape(&l.shape)?;
-        let mut row = self.new_row(shape, e0);
+        let mut row = self.row(shape, e0, n);
         if let Some(n) = &l.name {
             row.ls.name.clone_from(n);
         }
@@ -875,4 +912,14 @@ impl PeakFitWindow {
         row.exclude = l.exclude.unwrap_or(false);
         Ok(row)
     }
+}
+
+/// A `peak_fit` call checked by [`PeakFitWindow::check_mcp`]: the space, the
+/// groups (the first shown), the lineshapes given with the count of rows
+/// added, and whether to fit.
+struct PeakCall {
+    space: PeakSpace,
+    which: Vec<usize>,
+    rows: Option<(Vec<Row>, usize)>,
+    fit: bool,
 }

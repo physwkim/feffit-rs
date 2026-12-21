@@ -583,62 +583,14 @@ impl AlignWindow {
         fallback: &ReduceParams,
         a: &crate::mcp::AlignArgs,
     ) -> Result<(String, Vec<GroupChange>), String> {
-        let with = match a.compare.as_deref() {
-            None => self.with,
-            Some("mu") => AlignWith::Mu,
-            Some("reference") => AlignWith::Reference,
-            Some(other) => return Err(format!("unknown compare {other:?}; mu or reference")),
-        };
-        let usable = move |g: &XasGroup| with.spectrum(g).is_some();
-        let what = with.what();
-        let mode = match a.mode.as_deref().unwrap_or("align") {
-            "align" => Mode::Align,
-            "calibrate" => Mode::Calibrate,
-            other => return Err(format!("unknown mode {other:?}; align or calibrate")),
-        };
-        let (standard, data, target, from_edge) = match mode {
-            Mode::Align => {
-                let standard = match &a.standard {
-                    Some(l) => Some(pick(groups, l, usable, what)?),
-                    None => self.standard,
-                };
-                let data = match &a.data {
-                    Some(labels) => {
-                        let mut flags = vec![false; groups.len()];
-                        for l in labels {
-                            flags[pick(groups, l, usable, what)?] = true;
-                        }
-                        flags
-                    }
-                    None => self.data.clone(),
-                };
-                let Some(s) = standard else {
-                    return Err("pick a standard".to_owned());
-                };
-                if checked(groups, &data, usable).iter().all(|&i| i == s) {
-                    return Err("pick the data to align".to_owned());
-                }
-                (standard, data, self.target, None)
-            }
-            Mode::Calibrate => {
-                let target = match &a.group {
-                    Some(l) => Some(pick(groups, l, usable, what)?),
-                    None => self.target,
-                };
-                let Some(t) = target.filter(|&t| t < groups.len()) else {
-                    return Err("pick a group to calibrate".to_owned());
-                };
-                let from_edge = match a.from {
-                    Some(_) => Some(
-                        with.edge(&groups[t])
-                            .map_err(|_| "no edge found to calibrate")?
-                            .1,
-                    ),
-                    None => None,
-                };
-                (self.standard, self.data.clone(), target, from_edge)
-            }
-        };
+        let AlignCall {
+            with,
+            mode,
+            standard,
+            data,
+            target,
+            from_edge,
+        } = self.check_mcp(groups, a)?;
         self.open = true;
         self.dirty = true;
         self.error = None;
@@ -719,4 +671,88 @@ impl AlignWindow {
             }
         }
     }
+
+    /// Every argument of an `align` call checked, the window left as it is.
+    fn check_mcp(
+        &self,
+        groups: &[XasGroup],
+        a: &crate::mcp::AlignArgs,
+    ) -> Result<AlignCall, String> {
+        let with = match a.compare.as_deref() {
+            None => self.with,
+            Some("mu") => AlignWith::Mu,
+            Some("reference") => AlignWith::Reference,
+            Some(other) => return Err(format!("unknown compare {other:?}; mu or reference")),
+        };
+        let usable = move |g: &XasGroup| with.spectrum(g).is_some();
+        let what = with.what();
+        let mode = match a.mode.as_deref().unwrap_or("align") {
+            "align" => Mode::Align,
+            "calibrate" => Mode::Calibrate,
+            other => return Err(format!("unknown mode {other:?}; align or calibrate")),
+        };
+        let (standard, data, target, from_edge) = match mode {
+            Mode::Align => {
+                let standard = match &a.standard {
+                    Some(l) => Some(pick(groups, l, usable, what)?),
+                    None => self.standard,
+                };
+                let data = match &a.data {
+                    Some(labels) => {
+                        let mut flags = vec![false; groups.len()];
+                        for l in labels {
+                            flags[pick(groups, l, usable, what)?] = true;
+                        }
+                        flags
+                    }
+                    None => self.data.clone(),
+                };
+                let Some(s) = standard else {
+                    return Err("pick a standard".to_owned());
+                };
+                if checked(groups, &data, usable).iter().all(|&i| i == s) {
+                    return Err("pick the data to align".to_owned());
+                }
+                (standard, data, self.target, None)
+            }
+            Mode::Calibrate => {
+                let target = match &a.group {
+                    Some(l) => Some(pick(groups, l, usable, what)?),
+                    None => self.target,
+                };
+                let Some(t) = target.filter(|&t| t < groups.len()) else {
+                    return Err("pick a group to calibrate".to_owned());
+                };
+                let from_edge = match a.from {
+                    Some(_) => Some(
+                        with.edge(&groups[t])
+                            .map_err(|_| "no edge found to calibrate")?
+                            .1,
+                    ),
+                    None => None,
+                };
+                (self.standard, self.data.clone(), target, from_edge)
+            }
+        };
+        Ok(AlignCall {
+            with,
+            mode,
+            standard,
+            data,
+            target,
+            from_edge,
+        })
+    }
+}
+
+/// An `align` call checked by [`AlignWindow::check_mcp`]: the comparison,
+/// the mode, the standard, data and target it picks, and in calibrate mode
+/// the edge `from` is measured from.
+struct AlignCall {
+    with: AlignWith,
+    mode: Mode,
+    standard: Option<usize>,
+    data: Vec<bool>,
+    target: Option<usize>,
+    from_edge: Option<f64>,
 }

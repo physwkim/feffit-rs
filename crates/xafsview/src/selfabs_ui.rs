@@ -360,18 +360,7 @@ impl SelfAbsWindow {
 
     /// The formula as (symbol, amount) pairs, each element known to xraydb.
     fn formula(&self) -> Result<Vec<(String, f64)>, String> {
-        let parsed = xraydb::chemparser::chemparse(self.formula.trim())
-            .map_err(|e| format!("formula {:?}: {e}", self.formula))?;
-        let mut out = Vec::new();
-        for (el, n) in parsed {
-            let sym = self
-                .db
-                .symbol(&el)
-                .map_err(|_| format!("formula {:?}: no element {el:?}", self.formula))?;
-            out.push((sym.to_owned(), n));
-        }
-        out.sort_by(|a, b| a.0.cmp(&b.0));
-        Ok(out)
+        crate::calc_ui::parse_formula(&self.db, &self.formula)
     }
 
     fn correct(&mut self, groups: &[XasGroup], fallback: &ReduceParams) {
@@ -549,30 +538,7 @@ impl SelfAbsWindow {
         fallback: &ReduceParams,
         a: &crate::mcp::SelfAbsArgs,
     ) -> Result<(String, Vec<GroupChange>), String> {
-        let algorithm = match &a.algorithm {
-            Some(name) => Algorithm::ALL
-                .into_iter()
-                .find(|x| x.name() == name.to_ascii_lowercase())
-                .ok_or_else(|| {
-                    format!("unknown algorithm {name:?}; fluo, booth, troger or atoms")
-                })?,
-            None => self.algorithm,
-        };
-        let target = match &a.group {
-            Some(l) => {
-                let what = if algorithm == Algorithm::Fluo {
-                    "normalized μ(E)"
-                } else {
-                    "χ(k)"
-                };
-                Some(pick(groups, l, algorithm.usable(), what)?)
-            }
-            None => self.target,
-        };
-        let edge = a.edge.as_ref().map(|e| e.to_ascii_uppercase());
-        if let Some(e) = edge.as_ref().filter(|e| !EDGES.contains(&e.as_str())) {
-            return Err(format!("unknown edge {e:?}; one of {EDGES:?}"));
-        }
+        let (algorithm, target, edge) = self.check_mcp(groups, a)?;
         self.open = true;
         self.dirty = true;
         self.algorithm = algorithm;
@@ -634,5 +600,50 @@ impl SelfAbsWindow {
             msg.push_str(&format!("; {n}"));
         }
         Ok((msg, out))
+    }
+
+    /// Every argument of a `self_absorption` call checked, the window left as
+    /// it is: the algorithm, the group and the edge to set.
+    fn check_mcp(
+        &self,
+        groups: &[XasGroup],
+        a: &crate::mcp::SelfAbsArgs,
+    ) -> Result<(Algorithm, Option<usize>, Option<String>), String> {
+        let algorithm = match &a.algorithm {
+            Some(name) => Algorithm::ALL
+                .into_iter()
+                .find(|x| x.name() == name.to_ascii_lowercase())
+                .ok_or_else(|| {
+                    format!("unknown algorithm {name:?}; fluo, booth, troger or atoms")
+                })?,
+            None => self.algorithm,
+        };
+        let target = match &a.group {
+            Some(l) => {
+                let what = if algorithm == Algorithm::Fluo {
+                    "normalized μ(E)"
+                } else {
+                    "χ(k)"
+                };
+                Some(pick(groups, l, algorithm.usable(), what)?)
+            }
+            None => self.target,
+        };
+        let edge = a.edge.as_ref().map(|e| e.to_ascii_uppercase());
+        if let Some(e) = edge.as_ref().filter(|e| !EDGES.contains(&e.as_str())) {
+            return Err(format!("unknown edge {e:?}; one of {EDGES:?}"));
+        }
+        if target.is_none() {
+            return Err("pick a group".to_owned());
+        }
+        if let Some(f) = &a.formula {
+            crate::calc_ui::parse_formula(&self.db, f)?;
+        }
+        if let Some(v) = &a.absorber {
+            self.db
+                .symbol(v.trim())
+                .map_err(|_| format!("no element {v:?}"))?;
+        }
+        Ok((algorithm, target, edge))
     }
 }

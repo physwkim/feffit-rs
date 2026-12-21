@@ -1181,6 +1181,166 @@ fn a_refused_mcp_call_changes_nothing() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A call refused for one of its arguments, or for what its action needs,
+/// changes nothing: the window stays closed and what the call named is left
+/// as it was.
+#[test]
+fn a_refused_call_leaves_every_window_as_it_was() {
+    fn args<T: serde::de::DeserializeOwned>(v: serde_json::Value) -> T {
+        serde_json::from_value(v).unwrap()
+    }
+    let dir = folder(
+        "refusedall",
+        &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))],
+    );
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("low.dat")]);
+    let ctx = h.ctx.clone();
+    let fallback = h.state().reduction.reduce_params();
+    let app = h.state_mut();
+    let groups = app.session.groups.clone();
+    let none: &[usize] = &[];
+
+    let r = app.selfabs.apply_mcp(
+        &groups,
+        &fallback,
+        &args(serde_json::json!({"group": "cu", "formula": "Xx"})),
+    );
+    assert!(r.is_err() && !app.selfabs.open, "selfabs {r:?}");
+    let r = app.rebin.apply_mcp(
+        &groups,
+        &fallback,
+        &args(serde_json::json!({"group": "low", "pre": 0.0})),
+    );
+    assert!(r.is_err() && !app.rebin.open, "rebin {r:?}");
+    let r = app
+        .lcf
+        .apply_mcp(&groups, none, &args(serde_json::json!({"series": true})));
+    assert!(r.is_err() && !app.lcf.open, "lcf {r:?}");
+    let r = app
+        .pca
+        .apply_mcp(&groups, &args(serde_json::json!({"action": "fit"})));
+    assert!(r.is_err() && !app.pca.open, "pca {r:?}");
+    let r = app
+        .xanes
+        .apply_mcp(&groups, &args(serde_json::json!({"cursor": "peak"})));
+    assert!(r.is_err() && !app.xanes.open, "xanes {r:?}");
+    let r = app.mback.apply_mcp(&groups, &args(serde_json::json!({})));
+    assert!(r.is_err() && !app.mback.open, "mback {r:?}");
+    let r = app.group_values.apply_mcp(
+        &groups,
+        none,
+        &args(serde_json::json!({"groups": "checked"})),
+    );
+    assert!(r.is_err() && !app.group_values.open, "group_values {r:?}");
+    let r = app.peak_fit.apply_mcp(
+        &groups,
+        &args(serde_json::json!({"group": "cu", "lineshapes": [{"shape": "bogus"}]})),
+    );
+    assert!(r.is_err() && !app.peak_fit.open, "peak_fit {r:?}");
+    let r = app
+        .time_resolved
+        .apply_mcp(&args(serde_json::json!({"save": dir.join("t.txt")})));
+    assert!(r.is_err() && !app.time_resolved.open, "time_resolved {r:?}");
+    let r = app.periodic.apply_mcp(Some("Xx"));
+    assert!(r.is_err() && !app.periodic.open, "periodic_table {r:?}");
+    let r = app
+        .powder
+        .apply_mcp(&args(serde_json::json!({"formula": "Xx"})));
+    assert!(r.is_err() && !app.powder.open, "powder {r:?}");
+    let r = app
+        .atoms_tab
+        .apply_mcp(&args(serde_json::json!({"sites": []})), &mut app.feff_inp);
+    assert!(r.is_err(), "build_feff_inp {r:?}");
+    let r = app
+        .atoms_tab
+        .apply_mcp(&args(serde_json::json!({})), &mut app.feff_inp);
+    assert!(r.is_ok(), "build_feff_inp {r:?}");
+    let r = app.apply_mcp_plot_data(
+        &ctx,
+        args(serde_json::json!({"kweight": 3, "graph_item": "k.fit", "action": "add_groups"})),
+    );
+    assert!(r.is_err() && !app.plot_data.open, "plot_data {r:?}");
+    let r = app.apply_mcp_plot_data(&ctx, args(serde_json::json!({})));
+    assert!(
+        r.as_ref().is_ok_and(|t| t.contains("kweight 2")),
+        "plot_data {r:?}"
+    );
+
+    std::fs::write(dir.join("std.chi"), "0.0 0.0\n1.0 0.1\n2.0 0.2\n3.0 0.1\n").unwrap();
+    app.apply_mcp_theory(&args(serde_json::json!({"path": dir.join("std.chi")})))
+        .unwrap();
+    let r = app.apply_mcp_theory(&args(
+        serde_json::json!({"clear": true, "path": dir.join("none.chi")}),
+    ));
+    assert!(r.is_err() && app.reduction.theory.is_some(), "theory {r:?}");
+
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    app.handle_mcp_request(
+        crate::mcp::McpRequest::Watcher {
+            args: Box::new(args(serde_json::json!({"action": "stop"}))),
+            reply: tx,
+        },
+        &ctx,
+    );
+    assert!(rx.try_recv().unwrap().is_err() && !app.watcher.open);
+
+    app.session.selected.clear();
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    app.apply_mcp_feffit_batch(
+        args(serde_json::json!({"action": "run_all", "show_all_fits": true})),
+        tx,
+    );
+    assert!(rx.try_recv().unwrap().is_err() && !app.feffit_batch_open);
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    app.apply_mcp_open_data(
+        args(serde_json::json!({"stage": [dir.join("cu.dat")], "mode": "xafs"})),
+        tx,
+    );
+    assert!(rx.try_recv().unwrap().is_err());
+    assert!(!app.open_data.open && !app.open_data.has_staged());
+
+    app.session.current = Some(1);
+    let r = app.apply_mcp_data(&args(
+        serde_json::json!({"current": 0, "move_current": "up"}),
+    ));
+    assert!(r.is_err() && app.session.current == Some(1), "data {r:?}");
+
+    // A map shown keeps its reference when a new one is refused.
+    let report = app
+        .insitu
+        .apply_mcp(&groups, &args(serde_json::json!({"reference": 1})));
+    let report = report.unwrap();
+    let r = app.insitu.apply_mcp(
+        &groups,
+        &args(serde_json::json!({"channel": "rdf", "reference": 50})),
+    );
+    assert!(r.is_err(), "insitu {r:?}");
+    assert_eq!(
+        app.insitu.apply_mcp(&groups, &args(serde_json::json!({}))),
+        Ok(report)
+    );
+
+    app.session.selected.clear();
+    app.session.current = None;
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    app.handle_mcp_request(
+        crate::mcp::McpRequest::RunFit {
+            mode: "fit".into(),
+            reply: tx,
+        },
+        &ctx,
+    );
+    assert!(rx.try_recv().unwrap().is_err());
+    app.tab = Tab::Feffit;
+    h.run();
+    assert_eq!(
+        h.get_by_label("Fit").accesskit_node().value().as_deref(),
+        Some("Only FT")
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A tool's result goes when a group it was computed from changes, by a tool
 /// or by AUTOBK, and stays when another group changes.
 #[test]
@@ -2862,6 +3022,8 @@ fn the_first_scan_watched_is_the_default_standard() {
         app.watcher
             .apply_mcp(&app.session.groups, app.import.as_ref(), &a)
             .unwrap();
+        // A call opens the window; the watch runs with it closed.
+        app.watcher.open = false;
         settle(h);
     };
     call(&mut h, "start");

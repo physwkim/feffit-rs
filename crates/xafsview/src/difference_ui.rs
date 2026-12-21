@@ -480,35 +480,7 @@ impl DifferenceWindow {
         fallback: &ReduceParams,
         a: &crate::mcp::DifferenceArgs,
     ) -> Result<(String, Vec<GroupChange>), String> {
-        let mode = match a.mode.as_deref().unwrap_or("difference") {
-            "difference" => Mode::Difference,
-            "log_ratio" => Mode::LogRatio,
-            other => return Err(format!("unknown mode {other:?}; difference or log_ratio")),
-        };
-        let (usable, what) = match mode {
-            Mode::Difference => (has_mu as fn(&XasGroup) -> bool, "μ(E)"),
-            Mode::LogRatio => (has_chi as fn(&XasGroup) -> bool, "χ(k)"),
-        };
-        let picked = |given: &Option<String>, now: Option<usize>| match given {
-            Some(l) => pick(groups, l, usable, what).map(Some),
-            None => Ok(now.filter(|&i| groups.get(i).is_some())),
-        };
-        let standard = picked(&a.standard, self.standard)?;
-        let data = picked(&a.data, self.data)?;
-        if standard.is_none() || data.is_none() {
-            return Err("pick a standard and data".to_owned());
-        }
-        let form = match &a.form {
-            Some(f) if mode == Mode::Difference => FORMS
-                .iter()
-                .find(|(n, _)| n == f)
-                .map(|(_, f)| *f)
-                .ok_or_else(|| {
-                    let names: Vec<&str> = FORMS.iter().map(|(n, _)| *n).collect();
-                    format!("unknown form {f:?}; one of {names:?}")
-                })?,
-            _ => self.form,
-        };
+        let (mode, standard, data, form) = self.check_mcp(groups, a)?;
         self.open = true;
         self.mode = mode;
         self.standard = standard;
@@ -580,6 +552,45 @@ impl DifferenceWindow {
                 Ok((table.join(", "), Vec::new()))
             }
         }
+    }
+
+    /// Every argument of a `difference` call checked, the window left as it
+    /// is: the mode, the standard and data picked, and the form.
+    fn check_mcp(
+        &self,
+        groups: &[XasGroup],
+        a: &crate::mcp::DifferenceArgs,
+    ) -> Result<(Mode, Option<usize>, Option<usize>, DiffForm), String> {
+        let mode = match a.mode.as_deref().unwrap_or("difference") {
+            "difference" => Mode::Difference,
+            "log_ratio" => Mode::LogRatio,
+            other => return Err(format!("unknown mode {other:?}; difference or log_ratio")),
+        };
+        let (usable, what) = match mode {
+            Mode::Difference => (has_mu as fn(&XasGroup) -> bool, "μ(E)"),
+            Mode::LogRatio => (has_chi as fn(&XasGroup) -> bool, "χ(k)"),
+        };
+        let picked = |given: &Option<String>, now: Option<usize>| match given {
+            Some(l) => pick(groups, l, usable, what).map(Some),
+            None => Ok(now.filter(|&i| groups.get(i).is_some())),
+        };
+        let standard = picked(&a.standard, self.standard)?;
+        let data = picked(&a.data, self.data)?;
+        if standard.is_none() || data.is_none() {
+            return Err("pick a standard and data".to_owned());
+        }
+        let form = match &a.form {
+            Some(f) if mode == Mode::Difference => FORMS
+                .iter()
+                .find(|(n, _)| n == f)
+                .map(|(_, f)| *f)
+                .ok_or_else(|| {
+                    let names: Vec<&str> = FORMS.iter().map(|(n, _)| *n).collect();
+                    format!("unknown form {f:?}; one of {names:?}")
+                })?,
+            _ => self.form,
+        };
+        Ok((mode, standard, data, form))
     }
 }
 

@@ -193,6 +193,27 @@ impl DataTypeWindow {
         fallback: &ReduceParams,
         a: &crate::mcp::DataTypeArgs,
     ) -> Result<(String, Vec<GroupChange>), String> {
+        let (to, scope, picked) = self.check_mcp(groups, current, checked, a)?;
+        self.open = true;
+        self.to = to;
+        self.scope = scope;
+        let r = change(groups, &picked, self.to, fallback);
+        self.note = Some(match &r {
+            Ok((_, m)) | Err(m) => m.clone(),
+        });
+        let (changes, msg) = r?;
+        Ok((msg, changes))
+    }
+
+    /// Every argument of a `data_type` call checked, the window left as it
+    /// is: the data type, the scope and the groups.
+    fn check_mcp(
+        &self,
+        groups: &[XasGroup],
+        current: Option<usize>,
+        checked: &[usize],
+        a: &crate::mcp::DataTypeArgs,
+    ) -> Result<(Kind, Scope, Vec<usize>), String> {
         let to = Kind::ALL
             .into_iter()
             .find(|k| k.name() == a.to)
@@ -213,14 +234,6 @@ impl DataTypeWindow {
         if picked.is_empty() {
             return Err("no group with μ(E) to change".to_owned());
         }
-        self.open = true;
-        self.to = to;
-        self.scope = scope;
-        let r = change(groups, &picked, self.to, fallback);
-        self.note = Some(match &r {
-            Ok((_, m)) | Err(m) => m.clone(),
-        });
-        let (changes, msg) = r?;
-        Ok((msg, changes))
+        Ok((to, scope, picked))
     }
 }

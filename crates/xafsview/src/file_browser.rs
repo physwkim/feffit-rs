@@ -24,6 +24,7 @@ use crate::widgets::{file_name_of, select_list};
 /// folders into one selection; only the *Available* listing follows the folder.
 /// Each staged file carries the host's tag `T` for it, given when it was staged
 /// (Plot Data's graph item, which the selector may have left since).
+#[derive(Clone)]
 pub struct FileBrowser<T = ()> {
     /// The folder being browsed.
     dir: Option<PathBuf>,

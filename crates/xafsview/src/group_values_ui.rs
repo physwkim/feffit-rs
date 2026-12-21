@@ -373,6 +373,28 @@ impl GroupValuesWindow {
         checked: &[usize],
         a: &crate::mcp::GroupValuesArgs,
     ) -> Result<String, String> {
+        let (which, plot_what) = self.check_mcp(groups, checked, a)?;
+        self.open = true;
+        self.which = which;
+        self.plot_what = plot_what;
+        self.refresh(groups, checked);
+        let mut text = self.text();
+        if let Some(path) = &a.save {
+            let saved = self.save_to(path);
+            self.saved = Some(saved.clone());
+            text.push_str(&saved?);
+        }
+        Ok(text)
+    }
+
+    /// Every argument of a `group_values` call checked, the window left as
+    /// it is: which groups and the quantity plotted.
+    fn check_mcp(
+        &self,
+        groups: &[XasGroup],
+        checked: &[usize],
+        a: &crate::mcp::GroupValuesArgs,
+    ) -> Result<(Which, Quantity), String> {
         let which = match a.groups.as_deref() {
             None => self.which,
             Some("checked") => Which::Checked,
@@ -388,23 +410,18 @@ impl GroupValuesWindow {
                 })?,
             None => self.plot_what,
         };
-        self.open = true;
-        self.which = which;
-        self.plot_what = plot_what;
-        self.refresh(groups, checked);
-        if self.rows.is_empty() {
-            return Err(match self.which {
+        // The rows refresh lists.
+        let none = match which {
+            Which::Checked => !checked.iter().any(|&i| i < groups.len()),
+            Which::All => groups.is_empty(),
+        };
+        if none {
+            return Err(match which {
                 Which::Checked => "no group is checked".to_owned(),
                 Which::All => "no group is loaded".to_owned(),
             });
         }
-        let mut text = self.text();
-        if let Some(path) = &a.save {
-            let saved = self.save_to(path);
-            self.saved = Some(saved.clone());
-            text.push_str(&saved?);
-        }
-        Ok(text)
+        Ok((which, plot_what))
     }
 }
 

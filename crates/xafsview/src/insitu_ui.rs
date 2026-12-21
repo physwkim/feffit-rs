@@ -516,88 +516,21 @@ impl InsituWindow {
         groups: &[XasGroup],
         args: &crate::mcp::InsituMapArgs,
     ) -> Result<String, String> {
-        let channel = match args
-            .channel
-            .as_deref()
-            .map(str::to_ascii_lowercase)
-            .as_deref()
-        {
-            None => None,
-            Some("rdf") => Some(SeriesKind::Rdf),
-            Some("xanes") => Some(SeriesKind::Xanes),
-            Some(other) => return Err(format!("unknown channel '{other}' (rdf or xanes)")),
-        };
-        if let Some(v) = args
-            .e_steps
-            .filter(|v| !(E_STEPS_MIN..=E_STEPS_MAX).contains(v))
-        {
-            return Err(format!("e_steps {v} outside {E_STEPS_MIN}..={E_STEPS_MAX}"));
-        }
-        if args.x.is_some_and(|x| !x.is_finite()) {
-            return Err("`x` must be finite".to_owned());
-        }
-        if let Some(file) = &args.file {
-            let text =
-                std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
-            let map = parse_series_dat(&text)?;
-            let n = map.labels.len();
-            self.set_map(map, format!("Opened {}: {n} scan(s).", file.display()));
-        } else if channel.is_some() || self.map.is_none() {
-            // A call that names no map (no `channel` / `file`) acts on the shown
-            // one — rebuilding would drop its reference and selection.
-            self.channel = channel.unwrap_or(SeriesKind::Rdf);
-            if self.channel == SeriesKind::Xanes {
-                if let Some(v) = args.flat {
-                    self.xanes_flat = v;
-                }
-                if let Some(v) = args.e_start {
-                    self.e_start = v;
-                }
-                if let Some(v) = args.e_stop {
-                    self.e_stop = v;
-                }
-                if let Some(v) = args.e_steps {
-                    self.e_steps = v;
-                }
-                if self.e_steps == 0 || self.e_stop <= self.e_start {
-                    self.seed_grid(groups);
-                }
+        let call = self.check_mcp(groups, args)?;
+        if let Some(b) = call.built {
+            if let Some((channel, grid)) = b.settings {
+                self.channel = channel;
+                (self.xanes_flat, self.e_start, self.e_stop, self.e_steps) = grid;
             }
-            self.build_from_groups(groups)?;
+            self.set_map(b.map, b.status);
         }
-        if let Some(r) = args.reference {
-            let n = self.map.as_ref().map_or(0, |m| m.labels.len());
-            if r == 0 || r > n {
-                return Err(format!("reference {r} out of range (1..={n})"));
-            }
-            self.reference = Some(r - 1);
+        if let Some(r) = call.reference {
+            self.reference = Some(r);
             self.texture = None;
             self.plot_dirty = true;
         }
-        if args.scan.is_some() || args.x.is_some() {
-            let map = self.map.as_ref().expect("map was just set");
-            let (n, m) = (map.labels.len(), map.x.len());
-            if n == 0 || m == 0 {
-                return Err("the map is empty".to_owned());
-            }
-            let (ci, cj) = self.sel.unwrap_or((0, 0));
-            let i = match args.scan {
-                Some(s) if s == 0 || s > n => {
-                    return Err(format!("scan {s} out of range (1..={n})"));
-                }
-                Some(s) => s - 1,
-                None => ci.min(n - 1),
-            };
-            let j = match args.x {
-                Some(x) => map
-                    .x
-                    .iter()
-                    .enumerate()
-                    .min_by(|a, b| (a.1 - x).abs().total_cmp(&(b.1 - x).abs()))
-                    .map_or(0, |(j, _)| j),
-                None => cj.min(m - 1),
-            };
-            self.select_cell((i, j));
+        if let Some(c) = call.cell {
+            self.select_cell(c);
         }
         let map = self.map.as_ref().expect("map was just set");
         let mut report = format!(
@@ -650,59 +583,129 @@ impl InsituWindow {
         Ok(report)
     }
 
+    /// Every argument of an `insitu_map` call checked, the window left as it
+    /// is: the map it builds, and the reference and cell it picks on the map
+    /// then shown.
+    fn check_mcp(
+        &self,
+        groups: &[XasGroup],
+        args: &crate::mcp::InsituMapArgs,
+    ) -> Result<InsituCall, String> {
+        let channel = match args
+            .channel
+            .as_deref()
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            None => None,
+            Some("rdf") => Some(SeriesKind::Rdf),
+            Some("xanes") => Some(SeriesKind::Xanes),
+            Some(other) => return Err(format!("unknown channel '{other}' (rdf or xanes)")),
+        };
+        if let Some(v) = args
+            .e_steps
+            .filter(|v| !(E_STEPS_MIN..=E_STEPS_MAX).contains(v))
+        {
+            return Err(format!("e_steps {v} outside {E_STEPS_MIN}..={E_STEPS_MAX}"));
+        }
+        if args.x.is_some_and(|x| !x.is_finite()) {
+            return Err("`x` must be finite".to_owned());
+        }
+        let built = if let Some(file) = &args.file {
+            let text =
+                std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+            let map = parse_series_dat(&text)?;
+            let n = map.labels.len();
+            Some(Built {
+                map,
+                status: format!("Opened {}: {n} scan(s).", file.display()),
+                settings: None,
+            })
+        } else if channel.is_some() || self.map.is_none() {
+            // A call that names no map (no `channel` / `file`) acts on the shown
+            // one — rebuilding would drop its reference and selection.
+            let channel = channel.unwrap_or(SeriesKind::Rdf);
+            let mut grid = (self.xanes_flat, self.e_start, self.e_stop, self.e_steps);
+            if channel == SeriesKind::Xanes {
+                let (flat, start, stop, steps) = &mut grid;
+                *flat = args.flat.unwrap_or(*flat);
+                *start = args.e_start.unwrap_or(*start);
+                *stop = args.e_stop.unwrap_or(*stop);
+                *steps = args.e_steps.unwrap_or(*steps);
+                if *steps == 0 || *stop <= *start {
+                    (*start, *stop, *steps) =
+                        seeded_grid(groups).unwrap_or((*start, *stop, *steps));
+                }
+            }
+            let (map, status) = build_map(groups, channel, grid)?;
+            Some(Built {
+                map,
+                status,
+                settings: Some((channel, grid)),
+            })
+        } else {
+            None
+        };
+        let Some(map) = built.as_ref().map(|b| &b.map).or(self.map.as_ref()) else {
+            return Err("no map".to_owned());
+        };
+        let (n, m) = (map.labels.len(), map.x.len());
+        let reference = match args.reference {
+            Some(r) if r == 0 || r > n => {
+                return Err(format!("reference {r} out of range (1..={n})"));
+            }
+            r => r.map(|r| r - 1),
+        };
+        let cell = if args.scan.is_some() || args.x.is_some() {
+            if n == 0 || m == 0 {
+                return Err("the map is empty".to_owned());
+            }
+            // A new map has no selection yet.
+            let (ci, cj) = match built {
+                Some(_) => (0, 0),
+                None => self.sel.unwrap_or((0, 0)),
+            };
+            let i = match args.scan {
+                Some(s) if s == 0 || s > n => {
+                    return Err(format!("scan {s} out of range (1..={n})"));
+                }
+                Some(s) => s - 1,
+                None => ci.min(n - 1),
+            };
+            let j = match args.x {
+                Some(x) => map
+                    .x
+                    .iter()
+                    .enumerate()
+                    .min_by(|a, b| (a.1 - x).abs().total_cmp(&(b.1 - x).abs()))
+                    .map_or(0, |(j, _)| j),
+                None => cj.min(m - 1),
+            };
+            Some((i, j))
+        } else {
+            None
+        };
+        Ok(InsituCall {
+            built,
+            reference,
+            cell,
+        })
+    }
+
     /// Seed the XANES grid from the loaded groups: the intersection of their
     /// energy ranges, sampled at the largest group's point count.
     fn seed_grid(&mut self, groups: &[XasGroup]) {
-        let mut start = f64::NEG_INFINITY;
-        let mut stop = f64::INFINITY;
-        let mut steps = 0usize;
-        for g in groups {
-            if g.energy.len() < 2 {
-                continue;
-            }
-            start = start.max(g.energy[0]);
-            stop = stop.min(*g.energy.last().expect("non-empty"));
-            steps = steps.max(g.energy.len());
+        if let Some((start, stop, steps)) = seeded_grid(groups) {
+            (self.e_start, self.e_stop, self.e_steps) = (start, stop, steps);
         }
-        if steps == 0 {
-            return;
-        }
-        if stop <= start {
-            // Disjoint ranges: fall back to the union so the fields stay usable.
-            start = f64::INFINITY;
-            stop = f64::NEG_INFINITY;
-            for g in groups {
-                if g.energy.len() < 2 {
-                    continue;
-                }
-                start = start.min(g.energy[0]);
-                stop = stop.max(*g.energy.last().expect("non-empty"));
-            }
-        }
-        self.e_start = start;
-        self.e_stop = stop;
-        self.e_steps = steps.clamp(50, 2000);
     }
 
     /// Build the map from the loaded groups with the current channel settings.
     /// A failure keeps the map shown and says why in the status line.
     pub(crate) fn build_from_groups(&mut self, groups: &[XasGroup]) -> Result<(), String> {
-        let built = match self.channel {
-            SeriesKind::Xanes => map_from_groups_xanes(
-                groups,
-                self.e_start,
-                self.e_stop,
-                self.e_steps,
-                self.xanes_flat,
-            ),
-            SeriesKind::Rdf => map_from_groups_rdf(groups),
-        };
-        match built {
-            Ok((map, skipped)) => {
-                let mut status = format!("Built from {} group(s).", map.labels.len());
-                if !skipped.is_empty() {
-                    let _ = write!(status, " Skipped (no data): {}.", skipped.join(", "));
-                }
+        let grid = (self.xanes_flat, self.e_start, self.e_stop, self.e_steps);
+        match build_map(groups, self.channel, grid) {
+            Ok((map, status)) => {
                 self.set_map(map, status);
                 Ok(())
             }
@@ -1231,6 +1234,72 @@ fn profile_axis_labels(
         "value"
     };
     (x, y)
+}
+
+/// The XANES grid seeded from `groups`: the intersection of their energy
+/// ranges, sampled at the largest group's point count; `None` with no group
+/// of two points.
+fn seeded_grid(groups: &[XasGroup]) -> Option<(f64, f64, usize)> {
+    let mut start = f64::NEG_INFINITY;
+    let mut stop = f64::INFINITY;
+    let mut steps = 0usize;
+    for g in groups {
+        if g.energy.len() < 2 {
+            continue;
+        }
+        start = start.max(g.energy[0]);
+        stop = stop.min(*g.energy.last().expect("non-empty"));
+        steps = steps.max(g.energy.len());
+    }
+    if steps == 0 {
+        return None;
+    }
+    if stop <= start {
+        // Disjoint ranges: fall back to the union so the fields stay usable.
+        start = f64::INFINITY;
+        stop = f64::NEG_INFINITY;
+        for g in groups {
+            if g.energy.len() < 2 {
+                continue;
+            }
+            start = start.min(g.energy[0]);
+            stop = stop.max(*g.energy.last().expect("non-empty"));
+        }
+    }
+    Some((start, stop, steps.clamp(50, 2000)))
+}
+
+/// The map built from `groups` on `channel`, the XANES grid
+/// (flat, start, stop, steps), and the status line saying so.
+fn build_map(
+    groups: &[XasGroup],
+    channel: SeriesKind,
+    (flat, start, stop, steps): (bool, f64, f64, usize),
+) -> Result<(SeriesMap, String), String> {
+    let (map, skipped) = match channel {
+        SeriesKind::Xanes => map_from_groups_xanes(groups, start, stop, steps, flat),
+        SeriesKind::Rdf => map_from_groups_rdf(groups),
+    }?;
+    let mut status = format!("Built from {} group(s).", map.labels.len());
+    if !skipped.is_empty() {
+        let _ = write!(status, " Skipped (no data): {}.", skipped.join(", "));
+    }
+    Ok((map, status))
+}
+
+/// An `insitu_map` call checked by [`InsituWindow::check_mcp`].
+struct InsituCall {
+    built: Option<Built>,
+    reference: Option<usize>,
+    cell: Option<(usize, usize)>,
+}
+
+/// A map a call builds, and the channel and XANES grid it was built on when
+/// built from the groups.
+struct Built {
+    map: SeriesMap,
+    status: String,
+    settings: Option<(SeriesKind, (bool, f64, f64, usize))>,
 }
 
 #[cfg(test)]

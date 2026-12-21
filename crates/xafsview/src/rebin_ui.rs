@@ -315,35 +315,10 @@ impl RebinWindow {
         fallback: &ReduceParams,
         a: &crate::mcp::RebinArgs,
     ) -> Result<(String, Vec<GroupChange>), String> {
-        let which: Vec<usize> = match (&a.group, &a.groups) {
-            (Some(_), Some(_)) => return Err("give group or groups, not both".to_owned()),
-            (Some(l), None) => vec![pick(groups, l, has_mu, "μ(E)")?],
-            (None, Some(_)) if !a.make_group.unwrap_or(false) => {
-                return Err("groups are each made a rebinned group: give make_group".to_owned());
-            }
-            (None, Some(ls)) => pick_each(groups, ls, has_mu, "μ(E)")?,
-            (None, None) => self
-                .target
-                .or_else(|| groups.iter().position(has_mu))
-                .into_iter()
-                .collect(),
-        };
-        let Some(&first) = which.first() else {
-            return Err("pick a group with μ(E)".to_owned());
-        };
+        let (which, grid) = self.check_mcp(groups, a)?;
+        let first = which[0];
         self.open = true;
-        let g = &mut self.grid;
-        for (v, given) in [
-            (&mut g.emin, a.emin),
-            (&mut g.emax, a.emax),
-            (&mut g.pre, a.pre),
-            (&mut g.xanes, a.xanes),
-            (&mut g.exafs, a.exafs),
-        ] {
-            if let Some(x) = given {
-                *v = x;
-            }
-        }
+        self.grid = grid;
         self.target = Some(first);
         self.note = None;
         self.rebin_target(groups);
@@ -371,5 +346,44 @@ impl RebinWindow {
             return Err(msg);
         }
         Ok((msg, out))
+    }
+
+    /// Every argument of a `rebin` call checked, the window left as it is:
+    /// the groups to rebin, the first shown, and the grid.
+    fn check_mcp(
+        &self,
+        groups: &[XasGroup],
+        a: &crate::mcp::RebinArgs,
+    ) -> Result<(Vec<usize>, RebinGrid), String> {
+        let which: Vec<usize> = match (&a.group, &a.groups) {
+            (Some(_), Some(_)) => return Err("give group or groups, not both".to_owned()),
+            (Some(l), None) => vec![pick(groups, l, has_mu, "μ(E)")?],
+            (None, Some(_)) if !a.make_group.unwrap_or(false) => {
+                return Err("groups are each made a rebinned group: give make_group".to_owned());
+            }
+            (None, Some(ls)) => pick_each(groups, ls, has_mu, "μ(E)")?,
+            (None, None) => self
+                .target
+                .or_else(|| groups.iter().position(has_mu))
+                .into_iter()
+                .collect(),
+        };
+        if which.is_empty() {
+            return Err("pick a group with μ(E)".to_owned());
+        }
+        let mut grid = self.grid;
+        for (v, given) in [
+            (&mut grid.emin, a.emin),
+            (&mut grid.emax, a.emax),
+            (&mut grid.pre, a.pre),
+            (&mut grid.xanes, a.xanes),
+            (&mut grid.exafs, a.exafs),
+        ] {
+            if let Some(x) = given {
+                *v = x;
+            }
+        }
+        grid.check().map_err(|e| e.to_string())?;
+        Ok((which, grid))
     }
 }

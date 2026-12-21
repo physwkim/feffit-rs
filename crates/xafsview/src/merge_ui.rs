@@ -309,6 +309,25 @@ impl MergeWindow {
         fallback: &ReduceParams,
         a: &crate::mcp::MergeArgs,
     ) -> Result<(String, Vec<GroupChange>), String> {
+        let (space, weight, picked, standard) = self.check_mcp(groups, a)?;
+        self.open = true;
+        self.dirty = true;
+        self.space = space;
+        self.weight = weight;
+        self.picked = picked;
+        self.standard = standard;
+        let g = self.run(groups, fallback)?;
+        let msg = self.made.as_ref().map(Made::summary).unwrap_or_default();
+        Ok((msg, vec![GroupChange::Add(g)]))
+    }
+
+    /// Every argument of a `merge` call checked, the window left as it is:
+    /// the space, the weight, the groups merged and the standard.
+    fn check_mcp(
+        &self,
+        groups: &[XasGroup],
+        a: &crate::mcp::MergeArgs,
+    ) -> Result<(MergeSpace, MergeWeight, Vec<bool>, Option<usize>), String> {
         let space = match a.space.as_deref().map(str::to_ascii_lowercase).as_deref() {
             None => self.space,
             Some("mu") => MergeSpace::Mu,
@@ -347,15 +366,7 @@ impl MergeWindow {
             }
             None => self.standard,
         };
-        self.open = true;
-        self.dirty = true;
-        self.space = space;
-        self.weight = weight;
-        self.picked = picked;
-        self.standard = standard;
-        let g = self.run(groups, fallback)?;
-        let msg = self.made.as_ref().map(Made::summary).unwrap_or_default();
-        Ok((msg, vec![GroupChange::Add(g)]))
+        Ok((space, weight, picked, standard))
     }
 }
 

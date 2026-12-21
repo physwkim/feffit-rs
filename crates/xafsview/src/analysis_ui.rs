@@ -378,15 +378,22 @@ impl LcfWindow {
         self.result = None;
         self.error = None;
         self.dirty = true;
-        if let Some((e, _)) = self
-            .target
-            .and_then(|i| groups.get(i))
-            .and_then(|g| array_xy(g, self.use_flat))
+        (self.emin, self.emax) = self.seeded_range(groups, self.target);
+    }
+
+    /// The E range [`reseed`](Self::reseed) leaves for `target`: the
+    /// target's energies when it is a new target with an array, else the
+    /// range as it is.
+    fn seeded_range(&self, groups: &[XasGroup], target: Option<usize>) -> (f64, f64) {
+        if self.seeded_for != target
+            && let Some((e, _)) = target
+                .and_then(|i| groups.get(i))
+                .and_then(|g| array_xy(g, self.use_flat))
             && e.len() >= 2
         {
-            self.emin = e[0];
-            self.emax = e[e.len() - 1];
+            return (e[0], e[e.len() - 1]);
         }
+        (self.emin, self.emax)
     }
 
     /// MCP `lcf`: the controls in their on-screen order (target → reseed →
@@ -398,21 +405,11 @@ impl LcfWindow {
         checked: &[usize],
         a: &crate::mcp::LcfArgs,
     ) -> Result<String, String> {
-        let target = match &a.target {
-            Some(label) => Some(normalized_index(groups, label)?),
-            None => self.target,
-        };
-        let use_flat = a.array.as_deref().map(parse_array).transpose()?;
-        let standards = a
-            .standards
-            .as_ref()
-            .map(|labels| {
-                labels
-                    .iter()
-                    .map(|l| normalized_index(groups, l))
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .transpose()?;
+        let LcfCall {
+            target,
+            use_flat,
+            standards,
+        } = self.check_mcp(groups, checked, a)?;
         self.open = true;
         self.components.resize(groups.len(), false);
         self.target = target;
@@ -442,12 +439,6 @@ impl LcfWindow {
             self.bounded = b;
         }
         if a.series == Some(true) {
-            if checked.is_empty() || self.standards(groups, None).len() < 2 {
-                return Err("Check groups to fit and pick ≥2 standards.".to_owned());
-            }
-            if self.emin >= self.emax {
-                return Err("Set the E range, emin below emax.".to_owned());
-            }
             self.run_series(groups, checked);
             let mut text = self.series_text();
             if let Some(path) = &a.save {
@@ -458,9 +449,6 @@ impl LcfWindow {
             return Ok(text);
         }
         if a.run.unwrap_or(true) {
-            if self.target.is_none() || self.selected_components(groups).len() < 2 {
-                return Err("Pick a target and ≥2 standards.".to_owned());
-            }
             self.run(groups);
             if let Some(e) = &self.error {
                 return Err(e.clone());
@@ -489,6 +477,52 @@ impl LcfWindow {
             out.push("no fit".to_owned());
         }
         Ok(out.join("\n"))
+    }
+
+    /// Every argument of an `lcf` call checked, and what its run needs, the
+    /// window left as it is: the target, the array and the standards.
+    fn check_mcp(
+        &self,
+        groups: &[XasGroup],
+        checked: &[usize],
+        a: &crate::mcp::LcfArgs,
+    ) -> Result<LcfCall, String> {
+        let target = match &a.target {
+            Some(label) => Some(normalized_index(groups, label)?),
+            None => self.target,
+        };
+        let use_flat = a.array.as_deref().map(parse_array).transpose()?;
+        let standards = a
+            .standards
+            .as_ref()
+            .map(|labels| {
+                labels
+                    .iter()
+                    .map(|l| normalized_index(groups, l))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?;
+        // The standards checked once the call is applied, but `except`.
+        let counted = |except: Option<usize>| match &standards {
+            Some(picked) => picked.iter().filter(|&&i| Some(i) != except).count(),
+            None => self.standards(groups, except).len(),
+        };
+        if a.series == Some(true) {
+            if checked.is_empty() || counted(None) < 2 {
+                return Err("Check groups to fit and pick ≥2 standards.".to_owned());
+            }
+            let (lo, hi) = self.seeded_range(groups, target);
+            if a.emin.unwrap_or(lo) >= a.emax.unwrap_or(hi) {
+                return Err("Set the E range, emin below emax.".to_owned());
+            }
+        } else if a.run.unwrap_or(true) && (target.is_none() || counted(target) < 2) {
+            return Err("Pick a target and ≥2 standards.".to_owned());
+        }
+        Ok(LcfCall {
+            target,
+            use_flat,
+            standards,
+        })
     }
 
     /// Component group indices that are checked and not the target.
@@ -976,14 +1010,10 @@ impl PcaWindow {
         }
     }
 
-    /// MCP `pca`: the controls in their on-screen order (training set →
-    /// reseed → array → E range → Train, or components / unknown → Fit
-    /// unknown), then the scree table or the reconstruction.
-    pub fn apply_mcp(
-        &mut self,
-        groups: &[XasGroup],
-        a: &crate::mcp::PcaArgs,
-    ) -> Result<String, String> {
+    /// Every argument of a `pca` call checked, and what its action needs,
+    /// the window left as it is: the training set, the array, the unknown
+    /// and the action.
+    fn check_mcp(&self, groups: &[XasGroup], a: &crate::mcp::PcaArgs) -> Result<PcaCall, String> {
         let training = a
             .training
             .as_ref()
@@ -1008,16 +1038,59 @@ impl PcaWindow {
                 return Err(format!("ncomps {n} outside 1..={maxc}"));
             }
         }
-        enum Action {
-            Train,
-            Fit,
-        }
         let action = match a.action.as_deref().map(str::to_ascii_lowercase).as_deref() {
             None => None,
-            Some("train") => Some(Action::Train),
-            Some("fit") => Some(Action::Fit),
+            Some("train") => Some(PcaAction::Train),
+            Some("fit") => Some(PcaAction::Fit),
             Some(other) => return Err(format!("unknown action {other:?}; train or fit")),
         };
+        let ntrain = match &training {
+            Some(picked) => {
+                let mut on = vec![false; groups.len()];
+                picked.iter().for_each(|&i| on[i] = true);
+                on.iter().filter(|b| **b).count()
+            }
+            None => self
+                .training
+                .iter()
+                .take(groups.len())
+                .filter(|b| **b)
+                .count(),
+        };
+        match action {
+            Some(PcaAction::Train) if ntrain < 2 => {
+                return Err("Select ≥2 training spectra.".to_owned());
+            }
+            Some(PcaAction::Fit) if self.trained.is_none() => {
+                return Err("Train first.".to_owned());
+            }
+            Some(PcaAction::Fit) if target.is_none() => {
+                return Err("Pick an unknown.".to_owned());
+            }
+            _ => {}
+        }
+        Ok(PcaCall {
+            training,
+            use_flat,
+            target,
+            action,
+        })
+    }
+
+    /// MCP `pca`: the controls in their on-screen order (training set →
+    /// reseed → array → E range → Train, or components / unknown → Fit
+    /// unknown), then the scree table or the reconstruction.
+    pub fn apply_mcp(
+        &mut self,
+        groups: &[XasGroup],
+        a: &crate::mcp::PcaArgs,
+    ) -> Result<String, String> {
+        let PcaCall {
+            training,
+            use_flat,
+            target,
+            action,
+        } = self.check_mcp(groups, a)?;
         self.open = true;
         self.training.resize(groups.len(), false);
         if let Some(picked) = training {
@@ -1045,21 +1118,8 @@ impl PcaWindow {
         let ntrain = self.training.iter().filter(|b| **b).count();
         match action {
             None => {}
-            Some(Action::Train) => {
-                if ntrain < 2 {
-                    return Err("Select ≥2 training spectra.".to_owned());
-                }
-                self.train(groups);
-            }
-            Some(Action::Fit) => {
-                if self.trained.is_none() {
-                    return Err("Train first.".to_owned());
-                }
-                if self.target.is_none() {
-                    return Err("Pick an unknown.".to_owned());
-                }
-                self.fit_unknown(groups);
-            }
+            Some(PcaAction::Train) => self.train(groups),
+            Some(PcaAction::Fit) => self.fit_unknown(groups),
         }
         if let Some(e) = &self.error {
             return Err(e.clone());
@@ -1255,6 +1315,28 @@ impl PcaWindow {
             }
         });
     }
+}
+
+/// An `lcf` call checked by [`LcfWindow::check_mcp`]; a field left `None`
+/// keeps the window's.
+struct LcfCall {
+    target: Option<usize>,
+    use_flat: Option<bool>,
+    standards: Option<Vec<usize>>,
+}
+
+/// A `pca` call checked by [`PcaWindow::check_mcp`]: the training set, the
+/// array, the unknown and the action; a field left `None` keeps the window's.
+struct PcaCall {
+    training: Option<Vec<usize>>,
+    use_flat: Option<bool>,
+    target: Option<usize>,
+    action: Option<PcaAction>,
+}
+
+enum PcaAction {
+    Train,
+    Fit,
 }
 
 #[cfg(test)]

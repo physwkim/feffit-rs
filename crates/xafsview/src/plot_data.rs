@@ -1048,10 +1048,89 @@ impl PlotDataWindow {
     pub fn apply_mcp(
         &mut self,
         ctx: &egui::Context,
-        a: &crate::mcp::PlotDataArgs,
+        call: PlotDataCall,
         groups: &[XasGroup],
     ) -> Result<String, String> {
         self.sync_theme(ctx);
+        let mut done = Vec::new();
+        if let Some((ft, gi)) = call.item {
+            self.file_type = ft;
+            self.graph_item = gi;
+            self.refresh_available();
+            done.push(format!("graph item {} ({})", gi.label(), ft.label()));
+        }
+        if let Some(kw) = call.kweight {
+            if self.kweight != kw {
+                self.kweight = kw;
+                if self.loaded.files().iter().any(|t| t.item.applies_kweight()) {
+                    self.reload_loaded();
+                }
+                self.dirty = true;
+            }
+            done.push(format!("kweight {kw}"));
+        }
+        if let Some(stack) = call.stack {
+            self.stack = stack;
+            self.dirty = true;
+            done.push(format!("stack {stack}"));
+        }
+        if let Some(v) = call.same_height {
+            self.same_height = v;
+            self.dirty = true;
+            done.push(format!("same_height {v}"));
+        }
+        if let Some(v) = call.swap_bg {
+            self.swap_bg = v;
+            self.dirty = true;
+            done.push(format!("swap_bg {v}"));
+        }
+        if let Some(v) = call.show_fit {
+            self.show_overlay = v;
+            self.dirty = true;
+            done.push(format!("show_fit {v}"));
+        }
+        match call.action {
+            None => {}
+            Some(PlotDataAction::AddGroups) => done.push(self.add_loaded_groups(groups)?),
+            Some(PlotDataAction::Clear) => {
+                self.clear_all();
+                done.push("cleared".to_owned());
+            }
+            Some(PlotDataAction::ClearFit) => {
+                self.clear_fit();
+                done.push("fit cleared".to_owned());
+            }
+        }
+        self.open = true;
+        let fit = match (&self.overlay, self.show_overlay) {
+            (None, _) => "none".to_owned(),
+            (Some(ov), false) => format!("{} (hidden)", ov.label),
+            (Some(ov), true) if overlay_shares_axis(ov, self.displayed_item()) => {
+                format!("{} (shown)", ov.label)
+            }
+            (Some(ov), true) => format!("{} (hidden: off-axis)", ov.label),
+        };
+        done.push(format!(
+            "displayed {} vs {}: {} file(s), {} group(s), fit {fit}, kweight {}, canvas {}",
+            self.displayed_item().label(),
+            self.displayed_item().x_label(),
+            self.loaded.files().len(),
+            self.loaded.groups().len(),
+            self.kweight,
+            if self.canvas_dark() { "dark" } else { "light" },
+        ));
+        Ok(done.join("; "))
+    }
+
+    /// Every argument of a `plot_data` call checked, and what its action
+    /// needs, the window left as it is. `fit_sent`: the call sends a Feffit
+    /// fit first.
+    pub fn check_mcp(
+        &self,
+        a: &crate::mcp::PlotDataArgs,
+        groups: &[XasGroup],
+        fit_sent: bool,
+    ) -> Result<PlotDataCall, String> {
         let item = match &a.graph_item {
             Some(label) => {
                 let found = FileType::ALL.into_iter().find_map(|ft| {
@@ -1080,93 +1159,41 @@ impl PlotDataWindow {
         if let Some(stack) = a.stack.filter(|s| !(0.0..=5.0).contains(s)) {
             return Err(format!("stack {stack} outside 0..=5"));
         }
-        if a.show_fit.is_some() && self.overlay.is_none() {
+        if a.show_fit.is_some() && self.overlay.is_none() && !fit_sent {
             return Err("No Feffit fit has been sent to Plot Data.".to_owned());
-        }
-        enum Action {
-            AddGroups,
-            Clear,
-            ClearFit,
         }
         let action = match a.action.as_deref().map(str::to_ascii_lowercase).as_deref() {
             None => None,
-            Some("add_groups") => Some(Action::AddGroups),
-            Some("clear") => Some(Action::Clear),
-            Some("clear_fit") => Some(Action::ClearFit),
+            Some("add_groups") => {
+                let graph_item = item.map_or(self.graph_item, |(_, gi)| gi);
+                if groups.is_empty() {
+                    return Err("No loaded groups to add.".to_owned());
+                }
+                if !item_derivable(graph_item) {
+                    return Err(format!(
+                        "{:?} is a file product — Add loaded groups needs an xmu / chi graph item.",
+                        graph_item.label()
+                    ));
+                }
+                Some(PlotDataAction::AddGroups)
+            }
+            Some("clear") => Some(PlotDataAction::Clear),
+            Some("clear_fit") => Some(PlotDataAction::ClearFit),
             Some(other) => {
                 return Err(format!(
                     "unknown action {other:?}; one of add_groups, clear, clear_fit, send_fit"
                 ));
             }
         };
-        let mut done = Vec::new();
-        if let Some((ft, gi)) = item {
-            self.file_type = ft;
-            self.graph_item = gi;
-            self.refresh_available();
-            done.push(format!("graph item {} ({})", gi.label(), ft.label()));
-        }
-        if let Some(kw) = a.kweight {
-            if self.kweight != kw {
-                self.kweight = kw;
-                if self.loaded.files().iter().any(|t| t.item.applies_kweight()) {
-                    self.reload_loaded();
-                }
-                self.dirty = true;
-            }
-            done.push(format!("kweight {kw}"));
-        }
-        if let Some(stack) = a.stack {
-            self.stack = stack;
-            self.dirty = true;
-            done.push(format!("stack {stack}"));
-        }
-        if let Some(v) = a.same_height {
-            self.same_height = v;
-            self.dirty = true;
-            done.push(format!("same_height {v}"));
-        }
-        if let Some(v) = a.swap_bg {
-            self.swap_bg = v;
-            self.dirty = true;
-            done.push(format!("swap_bg {v}"));
-        }
-        if let Some(v) = a.show_fit {
-            self.show_overlay = v;
-            self.dirty = true;
-            done.push(format!("show_fit {v}"));
-        }
-        match action {
-            None => {}
-            Some(Action::AddGroups) => done.push(self.add_loaded_groups(groups)?),
-            Some(Action::Clear) => {
-                self.clear_all();
-                done.push("cleared".to_owned());
-            }
-            Some(Action::ClearFit) => {
-                self.clear_fit();
-                done.push("fit cleared".to_owned());
-            }
-        }
-        self.open = true;
-        let fit = match (&self.overlay, self.show_overlay) {
-            (None, _) => "none".to_owned(),
-            (Some(ov), false) => format!("{} (hidden)", ov.label),
-            (Some(ov), true) if overlay_shares_axis(ov, self.displayed_item()) => {
-                format!("{} (shown)", ov.label)
-            }
-            (Some(ov), true) => format!("{} (hidden: off-axis)", ov.label),
-        };
-        done.push(format!(
-            "displayed {} vs {}: {} file(s), {} group(s), fit {fit}, kweight {}, canvas {}",
-            self.displayed_item().label(),
-            self.displayed_item().x_label(),
-            self.loaded.files().len(),
-            self.loaded.groups().len(),
-            self.kweight,
-            if self.canvas_dark() { "dark" } else { "light" },
-        ));
-        Ok(done.join("; "))
+        Ok(PlotDataCall {
+            item,
+            kweight: a.kweight,
+            stack: a.stack,
+            same_height: a.same_height,
+            swap_bg: a.swap_bg,
+            show_fit: a.show_fit,
+            action,
+        })
     }
 
     /// Re-list the picker's folder under the current graph item, excluding the
@@ -1970,6 +1997,23 @@ mod loaded {
     }
 }
 use loaded::Loaded;
+
+/// A `plot_data` call checked by [`PlotDataWindow::check_mcp`].
+pub struct PlotDataCall {
+    item: Option<(FileType, GraphItem)>,
+    kweight: Option<i32>,
+    stack: Option<f64>,
+    same_height: Option<bool>,
+    swap_bg: Option<bool>,
+    show_fit: Option<bool>,
+    action: Option<PlotDataAction>,
+}
+
+enum PlotDataAction {
+    AddGroups,
+    Clear,
+    ClearFit,
+}
 
 #[cfg(test)]
 mod tests {

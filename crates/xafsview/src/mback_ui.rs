@@ -279,26 +279,7 @@ impl MbackWindow {
         groups: &[XasGroup],
         a: &crate::mcp::MbackArgs,
     ) -> Result<String, String> {
-        let target = match &a.spectrum {
-            Some(label) => Some(
-                groups
-                    .iter()
-                    .position(|g| g.label == *label && !g.mu.is_empty())
-                    .ok_or_else(|| format!("no group {label:?} with μ(E)"))?,
-            ),
-            None => self.target,
-        };
-        if let Some(z) = a.z.filter(|z| !(1..=98).contains(z)) {
-            return Err(format!("z {z} outside 1..=98"));
-        }
-        let edge = match a.edge.as_deref().map(str::to_ascii_uppercase).as_deref() {
-            None => None,
-            Some("K") => Some(EdgeSel::K),
-            Some("L1") => Some(EdgeSel::L1),
-            Some("L2") => Some(EdgeSel::L2),
-            Some("L3") => Some(EdgeSel::L3),
-            Some(other) => return Err(format!("unknown edge {other:?}; one of K, L1, L2, L3")),
-        };
+        let (target, edge) = self.check_mcp(groups, a)?;
         self.open = true;
         self.target = target;
         if a.spectrum.is_some() {
@@ -322,9 +303,6 @@ impl MbackWindow {
             .and_then(|i| groups.get(i))
             .map(|g| g.label.clone());
         if a.run.unwrap_or(true) {
-            if target.is_none() {
-                return Err("Pick a spectrum with μ(E).".to_owned());
-            }
             self.run(groups);
             if let Some(e) = &self.error {
                 return Err(e.clone());
@@ -343,6 +321,39 @@ impl MbackWindow {
             self.z,
             self.edge.label()
         ))
+    }
+
+    /// Every argument of an `mback` call checked, and what its run needs,
+    /// the window left as it is: the spectrum and the edge.
+    fn check_mcp(
+        &self,
+        groups: &[XasGroup],
+        a: &crate::mcp::MbackArgs,
+    ) -> Result<(Option<usize>, Option<EdgeSel>), String> {
+        let target = match &a.spectrum {
+            Some(label) => Some(
+                groups
+                    .iter()
+                    .position(|g| g.label == *label && !g.mu.is_empty())
+                    .ok_or_else(|| format!("no group {label:?} with μ(E)"))?,
+            ),
+            None => self.target,
+        };
+        if let Some(z) = a.z.filter(|z| !(1..=98).contains(z)) {
+            return Err(format!("z {z} outside 1..=98"));
+        }
+        let edge = match a.edge.as_deref().map(str::to_ascii_uppercase).as_deref() {
+            None => None,
+            Some("K") => Some(EdgeSel::K),
+            Some("L1") => Some(EdgeSel::L1),
+            Some("L2") => Some(EdgeSel::L2),
+            Some("L3") => Some(EdgeSel::L3),
+            Some(other) => return Err(format!("unknown edge {other:?}; one of K, L1, L2, L3")),
+        };
+        if a.run.unwrap_or(true) && target.and_then(|i| groups.get(i)).is_none() {
+            return Err("Pick a spectrum with μ(E).".to_owned());
+        }
+        Ok((target, edge))
     }
 
     fn run(&mut self, groups: &[XasGroup]) {

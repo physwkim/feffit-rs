@@ -262,6 +262,30 @@ impl SetE0Window {
         fallback: &ReduceParams,
         a: &crate::mcp::SetE0Args,
     ) -> Result<(String, Vec<GroupChange>), String> {
+        let (method, scope, picked) = self.check_mcp(groups, current, checked, a)?;
+        self.open = true;
+        self.method = method;
+        self.scope = scope;
+        if let Some(f) = a.fraction {
+            self.fraction = f;
+        }
+        let (changes, msg) = self.set(groups, &picked, fallback);
+        self.note = Some(msg.clone());
+        if changes.is_empty() {
+            return Err(msg);
+        }
+        Ok((msg, changes))
+    }
+
+    /// Every argument of a `set_e0` call checked, the window left as it is:
+    /// the method, the scope and the groups.
+    fn check_mcp(
+        &self,
+        groups: &[XasGroup],
+        current: Option<usize>,
+        checked: &[usize],
+        a: &crate::mcp::SetE0Args,
+    ) -> Result<(Method, Scope, Vec<usize>), String> {
         let method = Method::ALL
             .into_iter()
             .find(|m| m.name() == a.method)
@@ -287,17 +311,6 @@ impl SetE0Window {
         if picked.is_empty() {
             return Err("no group with μ(E) to set the E0 of".to_owned());
         }
-        self.open = true;
-        self.method = method;
-        self.scope = scope;
-        if let Some(f) = a.fraction {
-            self.fraction = f;
-        }
-        let (changes, msg) = self.set(groups, &picked, fallback);
-        self.note = Some(msg.clone());
-        if changes.is_empty() {
-            return Err(msg);
-        }
-        Ok((msg, changes))
+        Ok((method, scope, picked))
     }
 }

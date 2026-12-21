@@ -337,24 +337,7 @@ impl AtomsTab {
         a: &crate::mcp::AtomsArgs,
         feff_inp: &mut String,
     ) -> Result<String, String> {
-        let edge = a
-            .edge
-            .as_deref()
-            .map(|e| {
-                Edge::from_str_ci(e)
-                    .ok_or_else(|| format!("unknown edge {e:?}; one of K, L1, L2, L3"))
-            })
-            .transpose()?;
-        if let Some(sg) = a.space_group.filter(|sg| !(1..=230).contains(sg)) {
-            return Err(format!("space_group {sg} outside 1..=230"));
-        }
-        if let Some(r) = a.cluster_size.filter(|r| !(1.0..=12.0).contains(r)) {
-            return Err(format!("cluster_size {r} outside 1..=12"));
-        }
-        let nsites = a.sites.as_ref().map_or(self.sites.len(), Vec::len);
-        if let Some(i) = a.absorber.filter(|&i| i >= nsites) {
-            return Err(format!("absorber {i} outside the {nsites} site(s)"));
-        }
+        let edge = self.check_mcp(a)?;
         if let Some(t) = &a.title {
             self.title = t.clone();
         }
@@ -399,6 +382,41 @@ impl AtomsTab {
             Some(Err(e)) => Err(e.clone()),
             None => Err("build did not run".to_owned()),
         }
+    }
+
+    /// Every argument of a `build_feff_inp` call checked, the window left as
+    /// it is: the edge.
+    fn check_mcp(&self, a: &crate::mcp::AtomsArgs) -> Result<Option<Edge>, String> {
+        let edge = a
+            .edge
+            .as_deref()
+            .map(|e| {
+                Edge::from_str_ci(e)
+                    .ok_or_else(|| format!("unknown edge {e:?}; one of K, L1, L2, L3"))
+            })
+            .transpose()?;
+        if let Some(sg) = a.space_group.filter(|sg| !(1..=230).contains(sg)) {
+            return Err(format!("space_group {sg} outside 1..=230"));
+        }
+        if let Some(r) = a.cluster_size.filter(|r| !(1.0..=12.0).contains(r)) {
+            return Err(format!("cluster_size {r} outside 1..=12"));
+        }
+        let nsites = a.sites.as_ref().map_or(self.sites.len(), Vec::len);
+        if let Some(i) = a.absorber.filter(|&i| i >= nsites) {
+            return Err(format!("absorber {i} outside the {nsites} site(s)"));
+        }
+        if let Some(sites) = &a.sites {
+            if sites.is_empty() {
+                return Err("Add at least one site.".to_owned());
+            }
+            if let Some(s) = sites
+                .iter()
+                .find(|s| feffit::feffinp::symbol_to_z(s.element.trim()).is_none())
+            {
+                return Err(format!("unknown element symbol `{}`", s.element));
+            }
+        }
+        Ok(edge)
     }
 
     /// Generate the feff.inp text plus the one-line build status from the
@@ -989,6 +1007,43 @@ impl PlotSitesWindow {
         a: &crate::mcp::PlotSitesArgs,
     ) -> Result<String, String> {
         self.sync_sources(feff_inp, path_files);
+        let face = self.check_mcp(a)?;
+        self.open = true;
+        if a.reset_view == Some(true) {
+            self.scene.reset_camera();
+        }
+        if let Some(face) = face {
+            self.scene.set_viewpoint(face);
+        }
+        if let Some(p) = a.point_size {
+            self.point_size = p;
+            self.dirty = true;
+        }
+        if let Some(all) = a.all_shells {
+            self.all_shells = all;
+            self.dirty = true;
+        }
+        if let Some(n) = a.shell_count {
+            self.shell_count = n;
+            self.dirty = true;
+        }
+        if let Some(on) = a.view_path {
+            self.view_path = on;
+            self.dirty = true;
+        }
+        if let Some(i) = a.path_idx {
+            self.path_idx = i;
+            self.dirty = true;
+        }
+        Ok(self.state_text())
+    }
+
+    /// Every argument of a `plot_sites` call checked against the sources
+    /// synced, the window left as it is: the viewpoint.
+    fn check_mcp(
+        &self,
+        a: &crate::mcp::PlotSitesArgs,
+    ) -> Result<Option<rsplot::CameraFace>, String> {
         let face = match a.viewpoint.as_deref() {
             None => None,
             Some(v) => Some(match v.to_ascii_lowercase().as_str() {
@@ -1027,34 +1082,7 @@ impl PlotSitesWindow {
                 return Err(format!("path_idx {i} outside 0..={last}"));
             }
         }
-        self.open = true;
-        if a.reset_view == Some(true) {
-            self.scene.reset_camera();
-        }
-        if let Some(face) = face {
-            self.scene.set_viewpoint(face);
-        }
-        if let Some(p) = a.point_size {
-            self.point_size = p;
-            self.dirty = true;
-        }
-        if let Some(all) = a.all_shells {
-            self.all_shells = all;
-            self.dirty = true;
-        }
-        if let Some(n) = a.shell_count {
-            self.shell_count = n;
-            self.dirty = true;
-        }
-        if let Some(on) = a.view_path {
-            self.view_path = on;
-            self.dirty = true;
-        }
-        if let Some(i) = a.path_idx {
-            self.path_idx = i;
-            self.dirty = true;
-        }
-        Ok(self.state_text())
+        Ok(face)
     }
 
     /// The window as text: the cluster (or its parse error), the potential

@@ -61,6 +61,29 @@ fn run_one(run: &mut GroupRun, groups: &[XasGroup]) {
 
 /// What the panel asks the app to do this frame (disk writes and the batch
 /// run, which the app owns).
+/// A `feffit_batch` call checked by [`FeffitBatch::check_mcp`].
+pub struct BatchCall {
+    show_all_fits: Option<bool>,
+    items: Option<[bool; 8]>,
+    path_from: Option<usize>,
+    path_to: Option<usize>,
+    button: Option<Button>,
+}
+
+impl BatchCall {
+    /// Whether the call presses Run all, which needs the job slot.
+    pub fn runs_all(&self) -> bool {
+        matches!(self.button, Some(Button::RunAll))
+    }
+}
+
+enum Button {
+    RunAll,
+    Clear,
+    SaveChi(Vec<(String, String)>),
+    SaveItems,
+}
+
 pub enum BatchAction {
     /// Fit every checked group with the current template on the app's
     /// background-job slot ([`compute_runs`] on a worker, [`FeffitBatch::set_runs`]
@@ -286,16 +309,55 @@ impl FeffitBatch {
         bubble
     }
 
-    /// MCP `feffit_batch`: the settings (Show all fits, the Save-items
-    /// selection and path range), then the named button. Returns the app-owned
-    /// action the button bubbles (run / disk writes) and the results table as
-    /// text. `checked` is the session's checked-for-Run set the batch fits.
+    /// MCP `feffit_batch`, its arguments and its button's needs checked (see
+    /// [`check_mcp`](Self::check_mcp)): the settings (Show all fits, the
+    /// Save-items selection and path range), then the named button. Returns
+    /// the app-owned action the button bubbles (run / disk writes) and the
+    /// results table as text. `checked` is the session's checked-for-Run set
+    /// the batch fits.
     pub fn apply_mcp(
         &mut self,
         groups: &[XasGroup],
         checked: &HashSet<usize>,
+        call: BatchCall,
+    ) -> (Option<BatchAction>, String) {
+        if let Some(on) = call.show_all_fits
+            && on != self.show_on_graph
+        {
+            self.show_on_graph = on;
+            self.graph_dirty = true;
+        }
+        if let Some(sel) = call.items {
+            self.save_sel = sel;
+        }
+        if let Some(p) = call.path_from {
+            self.save_from = p;
+        }
+        if let Some(p) = call.path_to {
+            self.save_to = p;
+        }
+        let action = match call.button {
+            None => None,
+            Some(Button::RunAll) => Some(BatchAction::RunAll),
+            Some(Button::Clear) => {
+                self.runs.clear();
+                self.graph_dirty = true;
+                None
+            }
+            Some(Button::SaveChi(files)) => Some(BatchAction::SaveFeffitOutputs(files)),
+            Some(Button::SaveItems) => Some(BatchAction::SaveItems(self.build_saved_items())),
+        };
+        (action, self.state_text(groups, checked))
+    }
+
+    /// Every argument of a `feffit_batch` call checked, and what its button
+    /// needs, the window left as it is.
+    pub fn check_mcp(
+        &self,
+        groups: &[XasGroup],
+        checked: &HashSet<usize>,
         a: &crate::mcp::FeffitBatchArgs,
-    ) -> Result<(Option<BatchAction>, String), String> {
+    ) -> Result<BatchCall, String> {
         let items = match &a.items {
             Some(items) => {
                 let mut sel = [false; 8];
@@ -324,72 +386,46 @@ impl FeffitBatch {
                 return Err(format!("{name} {p} outside 1..=99"));
             }
         }
-        enum Button {
-            RunAll,
-            Clear,
-            SaveChi,
-            SaveItems,
-        }
         let button = match a.action.as_deref().map(str::to_ascii_lowercase).as_deref() {
             None => None,
-            Some("run_all") => Some(Button::RunAll),
+            Some("run_all") => {
+                if checked.is_empty() {
+                    return Err("no groups checked for Run (select_groups first)".to_owned());
+                }
+                Some(Button::RunAll)
+            }
             Some("clear") => Some(Button::Clear),
-            Some("save_chi") => Some(Button::SaveChi),
-            Some("save_items") => Some(Button::SaveItems),
+            Some("save_chi") => {
+                let files = self.feffit_output_files(groups);
+                if files.is_empty() {
+                    return Err("no fitted run to save — Run all first".to_owned());
+                }
+                Some(Button::SaveChi(files))
+            }
+            Some("save_items") => {
+                // The button's enable gate: an item and a run with a result
+                // (build_saved_items writes a header-only file otherwise).
+                if !items.unwrap_or(self.save_sel).iter().any(|s| *s) {
+                    return Err("no save item selected".to_owned());
+                }
+                if !self.runs.iter().any(|r| r.ui.result().is_some()) {
+                    return Err("no run with a fit result — Run all first".to_owned());
+                }
+                Some(Button::SaveItems)
+            }
             Some(other) => {
                 return Err(format!(
                     "unknown action {other:?}; one of run_all, clear, save_chi, save_items"
                 ));
             }
         };
-        if let Some(on) = a.show_all_fits
-            && on != self.show_on_graph
-        {
-            self.show_on_graph = on;
-            self.graph_dirty = true;
-        }
-        if let Some(sel) = items {
-            self.save_sel = sel;
-        }
-        if let Some(p) = a.path_from {
-            self.save_from = p;
-        }
-        if let Some(p) = a.path_to {
-            self.save_to = p;
-        }
-        let action = match button {
-            None => None,
-            Some(Button::RunAll) => {
-                if checked.is_empty() {
-                    return Err("no groups checked for Run (select_groups first)".to_owned());
-                }
-                Some(BatchAction::RunAll)
-            }
-            Some(Button::Clear) => {
-                self.runs.clear();
-                self.graph_dirty = true;
-                None
-            }
-            Some(Button::SaveChi) => {
-                let files = self.feffit_output_files(groups);
-                if files.is_empty() {
-                    return Err("no fitted run to save — Run all first".to_owned());
-                }
-                Some(BatchAction::SaveFeffitOutputs(files))
-            }
-            Some(Button::SaveItems) => {
-                // The button's enable gate: an item and a run with a result
-                // (build_saved_items writes a header-only file otherwise).
-                if !self.save_sel.iter().any(|s| *s) {
-                    return Err("no save item selected".to_owned());
-                }
-                if !self.runs.iter().any(|r| r.ui.result().is_some()) {
-                    return Err("no run with a fit result — Run all first".to_owned());
-                }
-                Some(BatchAction::SaveItems(self.build_saved_items()))
-            }
-        };
-        Ok((action, self.state_text(groups, checked)))
+        Ok(BatchCall {
+            show_all_fits: a.show_all_fits,
+            items,
+            path_from: a.path_from,
+            path_to: a.path_to,
+            button,
+        })
     }
 
     /// The window's state as text: the batch membership, the toggles and the
@@ -786,7 +822,8 @@ mod tests {
             path_from: Some(2),
             path_to: Some(3),
         };
-        let (action, text) = b.apply_mcp(&groups, &checked, &a).unwrap();
+        let call = b.check_mcp(&groups, &checked, &a).unwrap();
+        let (action, text) = b.apply_mcp(&groups, &checked, call);
         assert!(action.is_none());
         assert!(text.contains("show all fits = false"), "{text}");
         assert!(
@@ -806,7 +843,7 @@ mod tests {
                 path_to: None,
             };
             let err = b
-                .apply_mcp(&groups, &checked, &a)
+                .check_mcp(&groups, &checked, &a)
                 .err()
                 .expect("refused before a run");
             assert!(err.contains("Run all first"), "{action}: {err}");
@@ -818,14 +855,24 @@ mod tests {
             path_from: None,
             path_to: None,
         };
-        let (action, _) = b.apply_mcp(&groups, &checked, &a).unwrap();
+        let call = b.check_mcp(&groups, &checked, &a).unwrap();
+        let (action, _) = b.apply_mcp(&groups, &checked, call);
         assert!(matches!(action, Some(BatchAction::RunAll)));
+        // A refused call changes nothing, the settings it names too.
+        let refused = crate::mcp::FeffitBatchArgs {
+            show_all_fits: Some(true),
+            path_from: Some(5),
+            ..a
+        };
         assert!(
-            b.apply_mcp(&groups, &HashSet::new(), &a)
+            b.check_mcp(&groups, &HashSet::new(), &refused)
                 .err()
                 .expect("refused with nothing checked")
                 .contains("no groups checked")
         );
+        let text = b.state_text(&groups, &checked);
+        assert!(text.contains("show all fits = false"), "{text}");
+        assert!(text.contains("paths 2..=3"), "{text}");
     }
 
     #[test]

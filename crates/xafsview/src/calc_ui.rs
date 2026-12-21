@@ -219,9 +219,10 @@ impl PeriodicTableWindow {
     /// MCP `periodic_table`: click `element` (a symbol or an atomic number)
     /// when given, then the atom-data panel of the selection as text.
     pub fn apply_mcp(&mut self, element: Option<&str>) -> Result<String, String> {
+        let picked = element.map(parse_element).transpose()?;
         self.open = true;
-        if let Some(e) = element {
-            self.selected = Some(parse_element(e)?);
+        if picked.is_some() {
+            self.selected = picked;
         }
         let Some(z) = self.selected else {
             return Ok("no element selected".to_owned());
@@ -663,6 +664,9 @@ impl PowderWindow {
         let energy = check(a.energy, 100.0, 800_000.0, "energy")?;
         let area_cm2 = check(a.area_cm2, 0.001, 100.0, "area_cm2")?;
         let absorbance = check(a.absorbance, 0.01, 20.0, "absorbance")?;
+        if let Some(f) = &a.formula {
+            parse_formula(&self.db, f)?;
+        }
         self.open = true;
         if let Some(f) = &a.formula {
             self.formula = f.trim().to_owned();
@@ -690,6 +694,22 @@ impl PowderWindow {
             None => Err(setup),
         }
     }
+}
+
+/// A chemical formula's elements and amounts, sorted by symbol; refused
+/// when it does not parse or names no element.
+pub(crate) fn parse_formula(db: &XrayDb, formula: &str) -> Result<Vec<(String, f64)>, String> {
+    let parsed = xraydb::chemparser::chemparse(formula.trim())
+        .map_err(|e| format!("formula {formula:?}: {e}"))?;
+    let mut out = Vec::new();
+    for (el, n) in parsed {
+        let sym = db
+            .symbol(&el)
+            .map_err(|_| format!("formula {formula:?}: no element {el:?}"))?;
+        out.push((sym.to_owned(), n));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
 }
 
 /// Sample mass `(mass_mg, μ/ρ)` to reach `absorbance` over `area_cm2` for a

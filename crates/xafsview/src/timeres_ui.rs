@@ -174,6 +174,7 @@ impl TimeResolvedWindow {
     /// MCP `time_resolved`: Clear, the file series, and Save as a single file,
     /// in that order; returns the status line and the table as text.
     pub fn apply_mcp(&mut self, a: &crate::mcp::TimeResolvedArgs) -> Result<String, String> {
+        self.check_mcp(a)?;
         self.open = true;
         if a.clear == Some(true) {
             self.rows.clear();
@@ -184,12 +185,23 @@ impl TimeResolvedWindow {
             self.set_files(&paths);
         }
         if let Some(save) = &a.save {
-            if self.rows.is_empty() {
-                return Err("no files listed — give `files` first".to_owned());
-            }
             self.save_to(save)?;
         }
         Ok(format!("{}\n{}", self.status, self.table_text()))
+    }
+
+    /// Every argument of a `time_resolved` call checked, the window left as
+    /// it is: a save needs the rows the call leaves, one per file.
+    fn check_mcp(&self, a: &crate::mcp::TimeResolvedArgs) -> Result<(), String> {
+        let rows = match (&a.files, a.clear == Some(true)) {
+            (Some(files), _) => files.len(),
+            (None, true) => 0,
+            (None, false) => self.rows.len(),
+        };
+        if a.save.is_some() && rows == 0 {
+            return Err("no files listed — give `files` first".to_owned());
+        }
+        Ok(())
     }
 
     /// The rows with their times rebased to hours from the first scan that has a

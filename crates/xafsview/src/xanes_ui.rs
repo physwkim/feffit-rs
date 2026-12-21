@@ -306,51 +306,11 @@ impl XanesWindow {
         groups: &[XasGroup],
         a: &crate::mcp::XanesArgs,
     ) -> Result<String, String> {
-        let target = match &a.spectrum {
-            Some(label) => Some(
-                groups
-                    .iter()
-                    .position(|g| g.label == *label && g.norm.is_some())
-                    .ok_or_else(|| format!("no normalized group {label:?}"))?,
-            ),
-            None => self.target,
-        };
-        let use_flat = match a.array.as_deref().map(str::to_ascii_lowercase).as_deref() {
-            None => None,
-            Some("norm") => Some(false),
-            Some("flat") => Some(true),
-            Some(other) => return Err(format!("unknown array {other:?}; norm or flat")),
-        };
-        if let Some(s) = a.sigma.filter(|s| !(0.05..=500.0).contains(s)) {
-            return Err(format!("sigma {s} outside 0.05..=500"));
-        }
-        enum Cursor {
-            Peak,
-            Valley,
-            HalfStep,
-            HalfMax,
-            XAtY(f64),
-            Clear,
-        }
-        let cursor = match a.cursor.as_deref().map(str::to_ascii_lowercase) {
-            None => None,
-            Some(name) => {
-                let c = match name.as_str() {
-                    "peak" => Cursor::Peak,
-                    "valley" => Cursor::Valley,
-                    "half_step" => Cursor::HalfStep,
-                    "half_max" => Cursor::HalfMax,
-                    "x_at_y" => Cursor::XAtY(a.y.ok_or("x_at_y needs `y`")?),
-                    "clear" => Cursor::Clear,
-                    other => {
-                        return Err(format!(
-                            "unknown cursor {other:?}; one of peak, valley, half_step, half_max, x_at_y, clear"
-                        ));
-                    }
-                };
-                Some((name, c))
-            }
-        };
+        let XanesCall {
+            target,
+            use_flat,
+            cursor,
+        } = self.check_mcp(groups, a)?;
         self.open = true;
         self.target = target;
         if let Some(flat) = use_flat {
@@ -384,19 +344,16 @@ impl XanesWindow {
             self.dirty = true;
         }
         if let Some((name, cursor)) = cursor {
-            if self.target_xy(groups).is_none() {
-                return Err("Pick a normalized spectrum.".to_owned());
-            }
             let found = match cursor {
-                Cursor::Peak => self.cursor_peak(groups, true),
-                Cursor::Valley => self.cursor_peak(groups, false),
-                Cursor::HalfStep => self.cursor_half_step(groups),
-                Cursor::HalfMax => self.cursor_half_max(groups),
-                Cursor::XAtY(y) => {
+                XanesCursor::Peak => self.cursor_peak(groups, true),
+                XanesCursor::Valley => self.cursor_peak(groups, false),
+                XanesCursor::HalfStep => self.cursor_half_step(groups),
+                XanesCursor::HalfMax => self.cursor_half_max(groups),
+                XanesCursor::XAtY(y) => {
                     self.yval = y;
                     self.cursor_x_at_y(groups)
                 }
-                Cursor::Clear => {
+                XanesCursor::Clear => {
                     self.readouts.clear();
                     self.dirty = true;
                     true
@@ -435,6 +392,65 @@ impl XanesWindow {
             });
         }
         Ok(out.join("\n"))
+    }
+
+    /// Every argument of an `xanes` call checked, and what its cursor needs,
+    /// the window left as it is: the spectrum, the array and the cursor.
+    fn check_mcp(
+        &self,
+        groups: &[XasGroup],
+        a: &crate::mcp::XanesArgs,
+    ) -> Result<XanesCall, String> {
+        let target = match &a.spectrum {
+            Some(label) => Some(
+                groups
+                    .iter()
+                    .position(|g| g.label == *label && g.norm.is_some())
+                    .ok_or_else(|| format!("no normalized group {label:?}"))?,
+            ),
+            None => self.target,
+        };
+        let use_flat = match a.array.as_deref().map(str::to_ascii_lowercase).as_deref() {
+            None => None,
+            Some("norm") => Some(false),
+            Some("flat") => Some(true),
+            Some(other) => return Err(format!("unknown array {other:?}; norm or flat")),
+        };
+        if let Some(s) = a.sigma.filter(|s| !(0.05..=500.0).contains(s)) {
+            return Err(format!("sigma {s} outside 0.05..=500"));
+        }
+        let cursor = match a.cursor.as_deref().map(str::to_ascii_lowercase) {
+            None => None,
+            Some(name) => {
+                let c = match name.as_str() {
+                    "peak" => XanesCursor::Peak,
+                    "valley" => XanesCursor::Valley,
+                    "half_step" => XanesCursor::HalfStep,
+                    "half_max" => XanesCursor::HalfMax,
+                    "x_at_y" => XanesCursor::XAtY(a.y.ok_or("x_at_y needs `y`")?),
+                    "clear" => XanesCursor::Clear,
+                    other => {
+                        return Err(format!(
+                            "unknown cursor {other:?}; one of peak, valley, half_step, half_max, x_at_y, clear"
+                        ));
+                    }
+                };
+                Some((name, c))
+            }
+        };
+        if cursor.is_some()
+            && target
+                .and_then(|i| groups.get(i))
+                .and_then(|g| array_xy(g, use_flat.unwrap_or(self.use_flat)))
+                .is_none()
+        {
+            return Err("Pick a normalized spectrum.".to_owned());
+        }
+        Ok(XanesCall {
+            target,
+            use_flat,
+            cursor,
+        })
     }
 
     fn push_readout(&mut self, label: String, x: f64, y: Option<f64>) {
@@ -587,4 +603,21 @@ impl XanesWindow {
                 }
             });
     }
+}
+
+/// An `xanes` call checked by [`XanesWindow::check_mcp`]: the spectrum, the
+/// array, and the cursor with its name.
+struct XanesCall {
+    target: Option<usize>,
+    use_flat: Option<bool>,
+    cursor: Option<(String, XanesCursor)>,
+}
+
+enum XanesCursor {
+    Peak,
+    Valley,
+    HalfStep,
+    HalfMax,
+    XAtY(f64),
+    Clear,
 }

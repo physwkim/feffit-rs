@@ -29,6 +29,7 @@ use crate::widgets::file_name_of;
 /// the Autobk Start button live on the app (they need
 /// [`crate::import::ImportState`] and the build path); this owns only the
 /// browser and the raw-scan filter it is listed under.
+#[derive(Clone)]
 pub struct OpenDataBrowser {
     /// Whether the loader window is shown.
     pub open: bool,

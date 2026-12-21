@@ -258,32 +258,7 @@ impl WatcherWindow {
         groups: &[XasGroup],
         import: Option<&ImportState>,
     ) -> Result<String, String> {
-        if self.running.is_some() {
-            return Err("already watching".to_owned());
-        }
-        // They are read with the last watch's columns and counted to it.
-        if !self.queue.is_empty() || !self.imported.is_empty() {
-            return Err("the last watch's scans are still being imported".to_owned());
-        }
-        let Some(import) = import else {
-            return Err(
-                "open one scan of the series in Open data first, to choose its columns".to_owned(),
-            );
-        };
-        let setup = import
-            .batch_setup()
-            .map_err(|e| format!("the columns chosen in Open data cannot be read: {e}"))?;
-        let pattern = self.pattern.trim().to_owned();
-        if pattern.is_empty() {
-            return Err("You did not provide a filename pattern to watch".to_owned());
-        }
-        if self.interval == 0 {
-            return Err("The timer interval must be a positive integer".to_owned());
-        }
-        let dir = PathBuf::from(self.dir.trim());
-        if !dir.is_dir() {
-            return Err("Your directory does not exist".to_owned());
-        }
+        let (dir, pattern, setup) = self.ready(import, &self.dir, &self.pattern, self.interval)?;
         let seen = listing(&dir, self.kind, &pattern).map_err(|e| e.to_string())?;
         self.standard_of(groups);
         let interval = Duration::from_secs(self.interval);
@@ -308,6 +283,45 @@ impl WatcherWindow {
         self.setup = Some(setup);
         self.say(msg.clone());
         Ok(msg)
+    }
+
+    /// What a watch on `dir` for `pattern` every `interval` seconds needs to
+    /// start, checked: the folder, the pattern, and the columns `import` has
+    /// chosen to read the scans with.
+    fn ready(
+        &self,
+        import: Option<&ImportState>,
+        dir: &str,
+        pattern: &str,
+        interval: u64,
+    ) -> Result<(PathBuf, String, BatchSetup), String> {
+        if self.running.is_some() {
+            return Err("already watching".to_owned());
+        }
+        // They are read with the last watch's columns and counted to it.
+        if !self.queue.is_empty() || !self.imported.is_empty() {
+            return Err("the last watch's scans are still being imported".to_owned());
+        }
+        let Some(import) = import else {
+            return Err(
+                "open one scan of the series in Open data first, to choose its columns".to_owned(),
+            );
+        };
+        let setup = import
+            .batch_setup()
+            .map_err(|e| format!("the columns chosen in Open data cannot be read: {e}"))?;
+        let pattern = pattern.trim().to_owned();
+        if pattern.is_empty() {
+            return Err("You did not provide a filename pattern to watch".to_owned());
+        }
+        if interval == 0 {
+            return Err("The timer interval must be a positive integer".to_owned());
+        }
+        let dir = PathBuf::from(dir.trim());
+        if !dir.is_dir() {
+            return Err("Your directory does not exist".to_owned());
+        }
+        Ok((dir, pattern, setup))
     }
 
     /// Stop watching; with `import`, the scans still pending are imported.
@@ -574,6 +588,68 @@ impl WatcherWindow {
         import: Option<&ImportState>,
         a: &crate::mcp::WatcherArgs,
     ) -> Result<String, String> {
+        let (kind, standard, action) = self.check_mcp(groups, import, a)?;
+        self.open = true;
+        if let Some(d) = &a.dir {
+            self.dir = d.display().to_string();
+        }
+        if let Some(p) = &a.pattern {
+            self.pattern.clone_from(p);
+        }
+        if let Some(k) = kind {
+            self.kind = k;
+        }
+        if let Some(v) = a.interval {
+            self.interval = v;
+        }
+        if let Some(v) = a.stop_after {
+            self.stop_after = v;
+        }
+        if let Some(v) = a.align {
+            self.align = v;
+        }
+        self.fit.range.0 = a.emin.unwrap_or(self.fit.range.0);
+        self.fit.range.1 = a.emax.unwrap_or(self.fit.range.1);
+        self.standard = standard;
+        match action {
+            WatchAction::Start => self.start(groups, import),
+            WatchAction::Stop => self.stop(true).ok_or_else(|| "not watching".to_owned()),
+            WatchAction::Check => {
+                let (noticed, complete) = self.check(Instant::now())?;
+                let names = |v: &[PathBuf]| {
+                    if v.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        v.iter().map(|p| name_of(p)).collect::<Vec<_>>().join(", ")
+                    }
+                };
+                Ok(format!(
+                    "noticed: {}; complete: {}",
+                    names(&noticed),
+                    names(&complete)
+                ))
+            }
+            WatchAction::Status => Ok(match &self.running {
+                Some(r) => format!(
+                    "watching for {} in {}: {} scan(s) imported, {} under way",
+                    r.what(),
+                    r.dir.display(),
+                    self.count,
+                    r.watch.pending.len()
+                ),
+                None => "not watching".to_owned(),
+            }),
+        }
+    }
+
+    /// Every argument of a `watcher` call checked, and what its action needs,
+    /// the window left as it is: the kind, the standard and the action.
+    fn check_mcp(
+        &self,
+        groups: &[XasGroup],
+        import: Option<&ImportState>,
+        a: &crate::mcp::WatcherArgs,
+    ) -> Result<(Option<PatternKind>, Option<usize>, WatchAction), String> {
         let kind = match a.kind.as_deref() {
             None => None,
             Some("basename") => Some(PatternKind::Basename),
@@ -603,74 +679,38 @@ impl WatcherWindow {
             Some(l) => Some(pick(groups, l, has_mu, "μ(E)")?),
             None => self.standard,
         };
-        enum Action {
-            Start,
-            Stop,
-            Check,
-            Status,
-        }
         let action = match a.action.as_str() {
-            "start" => Action::Start,
-            "stop" => Action::Stop,
-            "check" => Action::Check,
-            "status" => Action::Status,
+            "start" => {
+                let dir = a.dir.as_ref().map(|d| d.display().to_string());
+                self.ready(
+                    import,
+                    dir.as_deref().unwrap_or(&self.dir),
+                    a.pattern.as_deref().unwrap_or(&self.pattern),
+                    a.interval.unwrap_or(self.interval),
+                )?;
+                WatchAction::Start
+            }
+            "stop" | "check" if self.running.is_none() => {
+                return Err("not watching".to_owned());
+            }
+            "stop" => WatchAction::Stop,
+            "check" => WatchAction::Check,
+            "status" => WatchAction::Status,
             other => {
                 return Err(format!(
                     "action {other:?}: give \"start\", \"stop\", \"check\" or \"status\""
                 ));
             }
         };
-        if let Some(d) = &a.dir {
-            self.dir = d.display().to_string();
-        }
-        if let Some(p) = &a.pattern {
-            self.pattern.clone_from(p);
-        }
-        if let Some(k) = kind {
-            self.kind = k;
-        }
-        if let Some(v) = a.interval {
-            self.interval = v;
-        }
-        if let Some(v) = a.stop_after {
-            self.stop_after = v;
-        }
-        if let Some(v) = a.align {
-            self.align = v;
-        }
-        self.fit.range.0 = a.emin.unwrap_or(self.fit.range.0);
-        self.fit.range.1 = a.emax.unwrap_or(self.fit.range.1);
-        self.standard = standard;
-        match action {
-            Action::Start => self.start(groups, import),
-            Action::Stop => self.stop(true).ok_or_else(|| "not watching".to_owned()),
-            Action::Check => {
-                let (noticed, complete) = self.check(Instant::now())?;
-                let names = |v: &[PathBuf]| {
-                    if v.is_empty() {
-                        "none".to_owned()
-                    } else {
-                        v.iter().map(|p| name_of(p)).collect::<Vec<_>>().join(", ")
-                    }
-                };
-                Ok(format!(
-                    "noticed: {}; complete: {}",
-                    names(&noticed),
-                    names(&complete)
-                ))
-            }
-            Action::Status => Ok(match &self.running {
-                Some(r) => format!(
-                    "watching for {} in {}: {} scan(s) imported, {} under way",
-                    r.what(),
-                    r.dir.display(),
-                    self.count,
-                    r.watch.pending.len()
-                ),
-                None => "not watching".to_owned(),
-            }),
-        }
+        Ok((kind, standard, action))
     }
+}
+
+enum WatchAction {
+    Start,
+    Stop,
+    Check,
+    Status,
 }
 
 #[cfg(test)]

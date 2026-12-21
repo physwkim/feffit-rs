@@ -436,6 +436,44 @@ type FeffitJobFit = (usize, String, Result<(String, FeffitUi), String>);
 /// the group as the reduction left it, and the reduction's result.
 type Reduced = (usize, XasGroup, Result<(), ReduceError>);
 
+/// The Open data window as text: the browser, then the reading format.
+fn open_data_text(
+    loader: &crate::open_data::OpenDataBrowser,
+    import: Option<&ImportState>,
+) -> String {
+    let import = import.map_or_else(
+        || "(no file staged — no reading format)".to_owned(),
+        ImportState::summary,
+    );
+    format!("{}\n{import}", loader.state_text())
+}
+
+/// A `data` call checked by `check_mcp_data`: check all or none, and the
+/// group moved with whether it goes up.
+struct DataCall {
+    check_all: Option<bool>,
+    moved: Option<(usize, bool)>,
+}
+
+/// A Feffit run's groups: the one the editor adopts, how many were asked
+/// for and how many had no χ(k), and each fitted group's χ(k).
+struct FeffitRun {
+    focused: usize,
+    targets_len: usize,
+    no_chi: usize,
+    items: Vec<(usize, String, Vec<f64>, Vec<f64>)>,
+}
+
+/// A Feffit fit on its way to Plot Data.
+struct SentFit {
+    label: String,
+    item: crate::plot_files::GraphItem,
+    x: Vec<f64>,
+    data: Vec<f64>,
+    model: Vec<f64>,
+    kweight: i32,
+}
+
 impl XafsViewApp {
     /// Build the app. Requires the wgpu render state (see [`main`](crate::main)).
     /// `mcp_port` starts the embedded MCP server (`--mcp [port]`).
@@ -777,20 +815,20 @@ impl XafsViewApp {
                 if self.jobs.busy() {
                     let _ = reply.send(Err(JOB_BUSY.to_owned()));
                 } else {
-                    match Self::parse_fit_mode(&mode) {
+                    match Self::parse_fit_mode(&mode).and_then(|m| Ok((m, self.feffit_run()?))) {
                         Err(e) => {
                             let _ = reply.send(Err(e));
                         }
-                        Ok(m) => {
+                        Ok((m, run)) => {
                             self.feffit.set_fit_mode(m);
-                            self.run_feffit();
+                            self.start_feffit(run);
                             if self.jobs.busy() {
                                 // Started: park the reply for finish_feffit (or
                                 // the job-failure path in the frame hook).
                                 self.mcp_job_reply = Some(reply);
                             } else {
-                                // run_feffit refused synchronously; the status
-                                // line carries its reason.
+                                // The job did not start; the status line
+                                // carries why.
                                 let _ = reply.send(Err(self.status.line().to_owned()));
                             }
                         }
@@ -815,9 +853,7 @@ impl XafsViewApp {
             mcp::McpRequest::Data { args, reply } => {
                 let _ = reply.send(self.apply_mcp_data(&args));
             }
-            mcp::McpRequest::OpenData { args, reply } => {
-                self.apply_mcp_open_data(*args, reply, ctx)
-            }
+            mcp::McpRequest::OpenData { args, reply } => self.apply_mcp_open_data(*args, reply),
             mcp::McpRequest::Log { args, reply } => {
                 if args.clear == Some(true) {
                     self.status.clear();
@@ -962,7 +998,6 @@ impl XafsViewApp {
                 let _ = reply.send(self.peak_fit.apply_mcp(&self.session.groups, &args));
             }
             mcp::McpRequest::Watcher { args, reply } => {
-                self.watcher.open = true;
                 let r = self
                     .watcher
                     .apply_mcp(&self.session.groups, self.import.as_ref(), &args);
@@ -1288,16 +1323,22 @@ impl XafsViewApp {
         ctx: &egui::Context,
         mut args: mcp::PlotDataArgs,
     ) -> Result<String, String> {
-        let mut done = Vec::new();
-        if args
+        let send = args
             .action
             .as_deref()
-            .is_some_and(|a| a.eq_ignore_ascii_case("send_fit"))
-        {
-            done.push(self.send_feffit_to_plot_data()?);
+            .is_some_and(|a| a.eq_ignore_ascii_case("send_fit"));
+        if send {
             args.action = None;
         }
-        done.push(self.plot_data.apply_mcp(ctx, &args, &self.session.groups)?);
+        let sent = send.then(|| self.feffit_fit_overlay()).transpose()?;
+        let call = self
+            .plot_data
+            .check_mcp(&args, &self.session.groups, sent.is_some())?;
+        let mut done = Vec::new();
+        if let Some(fit) = sent {
+            done.push(self.send_to_plot_data(fit));
+        }
+        done.push(self.plot_data.apply_mcp(ctx, call, &self.session.groups)?);
         Ok(done.join("; "))
     }
 
@@ -1472,6 +1513,38 @@ impl XafsViewApp {
     /// with its bookkeeping (check anchor, Plot Data traces, replot); returns
     /// the group list.
     fn apply_mcp_data(&mut self, a: &mcp::DataArgs) -> Result<String, String> {
+        let DataCall { check_all, moved } = self.check_mcp_data(a)?;
+        let mut changed = false;
+        if let Some(i) = a.current {
+            self.session.current = Some(i);
+            changed = true;
+        }
+        if let Some(all) = check_all {
+            if all {
+                self.session.select_all();
+            } else {
+                self.session.clear_selected();
+            }
+            changed = true;
+        }
+        if let Some((c, up)) = moved {
+            self.move_group(c, up);
+            self.data_window_reveal = true;
+            changed = true;
+        }
+        if a.clear_all == Some(true) {
+            self.clear_groups();
+            changed = true;
+        }
+        if changed {
+            self.replot_active_tab();
+        }
+        Ok(self.data_text())
+    }
+
+    /// Every argument of a `data` call checked, the session left as it is:
+    /// check all or none, and the group moved and which way.
+    fn check_mcp_data(&self, a: &mcp::DataArgs) -> Result<DataCall, String> {
         let n = self.session.groups.len();
         if let Some(i) = a.current.filter(|&i| i >= n) {
             return Err(format!(
@@ -1495,43 +1568,22 @@ impl XafsViewApp {
             Some("down") => Some(false),
             Some(other) => return Err(format!("unknown move_current {other:?}; up or down")),
         };
-        if move_up.is_some() && a.current.or(self.session.current).is_none() {
-            return Err("no current group to move".to_owned());
-        }
-        let mut changed = false;
-        if let Some(i) = a.current {
-            self.session.current = Some(i);
-            changed = true;
-        }
-        if let Some(all) = check_all {
-            if all {
-                self.session.select_all();
-            } else {
-                self.session.clear_selected();
+        let moved = match move_up {
+            None => None,
+            Some(up) => {
+                let Some(c) = a.current.or(self.session.current) else {
+                    return Err("no current group to move".to_owned());
+                };
+                if (up && c == 0) || (!up && c + 1 >= n) {
+                    return Err(format!(
+                        "group {c} is already at the {}",
+                        if up { "top" } else { "bottom" }
+                    ));
+                }
+                Some((c, up))
             }
-            changed = true;
-        }
-        if let Some(up) = move_up {
-            let Some(c) = self.session.current else {
-                return Err("no current group to move".to_owned());
-            };
-            if !self.move_group(c, up) {
-                return Err(format!(
-                    "group {c} is already at the {}",
-                    if up { "top" } else { "bottom" }
-                ));
-            }
-            self.data_window_reveal = true;
-            changed = true;
-        }
-        if a.clear_all == Some(true) {
-            self.clear_groups();
-            changed = true;
-        }
-        if changed {
-            self.replot_active_tab();
-        }
-        Ok(self.data_text())
+        };
+        Ok(DataCall { check_all, moved })
     }
 
     /// The Data window's list as text: the check count, the current group,
@@ -1569,31 +1621,33 @@ impl XafsViewApp {
     /// ([`OpenDataBrowser::apply_mcp`]), the reading-format chooser on the
     /// representative ([`ImportState::apply_mcp`]), then Autobk Start — the
     /// batch μ(E) job, whose summary answers the parked reply.
-    fn apply_mcp_open_data(
-        &mut self,
-        a: mcp::OpenDataArgs,
-        reply: mcp::TextReply,
-        ctx: &egui::Context,
-    ) {
-        let state = match self.mcp_open_data_state(&a, ctx) {
-            Ok(text) => text,
+    fn apply_mcp_open_data(&mut self, a: mcp::OpenDataArgs, reply: mcp::TextReply) {
+        let checked = self.check_open_data(&a).and_then(|(loader, import)| {
+            if a.start == Some(true) {
+                if !loader.has_staged() {
+                    return Err(format!(
+                        "nothing staged — stage raw scan files first\n{}",
+                        open_data_text(&loader, import.as_ref())
+                    ));
+                }
+                if self.jobs.busy() {
+                    return Err(JOB_BUSY.to_owned());
+                }
+            }
+            Ok((loader, import))
+        });
+        let (loader, import) = match checked {
+            Ok(c) => c,
             Err(e) => {
                 let _ = reply.send(Err(e));
                 return;
             }
         };
+        self.open_data = loader;
+        self.import = import;
+        let state = open_data_text(&self.open_data, self.import.as_ref());
         if a.start != Some(true) {
             let _ = reply.send(Ok(state));
-            return;
-        }
-        if !self.open_data.has_staged() {
-            let _ = reply.send(Err(format!(
-                "nothing staged — stage raw scan files first\n{state}"
-            )));
-            return;
-        }
-        if self.jobs.busy() {
-            let _ = reply.send(Err(JOB_BUSY.to_owned()));
             return;
         }
         if self.open_data_start() == 0 {
@@ -1607,28 +1661,37 @@ impl XafsViewApp {
         }
     }
 
-    /// The synchronous part of MCP `open_data` (everything but Autobk Start),
-    /// returning the window's state text.
-    fn mcp_open_data_state(
-        &mut self,
+    /// Every argument of an `open_data` call checked, the window left as it
+    /// is: the loader and the reading format the call makes, worked on
+    /// copies — opened through the loader's own entry point (which seeds the
+    /// staged pane with the loaded files), its browser half
+    /// ([`OpenDataBrowser::apply_mcp`]), then the reading-format chooser on
+    /// the representative ([`ImportState::apply_mcp`]).
+    fn check_open_data(
+        &self,
         a: &mcp::OpenDataArgs,
-        ctx: &egui::Context,
-    ) -> Result<String, String> {
-        if !self.open_data.open {
-            self.open_new_file(ctx);
+    ) -> Result<(crate::open_data::OpenDataBrowser, Option<ImportState>), String> {
+        let mut loader = self.open_data.clone();
+        let mut import = self.import.clone();
+        if !loader.open {
+            import = None;
+            loader.open_on(self.session.folders.data_dir.clone(), self.loaded_paths());
         }
         let none = Vec::new();
-        self.open_data.apply_mcp(
+        loader.apply_mcp(
             a.dir.as_deref().map(std::path::Path::to_path_buf),
             a.stage.as_ref().unwrap_or(&none),
             a.unstage.as_ref().unwrap_or(&none),
             a.clear == Some(true),
         )?;
-        let rep = self.open_data.representative().cloned();
-        self.sync_import_to_representative();
-        if rep.is_some() && self.import.as_ref().and_then(|i| i.file.path.clone()) != rep {
-            // The representative did not read; the status line has the reason.
-            return Err(self.status.line().to_owned());
+        let rep = loader.representative().cloned();
+        if rep != import.as_ref().and_then(|i| i.file.path.clone()) {
+            import = match rep {
+                Some(path) => Some(ImportState::new(
+                    ColumnFile::from_path(&path).map_err(|e| format!("Open failed: {e}"))?,
+                )),
+                None => None,
+            };
         }
         let wants_columns = a.mode.is_some()
             || a.energy.is_some()
@@ -1640,19 +1703,14 @@ impl XafsViewApp {
             || a.header_lines.is_some()
             || a.number_outputs.is_some()
             || a.clamp_monitors.is_some();
-        let import = match self.import.as_mut() {
-            Some(imp) => {
-                if wants_columns {
-                    imp.apply_mcp(a)?;
-                }
-                imp.summary()
-            }
+        match import.as_mut() {
+            Some(imp) if wants_columns => imp.apply_mcp(a)?,
             None if wants_columns => {
                 return Err("stage a raw scan file first to set its columns".to_owned());
             }
-            None => "(no file staged — no reading format)".to_owned(),
-        };
-        Ok(format!("{}\n{import}", self.open_data.state_text()))
+            _ => {}
+        }
+        Ok((loader, import))
     }
 
     /// MCP `feffit_batch`: the window's settings and button
@@ -1660,24 +1718,31 @@ impl XafsViewApp {
     /// Run all on the job slot (the reply is parked for its summary) or the
     /// disk writes, whose outcome prefixes the results table.
     fn apply_mcp_feffit_batch(&mut self, a: mcp::FeffitBatchArgs, reply: mcp::TextReply) {
+        let call = self
+            .feffit_batch
+            .check_mcp(&self.session.groups, &self.session.selected, &a)
+            .and_then(|call| {
+                if call.runs_all() && self.jobs.busy() {
+                    Err(JOB_BUSY.to_owned())
+                } else {
+                    Ok(call)
+                }
+            });
+        let call = match call {
+            Ok(call) => call,
+            Err(e) => {
+                let _ = reply.send(Err(e));
+                return;
+            }
+        };
         self.feffit_batch_open = true;
         let (action, text) =
-            match self
-                .feffit_batch
-                .apply_mcp(&self.session.groups, &self.session.selected, &a)
-            {
-                Ok(r) => r,
-                Err(e) => {
-                    let _ = reply.send(Err(e));
-                    return;
-                }
-            };
+            self.feffit_batch
+                .apply_mcp(&self.session.groups, &self.session.selected, call);
         let outcome = match action {
             None => Ok(text),
             Some(BatchAction::RunAll) => {
-                if self.jobs.busy() {
-                    Err(JOB_BUSY.to_owned())
-                } else if self.start_feffit_batch() {
+                if self.start_feffit_batch() {
                     self.mcp_job_reply = Some(reply);
                     return;
                 } else {
@@ -1697,11 +1762,11 @@ impl XafsViewApp {
     /// MCP `theory`: the Autobk Data box's Theory row — the ✕ (clear), then
     /// Load… with an explicit path; returns the loaded standard.
     fn apply_mcp_theory(&mut self, a: &mcp::TheoryArgs) -> Result<String, String> {
-        if a.clear == Some(true) {
-            self.reduction.theory = None;
-        }
+        // A load replaces the standard, so one that fails leaves it as it was.
         if let Some(p) = &a.path {
             self.load_theory(p.to_path_buf())?;
+        } else if a.clear == Some(true) {
+            self.reduction.theory = None;
         }
         Ok(match &self.reduction.theory {
             Some(t) => format!("theory: {} ({} points)", t.name, t.k.len()),
@@ -1941,7 +2006,7 @@ impl XafsViewApp {
 
     /// Apply an MCP `set_params` patch to the Autobk and Feffit configuration.
     /// Returns a summary naming every field set; on a bad field the error names
-    /// it (fields listed before it in the patch are already applied).
+    /// it, and nothing is set.
     fn apply_mcp_params(&mut self, args: mcp::SetParamsArgs) -> Result<String, String> {
         if let Some(a) = &args.autobk {
             if let Some(v) = a.edge_step.filter(|v| !v.is_finite() || *v <= 0.0) {
@@ -2215,21 +2280,23 @@ impl XafsViewApp {
     /// [`open_data_window`]: Self::open_data_window
     fn open_new_file(&mut self, ctx: &egui::Context) {
         self.import = None;
-        // Seed the Selected pane with the files already loaded as groups, so the
-        // loader shows the current session rather than an empty pane.
-        let loaded: Vec<std::path::PathBuf> = self
-            .session
-            .groups
-            .iter()
-            .filter_map(|g| g.filename.clone())
-            .collect();
         // Already open (behind the main window, say): raise it, since re-opening
         // an open loader changes nothing on screen by itself.
         if self.open_data.open {
             crate::window::focus(ctx, Self::OPEN_DATA_WINDOW);
         }
         self.open_data
-            .open_on(self.session.folders.data_dir.clone(), loaded);
+            .open_on(self.session.folders.data_dir.clone(), self.loaded_paths());
+    }
+
+    /// The source files of the loaded groups, which the loader's Selected pane
+    /// is seeded with so it shows the current session.
+    fn loaded_paths(&self) -> Vec<std::path::PathBuf> {
+        self.session
+            .groups
+            .iter()
+            .filter_map(|g| g.filename.clone())
+            .collect()
     }
 
     /// The detached "Open data" loader window: the in-app browser + two-pane
@@ -4417,11 +4484,17 @@ impl XafsViewApp {
     ///
     /// [`finish_feffit`]: Self::finish_feffit
     fn run_feffit(&mut self) {
+        match self.feffit_run() {
+            Ok(run) => self.start_feffit(run),
+            Err(e) => self.status.error(e),
+        }
+    }
+
+    /// The groups a Feffit run fits, each with its χ(k), or why there are none.
+    fn feffit_run(&self) -> Result<FeffitRun, String> {
         let targets = self.session.run_targets();
         if targets.is_empty() {
-            self.status
-                .error("No group to fit — load data and run AUTOBK first.");
-            return;
+            return Err("No group to fit — load data and run AUTOBK first.".to_owned());
         }
         let focused = match self.session.current {
             Some(c) if targets.contains(&c) => c,
@@ -4445,7 +4518,7 @@ impl XafsViewApp {
             }
         }
         if items.is_empty() {
-            self.status.error(if targets.len() == 1 {
+            return Err(if targets.len() == 1 {
                 "No χ(k) for the group — run AUTOBK first.".to_owned()
             } else {
                 format!(
@@ -4453,10 +4526,23 @@ impl XafsViewApp {
                     targets.len()
                 )
             });
-            return;
         }
+        Ok(FeffitRun {
+            focused,
+            targets_len: targets.len(),
+            no_chi,
+            items,
+        })
+    }
+
+    fn start_feffit(&mut self, run: FeffitRun) {
+        let FeffitRun {
+            focused,
+            targets_len,
+            no_chi,
+            items,
+        } = run;
         let template = self.feffit.config_clone();
-        let targets_len = targets.len();
         let total = items.len();
         let started = self.start_job("Feffit", total, move |job| {
             // Each target fits an independent clone of the config (same
@@ -4839,6 +4925,26 @@ impl XafsViewApp {
     /// (the Feffit form's "Send to plot data" and MCP `plot_data` "send_fit"),
     /// in the currently-selected space. Returns the status message to show.
     fn send_feffit_to_plot_data(&mut self) -> Result<String, String> {
+        let fit = self.feffit_fit_overlay()?;
+        Ok(self.send_to_plot_data(fit))
+    }
+
+    fn send_to_plot_data(&mut self, fit: SentFit) -> String {
+        self.plot_data.set_fit_overlay(
+            fit.label,
+            fit.item,
+            fit.x,
+            fit.data,
+            fit.model,
+            fit.kweight,
+        );
+        // Pop the Plot Data window so the sent fit is visible right away.
+        self.plot_data.open();
+        "Sent the Feffit fit (data + model) to Plot Data.".to_owned()
+    }
+
+    /// The Feffit fit as Send to Plot Data sends it.
+    fn feffit_fit_overlay(&self) -> Result<SentFit, String> {
         let label = match self.feffit_fit_label() {
             Some(g) => format!("Feffit fit — {g}"),
             None => "Feffit fit".to_owned(),
@@ -4863,11 +4969,14 @@ impl XafsViewApp {
             PlotSpace::R => crate::plot_files::GraphItem::FitR,
             PlotSpace::Q => crate::plot_files::GraphItem::FitQ,
         };
-        self.plot_data
-            .set_fit_overlay(label, item, x, data_y, model_y, p.kweight);
-        // Pop the Plot Data window so the sent fit is visible right away.
-        self.plot_data.open();
-        Ok("Sent the Feffit fit (data + model) to Plot Data.".to_owned())
+        Ok(SentFit {
+            label,
+            item,
+            x,
+            data: data_y,
+            model: model_y,
+            kweight: p.kweight,
+        })
     }
 
     /// Save the current fit report to a text file (the original's "Save result").
