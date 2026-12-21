@@ -158,6 +158,18 @@ fn each_record_reduces_with_its_own_settings_as_athena_reads_them() {
     }
 }
 
+/// A record that does not fix its edge step is normalized with larch's own,
+/// whatever step the base fixes.
+#[test]
+fn an_unfixed_step_is_not_the_bases() {
+    let project = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+    let mut fixed = base();
+    fixed.pre.step = Some(0.5);
+    for g in project.to_groups(&fixed).groups {
+        assert_eq!(g.params.pre.step, None, "{}", g.group.label);
+    }
+}
+
 #[test]
 fn each_record_is_computed_as_athena_does_for_its_kind() {
     use feffit::xasdata::Stages;

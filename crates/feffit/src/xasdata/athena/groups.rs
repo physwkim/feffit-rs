@@ -539,9 +539,11 @@ fn record_params(
         }
         pre.nnorm = Some(terms as usize - 1);
     }
-    if record.arg_flag("bkg_fixstep") {
-        pre.step = f("bkg_step").or(pre.step);
-    }
+    pre.step = if record.arg_flag("bkg_fixstep") {
+        f("bkg_step").or(pre.step)
+    } else {
+        None
+    };
 
     let mut autobk = base.autobk.clone();
     autobk.ek0 = pre.e0;
