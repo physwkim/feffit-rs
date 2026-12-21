@@ -153,7 +153,7 @@ pub fn rebin_group(group: &XasGroup, grid: &RebinGrid) -> Result<XasGroup, Proce
             group.label
         )));
     }
-    let e0 = match group.e0 {
+    let e0 = match group.e0_or_setting() {
         Some(e0) => e0,
         None => find_e0(energy, mu).map_err(|error| ProcessError::Reduce {
             label: group.label.clone(),

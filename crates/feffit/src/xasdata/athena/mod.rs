@@ -11,8 +11,8 @@
 mod groups;
 mod perl;
 
-pub(crate) use groups::group_settings;
 pub use groups::{Exported, Imported, ImportedGroup, Reduced, Stages};
+pub(crate) use groups::{group_settings, settings_e0};
 use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
 use std::path::Path;
@@ -124,11 +124,16 @@ fn set_arg(args: &mut Vec<(String, PerlValue)>, key: &str, value: PerlValue) {
 }
 
 impl AthenaArgs {
+    /// The record's E0 setting, its `bkg_e0`.
+    pub(crate) fn e0(&self) -> Option<f64> {
+        let (_, v) = self.args.iter().find(|(k, _)| k == "bkg_e0")?;
+        v.as_f64().filter(|e| e.is_finite())
+    }
+
     /// Hold `e0` as the record's E0 setting, as Athena sets its `bkg_e0`; one
     /// it already holds is left as written.
     pub(crate) fn hold_e0(&mut self, e0: f64) {
-        let held = self.args.iter().find(|(k, _)| k == "bkg_e0");
-        if held.and_then(|(_, v)| v.as_f64()) != Some(e0) {
+        if self.e0() != Some(e0) {
             set_arg(&mut self.args, "bkg_e0", e0.into());
         }
     }

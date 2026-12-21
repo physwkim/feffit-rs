@@ -769,6 +769,16 @@ pub(crate) fn group_settings<'a>(
     Source::of(g).params(fallback)
 }
 
+/// The E0 `g`'s settings hold, whatever the fallback: [`group_settings`]
+/// gives a group without settings of its own none.
+pub(crate) fn settings_e0(g: &XasGroup) -> Option<f64> {
+    match Source::of(g) {
+        Source::Reduced(p) => p.pre.e0,
+        Source::Record(a) => a.e0(),
+        Source::Fallback => None,
+    }
+}
+
 /// A saved group's χ(k), which a record may name as its background standard.
 struct Chi<'a> {
     key: &'a str,

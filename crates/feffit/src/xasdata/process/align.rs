@@ -98,7 +98,7 @@ impl AlignWith {
             what: self.what(),
         })?;
         let set = match self {
-            AlignWith::Mu => g.e0,
+            AlignWith::Mu => g.e0_or_setting(),
             AlignWith::Reference => g.reference.as_ref().and_then(|r| r.e0),
         };
         let e0 = match set {

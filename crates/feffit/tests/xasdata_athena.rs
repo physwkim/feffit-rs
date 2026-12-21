@@ -280,6 +280,21 @@ fn a_record_never_computed_keeps_its_calibrated_e0() {
     assert!(!r.arg_flag("is_xmu") && !r.arg_flag("is_xanes"));
 }
 
+/// A record never computed is aligned and calibrated from the E0 it holds,
+/// as Athena's calibration starts from a record's `bkg_e0`.
+#[test]
+fn a_record_never_computed_has_the_e0_it_holds() {
+    use feffit::xasdata::process::align::AlignWith;
+    let mut project = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+    let mut raw = project.records[0].clone();
+    raw.set_arg("is_xmu", "0");
+    raw.set_arg("bkg_e0", 8979.0);
+    project.records = vec![raw];
+    let (g, _) = project.to_groups(&base()).reduce(|| {}).groups.remove(0);
+    assert_eq!(g.e0, None);
+    assert_eq!(AlignWith::Mu.edge(&g).unwrap().1, 8979.0);
+}
+
 #[test]
 fn each_record_is_computed_as_athena_does_for_its_kind() {
     use feffit::xasdata::Stages;

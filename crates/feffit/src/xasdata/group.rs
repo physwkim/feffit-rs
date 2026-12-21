@@ -221,6 +221,13 @@ impl XasGroup {
         crate::xasdata::athena::group_settings(self, fallback)
     }
 
+    /// Its E0: the one it was computed at, else, not computed yet, the one
+    /// its settings hold.
+    pub fn e0_or_setting(&self) -> Option<f64> {
+        self.e0
+            .or_else(|| crate::xasdata::athena::settings_e0(self))
+    }
+
     /// Number of points in the raw spectrum.
     pub fn len(&self) -> usize {
         self.energy.len()

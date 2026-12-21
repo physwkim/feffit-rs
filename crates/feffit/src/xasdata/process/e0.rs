@@ -45,7 +45,7 @@ pub fn e0_by(g: &XasGroup, method: E0Method, params: &ReduceParams) -> Result<f6
         label: g.label.clone(),
         error,
     };
-    let current = || match g.e0 {
+    let current = || match g.e0_or_setting() {
         Some(e0) => Ok(e0),
         None => find_e0(&g.energy, &g.mu).map_err(reduce),
     };
