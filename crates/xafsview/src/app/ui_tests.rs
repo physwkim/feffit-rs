@@ -1560,6 +1560,17 @@ fn rebin_makes_groups_on_athenas_grid() {
         msg.starts_with(&format!("cu: from {n} points to ")),
         "{msg}"
     );
+    let several = RebinArgs {
+        groups: Some(vec!["cu".into(), "low".into()]),
+        ..none
+    };
+    let e = app
+        .rebin
+        .apply_mcp(&app.session.groups, &fallback, &several);
+    assert_eq!(
+        e.unwrap_err(),
+        "groups are each made a rebinned group: give make_group"
+    );
     h.state_mut().rebin.open = true;
     h.run();
     click(&mut h, "Make rebinned group");

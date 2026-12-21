@@ -791,7 +791,8 @@ pub struct RebinArgs {
     /// The group, by label (default the window's pick, else the first group
     /// with μ(E)).
     pub group: Option<String>,
-    /// Several groups, by label, each rebinned (with make_group, each made).
+    /// Several groups, by label, each made a rebinned group: needs make_group
+    /// (the window previews one group).
     pub groups: Option<Vec<String>>,
     /// Start of the edge (XANES) region, eV from E0 (Athena's −30).
     pub emin: Option<f64>,

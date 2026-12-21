@@ -338,6 +338,9 @@ impl RebinWindow {
         let which: Vec<usize> = match (&a.group, &a.groups) {
             (Some(_), Some(_)) => return Err("give group or groups, not both".to_owned()),
             (Some(l), None) => vec![pick(groups, l, has_mu, "μ(E)")?],
+            (None, Some(_)) if !a.make_group.unwrap_or(false) => {
+                return Err("groups are each made a rebinned group: give make_group".to_owned());
+            }
             (None, Some(ls)) => ls
                 .iter()
                 .map(|l| pick(groups, l, has_mu, "μ(E)"))
