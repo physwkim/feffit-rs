@@ -339,7 +339,8 @@ pub fn peak_fit(
     let (components, model) = model_of(&fitted);
     let r = resid(&model);
     let chi_square: f64 = r.iter().map(|v| v * v).sum();
-    let nfree = ndata.saturating_sub(free.len());
+    let nvarys = if fit { free.len() } else { 0 };
+    let nfree = ndata.saturating_sub(nvarys);
     let chi_reduced = if nfree > 0 {
         chi_square / nfree as f64
     } else {
@@ -364,7 +365,7 @@ pub fn peak_fit(
         chi_square,
         chi_reduced,
         ndata,
-        nvarys: if fit { free.len() } else { 0 },
+        nvarys,
     })
 }
 
@@ -464,6 +465,12 @@ mod tests {
         assert_eq!(out.energy.last(), Some(&35.0));
         assert_eq!(out.nvarys, 0);
         assert!((out.model[9] - 0.5).abs() < 1e-12);
+        let unfixed = Lineshape {
+            fixed: [false; 4],
+            ..out.lineshapes[0].clone()
+        };
+        let sum = peak_fit(&g, PeakSpace::Flat, -10.0, 10.0, &[unfixed], false).unwrap();
+        assert_eq!(sum.chi_reduced, sum.chi_square / sum.ndata as f64);
         assert_eq!(out.errors, vec![[None; 4]]);
         // Against a zero spectrum the residual is the model itself.
         assert!((out.rfactor - 1.0).abs() < 1e-12, "{}", out.rfactor);
