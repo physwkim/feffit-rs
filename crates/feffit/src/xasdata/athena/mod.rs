@@ -549,9 +549,10 @@ fn strings(value: PerlValue) -> Vec<String> {
 
 /// A Perl single-quoted string; one holding a control character, `undef` or
 /// `=>` double-quoted, with escapes, as Demeter and larch read a statement
-/// from one line. `$` and `@` are written `\x{..}` so nothing interpolates,
+/// from one line. `$` and `@` are written `\xHH` so nothing interpolates,
 /// and so are the `u` of `undef` and the `>` of `=>`: larch drops a line
-/// holding `undef` and reads `=>` as `:`, both before it decodes `\x{..}`.
+/// holding `undef` and reads `=>` as `:`. Not `\x{..}`: larch puts that
+/// character itself into the line it evaluates, where a NUL fails it.
 fn quote(s: &str) -> String {
     if !s.chars().any(char::is_control) && !s.contains("undef") && !s.contains("=>") {
         return format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"));
@@ -570,7 +571,7 @@ fn quote(s: &str) -> String {
             '\t' => out.push_str("\\t"),
             '\r' => out.push_str("\\r"),
             c if c.is_control() || matches!(c, '$' | '@') || larch_reads => {
-                let _ = write!(out, "\\x{{{:x}}}", u32::from(c));
+                let _ = write!(out, "\\x{:02x}", u32::from(c));
             }
             c => out.push(c),
         }
@@ -692,7 +693,7 @@ $xdi = "a;b"; # a comment
     /// reads it as written, and read back exactly.
     #[test]
     fn a_string_larch_would_misread_is_saved_escaped() {
-        let (label, note) = ("undeformed foil", "Fe=>Fe2O3 'x'");
+        let (label, note) = ("undeformed foil", "Fe=>Fe2O3 'x' $a\0\x01");
         let project = AthenaProject {
             header: vec!["# Athena project file -- Demeter version 0.9.21".to_owned()],
             records: vec![AthenaRecord {
@@ -710,6 +711,7 @@ $xdi = "a;b"; # a comment
         let saved = project.to_text();
         let line = saved.lines().find(|l| l.starts_with("@args")).unwrap();
         assert!(!line.contains("undef") && !line.contains("=>"), "{line}");
+        assert!(!line.contains("\\x{") && line.contains("\\x00"), "{line}");
         let back = AthenaProject::parse(&saved).unwrap();
         assert_eq!(back.records[0].arg_str("label"), Some(label));
         assert_eq!(back.records[0].arg_str("annotation"), Some(note));
