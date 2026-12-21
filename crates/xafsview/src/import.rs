@@ -42,6 +42,7 @@ pub struct BatchSetup {
 }
 
 /// The loaded file plus the in-progress column-role selection.
+#[derive(Clone)]
 pub struct ImportState {
     /// The parsed column file.
     pub file: ColumnFile,
@@ -224,6 +225,14 @@ impl ImportState {
     /// columns (an index or a column label), the fluorescence channel set, the
     /// header-line override, numbering and clamping.
     pub fn apply_mcp(&mut self, a: &crate::mcp::OpenDataArgs) -> Result<(), String> {
+        // A column is named against the header count the same call gives.
+        let mut next = self.clone();
+        next.set_mcp(a)?;
+        *self = next;
+        Ok(())
+    }
+
+    fn set_mcp(&mut self, a: &crate::mcp::OpenDataArgs) -> Result<(), String> {
         if let Some(n) = a.header_lines {
             let max = (self.file.header.len() + self.file.nrows()) as i64;
             let skip = match n {

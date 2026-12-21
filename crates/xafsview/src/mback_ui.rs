@@ -279,29 +279,34 @@ impl MbackWindow {
         groups: &[XasGroup],
         a: &crate::mcp::MbackArgs,
     ) -> Result<String, String> {
-        self.open = true;
-        if let Some(label) = &a.spectrum {
-            let idx = groups
-                .iter()
-                .position(|g| g.label == *label && !g.mu.is_empty())
-                .ok_or_else(|| format!("no group {label:?} with μ(E)"))?;
-            self.target = Some(idx);
+        let target = match &a.spectrum {
+            Some(label) => Some(
+                groups
+                    .iter()
+                    .position(|g| g.label == *label && !g.mu.is_empty())
+                    .ok_or_else(|| format!("no group {label:?} with μ(E)"))?,
+            ),
+            None => self.target,
+        };
+        if let Some(z) = a.z.filter(|z| !(1..=98).contains(z)) {
+            return Err(format!("z {z} outside 1..=98"));
         }
+        let edge = match a.edge.as_deref().map(str::to_ascii_uppercase).as_deref() {
+            None => None,
+            Some("K") => Some(EdgeSel::K),
+            Some("L1") => Some(EdgeSel::L1),
+            Some("L2") => Some(EdgeSel::L2),
+            Some("L3") => Some(EdgeSel::L3),
+            Some(other) => return Err(format!("unknown edge {other:?}; one of K, L1, L2, L3")),
+        };
+        self.open = true;
+        self.target = target;
         self.reseed(groups);
         if let Some(z) = a.z {
-            if !(1..=98).contains(&z) {
-                return Err(format!("z {z} outside 1..=98"));
-            }
             self.z = z;
         }
-        if let Some(e) = &a.edge {
-            self.edge = match e.to_ascii_uppercase().as_str() {
-                "K" => EdgeSel::K,
-                "L1" => EdgeSel::L1,
-                "L2" => EdgeSel::L2,
-                "L3" => EdgeSel::L3,
-                other => return Err(format!("unknown edge {other:?}; one of K, L1, L2, L3")),
-            };
+        if let Some(e) = edge {
+            self.edge = e;
         }
         let sym = self
             .db

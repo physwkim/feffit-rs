@@ -296,64 +296,88 @@ impl FeffitBatch {
         checked: &HashSet<usize>,
         a: &crate::mcp::FeffitBatchArgs,
     ) -> Result<(Option<BatchAction>, String), String> {
+        let items = match &a.items {
+            Some(items) => {
+                let mut sel = [false; 8];
+                for item in items {
+                    let i = SAVE_ITEMS
+                        .iter()
+                        .position(|(name, _)| name.eq_ignore_ascii_case(item))
+                        .ok_or_else(|| {
+                            format!(
+                                "unknown save item {item:?}; one of {}",
+                                SAVE_ITEMS
+                                    .iter()
+                                    .map(|(n, _)| *n)
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            )
+                        })?;
+                    sel[i] = true;
+                }
+                Some(sel)
+            }
+            None => None,
+        };
+        for (v, name) in [(a.path_from, "path_from"), (a.path_to, "path_to")] {
+            if let Some(p) = v.filter(|p| !(1..=99).contains(p)) {
+                return Err(format!("{name} {p} outside 1..=99"));
+            }
+        }
+        enum Button {
+            RunAll,
+            Clear,
+            SaveChi,
+            SaveItems,
+        }
+        let button = match a.action.as_deref().map(str::to_ascii_lowercase).as_deref() {
+            None => None,
+            Some("run_all") => Some(Button::RunAll),
+            Some("clear") => Some(Button::Clear),
+            Some("save_chi") => Some(Button::SaveChi),
+            Some("save_items") => Some(Button::SaveItems),
+            Some(other) => {
+                return Err(format!(
+                    "unknown action {other:?}; one of run_all, clear, save_chi, save_items"
+                ));
+            }
+        };
         if let Some(on) = a.show_all_fits
             && on != self.show_on_graph
         {
             self.show_on_graph = on;
             self.graph_dirty = true;
         }
-        if let Some(items) = &a.items {
-            let mut sel = [false; 8];
-            for item in items {
-                let i = SAVE_ITEMS
-                    .iter()
-                    .position(|(name, _)| name.eq_ignore_ascii_case(item))
-                    .ok_or_else(|| {
-                        format!(
-                            "unknown save item {item:?}; one of {}",
-                            SAVE_ITEMS
-                                .iter()
-                                .map(|(n, _)| *n)
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        )
-                    })?;
-                sel[i] = true;
-            }
+        if let Some(sel) = items {
             self.save_sel = sel;
         }
-        for (v, slot, name) in [
-            (a.path_from, &mut self.save_from, "path_from"),
-            (a.path_to, &mut self.save_to, "path_to"),
-        ] {
-            if let Some(p) = v {
-                if !(1..=99).contains(&p) {
-                    return Err(format!("{name} {p} outside 1..=99"));
-                }
-                *slot = p;
-            }
+        if let Some(p) = a.path_from {
+            self.save_from = p;
         }
-        let action = match a.action.as_deref().map(str::to_ascii_lowercase).as_deref() {
+        if let Some(p) = a.path_to {
+            self.save_to = p;
+        }
+        let action = match button {
             None => None,
-            Some("run_all") => {
+            Some(Button::RunAll) => {
                 if checked.is_empty() {
                     return Err("no groups checked for Run (select_groups first)".to_owned());
                 }
                 Some(BatchAction::RunAll)
             }
-            Some("clear") => {
+            Some(Button::Clear) => {
                 self.runs.clear();
                 self.graph_dirty = true;
                 None
             }
-            Some("save_chi") => {
+            Some(Button::SaveChi) => {
                 let files = self.feffit_output_files(groups);
                 if files.is_empty() {
                     return Err("no fitted run to save — Run all first".to_owned());
                 }
                 Some(BatchAction::SaveFeffitOutputs(files))
             }
-            Some("save_items") => {
+            Some(Button::SaveItems) => {
                 // The button's enable gate: an item and a run with a result
                 // (build_saved_items writes a header-only file otherwise).
                 if !self.save_sel.iter().any(|s| *s) {
@@ -363,11 +387,6 @@ impl FeffitBatch {
                     return Err("no run with a fit result — Run all first".to_owned());
                 }
                 Some(BatchAction::SaveItems(self.build_saved_items()))
-            }
-            Some(other) => {
-                return Err(format!(
-                    "unknown action {other:?}; one of run_all, clear, save_chi, save_items"
-                ));
             }
         };
         Ok((action, self.state_text(groups, checked)))

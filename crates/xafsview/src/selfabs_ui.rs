@@ -537,24 +537,34 @@ impl SelfAbsWindow {
         fallback: &ReduceParams,
         a: &crate::mcp::SelfAbsArgs,
     ) -> Result<(String, Vec<GroupChange>), String> {
-        self.open = true;
-        self.dirty = true;
-        if let Some(name) = &a.algorithm {
-            self.algorithm = Algorithm::ALL
+        let algorithm = match &a.algorithm {
+            Some(name) => Algorithm::ALL
                 .into_iter()
                 .find(|x| x.name() == name.to_ascii_lowercase())
                 .ok_or_else(|| {
                     format!("unknown algorithm {name:?}; fluo, booth, troger or atoms")
-                })?;
+                })?,
+            None => self.algorithm,
+        };
+        let target = match &a.group {
+            Some(l) => {
+                let what = if algorithm == Algorithm::Fluo {
+                    "normalized μ(E)"
+                } else {
+                    "χ(k)"
+                };
+                Some(pick(groups, l, algorithm.usable(), what)?)
+            }
+            None => self.target,
+        };
+        let edge = a.edge.as_ref().map(|e| e.to_ascii_uppercase());
+        if let Some(e) = edge.as_ref().filter(|e| !EDGES.contains(&e.as_str())) {
+            return Err(format!("unknown edge {e:?}; one of {EDGES:?}"));
         }
-        if let Some(l) = &a.group {
-            let what = if self.algorithm == Algorithm::Fluo {
-                "normalized μ(E)"
-            } else {
-                "χ(k)"
-            };
-            self.target = Some(pick(groups, l, self.algorithm.usable(), what)?);
-        }
+        self.open = true;
+        self.dirty = true;
+        self.algorithm = algorithm;
+        self.target = target;
         self.reseed(groups);
         if let Some(f) = &a.formula {
             self.formula = f.clone();
@@ -562,11 +572,7 @@ impl SelfAbsWindow {
         if let Some(v) = &a.absorber {
             self.absorber = v.clone();
         }
-        if let Some(e) = &a.edge {
-            let e = e.to_ascii_uppercase();
-            if !EDGES.contains(&e.as_str()) {
-                return Err(format!("unknown edge {e:?}; one of {EDGES:?}"));
-            }
+        if let Some(e) = edge {
             self.edge = e;
         }
         if let Some(v) = a.angle_in {

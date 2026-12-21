@@ -262,8 +262,7 @@ impl SetE0Window {
         fallback: &ReduceParams,
         a: &crate::mcp::SetE0Args,
     ) -> Result<(String, Vec<GroupChange>), String> {
-        self.open = true;
-        self.method = Method::ALL
+        let method = Method::ALL
             .into_iter()
             .find(|m| m.name() == a.method)
             .ok_or_else(|| {
@@ -272,21 +271,27 @@ impl SetE0Window {
                     a.method
                 )
             })?;
-        if let Some(f) = a.fraction {
-            self.fraction = f;
-        }
-        let picked = match &a.groups {
-            Some(labels) => labels
-                .iter()
-                .map(|l| crate::group_tools::pick(groups, l, has_mu, "μ(E)"))
-                .collect::<Result<Vec<_>, _>>()?,
+        let (scope, picked) = match &a.groups {
+            Some(labels) => (
+                self.scope,
+                labels
+                    .iter()
+                    .map(|l| crate::group_tools::pick(groups, l, has_mu, "μ(E)"))
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
             None => {
-                self.scope = Scope::named(a.scope.as_deref())?;
-                self.scope.targets(groups, current, checked, has_mu)
+                let scope = Scope::named(a.scope.as_deref())?;
+                (scope, scope.targets(groups, current, checked, has_mu))
             }
         };
         if picked.is_empty() {
             return Err("no group with μ(E) to set the E0 of".to_owned());
+        }
+        self.open = true;
+        self.method = method;
+        self.scope = scope;
+        if let Some(f) = a.fraction {
+            self.fraction = f;
         }
         let (changes, msg) = self.set(groups, &picked, fallback);
         self.note = Some(msg.clone());

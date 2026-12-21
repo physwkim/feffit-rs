@@ -1473,30 +1473,45 @@ impl XafsViewApp {
     /// the group list.
     fn apply_mcp_data(&mut self, a: &mcp::DataArgs) -> Result<String, String> {
         let n = self.session.groups.len();
+        if let Some(i) = a.current.filter(|&i| i >= n) {
+            return Err(format!(
+                "group index {i} out of range ({n} group(s) loaded)"
+            ));
+        }
+        let check_all = match a.check.as_deref().map(str::to_ascii_lowercase).as_deref() {
+            None => None,
+            Some("all") => Some(true),
+            Some("none") => Some(false),
+            Some(other) => return Err(format!("unknown check {other:?}; all or none")),
+        };
+        let move_up = match a
+            .move_current
+            .as_deref()
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            None => None,
+            Some("up") => Some(true),
+            Some("down") => Some(false),
+            Some(other) => return Err(format!("unknown move_current {other:?}; up or down")),
+        };
+        if move_up.is_some() && a.current.or(self.session.current).is_none() {
+            return Err("no current group to move".to_owned());
+        }
         let mut changed = false;
         if let Some(i) = a.current {
-            if i >= n {
-                return Err(format!(
-                    "group index {i} out of range ({n} group(s) loaded)"
-                ));
-            }
             self.session.current = Some(i);
             changed = true;
         }
-        if let Some(c) = &a.check {
-            match c.to_ascii_lowercase().as_str() {
-                "all" => self.session.select_all(),
-                "none" => self.session.clear_selected(),
-                other => return Err(format!("unknown check {other:?}; all or none")),
+        if let Some(all) = check_all {
+            if all {
+                self.session.select_all();
+            } else {
+                self.session.clear_selected();
             }
             changed = true;
         }
-        if let Some(m) = &a.move_current {
-            let up = match m.to_ascii_lowercase().as_str() {
-                "up" => true,
-                "down" => false,
-                other => return Err(format!("unknown move_current {other:?}; up or down")),
-            };
+        if let Some(up) = move_up {
             let Some(c) = self.session.current else {
                 return Err("no current group to move".to_owned());
             };
@@ -1928,6 +1943,38 @@ impl XafsViewApp {
     /// Returns a summary naming every field set; on a bad field the error names
     /// it (fields listed before it in the patch are already applied).
     fn apply_mcp_params(&mut self, args: mcp::SetParamsArgs) -> Result<String, String> {
+        if let Some(a) = &args.autobk {
+            if let Some(v) = a.edge_step.filter(|v| !v.is_finite() || *v <= 0.0) {
+                return Err(format!("edge_step={v} must be positive"));
+            }
+            if let Some(v) = a.nnorm.filter(|&v| v > 3) {
+                return Err(format!("nnorm={v} out of range (0–3)"));
+            }
+        }
+        let mut params = Vec::new();
+        let mut fitspace = None;
+        let mut fit_mode = None;
+        if let Some(f) = &args.feffit {
+            for p in f.params.iter().flatten() {
+                params.push(FeffitUi::global_param(
+                    &p.name,
+                    &p.kind,
+                    p.value.unwrap_or(0.0),
+                    p.expr.as_deref().unwrap_or(""),
+                )?);
+            }
+            if let Some(s) = &f.fitspace {
+                fitspace = Some(match s.as_str() {
+                    "R" | "r" => feffit::FitSpace::R,
+                    "k" | "K" => feffit::FitSpace::K,
+                    "q" | "Q" => feffit::FitSpace::Q,
+                    other => return Err(format!("unknown fitspace \"{other}\" (R, k, or q)")),
+                });
+            }
+            if let Some(s) = &f.fit_mode {
+                fit_mode = Some(Self::parse_fit_mode(s)?);
+            }
+        }
         let mut set: Vec<String> = Vec::new();
         if let Some(a) = args.autobk {
             let r = &mut self.reduction;
@@ -1941,9 +1988,6 @@ impl XafsViewApp {
                 set.push(format!("e0_auto={v}"));
             }
             if let Some(v) = a.edge_step {
-                if !v.is_finite() || v <= 0.0 {
-                    return Err(format!("edge_step={v} must be positive"));
-                }
                 r.step = v;
                 r.step_auto = false;
                 set.push(format!("edge_step={v}"));
@@ -2023,9 +2067,6 @@ impl XafsViewApp {
                 set.push(format!("norm2={v}"));
             }
             if let Some(v) = a.nnorm {
-                if v > 3 {
-                    return Err(format!("nnorm={v} out of range (0–3)"));
-                }
                 r.nnorm = v;
                 set.push(format!("nnorm={v}"));
             }
@@ -2038,16 +2079,9 @@ impl XafsViewApp {
             }
         }
         if let Some(f) = args.feffit {
-            if let Some(params) = f.params {
-                for p in params {
-                    self.feffit.set_global_param(
-                        &p.name,
-                        &p.kind,
-                        p.value.unwrap_or(0.0),
-                        p.expr.as_deref().unwrap_or(""),
-                    )?;
-                    set.push(format!("param {}={}", p.name, p.kind));
-                }
+            for (p, checked) in f.params.iter().flatten().zip(params) {
+                self.feffit.set_global_param(checked);
+                set.push(format!("param {}={}", p.name, p.kind));
             }
             {
                 let ft = self.feffit.ft_mut();
@@ -2079,18 +2113,13 @@ impl XafsViewApp {
                     ft.dr = v;
                     set.push(format!("fit dr={v}"));
                 }
-                if let Some(s) = f.fitspace {
-                    ft.fitspace = match s.as_str() {
-                        "R" | "r" => feffit::FitSpace::R,
-                        "k" | "K" => feffit::FitSpace::K,
-                        "q" | "Q" => feffit::FitSpace::Q,
-                        other => return Err(format!("unknown fitspace \"{other}\" (R, k, or q)")),
-                    };
+                if let (Some(s), Some(space)) = (&f.fitspace, fitspace) {
+                    ft.fitspace = space;
                     set.push(format!("fitspace={s}"));
                 }
             }
-            if let Some(s) = f.fit_mode {
-                self.feffit.set_fit_mode(Self::parse_fit_mode(&s)?);
+            if let (Some(s), Some(mode)) = (&f.fit_mode, fit_mode) {
+                self.feffit.set_fit_mode(mode);
                 set.push(format!("fit_mode={s}"));
             }
         }

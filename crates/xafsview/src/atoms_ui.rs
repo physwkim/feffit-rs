@@ -337,6 +337,24 @@ impl AtomsTab {
         a: &crate::mcp::AtomsArgs,
         feff_inp: &mut String,
     ) -> Result<String, String> {
+        let edge = a
+            .edge
+            .as_deref()
+            .map(|e| {
+                Edge::from_str_ci(e)
+                    .ok_or_else(|| format!("unknown edge {e:?}; one of K, L1, L2, L3"))
+            })
+            .transpose()?;
+        if let Some(sg) = a.space_group.filter(|sg| !(1..=230).contains(sg)) {
+            return Err(format!("space_group {sg} outside 1..=230"));
+        }
+        if let Some(r) = a.cluster_size.filter(|r| !(1.0..=12.0).contains(r)) {
+            return Err(format!("cluster_size {r} outside 1..=12"));
+        }
+        let nsites = a.sites.as_ref().map_or(self.sites.len(), Vec::len);
+        if let Some(i) = a.absorber.filter(|&i| i >= nsites) {
+            return Err(format!("absorber {i} outside the {nsites} site(s)"));
+        }
         if let Some(t) = &a.title {
             self.title = t.clone();
         }
@@ -352,20 +370,13 @@ impl AtomsTab {
                 *slot = v;
             }
         }
-        if let Some(e) = &a.edge {
-            self.edge = Edge::from_str_ci(e)
-                .ok_or_else(|| format!("unknown edge {e:?}; one of K, L1, L2, L3"))?;
+        if let Some(e) = edge {
+            self.edge = e;
         }
         if let Some(sg) = a.space_group {
-            if !(1..=230).contains(&sg) {
-                return Err(format!("space_group {sg} outside 1..=230"));
-            }
             self.space_group = sg;
         }
         if let Some(r) = a.cluster_size {
-            if !(1.0..=12.0).contains(&r) {
-                return Err(format!("cluster_size {r} outside 1..=12"));
-            }
             self.cluster_size = r;
         }
         if let Some(sites) = &a.sites {
@@ -380,12 +391,6 @@ impl AtomsTab {
                 .collect();
         }
         if let Some(i) = a.absorber {
-            if i >= self.sites.len() {
-                return Err(format!(
-                    "absorber {i} outside the {} site(s)",
-                    self.sites.len()
-                ));
-            }
             self.absorber = i;
         }
         self.build(feff_inp);
@@ -983,13 +988,10 @@ impl PlotSitesWindow {
         path_files: &[PathBuf],
         a: &crate::mcp::PlotSitesArgs,
     ) -> Result<String, String> {
-        self.open = true;
         self.sync_sources(feff_inp, path_files);
-        if a.reset_view == Some(true) {
-            self.scene.reset_camera();
-        }
-        if let Some(v) = &a.viewpoint {
-            let face = match v.to_ascii_lowercase().as_str() {
+        let face = match a.viewpoint.as_deref() {
+            None => None,
+            Some(v) => Some(match v.to_ascii_lowercase().as_str() {
                 "side" => rsplot::CameraFace::Side,
                 "front" => rsplot::CameraFace::Front,
                 "back" => rsplot::CameraFace::Back,
@@ -1002,19 +1004,10 @@ impl PlotSitesWindow {
                         "unknown viewpoint {other:?}; one of side, front, back, top, bottom, right, left"
                     ));
                 }
-            };
-            self.scene.set_viewpoint(face);
-        }
-        if let Some(p) = a.point_size {
-            if !(2.0..=30.0).contains(&p) {
-                return Err(format!("point_size {p} outside 2..=30"));
-            }
-            self.point_size = p;
-            self.dirty = true;
-        }
-        if let Some(all) = a.all_shells {
-            self.all_shells = all;
-            self.dirty = true;
+            }),
+        };
+        if let Some(p) = a.point_size.filter(|p| !(2.0..=30.0).contains(p)) {
+            return Err(format!("point_size {p} outside 2..=30"));
         }
         if let Some(n) = a.shell_count {
             let nsh = self.shells.len();
@@ -1024,25 +1017,42 @@ impl PlotSitesWindow {
             if !(1..=nsh).contains(&n) {
                 return Err(format!("shell_count {n} outside 1..={nsh}"));
             }
-            self.shell_count = n;
-            self.dirty = true;
         }
         if a.view_path.is_some() || a.path_idx.is_some() {
             if self.paths.is_empty() {
                 return Err("no path files: run FEFF (run_feff) to enable View Path".to_owned());
             }
-            if let Some(on) = a.view_path {
-                self.view_path = on;
-                self.dirty = true;
+            let last = self.paths.len() - 1;
+            if let Some(i) = a.path_idx.filter(|&i| i > last) {
+                return Err(format!("path_idx {i} outside 0..={last}"));
             }
-            if let Some(i) = a.path_idx {
-                let last = self.paths.len() - 1;
-                if i > last {
-                    return Err(format!("path_idx {i} outside 0..={last}"));
-                }
-                self.path_idx = i;
-                self.dirty = true;
-            }
+        }
+        self.open = true;
+        if a.reset_view == Some(true) {
+            self.scene.reset_camera();
+        }
+        if let Some(face) = face {
+            self.scene.set_viewpoint(face);
+        }
+        if let Some(p) = a.point_size {
+            self.point_size = p;
+            self.dirty = true;
+        }
+        if let Some(all) = a.all_shells {
+            self.all_shells = all;
+            self.dirty = true;
+        }
+        if let Some(n) = a.shell_count {
+            self.shell_count = n;
+            self.dirty = true;
+        }
+        if let Some(on) = a.view_path {
+            self.view_path = on;
+            self.dirty = true;
+        }
+        if let Some(i) = a.path_idx {
+            self.path_idx = i;
+            self.dirty = true;
         }
         Ok(self.state_text())
     }

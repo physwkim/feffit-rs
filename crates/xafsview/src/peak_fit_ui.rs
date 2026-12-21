@@ -753,20 +753,12 @@ impl PeakFitWindow {
         groups: &[XasGroup],
         a: &crate::mcp::PeakFitArgs,
     ) -> Result<String, String> {
-        self.open = true;
-        if let Some(s) = &a.space {
-            self.space = match s.as_str() {
-                "flat" => PeakSpace::Flat,
-                "norm" => PeakSpace::Norm,
-                other => return Err(format!("space {other:?}: give \"flat\" or \"norm\"")),
-            };
-        }
-        if let Some(v) = a.emin {
-            self.emin = v;
-        }
-        if let Some(v) = a.emax {
-            self.emax = v;
-        }
+        let space = match a.space.as_deref() {
+            None => self.space,
+            Some("flat") => PeakSpace::Flat,
+            Some("norm") => PeakSpace::Norm,
+            Some(other) => return Err(format!("space {other:?}: give \"flat\" or \"norm\"")),
+        };
         let which: Vec<usize> = match (&a.group, &a.groups) {
             (Some(_), Some(_)) => return Err("give group or groups, not both".to_owned()),
             (Some(l), None) => vec![pick(groups, l, has_norm, "normalized μ(E)")?],
@@ -783,23 +775,42 @@ impl PeakFitWindow {
         let Some(&first) = which.first() else {
             return Err("pick a group with normalized μ(E)".to_owned());
         };
-        self.target = Some(first);
-        if let Some(list) = &a.lineshapes {
-            let e0 = groups[first].e0;
-            let mut rows = Vec::new();
-            for l in list {
-                rows.push(self.mcp_row(l, e0)?);
-            }
-            self.rows = rows;
+        let fit = a.fit.unwrap_or(true);
+        if a.groups.is_some() && !fit {
+            return Err("groups are fitted in turn: leave fit out".to_owned());
         }
-        if self.rows.iter().all(|r| r.exclude) {
+        let added = self.added;
+        let rows = match &a.lineshapes {
+            Some(list) => {
+                let e0 = groups[first].e0;
+                let rows: Result<Vec<Row>, String> =
+                    list.iter().map(|l| self.mcp_row(l, e0)).collect();
+                Some(rows.inspect_err(|_| self.added = added)?)
+            }
+            None => None,
+        };
+        if rows
+            .as_ref()
+            .unwrap_or(&self.rows)
+            .iter()
+            .all(|r| r.exclude)
+        {
+            self.added = added;
             return Err("add a lineshape to fit".to_owned());
         }
-        let fit = a.fit.unwrap_or(true);
+        self.open = true;
+        self.space = space;
+        if let Some(v) = a.emin {
+            self.emin = v;
+        }
+        if let Some(v) = a.emax {
+            self.emax = v;
+        }
+        self.target = Some(first);
+        if let Some(rows) = rows {
+            self.rows = rows;
+        }
         let mut msg = if a.groups.is_some() {
-            if !fit {
-                return Err("groups are fitted in turn: leave fit out".to_owned());
-            }
             self.fit_sequence(groups, &which);
             format!(
                 "{}\n{}",

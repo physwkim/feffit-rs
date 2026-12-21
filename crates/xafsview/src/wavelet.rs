@@ -224,19 +224,24 @@ impl WaveletWindow {
                 other => Ok(other),
             }
         }
-        if let Some(v) = check(a.kweight, 0, 3, "kweight")? {
+        let kweight = check(a.kweight, 0, 3, "kweight")?;
+        let rmin = check(a.rmin, 0.1, 4.0, "rmin")?;
+        let rmax = check(a.rmax, 1.0, 10.0, "rmax")?;
+        let nr = check(a.nr, 32, 512, "nr")?;
+        let bandwidth = check(a.bandwidth, 0.2, 8.0, "bandwidth")?;
+        if let Some(v) = kweight {
             self.kweight = v;
         }
-        if let Some(v) = check(a.rmin, 0.1, 4.0, "rmin")? {
+        if let Some(v) = rmin {
             self.rmin = v;
         }
-        if let Some(v) = check(a.rmax, 1.0, 10.0, "rmax")? {
+        if let Some(v) = rmax {
             self.rmax = v;
         }
-        if let Some(v) = check(a.nr, 32, 512, "nr")? {
+        if let Some(v) = nr {
             self.nr = v;
         }
-        if let Some(v) = check(a.bandwidth, 0.2, 8.0, "bandwidth")? {
+        if let Some(v) = bandwidth {
             self.bandwidth = v;
         }
         self.open = true;

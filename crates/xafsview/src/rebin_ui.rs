@@ -315,19 +315,6 @@ impl RebinWindow {
         fallback: &ReduceParams,
         a: &crate::mcp::RebinArgs,
     ) -> Result<(String, Vec<GroupChange>), String> {
-        self.open = true;
-        let g = &mut self.grid;
-        for (v, given) in [
-            (&mut g.emin, a.emin),
-            (&mut g.emax, a.emax),
-            (&mut g.pre, a.pre),
-            (&mut g.xanes, a.xanes),
-            (&mut g.exafs, a.exafs),
-        ] {
-            if let Some(x) = given {
-                *v = x;
-            }
-        }
         let which: Vec<usize> = match (&a.group, &a.groups) {
             (Some(_), Some(_)) => return Err("give group or groups, not both".to_owned()),
             (Some(l), None) => vec![pick(groups, l, has_mu, "μ(E)")?],
@@ -347,6 +334,19 @@ impl RebinWindow {
         let Some(&first) = which.first() else {
             return Err("pick a group with μ(E)".to_owned());
         };
+        self.open = true;
+        let g = &mut self.grid;
+        for (v, given) in [
+            (&mut g.emin, a.emin),
+            (&mut g.emax, a.emax),
+            (&mut g.pre, a.pre),
+            (&mut g.xanes, a.xanes),
+            (&mut g.exafs, a.exafs),
+        ] {
+            if let Some(x) = given {
+                *v = x;
+            }
+        }
         self.target = Some(first);
         self.note = None;
         self.rebin_target(groups);

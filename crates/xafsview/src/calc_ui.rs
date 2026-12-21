@@ -469,19 +469,22 @@ impl IonChamberWindow {
     /// MCP `ion_chamber`: the gas mix and parameter fields (range-checked like
     /// the widgets), then "Compute fluxes" and the result table as text.
     pub fn apply_mcp(&mut self, a: &crate::mcp::IonChamberArgs) -> Result<String, String> {
+        for g in a.gases.iter().flatten() {
+            if !self.gases.iter().any(|row| row.name == g.name) {
+                return Err(format!(
+                    "unknown gas {:?}; one of helium, nitrogen, argon, krypton, xenon",
+                    g.name
+                ));
+            }
+            if !(0.0..=1.0).contains(&g.frac) {
+                return Err(format!("gas {} fraction {} outside 0..=1", g.name, g.frac));
+            }
+        }
+        let energy = check(a.energy, 100.0, 800_000.0, "energy")?;
+        let length_cm = check(a.length_cm, 0.01, 200.0, "length_cm")?;
+        let sensitivity = check(a.sensitivity, 1e-12, 1.0, "sensitivity")?;
         self.open = true;
         if let Some(mix) = &a.gases {
-            for g in mix {
-                if !self.gases.iter().any(|row| row.name == g.name) {
-                    return Err(format!(
-                        "unknown gas {:?}; one of helium, nitrogen, argon, krypton, xenon",
-                        g.name
-                    ));
-                }
-                if !(0.0..=1.0).contains(&g.frac) {
-                    return Err(format!("gas {} fraction {} outside 0..=1", g.name, g.frac));
-                }
-            }
             for row in &mut self.gases {
                 match mix.iter().find(|g| g.name == row.name) {
                     Some(g) => {
@@ -492,16 +495,16 @@ impl IonChamberWindow {
                 }
             }
         }
-        if let Some(v) = check(a.energy, 100.0, 800_000.0, "energy")? {
+        if let Some(v) = energy {
             self.energy = v;
         }
-        if let Some(v) = check(a.length_cm, 0.01, 200.0, "length_cm")? {
+        if let Some(v) = length_cm {
             self.length_cm = v;
         }
         if let Some(v) = a.volts {
             self.volts = v;
         }
-        if let Some(v) = check(a.sensitivity, 1e-12, 1.0, "sensitivity")? {
+        if let Some(v) = sensitivity {
             self.sensitivity = v;
         }
         if let Some(v) = a.with_compton {
@@ -657,17 +660,20 @@ impl PowderWindow {
     /// MCP `powder`: the fields (range-checked like the widgets), then
     /// "Compute weight" and the result table as text.
     pub fn apply_mcp(&mut self, a: &crate::mcp::PowderArgs) -> Result<String, String> {
+        let energy = check(a.energy, 100.0, 800_000.0, "energy")?;
+        let area_cm2 = check(a.area_cm2, 0.001, 100.0, "area_cm2")?;
+        let absorbance = check(a.absorbance, 0.01, 20.0, "absorbance")?;
         self.open = true;
         if let Some(f) = &a.formula {
             self.formula = f.trim().to_owned();
         }
-        if let Some(v) = check(a.energy, 100.0, 800_000.0, "energy")? {
+        if let Some(v) = energy {
             self.energy = v;
         }
-        if let Some(v) = check(a.area_cm2, 0.001, 100.0, "area_cm2")? {
+        if let Some(v) = area_cm2 {
             self.area_cm2 = v;
         }
-        if let Some(v) = check(a.absorbance, 0.01, 20.0, "absorbance")? {
+        if let Some(v) = absorbance {
             self.absorbance = v;
         }
         self.compute();
@@ -833,6 +839,7 @@ impl KeConvertWindow {
         a: &crate::mcp::KeConvertArgs,
         group_e0: Option<f64>,
     ) -> Result<String, String> {
+        let k = check(a.k, 0.0, 1000.0, "k")?;
         self.open = true;
         self.seed(group_e0);
         if let Some(v) = a.e0 {
@@ -841,7 +848,7 @@ impl KeConvertWindow {
         if let Some(v) = a.energy {
             self.energy = v;
         }
-        if let Some(v) = check(a.k, 0.0, 1000.0, "k")? {
+        if let Some(v) = k {
             self.k = v;
         }
         let e_to_k = match k_from_energy(self.energy, self.e0) {

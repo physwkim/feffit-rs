@@ -306,20 +306,55 @@ impl XanesWindow {
         groups: &[XasGroup],
         a: &crate::mcp::XanesArgs,
     ) -> Result<String, String> {
-        self.open = true;
-        if let Some(label) = &a.spectrum {
-            let idx = groups
-                .iter()
-                .position(|g| g.label == *label && g.norm.is_some())
-                .ok_or_else(|| format!("no normalized group {label:?}"))?;
-            self.target = Some(idx);
+        let target = match &a.spectrum {
+            Some(label) => Some(
+                groups
+                    .iter()
+                    .position(|g| g.label == *label && g.norm.is_some())
+                    .ok_or_else(|| format!("no normalized group {label:?}"))?,
+            ),
+            None => self.target,
+        };
+        let use_flat = match a.array.as_deref().map(str::to_ascii_lowercase).as_deref() {
+            None => None,
+            Some("norm") => Some(false),
+            Some("flat") => Some(true),
+            Some(other) => return Err(format!("unknown array {other:?}; norm or flat")),
+        };
+        if let Some(s) = a.sigma.filter(|s| !(0.05..=500.0).contains(s)) {
+            return Err(format!("sigma {s} outside 0.05..=500"));
         }
-        if let Some(arr) = &a.array {
-            self.use_flat = match arr.to_ascii_lowercase().as_str() {
-                "norm" => false,
-                "flat" => true,
-                other => return Err(format!("unknown array {other:?}; norm or flat")),
-            };
+        enum Cursor {
+            Peak,
+            Valley,
+            HalfStep,
+            HalfMax,
+            XAtY(f64),
+            Clear,
+        }
+        let cursor = match a.cursor.as_deref().map(str::to_ascii_lowercase) {
+            None => None,
+            Some(name) => {
+                let c = match name.as_str() {
+                    "peak" => Cursor::Peak,
+                    "valley" => Cursor::Valley,
+                    "half_step" => Cursor::HalfStep,
+                    "half_max" => Cursor::HalfMax,
+                    "x_at_y" => Cursor::XAtY(a.y.ok_or("x_at_y needs `y`")?),
+                    "clear" => Cursor::Clear,
+                    other => {
+                        return Err(format!(
+                            "unknown cursor {other:?}; one of peak, valley, half_step, half_max, x_at_y, clear"
+                        ));
+                    }
+                };
+                Some((name, c))
+            }
+        };
+        self.open = true;
+        self.target = target;
+        if let Some(flat) = use_flat {
+            self.use_flat = flat;
             self.dirty = true;
         }
         self.reseed(groups);
@@ -345,35 +380,26 @@ impl XanesWindow {
             }
         }
         if let Some(s) = a.sigma {
-            if !(0.05..=500.0).contains(&s) {
-                return Err(format!("sigma {s} outside 0.05..=500"));
-            }
             self.sigma = s;
             self.dirty = true;
         }
-        if let Some(cursor) = &a.cursor {
+        if let Some((name, cursor)) = cursor {
             if self.target_xy(groups).is_none() {
                 return Err("Pick a normalized spectrum.".to_owned());
             }
             let before = self.readouts.len();
-            let name = cursor.to_ascii_lowercase();
-            match name.as_str() {
-                "peak" => self.cursor_peak(groups, true),
-                "valley" => self.cursor_peak(groups, false),
-                "half_step" => self.cursor_half_step(groups),
-                "half_max" => self.cursor_half_max(groups),
-                "x_at_y" => {
-                    self.yval = a.y.ok_or("x_at_y needs `y`")?;
+            match cursor {
+                Cursor::Peak => self.cursor_peak(groups, true),
+                Cursor::Valley => self.cursor_peak(groups, false),
+                Cursor::HalfStep => self.cursor_half_step(groups),
+                Cursor::HalfMax => self.cursor_half_max(groups),
+                Cursor::XAtY(y) => {
+                    self.yval = y;
                     self.cursor_x_at_y(groups);
                 }
-                "clear" => {
+                Cursor::Clear => {
                     self.readouts.clear();
                     self.dirty = true;
-                }
-                other => {
-                    return Err(format!(
-                        "unknown cursor {other:?}; one of peak, valley, half_step, half_max, x_at_y, clear"
-                    ));
                 }
             }
             if name != "clear" && self.readouts.len() == before {

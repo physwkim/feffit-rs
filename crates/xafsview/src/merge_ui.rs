@@ -307,42 +307,50 @@ impl MergeWindow {
         fallback: &ReduceParams,
         a: &crate::mcp::MergeArgs,
     ) -> Result<(String, Vec<GroupChange>), String> {
-        self.open = true;
-        self.dirty = true;
-        if let Some(s) = &a.space {
-            self.space = match s.to_ascii_lowercase().as_str() {
-                "mu" => MergeSpace::Mu,
-                "norm" => MergeSpace::Norm,
-                "chi" => MergeSpace::Chi,
-                other => return Err(format!("unknown space {other:?}; mu, norm or chi")),
-            };
-        }
-        if let Some(w) = &a.weight {
-            self.weight = match w.to_ascii_lowercase().as_str() {
-                "equal" => MergeWeight::Equal,
-                "edge_step" => MergeWeight::EdgeStep,
-                other => return Err(format!("unknown weight {other:?}; equal or edge_step")),
-            };
-        }
-        let what = match self.space {
+        let space = match a.space.as_deref().map(str::to_ascii_lowercase).as_deref() {
+            None => self.space,
+            Some("mu") => MergeSpace::Mu,
+            Some("norm") => MergeSpace::Norm,
+            Some("chi") => MergeSpace::Chi,
+            Some(other) => return Err(format!("unknown space {other:?}; mu, norm or chi")),
+        };
+        let weight = match a.weight.as_deref().map(str::to_ascii_lowercase).as_deref() {
+            None => self.weight,
+            Some("equal") => MergeWeight::Equal,
+            Some("edge_step") => MergeWeight::EdgeStep,
+            Some(other) => return Err(format!("unknown weight {other:?}; equal or edge_step")),
+        };
+        let what = match space {
             MergeSpace::Mu => "μ(E)",
             MergeSpace::Norm => "normalized μ(E)",
             MergeSpace::Chi => "χ(k)",
         };
-        if let Some(labels) = &a.groups {
-            let mut flags = vec![false; groups.len()];
-            for l in labels {
-                flags[crate::group_tools::pick(groups, l, usable(self.space), what)?] = true;
+        let picked = match &a.groups {
+            Some(labels) => {
+                let mut flags = vec![false; groups.len()];
+                for l in labels {
+                    flags[crate::group_tools::pick(groups, l, usable(space), what)?] = true;
+                }
+                flags
             }
-            self.picked = flags;
-        }
-        if let Some(l) = &a.standard {
-            let i = crate::group_tools::pick(groups, l, usable(self.space), what)?;
-            if !self.picked.get(i).copied().unwrap_or(false) {
-                return Err(format!("the standard {l:?} is not among the groups merged"));
+            None => self.picked.clone(),
+        };
+        let standard = match &a.standard {
+            Some(l) => {
+                let i = crate::group_tools::pick(groups, l, usable(space), what)?;
+                if !picked.get(i).copied().unwrap_or(false) {
+                    return Err(format!("the standard {l:?} is not among the groups merged"));
+                }
+                Some(i)
             }
-            self.standard = Some(i);
-        }
+            None => self.standard,
+        };
+        self.open = true;
+        self.dirty = true;
+        self.space = space;
+        self.weight = weight;
+        self.picked = picked;
+        self.standard = standard;
         let g = self.run(groups, fallback)?;
         let msg = self.made.as_ref().map(Made::summary).unwrap_or_default();
         Ok((msg, vec![GroupChange::Add(g)]))

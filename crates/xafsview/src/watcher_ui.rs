@@ -597,6 +597,33 @@ impl WatcherWindow {
         {
             return Err("stop the watch to change its folder, pattern or interval".to_owned());
         }
+        if let Some(v) = a.interval.filter(|v| !INTERVAL.contains(v)) {
+            return Err(format!("interval {v} outside 1..=3600 seconds"));
+        }
+        if let Some(v) = a.stop_after.filter(|v| !STOP_AFTER.contains(v)) {
+            return Err(format!("stop_after {v} outside 0..=100000"));
+        }
+        let standard = match &a.standard {
+            Some(l) => Some(pick(groups, l, has_mu, "μ(E)")?),
+            None => self.standard,
+        };
+        enum Action {
+            Start,
+            Stop,
+            Check,
+            Status,
+        }
+        let action = match a.action.as_str() {
+            "start" => Action::Start,
+            "stop" => Action::Stop,
+            "check" => Action::Check,
+            "status" => Action::Status,
+            other => {
+                return Err(format!(
+                    "action {other:?}: give \"start\", \"stop\", \"check\" or \"status\""
+                ));
+            }
+        };
         if let Some(d) = &a.dir {
             self.dir = crate::mcp::native_path(d.trim()).display().to_string();
         }
@@ -607,15 +634,9 @@ impl WatcherWindow {
             self.kind = k;
         }
         if let Some(v) = a.interval {
-            if !INTERVAL.contains(&v) {
-                return Err(format!("interval {v} outside 1..=3600 seconds"));
-            }
             self.interval = v;
         }
         if let Some(v) = a.stop_after {
-            if !STOP_AFTER.contains(&v) {
-                return Err(format!("stop_after {v} outside 0..=100000"));
-            }
             self.stop_after = v;
         }
         if let Some(v) = a.align {
@@ -623,13 +644,11 @@ impl WatcherWindow {
         }
         self.fit.range.0 = a.emin.unwrap_or(self.fit.range.0);
         self.fit.range.1 = a.emax.unwrap_or(self.fit.range.1);
-        if let Some(l) = &a.standard {
-            self.standard = Some(pick(groups, l, has_mu, "μ(E)")?);
-        }
-        match a.action.as_str() {
-            "start" => self.start(groups, import),
-            "stop" => self.stop(true).ok_or_else(|| "not watching".to_owned()),
-            "check" => {
+        self.standard = standard;
+        match action {
+            Action::Start => self.start(groups, import),
+            Action::Stop => self.stop(true).ok_or_else(|| "not watching".to_owned()),
+            Action::Check => {
                 let (noticed, complete) = self.check(Instant::now())?;
                 let names = |v: &[PathBuf]| {
                     if v.is_empty() {
@@ -644,7 +663,7 @@ impl WatcherWindow {
                     names(&complete)
                 ))
             }
-            "status" => Ok(match &self.running {
+            Action::Status => Ok(match &self.running {
                 Some(r) => format!(
                     "watching for {} in {}: {} scan(s) imported, {} under way",
                     r.what(),
@@ -654,9 +673,6 @@ impl WatcherWindow {
                 ),
                 None => "not watching".to_owned(),
             }),
-            other => Err(format!(
-                "action {other:?}: give \"start\", \"stop\", \"check\" or \"status\""
-            )),
         }
     }
 }
@@ -803,6 +819,29 @@ mod tests {
         let e = w.apply_mcp(&[], None, &a).unwrap_err();
         assert_eq!(e, format!("interval {} outside 1..=3600 seconds", u64::MAX));
         assert_eq!(w.interval, 120);
+    }
+
+    /// A call refused for one argument sets none of the others.
+    #[test]
+    fn a_refused_call_sets_no_field() {
+        let mut w = WatcherWindow::new();
+        let (dir, pattern) = (w.dir.clone(), w.pattern.clone());
+        for (action, interval) in [("start", Some(0)), ("begin", None)] {
+            let a = crate::mcp::WatcherArgs {
+                action: action.into(),
+                dir: Some("/new".into()),
+                pattern: Some("scan_*".into()),
+                kind: None,
+                interval,
+                stop_after: None,
+                align: None,
+                emin: None,
+                emax: None,
+                standard: None,
+            };
+            w.apply_mcp(&[], None, &a).unwrap_err();
+            assert_eq!((&w.dir, &w.pattern), (&dir, &pattern), "{action}");
+        }
     }
 
     /// A folder given over MCP is spelled natively, as every MCP path is.

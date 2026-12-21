@@ -193,24 +193,29 @@ impl DataTypeWindow {
         fallback: &ReduceParams,
         a: &crate::mcp::DataTypeArgs,
     ) -> Result<(String, Vec<GroupChange>), String> {
-        self.open = true;
-        self.to = Kind::ALL
+        let to = Kind::ALL
             .into_iter()
             .find(|k| k.name() == a.to)
             .ok_or_else(|| format!("unknown data type {:?}; mu, xanes or norm", a.to))?;
-        let picked = match &a.groups {
-            Some(labels) => labels
-                .iter()
-                .map(|l| crate::group_tools::pick(groups, l, has_mu, "μ(E)"))
-                .collect::<Result<Vec<_>, _>>()?,
+        let (scope, picked) = match &a.groups {
+            Some(labels) => (
+                self.scope,
+                labels
+                    .iter()
+                    .map(|l| crate::group_tools::pick(groups, l, has_mu, "μ(E)"))
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
             None => {
-                self.scope = Scope::named(a.scope.as_deref())?;
-                self.scope.targets(groups, current, checked, has_mu)
+                let scope = Scope::named(a.scope.as_deref())?;
+                (scope, scope.targets(groups, current, checked, has_mu))
             }
         };
         if picked.is_empty() {
             return Err("no group with μ(E) to change".to_owned());
         }
+        self.open = true;
+        self.to = to;
+        self.scope = scope;
         let r = change(groups, &picked, self.to, fallback);
         self.note = Some(match &r {
             Ok((_, m)) | Err(m) => m.clone(),

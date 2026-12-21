@@ -374,22 +374,24 @@ impl GroupValuesWindow {
         checked: &[usize],
         a: &crate::mcp::GroupValuesArgs,
     ) -> Result<String, String> {
-        self.open = true;
-        if let Some(w) = &a.groups {
-            self.which = match w.as_str() {
-                "checked" => Which::Checked,
-                "all" => Which::All,
-                other => return Err(format!("groups {other:?}: give \"checked\" or \"all\"")),
-            };
-        }
-        if let Some(p) = &a.plot {
-            self.plot_what = Quantity::ALL
+        let which = match a.groups.as_deref() {
+            None => self.which,
+            Some("checked") => Which::Checked,
+            Some("all") => Which::All,
+            Some(other) => return Err(format!("groups {other:?}: give \"checked\" or \"all\"")),
+        };
+        let plot_what = match &a.plot {
+            Some(p) => Quantity::ALL
                 .into_iter()
                 .find(|q| q.name() == p)
                 .ok_or_else(|| {
                     format!("plot {p:?}: give e0, edge_step, energy_shift or white_line")
-                })?;
-        }
+                })?,
+            None => self.plot_what,
+        };
+        self.open = true;
+        self.which = which;
+        self.plot_what = plot_what;
         self.refresh(groups, checked);
         if self.rows.is_empty() {
             return Err(match self.which {

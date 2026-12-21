@@ -393,14 +393,27 @@ impl LcfWindow {
         checked: &[usize],
         a: &crate::mcp::LcfArgs,
     ) -> Result<String, String> {
+        let target = match &a.target {
+            Some(label) => Some(normalized_index(groups, label)?),
+            None => self.target,
+        };
+        let use_flat = a.array.as_deref().map(parse_array).transpose()?;
+        let standards = a
+            .standards
+            .as_ref()
+            .map(|labels| {
+                labels
+                    .iter()
+                    .map(|l| normalized_index(groups, l))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?;
         self.open = true;
         self.components.resize(groups.len(), false);
-        if let Some(label) = &a.target {
-            self.target = Some(normalized_index(groups, label)?);
-        }
+        self.target = target;
         self.reseed(groups);
-        if let Some(arr) = &a.array {
-            self.use_flat = parse_array(arr)?;
+        if let Some(flat) = use_flat {
+            self.use_flat = flat;
             self.dirty = true;
         }
         if let Some(v) = a.emin {
@@ -409,11 +422,7 @@ impl LcfWindow {
         if let Some(v) = a.emax {
             self.emax = v;
         }
-        if let Some(labels) = &a.standards {
-            let picked = labels
-                .iter()
-                .map(|l| normalized_index(groups, l))
-                .collect::<Result<Vec<_>, _>>()?;
+        if let Some(picked) = standards {
             self.components.iter_mut().for_each(|on| *on = false);
             for i in picked {
                 self.components[i] = true;
@@ -964,33 +973,21 @@ impl PcaWindow {
         groups: &[XasGroup],
         a: &crate::mcp::PcaArgs,
     ) -> Result<String, String> {
-        self.open = true;
-        self.training.resize(groups.len(), false);
-        if let Some(labels) = &a.training {
-            let picked = labels
-                .iter()
-                .map(|l| normalized_index(groups, l))
-                .collect::<Result<Vec<_>, _>>()?;
-            self.training.iter_mut().for_each(|on| *on = false);
-            for i in picked {
-                self.training[i] = true;
-            }
-            self.dirty = true;
-        }
-        self.reseed(groups);
-        if let Some(arr) = &a.array {
-            self.use_flat = parse_array(arr)?;
-            self.dirty = true;
-        }
-        if let Some(v) = a.emin {
-            self.emin = v;
-        }
-        if let Some(v) = a.emax {
-            self.emax = v;
-        }
-        if let Some(label) = &a.unknown {
-            self.target = Some(normalized_index(groups, label)?);
-        }
+        let training = a
+            .training
+            .as_ref()
+            .map(|labels| {
+                labels
+                    .iter()
+                    .map(|l| normalized_index(groups, l))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?;
+        let use_flat = a.array.as_deref().map(parse_array).transpose()?;
+        let target = match &a.unknown {
+            Some(label) => Some(normalized_index(groups, label)?),
+            None => self.target,
+        };
         if let Some(n) = a.ncomps {
             let maxc = self
                 .trained
@@ -999,18 +996,51 @@ impl PcaWindow {
             if !(1..=maxc).contains(&n) {
                 return Err(format!("ncomps {n} outside 1..={maxc}"));
             }
+        }
+        enum Action {
+            Train,
+            Fit,
+        }
+        let action = match a.action.as_deref().map(str::to_ascii_lowercase).as_deref() {
+            None => None,
+            Some("train") => Some(Action::Train),
+            Some("fit") => Some(Action::Fit),
+            Some(other) => return Err(format!("unknown action {other:?}; train or fit")),
+        };
+        self.open = true;
+        self.training.resize(groups.len(), false);
+        if let Some(picked) = training {
+            self.training.iter_mut().for_each(|on| *on = false);
+            for i in picked {
+                self.training[i] = true;
+            }
+            self.dirty = true;
+        }
+        self.reseed(groups);
+        if let Some(flat) = use_flat {
+            self.use_flat = flat;
+            self.dirty = true;
+        }
+        if let Some(v) = a.emin {
+            self.emin = v;
+        }
+        if let Some(v) = a.emax {
+            self.emax = v;
+        }
+        self.target = target;
+        if let Some(n) = a.ncomps {
             self.ncomps = n;
         }
         let ntrain = self.training.iter().filter(|b| **b).count();
-        match a.action.as_deref().map(str::to_ascii_lowercase).as_deref() {
+        match action {
             None => {}
-            Some("train") => {
+            Some(Action::Train) => {
                 if ntrain < 2 {
                     return Err("Select ≥2 training spectra.".to_owned());
                 }
                 self.train(groups);
             }
-            Some("fit") => {
+            Some(Action::Fit) => {
                 if self.trained.is_none() {
                     return Err("Train first.".to_owned());
                 }
@@ -1019,7 +1049,6 @@ impl PcaWindow {
                 }
                 self.fit_unknown(groups);
             }
-            Some(other) => return Err(format!("unknown action {other:?}; train or fit")),
         }
         if let Some(e) = &self.error {
             return Err(e.clone());

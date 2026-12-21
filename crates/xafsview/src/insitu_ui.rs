@@ -516,6 +516,26 @@ impl InsituWindow {
         groups: &[XasGroup],
         args: &crate::mcp::InsituMapArgs,
     ) -> Result<String, String> {
+        let channel = match args
+            .channel
+            .as_deref()
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            None => None,
+            Some("rdf") => Some(SeriesKind::Rdf),
+            Some("xanes") => Some(SeriesKind::Xanes),
+            Some(other) => return Err(format!("unknown channel '{other}' (rdf or xanes)")),
+        };
+        if let Some(v) = args
+            .e_steps
+            .filter(|v| !(E_STEPS_MIN..=E_STEPS_MAX).contains(v))
+        {
+            return Err(format!("e_steps {v} outside {E_STEPS_MIN}..={E_STEPS_MAX}"));
+        }
+        if args.x.is_some_and(|x| !x.is_finite()) {
+            return Err("`x` must be finite".to_owned());
+        }
         if let Some(file) = &args.file {
             let file = crate::mcp::native_path(file);
             let text =
@@ -523,15 +543,10 @@ impl InsituWindow {
             let map = parse_series_dat(&text)?;
             let n = map.labels.len();
             self.set_map(map, format!("Opened {}: {n} scan(s).", file.display()));
-        } else if args.channel.is_some() || self.map.is_none() {
+        } else if channel.is_some() || self.map.is_none() {
             // A call that names no map (no `channel` / `file`) acts on the shown
             // one — rebuilding would drop its reference and selection.
-            let channel = args.channel.as_deref().unwrap_or("rdf");
-            match channel.to_ascii_lowercase().as_str() {
-                "rdf" => self.channel = SeriesKind::Rdf,
-                "xanes" => self.channel = SeriesKind::Xanes,
-                other => return Err(format!("unknown channel '{other}' (rdf or xanes)")),
-            }
+            self.channel = channel.unwrap_or(SeriesKind::Rdf);
             if self.channel == SeriesKind::Xanes {
                 if let Some(v) = args.flat {
                     self.xanes_flat = v;
@@ -543,9 +558,6 @@ impl InsituWindow {
                     self.e_stop = v;
                 }
                 if let Some(v) = args.e_steps {
-                    if !(E_STEPS_MIN..=E_STEPS_MAX).contains(&v) {
-                        return Err(format!("e_steps {v} outside {E_STEPS_MIN}..={E_STEPS_MAX}"));
-                    }
                     self.e_steps = v;
                 }
                 if self.e_steps == 0 || self.e_stop <= self.e_start {
@@ -581,7 +593,6 @@ impl InsituWindow {
                 None => ci.min(n - 1),
             };
             let j = match args.x {
-                Some(x) if !x.is_finite() => return Err("`x` must be finite".to_owned()),
                 Some(x) => map
                     .x
                     .iter()

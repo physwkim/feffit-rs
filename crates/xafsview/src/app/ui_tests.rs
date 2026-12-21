@@ -981,6 +981,95 @@ fn a_foil_calibrated_is_not_moved_again() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// An MCP call refused for one of its arguments leaves the window as it was:
+/// the next call acts on the picks made before it.
+#[test]
+fn a_refused_mcp_call_changes_nothing() {
+    use crate::mcp::{AlignArgs, DifferenceArgs};
+    let dir = folder(
+        "refused",
+        &[
+            ("cu.dat", CU_XMU),
+            ("low.dat", &shifted(-2.0)),
+            ("other.dat", &shifted(1.0)),
+        ],
+    );
+    let mut h = harness();
+    load(
+        &mut h,
+        &[
+            dir.join("cu.dat"),
+            dir.join("low.dat"),
+            dir.join("other.dat"),
+        ],
+    );
+    let fallback = h.state().reduction.reduce_params();
+    let app = h.state_mut();
+    let diff = |standard: Option<&str>, form: Option<&str>, make| DifferenceArgs {
+        mode: None,
+        standard: standard.map(Into::into),
+        data: standard.map(|_| "low".into()),
+        form: form.map(Into::into),
+        multiplier: None,
+        invert: None,
+        xmin: None,
+        xmax: None,
+        make_group: Some(make),
+        qmin: None,
+        qmax: None,
+        twopi: None,
+    };
+    let groups = &app.session.groups;
+    app.difference
+        .apply_mcp(groups, &fallback, &diff(Some("cu"), Some("norm"), false))
+        .unwrap();
+    let e = app
+        .difference
+        .apply_mcp(
+            groups,
+            &fallback,
+            &diff(Some("other"), Some("normalised"), false),
+        )
+        .unwrap_err();
+    assert!(e.starts_with("unknown form"), "{e}");
+    let (_, made) = app
+        .difference
+        .apply_mcp(groups, &fallback, &diff(None, None, true))
+        .unwrap();
+    let [GroupChange::Add(g)] = &made[..] else {
+        panic!("one group made");
+    };
+    assert_eq!(g.label, "diff low - cu");
+
+    let align = |standard: Option<&str>, data: Option<&str>| AlignArgs {
+        mode: None,
+        compare: None,
+        standard: standard.map(Into::into),
+        data: data.map(|d| vec![d.into()]),
+        apply: Some(false),
+        emin: None,
+        emax: None,
+        smooth: None,
+        group: None,
+        from: None,
+        to: None,
+    };
+    app.align
+        .apply_mcp(groups, &fallback, &align(Some("cu"), Some("low")))
+        .unwrap();
+    let e = app
+        .align
+        .apply_mcp(groups, &fallback, &align(Some("other"), Some("other")))
+        .unwrap_err();
+    assert_eq!(e, "pick the data to align");
+    let (msg, _) = app
+        .align
+        .apply_mcp(groups, &fallback, &align(None, None))
+        .unwrap();
+    assert!(msg.starts_with("low: shift"), "{msg}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A tool's result goes when a group it was computed from changes, by a tool
 /// or by AUTOBK, and stays when another group changes.
 #[test]

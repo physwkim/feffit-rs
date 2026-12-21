@@ -580,15 +580,67 @@ impl AlignWindow {
         fallback: &ReduceParams,
         a: &crate::mcp::AlignArgs,
     ) -> Result<(String, Vec<GroupChange>), String> {
+        let with = match a.compare.as_deref() {
+            None => self.with,
+            Some("mu") => AlignWith::Mu,
+            Some("reference") => AlignWith::Reference,
+            Some(other) => return Err(format!("unknown compare {other:?}; mu or reference")),
+        };
+        let usable = move |g: &XasGroup| with.spectrum(g).is_some();
+        let what = with.what();
+        let mode = match a.mode.as_deref().unwrap_or("align") {
+            "align" => Mode::Align,
+            "calibrate" => Mode::Calibrate,
+            other => return Err(format!("unknown mode {other:?}; align or calibrate")),
+        };
+        let (standard, data, target, from_edge) = match mode {
+            Mode::Align => {
+                let standard = match &a.standard {
+                    Some(l) => Some(pick(groups, l, usable, what)?),
+                    None => self.standard,
+                };
+                let data = match &a.data {
+                    Some(labels) => {
+                        let mut flags = vec![false; groups.len()];
+                        for l in labels {
+                            flags[pick(groups, l, usable, what)?] = true;
+                        }
+                        flags
+                    }
+                    None => self.data.clone(),
+                };
+                let Some(s) = standard else {
+                    return Err("pick a standard".to_owned());
+                };
+                if checked(groups, &data, usable).iter().all(|&i| i == s) {
+                    return Err("pick the data to align".to_owned());
+                }
+                (standard, data, self.target, None)
+            }
+            Mode::Calibrate => {
+                let target = match &a.group {
+                    Some(l) => Some(pick(groups, l, usable, what)?),
+                    None => self.target,
+                };
+                let Some(t) = target.filter(|&t| t < groups.len()) else {
+                    return Err("pick a group to calibrate".to_owned());
+                };
+                let from_edge = match a.from {
+                    Some(_) => Some(
+                        with.edge(&groups[t])
+                            .map_err(|_| "no edge found to calibrate")?
+                            .1,
+                    ),
+                    None => None,
+                };
+                (self.standard, self.data.clone(), target, from_edge)
+            }
+        };
         self.open = true;
         self.dirty = true;
         self.error = None;
-        if let Some(w) = &a.compare {
-            self.with = match w.as_str() {
-                "mu" => AlignWith::Mu,
-                "reference" => AlignWith::Reference,
-                other => return Err(format!("unknown compare {other:?}; mu or reference")),
-            };
+        if a.compare.is_some() {
+            self.with = with;
             self.rows.clear();
         }
         if a.emin.is_some() || a.emax.is_some() || a.smooth.is_some() {
@@ -597,27 +649,17 @@ impl AlignWindow {
             self.fit.smooth = a.smooth.unwrap_or(self.fit.smooth);
             self.rows.clear();
         }
-        let usable = self.usable();
-        let what = self.with.what();
-        match a.mode.as_deref().unwrap_or("align") {
-            "align" => {
-                self.mode = Mode::Align;
-                if let Some(l) = &a.standard {
-                    self.standard = Some(pick(groups, l, &usable, what)?);
+        self.mode = mode;
+        match mode {
+            Mode::Align => {
+                if standard != self.standard {
+                    self.standard = standard;
+                    self.rows.clear();
                 }
-                if let Some(labels) = &a.data {
-                    let mut flags = vec![false; groups.len()];
-                    for l in labels {
-                        flags[pick(groups, l, &usable, what)?] = true;
-                    }
-                    self.data = flags;
-                }
-                if self.standard.is_none() {
-                    return Err("pick a standard".to_owned());
-                }
-                if self.data_groups(groups).is_empty() {
-                    return Err("pick the data to align".to_owned());
-                }
+                self.data = data;
+                let data = &self.data;
+                self.rows
+                    .retain(|r| data.get(r.group).copied().unwrap_or(false));
                 self.fit(groups);
                 let table: Vec<String> = self
                     .rows
@@ -653,19 +695,14 @@ impl AlignWindow {
                 }
                 Ok((msg, out))
             }
-            "calibrate" => {
-                self.mode = Mode::Calibrate;
-                if let Some(l) = &a.group {
-                    self.target = Some(pick(groups, l, &usable, what)?);
+            Mode::Calibrate => {
+                self.target = target;
+                if a.group.is_some() {
                     // A pick seeds `from` and `to`, the same group's too.
                     self.seeded = None;
                 }
                 self.reseed(groups);
-                if self.target.is_none() {
-                    return Err("pick a group to calibrate".to_owned());
-                }
-                if let Some(v) = a.from {
-                    let e0 = self.edge_now(groups).ok_or("no edge found to calibrate")?;
+                if let (Some(v), Some(e0)) = (a.from, from_edge) {
                     self.from_off = v - e0;
                 }
                 if let Some(v) = a.to {
@@ -677,7 +714,6 @@ impl AlignWindow {
                     (None, n) => Ok((n.clone().unwrap_or_default(), out)),
                 }
             }
-            other => Err(format!("unknown mode {other:?}; align or calibrate")),
         }
     }
 }

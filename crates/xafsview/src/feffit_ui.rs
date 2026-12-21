@@ -37,6 +37,9 @@ pub enum FeffitAction {
     LoadInp,
 }
 
+/// A global parameter to set, checked by [`FeffitUi::global_param`].
+pub struct GlobalParam(ParamRow);
+
 /// How a global variable enters the fit.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ParamKind {
@@ -1120,17 +1123,15 @@ impl FeffitUi {
         self.result.as_ref()
     }
 
-    /// MCP `set_params`: add or update the global parameter `name`. `kind` is
-    /// "vary" or "fixed" (using `value`), or "expr" (using `expr`) — the same
-    /// three states as the parameter table's kind selector. An updated row
-    /// keeps its bounds.
-    pub fn set_global_param(
-        &mut self,
+    /// MCP `set_params`: the global parameter `name`. `kind` is "vary" or
+    /// "fixed" (using `value`), or "expr" (using `expr`) — the same three
+    /// states as the parameter table's kind selector.
+    pub fn global_param(
         name: &str,
         kind: &str,
         value: f64,
         expr: &str,
-    ) -> Result<(), String> {
+    ) -> Result<GlobalParam, String> {
         let kind = match kind {
             "vary" => ParamKind::Vary,
             "fixed" => ParamKind::Fixed,
@@ -1142,21 +1143,25 @@ impl FeffitUi {
                 "parameter \"{name}\": kind \"expr\" needs an expression"
             ));
         }
-        match self.params.iter_mut().find(|p| p.name == name) {
+        Ok(GlobalParam(ParamRow {
+            name: name.to_owned(),
+            kind,
+            value,
+            expr: expr.to_owned(),
+            bounds: Bounds::NONE,
+        }))
+    }
+
+    /// Add `p`, or update the parameter of its name, which keeps its bounds.
+    pub fn set_global_param(&mut self, GlobalParam(p): GlobalParam) {
+        match self.params.iter_mut().find(|row| row.name == p.name) {
             Some(existing) => {
-                existing.kind = kind;
-                existing.value = value;
-                existing.expr = expr.to_owned();
+                existing.kind = p.kind;
+                existing.value = p.value;
+                existing.expr = p.expr;
             }
-            None => self.params.push(ParamRow {
-                name: name.to_owned(),
-                kind,
-                value,
-                expr: expr.to_owned(),
-                bounds: Bounds::NONE,
-            }),
+            None => self.params.push(p),
         }
-        Ok(())
     }
 
     /// MCP `set_params`: the fit-transform settings, mutable — the Transform
@@ -1654,7 +1659,8 @@ impl FeffitUi {
                 parse_kind(k).map_err(|e| format!("{}: {e}", PATH_LOCALS[slot].0))?;
             }
         }
-        let row = &mut self.paths[idx];
+        // A local is checked as the call leaves it, `init` included.
+        let mut row = self.paths[idx].clone();
         if a.init == Some(true) {
             row.reset_specs();
         }
@@ -1701,6 +1707,7 @@ impl FeffitUi {
         if let Some(s02) = &a.s02 {
             row.s02_override = (!s02.trim().is_empty()).then(|| s02.clone());
         }
+        self.paths[idx] = row;
         if a.select == Some(true) {
             self.selected_path = idx;
         }

@@ -1050,33 +1050,61 @@ impl PlotDataWindow {
         groups: &[XasGroup],
     ) -> Result<String, String> {
         self.sync_theme(ctx);
-        let mut done = Vec::new();
-        if let Some(label) = &a.graph_item {
-            let found = FileType::ALL.into_iter().find_map(|ft| {
-                ft.items()
-                    .iter()
-                    .find(|gi| gi.label().eq_ignore_ascii_case(label))
-                    .map(|&gi| (ft, gi))
-            });
-            let Some((ft, gi)) = found else {
-                let all: Vec<String> = FileType::ALL
-                    .into_iter()
-                    .flat_map(|ft| ft.items().iter().map(|gi| gi.label()))
-                    .collect();
+        let item = match &a.graph_item {
+            Some(label) => {
+                let found = FileType::ALL.into_iter().find_map(|ft| {
+                    ft.items()
+                        .iter()
+                        .find(|gi| gi.label().eq_ignore_ascii_case(label))
+                        .map(|&gi| (ft, gi))
+                });
+                let Some(found) = found else {
+                    let all: Vec<String> = FileType::ALL
+                        .into_iter()
+                        .flat_map(|ft| ft.items().iter().map(|gi| gi.label()))
+                        .collect();
+                    return Err(format!(
+                        "unknown graph item {label:?}; one of {}",
+                        all.join(", ")
+                    ));
+                };
+                Some(found)
+            }
+            None => None,
+        };
+        if let Some(kw) = a.kweight.filter(|kw| !(0..=3).contains(kw)) {
+            return Err(format!("kweight {kw} outside 0..=3"));
+        }
+        if let Some(stack) = a.stack.filter(|s| !(0.0..=5.0).contains(s)) {
+            return Err(format!("stack {stack} outside 0..=5"));
+        }
+        if a.show_fit.is_some() && self.overlay.is_none() {
+            return Err("No Feffit fit has been sent to Plot Data.".to_owned());
+        }
+        enum Action {
+            AddGroups,
+            Clear,
+            ClearFit,
+        }
+        let action = match a.action.as_deref().map(str::to_ascii_lowercase).as_deref() {
+            None => None,
+            Some("add_groups") => Some(Action::AddGroups),
+            Some("clear") => Some(Action::Clear),
+            Some("clear_fit") => Some(Action::ClearFit),
+            Some(other) => {
                 return Err(format!(
-                    "unknown graph item {label:?}; one of {}",
-                    all.join(", ")
+                    "unknown action {other:?}; one of add_groups, clear, clear_fit, send_fit"
                 ));
-            };
+            }
+        };
+        let mut done = Vec::new();
+        if let Some((ft, gi)) = item {
             self.file_type = ft;
             self.graph_item = gi;
             self.refresh_available();
             done.push(format!("graph item {} ({})", gi.label(), ft.label()));
         }
         if let Some(kw) = a.kweight {
-            if !(0..=3).contains(&kw) {
-                return Err(format!("kweight {kw} outside 0..=3"));
-            }
             if self.kweight != kw {
                 self.kweight = kw;
                 if self.loaded.files().iter().any(|t| t.item.applies_kweight()) {
@@ -1087,9 +1115,6 @@ impl PlotDataWindow {
             done.push(format!("kweight {kw}"));
         }
         if let Some(stack) = a.stack {
-            if !(0.0..=5.0).contains(&stack) {
-                return Err(format!("stack {stack} outside 0..=5"));
-            }
             self.stack = stack;
             self.dirty = true;
             done.push(format!("stack {stack}"));
@@ -1105,29 +1130,20 @@ impl PlotDataWindow {
             done.push(format!("swap_bg {v}"));
         }
         if let Some(v) = a.show_fit {
-            if self.overlay.is_none() {
-                return Err("No Feffit fit has been sent to Plot Data.".to_owned());
-            }
             self.show_overlay = v;
             self.dirty = true;
             done.push(format!("show_fit {v}"));
         }
-        if let Some(action) = &a.action {
-            match action.to_ascii_lowercase().as_str() {
-                "add_groups" => done.push(self.add_loaded_groups(groups)?),
-                "clear" => {
-                    self.clear_all();
-                    done.push("cleared".to_owned());
-                }
-                "clear_fit" => {
-                    self.clear_fit();
-                    done.push("fit cleared".to_owned());
-                }
-                other => {
-                    return Err(format!(
-                        "unknown action {other:?}; one of add_groups, clear, clear_fit, send_fit"
-                    ));
-                }
+        match action {
+            None => {}
+            Some(Action::AddGroups) => done.push(self.add_loaded_groups(groups)?),
+            Some(Action::Clear) => {
+                self.clear_all();
+                done.push("cleared".to_owned());
+            }
+            Some(Action::ClearFit) => {
+                self.clear_fit();
+                done.push("fit cleared".to_owned());
             }
         }
         self.open = true;
