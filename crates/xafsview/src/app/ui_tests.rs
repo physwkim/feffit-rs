@@ -58,7 +58,7 @@ fn load(h: &mut Harness<'static, XafsViewApp>, files: &[std::path::PathBuf]) {
         .apply_mcp(None, &names, &[], false)
         .expect("raw scans");
     app.sync_import_to_representative();
-    assert_eq!(app.open_data_start(), files.len());
+    assert_eq!(app.open_data_start(), Ok(files.len()));
     settle(h);
 }
 
@@ -1338,6 +1338,35 @@ fn a_refused_call_leaves_every_window_as_it_was() {
         h.get_by_label("Fit").accesskit_node().value().as_deref(),
         Some("Only FT")
     );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Autobk Start with a reading format that cannot build keeps the staged
+/// files and the loader, from MCP and from the button alike.
+#[test]
+fn autobk_start_keeps_the_staged_files_when_the_format_cannot_build() {
+    fn args<T: serde::de::DeserializeOwned>(v: serde_json::Value) -> T {
+        serde_json::from_value(v).unwrap()
+    }
+    let dir = folder("startkeep", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    let app = h.state_mut();
+    let call = |app: &mut XafsViewApp, v: serde_json::Value| {
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        app.apply_mcp_open_data(args(v), tx);
+        rx.try_recv().unwrap()
+    };
+    call(
+        app,
+        serde_json::json!({"stage": [dir.join("cu.dat")], "mode": "reference", "iref": "none"}),
+    )
+    .unwrap();
+    let e = call(app, serde_json::json!({"start": true})).unwrap_err();
+    assert!(e.contains("Reference mode needs an I_ref column"), "{e}");
+    assert!(app.open_data.open && app.open_data.has_staged());
+    let e = app.open_data_start().unwrap_err();
+    assert!(e.contains("Reference mode needs an I_ref column"), "{e}");
+    assert!(app.open_data.open && app.open_data.has_staged());
     std::fs::remove_dir_all(dir).unwrap();
 }
 

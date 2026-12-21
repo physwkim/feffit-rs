@@ -436,6 +436,14 @@ type FeffitJobFit = (usize, String, Result<(String, FeffitUi), String>);
 /// the group as the reduction left it, and the reduction's result.
 type Reduced = (usize, XasGroup, Result<(), ReduceError>);
 
+/// The setup a batch built with `import` reads its files with, or why it
+/// cannot start.
+fn batch_start(import: &ImportState) -> Result<BatchSetup, String> {
+    import
+        .batch_setup()
+        .map_err(|e| format!("Batch μ(E) not started: {e}"))
+}
+
 /// The Open data window as text: the browser, then the reading format.
 fn open_data_text(
     loader: &crate::open_data::OpenDataBrowser,
@@ -1633,6 +1641,9 @@ impl XafsViewApp {
                 if self.jobs.busy() {
                     return Err(JOB_BUSY.to_owned());
                 }
+                if let Some(i) = &import {
+                    batch_start(i)?;
+                }
             }
             Ok((loader, import))
         });
@@ -1650,14 +1661,19 @@ impl XafsViewApp {
             let _ = reply.send(Ok(state));
             return;
         }
-        if self.open_data_start() == 0 {
-            let _ = reply.send(Ok(format!(
-                "Autobk Start: every staged file is already loaded, nothing to build.\n{state}"
-            )));
-        } else if self.jobs.busy() {
-            self.mcp_job_reply = Some(reply);
-        } else {
-            let _ = reply.send(Err(self.status.line().to_owned()));
+        match self.open_data_start() {
+            Ok(0) => {
+                let _ = reply.send(Ok(format!(
+                    "Autobk Start: every staged file is already loaded, nothing to build.\n{state}"
+                )));
+            }
+            Ok(_) if self.jobs.busy() => self.mcp_job_reply = Some(reply),
+            Ok(_) => {
+                let _ = reply.send(Err(self.status.line().to_owned()));
+            }
+            Err(e) => {
+                let _ = reply.send(Err(e));
+            }
         }
     }
 
@@ -2351,8 +2367,8 @@ impl XafsViewApp {
         self.open_data.confirm_delete(ctx);
 
         self.sync_import_to_representative();
-        if do_start {
-            self.open_data_start();
+        if do_start && let Err(e) = self.open_data_start() {
+            self.status.error(e);
         }
     }
 
@@ -2377,13 +2393,15 @@ impl XafsViewApp {
     /// representative's mapping, on the batch job, and close the loader. Only
     /// the newly-staged files are built — the Selected pane is seeded with the
     /// already-loaded files, and rebuilding an existing group would duplicate
-    /// it (groups are keyed by source path). Guarded on a seeded import so a
-    /// failed representative read never drops the staged set. Returns how many
-    /// files went to the job (0 = nothing new, or no import).
-    fn open_data_start(&mut self) -> usize {
-        if self.import.is_none() {
-            return 0;
-        }
+    /// it (groups are keyed by source path). Guarded on a seeded import that
+    /// can build, so a failed representative read or reading format never
+    /// drops the staged set. Returns how many files went to the job (0 =
+    /// nothing new, or no import).
+    fn open_data_start(&mut self) -> Result<usize, String> {
+        let Some(import) = self.import.as_ref() else {
+            return Ok(0);
+        };
+        let setup = batch_start(import)?;
         let staged = self.open_data.take_staged();
         let loaded: std::collections::HashSet<std::path::PathBuf> = self
             .session
@@ -2401,9 +2419,9 @@ impl XafsViewApp {
         self.open_data.open = false;
         let n = to_build.len();
         if n > 0 {
-            self.build_xmu_from_paths(to_build);
+            self.build_xmu_with(to_build, setup);
         }
-        n
+        Ok(n)
     }
 
     fn open_athena_dialog(&mut self) {
@@ -3244,9 +3262,9 @@ impl XafsViewApp {
                 .error("Open one file and choose its columns first, then batch the rest.");
             return;
         };
-        match import.batch_setup() {
+        match batch_start(import) {
             Ok(setup) => self.build_xmu_with(paths, setup),
-            Err(e) => self.status.error(format!("Batch μ(E) not started: {e}")),
+            Err(e) => self.status.error(e),
         }
     }
 
