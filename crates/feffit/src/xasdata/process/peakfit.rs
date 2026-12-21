@@ -270,18 +270,24 @@ pub fn peak_fit(
     };
     let at = |e: f64| group.energy.iter().take_while(|&&x| e >= x).count();
     let (i1, i2) = (at(e0 + emin), at(e0 + emax));
-    if i2 <= i1 + 1 {
+    let sigma = |j: usize| match &group.stddev {
+        Some(s) if s.len() == group.energy.len() => s[j],
+        _ => 1.0,
+    };
+    // larch's minimize omits non-finite residuals; a row whose data are
+    // not numbers (one pre_edge drops) is left out of the fit.
+    let rows: Vec<usize> = (i1..i2)
+        .filter(|&j| group.energy[j].is_finite() && y[j].is_finite() && sigma(j).is_finite())
+        .collect();
+    if rows.len() < 2 {
         return Err(ProcessError::TooFewPoints {
             what: "the fit range",
             need: 2,
         });
     }
-    let energy = group.energy[i1..i2].to_vec();
-    let data = y[i1..i2].to_vec();
-    let epsilon = match &group.stddev {
-        Some(s) if s.len() == group.energy.len() => s[i1..i2].to_vec(),
-        _ => vec![1.0; energy.len()],
-    };
+    let energy: Vec<f64> = rows.iter().map(|&j| group.energy[j]).collect();
+    let data: Vec<f64> = rows.iter().map(|&j| y[j]).collect();
+    let epsilon: Vec<f64> = rows.iter().map(|&j| sigma(j)).collect();
     let free: Vec<(usize, usize)> = lineshapes
         .iter()
         .enumerate()
@@ -461,6 +467,35 @@ mod tests {
         assert_eq!(out.errors, vec![[None; 4]]);
         // Against a zero spectrum the residual is the model itself.
         assert!((out.rfactor - 1.0).abs() < 1e-12, "{}", out.rfactor);
+    }
+
+    /// A row whose data are not numbers is left out of the fit, as larch
+    /// omits it.
+    #[test]
+    fn a_row_without_data_is_left_out() {
+        let mut g = XasGroup::from_mu("g", (0..50).map(f64::from).collect(), vec![0.0; 50]);
+        g.e0 = Some(25.0);
+        let mut flat: Vec<f64> = g
+            .energy
+            .iter()
+            .map(|&e| 0.5 + ((e - 25.0) / 2.0).atan() / std::f64::consts::PI)
+            .collect();
+        flat[20] = f64::NAN;
+        g.flat = Some(flat);
+        let ls = Lineshape {
+            name: "step".into(),
+            shape: Shape::Atan,
+            values: [0.8, 24.0, 3.0, 0.0],
+            fixed: [false, false, false, true],
+        };
+        let out = peak_fit(&g, PeakSpace::Flat, -10.0, 10.0, &[ls], true).unwrap();
+        assert_eq!(out.ndata, 19);
+        assert!(!out.energy.contains(&20.0));
+        assert!(
+            out.chi_square.is_finite() && out.chi_square < 1e-12,
+            "{}",
+            out.chi_square
+        );
     }
 
     /// A lineshape without a name still heads its column.
