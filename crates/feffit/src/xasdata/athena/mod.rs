@@ -517,9 +517,30 @@ fn strings(value: PerlValue) -> Vec<String> {
     }
 }
 
-/// A Perl single-quoted string.
+/// A Perl single-quoted string; one holding a control character
+/// double-quoted, with escapes, as Demeter and larch read a statement from
+/// one line. `$` and `@` are written `\x{..}` so nothing interpolates, as
+/// larch reads them.
 fn quote(s: &str) -> String {
-    format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
+    if !s.chars().any(char::is_control) {
+        return format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"));
+    }
+    let mut out = String::from('"');
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            c if c.is_control() || matches!(c, '$' | '@') => {
+                let _ = write!(out, "\\x{{{:x}}}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// `undef` is written as `''`: larch drops every line that holds `undef`.
@@ -610,6 +631,27 @@ $xdi = "a;b"; # a comment
     }
 
     /// A record's `$xdi` is saved again with the group read from it.
+    #[test]
+    fn a_setting_over_lines_is_saved_on_one() {
+        let text = "first\nsecond\tcost $5 @ 'a' \"b\" \\ \u{7}";
+        let project = AthenaProject {
+            header: vec!["# Athena project file -- Demeter version 0.9.21".to_owned()],
+            records: vec![AthenaRecord {
+                key: "aaaaa".to_owned(),
+                args: vec![("annotation".to_owned(), text.into())],
+                x: vec![1.0],
+                y: vec![2.0],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let saved = project.to_text();
+        let line = saved.lines().find(|l| l.starts_with("@args")).unwrap();
+        assert!(line.ends_with(");"), "{line}");
+        let back = AthenaProject::parse(&saved).unwrap();
+        assert_eq!(back.records[0].arg_str("annotation"), Some(text));
+    }
+
     #[test]
     fn a_records_other_statements_are_saved_again() {
         let read = AthenaProject::parse(DEMETER).unwrap().to_groups(&base());
