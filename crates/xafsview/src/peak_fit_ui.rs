@@ -348,6 +348,7 @@ impl PeakFitWindow {
                 });
                 ui.horizontal(|ui| {
                     let l = ui.label("Function");
+                    let was = row.ls.shape;
                     egui::ComboBox::from_id_salt(("peak_fit_shape", n))
                         .selected_text(row.ls.shape.label())
                         .show_ui(ui, |ui| {
@@ -357,6 +358,10 @@ impl PeakFitWindow {
                         })
                         .response
                         .labelled_by(l.id);
+                    // The 4th parameter means another thing in each shape.
+                    if row.ls.shape != was {
+                        row.ls.values[3] = fourth(row.ls.shape);
+                    }
                     if ui.small_button("Remove").clicked() {
                         remove = Some(n);
                     }

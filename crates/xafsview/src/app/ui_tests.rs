@@ -1220,6 +1220,23 @@ fn rebin_makes_groups_on_athenas_grid() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A lineshape switched to Pearson7 starts its exponent where a new one
+/// does, not at the last shape's 4th parameter.
+#[test]
+fn a_switched_lineshape_starts_its_fourth_parameter() {
+    let dir = folder("peak_switch", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    h.state_mut().peak_fit.open = true;
+    h.run();
+    click(&mut h, "Add peak");
+    click(&mut h, "Function");
+    click(&mut h, "Pearson7");
+    click(&mut h, "Plot sum");
+    h.get_by_label_contains("exponent = 1.500");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn peak_fit_fits_steps_and_peaks_as_athena_does() {
     use crate::mcp::{LineshapeArg, PeakFitArgs};
