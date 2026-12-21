@@ -261,6 +261,10 @@ impl WatcherWindow {
         if self.running.is_some() {
             return Err("already watching".to_owned());
         }
+        // They are read with the last watch's columns and counted to it.
+        if !self.queue.is_empty() || !self.imported.is_empty() {
+            return Err("the last watch's scans are still being imported".to_owned());
+        }
         let Some(import) = import else {
             return Err(
                 "open one scan of the series in Open data first, to choose its columns".to_owned(),
@@ -796,6 +800,22 @@ mod tests {
         let e = w.apply_mcp(&[], None, &a).unwrap_err();
         assert_eq!(e, format!("interval {} outside 1..=3600 seconds", u64::MAX));
         assert_eq!(w.interval, 120);
+    }
+
+    /// A watch does not start while the last one's scans wait for the import.
+    #[test]
+    fn a_watch_waits_for_the_last_ones_scans() {
+        let dir = std::env::temp_dir().join(format!("xv_watch_wait_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut w = WatcherWindow::new();
+        w.dir = dir.display().to_string();
+        w.pattern = "scan".to_owned();
+        w.queue.push(dir.join("scan.001"));
+        let e = w.start(&[], Some(&two_columns())).unwrap_err();
+        assert_eq!(e, "the last watch's scans are still being imported");
+        w.queue.clear();
+        w.start(&[], Some(&two_columns())).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A running watch's folder, pattern and interval are not changed over
