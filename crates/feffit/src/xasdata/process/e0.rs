@@ -12,7 +12,9 @@ use crate::xasproc::mathutils::dmude;
 /// How E0 is set.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum E0Method {
-    /// larch's `find_e0`, Athena's default.
+    /// larch's `find_e0`, Athena's default, on the group's own, shifted
+    /// energies. Demeter's runs on the unshifted energies (`e0_ifeffit`); with
+    /// no shift the two are the same.
     Default,
     /// This energy: the absorber's tabulated edge, which the caller looks up
     /// (for a group read from Athena, that of its [`recorded_edge`]).
