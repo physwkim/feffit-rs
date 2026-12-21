@@ -1047,7 +1047,8 @@ pub struct AtomsArgs {
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct RunFeffArgs {
-    /// FEFF backend: "feff10" (in-process, default) or "feff8l" (external).
+    /// FEFF backend: "feff10" (in-process, a new tab's) or "feff8l"
+    /// (external); left out, the Feff tab's.
     pub backend: Option<String>,
 }
 

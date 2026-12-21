@@ -749,13 +749,12 @@ impl FeffTab {
         feff_inp: &str,
         work_dir: Option<&Path>,
     ) -> Result<(), String> {
-        if let Some(b) = backend {
-            self.backend = match b.to_ascii_lowercase().as_str() {
-                "feff10" => BackendSel::Feff10,
-                "feff8l" => BackendSel::Feff8l,
-                other => return Err(format!("unknown backend {other:?}; feff10 or feff8l")),
-            };
-        }
+        let backend = match backend.map(str::to_ascii_lowercase).as_deref() {
+            None => self.backend,
+            Some("feff10") => BackendSel::Feff10,
+            Some("feff8l") => BackendSel::Feff8l,
+            Some(other) => return Err(format!("unknown backend {other:?}; feff10 or feff8l")),
+        };
         self.poll();
         if self.running {
             return Err("FEFF is already running.".to_owned());
@@ -763,6 +762,7 @@ impl FeffTab {
         if feff_inp.trim().is_empty() {
             return Err("feff.inp is empty — build_feff_inp or Load one first.".to_owned());
         }
+        self.backend = backend;
         self.start_run(feff_inp, work_dir);
         Ok(())
     }
@@ -1496,6 +1496,15 @@ fn path_label(p: &FeffDatFile) -> String {
 mod tests {
     use super::*;
     use feffit::feffdat::GeomAtom;
+
+    /// A run refused before it starts keeps the backend the tab had.
+    #[test]
+    fn a_refused_run_keeps_the_backend() {
+        let mut tab = FeffTab::default();
+        let e = tab.mcp_start(Some("feff8l"), "  ", None).unwrap_err();
+        assert!(e.starts_with("feff.inp is empty"), "{e}");
+        assert!(tab.backend == BackendSel::Feff10);
+    }
 
     #[test]
     fn coordination_shells_merge_near_equal_and_cap() {
