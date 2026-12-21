@@ -59,11 +59,14 @@ impl From<f64> for PerlValue {
     }
 }
 
-/// A record's key and settings, kept with the group read from it.
+/// A record's key, settings and other statements (its `$xdi`), kept with
+/// the group read from it.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AthenaArgs {
     pub key: String,
     pub args: Vec<(String, PerlValue)>,
+    #[serde(default)]
+    pub other: Vec<String>,
 }
 
 /// One spectrum of a project.
@@ -569,6 +572,15 @@ $xdi = "a;b"; # a comment
         }
     }
 
+    /// A record's `$xdi` is saved again with the group read from it.
+    #[test]
+    fn a_records_other_statements_are_saved_again() {
+        let read = AthenaProject::parse(DEMETER).unwrap().to_groups(&base());
+        let g = &read.groups[0].group;
+        let out = AthenaProject::from_groups([g], &base(), "test");
+        assert_eq!(out.project.records[0].other, [r#"$xdi = "a;b""#]);
+    }
+
     #[test]
     fn reads_what_demeter_writes() {
         let p = AthenaProject::parse(DEMETER).unwrap();
@@ -1024,6 +1036,7 @@ $xdi = bless( {'comments' => 'a;b', 'npts' => 0}, 'Xray::XDI' );
         twin.athena = Some(AthenaArgs {
             key: "zzzzz".to_owned(),
             args: vec![("reference".to_owned(), "zzzzz".into())],
+            ..Default::default()
         });
         let twin2 = twin.clone();
         let mut fallback = base();
@@ -1079,6 +1092,7 @@ $xdi = bless( {'comments' => 'a;b', 'npts' => 0}, 'Xray::XDI' );
                     ("referencegroup".to_owned(), partner.into()),
                     ("bkg_stan".to_owned(), "ccccc".into()),
                 ],
+                ..Default::default()
             });
             g
         };

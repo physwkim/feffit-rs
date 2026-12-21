@@ -232,6 +232,7 @@ mod tests {
                 ("bkg_z".to_owned(), s("Mn")),
                 ("fft_edge".to_owned(), s("l3")),
             ],
+            ..Default::default()
         });
         assert_eq!(recorded_edge(&g), Some(("Mn".to_owned(), "L3".to_owned())));
     }

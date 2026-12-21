@@ -500,6 +500,7 @@ fn import(
     group.athena = Some(AthenaArgs {
         key: record.key.clone(),
         args: record.args.clone(),
+        other: record.other.clone(),
     });
     if record.arg_flag("bkg_funnorm") {
         note("its functional normalization is not done; the usual one is".to_owned());
@@ -737,6 +738,11 @@ fn export(
             .athena
             .as_ref()
             .map_or_else(default_args, |a| a.args.clone()),
+        other: g
+            .athena
+            .as_ref()
+            .map(|a| a.other.clone())
+            .unwrap_or_default(),
         ..Default::default()
     };
     for k in ["datagroup", "tag", "old_group"] {
