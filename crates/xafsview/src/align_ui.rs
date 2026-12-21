@@ -1,6 +1,7 @@
 //! The **Align / Calibrate** window: Athena's alignment of data to a standard
-//! by a fit of their μ(E) derivatives ([`align_groups`]), and its calibration
-//! of a group's energy to a tabulated edge ([`calibrate_group`]).
+//! by a fit of their derivatives ([`align_groups`]), of μ(E) or of the
+//! reference foils measured with them, and its calibration of a group's
+//! energy to a tabulated edge ([`calibrate_group`]).
 
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
@@ -9,13 +10,12 @@ use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::align::{
     ALIGN_RANGE, AlignWith, Alignment, align_groups, calibrate_group, shift_group,
 };
-use feffit::xasproc::find_e0;
 use feffit::xasproc::mathutils::dmude;
 use rsplot::YAxis;
 use xraydb::XrayDb;
 
 use crate::group_remap::GroupRemap;
-use crate::group_tools::{GroupChange, checked, group_checkboxes, group_combo, has_mu, pick};
+use crate::group_tools::{GroupChange, checked, group_checkboxes, group_combo, pick};
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
 
 const PALETTE: [egui::Color32; 6] = [ORANGE, GREEN, PURPLE, CYAN, BROWN, PINK];
@@ -39,6 +39,7 @@ pub struct AlignWindow {
     db: XrayDb,
     mode: Mode,
     standard: Option<usize>,
+    with: AlignWith,
     data: Vec<bool>,
     rows: Vec<Row>,
     target: Option<usize>,
@@ -46,7 +47,8 @@ pub struct AlignWindow {
     to: f64,
     /// The edge `to` was last guessed as, for the label beside it.
     edge: Option<String>,
-    seeded_for: Option<usize>,
+    /// The group and spectrum `from` and `to` were seeded for.
+    seeded: Option<(usize, AlignWith)>,
     note: Option<String>,
     error: Option<String>,
     dirty: bool,
@@ -64,13 +66,14 @@ impl AlignWindow {
             db: XrayDb::new(),
             mode: Mode::Align,
             standard: None,
+            with: AlignWith::Mu,
             data: Vec::new(),
             rows: Vec::new(),
             target: None,
             from: 0.0,
             to: 0.0,
             edge: None,
-            seeded_for: None,
+            seeded: None,
             note: None,
             error: None,
             dirty: true,
@@ -85,7 +88,7 @@ impl AlignWindow {
             .filter_map(|r| remap.index(r.group).map(|group| Row { group, ..r }))
             .collect();
         self.target = self.target.and_then(|i| remap.index(i));
-        self.seeded_for = self.seeded_for.and_then(|i| remap.index(i));
+        self.seeded = self.seeded.and_then(|(i, w)| Some((remap.index(i)?, w)));
         self.dirty = true;
     }
 
@@ -93,8 +96,13 @@ impl AlignWindow {
         &mut self.plot
     }
 
+    fn usable(&self) -> impl Fn(&XasGroup) -> bool + use<> {
+        let with = self.with;
+        move |g| with.spectrum(g).is_some()
+    }
+
     fn data_groups(&self, groups: &[XasGroup]) -> Vec<usize> {
-        checked(groups, &self.data, has_mu)
+        checked(groups, &self.data, self.usable())
             .into_iter()
             .filter(|&i| Some(i) != self.standard)
             .collect()
@@ -158,7 +166,25 @@ impl AlignWindow {
                 .selectable_value(&mut self.mode, Mode::Calibrate, "Calibrate")
                 .clicked();
         });
+        ui.horizontal(|ui| {
+            ui.label("Compare:");
+            let mut changed = ui
+                .selectable_value(&mut self.with, AlignWith::Mu, "μ(E)")
+                .clicked();
+            changed |= ui
+                .selectable_value(&mut self.with, AlignWith::Reference, "reference")
+                .on_hover_text(
+                    "The reference foil measured with each scan: ln(Iₜ/I_ref), or an \
+                     Athena 'Ref' record. Each group moves with its foil.",
+                )
+                .clicked();
+            if changed {
+                self.rows.clear();
+                self.dirty = true;
+            }
+        });
         ui.separator();
+        let usable = self.usable();
         let mut out = Vec::new();
         match self.mode {
             Mode::Align => {
@@ -166,12 +192,16 @@ impl AlignWindow {
                     "Fit each group's dμ/dE, shifted and scaled, to the standard's over {:+.0} to {:+.0} eV about its E₀.",
                     ALIGN_RANGE.0, ALIGN_RANGE.1
                 ));
-                if group_combo(ui, "Standard", groups, &mut self.standard, has_mu) {
+                if group_combo(ui, "Standard", groups, &mut self.standard, &usable) {
                     self.rows.clear();
                     self.dirty = true;
                 }
                 ui.label("Align:");
-                self.dirty |= group_checkboxes(ui, groups, &mut self.data, has_mu, "no μ(E)");
+                let why = match self.with {
+                    AlignWith::Mu => "no μ(E)",
+                    AlignWith::Reference => "no reference foil: pick I_ref when opening the file",
+                };
+                self.dirty |= group_checkboxes(ui, groups, &mut self.data, &usable, why);
                 ui.separator();
                 let can = self.standard.is_some() && !self.data_groups(groups).is_empty();
                 ui.horizontal(|ui| {
@@ -190,8 +220,16 @@ impl AlignWindow {
                 });
             }
             Mode::Calibrate => {
-                ui.label("Move a point on the edge to the tabulated edge energy; it becomes E₀.");
-                if group_combo(ui, "Group", groups, &mut self.target, has_mu) {
+                ui.label(match self.with {
+                    AlignWith::Mu => {
+                        "Move a point on the edge to the tabulated edge energy; it becomes E₀."
+                    }
+                    AlignWith::Reference => {
+                        "Move a point on the foil's edge to the foil's tabulated edge energy; \
+                         the group moves with it and keeps its E₀ setting."
+                    }
+                });
+                if group_combo(ui, "Group", groups, &mut self.target, &usable) {
                     self.dirty = true;
                 }
                 self.reseed(groups);
@@ -239,7 +277,7 @@ impl AlignWindow {
         };
         let mut failed = Vec::new();
         for i in self.data_groups(groups) {
-            match align_groups(s, &groups[i], AlignWith::Mu) {
+            match align_groups(s, &groups[i], self.with) {
                 Ok(fit) => self.rows.push(Row {
                     group: i,
                     shift: fit.shift,
@@ -281,19 +319,20 @@ impl AlignWindow {
         out
     }
 
-    /// A newly picked group to calibrate: `from` is its E0, `to` the
-    /// tabulated edge nearest it.
+    /// A newly picked group or spectrum to calibrate: `from` is the
+    /// spectrum's edge, `to` the tabulated edge nearest it.
     fn reseed(&mut self, groups: &[XasGroup]) {
-        if self.seeded_for == self.target {
+        let now = self.target.map(|i| (i, self.with));
+        if self.seeded == now {
             return;
         }
-        self.seeded_for = self.target;
+        self.seeded = now;
         self.edge = None;
         self.dirty = true;
         let Some(g) = self.target.and_then(|i| groups.get(i)) else {
             return;
         };
-        let Some(e0) = g.e0.or_else(|| find_e0(&g.energy, &g.mu).ok()) else {
+        let Ok((_, e0)) = self.with.edge(g) else {
             return;
         };
         self.from = e0;
@@ -311,10 +350,14 @@ impl AlignWindow {
         self.dirty = true;
         let i = self.target?;
         let mut g = groups.get(i)?.clone();
-        match calibrate_group(&mut g, self.from, self.to, AlignWith::Mu, fallback) {
+        match calibrate_group(&mut g, self.from, self.to, self.with, fallback) {
             Ok(()) => {
+                let by = match self.with {
+                    AlignWith::Mu => "",
+                    AlignWith::Reference => " by its foil",
+                };
                 self.note = Some(format!(
-                    "{} calibrated: {:.2} → {:.2} eV, shift {:+.3} eV",
+                    "{} calibrated{by}: {:.2} → {:.2} eV, shift {:+.3} eV",
                     g.label,
                     self.from,
                     self.to,
@@ -335,17 +378,16 @@ impl AlignWindow {
         self.plot.set_x_markers(&[], RED);
         self.plot.set_graph_x_label("Energy (eV)");
         self.plot.set_graph_y_label("dμ/dE", YAxis::Left);
-        let deriv = |g: &XasGroup, shift: f64| -> Option<(Vec<f64>, Vec<f64>)> {
-            has_mu(g).then(|| {
-                let x = g.energy.iter().map(|e| e + shift).collect();
-                (x, dmude(&g.mu, &g.energy))
-            })
+        let deriv = |g: &XasGroup, with: AlignWith, shift: f64| {
+            let mu = with.spectrum(g)?;
+            let x: Vec<f64> = g.energy.iter().map(|e| e + shift).collect();
+            Some((x, dmude(&mu, &g.energy)))
         };
         match self.mode {
             Mode::Align => {
                 self.plot.set_graph_title("Align");
                 if let Some(s) = self.standard.and_then(|i| groups.get(i))
-                    && let Some((x, y)) = deriv(s, 0.0)
+                    && let Some((x, y)) = deriv(s, self.with, 0.0)
                 {
                     self.plot
                         .add_curve_with_legend(&x, &y, BLUE, s.label.clone());
@@ -356,7 +398,7 @@ impl AlignWindow {
                         .iter()
                         .find(|r| r.group == i)
                         .map_or(0.0, |r| r.shift);
-                    if let Some((x, y)) = deriv(&groups[i], shift) {
+                    if let Some((x, y)) = deriv(&groups[i], self.with, shift) {
                         let label = if shift == 0.0 {
                             groups[i].label.clone()
                         } else {
@@ -370,7 +412,7 @@ impl AlignWindow {
             Mode::Calibrate => {
                 self.plot.set_graph_title("Calibrate");
                 if let Some(g) = self.target.and_then(|i| groups.get(i))
-                    && let Some((x, y)) = deriv(g, 0.0)
+                    && let Some((x, y)) = deriv(g, self.with, 0.0)
                 {
                     self.plot
                         .add_curve_with_legend(&x, &y, BLUE, g.label.clone());
@@ -430,16 +472,26 @@ impl AlignWindow {
         self.open = true;
         self.dirty = true;
         self.error = None;
+        if let Some(w) = &a.compare {
+            self.with = match w.as_str() {
+                "mu" => AlignWith::Mu,
+                "reference" => AlignWith::Reference,
+                other => return Err(format!("unknown compare {other:?}; mu or reference")),
+            };
+            self.rows.clear();
+        }
+        let usable = self.usable();
+        let what = self.with.what();
         match a.mode.as_deref().unwrap_or("align") {
             "align" => {
                 self.mode = Mode::Align;
                 if let Some(l) = &a.standard {
-                    self.standard = Some(pick(groups, l, has_mu, "μ(E)")?);
+                    self.standard = Some(pick(groups, l, &usable, what)?);
                 }
                 if let Some(labels) = &a.data {
                     let mut flags = vec![false; groups.len()];
                     for l in labels {
-                        flags[pick(groups, l, has_mu, "μ(E)")?] = true;
+                        flags[pick(groups, l, &usable, what)?] = true;
                     }
                     self.data = flags;
                 }
@@ -484,7 +536,7 @@ impl AlignWindow {
             "calibrate" => {
                 self.mode = Mode::Calibrate;
                 if let Some(l) = &a.group {
-                    self.target = Some(pick(groups, l, has_mu, "μ(E)")?);
+                    self.target = Some(pick(groups, l, &usable, what)?);
                 }
                 self.reseed(groups);
                 if let Some(v) = a.from {

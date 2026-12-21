@@ -60,6 +60,9 @@ Autobk 탭에서 **Open New file**을 누르면 아래 창이 뜹니다.
 2. 아래쪽: 읽기 형식입니다. 헤더 줄 수, 열 수, 데이터 미리보기, **Mode**
    (Transmission / Fluorescence / Reference / Raw μ)와 열 역할(에너지, I0, IT …)이
    파일 헤더에서 자동으로 채워집니다. 10C 파일은 보통 그대로 두면 됩니다.
+   Raw μ가 아니면 기준 포일 ln(IT/I_ref)(10C의 IR)도 group 안에 함께 남아
+   Align / Calibrate의 기준 포일 정렬에 쓰입니다. 포일이 없으면 I_ref를 none으로
+   둡니다.
 3. **Autobk Start**를 누르면 선택한 파일마다 μ(E)를 만들어 **group**으로 등록하고
    `*.xmu`로 저장한 뒤, 곧바로 배경 제거까지 끝냅니다.
 
@@ -82,7 +85,10 @@ Autobk 탭에서 **Open New file**을 누르면 아래 창이 뜹니다.
   χ(k)를 먼저 구해 배경 제거에 쓰고, Autobk 탭의 Theory 칸에 나타납니다.
   XANES 레코드는 Athena처럼 정규화까지만 하고, χ(k)만 든 레코드는 χ(k)로
   열고, 종류가 적히지 않은 레코드(예전 Athena 0.8의 일부)는 Athena처럼 아무
-  처리 없이 μ(E)만 엽니다. χ(R)·χ(q) 레코드는 건너뜁니다. Athena에서 스펙트럼을 자른 뒤 길이가
+  처리 없이 μ(E)만 엽니다. χ(R)·χ(q) 레코드는 건너뜁니다. Athena가 기준 포일을
+  담아 둔 'Ref …' 레코드는 짝 group 안의 기준 포일로 들어가고, 목록에 따로
+  나오지 않습니다. 이름으로 어느 쪽이 포일인지 알 수 없는 짝은 두 group으로
+  두고 Log에 적습니다. Athena에서 스펙트럼을 자른 뒤 길이가
   달라진 I0·signal·stddev는 읽지 않습니다. 그대로 읽지 못한 설정, 건너뛴
   레코드와 배열은 Log에 적힙니다.
 - **File → Save as Athena project (.prj)…**: Run 체크된 group들(체크가 없으면
@@ -93,7 +99,8 @@ Autobk 탭에서 **Open New file**을 누르면 아래 창이 뜹니다.
   저장할 때만 Athena의 배경 표준으로 남고, 아니면 Log에 적힙니다. Athena에서
   가져온 group은 원래 레코드의 나머지 항목도 그대로 다시 씁니다. 레코드에는
   μ(E)와 I0(Athena에서 가져온 group이면 signal과 stddev도)만 들어가므로
-  It·If·Iref는 저장되지 않습니다. 참조(reference) 짝은 두 group을
+  It·If·Iref는 저장되지 않습니다. group 안의 기준 포일은 Athena처럼 그 group과
+  짝지은 'Ref …' 레코드로 저장됩니다. 그 밖의 참조(reference) 짝은 두 group을
   함께 저장할 때만 이어지고, 하나만 저장하면 연결을 지웁니다. Athena에 없는
   창 함수 Fha, Bes는 hanning, kaiser-bessel로, 3차 정규화는 Athena의 최고인
   2차로 적습니다. 정수가 아닌 clamp(Athena는 정수로 읽음)와 nclamp가 5가 아닌
@@ -334,11 +341,18 @@ edge step 비례로 줍니다. 평균에는 스캔 사이의 표준편차가 함
 ![Merge 창](images/xv-merge.png)
 
 **Align / Calibrate**의 Align은 각 그룹의 dμ/dE를 옮기고 늘려서 표준의
-dμ/dE에 맞춥니다(표준 E₀ 기준 −20 ~ +50 eV). **Fit shifts**가 이동량과 오차를
+dμ/dE에 맞춥니다(표준 E₀ 기준 −20 ~ +50 eV). **Compare**를 reference로 두면
+μ(E) 대신 함께 측정한 기준 포일(ln(IT/I_ref), 또는 Athena의 'Ref …' 레코드)을
+맞추고, 그 이동량만큼 데이터를 옮깁니다. 포일은 데이터와 함께 움직입니다.
+시료의 흡수단이 화학 상태로 움직여도 단색기 어긋남만 바로잡을 때 씁니다.
+기준 포일이 있는 group만 목록에 나옵니다. **Fit shifts**가 이동량과 오차를
 표에 채우고, 표의 값은 고칠 수 있으며, **Apply shifts**가 그룹을 옮긴 뒤 그
 그룹의 설정으로 다시 계산합니다. Athena처럼 E₀는 설정이 정한 자리에 남습니다.
 Calibrate는 그룹의 흡수단 위 한 점(from, 기본은 E₀)을 표의 흡수단 에너지(to,
-가장 가까운 원소·흡수단으로 추정)로 옮기고, to를 새 E₀로 삼습니다.
+가장 가까운 원소·흡수단으로 추정)로 옮기고, to를 새 E₀로 삼습니다. Compare가
+reference이면 포일의 흡수단(from, 기본은 포일에서 찾은 E₀)을 포일 원소의 표
+값으로 옮기고 그룹이 함께 움직이며, 그룹의 E₀는 Athena처럼 설정이 정한 자리에
+남습니다.
 
 ![Align 창](images/xv-align.png)
 

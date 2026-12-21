@@ -249,6 +249,127 @@ fn shifted(de: f64) -> String {
         .join("\n")
 }
 
+/// A scan with I0, Iₜ and I_ref columns: the sample is Cu μ(E) moved by
+/// `chemical` eV, the foil Cu μ(E), and the energies are read `miscal` eV
+/// low, as a drifted monochromator reads them.
+fn foil_scan(chemical: f64, miscal: f64) -> String {
+    let (e, mu): (Vec<f64>, Vec<f64>) = CU_XMU
+        .lines()
+        .filter_map(|l| {
+            let mut w = l.split_whitespace().map(str::parse::<f64>);
+            Some((w.next()?.ok()?, w.next()?.ok()?))
+        })
+        .unzip();
+    let cu = |x: f64| feffit::xasdata::interp_linear(&[x], &e, &mu)[0];
+    let mut text = "# energy i0 it iref\n".to_owned();
+    for &x in &e[20..e.len() - 20] {
+        let it = 1e5 * (-cu(x + chemical)).exp();
+        let iref = it * (-cu(x)).exp();
+        text.push_str(&format!("{} 100000 {it} {iref}\n", x - miscal));
+    }
+    text
+}
+
+/// Align by reference fits the foils, not the samples, and shifts each
+/// group by its foil's shift.
+#[test]
+fn aligning_by_reference_moves_each_group_by_its_foil() {
+    use crate::mcp::AlignArgs;
+    let dir = folder(
+        "foil",
+        &[
+            ("a.dat", &foil_scan(0.0, 0.0)),
+            ("b.dat", &foil_scan(3.0, 1.5)),
+        ],
+    );
+    let mut h = harness();
+    load(&mut h, &[dir.join("a.dat"), dir.join("b.dat")]);
+    let fallback = h.state().reduction.reduce_params();
+    let app = h.state_mut();
+    assert!(app.session.groups.iter().all(|g| g.reference.is_some()));
+    let args = |compare: &str, apply| AlignArgs {
+        mode: None,
+        compare: Some(compare.into()),
+        standard: Some("a".into()),
+        data: Some(vec!["b".into()]),
+        apply: Some(apply),
+        group: None,
+        from: None,
+        to: None,
+    };
+    let shift = |msg: &str| -> f64 {
+        let at = msg.find("shift ").unwrap() + 6;
+        msg[at..]
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let r = app
+        .align
+        .apply_mcp(&app.session.groups, &fallback, &args("mu", false));
+    let by_mu = shift(&app.apply_group_tool(r).unwrap());
+    assert!((by_mu - 4.5).abs() < 0.1, "{by_mu}");
+    let r = app
+        .align
+        .apply_mcp(&app.session.groups, &fallback, &args("reference", true));
+    let by_foil = shift(&app.apply_group_tool(r).unwrap());
+    assert!((by_foil - 1.5).abs() < 0.1, "{by_foil}");
+    assert!((app.session.groups[1].energy_shift - by_foil).abs() < 1e-12);
+
+    use feffit::xasdata::process::align::AlignWith;
+    let (_, from) = AlignWith::Reference.edge(&app.session.groups[1]).unwrap();
+    let r = app.align.apply_mcp(
+        &app.session.groups,
+        &fallback,
+        &AlignArgs {
+            mode: Some("calibrate".into()),
+            compare: Some("reference".into()),
+            standard: None,
+            data: None,
+            apply: None,
+            group: Some("b".into()),
+            from: None,
+            to: Some(8981.0),
+        },
+    );
+    let msg = app.apply_group_tool(r).unwrap();
+    assert!(msg.starts_with("b calibrated by its foil"), "{msg}");
+    let b = &app.session.groups[1];
+    assert!((b.energy_shift - by_foil - (8981.0 - from)).abs() < 1e-9);
+    let (_, edge) = AlignWith::Reference.edge(b).unwrap();
+    assert!((edge - 8981.0).abs() < 1e-6, "{edge}");
+    let e0 = b.e0.unwrap();
+    assert!(
+        (e0 - (8981.0 - 3.0)).abs() < 0.5,
+        "found on b's own edge: {e0}"
+    );
+
+    // Saved to Athena and opened again, each group keeps its foil and shift.
+    app.session.selected = [0, 1].into_iter().collect();
+    let out = dir.join("pair.prj");
+    let msg = app.save_athena(&out).unwrap();
+    assert!(
+        msg.starts_with("Saved 2 group(s) with 2 reference foil(s)"),
+        "{msg}"
+    );
+    let before = app.session.groups.clone();
+    assert!(app.load_athena(out));
+    settle(&mut h);
+    let again = &h.state().session.groups;
+    assert_eq!(again.len(), 4, "the foils are read into their groups");
+    for (was, now) in before.iter().zip(&again[2..]) {
+        assert_eq!(now.label, was.label);
+        assert_eq!(now.energy_shift, was.energy_shift);
+        let foil = |g: &XasGroup| g.reference.as_ref().map(|r| r.mu.clone());
+        assert_eq!(foil(now), foil(was));
+        let moved = now.energy.iter().zip(&was.energy);
+        assert!(moved.into_iter().all(|(a, b)| (a - b).abs() < 1e-9));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Each Athena group tool, driven as over MCP, adds or changes the groups it
 /// says it does.
 #[test]
@@ -265,6 +386,7 @@ fn the_group_tools_add_and_change_groups() {
         &fallback,
         &AlignArgs {
             mode: None,
+            compare: None,
             standard: Some("cu".into()),
             data: Some(vec!["low".into()]),
             apply: None,

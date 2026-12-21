@@ -9,7 +9,7 @@
 //! [`MuSpec`] for [`feffit::xasdata::build_mu`].
 
 use eframe::egui;
-use feffit::xasdata::{ColumnFile, MonitorPolicy, MuSpec};
+use feffit::xasdata::{ColumnFile, MonitorPolicy, MuSpec, ReferenceColumns};
 
 /// The measurement geometry the user selects.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -24,6 +24,10 @@ pub enum ImportMode {
     Raw,
 }
 
+/// What a Calc XMU build reads: the μ(E) mapping, the reference foil's
+/// columns and the header count.
+type BuildKey = (Option<MuSpec>, Option<ReferenceColumns>, Option<usize>);
+
 /// The loaded file plus the in-progress column-role selection.
 pub struct ImportState {
     /// The parsed column file.
@@ -36,8 +40,8 @@ pub struct ImportState {
     pub i0: usize,
     /// It column index.
     pub it: usize,
-    /// Iref column index.
-    pub iref: usize,
+    /// I_ref column index: the reference foil's, when the file has one.
+    pub iref: Option<usize>,
     /// Precomputed-mu column index (Raw mode).
     pub mu_col: usize,
     /// Per-column flag: include this column in the fluorescence sum.
@@ -62,8 +66,8 @@ pub struct ImportState {
     /// The header count shown while its field is dragged or typed; the file
     /// is re-read with it once, when the edit ends.
     skip_edit: Option<usize>,
-    /// The mapping and header count Calc XMU last built a group from.
-    built: Option<(MuSpec, Option<usize>)>,
+    /// What Calc XMU last built a group from.
+    built: Option<BuildKey>,
 }
 
 impl ImportState {
@@ -91,7 +95,7 @@ impl ImportState {
             energy: roles.energy.unwrap_or(0),
             i0: roles.i0.unwrap_or(1).min(last),
             it: roles.it.or(roles.mu).unwrap_or(2).min(last),
-            iref: roles.iref.unwrap_or(0),
+            iref: roles.iref,
             mu_col: roles.mu.unwrap_or(0),
             channels,
             number_outputs: false,
@@ -104,14 +108,18 @@ impl ImportState {
         }
     }
 
+    fn build_key(&self) -> BuildKey {
+        (self.to_spec().ok(), self.reference(), self.header_skip)
+    }
+
     /// Record that Calc XMU built a group from the current mapping.
     pub fn mark_built(&mut self) {
-        self.built = Some((self.to_spec(), self.header_skip));
+        self.built = Some(self.build_key());
     }
 
     /// Whether Calc XMU already built a group from the current mapping.
     pub fn is_built(&self) -> bool {
-        self.built == Some((self.to_spec(), self.header_skip))
+        self.built == Some(self.build_key())
     }
 
     pub fn header_skip(&self) -> Option<usize> {
@@ -134,7 +142,7 @@ impl ImportState {
         self.energy = self.energy.min(last);
         self.i0 = self.i0.min(last);
         self.it = self.it.min(last);
-        self.iref = self.iref.min(last);
+        self.iref = self.iref.map(|i| i.min(last));
         self.mu_col = self.mu_col.min(last);
         self.channels.resize(self.file.ncols().max(1), false);
         Ok(())
@@ -150,8 +158,8 @@ impl ImportState {
     }
 
     /// Turn the current selection into a [`MuSpec`].
-    pub fn to_spec(&self) -> MuSpec {
-        match self.mode {
+    pub fn to_spec(&self) -> Result<MuSpec, String> {
+        Ok(match self.mode {
             ImportMode::Transmission => MuSpec::Transmission {
                 energy: self.energy,
                 i0: self.i0,
@@ -170,13 +178,21 @@ impl ImportState {
             ImportMode::Reference => MuSpec::Reference {
                 energy: self.energy,
                 it: self.it,
-                iref: self.iref,
+                iref: self.iref.ok_or("Reference mode needs an I_ref column")?,
             },
             ImportMode::Raw => MuSpec::Raw {
                 energy: self.energy,
                 mu: self.mu_col,
             },
-        }
+        })
+    }
+
+    /// The reference foil's columns each group keeps, for Align by reference:
+    /// Iₜ and I_ref when an I_ref column is picked. A Raw μ file reads no
+    /// monitors, so it keeps none.
+    pub fn reference(&self) -> Option<ReferenceColumns> {
+        let iref = self.iref.filter(|_| self.mode != ImportMode::Raw)?;
+        Some(ReferenceColumns { it: self.it, iref })
     }
 
     /// MCP `open_data`: the reading-format chooser's controls — Mode, the role
@@ -211,7 +227,6 @@ impl ImportState {
             (&a.energy, "energy"),
             (&a.i0, "i0"),
             (&a.it, "it"),
-            (&a.iref, "iref"),
             (&a.mu, "mu"),
         ] {
             if let Some(col) = arg {
@@ -220,10 +235,15 @@ impl ImportState {
                     "energy" => self.energy = idx,
                     "i0" => self.i0 = idx,
                     "it" => self.it = idx,
-                    "iref" => self.iref = idx,
                     _ => self.mu_col = idx,
                 }
             }
+        }
+        if let Some(col) = &a.iref {
+            self.iref = match col.as_str() {
+                "none" => None,
+                c => Some(self.column_index(c, "iref")?),
+            };
         }
         if let Some(chs) = &a.channels {
             let mut on = vec![false; self.channels.len()];
@@ -297,16 +317,20 @@ impl ImportState {
                 "reference: energy {}, it {}, iref {}",
                 col(self.energy),
                 col(self.it),
-                col(self.iref)
+                self.iref.map_or("none".to_owned(), col)
             ),
             ImportMode::Raw => format!("raw: energy {}, mu {}", col(self.energy), col(self.mu_col)),
+        };
+        let foil = match self.reference() {
+            Some(r) => format!("it {}, iref {}", col(r.it), col(r.iref)),
+            None => "none".to_owned(),
         };
         let header = match self.header_skip {
             Some(n) => format!("{n} (forced; auto {})", self.file.header.len()),
             None => format!("{} (auto)", self.file.header.len()),
         };
         format!(
-            "file: {}\nheader lines: {header}; {} columns × {} data points\nmode: {roles}\nnumber outputs = {}; clamp monitors = {}",
+            "file: {}\nheader lines: {header}; {} columns × {} data points\nmode: {roles}\nreference foil kept: {foil}\nnumber outputs = {}; clamp monitors = {}",
             self.file
                 .path
                 .as_ref()
@@ -423,6 +447,8 @@ impl ImportState {
             ImportMode::Transmission => {
                 column_combo(ui, "imp_i0", "I₀", &mut self.i0, &labels);
                 column_combo(ui, "imp_it", "Iₜ", &mut self.it, &labels);
+                ui.weak("Reference foil, kept for Align (Iₜ above):");
+                optional_column_combo(ui, "imp_iref", "I_ref", &mut self.iref, &labels);
             }
             ImportMode::Fluorescence => {
                 column_combo(ui, "imp_i0", "I₀", &mut self.i0, &labels);
@@ -434,10 +460,13 @@ impl ImportState {
                             ui.checkbox(&mut self.channels[i], lbl.as_str());
                         }
                     });
+                ui.weak("Reference foil, kept for Align:");
+                column_combo(ui, "imp_it", "Iₜ", &mut self.it, &labels);
+                optional_column_combo(ui, "imp_iref", "I_ref", &mut self.iref, &labels);
             }
             ImportMode::Reference => {
                 column_combo(ui, "imp_it", "Iₜ", &mut self.it, &labels);
-                column_combo(ui, "imp_iref", "I_ref", &mut self.iref, &labels);
+                optional_column_combo(ui, "imp_iref", "I_ref", &mut self.iref, &labels);
             }
             ImportMode::Raw => {
                 column_combo(ui, "imp_mu", "μ column", &mut self.mu_col, &labels);
@@ -458,6 +487,32 @@ impl ImportState {
                 );
         }
     }
+}
+
+/// [`column_combo`] with a "none" entry, for a column a file may lack.
+fn optional_column_combo(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    label: &str,
+    current: &mut Option<usize>,
+    labels: &[String],
+) {
+    ui.horizontal(|ui| {
+        let name = ui.label(label);
+        let selected = current
+            .and_then(|i| labels.get(i).cloned())
+            .unwrap_or_else(|| "none".to_owned());
+        egui::ComboBox::from_id_salt(id_salt)
+            .selected_text(selected)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(current, None, "none");
+                for (i, l) in labels.iter().enumerate() {
+                    ui.selectable_value(current, Some(i), l.as_str());
+                }
+            })
+            .response
+            .labelled_by(name.id);
+    });
 }
 
 /// A labelled combo box that selects a column index by its label.
@@ -498,7 +553,7 @@ mod tests {
         .unwrap();
         let st = ImportState::new(cf);
         assert!(matches!(st.mode, ImportMode::Transmission));
-        match st.to_spec() {
+        match st.to_spec().unwrap() {
             MuSpec::Transmission { energy, i0, it } => {
                 assert_eq!((energy, i0, it), (0, 1, 2));
             }
@@ -513,7 +568,7 @@ mod tests {
         let cf = ColumnFile::from_text("# a b c\n10 1 0.5\n20 2 0.9\n").unwrap();
         let st = ImportState::new(cf);
         assert!(matches!(st.mode, ImportMode::Transmission));
-        match st.to_spec() {
+        match st.to_spec().unwrap() {
             MuSpec::Transmission { energy, i0, it } => {
                 assert_eq!((energy, i0, it), (0, 1, 2));
             }
@@ -526,7 +581,7 @@ mod tests {
         let cf = ColumnFile::from_text("# energy xmu\n10 0.1\n20 0.2\n").unwrap();
         let st = ImportState::new(cf);
         assert!(matches!(st.mode, ImportMode::Raw));
-        match st.to_spec() {
+        match st.to_spec().unwrap() {
             MuSpec::Raw { energy, mu } => assert_eq!((energy, mu), (0, 1)),
             _ => panic!("expected Raw spec"),
         }
@@ -555,7 +610,7 @@ mod tests {
         };
         st.apply_mcp(&args("fluorescence", "0", vec!["c1", "4"]))
             .unwrap();
-        match st.to_spec() {
+        match st.to_spec().unwrap() {
             MuSpec::Fluorescence {
                 energy,
                 i0,
@@ -586,6 +641,46 @@ mod tests {
         );
     }
 
+    /// The reference foil is kept in every mode that reads monitors, can be
+    /// set to none, and Reference mode cannot be built without it.
+    #[test]
+    fn the_reference_foil_columns_follow_the_iref_choice() {
+        let cf = ColumnFile::from_text("# e i0 it iref\n1 100 50 25\n2 100 40 20\n").unwrap();
+        let mut st = ImportState::new(cf);
+        let foil = Some(ReferenceColumns { it: 2, iref: 3 });
+        assert_eq!(st.reference(), foil);
+        st.mode = ImportMode::Fluorescence;
+        assert_eq!(st.reference(), foil);
+        st.mode = ImportMode::Raw;
+        assert_eq!(st.reference(), None);
+        let iref = |c: &str| crate::mcp::OpenDataArgs {
+            dir: None,
+            stage: None,
+            unstage: None,
+            clear: None,
+            mode: Some("reference".into()),
+            energy: None,
+            i0: None,
+            it: None,
+            iref: Some(c.into()),
+            mu: None,
+            channels: None,
+            header_lines: None,
+            number_outputs: None,
+            clamp_monitors: None,
+            start: None,
+        };
+        st.apply_mcp(&iref("none")).unwrap();
+        assert_eq!(st.reference(), None);
+        assert!(st.summary().contains("reference foil kept: none"));
+        assert!(st.to_spec().unwrap_err().contains("I_ref"));
+        st.apply_mcp(&iref("iref")).unwrap();
+        assert_eq!(st.reference(), foil);
+        assert!(st.to_spec().is_ok());
+        let none = ColumnFile::from_text("# e i0 it\n1 100 50\n2 100 40\n").unwrap();
+        assert_eq!(ImportState::new(none).reference(), None);
+    }
+
     #[test]
     fn fluorescence_spec_collects_checked_channels() {
         let cf = ColumnFile::from_text("# e i0 c1 c2 c3\n1 100 1 2 3\n2 200 4 5 6\n").unwrap();
@@ -593,7 +688,7 @@ mod tests {
         st.mode = ImportMode::Fluorescence;
         st.i0 = 1;
         st.channels = vec![false, false, true, false, true]; // c1 and c3
-        match st.to_spec() {
+        match st.to_spec().unwrap() {
             MuSpec::Fluorescence {
                 energy,
                 i0,

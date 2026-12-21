@@ -678,6 +678,10 @@ pub struct MergeArgs {
 pub struct AlignArgs {
     /// "align" (default) or "calibrate".
     pub mode: Option<String>,
+    /// What is aligned or calibrated: "mu" (default) or "reference", the
+    /// reference foil measured with each group (open_data `iref`, or an
+    /// Athena 'Ref' record); a group moves with its foil.
+    pub compare: Option<String>,
     /// align: the standard, by label.
     pub standard: Option<String>,
     /// align: the groups to align, by label — exactly this set.
@@ -906,7 +910,9 @@ pub struct OpenDataArgs {
     pub i0: Option<String>,
     /// Iₜ column (transmission / reference).
     pub it: Option<String>,
-    /// I_ref column (reference).
+    /// I_ref column: the reference foil, built from in "reference" mode and
+    /// kept with Iₜ in the other modes but "raw" for Align by reference;
+    /// "none" when the file has none.
     pub iref: Option<String>,
     /// μ column (raw).
     pub mu: Option<String>,
@@ -1455,7 +1461,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Drive the Align / Calibrate window (opens it). mode \"align\": fit each data group's shift onto the standard by their μ(E) derivatives, as Athena does, and shift the groups (apply = false only reports). mode \"calibrate\": move the energy `from` on a group's edge to `to` (default: its E0 to the nearest tabulated edge), which becomes its E0."
+        description = "Drive the Align / Calibrate window (opens it). mode \"align\": fit each data group's shift onto the standard by the derivatives of their μ(E) or of their reference foils (compare \"reference\"), as Athena does, and shift the groups (apply = false only reports). mode \"calibrate\": move the energy `from` on a group's edge to `to` (default: its E0 to the nearest tabulated edge), which becomes its E0."
     )]
     async fn align(
         &self,

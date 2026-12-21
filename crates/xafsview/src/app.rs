@@ -2328,8 +2328,13 @@ impl XafsViewApp {
         if targets.is_empty() {
             return Err("No data to save.".to_owned());
         }
+        let saved: Vec<&XasGroup> = targets
+            .iter()
+            .filter_map(|&i| self.session.groups.get(i))
+            .collect();
+        let foils = saved.iter().filter(|g| g.reference.is_some()).count();
         let exported = feffit::xasdata::AthenaProject::from_groups(
-            targets.iter().filter_map(|&i| self.session.groups.get(i)),
+            saved.iter().copied(),
             &self.reduction.reduce_params(),
             &format!("XAFSView {}", env!("CARGO_PKG_VERSION")),
         );
@@ -2341,9 +2346,14 @@ impl XafsViewApp {
             self.status
                 .detail_error(format!("{}: {note}", file_name_of(path)));
         }
+        let with = if foils > 0 {
+            format!(" with {foils} reference foil(s)")
+        } else {
+            String::new()
+        };
         let mut msg = format!(
-            "Saved {} group(s) to {}",
-            exported.project.records.len(),
+            "Saved {} group(s){with} to {}",
+            saved.len(),
             file_name_of(path)
         );
         if !exported.notes.is_empty() {
@@ -2394,37 +2404,41 @@ impl XafsViewApp {
         let Some(import) = self.import.as_ref() else {
             return;
         };
-        let spec = import.to_spec();
-        let monitors = import.monitor_policy();
-        let input_path = import.file.path.clone();
-        // Keep the raw source header so the AUTOBK / FEFFIT writers can echo the
-        // original beamline metadata into their provenance block.
-        let source_header = import.file.header.clone();
-        match feffit::xasdata::build_mu(&import.file, &spec, monitors) {
-            Ok((energy, mu)) => {
-                let label = input_path
+        let spec = match import.to_spec() {
+            Ok(spec) => spec,
+            Err(e) => {
+                self.status.error(format!("Calc XMU failed: {e}"));
+                return;
+            }
+        };
+        let built = feffit::xasdata::build_group(
+            &import.file,
+            &spec,
+            import.reference(),
+            import.monitor_policy(),
+        );
+        match built {
+            Ok(mut g) => {
+                if g.filename
                     .as_deref()
                     .and_then(feffit::xasdata::group_name_from_path)
-                    .unwrap_or_else(|| format!("group{}", self.session.groups.len() + 1));
-                let n = energy.len();
+                    .is_none()
+                {
+                    g.label = format!("group{}", self.session.groups.len() + 1);
+                }
+                let n = g.energy.len();
                 // Persist μ(E) as a .xmu next to the source (the original's
                 // "Output file"); a single Calc XMU is never numbered.
                 let xmu = match self.write_xmu_output(
-                    input_path.as_deref(),
-                    &label,
-                    &energy,
-                    &mu,
+                    g.filename.as_deref(),
+                    &g.label,
+                    &g.energy,
+                    &g.mu,
                     None,
                 ) {
                     Ok(name) => format!(" · wrote {name}"),
                     Err(e) => format!(" · .xmu not written: {e}"),
                 };
-                // Record the source path on the group, so the "Data File" field
-                // shows it and AUTOBK's χ-file writer can fall back to the source
-                // folder instead of the launch directory.
-                let mut g = XasGroup::from_mu(label, energy, mu);
-                g.filename = input_path;
-                g.source_header = source_header;
                 self.session.add_group(g);
                 if let Some(import) = self.import.as_mut() {
                     import.mark_built();
@@ -2988,11 +3002,19 @@ impl XafsViewApp {
     /// mapping and header-skip, add them to the session, and write each `.xmu`.
     /// The staging picker's OK routes here.
     fn build_xmu_from_paths(&mut self, paths: Vec<std::path::PathBuf>) {
-        let Some(spec) = self.import.as_ref().map(|i| i.to_spec()) else {
+        let Some(import) = self.import.as_ref() else {
             self.status
                 .error("Open one file and choose its columns first, then batch the rest.");
             return;
         };
+        let spec = match import.to_spec() {
+            Ok(spec) => spec,
+            Err(e) => {
+                self.status.error(format!("Batch μ(E) not started: {e}"));
+                return;
+            }
+        };
+        let reference = import.reference();
         // Apply the chooser's header-skip override to every batch file (None =
         // each file auto-detects its own header).
         let skip = self.import.as_ref().and_then(|i| i.header_skip());
@@ -3024,7 +3046,7 @@ impl XafsViewApp {
             }
             let mut built: Vec<(XasGroup, Option<usize>)> = Vec::new();
             let mut build_fail: Vec<String> = Vec::new();
-            for (i, result) in feffit::xasdata::make_xmu_batch(&files, &spec, None, monitors)
+            for (i, result) in feffit::xasdata::make_xmu_batch(&files, &spec, reference, monitors)
                 .into_iter()
                 .enumerate()
             {

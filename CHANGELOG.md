@@ -25,9 +25,11 @@ versioned independently.
   too. A group with no background of its own (XANES, χ(k)) is saved with
   its record's settings and kind. An I0, signal or stddev that Athena left
   at another length than its cut spectrum is not read. Both the Perl and
-  the JSON form are read; projects are written in the Perl form. What
-  cannot be carried over is named in the log. The MCP tool `athena` does
-  both.
+  the JSON form are read; projects are written in the Perl form. A
+  reference record ('Ref …') is read into its partner as that group's
+  reference foil, and a group's foil is written back as a reference record
+  tied to it. What cannot be carried over is named in the log. The MCP tool
+  `athena` does both.
 - **Athena's group tools** (Tools menu, MCP `merge`, `align`, `difference`,
   `self_absorption`), each computing as Demeter does:
   - **Merge** of μ(E), normalized μ(E) or χ(k) on the standard's grid,
@@ -35,9 +37,12 @@ versioned independently.
     the group's stddev (saved in Athena projects, for χ(k) too). A scan more
     than 10 points shorter than the standard is left out and named.
   - **Align** by a fit of shifted, scaled dμ/dE to the standard's over −20
-    to +50 eV about its E0; the fitted shifts can be edited before they are
-    applied. **Calibrate** moves a point on the edge to a tabulated edge
-    energy, which becomes E0.
+    to +50 eV about its E0, of μ(E) or of the reference foil measured with
+    each scan; the fitted shifts can be edited before they are applied. A
+    group read with an Iref column keeps its foil, ln(It/Iref), which moves
+    with it. **Calibrate** moves a point on the edge to a tabulated edge
+    energy, which becomes E0, or a point on the foil's edge to the foil's,
+    the group following with the E0 its settings give, as Athena does.
   - **Difference** spectra in seven forms of μ(E), with the area under them
     (Romberg on a natural spline, as Athena), made into a group on request;
     **Log-ratio / phase-difference** fits of ΔR, Δσ², ΔC3 and ΔC4 of one
