@@ -654,9 +654,8 @@ impl PeakFitWindow {
             }
         }
         if self.residual {
-            let r: Vec<f64> = f.data.iter().zip(&f.model).map(|(d, m)| d - m).collect();
             self.plot
-                .add_curve_with_legend(&f.energy, &r, RED, "residual");
+                .add_curve_with_legend(&f.energy, &f.residual, RED, "residual");
         }
         if let Some(e0) = g.e0 {
             self.plot
