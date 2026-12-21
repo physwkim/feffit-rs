@@ -229,6 +229,8 @@ pub struct PeakFit {
     pub energy: Vec<f64>,
     pub data: Vec<f64>,
     pub model: Vec<f64>,
+    /// (data − model) / ε, ε each row's spread or 1: Athena's `resid`.
+    pub residual: Vec<f64>,
     /// Each lineshape's curve, in order.
     pub components: Vec<Vec<f64>>,
     /// The lineshapes with their fitted values.
@@ -345,8 +347,8 @@ pub fn peak_fit(
     };
     let fitted = with(&best);
     let (components, model) = model_of(&fitted);
-    let r = resid(&model);
-    let chi_square: f64 = r.iter().map(|v| v * v).sum();
+    let residual = resid(&model);
+    let chi_square: f64 = residual.iter().map(|v| v * v).sum();
     let nvarys = if fit { free.len() } else { 0 };
     // lmfit divides by max(1, nfree)
     let chi_reduced = chi_square / ndata.saturating_sub(nvarys).max(1) as f64;
@@ -362,6 +364,7 @@ pub fn peak_fit(
         energy,
         data,
         model,
+        residual,
         components,
         lineshapes: fitted,
         errors,
@@ -422,10 +425,7 @@ impl PeakFit {
         for j in 0..self.energy.len() {
             s.push_str(&format!(
                 "{:.4} {:.8e} {:.8e} {:.8e}",
-                self.energy[j],
-                self.data[j],
-                self.model[j],
-                self.data[j] - self.model[j]
+                self.energy[j], self.data[j], self.model[j], self.residual[j]
             ));
             for c in &self.components {
                 s.push_str(&format!(" {:.8e}", c[j]));
@@ -560,6 +560,27 @@ mod tests {
         let out = peak_fit(&g, PeakSpace::Flat, -2.0, 1.0, &[ls], true).unwrap();
         assert_eq!((out.ndata, out.nvarys), (3, 3));
         assert_eq!(out.chi_reduced, out.chi_square);
+    }
+
+    /// The residual, saved and shown, is weighed by each row's spread, as
+    /// Athena's `resid` is.
+    #[test]
+    fn the_residual_is_weighed_by_the_spread() {
+        let mut g = XasGroup::from_mu("g", (0..50).map(f64::from).collect(), vec![0.0; 50]);
+        g.e0 = Some(25.0);
+        g.flat = Some(vec![0.0; 50]);
+        g.stddev = Some(vec![0.5; 50]);
+        let ls = Lineshape {
+            name: "step".into(),
+            shape: Shape::Atan,
+            values: [1.0, 25.0, 2.0, 0.0],
+            fixed: [true; 4],
+        };
+        let out = peak_fit(&g, PeakSpace::Flat, -10.0, 10.0, &[ls], true).unwrap();
+        assert_eq!(out.residual[9], -2.0 * out.model[9]);
+        let row = out.columns().lines().nth(10).unwrap().to_owned();
+        let saved: f64 = row.split_whitespace().nth(3).unwrap().parse().unwrap();
+        assert!((saved - out.residual[9]).abs() < 1e-8, "{row}");
     }
 
     /// A lineshape without a name still heads its column.
