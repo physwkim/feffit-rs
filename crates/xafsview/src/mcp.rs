@@ -712,14 +712,15 @@ pub struct MergeArgs {
     pub weight: Option<String>,
     /// The groups to merge, by label — exactly this set.
     pub groups: Option<Vec<String>>,
-    /// The standard, by label, among `groups` (default the first checked):
-    /// the merge takes its grid, its settings and its E0.
+    /// The standard, by label, among `groups`: the merge takes its grid, its
+    /// settings and its E0. Left out, the window's while it is merged, else
+    /// the first group merged.
     pub standard: Option<String>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct AlignArgs {
-    /// "align" (default) or "calibrate".
+    /// "align" or "calibrate"; left out, "align".
     pub mode: Option<String>,
     /// What is aligned or calibrated: "mu" (default) or "reference", the
     /// reference foil measured with each group (open_data `iref`, or an
@@ -752,7 +753,7 @@ pub struct AlignArgs {
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct DifferenceArgs {
-    /// "difference" (default) or "log_ratio".
+    /// "difference" or "log_ratio"; left out, "difference".
     pub mode: Option<String>,
     /// The standard, by label.
     pub standard: Option<String>,
@@ -861,7 +862,8 @@ pub struct WatcherArgs {
     /// 50).
     pub emin: Option<f64>,
     pub emax: Option<f64>,
-    /// The group to align to, by label (default the first group with μ(E)).
+    /// The group to align to, by label; left out, the window's, else the first
+    /// group with μ(E).
     pub standard: Option<String>,
 }
 
@@ -896,7 +898,7 @@ pub struct DataTypeArgs {
     pub to: String,
     /// The groups, by label; else those of `scope`.
     pub groups: Option<Vec<String>>,
-    /// "current" (default), "checked" or "all".
+    /// "current", "checked" or "all"; left out, "current".
     pub scope: Option<String>,
 }
 
@@ -912,7 +914,7 @@ pub struct SetE0Args {
     pub fraction: Option<f64>,
     /// The groups, by label; else those of `scope`.
     pub groups: Option<Vec<String>>,
-    /// "current" (default), "checked" or "all".
+    /// "current", "checked" or "all"; left out, "current".
     pub scope: Option<String>,
 }
 
@@ -2054,7 +2056,7 @@ impl XafsMcp {
 
 #[tool_handler(
     name = "xafsview",
-    instructions = "Remote control of a running XAFSView (XAFS data reduction + FEFF fitting GUI). Typical flow: load_data → set_params → run_autobk → run_fit → get_results; screenshot captures the main window or, with `window`, an open pop-up. open_window / close_window / set_theme / folders / data / open_data / log / plot_data / feffit_graph / set_path / feffit_file / feffit_batch / theory / athena / run_multi_autobk / xanes / mback / lcf / pca / merge / align / difference / self_absorption / wavelet / edit_mu / build_feff_inp / run_feff / plot_sites / time_resolved / periodic_table / ion_chamber / powder / ke_convert / about drive the pop-up windows and the tabs without the mouse; graph makes the mouse gestures on a plot (zoom, box zoom, pan, click, band drag, legend click). A call refused for one of its arguments changes nothing."
+    instructions = "Remote control of a running XAFSView (XAFS data reduction + FEFF fitting GUI). Typical flow: load_data → set_params → run_autobk → run_fit → get_results; screenshot captures the main window or, with `window`, an open pop-up. open_window / close_window / set_theme / folders / data / open_data / log / plot_data / feffit_graph / set_path / feffit_file / feffit_batch / theory / athena / run_multi_autobk / xanes / mback / lcf / pca / merge / align / difference / self_absorption / wavelet / edit_mu / build_feff_inp / run_feff / plot_sites / time_resolved / periodic_table / ion_chamber / powder / ke_convert / about drive the pop-up windows and the tabs without the mouse; graph makes the mouse gestures on a plot (zoom, box zoom, pan, click, band drag, legend click). A window's setting left out of a call keeps the window's, and a default named on one is what a new window has; an argument that says what leaving it out does does that. A call refused for one of its arguments changes nothing."
 )]
 impl ServerHandler for XafsMcp {}
 
