@@ -279,9 +279,13 @@ pub fn peak_fit(
         _ => 1.0,
     };
     // larch's minimize omits non-finite residuals; a row whose data are
-    // not numbers (one pre_edge drops) is left out of the fit.
+    // not numbers (one pre_edge drops), or with no spread to weigh it by (a
+    // merge of scans that agree there), is left out of the fit.
     let rows: Vec<usize> = (i1..i2)
-        .filter(|&j| group.energy[j].is_finite() && y[j].is_finite() && sigma(j).is_finite())
+        .filter(|&j| {
+            let s = sigma(j);
+            group.energy[j].is_finite() && y[j].is_finite() && s.is_finite() && s != 0.0
+        })
         .collect();
     if rows.len() < 2 {
         return Err(ProcessError::TooFewPoints {
@@ -513,6 +517,33 @@ mod tests {
             "{}",
             out.chi_square
         );
+    }
+
+    /// A row with no spread to weigh it by is left out, as larch omits its
+    /// residual, rather than the fit failing on it.
+    #[test]
+    fn a_row_without_spread_is_left_out() {
+        let mut g = XasGroup::from_mu("g", (0..50).map(f64::from).collect(), vec![0.0; 50]);
+        g.e0 = Some(25.0);
+        let flat: Vec<f64> = g
+            .energy
+            .iter()
+            .map(|&e| 0.5 + ((e - 25.0) / 2.0).atan() / std::f64::consts::PI)
+            .collect();
+        g.flat = Some(flat);
+        let mut spread = vec![0.01; 50];
+        spread[20] = 0.0;
+        g.stddev = Some(spread);
+        let ls = Lineshape {
+            name: "step".into(),
+            shape: Shape::Atan,
+            values: [0.8, 24.0, 3.0, 0.0],
+            fixed: [false, false, false, true],
+        };
+        let out = peak_fit(&g, PeakSpace::Flat, -10.0, 10.0, &[ls], true).unwrap();
+        assert_eq!(out.ndata, 19);
+        assert!(!out.energy.contains(&20.0));
+        assert!(out.chi_square.is_finite(), "{}", out.chi_square);
     }
 
     /// A lineshape without a name still heads its column.
