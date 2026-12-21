@@ -111,7 +111,7 @@ pub struct Lincombo {
 /// lmfit's `leastsq` defaults (no tolerance overrides in `lincombo_fit`):
 /// `ftol=xtol=1.5e-8`, `gtol=0`, `epsfcn=1e-10`, `maxfev=2*max_nfev` with
 /// `max_nfev` defaulting to 100000, `factor=100`.
-fn lmfit_default_cfg() -> LmConfig {
+pub(crate) fn lmfit_default_cfg() -> LmConfig {
     LmConfig {
         ftol: 1.5e-8,
         xtol: 1.5e-8,

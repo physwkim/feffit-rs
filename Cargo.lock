@@ -1445,6 +1445,7 @@ dependencies = [
  "rusty-fitpack",
  "serde",
  "serde_json",
+ "xraydb",
 ]
 
 [[package]]

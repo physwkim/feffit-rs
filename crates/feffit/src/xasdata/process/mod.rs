@@ -1,0 +1,122 @@
+//! Athena's processing tools, computed as Demeter 0.9.26 does them with larch:
+//! [`merge`], energy [`align`]ment and calibration, the [`difference`]
+//! spectrum, the [`logratio`] / phase-difference cumulant fit and the
+//! [`selfabs`]orption corrections.
+
+pub mod align;
+pub mod difference;
+pub mod logratio;
+pub mod merge;
+pub mod selfabs;
+
+use std::fmt;
+
+use crate::xasdata::XasGroup;
+use crate::xasdata::athena::Stages;
+use crate::xasdata::batch::ReduceParams;
+use crate::xasproc::ReduceError;
+
+/// Why a processing tool could not run on the groups it was given.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ProcessError {
+    /// `got` groups were given where the tool needs `need`.
+    TooFewGroups { need: usize, got: usize },
+    /// The group labelled `label` has no `what`, which the tool reads.
+    Missing { label: String, what: &'static str },
+    /// The groups have no common range of `what`.
+    NoOverlap { what: &'static str },
+    /// `what` holds fewer than `need` points.
+    TooFewPoints { what: &'static str, need: usize },
+    /// The fit met a NaN or infinite value.
+    NonFinite,
+    /// A setting is outside what the tool accepts.
+    Invalid(String),
+    /// A reduction step failed on the group labelled `label`.
+    Reduce { label: String, error: ReduceError },
+}
+
+impl fmt::Display for ProcessError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ProcessError::TooFewGroups { need, got } => {
+                write!(f, "needs at least {need} groups, {got} given")
+            }
+            ProcessError::Missing { label, what } => write!(f, "'{label}' has no {what}"),
+            ProcessError::NoOverlap { what } => write!(f, "the groups share no range of {what}"),
+            ProcessError::TooFewPoints { what, need } => {
+                write!(f, "{what} holds fewer than {need} points")
+            }
+            ProcessError::NonFinite => f.write_str("the fit met a NaN or infinite value"),
+            ProcessError::Invalid(why) => f.write_str(why),
+            ProcessError::Reduce { label, error } => write!(f, "'{label}': {error}"),
+        }
+    }
+}
+
+impl std::error::Error for ProcessError {}
+
+/// Compute `stages` of a group a tool made from `like`, with the settings
+/// `like` is computed with (else `fallback`'s) and E0 set to `e0` when given,
+/// as Athena gives a merge, a difference or a corrected spectrum the
+/// parameters of the group it came from.
+pub fn compute_like(
+    group: &mut XasGroup,
+    like: &XasGroup,
+    stages: Stages,
+    e0: Option<f64>,
+    fallback: &ReduceParams,
+) -> Result<(), ReduceError> {
+    let params = with_e0(like.settings(fallback).into_owned(), e0);
+    stages.run(group, &params)
+}
+
+fn with_e0(mut params: ReduceParams, e0: Option<f64>) -> ReduceParams {
+    if let Some(e0) = e0 {
+        params.pre.e0 = Some(e0);
+        params.autobk.ek0 = Some(e0);
+    }
+    params
+}
+
+/// larch's `interp(x, y, xnew, kind='linear', fill_value=fill)` for an
+/// ascending `x`: linear between the points and, when `xnew` ascends too,
+/// along the line through the two end points beyond them; otherwise `fill`
+/// there.
+pub(crate) fn interp_extrapolated(x: &[f64], y: &[f64], xnew: &[f64], fill: f64) -> Vec<f64> {
+    let n = x.len();
+    let extrapolate = xnew.windows(2).all(|w| w[1] >= w[0]);
+    let line = |i: usize, v: f64| y[i] + (v - x[i]) * (y[i + 1] - y[i]) / (x[i + 1] - x[i]);
+    xnew.iter()
+        .map(|&v| {
+            if v < x[0] || v > x[n - 1] {
+                if !extrapolate {
+                    fill
+                } else if v < x[0] {
+                    line(0, v)
+                } else {
+                    line(n - 2, v)
+                }
+            } else {
+                let i = x.partition_point(|&xi| xi <= v).clamp(1, n - 1) - 1;
+                line(i, v)
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// The values larch's interp gives for the same points (larch 2026.3).
+    #[test]
+    fn interpolates_as_larch_does_and_extends_the_end_lines() {
+        let x = [1.0, 2.0, 3.0, 4.0];
+        let y = [1.0, 3.0, 4.0, 8.0];
+        let out = interp_extrapolated(&x, &y, &[0.0, 0.5, 2.5, 4.0, 5.0, 6.0], 0.0);
+        assert_eq!(out, vec![-1.0, 0.0, 3.5, 8.0, 12.0, 16.0]);
+        assert_eq!(
+            interp_extrapolated(&x, &y, &[6.0, 2.5], 0.0),
+            vec![0.0, 3.5]
+        );
+    }
+}

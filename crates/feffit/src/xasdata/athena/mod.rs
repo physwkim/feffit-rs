@@ -11,6 +11,7 @@
 mod groups;
 mod perl;
 
+pub(crate) use groups::group_settings;
 pub use groups::{Exported, Imported, ImportedGroup, Reduced, Stages};
 use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
@@ -953,5 +954,20 @@ $xdi = bless( {'comments' => 'a;b', 'npts' => 0}, 'Xray::XDI' );
         let again = back.to_groups(&base());
         assert_eq!(again.groups[0].group.signal, data.signal);
         assert_eq!(again.groups[0].params.pre.nnorm, Some(2));
+    }
+
+    /// A merge of χ(k) keeps its spread through a save, as a merge of μ(E)
+    /// does.
+    #[test]
+    fn the_spread_of_a_chi_merge_is_saved_and_read_back() {
+        let k: Vec<f64> = (0..200).map(|i| 0.05 * i as f64).collect();
+        let mut g = XasGroup::from_chi("merge", k.clone(), k.iter().map(|v| v.sin()).collect());
+        g.stddev = Some(vec![0.02; 200]);
+        let saved = AthenaProject::from_groups([&g], &base(), "test");
+        let back = AthenaProject::parse(&saved.project.to_text()).unwrap();
+        let again = back.to_groups(&base());
+        assert_eq!(again.groups[0].stages, Stages::Transform);
+        assert_eq!(again.groups[0].group.stddev, g.stddev);
+        assert!(again.notes.is_empty(), "{:?}", again.notes);
     }
 }

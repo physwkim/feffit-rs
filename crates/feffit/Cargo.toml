@@ -38,6 +38,8 @@ spacegroup = ["dep:crystallographic-group"]
 # Test protocol (`--list`, `--exact`, `--skip`, nextest's per-test processes)
 # for the one harness-less test binary below.
 libtest-mimic = "0.8.2"
+# The X-ray tables the self-absorption tests read, as XAFSView reads them.
+xraydb = { workspace = true }
 
 # The FEFF10 end-to-end tests own their `main`: the stage-worker hook has to be
 # the first statement of the *test binary's* `main`, because feff10 re-executes

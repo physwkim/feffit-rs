@@ -1,0 +1,290 @@
+//! Athena's processing tools against Demeter's larch templates, computed by
+//! `scripts/ref_athena_tools.py` on the same inputs these tests rebuild.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use feffit::xasdata::XasGroup;
+use feffit::xasdata::process::align::{Spectrum, align_spectra};
+use feffit::xasdata::process::difference::{DiffForm, difference, spline_area};
+use feffit::xasdata::process::logratio::{ChiQ, log_ratio};
+use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
+use feffit::xasdata::process::selfabs::{Sample, XrayTables, atoms, booth, fluo, troger};
+
+fn data(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data")
+        .join(name)
+}
+
+fn reference(name: &str) -> HashMap<String, Vec<f64>> {
+    let text = std::fs::read_to_string(data(name)).unwrap();
+    text.lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        .map(|l| {
+            let mut it = l.split_whitespace();
+            let key = it.next().unwrap().to_owned();
+            (key, it.map(|v| v.parse().unwrap()).collect())
+        })
+        .collect()
+}
+
+fn cu() -> (Vec<f64>, Vec<f64>) {
+    let text = std::fs::read_to_string(data("cu.xmu")).unwrap();
+    text.lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with('#'))
+        .map(|s| {
+            let mut it = s.split_whitespace().map(|v| v.parse::<f64>().unwrap());
+            (it.next().unwrap(), it.next().unwrap())
+        })
+        .unzip()
+}
+
+fn assert_close(what: &str, got: &[f64], want: &[f64], tol: f64) {
+    assert_eq!(got.len(), want.len(), "{what}: length");
+    for (i, (g, w)) in got.iter().zip(want).enumerate() {
+        assert!(
+            (g - w).abs() <= tol * w.abs().max(1.0),
+            "{what}[{i}]: {g} vs {w}"
+        );
+    }
+}
+
+fn wave(n: usize, amp: f64, f: fn(f64) -> f64, step: f64) -> Vec<f64> {
+    (0..n).map(|i| amp * f(step * i as f64)).collect()
+}
+
+fn add(a: &[f64], b: &[f64]) -> Vec<f64> {
+    a.iter().zip(b).map(|(x, y)| x + y).collect()
+}
+
+#[test]
+fn merges_as_athena_does() {
+    let r = reference("ref_merge.txt");
+    let (e, mu) = cu();
+    let n = e.len();
+    let scans = [
+        XasGroup::from_mu("s0", e.clone(), mu.clone()),
+        XasGroup::from_mu(
+            "s1",
+            e[3..n - 4].to_vec(),
+            add(&mu[3..n - 4], &wave(n - 7, 0.004, f64::sin, 0.7)),
+        ),
+        XasGroup::from_mu(
+            "s2",
+            e.iter().map(|v| v + 0.37).collect(),
+            add(&mu, &wave(n, 0.003, f64::cos, 1.3)),
+        ),
+        XasGroup::from_mu("s3", e[..n - 25].to_vec(), mu[..n - 25].to_vec()),
+    ];
+    let refs: Vec<&XasGroup> = scans.iter().collect();
+    let m = merge_groups(&refs, MergeSpace::Mu, MergeWeight::Equal).unwrap();
+    assert_eq!(m.used, [0, 1, 2]);
+    assert_eq!(m.excluded, [3]);
+    assert_close("μ grid", &m.group.energy, &r["mu_equal.x"], 1e-12);
+    assert_close("μ mean", &m.group.mu, &r["mu_equal.y"], 1e-12);
+    assert_close(
+        "μ stddev",
+        m.group.stddev.as_deref().unwrap(),
+        &r["mu_equal.stddev"],
+        1e-10,
+    );
+
+    let k: Vec<f64> = (0..301).map(|i| 0.05 * i as f64).collect();
+    let chi: Vec<f64> = k
+        .iter()
+        .map(|&k| (5.0 * k).sin() * (-0.01 * k * k).exp() * k)
+        .collect();
+    let m = k.len();
+    let mut chis = [
+        XasGroup::from_chi("c0", k.clone(), chi.clone()),
+        XasGroup::from_chi(
+            "c1",
+            k[..m - 6].to_vec(),
+            add(&chi[..m - 6], &wave(m - 6, 0.02, f64::sin, 0.9)),
+        ),
+        XasGroup::from_chi(
+            "c2",
+            k[2..].iter().map(|v| v + 0.01).collect(),
+            add(&chi[2..], &wave(m - 2, 0.015, f64::cos, 0.4)),
+        ),
+    ];
+    for (g, step) in chis.iter_mut().zip([1.0, 0.8, 1.3]) {
+        g.edge_step = Some(step);
+    }
+    let refs: Vec<&XasGroup> = chis.iter().collect();
+    let merged = merge_groups(&refs, MergeSpace::Chi, MergeWeight::EdgeStep).unwrap();
+    assert_eq!(merged.used, [0, 1, 2]);
+    let g = merged.group;
+    assert_close("k grid", g.k.as_deref().unwrap(), &r["chi_step.x"], 1e-12);
+    assert_close("χ mean", g.chi.as_deref().unwrap(), &r["chi_step.y"], 1e-12);
+    assert_close(
+        "χ stddev",
+        g.stddev.as_deref().unwrap(),
+        &r["chi_step.stddev"],
+        1e-10,
+    );
+}
+
+#[test]
+fn aligns_as_athena_does() {
+    let r = reference("ref_align.txt");
+    let (e, mu) = cu();
+    let de: Vec<f64> = e.iter().map(|v| v - 2.25).collect();
+    let dmu: Vec<f64> = mu
+        .iter()
+        .enumerate()
+        .map(|(i, m)| 0.83 * m + 0.01 + 0.002 * (0.9 * i as f64).sin())
+        .collect();
+    let a = align_spectra(
+        Spectrum {
+            energy: &e,
+            mu: &mu,
+            e0: r["e0_std"][0],
+        },
+        Spectrum {
+            energy: &de,
+            mu: &dmu,
+            e0: r["e0_dat"][0],
+        },
+    )
+    .unwrap();
+    assert!((a.shift - r["esh"][0]).abs() < 1e-6, "{a:?}");
+    assert!((a.scale - r["scale"][0]).abs() < 1e-6, "{a:?}");
+    let d = a.delta_shift.unwrap();
+    assert!((d - r["delta_esh"][0]).abs() < 1e-3 * d, "{a:?}");
+}
+
+fn f_std(e: f64) -> f64 {
+    0.5 + ((e - 8980.0) / 3.0).atan() / std::f64::consts::PI
+        + 0.10 * (-((e - 8992.0) / 4.0).powi(2)).exp()
+}
+
+fn f_dat(e: f64) -> f64 {
+    0.5 + ((e - 8980.5) / 3.0).atan() / std::f64::consts::PI
+        + 0.16 * (-((e - 8993.0) / 4.0).powi(2)).exp()
+}
+
+#[test]
+fn takes_differences_and_their_areas_as_athena_does() {
+    let r = reference("ref_diff.txt");
+    let xs: Vec<f64> = (0..401).map(|i| 8900.0 + 0.5 * i as f64).collect();
+    let xd: Vec<f64> = (0..450).map(|i| 8899.8 + 0.45 * i as f64).collect();
+    let group = |x: &[f64], f: fn(f64) -> f64| {
+        let y: Vec<f64> = x.iter().map(|&v| f(v)).collect();
+        let mut g = XasGroup::from_mu("g", x.to_vec(), y.clone());
+        g.norm = Some(y);
+        g
+    };
+    let (standard, data) = (group(&xs, f_std), group(&xd, f_dat));
+    for (name, mult, invert) in [("plain", 1.0, false), ("scaled_inverted", 0.9, true)] {
+        let diff = difference(&standard, &data, DiffForm::Norm, mult, invert).unwrap();
+        assert_close(name, &diff, &r[&format!("{name}.diff")], 1e-12);
+        let area = spline_area(&xs, &diff, 8960.0, 9010.0).unwrap();
+        let want = r[&format!("{name}.area")][0];
+        assert!((area - want).abs() < 1e-12, "{name} area {area} vs {want}");
+    }
+}
+
+#[test]
+fn fits_log_ratio_cumulants_as_athena_does() {
+    let r = reference("ref_logratio.txt");
+    let lr = log_ratio(
+        &r["q"],
+        ChiQ {
+            re: &r["std.chiq_re"],
+            im: &r["std.chiq_im"],
+        },
+        ChiQ {
+            re: &r["dat.chiq_re"],
+            im: &r["dat.chiq_im"],
+        },
+        4.0,
+        12.0,
+        0,
+    )
+    .unwrap();
+    assert_close("cumulants", &lr.cumulants, &r["cumulants"], 1e-6);
+    let errors: Vec<f64> = lr.errors.iter().map(|e| e.unwrap()).collect();
+    assert_close("errors", &errors, &r["errors"], 1e-4);
+    // The data is the standard damped by Δσ² = 0.003 Å² and scaled by 0.9.
+    assert!((lr.cumulants[2] - 0.003).abs() < 2e-4, "{:?}", lr.cumulants);
+}
+
+struct Elam(xraydb::XrayDb);
+
+impl XrayTables for Elam {
+    fn cross_section(&self, element: &str, energies: &[f64]) -> Vec<f64> {
+        let mu = self
+            .0
+            .mu_elam(element, energies, xraydb::CrossSectionKind::Total)
+            .unwrap();
+        let amu = self.0.molar_mass(element).unwrap();
+        mu.iter().map(|m| m * amu / 0.602214076).collect()
+    }
+    fn atomic_weight(&self, element: &str) -> Option<f64> {
+        self.0.molar_mass(element).ok()
+    }
+    fn edges(&self, element: &str) -> Vec<(String, f64)> {
+        self.0
+            .xray_edges(element)
+            .unwrap()
+            .into_iter()
+            .map(|(l, e)| (l, e.energy))
+            .collect()
+    }
+    fn lines(&self, element: &str) -> Vec<(String, f64, f64)> {
+        self.0
+            .xray_lines(element, None, None)
+            .unwrap()
+            .into_iter()
+            .map(|(l, x)| (l, x.energy, x.intensity))
+            .collect()
+    }
+}
+
+#[test]
+fn corrects_self_absorption_as_athena_does() {
+    let r = reference("ref_selfabs.txt");
+    let t = Elam(xraydb::XrayDb::new());
+    let (energy, _) = cu();
+    let cuo = [("Cu".to_owned(), 1.0), ("O".to_owned(), 1.0)];
+    let cu = [("Cu".to_owned(), 1.0)];
+    let sample = |formula, angle_in, angle_out| Sample {
+        formula,
+        absorber: "Cu",
+        edge: "K",
+        angle_in,
+        angle_out,
+    };
+    let f = fluo(
+        &t,
+        sample(&cuo, 45.0, 45.0),
+        &energy,
+        &r["norm"],
+        8979.0,
+        100.0,
+        0.0,
+    )
+    .unwrap();
+    assert_close("fluo", &f.mu, &r["fluo"], 1e-9);
+
+    let (k, chi) = (&r["k"], &r["chi"]);
+    let (thin, thick) = booth(&t, sample(&cu, 49.0, 41.0), k, chi, 8.94, 4.6).unwrap();
+    assert!(!thick);
+    assert_close("booth thin", &thin, &r["booth_thin"], 1e-9);
+    let (thick_chi, thick) = booth(&t, sample(&cuo, 45.0, 45.0), k, chi, 6.31, 1e5).unwrap();
+    assert!(thick);
+    assert_close("booth thick", &thick_chi, &r["booth_thick"], 1e-9);
+    let tr = troger(&t, sample(&cuo, 45.0, 45.0), k, chi).unwrap();
+    assert_close("troger", &tr, &r["troger"], 1e-9);
+
+    let a = atoms(&t, sample(&cuo, 45.0, 45.0), k, chi).unwrap();
+    let got = [a.amplitude, a.sigma2_self, a.sigma2_norm, a.sigma2_i0];
+    assert_close("atoms", &got, &r["atoms"], 1e-9);
+    assert_close("atoms χ", &a.chi, &r["atoms_chi"], 1e-9);
+    // Demeter's own test values for Cu K (t/105_fluo.t), from its Elam tables.
+    assert!((a.sigma2_norm - 0.000463).abs() < 1e-5);
+    assert!((a.sigma2_i0 - 0.0006166).abs() < 1e-6);
+}

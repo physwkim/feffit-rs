@@ -28,6 +28,16 @@ pub enum Stages {
 }
 
 impl Stages {
+    /// The stages `g` holds the results of.
+    pub fn of(g: &XasGroup) -> Self {
+        match (g.energy.is_empty(), g.chi.is_some(), g.norm.is_some()) {
+            (true, true, _) => Stages::Transform,
+            (false, true, _) => Stages::Background,
+            (_, false, true) => Stages::Normalize,
+            _ => Stages::Raw,
+        }
+    }
+
     /// Compute these stages of `g` with `p`.
     pub fn run(self, g: &mut XasGroup, p: &ReduceParams) -> Result<(), ReduceError> {
         match self {
@@ -513,6 +523,15 @@ impl<'a> Source<'a> {
             Source::Fallback => Cow::Borrowed(fallback),
         }
     }
+}
+
+/// The settings `g` is computed with: what it was reduced with here, else what
+/// the Athena record it was read from says, else `fallback`.
+pub(crate) fn group_settings<'a>(
+    g: &'a XasGroup,
+    fallback: &'a ReduceParams,
+) -> Cow<'a, ReduceParams> {
+    Source::of(g).params(fallback)
 }
 
 /// `g` as the record `key`. `chis` holds each saved group's key and χ(k),

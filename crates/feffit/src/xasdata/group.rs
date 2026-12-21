@@ -12,6 +12,7 @@
 //! current selection, and the configured working [`Folders`]. The eframe app
 //! wraps a `Session` and adds GUI-only state (the plot, active tab, dialogs).
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -171,6 +172,13 @@ impl XasGroup {
             chi: Some(chi),
             ..Default::default()
         }
+    }
+
+    /// The settings this group is computed with: what it was reduced with
+    /// here, else what the Athena record it was read from says, else
+    /// `fallback`.
+    pub fn settings<'a>(&'a self, fallback: &'a ReduceParams) -> Cow<'a, ReduceParams> {
+        crate::xasdata::athena::group_settings(self, fallback)
     }
 
     /// Number of points in the raw spectrum.

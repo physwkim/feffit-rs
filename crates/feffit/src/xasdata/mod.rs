@@ -17,6 +17,7 @@ pub mod athena;
 pub mod batch;
 pub mod clean;
 pub mod group;
+pub mod process;
 pub mod reader;
 pub mod reduce;
 pub mod xmu;
