@@ -277,6 +277,12 @@ fn a_change_made_while_the_job_runs_stands() {
     let dir = folder("changed", &[("cu.dat", CU_XMU), ("short5.dat", SHORT)]);
     let mut h = harness();
     load(&mut h, &[dir.join("cu.dat"), dir.join("short5.dat")]);
+    let chi = || {
+        let out = std::fs::read_dir(&dir).unwrap().flatten();
+        let chi = out.filter(|f| f.path().extension().is_some_and(|x| x == "chi"));
+        chi.map(|f| f.file_name()).collect::<Vec<_>>()
+    };
+    let loaded = chi();
     let app = h.state_mut();
     assert!(app.run_multi_autobk());
     let mut renamed = app.session.groups[0].clone();
@@ -284,7 +290,8 @@ fn a_change_made_while_the_job_runs_stands() {
     app.apply_group_changes(vec![GroupChange::Replace(0, renamed)]);
     settle(&mut h);
     assert_eq!(labels(&h), ["cu, by a tool", "short5"]);
-    h.get_by_label_contains("1 dropped (group changed or removed); 1 failed (first: short5:");
+    h.get_by_label_contains("saved 0 χ pair(s), 1 dropped (group changed or removed); 1 failed");
+    assert_eq!(chi(), loaded, "no χ of a dropped result");
 
     // An edit of μ(E) on the current group, not through a tool.
     let app = h.state_mut();

@@ -3052,6 +3052,7 @@ impl XafsViewApp {
         let mut n = 0usize;
         let mut xanes = 0usize;
         let mut failed: Vec<(usize, ReduceError)> = Vec::new();
+        let mut written = Vec::new();
         for (idx, g, outcome) in outcomes {
             let now = match self.job_write_back(idx) {
                 Ok(now) => now,
@@ -3073,17 +3074,19 @@ impl XafsViewApp {
             }
             self.session.groups[now] = g;
             self.group_changed(now);
+            written.push(now);
         }
         // Per-group χ outputs, the original Multiple-autobk behaviour: each group
-        // writes its own <label>k.chi / <label>r.chi (its label, not the shared
-        // "Output file", so batch outputs stay distinct).
+        // the job reduced writes its own <label>k.chi / <label>r.chi (its label,
+        // not the shared "Output file", so batch outputs stay distinct).
         let stems = crate::chi_io::distinct_stems(
             self.session.groups.iter().map(|g| g.label.as_str()),
             crate::chi_io::CHI_STEM,
         );
         let mut saved = 0usize;
         let mut write_failed = 0usize;
-        for (g, stem) in self.session.groups.iter().zip(&stems) {
+        for i in written {
+            let (g, stem) = (&self.session.groups[i], &stems[i]);
             if g.k.as_deref().is_some_and(|k| !k.is_empty()) && g.r.is_some() {
                 match self.write_chi_files(g, stem) {
                     Ok(_) => saved += 1,
