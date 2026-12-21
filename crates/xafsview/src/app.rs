@@ -2869,7 +2869,7 @@ impl XafsViewApp {
         // fresh reduction, so rebuild its map. A write failure doesn't block
         // this — the in-memory χ the map reads is valid regardless.
         if std::mem::take(&mut self.insitu_rebuild_after_reduce) {
-            self.insitu.build_from_groups(&self.session.groups);
+            let _ = self.insitu.build_from_groups(&self.session.groups);
         }
     }
 

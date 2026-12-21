@@ -563,10 +563,7 @@ impl InsituWindow {
                     self.seed_grid(groups);
                 }
             }
-            self.build_from_groups(groups);
-            if self.map.is_none() {
-                return Err(self.status.clone());
-            }
+            self.build_from_groups(groups)?;
         }
         if let Some(r) = args.reference {
             let n = self.map.as_ref().map_or(0, |m| m.labels.len());
@@ -688,7 +685,8 @@ impl InsituWindow {
     }
 
     /// Build the map from the loaded groups with the current channel settings.
-    pub(crate) fn build_from_groups(&mut self, groups: &[XasGroup]) {
+    /// A failure keeps the map shown and says why in the status line.
+    pub(crate) fn build_from_groups(&mut self, groups: &[XasGroup]) -> Result<(), String> {
         let built = match self.channel {
             SeriesKind::Xanes => map_from_groups_xanes(
                 groups,
@@ -706,8 +704,12 @@ impl InsituWindow {
                     let _ = write!(status, " Skipped (no data): {}.", skipped.join(", "));
                 }
                 self.set_map(map, status);
+                Ok(())
             }
-            Err(e) => self.status = e,
+            Err(e) => {
+                self.status = e.clone();
+                Err(e)
+            }
         }
     }
 
@@ -799,7 +801,7 @@ impl InsituWindow {
                 .add_enabled(!groups.is_empty(), egui::Button::new("Build map"))
                 .clicked()
             {
-                self.build_from_groups(groups);
+                let _ = self.build_from_groups(groups);
             }
             // Parameter changes on the Autobk tab need a re-reduce before the
             // map reflects them; this closes that round-trip in one click.
@@ -1484,6 +1486,17 @@ mod tests {
             "{report}"
         );
         assert!(out.is_file());
+
+        // A rebuild that fails refuses the call: the shown map is not saved.
+        std::fs::remove_file(&out).unwrap();
+        let args: crate::mcp::InsituMapArgs = serde_json::from_value(serde_json::json!({
+            "channel": "xanes", "e_start": 8900.0, "e_stop": 9000.0, "e_steps": 50,
+            "save": out
+        }))
+        .unwrap();
+        let err = h.state_mut().0.apply_mcp(&[], &args).unwrap_err();
+        assert_eq!(err, "no loaded group has a μ(E) spectrum");
+        assert!(!out.exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
