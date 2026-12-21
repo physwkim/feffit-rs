@@ -96,6 +96,15 @@ pub enum MuSpec {
     },
 }
 
+/// The columns of the reference foil measured with the sample: Iₜ, the beam
+/// past the sample and onto the foil, and I_ref, the beam past the foil. A
+/// group keeps them to be aligned by its reference, ln(Iₜ/I_ref).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReferenceColumns {
+    pub it: usize,
+    pub iref: usize,
+}
+
 /// Why a `mu` build failed.
 #[derive(Debug, PartialEq, Eq)]
 pub enum XmuError {
@@ -117,7 +126,7 @@ impl std::fmt::Display for XmuError {
 impl std::error::Error for XmuError {}
 
 /// Fetch a column or fail with [`XmuError::BadColumn`].
-fn col(cf: &ColumnFile, i: usize) -> Result<&[f64], XmuError> {
+pub(crate) fn col(cf: &ColumnFile, i: usize) -> Result<&[f64], XmuError> {
     cf.column(i).ok_or(XmuError::BadColumn(i))
 }
 

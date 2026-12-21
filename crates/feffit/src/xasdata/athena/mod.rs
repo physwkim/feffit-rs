@@ -843,6 +843,99 @@ $xdi = bless( {'comments' => 'a;b', 'npts' => 0}, 'Xray::XDI' );
         );
     }
 
+    /// A group's foil is written as the reference record tied to it, on its
+    /// energies and shift, and is read back into the group.
+    #[test]
+    fn a_foil_is_saved_as_a_tied_reference_record_and_read_back() {
+        let energy: Vec<f64> = (0..400).map(|i| 8800.0 + 2.0 * f64::from(i)).collect();
+        let step = |at: f64| -> Vec<f64> {
+            energy
+                .iter()
+                .map(|&e| 0.5 + ((e - at) / 3.0).atan() / std::f64::consts::PI)
+                .collect()
+        };
+        let mut g = XasGroup::from_mu("cu", energy.clone(), step(8985.0));
+        g.energy_shift = 1.5;
+        let foil = step(8979.0);
+        g.reference = Some(crate::xasdata::Reference {
+            mu: foil.clone(),
+            athena: None,
+        });
+        let plain = XasGroup::from_mu("plain", energy.clone(), step(8980.0));
+        let out = AthenaProject::from_groups([&g, &plain], &base(), "test");
+        let r = &out.project.records;
+        assert_eq!(r.len(), 3);
+        assert_eq!(r[1].arg_str("label"), Some("  Ref cu"));
+        assert_eq!((&r[1].x, &r[1].y), (&r[0].x, &foil));
+        assert_eq!(r[1].arg_f64("bkg_eshift"), Some(1.5));
+        assert!(
+            r[1].arg_f64("bkg_e0")
+                .is_some_and(|e0| (e0 - 8979.0).abs() < 3.0)
+        );
+        for (a, b) in [(0, 1), (1, 0)] {
+            for link in ["reference", "referencegroup"] {
+                assert_eq!(r[a].arg_str(link), Some(r[b].key.as_str()));
+            }
+        }
+        assert_eq!(r[2].arg_str("reference"), Some(""));
+
+        let back = AthenaProject::parse(&out.project.to_text())
+            .unwrap()
+            .to_groups(&base());
+        assert_eq!(back.notes, Vec::<String>::new());
+        let labels: Vec<&str> = back.groups.iter().map(|i| i.group.label.as_str()).collect();
+        assert_eq!(labels, ["cu", "plain"]);
+        let read = back.groups[0].group.reference.as_ref().unwrap();
+        assert_eq!(read.mu, foil);
+        assert_eq!(
+            read.athena.as_ref().map(|a| a.key.as_str()),
+            Some(r[1].key.as_str())
+        );
+        let again = AthenaProject::from_groups(back.groups.iter().map(|i| &i.group), &base(), "t");
+        assert_eq!(again.project.records[1].key, r[1].key);
+    }
+
+    /// A reference record folds into its partner only when the names tell
+    /// which is the foil; on other energies it is interpolated.
+    #[test]
+    fn a_reference_record_folds_into_its_partner_by_its_name() {
+        let record = |key: &str, label: &str, tied: &str, x0: f64| AthenaRecord {
+            key: key.to_owned(),
+            args: vec![
+                ("label".to_owned(), label.into()),
+                ("is_xmu".to_owned(), "1".into()),
+                ("reference".to_owned(), tied.into()),
+            ],
+            x: (0..5).map(|i| x0 + f64::from(i)).collect(),
+            y: (0..5).map(f64::from).collect(),
+            ..Default::default()
+        };
+        let project = AthenaProject {
+            records: vec![
+                record("aaaaa", "X", "bbbbb", 100.0),
+                record("bbbbb", "  Ref X", "aaaaa", 100.5),
+                record("ccccc", "Y", "ddddd", 100.0),
+                record("ddddd", "Z", "ccccc", 100.0),
+            ],
+            ..Default::default()
+        };
+        let read = project.to_groups(&base());
+        let labels: Vec<&str> = read.groups.iter().map(|i| i.group.label.as_str()).collect();
+        assert_eq!(labels, ["X", "Y", "Z"]);
+        let foil = read.groups[0].group.reference.as_ref().unwrap();
+        assert_eq!(foil.mu, [0.0, 0.5, 1.5, 2.5, 3.5]);
+        assert!(read.groups[1..].iter().all(|i| i.group.reference.is_none()));
+        assert_eq!(
+            read.notes,
+            [
+                "'Y' and 'Z' are tied as each other's reference, but their names do not \
+                 tell which is the foil (Athena names it 'Ref …'), so both are kept as groups",
+                "'X': its reference 'Ref X' was measured on other energies; \
+                 it is interpolated onto these",
+            ]
+        );
+    }
+
     #[test]
     fn exports_new_groups_with_their_kind_shift_and_keys() {
         let energy: Vec<f64> = (0..400).map(|i| 8800.0 + 2.0 * f64::from(i)).collect();

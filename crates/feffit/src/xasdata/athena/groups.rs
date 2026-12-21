@@ -9,10 +9,10 @@ use rayon::prelude::*;
 use super::{AthenaArgs, AthenaProject, AthenaRecord, PerlValue};
 use crate::xafsft::Window;
 use crate::xasdata::batch::{ReduceParams, reduce_group};
-use crate::xasdata::group::XasGroup;
+use crate::xasdata::group::{Reference, XasGroup};
 use crate::xasdata::reduce::{normalize, xftf_group, xftr_group};
 use crate::xasproc::ReduceError;
-use crate::xasproc::mathutils::{KTOE, etok};
+use crate::xasproc::mathutils::{KTOE, etok, interp_linear};
 
 /// What Athena computes for a record of its kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,16 +171,116 @@ const UNREAD_KINDS: [(&str, &str); 3] = [
     ("is_pixel", "pixel-scale"),
 ];
 
+/// The key of the record `r` is tied to as its reference.
+fn partner(r: &AthenaRecord) -> Option<&str> {
+    LINKS
+        .iter()
+        .find_map(|k| r.arg_str(k))
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+}
+
+/// Athena's name for a reference record: `  Ref <name>`.
+fn names_a_foil(label: &str) -> bool {
+    label
+        .trim_start()
+        .strip_prefix("Ref")
+        .is_some_and(|rest| rest.starts_with(char::is_whitespace))
+}
+
+/// Put each reference record, a μ(E) record named as Athena names them and
+/// tied to a μ(E) record not so named, into that record's group as its foil.
+fn fold_references(read: &mut Vec<(&AthenaRecord, ImportedGroup)>, notes: &mut Vec<String>) {
+    let index: HashMap<&str, usize> = read
+        .iter()
+        .enumerate()
+        .map(|(i, (r, _))| (r.key.as_str(), i))
+        .collect();
+    let tied = |i: usize| {
+        partner(read[i].0)
+            .and_then(|k| index.get(k).copied())
+            .filter(|&j| j != i)
+    };
+    let label = |i: usize| read[i].1.group.label.trim().to_owned();
+    let mu = |i: usize| !read[i].1.group.energy.is_empty();
+    let foil = |i: usize| names_a_foil(&read[i].1.group.label);
+    let mut folds: Vec<(usize, usize)> = Vec::new();
+    for i in 0..read.len() {
+        let Some(j) = tied(i) else {
+            continue;
+        };
+        if !(foil(i) && !foil(j) && mu(i) && mu(j)) {
+            continue;
+        }
+        if folds.iter().any(|&(_, d)| d == j) {
+            notes.push(format!(
+                "'{}': '{}' is tied to it as well as its foil, so it is kept as a group",
+                label(j),
+                label(i)
+            ));
+            continue;
+        }
+        folds.push((i, j));
+    }
+    let mut seen = HashSet::new();
+    for i in 0..read.len() {
+        let Some(j) = tied(i) else {
+            continue;
+        };
+        let pair = (i.min(j), i.max(j));
+        let folded = folds
+            .iter()
+            .any(|&(f, d)| f == i || d == i || f == j || d == j);
+        if !folded && mu(i) && mu(j) && seen.insert(pair) {
+            notes.push(format!(
+                "'{}' and '{}' are tied as each other's reference, but their names do not \
+                 tell which is the foil (Athena names it 'Ref …'), so both are kept as groups",
+                label(pair.0),
+                label(pair.1)
+            ));
+        }
+    }
+    let placed: Vec<(usize, Reference)> = folds
+        .iter()
+        .map(|&(f, d)| {
+            let (foil, data) = (&read[f].1.group, &read[d].1.group);
+            let mu = if foil.energy == data.energy {
+                foil.mu.clone()
+            } else {
+                notes.push(format!(
+                    "'{}': its reference '{}' was measured on other energies; \
+                     it is interpolated onto these",
+                    label(d),
+                    label(f)
+                ));
+                interp_linear(&data.energy, &foil.energy, &foil.mu)
+            };
+            let athena = foil.athena.clone();
+            (d, Reference { mu, athena })
+        })
+        .collect();
+    for (d, foil) in placed {
+        read[d].1.group.reference = Some(foil);
+    }
+    let mut gone: Vec<usize> = folds.iter().map(|&(f, _)| f).collect();
+    gone.sort_unstable();
+    for f in gone.into_iter().rev() {
+        read.remove(f);
+    }
+}
+
 impl AthenaProject {
-    /// The project's spectra as groups. `base` supplies what a record does
-    /// not say: the FFT size, the output grids, any missing setting.
+    /// The project's spectra as groups, a reference record as its partner's
+    /// foil. `base` supplies what a record does not say: the FFT size, the
+    /// output grids, any missing setting.
     pub fn to_groups(&self, base: &ReduceParams) -> Imported {
         let mut notes = Vec::new();
-        let read: Vec<(&AthenaRecord, ImportedGroup)> = self
+        let mut read: Vec<(&AthenaRecord, ImportedGroup)> = self
             .records
             .iter()
             .filter_map(|r| Some((r, import(r, base, &mut notes)?)))
             .collect();
+        fold_references(&mut read, &mut notes);
         let index: HashMap<&str, usize> = read
             .iter()
             .enumerate()
@@ -206,10 +306,10 @@ impl AthenaProject {
         Imported { groups, notes }
     }
 
-    /// `groups` as a new project. A group's own
-    /// [`reduced_with`](XasGroup::reduced_with) gives its settings, else the
-    /// record it was read from, else `fallback`; `program` names the writer
-    /// in the header.
+    /// `groups` as a new project, a group's foil as the reference record
+    /// tied to it. A group's own [`reduced_with`](XasGroup::reduced_with)
+    /// gives its settings, else the record it was read from, else
+    /// `fallback`; `program` names the writer in the header.
     pub fn from_groups<'a>(
         groups: impl IntoIterator<Item = &'a XasGroup>,
         fallback: &ReduceParams,
@@ -235,14 +335,50 @@ impl AthenaProject {
                 key
             })
             .collect();
+        let foils: Vec<Option<(XasGroup, String)>> = groups
+            .iter()
+            .enumerate()
+            .map(|(i, g)| {
+                let foil = g.reference.as_ref()?;
+                let label = format!("  Ref {}", g.label);
+                let key = match foil.athena.as_ref().map(|a| a.key.as_str()) {
+                    Some(k) if !k.is_empty() && !used.contains(k) => k.to_owned(),
+                    _ => fresh_key(&used, &label, i),
+                };
+                used.insert(key.clone());
+                let group = XasGroup {
+                    label,
+                    energy: g.energy.clone(),
+                    energy_shift: g.energy_shift,
+                    mu: foil.mu.clone(),
+                    athena: foil.athena.clone(),
+                    ..Default::default()
+                };
+                Some((group, key))
+            })
+            .collect();
         let chis: Vec<(&str, &[f64], &[f64])> = groups
             .iter()
             .zip(&keys)
             .filter_map(|(g, key)| Some((key.as_str(), g.k.as_deref()?, g.chi.as_deref()?)))
             .collect();
+        let tie = |r: &mut AthenaRecord, to: &str| {
+            for link in LINKS {
+                r.set_arg(link, to);
+            }
+        };
         let mut records = Vec::with_capacity(groups.len());
-        for (g, key) in groups.iter().zip(&keys) {
-            records.push(export(g, key, &renamed, &chis, fallback, &mut notes));
+        for ((g, key), foil) in groups.iter().zip(&keys).zip(&foils) {
+            let mut r = export(g, key, &renamed, &chis, fallback, &mut notes);
+            if let Some((foil, foil_key)) = foil {
+                let mut f = export(foil, foil_key, &renamed, &chis, fallback, &mut notes);
+                tie(&mut r, foil_key);
+                tie(&mut f, key);
+                records.push(r);
+                records.push(f);
+            } else {
+                records.push(r);
+            }
         }
         let other_nclamp = groups
             .iter()

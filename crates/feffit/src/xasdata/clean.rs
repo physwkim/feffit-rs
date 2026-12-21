@@ -4,7 +4,8 @@
 //!
 //! The mask math lives in [`crate::xasproc::clean`] (parity with larch's interactive
 //! deglitch); this layer maps it onto the group's parallel columns — `energy`,
-//! `mu`, and whichever of `i0`/`it`/`iflu`/`iref` were kept — so a single edit
+//! `mu`, the reference foil, and whichever of `i0`/`it`/`iflu`/`iref` were
+//! kept — so a single edit
 //! keeps every raw array the same length, then resets derived results via
 //! [`XasGroup::clear_derived`].
 
@@ -40,6 +41,9 @@ fn apply_keep_mask(group: &mut XasGroup, mask: &[bool]) -> usize {
         if let Some(v) = col.as_mut() {
             *v = select(mask, v);
         }
+    }
+    if let Some(r) = group.reference.as_mut() {
+        r.mu = select(mask, &r.mu);
     }
     group.clear_derived();
     removed
@@ -129,6 +133,10 @@ mod tests {
         // co-indexed source columns and a stale derived field to verify wiping.
         g.i0 = Some((0..10).map(|i| 100.0 + i as f64).collect());
         g.it = Some((0..10).map(|i| 50.0 + i as f64).collect());
+        g.reference = Some(crate::xasdata::Reference {
+            mu: (0..10).map(|i| i as f64 * 0.2).collect(),
+            athena: None,
+        });
         g.e0 = Some(5.0);
         g.norm = Some(vec![0.0; 10]);
         g
@@ -144,6 +152,12 @@ mod tests {
         assert_eq!(g.i0.as_ref().unwrap().len(), 9);
         assert_eq!(g.it.as_ref().unwrap().len(), 9);
         assert!(!g.energy.contains(&4.0), "dropped energy must be gone");
+        let foil = &g.reference.as_ref().expect("the foil is kept").mu;
+        assert_eq!(foil.len(), 9);
+        assert!(
+            !foil.contains(&0.8),
+            "the foil's point at 4 eV must be gone"
+        );
         assert!(
             !g.i0.as_ref().unwrap().contains(&104.0),
             "the co-indexed i0 sample at index 4 must be dropped too"

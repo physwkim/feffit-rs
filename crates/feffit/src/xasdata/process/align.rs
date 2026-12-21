@@ -6,7 +6,6 @@ use crate::lm::lmfit_leastsq;
 use crate::xasdata::XasGroup;
 use crate::xasdata::athena::Stages;
 use crate::xasdata::batch::ReduceParams;
-use crate::xasdata::xmu::transmission_mu;
 use crate::xasproc::lincombo::lmfit_default_cfg;
 use crate::xasproc::mathutils::{dmude, index_of};
 use crate::xasproc::{ReduceError, find_e0};
@@ -38,9 +37,46 @@ pub struct Alignment {
 pub enum AlignWith {
     /// Its μ(E).
     Mu,
-    /// Its reference channel ln(It/Iref), as Athena aligns data by their
-    /// references.
+    /// Its reference foil, as Athena aligns data by their references.
     Reference,
+}
+
+impl AlignWith {
+    /// The spectrum of `g` this compares, point for point with its energies,
+    /// or `None` when `g` has none.
+    pub fn spectrum(self, g: &XasGroup) -> Option<Vec<f64>> {
+        let n = g.energy.len();
+        let mu = match self {
+            AlignWith::Mu => &g.mu,
+            AlignWith::Reference => &g.reference.as_ref()?.mu,
+        };
+        (n > 1 && mu.len() == n).then(|| mu.clone())
+    }
+
+    /// [`spectrum`](Self::spectrum) and its edge: the group's E0 for its
+    /// μ(E), found when it has none; the one found for its foil.
+    pub fn edge(self, g: &XasGroup) -> Result<(Vec<f64>, f64), ProcessError> {
+        let mu = self.spectrum(g).ok_or_else(|| ProcessError::Missing {
+            label: g.label.clone(),
+            what: self.what(),
+        })?;
+        let e0 = match (self, g.e0) {
+            (AlignWith::Mu, Some(e0)) => e0,
+            _ => find_e0(&g.energy, &mu).map_err(|error| ProcessError::Reduce {
+                label: g.label.clone(),
+                error,
+            })?,
+        };
+        Ok((mu, e0))
+    }
+
+    /// What [`spectrum`](Self::spectrum) reads, for a group that lacks it.
+    pub fn what(self) -> &'static str {
+        match self {
+            AlignWith::Mu => "μ(E)",
+            AlignWith::Reference => "reference foil",
+        }
+    }
 }
 
 /// The shift that brings `data` onto `standard`: a fit of the data's dμ/dE,
@@ -81,47 +117,15 @@ pub fn align_spectra(standard: Spectrum, data: Spectrum) -> Result<Alignment, Pr
     })
 }
 
-/// [`align_spectra`] on two groups' μ(E), each at its E0 (found when it has
-/// none), or on their reference channels, each at the E0 found for it.
+/// [`align_spectra`] on the spectra `with` names of two groups, each at its
+/// [`edge`](AlignWith::edge).
 pub fn align_groups(
     standard: &XasGroup,
     data: &XasGroup,
     with: AlignWith,
 ) -> Result<Alignment, ProcessError> {
-    let read = |g: &XasGroup| -> Result<(Vec<f64>, f64), ProcessError> {
-        let found = |mu: &[f64]| {
-            find_e0(&g.energy, mu).map_err(|error| ProcessError::Reduce {
-                label: g.label.clone(),
-                error,
-            })
-        };
-        match with {
-            AlignWith::Mu if g.mu.is_empty() => Err(ProcessError::Missing {
-                label: g.label.clone(),
-                what: "μ(E)",
-            }),
-            AlignWith::Mu => {
-                let e0 = match g.e0 {
-                    Some(e0) => e0,
-                    None => found(&g.mu)?,
-                };
-                Ok((g.mu.clone(), e0))
-            }
-            AlignWith::Reference => {
-                let (Some(it), Some(iref)) = (&g.it, &g.iref) else {
-                    return Err(ProcessError::Missing {
-                        label: g.label.clone(),
-                        what: "reference channel (It and Iref)",
-                    });
-                };
-                let mu = transmission_mu(it, iref);
-                let e0 = found(&mu)?;
-                Ok((mu, e0))
-            }
-        }
-    };
-    let (smu, se0) = read(standard)?;
-    let (dmu, de0) = read(data)?;
+    let (smu, se0) = with.edge(standard)?;
+    let (dmu, de0) = with.edge(data)?;
     align_spectra(
         Spectrum {
             energy: &standard.energy,
@@ -156,15 +160,22 @@ pub fn shift_group(
     stages.run(group, &params)
 }
 
-/// Calibrate `group` as Athena does: the energy `from` (its E0, or a point
-/// picked on its edge) moves to `to`, which becomes its E0.
+/// Calibrate `group` as Athena does: the energy `from`, on the spectrum
+/// `with` names, moves to `to`. Calibrated on its μ(E), `to` becomes its E0;
+/// calibrated on its foil, it keeps the E0 its settings give, as Athena
+/// leaves a record's E0 when its reference record is calibrated.
 pub fn calibrate_group(
     group: &mut XasGroup,
     from: f64,
     to: f64,
+    with: AlignWith,
     fallback: &ReduceParams,
 ) -> Result<(), ReduceError> {
-    shift_group(group, to - from, Some(to), fallback)
+    let e0 = match with {
+        AlignWith::Mu => Some(to),
+        AlignWith::Reference => None,
+    };
+    shift_group(group, to - from, e0, fallback)
 }
 
 #[cfg(test)]
@@ -182,13 +193,28 @@ mod tests {
         }
     }
 
+    fn step(energy: &[f64], at: f64) -> Vec<f64> {
+        energy
+            .iter()
+            .map(|e| 0.5 + ((e - at) / 2.0).atan() / std::f64::consts::PI)
+            .collect()
+    }
+
     fn edge() -> XasGroup {
         let energy: Vec<f64> = (0..600).map(|i| 8800.0 + i as f64).collect();
-        let mu = energy
-            .iter()
-            .map(|e| 0.5 + ((e - 8980.0) / 2.0).atan() / std::f64::consts::PI)
-            .collect();
+        let mu = step(&energy, 8980.0);
         XasGroup::from_mu("edge", energy, mu)
+    }
+
+    /// A group with its edge at `at` and its foil's at `foil`.
+    fn with_foil(at: f64, foil: f64) -> XasGroup {
+        let mut g = edge();
+        g.mu = step(&g.energy, at);
+        g.reference = Some(crate::xasdata::Reference {
+            mu: step(&g.energy, foil),
+            athena: None,
+        });
+        g
     }
 
     /// The stages a group had are computed again on the moved energies; its
@@ -206,7 +232,7 @@ mod tests {
         );
         assert!(g.norm.is_some() && g.k.is_none());
 
-        calibrate_group(&mut g, 8980.0, 8979.0, &fixed).unwrap();
+        calibrate_group(&mut g, 8980.0, 8979.0, AlignWith::Mu, &fixed).unwrap();
         assert_eq!(
             (g.energy[0], g.energy_shift, g.e0),
             (8801.0, 1.0, Some(8979.0))
@@ -218,13 +244,40 @@ mod tests {
     }
 
     #[test]
-    fn a_group_without_a_reference_channel_is_named() {
+    fn a_group_without_a_reference_foil_is_named() {
         let g = edge();
         assert_eq!(
             align_groups(&g, &g, AlignWith::Reference)
                 .unwrap_err()
                 .to_string(),
-            "'edge' has no reference channel (It and Iref)"
+            "'edge' has no reference foil"
         );
+    }
+
+    /// By reference, the shift is the foils', whatever the samples' edges
+    /// do.
+    #[test]
+    fn aligning_by_reference_fits_the_foils() {
+        let (standard, data) = (with_foil(8980.0, 8990.0), with_foil(8985.0, 8992.0));
+        let by_mu = align_groups(&standard, &data, AlignWith::Mu).unwrap();
+        let by_foil = align_groups(&standard, &data, AlignWith::Reference).unwrap();
+        assert!((by_mu.shift + 5.0).abs() < 1e-3, "{by_mu:?}");
+        assert!((by_foil.shift + 2.0).abs() < 1e-3, "{by_foil:?}");
+    }
+
+    /// Calibrated by its foil, a group moves with the foil onto the edge
+    /// energy and keeps the E0 its settings give.
+    #[test]
+    fn a_group_calibrated_by_its_foil_moves_with_it() {
+        let mut fixed = params();
+        fixed.pre.e0 = Some(8980.0);
+        let mut g = with_foil(8980.0, 8990.0);
+        normalize(&mut g, &fixed.pre).unwrap();
+        let (_, found) = AlignWith::Reference.edge(&g).unwrap();
+        calibrate_group(&mut g, found, 8979.0, AlignWith::Reference, &fixed).unwrap();
+        assert!((g.energy_shift - (8979.0 - found)).abs() < 1e-12);
+        assert_eq!(g.e0, Some(8980.0));
+        let (_, now) = AlignWith::Reference.edge(&g).unwrap();
+        assert!((now - 8979.0).abs() < 1e-9, "{now}");
     }
 }

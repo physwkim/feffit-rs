@@ -3024,7 +3024,7 @@ impl XafsViewApp {
             }
             let mut built: Vec<(XasGroup, Option<usize>)> = Vec::new();
             let mut build_fail: Vec<String> = Vec::new();
-            for (i, result) in feffit::xasdata::make_xmu_batch(&files, &spec, monitors)
+            for (i, result) in feffit::xasdata::make_xmu_batch(&files, &spec, None, monitors)
                 .into_iter()
                 .enumerate()
             {

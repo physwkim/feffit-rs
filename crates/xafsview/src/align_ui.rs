@@ -311,7 +311,7 @@ impl AlignWindow {
         self.dirty = true;
         let i = self.target?;
         let mut g = groups.get(i)?.clone();
-        match calibrate_group(&mut g, self.from, self.to, fallback) {
+        match calibrate_group(&mut g, self.from, self.to, AlignWith::Mu, fallback) {
             Ok(()) => {
                 self.note = Some(format!(
                     "{} calibrated: {:.2} → {:.2} eV, shift {:+.3} eV",

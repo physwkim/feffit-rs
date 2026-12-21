@@ -14,12 +14,14 @@ use std::path::Path;
 
 use rayon::prelude::*;
 
-use crate::xasdata::group::XasGroup;
+use crate::xasdata::group::{Reference, XasGroup};
 use crate::xasdata::reader::ColumnFile;
 use crate::xasdata::reduce::{
     FtParams, XftrParams, autobk_group, normalize, xftf_group, xftr_group,
 };
-use crate::xasdata::xmu::{MonitorPolicy, MuSpec, XmuError, build_mu};
+use crate::xasdata::xmu::{
+    MonitorPolicy, MuSpec, ReferenceColumns, XmuError, build_mu, col, transmission_mu,
+};
 use crate::xasproc::{AutobkParams, PreEdgeParams, ReduceError};
 
 /// Derive a group's base name from its source file path.
@@ -48,6 +50,38 @@ pub fn group_name_from_path(path: &Path) -> Option<String> {
     }
 }
 
+/// The μ(E) group of one file: [`build_mu`] with `spec`, named for its file
+/// ([`group_name_from_path`], else "group"), with its source path and header,
+/// and with the reference foil, ln(Iₜ/I_ref) read under `monitors`, when
+/// `reference` names its columns.
+pub fn build_group(
+    cf: &ColumnFile,
+    spec: &MuSpec,
+    reference: Option<ReferenceColumns>,
+    monitors: MonitorPolicy,
+) -> Result<XasGroup, XmuError> {
+    let (energy, mu) = build_mu(cf, spec, monitors)?;
+    let label = cf
+        .path
+        .as_deref()
+        .and_then(group_name_from_path)
+        .unwrap_or_else(|| "group".to_owned());
+    let mut g = XasGroup::from_mu(label, energy, mu);
+    if let Some(r) = reference {
+        let it = monitors.apply(col(cf, r.it)?);
+        let iref = monitors.apply(col(cf, r.iref)?);
+        g.reference = Some(Reference {
+            mu: transmission_mu(&it, &iref),
+            athena: None,
+        });
+    }
+    g.filename = cf.path.clone();
+    // Keep the raw source header so the output writers can echo the
+    // original beamline metadata into their provenance block.
+    g.source_header = cf.header.clone();
+    Ok(g)
+}
+
 /// Build one [`XasGroup`] per file using a single shared [`MuSpec`] and
 /// [`MonitorPolicy`] (one column mapping and one monitor-reading rule applied
 /// across files of the same layout — XAFSView's batch make-xmu).
@@ -59,6 +93,7 @@ pub fn group_name_from_path(path: &Path) -> Option<String> {
 pub fn make_xmu_batch(
     files: &[ColumnFile],
     spec: &MuSpec,
+    reference: Option<ReferenceColumns>,
     monitors: MonitorPolicy,
 ) -> Vec<Result<XasGroup, XmuError>> {
     // Each file is independent; `par_iter().collect()` preserves input order, so
@@ -66,20 +101,7 @@ pub fn make_xmu_batch(
     // still holds.
     files
         .par_iter()
-        .map(|cf| {
-            let (energy, mu) = build_mu(cf, spec, monitors)?;
-            let label = cf
-                .path
-                .as_deref()
-                .and_then(group_name_from_path)
-                .unwrap_or_else(|| "group".to_owned());
-            let mut g = XasGroup::from_mu(label, energy, mu);
-            g.filename = cf.path.clone();
-            // Keep the raw source header so the output writers can echo the
-            // original beamline metadata into their provenance block.
-            g.source_header = cf.header.clone();
-            Ok(g)
-        })
+        .map(|cf| build_group(cf, spec, reference, monitors))
         .collect()
 }
 
@@ -302,11 +324,36 @@ mod tests {
         let b = ColumnFile::from_text("# e mu\n1 0.7\n2 1.1\n").unwrap();
         let one_col = ColumnFile::from_text("# e\n1\n2\n").unwrap();
         let spec = MuSpec::Raw { energy: 0, mu: 1 };
-        let out = make_xmu_batch(&[a, b, one_col], &spec, MonitorPolicy::AsRecorded);
+        let out = make_xmu_batch(&[a, b, one_col], &spec, None, MonitorPolicy::AsRecorded);
         assert_eq!(out.len(), 3);
         assert_eq!(out[0].as_ref().unwrap().mu, vec![0.5, 1.5]);
         assert_eq!(out[1].as_ref().unwrap().mu, vec![0.7, 1.1]);
         assert_eq!(out[2].as_ref().unwrap_err(), &XmuError::BadColumn(1));
+    }
+
+    /// The reference foil is read under the monitor rule μ(E) is built
+    /// with; a file without its columns is no group.
+    #[test]
+    fn a_group_keeps_its_reference_foil() {
+        let cf = ColumnFile::from_text("# e i0 it iref\n1 10 5 -1\n2 10 4 2\n").unwrap();
+        let spec = MuSpec::Transmission {
+            energy: 0,
+            i0: 1,
+            it: 2,
+        };
+        let reference = Some(ReferenceColumns { it: 2, iref: 3 });
+        let g = build_group(&cf, &spec, reference, MonitorPolicy::ClampNonPositive).unwrap();
+        let foil = g.reference.unwrap();
+        assert_eq!(
+            foil.mu,
+            vec![(5.0 / crate::xasdata::MONITOR_FLOOR).ln(), 2f64.ln()]
+        );
+        assert_eq!(foil.athena, None);
+        let g = build_group(&cf, &spec, None, MonitorPolicy::AsRecorded).unwrap();
+        assert_eq!(g.reference, None);
+        let wide = Some(ReferenceColumns { it: 2, iref: 7 });
+        let e = build_group(&cf, &spec, wide, MonitorPolicy::AsRecorded).unwrap_err();
+        assert_eq!(e, XmuError::BadColumn(7));
     }
 
     #[test]

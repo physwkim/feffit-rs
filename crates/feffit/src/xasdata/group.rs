@@ -62,6 +62,9 @@ pub struct XasGroup {
     /// that holds only χ(k).
     #[serde(default)]
     pub stddev: Option<Vec<f64>>,
+    /// The reference foil measured with this spectrum.
+    #[serde(default)]
+    pub reference: Option<Reference>,
 
     // --- normalization (pre_edge) ------------------------------------------
     /// Edge energy `E0`, eV.
@@ -151,6 +154,16 @@ pub struct XasGroup {
     pub athena: Option<AthenaArgs>,
 }
 
+/// A reference foil's μ(E), point for point with its group's energies, so an
+/// energy shift of the group moves it too: Athena ties a record and its
+/// reference record to one shift.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Reference {
+    pub mu: Vec<f64>,
+    /// The Athena record it was read from, written back with it.
+    pub athena: Option<AthenaArgs>,
+}
+
 impl XasGroup {
     /// A bare group from an `energy`/`mu` pair, labelled `label`.
     pub fn from_mu(label: impl Into<String>, energy: Vec<f64>, mu: Vec<f64>) -> Self {
@@ -205,6 +218,7 @@ impl XasGroup {
             iref: raw.iref,
             signal: raw.signal,
             stddev: raw.stddev,
+            reference: raw.reference,
             source_header: raw.source_header,
             athena: raw.athena,
             ..XasGroup::default()
@@ -425,10 +439,16 @@ mod tests {
         g.k = Some(vec![0.0]);
         g.q = Some(vec![0.0]);
         g.chiq_re = Some(vec![0.0]);
+        let foil = Reference {
+            mu: vec![0.3, 0.4],
+            athena: None,
+        };
+        g.reference = Some(foil.clone());
         g.clear_derived();
         assert!(g.k.is_none() && g.q.is_none() && g.chiq_re.is_none());
         assert_eq!((g.label.as_str(), g.mu.len()), ("a", 2));
         assert_eq!(g.source_header, ["# beamline"]);
+        assert_eq!(g.reference, Some(foil));
     }
 
     #[test]
