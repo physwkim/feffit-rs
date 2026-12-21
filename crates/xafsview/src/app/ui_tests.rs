@@ -1483,8 +1483,8 @@ fn the_watcher_imports_each_scan_once_the_next_begins() {
     };
     let call = |h: &mut Harness<'static, XafsViewApp>, a: WatcherArgs| {
         let app = h.state_mut();
-        let columns = app.import.is_some();
-        app.watcher.apply_mcp(&app.session.groups, columns, &a)
+        app.watcher
+            .apply_mcp(&app.session.groups, app.import.as_ref(), &a)
     };
     let start = WatcherArgs {
         dir: Some(dir.display().to_string()),
@@ -1496,7 +1496,7 @@ fn the_watcher_imports_each_scan_once_the_next_begins() {
         let app = h.state_mut();
         let e = app
             .watcher
-            .apply_mcp(&app.session.groups, false, &args("start"));
+            .apply_mcp(&app.session.groups, None, &args("start"));
         assert!(
             e.unwrap_err()
                 .starts_with("open one scan of the series in Open data first")
@@ -1591,7 +1591,6 @@ fn the_watcher_aligns_by_the_foils_when_both_have_one() {
     load(&mut h, &[dir.join("s.000")]);
     let call = |h: &mut Harness<'static, XafsViewApp>, action: &str, range: Option<(f64, f64)>| {
         let app = h.state_mut();
-        let columns = app.import.is_some();
         let a = WatcherArgs {
             action: action.into(),
             dir: Some(dir.display().to_string()),
@@ -1604,7 +1603,8 @@ fn the_watcher_aligns_by_the_foils_when_both_have_one() {
             emax: range.map(|r| r.1),
             standard: None,
         };
-        app.watcher.apply_mcp(&app.session.groups, columns, &a)
+        app.watcher
+            .apply_mcp(&app.session.groups, app.import.as_ref(), &a)
     };
     let shift = |h: &Harness<'static, XafsViewApp>, label: &str| {
         let g = h.state().session.groups.iter().find(|g| g.label == label);

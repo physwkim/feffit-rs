@@ -28,6 +28,19 @@ pub enum ImportMode {
 /// columns and the header count.
 type BuildKey = (Option<MuSpec>, Option<ReferenceColumns>, Option<usize>);
 
+/// How a batch of files is read into groups: the chooser's setup, taken
+/// once so the batch reads every file alike.
+#[derive(Clone, Debug)]
+pub struct BatchSetup {
+    pub spec: MuSpec,
+    pub reference: Option<ReferenceColumns>,
+    pub skip: Option<usize>,
+    pub monitors: MonitorPolicy,
+    pub number: bool,
+    /// The file the columns were chosen on.
+    pub source: Option<std::path::PathBuf>,
+}
+
 /// The loaded file plus the in-progress column-role selection.
 pub struct ImportState {
     /// The parsed column file.
@@ -184,6 +197,18 @@ impl ImportState {
                 energy: self.energy,
                 mu: self.mu_col,
             },
+        })
+    }
+
+    /// The setup a batch reads its files with, as chosen now.
+    pub fn batch_setup(&self) -> Result<BatchSetup, String> {
+        Ok(BatchSetup {
+            spec: self.to_spec()?,
+            reference: self.reference(),
+            skip: self.header_skip(),
+            monitors: self.monitor_policy(),
+            number: self.number_outputs,
+            source: self.file.path.clone(),
         })
     }
 

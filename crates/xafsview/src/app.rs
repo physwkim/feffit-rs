@@ -19,7 +19,7 @@ use crate::feffit_ui::{FeffitAction, FeffitPlot, FeffitUi, FitMode};
 use crate::group_remap::GroupRemap;
 use crate::group_tools::GroupChange;
 use crate::group_values_ui::GroupValuesWindow;
-use crate::import::ImportState;
+use crate::import::{BatchSetup, ImportState};
 use crate::insitu_ui::{InsituAction, InsituWindow};
 use crate::mback_ui::MbackWindow;
 use crate::mcp;
@@ -946,7 +946,7 @@ impl XafsViewApp {
                 self.watcher.open = true;
                 let r = self
                     .watcher
-                    .apply_mcp(&self.session.groups, self.import.is_some(), &args);
+                    .apply_mcp(&self.session.groups, self.import.as_ref(), &args);
                 let _ = reply.send(r);
             }
             mcp::McpRequest::DataType { args, reply } => {
@@ -3116,25 +3116,24 @@ impl XafsViewApp {
                 .error("Open one file and choose its columns first, then batch the rest.");
             return;
         };
-        let spec = match import.to_spec() {
-            Ok(spec) => spec,
-            Err(e) => {
-                self.status.error(format!("Batch μ(E) not started: {e}"));
-                return;
-            }
-        };
-        let reference = import.reference();
-        // Apply the chooser's header-skip override to every batch file (None =
-        // each file auto-detects its own header).
-        let skip = self.import.as_ref().and_then(|i| i.header_skip());
-        // One monitor-reading rule for the whole batch, like the column mapping.
-        let monitors = self
-            .import
-            .as_ref()
-            .map_or_else(Default::default, |i| i.monitor_policy());
-        // "Output file numbering": append a sequence number to each .xmu so the
-        // batch outputs stay distinct (the original toggles this in the dialog).
-        let number = self.import.as_ref().is_some_and(|i| i.number_outputs);
+        match import.batch_setup() {
+            Ok(setup) => self.build_xmu_with(paths, setup),
+            Err(e) => self.status.error(format!("Batch μ(E) not started: {e}")),
+        }
+    }
+
+    /// Build `paths` into groups as `setup` reads them, on the job slot. The
+    /// header-skip override applies to every file (`None`: each detects its
+    /// own); numbering appends a sequence number to each `.xmu`.
+    fn build_xmu_with(&mut self, paths: Vec<std::path::PathBuf>, setup: BatchSetup) {
+        let BatchSetup {
+            spec,
+            reference,
+            skip,
+            monitors,
+            number,
+            ..
+        } = setup;
         let pre = self.reduction.pre_params();
         let bk = self.reduction.autobk_params();
         let ft = self.reduction.ft_params();
@@ -3208,11 +3207,8 @@ impl XafsViewApp {
             let fallback = self.reduction.reduce_params();
             let changes = self.watcher.after_import(&self.session.groups, &fallback);
             self.apply_group_changes(changes);
-            if self.import.is_some() {
-                let paths = self.watcher.take_queue(&self.session.groups);
-                if !paths.is_empty() {
-                    self.build_xmu_from_paths(paths);
-                }
+            if let Some((paths, setup)) = self.watcher.take_queue(&self.session.groups) {
+                self.build_xmu_with(paths, setup);
             }
         }
         for m in self.watcher.take_messages() {
@@ -6253,9 +6249,8 @@ impl eframe::App for XafsViewApp {
         self.peak_fit.show(ui.ctx(), &self.session.groups, &checked);
         self.group_values
             .show(ui.ctx(), &self.session.groups, &checked);
-        let columns = self.import.as_ref().and_then(|i| i.file.path.clone());
         self.watcher
-            .show(ui.ctx(), &self.session.groups, columns.as_deref());
+            .show(ui.ctx(), &self.session.groups, self.import.as_ref());
         self.apply_group_changes(changes);
 
         // The Phase-8 atomic-data calculators are self-contained (no session,

@@ -16,6 +16,7 @@ use feffit::xasdata::process::align::{AlignFit, AlignWith, align_groups, shift_g
 
 use crate::group_remap::GroupRemap;
 use crate::group_tools::{GroupChange, group_combo, has_mu, pick};
+use crate::import::{BatchSetup, ImportState};
 use crate::plot::RED;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,6 +173,9 @@ pub struct WatcherWindow {
     fit: AlignFit,
     standard: Option<usize>,
     running: Option<Running>,
+    /// How the last watch started reads its scans: the columns as chosen
+    /// then, whatever Open data shows since.
+    setup: Option<BatchSetup>,
     /// Complete scans waiting for the import job.
     queue: Vec<PathBuf>,
     /// Scans handed to the import job, to align once it is applied.
@@ -194,6 +198,7 @@ impl WatcherWindow {
             fit: AlignFit::default(),
             standard: None,
             running: None,
+            setup: None,
             queue: Vec::new(),
             imported: Vec::new(),
             count: 0,
@@ -216,16 +221,24 @@ impl WatcherWindow {
     }
 
     /// Start watching, from what the folder holds now, aligning to the
-    /// picked group, else the first with μ(E).
-    fn start(&mut self, groups: &[XasGroup], columns: bool) -> Result<String, String> {
+    /// picked group, else the first with μ(E); the scans are read with the
+    /// columns `import` has chosen now.
+    fn start(
+        &mut self,
+        groups: &[XasGroup],
+        import: Option<&ImportState>,
+    ) -> Result<String, String> {
         if self.running.is_some() {
             return Err("already watching".to_owned());
         }
-        if !columns {
+        let Some(import) = import else {
             return Err(
                 "open one scan of the series in Open data first, to choose its columns".to_owned(),
             );
-        }
+        };
+        let setup = import
+            .batch_setup()
+            .map_err(|e| format!("the columns chosen in Open data cannot be read: {e}"))?;
         if self.pattern.trim().is_empty() {
             return Err("You did not provide a filename pattern to watch".to_owned());
         }
@@ -258,6 +271,7 @@ impl WatcherWindow {
         self.count = 0;
         self.error = None;
         self.running = Some(run);
+        self.setup = Some(setup);
         self.say(msg.clone());
         Ok(msg)
     }
@@ -318,16 +332,16 @@ impl WatcherWindow {
         }
     }
 
-    /// The complete scans to import now, not those already loaded; the
-    /// watch stops once `stop_after` scans are taken.
-    pub fn take_queue(&mut self, groups: &[XasGroup]) -> Vec<PathBuf> {
-        let loaded: HashSet<&Path> = groups
-            .iter()
-            .filter_map(|g| g.filename.as_deref())
-            .collect();
+    /// The complete scans to import now, once each and not those already
+    /// loaded, with the setup their watch started with; the watch stops once
+    /// `stop_after` scans are taken.
+    pub fn take_queue(&mut self, groups: &[XasGroup]) -> Option<(Vec<PathBuf>, BatchSetup)> {
+        let setup = self.setup.clone()?;
+        let mut loaded: HashSet<PathBuf> =
+            groups.iter().filter_map(|g| g.filename.clone()).collect();
         let mut out: Vec<PathBuf> = std::mem::take(&mut self.queue)
             .into_iter()
-            .filter(|p| !loaded.contains(p.as_path()))
+            .filter(|p| loaded.insert(p.clone()))
             .collect();
         if self.stop_after > 0 {
             out.truncate(self.stop_after.saturating_sub(self.count));
@@ -341,7 +355,7 @@ impl WatcherWindow {
         if self.stop_after > 0 && self.count >= self.stop_after {
             self.stop(false);
         }
-        out
+        (!out.is_empty()).then_some((out, setup))
     }
 
     /// Once the import job is applied: each imported scan aligned to the
@@ -398,7 +412,7 @@ impl WatcherWindow {
         out
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, groups: &[XasGroup], columns: Option<&Path>) {
+    pub fn show(&mut self, ctx: &egui::Context, groups: &[XasGroup], import: Option<&ImportState>) {
         if !self.open {
             return;
         }
@@ -413,15 +427,19 @@ impl WatcherWindow {
             &mut open,
             [460.0, 400.0],
             |ui| {
-                self.body(ui, groups, columns);
+                self.body(ui, groups, import);
             },
         );
         self.open = open;
     }
 
-    fn body(&mut self, ui: &mut egui::Ui, groups: &[XasGroup], columns: Option<&Path>) {
+    fn body(&mut self, ui: &mut egui::Ui, groups: &[XasGroup], import: Option<&ImportState>) {
         let idle = self.running.is_none();
-        match columns {
+        let columns = match (&self.running, &self.setup) {
+            (Some(_), Some(s)) => s.source.clone(),
+            _ => import.and_then(|i| i.file.path.clone()),
+        };
+        match columns.as_deref() {
             Some(p) => ui.label(format!("Columns as chosen for {}", name_of(p))),
             None => ui.colored_label(
                 RED,
@@ -485,9 +503,9 @@ impl WatcherWindow {
         ui.separator();
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(idle && columns.is_some(), egui::Button::new("Start"))
+                .add_enabled(idle && import.is_some(), egui::Button::new("Start"))
                 .clicked()
-                && let Err(e) = self.start(groups, columns.is_some())
+                && let Err(e) = self.start(groups, import)
             {
                 self.error = Some(e);
             }
@@ -519,7 +537,7 @@ impl WatcherWindow {
     pub fn apply_mcp(
         &mut self,
         groups: &[XasGroup],
-        columns: bool,
+        import: Option<&ImportState>,
         a: &crate::mcp::WatcherArgs,
     ) -> Result<String, String> {
         if let Some(d) = &a.dir {
@@ -550,7 +568,7 @@ impl WatcherWindow {
             self.standard = Some(pick(groups, l, has_mu, "μ(E)")?);
         }
         match a.action.as_str() {
-            "start" => self.start(groups, columns),
+            "start" => self.start(groups, import),
             "stop" => self.stop(true).ok_or_else(|| "not watching".to_owned()),
             "check" => {
                 let (noticed, complete) = self.check(Instant::now())?;
@@ -606,6 +624,37 @@ mod tests {
         v.iter().map(|p| p.display().to_string()).collect()
     }
 
+    fn two_columns() -> ImportState {
+        ImportState::new(feffit::xasdata::ColumnFile::from_text("# e mu\n1 0.1\n2 0.2\n").unwrap())
+    }
+
+    /// The scans are read with the columns chosen when the watch started,
+    /// whatever Open data holds since; a choice that cannot be read does not
+    /// start one.
+    #[test]
+    fn scans_are_read_with_the_columns_of_the_start() {
+        let dir = std::env::temp_dir().join(format!("xv_watch_cols_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut w = WatcherWindow::new();
+        w.dir = dir.display().to_string();
+        w.pattern = "scan".to_owned();
+        let mut bad = two_columns();
+        bad.mode = crate::import::ImportMode::Reference;
+        assert!(w.start(&[], Some(&bad)).is_err());
+        assert!(w.running.is_none());
+
+        let chosen = two_columns();
+        let spec = chosen.to_spec().unwrap();
+        w.start(&[], Some(&chosen)).unwrap();
+        let scan = dir.join("scan.001");
+        w.queue.extend([scan.clone(), scan.clone()]);
+        let (paths, setup) = w.take_queue(&[]).unwrap();
+        assert_eq!(paths, [scan]);
+        assert_eq!(setup.spec, spec);
+        assert!(w.take_queue(&[]).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// An interval of any length is waited out, never added to the clock.
     #[test]
     fn a_huge_interval_does_not_overflow_the_clock() {
@@ -615,7 +664,7 @@ mod tests {
         w.dir = dir.display().to_string();
         w.pattern = "scan".to_owned();
         w.interval = u64::MAX;
-        w.start(&[], true).unwrap();
+        w.start(&[], Some(&two_columns())).unwrap();
         let ctx = egui::Context::default();
         w.tick(&ctx, Instant::now());
         assert!(w.error.is_none());
