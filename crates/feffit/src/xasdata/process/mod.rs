@@ -107,11 +107,21 @@ fn with_e0(mut params: ReduceParams, e0: Option<f64>) -> ReduceParams {
 /// larch's `interp(x, y, xnew, kind='linear', fill_value=fill)` for an
 /// ascending `x`: linear between the points and, when `xnew` ascends too,
 /// along the line through the two end points beyond them; otherwise `fill`
-/// there.
+/// there. Two points at one energy give larch's values: the later one's at
+/// it, and beyond the ends the pair's mean.
 pub(crate) fn interp_extrapolated(x: &[f64], y: &[f64], xnew: &[f64], fill: f64) -> Vec<f64> {
     let n = x.len();
     let extrapolate = xnew.windows(2).all(|w| w[1] >= w[0]);
-    let line = |i: usize, v: f64| y[i] + (v - x[i]) * (y[i + 1] - y[i]) / (x[i + 1] - x[i]);
+    let line = |i: usize, v: f64| {
+        let w = x[i + 1] - x[i];
+        if w != 0.0 {
+            y[i] + (v - x[i]) * (y[i + 1] - y[i]) / w
+        } else if v == x[i] {
+            y[i + 1]
+        } else {
+            0.5 * (y[i] + y[i + 1])
+        }
+    };
     xnew.iter()
         .map(|&v| {
             if v < x[0] || v > x[n - 1] {
@@ -193,5 +203,19 @@ mod tests {
             interp_extrapolated(&x, &y, &[6.0, 2.5], 0.0),
             vec![0.0, 3.5]
         );
+        let last = interp_extrapolated(
+            &[1.0, 2.0, 3.0, 4.0, 4.0],
+            &[1.0, 3.0, 4.0, 8.0, 9.0],
+            &[2.5, 4.0, 5.0, 6.0],
+            0.0,
+        );
+        assert_eq!(last, vec![3.5, 9.0, 8.5, 8.5]);
+        let first = interp_extrapolated(
+            &[1.0, 1.0, 2.0, 3.0],
+            &[1.0, 2.0, 3.0, 4.0],
+            &[-1.0, 0.0, 1.0, 2.5],
+            0.0,
+        );
+        assert_eq!(first, vec![1.5, 1.5, 2.0, 3.5]);
     }
 }

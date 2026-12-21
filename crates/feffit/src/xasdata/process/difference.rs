@@ -102,6 +102,12 @@ pub fn spline_area(x: &[f64], y: &[f64], lo: f64, hi: f64) -> Result<f64, Proces
             need: 3,
         });
     }
+    // A spline has no slope between two points at one energy.
+    if x.windows(2).any(|w| w[1] <= w[0]) {
+        return Err(ProcessError::Invalid(
+            "the difference's energies do not rise point by point".to_owned(),
+        ));
+    }
     let spline = NaturalSpline::new(x, y);
     const STEPS: usize = 6;
     const EPSILON: f64 = 1e-5;
@@ -187,6 +193,18 @@ mod tests {
         let y: Vec<f64> = x.iter().map(|v| 2.0 * v + 1.0).collect();
         let area = spline_area(&x, &y, 1.0, 9.0).unwrap();
         assert!((area - 88.0).abs() < 1e-12, "{area}");
+    }
+
+    /// Over a repeated energy there is no spline to integrate, rather than
+    /// a NaN area.
+    #[test]
+    fn a_repeated_energy_has_no_area() {
+        let x = [0.0, 1.0, 1.0, 2.0, 3.0];
+        let e = spline_area(&x, &[0.0, 1.0, 1.0, 2.0, 3.0], 0.5, 2.5).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "the difference's energies do not rise point by point"
+        );
     }
 
     #[test]
