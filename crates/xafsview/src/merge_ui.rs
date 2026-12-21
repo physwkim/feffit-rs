@@ -169,7 +169,7 @@ impl MergeWindow {
         });
         ui.horizontal(|ui| {
             ui.label("Weight:");
-            ui.selectable_value(&mut self.weight, MergeWeight::Importance, "equal");
+            ui.selectable_value(&mut self.weight, MergeWeight::Importance, "importance");
             ui.selectable_value(&mut self.weight, MergeWeight::EdgeStep, "edge step");
         });
         ui.separator();
@@ -337,9 +337,11 @@ impl MergeWindow {
         };
         let weight = match a.weight.as_deref().map(str::to_ascii_lowercase).as_deref() {
             None => self.weight,
-            Some("equal") => MergeWeight::Importance,
+            Some("importance") => MergeWeight::Importance,
             Some("edge_step") => MergeWeight::EdgeStep,
-            Some(other) => return Err(format!("unknown weight {other:?}; equal or edge_step")),
+            Some(other) => {
+                return Err(format!("unknown weight {other:?}; importance or edge_step"));
+            }
         };
         let what = match space {
             MergeSpace::Mu => "μ(E)",
