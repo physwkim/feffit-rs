@@ -755,7 +755,8 @@ pub struct DifferenceArgs {
     pub standard: Option<String>,
     /// The data, by label.
     pub data: Option<String>,
-    /// difference: the form, "mu", "norm", "flat", "deriv", "norm_deriv",
+    /// difference: the form, "mu", "norm", "flat" (at first; Athena's
+    /// normalized μ(E) of a group it flattens), "deriv", "norm_deriv",
     /// "second_deriv" or "norm_second_deriv".
     pub form: Option<String>,
     /// difference: the multiplier m of data − m × standard (default 1).

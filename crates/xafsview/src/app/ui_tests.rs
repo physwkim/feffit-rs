@@ -1481,7 +1481,7 @@ fn the_group_tools_add_and_change_groups() {
             mode: None,
             standard: Some("cu".into()),
             data: Some("low".into()),
-            form: Some("norm".into()),
+            form: None,
             multiplier: None,
             invert: None,
             xmin: None,
@@ -1493,7 +1493,8 @@ fn the_group_tools_add_and_change_groups() {
         },
     );
     let msg = app.apply_group_tool(r).unwrap();
-    assert!(msg.contains("area"), "{msg}");
+    // Athena's normalized form, flattened as Athena flattens a group.
+    assert!(msg.starts_with("flattened μ(E) difference: area"), "{msg}");
     let diff = app.session.current_group().unwrap();
     assert_eq!(diff.label, "diff low - cu");
 

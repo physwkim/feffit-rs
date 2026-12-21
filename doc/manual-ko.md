@@ -369,8 +369,10 @@ reference이면 포일의 흡수단(from, 기본은 포일에서 찾은 E₀)을
 ![Align 창](images/xv-align.png)
 
 **Difference / Log-ratio**의 Difference는 데이터 − m × 표준을 표준의 에너지에서
-구합니다. 형태는 μ(E), 정규화, flatten, 1차·2차 미분 가운데 고릅니다. 데이터
-E₀ 기준 min ~ max(기본 −20 ~ 30 eV, 빨간 선) 사이의 넓이가 아래에 나오고,
+구합니다. 형태는 μ(E), 정규화, flatten, 1차·2차 미분 가운데 고르며, 처음에는
+flatten입니다. Athena의 정규화 형태가 flatten한 그룹에서는 flatten 값이기
+때문입니다. 데이터 E₀ 기준 min ~ max(기본 −20 ~ 30 eV, 빨간 선) 사이의 넓이가
+아래에 나오고,
 **Make group**은 차이를 데이터의 설정과 E₀로 계산한 그룹으로 만듭니다. Athena처럼
 μ(E)의 차이는 μ(E) 그룹이 되어 다시 정규화되고, 그 밖의 형태는 이미 정규화된
 XANES 그룹이 됩니다.

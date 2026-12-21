@@ -80,7 +80,9 @@ impl DifferenceWindow {
             mode: Mode::Difference,
             standard: None,
             data: None,
-            form: DiffForm::Norm,
+            // Athena's normalized form, which is flattened for a group it
+            // flattens, as it does by default (Demeter Diff.pm).
+            form: DiffForm::Flat,
             multiplier: 1.0,
             invert: false,
             xmin: AREA_RANGE.0,
