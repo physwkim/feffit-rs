@@ -1814,6 +1814,41 @@ fn the_data_type_window_changes_what_the_group_is_computed_as() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// An inverted difference is named standard first, as Diff.pm names it.
+#[test]
+fn an_inverted_difference_is_named_standard_first() {
+    use crate::mcp::DifferenceArgs;
+    let dir = folder(
+        "diffinv",
+        &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))],
+    );
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("low.dat")]);
+    let fallback = h.state().reduction.reduce_params();
+    let app = h.state_mut();
+    let r = app.difference.apply_mcp(
+        &app.session.groups,
+        &fallback,
+        &DifferenceArgs {
+            mode: None,
+            standard: Some("cu".into()),
+            data: Some("low".into()),
+            form: None,
+            multiplier: None,
+            invert: Some(true),
+            xmin: None,
+            xmax: None,
+            make_group: Some(true),
+            qmin: None,
+            qmax: None,
+            twopi: None,
+        },
+    );
+    app.apply_group_tool(r).unwrap();
+    assert_eq!(app.session.current_group().unwrap().label, "diff cu - low");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Fluo corrects the flattened μ(E), as Athena's sa_fluo corrects its
 /// nsuff with flattening on.
 #[test]

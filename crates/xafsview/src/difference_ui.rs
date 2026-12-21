@@ -206,7 +206,11 @@ impl DifferenceWindow {
         let mut out = None;
         match self.mode {
             Mode::Difference => {
-                ui.label("data − m × standard, on the standard's energies.");
+                ui.label(if self.invert {
+                    "m × standard − data, on the standard's energies."
+                } else {
+                    "data − m × standard, on the standard's energies."
+                });
                 egui::ComboBox::from_label("Form")
                     .selected_text(self.form.label())
                     .show_ui(ui, |ui| {
@@ -352,9 +356,12 @@ impl DifferenceWindow {
             .diff
             .as_ref()
             .ok_or("no difference to make a group of")?;
-        let label = crate::plot::unique_label(format!("diff {} - {}", d.label, s.label), |l| {
-            groups.iter().any(|g| g.label == l)
-        });
+        // Diff.pm names an inverted difference standard first.
+        let (first, second) = if self.invert { (s, d) } else { (d, s) };
+        let label =
+            crate::plot::unique_label(format!("diff {} - {}", first.label, second.label), |l| {
+                groups.iter().any(|g| g.label == l)
+            });
         let mut g = XasGroup::from_mu(label, diff.energy.clone(), diff.diff.clone());
         if self.form != DiffForm::Mu {
             g.data_type = DataType::Xanes;
