@@ -37,6 +37,25 @@ use crate::xanes_ui::XanesWindow;
 
 /// The top-level tabs, mirroring XAFSView's tab strip. Most are placeholders in
 /// Phase 0 and are filled in by their respective phases.
+/// Where a group of the list a running job started from is now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JobSlot {
+    /// At this place, as the job started with it.
+    At(usize),
+    /// At this place, changed since the job started.
+    Changed(usize),
+    Removed,
+}
+
+impl JobSlot {
+    fn place(self) -> Option<usize> {
+        match self {
+            JobSlot::At(i) | JobSlot::Changed(i) => Some(i),
+            JobSlot::Removed => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     /// Working-directory configuration — the entry point of the analysis flow.
@@ -246,7 +265,7 @@ pub struct XafsViewApp {
     jobs: crate::jobs::JobRunner<Self>,
     /// Where each group of the list the running job started from is now (see
     /// [`job_group`](Self::job_group)).
-    job_groups: Vec<Option<usize>>,
+    job_groups: Vec<JobSlot>,
     /// Working value for the Settings "Font size" slider (the egui zoom factor).
     /// The slider edits this freely; the live zoom is applied only when the drag
     /// ends, so the UI doesn't reflow under the cursor on every drag tick.
@@ -2603,6 +2622,9 @@ impl XafsViewApp {
                 Err(e) => Err(format!("AUTOBK failed for {}: {e}", g.label)),
             }
         };
+        if let Some(i) = self.session.current {
+            self.group_changed(i);
+        }
         self.plot_data.mark_dirty();
         self.replot_active_tab();
         match &info {
@@ -2703,13 +2725,16 @@ impl XafsViewApp {
         let mut xanes_e0 = None;
         let mut single_paths = None;
         for ((idx, g, outcome), label_stem) in outcomes.into_iter().zip(stems) {
-            let Some(now) = self.job_group(idx) else {
-                dropped += 1;
-                self.status.detail_error(format!(
-                    "{}: group removed while AUTOBK ran — its result was dropped",
-                    g.label
-                ));
-                continue;
+            let now = match self.job_write_back(idx) {
+                Ok(now) => now,
+                Err(why) => {
+                    dropped += 1;
+                    self.status.detail_error(format!(
+                        "{}: group {why} while AUTOBK ran — its result was dropped",
+                        g.label
+                    ));
+                    continue;
+                }
             };
             if let Err(e) = outcome {
                 let f = format!("{}: {e}", g.label);
@@ -2759,7 +2784,7 @@ impl XafsViewApp {
             String::new()
         };
         let drop_note = if dropped > 0 {
-            format!(", {dropped} dropped (group list changed)")
+            format!(", {dropped} dropped (group changed or removed)")
         } else {
             String::new()
         };
@@ -3028,13 +3053,16 @@ impl XafsViewApp {
         let mut xanes = 0usize;
         let mut failed: Vec<(usize, ReduceError)> = Vec::new();
         for (idx, g, outcome) in outcomes {
-            let Some(now) = self.job_group(idx) else {
-                dropped += 1;
-                self.status.detail_error(format!(
-                    "{}: group removed while Multiple AUTOBK ran — its result was dropped",
-                    g.label
-                ));
-                continue;
+            let now = match self.job_write_back(idx) {
+                Ok(now) => now,
+                Err(why) => {
+                    dropped += 1;
+                    self.status.detail_error(format!(
+                        "{}: group {why} while Multiple AUTOBK ran — its result was dropped",
+                        g.label
+                    ));
+                    continue;
+                }
             };
             match outcome {
                 Ok(()) => {
@@ -3075,7 +3103,7 @@ impl XafsViewApp {
             String::new()
         };
         let drop_note = if dropped > 0 {
-            format!(", {dropped} dropped (group list changed)")
+            format!(", {dropped} dropped (group changed or removed)")
         } else {
             String::new()
         };
@@ -3441,8 +3469,12 @@ impl XafsViewApp {
         if self.feffit_tab_run.remap(remap) {
             self.feffit.clear_outcome();
         }
-        for g in &mut self.job_groups {
-            *g = g.and_then(|i| remap.index(i));
+        for slot in &mut self.job_groups {
+            *slot = match *slot {
+                JobSlot::At(i) => remap.index(i).map_or(JobSlot::Removed, JobSlot::At),
+                JobSlot::Changed(i) => remap.index(i).map_or(JobSlot::Removed, JobSlot::Changed),
+                JobSlot::Removed => JobSlot::Removed,
+            };
         }
         self.last_refit_key = self.last_refit_key.take().and_then(|(g, key)| match g {
             Some(i) => remap.index(i).map(|i| (Some(i), key)),
@@ -3461,7 +3493,7 @@ impl XafsViewApp {
     {
         let started = self.jobs.start(label, total, work);
         if started {
-            self.job_groups = (0..self.session.groups.len()).map(Some).collect();
+            self.job_groups = (0..self.session.groups.len()).map(JobSlot::At).collect();
         }
         started
     }
@@ -3469,7 +3501,28 @@ impl XafsViewApp {
     /// Where the group at `idx` when the running job started is now; `None`
     /// once it was removed. Labels can repeat, so a result is matched by this.
     fn job_group(&self, idx: usize) -> Option<usize> {
-        self.job_groups.get(idx).copied().flatten()
+        self.job_groups.get(idx)?.place()
+    }
+
+    /// Where a job's result for the group at `idx` when it started goes: the
+    /// group's place, unless it was removed or changed since, when the result
+    /// is dropped and the change stands.
+    fn job_write_back(&self, idx: usize) -> Result<usize, &'static str> {
+        match self.job_groups.get(idx) {
+            Some(JobSlot::At(i)) => Ok(*i),
+            Some(JobSlot::Changed(_)) => Err("changed"),
+            Some(JobSlot::Removed) | None => Err("removed"),
+        }
+    }
+
+    /// Every change to the group at `i` goes through here, so a running job
+    /// does not put back the group it started from over the change.
+    fn group_changed(&mut self, i: usize) {
+        for slot in &mut self.job_groups {
+            if *slot == JobSlot::At(i) {
+                *slot = JobSlot::Changed(i);
+            }
+        }
     }
 
     /// Apply a cleanup edit (or undo) to the current group, recording an undo
@@ -3559,6 +3612,7 @@ impl XafsViewApp {
                 GroupChange::Replace(i, g) => {
                     if let Some(slot) = self.session.groups.get_mut(i) {
                         *slot = g;
+                        self.group_changed(i);
                     }
                 }
             }
@@ -3589,6 +3643,7 @@ impl XafsViewApp {
     /// Autobk parameter edit gets ([`recompute_reduction`](Self::recompute_reduction): no χ file is
     /// written), with the result's E₀ and k-point count appended to `msg`.
     fn after_mu_edit(&mut self, edited: usize, msg: &mut String) {
+        self.group_changed(edited);
         self.plot.set_x_markers(&[], GLITCH_MARKER);
         if self.session.current == Some(edited)
             && let Some((e0, n)) = self.recompute_reduction()
@@ -3655,6 +3710,7 @@ impl XafsViewApp {
             if n > 0 {
                 total += n;
                 groups += 1;
+                self.group_changed(idx);
             }
         }
         if total > 0 {
@@ -4527,7 +4583,7 @@ impl XafsViewApp {
                 let job_groups = &app.job_groups;
                 let (total, errors, dropped) = app
                     .feffit_batch
-                    .set_runs(runs, |idx| job_groups.get(idx).copied().flatten());
+                    .set_runs(runs, |idx| job_groups.get(idx)?.place());
                 let mut msg = format!("Feffit batch: fit {}/{total} group(s).", total - errors);
                 if dropped > 0 {
                     msg.push_str(&format!(
@@ -5322,6 +5378,7 @@ impl XafsViewApp {
                             ui.strong("Data");
                             group_switched = self.current_group_selector(ui);
 
+                            let mut renamed = false;
                             // info rows: Title (group label) / Data File / Theory —
                             // form rows with a fixed label column (QFormLayout
                             // look): the field grows with the panel.
@@ -5341,6 +5398,7 @@ impl XafsViewApp {
                                             .changed()
                                         {
                                             change.replot = true;
+                                            renamed = true;
                                         }
                                     }
                                     None => {
@@ -5348,6 +5406,9 @@ impl XafsViewApp {
                                     }
                                 }
                             });
+                            if renamed && let Some(i) = self.session.current {
+                                self.group_changed(i);
+                            }
                             ui.horizontal(|ui| {
                                 form::label(ui, INFO_LABEL_W, "Data File");
                                 match &data_file {

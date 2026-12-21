@@ -226,7 +226,37 @@ fn a_job_result_for_a_group_removed_while_the_job_runs_is_dropped() {
     app.remove_group(0);
     settle(&mut h);
     assert_eq!(labels(&h), ["short5"]);
-    h.get_by_label_contains("1 dropped (group list changed); 1 failed (first: short5:");
+    h.get_by_label_contains("1 dropped (group changed or removed); 1 failed (first: short5:");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A group a tool or an edit changed while AUTOBK ran keeps the change; the
+/// job's result for it, made from the group before, is dropped.
+#[test]
+fn a_change_made_while_the_job_runs_stands() {
+    let dir = folder("changed", &[("cu.dat", CU_XMU), ("short5.dat", SHORT)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("short5.dat")]);
+    let app = h.state_mut();
+    assert!(app.run_multi_autobk());
+    let mut renamed = app.session.groups[0].clone();
+    renamed.label = "cu, by a tool".into();
+    app.apply_group_changes(vec![GroupChange::Replace(0, renamed)]);
+    settle(&mut h);
+    assert_eq!(labels(&h), ["cu, by a tool", "short5"]);
+    h.get_by_label_contains("1 dropped (group changed or removed); 1 failed (first: short5:");
+
+    // An edit of μ(E) on the current group, not through a tool.
+    let app = h.state_mut();
+    app.session.current = Some(0);
+    let n = app.session.groups[0].energy.len();
+    assert!(app.run_multi_autobk());
+    let e = app.session.groups[0].energy[n - 1];
+    app.apply_clean_action(CleanAction::Trim(f64::NEG_INFINITY, e - 1.0))
+        .unwrap();
+    settle(&mut h);
+    assert_eq!(h.state().session.groups[0].energy.len(), n - 1);
+    h.get_by_label_contains("1 dropped (group changed or removed)");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
