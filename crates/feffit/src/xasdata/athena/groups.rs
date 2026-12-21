@@ -885,7 +885,8 @@ fn export(
 
     if !chi_only {
         // Athena wants the values the reduction settled on, not "auto": a
-        // group never normalized has them found here.
+        // group never normalized has them found here; one normalized already
+        // has no ranges fitted, so its settings' are saved.
         let found;
         let n: &XasGroup = if g.e0.is_none() {
             let mut c = XasGroup::from_mu("", g.energy.clone(), g.mu.clone());
@@ -902,13 +903,13 @@ fn export(
             ("bkg_e0", n.e0),
             ("bkg_step", n.edge_step),
             ("bkg_fitted_step", n.edge_step),
-            ("bkg_pre1", n.pre1),
-            ("bkg_pre2", n.pre2),
-            ("bkg_nor1", n.norm1),
-            ("bkg_nor2", n.norm2),
+            ("bkg_pre1", n.pre1.or(p.pre.pre1)),
+            ("bkg_pre2", n.pre2.or(p.pre.pre2)),
+            ("bkg_nor1", n.norm1.or(p.pre.norm1)),
+            ("bkg_nor2", n.norm2.or(p.pre.norm2)),
             (
                 "bkg_nnorm",
-                n.nnorm.map(|order| {
+                n.nnorm.or(p.pre.nnorm).map(|order| {
                     if order > 2 {
                         note(format!(
                             "its post-edge order {order} is saved as 2, Athena's highest"

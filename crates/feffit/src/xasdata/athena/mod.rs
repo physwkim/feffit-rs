@@ -1083,6 +1083,32 @@ $xdi = bless( {'comments' => 'a;b', 'npts' => 0}, 'Xray::XDI' );
         assert_eq!(edge, 8983.5);
     }
 
+    /// A group normalized already, which fits no ranges, is saved with the
+    /// normalization settings it was computed with, and read back with them.
+    #[test]
+    fn a_normalized_group_is_saved_with_its_settings() {
+        let energy: Vec<f64> = (0..400).map(|i| 8800.0 + 2.0 * f64::from(i)).collect();
+        let mu = energy
+            .iter()
+            .map(|&e| 0.5 + ((e - 8985.0) / 3.0).atan() / std::f64::consts::PI)
+            .collect();
+        let mut g = XasGroup::from_mu("n", energy, mu);
+        g.normalized = true;
+        let mut p = base();
+        p.pre.pre1 = Some(-200.0);
+        p.pre.norm2 = Some(500.0);
+        p.pre.nnorm = Some(1);
+        Stages::Normalize.run(&mut g, &p).unwrap();
+        assert_eq!(g.nnorm, None);
+        let out = AthenaProject::from_groups([&g], &base(), "t").project;
+        let r = &out.records[0];
+        assert_eq!(r.arg_f64("bkg_pre1"), Some(-200.0));
+        assert_eq!(r.arg_f64("bkg_nor2"), Some(500.0));
+        assert_eq!(r.arg_f64("bkg_nnorm"), Some(2.0));
+        let back = out.to_groups(&base());
+        assert_eq!(back.groups[0].params.pre.nnorm, Some(1));
+    }
+
     /// A group reduced with no clamps is saved with the count Athena uses,
     /// which Demeter can read, and a note.
     #[test]
