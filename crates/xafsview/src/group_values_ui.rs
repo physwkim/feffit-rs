@@ -114,8 +114,8 @@ pub struct GroupValuesWindow {
     rows: Vec<Row>,
     /// What the plot shows, to draw it again only when that changes.
     plotted: Option<(Vec<Row>, Quantity)>,
-    note: Option<String>,
-    error: Option<String>,
+    /// What the last Save… wrote, or why it did not.
+    saved: Option<Result<String, String>>,
 }
 
 impl GroupValuesWindow {
@@ -131,8 +131,7 @@ impl GroupValuesWindow {
             plot_what: Quantity::E0,
             rows: Vec::new(),
             plotted: None,
-            note: None,
-            error: None,
+            saved: None,
         }
     }
 
@@ -214,21 +213,21 @@ impl GroupValuesWindow {
                 .set_file_name("group_values.txt")
                 .save_file()
         {
-            match self.save_to(&path) {
-                Ok(msg) => self.note = Some(msg),
-                Err(e) => self.error = Some(e),
-            }
+            self.saved = Some(self.save_to(&path));
         }
         ui.weak(
             "The shift's ± is the uncertainty of the alignment that set it; a shift \
              set by hand has none. The white line is the first maximum of μ(E) above \
              E₀, refined on the flattened μ(E), as Athena finds it.",
         );
-        if let Some(n) = &self.note {
-            ui.label(n);
-        }
-        if let Some(e) = &self.error {
-            ui.colored_label(RED, e);
+        match &self.saved {
+            Some(Ok(n)) => {
+                ui.label(n);
+            }
+            Some(Err(e)) => {
+                ui.colored_label(RED, e);
+            }
+            None => {}
         }
     }
 

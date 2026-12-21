@@ -82,6 +82,8 @@ pub struct PeakFitWindow {
     note: Option<String>,
     warnings: Vec<String>,
     error: Option<String>,
+    /// What the last Save… wrote, or why it did not.
+    saved: Option<Result<String, String>>,
     dirty: bool,
 }
 
@@ -126,6 +128,7 @@ impl PeakFitWindow {
             note: None,
             warnings: Vec::new(),
             error: None,
+            saved: None,
             dirty: true,
         }
     }
@@ -326,6 +329,15 @@ impl PeakFitWindow {
         if let Some(e) = &self.error {
             ui.colored_label(RED, e);
         }
+        match &self.saved {
+            Some(Ok(n)) => {
+                ui.label(n);
+            }
+            Some(Err(e)) => {
+                ui.colored_label(RED, e);
+            }
+            None => {}
+        }
         ui.separator();
         let (steps, peaks): (Vec<Shape>, Vec<Shape>) =
             Shape::ALL.into_iter().partition(|s| s.is_step());
@@ -448,6 +460,7 @@ impl PeakFitWindow {
         self.dirty = true;
         self.error = None;
         self.note = None;
+        self.saved = None;
         self.warnings.clear();
         self.sequence.clear();
         let Some((i, g)) = self.target.and_then(|i| Some((i, groups.get(i)?))) else {
@@ -499,6 +512,7 @@ impl PeakFitWindow {
     fn fit_sequence(&mut self, groups: &[XasGroup], which: &[usize]) {
         self.dirty = true;
         self.error = None;
+        self.saved = None;
         self.warnings.clear();
         self.sequence.clear();
         self.shown = None;
@@ -577,10 +591,7 @@ impl PeakFitWindow {
             .set_file_name(format!("{name}.peak"))
             .save_file()
         {
-            match self.save_to(&path) {
-                Ok(msg) => self.note = Some(msg),
-                Err(e) => self.error = Some(e),
-            }
+            self.saved = Some(self.save_to(&path));
         }
     }
 

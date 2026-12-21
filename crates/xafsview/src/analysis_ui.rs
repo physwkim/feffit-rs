@@ -147,7 +147,8 @@ pub struct LcfWindow {
     result: Option<LcfResult>,
     series: Option<LcfSeries>,
     view: LcfView,
-    note: Option<String>,
+    /// What the last Save series… wrote, or why it did not.
+    saved: Option<Result<String, String>>,
     error: Option<String>,
     dirty: bool,
 }
@@ -203,7 +204,7 @@ impl LcfWindow {
             result: None,
             series: None,
             view: LcfView::Fit,
-            note: None,
+            saved: None,
             error: None,
             dirty: true,
         }
@@ -347,14 +348,17 @@ impl LcfWindow {
                     .set_file_name("lcf_series.txt")
                     .save_file()
             {
-                match self.save_series(&path) {
-                    Ok(msg) => self.note = Some(msg),
-                    Err(e) => self.error = Some(e),
-                }
+                self.saved = Some(self.save_series(&path));
             }
         }
-        if let Some(n) = &self.note {
-            ui.label(n);
+        match &self.saved {
+            Some(Ok(n)) => {
+                ui.label(n);
+            }
+            Some(Err(e)) => {
+                ui.colored_label(RED, e);
+            }
+            None => {}
         }
         if let Some(e) = &self.error {
             ui.colored_label(RED, e);
@@ -548,7 +552,7 @@ impl LcfWindow {
     /// Athena's sequence does: a standard checked for the series is fit too.
     fn run_series(&mut self, groups: &[XasGroup], checked: &[usize]) {
         self.error = None;
-        self.note = None;
+        self.saved = None;
         let comps = self.standards(groups, None);
         let from = Sources::new(comps.iter().chain(checked).copied());
         let rows = checked
