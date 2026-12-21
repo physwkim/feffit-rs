@@ -102,7 +102,11 @@ impl Watch {
             .collect();
         self.pending.retain(|p| now.contains_key(p));
         let mut noticed = Vec::new();
-        for p in now.keys().filter(|p| changed.contains(p)) {
+        // In the order written, so the newest is the one under way: by name,
+        // scan_10 comes before scan_9.
+        let mut fresh: Vec<&PathBuf> = now.keys().filter(|p| changed.contains(p)).collect();
+        fresh.sort_by_key(|p| (now[*p].modified, *p));
+        for p in fresh {
             // A new file is a new scan; a file there at the start that changes
             // while nothing is pending is the scan under way when it started.
             let fresh = !self.seen.contains_key(p) || self.pending.is_empty();
@@ -670,6 +674,27 @@ mod tests {
         let (noticed, complete) = w.check(Instant::now()).unwrap();
         assert!(noticed.is_empty() && complete.is_empty(), "{noticed:?}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Scans noticed at one check are ordered as they were written, so the
+    /// one under way is the newest whatever the names sort as.
+    #[test]
+    fn scans_noticed_together_are_ordered_as_written() {
+        let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let file = |n: &str, len, s| {
+            (
+                PathBuf::from(n),
+                Stamp {
+                    len,
+                    modified: Some(t + Duration::from_secs(s)),
+                },
+            )
+        };
+        let mut w = Watch::new(Listing::new());
+        let (noticed, _) = w.check([file("s_9", 90, 0), file("s_10", 5, 1)].into());
+        assert_eq!(names(&noticed), ["s_9", "s_10"]);
+        let (_, done) = w.check([file("s_9", 90, 0), file("s_10", 9, 2)].into());
+        assert_eq!(names(&done), ["s_9"]);
     }
 
     /// An interval of any length is waited out, never added to the clock.
