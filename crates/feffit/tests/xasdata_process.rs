@@ -330,6 +330,18 @@ fn corrects_self_absorption_as_athena_does() {
     )
     .unwrap();
     assert_close("fluo", &f.mu, &r["fluo"], 1e-9);
+    let short = &r["norm"][1..];
+    let e = fluo(
+        &t,
+        sample(&cuo, 45.0, 45.0),
+        &energy,
+        short,
+        8979.0,
+        100.0,
+        0.0,
+    )
+    .unwrap_err();
+    assert!(e.to_string().contains("normalized μ(E) has"), "{e}");
 
     let (k, chi) = (&r["k"], &r["chi"]);
     let (thin, thick) = booth(&t, sample(&cu, 49.0, 41.0), k, chi, 8.94, 4.6).unwrap();

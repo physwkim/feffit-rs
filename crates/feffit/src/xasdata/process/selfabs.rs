@@ -205,12 +205,13 @@ impl<'a, T: XrayTables + ?Sized> Tables<'a, T> {
 }
 
 /// A χ(k) correction needs a χ for every k.
-fn check_chi(k: &[f64], chi: &[f64]) -> Result<(), ProcessError> {
-    if k.len() != chi.len() {
+/// `y`, named `what`, holds a value for each point of `x`, named `of`.
+fn check_len(x: &[f64], of: &str, y: &[f64], what: &str) -> Result<(), ProcessError> {
+    if x.len() != y.len() {
         return Err(ProcessError::Invalid(format!(
-            "χ(k) has {} points, k has {}",
-            chi.len(),
-            k.len()
+            "{what} has {} points, {of} has {}",
+            y.len(),
+            x.len()
         )));
     }
     Ok(())
@@ -248,6 +249,7 @@ pub fn fluo<T: XrayTables + ?Sized>(
     eshift: f64,
 ) -> Result<FluoCorrection, ProcessError> {
     check(&sample)?;
+    check_len(energy, "the energy", norm, "normalized μ(E)")?;
     let t = Tables { t: tables, sample };
     let (efluo, _) = t.efluo()?;
     let abs = sample.absorber;
@@ -306,7 +308,7 @@ pub fn booth<T: XrayTables + ?Sized>(
     thickness: f64,
 ) -> Result<(Vec<f64>, bool), ProcessError> {
     check(&sample)?;
-    check_chi(k, chi)?;
+    check_len(k, "k", chi, "χ(k)")?;
     let t = Tables { t: tables, sample };
     let (efluo, _) = t.efluo()?;
     let amu = t.amu()?;
@@ -349,7 +351,7 @@ pub fn troger<T: XrayTables + ?Sized>(
     chi: &[f64],
 ) -> Result<Vec<f64>, ProcessError> {
     check(&sample)?;
-    check_chi(k, chi)?;
+    check_len(k, "k", chi, "χ(k)")?;
     let t = Tables { t: tables, sample };
     let (efluo, _) = t.efluo()?;
     let amu = t.amu()?;
@@ -539,7 +541,7 @@ pub fn atoms<T: XrayTables + ?Sized>(
     chi: &[f64],
 ) -> Result<AtomsCorrection, ProcessError> {
     check(&sample)?;
-    check_chi(k, chi)?;
+    check_len(k, "k", chi, "χ(k)")?;
     let t = Tables { t: tables, sample };
     let sigma2_norm = t.mcmaster();
     let sigma2_i0 = t.i_zero();
