@@ -183,12 +183,16 @@ fn weideman() -> &'static (Vec<f64>, f64) {
     })
 }
 
-/// The real part of the Faddeeva function w(z), Im z ≥ 0: e^(−x²) on the
-/// real axis, Weideman's rational approximation off it (within 1e-15 of
-/// scipy's `wofz` where Voigt profiles are evaluated).
+/// The real part of the Faddeeva function w(z): e^(−x²) on the real axis,
+/// Weideman's rational approximation above it (within 1e-15 of scipy's
+/// `wofz` where Voigt profiles are evaluated), and w(z) = 2e^(−z²) − w(−z)
+/// below it, as scipy's `wofz` takes a negative γ.
 fn faddeeva_re(z: Complex64) -> f64 {
     if z.im == 0.0 {
         return (-z.re * z.re).exp();
+    }
+    if z.im < 0.0 {
+        return (2.0 * (-z * z).exp()).re - faddeeva_re(-z);
     }
     let (a, l) = weideman();
     let i = Complex64::i();
@@ -444,8 +448,14 @@ mod tests {
             (Complex64::new(1.0, 0.5), 0.354_900_332_867_577_83),
             (Complex64::new(-3.0, 0.1), 0.007_942_680_998_770_001),
             (Complex64::new(20.0, 2.0), 0.002_803_313_124_932_209),
+            (Complex64::new(1.0, -0.5), 0.155_541_142_454_331_15),
+            (Complex64::new(-0.3, -1.2), 5.431_657_234_145_679),
+            (Complex64::new(2.5, -0.1), -0.011_276_088_418_680_552),
         ] {
-            assert!((faddeeva_re(z) - want).abs() < 1e-14, "{z}");
+            assert!(
+                (faddeeva_re(z) - want).abs() < 1e-14 * want.abs().max(1.0),
+                "{z}"
+            );
         }
     }
 
