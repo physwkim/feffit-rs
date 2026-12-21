@@ -9,7 +9,7 @@ use rayon::prelude::*;
 use super::{AthenaArgs, AthenaProject, AthenaRecord, PerlValue};
 use crate::xafsft::Window;
 use crate::xasdata::batch::{ReduceParams, reduce_group};
-use crate::xasdata::group::{Reference, XasGroup};
+use crate::xasdata::group::{DataType, Reference, XasGroup};
 use crate::xasdata::reduce::{normalize, xftf_group, xftr_group};
 use crate::xasproc::ReduceError;
 use crate::xasproc::mathutils::{KTOE, etok, interp_linear};
@@ -479,6 +479,10 @@ fn import(
         g.energy_shift = shift;
         g.i0 = i0;
         g.signal = signal;
+        if flag("is_xanes") {
+            g.data_type = DataType::Xanes;
+        }
+        g.normalized = flag("is_nor");
         g
     };
     group.stddev = aligned("stddev", &record.stddev);
@@ -759,6 +763,7 @@ fn export(
         let found;
         let n: &XasGroup = if g.e0.is_none() {
             let mut c = XasGroup::from_mu("", g.energy.clone(), g.mu.clone());
+            c.normalized = g.normalized;
             if normalize(&mut c, &p.pre).is_err() {
                 note("its edge was not found, so no E0 is saved".to_owned());
             }
@@ -791,7 +796,10 @@ fn export(
                 r.set_arg(k, v);
             }
         }
-        r.set_arg("bkg_fixstep", if p.pre.step.is_some() { "1" } else { "0" });
+        let flag = |on: bool| if on { "1" } else { "0" };
+        r.set_arg("is_xanes", flag(g.data_type == DataType::Xanes));
+        r.set_arg("is_nor", flag(g.normalized));
+        r.set_arg("bkg_fixstep", flag(p.pre.step.is_some()));
         r.set_arg("bkg_eshift", g.energy_shift);
         let e0 = n.e0.unwrap_or(0.0);
         let emax = g.energy.iter().copied().fold(f64::NAN, f64::max) - e0;

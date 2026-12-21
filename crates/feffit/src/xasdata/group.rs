@@ -65,6 +65,13 @@ pub struct XasGroup {
     /// The reference foil measured with this spectrum.
     #[serde(default)]
     pub reference: Option<Reference>,
+    /// What its μ(E) is, as Athena's data type says what it computes.
+    #[serde(default)]
+    pub data_type: DataType,
+    /// Its μ(E) is normalized already (Athena's `is_nor`): its normalization
+    /// is μ(E) itself, with an edge step of 1.
+    #[serde(default)]
+    pub normalized: bool,
 
     // --- normalization (pre_edge) ------------------------------------------
     /// Edge energy `E0`, eV.
@@ -154,6 +161,16 @@ pub struct XasGroup {
     pub athena: Option<AthenaArgs>,
 }
 
+/// Athena's data types of μ(E).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DataType {
+    /// μ(E): normalized, then its background removed.
+    #[default]
+    Mu,
+    /// XANES: normalized only.
+    Xanes,
+}
+
 /// A reference foil's μ(E), point for point with its group's energies, so an
 /// energy shift of the group moves it too: Athena ties a record and its
 /// reference record to one shift.
@@ -219,6 +236,8 @@ impl XasGroup {
             signal: raw.signal,
             stddev: raw.stddev,
             reference: raw.reference,
+            data_type: raw.data_type,
+            normalized: raw.normalized,
             source_header: raw.source_header,
             athena: raw.athena,
             ..XasGroup::default()
@@ -399,6 +418,11 @@ impl Session {
         if self.selected.is_empty() {
             return self.current.into_iter().collect();
         }
+        self.checked()
+    }
+
+    /// The checked groups, in ascending index order.
+    pub fn checked(&self) -> Vec<usize> {
         let mut v: Vec<usize> = self.selected.iter().copied().collect();
         v.sort_unstable();
         v

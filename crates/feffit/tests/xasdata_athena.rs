@@ -8,7 +8,8 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use feffit::xasdata::{AthenaProject, ReduceParams, Window, XasGroup};
+use feffit::xasdata::process::change_data_type;
+use feffit::xasdata::{AthenaProject, DataType, ReduceParams, Window, XasGroup, reduce_group};
 use feffit::xasdata::{AutobkParams, FtParams, PreEdgeParams, XftrParams};
 
 fn data(name: &str) -> PathBuf {
@@ -237,6 +238,21 @@ fn each_record_is_computed_as_athena_does_for_its_kind() {
     }
     let saved = AthenaProject::from_groups([raw], &fallback, "test");
     assert_eq!(saved.project.records[0].arg_f64("is_xmu"), Some(0.0));
+    // Reduced here, it stays XANES: normalized only, and saved so.
+    let mut whole = xanes.clone();
+    let p = base();
+    reduce_group(&mut whole, &p.pre, &p.autobk, &p.ft, &p.xftr, 0.0).unwrap();
+    assert!(whole.norm.is_some() && whole.chi.is_none());
+    let flags = |g: &XasGroup| {
+        let saved = AthenaProject::from_groups([g], &fallback, "test");
+        let r = &saved.project.records[0];
+        (r.arg_f64("is_xanes"), r.arg_f64("is_xmu"))
+    };
+    assert_eq!(flags(&whole), (Some(1.0), Some(1.0)));
+    // Changed to μ(E), it has its background removed and is saved as μ(E).
+    change_data_type(&mut whole, DataType::Mu, false, &p).unwrap();
+    assert!(whole.chi.is_some());
+    assert_eq!(flags(&whole), (Some(0.0), Some(1.0)));
 }
 
 /// The settings an export writes from the group; the rest are written back

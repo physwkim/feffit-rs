@@ -9,8 +9,9 @@
 use num_complex::Complex64;
 
 use crate::xafsft::{Window, xftf, xftr};
+use crate::xasproc::mathutils::dmude;
 use crate::xasproc::{
-    AutobkParams, PreEdgeParams, ReduceError, autobk, autobk_delta_chi, pre_edge,
+    AutobkParams, PreEdgeParams, ReduceError, autobk, autobk_delta_chi, find_e0, pre_edge,
 };
 
 use crate::xasdata::group::XasGroup;
@@ -21,7 +22,32 @@ use crate::xasdata::group::XasGroup;
 /// `dmude`, each on the group's own rows and NaN on a row `pre_edge` drops (a
 /// non-finite energy or μ). If `params.e0` is `None`, `pre_edge` finds the edge
 /// itself. On failure the group is left untouched.
+///
+/// A group [`normalized`](XasGroup::normalized) already is its own
+/// normalization, as Athena takes one: edge step 1, no pre-edge line, and an
+/// E0 set or found; no fitted ranges are recorded.
 pub fn normalize(group: &mut XasGroup, params: &PreEdgeParams) -> Result<(), ReduceError> {
+    if group.normalized {
+        let e0 = match params.e0 {
+            Some(e0) => e0,
+            None => find_e0(&group.energy, &group.mu)?,
+        };
+        let n = group.energy.len();
+        group.reduced_with = None;
+        group.e0 = Some(e0);
+        group.edge_step = Some(1.0);
+        group.pre1 = None;
+        group.pre2 = None;
+        group.norm1 = None;
+        group.norm2 = None;
+        group.nnorm = None;
+        group.pre_edge = Some(vec![0.0; n]);
+        group.post_edge = Some(vec![1.0; n]);
+        group.norm = Some(group.mu.clone());
+        group.flat = Some(group.mu.clone());
+        group.dmude = Some(dmude(&group.mu, &group.energy));
+        return Ok(());
+    }
     let out = pre_edge(&group.energy, &group.mu, params)?;
     group.reduced_with = None;
     group.e0 = Some(out.e0);
@@ -55,8 +81,9 @@ pub fn normalize(group: &mut XasGroup, params: &PreEdgeParams) -> Result<(), Red
 /// Fills `bkg`, `k`, `chi`, and (when `err_sigma > 0`) the uncertainty bands
 /// `delta_bkg` / `delta_chi`. Missing `ek0`/`edge_step` in `params` default to
 /// the group's `e0`/`edge_step` (so call [`normalize`] first), and the values
-/// AUTOBK settles on are written back to the group. On failure the group is
-/// left untouched.
+/// AUTOBK settles on are written back to the group; a group
+/// [`normalized`](XasGroup::normalized) already has a step of 1 whatever
+/// `params` says. On failure the group is left untouched.
 pub fn autobk_group(
     group: &mut XasGroup,
     params: &AutobkParams,
@@ -66,7 +93,9 @@ pub fn autobk_group(
     if p.ek0.is_none() {
         p.ek0 = group.e0;
     }
-    if p.edge_step.is_none() {
+    if group.normalized {
+        p.edge_step = Some(1.0);
+    } else if p.edge_step.is_none() {
         p.edge_step = group.edge_step;
     }
 

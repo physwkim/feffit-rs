@@ -14,7 +14,7 @@ use std::path::Path;
 
 use rayon::prelude::*;
 
-use crate::xasdata::group::{Reference, XasGroup};
+use crate::xasdata::group::{DataType, Reference, XasGroup};
 use crate::xasdata::reader::ColumnFile;
 use crate::xasdata::reduce::{
     FtParams, XftrParams, autobk_group, normalize, xftf_group, xftr_group,
@@ -116,7 +116,8 @@ pub struct ReduceParams {
 
 /// The full reduction of one group: normalize → AUTOBK → forward FT → the
 /// R-windowed back FT, so every stage it shows comes from the same parameters,
-/// which it records in [`XasGroup::reduced_with`]. A failed stage drops every
+/// which it records in [`XasGroup::reduced_with`]. A XANES group
+/// ([`DataType::Xanes`]) is normalized only. A failed stage drops every
 /// derived stage, so no result from earlier parameters is left beside the new
 /// ones.
 pub fn reduce_group(
@@ -127,13 +128,25 @@ pub fn reduce_group(
     xr: &XftrParams,
     err_sigma: f64,
 ) -> Result<(), ReduceError> {
-    let reduced = normalize(group, pre).and_then(|()| autobk_group(group, bk, err_sigma));
+    let xanes = group.data_type == DataType::Xanes;
+    if xanes {
+        group.clear_derived();
+    }
+    let reduced = normalize(group, pre).and_then(|()| {
+        if xanes {
+            Ok(())
+        } else {
+            autobk_group(group, bk, err_sigma)
+        }
+    });
     if reduced.is_err() {
         group.clear_derived();
         return reduced;
     }
-    xftf_group(group, ft);
-    xftr_group(group, xr);
+    if !xanes {
+        xftf_group(group, ft);
+        xftr_group(group, xr);
+    }
     group.reduced_with = Some(ReduceParams {
         pre: pre.clone(),
         autobk: bk.clone(),

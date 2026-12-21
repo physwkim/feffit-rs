@@ -895,6 +895,48 @@ $xdi = bless( {'comments' => 'a;b', 'npts' => 0}, 'Xray::XDI' );
         assert_eq!(again.project.records[1].key, r[1].key);
     }
 
+    /// A group's data type and its being normalized already are saved as
+    /// Athena's flags and read back.
+    #[test]
+    fn the_data_type_is_saved_and_read_back() {
+        let energy: Vec<f64> = (0..400).map(|i| 8800.0 + 2.0 * f64::from(i)).collect();
+        let mu: Vec<f64> = energy
+            .iter()
+            .map(|&e| 0.5 + ((e - 8980.0) / 3.0).atan() / std::f64::consts::PI)
+            .collect();
+        let mut xanes = XasGroup::from_mu("xanes", energy.clone(), mu.clone());
+        xanes.data_type = crate::xasdata::DataType::Xanes;
+        let mut nor = XasGroup::from_mu("nor", energy.clone(), mu.clone());
+        nor.normalized = true;
+        let plain = XasGroup::from_mu("plain", energy, mu);
+        let out = AthenaProject::from_groups([&xanes, &nor, &plain], &base(), "test");
+        let flags: Vec<(Option<&str>, Option<&str>)> = out
+            .project
+            .records
+            .iter()
+            .map(|r| (r.arg_str("is_xanes"), r.arg_str("is_nor")))
+            .collect();
+        assert_eq!(
+            flags,
+            [
+                (Some("1"), Some("0")),
+                (Some("0"), Some("1")),
+                (Some("0"), Some("0"))
+            ]
+        );
+        assert_eq!(out.project.records[1].arg_f64("bkg_step"), Some(1.0));
+        let back = AthenaProject::parse(&out.project.to_text())
+            .unwrap()
+            .to_groups(&base());
+        let read: Vec<(crate::xasdata::DataType, bool)> = back
+            .groups
+            .iter()
+            .map(|i| (i.group.data_type, i.group.normalized))
+            .collect();
+        use crate::xasdata::DataType::{Mu, Xanes};
+        assert_eq!(read, [(Xanes, false), (Mu, true), (Mu, false)]);
+    }
+
     /// A reference record folds into its partner only when the names tell
     /// which is the foil; on other energies it is interpolated.
     #[test]

@@ -1,7 +1,8 @@
 //! Athena's processing tools, computed as Demeter 0.9.26 does them with larch:
 //! [`merge`], energy [`align`]ment and calibration, the [`difference`]
-//! spectrum, the [`logratio`] / phase-difference cumulant fit and the
-//! [`selfabs`]orption corrections.
+//! spectrum, the [`logratio`] / phase-difference cumulant fit, the
+//! [`selfabs`]orption corrections and the change of a group's data type
+//! ([`change_data_type`]).
 
 pub mod align;
 pub mod difference;
@@ -11,9 +12,9 @@ pub mod selfabs;
 
 use std::fmt;
 
-use crate::xasdata::XasGroup;
 use crate::xasdata::athena::Stages;
 use crate::xasdata::batch::ReduceParams;
+use crate::xasdata::{DataType, XasGroup};
 use crate::xasproc::ReduceError;
 
 /// Why a processing tool could not run on the groups it was given.
@@ -70,6 +71,26 @@ pub fn compute_like(
     stages.run(group, &params)
 }
 
+/// Give a μ(E) group Athena's data type `data_type`, normalized already or
+/// not, and compute again what it had for its new type, with its settings
+/// (else `fallback`'s), as Athena does on changing a group's data type.
+pub fn change_data_type(
+    group: &mut XasGroup,
+    data_type: DataType,
+    normalized: bool,
+    fallback: &ReduceParams,
+) -> Result<(), ReduceError> {
+    let had = Stages::of(group);
+    let params = group.settings(fallback).into_owned();
+    group.data_type = data_type;
+    group.normalized = normalized;
+    group.clear_derived();
+    match had {
+        Stages::Background | Stages::Normalize => Stages::Background.run(group, &params),
+        Stages::Transform | Stages::Raw => Ok(()),
+    }
+}
+
 fn with_e0(mut params: ReduceParams, e0: Option<f64>) -> ReduceParams {
     if let Some(e0) = e0 {
         params.pre.e0 = Some(e0);
@@ -107,6 +128,55 @@ pub(crate) fn interp_extrapolated(x: &[f64], y: &[f64], xnew: &[f64], fill: f64)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::xasdata::reduce::{FtParams, XftrParams};
+    use crate::xasdata::{ColumnFile, MonitorPolicy, MuSpec, build_mu};
+    use crate::xasproc::{AutobkParams, PreEdgeParams};
+
+    fn params() -> ReduceParams {
+        ReduceParams {
+            pre: PreEdgeParams::default(),
+            autobk: AutobkParams::default(),
+            ft: FtParams::default(),
+            xftr: XftrParams::default(),
+        }
+    }
+
+    fn cu() -> XasGroup {
+        let cf = ColumnFile::from_text(include_str!("../../../tests/data/cu.xmu")).unwrap();
+        let spec = MuSpec::Raw { energy: 0, mu: 1 };
+        let (energy, mu) = build_mu(&cf, &spec, MonitorPolicy::AsRecorded).unwrap();
+        XasGroup::from_mu("cu", energy, mu)
+    }
+
+    /// A XANES group is normalized only; a group normalized already is its
+    /// own normalization, with a step of 1 for AUTOBK too.
+    #[test]
+    fn a_data_type_change_computes_the_group_again_as_its_type() {
+        let mut p = params();
+        let mut g = cu();
+        crate::xasdata::reduce_group(&mut g, &p.pre, &p.autobk, &p.ft, &p.xftr, 0.0).unwrap();
+        let step = g.edge_step.unwrap();
+        assert!(step > 0.5 && g.chi.is_some());
+
+        change_data_type(&mut g, DataType::Xanes, false, &p).unwrap();
+        assert!(g.norm.is_some() && g.chi.is_none() && g.k.is_none() && g.r.is_none());
+        assert_eq!(g.edge_step, Some(step));
+
+        let raw = g.mu.clone();
+        change_data_type(&mut g, DataType::Mu, true, &p).unwrap();
+        assert_eq!(g.norm.as_deref(), Some(raw.as_slice()));
+        assert_eq!(g.flat.as_deref(), Some(raw.as_slice()));
+        assert_eq!(g.edge_step, Some(1.0));
+        assert!(g.chi.is_some() && g.r.is_some());
+        p.autobk.edge_step = Some(7.0);
+        crate::xasdata::autobk_group(&mut g, &p.autobk, 0.0).unwrap();
+        assert_eq!(g.edge_step, Some(1.0), "AUTOBK keeps the step of 1");
+
+        let mut bare = cu();
+        change_data_type(&mut bare, DataType::Xanes, true, &p).unwrap();
+        assert!(bare.norm.is_none(), "a group never computed stays so");
+    }
+
     /// The values larch's interp gives for the same points (larch 2026.3).
     #[test]
     fn interpolates_as_larch_does_and_extends_the_end_lines() {
