@@ -19,7 +19,8 @@ use crate::xasproc::find_e0;
 /// Demeter's `$ETOK` (Demeter::Constants); larch's differs in the 7th digit.
 const ETOK: f64 = 0.262468292;
 
-/// A grid larger than this is refused, as a step too small for the range.
+/// A grid of more points than this over its regions, the ones below the
+/// data's first energy too, is refused, as a step too small for the range.
 const MAX_POINTS: usize = 1_000_000;
 
 /// Athena's rebinning grid, its defaults Demeter's.
@@ -84,18 +85,18 @@ impl RebinGrid {
             ));
         }
         let mut grid = Vec::new();
+        let mut laid = 0usize;
         let mut push = |e: f64| {
-            if e < first {
-                return Ok(());
-            }
-            grid.push(e);
-            if grid.len() > MAX_POINTS {
-                Err(ProcessError::Invalid(format!(
+            laid += 1;
+            if laid > MAX_POINTS {
+                return Err(ProcessError::Invalid(format!(
                     "the grid would hold more than {MAX_POINTS} points"
-                )))
-            } else {
-                Ok(())
+                )));
             }
+            if e >= first {
+                grid.push(e);
+            }
+            Ok(())
         };
         let mut e = first;
         while e < emin + e0 && e < last {
@@ -227,6 +228,22 @@ mod tests {
             assert!(g.windows(2).all(|w| w[0] < w[1]), "{lo} {hi}");
         }
         assert!(grid(20.0, 20.0).is_err());
+    }
+
+    /// A step that cannot move the grid on is refused below the data's
+    /// first energy as above it, not laid forever.
+    #[test]
+    fn a_step_too_small_is_refused_below_the_data() {
+        let xanes = RebinGrid {
+            xanes: 1e-13,
+            ..RebinGrid::default()
+        };
+        assert!(xanes.energies(8960.0, 9500.0, 8980.0).is_err());
+        let exafs = RebinGrid {
+            exafs: 1e-17,
+            ..RebinGrid::default()
+        };
+        assert!(exafs.energies(9100.0, 9500.0, 8980.0).is_err());
     }
 
     /// As Athena makes one: E0 found again, not the source's fixed E0, and
