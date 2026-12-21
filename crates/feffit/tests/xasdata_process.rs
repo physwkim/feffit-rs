@@ -348,6 +348,12 @@ fn corrects_self_absorption_as_athena_does() {
     // Demeter's own test values for Cu K (t/105_fluo.t), from its Elam tables.
     assert!((a.sigma2_norm - 0.000463).abs() < 1e-5);
     assert!((a.sigma2_i0 - 0.0006166).abs() < 1e-6);
+
+    // A χ(k) shorter than its k is refused, not read past its end.
+    let short = &chi[..chi.len() - 1];
+    assert!(booth(&t, sample(&cu, 49.0, 41.0), k, short, 8.94, 4.6).is_err());
+    assert!(troger(&t, sample(&cuo, 45.0, 45.0), k, short).is_err());
+    assert!(atoms(&t, sample(&cuo, 45.0, 45.0), k, short).is_err());
 }
 
 #[test]
