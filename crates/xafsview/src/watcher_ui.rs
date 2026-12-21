@@ -147,6 +147,8 @@ struct Running {
     interval: Duration,
     /// When the folder was last checked, or the watch began.
     last: Instant,
+    /// Why the last check failed; the next that succeeds clears it.
+    failed: Option<String>,
     watch: Watch,
 }
 
@@ -271,6 +273,7 @@ impl WatcherWindow {
             pattern,
             interval,
             last: Instant::now(),
+            failed: None,
             watch: Watch::new(seen),
         };
         let msg = format!(
@@ -317,7 +320,9 @@ impl WatcherWindow {
         };
         run.last = now;
         let found = listing(&run.dir, run.kind, &run.pattern)
-            .map_err(|e| format!("{}: {e}", run.dir.display()))?;
+            .map_err(|e| format!("{}: {e}", run.dir.display()));
+        run.failed = found.as_ref().err().cloned();
+        let found = found?;
         let (noticed, complete) = run.watch.check(found);
         for p in &noticed {
             self.messages
@@ -333,10 +338,9 @@ impl WatcherWindow {
         let Some(wait) = self.running.as_ref().map(|r| r.wait(now)) else {
             return;
         };
-        if wait.is_zero()
-            && let Err(e) = self.check(now)
-        {
-            self.error = Some(e);
+        if wait.is_zero() {
+            // A failure is shown with the watch until a check succeeds.
+            let _ = self.check(now);
         }
         if let Some(r) = &self.running {
             ctx.request_repaint_after(r.wait(now));
@@ -526,9 +530,8 @@ impl WatcherWindow {
             if ui
                 .add_enabled(!idle, egui::Button::new("Check now"))
                 .clicked()
-                && let Err(e) = self.check(Instant::now())
             {
-                self.error = Some(e);
+                let _ = self.check(Instant::now());
             }
         });
         if let Some(r) = &self.running {
@@ -538,6 +541,9 @@ impl WatcherWindow {
                 self.count,
                 r.watch.pending.len()
             ));
+            if let Some(e) = &r.failed {
+                ui.colored_label(RED, format!("The last check failed: {e}"));
+            }
         }
         if let Some(e) = &self.error {
             ui.colored_label(RED, e);
@@ -701,6 +707,25 @@ mod tests {
         assert_eq!(names(&noticed), ["s_9", "s_10"]);
         let (_, done) = w.check([file("s_9", 90, 0), file("s_10", 9, 2)].into());
         assert_eq!(names(&done), ["s_9"]);
+    }
+
+    /// A check that fails is shown until one succeeds.
+    #[test]
+    fn a_failed_check_is_cleared_by_the_next_that_succeeds() {
+        let dir = std::env::temp_dir().join(format!("xv_watch_fail_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut w = WatcherWindow::new();
+        w.dir = dir.display().to_string();
+        w.pattern = "scan".to_owned();
+        w.start(&[], Some(&two_columns())).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(w.check(Instant::now()).is_err());
+        assert!(w.running.as_ref().unwrap().failed.is_some());
+        std::fs::create_dir_all(&dir).unwrap();
+        w.check(Instant::now()).unwrap();
+        assert!(w.running.as_ref().unwrap().failed.is_none());
+        assert!(w.error.is_none());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// An interval of any length is waited out, never added to the clock.
