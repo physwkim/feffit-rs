@@ -92,7 +92,8 @@ pub fn change_data_type(
     group.clear_derived();
     match had {
         Stages::Background | Stages::Normalize => Stages::Background.run(group, &params),
-        Stages::Transform | Stages::Raw => Ok(()),
+        Stages::Raw => Stages::Raw.run(group, &params),
+        Stages::Transform => Ok(()),
     }
 }
 

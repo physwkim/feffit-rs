@@ -441,13 +441,17 @@ mod tests {
     }
 
     /// A group never computed holds the E0 a calibration gives it, for the
-    /// next tool, and stays uncomputed.
+    /// next tool, and stays uncomputed; a change of its data type keeps it.
     #[test]
     fn a_group_never_computed_keeps_its_calibrated_e0() {
         let mut g = edge();
         calibrate_group(&mut g, 8980.0, 8979.0, AlignWith::Mu, &params()).unwrap();
         assert!(g.norm.is_none());
         assert_eq!(g.settings(&params()).pre.e0, Some(8979.0));
+        let xanes = crate::xasdata::DataType::Xanes;
+        crate::xasdata::process::change_data_type(&mut g, xanes, false, &params()).unwrap();
+        assert!(g.norm.is_none());
+        assert_eq!(g.e0_or_setting(), Some(8979.0));
     }
 
     /// An alignment or a calibration leaves the shift, and its uncertainty,
