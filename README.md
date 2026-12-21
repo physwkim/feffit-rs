@@ -66,7 +66,8 @@ run FEFF8L), Folders (working directories), About.
 - **Smoothing** — *Edit μ(E)*: deglitch / trim / smooth.
 - **Periodic table** — element + atom-data browser.
 - **Tools** — wavelet transform |W(k,R)|; LCF; PCA; XANES tools (peak / cursors /
-  arctangent subtraction); MBACK / NEXAFS normalization; ion-chamber / gas
+  arctangent subtraction); MBACK / NEXAFS normalization; Athena's merge,
+  align / calibrate, difference / log-ratio and self-absorption; ion-chamber / gas
   absorption; powder weight; k ↔ E conversion; Extract XAS measured time
   (time-resolved); Plot Sites (3D scattering-cluster viewer).
 - **Change BG** — toggle dark / light theme.
@@ -114,7 +115,8 @@ crates/feffit/         # the whole EXAFS engine as ONE library (formerly 9 crate
   src/feffrun/         # FEFF8L subprocess / in-process FEFF10 (feature `feff10`): feff.inp -> feffNNNN.dat
   src/feffinp/         # crystal cell -> feff.inp + parse feff.inp (feature `spacegroup`)
   src/xasproc/         # larch.xafs reduction: pre_edge/normalize, AUTOBK, rebin, deconvolve, LCF/PCA, MBACK
-  src/xasdata/         # XAS session model: XasGroup, Session/Folders, beamline I/O, batch drivers
+  src/xasdata/         # XAS session model: XasGroup, Session/Folders, beamline I/O, batch drivers,
+                       #   Athena projects and Athena's processing tools (process/)
   tests/               # parity tests, prefixed by source area (feffdat_*, xasproc_*, lm_*, …)
   scripts/             # larch/scipy reference generators for the reduction parity tests
 crates/xafsview/       # the XAFSView desktop GUI (egui/eframe + rsplot)
@@ -126,6 +128,7 @@ crates/xafsview/       # the XAFSView desktop GUI (egui/eframe + rsplot)
   src/atoms_ui.rs      # Atoms/Feff tabs + Plot Sites 3D cluster viewer
   src/calc_ui.rs       # Tools calculators: periodic table, gas absorption, powder, k<->E
   src/{analysis,xanes,mback,wavelet,timeres}_ui.rs  # Tools windows: LCF/PCA, XANES, MBACK, wavelet, time-resolved
+  src/{merge,align,difference,selfabs}_ui.rs  # Athena's group tools; group_tools.rs is what they share
 scripts/ref_chi.py     # numpy-only reference generator (also emits cubic when scipy present)
 scripts/ref_xftf.py    # scipy.fftpack/scipy.special reference for xafsft
 scripts/ref_feffit.py  # larch.xafs.feffit residual reference (needs xraylarch)

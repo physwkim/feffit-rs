@@ -64,14 +64,14 @@ impl EdgeSel {
     }
 }
 
-/// Element / edge guess for an absorption-edge energy `e0`, as the window's
-/// default: the nearest K edge within `EDGE_TOL` eV, else the nearest L3 edge
-/// within it, else xraydb's nearest edge of any kind. A measured e0 (the
-/// derivative maximum) sits a few eV *above* its tabulated edge, so the plain
+/// Element symbol / edge label guess for an absorption-edge energy `e0`: the
+/// nearest K edge within `EDGE_TOL` eV, else the nearest L3 edge within it,
+/// else xraydb's nearest edge of any kind. A measured e0 (the derivative
+/// maximum) sits a few eV *above* its tabulated edge, so the plain
 /// nearest-of-any rule picked whichever other element's edge happened to lie
 /// there: Mn K data at 6551 eV came back as Ce L1 (6549 eV) over Mn K
 /// (6539 eV). K then L3 is the order in which those edges are measured.
-fn guess_element_edge(db: &XrayDb, e0: f64) -> Option<(u16, EdgeSel)> {
+pub(crate) fn guess_edge(db: &XrayDb, e0: f64) -> Option<(String, String)> {
     /// Chemical shift + calibration offset of a measured e0 from its tabulated
     /// edge stays well inside this; the nearest K edge of another element is
     /// hundreds of eV away, and the one close K/L3 pair (Ni K 8333 / Er L3
@@ -81,12 +81,16 @@ fn guess_element_edge(db: &XrayDb, e0: f64) -> Option<(u16, EdgeSel)> {
         if let Some((sym, label)) = db.guess_edge(e0, Some(&[edge]))
             && let Ok(x) = db.xray_edge(&sym, &label)
             && (x.energy - e0).abs() <= EDGE_TOL
-            && let Ok(z) = db.atomic_number(&sym)
         {
-            return Some((z, EdgeSel::from_label(&label)));
+            return Some((sym, label));
         }
     }
-    let (sym, label) = db.guess_edge(e0, None)?;
+    db.guess_edge(e0, None)
+}
+
+/// [`guess_edge`] as the window's Z / edge default.
+fn guess_element_edge(db: &XrayDb, e0: f64) -> Option<(u16, EdgeSel)> {
+    let (sym, label) = guess_edge(db, e0)?;
     let z = db.atomic_number(&sym).ok()?;
     Some((z, EdgeSel::from_label(&label)))
 }

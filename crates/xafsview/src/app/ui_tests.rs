@@ -229,6 +229,124 @@ fn a_job_result_for_a_group_removed_while_the_job_runs_is_dropped() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// `CU_XMU` with its energies moved by `de`.
+fn shifted(de: f64) -> String {
+    CU_XMU
+        .lines()
+        .map(
+            |l| match l.split_whitespace().next().map(str::parse::<f64>) {
+                Some(Ok(e)) => {
+                    let rest = l
+                        .trim_start()
+                        .split_once(char::is_whitespace)
+                        .map_or("", |r| r.1);
+                    format!("{} {rest}", e + de)
+                }
+                _ => l.to_owned(),
+            },
+        )
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Each Athena group tool, driven as over MCP, adds or changes the groups it
+/// says it does.
+#[test]
+fn the_group_tools_add_and_change_groups() {
+    use crate::mcp::{AlignArgs, DifferenceArgs, MergeArgs, SelfAbsArgs};
+    let dir = folder("tools", &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("low.dat")]);
+    let fallback = h.state().reduction.reduce_params();
+    let app = h.state_mut();
+
+    let r = app.align.apply_mcp(
+        &app.session.groups,
+        &fallback,
+        &AlignArgs {
+            mode: None,
+            standard: Some("cu".into()),
+            data: Some(vec!["low".into()]),
+            apply: None,
+            group: None,
+            from: None,
+            to: None,
+        },
+    );
+    let msg = app.apply_group_tool(r).unwrap();
+    assert!(msg.starts_with("low: shift +2.0000"), "{msg}");
+    let (cu, low) = (&app.session.groups[0], &app.session.groups[1]);
+    assert!((low.energy[0] - cu.energy[0]).abs() < 1e-3, "{msg}");
+    assert!((low.energy_shift - 2.0).abs() < 1e-3);
+    assert!(low.chi.is_some(), "the shifted group is reduced again");
+
+    let r = app.merge.apply_mcp(
+        &app.session.groups,
+        &fallback,
+        &MergeArgs {
+            space: Some("chi".into()),
+            weight: None,
+            groups: Some(vec!["cu".into(), "low".into()]),
+            standard: None,
+        },
+    );
+    let msg = app.apply_group_tool(r).unwrap();
+    assert!(
+        msg.starts_with("made \"data merged as χ(k)\" from 2 scans"),
+        "{msg}"
+    );
+    let merged = app.session.current_group().unwrap();
+    assert_eq!(merged.label, "data merged as χ(k)");
+    assert!(merged.stddev.is_some() && merged.chir_mag.is_some());
+
+    let r = app.difference.apply_mcp(
+        &app.session.groups,
+        &fallback,
+        &DifferenceArgs {
+            mode: None,
+            standard: Some("cu".into()),
+            data: Some("low".into()),
+            form: Some("norm".into()),
+            multiplier: None,
+            invert: None,
+            xmin: None,
+            xmax: None,
+            make_group: Some(true),
+            qmin: None,
+            qmax: None,
+            twopi: None,
+        },
+    );
+    let msg = app.apply_group_tool(r).unwrap();
+    assert!(msg.contains("area"), "{msg}");
+    assert_eq!(app.session.current_group().unwrap().label, "diff low - cu");
+
+    let r = app.selfabs.apply_mcp(
+        &app.session.groups,
+        &fallback,
+        &SelfAbsArgs {
+            algorithm: Some("atoms".into()),
+            group: Some("cu".into()),
+            formula: Some("CuO".into()),
+            absorber: None,
+            edge: None,
+            angle_in: None,
+            angle_out: None,
+            density: None,
+            thickness: None,
+            make_group: Some(true),
+        },
+    );
+    let msg = app.apply_group_tool(r).unwrap();
+    assert!(
+        msg.starts_with("Atoms on Cu K of CuO: amplitude 5.896"),
+        "{msg}"
+    );
+    assert_eq!(app.session.current_group().unwrap().label, "SA cu");
+    assert_eq!(labels(&h).len(), 5);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The harness checks after every run that each input has an accessible name.
 #[test]
 fn every_tab_and_window_names_its_inputs() {
@@ -249,7 +367,11 @@ fn every_tab_and_window_names_its_inputs() {
     h.run();
     click(&mut h, "XANES μ(E)");
     click(&mut h, "Build map");
-    let windows: [fn(&mut XafsViewApp); 18] = [
+    let windows: [fn(&mut XafsViewApp); 22] = [
+        |a| a.merge.open = true,
+        |a| a.align.open = true,
+        |a| a.difference.open = true,
+        |a| a.selfabs.open = true,
         |a| a.wavelet.open = true,
         |a| a.plot_data.open(),
         |a| a.lcf.open = true,
@@ -273,6 +395,9 @@ fn every_tab_and_window_names_its_inputs() {
         open(h.state_mut());
         h.run();
     }
+    // The second modes of the Align and Difference windows.
+    click(&mut h, "Calibrate");
+    click(&mut h, "Log-ratio");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

@@ -1,0 +1,360 @@
+//! The **Merge** window: Athena's merge of scans in μ(E), normalized μ(E) or
+//! χ(k) ([`merge_groups`]), on the standard's grid, into a new group computed
+//! with the standard's settings and E0.
+
+use eframe::egui;
+use eframe::egui_wgpu::RenderState;
+use feffit::xasdata::XasGroup;
+use feffit::xasdata::athena::Stages;
+use feffit::xasdata::batch::ReduceParams;
+use feffit::xasdata::process::compute_like;
+use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
+use rsplot::YAxis;
+
+use crate::group_remap::GroupRemap;
+use crate::group_tools::{GroupChange, checked, group_checkboxes, has_chi, has_mu, has_norm};
+use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
+
+const PALETTE: [egui::Color32; 6] = [ORANGE, GREEN, PURPLE, CYAN, BROWN, PINK];
+
+fn usable(space: MergeSpace) -> fn(&XasGroup) -> bool {
+    match space {
+        MergeSpace::Mu => has_mu,
+        MergeSpace::Norm => has_norm,
+        MergeSpace::Chi => has_chi,
+    }
+}
+
+fn space_name(space: MergeSpace) -> &'static str {
+    match space {
+        MergeSpace::Mu => "mu",
+        MergeSpace::Norm => "norm",
+        MergeSpace::Chi => "chi",
+    }
+}
+
+/// The curve of `g` a merge in `space` reads.
+fn curve(g: &XasGroup, space: MergeSpace) -> Option<(&[f64], &[f64])> {
+    match space {
+        MergeSpace::Mu => Some((&g.energy, &g.mu)),
+        MergeSpace::Norm => g.norm.as_deref().map(|n| (&g.energy[..], n)),
+        MergeSpace::Chi => g.k.as_deref().zip(g.chi.as_deref()),
+    }
+}
+
+/// The last merge made, for the plot and the report.
+struct Made {
+    space: MergeSpace,
+    x: Vec<f64>,
+    mean: Vec<f64>,
+    stddev: Vec<f64>,
+    used: Vec<String>,
+    excluded: Vec<String>,
+    label: String,
+}
+
+pub struct MergeWindow {
+    pub open: bool,
+    plot: crate::plot::Plot,
+    space: MergeSpace,
+    weight: MergeWeight,
+    picked: Vec<bool>,
+    standard: Option<usize>,
+    made: Option<Made>,
+    error: Option<String>,
+    dirty: bool,
+}
+
+impl MergeWindow {
+    /// Build the window with its own plot (`PlotId` 9).
+    pub fn new(render_state: &RenderState) -> Self {
+        let mut plot = crate::plot::Plot::new(render_state, 9);
+        plot.set_graph_title("Merge");
+        plot.set_empty_hint("Check two or more groups to merge.");
+        Self {
+            open: false,
+            plot,
+            space: MergeSpace::Mu,
+            weight: MergeWeight::Equal,
+            picked: Vec::new(),
+            standard: None,
+            made: None,
+            error: None,
+            dirty: true,
+        }
+    }
+
+    pub fn remap_groups(&mut self, remap: GroupRemap) {
+        remap.flags(&mut self.picked);
+        self.standard = self.standard.and_then(|i| remap.index(i));
+        self.dirty = true;
+    }
+
+    pub fn plot_mut(&mut self) -> &mut crate::plot::Plot {
+        &mut self.plot
+    }
+
+    /// The groups merged, the standard first.
+    fn order(&self, groups: &[XasGroup]) -> Vec<usize> {
+        let picked = checked(groups, &self.picked, usable(self.space));
+        let standard = self
+            .standard
+            .filter(|s| picked.contains(s))
+            .or(picked.first().copied());
+        standard
+            .into_iter()
+            .chain(picked.into_iter().filter(|&i| Some(i) != standard))
+            .collect()
+    }
+
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        groups: &[XasGroup],
+        fallback: &ReduceParams,
+    ) -> Vec<GroupChange> {
+        let mut out = Vec::new();
+        if !self.open {
+            return out;
+        }
+        let mut open = self.open;
+        crate::window::detached_panels(ctx, "merge", "Merge", &mut open, [860.0, 560.0], |ui| {
+            egui::Panel::left("merge_controls")
+                .resizable(true)
+                .default_size(290.0)
+                .show(ui, |ui| {
+                    crate::window::panel_scroll().show(ui, |ui| {
+                        if self.controls(ui, groups) {
+                            out.extend(self.merge(groups, fallback));
+                        }
+                    });
+                });
+            crate::window::fill_with_footer(
+                ui,
+                "merge",
+                self,
+                |s, ui| s.report(ui),
+                |s, ui| {
+                    if s.dirty {
+                        s.rebuild_plot(groups);
+                        s.dirty = false;
+                    }
+                    crate::plot::show(&mut s.plot, ui);
+                },
+            );
+        });
+        self.open = open;
+        out
+    }
+
+    /// The controls; returns whether Merge was pressed.
+    fn controls(&mut self, ui: &mut egui::Ui, groups: &[XasGroup]) -> bool {
+        ui.heading("Merge");
+        ui.label("Average scans on the standard's grid, with their spread.");
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label("Merge in:");
+            for (s, name) in [
+                (MergeSpace::Mu, "μ(E)"),
+                (MergeSpace::Norm, "norm μ(E)"),
+                (MergeSpace::Chi, "χ(k)"),
+            ] {
+                self.dirty |= ui.selectable_value(&mut self.space, s, name).clicked();
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Weight:");
+            ui.selectable_value(&mut self.weight, MergeWeight::Equal, "equal");
+            ui.selectable_value(&mut self.weight, MergeWeight::EdgeStep, "edge step");
+        });
+        ui.separator();
+        let why = match self.space {
+            MergeSpace::Mu => "no μ(E)",
+            MergeSpace::Norm => "normalize this group first",
+            MergeSpace::Chi => "no χ(k): run AUTOBK first",
+        };
+        self.dirty |= group_checkboxes(ui, groups, &mut self.picked, usable(self.space), why);
+        let order = self.order(groups);
+        ui.separator();
+        let shown = order
+            .first()
+            .map_or("— check groups —", |&i| groups[i].label.as_str());
+        crate::group_tools::labelled_combo(ui, "Standard", shown, |ui| {
+            for &i in &order {
+                self.dirty |= ui
+                    .selectable_value(&mut self.standard, Some(i), &groups[i].label)
+                    .clicked();
+            }
+        });
+        ui.weak("The merge takes the standard's grid and settings.");
+        ui.separator();
+        let pressed = ui
+            .add_enabled(order.len() >= 2, egui::Button::new("Merge"))
+            .clicked();
+        if let Some(e) = &self.error {
+            ui.colored_label(RED, e);
+        }
+        pressed
+    }
+
+    fn merge(&mut self, groups: &[XasGroup], fallback: &ReduceParams) -> Option<GroupChange> {
+        match self.run(groups, fallback) {
+            Ok(g) => Some(GroupChange::Add(g)),
+            Err(e) => {
+                self.error = Some(e);
+                None
+            }
+        }
+    }
+
+    /// Merge the checked groups and compute the merge as the standard is
+    /// computed: from χ(k) its transforms, else its normalization and, unless
+    /// the standard is normalized only, its background, with the standard's E0.
+    fn run(&mut self, groups: &[XasGroup], fallback: &ReduceParams) -> Result<XasGroup, String> {
+        self.error = None;
+        self.dirty = true;
+        let order = self.order(groups);
+        let refs: Vec<&XasGroup> = order.iter().map(|&i| &groups[i]).collect();
+        let m = merge_groups(&refs, self.space, self.weight).map_err(|e| e.to_string())?;
+        let standard = refs[0];
+        let (stages, e0) = match (self.space, Stages::of(standard)) {
+            (MergeSpace::Chi, _) => (Stages::Transform, None),
+            (_, Stages::Normalize) => (Stages::Normalize, standard.e0),
+            _ => (Stages::Background, standard.e0),
+        };
+        let mut g = m.group;
+        g.label = crate::plot::unique_label(g.label, |l| groups.iter().any(|h| h.label == l));
+        compute_like(&mut g, standard, stages, e0, fallback)
+            .map_err(|e| format!("{}: {e}", g.label))?;
+        let (x, mean) = curve(&g, self.space)
+            .map_or((Vec::new(), Vec::new()), |(x, y)| (x.to_vec(), y.to_vec()));
+        let names = |idx: &[usize]| idx.iter().map(|&i| refs[i].label.clone()).collect();
+        self.made = Some(Made {
+            space: self.space,
+            x,
+            mean,
+            stddev: g.stddev.clone().unwrap_or_default(),
+            used: names(&m.used),
+            excluded: names(&m.excluded),
+            label: g.label.clone(),
+        });
+        Ok(g)
+    }
+
+    fn rebuild_plot(&mut self, groups: &[XasGroup]) {
+        self.plot.clear();
+        let (xl, yl) = match self.space {
+            MergeSpace::Mu => ("Energy (eV)", "μ(E)"),
+            MergeSpace::Norm => ("Energy (eV)", "normalized μ(E)"),
+            MergeSpace::Chi => ("k (Å⁻¹)", "χ(k)"),
+        };
+        self.plot.set_graph_x_label(xl);
+        self.plot.set_graph_y_label(yl, YAxis::Left);
+        for (n, &i) in self.order(groups).iter().enumerate() {
+            if let Some((x, y)) = curve(&groups[i], self.space) {
+                let color = PALETTE[n % PALETTE.len()];
+                self.plot
+                    .add_curve_with_legend(x, y, color, groups[i].label.clone());
+            }
+        }
+        if let Some(m) = self.made.as_ref().filter(|m| m.space == self.space)
+            && m.stddev.len() == m.mean.len()
+        {
+            let band = |sign: f64| -> Vec<f64> {
+                m.mean
+                    .iter()
+                    .zip(&m.stddev)
+                    .map(|(y, s)| y + sign * s)
+                    .collect()
+            };
+            self.plot
+                .add_emphasized_curve(&m.x, &m.mean, BLUE, m.label.clone());
+            self.plot.add_curve_with_legend(&m.x, &band(1.0), RED, "+σ");
+            self.plot
+                .add_curve_with_legend(&m.x, &band(-1.0), RED, "−σ");
+        }
+    }
+
+    fn report(&mut self, ui: &mut egui::Ui) {
+        ui.strong("Merge");
+        let Some(m) = &self.made else {
+            ui.weak("Merge adds the average as a new group.");
+            return;
+        };
+        ui.label(format!("{}: {} scans", m.label, m.used.len()));
+        ui.monospace(m.used.join(", "));
+        if !m.excluded.is_empty() {
+            ui.colored_label(
+                ORANGE,
+                format!("left out as too short: {}", m.excluded.join(", ")),
+            );
+        }
+    }
+
+    /// MCP `merge`: the controls in their on-screen order, then Merge.
+    pub fn apply_mcp(
+        &mut self,
+        groups: &[XasGroup],
+        fallback: &ReduceParams,
+        a: &crate::mcp::MergeArgs,
+    ) -> Result<(String, Vec<GroupChange>), String> {
+        self.open = true;
+        self.dirty = true;
+        if let Some(s) = &a.space {
+            self.space = match s.to_ascii_lowercase().as_str() {
+                "mu" => MergeSpace::Mu,
+                "norm" => MergeSpace::Norm,
+                "chi" => MergeSpace::Chi,
+                other => return Err(format!("unknown space {other:?}; mu, norm or chi")),
+            };
+        }
+        if let Some(w) = &a.weight {
+            self.weight = match w.to_ascii_lowercase().as_str() {
+                "equal" => MergeWeight::Equal,
+                "edge_step" => MergeWeight::EdgeStep,
+                other => return Err(format!("unknown weight {other:?}; equal or edge_step")),
+            };
+        }
+        let what = match self.space {
+            MergeSpace::Mu => "μ(E)",
+            MergeSpace::Norm => "normalized μ(E)",
+            MergeSpace::Chi => "χ(k)",
+        };
+        if let Some(labels) = &a.groups {
+            let mut flags = vec![false; groups.len()];
+            for l in labels {
+                flags[crate::group_tools::pick(groups, l, usable(self.space), what)?] = true;
+            }
+            self.picked = flags;
+        }
+        if let Some(l) = &a.standard {
+            let i = crate::group_tools::pick(groups, l, usable(self.space), what)?;
+            if !self.picked.get(i).copied().unwrap_or(false) {
+                return Err(format!("the standard {l:?} is not among the groups merged"));
+            }
+            self.standard = Some(i);
+        }
+        let g = self.run(groups, fallback)?;
+        let msg = self.made.as_ref().map(Made::summary).unwrap_or_default();
+        Ok((msg, vec![GroupChange::Add(g)]))
+    }
+}
+
+impl Made {
+    fn summary(&self) -> String {
+        let mut msg = format!(
+            "made {:?} from {} scans in {} on the grid of {:?}",
+            self.label,
+            self.used.len(),
+            space_name(self.space),
+            self.used.first().map_or("", String::as_str),
+        );
+        if !self.excluded.is_empty() {
+            msg.push_str(&format!(
+                "; left out as too short: {}",
+                self.excluded.join(", ")
+            ));
+        }
+        msg
+    }
+}

@@ -6,20 +6,25 @@ use eframe::egui;
 use feffit::xasdata::{ColumnFile, Folders, ReduceError, Session, XasGroup};
 use rsplot::widget::form;
 
+use crate::align_ui::AlignWindow;
 use crate::analysis_ui::{LcfWindow, PcaWindow};
 use crate::atoms_ui::{AtomsAction, AtomsTab, FeffAction, FeffTab, PlotSitesWindow};
 use crate::calc_ui::{IonChamberWindow, KeConvertWindow, PeriodicTableWindow, PowderWindow};
 use crate::clean_ui::{CleanAction, CleanUndo, EditXmuState};
+use crate::difference_ui::DifferenceWindow;
 use crate::feffit_batch::{BatchAction, FeffitBatch};
 use crate::feffit_ui::{FeffitAction, FeffitPlot, FeffitUi, FitMode};
 use crate::group_remap::GroupRemap;
+use crate::group_tools::GroupChange;
 use crate::import::ImportState;
 use crate::insitu_ui::{InsituAction, InsituWindow};
 use crate::mback_ui::MbackWindow;
 use crate::mcp;
+use crate::merge_ui::MergeWindow;
 use crate::open_data::OpenDataBrowser;
 use crate::plot_data::PlotDataWindow;
 use crate::reduce_ui::{ControlsChange, GraphType, ReductionUi, TheoryStd};
+use crate::selfabs_ui::SelfAbsWindow;
 use crate::timeres_ui::TimeResolvedWindow;
 use crate::wavelet::{WaveletAction, WaveletWindow, morlet_cwt};
 use crate::xanes_ui::XanesWindow;
@@ -182,6 +187,12 @@ pub struct XafsViewApp {
     xanes: XanesWindow,
     /// The MBACK / NEXAFS normalization window (its own plot).
     mback: MbackWindow,
+    /// Athena's group tools, each with its own plot: they hand the groups
+    /// they make or change to [`Self::apply_group_changes`].
+    merge: MergeWindow,
+    align: AlignWindow,
+    difference: DifferenceWindow,
+    selfabs: SelfAbsWindow,
     /// The periodic-table + atom-data window.
     periodic: PeriodicTableWindow,
     /// The ion-chamber / gas-absorption calculator.
@@ -447,6 +458,10 @@ impl XafsViewApp {
         let pca = PcaWindow::new(render_state);
         let xanes = XanesWindow::new(render_state);
         let mback = MbackWindow::new(render_state);
+        let merge = MergeWindow::new(render_state);
+        let align = AlignWindow::new(render_state);
+        let difference = DifferenceWindow::new(render_state);
+        let selfabs = SelfAbsWindow::new(render_state);
         let insitu = InsituWindow::new(render_state);
         let periodic = PeriodicTableWindow::default();
         let ion_chamber = IonChamberWindow::default();
@@ -480,6 +495,10 @@ impl XafsViewApp {
             pca,
             xanes,
             mback,
+            merge,
+            align,
+            difference,
+            selfabs,
             periodic,
             ion_chamber,
             powder,
@@ -862,6 +881,30 @@ impl XafsViewApp {
             mcp::McpRequest::Lcf { args, reply } => {
                 let _ = reply.send(self.lcf.apply_mcp(&self.session.groups, &args));
             }
+            mcp::McpRequest::Merge { args, reply } => {
+                let fallback = self.reduction.reduce_params();
+                let r = self.merge.apply_mcp(&self.session.groups, &fallback, &args);
+                let _ = reply.send(self.apply_group_tool(r));
+            }
+            mcp::McpRequest::Align { args, reply } => {
+                let fallback = self.reduction.reduce_params();
+                let r = self.align.apply_mcp(&self.session.groups, &fallback, &args);
+                let _ = reply.send(self.apply_group_tool(r));
+            }
+            mcp::McpRequest::Difference { args, reply } => {
+                let fallback = self.reduction.reduce_params();
+                let r = self
+                    .difference
+                    .apply_mcp(&self.session.groups, &fallback, &args);
+                let _ = reply.send(self.apply_group_tool(r));
+            }
+            mcp::McpRequest::SelfAbs { args, reply } => {
+                let fallback = self.reduction.reduce_params();
+                let r = self
+                    .selfabs
+                    .apply_mcp(&self.session.groups, &fallback, &args);
+                let _ = reply.send(self.apply_group_tool(r));
+            }
             mcp::McpRequest::Pca { args, reply } => {
                 let _ = reply.send(self.pca.apply_mcp(&self.session.groups, &args));
             }
@@ -1076,6 +1119,10 @@ impl XafsViewApp {
             "ke_convert" => (&mut self.ke_convert.open, "ke_convert"),
             "lcf" => (&mut self.lcf.open, "lcf"),
             "pca" => (&mut self.pca.open, "pca"),
+            "merge" => (&mut self.merge.open, "merge"),
+            "align" => (&mut self.align.open, "align"),
+            "difference" => (&mut self.difference.open, "difference"),
+            "self_absorption" => (&mut self.selfabs.open, "selfabs"),
             "time_resolved" => (&mut self.time_resolved.open, "time_resolved"),
             "insitu_map" => (&mut self.insitu.open, "insitu"),
             "plot_sites" => (&mut self.plot_sites.open, "plot_sites"),
@@ -1256,10 +1303,14 @@ impl XafsViewApp {
             "mback" => self.mback.plot_mut(),
             "lcf" => self.lcf.plot_mut(),
             "pca" => self.pca.plot_mut(),
+            "merge" => self.merge.plot_mut(),
+            "align" => self.align.plot_mut(),
+            "difference" => self.difference.plot_mut(),
+            "self_absorption" => self.selfabs.plot_mut(),
             "insitu_map" => self.insitu.plot_mut(),
             other => {
                 return Err(format!(
-                    "no 1-D graph in window {other:?}; graphs: main, plot_data, xanes, mback, lcf, pca, insitu_map (wavelet shows an image, plot_sites a 3-D scene; edit_mu, time_resolved and the calculators are forms)"
+                    "no 1-D graph in window {other:?}; graphs: main, plot_data, xanes, mback, lcf, pca, merge, align, difference, self_absorption, insitu_map (wavelet shows an image, plot_sites a 3-D scene; edit_mu, time_resolved and the calculators are forms)"
                 ));
             }
         };
@@ -3230,6 +3281,10 @@ impl XafsViewApp {
         self.pca.remap_groups(remap);
         self.xanes.remap_groups(remap);
         self.mback.remap_groups(remap);
+        self.merge.remap_groups(remap);
+        self.align.remap_groups(remap);
+        self.difference.remap_groups(remap);
+        self.selfabs.remap_groups(remap);
         self.clean_undo.remap_groups(remap);
         self.reduction.remap_groups(remap);
         if self.feffit_tab_run.remap(remap) {
@@ -3334,6 +3389,43 @@ impl XafsViewApp {
         }
         self.clean_undo.push(idx, snapshot);
         self.after_mu_edit(idx, &mut msg);
+        Ok(msg)
+    }
+
+    /// Put a group tool's changes into the session: a group made is added
+    /// (and becomes current), a group changed goes back at its index. The
+    /// Edit μ(E) undo snapshots no longer describe the groups, so they go.
+    fn apply_group_changes(&mut self, changes: Vec<GroupChange>) {
+        if changes.is_empty() {
+            return;
+        }
+        for c in changes {
+            match c {
+                GroupChange::Add(g) => {
+                    self.status.info(format!("Added {}.", g.label));
+                    self.session.add_group(g);
+                }
+                GroupChange::Replace(i, g) => {
+                    if let Some(slot) = self.session.groups.get_mut(i) {
+                        *slot = g;
+                    }
+                }
+            }
+        }
+        self.clean_undo.clear();
+        self.edit_xmu.reset_seed();
+        self.plot.set_x_markers(&[], GLITCH_MARKER);
+        self.plot_data.mark_dirty();
+        self.replot_active_tab();
+    }
+
+    /// An MCP reply from a group tool, with its changes put into the session.
+    fn apply_group_tool(
+        &mut self,
+        r: Result<(String, Vec<GroupChange>), String>,
+    ) -> Result<String, String> {
+        let (msg, changes) = r?;
+        self.apply_group_changes(changes);
         Ok(msg)
     }
 
@@ -5432,6 +5524,24 @@ impl XafsViewApp {
                     ui.close();
                 }
                 ui.separator();
+                // Athena's group tools.
+                if ui.button("Merge…").clicked() {
+                    self.merge.open = true;
+                    ui.close();
+                }
+                if ui.button("Align / Calibrate…").clicked() {
+                    self.align.open = true;
+                    ui.close();
+                }
+                if ui.button("Difference / Log-ratio…").clicked() {
+                    self.difference.open = true;
+                    ui.close();
+                }
+                if ui.button("Self-absorption…").clicked() {
+                    self.selfabs.open = true;
+                    ui.close();
+                }
+                ui.separator();
                 // EXAFS (k / R-domain) analysis.
                 if ui.button("Wavelet transform |W(k,R)|…").clicked() {
                     self.wavelet.open = true;
@@ -5914,6 +6024,17 @@ impl eframe::App for XafsViewApp {
         // MBACK normalization (xraydb f2 + the headless mback_norm engine) reads
         // one spectrum and owns its own plot.
         self.mback.show(ui.ctx(), &self.session.groups);
+
+        // Athena's group tools: what they make or change comes back here.
+        let fallback = self.reduction.reduce_params();
+        let mut changes = self.merge.show(ui.ctx(), &self.session.groups, &fallback);
+        changes.extend(self.align.show(ui.ctx(), &self.session.groups, &fallback));
+        changes.extend(
+            self.difference
+                .show(ui.ctx(), &self.session.groups, &fallback),
+        );
+        changes.extend(self.selfabs.show(ui.ctx(), &self.session.groups, &fallback));
+        self.apply_group_changes(changes);
 
         // The Phase-8 atomic-data calculators are self-contained (no session,
         // no plot) — each is backed by the bundled xraydb database.

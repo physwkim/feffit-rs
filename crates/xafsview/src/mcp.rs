@@ -126,6 +126,22 @@ pub enum McpRequest {
         args: Box<LcfArgs>,
         reply: TextReply,
     },
+    Merge {
+        args: MergeArgs,
+        reply: TextReply,
+    },
+    Align {
+        args: Box<AlignArgs>,
+        reply: TextReply,
+    },
+    Difference {
+        args: Box<DifferenceArgs>,
+        reply: TextReply,
+    },
+    SelfAbs {
+        args: Box<SelfAbsArgs>,
+        reply: TextReply,
+    },
     Pca {
         args: Box<PcaArgs>,
         reply: TextReply,
@@ -224,7 +240,7 @@ pub enum McpRequest {
 
 /// The pop-up windows `open_window` / `close_window` address, by name — the
 /// same windows the Tools menu, the top bar and the Log / Data buttons open.
-pub const WINDOW_NAMES: [&str; 19] = [
+pub const WINDOW_NAMES: [&str; 23] = [
     "open_data",
     "data",
     "log",
@@ -239,6 +255,10 @@ pub const WINDOW_NAMES: [&str; 19] = [
     "ke_convert",
     "lcf",
     "pca",
+    "merge",
+    "align",
+    "difference",
+    "self_absorption",
     "time_resolved",
     "insitu_map",
     "plot_sites",
@@ -335,16 +355,17 @@ pub struct SetZoomArgs {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct ScreenshotArgs {
     /// Which window: "main" (default), or an open pop-up by its `open_window`
-    /// name (plot_data, xanes, mback, lcf, pca, insitu_map, wavelet, edit_mu,
-    /// data, log, …).
+    /// name (plot_data, xanes, mback, lcf, pca, merge, align, difference,
+    /// self_absorption, insitu_map, wavelet, edit_mu, data, log, …).
     pub window: Option<String>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct GraphArgs {
     /// Which window's graph: "main" (default — the shared Autobk / Feffit
-    /// plot), "plot_data", "xanes", "mback", "lcf", "pca" or "insitu_map" (the
-    /// profile plot under the map).
+    /// plot), "plot_data", "xanes", "mback", "lcf", "pca", "merge", "align",
+    /// "difference", "self_absorption" or "insitu_map" (the profile plot
+    /// under the map).
     pub window: Option<String>,
     /// The gesture: "view" (report only); "zoom_in" / "zoom_out" (the toolbar
     /// buttons, about the view centre); "zoom_box" (a Zoom-mode drag from
@@ -531,8 +552,9 @@ pub struct InsituMapArgs {
 pub struct WindowArgs {
     /// Window name (see [`WINDOW_NAMES`]): "open_data", "data", "log",
     /// "plot_data", "edit_mu", "periodic_table", "ion_chamber", "powder",
-    /// "xanes", "mback", "wavelet", "ke_convert", "lcf", "pca",
-    /// "time_resolved", "insitu_map", "plot_sites", "feffit_batch", "about".
+    /// "xanes", "mback", "wavelet", "ke_convert", "lcf", "pca", "merge",
+    /// "align", "difference", "self_absorption", "time_resolved",
+    /// "insitu_map", "plot_sites", "feffit_batch", "about".
     pub name: String,
 }
 
@@ -636,6 +658,91 @@ pub struct LcfArgs {
     pub emax: Option<f64>,
     /// Press "Run LCF" (default true).
     pub run: Option<bool>,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub struct MergeArgs {
+    /// What is averaged: "mu", "norm" (normalized μ(E), merged as a μ(E)) or
+    /// "chi".
+    pub space: Option<String>,
+    /// "equal" (Athena's default) or "edge_step".
+    pub weight: Option<String>,
+    /// The groups to merge, by label — exactly this set.
+    pub groups: Option<Vec<String>>,
+    /// The standard, by label, among `groups` (default the first checked):
+    /// the merge takes its grid, its settings and its E0.
+    pub standard: Option<String>,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub struct AlignArgs {
+    /// "align" (default) or "calibrate".
+    pub mode: Option<String>,
+    /// align: the standard, by label.
+    pub standard: Option<String>,
+    /// align: the groups to align, by label — exactly this set.
+    pub data: Option<Vec<String>>,
+    /// align: shift the groups by the fitted shifts (default true); false
+    /// only reports them.
+    pub apply: Option<bool>,
+    /// calibrate: the group, by label. Picking one sets `from` to its E0 and
+    /// `to` to the tabulated edge nearest it.
+    pub group: Option<String>,
+    /// calibrate: the energy (eV) on the group's edge that moves.
+    pub from: Option<f64>,
+    /// calibrate: where it goes (eV); it becomes the group's E0.
+    pub to: Option<f64>,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub struct DifferenceArgs {
+    /// "difference" (default) or "log_ratio".
+    pub mode: Option<String>,
+    /// The standard, by label.
+    pub standard: Option<String>,
+    /// The data, by label.
+    pub data: Option<String>,
+    /// difference: the form, "mu", "norm", "flat", "deriv", "norm_deriv",
+    /// "second_deriv" or "norm_second_deriv".
+    pub form: Option<String>,
+    /// difference: the multiplier m of data − m × standard (default 1).
+    pub multiplier: Option<f64>,
+    /// difference: negate it.
+    pub invert: Option<bool>,
+    /// difference: the area's bounds, eV from the data's E0 (default −20, 30).
+    pub xmin: Option<f64>,
+    pub xmax: Option<f64>,
+    /// difference: add the difference as a new group.
+    pub make_group: Option<bool>,
+    /// log_ratio: the fit range, Å⁻¹ (default 4, 12).
+    pub qmin: Option<f64>,
+    pub qmax: Option<f64>,
+    /// log_ratio: the number of 2π jumps added to the phase difference.
+    pub twopi: Option<i32>,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub struct SelfAbsArgs {
+    /// "fluo" (normalized μ(E)), "booth", "troger" or "atoms" (χ(k)).
+    pub algorithm: Option<String>,
+    /// The group, by label. Picking one guesses the absorber and edge from
+    /// its E0.
+    pub group: Option<String>,
+    /// The sample's formula, e.g. "CuO" or "Fe2O3".
+    pub formula: Option<String>,
+    /// The absorbing element's symbol.
+    pub absorber: Option<String>,
+    /// "K", "L1", "L2", "L3" or "M5".
+    pub edge: Option<String>,
+    /// Incident and outgoing angles to the surface, degrees (default 45).
+    pub angle_in: Option<f64>,
+    pub angle_out: Option<f64>,
+    /// booth: density, g/cm³ (default 1).
+    pub density: Option<f64>,
+    /// booth: thickness, µm (default 100000, a thick sample).
+    pub thickness: Option<f64>,
+    /// Add the correction as a new group.
+    pub make_group: Option<bool>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -1236,7 +1343,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Open a pop-up window by name (the Tools menu / top-bar / Log / Data windows), or raise it when it is already open. Names: open_data, data, log, plot_data, edit_mu, periodic_table, ion_chamber, powder, xanes, mback, wavelet, ke_convert, lcf, pca, time_resolved, insitu_map, plot_sites, feffit_batch, about."
+        description = "Open a pop-up window by name (the Tools menu / top-bar / Log / Data windows), or raise it when it is already open. Names: open_data, data, log, plot_data, edit_mu, periodic_table, ion_chamber, powder, xanes, mback, wavelet, ke_convert, lcf, pca, merge, align, difference, self_absorption, time_resolved, insitu_map, plot_sites, feffit_batch, about."
     )]
     async fn open_window(
         &self,
@@ -1330,6 +1437,59 @@ impl XafsMcp {
     )]
     async fn lcf(&self, Parameters(a): Parameters<LcfArgs>) -> Result<CallToolResult, ErrorData> {
         self.roundtrip(|reply| McpRequest::Lcf {
+            args: Box::new(a),
+            reply,
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Drive the Merge window (opens it): pick the groups, the space (mu, norm, chi), the weight and the standard, and merge them, as Athena does, into a new group on the standard's grid with the spread of the scans. Returns the new group's label and the scans used or left out."
+    )]
+    async fn merge(
+        &self,
+        Parameters(a): Parameters<MergeArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.roundtrip(|reply| McpRequest::Merge { args: a, reply })
+            .await
+    }
+
+    #[tool(
+        description = "Drive the Align / Calibrate window (opens it). mode \"align\": fit each data group's shift onto the standard by their μ(E) derivatives, as Athena does, and shift the groups (apply = false only reports). mode \"calibrate\": move the energy `from` on a group's edge to `to` (default: its E0 to the nearest tabulated edge), which becomes its E0."
+    )]
+    async fn align(
+        &self,
+        Parameters(a): Parameters<AlignArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.roundtrip(|reply| McpRequest::Align {
+            args: Box::new(a),
+            reply,
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Drive the Difference / Log-ratio window (opens it). mode \"difference\": data − m × standard in one form of μ(E) and the area under it (make_group adds it as a group). mode \"log_ratio\": fit the cumulant differences ΔR, Δσ², ΔC3, ΔC4 of one shell from both groups' χ(q), back-transformed with the standard's settings."
+    )]
+    async fn difference(
+        &self,
+        Parameters(a): Parameters<DifferenceArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.roundtrip(|reply| McpRequest::Difference {
+            args: Box::new(a),
+            reply,
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Drive the Self-absorption window (opens it): correct a fluorescence group for self-absorption with Athena's Fluo (normalized μ(E)), Booth, Tröger or Atoms (χ(k)) algorithm, for the sample's formula, absorber, edge, angles and (Booth) density and thickness. Returns what the correction found; make_group adds the corrected spectrum as a group."
+    )]
+    async fn self_absorption(
+        &self,
+        Parameters(a): Parameters<SelfAbsArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.roundtrip(|reply| McpRequest::SelfAbs {
             args: Box::new(a),
             reply,
         })
@@ -1619,7 +1779,7 @@ impl XafsMcp {
 
 #[tool_handler(
     name = "xafsview",
-    instructions = "Remote control of a running XAFSView (XAFS data reduction + FEFF fitting GUI). Typical flow: load_data → set_params → run_autobk → run_fit → get_results; screenshot captures the main window or, with `window`, an open pop-up. open_window / close_window / set_theme / folders / data / open_data / log / plot_data / feffit_graph / set_path / feffit_file / feffit_batch / theory / athena / run_multi_autobk / xanes / mback / lcf / pca / wavelet / edit_mu / build_feff_inp / run_feff / plot_sites / time_resolved / periodic_table / ion_chamber / powder / ke_convert / about drive the pop-up windows and the tabs without the mouse; graph makes the mouse gestures on a plot (zoom, box zoom, pan, click, band drag, legend click)."
+    instructions = "Remote control of a running XAFSView (XAFS data reduction + FEFF fitting GUI). Typical flow: load_data → set_params → run_autobk → run_fit → get_results; screenshot captures the main window or, with `window`, an open pop-up. open_window / close_window / set_theme / folders / data / open_data / log / plot_data / feffit_graph / set_path / feffit_file / feffit_batch / theory / athena / run_multi_autobk / xanes / mback / lcf / pca / merge / align / difference / self_absorption / wavelet / edit_mu / build_feff_inp / run_feff / plot_sites / time_resolved / periodic_table / ion_chamber / powder / ke_convert / about drive the pop-up windows and the tabs without the mouse; graph makes the mouse gestures on a plot (zoom, box zoom, pan, click, band drag, legend click)."
 )]
 impl ServerHandler for XafsMcp {}
 

@@ -299,6 +299,10 @@ FWHM 공유, 최대 개수는 peaks max). 피크 위치·FWHM·면적과 오차�
 | Powder weight | 목표 흡광도에 필요한 분말 시료 무게 |
 | XANES tools | 피크·골·반높이 커서, arctangent 단계 빼기 |
 | MBACK / NEXAFS normalization | 원자 산란 인자 표에 맞춘 정규화 |
+| Merge | 여러 스캔의 평균과 퍼짐 (Athena의 merge) |
+| Align / Calibrate | 표준에 맞춘 에너지 정렬, 흡수단 에너지 보정 |
+| Difference / Log-ratio | 차이 스펙트럼과 넓이, 로그비·위상차 cumulant |
+| Self-absorption | 형광 데이터의 자기흡수 보정 |
 | Wavelet transform | χ(k)의 \|W(k,R)\| 웨이블릿 맵 (2D 또는 3D) |
 | k ↔ E conversion | k와 에너지 환산 |
 | LCF | 표준 스펙트럼의 선형 결합 피팅 |
@@ -313,6 +317,62 @@ FWHM 공유, 최대 개수는 peaks max). 피크 위치·FWHM·면적과 오차�
 
 **Periodic table** 메뉴는 원소를 누르면 질량, 밀도, 흡수단, 형광선 에너지를 보여
 줍니다.
+
+### Athena의 그룹 도구
+
+아래 네 창은 Athena(Demeter)가 하는 계산을 그대로 따릅니다. 새로 만든 그룹은
+그룹 목록 끝에 붙고 현재 그룹이 됩니다. 새 그룹은 원래 그룹(병합에서는 표준)의
+설정으로 계산되고, 그런 설정이 없으면 Autobk 탭의 값을 씁니다.
+
+**Merge**는 체크한 스캔을 표준(첫 스캔, 바꿀 수 있음)의 에너지 격자에서
+평균합니다. μ(E), 정규화된 μ(E), χ(k) 가운데 하나를 고르고, 가중치는 같게 또는
+edge step 비례로 줍니다. 평균에는 스캔 사이의 표준편차가 함께 저장되어 그래프에
+±σ로 그려지고, Athena 프로젝트로 저장하면 그대로 남습니다. 표준보다 10점 넘게
+짧은 스캔은 빠지고 아래에 이름이 나옵니다. 정규화된 μ(E)의 병합은 Athena처럼
+μ(E) 그룹이 되어 다시 정규화됩니다.
+
+![Merge 창](images/xv-merge.png)
+
+**Align / Calibrate**의 Align은 각 그룹의 dμ/dE를 옮기고 늘려서 표준의
+dμ/dE에 맞춥니다(표준 E₀ 기준 −20 ~ +50 eV). **Fit shifts**가 이동량과 오차를
+표에 채우고, 표의 값은 고칠 수 있으며, **Apply shifts**가 그룹을 옮긴 뒤 그
+그룹의 설정으로 다시 계산합니다. Athena처럼 E₀는 설정이 정한 자리에 남습니다.
+Calibrate는 그룹의 흡수단 위 한 점(from, 기본은 E₀)을 표의 흡수단 에너지(to,
+가장 가까운 원소·흡수단으로 추정)로 옮기고, to를 새 E₀로 삼습니다.
+
+![Align 창](images/xv-align.png)
+
+**Difference / Log-ratio**의 Difference는 데이터 − m × 표준을 표준의 에너지에서
+구합니다. 형태는 μ(E), 정규화, flatten, 1차·2차 미분 가운데 고릅니다. 데이터
+E₀ 기준 min ~ max(기본 −20 ~ 30 eV, 빨간 선) 사이의 넓이가 아래에 나오고,
+**Make group**은 차이를 정규화된 스펙트럼 그룹으로 만듭니다.
+
+![Difference 창](images/xv-difference.png)
+
+Log-ratio는 두 그룹의 χ(k)를 표준의 FT 설정으로 변환·역변환한 χ(q)에서
+진폭의 로그비와 위상차를 q min ~ q max에서 맞춰, 한 껍질의 cumulant 차이
+Δc0, ΔR, Δσ², ΔC3, ΔC4와 오차를 보여 줍니다. 위상이 2π 뛰면 2π jumps로
+맞춥니다.
+
+![Log-ratio](images/xv-logratio.png)
+
+**Self-absorption**은 형광 데이터를 보정합니다. 시료의 화학식, 흡수 원소와
+흡수단(그룹의 E₀로 추정), 입사·출사 각도를 넣고 **Correct**를 누르면 측정값과
+보정값이 겹쳐 나옵니다. **Make group**은 보정 결과를 "SA 그룹이름"으로 만듭니다.
+
+| 방법 | 대상 | 넣는 값 |
+| --- | --- | --- |
+| Fluo | 정규화된 μ(E), 두꺼운 시료 | 화학식, 각도 |
+| Booth | χ(k), 두꺼운·얇은 시료 | 화학식, 각도, 밀도, 두께(µm) |
+| Tröger | χ(k), 두꺼운 시료 | 화학식, 각도 |
+| Atoms | χ(k)의 진폭과 σ² | 화학식 |
+
+Booth는 두께/sin(입사각)이 90 µm보다 작으면 얇은 시료 식을 씁니다. Atoms는
+자기흡수, 정규화(McMaster), I0 상자의 σ²를 더한 값으로 보정하고 각각을
+보여 줍니다. Fluo의 보정값이 30을 넘으면 화학식이나 각도가 맞지 않을 수
+있다는 경고가 나옵니다. 단면적은 xraydb의 Elam 표를 씁니다.
+
+![Self-absorption 창](images/xv-selfabs.png)
 
 ## 12. 설정
 

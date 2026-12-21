@@ -28,6 +28,25 @@ versioned independently.
   the JSON form are read; projects are written in the Perl form. What
   cannot be carried over is named in the log. The MCP tool `athena` does
   both.
+- **Athena's group tools** (Tools menu, MCP `merge`, `align`, `difference`,
+  `self_absorption`), each computing as Demeter does:
+  - **Merge** of μ(E), normalized μ(E) or χ(k) on the standard's grid,
+    weighted equally or by edge step, with the spread of the scans kept as
+    the group's stddev (saved in Athena projects, for χ(k) too). A scan more
+    than 10 points shorter than the standard is left out and named.
+  - **Align** by a fit of shifted, scaled dμ/dE to the standard's over −20
+    to +50 eV about its E0; the fitted shifts can be edited before they are
+    applied. **Calibrate** moves a point on the edge to a tabulated edge
+    energy, which becomes E0.
+  - **Difference** spectra in seven forms of μ(E), with the area under them
+    (Romberg on a natural spline, as Athena), made into a group on request;
+    **Log-ratio / phase-difference** fits of ΔR, Δσ², ΔC3 and ΔC4 of one
+    shell, on Ifeffit's model of the log of the amplitude ratio.
+  - **Self-absorption** corrections by Fluo, Booth (thick and thin), Tröger
+    and Atoms, on xraydb's Elam cross sections; Atoms sums its self, McMaster
+    and I0 σ² as Atoms does.
+  A group a tool makes or shifts is computed with the settings of the group
+  it came from.
 - Autobk's fixed edge step (step: auto or a value) and clamp count
   (nclamp) fields, also MCP `set_params` `edge_step`, `edge_step_auto` and
   `nclamp`.

@@ -5,22 +5,26 @@
 //! FEFF10) and `rsplot` for plotting. This binary is the GUI shell; the data
 //! model lives in the `xasdata` crate and the math in the other workspace crates.
 
+mod align_ui;
 mod analysis_ui;
 mod app;
 mod atoms_ui;
 mod calc_ui;
 mod chi_io;
 mod clean_ui;
+mod difference_ui;
 mod feffit_batch;
 mod feffit_ui;
 mod file_browser;
 mod fonts;
 mod group_remap;
+mod group_tools;
 mod import;
 mod insitu_ui;
 mod jobs;
 mod mback_ui;
 mod mcp;
+mod merge_ui;
 mod open_data;
 mod peakfit;
 mod plot;
@@ -28,6 +32,7 @@ mod plot_data;
 mod plot_files;
 mod reduce_ui;
 mod scene3d;
+mod selfabs_ui;
 mod status_log;
 mod timeres_ui;
 mod wavelet;

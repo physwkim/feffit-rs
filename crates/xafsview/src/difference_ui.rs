@@ -1,0 +1,551 @@
+//! The **Difference / Log-ratio** window: Athena's difference spectrum of
+//! data less a scaled standard in one form of μ(E), with the area under it
+//! ([`difference`], [`spline_area`]), and its log-ratio / phase-difference
+//! fit of the cumulant differences of one shell ([`log_ratio_groups`]).
+
+use eframe::egui;
+use eframe::egui_wgpu::RenderState;
+use feffit::xasdata::XasGroup;
+use feffit::xasdata::batch::ReduceParams;
+use feffit::xasdata::process::difference::{DiffForm, difference, spline_area};
+use feffit::xasdata::process::logratio::{LogRatio, log_ratio_groups};
+use rsplot::YAxis;
+
+use crate::group_remap::GroupRemap;
+use crate::group_tools::{GroupChange, group_combo, has_chi, has_mu, pick};
+use crate::plot::{BLUE, GREEN, ORANGE, RED};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Difference,
+    LogRatio,
+}
+
+/// What the log-ratio plot shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LrView {
+    Ratio,
+    Phase,
+}
+
+/// Athena's area bounds about the data's E0, eV.
+const AREA_RANGE: (f64, f64) = (-20.0, 30.0);
+/// Athena's log-ratio fit range, Å⁻¹.
+const Q_RANGE: (f64, f64) = (4.0, 12.0);
+
+/// The current difference, on the standard's energies.
+struct Diff {
+    energy: Vec<f64>,
+    diff: Vec<f64>,
+    area: Result<f64, String>,
+}
+
+pub struct DifferenceWindow {
+    pub open: bool,
+    plot: crate::plot::Plot,
+    mode: Mode,
+    standard: Option<usize>,
+    data: Option<usize>,
+    form: DiffForm,
+    multiplier: f64,
+    invert: bool,
+    xmin: f64,
+    xmax: f64,
+    diff: Option<Diff>,
+    qmin: f64,
+    qmax: f64,
+    twopi: i32,
+    view: LrView,
+    lr: Option<LogRatio>,
+    note: Option<String>,
+    error: Option<String>,
+    dirty: bool,
+}
+
+fn data_e0(g: &XasGroup) -> f64 {
+    g.e0.unwrap_or_else(|| g.energy.first().copied().unwrap_or(0.0))
+}
+
+impl DifferenceWindow {
+    /// Build the window with its own plot (`PlotId` 11).
+    pub fn new(render_state: &RenderState) -> Self {
+        let mut plot = crate::plot::Plot::new(render_state, 11);
+        plot.set_graph_title("Difference");
+        plot.set_empty_hint("Pick a standard and data.");
+        Self {
+            open: false,
+            plot,
+            mode: Mode::Difference,
+            standard: None,
+            data: None,
+            form: DiffForm::Norm,
+            multiplier: 1.0,
+            invert: false,
+            xmin: AREA_RANGE.0,
+            xmax: AREA_RANGE.1,
+            diff: None,
+            qmin: Q_RANGE.0,
+            qmax: Q_RANGE.1,
+            twopi: 0,
+            view: LrView::Ratio,
+            lr: None,
+            note: None,
+            error: None,
+            dirty: true,
+        }
+    }
+
+    pub fn remap_groups(&mut self, remap: GroupRemap) {
+        self.standard = self.standard.and_then(|i| remap.index(i));
+        self.data = self.data.and_then(|i| remap.index(i));
+        self.stale();
+    }
+
+    pub fn plot_mut(&mut self) -> &mut crate::plot::Plot {
+        &mut self.plot
+    }
+
+    /// A pick or a setting changed: what was computed no longer holds.
+    fn stale(&mut self) {
+        self.diff = None;
+        self.lr = None;
+        self.note = None;
+        self.dirty = true;
+    }
+
+    fn usable(&self) -> fn(&XasGroup) -> bool {
+        match self.mode {
+            Mode::Difference => has_mu,
+            Mode::LogRatio => has_chi,
+        }
+    }
+
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        groups: &[XasGroup],
+        fallback: &ReduceParams,
+    ) -> Vec<GroupChange> {
+        let mut out = Vec::new();
+        if !self.open {
+            return out;
+        }
+        let mut open = self.open;
+        crate::window::detached_panels(
+            ctx,
+            "difference",
+            "Difference / Log-ratio",
+            &mut open,
+            [880.0, 580.0],
+            |ui| {
+                egui::Panel::left("difference_controls")
+                    .resizable(true)
+                    .default_size(300.0)
+                    .show(ui, |ui| {
+                        crate::window::panel_scroll()
+                            .show(ui, |ui| out.extend(self.controls(ui, groups, fallback)));
+                    });
+                crate::window::fill_with_footer(
+                    ui,
+                    "difference",
+                    self,
+                    |s, ui| s.report(ui),
+                    |s, ui| {
+                        if s.dirty {
+                            s.rebuild_plot(groups);
+                            s.dirty = false;
+                        }
+                        crate::plot::show(&mut s.plot, ui);
+                    },
+                );
+            },
+        );
+        self.open = open;
+        out
+    }
+
+    fn controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        groups: &[XasGroup],
+        fallback: &ReduceParams,
+    ) -> Option<GroupChange> {
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            changed |= ui
+                .selectable_value(&mut self.mode, Mode::Difference, "Difference")
+                .clicked();
+            changed |= ui
+                .selectable_value(&mut self.mode, Mode::LogRatio, "Log-ratio")
+                .clicked();
+        });
+        ui.separator();
+        let usable = self.usable();
+        changed |= group_combo(ui, "Standard", groups, &mut self.standard, usable);
+        changed |= group_combo(ui, "Data", groups, &mut self.data, usable);
+        let mut out = None;
+        match self.mode {
+            Mode::Difference => {
+                ui.label("data − m × standard, on the standard's energies.");
+                egui::ComboBox::from_label("Form")
+                    .selected_text(self.form.label())
+                    .show_ui(ui, |ui| {
+                        for f in DiffForm::ALL {
+                            changed |= ui.selectable_value(&mut self.form, f, f.label()).clicked();
+                        }
+                    });
+                ui.horizontal(|ui| {
+                    let l = ui.label("multiplier m");
+                    changed |= ui
+                        .add(egui::DragValue::new(&mut self.multiplier).speed(0.01))
+                        .labelled_by(l.id)
+                        .changed();
+                });
+                changed |= ui.checkbox(&mut self.invert, "invert").changed();
+                ui.label("Area from E₀ of the data (eV):");
+                ui.horizontal(|ui| {
+                    changed |= ui
+                        .add(
+                            egui::DragValue::new(&mut self.xmin)
+                                .speed(0.5)
+                                .prefix("min "),
+                        )
+                        .changed();
+                    changed |= ui
+                        .add(
+                            egui::DragValue::new(&mut self.xmax)
+                                .speed(0.5)
+                                .prefix("max "),
+                        )
+                        .changed();
+                });
+                if changed {
+                    self.compute_difference(groups);
+                }
+                ui.separator();
+                if ui
+                    .add_enabled(self.diff.is_some(), egui::Button::new("Make group"))
+                    .on_hover_text("Add the difference as a normalized spectrum")
+                    .clicked()
+                {
+                    out = self.make_group(groups);
+                }
+            }
+            Mode::LogRatio => {
+                ui.label("Cumulant differences of one shell, from χ(q) back-transformed with the standard's settings.");
+                ui.horizontal(|ui| {
+                    changed |= ui
+                        .add(
+                            egui::DragValue::new(&mut self.qmin)
+                                .speed(0.05)
+                                .prefix("q min "),
+                        )
+                        .changed();
+                    changed |= ui
+                        .add(
+                            egui::DragValue::new(&mut self.qmax)
+                                .speed(0.05)
+                                .prefix("q max "),
+                        )
+                        .changed();
+                });
+                ui.horizontal(|ui| {
+                    let l = ui.label("2π jumps");
+                    changed |= ui
+                        .add(egui::DragValue::new(&mut self.twopi).range(-10..=10))
+                        .labelled_by(l.id)
+                        .changed();
+                });
+                if changed {
+                    self.stale();
+                    self.error = None;
+                }
+                let can = self.standard.is_some() && self.data.is_some();
+                if ui.add_enabled(can, egui::Button::new("Fit")).clicked() {
+                    self.fit_log_ratio(groups, fallback);
+                }
+                ui.horizontal(|ui| {
+                    ui.label("Show:");
+                    self.dirty |= ui
+                        .selectable_value(&mut self.view, LrView::Ratio, "ln ratio")
+                        .clicked();
+                    self.dirty |= ui
+                        .selectable_value(&mut self.view, LrView::Phase, "phase")
+                        .clicked();
+                });
+            }
+        }
+        if let Some(e) = &self.error {
+            ui.colored_label(RED, e);
+        }
+        if let Some(n) = &self.note {
+            ui.label(n);
+        }
+        out
+    }
+
+    fn pair<'g>(&self, groups: &'g [XasGroup]) -> Option<(&'g XasGroup, &'g XasGroup)> {
+        let s = self.standard.and_then(|i| groups.get(i))?;
+        let d = self.data.and_then(|i| groups.get(i))?;
+        Some((s, d))
+    }
+
+    fn compute_difference(&mut self, groups: &[XasGroup]) {
+        self.stale();
+        self.error = None;
+        let Some((s, d)) = self.pair(groups) else {
+            return;
+        };
+        match difference(s, d, self.form, self.multiplier, self.invert) {
+            Ok(diff) => {
+                let e0 = data_e0(d);
+                let (energy, diff): (Vec<f64>, Vec<f64>) = s
+                    .energy
+                    .iter()
+                    .zip(&diff)
+                    .filter(|(_, v)| v.is_finite())
+                    .map(|(e, v)| (*e, *v))
+                    .unzip();
+                let area = spline_area(&energy, &diff, e0 + self.xmin, e0 + self.xmax)
+                    .map_err(|e| e.to_string());
+                self.diff = Some(Diff { energy, diff, area });
+            }
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    /// The difference as a new group, normalized as it stands, with the
+    /// data's E0, as Athena makes one.
+    fn make_group(&mut self, groups: &[XasGroup]) -> Option<GroupChange> {
+        let (s, d) = self.pair(groups)?;
+        let diff = self.diff.as_ref()?;
+        let label = crate::plot::unique_label(format!("diff {} - {}", d.label, s.label), |l| {
+            groups.iter().any(|g| g.label == l)
+        });
+        let mut g = XasGroup::from_mu(label, diff.energy.clone(), diff.diff.clone());
+        g.e0 = d.e0;
+        g.edge_step = Some(1.0);
+        g.norm = Some(diff.diff.clone());
+        g.flat = Some(diff.diff.clone());
+        self.note = Some(format!("made {:?}", g.label));
+        Some(GroupChange::Add(g))
+    }
+
+    fn fit_log_ratio(&mut self, groups: &[XasGroup], fallback: &ReduceParams) {
+        self.stale();
+        self.error = None;
+        let Some((s, d)) = self.pair(groups) else {
+            return;
+        };
+        let p = s.settings(fallback);
+        match log_ratio_groups(s, d, &p.ft, &p.xftr, self.qmin, self.qmax, self.twopi) {
+            Ok(lr) => self.lr = Some(lr),
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    fn rebuild_plot(&mut self, groups: &[XasGroup]) {
+        self.plot.clear();
+        self.plot.set_x_markers(&[], RED);
+        match self.mode {
+            Mode::Difference => {
+                self.plot.set_graph_title("Difference");
+                self.plot.set_graph_x_label("Energy (eV)");
+                self.plot.set_graph_y_label(self.form.label(), YAxis::Left);
+                let Some((s, d)) = self.pair(groups) else {
+                    return;
+                };
+                for (g, color) in [(s, BLUE), (d, ORANGE)] {
+                    if let Ok(y) = self.form.of(g) {
+                        self.plot
+                            .add_curve_with_legend(&g.energy, &y, color, g.label.clone());
+                    }
+                }
+                if let Some(diff) = &self.diff {
+                    self.plot
+                        .add_emphasized_curve(&diff.energy, &diff.diff, GREEN, "difference");
+                    let e0 = data_e0(d);
+                    self.plot
+                        .set_x_markers(&[e0 + self.xmin, e0 + self.xmax], RED);
+                }
+            }
+            Mode::LogRatio => {
+                self.plot.set_graph_title("Log-ratio");
+                self.plot.set_graph_x_label("q (Å⁻¹)");
+                let Some(lr) = &self.lr else {
+                    return;
+                };
+                let (y, fit, name) = match self.view {
+                    LrView::Ratio => (&lr.ratio, &lr.even, "ln(|χd|/|χs|)"),
+                    LrView::Phase => (&lr.phase, &lr.odd, "φd − φs"),
+                };
+                self.plot.set_graph_y_label(name, YAxis::Left);
+                self.plot.add_curve_with_legend(&lr.q, y, BLUE, name);
+                let (fq, fy): (Vec<f64>, Vec<f64>) =
+                    lr.q.iter()
+                        .zip(fit)
+                        .filter(|(q, _)| (self.qmin..=self.qmax).contains(*q))
+                        .unzip();
+                self.plot.add_curve_with_legend(&fq, &fy, ORANGE, "fit");
+                self.plot.set_x_markers(&[self.qmin, self.qmax], RED);
+            }
+        }
+    }
+
+    fn report(&mut self, ui: &mut egui::Ui) {
+        match self.mode {
+            Mode::Difference => {
+                ui.strong("Area");
+                match self.diff.as_ref().map(|d| &d.area) {
+                    Some(Ok(a)) => {
+                        ui.monospace(format!("{a:.6}"));
+                    }
+                    Some(Err(e)) => {
+                        ui.colored_label(RED, e);
+                    }
+                    None => {
+                        ui.weak("The area under the difference between the red lines.");
+                    }
+                }
+            }
+            Mode::LogRatio => {
+                ui.strong("Cumulant differences");
+                let Some(lr) = &self.lr else {
+                    ui.weak("Fit reports Δ of the cumulants, data less standard.");
+                    return;
+                };
+                egui::Grid::new("lr_cumulants")
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for (i, name) in CUMULANTS.iter().enumerate() {
+                            ui.label(*name);
+                            ui.monospace(format!("{:.6}", lr.cumulants[i]));
+                            ui.monospace(
+                                lr.errors[i].map_or("—".to_owned(), |e| format!("± {e:.6}")),
+                            );
+                            ui.end_row();
+                        }
+                    });
+            }
+        }
+    }
+
+    /// MCP `difference`: in mode "difference", the picks and the settings,
+    /// then the area and (with `make_group`) the new group; in mode
+    /// "log_ratio", the picks and the q range, then the fit.
+    pub fn apply_mcp(
+        &mut self,
+        groups: &[XasGroup],
+        fallback: &ReduceParams,
+        a: &crate::mcp::DifferenceArgs,
+    ) -> Result<(String, Vec<GroupChange>), String> {
+        self.open = true;
+        self.mode = match a.mode.as_deref().unwrap_or("difference") {
+            "difference" => Mode::Difference,
+            "log_ratio" => Mode::LogRatio,
+            other => return Err(format!("unknown mode {other:?}; difference or log_ratio")),
+        };
+        let (usable, what) = match self.mode {
+            Mode::Difference => (has_mu as fn(&XasGroup) -> bool, "μ(E)"),
+            Mode::LogRatio => (has_chi as fn(&XasGroup) -> bool, "χ(k)"),
+        };
+        if let Some(l) = &a.standard {
+            self.standard = Some(pick(groups, l, usable, what)?);
+        }
+        if let Some(l) = &a.data {
+            self.data = Some(pick(groups, l, usable, what)?);
+        }
+        if self.pair(groups).is_none() {
+            return Err("pick a standard and data".to_owned());
+        }
+        match self.mode {
+            Mode::Difference => {
+                if let Some(f) = &a.form {
+                    self.form = FORMS
+                        .iter()
+                        .find(|(n, _)| n == f)
+                        .map(|(_, f)| *f)
+                        .ok_or_else(|| {
+                            let names: Vec<&str> = FORMS.iter().map(|(n, _)| *n).collect();
+                            format!("unknown form {f:?}; one of {names:?}")
+                        })?;
+                }
+                if let Some(m) = a.multiplier {
+                    self.multiplier = m;
+                }
+                if let Some(v) = a.invert {
+                    self.invert = v;
+                }
+                if let Some(v) = a.xmin {
+                    self.xmin = v;
+                }
+                if let Some(v) = a.xmax {
+                    self.xmax = v;
+                }
+                self.compute_difference(groups);
+                if let Some(e) = &self.error {
+                    return Err(e.clone());
+                }
+                let area = match self.diff.as_ref().map(|d| &d.area) {
+                    Some(Ok(a)) => format!("area {a:.6}"),
+                    Some(Err(e)) => format!("no area: {e}"),
+                    None => "no difference".to_owned(),
+                };
+                let out: Vec<GroupChange> = if a.make_group.unwrap_or(false) {
+                    self.make_group(groups).into_iter().collect()
+                } else {
+                    Vec::new()
+                };
+                let made = self
+                    .note
+                    .clone()
+                    .map(|n| format!("; {n}"))
+                    .unwrap_or_default();
+                Ok((
+                    format!("{} difference: {area}{made}", self.form.label()),
+                    out,
+                ))
+            }
+            Mode::LogRatio => {
+                if let Some(v) = a.qmin {
+                    self.qmin = v;
+                }
+                if let Some(v) = a.qmax {
+                    self.qmax = v;
+                }
+                if let Some(v) = a.twopi {
+                    self.twopi = v;
+                }
+                self.fit_log_ratio(groups, fallback);
+                if let Some(e) = &self.error {
+                    return Err(e.clone());
+                }
+                let Some(lr) = &self.lr else {
+                    return Err("no fit".to_owned());
+                };
+                let table: Vec<String> = CUMULANTS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| {
+                        let e = lr.errors[i].map_or(String::new(), |e| format!(" ± {e:.6}"));
+                        format!("{n} {:.6}{e}", lr.cumulants[i])
+                    })
+                    .collect();
+                Ok((table.join(", "), Vec::new()))
+            }
+        }
+    }
+}
+
+const CUMULANTS: [&str; 5] = ["Δc0 (ln A)", "ΔR (Å)", "Δσ² (Å²)", "ΔC3 (Å³)", "ΔC4 (Å⁴)"];
+
+/// The forms by their MCP names.
+const FORMS: [(&str, DiffForm); 7] = [
+    ("mu", DiffForm::Mu),
+    ("norm", DiffForm::Norm),
+    ("flat", DiffForm::Flat),
+    ("deriv", DiffForm::Deriv),
+    ("norm_deriv", DiffForm::NormDeriv),
+    ("second_deriv", DiffForm::SecondDeriv),
+    ("norm_second_deriv", DiffForm::NormSecondDeriv),
+];
