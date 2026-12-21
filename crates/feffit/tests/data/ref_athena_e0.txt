@@ -1,0 +1,11 @@
+# Demeter's e0_fraction and e0_zero_crossing (larch) on the Cu foil and a made white line
+cu.e0 8977.58
+cu.fraction.0.5 8983.09024432316
+cu.fraction.0.3 8977.62631791792
+cu.fraction.1 8990.72732666175
+cu.zero 8977.53365662649
+peak.e0 6557.4
+peak.fraction.0.5 6553.00229800647
+peak.fraction.0.3 6551.95148732304
+peak.fraction.1 6556.33418589843
+peak.zero 6557.42641221488

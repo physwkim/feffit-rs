@@ -14,14 +14,16 @@ of mu(E) onto Athena's three-region grid (Data/Process.pm rebin,
 process/larch/rebin.tmpl, with Athena's default grid and 3-point box), and
 the peak fit (PeakFit/Larch.pm, analysis/larch/peak_*.tmpl) with lmfit's
 lineshapes called by name, as the Rust port calls them, and the white-line
-position (Data/Mu.pm find_white_line, process/larch/find_wl.tmpl).
+position (Data/Mu.pm find_white_line, process/larch/find_wl.tmpl) and E0 set
+at a fraction of the edge step or the second derivative's zero crossing
+(Data/E0.pm).
 
 The inputs are the Cu foil mu(E) and curves made from formulas, which the Rust
 tests rebuild.
 
 Writes crates/feffit/tests/data/ref_merge.txt, ref_align.txt, ref_diff.txt,
-ref_logratio.txt, ref_selfabs.txt, ref_athena_rebin.txt, ref_peakfit.txt
-and ref_whiteline.txt.
+ref_logratio.txt, ref_selfabs.txt, ref_athena_rebin.txt, ref_peakfit.txt,
+ref_whiteline.txt and ref_athena_e0.txt.
 
 Run from the repo root with the project venv:
     .venv/bin/python crates/feffit/scripts/ref_athena_tools.py
@@ -668,3 +670,54 @@ with open(os.path.join(data, "ref_whiteline.txt"), "w") as f:
         row(f, name + ".flat", g.flat)
         row(f, name + ".e0", g.e0)
         row(f, name + ".wl", demeter_white_line(e, m, g.flat, g.e0))
+
+# ---------------------------------------------------------------- E0
+
+
+def demeter_e0_fraction(e, m, e0, fraction):
+    """Data/E0.pm e0_fraction: normalize with E0 fixed, take where
+    mu - pre_edge first reaches the fraction of the edge step, and repeat."""
+    if not fraction or fraction <= 0:
+        fraction = 0.5
+    fraction = min(fraction, 1.0)
+    prior, count, efrac = 0.0, 1, 0.0
+    while abs(e0 - prior) > 1e-3:
+        prior = e0
+        g = Group()
+        pre_edge(e, m, group=g, e0=e0)
+        fracstep = fraction * g.edge_step
+        y = m - g.pre_edge
+        i = int(np.argmax(y >= fracstep))
+        assert i > 0 and y[i] >= fracstep
+        efrac = e[i - 1] + (fracstep - y[i - 1]) / (y[i] - y[i - 1]) * (e[i] - e[i - 1])
+        e0 = efrac
+        count += 1
+        if count > 5:
+            return efrac
+    return efrac
+
+
+def demeter_e0_zero(e, m, e0):
+    """Data/E0.pm e0_zero_crossing on process/larch/deriv.tmpl's sec."""
+    der = deriv(m) / deriv(e)
+    sec = deriv(der) / deriv(e)
+    at = int(np.sum(e <= e0))
+    for i in range(1, len(e)):
+        if sec[at + i] / sec[at] < 0:
+            above, below = at + i, at + i - 1
+            break
+        if sec[at - i] / sec[at] < 0:
+            above, below = at - i + 1, at - i
+            break
+    return e[below] - sec[below] / (sec[above] - sec[below]) * (e[above] - e[below])
+
+
+with open(os.path.join(data, "ref_athena_e0.txt"), "w") as f:
+    f.write("# Demeter's e0_fraction and e0_zero_crossing (larch) on the Cu foil and a made white line\n")
+    for name, e, m in (("cu", energy, mu), ("peak", wl_e, wl_mu)):
+        g = Group()
+        pre_edge(e, m, group=g)
+        row(f, name + ".e0", g.e0)
+        for frac in (0.5, 0.3, 1.0):
+            row(f, "%s.fraction.%g" % (name, frac), demeter_e0_fraction(e, m, g.e0, frac))
+        row(f, name + ".zero", demeter_e0_zero(e, m, g.e0))

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use feffit::xasdata::XasGroup;
 use feffit::xasdata::process::align::{ALIGN_RANGE, AlignFit, Spectrum, align_spectra};
 use feffit::xasdata::process::difference::{DiffForm, difference, spline_area};
+use feffit::xasdata::process::e0::{E0Method, e0_by};
 use feffit::xasdata::process::logratio::{ChiQ, log_ratio};
 use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
 use feffit::xasdata::process::peakfit::{Lineshape, PeakSpace, Shape, peak_fit};
@@ -182,6 +183,37 @@ fn finds_white_lines_as_athena_does() {
         let get = |k: &str| &r[&format!("{case}.{k}")];
         let wl = white_line(get("energy"), get("mu"), get("flat"), get("e0")[0]).unwrap();
         assert!((wl - get("wl")[0]).abs() < 1e-9, "{case}: {wl}");
+    }
+}
+
+/// Each way of setting E0 from larch's, as Demeter starts from the E0 a
+/// group has.
+#[test]
+fn sets_e0_as_athena_does() {
+    let r = reference("ref_athena_e0.txt");
+    let w = reference("ref_whiteline.txt");
+    let params = feffit::xasdata::batch::ReduceParams {
+        pre: feffit::xasproc::PreEdgeParams::default(),
+        autobk: feffit::xasproc::AutobkParams::default(),
+        ft: feffit::xasdata::FtParams::default(),
+        xftr: feffit::xasdata::XftrParams::default(),
+    };
+    for case in ["cu", "peak"] {
+        let key = |k: &str| format!("{case}.{k}");
+        let mut g = XasGroup::from_mu(case, w[&key("energy")].clone(), w[&key("mu")].clone());
+        feffit::xasdata::normalize(&mut g, &params.pre).unwrap();
+        assert_eq!(g.e0, Some(r[&key("e0")][0]), "{case}");
+        let by = |m| e0_by(&g, m, &params).unwrap();
+        for f in ["0.5", "0.3", "1"] {
+            let e0 = by(E0Method::Fraction(f.parse().unwrap()));
+            let want = r[&key(&format!("fraction.{f}"))][0];
+            assert!((e0 - want).abs() < 1e-9, "{case} {f}: {e0} {want}");
+        }
+        let e0 = by(E0Method::ZeroCrossing);
+        assert!((e0 - r[&key("zero")][0]).abs() < 1e-9, "{case}: {e0}");
+        assert_eq!(by(E0Method::Default), r[&key("e0")][0]);
+        let wl = by(E0Method::WhiteLine);
+        assert!((wl - w[&key("wl")][0]).abs() < 1e-9, "{case}: {wl}");
     }
 }
 

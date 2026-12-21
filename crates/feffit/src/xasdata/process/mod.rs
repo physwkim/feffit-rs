@@ -2,11 +2,12 @@
 //! [`merge`], energy [`align`]ment and calibration, the [`difference`]
 //! spectrum, the [`logratio`] / phase-difference cumulant fit, the
 //! [`selfabs`]orption corrections, the [`rebin`]ning of μ(E), the
-//! [`peakfit`] of XANES, the [`whiteline`] position and the change of a
-//! group's data type ([`change_data_type`]).
+//! [`peakfit`] of XANES, the [`whiteline`] position, the ways of setting
+//! [`e0`] and the change of a group's data type ([`change_data_type`]).
 
 pub mod align;
 pub mod difference;
+pub mod e0;
 pub mod logratio;
 pub mod merge;
 pub mod peakfit;
