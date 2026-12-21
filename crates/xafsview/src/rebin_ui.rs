@@ -350,29 +350,29 @@ impl RebinWindow {
         self.target = Some(first);
         self.note = None;
         self.rebin_target(groups);
-        let s = match &self.preview {
-            Some(Preview { made: Ok(s), .. }) => s,
-            Some(Preview { made: Err(e), .. }) => return Err(e.clone()),
-            None => return Err("nothing rebinned".to_owned()),
+        let shown = match &self.preview {
+            Some(Preview { made: Ok(s), .. }) => Ok(format!(
+                "{}: from {} points to {} points",
+                groups[first].label,
+                s.from,
+                s.energy.len()
+            )),
+            Some(Preview { made: Err(e), .. }) => Err(e.clone()),
+            None => Err("nothing rebinned".to_owned()),
         };
-        let mut msg = format!(
-            "{}: from {} points to {} points",
-            groups[first].label,
-            s.from,
-            s.energy.len()
-        );
-        let out = if a.make_group.unwrap_or(false) {
-            let out = self.make(groups, which, fallback);
-            if let Some(n) = &self.note {
-                msg.push_str(&format!("; {n}"));
-            }
-            if out.is_empty() {
-                return Err(msg);
-            }
-            out
-        } else {
-            Vec::new()
+        if !a.make_group.unwrap_or(false) {
+            return shown.map(|msg| (msg, Vec::new()));
+        }
+        // As "Rebin N checked": each group that can be is made, the rest named.
+        let out = self.make(groups, which, fallback);
+        let note = self.note.clone().unwrap_or_default();
+        let msg = match shown {
+            Ok(msg) => format!("{msg}; {note}"),
+            Err(_) => note,
         };
+        if out.is_empty() {
+            return Err(msg);
+        }
         Ok((msg, out))
     }
 }

@@ -1996,6 +1996,36 @@ fn rebin_makes_groups_on_athenas_grid() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Over MCP as by "Rebin N checked", each group that can be rebinned is
+/// made and the rest are named, the first among them too.
+#[test]
+fn a_rebin_of_several_groups_makes_those_it_can() {
+    use crate::mcp::RebinArgs;
+    let dir = folder("rebin_some", &[("cu.dat", CU_XMU), ("short5.dat", SHORT)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("short5.dat")]);
+    let fallback = h.state().reduction.reduce_params();
+    let app = h.state_mut();
+    let r = app.rebin.apply_mcp(
+        &app.session.groups,
+        &fallback,
+        &RebinArgs {
+            group: None,
+            groups: Some(vec!["short5".into(), "cu".into()]),
+            emin: None,
+            emax: None,
+            pre: None,
+            xanes: None,
+            exafs: None,
+            make_group: Some(true),
+        },
+    );
+    let msg = app.apply_group_tool(r).unwrap();
+    assert!(msg.contains("not rebinned: short5: "), "{msg}");
+    assert_eq!(labels(&h)[2..], ["cu rebinned".to_owned()]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A lineshape switched to Pearson7 starts its exponent where a new one
 /// does, not at the last shape's 4th parameter.
 #[test]
