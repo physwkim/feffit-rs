@@ -738,12 +738,15 @@ pub struct AlignArgs {
     /// align: compare the derivatives smoothed (default true, as Athena's
     /// "smoothed deriv(E)").
     pub smooth: Option<bool>,
-    /// calibrate: the group, by label. Picking one sets `from` to its E0 and
-    /// `to` to the tabulated edge nearest it.
+    /// calibrate: the group, by label. Picking one, the one picked too, sets
+    /// `from` to the edge of what `compare` names (the group's E0, or its
+    /// foil's edge) and `to` to the tabulated edge nearest it.
     pub group: Option<String>,
-    /// calibrate: the energy (eV) on the group's edge that moves.
+    /// calibrate: the energy (eV) on that edge that moves.
     pub from: Option<f64>,
-    /// calibrate: where it goes (eV); it becomes the group's E0.
+    /// calibrate: where it goes (eV). Calibrated on μ(E) it becomes the
+    /// group's E0; on the foil the group moves with it and keeps its E0
+    /// setting.
     pub to: Option<f64>,
 }
 
@@ -1649,7 +1652,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Drive the Align / Calibrate window (opens it). mode \"align\": fit each data group's shift onto the standard by the derivatives of their μ(E) or of their reference foils (compare \"reference\"), as Athena does, and shift the groups (apply = false only reports). mode \"calibrate\": move the energy `from` on a group's edge to `to` (default: its E0 to the nearest tabulated edge), which becomes its E0."
+        description = "Drive the Align / Calibrate window (opens it). mode \"align\": fit each data group's shift onto the standard by the derivatives of their μ(E) or of their reference foils (compare \"reference\"), as Athena does, and shift the groups (apply = false only reports). mode \"calibrate\": move the energy `from` on a group's edge, or on its foil's (compare \"reference\"), to `to` (picking the group sets them to that edge and the tabulated edge nearest it); on μ(E) `to` becomes the group's E0, by the foil the group keeps its E0 setting."
     )]
     async fn align(
         &self,
