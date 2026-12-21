@@ -1542,7 +1542,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Open a pop-up window by name (the Tools menu / top-bar / Log / Data windows), or raise it when it is already open. Names: open_data, data, log, plot_data, edit_mu, periodic_table, ion_chamber, powder, xanes, mback, wavelet, ke_convert, lcf, pca, merge, align, difference, self_absorption, time_resolved, insitu_map, plot_sites, feffit_batch, about."
+        description = "Open a pop-up window by name (the Tools menu / top-bar / Log / Data windows), or raise it when it is already open. The names are listed under `name`."
     )]
     async fn open_window(
         &self,
@@ -2056,7 +2056,7 @@ impl XafsMcp {
 
 #[tool_handler(
     name = "xafsview",
-    instructions = "Remote control of a running XAFSView (XAFS data reduction + FEFF fitting GUI). Typical flow: load_data → set_params → run_autobk → run_fit → get_results; screenshot captures the main window or, with `window`, an open pop-up. open_window / close_window / set_theme / folders / data / open_data / log / plot_data / feffit_graph / set_path / feffit_file / feffit_batch / theory / athena / run_multi_autobk / xanes / mback / lcf / pca / merge / align / difference / self_absorption / wavelet / edit_mu / build_feff_inp / run_feff / plot_sites / time_resolved / periodic_table / ion_chamber / powder / ke_convert / about drive the pop-up windows and the tabs without the mouse; graph makes the mouse gestures on a plot (zoom, box zoom, pan, click, band drag, legend click). A window's setting left out of a call keeps the window's, and a default named on one is what a new window has; an argument that says what leaving it out does does that. A call refused for one of its arguments changes nothing."
+    instructions = "Remote control of a running XAFSView (XAFS data reduction + FEFF fitting GUI). Typical flow: load_data → set_params → run_autobk → run_fit → get_results; screenshot captures the main window or, with `window`, an open pop-up. The other tools drive the pop-up windows and the tabs without the mouse (a window's tool goes by the window's open_window name); graph makes the mouse gestures on a plot (zoom, box zoom, pan, click, band drag, legend click). A window's setting left out of a call keeps the window's, and a default named on one is what a new window has; an argument that says what leaving it out does does that. A call refused for one of its arguments changes nothing."
 )]
 impl ServerHandler for XafsMcp {}
 
@@ -2262,5 +2262,17 @@ mod tests {
         // To a client it is a string.
         let schema = serde_json::to_value(schemars::schema_for!(McpPath)).unwrap();
         assert_eq!(schema["type"], "string");
+    }
+
+    /// `name` lists every window open_window opens.
+    #[test]
+    fn the_window_name_lists_every_window() {
+        let schema = serde_json::to_value(schemars::schema_for!(super::WindowArgs)).unwrap();
+        let doc = schema["properties"]["name"]["description"]
+            .as_str()
+            .unwrap();
+        for name in super::WINDOW_NAMES {
+            assert!(doc.contains(&format!("\"{name}\"")), "{name}");
+        }
     }
 }

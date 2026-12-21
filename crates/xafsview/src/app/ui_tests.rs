@@ -988,6 +988,15 @@ fn a_foil_calibrated_is_not_moved_again() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Every window MCP names opens.
+#[test]
+fn every_window_mcp_names_has_a_window() {
+    let mut h = harness();
+    for name in crate::mcp::WINDOW_NAMES {
+        assert!(h.state_mut().mcp_window_slot(name).is_ok(), "{name}");
+    }
+}
+
 /// A group picked to calibrate before it has an edge takes `to` from its own
 /// edge once it has one, not from the group picked before it.
 #[test]
