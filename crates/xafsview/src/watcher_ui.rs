@@ -239,7 +239,8 @@ impl WatcherWindow {
         let setup = import
             .batch_setup()
             .map_err(|e| format!("the columns chosen in Open data cannot be read: {e}"))?;
-        if self.pattern.trim().is_empty() {
+        let pattern = self.pattern.trim().to_owned();
+        if pattern.is_empty() {
             return Err("You did not provide a filename pattern to watch".to_owned());
         }
         if self.interval == 0 {
@@ -249,7 +250,7 @@ impl WatcherWindow {
         if !dir.is_dir() {
             return Err("Your directory does not exist".to_owned());
         }
-        let seen = listing(&dir, self.kind, &self.pattern).map_err(|e| e.to_string())?;
+        let seen = listing(&dir, self.kind, &pattern).map_err(|e| e.to_string())?;
         if self.standard.is_none() {
             self.standard = groups.iter().position(has_mu);
         }
@@ -257,7 +258,7 @@ impl WatcherWindow {
         let run = Running {
             dir,
             kind: self.kind,
-            pattern: self.pattern.trim().to_owned(),
+            pattern,
             interval,
             last: Instant::now(),
             watch: Watch::new(seen),
@@ -652,6 +653,22 @@ mod tests {
         assert_eq!(paths, [scan]);
         assert_eq!(setup.spec, spec);
         assert!(w.take_queue(&[]).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A pattern typed with a space around it watches as typed without it:
+    /// the files there at the start are not taken as new scans.
+    #[test]
+    fn a_padded_pattern_sees_the_files_already_there() {
+        let dir = std::env::temp_dir().join(format!("xv_watch_pad_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("scan.001"), "1 2\n").unwrap();
+        let mut w = WatcherWindow::new();
+        w.dir = dir.display().to_string();
+        w.pattern = "scan ".to_owned();
+        w.start(&[], Some(&two_columns())).unwrap();
+        let (noticed, complete) = w.check(Instant::now()).unwrap();
+        assert!(noticed.is_empty() && complete.is_empty(), "{noticed:?}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
