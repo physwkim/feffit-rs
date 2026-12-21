@@ -20,17 +20,27 @@ use rsplot::{CurveSpec, DataMargins, ErrorBars, ItemHandle, Plot1D, PlotId, Roi,
 /// blank space for the spiky XANES/EXAFS curves seen here).
 const DATA_MARGIN: f64 = 0.02;
 
+/// The x and y margins while a plot holds joined markers with error bars
+/// ([`Plot::add_points_with_errors`]), whose symbols and caps at the extremes
+/// [`DATA_MARGIN`] would cut at the frame; clearing the plot restores it.
+const POINT_MARGINS: (f64, f64) = (0.05, 0.08);
+
+fn margins((x, y): (f64, f64)) -> DataMargins {
+    DataMargins {
+        x_min: x,
+        x_max: x,
+        y_min: y,
+        y_max: y,
+    }
+}
+
 /// Build a [`Plot1D`] with the house data margins applied. All GUI plots are
 /// constructed through this so none can forget the margin — rsplot defaults
 /// `DataMargins` to zero (data flush against the frame).
 pub fn new_plot1d(render_state: &RenderState, id: PlotId) -> Plot1D {
     let mut plot = Plot1D::new(render_state, id);
-    plot.plot_mut().set_data_margins(DataMargins {
-        x_min: DATA_MARGIN,
-        x_max: DATA_MARGIN,
-        y_min: DATA_MARGIN,
-        y_max: DATA_MARGIN,
-    });
+    plot.plot_mut()
+        .set_data_margins(margins((DATA_MARGIN, DATA_MARGIN)));
     // Disable wheel/scroll zoom on every GUI plot: it fought the macOS trackpad
     // momentum guard repeatedly, so zoom is done through box-drag, the toolbar
     // Home/Zoom buttons, and the context menu instead. (rsplot `scroll_zoom`.)
@@ -424,6 +434,9 @@ impl Plot {
         let handle = self.inner.add_curve_spec(spec);
         self.inner.set_item_legend(handle, &label);
         self.handles.push(handle);
+        self.inner
+            .plot_mut()
+            .set_data_margins(margins(POINT_MARGINS));
     }
 
     /// The shared body of the two add methods: record a declared curve inside a
@@ -625,6 +638,9 @@ impl Plot {
         // `Plot1D::clear` removed the marker items; drop the stale handles.
         // (`clear_curves` below spares markers, so it keeps the tracking.)
         self.marker_handles.clear();
+        self.inner
+            .plot_mut()
+            .set_data_margins(margins((DATA_MARGIN, DATA_MARGIN)));
     }
 
     /// Clear curve items and the recorded legend together. Shadows
@@ -636,6 +652,9 @@ impl Plot {
         self.handles.clear();
         self.declared = None;
         self.last_pick = None;
+        self.inner
+            .plot_mut()
+            .set_data_margins(margins((DATA_MARGIN, DATA_MARGIN)));
     }
 }
 

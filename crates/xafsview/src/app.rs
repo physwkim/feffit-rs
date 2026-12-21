@@ -897,7 +897,8 @@ impl XafsViewApp {
                 let _ = reply.send(self.mback.apply_mcp(&self.session.groups, &args));
             }
             mcp::McpRequest::Lcf { args, reply } => {
-                let _ = reply.send(self.lcf.apply_mcp(&self.session.groups, &args));
+                let checked = self.session.checked();
+                let _ = reply.send(self.lcf.apply_mcp(&self.session.groups, &checked, &args));
             }
             mcp::McpRequest::Merge { args, reply } => {
                 let fallback = self.reduction.reduce_params();
@@ -6179,7 +6180,8 @@ impl eframe::App for XafsViewApp {
 
         // The LCF and PCA windows each overlay several groups onto one common
         // energy grid and call the headless engines; both own their own plot.
-        self.lcf.show(ui.ctx(), &self.session.groups);
+        let checked = self.session.checked();
+        self.lcf.show(ui.ctx(), &self.session.groups, &checked);
         self.pca.show(ui.ctx(), &self.session.groups);
 
         // The XANES-tools window reads one chosen spectrum and owns its own plot.
@@ -6198,7 +6200,6 @@ impl eframe::App for XafsViewApp {
                 .show(ui.ctx(), &self.session.groups, &fallback),
         );
         changes.extend(self.selfabs.show(ui.ctx(), &self.session.groups, &fallback));
-        let checked = self.session.checked();
         changes.extend(
             self.rebin
                 .show(ui.ctx(), &self.session.groups, &checked, &fallback),

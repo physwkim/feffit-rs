@@ -124,14 +124,6 @@ impl GroupValuesWindow {
         let mut plot = crate::plot::Plot::new(render_state, 15);
         plot.set_graph_title("Group values");
         plot.set_empty_hint("Check groups in the list, or show all groups.");
-        // Room for the markers and error bars at the extremes, which the house
-        // margin, made for lines, would cut at the frame.
-        plot.plot_mut().set_data_margins(rsplot::DataMargins {
-            x_min: 0.05,
-            x_max: 0.05,
-            y_min: 0.08,
-            y_max: 0.08,
-        });
         Self {
             open: false,
             plot,

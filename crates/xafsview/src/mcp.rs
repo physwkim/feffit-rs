@@ -685,8 +685,16 @@ pub struct LcfArgs {
     pub emin: Option<f64>,
     /// Fit range high bound (eV).
     pub emax: Option<f64>,
+    /// "Weights between 0 and 1" (Athena's default, on); the last weight,
+    /// 1 minus the others, is clipped to 0..1 as larch clips it.
+    pub bounded: Option<bool>,
     /// Press "Run LCF" (default true).
     pub run: Option<bool>,
+    /// `true` fits each group checked in the list in turn with the standards
+    /// instead (Athena's LCF sequence) and returns the series table.
+    pub series: Option<bool>,
+    /// With `series`, write the series table to this file.
+    pub save: Option<String>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -1594,7 +1602,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Drive the LCF window (opens it): pick the target, the standards, the array and the E range, and run the linear-combination fit. Returns the weights, their sum, the R-factor and reduced χ²."
+        description = "Drive the LCF window (opens it): pick the target, the standards, the array, the E range and whether weights stay between 0 and 1, and run the linear-combination fit, or with series fit each checked group in turn with the same standards (Athena's LCF sequence). Returns the weights with their uncertainties, their sum, the R-factor and reduced χ², or the series as tab-separated columns."
     )]
     async fn lcf(&self, Parameters(a): Parameters<LcfArgs>) -> Result<CallToolResult, ErrorData> {
         self.roundtrip(|reply| McpRequest::Lcf {

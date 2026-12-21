@@ -462,6 +462,143 @@ fn the_align_fit_takes_its_range_and_smoothing() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Cu μ(E) mixed with itself moved up 3 eV, `x` of the first, on Cu's points.
+fn cu_mixture(x: f64) -> String {
+    let (e, mu): (Vec<f64>, Vec<f64>) = CU_XMU
+        .lines()
+        .filter_map(|l| {
+            let mut w = l.split_whitespace().map(str::parse::<f64>);
+            Some((w.next()?.ok()?, w.next()?.ok()?))
+        })
+        .unzip();
+    let moved =
+        feffit::xasdata::interp_linear(&e.iter().map(|v| v - 3.0).collect::<Vec<_>>(), &e, &mu);
+    let rows: Vec<String> = (0..e.len())
+        .map(|i| format!("{} {}", e[i], x * mu[i] + (1.0 - x) * moved[i]))
+        .collect();
+    format!("# energy mu\n{}\n", rows.join("\n"))
+}
+
+/// The LCF series fits each checked group alone with the standards, as the
+/// library does for that group, its weights kept between 0 and 1 unless
+/// told otherwise, and saves the table; a single fit reports each weight's
+/// uncertainty.
+#[test]
+fn the_lcf_series_fits_each_checked_group_with_the_standards() {
+    use crate::mcp::LcfArgs;
+    use feffit::xasdata::{groups2matrix, lincombo_fit};
+    use feffit::xasproc::LincomboParams;
+    let files = [
+        ("a.dat", CU_XMU.to_owned()),
+        ("b.dat", shifted(3.0)),
+        ("m20.dat", cu_mixture(0.2)),
+        ("m70.dat", cu_mixture(0.7)),
+        ("over.dat", cu_mixture(1.4)),
+    ];
+    let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+    let dir = folder("lcf_series", &files);
+    let mut h = harness();
+    let paths: Vec<_> = files.iter().map(|(n, _)| dir.join(n)).collect();
+    load(&mut h, &paths);
+    h.state_mut().session.selected = [2, 3, 4].into_iter().collect();
+    let args = |series, bounded, save: Option<String>| LcfArgs {
+        target: None,
+        standards: Some(vec!["a".into(), "b".into()]),
+        array: Some("norm".into()),
+        emin: Some(8960.0),
+        emax: Some(9060.0),
+        bounded,
+        run: None,
+        series: Some(series),
+        save,
+    };
+    let lcf = |h: &mut Harness<'static, XafsViewApp>, a: LcfArgs| {
+        let app = h.state_mut();
+        let checked = app.session.checked();
+        app.lcf.apply_mcp(&app.session.groups, &checked, &a)
+    };
+    let library = |h: &Harness<'static, XafsViewApp>, target: usize, bounded| {
+        let g = &h.state().session.groups;
+        let xy = |i: usize| (g[i].energy.clone(), g[i].norm.clone().unwrap());
+        let (t, a, b) = (xy(target), xy(0), xy(1));
+        let curves = [
+            (&t.0[..], &t.1[..]),
+            (&a.0[..], &a.1[..]),
+            (&b.0[..], &b.1[..]),
+        ];
+        let (_, rows) = groups2matrix(&curves, 8960.0, 9060.0).unwrap();
+        let p = LincomboParams {
+            sum_to_one: true,
+            bounded,
+        };
+        lincombo_fit(&rows[0], &rows[1..], &p).unwrap()
+    };
+    let weights = |text: &str, label: &str| -> Vec<f64> {
+        let line = text
+            .lines()
+            .find(|l| l.split('\t').nth(1) == Some(label))
+            .unwrap_or_else(|| panic!("{label} in {text}"));
+        let cols: Vec<&str> = line.split('\t').collect();
+        cols[2..6].iter().map(|v| v.parse().unwrap()).collect()
+    };
+
+    let out = dir.join("series.txt");
+    let text = lcf(&mut h, args(true, None, Some(out.display().to_string()))).unwrap();
+    for (i, label, x) in [(2, "m20", 0.2), (3, "m70", 0.7)] {
+        let got = weights(&text, label);
+        let lib = library(&h, i, true);
+        let err = lib.stderr.unwrap();
+        let want = [lib.weights[0], err[0], lib.weights[1], err[1]];
+        for (g, w) in got.iter().zip(want) {
+            assert!((g - w).abs() < 1e-6, "{label}: {got:?} vs {want:?}");
+        }
+        assert!((got[0] - x).abs() < 0.05, "{label}: {got:?}");
+    }
+    let over = weights(&text, "over");
+    assert!(
+        over.iter().step_by(2).all(|w| (0.0..=1.0).contains(w)),
+        "{over:?}"
+    );
+    let (saved, note) = text.rsplit_once('\n').unwrap();
+    assert_eq!(note, format!("Saved 3 fit(s) to {}", out.display()));
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), format!("{saved}\n"));
+
+    let open = lcf(&mut h, args(true, Some(false), None)).unwrap();
+    let over = weights(&open, "over");
+    assert!(over[0] > 1.2 && over[2] < -0.2, "{over:?}");
+    assert!((over[0] - library(&h, 4, false).weights[0]).abs() < 1e-6);
+
+    let mut single = args(false, Some(true), None);
+    single.target = Some("m70".into());
+    let report = lcf(&mut h, single).unwrap();
+    let lib = library(&h, 3, true);
+    let err = lib.stderr.unwrap();
+    let want = format!("  a {:.4} ± {:.4}", lib.weights[0], err[0]);
+    assert!(report.contains(&want), "{want} in {report}");
+
+    h.state_mut().session.selected.clear();
+    let none = lcf(&mut h, args(true, None, None)).unwrap_err();
+    assert_eq!(none, "Check groups to fit and pick ≥2 standards.");
+    h.state_mut().session.selected = [2, 3].into_iter().collect();
+    let mut flat = args(true, None, None);
+    (flat.emin, flat.emax) = (Some(9000.0), Some(9000.0));
+    assert_eq!(
+        lcf(&mut h, flat).unwrap_err(),
+        "Set the E range, emin below emax."
+    );
+    // Restores the E range; the fit itself is refused for want of a target.
+    let _ = lcf(&mut h, args(false, None, None));
+    h.run();
+    click(&mut h, "Fit 2 checked group(s) in turn");
+    let cell = |h: &Harness<'static, XafsViewApp>, i: usize| {
+        let lib = library(h, i, true);
+        format!("{:.4} ± {:.4}", lib.weights[0], lib.stderr.unwrap()[0])
+    };
+    h.get_by_label(&cell(&h, 2));
+    assert!(h.query_by_label(&cell(&h, 4)).is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The Group values window lists each group's E0, edge step, energy shift with
 /// the uncertainty of the alignment that set it (none once the shift is
 /// edited by hand) and white line, with their average and spread.

@@ -8,12 +8,16 @@
 //! [`feffit::xasdata::pca_fit`]). Each window owns its own plot. Spectra are taken
 //! as normalized or flattened μ(E); a group must have been normalized first.
 
+use std::fmt::Write as _;
+use std::path::Path;
+
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
 use egui::Color32;
 use feffit::xasdata::{
     PcaModel, XasGroup, groups2matrix, interp_cubic, lincombo_fit, pca_fit, pca_train,
 };
+use feffit::xasproc::LincomboParams;
 use feffit::xasproc::energy_rows;
 use rsplot::YAxis;
 
@@ -94,9 +98,32 @@ struct LcfResult {
     target: Vec<f64>,
     yfit: Vec<f64>,
     weights: Vec<(String, f64)>,
+    /// Each weight's uncertainty, where the fit gives one.
+    stderr: Option<Vec<f64>>,
     total: f64,
     rfactor: f64,
     redchi: f64,
+}
+
+/// Each checked group fit in turn with the same standards (Athena's LCF
+/// sequence), in list order.
+struct LcfSeries {
+    standards: Vec<String>,
+    rows: Vec<(String, Result<LcfResult, String>)>,
+}
+
+/// What the graph and the table under it show.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LcfView {
+    Fit,
+    Series,
+}
+
+fn weight_text(w: f64, err: Option<f64>) -> String {
+    match err {
+        Some(e) => format!("{w:.4} ± {e:.4}"),
+        None => format!("{w:.4}"),
+    }
 }
 
 /// The linear-combination-fitting window.
@@ -111,7 +138,12 @@ pub struct LcfWindow {
     /// The target index the fit range was last seeded for; a different pick
     /// reseeds it from the new target's span.
     seeded_for: Option<usize>,
+    /// Every weight kept between 0 and 1, Athena's default.
+    bounded: bool,
     result: Option<LcfResult>,
+    series: Option<LcfSeries>,
+    view: LcfView,
+    note: Option<String>,
     error: Option<String>,
     dirty: bool,
 }
@@ -145,14 +177,18 @@ impl LcfWindow {
             emin: 0.0,
             emax: 0.0,
             seeded_for: None,
+            bounded: true,
             result: None,
+            series: None,
+            view: LcfView::Fit,
+            note: None,
             error: None,
             dirty: true,
         }
     }
 
-    /// Render the window over `groups`.
-    pub fn show(&mut self, ctx: &egui::Context, groups: &[XasGroup]) {
+    /// Render the window over `groups`; the series fits the `checked` ones.
+    pub fn show(&mut self, ctx: &egui::Context, groups: &[XasGroup], checked: &[usize]) {
         if self.components.len() != groups.len() {
             self.components.resize(groups.len(), false);
         }
@@ -171,7 +207,8 @@ impl LcfWindow {
                     .resizable(true)
                     .default_size(280.0)
                     .show(ui, |ui| {
-                        crate::window::panel_scroll().show(ui, |ui| self.controls(ui, groups));
+                        crate::window::panel_scroll()
+                            .show(ui, |ui| self.controls(ui, groups, checked));
                     });
                 crate::window::fill_with_footer(
                     ui,
@@ -191,7 +228,7 @@ impl LcfWindow {
         self.open = open;
     }
 
-    fn controls(&mut self, ui: &mut egui::Ui, groups: &[XasGroup]) {
+    fn controls(&mut self, ui: &mut egui::Ui, groups: &[XasGroup], checked: &[usize]) {
         ui.heading("LCF");
         ui.label("Fit one spectrum as a weighted sum of standards.");
 
@@ -229,6 +266,14 @@ impl LcfWindow {
             self.dirty = true;
         }
 
+        ui.checkbox(&mut self.bounded, "Weights between 0 and 1")
+            .on_hover_text(
+                "Athena's default. The last weight, 1 minus the others, is clipped to \
+                 0..1 as larch clips it, so the weights may sum to more than 1. A weight \
+                 on 0 or 1 sits on its bound: its ± there says only how near the bound \
+                 the fit stopped.",
+            );
+
         ui.separator();
         let ncomp = self.selected_components(groups).len();
         let can_run = self.target.is_some() && ncomp >= 2;
@@ -240,6 +285,54 @@ impl LcfWindow {
         }
         if !can_run {
             ui.weak("Pick a target and ≥2 standards.");
+        }
+        let nstd = self.standards(groups, None).len();
+        let can_series = !checked.is_empty() && nstd >= 2 && self.emin < self.emax;
+        if ui
+            .add_enabled(
+                can_series,
+                egui::Button::new(format!("Fit {} checked group(s) in turn", checked.len())),
+            )
+            .on_hover_text(
+                "Athena's LCF sequence: each group checked in the list, fit alone with \
+                 these standards over this range; the graph plots each weight against \
+                 the groups' order.",
+            )
+            .clicked()
+        {
+            self.run_series(groups, checked);
+        }
+        if !can_series {
+            ui.weak("For a series, check groups in the list, pick ≥2 standards and set the E range (picking a target sets it).");
+        }
+        if self.series.is_some() {
+            ui.horizontal(|ui| {
+                ui.label("Show:");
+                let mut changed = ui
+                    .selectable_value(&mut self.view, LcfView::Fit, "fit")
+                    .clicked();
+                changed |= ui
+                    .selectable_value(&mut self.view, LcfView::Series, "series")
+                    .clicked();
+                self.dirty |= changed;
+            });
+            if ui
+                .button("Save series…")
+                .on_hover_text("Write the series table as tab-separated columns")
+                .clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .add_filter("text", &["txt", "dat"])
+                    .set_file_name("lcf_series.txt")
+                    .save_file()
+            {
+                match self.save_series(&path) {
+                    Ok(msg) => self.note = Some(msg),
+                    Err(e) => self.error = Some(e),
+                }
+            }
+        }
+        if let Some(n) = &self.note {
+            ui.label(n);
         }
         if let Some(e) = &self.error {
             ui.colored_label(RED, e);
@@ -270,10 +363,12 @@ impl LcfWindow {
     }
 
     /// MCP `lcf`: the controls in their on-screen order (target → reseed →
-    /// array → E range → standards → Run LCF), then the Weights table.
+    /// array → E range → standards → bounds → Run LCF or the series), then
+    /// the Weights table or the series table.
     pub fn apply_mcp(
         &mut self,
         groups: &[XasGroup],
+        checked: &[usize],
         a: &crate::mcp::LcfArgs,
     ) -> Result<String, String> {
         self.open = true;
@@ -303,6 +398,23 @@ impl LcfWindow {
             }
             self.dirty = true;
         }
+        if let Some(b) = a.bounded {
+            self.bounded = b;
+        }
+        if a.series == Some(true) {
+            if checked.is_empty() || self.standards(groups, None).len() < 2 {
+                return Err("Check groups to fit and pick ≥2 standards.".to_owned());
+            }
+            if self.emin >= self.emax {
+                return Err("Set the E range, emin below emax.".to_owned());
+            }
+            self.run_series(groups, checked);
+            let mut text = self.series_text();
+            if let Some(path) = &a.save {
+                text.push_str(&self.save_series(Path::new(path))?);
+            }
+            return Ok(text);
+        }
         if a.run.unwrap_or(true) {
             if self.target.is_none() || self.selected_components(groups).len() < 2 {
                 return Err("Pick a target and ≥2 standards.".to_owned());
@@ -323,8 +435,9 @@ impl LcfWindow {
             self.selected_components(groups).len()
         )];
         if let Some(r) = &self.result {
-            for (name, w) in &r.weights {
-                out.push(format!("  {name} {w:.4}"));
+            for (k, (name, w)) in r.weights.iter().enumerate() {
+                let err = r.stderr.as_ref().map(|e| e[k]);
+                out.push(format!("  {name} {}", weight_text(*w, err)));
             }
             out.push(format!(
                 "sum {:.4}, R-factor {:.6}, reduced χ² {:.6}",
@@ -338,68 +451,151 @@ impl LcfWindow {
 
     /// Component group indices that are checked and not the target.
     fn selected_components(&self, groups: &[XasGroup]) -> Vec<usize> {
+        self.standards(groups, self.target)
+    }
+
+    /// The checked standards, but `except`.
+    fn standards(&self, groups: &[XasGroup], except: Option<usize>) -> Vec<usize> {
         self.components
             .iter()
             .enumerate()
-            .filter(|(i, on)| **on && Some(*i) != self.target && groups.get(*i).is_some())
+            .filter(|(i, on)| **on && Some(*i) != except && groups.get(*i).is_some())
             .map(|(i, _)| i)
             .collect()
+    }
+
+    /// Fit group `ti` with the standards `comps` over the E range.
+    fn fit(&self, groups: &[XasGroup], ti: usize, comps: &[usize]) -> Result<LcfResult, String> {
+        let target = groups
+            .get(ti)
+            .and_then(|g| array_xy(g, self.use_flat))
+            .ok_or("target not normalized")?;
+        let mut labels = Vec::new();
+        let mut spectra = vec![target];
+        for &ci in comps {
+            let g = &groups[ci];
+            let xy = array_xy(g, self.use_flat)
+                .ok_or_else(|| format!("standard '{}' not normalized", g.label))?;
+            spectra.push(xy);
+            labels.push(g.label.clone());
+        }
+        let curves: Vec<(&[f64], &[f64])> = spectra.iter().map(|(e, a)| (&e[..], &a[..])).collect();
+        let (grid, rows) =
+            groups2matrix(&curves, self.emin, self.emax).map_err(|e| e.to_string())?;
+        let params = LincomboParams {
+            sum_to_one: true,
+            bounded: self.bounded,
+        };
+        let lc = lincombo_fit(&rows[0], &rows[1..], &params).map_err(|e| e.to_string())?;
+        Ok(LcfResult {
+            grid,
+            target: rows[0].clone(),
+            yfit: lc.yfit,
+            weights: labels.into_iter().zip(lc.weights).collect(),
+            stderr: lc.stderr,
+            total: lc.total,
+            rfactor: lc.rfactor,
+            redchi: lc.redchi,
+        })
     }
 
     fn run(&mut self, groups: &[XasGroup]) {
         self.error = None;
         let Some(ti) = self.target else { return };
-        let Some(target) = groups.get(ti).and_then(|g| array_xy(g, self.use_flat)) else {
-            self.error = Some("target not normalized".to_owned());
-            return;
+        match self.fit(groups, ti, &self.selected_components(groups)) {
+            Ok(r) => {
+                self.result = Some(r);
+                self.view = LcfView::Fit;
+                self.dirty = true;
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    /// Fit each of the `checked` groups with every checked standard, as
+    /// Athena's sequence does: a standard checked for the series is fit too.
+    fn run_series(&mut self, groups: &[XasGroup], checked: &[usize]) {
+        self.error = None;
+        self.note = None;
+        let comps = self.standards(groups, None);
+        let rows = checked
+            .iter()
+            .filter_map(|&i| {
+                groups
+                    .get(i)
+                    .map(|g| (g.label.clone(), self.fit(groups, i, &comps)))
+            })
+            .collect();
+        self.series = Some(LcfSeries {
+            standards: comps.iter().map(|&i| groups[i].label.clone()).collect(),
+            rows,
+        });
+        self.view = LcfView::Series;
+        self.dirty = true;
+    }
+
+    /// The series as tab-separated columns: each standard's weight and
+    /// uncertainty (`nan` where there is none), the sum, the R-factor and
+    /// reduced χ²; a group that could not be fit is a comment.
+    fn series_text(&self) -> String {
+        let Some(s) = &self.series else {
+            return String::new();
         };
-        let comp_idx = self.selected_components(groups);
-        let mut labels = Vec::new();
-        let mut spectra = vec![target];
-        for &ci in &comp_idx {
-            let g = &groups[ci];
-            match array_xy(g, self.use_flat) {
-                Some(xy) => {
-                    spectra.push(xy);
-                    labels.push(g.label.clone());
+        let mut t = String::from(
+            "# LCF series: each group fit alone with the same standards\n# index\tgroup",
+        );
+        for name in &s.standards {
+            let _ = write!(t, "\t{name}\t{name}_error");
+        }
+        t.push_str("\tsum\trfactor\tredchi\n");
+        for (i, (label, r)) in s.rows.iter().enumerate() {
+            match r {
+                Ok(r) => {
+                    let _ = write!(t, "{i}\t{label}");
+                    for (k, (_, w)) in r.weights.iter().enumerate() {
+                        let err = r.stderr.as_ref().map_or(f64::NAN, |e| e[k]);
+                        let _ = write!(t, "\t{w:.6}\t{err:.6}");
+                    }
+                    let _ = writeln!(t, "\t{:.6}\t{:.6e}\t{:.6e}", r.total, r.rfactor, r.redchi);
                 }
-                None => {
-                    self.error = Some(format!("standard '{}' not normalized", g.label));
-                    return;
+                Err(e) => {
+                    let _ = writeln!(t, "# {i}\t{label}: {e}");
                 }
             }
         }
-        let curves: Vec<(&[f64], &[f64])> = spectra.iter().map(|(e, a)| (&e[..], &a[..])).collect();
-        let (grid, rows) = match groups2matrix(&curves, self.emin, self.emax) {
-            Ok(m) => m,
-            Err(e) => {
-                self.error = Some(e.to_string());
-                return;
-            }
-        };
-        let comps: Vec<Vec<f64>> = rows[1..].to_vec();
-        let lc = match lincombo_fit(&rows[0], &comps, &Default::default()) {
-            Ok(lc) => lc,
-            Err(e) => {
-                self.error = Some(e.to_string());
-                return;
-            }
-        };
-        let weights = labels.into_iter().zip(lc.weights.iter().copied()).collect();
-        self.result = Some(LcfResult {
-            grid,
-            target: rows[0].clone(),
-            yfit: lc.yfit,
-            weights,
-            total: lc.total,
-            rfactor: lc.rfactor,
-            redchi: lc.redchi,
-        });
-        self.dirty = true;
+        t
+    }
+
+    fn save_series(&self, path: &Path) -> Result<String, String> {
+        let n = self.series.as_ref().map_or(0, |s| s.rows.len());
+        std::fs::write(path, self.series_text())
+            .map(|()| format!("Saved {n} fit(s) to {}", path.display()))
+            .map_err(|e| format!("{}: {e}", path.display()))
     }
 
     fn rebuild_plot(&mut self, groups: &[XasGroup]) {
         self.plot.clear();
+        if self.view == LcfView::Series
+            && let Some(s) = &self.series
+        {
+            self.plot.set_graph_x_label("group, in list order");
+            self.plot.set_graph_y_label("weight", YAxis::Left);
+            for (k, name) in s.standards.iter().enumerate() {
+                let (mut x, mut y, mut e) = (Vec::new(), Vec::new(), Vec::new());
+                for (i, (_, r)) in s.rows.iter().enumerate() {
+                    if let Ok(r) = r {
+                        x.push(i as f64);
+                        y.push(r.weights[k].1);
+                        e.push(r.stderr.as_ref().map_or(0.0, |s| s[k]));
+                    }
+                }
+                let errors = e.iter().any(|&v| v > 0.0).then_some(e.as_slice());
+                let color = PALETTE[k % PALETTE.len()];
+                self.plot
+                    .add_points_with_errors(&x, &y, errors, color, name.clone());
+            }
+            return;
+        }
         self.plot.set_graph_x_label("Energy (eV)");
         self.plot
             .set_graph_y_label(if self.use_flat { "flat" } else { "norm" }, YAxis::Left);
@@ -437,15 +633,21 @@ impl LcfWindow {
     }
 
     fn results(&mut self, ui: &mut egui::Ui) {
+        if self.view == LcfView::Series
+            && let Some(s) = &self.series
+        {
+            series_table(ui, s);
+            return;
+        }
         ui.strong("Weights");
         let Some(r) = &self.result else {
             ui.weak("Run a fit to see weights.");
             return;
         };
         egui::Grid::new("lcf_weights").striped(true).show(ui, |ui| {
-            for (name, w) in &r.weights {
+            for (k, (name, w)) in r.weights.iter().enumerate() {
                 ui.label(name);
-                ui.monospace(format!("{w:.4}"));
+                ui.monospace(weight_text(*w, r.stderr.as_ref().map(|e| e[k])));
                 ui.end_row();
             }
             ui.strong("sum");
@@ -459,6 +661,43 @@ impl LcfWindow {
             ui.end_row();
         });
     }
+}
+
+/// The series' weights ± their uncertainties, one row per group.
+fn series_table(ui: &mut egui::Ui, s: &LcfSeries) {
+    egui::ScrollArea::both()
+        .id_salt("lcf_series_table")
+        .show(ui, |ui| {
+            egui::Grid::new("lcf_series").striped(true).show(ui, |ui| {
+                ui.strong("#");
+                ui.strong("group");
+                for name in &s.standards {
+                    ui.strong(name);
+                }
+                for h in ["sum", "R-factor", "reduced χ²"] {
+                    ui.strong(h);
+                }
+                ui.end_row();
+                for (i, (label, r)) in s.rows.iter().enumerate() {
+                    ui.label(i.to_string());
+                    ui.label(label);
+                    match r {
+                        Ok(r) => {
+                            for (k, (_, w)) in r.weights.iter().enumerate() {
+                                ui.monospace(weight_text(*w, r.stderr.as_ref().map(|e| e[k])));
+                            }
+                            ui.monospace(format!("{:.4}", r.total));
+                            ui.monospace(format!("{:.6}", r.rfactor));
+                            ui.monospace(format!("{:.6}", r.redchi));
+                        }
+                        Err(e) => {
+                            ui.colored_label(RED, e);
+                        }
+                    }
+                    ui.end_row();
+                }
+            });
+        });
 }
 
 // ===========================================================================
@@ -926,7 +1165,7 @@ mod tests {
 
     impl eframe::App for Shown {
         fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-            self.0.show(ui.ctx(), &self.1);
+            self.0.show(ui.ctx(), &self.1, &[]);
         }
     }
 

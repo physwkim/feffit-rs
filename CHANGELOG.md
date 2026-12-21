@@ -90,12 +90,24 @@ versioned independently.
     Ifeffit's 1-based index, reports the one below it.
   A group a tool makes or shifts is computed with the settings of the group
   it came from, and a merge or a correction is of its source's data type.
+- **LCF uncertainties and series** (MCP `lcf` `bounded`, `series`, `save`):
+  each weight's uncertainty, lmfit's stderr, the derived last weight's
+  propagated from the covariance exactly (lmfit's numerical derivative steps
+  below rounding for a weight near 0); and Athena's LCF sequence, each
+  checked group fit alone with the same standards over the same range, the
+  weights plotted against the groups' order with error bars, saved as
+  tab-separated text.
 - Autobk's fixed edge step (step: auto or a value) and clamp count
   (nclamp) fields, also MCP `set_params` `edge_step`, `edge_step_auto` and
   `nclamp`.
 
 ### Changed
 
+- LCF keeps every weight between 0 and 1 by default, as Athena does, fit
+  from Athena's equal starting weights (from larch's least-squares seed a
+  weight outside 0..1 starts on its bound, where the bound transform's
+  slope vanishes); the last weight, 1 minus the others, is clipped to 0..1
+  as larch clips it. "Weights between 0 and 1" turns it off.
 - The background spline has its own k range, k-weight, dk and window
   (Autobk's Spline column, MCP `spline_*`), apart from the forward FT
   window, so moving the FT window no longer refits the background. The
