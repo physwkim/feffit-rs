@@ -2021,6 +2021,47 @@ fn the_watcher_imports_each_scan_once_the_next_begins() {
 
 /// As Athena aligns on import, the watcher aligns scans with foils by their
 /// foils, not by the samples' edges, and over the range it is given.
+/// With no group to align to when the watch starts, the first scan imported
+/// is the one the others align to, the window closed or open.
+#[test]
+fn the_first_scan_watched_is_the_default_standard() {
+    use crate::mcp::WatcherArgs;
+    let dir = folder("watchfirst", &[("s.000", &foil_scan(0.0, 0.0))]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("s.000")]);
+    h.state_mut().clear_groups();
+    let call = |h: &mut Harness<'static, XafsViewApp>, action: &str| {
+        let app = h.state_mut();
+        let a = WatcherArgs {
+            action: action.into(),
+            dir: Some(dir.display().to_string()),
+            pattern: Some("s".into()),
+            kind: None,
+            interval: Some(3600),
+            stop_after: None,
+            align: None,
+            emin: None,
+            emax: None,
+            standard: None,
+        };
+        app.watcher
+            .apply_mcp(&app.session.groups, app.import.as_ref(), &a)
+            .unwrap();
+        settle(h);
+    };
+    call(&mut h, "start");
+    for (n, de) in [("s.001", 0.0), ("s.002", 1.0)] {
+        std::fs::write(dir.join(n), foil_scan(de, de)).unwrap();
+        call(&mut h, "check");
+    }
+    call(&mut h, "stop");
+    assert!(!h.state().watcher.open);
+    assert_eq!(labels(&h), ["s_001", "s_002"]);
+    let log = h.state().status.text(None);
+    assert!(log.contains("Aligned s_002 to s_001 by"), "{log}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn the_watcher_aligns_by_the_foils_when_both_have_one() {
     use crate::mcp::WatcherArgs;

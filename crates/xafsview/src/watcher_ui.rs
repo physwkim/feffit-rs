@@ -232,6 +232,15 @@ impl WatcherWindow {
         self.messages.push(m);
     }
 
+    /// The group scans are aligned to: the one picked, else the first with
+    /// μ(E), which may be the first scan imported.
+    fn standard_of(&mut self, groups: &[XasGroup]) -> Option<usize> {
+        if self.standard.is_none() {
+            self.standard = groups.iter().position(has_mu);
+        }
+        self.standard
+    }
+
     /// The status-line messages since the last call.
     pub fn take_messages(&mut self) -> Vec<String> {
         std::mem::take(&mut self.messages)
@@ -268,9 +277,7 @@ impl WatcherWindow {
             return Err("Your directory does not exist".to_owned());
         }
         let seen = listing(&dir, self.kind, &pattern).map_err(|e| e.to_string())?;
-        if self.standard.is_none() {
-            self.standard = groups.iter().position(has_mu);
-        }
+        self.standard_of(groups);
         let interval = Duration::from_secs(self.interval);
         let run = Running {
             dir,
@@ -387,19 +394,19 @@ impl WatcherWindow {
     ) -> Vec<GroupChange> {
         let imported = std::mem::take(&mut self.imported);
         let mut out = Vec::new();
-        if !self.align {
+        if !self.align || imported.is_empty() {
             return out;
         }
-        let Some(s) = self.standard.and_then(|i| groups.get(i)) else {
-            if !imported.is_empty() {
-                self.error = Some("pick a group to align to".to_owned());
-            }
+        let Some(si) = self.standard_of(groups) else {
+            self.say("Not aligned: no group with μ(E) to align to".to_owned());
             return out;
         };
+        let s = &groups[si];
         for p in imported {
             let Some(i) = groups
                 .iter()
                 .rposition(|g| g.filename.as_deref() == Some(&p))
+                .filter(|&i| i != si)
             else {
                 continue;
             };
@@ -436,9 +443,7 @@ impl WatcherWindow {
         if !self.open {
             return;
         }
-        if self.standard.is_none() {
-            self.standard = groups.iter().position(has_mu);
-        }
+        self.standard_of(groups);
         let mut open = self.open;
         crate::window::detached(
             ctx,
