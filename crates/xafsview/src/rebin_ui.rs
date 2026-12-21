@@ -366,6 +366,9 @@ impl RebinWindow {
             if let Some(n) = &self.note {
                 msg.push_str(&format!("; {n}"));
             }
+            if out.is_empty() {
+                return Err(msg);
+            }
             out
         } else {
             Vec::new()

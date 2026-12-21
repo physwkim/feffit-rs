@@ -624,6 +624,9 @@ impl AlignWindow {
                 if let Some(e) = &self.error {
                     msg.push_str(&format!("; not shifted: {e}"));
                 }
+                if out.is_empty() {
+                    return Err(msg);
+                }
                 Ok((msg, out))
             }
             "calibrate" => {

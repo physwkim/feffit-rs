@@ -1025,14 +1025,28 @@ fn a_tools_result_goes_with_a_change_of_its_groups() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// Set E0 and the data-type tool answer an error over MCP when no group
-/// they were to change could be computed.
+/// Set E0, the data-type tool, Align and Rebin answer an error over MCP when
+/// no group they were to change or make could be computed.
 #[test]
 fn a_tool_that_changes_no_group_says_so_over_mcp() {
-    use crate::mcp::{DataTypeArgs, SetE0Args};
-    let dir = folder("allfail", &[("short5.dat", SHORT), ("cu.dat", CU_XMU)]);
+    use crate::mcp::{AlignArgs, DataTypeArgs, RebinArgs, SetE0Args};
+    let dir = folder(
+        "allfail",
+        &[
+            ("short5.dat", SHORT),
+            ("cu.dat", CU_XMU),
+            ("low.dat", &shifted(-2.0)),
+        ],
+    );
     let mut h = harness();
-    load(&mut h, &[dir.join("short5.dat"), dir.join("cu.dat")]);
+    load(
+        &mut h,
+        &[
+            dir.join("short5.dat"),
+            dir.join("cu.dat"),
+            dir.join("low.dat"),
+        ],
+    );
     let fallback = h.state().reduction.reduce_params();
     let app = h.state_mut();
     let groups = Some(vec!["short5".to_owned()]);
@@ -1072,6 +1086,48 @@ fn a_tool_that_changes_no_group_says_so_over_mcp() {
     let e = to(app, "mu").unwrap_err();
     assert!(e.starts_with("0 group(s) changed to μ(E)"), "{e}");
     assert_eq!(to(app, "xanes").unwrap(), "0 group(s) changed to XANES");
+
+    let mut low = app.session.groups[2].clone();
+    low.reduced_with.as_mut().unwrap().autobk.kmin = 30.0;
+    app.apply_group_changes(vec![GroupChange::Replace(2, low)]);
+    let r = app.align.apply_mcp(
+        &app.session.groups,
+        &fallback,
+        &AlignArgs {
+            mode: None,
+            compare: None,
+            standard: Some("cu".into()),
+            data: Some(vec!["low".into()]),
+            apply: None,
+            emin: None,
+            emax: None,
+            smooth: None,
+            group: None,
+            from: None,
+            to: None,
+        },
+    );
+    let e = app.apply_group_tool(r).unwrap_err();
+    assert!(e.contains("; not shifted: low: "), "{e}");
+    let r = app.rebin.apply_mcp(
+        &app.session.groups,
+        &fallback,
+        &RebinArgs {
+            group: Some("low".into()),
+            groups: None,
+            emin: None,
+            emax: None,
+            pre: None,
+            xanes: None,
+            exafs: None,
+            make_group: Some(true),
+        },
+    );
+    let e = app.apply_group_tool(r).unwrap_err();
+    assert!(
+        e.contains("; made 0 rebinned group(s); not rebinned: low: "),
+        "{e}"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
