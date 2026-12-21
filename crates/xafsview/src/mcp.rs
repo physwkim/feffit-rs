@@ -301,17 +301,17 @@ pub struct LoadDataArgs {
     /// Path to one XAS data file (beamline column file or .xmu). Columns are
     /// auto-detected from the header; μ(E) is built and added as a new group,
     /// which becomes the current group. Give `path` or `paths`, not both.
-    pub path: Option<String>,
+    pub path: Option<McpPath>,
     /// Several files loaded as one batch (the in-situ series flow): the first
     /// file's auto-detected column mapping applies to every file, each becomes
     /// a group, and files already loaded are skipped.
-    pub paths: Option<Vec<String>>,
+    pub paths: Option<Vec<McpPath>>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct AddPathArgs {
     /// Path to a Feff path file (feffNNNN.dat).
-    pub path: String,
+    pub path: McpPath,
     /// Path label (defaults to the file name).
     pub label: Option<String>,
     /// Wiring overrides: each is an expression over the global parameters (a
@@ -555,7 +555,7 @@ pub struct InsituMapArgs {
     pub channel: Option<String>,
     /// Instead of the loaded groups, open a BL10C series .dat file: RDF
     /// (x + one column per scan) or XANES ((E, μ) column pairs).
-    pub file: Option<String>,
+    pub file: Option<McpPath>,
     /// Reference scan (1-based, series order): the map shows value − reference
     /// (the Sub map, diverging colors). Omit for the plain map.
     pub reference: Option<usize>,
@@ -571,7 +571,7 @@ pub struct InsituMapArgs {
     /// Write the displayed map to this path as a tab-separated matrix
     /// (x first column, one named column per scan) — OriginPro-importable and
     /// re-openable via `file`.
-    pub save: Option<String>,
+    pub save: Option<McpPath>,
     /// Select a map cell as a click on the map does: `scan` (1-based, series
     /// order) picks the row and `x` the nearest column; the profile plot under
     /// the map follows. Either alone keeps the other coordinate of the current
@@ -700,7 +700,7 @@ pub struct LcfArgs {
     /// instead (Athena's LCF sequence) and returns the series table.
     pub series: Option<bool>,
     /// With `series`, write the series table to this file.
-    pub save: Option<String>,
+    pub save: Option<McpPath>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -784,7 +784,7 @@ pub struct GroupValuesArgs {
     /// "white_line".
     pub plot: Option<String>,
     /// Write the table to this file as tab-separated columns.
-    pub save: Option<String>,
+    pub save: Option<McpPath>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -829,7 +829,7 @@ pub struct PeakFitArgs {
     pub fit: Option<bool>,
     /// Write the fit to this file: the report as comments, then energy, data,
     /// fit, residual and each lineshape.
-    pub save: Option<String>,
+    pub save: Option<McpPath>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -839,7 +839,7 @@ pub struct WatcherArgs {
     /// does) or "status".
     pub action: String,
     /// The folder to watch.
-    pub dir: Option<String>,
+    pub dir: Option<McpPath>,
     /// The file pattern, as `kind` reads it.
     pub pattern: Option<String>,
     /// "basename" (files named `<pattern>.<anything>`, the default) or
@@ -1050,17 +1050,17 @@ pub struct FoldersArgs {
     /// directory. Creates / points the five working folders at
     /// `<sub base>/{Data, Autobk, Feffit, Atoms, Results}`, as Browse… does.
     /// Applied before the per-folder overrides below.
-    pub sub_base: Option<String>,
+    pub sub_base: Option<McpPath>,
     /// Data folder override; "" clears it, as emptying the field does.
-    pub data: Option<String>,
+    pub data: Option<McpPath>,
     /// Autobk folder override.
-    pub autobk: Option<String>,
+    pub autobk: Option<McpPath>,
     /// Feffit folder override.
-    pub feffit: Option<String>,
+    pub feffit: Option<McpPath>,
     /// Atoms folder override.
-    pub atoms: Option<String>,
+    pub atoms: Option<McpPath>,
     /// Results folder override.
-    pub results: Option<String>,
+    pub results: Option<McpPath>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -1080,12 +1080,12 @@ pub struct DataArgs {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct OpenDataArgs {
     /// Folder to browse (the nav bar's Browse…); the Available list follows it.
-    pub dir: Option<String>,
+    pub dir: Option<McpPath>,
     /// Files to stage into Selected Data (`=>`): absolute paths, or file names
     /// in the browsed folder. Raw scan files only, as the listing.
-    pub stage: Option<Vec<String>>,
+    pub stage: Option<Vec<McpPath>>,
     /// Files to pull back out of Selected Data (`<=`), same forms as `stage`.
-    pub unstage: Option<Vec<String>>,
+    pub unstage: Option<Vec<McpPath>>,
     /// Empty Selected Data ("Clear all").
     pub clear: Option<bool>,
     /// Reading format — Mode: "transmission", "fluorescence", "reference" or
@@ -1186,11 +1186,11 @@ pub struct KeConvertArgs {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct TimeResolvedArgs {
     /// The time-resolved file series ("Pick files…"): replaces the table.
-    pub files: Option<Vec<String>>,
+    pub files: Option<Vec<McpPath>>,
     /// "Clear" the table.
     pub clear: Option<bool>,
     /// "Save as a single file" to this path.
-    pub save: Option<String>,
+    pub save: Option<McpPath>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -1231,7 +1231,7 @@ pub struct FeffitBatchArgs {
 pub struct TheoryArgs {
     /// FEFF chi.dat to load as the Theory χ(k) standard (the Autobk Data box's
     /// Theory "Load…").
-    pub path: Option<String>,
+    pub path: Option<McpPath>,
     /// Drop the loaded standard (the ✕ next to its name).
     pub clear: Option<bool>,
 }
@@ -1243,7 +1243,7 @@ pub struct AthenaProjectArgs {
     /// one, as a project).
     pub action: String,
     /// The `.prj` file.
-    pub path: String,
+    pub path: McpPath,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -1254,7 +1254,7 @@ pub struct FeffitFileArgs {
     /// and its paths, resolved next to the file or in the Atoms folder).
     pub action: String,
     /// The file.
-    pub path: String,
+    pub path: McpPath,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -1347,8 +1347,8 @@ impl XafsMcp {
         Parameters(a): Parameters<LoadDataArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let paths: Vec<std::path::PathBuf> = match (a.path, a.paths) {
-            (Some(p), None) => vec![native_path(&p)],
-            (None, Some(v)) if !v.is_empty() => v.iter().map(|p| native_path(p)).collect(),
+            (Some(p), None) => vec![p.to_path_buf()],
+            (None, Some(v)) if !v.is_empty() => v.iter().map(|p| p.to_path_buf()).collect(),
             _ => {
                 return Err(ErrorData::invalid_params(
                     "give exactly one of `path` (one file) or `paths` (a non-empty batch)",
@@ -2171,15 +2171,46 @@ async fn serve(
     }
 }
 
-/// A filesystem path from an MCP string argument, in the platform's own
-/// spelling. Clients hand over paths as they hold them — on Windows typically
-/// with forward slashes (`C:/data/x.dat`) — and that spelling would otherwise
-/// travel into the session verbatim: the Folders tab showed such a Data folder
-/// with slashes. Re-joining the parsed components uses the native separator
-/// (and drops `.` components); on Unix this is the identity. Every MCP argument
-/// that names a file goes through here.
-pub fn native_path(s: &str) -> std::path::PathBuf {
-    std::path::Path::new(s).components().collect()
+/// A path an MCP argument names, in the platform's own spelling from the
+/// moment it is read. Clients hand over paths as they hold them — on Windows
+/// typically with forward slashes (`C:/data/x.dat`) — and that spelling would
+/// otherwise travel into the session verbatim: the Folders tab showed such a
+/// Data folder with slashes. The trimmed string's parsed components are joined
+/// again with the native separator (`.` components dropped); on Unix this is
+/// the identity. An empty string is the empty path.
+#[derive(Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
+#[schemars(transparent)]
+pub struct McpPath(std::path::PathBuf);
+
+impl From<&str> for McpPath {
+    fn from(s: &str) -> Self {
+        Self(std::path::Path::new(s.trim()).components().collect())
+    }
+}
+
+impl From<String> for McpPath {
+    fn from(s: String) -> Self {
+        Self::from(s.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for McpPath {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        String::deserialize(d).map(Self::from)
+    }
+}
+
+impl AsRef<std::path::Path> for McpPath {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for McpPath {
+    type Target = std::path::Path;
+    fn deref(&self) -> &std::path::Path {
+        &self.0
+    }
 }
 
 /// Encode an egui screenshot as PNG. The capture is opaque (alpha 255), so the
@@ -2200,22 +2231,31 @@ pub fn encode_png(img: &egui::ColorImage) -> Result<Vec<u8>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::native_path;
+    use super::{McpPath, schemars};
     use std::path::PathBuf;
 
     #[test]
-    fn native_path_respells_separators_and_drops_dot_components() {
+    fn a_path_is_respelled_as_it_is_read() {
+        let read = |s: &str| -> PathBuf {
+            serde_json::from_value::<McpPath>(serde_json::json!(s))
+                .unwrap()
+                .to_path_buf()
+        };
         // Compare spellings, not `Path` equality (which is component-wise and
         // would call `C:/x` and `C:\x` equal).
-        let (win, unix) = (native_path("C:/data/./x.dat"), native_path("/d/./x.dat"));
+        let (win, unix) = (read("C:/data/./x.dat"), read(" /d/./x.dat "));
         if cfg!(windows) {
             // The forward slashes an MCP client sends come out native.
             assert_eq!(win.as_os_str(), r"C:\data\x.dat");
             assert_eq!(unix.as_os_str(), r"\d\x.dat");
         } else {
-            // Nothing to respell; the `.` component still goes.
+            // Nothing to respell; the `.` component and the spaces still go.
             assert_eq!(unix.as_os_str(), "/d/x.dat");
-            assert_eq!(native_path("rel/x.dat"), PathBuf::from("rel/x.dat"));
+            assert_eq!(read("rel/x.dat"), PathBuf::from("rel/x.dat"));
         }
+        assert!(read(" ").as_os_str().is_empty());
+        // To a client it is a string.
+        let schema = serde_json::to_value(schemars::schema_for!(McpPath)).unwrap();
+        assert_eq!(schema["type"], "string");
     }
 }

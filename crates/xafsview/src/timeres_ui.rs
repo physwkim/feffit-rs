@@ -180,14 +180,14 @@ impl TimeResolvedWindow {
             self.status.clear();
         }
         if let Some(files) = &a.files {
-            let paths: Vec<PathBuf> = files.iter().map(|f| crate::mcp::native_path(f)).collect();
+            let paths: Vec<PathBuf> = files.iter().map(|f| f.to_path_buf()).collect();
             self.set_files(&paths);
         }
         if let Some(save) = &a.save {
             if self.rows.is_empty() {
                 return Err("no files listed — give `files` first".to_owned());
             }
-            self.save_to(&crate::mcp::native_path(save))?;
+            self.save_to(save)?;
         }
         Ok(format!("{}\n{}", self.status, self.table_text()))
     }
@@ -431,9 +431,9 @@ mod tests {
         let out = dir.join("measured_time.txt");
         let mut w = TimeResolvedWindow::default();
         let a = crate::mcp::TimeResolvedArgs {
-            files: Some(vec![p.display().to_string()]),
+            files: Some(vec![p.display().to_string().into()]),
             clear: None,
-            save: Some(out.display().to_string()),
+            save: Some(out.display().to_string().into()),
         };
         let text = w.apply_mcp(&a).unwrap();
         assert!(text.starts_with("Saved 1 row(s) to "), "{text}");
@@ -450,7 +450,7 @@ mod tests {
         let s = crate::mcp::TimeResolvedArgs {
             files: None,
             clear: None,
-            save: Some(out.display().to_string()),
+            save: Some(out.display().to_string().into()),
         };
         assert!(w.apply_mcp(&s).unwrap_err().contains("no files listed"));
         let _ = std::fs::remove_dir_all(&dir);

@@ -50,7 +50,10 @@ fn settle(h: &mut Harness<'static, XafsViewApp>) {
 fn load(h: &mut Harness<'static, XafsViewApp>, files: &[std::path::PathBuf]) {
     let app = h.state_mut();
     app.open_data.open_on(None, Vec::new());
-    let names: Vec<String> = files.iter().map(|p| p.display().to_string()).collect();
+    let names: Vec<crate::mcp::McpPath> = files
+        .iter()
+        .map(|p| p.display().to_string().into())
+        .collect();
     app.open_data
         .apply_mcp(None, &names, &[], false)
         .expect("raw scans");
@@ -579,7 +582,7 @@ fn the_lcf_series_fits_each_checked_group_with_the_standards() {
     let paths: Vec<_> = files.iter().map(|(n, _)| dir.join(n)).collect();
     load(&mut h, &paths);
     h.state_mut().session.selected = [2, 3, 4].into_iter().collect();
-    let args = |series, bounded, save: Option<String>| LcfArgs {
+    let args = |series, bounded, save: Option<crate::mcp::McpPath>| LcfArgs {
         target: None,
         standards: Some(vec!["a".into(), "b".into()]),
         array: Some("norm".into()),
@@ -621,7 +624,11 @@ fn the_lcf_series_fits_each_checked_group_with_the_standards() {
     };
 
     let out = dir.join("series.txt");
-    let text = lcf(&mut h, args(true, None, Some(out.display().to_string()))).unwrap();
+    let text = lcf(
+        &mut h,
+        args(true, None, Some(out.display().to_string().into())),
+    )
+    .unwrap();
     for (i, label, x) in [(2, "m20", 0.2), (3, "m70", 0.7)] {
         let got = weights(&text, label);
         let lib = library(&h, i, true);
@@ -831,7 +838,7 @@ fn the_group_values_list_each_groups_edge_shift_and_white_line() {
         "no group is checked"
     );
     let out = dir.join("values.txt");
-    let text = values(&mut h, Some("all"), Some(out.display().to_string())).unwrap();
+    let text = values(&mut h, Some("all"), Some(out.display().to_string().into())).unwrap();
     let g = &h.state().session.groups;
     let row = |i: usize, g: &XasGroup, err: &str| {
         format!(
@@ -2235,7 +2242,7 @@ fn peak_fit_fits_steps_and_peaks_as_athena_does() {
                         ..shape("lorentzian")
                     },
                 ]),
-                save: Some(saved.display().to_string()),
+                save: Some(saved.display().to_string().into()),
                 ..args()
             },
         )
@@ -2418,7 +2425,7 @@ fn peak_fit_fits_steps_and_peaks_as_athena_does() {
             groups: Some(vec!["cu".into(), "low".into()]),
             emin: Some(0.0),
             emax: Some(0.0),
-            save: Some(dir.join("none.peak").display().to_string()),
+            save: Some(dir.join("none.peak").display().to_string().into()),
             ..args()
         },
     );
@@ -2452,7 +2459,7 @@ fn the_watcher_imports_each_scan_once_the_next_begins() {
             .apply_mcp(&app.session.groups, app.import.as_ref(), &a)
     };
     let start = WatcherArgs {
-        dir: Some(dir.display().to_string()),
+        dir: Some(dir.display().to_string().into()),
         pattern: Some("cu".into()),
         interval: Some(3600),
         ..args("start")
@@ -2561,7 +2568,7 @@ fn the_first_scan_watched_is_the_default_standard() {
         let app = h.state_mut();
         let a = WatcherArgs {
             action: action.into(),
-            dir: Some(dir.display().to_string()),
+            dir: Some(dir.display().to_string().into()),
             pattern: Some("s".into()),
             kind: None,
             interval: Some(3600),
@@ -2599,7 +2606,7 @@ fn the_watcher_aligns_by_the_foils_when_both_have_one() {
         let app = h.state_mut();
         let a = WatcherArgs {
             action: action.into(),
-            dir: Some(dir.display().to_string()),
+            dir: Some(dir.display().to_string().into()),
             pattern: Some("s".into()),
             kind: None,
             interval: Some(3600),

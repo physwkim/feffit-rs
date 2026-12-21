@@ -586,10 +586,7 @@ impl WatcherWindow {
         // A running watch keeps the folder, pattern and interval it started
         // with, as the window's fields do.
         if let Some(r) = &self.running
-            && (a
-                .dir
-                .as_ref()
-                .is_some_and(|d| crate::mcp::native_path(d.trim()) != r.dir)
+            && (a.dir.as_ref().is_some_and(|d| **d != r.dir)
                 || a.pattern.as_ref().is_some_and(|p| p.trim() != r.pattern)
                 || kind.is_some_and(|k| k != r.kind)
                 || a.interval
@@ -625,7 +622,7 @@ impl WatcherWindow {
             }
         };
         if let Some(d) = &a.dir {
-            self.dir = crate::mcp::native_path(d.trim()).display().to_string();
+            self.dir = d.display().to_string();
         }
         if let Some(p) = &a.pattern {
             self.pattern.clone_from(p);
@@ -863,7 +860,9 @@ mod tests {
         w.apply_mcp(&[], None, &a).unwrap();
         assert_eq!(
             w.dir,
-            crate::mcp::native_path("/data/run1").display().to_string()
+            crate::mcp::McpPath::from("/data/run1")
+                .display()
+                .to_string()
         );
         assert!(!w.dir.contains("/./"));
     }
@@ -896,7 +895,7 @@ mod tests {
         w.start(&[], Some(&two_columns())).unwrap();
         let args = |interval| crate::mcp::WatcherArgs {
             action: "status".into(),
-            dir: Some(dir.display().to_string()),
+            dir: Some(dir.display().to_string().into()),
             pattern: Some("scan".into()),
             kind: Some("basename".into()),
             interval: Some(interval),

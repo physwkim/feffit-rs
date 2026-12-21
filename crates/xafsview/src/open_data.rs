@@ -91,8 +91,8 @@ impl OpenDataBrowser {
     pub fn apply_mcp(
         &mut self,
         dir: Option<PathBuf>,
-        stage: &[String],
-        unstage: &[String],
+        stage: &[crate::mcp::McpPath],
+        unstage: &[crate::mcp::McpPath],
         clear: bool,
     ) -> Result<(), String> {
         if let Some(d) = dir.as_ref().filter(|d| !d.is_dir()) {
@@ -132,11 +132,10 @@ impl OpenDataBrowser {
 
     /// A file argument as a path: absolute as given, a bare name against the
     /// browsed folder.
-    fn resolve(browsed: Option<&Path>, f: &str) -> PathBuf {
-        let p = crate::mcp::native_path(f);
-        match (p.is_absolute(), browsed) {
-            (false, Some(dir)) => dir.join(p),
-            _ => p,
+    fn resolve(browsed: Option<&Path>, f: &Path) -> PathBuf {
+        match (f.is_absolute(), browsed) {
+            (false, Some(dir)) => dir.join(f),
+            _ => f.to_path_buf(),
         }
     }
 

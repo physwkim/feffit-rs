@@ -400,7 +400,7 @@ impl GroupValuesWindow {
         }
         let mut text = self.text();
         if let Some(path) = &a.save {
-            let msg = self.save_to(&crate::mcp::native_path(path))?;
+            let msg = self.save_to(path)?;
             text.push_str(&msg);
         }
         Ok(text)

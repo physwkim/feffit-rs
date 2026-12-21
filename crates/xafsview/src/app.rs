@@ -854,7 +854,7 @@ impl XafsViewApp {
                 let _ = reply.send(self.apply_mcp_theory(&args));
             }
             mcp::McpRequest::Athena { args, reply } => {
-                let path = mcp::native_path(&args.path);
+                let path = args.path.to_path_buf();
                 match args.action.as_str() {
                     "open" if self.jobs.busy() => {
                         let _ = reply.send(Err(JOB_BUSY.to_owned()));
@@ -1133,7 +1133,7 @@ impl XafsViewApp {
     /// MCP `add_path`: load the Feff path file and add it to the Feffit model
     /// with the given wiring overrides.
     fn mcp_add_path(&mut self, args: mcp::AddPathArgs) -> Result<String, String> {
-        let path = mcp::native_path(&args.path);
+        let path = args.path.to_path_buf();
         let fp = feffit::feffdat::FeffPath::from_path(&path)
             .map_err(|e| format!("Path load failed: {e}"))?;
         let label = args.label.unwrap_or_else(|| {
@@ -1421,7 +1421,7 @@ impl XafsViewApp {
     /// [`apply_sub_base`]: Self::apply_sub_base
     fn apply_mcp_folders(&mut self, a: mcp::FoldersArgs) -> Result<String, String> {
         if let Some(root) = &a.sub_base {
-            let p = mcp::native_path(root);
+            let p = root.to_path_buf();
             if !p.is_dir() {
                 return Err(format!(
                     "sub_base {} is not an existing folder",
@@ -1438,8 +1438,8 @@ impl XafsViewApp {
             (a.atoms, &mut f.atoms_dir),
             (a.results, &mut f.results_dir),
         ] {
-            if let Some(s) = arg {
-                *slot = (!s.trim().is_empty()).then(|| mcp::native_path(s.trim()));
+            if let Some(p) = arg {
+                *slot = (!p.as_os_str().is_empty()).then(|| p.to_path_buf());
             }
         }
         Ok(self.folders_text())
@@ -1619,7 +1619,7 @@ impl XafsViewApp {
         }
         let none = Vec::new();
         self.open_data.apply_mcp(
-            a.dir.as_deref().map(mcp::native_path),
+            a.dir.as_deref().map(std::path::Path::to_path_buf),
             a.stage.as_ref().unwrap_or(&none),
             a.unstage.as_ref().unwrap_or(&none),
             a.clear == Some(true),
@@ -1701,7 +1701,7 @@ impl XafsViewApp {
             self.reduction.theory = None;
         }
         if let Some(p) = &a.path {
-            self.load_theory(mcp::native_path(p))?;
+            self.load_theory(p.to_path_buf())?;
         }
         Ok(match &self.reduction.theory {
             Some(t) => format!("theory: {} ({} points)", t.name, t.k.len()),
@@ -1712,7 +1712,7 @@ impl XafsViewApp {
     /// MCP `feffit_file`: the Feffit tab's Save result / Load result / Load inp
     /// with an explicit path instead of the dialog.
     fn apply_mcp_feffit_file(&mut self, a: &mcp::FeffitFileArgs) -> Result<String, String> {
-        let path = mcp::native_path(&a.path);
+        let path = a.path.to_path_buf();
         match a.action.to_ascii_lowercase().as_str() {
             "save_result" => self.save_feffit_result_to(&path),
             "load_result" => self.load_feffit_result_from(&path),

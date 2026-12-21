@@ -537,9 +537,8 @@ impl InsituWindow {
             return Err("`x` must be finite".to_owned());
         }
         if let Some(file) = &args.file {
-            let file = crate::mcp::native_path(file);
             let text =
-                std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+                std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
             let map = parse_series_dat(&text)?;
             let n = map.labels.len();
             self.set_map(map, format!("Opened {}: {n} scan(s).", file.display()));
@@ -632,8 +631,9 @@ impl InsituWindow {
         }
         if let Some(path) = &args.save {
             let dat = map.to_dat(self.reference);
-            std::fs::write(path, dat).map_err(|e| format!("save {path}: {e}"))?;
-            let _ = write!(report, "; wrote {path}");
+            let shown = path.display();
+            std::fs::write(path, dat).map_err(|e| format!("save {shown}: {e}"))?;
+            let _ = write!(report, "; wrote {shown}");
         }
         if !self.status.is_empty() {
             let _ = write!(report, " [{}]", self.status);
@@ -1439,6 +1439,41 @@ mod tests {
         let groups = [XasGroup::from_mu("g", vec![0.0, 2.0], vec![4.0, 0.0])];
         let err = h.state_mut().0.apply_mcp(&groups, &args).unwrap_err();
         assert!(err.starts_with("e_steps "), "{err}");
+    }
+
+    /// A map saved over MCP is written where the path says, spelled as
+    /// every MCP path is.
+    #[test]
+    fn a_map_saved_over_mcp_goes_to_the_named_file() {
+        struct Shown(InsituWindow);
+        impl eframe::App for Shown {
+            fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+                self.0.show(ui.ctx(), &[]);
+            }
+        }
+        let mut h = egui_kittest::Harness::builder()
+            .wgpu()
+            .build_eframe(|cc| Shown(InsituWindow::new(cc.wgpu_render_state.as_ref().unwrap())));
+        let dir = std::env::temp_dir().join(format!("xv_insitu_save_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rdf = dir.join("rdf.dat");
+        std::fs::write(
+            &rdf,
+            "R (angstrom)\ta_000\ta_001\n0\t0.1\t0.2\n0.5\t0.3\t0.4\n",
+        )
+        .unwrap();
+        let args: crate::mcp::InsituMapArgs = serde_json::from_value(serde_json::json!({
+            "file": rdf, "save": format!(" {}/./out.dat ", dir.display())
+        }))
+        .unwrap();
+        let report = h.state_mut().0.apply_mcp(&[], &args).unwrap();
+        let out = dir.join("out.dat");
+        assert!(
+            report.contains(&format!("; wrote {}", out.display())),
+            "{report}"
+        );
+        assert!(out.is_file());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
