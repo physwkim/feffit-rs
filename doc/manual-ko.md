@@ -313,6 +313,7 @@ FWHM 공유, 최대 개수는 peaks max). 피크 위치·FWHM·면적과 오차�
 | Rebin | 촘촘한 quick/fly 스캔을 Athena의 세 구간 격자로 다시 나누기 |
 | Data type | 그룹의 데이터 종류(μ(E), XANES, norm(E)) 바꾸기 |
 | Peak fit | 정규화된 XANES를 계단과 피크의 합으로 맞추기 |
+| Data watcher | 측정 중인 폴더를 지켜보다 끝난 스캔을 차례로 불러오기 |
 | Wavelet transform | χ(k)의 \|W(k,R)\| 웨이블릿 맵 (2D 또는 3D) |
 | k ↔ E conversion | k와 에너지 환산 |
 | LCF | 표준 스펙트럼의 선형 결합 피팅 |
@@ -452,6 +453,27 @@ Pearson7은 exponent를 하나 더 가집니다. **fix**를 켠 값은 고정되
 0.5이면 모양이 0이 되므로 lmfit처럼 1.5에서 시작합니다.
 
 ![Peak fit 창](images/xv-peak-fit.png)
+
+### 측정 중 폴더 감시 (Data watcher)
+
+**Data watcher**는 Athena처럼 측정 중인 폴더를 지켜보다가 끝난 스캔을 하나씩
+불러옵니다. 먼저 Open data로 같은 시리즈의 스캔 하나를 열어 열(column)을 정해
+두어야 하며, 감시로 불러오는 파일은 모두 그 열 설정으로 읽고 Open data와 같이
+.xmu, χ 파일을 쓰고 Autobk 탭의 값으로 처리합니다.
+
+**Folder**와 **File pattern**으로 볼 파일을 정합니다. **File basename**은
+"패턴.확장자" 이름(예: sample.001)을, **Wildcard**는 `*`(아무 글자 여럿)와
+`?`(아무 글자 하나)로 쓴 이름(예: sample_*.dat)을 찾습니다. **Interval**마다
+폴더를 확인하며(기본 120초), **Start**를 누를 때 이미 있던 파일은 건너뜁니다.
+다만 그때 아직 커지고 있던 파일은 측정 중인 스캔으로 보고 기다립니다. 스캔은 더
+새로운 파일이 생기고 지난 확인 뒤로 바뀌지 않았을 때 끝난 것으로 보고 불러오며,
+**Stop**을 누르면 측정 중이던 마지막 스캔도 불러옵니다. **Stop after**를 0보다
+크게 하면 그 수만큼 불러온 뒤 스스로 멈춥니다. **Align each group**을 켜면 불러온
+스캔마다 **Align to** 그룹에 μ(E) 또는 기준 포일로 정렬합니다(Align 창과 같은
+계산). **Check now**는 주기를 기다리지 않고 바로 확인합니다. Athena의 정규식
+패턴은 없습니다.
+
+![Data watcher 창](images/xv-watcher.png)
 
 ## 12. 설정
 

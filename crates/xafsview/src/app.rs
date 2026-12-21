@@ -29,6 +29,7 @@ use crate::rebin_ui::RebinWindow;
 use crate::reduce_ui::{ControlsChange, GraphType, ReductionUi, TheoryStd};
 use crate::selfabs_ui::SelfAbsWindow;
 use crate::timeres_ui::TimeResolvedWindow;
+use crate::watcher_ui::WatcherWindow;
 use crate::wavelet::{WaveletAction, WaveletWindow, morlet_cwt};
 use crate::xanes_ui::XanesWindow;
 
@@ -198,6 +199,7 @@ pub struct XafsViewApp {
     selfabs: SelfAbsWindow,
     rebin: RebinWindow,
     peak_fit: PeakFitWindow,
+    watcher: WatcherWindow,
     data_type: DataTypeWindow,
     /// The periodic-table + atom-data window.
     periodic: PeriodicTableWindow,
@@ -509,6 +511,7 @@ impl XafsViewApp {
             selfabs,
             rebin,
             peak_fit,
+            watcher: WatcherWindow::new(),
             data_type: DataTypeWindow::default(),
             periodic,
             ion_chamber,
@@ -924,6 +927,13 @@ impl XafsViewApp {
             mcp::McpRequest::PeakFit { args, reply } => {
                 let _ = reply.send(self.peak_fit.apply_mcp(&self.session.groups, &args));
             }
+            mcp::McpRequest::Watcher { args, reply } => {
+                self.watcher.open = true;
+                let r = self
+                    .watcher
+                    .apply_mcp(&self.session.groups, self.import.is_some(), &args);
+                let _ = reply.send(r);
+            }
             mcp::McpRequest::DataType { args, reply } => {
                 let fallback = self.reduction.reduce_params();
                 let checked = self.session.checked();
@@ -1156,6 +1166,7 @@ impl XafsViewApp {
             "self_absorption" => (&mut self.selfabs.open, "selfabs"),
             "rebin" => (&mut self.rebin.open, "rebin"),
             "peak_fit" => (&mut self.peak_fit.open, "peak_fit"),
+            "watcher" => (&mut self.watcher.open, "watcher"),
             "data_type" => (&mut self.data_type.open, "data_type"),
             "time_resolved" => (&mut self.time_resolved.open, "time_resolved"),
             "insitu_map" => (&mut self.insitu.open, "insitu"),
@@ -3158,6 +3169,27 @@ impl XafsViewApp {
         }
     }
 
+    /// The Data watcher's turn: check the folder when due, align the scans of
+    /// the last import once it is applied, and import the complete ones when
+    /// the job slot is free.
+    fn run_watcher(&mut self, ctx: &egui::Context) {
+        self.watcher.tick(ctx, std::time::Instant::now());
+        if !self.jobs.busy() {
+            let fallback = self.reduction.reduce_params();
+            let changes = self.watcher.after_import(&self.session.groups, &fallback);
+            self.apply_group_changes(changes);
+            if self.import.is_some() {
+                let paths = self.watcher.take_queue(&self.session.groups);
+                if !paths.is_empty() {
+                    self.build_xmu_from_paths(paths);
+                }
+            }
+        }
+        for m in self.watcher.take_messages() {
+            self.status.info(m);
+        }
+    }
+
     /// Apply a finished batch-μ(E) job: log the per-file failures, write each
     /// built group's `.xmu` (the χ(k)/χ(R) files are not written — that stays
     /// the explicit "Multiple AUTOBK" action), append the groups to the
@@ -3377,6 +3409,7 @@ impl XafsViewApp {
         self.selfabs.remap_groups(remap);
         self.rebin.remap_groups(remap);
         self.peak_fit.remap_groups(remap);
+        self.watcher.remap_groups(remap);
         self.clean_undo.remap_groups(remap);
         self.reduction.remap_groups(remap);
         if self.feffit_tab_run.remap(remap) {
@@ -5650,6 +5683,10 @@ impl XafsViewApp {
                     self.peak_fit.open = true;
                     ui.close();
                 }
+                if ui.button("Data watcher…").clicked() {
+                    self.watcher.open = true;
+                    ui.close();
+                }
                 ui.separator();
                 // EXAFS (k / R-domain) analysis.
                 if ui.button("Wavelet transform |W(k,R)|…").clicked() {
@@ -5913,6 +5950,7 @@ impl eframe::App for XafsViewApp {
         // Handle MCP tool requests after the job poll, so a just-finished job
         // is applied before a new request checks the job slot.
         self.poll_mcp(ui.ctx());
+        self.run_watcher(ui.ctx());
         self.reduction
             .follow_group(self.session.current.zip(self.session.current_group()));
         // A parked run_feff reply: the Feff tab drains its own worker only
@@ -6156,6 +6194,9 @@ impl eframe::App for XafsViewApp {
             &fallback,
         ));
         self.peak_fit.show(ui.ctx(), &self.session.groups, &checked);
+        let columns = self.import.as_ref().and_then(|i| i.file.path.clone());
+        self.watcher
+            .show(ui.ctx(), &self.session.groups, columns.as_deref());
         self.apply_group_changes(changes);
 
         // The Phase-8 atomic-data calculators are self-contained (no session,

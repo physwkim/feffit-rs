@@ -1,0 +1,671 @@
+//! The **Data watcher**: Athena's watch of a folder while a series is
+//! measured. A scan file matching the pattern is imported with the columns
+//! chosen in Open data once it is complete: when a newer matching file has
+//! appeared and it has not changed since the last check, or when the watch
+//! stops (Athena imports a scan one check after the next one is created, and
+//! the last one on Stop).
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+
+use eframe::egui;
+use feffit::xasdata::XasGroup;
+use feffit::xasdata::batch::ReduceParams;
+use feffit::xasdata::process::align::{AlignWith, align_groups, shift_group};
+
+use crate::group_remap::GroupRemap;
+use crate::group_tools::{GroupChange, group_combo, has_mu, pick};
+use crate::plot::RED;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PatternKind {
+    /// Athena's "File basename": `<pattern>.*`.
+    Basename,
+    /// `*` any run of characters, `?` any one.
+    Wildcard,
+}
+
+/// `*` and `?` over the whole name.
+fn glob(pattern: &[char], name: &[char]) -> bool {
+    match pattern.split_first() {
+        None => name.is_empty(),
+        Some(('*', rest)) => (0..=name.len()).any(|i| glob(rest, &name[i..])),
+        Some((&c, rest)) => name
+            .split_first()
+            .is_some_and(|(&n, tail)| (c == '?' || c == n) && glob(rest, tail)),
+    }
+}
+
+fn matches(kind: PatternKind, pattern: &str, name: &str) -> bool {
+    let pattern = match kind {
+        PatternKind::Basename => format!("{pattern}.*"),
+        PatternKind::Wildcard => pattern.to_owned(),
+    };
+    let p: Vec<char> = pattern.chars().collect();
+    let n: Vec<char> = name.chars().collect();
+    glob(&p, &n)
+}
+
+/// What a file looked like at a check.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Stamp {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+type Listing = BTreeMap<PathBuf, Stamp>;
+
+fn listing(dir: &Path, kind: PatternKind, pattern: &str) -> std::io::Result<Listing> {
+    let mut out = Listing::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let meta = entry.metadata()?;
+        let name = entry.file_name();
+        if meta.is_file() && matches(kind, pattern, &name.to_string_lossy()) {
+            out.insert(
+                entry.path(),
+                Stamp {
+                    len: meta.len(),
+                    modified: meta.modified().ok(),
+                },
+            );
+        }
+    }
+    Ok(out)
+}
+
+/// The folder as last seen, and the scans noticed but not yet complete, in
+/// the order they were noticed.
+#[derive(Default)]
+struct Watch {
+    seen: Listing,
+    pending: Vec<PathBuf>,
+    taken: HashSet<PathBuf>,
+}
+
+impl Watch {
+    fn new(seen: Listing) -> Self {
+        Self {
+            seen,
+            ..Self::default()
+        }
+    }
+
+    /// One check: the files noticed now, and those now complete.
+    fn check(&mut self, now: Listing) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        let changed: HashSet<&PathBuf> = now
+            .iter()
+            .filter(|(p, s)| self.seen.get(*p) != Some(*s))
+            .map(|(p, _)| p)
+            .collect();
+        self.pending.retain(|p| now.contains_key(p));
+        let mut noticed = Vec::new();
+        for p in now.keys().filter(|p| changed.contains(p)) {
+            // A new file is a new scan; a file there at the start that changes
+            // while nothing is pending is the scan under way when it started.
+            let fresh = !self.seen.contains_key(p) || self.pending.is_empty();
+            if fresh && !self.taken.contains(p) && !self.pending.contains(p) {
+                self.pending.push(p.clone());
+                noticed.push(p.clone());
+            }
+        }
+        let newest = self.pending.last().cloned();
+        let (complete, rest): (Vec<PathBuf>, Vec<PathBuf>) = self
+            .pending
+            .drain(..)
+            .partition(|p| Some(p) != newest.as_ref() && !changed.contains(p));
+        self.pending = rest;
+        self.taken.extend(complete.iter().cloned());
+        self.seen = now;
+        (noticed, complete)
+    }
+
+    /// Every scan still pending, the one under way included.
+    fn stop(&mut self) -> Vec<PathBuf> {
+        let out = std::mem::take(&mut self.pending);
+        self.taken.extend(out.iter().cloned());
+        out
+    }
+}
+
+struct Running {
+    dir: PathBuf,
+    kind: PatternKind,
+    pattern: String,
+    interval: Duration,
+    next: Instant,
+    watch: Watch,
+}
+
+impl Running {
+    fn what(&self) -> String {
+        match self.kind {
+            PatternKind::Basename => format!("{}.*", self.pattern),
+            PatternKind::Wildcard => self.pattern.clone(),
+        }
+    }
+}
+
+fn name_of(p: &Path) -> String {
+    p.file_name().map_or_else(
+        || p.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+pub struct WatcherWindow {
+    pub open: bool,
+    dir: String,
+    kind: PatternKind,
+    pattern: String,
+    interval: u64,
+    stop_after: usize,
+    align: bool,
+    with: AlignWith,
+    standard: Option<usize>,
+    running: Option<Running>,
+    /// Complete scans waiting for the import job.
+    queue: Vec<PathBuf>,
+    /// Scans handed to the import job, to align once it is applied.
+    imported: Vec<PathBuf>,
+    count: usize,
+    messages: Vec<String>,
+    error: Option<String>,
+}
+
+impl WatcherWindow {
+    pub fn new() -> Self {
+        Self {
+            open: false,
+            dir: String::new(),
+            kind: PatternKind::Basename,
+            pattern: String::new(),
+            interval: 120,
+            stop_after: 0,
+            align: true,
+            with: AlignWith::Mu,
+            standard: None,
+            running: None,
+            queue: Vec::new(),
+            imported: Vec::new(),
+            count: 0,
+            messages: Vec::new(),
+            error: None,
+        }
+    }
+
+    pub fn remap_groups(&mut self, remap: GroupRemap) {
+        self.standard = self.standard.and_then(|i| remap.index(i));
+    }
+
+    fn say(&mut self, m: String) {
+        self.messages.push(m);
+    }
+
+    /// The status-line messages since the last call.
+    pub fn take_messages(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.messages)
+    }
+
+    /// Start watching, from what the folder holds now, aligning to the
+    /// picked group, else the first with μ(E).
+    fn start(&mut self, groups: &[XasGroup], columns: bool) -> Result<String, String> {
+        if self.running.is_some() {
+            return Err("already watching".to_owned());
+        }
+        if !columns {
+            return Err(
+                "open one scan of the series in Open data first, to choose its columns".to_owned(),
+            );
+        }
+        if self.pattern.trim().is_empty() {
+            return Err("You did not provide a filename pattern to watch".to_owned());
+        }
+        if self.interval == 0 {
+            return Err("The timer interval must be a positive integer".to_owned());
+        }
+        let dir = PathBuf::from(self.dir.trim());
+        if !dir.is_dir() {
+            return Err("Your directory does not exist".to_owned());
+        }
+        let seen = listing(&dir, self.kind, &self.pattern).map_err(|e| e.to_string())?;
+        if self.standard.is_none() {
+            self.standard = groups.iter().position(has_mu);
+        }
+        let interval = Duration::from_secs(self.interval);
+        let run = Running {
+            dir,
+            kind: self.kind,
+            pattern: self.pattern.trim().to_owned(),
+            interval,
+            next: Instant::now() + interval,
+            watch: Watch::new(seen),
+        };
+        let msg = format!(
+            "Started watching for {} in {} (checking every {} seconds)",
+            run.what(),
+            run.dir.display(),
+            self.interval
+        );
+        self.count = 0;
+        self.error = None;
+        self.running = Some(run);
+        self.say(msg.clone());
+        Ok(msg)
+    }
+
+    /// Stop watching; with `import`, the scans still pending are imported.
+    fn stop(&mut self, import: bool) -> Option<String> {
+        let mut run = self.running.take()?;
+        let last = run.watch.stop();
+        let msg = if import {
+            self.queue.extend(last);
+            format!(
+                "Stopped watching for {} in {}",
+                run.what(),
+                run.dir.display()
+            )
+        } else {
+            format!(
+                "Stopped watching for {} in {} after {} scans",
+                run.what(),
+                run.dir.display(),
+                self.count
+            )
+        };
+        self.say(msg.clone());
+        Some(msg)
+    }
+
+    /// Check the folder now.
+    fn check(&mut self, now: Instant) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
+        let Some(run) = &mut self.running else {
+            return Err("not watching".to_owned());
+        };
+        run.next = now + run.interval;
+        let found = listing(&run.dir, run.kind, &run.pattern)
+            .map_err(|e| format!("{}: {e}", run.dir.display()))?;
+        let (noticed, complete) = run.watch.check(found);
+        for p in &noticed {
+            self.messages
+                .push(format!("Noticed creation of {}", name_of(p)));
+        }
+        self.queue.extend(complete.iter().cloned());
+        Ok((noticed, complete))
+    }
+
+    /// The app's per-frame turn: check the folder when it is due, and keep a
+    /// frame coming for the next check.
+    pub fn tick(&mut self, ctx: &egui::Context, now: Instant) {
+        let Some(next) = self.running.as_ref().map(|r| r.next) else {
+            return;
+        };
+        if now >= next
+            && let Err(e) = self.check(now)
+        {
+            self.error = Some(e);
+        }
+        if let Some(r) = &self.running {
+            ctx.request_repaint_after(r.next.saturating_duration_since(now));
+        }
+    }
+
+    /// The complete scans to import now, not those already loaded; the
+    /// watch stops once `stop_after` scans are taken.
+    pub fn take_queue(&mut self, groups: &[XasGroup]) -> Vec<PathBuf> {
+        let loaded: HashSet<&Path> = groups
+            .iter()
+            .filter_map(|g| g.filename.as_deref())
+            .collect();
+        let mut out: Vec<PathBuf> = std::mem::take(&mut self.queue)
+            .into_iter()
+            .filter(|p| !loaded.contains(p.as_path()))
+            .collect();
+        if self.stop_after > 0 {
+            out.truncate(self.stop_after.saturating_sub(self.count));
+        }
+        self.count += out.len();
+        for p in &out {
+            self.messages
+                .push(format!("Importing watched file {}", name_of(p)));
+        }
+        self.imported.extend(out.iter().cloned());
+        if self.stop_after > 0 && self.count >= self.stop_after {
+            self.stop(false);
+        }
+        out
+    }
+
+    /// Once the import job is applied: each imported scan aligned to the
+    /// standard, when asked.
+    pub fn after_import(
+        &mut self,
+        groups: &[XasGroup],
+        fallback: &ReduceParams,
+    ) -> Vec<GroupChange> {
+        let imported = std::mem::take(&mut self.imported);
+        let mut out = Vec::new();
+        if !self.align {
+            return out;
+        }
+        let Some(s) = self.standard.and_then(|i| groups.get(i)) else {
+            if !imported.is_empty() {
+                self.error = Some("pick a group to align to".to_owned());
+            }
+            return out;
+        };
+        for p in imported {
+            let Some(i) = groups
+                .iter()
+                .rposition(|g| g.filename.as_deref() == Some(&p))
+            else {
+                continue;
+            };
+            let mut g = groups[i].clone();
+            let aligned = align_groups(s, &g, self.with)
+                .map_err(|e| e.to_string())
+                .and_then(|fit| {
+                    shift_group(&mut g, fit.shift, None, fallback)
+                        .map(|()| fit.shift)
+                        .map_err(|e| e.to_string())
+                });
+            match aligned {
+                Ok(shift) => {
+                    self.messages.push(format!(
+                        "Aligned {} to {} by {shift:+.3} eV",
+                        g.label, s.label
+                    ));
+                    out.push(GroupChange::Replace(i, g));
+                }
+                Err(e) => self.messages.push(format!("{}: not aligned: {e}", g.label)),
+            }
+        }
+        out
+    }
+
+    pub fn show(&mut self, ctx: &egui::Context, groups: &[XasGroup], columns: Option<&Path>) {
+        if !self.open {
+            return;
+        }
+        if self.standard.is_none() {
+            self.standard = groups.iter().position(has_mu);
+        }
+        let mut open = self.open;
+        crate::window::detached(
+            ctx,
+            "watcher",
+            "Data watcher",
+            &mut open,
+            [460.0, 400.0],
+            |ui| {
+                self.body(ui, groups, columns);
+            },
+        );
+        self.open = open;
+    }
+
+    fn body(&mut self, ui: &mut egui::Ui, groups: &[XasGroup], columns: Option<&Path>) {
+        let idle = self.running.is_none();
+        match columns {
+            Some(p) => ui.label(format!("Columns as chosen for {}", name_of(p))),
+            None => ui.colored_label(
+                RED,
+                "Open one scan of the series in Open data first, to choose its columns.",
+            ),
+        };
+        ui.add_enabled_ui(idle, |ui| {
+            ui.horizontal(|ui| {
+                let l = ui.label("Folder");
+                ui.add(egui::TextEdit::singleline(&mut self.dir).desired_width(260.0))
+                    .labelled_by(l.id);
+                if ui.button("Browse…").clicked()
+                    && let Some(d) = rfd::FileDialog::new().pick_folder()
+                {
+                    self.dir = d.display().to_string();
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut self.kind, PatternKind::Basename, "File basename");
+                ui.radio_value(&mut self.kind, PatternKind::Wildcard, "Wildcard");
+            });
+            ui.horizontal(|ui| {
+                let l = ui.label("File pattern");
+                ui.add(egui::TextEdit::singleline(&mut self.pattern).desired_width(200.0))
+                    .labelled_by(l.id);
+            });
+            ui.weak(match self.kind {
+                PatternKind::Basename => "Files named <pattern>.<anything>, e.g. sample.001",
+                PatternKind::Wildcard => "* any run of characters, ? any one, e.g. sample_*.dat",
+            });
+            ui.horizontal(|ui| {
+                let l = ui.label("Interval");
+                ui.add(
+                    egui::DragValue::new(&mut self.interval)
+                        .range(1..=3600)
+                        .suffix(" s"),
+                )
+                .labelled_by(l.id);
+                let l = ui.label("Stop after");
+                ui.add(
+                    egui::DragValue::new(&mut self.stop_after)
+                        .range(0..=100_000)
+                        .suffix(" scans"),
+                )
+                .labelled_by(l.id)
+                .on_hover_text("0: keep watching");
+            });
+            ui.checkbox(&mut self.align, "Align each group");
+            if self.align {
+                group_combo(ui, "Align to", groups, &mut self.standard, has_mu);
+                ui.horizontal(|ui| {
+                    ui.label("by its");
+                    ui.radio_value(&mut self.with, AlignWith::Mu, "μ(E)");
+                    ui.radio_value(&mut self.with, AlignWith::Reference, "reference");
+                });
+            }
+        });
+        ui.separator();
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(idle && columns.is_some(), egui::Button::new("Start"))
+                .clicked()
+                && let Err(e) = self.start(groups, columns.is_some())
+            {
+                self.error = Some(e);
+            }
+            if ui.add_enabled(!idle, egui::Button::new("Stop")).clicked() {
+                self.stop(true);
+            }
+            if ui
+                .add_enabled(!idle, egui::Button::new("Check now"))
+                .clicked()
+                && let Err(e) = self.check(Instant::now())
+            {
+                self.error = Some(e);
+            }
+        });
+        if let Some(r) = &self.running {
+            ui.label(format!(
+                "Watching for {}: {} scan(s) imported, {} under way",
+                r.what(),
+                self.count,
+                r.watch.pending.len()
+            ));
+        }
+        if let Some(e) = &self.error {
+            ui.colored_label(RED, e);
+        }
+    }
+
+    /// MCP `watcher`: set the watch, then start, stop, check or report.
+    pub fn apply_mcp(
+        &mut self,
+        groups: &[XasGroup],
+        columns: bool,
+        a: &crate::mcp::WatcherArgs,
+    ) -> Result<String, String> {
+        if let Some(d) = &a.dir {
+            self.dir.clone_from(d);
+        }
+        if let Some(p) = &a.pattern {
+            self.pattern.clone_from(p);
+        }
+        if let Some(k) = &a.kind {
+            self.kind = match k.as_str() {
+                "basename" => PatternKind::Basename,
+                "wildcard" => PatternKind::Wildcard,
+                other => return Err(format!("kind {other:?}: give \"basename\" or \"wildcard\"")),
+            };
+        }
+        if let Some(v) = a.interval {
+            self.interval = v;
+        }
+        if let Some(v) = a.stop_after {
+            self.stop_after = v;
+        }
+        if let Some(v) = a.align {
+            self.align = v;
+        }
+        if let Some(w) = &a.align_with {
+            self.with = match w.as_str() {
+                "mu" => AlignWith::Mu,
+                "reference" => AlignWith::Reference,
+                other => {
+                    return Err(format!(
+                        "align_with {other:?}: give \"mu\" or \"reference\""
+                    ));
+                }
+            };
+        }
+        if let Some(l) = &a.standard {
+            self.standard = Some(pick(groups, l, has_mu, "μ(E)")?);
+        }
+        match a.action.as_str() {
+            "start" => self.start(groups, columns),
+            "stop" => self.stop(true).ok_or_else(|| "not watching".to_owned()),
+            "check" => {
+                let (noticed, complete) = self.check(Instant::now())?;
+                let names = |v: &[PathBuf]| {
+                    if v.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        v.iter().map(|p| name_of(p)).collect::<Vec<_>>().join(", ")
+                    }
+                };
+                Ok(format!(
+                    "noticed: {}; complete: {}",
+                    names(&noticed),
+                    names(&complete)
+                ))
+            }
+            "status" => Ok(match &self.running {
+                Some(r) => format!(
+                    "watching for {} in {}: {} scan(s) imported, {} under way",
+                    r.what(),
+                    r.dir.display(),
+                    self.count,
+                    r.watch.pending.len()
+                ),
+                None => "not watching".to_owned(),
+            }),
+            other => Err(format!(
+                "action {other:?}: give \"start\", \"stop\", \"check\" or \"status\""
+            )),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stamp(len: u64) -> Stamp {
+        Stamp {
+            len,
+            modified: None,
+        }
+    }
+
+    fn at(files: &[(&str, u64)]) -> Listing {
+        files
+            .iter()
+            .map(|&(n, l)| (PathBuf::from(n), stamp(l)))
+            .collect()
+    }
+
+    fn names(v: &[PathBuf]) -> Vec<String> {
+        v.iter().map(|p| p.display().to_string()).collect()
+    }
+
+    #[test]
+    fn the_patterns_match_as_athenas() {
+        assert!(matches(PatternKind::Basename, "cu", "cu.001"));
+        assert!(matches(PatternKind::Basename, "cu", "cu."));
+        assert!(!matches(PatternKind::Basename, "cu", "cu_2.001"));
+        assert!(!matches(PatternKind::Basename, "cu", "xcu.001"));
+        assert!(matches(PatternKind::Wildcard, "cu_*.d?t", "cu_12.dat"));
+        assert!(!matches(PatternKind::Wildcard, "cu_*.d?t", "cu_12.dat.bak"));
+        assert!(matches(PatternKind::Wildcard, "*", ""));
+    }
+
+    /// A scan is complete once a newer one has appeared and it has stopped
+    /// changing; the one under way is taken on stop.
+    #[test]
+    fn a_scan_is_taken_once_the_next_has_begun() {
+        let mut w = Watch::new(at(&[("s.000", 900)]));
+        assert_eq!(w.check(at(&[("s.000", 900)])), (vec![], vec![]));
+        let (noticed, done) = w.check(at(&[("s.000", 900), ("s.001", 10)]));
+        assert_eq!((names(&noticed), done), (vec!["s.001".to_owned()], vec![]));
+        let (_, done) = w.check(at(&[("s.000", 900), ("s.001", 50)]));
+        assert!(done.is_empty(), "the newest is under way");
+        let (noticed, done) = w.check(at(&[("s.000", 900), ("s.001", 90), ("s.002", 5)]));
+        assert_eq!(names(&noticed), ["s.002"]);
+        assert!(done.is_empty(), "s.001 changed since the last check");
+        let (_, done) = w.check(at(&[("s.000", 900), ("s.001", 90), ("s.002", 9)]));
+        assert_eq!(names(&done), ["s.001"]);
+        let (_, done) = w.check(at(&[("s.000", 900), ("s.001", 90), ("s.002", 9)]));
+        assert!(done.is_empty(), "taken once");
+        assert_eq!(names(&w.stop()), ["s.002"]);
+    }
+
+    /// The file there at the start that keeps growing is the scan under way.
+    #[test]
+    fn the_scan_under_way_at_the_start_is_watched() {
+        let mut w = Watch::new(at(&[("s.000", 900), ("s.001", 10)]));
+        let (noticed, _) = w.check(at(&[("s.000", 900), ("s.001", 40)]));
+        assert_eq!(names(&noticed), ["s.001"]);
+        w.check(at(&[("s.000", 900), ("s.001", 90), ("s.002", 1)]));
+        let (_, done) = w.check(at(&[("s.000", 900), ("s.001", 90), ("s.002", 2)]));
+        assert_eq!(names(&done), ["s.001"]);
+    }
+
+    /// A scan taken is not noticed again, even when nothing else is pending.
+    #[test]
+    fn a_scan_taken_is_not_taken_again() {
+        let mut w = Watch::new(Listing::new());
+        w.check(at(&[("s.001", 9), ("s.002", 1)]));
+        let (_, done) = w.check(at(&[("s.001", 9), ("s.002", 1)]));
+        assert_eq!(names(&done), ["s.001"]);
+        w.check(at(&[("s.001", 9)]));
+        let (noticed, _) = w.check(at(&[("s.001", 12)]));
+        assert!(noticed.is_empty());
+    }
+
+    #[test]
+    fn a_scan_deleted_before_it_is_complete_is_dropped() {
+        let mut w = Watch::new(Listing::new());
+        w.check(at(&[("s.001", 9), ("s.002", 1)]));
+        let (_, done) = w.check(at(&[("s.002", 1)]));
+        assert!(done.is_empty());
+        assert!(w.stop().iter().all(|p| p.as_os_str() != "s.001"));
+    }
+
+    #[test]
+    fn several_new_scans_at_once_are_each_taken() {
+        let mut w = Watch::new(Listing::new());
+        w.check(at(&[("s.001", 9), ("s.002", 9), ("s.003", 1)]));
+        let (_, done) = w.check(at(&[("s.001", 9), ("s.002", 9), ("s.003", 2)]));
+        assert_eq!(names(&done), ["s.001", "s.002"]);
+    }
+}

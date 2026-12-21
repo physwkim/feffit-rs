@@ -150,6 +150,10 @@ pub enum McpRequest {
         args: Box<PeakFitArgs>,
         reply: TextReply,
     },
+    Watcher {
+        args: Box<WatcherArgs>,
+        reply: TextReply,
+    },
     DataType {
         args: DataTypeArgs,
         reply: TextReply,
@@ -252,7 +256,7 @@ pub enum McpRequest {
 
 /// The pop-up windows `open_window` / `close_window` address, by name — the
 /// same windows the Tools menu, the top bar and the Log / Data buttons open.
-pub const WINDOW_NAMES: [&str; 26] = [
+pub const WINDOW_NAMES: [&str; 27] = [
     "open_data",
     "data",
     "log",
@@ -274,6 +278,7 @@ pub const WINDOW_NAMES: [&str; 26] = [
     "rebin",
     "data_type",
     "peak_fit",
+    "watcher",
     "time_resolved",
     "insitu_map",
     "plot_sites",
@@ -570,8 +575,8 @@ pub struct WindowArgs {
     /// "plot_data", "edit_mu", "periodic_table", "ion_chamber", "powder",
     /// "xanes", "mback", "wavelet", "ke_convert", "lcf", "pca", "merge",
     /// "align", "difference", "self_absorption", "rebin", "data_type",
-    /// "peak_fit", "time_resolved", "insitu_map", "plot_sites", "feffit_batch",
-    /// "about".
+    /// "peak_fit", "watcher", "time_resolved", "insitu_map", "plot_sites",
+    /// "feffit_batch", "about".
     pub name: String,
 }
 
@@ -784,6 +789,31 @@ pub struct PeakFitArgs {
     /// Write the fit to this file: the report as comments, then energy, data,
     /// fit, residual and each lineshape.
     pub save: Option<String>,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub struct WatcherArgs {
+    /// "start" (from what the folder holds now), "stop" (the scan under way
+    /// is imported too), "check" (look at the folder now, as each interval
+    /// does) or "status".
+    pub action: String,
+    /// The folder to watch.
+    pub dir: Option<String>,
+    /// The file pattern, as `kind` reads it.
+    pub pattern: Option<String>,
+    /// "basename" (files named `<pattern>.<anything>`, the default) or
+    /// "wildcard" (* any run of characters, ? any one).
+    pub kind: Option<String>,
+    /// Seconds between checks (Athena's 120).
+    pub interval: Option<u64>,
+    /// Stop after this many scans are imported (0: keep watching).
+    pub stop_after: Option<usize>,
+    /// Align each imported scan to `standard` (default true).
+    pub align: Option<bool>,
+    /// "mu" (the default) or "reference" (the foil).
+    pub align_with: Option<String>,
+    /// The group to align to, by label (default the first group with μ(E)).
+    pub standard: Option<String>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -1620,6 +1650,20 @@ impl XafsMcp {
         Parameters(a): Parameters<PeakFitArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         self.roundtrip(|reply| McpRequest::PeakFit {
+            args: Box::new(a),
+            reply,
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Drive the Data watcher (opens it), Athena's watch of a folder while a series is measured: a scan file matching the pattern is imported with the columns chosen in Open data (one scan of the series must be opened there first) once a newer matching file has appeared and it has not changed since the last check; stop imports the scan under way too. Each import is reduced as Open data does, and with align each scan is aligned to the standard."
+    )]
+    async fn watcher(
+        &self,
+        Parameters(a): Parameters<WatcherArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.roundtrip(|reply| McpRequest::Watcher {
             args: Box::new(a),
             reply,
         })

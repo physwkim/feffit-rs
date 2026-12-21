@@ -894,6 +894,125 @@ fn peak_fit_fits_steps_and_peaks_as_athena_does() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A scan is imported once the next has begun, aligned to the first; Stop
+/// imports the one under way, and a watch can stop after N scans.
+#[test]
+fn the_watcher_imports_each_scan_once_the_next_begins() {
+    use crate::mcp::WatcherArgs;
+    let dir = folder("watcher", &[("cu.000", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.000")]);
+    let args = |action: &str| WatcherArgs {
+        action: action.into(),
+        dir: None,
+        pattern: None,
+        kind: None,
+        interval: None,
+        stop_after: None,
+        align: None,
+        align_with: None,
+        standard: None,
+    };
+    let call = |h: &mut Harness<'static, XafsViewApp>, a: WatcherArgs| {
+        let app = h.state_mut();
+        let columns = app.import.is_some();
+        app.watcher.apply_mcp(&app.session.groups, columns, &a)
+    };
+    let start = WatcherArgs {
+        dir: Some(dir.display().to_string()),
+        pattern: Some("cu".into()),
+        interval: Some(3600),
+        ..args("start")
+    };
+    {
+        let app = h.state_mut();
+        let e = app
+            .watcher
+            .apply_mcp(&app.session.groups, false, &args("start"));
+        assert!(
+            e.unwrap_err()
+                .starts_with("open one scan of the series in Open data first")
+        );
+    }
+    let msg = call(&mut h, start).unwrap();
+    assert_eq!(
+        msg,
+        format!(
+            "Started watching for cu.* in {} (checking every 3600 seconds)",
+            dir.display()
+        )
+    );
+    std::fs::write(dir.join("cu.001"), shifted(-1.5)).unwrap();
+    assert_eq!(
+        call(&mut h, args("check")).unwrap(),
+        "noticed: cu.001; complete: none"
+    );
+    std::fs::write(dir.join("cu.002"), shifted(0.7)).unwrap();
+    std::fs::write(dir.join("other.003"), shifted(0.0)).unwrap();
+    assert_eq!(
+        call(&mut h, args("check")).unwrap(),
+        "noticed: cu.002; complete: cu.001"
+    );
+    settle(&mut h);
+    let shift = |h: &Harness<'static, XafsViewApp>, label: &str| {
+        h.state()
+            .session
+            .groups
+            .iter()
+            .find(|g| g.label == label)
+            .map(|g| g.energy_shift)
+    };
+    let s1 = shift(&h, "cu_001").expect("cu.001 imported");
+    assert!((s1 - 1.5).abs() < 0.05, "aligned to cu_000: {s1}");
+    assert_eq!(shift(&h, "cu_002"), None, "cu.002 is under way");
+
+    assert_eq!(
+        call(&mut h, args("stop")).unwrap(),
+        format!("Stopped watching for cu.* in {}", dir.display())
+    );
+    settle(&mut h);
+    let s2 = shift(&h, "cu_002").expect("stop imports the scan under way");
+    assert!((s2 + 0.7).abs() < 0.05, "{s2}");
+    assert_eq!(labels(&h).len(), 3, "{:?}", labels(&h));
+
+    let again = WatcherArgs {
+        stop_after: Some(1),
+        align: Some(false),
+        ..args("start")
+    };
+    call(&mut h, again).unwrap();
+    std::fs::write(dir.join("cu.004"), shifted(2.0)).unwrap();
+    call(&mut h, args("check")).unwrap();
+    std::fs::write(dir.join("cu.005"), shifted(3.0)).unwrap();
+    call(&mut h, args("check")).unwrap();
+    settle(&mut h);
+    assert_eq!(shift(&h, "cu_004"), Some(0.0), "imported, not aligned");
+    assert_eq!(call(&mut h, args("status")).unwrap(), "not watching");
+    assert_eq!(
+        shift(&h, "cu_005"),
+        None,
+        "the watch stopped after one scan"
+    );
+
+    // A loaded scan still growing at the start is not loaded a second time.
+    call(&mut h, args("start")).unwrap();
+    let mut cu = std::fs::read_to_string(dir.join("cu.000")).unwrap();
+    cu.push_str("\n# appended\n");
+    std::fs::write(dir.join("cu.000"), cu).unwrap();
+    assert_eq!(
+        call(&mut h, args("check")).unwrap(),
+        "noticed: cu.000; complete: none"
+    );
+    std::fs::write(dir.join("cu.006"), shifted(1.0)).unwrap();
+    call(&mut h, args("check")).unwrap();
+    call(&mut h, args("check")).unwrap();
+    settle(&mut h);
+    let n =
+        |h: &Harness<'static, XafsViewApp>, l: &str| labels(h).iter().filter(|x| *x == l).count();
+    assert_eq!(n(&h, "cu_000"), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The harness checks after every run that each input has an accessible name.
 #[test]
 fn every_tab_and_window_names_its_inputs() {
@@ -914,7 +1033,8 @@ fn every_tab_and_window_names_its_inputs() {
     h.run();
     click(&mut h, "XANES μ(E)");
     click(&mut h, "Build map");
-    let windows: [fn(&mut XafsViewApp); 25] = [
+    let windows: [fn(&mut XafsViewApp); 26] = [
+        |a| a.watcher.open = true,
         |a| a.peak_fit.open = true,
         |a| a.rebin.open = true,
         |a| a.data_type.open = true,

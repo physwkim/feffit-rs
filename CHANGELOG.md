@@ -69,6 +69,11 @@ versioned independently.
     the checked groups fit in turn, each from the last, into a table. The
     peaks are lmfit's, called by name: Demeter's template passes them in
     larch 0.9's order, and larch now takes the amplitude first.
+  - **Data watcher** (MCP `watcher`): a folder watched while a series is
+    measured, by file basename or wildcard; each scan is imported with the
+    columns chosen in Open data once a newer one has appeared and it has
+    stopped changing, and the one under way on Stop, as Athena does; each
+    can be aligned to a standard, and the watch can stop after N scans.
   A group a tool makes or shifts is computed with the settings of the group
   it came from, and a merge or a correction is of its source's data type.
 - Autobk's fixed edge step (step: auto or a value) and clamp count

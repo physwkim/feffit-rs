@@ -38,6 +38,7 @@ mod scene3d;
 mod selfabs_ui;
 mod status_log;
 mod timeres_ui;
+mod watcher_ui;
 mod wavelet;
 mod widgets;
 mod window;
