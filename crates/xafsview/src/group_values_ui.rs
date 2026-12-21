@@ -400,8 +400,9 @@ impl GroupValuesWindow {
         }
         let mut text = self.text();
         if let Some(path) = &a.save {
-            let msg = self.save_to(path)?;
-            text.push_str(&msg);
+            let saved = self.save_to(path);
+            self.saved = Some(saved.clone());
+            text.push_str(&saved?);
         }
         Ok(text)
     }

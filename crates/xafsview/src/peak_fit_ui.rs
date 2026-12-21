@@ -843,8 +843,10 @@ impl PeakFitWindow {
             msg.push_str(&format!("\nwarning: {w}"));
         }
         if let Some(p) = &a.save {
+            let saved = self.save_to(p);
+            self.saved = Some(saved.clone());
             msg.push('\n');
-            msg.push_str(&self.save_to(p)?);
+            msg.push_str(&saved?);
         }
         Ok(msg)
     }

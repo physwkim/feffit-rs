@@ -865,6 +865,9 @@ fn the_group_values_list_each_groups_edge_shift_and_white_line() {
     assert!(text.ends_with(&format!("Saved 2 group(s) to {}", out.display())));
     let saved = std::fs::read_to_string(&out).unwrap();
     assert_eq!(saved, lines[..6].join("\n") + "\n");
+    // The window shows the save, as its own Save does.
+    h.run();
+    h.get_by_label(&format!("Saved 2 group(s) to {}", out.display()));
 
     // A fitted shift edited by hand before Apply has no uncertainty.
     align(&mut h, false);
@@ -2595,6 +2598,9 @@ fn peak_fit_fits_steps_and_peaks_as_athena_does() {
         },
     );
     assert_eq!(none.unwrap_err(), "fit first");
+    // The window shows the save that failed, as its own Save does.
+    h.run();
+    h.get_by_label("fit first");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

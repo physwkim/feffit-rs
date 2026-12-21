@@ -451,7 +451,9 @@ impl LcfWindow {
             self.run_series(groups, checked);
             let mut text = self.series_text();
             if let Some(path) = &a.save {
-                text.push_str(&self.save_series(path)?);
+                let saved = self.save_series(path);
+                self.saved = Some(saved.clone());
+                text.push_str(&saved?);
             }
             return Ok(text);
         }

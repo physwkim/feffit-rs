@@ -629,14 +629,25 @@ impl InsituWindow {
                 map.display(self.reference, i, j)
             );
         }
-        if let Some(path) = &args.save {
-            let dat = map.to_dat(self.reference);
+        let saved = args.save.as_ref().map(|path| {
             let shown = path.display();
-            std::fs::write(path, dat).map_err(|e| format!("save {shown}: {e}"))?;
+            std::fs::write(path, map.to_dat(self.reference))
+                .map(|()| shown.to_string())
+                .map_err(|e| format!("save {shown}: {e}"))
+        });
+        if let Some(Ok(shown)) = &saved {
             let _ = write!(report, "; wrote {shown}");
         }
         if !self.status.is_empty() {
             let _ = write!(report, " [{}]", self.status);
+        }
+        // Shown as the window's own Save shows its outcome.
+        if let Some(saved) = saved {
+            self.status = match &saved {
+                Ok(shown) => format!("Saved {shown}."),
+                Err(e) => e.clone(),
+            };
+            saved?;
         }
         self.open = true;
         Ok(report)
