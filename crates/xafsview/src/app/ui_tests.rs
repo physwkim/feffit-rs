@@ -1241,6 +1241,44 @@ fn groups_made_from_xanes_groups_are_xanes() {
     assert_eq!(sa.label, "SA cu");
     assert_eq!(sa.data_type, DataType::Xanes);
     assert!(sa.norm.is_some() && sa.chi.is_none());
+
+    // A group normalized already has no normalization range found here;
+    // Fluo takes larch's.
+    let r = app.data_type.apply_mcp(
+        &app.session.groups,
+        app.session.current,
+        &[],
+        &fallback,
+        &DataTypeArgs {
+            to: "norm".into(),
+            groups: Some(vec!["low".into()]),
+            scope: None,
+        },
+    );
+    app.apply_group_tool(r).unwrap();
+    let low = &app.session.groups[1];
+    assert!(low.normalized && low.norm1.is_none());
+    let r = app.selfabs.apply_mcp(
+        &app.session.groups,
+        &fallback,
+        &SelfAbsArgs {
+            algorithm: Some("fluo".into()),
+            group: Some("low".into()),
+            formula: Some("CuO".into()),
+            absorber: None,
+            edge: None,
+            angle_in: None,
+            angle_out: None,
+            density: None,
+            thickness: None,
+            make_group: None,
+        },
+    );
+    let msg = app.apply_group_tool(r).unwrap();
+    assert!(
+        msg.starts_with("Fluo on Cu K of CuO: largest corrected value"),
+        "{msg}"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 

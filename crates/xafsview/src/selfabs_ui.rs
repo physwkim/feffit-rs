@@ -9,6 +9,7 @@ use feffit::xasdata::athena::Stages;
 use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::compute_like;
 use feffit::xasdata::process::selfabs::{Sample, XrayTables, atoms, booth, fluo, troger};
+use feffit::xasproc::preedge::norm_range;
 use rsplot::YAxis;
 use xraydb::XrayDb;
 
@@ -313,7 +314,7 @@ impl SelfAbsWindow {
                 .add_enabled(self.target.is_some(), egui::Button::new("Correct"))
                 .clicked()
             {
-                self.correct(groups);
+                self.correct(groups, fallback);
             }
             if ui
                 .add_enabled(self.corrected.is_some(), egui::Button::new("Make group"))
@@ -366,18 +367,18 @@ impl SelfAbsWindow {
         Ok(out)
     }
 
-    fn correct(&mut self, groups: &[XasGroup]) {
+    fn correct(&mut self, groups: &[XasGroup], fallback: &ReduceParams) {
         self.error = None;
         self.note = None;
         self.dirty = true;
         self.corrected = None;
-        match self.run(groups) {
+        match self.run(groups, fallback) {
             Ok(c) => self.corrected = Some(c),
             Err(e) => self.error = Some(e),
         }
     }
 
-    fn run(&self, groups: &[XasGroup]) -> Result<Corrected, String> {
+    fn run(&self, groups: &[XasGroup], fallback: &ReduceParams) -> Result<Corrected, String> {
         let g = self
             .target
             .and_then(|i| groups.get(i))
@@ -401,7 +402,13 @@ impl SelfAbsWindow {
         let (x, before, after, report) = if algorithm == Algorithm::Fluo {
             let norm = g.norm.as_ref().ok_or("normalize the group first")?;
             let e0 = g.e0.ok_or("the group has no E₀")?;
-            let nor1 = g.norm1.ok_or("the group has no normalization range")?;
+            // Demeter's bkg_nor1: a group normalized already has no range
+            // found here, so its settings', else larch's rule, give it.
+            let nor1 = g.norm1.unwrap_or_else(|| {
+                let pre = &g.settings(fallback).pre;
+                let above = g.energy.iter().copied().fold(f64::NEG_INFINITY, f64::max) - e0;
+                norm_range(above, pre.norm1, pre.norm2).0
+            });
             let f =
                 fluo(&tables, sample, &g.energy, norm, e0, nor1, g.energy_shift).map_err(err)?;
             if f.largest > 30.0 {
@@ -574,7 +581,7 @@ impl SelfAbsWindow {
         if let Some(v) = a.thickness {
             self.thickness = v;
         }
-        self.correct(groups);
+        self.correct(groups, fallback);
         if let Some(e) = &self.error {
             return Err(e.clone());
         }
