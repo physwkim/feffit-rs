@@ -1021,6 +1021,58 @@ fn calibrate_seeds_a_group_from_the_edge_it_gets() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A group named again over MCP is picked again: its absorber, element and
+/// edge are guessed from its E0 over the ones set by hand.
+#[test]
+fn a_group_picked_again_over_mcp_is_seeded_again() {
+    use crate::mcp::{MbackArgs, SelfAbsArgs};
+    let dir = folder("repick", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let fallback = h.state().reduction.reduce_params();
+    let app = h.state_mut();
+    let selfabs = |app: &mut XafsViewApp, absorber: Option<&str>| {
+        let r = app.selfabs.apply_mcp(
+            &app.session.groups,
+            &fallback,
+            &SelfAbsArgs {
+                algorithm: Some("atoms".into()),
+                group: Some("cu".into()),
+                formula: Some("CuO".into()),
+                absorber: absorber.map(Into::into),
+                edge: None,
+                angle_in: None,
+                angle_out: None,
+                density: None,
+                thickness: None,
+                make_group: None,
+            },
+        );
+        app.apply_group_tool(r).unwrap()
+    };
+    assert!(selfabs(app, Some("O")).starts_with("Atoms on O K of CuO"));
+    let msg = selfabs(app, None);
+    assert!(msg.starts_with("Atoms on Cu K of CuO"), "{msg}");
+
+    let mback = |app: &mut XafsViewApp, z: Option<u16>| {
+        app.mback
+            .apply_mcp(
+                &app.session.groups,
+                &MbackArgs {
+                    spectrum: Some("cu".into()),
+                    z,
+                    edge: None,
+                    run: Some(false),
+                },
+            )
+            .unwrap()
+    };
+    assert!(mback(app, Some(26)).contains("Z 26 (Fe)"));
+    let msg = mback(app, None);
+    assert!(msg.contains("Z 29 (Cu) K edge"), "{msg}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// An MCP call refused for one of its arguments leaves the window as it was:
 /// the next call acts on the picks made before it.
 #[test]

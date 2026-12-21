@@ -565,6 +565,10 @@ impl SelfAbsWindow {
         self.dirty = true;
         self.algorithm = algorithm;
         self.target = target;
+        if a.group.is_some() {
+            // A pick guesses the absorber and edge, the same group's too.
+            self.seeded_for = None;
+        }
         self.reseed(groups);
         if let Some(f) = &a.formula {
             self.formula = f.clone();

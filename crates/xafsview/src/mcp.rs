@@ -666,8 +666,8 @@ pub struct XanesArgs {
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct MbackArgs {
-    /// The spectrum to normalize, by group label (needs μ(E)). Picking one
-    /// re-guesses the element and edge from its E₀, like the combo.
+    /// The spectrum to normalize, by group label (needs μ(E)). Picking one,
+    /// the one picked too, re-guesses the element and edge from its E₀.
     pub spectrum: Option<String>,
     /// Element atomic number Z (1–98), after the guess.
     pub z: Option<u16>,
@@ -679,8 +679,8 @@ pub struct MbackArgs {
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct LcfArgs {
-    /// The target spectrum, by group label (must be normalized). Picking one
-    /// reseeds the E range from its span.
+    /// The target spectrum, by group label (must be normalized). Picking one,
+    /// the one picked too, reseeds the E range from its span.
     pub target: Option<String>,
     /// The standards to check, by group label — exactly this set (others are
     /// unchecked).
@@ -917,8 +917,8 @@ pub struct SetE0Args {
 pub struct SelfAbsArgs {
     /// "fluo" (normalized μ(E)), "booth", "troger" or "atoms" (χ(k)).
     pub algorithm: Option<String>,
-    /// The group, by label. Picking one guesses the absorber and edge from
-    /// its E0.
+    /// The group, by label. Picking one, the one picked too, guesses the
+    /// absorber and edge from its E0.
     pub group: Option<String>,
     /// The sample's formula, e.g. "CuO" or "Fe2O3".
     pub formula: Option<String>,

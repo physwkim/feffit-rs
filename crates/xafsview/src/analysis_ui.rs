@@ -415,6 +415,10 @@ impl LcfWindow {
         self.open = true;
         self.components.resize(groups.len(), false);
         self.target = target;
+        if a.target.is_some() {
+            // A pick reseeds the E range, the same group's too.
+            self.seeded_for = None;
+        }
         self.reseed(groups);
         if let Some(flat) = use_flat {
             self.use_flat = flat;

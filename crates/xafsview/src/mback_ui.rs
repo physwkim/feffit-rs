@@ -301,6 +301,10 @@ impl MbackWindow {
         };
         self.open = true;
         self.target = target;
+        if a.spectrum.is_some() {
+            // A pick re-guesses the element and edge, the same group's too.
+            self.seeded_for = None;
+        }
         self.reseed(groups);
         if let Some(z) = a.z {
             self.z = z;
