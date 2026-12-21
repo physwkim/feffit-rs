@@ -228,7 +228,7 @@ pub struct PlotDataWindow {
     overlay: Option<FitOverlay>,
     /// Whether the sent fit is drawn (on top of the loaded files).
     show_overlay: bool,
-    /// The legend label of the loaded-file (or "average") curve highlighted by a
+    /// The legend label of the loaded-file, group (or "average") curve highlighted by a
     /// legend click on the window's graph (drawn with a thicker line, brought to
     /// front). `None` = nothing highlighted; clicking the same entry again clears
     /// it. A click on the sent-fit curves is ignored.
@@ -346,12 +346,14 @@ impl PlotDataWindow {
         self.open = true;
     }
 
-    /// Toggle the legend-click highlight for an overlay curve (a loaded file or
-    /// the "average"). A click on the sent-fit curves is ignored, so it does not
-    /// disturb a loaded-file highlight. Marks the graph dirty when it changes
-    /// anything.
+    /// Toggle the legend-click highlight for an overlay curve (a loaded file,
+    /// an added group or the "average"). A click on the sent-fit curves is
+    /// ignored, so it does not disturb a loaded-file highlight. Marks the graph
+    /// dirty when it changes anything.
     fn toggle_highlight(&mut self, label: String) {
-        let is_overlay = label == "average" || self.loaded.files().iter().any(|t| t.label == label);
+        let is_overlay = label == "average"
+            || self.loaded.files().iter().any(|t| t.label == label)
+            || self.loaded.groups().iter().any(|t| t.label == label);
         if !is_overlay {
             return;
         }
@@ -448,7 +450,7 @@ impl PlotDataWindow {
             },
         );
         self.open = self.open && keep_open;
-        // A legend click on a loaded-file / average curve toggles its highlight;
+        // A legend click on a loaded-file / group / average curve toggles its highlight;
         // the next rebuild redraws it emphasized.
         if let Some(label) = crate::plot::take_legend_click(&mut self.plot) {
             self.toggle_highlight(label);
@@ -2435,5 +2437,26 @@ mod tests {
         h.run();
         assert!(colourful(&h.render().unwrap().into_raw()) > 20_000);
         assert_eq!(h.state().0.note3d, None);
+    }
+
+    /// An added group's curve is highlighted by its legend entry, as a file's.
+    #[test]
+    fn a_groups_curve_is_highlighted_as_a_files() {
+        let mut h = egui_kittest::Harness::builder()
+            .wgpu()
+            .build_eframe(|cc| Shown(PlotDataWindow::new(cc.wgpu_render_state.as_ref().unwrap())));
+        let w = &mut h.state_mut().0;
+        w.open();
+        w.loaded.set_files(vec![edge("a", 0.0)]);
+        let e = edge("g", 5.0);
+        w.loaded.set_groups(vec![GroupTrace {
+            label: "g".to_owned(),
+            item: GraphItem::XmuNorm,
+            x: e.x,
+            y: e.y,
+        }]);
+        w.toggle_highlight("g".to_owned());
+        h.run();
+        assert_eq!(h.state().0.highlighted.as_deref(), Some("g"));
     }
 }
