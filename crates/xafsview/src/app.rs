@@ -3539,7 +3539,7 @@ impl XafsViewApp {
         self.xanes.group_changed(i);
         self.mback.group_changed(i);
         self.merge.group_changed(i);
-        self.align.group_changed(i, &self.session.groups);
+        self.align.group_changed(i);
         self.difference.group_changed(i);
         self.selfabs.group_changed(i);
         self.rebin.group_changed(i);

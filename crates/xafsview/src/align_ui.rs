@@ -44,7 +44,9 @@ pub struct AlignWindow {
     data: Vec<bool>,
     rows: Vec<Row>,
     target: Option<usize>,
-    from: f64,
+    /// The point on the edge that moves, eV from the edge the group has
+    /// now: it goes with the group through any change.
+    from_off: f64,
     to: f64,
     /// The edge `to` was last guessed as, for the label beside it.
     edge: Option<String>,
@@ -72,7 +74,7 @@ impl AlignWindow {
             data: Vec::new(),
             rows: Vec::new(),
             target: None,
-            from: 0.0,
+            from_off: 0.0,
             to: 0.0,
             edge: None,
             seeded: None,
@@ -95,21 +97,20 @@ impl AlignWindow {
     }
 
     /// The group at `i` changed: a shift of it, or every shift when it is the
-    /// standard, no longer holds, and Calibrate moves its edge as it is now
-    /// (`to`, where the user moves it, stays).
-    pub fn group_changed(&mut self, i: usize, groups: &[XasGroup]) {
+    /// standard, no longer holds.
+    pub fn group_changed(&mut self, i: usize) {
         if self.standard == Some(i) {
             self.rows.clear();
         } else {
             self.rows.retain(|r| r.group != i);
         }
-        if self.seeded.is_some_and(|(g, _)| g == i)
-            && let Some(g) = groups.get(i)
-            && let Ok((_, e0)) = self.with.edge(g)
-        {
-            self.from = e0;
-        }
         self.dirty = true;
+    }
+
+    /// The edge the group to calibrate has now.
+    fn edge_now(&self, groups: &[XasGroup]) -> Option<f64> {
+        let g = self.target.and_then(|i| groups.get(i))?;
+        self.with.edge(g).ok().map(|(_, e0)| e0)
     }
 
     pub fn plot_mut(&mut self) -> &mut crate::plot::Plot {
@@ -268,12 +269,22 @@ impl AlignWindow {
                     self.dirty = true;
                 }
                 self.reseed(groups);
+                let edge = self.edge_now(groups);
                 ui.horizontal(|ui| {
                     let l = ui.label("from (eV)");
-                    self.dirty |= ui
-                        .add(egui::DragValue::new(&mut self.from).speed(0.1))
+                    let Some(e) = edge else {
+                        ui.weak("no edge found");
+                        return;
+                    };
+                    let mut from = e + self.from_off;
+                    if ui
+                        .add(egui::DragValue::new(&mut from).speed(0.1))
                         .labelled_by(l.id)
-                        .changed();
+                        .changed()
+                    {
+                        self.from_off = from - e;
+                        self.dirty = true;
+                    }
                 });
                 ui.horizontal(|ui| {
                     let l = ui.label("to (eV)");
@@ -286,7 +297,7 @@ impl AlignWindow {
                     }
                 });
                 if ui
-                    .add_enabled(self.target.is_some(), egui::Button::new("Calibrate"))
+                    .add_enabled(edge.is_some(), egui::Button::new("Calibrate"))
                     .clicked()
                 {
                     out.extend(self.calibrate(groups, fallback));
@@ -406,7 +417,7 @@ impl AlignWindow {
         let Ok((_, e0)) = self.with.edge(g) else {
             return;
         };
-        self.from = e0;
+        self.from_off = 0.0;
         self.to = e0;
         if let Some((sym, label)) = crate::mback_ui::guess_edge(&self.db, e0)
             && let Ok(x) = self.db.xray_edge(&sym, &label)
@@ -421,7 +432,14 @@ impl AlignWindow {
         self.dirty = true;
         let i = self.target?;
         let mut g = groups.get(i)?.clone();
-        match calibrate_group(&mut g, self.from, self.to, self.with, fallback) {
+        let from = match self.with.edge(&g) {
+            Ok((_, e0)) => e0 + self.from_off,
+            Err(e) => {
+                self.error = Some(e.to_string());
+                return None;
+            }
+        };
+        match calibrate_group(&mut g, from, self.to, self.with, fallback) {
             Ok(()) => {
                 let by = match self.with {
                     AlignWith::Mu => "",
@@ -430,11 +448,14 @@ impl AlignWindow {
                 self.note = Some(format!(
                     "{} calibrated{by}: {:.2} → {:.2} eV, shift {:+.3} eV",
                     g.label,
-                    self.from,
+                    from,
                     self.to,
-                    self.to - self.from
+                    self.to - from
                 ));
-                self.from = self.to;
+                // The point moved is at `to` now; calibrated on μ(E), so is E0.
+                if let Ok((_, e0)) = self.with.edge(&g) {
+                    self.from_off = self.to - e0;
+                }
                 Some(GroupChange::Replace(i, g))
             }
             Err(e) => {
@@ -501,7 +522,9 @@ impl AlignWindow {
                     let (x, y) = (g.energy.clone(), dmude(&mu, &g.energy));
                     self.plot
                         .add_curve_with_legend(&x, &y, BLUE, g.label.clone());
-                    self.plot.set_x_markers(&[self.from, self.to], RED);
+                    if let Ok((_, e0)) = self.with.edge(g) {
+                        self.plot.set_x_markers(&[e0 + self.from_off, self.to], RED);
+                    }
                 }
             }
         }
@@ -637,14 +660,15 @@ impl AlignWindow {
                     self.seeded = None;
                 }
                 self.reseed(groups);
+                if self.target.is_none() {
+                    return Err("pick a group to calibrate".to_owned());
+                }
                 if let Some(v) = a.from {
-                    self.from = v;
+                    let e0 = self.edge_now(groups).ok_or("no edge found to calibrate")?;
+                    self.from_off = v - e0;
                 }
                 if let Some(v) = a.to {
                     self.to = v;
-                }
-                if self.target.is_none() {
-                    return Err("pick a group to calibrate".to_owned());
                 }
                 let out: Vec<GroupChange> = self.calibrate(groups, fallback).into_iter().collect();
                 match (&self.error, &self.note) {

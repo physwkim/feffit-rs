@@ -939,6 +939,48 @@ fn calibrate_moves_the_edge_the_group_has_now() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The point calibrated on a foil's edge is where it was moved: a second
+/// Calibrate of the group still picked moves it no further.
+#[test]
+fn a_foil_calibrated_is_not_moved_again() {
+    use crate::mcp::AlignArgs;
+    let dir = folder("recalfoil", &[("s.dat", &foil_scan(0.0, 0.0))]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("s.dat")]);
+    let fallback = h.state().reduction.reduce_params();
+    let calibrate = |app: &mut XafsViewApp, from: Option<f64>| {
+        let r = app.align.apply_mcp(
+            &app.session.groups,
+            &fallback,
+            &AlignArgs {
+                mode: Some("calibrate".into()),
+                compare: Some("reference".into()),
+                standard: None,
+                data: None,
+                apply: None,
+                emin: None,
+                emax: None,
+                smooth: None,
+                group: from.map(|_| "s".into()),
+                from,
+                to: Some(8980.0),
+            },
+        );
+        app.apply_group_tool(r).unwrap()
+    };
+    let app = h.state_mut();
+    let msg = calibrate(app, Some(8985.0));
+    assert!(
+        msg.contains("8985.00 → 8980.00 eV, shift -5.000 eV"),
+        "{msg}"
+    );
+    let shift = app.session.groups[0].energy_shift;
+    let msg = calibrate(app, None);
+    assert!(msg.contains("8980.00 → 8980.00 eV"), "{msg}");
+    assert!((app.session.groups[0].energy_shift - shift).abs() < 1e-9);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A tool's result goes when a group it was computed from changes, by a tool
 /// or by AUTOBK, and stays when another group changes.
 #[test]
