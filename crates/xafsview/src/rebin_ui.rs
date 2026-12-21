@@ -15,12 +15,17 @@ use crate::group_remap::GroupRemap;
 use crate::group_tools::{GroupChange, group_combo, has_mu, pick};
 use crate::plot::{BLUE, ORANGE, RED};
 
-/// The last rebinning shown, and what it was made from.
+/// A rebinning shown.
 struct Shown {
     energy: Vec<f64>,
     mu: Vec<f64>,
     from: usize,
+}
+
+/// The last preview, made or refused, and the group as it was made from.
+struct Preview {
     source: Source,
+    made: Result<Shown, String>,
 }
 
 /// What a group's rebinning depends on, to see it changed under the window.
@@ -48,9 +53,8 @@ pub struct RebinWindow {
     plot: crate::plot::Plot,
     target: Option<usize>,
     grid: RebinGrid,
-    shown: Option<Shown>,
+    preview: Option<Preview>,
     note: Option<String>,
-    error: Option<String>,
     dirty: bool,
 }
 
@@ -70,23 +74,22 @@ impl RebinWindow {
             plot,
             target: None,
             grid: RebinGrid::default(),
-            shown: None,
+            preview: None,
             note: None,
-            error: None,
             dirty: true,
         }
     }
 
     pub fn remap_groups(&mut self, remap: GroupRemap) {
         self.target = self.target.and_then(|i| remap.index(i));
-        self.shown = None;
+        self.preview = None;
         self.dirty = true;
     }
 
     /// The group at `i` changed: a preview of it no longer holds.
     pub fn group_changed(&mut self, i: usize) {
         if self.target == Some(i) {
-            self.shown = None;
+            self.preview = None;
             self.dirty = true;
         }
     }
@@ -110,12 +113,8 @@ impl RebinWindow {
             self.target = groups.iter().position(has_mu);
         }
         let current = self.target.and_then(|i| groups.get(i)).map(Source::of);
-        let stale = match &self.shown {
-            Some(s) => current.as_ref() != Some(&s.source),
-            None => self.error.is_none(),
-        };
-        if stale {
-            self.preview(groups);
+        if self.preview.as_ref().map(|p| &p.source) != current.as_ref() {
+            self.rebin_target(groups);
         }
         let mut open = self.open;
         crate::window::detached_panels(ctx, "rebin", "Rebin", &mut open, [860.0, 560.0], |ui| {
@@ -195,15 +194,13 @@ impl RebinWindow {
             });
         ui.weak("Edge region: eV from E0. Each point is first smoothed over 3 points.");
         if changed {
-            self.preview(groups);
+            self.rebin_target(groups);
         }
         ui.separator();
         let mut out = Vec::new();
+        let shown = matches!(self.preview, Some(Preview { made: Ok(_), .. }));
         if ui
-            .add_enabled(
-                self.shown.is_some(),
-                egui::Button::new("Make rebinned group"),
-            )
+            .add_enabled(shown, egui::Button::new("Make rebinned group"))
             .on_hover_text("Add the rebinned μ(E) as a group, computed with this group's settings")
             .clicked()
         {
@@ -227,30 +224,24 @@ impl RebinWindow {
         if let Some(n) = &self.note {
             ui.label(n);
         }
-        if let Some(e) = &self.error {
+        if let Some(Preview { made: Err(e), .. }) = &self.preview {
             ui.colored_label(RED, e);
         }
         out
     }
 
-    fn preview(&mut self, groups: &[XasGroup]) {
+    fn rebin_target(&mut self, groups: &[XasGroup]) {
         self.dirty = true;
-        self.shown = None;
-        self.error = None;
-        let Some(g) = self.target.and_then(|i| groups.get(i)) else {
-            return;
-        };
-        match rebin_group(g, &self.grid) {
-            Ok(r) => {
-                self.shown = Some(Shown {
+        self.preview = self.target.and_then(|i| groups.get(i)).map(|g| Preview {
+            source: Source::of(g),
+            made: rebin_group(g, &self.grid)
+                .map(|r| Shown {
                     energy: r.energy,
                     mu: r.mu,
                     from: g.energy.len(),
-                    source: Source::of(g),
                 })
-            }
-            Err(e) => self.error = Some(format!("{}: {e}", g.label)),
-        }
+                .map_err(|e| format!("{}: {e}", g.label)),
+        });
     }
 
     /// Rebinned groups of `which`, each computed as Athena computes one.
@@ -287,7 +278,9 @@ impl RebinWindow {
 
     fn rebuild_plot(&mut self, groups: &[XasGroup]) {
         self.plot.clear();
-        let (Some(s), Some(g)) = (&self.shown, self.target.and_then(|i| groups.get(i))) else {
+        let (Some(Preview { made: Ok(s), .. }), Some(g)) =
+            (&self.preview, self.target.and_then(|i| groups.get(i)))
+        else {
             return;
         };
         self.plot.set_graph_x_label("Energy (eV)");
@@ -304,13 +297,13 @@ impl RebinWindow {
 
     fn report(&mut self, ui: &mut egui::Ui) {
         ui.strong("Rebinned");
-        match &self.shown {
-            Some(s) => ui.label(format!(
+        match &self.preview {
+            Some(Preview { made: Ok(s), .. }) => ui.label(format!(
                 "from {} points to {} points (3-point box)",
                 s.from,
                 s.energy.len()
             )),
-            None => ui.weak("Pick a group with μ(E)."),
+            _ => ui.weak("Pick a group with μ(E)."),
         };
     }
 
@@ -356,12 +349,11 @@ impl RebinWindow {
         };
         self.target = Some(first);
         self.note = None;
-        self.preview(groups);
-        if let Some(e) = &self.error {
-            return Err(e.clone());
-        }
-        let Some(s) = &self.shown else {
-            return Err("nothing rebinned".to_owned());
+        self.rebin_target(groups);
+        let s = match &self.preview {
+            Some(Preview { made: Ok(s), .. }) => s,
+            Some(Preview { made: Err(e), .. }) => return Err(e.clone()),
+            None => return Err("nothing rebinned".to_owned()),
         };
         let mut msg = format!(
             "{}: from {} points to {} points",

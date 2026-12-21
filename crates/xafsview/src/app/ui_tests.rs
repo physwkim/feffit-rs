@@ -1663,6 +1663,30 @@ fn mcp_sets_e0_of_groups() {
 
 /// Rebin makes a group on Athena's grid, computed with its source's settings;
 /// several groups are rebinned each.
+/// A preview refused is made again once its group changes.
+#[test]
+fn a_rebin_refused_is_tried_again_on_a_change() {
+    let dir = folder("rebinagain", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    h.state_mut().rebin.open = true;
+    h.run();
+    h.get_by_label_contains("points (3-point box)");
+    let app = h.state_mut();
+    let good = app.session.groups[0].clone();
+    let mut bad = good.clone();
+    bad.energy[1] = bad.energy[0];
+    app.apply_group_changes(vec![GroupChange::Replace(0, bad)]);
+    h.run();
+    assert!(h.query_by_label_contains("points (3-point box)").is_none());
+    h.get_by_label_contains("cu: ");
+    h.state_mut()
+        .apply_group_changes(vec![GroupChange::Replace(0, good)]);
+    h.run();
+    h.get_by_label_contains("points (3-point box)");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn rebin_makes_groups_on_athenas_grid() {
     use crate::mcp::RebinArgs;
