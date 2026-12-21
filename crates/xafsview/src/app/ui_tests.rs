@@ -1358,6 +1358,30 @@ fn a_refused_call_leaves_every_window_as_it_was() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A difference's area is measured about the data's E0 found on its μ(E)
+/// when the group holds none, not about its first point.
+#[test]
+fn a_difference_area_is_about_the_e0_found() {
+    let dir = folder("diffe0", &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("low.dat")]);
+    let fallback = h.state().reduction.reduce_params();
+    let app = h.state_mut();
+    let mut groups = app.session.groups.clone();
+    let args: crate::mcp::DifferenceArgs =
+        serde_json::from_value(serde_json::json!({"standard": "cu", "data": "low", "form": "mu"}))
+            .unwrap();
+    let low = &mut groups[1];
+    low.reduced_with = None;
+    low.e0 = Some(feffit::xasproc::find_e0(&low.energy, &low.mu).unwrap());
+    let (with, _) = app.difference.apply_mcp(&groups, &fallback, &args).unwrap();
+    groups[1].e0 = None;
+    let (without, _) = app.difference.apply_mcp(&groups, &fallback, &args).unwrap();
+    assert!(with.contains("area"), "{with}");
+    assert_eq!(with, without);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The arctangent centroid of a region outside the spectrum is none, not
 /// the whole spectrum's.
 #[test]

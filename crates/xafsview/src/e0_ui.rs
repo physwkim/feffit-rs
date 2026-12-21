@@ -6,7 +6,6 @@ use eframe::egui;
 use feffit::xasdata::XasGroup;
 use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::e0::{E0Method, recorded_edge, set_e0};
-use feffit::xasproc::find_e0;
 use xraydb::XrayDb;
 
 use crate::group_tools::{GroupChange, Scope, has_mu};
@@ -97,10 +96,7 @@ fn tabulated(db: &XrayDb, g: &XasGroup) -> Result<(String, f64), String> {
     let (sym, edge) = match recorded_edge(g) {
         Some(e) => e,
         None => {
-            let e0 = match g.e0_or_setting() {
-                Some(e0) => e0,
-                None => find_e0(&g.energy, &g.mu).map_err(|e| e.to_string())?,
-            };
+            let e0 = g.e0_or_find().map_err(|e| e.to_string())?;
             crate::mback_ui::guess_edge(db, e0)
                 .ok_or_else(|| format!("no tabulated edge near {e0:.2} eV"))?
         }

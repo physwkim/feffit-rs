@@ -8,7 +8,6 @@ use eframe::egui_wgpu::RenderState;
 use feffit::xasdata::XasGroup;
 use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::rebin::{RebinGrid, rebin_and_compute, rebin_group};
-use feffit::xasproc::find_e0;
 use rsplot::YAxis;
 
 use crate::group_remap::GroupRemap;
@@ -60,7 +59,7 @@ pub struct RebinWindow {
 
 /// The E0 the grid is laid about: the group's, else found.
 fn edge(g: &XasGroup) -> Option<f64> {
-    g.e0_or_setting().or_else(|| find_e0(&g.energy, &g.mu).ok())
+    g.e0_or_find().ok()
 }
 
 impl RebinWindow {

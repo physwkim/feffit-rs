@@ -39,6 +39,8 @@ const Q_RANGE: (f64, f64) = (4.0, 12.0);
 struct Diff {
     energy: Vec<f64>,
     diff: Vec<f64>,
+    /// The data's E0 the area is measured about.
+    e0: Option<f64>,
     area: Result<f64, String>,
 }
 
@@ -62,10 +64,6 @@ pub struct DifferenceWindow {
     note: Option<String>,
     error: Option<String>,
     dirty: bool,
-}
-
-fn data_e0(g: &XasGroup) -> f64 {
-    g.e0.unwrap_or_else(|| g.energy.first().copied().unwrap_or(0.0))
 }
 
 impl DifferenceWindow {
@@ -327,7 +325,9 @@ impl DifferenceWindow {
         };
         match difference(s, d, self.form, self.multiplier, self.invert) {
             Ok(diff) => {
-                let e0 = data_e0(d);
+                let e0 = d
+                    .e0_or_find()
+                    .map_err(|e| format!("no E0 to measure about: {e}"));
                 let (energy, diff): (Vec<f64>, Vec<f64>) = s
                     .energy
                     .iter()
@@ -335,9 +335,16 @@ impl DifferenceWindow {
                     .filter(|(_, v)| v.is_finite())
                     .map(|(e, v)| (*e, *v))
                     .unzip();
-                let area = spline_area(&energy, &diff, e0 + self.xmin, e0 + self.xmax)
-                    .map_err(|e| e.to_string());
-                self.diff = Some(Diff { energy, diff, area });
+                let area = e0.clone().and_then(|e0| {
+                    spline_area(&energy, &diff, e0 + self.xmin, e0 + self.xmax)
+                        .map_err(|e| e.to_string())
+                });
+                self.diff = Some(Diff {
+                    energy,
+                    diff,
+                    e0: e0.ok(),
+                    area,
+                });
             }
             Err(e) => self.error = Some(e.to_string()),
         }
@@ -405,9 +412,10 @@ impl DifferenceWindow {
                 if let Some(diff) = &self.diff {
                     self.plot
                         .add_emphasized_curve(&diff.energy, &diff.diff, GREEN, "difference");
-                    let e0 = data_e0(d);
-                    self.plot
-                        .set_x_markers(&[e0 + self.xmin, e0 + self.xmax], RED);
+                    if let Some(e0) = diff.e0 {
+                        self.plot
+                            .set_x_markers(&[e0 + self.xmin, e0 + self.xmax], RED);
+                    }
                 }
             }
             Mode::LogRatio => {
