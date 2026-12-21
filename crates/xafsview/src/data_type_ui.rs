@@ -86,13 +86,14 @@ impl Default for DataTypeWindow {
 
 /// Give `targets` the data type `to`, each computed again with its settings
 /// (else `fallback`'s); a group that fails to compute keeps its old type.
-/// Returns the changes and what happened.
+/// Returns the changes and what happened, an error when every group to
+/// change failed.
 fn change(
     groups: &[XasGroup],
     targets: &[usize],
     to: Kind,
     fallback: &ReduceParams,
-) -> (Vec<GroupChange>, String) {
+) -> Result<(Vec<GroupChange>, String), String> {
     let (data_type, normalized) = to.flags();
     let mut out = Vec::new();
     let mut kept = Vec::new();
@@ -112,8 +113,11 @@ fn change(
             "; not changed, as they failed to compute: {}",
             kept.join("; ")
         ));
+        if out.is_empty() {
+            return Err(msg);
+        }
     }
-    (out, msg)
+    Ok((out, msg))
 }
 
 impl DataTypeWindow {
@@ -171,7 +175,8 @@ impl DataTypeWindow {
         );
         self.open = open;
         if clicked && !picked.is_empty() {
-            let (changes, msg) = change(groups, &picked, self.to, fallback);
+            let (changes, msg) =
+                change(groups, &picked, self.to, fallback).unwrap_or_else(|m| (Vec::new(), m));
             self.note = Some(msg);
             return changes;
         }
@@ -206,8 +211,11 @@ impl DataTypeWindow {
         if picked.is_empty() {
             return Err("no group with μ(E) to change".to_owned());
         }
-        let (changes, msg) = change(groups, &picked, self.to, fallback);
-        self.note = Some(msg.clone());
+        let r = change(groups, &picked, self.to, fallback);
+        self.note = Some(match &r {
+            Ok((_, m)) | Err(m) => m.clone(),
+        });
+        let (changes, msg) = r?;
         Ok((msg, changes))
     }
 }

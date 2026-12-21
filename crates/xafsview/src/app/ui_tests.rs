@@ -1002,6 +1002,56 @@ fn a_tools_result_goes_with_a_change_of_its_groups() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Set E0 and the data-type tool answer an error over MCP when no group
+/// they were to change could be computed.
+#[test]
+fn a_tool_that_changes_no_group_says_so_over_mcp() {
+    use crate::mcp::{DataTypeArgs, SetE0Args};
+    let dir = folder("allfail", &[("short5.dat", SHORT), ("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("short5.dat"), dir.join("cu.dat")]);
+    let fallback = h.state().reduction.reduce_params();
+    let app = h.state_mut();
+    let groups = Some(vec!["short5".to_owned()]);
+    let r = app.set_e0.apply_mcp(
+        &app.session.groups,
+        app.session.current,
+        &[],
+        &fallback,
+        &SetE0Args {
+            method: "default".into(),
+            fraction: None,
+            groups: groups.clone(),
+            scope: None,
+        },
+    );
+    let e = app.apply_group_tool(r).unwrap_err();
+    assert!(e.starts_with("E0 of 0 group(s) set"), "{e}");
+    let to = |app: &mut XafsViewApp, to: &str| {
+        let r = app.data_type.apply_mcp(
+            &app.session.groups,
+            app.session.current,
+            &[],
+            &fallback,
+            &DataTypeArgs {
+                to: to.into(),
+                groups: Some(vec!["cu".to_owned()]),
+                scope: None,
+            },
+        );
+        app.apply_group_tool(r)
+    };
+    to(app, "xanes").unwrap();
+    // A background from past the data's k cannot be removed.
+    let mut cu = app.session.groups[1].clone();
+    cu.reduced_with.as_mut().unwrap().autobk.kmin = 30.0;
+    app.apply_group_changes(vec![GroupChange::Replace(1, cu)]);
+    let e = to(app, "mu").unwrap_err();
+    assert!(e.starts_with("0 group(s) changed to μ(E)"), "{e}");
+    assert_eq!(to(app, "xanes").unwrap(), "0 group(s) changed to XANES");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A difference that cannot be reduced as a group says why over MCP, and
 /// adds nothing.
 #[test]

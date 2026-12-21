@@ -290,6 +290,9 @@ impl SetE0Window {
         }
         let (changes, msg) = self.set(groups, &picked, fallback);
         self.note = Some(msg.clone());
+        if changes.is_empty() {
+            return Err(msg);
+        }
         Ok((msg, changes))
     }
 }
