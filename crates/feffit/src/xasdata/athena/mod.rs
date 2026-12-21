@@ -590,6 +590,21 @@ $xdi = "a;b"; # a comment
         );
     }
 
+    /// Data::Dumper's escapes for control characters read as those.
+    #[test]
+    fn control_character_escapes_are_read() {
+        let text = DEMETER.replacen(
+            "'maybe',undef,",
+            r#"'maybe',undef,'ctl',"a\1b\012c\0d\b\1779","#,
+            1,
+        );
+        let p = AthenaProject::parse(&text).unwrap();
+        assert_eq!(
+            p.records[0].arg_str("ctl"),
+            Some("a\u{1}b\nc\0d\u{8}\u{7f}9")
+        );
+    }
+
     /// A record's `$xdi` is saved again with the group read from it.
     #[test]
     fn a_records_other_statements_are_saved_again() {

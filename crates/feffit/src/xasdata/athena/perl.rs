@@ -245,7 +245,8 @@ impl<'a> Parser<'a> {
     }
 
     /// `"…"` as Data::Dumper writes it: `$` and `@` come escaped, so nothing
-    /// interpolates; `\x{…}` carries the characters outside ASCII.
+    /// interpolates; `\x{…}` carries the characters outside ASCII and `\NNN`
+    /// (octal) the control characters.
     fn double_quoted(&mut self) -> Result<String, SyntaxError> {
         let start = self.pos;
         self.pos += 1;
@@ -262,7 +263,8 @@ impl<'a> Parser<'a> {
                     Some('f') => out.push('\x0c'),
                     Some('a') => out.push('\x07'),
                     Some('e') => out.push('\x1b'),
-                    Some('0') => out.push('\0'),
+                    Some('b') => out.push('\x08'),
+                    Some(d @ '0'..='7') => out.push(self.octal_escape(d)),
                     Some('x') => out.push(self.hex_escape()?),
                     Some(c) => out.push(c),
                 },
@@ -275,6 +277,22 @@ impl<'a> Parser<'a> {
     fn unterminated<T>(&mut self, start: usize) -> Result<T, SyntaxError> {
         self.pos = start;
         self.err("unterminated string")
+    }
+
+    /// The character of an octal escape of up to three digits, `first` the
+    /// one already read.
+    fn octal_escape(&mut self, first: char) -> char {
+        let mut code = first as u32 - '0' as u32;
+        for _ in 0..2 {
+            match self.peek().and_then(|c| c.to_digit(8)) {
+                Some(d) => {
+                    code = code * 8 + d;
+                    self.pos += 1;
+                }
+                None => break,
+            }
+        }
+        char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER)
     }
 
     /// The character of a `\x{HEX}` or `\xHH` escape, the `\x` already read.
