@@ -267,6 +267,24 @@ mod tests {
         XasGroup::from_mu("edge", energy, mu)
     }
 
+    /// A XANES group shifted keeps its settings, a set E0 among them, for
+    /// the next tool.
+    #[test]
+    fn a_shifted_xanes_group_keeps_its_settings() {
+        let mut g = edge();
+        g.data_type = crate::xasdata::DataType::Xanes;
+        let mut p = params();
+        p.pre.e0 = Some(8979.0);
+        Stages::Background.run(&mut g, &p).unwrap();
+        shift_group(&mut g, 1.0, None, &params()).unwrap();
+        assert_eq!(
+            g.reduced_with.as_ref().map(|r| r.pre.e0),
+            Some(Some(8979.0))
+        );
+        shift_group(&mut g, 1.0, None, &params()).unwrap();
+        assert_eq!(g.e0, Some(8979.0));
+    }
+
     /// A group with its edge at `at` and its foil's at `foil`.
     fn with_foil(at: f64, foil: f64) -> XasGroup {
         let mut g = edge();

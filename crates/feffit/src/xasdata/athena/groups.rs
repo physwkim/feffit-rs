@@ -38,18 +38,21 @@ impl Stages {
         }
     }
 
-    /// Compute these stages of `g` with `p`.
+    /// Compute these stages of `g` with `p`, which become its
+    /// [`reduced_with`](XasGroup::reduced_with), so the next tool computes it
+    /// with them too.
     pub fn run(self, g: &mut XasGroup, p: &ReduceParams) -> Result<(), ReduceError> {
         match self {
-            Stages::Background => reduce_group(g, &p.pre, &p.autobk, &p.ft, &p.xftr, 1.0),
-            Stages::Normalize => normalize(g, &p.pre),
+            Stages::Background => reduce_group(g, &p.pre, &p.autobk, &p.ft, &p.xftr, 1.0)?,
+            Stages::Normalize => normalize(g, &p.pre)?,
             Stages::Transform => {
                 xftf_group(g, &p.ft);
                 xftr_group(g, &p.xftr);
-                Ok(())
             }
-            Stages::Raw => Ok(()),
+            Stages::Raw => return Ok(()),
         }
+        g.reduced_with = Some(p.clone());
+        Ok(())
     }
 }
 
@@ -77,8 +80,14 @@ pub struct Reduced {
 }
 
 impl ImportedGroup {
+    /// A group with no background of its own keeps its record as its
+    /// settings, so it is saved as the record says.
     fn run(&mut self) -> Result<(), ReduceError> {
-        self.stages.run(&mut self.group, &self.params)
+        self.stages.run(&mut self.group, &self.params)?;
+        if self.stages != Stages::Background {
+            self.group.reduced_with = None;
+        }
+        Ok(())
     }
 }
 
