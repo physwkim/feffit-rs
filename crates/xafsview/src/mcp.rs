@@ -711,6 +711,12 @@ pub struct AlignArgs {
     /// align: shift the groups by the fitted shifts (default true); false
     /// only reports them.
     pub apply: Option<bool>,
+    /// align: the fit range, eV about the standard's E0 (Athena's −20, 50).
+    pub emin: Option<f64>,
+    pub emax: Option<f64>,
+    /// align: compare the derivatives smoothed (default true, as Athena's
+    /// "smoothed deriv(E)").
+    pub smooth: Option<bool>,
     /// calibrate: the group, by label. Picking one sets `from` to its E0 and
     /// `to` to the tabulated edge nearest it.
     pub group: Option<String>,
@@ -808,10 +814,14 @@ pub struct WatcherArgs {
     pub interval: Option<u64>,
     /// Stop after this many scans are imported (0: keep watching).
     pub stop_after: Option<usize>,
-    /// Align each imported scan to `standard` (default true).
+    /// Align each imported scan to `standard` (default true), as Athena
+    /// does: by the foils when both have one, else by μ(E), on smoothed
+    /// derivatives.
     pub align: Option<bool>,
-    /// "mu" (the default) or "reference" (the foil).
-    pub align_with: Option<String>,
+    /// The alignment's fit range, eV about the standard's E0 (Athena's −20,
+    /// 50).
+    pub emin: Option<f64>,
+    pub emax: Option<f64>,
     /// The group to align to, by label (default the first group with μ(E)).
     pub standard: Option<String>,
 }

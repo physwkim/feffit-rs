@@ -162,7 +162,7 @@ pub struct WatcherWindow {
     interval: u64,
     stop_after: usize,
     align: bool,
-    with: AlignWith,
+    fit: AlignFit,
     standard: Option<usize>,
     running: Option<Running>,
     /// Complete scans waiting for the import job.
@@ -184,7 +184,7 @@ impl WatcherWindow {
             interval: 120,
             stop_after: 0,
             align: true,
-            with: AlignWith::Mu,
+            fit: AlignFit::default(),
             standard: None,
             running: None,
             queue: Vec::new(),
@@ -363,7 +363,8 @@ impl WatcherWindow {
                 continue;
             };
             let mut g = groups[i].clone();
-            let aligned = align_groups(s, &g, self.with, &AlignFit::default())
+            let with = AlignWith::for_pair(s, &g);
+            let aligned = align_groups(s, &g, with, &self.fit)
                 .map_err(|e| e.to_string())
                 .and_then(|fit| {
                     shift_group(&mut g, fit.shift, None, fallback)
@@ -372,8 +373,12 @@ impl WatcherWindow {
                 });
             match aligned {
                 Ok(shift) => {
+                    let by = match with {
+                        AlignWith::Mu => "μ(E)",
+                        AlignWith::Reference => "their foils",
+                    };
                     self.messages.push(format!(
-                        "Aligned {} to {} by {shift:+.3} eV",
+                        "Aligned {} to {} by {shift:+.3} eV, by {by}",
                         g.label, s.label
                     ));
                     out.push(GroupChange::Replace(i, g));
@@ -458,11 +463,22 @@ impl WatcherWindow {
             ui.checkbox(&mut self.align, "Align each group");
             if self.align {
                 group_combo(ui, "Align to", groups, &mut self.standard, has_mu);
+                ui.weak("By the foils when both have one, else by μ(E), as Athena does.");
                 ui.horizontal(|ui| {
-                    ui.label("by its");
-                    ui.radio_value(&mut self.with, AlignWith::Mu, "μ(E)");
-                    ui.radio_value(&mut self.with, AlignWith::Reference, "reference");
-                });
+                    let l = ui.label("Fit from");
+                    ui.add(egui::DragValue::new(&mut self.fit.range.0).speed(0.5))
+                        .labelled_by(l.id);
+                    let l = ui.label("to");
+                    ui.add(egui::DragValue::new(&mut self.fit.range.1).speed(0.5))
+                        .labelled_by(l.id);
+                    ui.label("eV");
+                })
+                .response
+                .on_hover_text(
+                    "About the standard's E₀; Athena's range is −20 to +50 eV. A foil \
+                     whose signal carries the sample's edge needs the range to end \
+                     before that edge.",
+                );
             }
         });
         ui.separator();
@@ -527,17 +543,8 @@ impl WatcherWindow {
         if let Some(v) = a.align {
             self.align = v;
         }
-        if let Some(w) = &a.align_with {
-            self.with = match w.as_str() {
-                "mu" => AlignWith::Mu,
-                "reference" => AlignWith::Reference,
-                other => {
-                    return Err(format!(
-                        "align_with {other:?}: give \"mu\" or \"reference\""
-                    ));
-                }
-            };
-        }
+        self.fit.range.0 = a.emin.unwrap_or(self.fit.range.0);
+        self.fit.range.1 = a.emax.unwrap_or(self.fit.range.1);
         if let Some(l) = &a.standard {
             self.standard = Some(pick(groups, l, has_mu, "μ(E)")?);
         }

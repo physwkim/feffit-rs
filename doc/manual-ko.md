@@ -345,7 +345,13 @@ edge step 비례로 줍니다. 평균에는 스캔 사이의 표준편차가 함
 ![Merge 창](images/xv-merge.png)
 
 **Align / Calibrate**의 Align은 각 그룹의 dμ/dE를 옮기고 늘려서 표준의
-dμ/dE에 맞춥니다(표준 E₀ 기준 −20 ~ +50 eV). **Compare**를 reference로 두면
+dμ/dE에 맞춥니다. 맞추는 범위(**Fit from … to**, 표준 E₀ 기준, 그래프의 빨간 선)는
+Athena와 같은 −20 ~ +50 eV가 기본이고, **Smoothed derivative**(기본 켜짐)는
+Athena의 기본값처럼 두 미분을 Savitzky–Golay(31점, 4차)로 평활해서 맞춥니다.
+Athena와 달리 범위를 바꿀 수 있습니다. 포일 신호에 시료 흡수단이 섞인 데이터에서는
+범위가 시료 흡수단 앞에서 끝나야 포일 정렬이 맞습니다(예: Mn 포일 6539 eV와
+시료 흡수단 약 6558 eV가 가까운 BL10C in-situ 데이터는 −20 ~ +10 eV).
+**Compare**를 reference로 두면
 μ(E) 대신 함께 측정한 기준 포일(ln(IT/I_ref), 또는 Athena의 'Ref …' 레코드)을
 맞추고, 그 이동량만큼 데이터를 옮깁니다. 포일은 데이터와 함께 움직입니다.
 시료의 흡수단이 화학 상태로 움직여도 단색기 어긋남만 바로잡을 때 씁니다.
@@ -469,8 +475,11 @@ Pearson7은 exponent를 하나 더 가집니다. **fix**를 켠 값은 고정되
 새로운 파일이 생기고 지난 확인 뒤로 바뀌지 않았을 때 끝난 것으로 보고 불러오며,
 **Stop**을 누르면 측정 중이던 마지막 스캔도 불러옵니다. **Stop after**를 0보다
 크게 하면 그 수만큼 불러온 뒤 스스로 멈춥니다. **Align each group**을 켜면 불러온
-스캔마다 **Align to** 그룹에 μ(E) 또는 기준 포일로 정렬합니다(Align 창과 같은
-계산). **Check now**는 주기를 기다리지 않고 바로 확인합니다. Athena의 정규식
+스캔마다 **Align to** 그룹에 정렬합니다. Athena처럼 두 그룹 모두 기준 포일이
+있으면 포일로, 아니면 μ(E)로 맞추고, 미분은 평활합니다. 맞추는 범위(**Fit from …
+to**)는 Align 창처럼 바꿀 수 있습니다. in-situ 시리즈를 μ(E)로 맞추면 시료의
+화학적 이동이 지워지므로, 포일이 없는 시리즈는 정렬을 끄는 편이 맞습니다.
+**Check now**는 주기를 기다리지 않고 바로 확인합니다. Athena의 정규식
 패턴은 없습니다.
 
 ![Data watcher 창](images/xv-watcher.png)

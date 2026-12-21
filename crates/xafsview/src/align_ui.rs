@@ -8,7 +8,7 @@ use eframe::egui_wgpu::RenderState;
 use feffit::xasdata::XasGroup;
 use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::align::{
-    ALIGN_RANGE, AlignFit, AlignWith, Alignment, align_groups, calibrate_group, shift_group,
+    AlignFit, AlignWith, Alignment, align_groups, calibrate_group, shift_group,
 };
 use feffit::xasproc::mathutils::dmude;
 use rsplot::YAxis;
@@ -40,6 +40,7 @@ pub struct AlignWindow {
     mode: Mode,
     standard: Option<usize>,
     with: AlignWith,
+    fit: AlignFit,
     data: Vec<bool>,
     rows: Vec<Row>,
     target: Option<usize>,
@@ -67,6 +68,7 @@ impl AlignWindow {
             mode: Mode::Align,
             standard: None,
             with: AlignWith::Mu,
+            fit: AlignFit::default(),
             data: Vec::new(),
             rows: Vec::new(),
             target: None,
@@ -188,10 +190,14 @@ impl AlignWindow {
         let mut out = Vec::new();
         match self.mode {
             Mode::Align => {
-                ui.label(format!(
-                    "Fit each group's dμ/dE, shifted and scaled, to the standard's over {:+.0} to {:+.0} eV about its E₀.",
-                    ALIGN_RANGE.0, ALIGN_RANGE.1
-                ));
+                ui.label(
+                    "Fit each group's dμ/dE, shifted and scaled, to the standard's \
+                     over the range about the standard's E₀.",
+                );
+                if self.fit_controls(ui) {
+                    self.rows.clear();
+                    self.dirty = true;
+                }
                 if group_combo(ui, "Standard", groups, &mut self.standard, &usable) {
                     self.rows.clear();
                     self.dirty = true;
@@ -267,6 +273,37 @@ impl AlignWindow {
         out
     }
 
+    /// The fit range and smoothing; true when either changed.
+    fn fit_controls(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            let l = ui.label("Fit from");
+            changed |= ui
+                .add(egui::DragValue::new(&mut self.fit.range.0).speed(0.5))
+                .labelled_by(l.id)
+                .changed();
+            let l = ui.label("to");
+            changed |= ui
+                .add(egui::DragValue::new(&mut self.fit.range.1).speed(0.5))
+                .labelled_by(l.id)
+                .changed();
+            ui.label("eV");
+        })
+        .response
+        .on_hover_text(
+            "Athena's range is −20 to +50 eV. A foil whose signal carries the \
+             sample's edge needs the range to end before that edge.",
+        );
+        changed |= ui
+            .checkbox(&mut self.fit.smooth, "Smoothed derivative")
+            .on_hover_text(
+                "Savitzky–Golay, 31 points, order 4, on both derivatives: Athena's \
+                 'smoothed deriv(E)', its default.",
+            )
+            .changed();
+        changed
+    }
+
     fn fit(&mut self, groups: &[XasGroup]) {
         self.error = None;
         self.note = None;
@@ -277,7 +314,7 @@ impl AlignWindow {
         };
         let mut failed = Vec::new();
         for i in self.data_groups(groups) {
-            match align_groups(s, &groups[i], self.with, &AlignFit::default()) {
+            match align_groups(s, &groups[i], self.with, &self.fit) {
                 Ok(fit) => self.rows.push(Row {
                     group: i,
                     shift: fit.shift,
@@ -377,20 +414,32 @@ impl AlignWindow {
         self.plot.clear();
         self.plot.set_x_markers(&[], RED);
         self.plot.set_graph_x_label("Energy (eV)");
-        self.plot.set_graph_y_label("dμ/dE", YAxis::Left);
+        let fit = self.fit;
         let deriv = |g: &XasGroup, with: AlignWith, shift: f64| {
             let mu = with.spectrum(g)?;
             let x: Vec<f64> = g.energy.iter().map(|e| e + shift).collect();
-            Some((x, dmude(&mu, &g.energy)))
+            Some((x, fit.derivative(&mu, &g.energy)))
         };
         match self.mode {
             Mode::Align => {
                 self.plot.set_graph_title("Align");
+                self.plot.set_graph_y_label(
+                    if fit.smooth {
+                        "smoothed dμ/dE"
+                    } else {
+                        "dμ/dE"
+                    },
+                    YAxis::Left,
+                );
                 if let Some(s) = self.standard.and_then(|i| groups.get(i))
                     && let Some((x, y)) = deriv(s, self.with, 0.0)
                 {
                     self.plot
                         .add_curve_with_legend(&x, &y, BLUE, s.label.clone());
+                    if let Ok((_, e0)) = self.with.edge(s) {
+                        self.plot
+                            .set_x_markers(&[e0 + fit.range.0, e0 + fit.range.1], RED);
+                    }
                 }
                 for (n, i) in self.data_groups(groups).into_iter().enumerate() {
                     let shift = self
@@ -411,9 +460,11 @@ impl AlignWindow {
             }
             Mode::Calibrate => {
                 self.plot.set_graph_title("Calibrate");
+                self.plot.set_graph_y_label("dμ/dE", YAxis::Left);
                 if let Some(g) = self.target.and_then(|i| groups.get(i))
-                    && let Some((x, y)) = deriv(g, self.with, 0.0)
+                    && let Some(mu) = self.with.spectrum(g)
                 {
+                    let (x, y) = (g.energy.clone(), dmude(&mu, &g.energy));
                     self.plot
                         .add_curve_with_legend(&x, &y, BLUE, g.label.clone());
                     self.plot.set_x_markers(&[self.from, self.to], RED);
@@ -428,6 +479,7 @@ impl AlignWindow {
             return;
         }
         ui.strong("Shifts");
+        ui.weak("The red lines mark the fit range.");
         if self.rows.is_empty() {
             ui.weak("Fit shifts fills this table; each shift can be edited before Apply.");
             return;
@@ -440,13 +492,14 @@ impl AlignWindow {
             ui.label("scale");
             ui.end_row();
             for r in &mut self.rows {
-                ui.label(groups.get(r.group).map_or("?", |g| g.label.as_str()));
+                let l = ui.label(groups.get(r.group).map_or("?", |g| g.label.as_str()));
                 edited |= ui
                     .add(
                         egui::DragValue::new(&mut r.shift)
                             .speed(0.01)
                             .max_decimals(4),
                     )
+                    .labelled_by(l.id)
                     .changed();
                 let fit = r.fit.as_ref();
                 ui.monospace(
@@ -478,6 +531,12 @@ impl AlignWindow {
                 "reference" => AlignWith::Reference,
                 other => return Err(format!("unknown compare {other:?}; mu or reference")),
             };
+            self.rows.clear();
+        }
+        if a.emin.is_some() || a.emax.is_some() || a.smooth.is_some() {
+            self.fit.range.0 = a.emin.unwrap_or(self.fit.range.0);
+            self.fit.range.1 = a.emax.unwrap_or(self.fit.range.1);
+            self.fit.smooth = a.smooth.unwrap_or(self.fit.smooth);
             self.rows.clear();
         }
         let usable = self.usable();

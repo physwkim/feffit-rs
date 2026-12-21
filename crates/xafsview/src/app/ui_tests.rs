@@ -293,6 +293,9 @@ fn aligning_by_reference_moves_each_group_by_its_foil() {
         standard: Some("a".into()),
         data: Some(vec!["b".into()]),
         apply: Some(apply),
+        emin: None,
+        emax: None,
+        smooth: None,
         group: None,
         from: None,
         to: None,
@@ -329,6 +332,9 @@ fn aligning_by_reference_moves_each_group_by_its_foil() {
             standard: None,
             data: None,
             apply: None,
+            emin: None,
+            emax: None,
+            smooth: None,
             group: Some("b".into()),
             from: None,
             to: Some(8981.0),
@@ -370,6 +376,92 @@ fn aligning_by_reference_moves_each_group_by_its_foil() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The Align window fits over its range and on smoothed derivatives or not,
+/// as MCP asks and as its checkbox sets.
+#[test]
+fn the_align_fit_takes_its_range_and_smoothing() {
+    use crate::mcp::AlignArgs;
+    use feffit::xasdata::process::align::{AlignFit, AlignWith, align_groups};
+    let mut i = 0.0_f64;
+    let noisy: Vec<String> = CU_XMU
+        .lines()
+        .map(|l| {
+            let w: Vec<f64> = l.split_whitespace().map_while(|x| x.parse().ok()).collect();
+            if w.len() < 2 {
+                return l.to_owned();
+            }
+            i += 1.0;
+            let mu = 0.83 * w[1] + 0.01 + 0.002 * (0.9 * i).sin();
+            format!("{} {mu}", w[0] - 2.25)
+        })
+        .collect();
+    let dir = folder(
+        "alignfit",
+        &[("cu.dat", CU_XMU), ("noisy.dat", &noisy.join("\n"))],
+    );
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("noisy.dat")]);
+    let fallback = h.state().reduction.reduce_params();
+    let fit = |h: &mut Harness<'static, XafsViewApp>,
+               emin: Option<f64>,
+               emax: Option<f64>,
+               smooth: Option<bool>| {
+        let app = h.state_mut();
+        let r = app.align.apply_mcp(
+            &app.session.groups,
+            &fallback,
+            &AlignArgs {
+                mode: None,
+                compare: None,
+                standard: Some("cu".into()),
+                data: Some(vec!["noisy".into()]),
+                apply: Some(false),
+                emin,
+                emax,
+                smooth,
+                group: None,
+                from: None,
+                to: None,
+            },
+        );
+        app.apply_group_tool(r)
+    };
+    let want = |h: &Harness<'static, XafsViewApp>, fit: AlignFit| {
+        let g = &h.state().session.groups;
+        let a = align_groups(&g[0], &g[1], AlignWith::Mu, &fit).unwrap();
+        format!("noisy: shift {:+.4}", a.shift)
+    };
+    let plain = AlignFit {
+        smooth: false,
+        ..AlignFit::default()
+    };
+    let smoothed = fit(&mut h, None, None, None).unwrap();
+    assert!(
+        smoothed.starts_with(&want(&h, AlignFit::default())),
+        "{smoothed}"
+    );
+    let unsmoothed = fit(&mut h, None, None, Some(false)).unwrap();
+    assert!(unsmoothed.starts_with(&want(&h, plain)), "{unsmoothed}");
+    assert_ne!(want(&h, plain), want(&h, AlignFit::default()));
+    let short = AlignFit {
+        range: (-20.0, 10.0),
+        ..plain
+    };
+    let msg = fit(&mut h, Some(-20.0), Some(10.0), None).unwrap();
+    assert!(msg.starts_with(&want(&h, short)), "{msg}");
+    let e = fit(&mut h, Some(10.0), Some(5.0), None).unwrap_err();
+    assert!(
+        e.contains("noisy: the alignment range holds fewer than 2 points"),
+        "{e}"
+    );
+    fit(&mut h, Some(-20.0), Some(50.0), None).unwrap();
+    h.run();
+    click(&mut h, "Smoothed derivative");
+    let msg = fit(&mut h, None, None, None).unwrap();
+    assert!(msg.starts_with(&want(&h, AlignFit::default())), "{msg}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Each Athena group tool, driven as over MCP, adds or changes the groups it
 /// says it does.
 #[test]
@@ -390,6 +482,9 @@ fn the_group_tools_add_and_change_groups() {
             standard: Some("cu".into()),
             data: Some(vec!["low".into()]),
             apply: None,
+            emin: None,
+            emax: None,
+            smooth: None,
             group: None,
             from: None,
             to: None,
@@ -910,7 +1005,8 @@ fn the_watcher_imports_each_scan_once_the_next_begins() {
         interval: None,
         stop_after: None,
         align: None,
-        align_with: None,
+        emin: None,
+        emax: None,
         standard: None,
     };
     let call = |h: &mut Harness<'static, XafsViewApp>, a: WatcherArgs| {
@@ -1010,6 +1106,68 @@ fn the_watcher_imports_each_scan_once_the_next_begins() {
     let n =
         |h: &Harness<'static, XafsViewApp>, l: &str| labels(h).iter().filter(|x| *x == l).count();
     assert_eq!(n(&h, "cu_000"), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// As Athena aligns on import, the watcher aligns scans with foils by their
+/// foils, not by the samples' edges, and over the range it is given.
+#[test]
+fn the_watcher_aligns_by_the_foils_when_both_have_one() {
+    use crate::mcp::WatcherArgs;
+    let dir = folder("watchfoil", &[("s.000", &foil_scan(0.0, 0.0))]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("s.000")]);
+    let call = |h: &mut Harness<'static, XafsViewApp>, action: &str, range: Option<(f64, f64)>| {
+        let app = h.state_mut();
+        let columns = app.import.is_some();
+        let a = WatcherArgs {
+            action: action.into(),
+            dir: Some(dir.display().to_string()),
+            pattern: Some("s".into()),
+            kind: None,
+            interval: Some(3600),
+            stop_after: None,
+            align: None,
+            emin: range.map(|r| r.0),
+            emax: range.map(|r| r.1),
+            standard: None,
+        };
+        app.watcher.apply_mcp(&app.session.groups, columns, &a)
+    };
+    let shift = |h: &Harness<'static, XafsViewApp>, label: &str| {
+        let g = h.state().session.groups.iter().find(|g| g.label == label);
+        g.map(|g| g.energy_shift)
+    };
+    call(&mut h, "start", None).unwrap();
+    std::fs::write(dir.join("s.001"), foil_scan(3.0, 1.5)).unwrap();
+    call(&mut h, "check", None).unwrap();
+    std::fs::write(dir.join("s.002"), foil_scan(0.0, 0.0)).unwrap();
+    call(&mut h, "check", None).unwrap();
+    settle(&mut h);
+    let s1 = shift(&h, "s_001").expect("s.001 imported");
+    assert!(
+        (s1 - 1.5).abs() < 0.05,
+        "by the foils, not the samples' 4.5: {s1}"
+    );
+    let log = h.state().status.text(None);
+    assert!(log.contains("Aligned s_001 to s_000 by +1."), "{log}");
+    assert!(log.contains(", by their foils"), "{log}");
+    call(&mut h, "stop", None).unwrap();
+    settle(&mut h);
+
+    call(&mut h, "start", Some((10.0, 5.0))).unwrap();
+    std::fs::write(dir.join("s.003"), foil_scan(0.0, 0.5)).unwrap();
+    call(&mut h, "check", None).unwrap();
+    std::fs::write(dir.join("s.004"), foil_scan(0.0, 0.0)).unwrap();
+    call(&mut h, "check", None).unwrap();
+    settle(&mut h);
+    assert_eq!(shift(&h, "s_003"), Some(0.0));
+    let log = h.state().status.text(None);
+    assert!(
+        log.contains("s_003: not aligned: the alignment range holds fewer than 2 points"),
+        "{log}"
+    );
+    call(&mut h, "stop", None).unwrap();
     std::fs::remove_dir_all(dir).unwrap();
 }
 

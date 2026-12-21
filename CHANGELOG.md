@@ -36,9 +36,12 @@ versioned independently.
     weighted equally or by edge step, with the spread of the scans kept as
     the group's stddev (saved in Athena projects, for χ(k) too). A scan more
     than 10 points shorter than the standard is left out and named.
-  - **Align** by a fit of shifted, scaled dμ/dE to the standard's over −20
-    to +50 eV about its E0, of μ(E) or of the reference foil measured with
-    each scan; the fitted shifts can be edited before they are applied. A
+  - **Align** by a fit of shifted, scaled dμ/dE to the standard's, of μ(E)
+    or of the reference foil measured with each scan, smoothed as Athena's
+    default "smoothed deriv(E)" does or not, over Athena's −20 to +50 eV
+    about the standard's E0 or a range of one's own, for a foil whose signal
+    carries the sample's edge; the fitted shifts can be edited before they
+    are applied. A
     group read with an Iref column keeps its foil, ln(It/Iref), which moves
     with it. **Calibrate** moves a point on the edge to a tabulated edge
     energy, which becomes E0, or a point on the foil's edge to the foil's,
@@ -73,7 +76,8 @@ versioned independently.
     measured, by file basename or wildcard; each scan is imported with the
     columns chosen in Open data once a newer one has appeared and it has
     stopped changing, and the one under way on Stop, as Athena does; each
-    can be aligned to a standard, and the watch can stop after N scans.
+    can be aligned to a standard, by the foils when both have one, else by
+    μ(E), as Athena aligns on import, and the watch can stop after N scans.
   A group a tool makes or shifts is computed with the settings of the group
   it came from, and a merge or a correction is of its source's data type.
 - Autobk's fixed edge step (step: auto or a value) and clamp count
