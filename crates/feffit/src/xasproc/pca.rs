@@ -18,10 +18,11 @@
 //!     eigenvalue-derived (`eigenvalues`, `variances`, `ind`, `nsig`) and the
 //!     `mean` are sign-independent, as is `pca_fit`'s `yfit`/`chi_square`/`scale`
 //!     (a component sign flip flips its weight, leaving the product invariant).
-//!   * `pca_fit(rescale=true)` fits a `scale` parameter bounded `min=0`; lmfit's
-//!     MINUIT lower-bound transform is reproduced exactly (see `from_internal`).
+//!   * `pca_fit(rescale=true)` fits a `scale` parameter bounded `min=0` through
+//!     lmfit's MINUIT lower-bound transform.
 
 use crate::lm::{LmConfig, lmfit_leastsq};
+use crate::params::parameters::Bounds;
 use nalgebra::{DMatrix, DVector, SymmetricEigen};
 
 use crate::xasproc::error::{ReduceError, Region};
@@ -60,19 +61,6 @@ pub struct PcaFit {
     pub chi_square: f64,
     /// the fitted `scale` (1.0 when `rescale = false`).
     pub data_scale: f64,
-}
-
-/// lmfit's MINUIT lower-bound (`min=0`, `max=inf`) inverse transform: maps the
-/// unbounded internal variable the minimiser sees to the external `scale`.
-fn from_internal(val: f64) -> f64 {
-    // self.min - 1 + sqrt(val*val + 1), with self.min = 0
-    -1.0 + (val * val + 1.0).sqrt()
-}
-
-/// lmfit's forward transform: external `scale` -> internal seed.
-fn to_internal(scale: f64) -> f64 {
-    // sqrt((self._val - self.min + 1)^2 - 1), with self.min = 0
-    ((scale + 1.0).powi(2) - 1.0).sqrt()
 }
 
 /// `larch.math.pca.pca_train` (default numpy path).
@@ -242,10 +230,12 @@ pub fn pca_fit(
     let unk = DVector::from_row_slice(unknown);
 
     let scale = if rescale {
-        // minimize over the bounded `scale`; the minimiser works on the internal
-        // (unbounded) variable, the residual converts internal -> external.
+        let bounds = Bounds {
+            min: 0.0,
+            max: f64::INFINITY,
+        };
         let resid = |p: &[f64]| -> Vec<f64> {
-            let sc = from_internal(p[0]);
+            let sc = bounds.to_external(p[0]);
             let b = &unk * sc - &mean;
             let w = lstsq(&comps, &b, None).x;
             let yfit = &comps * &w + &mean;
@@ -260,9 +250,9 @@ pub fn pca_fit(
             epsfcn: 1.0e-5,
             factor: 100.0,
         };
-        let seed = [to_internal(1.0)];
+        let seed = [bounds.to_internal(1.0)];
         let result = lmfit_leastsq(|p| Ok(resid(p)), &seed, &cfg, || ReduceError::NonFinite)?;
-        from_internal(result.x[0])
+        bounds.to_external(result.x[0])
     } else {
         1.0
     };
