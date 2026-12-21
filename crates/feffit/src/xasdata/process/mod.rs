@@ -62,18 +62,21 @@ impl fmt::Display for ProcessError {
 impl std::error::Error for ProcessError {}
 
 /// Compute `stages` of a group a tool made from `like`, with the settings
-/// `like` is computed with (else `fallback`'s) and E0 set to `e0` when given,
-/// as Athena gives a merge, a difference or a corrected spectrum the
-/// parameters of the group it came from.
+/// `like` is computed with (else `fallback`'s) and, for a μ(E), its E0
+/// ([`XasGroup::e0_or_find`]), as Athena gives a merge, a difference or a
+/// corrected spectrum the parameters, `bkg_e0` among them, of the group it
+/// came from.
 pub fn compute_like(
     group: &mut XasGroup,
     like: &XasGroup,
     stages: Stages,
-    e0: Option<f64>,
     fallback: &ReduceParams,
 ) -> Result<(), ReduceError> {
-    let params = with_e0(like.settings(fallback).into_owned(), e0);
-    stages.run(group, &params)
+    let e0 = match stages {
+        Stages::Transform => None,
+        Stages::Background | Stages::Normalize | Stages::Raw => Some(like.e0_or_find()?),
+    };
+    stages.run(group, &with_e0(like.settings(fallback).into_owned(), e0))
 }
 
 /// Give a μ(E) group Athena's data type `data_type`, normalized already or
@@ -162,6 +165,19 @@ mod tests {
         let spec = MuSpec::Raw { energy: 0, mu: 1 };
         let (energy, mu) = build_mu(&cf, &spec, MonitorPolicy::AsRecorded).unwrap();
         XasGroup::from_mu("cu", energy, mu)
+    }
+
+    /// A group made from one with no E0 of its own is computed at the E0
+    /// found on that one's μ(E), not on its own.
+    #[test]
+    fn a_group_made_like_another_takes_its_e0() {
+        let like = cu();
+        let found = crate::xasproc::find_e0(&like.energy, &like.mu).unwrap();
+        let mut made = like.clone();
+        made.mu = like.mu.iter().map(|m| m * m).collect();
+        made.label = "made".to_owned();
+        compute_like(&mut made, &like, Stages::Normalize, &params()).unwrap();
+        assert_eq!(made.e0, Some(found));
     }
 
     /// A XANES group is normalized only; a group normalized already is its

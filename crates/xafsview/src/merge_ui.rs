@@ -226,16 +226,16 @@ impl MergeWindow {
         let m = merge_groups(&refs, self.space, self.weight).map_err(|e| e.to_string())?;
         let standard = refs[0];
         let mut g = m.group;
-        let (stages, e0) = match self.space {
-            MergeSpace::Chi => (Stages::Transform, None),
+        let stages = match self.space {
+            MergeSpace::Chi => Stages::Transform,
             MergeSpace::Mu | MergeSpace::Norm => {
                 g.data_type = standard.data_type;
                 g.normalized = standard.normalized;
-                (Stages::Background, standard.e0)
+                Stages::Background
             }
         };
         g.label = crate::plot::unique_label(g.label, |l| groups.iter().any(|h| h.label == l));
-        compute_like(&mut g, standard, stages, e0, fallback)
+        compute_like(&mut g, standard, stages, fallback)
             .map_err(|e| format!("{}: {e}", g.label))?;
         let (x, mean) = curve(&g, self.space)
             .map_or((Vec::new(), Vec::new()), |(x, y)| (x.to_vec(), y.to_vec()));

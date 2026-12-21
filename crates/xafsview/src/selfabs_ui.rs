@@ -474,18 +474,17 @@ impl SelfAbsWindow {
         let label = crate::plot::unique_label(format!("SA {}", src.label), |l| {
             groups.iter().any(|g| g.label == l)
         });
-        let (mut g, stages, e0) = if c.algorithm == Algorithm::Fluo {
+        let (mut g, stages) = if c.algorithm == Algorithm::Fluo {
             let mut g = XasGroup::from_mu(label, c.x.clone(), c.after.clone());
             g.data_type = src.data_type;
-            (g, Stages::Background, src.e0)
+            (g, Stages::Background)
         } else {
             (
                 XasGroup::from_chi(label, c.x.clone(), c.after.clone()),
                 Stages::Transform,
-                None,
             )
         };
-        if let Err(e) = compute_like(&mut g, src, stages, e0, fallback) {
+        if let Err(e) = compute_like(&mut g, src, stages, fallback) {
             self.error = Some(format!("{}: {e}", g.label));
             return None;
         }

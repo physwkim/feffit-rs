@@ -374,7 +374,7 @@ impl DifferenceWindow {
             g.data_type = DataType::Xanes;
             g.normalized = true;
         }
-        compute_like(&mut g, d, Stages::Background, d.e0, fallback)
+        compute_like(&mut g, d, Stages::Background, fallback)
             .map_err(|e| format!("{}: {e}", g.label))?;
         self.note = Some(format!("made {:?}", g.label));
         Ok(GroupChange::Add(g))
