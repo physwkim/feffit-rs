@@ -57,11 +57,16 @@ struct Stamp {
 
 type Listing = BTreeMap<PathBuf, Stamp>;
 
+/// The scans in `dir` matching the pattern; this app's own outputs, written
+/// beside each scan imported, are none.
 fn listing(dir: &Path, kind: PatternKind, pattern: &str) -> std::io::Result<Listing> {
     let mut out = Listing::new();
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
-        if !matches(kind, pattern, &entry.file_name().to_string_lossy()) {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !matches(kind, pattern, &name)
+            || crate::open_data::is_output_file(&name, |n| dir.join(n).is_file())
+        {
             continue;
         }
         // A file deleted since the folder was read is not there.
@@ -707,6 +712,19 @@ mod tests {
         assert_eq!(names(&noticed), ["s_9", "s_10"]);
         let (_, done) = w.check([file("s_9", 90, 0), file("s_10", 9, 2)].into());
         assert_eq!(names(&done), ["s_9"]);
+    }
+
+    /// What the app writes beside a scan it imported is not a new scan.
+    #[test]
+    fn the_apps_outputs_are_not_scans() {
+        let dir = std::env::temp_dir().join(format!("xv_watch_out_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in ["s_001.dat", "s_001.xmu", "s_001k.chi", "s_001r.chi"] {
+            std::fs::write(dir.join(n), "1 2\n").unwrap();
+        }
+        let found = listing(&dir, PatternKind::Wildcard, "s_*").unwrap();
+        assert_eq!(found.keys().collect::<Vec<_>>(), [&dir.join("s_001.dat")]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A check that fails is shown until one succeeds.
