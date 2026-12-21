@@ -93,8 +93,9 @@ impl AthenaRecord {
         self.arg(key)?.as_str()
     }
 
+    /// A finite number; NaN or an infinity reads as absent.
     pub fn arg_f64(&self, key: &str) -> Option<f64> {
-        self.arg(key)?.as_f64()
+        self.arg(key)?.as_f64().filter(|v| v.is_finite())
     }
 
     /// An `0`/`1` flag; absent or unreadable reads as `false`.

@@ -609,7 +609,8 @@ fn clamp(record: &AthenaRecord, key: &str, default: f64, note: &mut impl FnMut(S
     let Some(v) = record.arg(key) else {
         return default;
     };
-    v.as_f64()
+    record
+        .arg_f64(key)
         .or_else(|| {
             let word = v.as_str()?.trim().to_ascii_lowercase();
             CLAMP_WORDS

@@ -170,6 +170,21 @@ fn an_unfixed_step_is_not_the_bases() {
     }
 }
 
+/// A setting of NaN or an infinity is read as not set.
+#[test]
+fn a_non_finite_setting_is_not_used() {
+    let mut project = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+    let r = &mut project.records[0];
+    r.set_arg("bkg_nnorm", "nan");
+    r.set_arg("bkg_e0", "inf");
+    r.set_arg("bkg_clamp1", "nan");
+    let imported = project.to_groups(&base());
+    let p = &imported.groups[0].params;
+    assert_eq!(p.pre.nnorm, base().pre.nnorm);
+    assert_eq!(p.pre.e0, base().pre.e0);
+    assert_eq!(p.autobk.clamp_lo, 0.0);
+}
+
 #[test]
 fn each_record_is_computed_as_athena_does_for_its_kind() {
     use feffit::xasdata::Stages;
