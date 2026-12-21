@@ -1088,6 +1088,16 @@ fn an_edit_is_undone_unless_a_tool_changed_its_group() {
     let same = app.session.groups[0].clone();
     app.apply_group_changes(vec![GroupChange::Replace(0, same)]);
     assert_eq!(undo(app).unwrap_err(), "Nothing to undo.");
+
+    edit(h.state_mut());
+    h.state_mut().tab = Tab::Autobk;
+    h.run();
+    h.get_by_label("Title").click();
+    h.run();
+    h.get_by_label("Title").type_text(" foil");
+    h.run();
+    assert_eq!(h.state().session.groups[0].label, "cu foil");
+    assert_eq!(undo(h.state_mut()).unwrap_err(), "Nothing to undo.");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

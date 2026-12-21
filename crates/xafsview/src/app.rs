@@ -3546,6 +3546,14 @@ impl XafsViewApp {
         self.peak_fit.group_changed(i);
     }
 
+    /// A change to group `i` that is not an edit of μ(E) nor its reduction,
+    /// both of which the Edit μ(E) undo takes back with the edit: its
+    /// snapshots would undo this change too, so they go.
+    fn group_set_aside_edits(&mut self, i: usize) {
+        self.group_changed(i);
+        self.clean_undo.forget(i);
+    }
+
     /// Apply a cleanup edit (or undo) to the current group, recording an undo
     /// snapshot for edits that actually changed the spectrum. Returns the
     /// status message; an edit that did not apply (e.g. grid too short) reads
@@ -3634,8 +3642,7 @@ impl XafsViewApp {
                 GroupChange::Replace(i, g) => {
                     if let Some(slot) = self.session.groups.get_mut(i) {
                         *slot = g;
-                        self.group_changed(i);
-                        self.clean_undo.forget(i);
+                        self.group_set_aside_edits(i);
                     }
                 }
             }
@@ -3732,8 +3739,7 @@ impl XafsViewApp {
             if n > 0 {
                 total += n;
                 groups += 1;
-                self.group_changed(idx);
-                self.clean_undo.forget(idx);
+                self.group_set_aside_edits(idx);
             }
         }
         if total > 0 {
@@ -5429,7 +5435,7 @@ impl XafsViewApp {
                                 }
                             });
                             if renamed && let Some(i) = self.session.current {
-                                self.group_changed(i);
+                                self.group_set_aside_edits(i);
                             }
                             ui.horizontal(|ui| {
                                 form::label(ui, INFO_LABEL_W, "Data File");
