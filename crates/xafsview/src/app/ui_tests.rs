@@ -1767,6 +1767,19 @@ fn peak_fit_fits_steps_and_peaks_as_athena_does() {
     h.run();
     assert!(h.query_by_label_contains("R-factor =").is_none());
     click(&mut h, "flattened");
+    // Nor a fit over a range other than the one the fields give.
+    click(&mut h, "Fit");
+    h.get_by_label_contains("R-factor =");
+    let spin = egui::accesskit::Role::SpinButton;
+    h.get_by_role_and_label(spin, "Fit range to").click();
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.key_press(egui::Key::Backspace);
+    h.get_by_role_and_label(spin, "Fit range to")
+        .type_text("40");
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert!(h.query_by_label_contains("R-factor =").is_none());
 
     let args = || PeakFitArgs {
         group: None,

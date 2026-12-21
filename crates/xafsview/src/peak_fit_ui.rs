@@ -46,10 +46,11 @@ impl Source {
     }
 }
 
-/// The last fit (or sum) shown, and of which spectrum of its group.
+/// The last fit (or sum) shown, and of which spectrum and range of its group.
 struct Shown {
     source: Source,
     space: PeakSpace,
+    range: (f64, f64),
     fit: PeakFit,
     fitted: bool,
 }
@@ -194,11 +195,10 @@ impl PeakFitWindow {
         let current = self
             .target
             .and_then(|i| Some(Source::of(i, groups.get(i)?)));
-        if self
-            .shown
-            .as_ref()
-            .is_some_and(|s| current.as_ref() != Some(&s.source) || s.space != self.space)
-        {
+        let range = (self.emin, self.emax);
+        if self.shown.as_ref().is_some_and(|s| {
+            current.as_ref() != Some(&s.source) || s.space != self.space || s.range != range
+        }) {
             self.shown = None;
             self.dirty = true;
         }
@@ -475,6 +475,7 @@ impl PeakFitWindow {
                 self.shown = Some(Shown {
                     source: Source::of(i, g),
                     space: self.space,
+                    range: (self.emin, self.emax),
                     fit: out,
                     fitted: fit,
                 });
@@ -533,6 +534,7 @@ impl PeakFitWindow {
             self.shown = Some(Shown {
                 source: Source::of(i, &groups[i]),
                 space: self.space,
+                range: (self.emin, self.emax),
                 fit: out,
                 fitted: true,
             });
