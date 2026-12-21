@@ -571,6 +571,7 @@ impl InsituWindow {
         if !self.status.is_empty() {
             let _ = write!(report, " [{}]", self.status);
         }
+        self.open = true;
         // Shown as the window's own Save shows its outcome.
         if let Some(saved) = saved {
             self.status = match &saved {
@@ -579,7 +580,6 @@ impl InsituWindow {
             };
             saved?;
         }
-        self.open = true;
         Ok(report)
     }
 
@@ -1557,6 +1557,14 @@ mod tests {
             "{report}"
         );
         assert!(out.is_file());
+
+        // A save that fails shows in the window, as its Save button's does.
+        h.state_mut().0.open = false;
+        let args: crate::mcp::InsituMapArgs =
+            serde_json::from_value(serde_json::json!({"save": dir})).unwrap();
+        let err = h.state_mut().0.apply_mcp(&[], &args).unwrap_err();
+        let window = &h.state().0;
+        assert!(window.open && window.status == err, "{err}");
 
         // A rebuild that fails refuses the call: the shown map is not saved.
         std::fs::remove_file(&out).unwrap();
