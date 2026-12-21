@@ -225,10 +225,42 @@ pub fn shift_group(
     stages.run(group, &params)
 }
 
+/// A value in eV as Athena keeps an energy shift, written `%.3f`.
+fn athena_ev(v: f64) -> f64 {
+    format!("{v:.3}").parse().unwrap_or(v)
+}
+
+/// Move `group` so its energy shift ends at `total` held as Athena holds it.
+fn shift_to(
+    group: &mut XasGroup,
+    total: f64,
+    e0: Option<f64>,
+    fallback: &ReduceParams,
+) -> Result<(), ReduceError> {
+    let total = athena_ev(total);
+    shift_group(group, total - group.energy_shift, e0, fallback)?;
+    group.energy_shift = total;
+    Ok(())
+}
+
+/// Shift `group` by an alignment's `shift`, with `error` its uncertainty, as
+/// Athena applies one: the energy shift it ends with and the uncertainty are
+/// kept to 0.001 eV, as Athena writes them.
+pub fn apply_alignment(
+    group: &mut XasGroup,
+    shift: f64,
+    error: Option<f64>,
+    fallback: &ReduceParams,
+) -> Result<(), ReduceError> {
+    shift_to(group, group.energy_shift + shift, None, fallback)?;
+    group.energy_shift_error = error.map(athena_ev);
+    Ok(())
+}
+
 /// Calibrate `group` as Athena does: the energy `from`, on the spectrum
 /// `with` names, moves to `to`, which becomes that spectrum's E0, as Athena
-/// sets the E0 of the record it calibrates. Calibrated on its foil, the group
-/// keeps the E0 its settings give.
+/// sets the E0 of the record it calibrates, its energy shift kept to 0.001
+/// eV. Calibrated on its foil, the group keeps the E0 its settings give.
 pub fn calibrate_group(
     group: &mut XasGroup,
     from: f64,
@@ -240,7 +272,7 @@ pub fn calibrate_group(
         AlignWith::Mu => Some(to),
         AlignWith::Reference => None,
     };
-    shift_group(group, to - from, e0, fallback)?;
+    shift_to(group, group.energy_shift + to - from, e0, fallback)?;
     if let (AlignWith::Reference, Some(foil)) = (with, group.reference.as_mut()) {
         foil.e0 = Some(to);
     }
@@ -406,6 +438,20 @@ mod tests {
         let (_, now) = AlignWith::Reference.edge(&g).unwrap();
         assert!((now - 8979.0).abs() < 1e-9, "{now}");
         assert_eq!(g.reference.as_ref().unwrap().e0, Some(8979.0));
+    }
+
+    /// An alignment or a calibration leaves the shift, and its uncertainty,
+    /// to 0.001 eV, as Athena writes them.
+    #[test]
+    fn a_shift_is_kept_as_athena_writes_it() {
+        let mut g = edge();
+        g.energy_shift = 0.5;
+        let before = g.energy[0];
+        apply_alignment(&mut g, 1.23456, Some(0.0123456), &params()).unwrap();
+        assert_eq!((g.energy_shift, g.energy_shift_error), (1.735, Some(0.012)));
+        assert!((g.energy[0] - before - 1.235).abs() < 1e-9);
+        calibrate_group(&mut g, 8980.0, 8979.1234, AlignWith::Mu, &params()).unwrap();
+        assert_eq!(g.energy_shift, 0.858);
     }
 
     /// A foil's E0 setting is its edge, as Athena reads a reference record's
