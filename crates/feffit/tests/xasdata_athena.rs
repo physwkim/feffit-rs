@@ -115,7 +115,7 @@ fn each_record_reduces_with_its_own_settings_as_athena_reads_them() {
             (s("bkg_clamp1"), s("bkg_clamp2"), s("bkg_nclamp") as usize)
         );
         assert_eq!((p.ft.kmin, p.ft.kmax), (s("fft_kmin"), s("fft_kmax")));
-        assert_eq!(p.ft.kweight, s("fft_kw") as i32);
+        assert_eq!(p.ft.kweight, s("ft_kweight") as i32);
         assert_eq!(p.ft.dk, s("fft_dk"));
         assert_eq!(Some(p.ft.window), Window::from_name(&r.fft_kwindow));
 

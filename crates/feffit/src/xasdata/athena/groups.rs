@@ -563,7 +563,7 @@ fn record_params(
     let mut ft = base.ft.clone();
     ft.kmin = f("fft_kmin").unwrap_or(ft.kmin);
     ft.kmax = f("fft_kmax").unwrap_or(ft.kmax);
-    ft.kweight = f("fft_kw").map_or(ft.kweight, |w| w.round() as i32);
+    // Athena transforms at the plot's k-weight; Demeter drops fft_kw.
     ft.dk = f("fft_dk").unwrap_or(ft.dk);
     ft.window = window(record, &["fft_kwindow", "fft_win"], ft.window, &mut note);
     ft.dk = kaiser_taper(ft.window, ft.dk);

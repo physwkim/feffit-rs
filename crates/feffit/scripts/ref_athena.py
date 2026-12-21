@@ -10,8 +10,9 @@ templates (process/larch/normalize.tmpl, autobk.tmpl, fft.tmpl, Demeter
 
 What Demeter does that larch's own read_athena does not: nnorm is bkg_nnorm - 1,
 clamp words take the values of clamp.demeter_conf, nclamp is always 5, a
-kaiser-bessel spline window with dk < 0.1 gets dk = 0.1 (Data/Mu.pm), and
-the background standard's k and chi go in as k_std and chi_std.
+kaiser-bessel spline window with dk < 0.1 gets dk = 0.1 (Data/Mu.pm), the
+background standard's k and chi go in as k_std and chi_std, and the FT
+k-weight is the plot's, PLOT_KW, not fft_kw, which Data/Prj.pm drops.
 
 Writes crates/feffit/tests/data/athena_larch.prj and ref_athena.txt.
 
@@ -28,6 +29,8 @@ here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 data = os.path.join(here, "tests", "data")
 
 DEMETER_CLAMPS = dict(none=0, slight=3, weak=6, medium=12, strong=24, rigid=96)
+# Demeter's default plot k-weight (plot.demeter_conf), and the test's.
+PLOT_KW = 2
 
 
 def load_xmu(path):
@@ -101,7 +104,7 @@ with open(out, "w") as f:
                clamp_lo=c1, clamp_hi=c2, **std)
         done[rec.athena_params.id] = g
         xftf(g.k, g.chi, group=g, kmin=t.kmin, kmax=t.kmax, dk=t.dk, dk2=t.dk,
-             window=t.kwindow, kweight=t.kw)
+             window=t.kwindow, kweight=PLOT_KW)
         f.write(f"group {rec.label}\n")
         f.write(f"bkg_stan {1.0 if stan is not None else 0.0!r}\n")
         f.write(f"npts {len(e)!r}\n")
@@ -110,8 +113,9 @@ with open(out, "w") as f:
         f.write(f"bkg_nnorm {float(nnorm)!r}\n")
         f.write(f"bkg_dk {dk!r}\n")
         f.write(f"bkg_clamp1 {c1!r}\nbkg_clamp2 {c2!r}\nbkg_nclamp 5.0\n")
-        for key in ("kmin", "kmax", "kw", "dk"):
+        for key in ("kmin", "kmax", "dk"):
             f.write(f"fft_{key} {float(getattr(t, key))!r}\n")
+        f.write(f"ft_kweight {float(PLOT_KW)!r}\n")
         f.write(f"fft_kwindow {t.kwindow}\n")
         f.write(f"edge_step {float(g.edge_step)!r}\n")
         for k in (3.0, 6.0, 9.0, 12.0):
