@@ -142,6 +142,10 @@ pub enum McpRequest {
         args: Box<SelfAbsArgs>,
         reply: TextReply,
     },
+    Rebin {
+        args: Box<RebinArgs>,
+        reply: TextReply,
+    },
     DataType {
         args: DataTypeArgs,
         reply: TextReply,
@@ -244,7 +248,7 @@ pub enum McpRequest {
 
 /// The pop-up windows `open_window` / `close_window` address, by name — the
 /// same windows the Tools menu, the top bar and the Log / Data buttons open.
-pub const WINDOW_NAMES: [&str; 24] = [
+pub const WINDOW_NAMES: [&str; 25] = [
     "open_data",
     "data",
     "log",
@@ -263,6 +267,7 @@ pub const WINDOW_NAMES: [&str; 24] = [
     "align",
     "difference",
     "self_absorption",
+    "rebin",
     "data_type",
     "time_resolved",
     "insitu_map",
@@ -361,7 +366,7 @@ pub struct SetZoomArgs {
 pub struct ScreenshotArgs {
     /// Which window: "main" (default), or an open pop-up by its `open_window`
     /// name (plot_data, xanes, mback, lcf, pca, merge, align, difference,
-    /// self_absorption, insitu_map, wavelet, edit_mu, data, log, …).
+    /// self_absorption, rebin, insitu_map, wavelet, edit_mu, data, log, …).
     pub window: Option<String>,
 }
 
@@ -369,7 +374,7 @@ pub struct ScreenshotArgs {
 pub struct GraphArgs {
     /// Which window's graph: "main" (default — the shared Autobk / Feffit
     /// plot), "plot_data", "xanes", "mback", "lcf", "pca", "merge", "align",
-    /// "difference", "self_absorption" or "insitu_map" (the profile plot
+    /// "difference", "self_absorption", "rebin" or "insitu_map" (the profile plot
     /// under the map).
     pub window: Option<String>,
     /// The gesture: "view" (report only); "zoom_in" / "zoom_out" (the toolbar
@@ -558,7 +563,8 @@ pub struct WindowArgs {
     /// Window name (see [`WINDOW_NAMES`]): "open_data", "data", "log",
     /// "plot_data", "edit_mu", "periodic_table", "ion_chamber", "powder",
     /// "xanes", "mback", "wavelet", "ke_convert", "lcf", "pca", "merge",
-    /// "align", "difference", "self_absorption", "data_type", "time_resolved",
+    /// "align", "difference", "self_absorption", "rebin", "data_type",
+    /// "time_resolved",
     /// "insitu_map", "plot_sites", "feffit_batch", "about".
     pub name: String,
 }
@@ -728,6 +734,27 @@ pub struct DifferenceArgs {
     pub qmax: Option<f64>,
     /// log_ratio: the number of 2π jumps added to the phase difference.
     pub twopi: Option<i32>,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub struct RebinArgs {
+    /// The group, by label (default the window's pick, else the first group
+    /// with μ(E)).
+    pub group: Option<String>,
+    /// Several groups, by label, each rebinned (with make_group, each made).
+    pub groups: Option<Vec<String>>,
+    /// Start of the edge (XANES) region, eV from E0 (Athena's −30).
+    pub emin: Option<f64>,
+    /// End of the edge region, eV from E0 (Athena's 50).
+    pub emax: Option<f64>,
+    /// Pre-edge grid step, eV (Athena's 10).
+    pub pre: Option<f64>,
+    /// XANES grid step, eV (Athena's 0.5).
+    pub xanes: Option<f64>,
+    /// EXAFS grid step, Å⁻¹ (Athena's 0.05).
+    pub exafs: Option<f64>,
+    /// Add the rebinned groups, computed with each source's settings.
+    pub make_group: Option<bool>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -1513,6 +1540,20 @@ impl XafsMcp {
         Parameters(a): Parameters<SelfAbsArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         self.roundtrip(|reply| McpRequest::SelfAbs {
+            args: Box::new(a),
+            reply,
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Drive the Rebin window (opens it): rebin a group's μ(E) onto Athena's three-region grid (pre-edge steps in eV up to E0 + emin, XANES steps up to E0 + emax, even k steps above), each point first smoothed over 3, as Athena does for quick or fly scans. Reports the point counts; make_group adds the rebinned groups (\"<label> rebinned\"), computed with each source's settings and E0 found again."
+    )]
+    async fn rebin(
+        &self,
+        Parameters(a): Parameters<RebinArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.roundtrip(|reply| McpRequest::Rebin {
             args: Box::new(a),
             reply,
         })

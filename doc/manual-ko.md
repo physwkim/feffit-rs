@@ -310,6 +310,7 @@ FWHM 공유, 최대 개수는 peaks max). 피크 위치·FWHM·면적과 오차�
 | Align / Calibrate | 표준에 맞춘 에너지 정렬, 흡수단 에너지 보정 |
 | Difference / Log-ratio | 차이 스펙트럼과 넓이, 로그비·위상차 cumulant |
 | Self-absorption | 형광 데이터의 자기흡수 보정 |
+| Rebin | 촘촘한 quick/fly 스캔을 Athena의 세 구간 격자로 다시 나누기 |
 | Data type | 그룹의 데이터 종류(μ(E), XANES, norm(E)) 바꾸기 |
 | Wavelet transform | χ(k)의 \|W(k,R)\| 웨이블릿 맵 (2D 또는 3D) |
 | k ↔ E conversion | k와 에너지 환산 |
@@ -328,7 +329,7 @@ FWHM 공유, 최대 개수는 peaks max). 피크 위치·FWHM·면적과 오차�
 
 ### Athena의 그룹 도구
 
-아래 다섯 창은 Athena(Demeter)가 하는 계산을 그대로 따릅니다. 새로 만든 그룹은
+아래 여섯 창은 Athena(Demeter)가 하는 계산을 그대로 따릅니다. 새로 만든 그룹은
 그룹 목록 끝에 붙고 현재 그룹이 됩니다. 새 그룹은 원래 그룹(병합에서는 표준)의
 설정으로 계산되고, 그런 설정이 없으면 Autobk 탭의 값을 씁니다.
 
@@ -390,6 +391,19 @@ Booth는 두께/sin(입사각)이 90 µm보다 작으면 얇은 시료 식을 �
 있다는 경고가 나옵니다. 단면적은 xraydb의 Elam 표를 씁니다.
 
 ![Self-absorption 창](images/xv-selfabs.png)
+
+**Rebin**은 quick 스캔이나 fly 스캔처럼 고르고 촘촘한 간격으로 잰 μ(E)를
+Athena의 세 구간 격자로 다시 나눕니다. 흡수단 아래는 Pre-edge grid(기본 10 eV),
+E₀ + Edge region from ~ to(기본 −30 ~ 50 eV, 빨간 선)는 XANES grid(0.5 eV),
+그 위는 k로 고른 EXAFS grid(0.05 Å⁻¹) 간격입니다. 각 점은 먼저 이웃 3점으로
+평균한 뒤 선형 보간합니다. 격자는 그룹의 E₀(없으면 찾은 값)를 기준으로 하고,
+데이터 범위 밖으로는 점을 만들지 않습니다. 원본과 결과가 겹쳐 그려지고 아래에
+점의 수가 나옵니다. **Make rebinned group**은 "그룹이름 rebinned" 그룹을 원래
+그룹의 설정과 데이터 종류로 계산하되, Athena처럼 E₀는 새로 찾습니다. 에너지 이동은
+격자에 반영되어 새 그룹의 이동량은 0이고, I0와 기준 포일도 함께 다시 나눠집니다.
+**Rebin N checked group(s)**는 체크한 그룹마다 하나씩 만듭니다.
+
+![Rebin 창](images/xv-rebin.png)
 
 **Data type**은 Athena처럼 그룹의 데이터 종류를 바꿉니다. 대상은 현재 그룹,
 체크한 그룹, 모든 그룹 가운데 고르고, 종류는 아래 셋 가운데 고릅니다.

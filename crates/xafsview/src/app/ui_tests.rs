@@ -582,6 +582,77 @@ fn groups_made_from_xanes_groups_are_xanes() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Rebin makes a group on Athena's grid, computed with its source's settings;
+/// several groups are rebinned each.
+#[test]
+fn rebin_makes_groups_on_athenas_grid() {
+    use crate::mcp::RebinArgs;
+    let dir = folder("rebin", &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("low.dat")]);
+    let n = h.state().session.groups[0].energy.len();
+    let fallback = h.state().reduction.reduce_params();
+    let app = h.state_mut();
+    let none = RebinArgs {
+        group: None,
+        groups: None,
+        emin: None,
+        emax: None,
+        pre: None,
+        xanes: None,
+        exafs: None,
+        make_group: None,
+    };
+    let r = app.rebin.apply_mcp(&app.session.groups, &fallback, &none);
+    let msg = app.apply_group_tool(r).unwrap();
+    assert!(
+        msg.starts_with(&format!("cu: from {n} points to ")),
+        "{msg}"
+    );
+    h.state_mut().rebin.open = true;
+    h.run();
+    click(&mut h, "Make rebinned group");
+    let app = h.state();
+    let made = app.session.current_group().unwrap();
+    assert_eq!(made.label, "cu rebinned");
+    assert!(made.energy.len() < n && made.chi.is_some());
+    let cu_e0 = app.session.groups[0].e0.unwrap();
+    assert!((made.e0.unwrap() - cu_e0).abs() < 1.0, "{:?}", made.e0);
+
+    let app = h.state_mut();
+    let args = |group: Option<&str>, groups: Option<Vec<String>>| RebinArgs {
+        group: group.map(Into::into),
+        groups,
+        emin: None,
+        emax: None,
+        pre: None,
+        xanes: Some(1.0),
+        exafs: None,
+        make_group: Some(true),
+    };
+    let r = app.rebin.apply_mcp(
+        &app.session.groups,
+        &fallback,
+        &args(None, Some(vec!["cu".into(), "low".into()])),
+    );
+    let msg = app.apply_group_tool(r).unwrap();
+    assert!(msg.contains("made 2 rebinned group(s)"), "{msg}");
+    assert_eq!(
+        labels(&h)[3..],
+        ["cu rebinned [2]".to_owned(), "low rebinned".to_owned()]
+    );
+    let len = |i: usize| h.state().session.groups[i].energy.len();
+    assert!(len(3) < len(2), "a coarser XANES grid");
+    let app = h.state_mut();
+    let r = app.rebin.apply_mcp(
+        &app.session.groups,
+        &fallback,
+        &args(Some("cu"), Some(vec!["low".into()])),
+    );
+    assert_eq!(r.unwrap_err(), "give group or groups, not both");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The harness checks after every run that each input has an accessible name.
 #[test]
 fn every_tab_and_window_names_its_inputs() {
@@ -602,7 +673,8 @@ fn every_tab_and_window_names_its_inputs() {
     h.run();
     click(&mut h, "XANES μ(E)");
     click(&mut h, "Build map");
-    let windows: [fn(&mut XafsViewApp); 23] = [
+    let windows: [fn(&mut XafsViewApp); 24] = [
+        |a| a.rebin.open = true,
         |a| a.data_type.open = true,
         |a| a.merge.open = true,
         |a| a.align.open = true,

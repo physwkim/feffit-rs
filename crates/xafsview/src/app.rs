@@ -24,6 +24,7 @@ use crate::mcp;
 use crate::merge_ui::MergeWindow;
 use crate::open_data::OpenDataBrowser;
 use crate::plot_data::PlotDataWindow;
+use crate::rebin_ui::RebinWindow;
 use crate::reduce_ui::{ControlsChange, GraphType, ReductionUi, TheoryStd};
 use crate::selfabs_ui::SelfAbsWindow;
 use crate::timeres_ui::TimeResolvedWindow;
@@ -194,6 +195,7 @@ pub struct XafsViewApp {
     align: AlignWindow,
     difference: DifferenceWindow,
     selfabs: SelfAbsWindow,
+    rebin: RebinWindow,
     data_type: DataTypeWindow,
     /// The periodic-table + atom-data window.
     periodic: PeriodicTableWindow,
@@ -464,6 +466,7 @@ impl XafsViewApp {
         let align = AlignWindow::new(render_state);
         let difference = DifferenceWindow::new(render_state);
         let selfabs = SelfAbsWindow::new(render_state);
+        let rebin = RebinWindow::new(render_state);
         let insitu = InsituWindow::new(render_state);
         let periodic = PeriodicTableWindow::default();
         let ion_chamber = IonChamberWindow::default();
@@ -501,6 +504,7 @@ impl XafsViewApp {
             align,
             difference,
             selfabs,
+            rebin,
             data_type: DataTypeWindow::default(),
             periodic,
             ion_chamber,
@@ -908,6 +912,11 @@ impl XafsViewApp {
                     .apply_mcp(&self.session.groups, &fallback, &args);
                 let _ = reply.send(self.apply_group_tool(r));
             }
+            mcp::McpRequest::Rebin { args, reply } => {
+                let fallback = self.reduction.reduce_params();
+                let r = self.rebin.apply_mcp(&self.session.groups, &fallback, &args);
+                let _ = reply.send(self.apply_group_tool(r));
+            }
             mcp::McpRequest::DataType { args, reply } => {
                 let fallback = self.reduction.reduce_params();
                 let checked = self.session.checked();
@@ -1138,6 +1147,7 @@ impl XafsViewApp {
             "align" => (&mut self.align.open, "align"),
             "difference" => (&mut self.difference.open, "difference"),
             "self_absorption" => (&mut self.selfabs.open, "selfabs"),
+            "rebin" => (&mut self.rebin.open, "rebin"),
             "data_type" => (&mut self.data_type.open, "data_type"),
             "time_resolved" => (&mut self.time_resolved.open, "time_resolved"),
             "insitu_map" => (&mut self.insitu.open, "insitu"),
@@ -1323,10 +1333,11 @@ impl XafsViewApp {
             "align" => self.align.plot_mut(),
             "difference" => self.difference.plot_mut(),
             "self_absorption" => self.selfabs.plot_mut(),
+            "rebin" => self.rebin.plot_mut(),
             "insitu_map" => self.insitu.plot_mut(),
             other => {
                 return Err(format!(
-                    "no 1-D graph in window {other:?}; graphs: main, plot_data, xanes, mback, lcf, pca, merge, align, difference, self_absorption, insitu_map (wavelet shows an image, plot_sites a 3-D scene; edit_mu, time_resolved and the calculators are forms)"
+                    "no 1-D graph in window {other:?}; graphs: main, plot_data, xanes, mback, lcf, pca, merge, align, difference, self_absorption, rebin, insitu_map (wavelet shows an image, plot_sites a 3-D scene; edit_mu, time_resolved and the calculators are forms)"
                 ));
             }
         };
@@ -3355,6 +3366,7 @@ impl XafsViewApp {
         self.align.remap_groups(remap);
         self.difference.remap_groups(remap);
         self.selfabs.remap_groups(remap);
+        self.rebin.remap_groups(remap);
         self.clean_undo.remap_groups(remap);
         self.reduction.remap_groups(remap);
         if self.feffit_tab_run.remap(remap) {
@@ -5616,6 +5628,10 @@ impl XafsViewApp {
                     self.selfabs.open = true;
                     ui.close();
                 }
+                if ui.button("Rebin…").clicked() {
+                    self.rebin.open = true;
+                    ui.close();
+                }
                 if ui.button("Data type…").clicked() {
                     self.data_type.open = true;
                     ui.close();
@@ -6114,6 +6130,10 @@ impl eframe::App for XafsViewApp {
         );
         changes.extend(self.selfabs.show(ui.ctx(), &self.session.groups, &fallback));
         let checked = self.session.checked();
+        changes.extend(
+            self.rebin
+                .show(ui.ctx(), &self.session.groups, &checked, &fallback),
+        );
         changes.extend(self.data_type.show(
             ui.ctx(),
             &self.session.groups,

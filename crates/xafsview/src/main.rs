@@ -31,6 +31,7 @@ mod peakfit;
 mod plot;
 mod plot_data;
 mod plot_files;
+mod rebin_ui;
 mod reduce_ui;
 mod scene3d;
 mod selfabs_ui;

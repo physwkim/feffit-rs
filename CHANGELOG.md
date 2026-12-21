@@ -51,6 +51,12 @@ versioned independently.
   - **Self-absorption** corrections by Fluo, Booth (thick and thin), Tröger
     and Atoms, on xraydb's Elam cross sections; Atoms sums its self, McMaster
     and I0 σ² as Atoms does.
+  - **Rebin** (MCP `rebin`) of μ(E) onto Athena's three-region grid
+    (pre-edge, XANES and even-k steps about E0), each point first smoothed
+    over 3, for quick and fly scans; the rebinned group keeps its source's
+    data type, settings, I0 and reference foil, and finds its E0 again. The
+    grid stays within the data's energies, where Demeter's turns back past
+    data that ends below E0 + 50 eV.
   - **Data type** (MCP `data_type`): the current, checked or every group
     made μ(E), XANES (normalized only) or norm(E) (normalized already: its
     μ(E) is its normalization, edge step 1), and computed again as it; saved

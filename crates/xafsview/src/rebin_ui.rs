@@ -1,0 +1,377 @@
+//! The **Rebin** window: Athena's rebinning of μ(E) onto a three-region
+//! energy grid ([`rebin_and_compute`]), for a quick-scan or a fly scan read
+//! on a fine, even grid: a coarse pre-edge, a fine XANES and an even step in
+//! k above.
+
+use eframe::egui;
+use eframe::egui_wgpu::RenderState;
+use feffit::xasdata::XasGroup;
+use feffit::xasdata::batch::ReduceParams;
+use feffit::xasdata::process::rebin::{RebinGrid, rebin_and_compute, rebin_group};
+use feffit::xasproc::find_e0;
+use rsplot::YAxis;
+
+use crate::group_remap::GroupRemap;
+use crate::group_tools::{GroupChange, group_combo, has_mu, pick};
+use crate::plot::{BLUE, ORANGE, RED};
+
+/// The last rebinning shown, and what it was made from.
+struct Shown {
+    energy: Vec<f64>,
+    mu: Vec<f64>,
+    from: usize,
+    source: Source,
+}
+
+/// What a group's rebinning depends on, to see it changed under the window.
+#[derive(PartialEq)]
+struct Source {
+    label: String,
+    n: usize,
+    shift: u64,
+    e0: Option<u64>,
+}
+
+impl Source {
+    fn of(g: &XasGroup) -> Self {
+        Self {
+            label: g.label.clone(),
+            n: g.energy.len(),
+            shift: g.energy_shift.to_bits(),
+            e0: g.e0.map(f64::to_bits),
+        }
+    }
+}
+
+pub struct RebinWindow {
+    pub open: bool,
+    plot: crate::plot::Plot,
+    target: Option<usize>,
+    grid: RebinGrid,
+    shown: Option<Shown>,
+    note: Option<String>,
+    error: Option<String>,
+    dirty: bool,
+}
+
+/// The E0 the grid is laid about: the group's, else found.
+fn edge(g: &XasGroup) -> Option<f64> {
+    g.e0.or_else(|| find_e0(&g.energy, &g.mu).ok())
+}
+
+impl RebinWindow {
+    /// Build the window with its own plot (`PlotId` 13).
+    pub fn new(render_state: &RenderState) -> Self {
+        let mut plot = crate::plot::Plot::new(render_state, 13);
+        plot.set_graph_title("Rebin");
+        plot.set_empty_hint("Pick a group with μ(E).");
+        Self {
+            open: false,
+            plot,
+            target: None,
+            grid: RebinGrid::default(),
+            shown: None,
+            note: None,
+            error: None,
+            dirty: true,
+        }
+    }
+
+    pub fn remap_groups(&mut self, remap: GroupRemap) {
+        self.target = self.target.and_then(|i| remap.index(i));
+        self.shown = None;
+        self.dirty = true;
+    }
+
+    pub fn plot_mut(&mut self) -> &mut crate::plot::Plot {
+        &mut self.plot
+    }
+
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        groups: &[XasGroup],
+        checked: &[usize],
+        fallback: &ReduceParams,
+    ) -> Vec<GroupChange> {
+        let mut out = Vec::new();
+        if !self.open {
+            return out;
+        }
+        if self.target.is_none() {
+            self.target = groups.iter().position(has_mu);
+        }
+        let current = self.target.and_then(|i| groups.get(i)).map(Source::of);
+        let stale = match &self.shown {
+            Some(s) => current.as_ref() != Some(&s.source),
+            None => self.error.is_none(),
+        };
+        if stale {
+            self.preview(groups);
+        }
+        let mut open = self.open;
+        crate::window::detached_panels(ctx, "rebin", "Rebin", &mut open, [860.0, 560.0], |ui| {
+            egui::Panel::left("rebin_controls")
+                .resizable(true)
+                .default_size(280.0)
+                .show(ui, |ui| {
+                    crate::window::panel_scroll().show(ui, |ui| {
+                        out = self.controls(ui, groups, checked, fallback);
+                    });
+                });
+            crate::window::fill_with_footer(
+                ui,
+                "rebin",
+                self,
+                |s, ui| s.report(ui),
+                |s, ui| {
+                    if s.dirty {
+                        s.rebuild_plot(groups);
+                        s.dirty = false;
+                    }
+                    crate::plot::show(&mut s.plot, ui);
+                },
+            );
+        });
+        self.open = open;
+        out
+    }
+
+    fn controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        groups: &[XasGroup],
+        checked: &[usize],
+        fallback: &ReduceParams,
+    ) -> Vec<GroupChange> {
+        let mut changed = group_combo(ui, "Group", groups, &mut self.target, has_mu);
+        if let Some(e0) = self.target.and_then(|i| groups.get(i)).and_then(edge) {
+            ui.label(format!("Edge energy {e0:.2} eV"));
+        }
+        ui.separator();
+        let g = &mut self.grid;
+        egui::Grid::new("rebin_grid")
+            .num_columns(2)
+            .spacing([6.0, 4.0])
+            .show(ui, |ui| {
+                let mut field = |ui: &mut egui::Ui,
+                                 name: &str,
+                                 v: &mut f64,
+                                 range: std::ops::RangeInclusive<f64>,
+                                 speed: f64,
+                                 unit: &str| {
+                    let l = ui.label(name);
+                    let r = ui.add(
+                        egui::DragValue::new(v)
+                            .range(range)
+                            .speed(speed)
+                            .suffix(unit),
+                    );
+                    changed |= r.labelled_by(l.id).changed();
+                    ui.end_row();
+                };
+                field(
+                    ui,
+                    "Edge region from",
+                    &mut g.emin,
+                    -500.0..=500.0,
+                    1.0,
+                    " eV",
+                );
+                field(
+                    ui,
+                    "Edge region to",
+                    &mut g.emax,
+                    -500.0..=2000.0,
+                    1.0,
+                    " eV",
+                );
+                field(ui, "Pre-edge grid", &mut g.pre, 0.01..=200.0, 0.1, " eV");
+                field(ui, "XANES grid", &mut g.xanes, 0.01..=50.0, 0.01, " eV");
+                field(ui, "EXAFS grid", &mut g.exafs, 0.001..=1.0, 0.001, " Å⁻¹");
+            });
+        ui.weak("Edge region: eV from E0. Each point is first smoothed over 3 points.");
+        if changed {
+            self.preview(groups);
+        }
+        ui.separator();
+        let mut out = Vec::new();
+        if ui
+            .add_enabled(
+                self.shown.is_some(),
+                egui::Button::new("Make rebinned group"),
+            )
+            .on_hover_text("Add the rebinned μ(E) as a group, computed with this group's settings")
+            .clicked()
+        {
+            out.extend(self.make(groups, self.target.into_iter().collect(), fallback));
+        }
+        let marked: Vec<usize> = checked
+            .iter()
+            .copied()
+            .filter(|&i| groups.get(i).is_some_and(has_mu))
+            .collect();
+        if ui
+            .add_enabled(
+                !marked.is_empty(),
+                egui::Button::new(format!("Rebin {} checked group(s)", marked.len())),
+            )
+            .on_hover_text("Make a rebinned group of each checked group with μ(E)")
+            .clicked()
+        {
+            out.extend(self.make(groups, marked, fallback));
+        }
+        if let Some(n) = &self.note {
+            ui.label(n);
+        }
+        if let Some(e) = &self.error {
+            ui.colored_label(RED, e);
+        }
+        out
+    }
+
+    fn preview(&mut self, groups: &[XasGroup]) {
+        self.dirty = true;
+        self.shown = None;
+        self.error = None;
+        let Some(g) = self.target.and_then(|i| groups.get(i)) else {
+            return;
+        };
+        match rebin_group(g, &self.grid) {
+            Ok(r) => {
+                self.shown = Some(Shown {
+                    energy: r.energy,
+                    mu: r.mu,
+                    from: g.energy.len(),
+                    source: Source::of(g),
+                })
+            }
+            Err(e) => self.error = Some(format!("{}: {e}", g.label)),
+        }
+    }
+
+    /// Rebinned groups of `which`, each computed as Athena computes one.
+    fn make(
+        &mut self,
+        groups: &[XasGroup],
+        which: Vec<usize>,
+        fallback: &ReduceParams,
+    ) -> Vec<GroupChange> {
+        let mut out = Vec::new();
+        let mut failed = Vec::new();
+        let mut taken: Vec<String> = groups.iter().map(|g| g.label.clone()).collect();
+        for i in which {
+            let Some(src) = groups.get(i) else { continue };
+            match rebin_and_compute(src, &self.grid, fallback) {
+                Ok(mut g) => {
+                    g.label = crate::plot::unique_label(g.label, |l| taken.iter().any(|t| t == l));
+                    taken.push(g.label.clone());
+                    out.push(GroupChange::Add(g));
+                }
+                Err(e) => failed.push(format!("{}: {e}", src.label)),
+            }
+        }
+        let mut note = match &out[..] {
+            [GroupChange::Add(g)] => format!("made {:?}", g.label),
+            _ => format!("made {} rebinned group(s)", out.len()),
+        };
+        if !failed.is_empty() {
+            note.push_str(&format!("; not rebinned: {}", failed.join("; ")));
+        }
+        self.note = Some(note);
+        out
+    }
+
+    fn rebuild_plot(&mut self, groups: &[XasGroup]) {
+        self.plot.clear();
+        let (Some(s), Some(g)) = (&self.shown, self.target.and_then(|i| groups.get(i))) else {
+            return;
+        };
+        self.plot.set_graph_x_label("Energy (eV)");
+        self.plot.set_graph_y_label("μ(E)", YAxis::Left);
+        self.plot
+            .add_curve_with_legend(&g.energy, &g.mu, BLUE, &g.label);
+        self.plot
+            .add_curve_with_legend(&s.energy, &s.mu, ORANGE, "rebinned");
+        if let Some(e0) = edge(g) {
+            self.plot
+                .set_x_markers(&[e0 + self.grid.emin, e0 + self.grid.emax], RED);
+        }
+    }
+
+    fn report(&mut self, ui: &mut egui::Ui) {
+        ui.strong("Rebinned");
+        match &self.shown {
+            Some(s) => ui.label(format!(
+                "from {} points to {} points (3-point box)",
+                s.from,
+                s.energy.len()
+            )),
+            None => ui.weak("Pick a group with μ(E)."),
+        };
+    }
+
+    /// MCP `rebin`: the grid, then the group (or `groups`) rebinned, and with
+    /// `make_group` the rebinned groups made.
+    pub fn apply_mcp(
+        &mut self,
+        groups: &[XasGroup],
+        fallback: &ReduceParams,
+        a: &crate::mcp::RebinArgs,
+    ) -> Result<(String, Vec<GroupChange>), String> {
+        self.open = true;
+        let g = &mut self.grid;
+        for (v, given) in [
+            (&mut g.emin, a.emin),
+            (&mut g.emax, a.emax),
+            (&mut g.pre, a.pre),
+            (&mut g.xanes, a.xanes),
+            (&mut g.exafs, a.exafs),
+        ] {
+            if let Some(x) = given {
+                *v = x;
+            }
+        }
+        let which: Vec<usize> = match (&a.group, &a.groups) {
+            (Some(_), Some(_)) => return Err("give group or groups, not both".to_owned()),
+            (Some(l), None) => vec![pick(groups, l, has_mu, "μ(E)")?],
+            (None, Some(ls)) => ls
+                .iter()
+                .map(|l| pick(groups, l, has_mu, "μ(E)"))
+                .collect::<Result<_, _>>()?,
+            (None, None) => self
+                .target
+                .or_else(|| groups.iter().position(has_mu))
+                .into_iter()
+                .collect(),
+        };
+        let Some(&first) = which.first() else {
+            return Err("pick a group with μ(E)".to_owned());
+        };
+        self.target = Some(first);
+        self.note = None;
+        self.preview(groups);
+        if let Some(e) = &self.error {
+            return Err(e.clone());
+        }
+        let Some(s) = &self.shown else {
+            return Err("nothing rebinned".to_owned());
+        };
+        let mut msg = format!(
+            "{}: from {} points to {} points",
+            groups[first].label,
+            s.from,
+            s.energy.len()
+        );
+        let out = if a.make_group.unwrap_or(false) {
+            let out = self.make(groups, which, fallback);
+            if let Some(n) = &self.note {
+                msg.push_str(&format!("; {n}"));
+            }
+            out
+        } else {
+            Vec::new()
+        };
+        Ok((msg, out))
+    }
+}
