@@ -1535,6 +1535,28 @@ fn the_loader_does_not_stage_an_athena_project() {
     app.apply_mcp_open_data(serde_json::from_value(serde_json::json!({})).unwrap(), tx);
     let r = rx.try_recv().unwrap();
     assert!(r.is_ok() && !app.open_data.has_staged(), "{r:?}");
+    // A group rebinned from one of them has the project as its source too.
+    let grid = feffit::xasdata::process::rebin::RebinGrid::default();
+    let rebinned =
+        feffit::xasdata::process::rebin::rebin_group(&app.session.groups[0], &grid).unwrap();
+    assert!(rebinned.athena.is_none() && rebinned.filename.is_some());
+    app.session.add_group(rebinned);
+    assert_eq!(app.loaded_paths(), Vec::<std::path::PathBuf>::new());
+}
+
+/// A scan and a group made from it seed the loader with the scan once.
+#[test]
+fn the_loader_stages_a_scan_once() {
+    let dir = folder("stageonce", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let app = h.state_mut();
+    let grid = feffit::xasdata::process::rebin::RebinGrid::default();
+    let rebinned =
+        feffit::xasdata::process::rebin::rebin_group(&app.session.groups[0], &grid).unwrap();
+    app.session.add_group(rebinned);
+    assert_eq!(app.loaded_paths(), [dir.join("cu.dat")]);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// Autobk Start with a reading format that cannot build keeps the staged
