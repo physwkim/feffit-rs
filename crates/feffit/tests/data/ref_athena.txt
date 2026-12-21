@@ -1,0 +1,61 @@
+# athena_larch.prj reduced as Demeter's larch templates do (larch)
+group cu_foil
+bkg_stan 0.0
+npts 612
+bkg_e0 8977.58
+bkg_pre1 -180.0
+bkg_pre2 -90.0
+bkg_nor1 25.0
+bkg_nor2 2384.8899999999994
+bkg_rbkg 1.0
+bkg_spl1 0.0
+bkg_spl2 18.0
+bkg_kw 2.0
+bkg_nnorm 2.0
+bkg_dk 1.0
+bkg_clamp1 0.0
+bkg_clamp2 12.0
+bkg_nclamp 5.0
+fft_kmin 2.0
+fft_kmax 14.0
+fft_kw 2.0
+fft_dk 1.0
+fft_kwindow hanning
+edge_step 2.2987522766566517
+chi 3.0 -0.0855083783430822
+chi 6.0 0.002643348854429301
+chi 9.0 0.0347597753479444
+chi 12.0 0.0033299980197926383
+chir_mag 1.5033011721279284 0.4279630402125564
+chir_mag 2.2089323345553233 7.517804061426245
+chir_mag 3.0066023442558567 0.14556794602438491
+group 구리 호일
+bkg_stan 1.0
+npts 612
+bkg_e0 8977.58
+bkg_pre1 -180.0
+bkg_pre2 -90.0
+bkg_nor1 25.0
+bkg_nor2 2384.8899999999994
+bkg_rbkg 1.2
+bkg_spl1 0.5
+bkg_spl2 16.0
+bkg_kw 1.0
+bkg_nnorm 1.0
+bkg_dk 0.0
+bkg_clamp1 3.0
+bkg_clamp2 24.0
+bkg_nclamp 5.0
+fft_kmin 3.0
+fft_kmax 12.0
+fft_kw 3.0
+fft_dk 2.0
+fft_kwindow kaiser-bessel
+edge_step 2.2006641825334023
+chi 3.0 -0.08947326994077881
+chi 6.0 0.0027071916818079745
+chi 9.0 0.0362039808730995
+chi 12.0 0.0033975453874897
+chir_mag 1.5033011721279284 2.500720945147812
+chir_mag 2.2089323345553233 46.636085887306905
+chir_mag 3.0066023442558567 1.8234977175645832

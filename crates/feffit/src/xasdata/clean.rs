@@ -34,6 +34,8 @@ fn apply_keep_mask(group: &mut XasGroup, mask: &[bool]) -> usize {
         &mut group.it,
         &mut group.iflu,
         &mut group.iref,
+        &mut group.signal,
+        &mut group.stddev,
     ] {
         if let Some(v) = col.as_mut() {
             *v = select(mask, v);

@@ -23,6 +23,7 @@ use crate::xasdata::group::XasGroup;
 /// itself. On failure the group is left untouched.
 pub fn normalize(group: &mut XasGroup, params: &PreEdgeParams) -> Result<(), ReduceError> {
     let out = pre_edge(&group.energy, &group.mu, params)?;
+    group.reduced_with = None;
     group.e0 = Some(out.e0);
     group.edge_step = Some(out.edge_step);
     // Record the (resolved, e0-relative) pre-edge and normalization ranges and
@@ -70,6 +71,7 @@ pub fn autobk_group(
     }
 
     let out = autobk(&group.energy, &group.mu, &p)?;
+    group.reduced_with = None;
 
     if err_sigma > 0.0 {
         if let Some(delta) = autobk_delta_chi(&out, err_sigma) {
@@ -92,7 +94,7 @@ pub fn autobk_group(
 }
 
 /// Parameters for the forward Fourier transform `chi(k) → chi(R)`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FtParams {
     /// Window lower bound, Å⁻¹.
     pub kmin: f64,
@@ -136,6 +138,7 @@ pub fn xftf_group(group: &mut XasGroup, params: &FtParams) -> bool {
     let (Some(k @ [_, ..]), Some(chi)) = (group.k.as_deref(), group.chi.as_ref()) else {
         return false;
     };
+    group.reduced_with = None;
     let out = xftf(
         k,
         chi,
@@ -159,7 +162,7 @@ pub fn xftf_group(group: &mut XasGroup, params: &FtParams) -> bool {
 /// Parameters for the reverse Fourier transform `chi(R) → chi(q)` — the
 /// Fourier-filtered EXAFS isolated by an R-window (the back-transform of the
 /// peaks selected between `rmin` and `rmax`).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct XftrParams {
     /// R-window lower bound, Å.
     pub rmin: f64,
@@ -197,6 +200,7 @@ impl Default for XftrParams {
 /// if the group has no `chi(R)` yet — run [`xftf_group`] first — or its R grid
 /// has fewer than two points, so no step to transform with.
 pub fn xftr_group(group: &mut XasGroup, params: &XftrParams) -> bool {
+    group.reduced_with = None;
     let (Some(r @ [_, _, ..]), Some(re), Some(im)) = (
         group.r.as_deref(),
         group.chir_re.as_ref(),

@@ -1436,6 +1436,7 @@ dependencies = [
  "crystallographic-group",
  "encoding_rs",
  "feff10",
+ "flate2",
  "libtest-mimic",
  "nalgebra 0.35.0",
  "num-complex 0.4.6",

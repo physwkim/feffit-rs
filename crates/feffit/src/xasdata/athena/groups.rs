@@ -1,0 +1,854 @@
+//! Athena records to and from [`XasGroup`]s, with the parameters that reduce
+//! each one as its record says.
+
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+
+use rayon::prelude::*;
+
+use super::{AthenaArgs, AthenaProject, AthenaRecord, PerlValue};
+use crate::xafsft::Window;
+use crate::xasdata::batch::{ReduceParams, reduce_group};
+use crate::xasdata::group::XasGroup;
+use crate::xasdata::reduce::{normalize, xftf_group, xftr_group};
+use crate::xasproc::ReduceError;
+use crate::xasproc::mathutils::{KTOE, etok};
+
+/// What Athena computes for a record of its kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stages {
+    /// μ(E): normalization, background, both Fourier transforms.
+    Background,
+    /// XANES μ(E): normalization only.
+    Normalize,
+    /// χ(k): both Fourier transforms only.
+    Transform,
+    /// A record of no kind: nothing.
+    Raw,
+}
+
+impl Stages {
+    /// Compute these stages of `g` with `p`.
+    pub fn run(self, g: &mut XasGroup, p: &ReduceParams) -> Result<(), ReduceError> {
+        match self {
+            Stages::Background => reduce_group(g, &p.pre, &p.autobk, &p.ft, &p.xftr, 1.0),
+            Stages::Normalize => normalize(g, &p.pre),
+            Stages::Transform => {
+                xftf_group(g, &p.ft);
+                xftr_group(g, &p.xftr);
+                Ok(())
+            }
+            Stages::Raw => Ok(()),
+        }
+    }
+}
+
+/// A group read from a record, with its record's parameters.
+pub struct ImportedGroup {
+    pub group: XasGroup,
+    pub params: ReduceParams,
+    pub stages: Stages,
+    /// The group whose χ(k) is this one's background standard (`bkg_stan`).
+    pub standard: Option<usize>,
+}
+
+pub struct Imported {
+    pub groups: Vec<ImportedGroup>,
+    /// What could not be read as written, a line each.
+    pub notes: Vec<String>,
+}
+
+/// The groups of an [`Imported`] with their results.
+pub struct Reduced {
+    /// Each group in order, with how its computation went.
+    pub groups: Vec<(XasGroup, Result<(), ReduceError>)>,
+    /// The import's notes and what the computation could not do as written.
+    pub notes: Vec<String>,
+}
+
+impl ImportedGroup {
+    fn run(&mut self) -> Result<(), ReduceError> {
+        self.stages.run(&mut self.group, &self.params)
+    }
+}
+
+impl Imported {
+    /// Compute each group's results as Athena does for its kind, a background
+    /// standard before the groups it serves; `progress` hears of each group
+    /// done.
+    pub fn reduce(self, progress: impl Fn() + Sync) -> Reduced {
+        let Imported { groups, mut notes } = self;
+        let serves: Vec<bool> = (0..groups.len())
+            .map(|i| groups.iter().any(|g| g.standard == Some(i)))
+            .collect();
+        let mut items: Vec<(ImportedGroup, Option<Result<(), ReduceError>>)> =
+            groups.into_iter().map(|g| (g, None)).collect();
+        let run = |(item, done): &mut (ImportedGroup, Option<Result<(), ReduceError>>)| {
+            *done = Some(item.run());
+            progress();
+        };
+        items
+            .par_iter_mut()
+            .enumerate()
+            .filter(|(i, _)| serves[*i])
+            .for_each(|(_, item)| run(item));
+        for i in 0..items.len() {
+            let Some(s) = items[i].0.standard else {
+                continue;
+            };
+            let (standard, done) = &items[s];
+            let found = match (&standard.group.k, &standard.group.chi, done) {
+                (Some(k), Some(chi), Some(Ok(()))) => Some((k.clone(), chi.clone())),
+                _ => None,
+            };
+            let label = standard.group.label.clone();
+            let item = &mut items[i].0;
+            if serves[i] {
+                notes.push(format!(
+                    "'{}': its background standard '{label}' is not used: \
+                     it is itself another group's standard",
+                    item.group.label
+                ));
+            } else if let Some((k, chi)) = found {
+                item.params.autobk.k_std = Some(k);
+                item.params.autobk.chi_std = Some(chi);
+            } else {
+                notes.push(format!(
+                    "'{}': its background standard '{label}' has no χ(k), so it is not used",
+                    item.group.label
+                ));
+            }
+        }
+        items
+            .par_iter_mut()
+            .filter(|(_, done)| done.is_none())
+            .for_each(run);
+        let groups = items
+            .into_iter()
+            .map(|(item, done)| (item.group, done.unwrap_or(Ok(()))))
+            .collect();
+        Reduced { groups, notes }
+    }
+}
+
+pub struct Exported {
+    pub project: AthenaProject,
+    /// What the project does not carry, a line each.
+    pub notes: Vec<String>,
+}
+
+/// The clamp count Demeter's AUTOBK templates pass, whatever `bkg_nclamp`
+/// says.
+const ATHENA_NCLAMP: usize = 5;
+
+/// Demeter's clamp words and their values (`clamp.demeter_conf`).
+const CLAMP_WORDS: [(&str, f64); 6] = [
+    ("none", 0.0),
+    ("slight", 3.0),
+    ("weak", 6.0),
+    ("medium", 12.0),
+    ("strong", 24.0),
+    ("rigid", 96.0),
+];
+
+/// Args that name another record by its key.
+const LINKS: [&str; 2] = ["reference", "referencegroup"];
+
+/// Record types whose x is not energy or k, which a group cannot hold.
+const UNREAD_KINDS: [(&str, &str); 3] = [
+    ("is_rsp", "χ(R)"),
+    ("is_qsp", "χ(q)"),
+    ("is_pixel", "pixel-scale"),
+];
+
+impl AthenaProject {
+    /// The project's spectra as groups. `base` supplies what a record does
+    /// not say: the FFT size, the output grids, any missing setting.
+    pub fn to_groups(&self, base: &ReduceParams) -> Imported {
+        let mut notes = Vec::new();
+        let read: Vec<(&AthenaRecord, ImportedGroup)> = self
+            .records
+            .iter()
+            .filter_map(|r| Some((r, import(r, base, &mut notes)?)))
+            .collect();
+        let index: HashMap<&str, usize> = read
+            .iter()
+            .enumerate()
+            .map(|(i, (r, _))| (r.key.as_str(), i))
+            .collect();
+        let mut groups = Vec::with_capacity(read.len());
+        for (i, (record, mut item)) in read.into_iter().enumerate() {
+            if item.stages == Stages::Background
+                && let Some(stan) = record.arg_str("bkg_stan").map(str::trim)
+                && !matches!(stan, "" | "None" | "0")
+            {
+                item.standard = index.get(stan).copied().filter(|&s| s != i);
+                if item.standard.is_none() {
+                    notes.push(format!(
+                        "'{}': its background standard '{stan}' is not a record of the project, \
+                         so it is not used",
+                        item.group.label
+                    ));
+                }
+            }
+            groups.push(item);
+        }
+        Imported { groups, notes }
+    }
+
+    /// `groups` as a new project. A group's own
+    /// [`reduced_with`](XasGroup::reduced_with) gives its settings, else the
+    /// record it was read from, else `fallback`; `program` names the writer
+    /// in the header.
+    pub fn from_groups<'a>(
+        groups: impl IntoIterator<Item = &'a XasGroup>,
+        fallback: &ReduceParams,
+        program: &str,
+    ) -> Exported {
+        let groups: Vec<&XasGroup> = groups.into_iter().collect();
+        let mut notes = Vec::new();
+        let mut used = HashSet::new();
+        let mut renamed = HashMap::new();
+        let keys: Vec<String> = groups
+            .iter()
+            .enumerate()
+            .map(|(i, g)| {
+                let old = g.athena.as_ref().map(|a| a.key.as_str());
+                let key = match old {
+                    Some(k) if !k.is_empty() && !used.contains(k) => k.to_owned(),
+                    _ => fresh_key(&used, &g.label, i),
+                };
+                if let Some(old) = old {
+                    renamed.entry(old.to_owned()).or_insert_with(|| key.clone());
+                }
+                used.insert(key.clone());
+                key
+            })
+            .collect();
+        let chis: Vec<(&str, &[f64], &[f64])> = groups
+            .iter()
+            .zip(&keys)
+            .filter_map(|(g, key)| Some((key.as_str(), g.k.as_deref()?, g.chi.as_deref()?)))
+            .collect();
+        let mut records = Vec::with_capacity(groups.len());
+        for (g, key) in groups.iter().zip(&keys) {
+            records.push(export(g, key, &renamed, &chis, fallback, &mut notes));
+        }
+        let other_nclamp = groups
+            .iter()
+            .filter(|g| {
+                !g.energy.is_empty()
+                    && Source::of(g).params(fallback).autobk.nclamp != ATHENA_NCLAMP
+            })
+            .count();
+        if other_nclamp > 0 {
+            notes.push(format!(
+                "{other_nclamp} group(s) were reduced with a clamp count other than {ATHENA_NCLAMP}, \
+                 which Athena always uses"
+            ));
+        }
+        let dropped: Vec<&str> = [
+            ("It", groups.iter().any(|g| g.it.is_some())),
+            ("If", groups.iter().any(|g| g.iflu.is_some())),
+            ("Iref", groups.iter().any(|g| g.iref.is_some())),
+        ]
+        .into_iter()
+        .filter_map(|(name, has)| has.then_some(name))
+        .collect();
+        if !dropped.is_empty() {
+            notes.push(format!(
+                "{} not saved: an Athena record keeps μ(E) and I0 only",
+                dropped.join(", ")
+            ));
+        }
+        Exported {
+            project: AthenaProject {
+                header: vec![
+                    "# Athena project file -- Demeter version 0.9.21".to_owned(),
+                    format!("# Written by {program}"),
+                ],
+                records,
+                ..Default::default()
+            },
+            notes,
+        }
+    }
+}
+
+fn import(
+    record: &AthenaRecord,
+    base: &ReduceParams,
+    notes: &mut Vec<String>,
+) -> Option<ImportedGroup> {
+    let label = record
+        .arg_str("label")
+        .filter(|l| !l.trim().is_empty())
+        .unwrap_or(&record.key)
+        .to_owned();
+    if let Some((_, kind)) = UNREAD_KINDS.iter().find(|(flag, _)| record.arg_flag(flag)) {
+        notes.push(format!("'{label}': {kind} records are not read"));
+        return None;
+    }
+    // Demeter's datatype: XANES over the rest, then μ(E), χ(k), μ(E) data.
+    let flag = |k: &str| record.arg_flag(k);
+    let stages = if flag("is_xanes") {
+        Stages::Normalize
+    } else if flag("is_xmu") {
+        Stages::Background
+    } else if flag("is_chi") {
+        Stages::Transform
+    } else if flag("is_xmudat") {
+        Stages::Background
+    } else {
+        Stages::Raw
+    };
+    let mut note = |what: String| notes.push(format!("'{label}': {what}"));
+    let n = record.x.len();
+    let grid = if stages == Stages::Transform {
+        "wavenumbers"
+    } else {
+        "energies"
+    };
+    // A group's arrays run point for point with its spectrum.
+    let mut aligned = |name: &str, a: &Option<Vec<f64>>| match a {
+        Some(v) if v.len() != n => {
+            note(format!(
+                "its {name} has {} points for {n} {grid}, so it is not read",
+                v.len()
+            ));
+            None
+        }
+        a => a.clone(),
+    };
+    let mut group = if stages == Stages::Transform {
+        XasGroup::from_chi(label.clone(), record.x.clone(), record.y.clone())
+    } else {
+        let (i0, signal) = (aligned("i0", &record.i0), aligned("signal", &record.signal));
+        let shift = record.arg_f64("bkg_eshift").unwrap_or(0.0);
+        let mut g = XasGroup::from_mu(
+            label.clone(),
+            record.x.iter().map(|e| e + shift).collect(),
+            record.y.clone(),
+        );
+        g.energy_shift = shift;
+        g.i0 = i0;
+        g.signal = signal;
+        g
+    };
+    group.stddev = aligned("stddev", &record.stddev);
+    group.athena = Some(AthenaArgs {
+        key: record.key.clone(),
+        args: record.args.clone(),
+    });
+    if record.arg_flag("bkg_funnorm") {
+        note("its functional normalization is not done; the usual one is".to_owned());
+    }
+    let params = record_params(record, base, &mut note);
+    Some(ImportedGroup {
+        group,
+        params,
+        stages,
+        standard: None,
+    })
+}
+
+/// What `record` says to reduce with, read as Athena reads it; `base` for
+/// what it does not say.
+fn record_params(
+    record: &AthenaRecord,
+    base: &ReduceParams,
+    mut note: impl FnMut(String),
+) -> ReduceParams {
+    let f = |key: &str| record.arg_f64(key);
+
+    let mut pre = base.pre.clone();
+    pre.e0 = f("bkg_e0").or(pre.e0);
+    pre.pre1 = f("bkg_pre1").or(pre.pre1);
+    pre.pre2 = f("bkg_pre2").or(pre.pre2);
+    pre.norm1 = f("bkg_nor1").or(pre.norm1);
+    pre.norm2 = f("bkg_nor2").or(pre.norm2);
+    // Demeter's bkg_nnorm counts the post-edge polynomial's terms (1-3); its
+    // templates pass bkg_nnorm - 1 as the order.
+    if let Some(n) = f("bkg_nnorm") {
+        let terms = n.round().clamp(1.0, 3.0);
+        if terms != n {
+            note(format!(
+                "bkg_nnorm '{n}' is not one of 1, 2, 3; {terms} used"
+            ));
+        }
+        pre.nnorm = Some(terms as usize - 1);
+    }
+    if record.arg_flag("bkg_fixstep") {
+        pre.step = f("bkg_step").or(pre.step);
+    }
+
+    let mut autobk = base.autobk.clone();
+    autobk.ek0 = pre.e0;
+    autobk.rbkg = f("bkg_rbkg").unwrap_or(autobk.rbkg);
+    autobk.kmin = f("bkg_spl1").unwrap_or(autobk.kmin);
+    autobk.kmax = f("bkg_spl2").or(autobk.kmax);
+    autobk.kweight = f("bkg_kw").map_or(autobk.kweight, |w| w.round() as i32);
+    autobk.dk = f("bkg_dk").unwrap_or(autobk.dk);
+    autobk.win = window(record, &["bkg_kwindow", "bkg_win"], autobk.win, &mut note);
+    if autobk.win == Window::Kaiser && autobk.dk < 0.1 {
+        // Demeter does the same before calling larch's AUTOBK.
+        autobk.dk = 0.1;
+    }
+    autobk.nclamp = ATHENA_NCLAMP;
+    autobk.clamp_lo = clamp(record, "bkg_clamp1", 0.0, &mut note);
+    autobk.clamp_hi = clamp(record, "bkg_clamp2", 24.0, &mut note);
+    autobk.k_std = None;
+    autobk.chi_std = None;
+
+    let mut ft = base.ft.clone();
+    ft.kmin = f("fft_kmin").unwrap_or(ft.kmin);
+    ft.kmax = f("fft_kmax").unwrap_or(ft.kmax);
+    ft.kweight = f("fft_kw").map_or(ft.kweight, |w| w.round() as i32);
+    ft.dk = f("fft_dk").unwrap_or(ft.dk);
+    ft.window = window(record, &["fft_kwindow", "fft_win"], ft.window, &mut note);
+
+    let mut xftr = base.xftr.clone();
+    xftr.rmin = f("bft_rmin").unwrap_or(xftr.rmin);
+    xftr.rmax = f("bft_rmax").unwrap_or(xftr.rmax);
+    xftr.dr = f("bft_dr").unwrap_or(xftr.dr);
+    xftr.window = window(record, &["bft_rwindow", "bft_win"], xftr.window, &mut note);
+    // larch's rule, which XAFSView follows too.
+    xftr.qmax_out = ft.kmax + 2.0;
+
+    ReduceParams {
+        pre,
+        autobk,
+        ft,
+        xftr,
+    }
+}
+
+/// The window the first of `keys` present names, else `fallback`.
+fn window(
+    record: &AthenaRecord,
+    keys: &[&str],
+    fallback: Window,
+    note: &mut impl FnMut(String),
+) -> Window {
+    let Some(name) = keys.iter().find_map(|k| record.arg_str(k)) else {
+        return fallback;
+    };
+    Window::from_name(name).unwrap_or_else(|| {
+        note(format!("window '{name}' is not known, {fallback:?} used"));
+        fallback
+    })
+}
+
+/// A clamp written as a number or as one of Demeter's words, else Demeter's
+/// `default`; Demeter reads any other word as 0. A fractional number is kept
+/// as written (larch and XAFSView write them), where Athena would truncate it.
+fn clamp(record: &AthenaRecord, key: &str, default: f64, note: &mut impl FnMut(String)) -> f64 {
+    let Some(v) = record.arg(key) else {
+        return default;
+    };
+    v.as_f64()
+        .or_else(|| {
+            let word = v.as_str()?.trim().to_ascii_lowercase();
+            CLAMP_WORDS
+                .iter()
+                .find(|(w, _)| *w == word)
+                .map(|(_, c)| *c)
+        })
+        .unwrap_or_else(|| {
+            let word = v.as_str().unwrap_or_default();
+            note(format!("{key} '{word}' is not a clamp strength, 0 used"));
+            0.0
+        })
+}
+
+/// Athena's name for a window; the two it lacks get the nearest.
+fn athena_window(w: Window, note: &mut impl FnMut(String)) -> &'static str {
+    match w {
+        Window::Hanning => "hanning",
+        Window::Kaiser => "kaiser-bessel",
+        Window::Parzen => "parzen",
+        Window::Welch => "welch",
+        Window::Sine => "sine",
+        Window::Gaussian => "gaussian",
+        Window::Fha => {
+            note("the flat-top Hanning window is saved as Athena's hanning".to_owned());
+            "hanning"
+        }
+        Window::Bes => {
+            note("the ifeffit Kaiser-Bessel window is saved as Athena's kaiser-bessel".to_owned());
+            "kaiser-bessel"
+        }
+    }
+}
+
+/// Where a group's saved settings, kind and background standard come from.
+enum Source<'a> {
+    /// What it was reduced with here.
+    Reduced(&'a ReduceParams),
+    /// The record it was read from, as it was not reduced here.
+    Record(&'a AthenaArgs),
+    /// Neither: the caller's settings.
+    Fallback,
+}
+
+impl<'a> Source<'a> {
+    fn of(g: &'a XasGroup) -> Self {
+        match (&g.reduced_with, &g.athena) {
+            (Some(p), _) => Source::Reduced(p),
+            (None, Some(a)) => Source::Record(a),
+            (None, None) => Source::Fallback,
+        }
+    }
+
+    fn params(&self, fallback: &'a ReduceParams) -> Cow<'a, ReduceParams> {
+        match *self {
+            Source::Reduced(p) => Cow::Borrowed(p),
+            Source::Record(a) => {
+                let record = AthenaRecord {
+                    args: a.args.clone(),
+                    ..Default::default()
+                };
+                Cow::Owned(record_params(&record, fallback, |_| {}))
+            }
+            Source::Fallback => Cow::Borrowed(fallback),
+        }
+    }
+}
+
+/// `g` as the record `key`. `chis` holds each saved group's key and χ(k),
+/// which a record names as its background standard.
+fn export(
+    g: &XasGroup,
+    key: &str,
+    renamed: &HashMap<String, String>,
+    chis: &[(&str, &[f64], &[f64])],
+    fallback: &ReduceParams,
+    notes: &mut Vec<String>,
+) -> AthenaRecord {
+    let mut note = |what: String| notes.push(format!("'{}': {what}", g.label));
+    let source = Source::of(g);
+    let p = source.params(fallback);
+    let standard = match (&source, &p.autobk.k_std, &p.autobk.chi_std) {
+        (Source::Record(a), ..) => a
+            .args
+            .iter()
+            .find(|(k, _)| k == "bkg_stan")
+            .and_then(|(_, v)| renamed.get(v.as_str()?.trim()))
+            .cloned(),
+        (.., Some(k_std), Some(chi_std)) => {
+            let found = chis.iter().find(|&&(other, k, chi)| {
+                other != key && k == k_std.as_slice() && chi == chi_std.as_slice()
+            });
+            if found.is_none() {
+                note(
+                    "its χ(k) background standard is not a group saved with it, \
+                     so Athena will not use it"
+                        .to_owned(),
+                );
+            }
+            found.map(|&(other, ..)| other.to_owned())
+        }
+        _ => None,
+    };
+    let mut r = AthenaRecord {
+        args: g
+            .athena
+            .as_ref()
+            .map_or_else(default_args, |a| a.args.clone()),
+        ..Default::default()
+    };
+    for k in ["datagroup", "tag", "old_group"] {
+        r.set_arg(k, key);
+    }
+    for link in LINKS {
+        if let Some(target) = r.arg_str(link).filter(|t| !t.is_empty()) {
+            let target = renamed.get(target).cloned().unwrap_or_default();
+            r.set_arg(link, target);
+        }
+    }
+    if standard.is_some() || r.arg("bkg_stan").is_some() {
+        r.set_arg("bkg_stan", standard.unwrap_or_else(|| "None".to_owned()));
+    }
+    r.key = key.to_owned();
+    r.set_arg("label", g.label.as_str());
+
+    let chi_only = g.energy.is_empty();
+    if chi_only {
+        r.x = g.k.clone().unwrap_or_default();
+        r.y = g.chi.clone().unwrap_or_default();
+    } else {
+        r.x = g.energy.iter().map(|e| e - g.energy_shift).collect();
+        r.y = g.mu.clone();
+        r.i0 = g.i0.clone();
+        r.signal = g.signal.clone();
+    }
+    r.stddev = g.stddev.clone();
+    if !matches!(source, Source::Record(_)) {
+        r.set_arg("is_xmu", if chi_only { "0" } else { "1" });
+        r.set_arg("is_chi", if chi_only { "1" } else { "0" });
+        for k in ["is_xanes", "is_xmudat"] {
+            if r.arg(k).is_some() {
+                r.set_arg(k, "0");
+            }
+        }
+    }
+    r.set_arg("npts", r.x.len().to_string());
+    if let (Some(lo), Some(hi)) = (r.x.first().copied(), r.x.last().copied()) {
+        r.set_arg("xmin", lo);
+        r.set_arg("xmax", hi);
+    }
+
+    if !chi_only {
+        // Athena wants the values the reduction settled on, not "auto": a
+        // group never normalized has them found here.
+        let found;
+        let n: &XasGroup = if g.e0.is_none() {
+            let mut c = XasGroup::from_mu("", g.energy.clone(), g.mu.clone());
+            if normalize(&mut c, &p.pre).is_err() {
+                note("its edge was not found, so no E0 is saved".to_owned());
+            }
+            found = c;
+            &found
+        } else {
+            g
+        };
+        for (k, v) in [
+            ("bkg_e0", n.e0),
+            ("bkg_step", n.edge_step),
+            ("bkg_fitted_step", n.edge_step),
+            ("bkg_pre1", n.pre1),
+            ("bkg_pre2", n.pre2),
+            ("bkg_nor1", n.norm1),
+            ("bkg_nor2", n.norm2),
+            (
+                "bkg_nnorm",
+                n.nnorm.map(|order| {
+                    if order > 2 {
+                        note(format!(
+                            "its post-edge order {order} is saved as 2, Athena's highest"
+                        ));
+                    }
+                    (order.min(2) + 1) as f64
+                }),
+            ),
+        ] {
+            if let Some(v) = v {
+                r.set_arg(k, v);
+            }
+        }
+        r.set_arg("bkg_fixstep", if p.pre.step.is_some() { "1" } else { "0" });
+        r.set_arg("bkg_eshift", g.energy_shift);
+        let e0 = n.e0.unwrap_or(0.0);
+        let emax = g.energy.iter().copied().fold(f64::NAN, f64::max) - e0;
+        let spl2 = p.autobk.kmax.unwrap_or_else(|| etok(emax));
+        let rbkg = g.reduced_with.as_ref().map(|r| r.autobk.rbkg).or(g.rbkg);
+        r.set_arg("bkg_rbkg", rbkg.unwrap_or(p.autobk.rbkg));
+        r.set_arg("bkg_spl1", p.autobk.kmin);
+        r.set_arg("bkg_spl2", spl2);
+        r.set_arg("bkg_spl1e", p.autobk.kmin.powi(2) * KTOE);
+        r.set_arg("bkg_spl2e", spl2.powi(2) * KTOE);
+        r.set_arg("bkg_kw", p.autobk.kweight.to_string());
+        r.set_arg("bkg_dk", p.autobk.dk);
+        let w = athena_window(p.autobk.win, &mut note);
+        r.set_arg("bkg_kwindow", w);
+        r.set_arg("bkg_win", w);
+        r.set_arg("bkg_nclamp", p.autobk.nclamp.to_string());
+        for (k, v) in [
+            ("bkg_clamp1", p.autobk.clamp_lo),
+            ("bkg_clamp2", p.autobk.clamp_hi),
+        ] {
+            if v.fract() != 0.0 {
+                note(format!(
+                    "{k} {v} is not a whole number; Athena reads it as {}",
+                    v.trunc()
+                ));
+            }
+            r.set_arg(k, v);
+        }
+    }
+    r.set_arg("fft_kmin", p.ft.kmin);
+    r.set_arg("fft_kmax", p.ft.kmax);
+    r.set_arg("fft_kw", p.ft.kweight.to_string());
+    r.set_arg("fft_dk", p.ft.dk);
+    let w = athena_window(p.ft.window, &mut note);
+    r.set_arg("fft_kwindow", w);
+    r.set_arg("fft_win", w);
+    r.set_arg("bft_rmin", p.xftr.rmin);
+    r.set_arg("bft_rmax", p.xftr.rmax);
+    r.set_arg("bft_dr", p.xftr.dr);
+    let w = athena_window(p.xftr.window, &mut note);
+    r.set_arg("bft_rwindow", w);
+    r.set_arg("bft_win", w);
+    r
+}
+
+/// A five-letter key not in `used`, as Athena makes them.
+fn fresh_key(used: &HashSet<String>, label: &str, index: usize) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in label.bytes().chain(index.to_le_bytes()) {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    loop {
+        let key: String = (0..5)
+            .map(|i| char::from(b'a' + ((h >> (i * 5)) % 26) as u8))
+            .collect();
+        if !used.contains(&key) {
+            return key;
+        }
+        h = h.rotate_left(7).wrapping_add(1);
+    }
+}
+
+/// The settings a new record starts from: those larch writes (its
+/// `make_athena_args`), which Athena reads.
+fn default_args() -> Vec<(String, PerlValue)> {
+    const DEFAULTS: &[(&str, &str)] = &[
+        ("annotation", ""),
+        ("beamline", ""),
+        ("beamline_identified", "0"),
+        ("bft_dr", "0.0"),
+        ("bft_rmax", "3"),
+        ("bft_rmin", "1"),
+        ("bft_rwindow", "hanning"),
+        ("bft_win", "hanning"),
+        ("bkg_algorithm", "autobk"),
+        ("bkg_cl", "0"),
+        ("bkg_clamp1", "None"),
+        ("bkg_clamp2", "Strong"),
+        ("bkg_delta_eshift", "0"),
+        ("bkg_dk", "1"),
+        ("bkg_e0_fraction", "0.5"),
+        ("bkg_eshift", "0"),
+        ("bkg_fixstep", "0"),
+        ("bkg_flatten", "1"),
+        ("bkg_former_e0", "0"),
+        ("bkg_fnorm", "0"),
+        ("bkg_int", "7."),
+        ("bkg_kw", "1"),
+        ("bkg_kwindow", "hanning"),
+        ("bkg_nc0", "0"),
+        ("bkg_nc1", "0"),
+        ("bkg_nc2", "0"),
+        ("bkg_nc3", "0"),
+        ("bkg_nclamp", "5"),
+        ("bkg_nnorm", "1"),
+        ("bkg_nor1", "150"),
+        ("bkg_nor2", "800"),
+        ("bkg_pre1", "-150"),
+        ("bkg_pre2", "-30"),
+        ("bkg_rbkg", "1.0"),
+        ("bkg_slope", "0"),
+        ("bkg_stan", "None"),
+        ("bkg_stan_lab", "0: None"),
+        ("bkg_tie_e0", "0"),
+        ("bkg_win", "hanning"),
+        ("bindtag", ""),
+        ("chi_column", ""),
+        ("chi_string", ""),
+        ("collided", "0"),
+        ("columns", ""),
+        ("daq", ""),
+        ("denominator", "1"),
+        ("display", "0"),
+        ("edge", ""),
+        ("energy", ""),
+        ("energy_string", ""),
+        ("epsk", ""),
+        ("epsr", ""),
+        ("fft_arbkw", "0.5"),
+        ("fft_dk", "4"),
+        ("fft_edge", "k"),
+        ("fft_kmax", "15."),
+        ("fft_kmin", "2.00"),
+        ("fft_kw", "2"),
+        ("fft_kwindow", "kaiser-bessel"),
+        ("fft_pc", "no"),
+        ("fft_pcpathgroup", ""),
+        ("fft_pctype", "central"),
+        ("fft_win", "kaiser-bessel"),
+        ("forcekey", "0"),
+        ("from_athena", "1"),
+        ("from_yaml", "0"),
+        ("frozen", "0"),
+        ("generated", "0"),
+        ("i0", "i0"),
+        ("i0_scale", "1"),
+        ("i0_string", "1"),
+        ("importance", "1"),
+        ("inv", "0"),
+        ("is_bkg", "0"),
+        ("is_chi", "0"),
+        ("is_col", "1"),
+        ("is_diff", "0"),
+        ("is_fit", "0"),
+        ("is_kev", "0"),
+        ("is_merge", "0"),
+        ("is_nor", "0"),
+        ("is_pixel", "0"),
+        ("is_proj", "1"),
+        ("is_qsp", "0"),
+        ("is_raw", "0"),
+        ("is_rec", "1"),
+        ("is_ref", "0"),
+        ("is_rsp", "0"),
+        ("is_special", "0"),
+        ("is_xanes", "0"),
+        ("is_xmu", "1"),
+        ("is_xmudat", "0"),
+        ("lasso_yvalue", ""),
+        ("line", "-1"),
+        ("ln", "0"),
+        ("mark", "0"),
+        ("marked", "0"),
+        ("maxk", "15"),
+        ("merge_weight", "1"),
+        ("multiplier", "1"),
+        ("nidp", "5"),
+        ("nknots", "4"),
+        ("not_data", "0"),
+        ("numerator", ""),
+        ("original_label", ""),
+        ("plot_scale", "1"),
+        ("plot_yoffset", "0"),
+        ("plotkey", ""),
+        ("plotspaces", "any"),
+        ("prjrecord", "athena.prj, 1"),
+        ("project_marked", "1"),
+        ("provenance", ""),
+        ("quenched", "0"),
+        ("quickmerge", "0"),
+        ("read_as_raw", "0"),
+        ("rebinned", "0"),
+        ("recommended_kmax", "1"),
+        ("recordtype", "mu(E)"),
+        ("reference", ""),
+        ("referencegroup", ""),
+        ("refsame", "1"),
+        ("rmax_out", "10"),
+        ("signal_scale", "1"),
+        ("signal_string", ""),
+        ("trouble", ""),
+        ("tying", "0"),
+        ("unreadable", "0"),
+        ("update_bft", "1"),
+        ("update_bkg", "1"),
+        ("update_columns", "0"),
+        ("update_data", "0"),
+        ("update_fft", "1"),
+        ("update_norm", "1"),
+        ("valence", ""),
+        ("xdi_will_be_cloned", "0"),
+        ("xdifile", ""),
+        ("xmu_string", ""),
+    ];
+    let mut args: Vec<(String, PerlValue)> = DEFAULTS
+        .iter()
+        .map(|&(k, v)| (k.to_owned(), PerlValue::from(v)))
+        .collect();
+    args.push((
+        "titles".to_owned(),
+        PerlValue::List(vec![PerlValue::from("titles")]),
+    ));
+    args.push(("detectors".to_owned(), PerlValue::List(Vec::new())));
+    args
+}

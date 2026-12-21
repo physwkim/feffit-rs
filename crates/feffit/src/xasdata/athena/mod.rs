@@ -1,0 +1,957 @@
+//! Athena project files (`.prj`).
+//!
+//! Athena (Demeter) saves a project as Perl source, normally gzip-compressed,
+//! and reads it back by running it. Here it is parsed as data instead: a record
+//! per spectrum (`$old_group`, `@args`, `@x`, `@y`, `@i0`, `@signal`,
+//! `@stddev`, closed by `[record]`), then the `@journal`. A record's settings
+//! are kept whole and in order, so the ones this crate does not read are
+//! written back unchanged. Athena's other form, JSON, is read as well (not its
+//! analysis settings, `_____lcf` and the like); projects are written as Perl.
+
+mod groups;
+mod perl;
+
+pub use groups::{Exported, Imported, ImportedGroup, Reduced, Stages};
+use std::fmt::Write as _;
+use std::io::{Read as _, Write as _};
+use std::path::Path;
+
+use perl::{Parser, Statement};
+
+/// A value in a project's Perl lists: a string or number (kept as written),
+/// `undef`, or a nested list.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum PerlValue {
+    Str(String),
+    Undef,
+    List(Vec<PerlValue>),
+}
+
+impl PerlValue {
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            PerlValue::Str(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    pub fn as_f64(&self) -> Option<f64> {
+        self.as_str()?.trim().parse().ok()
+    }
+}
+
+impl From<&str> for PerlValue {
+    fn from(s: &str) -> Self {
+        PerlValue::Str(s.to_owned())
+    }
+}
+
+impl From<String> for PerlValue {
+    fn from(s: String) -> Self {
+        PerlValue::Str(s)
+    }
+}
+
+impl From<f64> for PerlValue {
+    fn from(v: f64) -> Self {
+        PerlValue::Str(v.to_string())
+    }
+}
+
+/// A record's key and settings, kept with the group read from it.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AthenaArgs {
+    pub key: String,
+    pub args: Vec<(String, PerlValue)>,
+}
+
+/// One spectrum of a project.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AthenaRecord {
+    /// Athena's key for the record (`$old_group`), unique in the project.
+    pub key: String,
+    /// The record's settings (`@args`), in file order.
+    pub args: Vec<(String, PerlValue)>,
+    /// Energy (eV), or k (Å⁻¹) for a χ(k) record.
+    pub x: Vec<f64>,
+    /// μ(E), or χ(k) for a χ(k) record.
+    pub y: Vec<f64>,
+    pub i0: Option<Vec<f64>>,
+    pub signal: Option<Vec<f64>>,
+    pub stddev: Option<Vec<f64>>,
+    /// The record's other statements, verbatim without their `;`.
+    pub other: Vec<String>,
+}
+
+impl AthenaRecord {
+    pub fn arg(&self, key: &str) -> Option<&PerlValue> {
+        self.args.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+
+    pub fn arg_str(&self, key: &str) -> Option<&str> {
+        self.arg(key)?.as_str()
+    }
+
+    pub fn arg_f64(&self, key: &str) -> Option<f64> {
+        self.arg(key)?.as_f64()
+    }
+
+    /// An `0`/`1` flag; absent or unreadable reads as `false`.
+    pub fn arg_flag(&self, key: &str) -> bool {
+        self.arg_f64(key).is_some_and(|v| v != 0.0)
+    }
+
+    /// Set `key`, in place when present, else at the end.
+    pub fn set_arg(&mut self, key: &str, value: impl Into<PerlValue>) {
+        let value = value.into();
+        match self.args.iter_mut().find(|(k, _)| k == key) {
+            Some((_, v)) => *v = value,
+            None => self.args.push((key.to_owned(), value)),
+        }
+    }
+}
+
+/// A whole project file.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AthenaProject {
+    /// The comment lines before the first statement, `#` included. The first
+    /// names the program that wrote the file.
+    pub header: Vec<String>,
+    pub records: Vec<AthenaRecord>,
+    /// The project journal, a string per line.
+    pub journal: Vec<String>,
+    /// Project-level statements other than the journal and the closing `1`
+    /// (`%plot_features`, `@indicator`, `@lcf_data`), verbatim without `;`.
+    pub extra: Vec<String>,
+}
+
+#[derive(Debug)]
+pub enum AthenaError {
+    Io(std::io::Error),
+    /// The file does not begin with an Athena project header.
+    NotAthena,
+    Syntax {
+        line: usize,
+        message: String,
+    },
+    Record {
+        key: String,
+        message: String,
+    },
+}
+
+impl std::fmt::Display for AthenaError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AthenaError::Io(e) => write!(f, "I/O error: {e}"),
+            AthenaError::NotAthena => write!(f, "not an Athena project file"),
+            AthenaError::Syntax { line, message } => write!(f, "line {line}: {message}"),
+            AthenaError::Record { key, message } => write!(f, "record '{key}': {message}"),
+        }
+    }
+}
+
+impl std::error::Error for AthenaError {}
+
+impl From<std::io::Error> for AthenaError {
+    fn from(e: std::io::Error) -> Self {
+        AthenaError::Io(e)
+    }
+}
+
+/// The marker Athena and larch both look for near the top of a project.
+const SIGNATURE: &str = "Athena project file -- ";
+
+impl AthenaProject {
+    pub fn read(path: &Path) -> Result<Self, AthenaError> {
+        Self::from_bytes(&std::fs::read(path)?)
+    }
+
+    /// A project from a file's bytes, gzip-compressed or not. Text that is not
+    /// UTF-8 is read as EUC-KR, as the other data files are.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, AthenaError> {
+        let plain;
+        let bytes = if bytes.starts_with(&[0x1f, 0x8b]) {
+            let mut out = Vec::new();
+            flate2::read::MultiGzDecoder::new(bytes).read_to_end(&mut out)?;
+            plain = out;
+            &plain[..]
+        } else {
+            bytes
+        };
+        let text = match std::str::from_utf8(bytes) {
+            Ok(s) => std::borrow::Cow::Borrowed(s),
+            Err(_) => encoding_rs::EUC_KR.decode(bytes).0,
+        };
+        Self::parse(&text)
+    }
+
+    pub fn parse(text: &str) -> Result<Self, AthenaError> {
+        let mut end = text.len().min(500);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let head = &text[..end];
+        if !head.contains(SIGNATURE) {
+            return Err(AthenaError::NotAthena);
+        }
+        if head.contains("____header") {
+            return Self::parse_json(text);
+        }
+        let mut project = AthenaProject {
+            header: text
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .take_while(|l| l.starts_with('#'))
+                .map(str::to_owned)
+                .collect(),
+            ..Default::default()
+        };
+        let mut parser = Parser::new(text);
+        let mut open: Option<AthenaRecord> = None;
+        let syntax = |e: perl::SyntaxError| AthenaError::Syntax {
+            line: e.line,
+            message: e.message,
+        };
+        while let Some(statement) = parser.next_statement().map_err(syntax)? {
+            match statement {
+                Statement::RecordEnd => {
+                    if let Some(record) = open.take() {
+                        project.records.push(finish(record)?);
+                    }
+                }
+                Statement::Assign {
+                    sigil: '$',
+                    name: "old_group",
+                    value,
+                    ..
+                } => {
+                    if let Some(record) = open.take() {
+                        project.records.push(finish(record)?);
+                    }
+                    open = Some(AthenaRecord {
+                        key: value.as_str().unwrap_or_default().to_owned(),
+                        ..Default::default()
+                    });
+                }
+                Statement::Assign {
+                    sigil: '@',
+                    name: "journal",
+                    value,
+                    ..
+                } if open.is_none() => project.journal = strings(value),
+                Statement::Assign {
+                    sigil: '@',
+                    name,
+                    value,
+                    text,
+                } => match open.as_mut() {
+                    Some(record) => record_array(record, name, value, text)?,
+                    None => project.extra.push(text.to_owned()),
+                },
+                Statement::Unread {
+                    sigil, name, error, ..
+                } if matches!(
+                    (sigil, name),
+                    ('$', "old_group") | ('@', "args" | "x" | "y" | "i0" | "signal" | "stddev")
+                ) =>
+                {
+                    return Err(syntax(error));
+                }
+                // As Demeter, which reads a journal it cannot run as none.
+                Statement::Unread {
+                    sigil: '@',
+                    name: "journal",
+                    ..
+                } if open.is_none() => project.journal.clear(),
+                Statement::Assign { text, .. }
+                | Statement::Unread { text, .. }
+                | Statement::Other(text) => match open.as_mut() {
+                    Some(record) => record.other.push(text.to_owned()),
+                    None if text == "1" => {}
+                    None => project.extra.push(text.to_owned()),
+                },
+            }
+        }
+        if let Some(record) = open.take() {
+            project.records.push(finish(record)?);
+        }
+        Ok(project)
+    }
+
+    /// The JSON form Demeter writes when its `project_format` is `json`: an
+    /// object of `_____header<n>` lines, a member per record (`args`, `x`,
+    /// `y`, `i0`, `signal`, `stddev`), `_____journal` and the record order
+    /// `_____order`.
+    fn parse_json(text: &str) -> Result<Self, AthenaError> {
+        use serde_json::Value;
+        let root: serde_json::Map<String, Value> = serde_json::from_str(text).map_err(|e| {
+            let full = e.to_string();
+            AthenaError::Syntax {
+                line: e.line(),
+                message: full
+                    .rsplit_once(" at line ")
+                    .map_or(full.as_str(), |(m, _)| m)
+                    .to_owned(),
+            }
+        })?;
+        let mut headers: Vec<(u32, String)> = root
+            .iter()
+            .filter_map(|(k, v)| {
+                let n = k.strip_prefix("_____header")?.parse().ok()?;
+                Some((n, v.as_str()?.to_owned()))
+            })
+            .collect();
+        headers.sort();
+        let order: Vec<String> = match root.get("_____order") {
+            Some(Value::Array(keys)) => keys
+                .iter()
+                .filter_map(|k| k.as_str().map(str::to_owned))
+                .collect(),
+            _ => root
+                .keys()
+                .filter(|k| !k.starts_with("_____"))
+                .cloned()
+                .collect(),
+        };
+        let mut project = AthenaProject {
+            header: headers.into_iter().map(|(_, h)| h).collect(),
+            journal: match root.get("_____journal") {
+                Some(Value::Array(lines)) => lines
+                    .iter()
+                    .map(|l| l.as_str().map_or_else(|| l.to_string(), str::to_owned))
+                    .collect(),
+                _ => Vec::new(),
+            },
+            ..Default::default()
+        };
+        for key in order {
+            let mut record = AthenaRecord {
+                key: key.clone(),
+                ..Default::default()
+            };
+            let Some(Value::Object(members)) = root.get(&key) else {
+                return Err(record_error(&record, "no such record"));
+            };
+            for (name, value) in members {
+                if name == "args" {
+                    let Value::Object(args) = value else {
+                        return Err(record_error(&record, "args is not an object"));
+                    };
+                    record.args = args
+                        .iter()
+                        .map(|(k, v)| (k.clone(), json_value(v)))
+                        .collect();
+                } else if ["x", "y", "i0", "signal", "stddev"].contains(&name.as_str()) {
+                    record_array(&mut record, name, json_value(value), name)?;
+                }
+            }
+            project.records.push(finish(record)?);
+        }
+        Ok(project)
+    }
+
+    /// The project as Perl source, in the layout Athena writes.
+    pub fn to_text(&self) -> String {
+        let mut out = String::new();
+        for line in &self.header {
+            out.push_str(line);
+            out.push('\n');
+        }
+        for r in &self.records {
+            out.push('\n');
+            let _ = writeln!(out, "$old_group = {};", quote(&r.key));
+            let args: Vec<String> = r
+                .args
+                .iter()
+                .map(|(k, v)| format!("{}, {}", quote(k), perl_value(v)))
+                .collect();
+            let _ = writeln!(out, "@args = ({});", args.join(", "));
+            for (name, values) in [
+                ("x", Some(&r.x)),
+                ("y", Some(&r.y)),
+                ("i0", r.i0.as_ref()),
+                ("signal", r.signal.as_ref()),
+                ("stddev", r.stddev.as_ref()),
+            ] {
+                if let Some(values) = values {
+                    let items: Vec<String> = values.iter().map(|v| format!("'{v}'")).collect();
+                    let _ = writeln!(out, "@{name} = ({});", items.join(","));
+                }
+            }
+            for statement in &r.other {
+                let _ = writeln!(out, "{statement};");
+            }
+            out.push_str("[record] # \n");
+        }
+        let journal: Vec<String> = self.journal.iter().map(|l| quote(l)).collect();
+        let _ = writeln!(out, "\n@journal = ({});", journal.join(", "));
+        for statement in &self.extra {
+            let _ = writeln!(out, "{statement};");
+        }
+        out.push_str("\n1;\n\n\n# Local Variables:\n# truncate-lines: t\n# End:\n");
+        out
+    }
+
+    /// Write the project gzip-compressed, as Athena saves it.
+    pub fn write(&self, path: &Path) -> std::io::Result<()> {
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(self.to_text().as_bytes())?;
+        std::fs::write(path, gz.finish()?)
+    }
+}
+
+fn record_error(record: &AthenaRecord, message: impl Into<String>) -> AthenaError {
+    AthenaError::Record {
+        key: record.key.clone(),
+        message: message.into(),
+    }
+}
+
+fn record_array(
+    record: &mut AthenaRecord,
+    name: &str,
+    value: PerlValue,
+    text: &str,
+) -> Result<(), AthenaError> {
+    let numbers = |value: PerlValue| -> Result<Vec<f64>, AthenaError> {
+        let PerlValue::List(items) = value else {
+            return Err(record_error(record, format!("@{name} is not a list")));
+        };
+        items
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                v.as_f64().ok_or_else(|| {
+                    record_error(record, format!("@{name} item {i} is not a number"))
+                })
+            })
+            .collect()
+    };
+    // Demeter's way of writing no such array, `()` or JSON's `[null]`.
+    let aux = |value: PerlValue| match &value {
+        PerlValue::List(items) if items.iter().all(|v| *v == PerlValue::Undef) => Ok(None),
+        _ => numbers(value).map(Some),
+    };
+    match name {
+        "args" => {
+            let PerlValue::List(items) = value else {
+                return Err(record_error(record, "@args is not a list"));
+            };
+            if items.len() % 2 != 0 {
+                return Err(record_error(record, "@args has a key without a value"));
+            }
+            let mut items = items.into_iter();
+            while let (Some(k), Some(v)) = (items.next(), items.next()) {
+                let PerlValue::Str(k) = k else {
+                    return Err(record_error(record, "@args has a key that is not a string"));
+                };
+                record.args.push((k, v));
+            }
+        }
+        "x" => record.x = numbers(value)?,
+        "y" => record.y = numbers(value)?,
+        "i0" => record.i0 = aux(value)?,
+        "signal" => record.signal = aux(value)?,
+        "stddev" => record.stddev = aux(value)?,
+        _ => record.other.push(text.to_owned()),
+    }
+    Ok(())
+}
+
+/// A closed record, once its spectrum is whole. Its other arrays are kept
+/// whatever their length: Athena leaves them as they were when it cuts the
+/// spectrum.
+fn finish(record: AthenaRecord) -> Result<AthenaRecord, AthenaError> {
+    let (n, len) = (record.x.len(), record.y.len());
+    if n == 0 {
+        return Err(record_error(&record, "no @x data"));
+    }
+    if len != n {
+        return Err(record_error(
+            &record,
+            format!("@y has {len} points, @x has {n}"),
+        ));
+    }
+    Ok(record)
+}
+
+/// A JSON value as Perl holds it: numbers and strings alike as strings, a
+/// hash as its key, value list.
+fn json_value(v: &serde_json::Value) -> PerlValue {
+    use serde_json::Value;
+    match v {
+        Value::Null => PerlValue::Undef,
+        Value::Bool(b) => PerlValue::Str(if *b { "1" } else { "0" }.to_owned()),
+        Value::Number(n) => PerlValue::Str(n.to_string()),
+        Value::String(s) => PerlValue::Str(s.clone()),
+        Value::Array(items) => PerlValue::List(items.iter().map(json_value).collect()),
+        Value::Object(map) => PerlValue::List(
+            map.iter()
+                .flat_map(|(k, v)| [PerlValue::Str(k.clone()), json_value(v)])
+                .collect(),
+        ),
+    }
+}
+
+/// The strings of a list (a lone string reads as one).
+fn strings(value: PerlValue) -> Vec<String> {
+    match value {
+        PerlValue::Str(s) => vec![s],
+        PerlValue::Undef => Vec::new(),
+        PerlValue::List(items) => items
+            .into_iter()
+            .map(|v| match v {
+                PerlValue::Str(s) => s,
+                _ => String::new(),
+            })
+            .collect(),
+    }
+}
+
+/// A Perl single-quoted string.
+fn quote(s: &str) -> String {
+    format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
+/// `undef` is written as `''`: larch drops every line that holds `undef`.
+fn perl_value(v: &PerlValue) -> String {
+    match v {
+        PerlValue::Str(s) => quote(s),
+        PerlValue::Undef => "''".to_owned(),
+        PerlValue::List(items) => {
+            let items: Vec<String> = items.iter().map(perl_value).collect();
+            format!("[{}]", items.join(", "))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::xafsft::Window;
+    use crate::xasdata::batch::ReduceParams;
+    use crate::xasdata::group::XasGroup;
+    use crate::xasdata::reduce::{FtParams, XftrParams};
+    use crate::xasproc::{AutobkParams, PreEdgeParams};
+
+    /// What Demeter writes beyond larch: double-quoted strings with `\x{…}`,
+    /// nested lists, `=>`, `undef`, a statement over two lines, unquoted
+    /// numbers, a record statement and project statements this reader keeps
+    /// as text.
+    const DEMETER: &str = r#"# Athena project file -- Demeter version 0.9.26
+# This file created at 2026-01-01T00:00:00
+
+$old_group = 'abcde';
+@args = ('label','Fe \'foil\' \\ x','titles',['line one', "caf\x{e9} \$5"],'bkg_e0' => 7112.5,
+  'maybe',undef,'bkg_clamp2','Strong');
+@x = ('7000','7001.5', 7003);
+@y = (0.1,0.2,-3e-1);
+@i0 = ('1','1','1');
+$xdi = "a;b"; # a comment
+[record] # 
+
+@journal = ('first', 'second');
+%plot_features = ('e_mu' => 1);
+@indicator = ();
+1;
+"#;
+
+    fn base() -> ReduceParams {
+        ReduceParams {
+            pre: PreEdgeParams::default(),
+            autobk: AutobkParams::default(),
+            ft: FtParams::default(),
+            xftr: XftrParams::default(),
+        }
+    }
+
+    #[test]
+    fn reads_what_demeter_writes() {
+        let p = AthenaProject::parse(DEMETER).unwrap();
+        assert_eq!(p.header.len(), 2);
+        assert_eq!(p.records.len(), 1);
+        let r = &p.records[0];
+        assert_eq!(r.key, "abcde");
+        assert_eq!(r.arg_str("label"), Some("Fe 'foil' \\ x"));
+        assert_eq!(
+            r.arg("titles"),
+            Some(&PerlValue::List(vec!["line one".into(), "café $5".into()]))
+        );
+        assert_eq!(r.arg_f64("bkg_e0"), Some(7112.5));
+        assert_eq!(r.arg("maybe"), Some(&PerlValue::Undef));
+        assert_eq!(r.arg_str("bkg_clamp2"), Some("Strong"));
+        assert_eq!(r.x, [7000.0, 7001.5, 7003.0]);
+        assert_eq!(r.y, [0.1, 0.2, -0.3]);
+        assert_eq!(r.i0.as_deref(), Some(&[1.0, 1.0, 1.0][..]));
+        assert_eq!(r.other, [r#"$xdi = "a;b""#]);
+        assert_eq!(p.journal, ["first", "second"]);
+        assert_eq!(
+            p.extra,
+            ["%plot_features = ('e_mu' => 1)", "@indicator = ()"]
+        );
+
+        let crlf = AthenaProject::parse(&DEMETER.replace('\n', "\r\n")).unwrap();
+        assert_eq!(crlf, p);
+    }
+
+    /// [`DEMETER`] as Demeter writes it with `project_format = json`, plus a
+    /// second record listed first in `_____order`.
+    const DEMETER_JSON: &str = r##"{"_____emacs_mode": "-*- mode: json; truncate-lines: t -*-",
+"_____header1": "# Athena project file -- Demeter version 0.9.26",
+"_____header2": "# This file created at 2026-01-01T00:00:00",
+"_____header3": "# Using Demeter 0.9.26 with perl 5.032001 and using Larch X on linux",
+
+"zzzzz": {
+           "args": {"label":"second"},
+           "x": [1, 2],
+           "y": [3, 4]
+},
+"abcde": {
+           "args": {"label":"Fe 'foil' \\ x","titles":["line one","café $5"],"bkg_e0":7112.5,"maybe":null,"bkg_clamp2":"Strong"},
+           "x": ["7000","7001.5",7003],
+           "y": [0.1,0.2,-3e-1],
+           "i0": ["1","1","1"]
+},
+
+"_____lcf": {"unused": 1},
+"_____journal": ["first","second"],
+"_____order": ["zzzzz","abcde"]
+}
+"##;
+
+    #[test]
+    fn reads_the_json_form_as_the_perl_form() {
+        let json = AthenaProject::parse(DEMETER_JSON).unwrap();
+        assert_eq!(json.header.len(), 3);
+        let keys: Vec<&str> = json.records.iter().map(|r| r.key.as_str()).collect();
+        assert_eq!(keys, ["zzzzz", "abcde"]);
+        let perl = AthenaProject::parse(DEMETER).unwrap();
+        let (j, p) = (&json.records[1], &perl.records[0]);
+        let sorted = |args: &[(String, PerlValue)]| {
+            let mut a = args.to_vec();
+            a.sort_by(|x, y| x.0.cmp(&y.0));
+            a
+        };
+        assert_eq!(sorted(&j.args), sorted(&p.args));
+        assert_eq!((&j.x, &j.y, &j.i0), (&p.x, &p.y, &p.i0));
+        assert_eq!(json.journal, perl.journal);
+        let mut back = AthenaProject::parse(&json.to_text()).unwrap();
+        back.records[1].set_arg("maybe", PerlValue::Undef);
+        assert_eq!(back.records, json.records);
+    }
+
+    #[test]
+    fn writes_what_it_reads() {
+        let p = AthenaProject::parse(DEMETER).unwrap();
+        let mut back = AthenaProject::parse(&p.to_text()).unwrap();
+        // `undef` is written as '', larch dropping any line that holds it.
+        assert!(p.to_text().lines().all(|l| !l.contains("undef")));
+        back.records[0].set_arg("maybe", PerlValue::Undef);
+        assert_eq!(back, p);
+    }
+
+    #[test]
+    fn reads_gzip_plain_and_euc_kr() {
+        let p = AthenaProject::parse(DEMETER).unwrap();
+        let path = std::env::temp_dir().join(format!("feffit_prj_{}.prj", std::process::id()));
+        p.write(&path).unwrap();
+        let gz = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(&gz[..2], &[0x1f, 0x8b]);
+        assert_eq!(
+            AthenaProject::from_bytes(&gz).unwrap(),
+            AthenaProject::parse(&p.to_text()).unwrap()
+        );
+        assert_eq!(AthenaProject::from_bytes(DEMETER.as_bytes()).unwrap(), p);
+        assert!(matches!(
+            AthenaProject::from_bytes(&gz[..gz.len() / 2]),
+            Err(AthenaError::Io(_))
+        ));
+
+        let korean = DEMETER.replace("Fe \\'foil\\' \\\\ x", "철 호일");
+        let (bytes, _, _) = encoding_rs::EUC_KR.encode(&korean);
+        assert!(std::str::from_utf8(&bytes).is_err());
+        let p = AthenaProject::from_bytes(&bytes).unwrap();
+        assert_eq!(p.records[0].arg_str("label"), Some("철 호일"));
+    }
+
+    /// What real projects hold besides: an XDI object, a journal that is not
+    /// a list, an empty array, and arrays Athena left longer than a spectrum
+    /// it cut.
+    #[test]
+    fn reads_a_record_past_what_it_does_not_need() {
+        let text = "# Athena project file -- Demeter version 0.9.26
+$old_group = 'a';
+@args = ('label', 'cut');
+@x = ('1','2');
+@y = ('3','4');
+@i0 = ('5','6','7');
+@signal = ();
+$xdi = bless( {'comments' => 'a;b', 'npts' => 0}, 'Xray::XDI' );
+[record] #
+@journal = system(\"hephaestus\");
+1;
+";
+        let p = AthenaProject::parse(text).unwrap();
+        let r = &p.records[0];
+        assert_eq!((r.x.len(), r.i0.as_ref().map(Vec::len)), (2, Some(3)));
+        assert_eq!(r.signal, None);
+        assert_eq!(
+            r.other,
+            ["$xdi = bless( {'comments' => 'a;b', 'npts' => 0}, 'Xray::XDI' )"]
+        );
+        assert!(p.journal.is_empty() && p.extra.is_empty());
+        let json = AthenaProject::parse(
+            r##"{"_____header1": "# Athena project file -- Demeter version 0.9.26",
+"a": {"args": {}, "x": [1, 2], "y": [3, 4], "stddev": [null]}}"##,
+        )
+        .unwrap();
+        assert_eq!(json.records[0].stddev, None);
+
+        let imported = p.to_groups(&base());
+        let g = &imported.groups[0].group;
+        assert_eq!(g.i0, None);
+        assert_eq!(
+            imported.notes,
+            ["'cut': its i0 has 3 points for 2 energies, so it is not read"]
+        );
+    }
+
+    #[test]
+    fn refuses_what_it_cannot_read() {
+        let err = |text: &str| AthenaProject::parse(text).unwrap_err().to_string();
+        assert_eq!(err("# a column file\n1 2\n"), "not an Athena project file");
+        assert_eq!(
+            err(
+                "{\"_____header1\": \"# Athena project file -- Demeter version 0.9.26\",\n\"a\": }"
+            ),
+            "line 2: expected value"
+        );
+        let head = "# Athena project file -- Demeter version 0.9.26\n";
+        assert_eq!(
+            err(&format!(
+                "{head}$old_group = 'a';\n@x = ('1')\n@y = ('2');\n"
+            )),
+            "line 3: expected `;` after `@x`"
+        );
+        assert_eq!(
+            err(&format!(
+                "{head}$old_group = 'a';\n@x = ('1','2');\n@y = ('2');\n[record]\n"
+            )),
+            "record 'a': @y has 1 points, @x has 2"
+        );
+        assert_eq!(
+            err(&format!(
+                "{head}$old_group = 'a';\n@x = ('1','b');\n@y = ('2','3');\n"
+            )),
+            "record 'a': @x item 1 is not a number"
+        );
+        assert_eq!(
+            err(&format!(
+                "{head}$old_group = 'a';\n@args = ('label');\n@x = ('1');\n"
+            )),
+            "record 'a': @args has a key without a value"
+        );
+        assert_eq!(
+            err(&format!(
+                "{head}$old_group = 'a';\n@args = ('label', 'x);\n"
+            )),
+            "line 3: unterminated string"
+        );
+        assert_eq!(
+            err(&format!("{head}$old_group = 'a';\n@x = load('x');\n")),
+            "line 3: expected `(` after `@x =`"
+        );
+    }
+
+    fn record(args: &[(&str, &str)]) -> AthenaRecord {
+        AthenaRecord {
+            key: "abcde".to_owned(),
+            args: args
+                .iter()
+                .map(|&(k, v)| (k.to_owned(), v.into()))
+                .collect(),
+            x: vec![7000.0, 7010.0, 7020.0],
+            y: vec![0.1, 0.5, 1.0],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn imports_by_record_kind_and_says_what_it_skips() {
+        let project = AthenaProject {
+            records: vec![
+                record(&[
+                    ("label", "mu"),
+                    ("bkg_eshift", "2.5"),
+                    ("bkg_clamp1", "Medium"),
+                    ("bkg_clamp2", "strong"),
+                    ("bkg_nnorm", "3"),
+                    ("bkg_nclamp", "3"),
+                    ("bkg_funnorm", "1"),
+                ]),
+                record(&[("label", "chi"), ("is_chi", "1")]),
+                record(&[("label", "rsp"), ("is_rsp", "1")]),
+                record(&[
+                    ("label", "odd"),
+                    ("fft_kwindow", "triangle"),
+                    ("bkg_clamp1", "jello"),
+                    ("bkg_nnorm", "7"),
+                    ("bkg_kwindow", "kaiser-bessel"),
+                    ("bkg_dk", "0.05"),
+                ]),
+            ],
+            ..Default::default()
+        };
+        let base = base();
+        let imported = project.to_groups(&base);
+        let labels: Vec<&str> = imported
+            .groups
+            .iter()
+            .map(|g| g.group.label.as_str())
+            .collect();
+        assert_eq!(labels, ["mu", "chi", "odd"]);
+        let mu = &imported.groups[0];
+        assert_eq!(mu.group.energy, [7002.5, 7012.5, 7022.5]);
+        assert_eq!(mu.group.energy_shift, 2.5);
+        let bk = &mu.params.autobk;
+        assert_eq!((bk.clamp_lo, bk.clamp_hi, bk.nclamp), (12.0, 24.0, 5));
+        assert_eq!(mu.params.pre.nnorm, Some(2), "three terms: a quadratic");
+        let chi = &imported.groups[1].group;
+        assert!(chi.energy.is_empty());
+        assert_eq!(chi.k.as_deref(), Some(&[7000.0, 7010.0, 7020.0][..]));
+        let odd = &imported.groups[2].params;
+        assert_eq!(odd.ft.window, base.ft.window);
+        assert_eq!((odd.autobk.clamp_lo, odd.autobk.clamp_hi), (0.0, 24.0));
+        assert_eq!((odd.autobk.win, odd.autobk.dk), (Window::Kaiser, 0.1));
+        assert_eq!(odd.pre.nnorm, Some(2));
+        assert_eq!(
+            imported.notes,
+            [
+                "'mu': its functional normalization is not done; the usual one is".to_owned(),
+                "'rsp': χ(R) records are not read".to_owned(),
+                "'odd': bkg_nnorm '7' is not one of 1, 2, 3; 3 used".to_owned(),
+                "'odd': bkg_clamp1 'jello' is not a clamp strength, 0 used".to_owned(),
+                format!(
+                    "'odd': window 'triangle' is not known, {:?} used",
+                    base.ft.window
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn exports_new_groups_with_their_kind_shift_and_keys() {
+        let energy: Vec<f64> = (0..400).map(|i| 8800.0 + 2.0 * f64::from(i)).collect();
+        let mu: Vec<f64> = energy
+            .iter()
+            .map(|&e| 0.2 + ((e - 8980.0) / 3.0).atan() / std::f64::consts::PI + 0.5)
+            .collect();
+        let mut shifted = XasGroup::from_mu("shifted", energy.clone(), mu.clone());
+        shifted.energy_shift = 1.5;
+        shifted.it = Some(vec![1.0; 400]);
+        let chi = XasGroup::from_chi("chi", vec![0.0, 0.05, 0.1], vec![0.0, 0.01, 0.02]);
+        let mut twin = XasGroup::from_mu("twin", energy.clone(), mu.clone());
+        twin.athena = Some(AthenaArgs {
+            key: "zzzzz".to_owned(),
+            args: vec![("reference".to_owned(), "zzzzz".into())],
+        });
+        let twin2 = twin.clone();
+        let mut fallback = base();
+        fallback.ft.window = Window::Fha;
+        let out = AthenaProject::from_groups([&shifted, &chi, &twin, &twin2], &fallback, "test");
+
+        let r = &out.project.records;
+        assert_eq!(r[0].x[0], 8800.0 - 1.5);
+        assert_eq!(r[0].arg_f64("bkg_eshift"), Some(1.5));
+        assert!(
+            r[0].arg_f64("bkg_e0")
+                .is_some_and(|e0| (e0 - 8980.0).abs() < 5.0)
+        );
+        assert_eq!(r[0].arg_str("is_xmu"), Some("1"));
+        assert_eq!(r[0].arg_str("fft_kwindow"), Some("hanning"));
+        assert_eq!(r[1].arg_str("is_chi"), Some("1"));
+        assert_eq!(r[1].x, [0.0, 0.05, 0.1]);
+        assert_eq!(r[2].key, "zzzzz");
+        assert_ne!(r[3].key, "zzzzz");
+        let keys: std::collections::HashSet<&str> = r.iter().map(|r| r.key.as_str()).collect();
+        assert_eq!(keys.len(), 4);
+        assert!(
+            r.iter()
+                .all(|r| r.key.len() == 5 && r.arg_str("old_group") == Some(&r.key))
+        );
+        assert_eq!(r[3].arg_str("reference"), Some("zzzzz"));
+        assert!(
+            out.notes
+                .contains(&"It not saved: an Athena record keeps μ(E) and I0 only".to_owned())
+        );
+        assert!(out.notes.contains(
+            &"'chi': the flat-top Hanning window is saved as Athena's hanning".to_owned()
+        ));
+
+        let back = AthenaProject::parse(&out.project.to_text()).unwrap();
+        let again = back.to_groups(&base());
+        assert_eq!(again.groups[0].group.energy, energy);
+    }
+
+    #[test]
+    fn exports_links_only_to_saved_records_and_athenas_numbers() {
+        let energy: Vec<f64> = (0..400).map(|i| 8800.0 + 2.0 * f64::from(i)).collect();
+        let mu: Vec<f64> = energy
+            .iter()
+            .map(|&e| 0.2 + ((e - 8980.0) / 3.0).atan() / std::f64::consts::PI + 0.5)
+            .collect();
+        let linked = |label: &str, key: &str, partner: &str| {
+            let mut g = XasGroup::from_mu(label, energy.clone(), mu.clone());
+            g.athena = Some(AthenaArgs {
+                key: key.to_owned(),
+                args: vec![
+                    ("reference".to_owned(), partner.into()),
+                    ("referencegroup".to_owned(), partner.into()),
+                    ("bkg_stan".to_owned(), "ccccc".into()),
+                ],
+            });
+            g
+        };
+        let mut data = linked("data", "aaaaa", "bbbbb");
+        data.signal = Some(vec![2.0; 400]);
+        data.stddev = Some(vec![0.01; 400]);
+        let mut p = base();
+        p.pre.nnorm = Some(3);
+        p.autobk.clamp_hi = 2.5;
+        p.autobk.nclamp = 5;
+        data.reduced_with = Some(p);
+        let mut reference = linked("ref", "bbbbb", "aaaaa");
+        reference.reduced_with = Some(base());
+
+        let pair = AthenaProject::from_groups([&data, &reference], &base(), "test");
+        let r = &pair.project.records;
+        for (rec, partner) in [(&r[0], "bbbbb"), (&r[1], "aaaaa")] {
+            assert_eq!(rec.arg_str("reference"), Some(partner));
+            assert_eq!(rec.arg_str("referencegroup"), Some(partner));
+            assert_eq!(rec.arg_str("bkg_stan"), Some("None"));
+        }
+        assert_eq!(r[0].arg_str("bkg_nnorm"), Some("3"));
+        assert_eq!(r[0].signal.as_deref(), Some(&[2.0; 400][..]));
+        assert_eq!(r[0].stddev.as_deref(), Some(&[0.01; 400][..]));
+        assert_eq!(
+            pair.notes,
+            [
+                "'data': its post-edge order 3 is saved as 2, Athena's highest",
+                "'data': bkg_clamp2 2.5 is not a whole number; Athena reads it as 2",
+                "1 group(s) were reduced with a clamp count other than 5, which Athena always uses",
+            ]
+        );
+
+        let alone = AthenaProject::from_groups([&data], &base(), "test");
+        let r = &alone.project.records[0];
+        assert_eq!(r.arg_str("reference"), Some(""));
+        assert_eq!(r.arg_str("referencegroup"), Some(""));
+        let back = AthenaProject::parse(&pair.project.to_text()).unwrap();
+        let again = back.to_groups(&base());
+        assert_eq!(again.groups[0].group.signal, data.signal);
+        assert_eq!(again.groups[0].params.pre.nnorm, Some(2));
+    }
+}

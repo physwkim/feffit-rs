@@ -32,7 +32,7 @@ fn round_half_even(x: f64) -> f64 {
 }
 
 /// Tunable inputs to [`pre_edge`]; `None` reproduces larch's auto-defaults.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PreEdgeParams {
     pub e0: Option<f64>,
     pub step: Option<f64>,

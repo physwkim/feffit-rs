@@ -17,6 +17,9 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::xasdata::athena::AthenaArgs;
+use crate::xasdata::batch::ReduceParams;
+
 /// One XAS spectrum and every reduction stage computed from it.
 ///
 /// Invariant: `energy` and `mu` always have the same length once a group is
@@ -33,6 +36,10 @@ pub struct XasGroup {
     // --- raw spectrum -------------------------------------------------------
     /// Photon energy, eV.
     pub energy: Vec<f64>,
+    /// What was added to the source's energies to give `energy`, eV: an
+    /// Athena record's energy shift. An Athena export takes it off again.
+    #[serde(default)]
+    pub energy_shift: f64,
     /// Absorption coefficient `mu(E)` (the working spectrum).
     pub mu: Vec<f64>,
 
@@ -45,6 +52,15 @@ pub struct XasGroup {
     pub iflu: Option<Vec<f64>>,
     /// Reference-foil transmitted monitor `Iref`, for energy alignment.
     pub iref: Option<Vec<f64>>,
+    /// An Athena record's `@signal`: the detector channel its μ(E) was made
+    /// from.
+    #[serde(default)]
+    pub signal: Option<Vec<f64>>,
+    /// An Athena record's `@stddev`: the spread of the scans merged into this
+    /// spectrum, point for point with its μ(E), or with its χ(k) for a group
+    /// that holds only χ(k).
+    #[serde(default)]
+    pub stddev: Option<Vec<f64>>,
 
     // --- normalization (pre_edge) ------------------------------------------
     /// Edge energy `E0`, eV.
@@ -123,6 +139,15 @@ pub struct XasGroup {
     /// header. `None` until AUTOBK has run.
     #[serde(default)]
     pub rbkg: Option<f64>,
+    /// The parameters the derived stages were computed with, when one
+    /// [`reduce_group`](crate::xasdata::reduce_group) run computed them all;
+    /// `None` otherwise.
+    #[serde(default)]
+    pub reduced_with: Option<ReduceParams>,
+    /// The Athena record this group was read from, so an Athena export keeps
+    /// its key and the settings XAFSView does not set.
+    #[serde(default)]
+    pub athena: Option<AthenaArgs>,
 }
 
 impl XasGroup {
@@ -164,12 +189,16 @@ impl XasGroup {
             label: raw.label,
             filename: raw.filename,
             energy: raw.energy,
+            energy_shift: raw.energy_shift,
             mu: raw.mu,
             i0: raw.i0,
             it: raw.it,
             iflu: raw.iflu,
             iref: raw.iref,
+            signal: raw.signal,
+            stddev: raw.stddev,
             source_header: raw.source_header,
+            athena: raw.athena,
             ..XasGroup::default()
         };
     }

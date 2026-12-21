@@ -13,6 +13,7 @@
 //! GUI's *Multiple_data* menu and *Plot Data* window without depending on any GUI
 //! toolkit, so they stay unit-testable.
 
+pub mod athena;
 pub mod batch;
 pub mod clean;
 pub mod group;
@@ -20,9 +21,13 @@ pub mod reader;
 pub mod reduce;
 pub mod xmu;
 
+pub use athena::{
+    AthenaArgs, AthenaError, AthenaProject, AthenaRecord, Exported, Imported, ImportedGroup,
+    PerlValue, Reduced, Stages,
+};
 pub use batch::{
-    average_curves, group_name_from_path, make_xmu_batch, peak_in_range, reduce_all, reduce_group,
-    resample_matrix,
+    ReduceParams, average_curves, group_name_from_path, make_xmu_batch, peak_in_range, reduce_all,
+    reduce_group, resample_matrix,
 };
 pub use clean::{
     RangeSide, SmoothForm, auto_deglitch, deglitch_point, deglitch_range, find_glitches, smooth_mu,

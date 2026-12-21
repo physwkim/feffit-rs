@@ -29,7 +29,7 @@ const TINY_ENERGY: f64 = 0.00050;
 const FT_KSTEP: f64 = 0.05;
 
 /// Tunable inputs to [`autobk`]; defaults reproduce larch's `autobk` defaults.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AutobkParams {
     /// distance (Ang) in chi(R) above which signal is ignored. Default 1.
     pub rbkg: f64,

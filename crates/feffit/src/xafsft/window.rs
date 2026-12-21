@@ -6,7 +6,7 @@ use crate::xafsft::bessel::i0;
 
 /// FT window type. Parsed from a name by its first three lowercased letters,
 /// matching larch's `FT_WINDOWS_SHORT` keys.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Window {
     /// `hanning` — cosine-squared taper (also the `fha` flat-hanning variant).
     Hanning,

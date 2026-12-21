@@ -1,0 +1,325 @@
+//! Athena projects (`.prj`) against Athena's own reduction.
+//!
+//! `athena_larch.prj` and `ref_athena.txt` come from `scripts/ref_athena.py`:
+//! a larch-written project of the Cu foil μ(E) in two records with their own
+//! settings, the first the second's background standard, and what larch
+//! computes from each with the arguments Demeter's larch templates pass.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use feffit::xasdata::{AthenaProject, ReduceParams, Window, XasGroup};
+use feffit::xasdata::{AutobkParams, FtParams, PreEdgeParams, XftrParams};
+
+fn data(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data")
+        .join(name)
+}
+
+/// What Athena reduces each record with, and what that gives, by label.
+struct Reference {
+    scalars: HashMap<String, f64>,
+    fft_kwindow: String,
+    chi: Vec<(f64, f64)>,
+    chir_mag: Vec<(f64, f64)>,
+}
+
+fn reference() -> HashMap<String, Reference> {
+    let text = std::fs::read_to_string(data("ref_athena.txt")).unwrap();
+    let mut out = HashMap::new();
+    let mut label = String::new();
+    for line in text.lines().filter(|l| !l.starts_with('#')) {
+        let (key, rest) = line.split_once(' ').unwrap();
+        if key == "group" {
+            label = rest.to_owned();
+            out.insert(
+                label.clone(),
+                Reference {
+                    scalars: HashMap::new(),
+                    fft_kwindow: String::new(),
+                    chi: Vec::new(),
+                    chir_mag: Vec::new(),
+                },
+            );
+            continue;
+        }
+        let r = out.get_mut(&label).unwrap();
+        let pair = || {
+            let (a, b) = rest.split_once(' ').unwrap();
+            (a.parse().unwrap(), b.parse().unwrap())
+        };
+        match key {
+            "fft_kwindow" => r.fft_kwindow = rest.to_owned(),
+            "chi" => r.chi.push(pair()),
+            "chir_mag" => r.chir_mag.push(pair()),
+            _ => {
+                r.scalars.insert(key.to_owned(), rest.parse().unwrap());
+            }
+        }
+    }
+    out
+}
+
+fn base() -> ReduceParams {
+    ReduceParams {
+        pre: PreEdgeParams::default(),
+        autobk: AutobkParams::default(),
+        ft: FtParams::default(),
+        xftr: XftrParams::default(),
+    }
+}
+
+fn nearest(grid: &[f64], x: f64) -> usize {
+    (0..grid.len())
+        .min_by(|&a, &b| (grid[a] - x).abs().total_cmp(&(grid[b] - x).abs()))
+        .unwrap()
+}
+
+#[test]
+fn each_record_reduces_with_its_own_settings_as_athena_reads_them() {
+    let project = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+    assert_eq!(project.records.len(), 2);
+    let refs = reference();
+    let imported = project.to_groups(&base());
+    assert_eq!(imported.groups.len(), 2);
+    let params: Vec<ReduceParams> = imported.groups.iter().map(|g| g.params.clone()).collect();
+    let reduced = imported.reduce(|| {});
+    assert!(reduced.notes.is_empty(), "{:?}", reduced.notes);
+    for ((g, outcome), p) in reduced.groups.into_iter().zip(params) {
+        outcome.unwrap();
+        let r = &refs[&g.label];
+        let s = |k: &str| r.scalars[k];
+        assert_eq!(g.energy.len(), s("npts") as usize, "{}", g.label);
+        assert_eq!(p.pre.e0, Some(s("bkg_e0")));
+        assert_eq!(
+            (p.pre.pre1, p.pre.pre2, p.pre.norm1, p.pre.norm2),
+            (
+                Some(s("bkg_pre1")),
+                Some(s("bkg_pre2")),
+                Some(s("bkg_nor1")),
+                Some(s("bkg_nor2"))
+            )
+        );
+        assert_eq!(p.pre.nnorm, Some(s("bkg_nnorm") as usize));
+        assert_eq!(p.autobk.rbkg, s("bkg_rbkg"));
+        assert_eq!(
+            (p.autobk.kmin, p.autobk.kmax),
+            (s("bkg_spl1"), Some(s("bkg_spl2")))
+        );
+        assert_eq!(p.autobk.kweight, s("bkg_kw") as i32);
+        assert_eq!(p.autobk.dk, s("bkg_dk"));
+        assert_eq!(
+            (p.autobk.clamp_lo, p.autobk.clamp_hi, p.autobk.nclamp),
+            (s("bkg_clamp1"), s("bkg_clamp2"), s("bkg_nclamp") as usize)
+        );
+        assert_eq!((p.ft.kmin, p.ft.kmax), (s("fft_kmin"), s("fft_kmax")));
+        assert_eq!(p.ft.kweight, s("fft_kw") as i32);
+        assert_eq!(p.ft.dk, s("fft_dk"));
+        assert_eq!(Some(p.ft.window), Window::from_name(&r.fft_kwindow));
+
+        let mut used = g.reduced_with.clone().unwrap();
+        let k_std = used.autobk.k_std.take();
+        used.autobk.chi_std = None;
+        assert_eq!(used, p);
+        assert_eq!(k_std.is_some(), s("bkg_stan") != 0.0, "{}", g.label);
+        // Within 1e-6 of each curve's size: larch's spline fit lands about
+        // 3e-9 from this one, while one setting read wrong moves χ by far more.
+        let close = |got: f64, want: f64, scale: f64, what: &str| {
+            assert!(
+                (got - want).abs() <= 1e-6 * scale,
+                "{} {what}: {got} vs larch {want}",
+                g.label
+            );
+        };
+        let scale = |pts: &[(f64, f64)]| pts.iter().map(|p| p.1.abs()).fold(0.0, f64::max);
+        close(
+            g.edge_step.unwrap(),
+            s("edge_step"),
+            s("edge_step"),
+            "edge step",
+        );
+        let (k, chi) = (g.k.as_ref().unwrap(), g.chi.as_ref().unwrap());
+        for &(kx, want) in &r.chi {
+            let i = nearest(k, kx);
+            close(chi[i], want, scale(&r.chi), &format!("χ at k = {kx}"));
+        }
+        let (rr, mag) = (g.r.as_ref().unwrap(), g.chir_mag.as_ref().unwrap());
+        for &(rx, want) in &r.chir_mag {
+            let i = nearest(rr, rx);
+            close(
+                mag[i],
+                want,
+                scale(&r.chir_mag),
+                &format!("|χ(R)| at R = {rx}"),
+            );
+        }
+    }
+}
+
+#[test]
+fn each_record_is_computed_as_athena_does_for_its_kind() {
+    use feffit::xasdata::Stages;
+    let mut project = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+    let key = project.records[0].key.clone();
+    project.records[1].set_arg("bkg_stan", key.as_str());
+    let mut xanes = project.records[0].clone();
+    xanes.key = "xanes".to_owned();
+    xanes.set_arg("label", "xanes");
+    xanes.set_arg("is_xanes", "1");
+    xanes.set_arg("bkg_stan", key.as_str());
+    let mut raw = xanes.clone();
+    project.records.push(xanes);
+    // No kind at all, as some Athena 0.8 records: Demeter computes nothing.
+    raw.key = "raw".to_owned();
+    raw.set_arg("label", "raw");
+    for k in ["is_xanes", "is_xmu"] {
+        raw.set_arg(k, "0");
+    }
+    project.records.push(raw);
+
+    let imported = project.to_groups(&base());
+    let kinds: Vec<(Stages, Option<usize>)> = imported
+        .groups
+        .iter()
+        .map(|g| (g.stages, g.standard))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            (Stages::Background, None),
+            (Stages::Background, Some(0)),
+            (Stages::Normalize, None),
+            (Stages::Raw, None),
+        ]
+    );
+    let reduced = imported.reduce(|| {});
+    assert!(reduced.notes.is_empty(), "{:?}", reduced.notes);
+    let [(standard, r0), (served, r1), (xanes, r2), (raw, r3)] = &reduced.groups[..] else {
+        panic!("four groups");
+    };
+    assert!(r0.is_ok() && r1.is_ok() && r2.is_ok() && r3.is_ok());
+    assert!(raw.norm.is_none() && raw.e0.is_none());
+    let bk = &served.reduced_with.as_ref().unwrap().autobk;
+    assert_eq!(bk.k_std, standard.k);
+    assert_eq!(bk.chi_std, standard.chi);
+    assert!(xanes.norm.is_some() && xanes.chi.is_none());
+    assert!(xanes.reduced_with.is_none());
+
+    // The standard is saved as a link only to a group saved with it.
+    let both = AthenaProject::from_groups([standard, served], &base(), "test");
+    assert!(both.notes.is_empty(), "{:?}", both.notes);
+    assert_eq!(
+        both.project.records[1].arg_str("bkg_stan"),
+        Some(key.as_str())
+    );
+    let alone = AthenaProject::from_groups([served], &base(), "test");
+    assert_eq!(
+        alone.notes,
+        [format!(
+            "'{}': its χ(k) background standard is not a group saved with it, \
+             so Athena will not use it",
+            served.label
+        )]
+    );
+    assert_eq!(alone.project.records[0].arg_str("bkg_stan"), Some("None"));
+
+    // Saved, the XANES group keeps its record's settings, not the fallback's.
+    let mut fallback = base();
+    fallback.autobk.rbkg = 1.7;
+    fallback.ft.kmax = 9.0;
+    let saved = AthenaProject::from_groups([xanes], &fallback, "test");
+    assert!(saved.notes.is_empty(), "{:?}", saved.notes);
+    let r = &saved.project.records[0];
+    let record = &project.records[2];
+    for k in ["bkg_rbkg", "fft_kmax", "is_xanes", "is_xmu"] {
+        assert_eq!(r.arg_f64(k), record.arg_f64(k), "{k}");
+    }
+    let saved = AthenaProject::from_groups([raw], &fallback, "test");
+    assert_eq!(saved.project.records[0].arg_f64("is_xmu"), Some(0.0));
+}
+
+/// The settings an export writes from the group; the rest are written back
+/// as they were read.
+const SET_BY_EXPORT: &[&str] = &[
+    "datagroup",
+    "tag",
+    "old_group",
+    "reference",
+    "label",
+    "is_xmu",
+    "is_chi",
+    "npts",
+    "xmin",
+    "xmax",
+    "bkg_e0",
+    "bkg_step",
+    "bkg_fitted_step",
+    "bkg_pre1",
+    "bkg_pre2",
+    "bkg_nor1",
+    "bkg_nor2",
+    "bkg_nnorm",
+    "bkg_fixstep",
+    "bkg_eshift",
+    "bkg_rbkg",
+    "bkg_spl1",
+    "bkg_spl2",
+    "bkg_spl1e",
+    "bkg_spl2e",
+    "bkg_kw",
+    "bkg_dk",
+    "bkg_kwindow",
+    "bkg_win",
+    "bkg_nclamp",
+    "bkg_clamp1",
+    "bkg_clamp2",
+    "fft_kmin",
+    "fft_kmax",
+    "fft_kw",
+    "fft_dk",
+    "fft_kwindow",
+    "fft_win",
+    "bft_rmin",
+    "bft_rmax",
+    "bft_dr",
+    "bft_rwindow",
+    "bft_win",
+];
+
+#[test]
+fn a_saved_project_reads_back_with_its_settings_and_unknown_args() {
+    let project = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+    let groups: Vec<XasGroup> = project
+        .to_groups(&base())
+        .reduce(|| {})
+        .groups
+        .into_iter()
+        .map(|(g, outcome)| outcome.map(|()| g).unwrap())
+        .collect();
+    let exported = AthenaProject::from_groups(&groups, &base(), "XAFSView test");
+    assert!(exported.notes.is_empty(), "{:?}", exported.notes);
+    let path = std::env::temp_dir().join(format!("feffit_athena_{}.prj", std::process::id()));
+    exported.project.write(&path).unwrap();
+    let back = AthenaProject::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+
+    for (old, new) in project.records.iter().zip(&back.records) {
+        assert_eq!(new.key, old.key);
+        assert_eq!(new.x, old.x);
+        assert_eq!(new.y, old.y);
+        for (k, v) in old
+            .args
+            .iter()
+            .filter(|(k, _)| !SET_BY_EXPORT.contains(&k.as_str()))
+        {
+            assert_eq!(new.arg(k), Some(v), "'{}' {k}", old.key);
+        }
+    }
+    // The background standard included: it links to the same record.
+    let again = back.to_groups(&base()).reduce(|| {});
+    for (g, (h, _)) in groups.iter().zip(&again.groups) {
+        assert_eq!(h.label, g.label);
+        assert_eq!(h.reduced_with, g.reduced_with);
+    }
+}

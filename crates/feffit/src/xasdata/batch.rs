@@ -83,10 +83,20 @@ pub fn make_xmu_batch(
         .collect()
 }
 
+/// The parameters of one [`reduce_group`] run.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ReduceParams {
+    pub pre: PreEdgeParams,
+    pub autobk: AutobkParams,
+    pub ft: FtParams,
+    pub xftr: XftrParams,
+}
+
 /// The full reduction of one group: normalize → AUTOBK → forward FT → the
-/// R-windowed back FT, so every stage it shows comes from the same parameters.
-/// A failed stage drops every derived stage, so no result from earlier
-/// parameters is left beside the new ones.
+/// R-windowed back FT, so every stage it shows comes from the same parameters,
+/// which it records in [`XasGroup::reduced_with`]. A failed stage drops every
+/// derived stage, so no result from earlier parameters is left beside the new
+/// ones.
 pub fn reduce_group(
     group: &mut XasGroup,
     pre: &PreEdgeParams,
@@ -102,6 +112,12 @@ pub fn reduce_group(
     }
     xftf_group(group, ft);
     xftr_group(group, xr);
+    group.reduced_with = Some(ReduceParams {
+        pre: pre.clone(),
+        autobk: bk.clone(),
+        ft: ft.clone(),
+        xftr: xr.clone(),
+    });
     Ok(())
 }
 
@@ -324,6 +340,60 @@ mod tests {
             assert!(g.chiq_re.as_ref().is_some_and(|v| !v.is_empty()));
         }
         assert!(groups[2].k.is_none());
+    }
+
+    fn cu_group() -> XasGroup {
+        let cf = ColumnFile::from_text(include_str!("../../tests/data/cu.xmu")).unwrap();
+        let spec = MuSpec::Raw { energy: 0, mu: 1 };
+        let (energy, mu) = build_mu(&cf, &spec, MonitorPolicy::AsRecorded).unwrap();
+        XasGroup::from_mu("cu", energy, mu)
+    }
+
+    /// `reduced_with` names the parameters of the stages shown, so it goes
+    /// when any stage is recomputed alone or the stages are cleared.
+    #[test]
+    fn reduced_with_holds_only_while_one_run_made_every_stage() {
+        let (pre, bk) = (PreEdgeParams::default(), AutobkParams::default());
+        let (ft, xr) = (FtParams::default(), XftrParams::default());
+        let ran = |g: &mut XasGroup| {
+            reduce_group(g, &pre, &bk, &ft, &xr, 0.0).unwrap();
+            assert_eq!(
+                g.reduced_with,
+                Some(ReduceParams {
+                    pre: pre.clone(),
+                    autobk: bk.clone(),
+                    ft: ft.clone(),
+                    xftr: xr.clone(),
+                })
+            );
+        };
+        let mut g = cu_group();
+        assert_eq!(g.reduced_with, None);
+        type Step = fn(&mut XasGroup);
+        let steps: [(&str, Step); 5] = [
+            ("normalize", |g| {
+                normalize(g, &PreEdgeParams::default()).unwrap()
+            }),
+            ("autobk", |g| {
+                autobk_group(g, &AutobkParams::default(), 0.0).unwrap()
+            }),
+            ("xftf", |g| assert!(xftf_group(g, &FtParams::default()))),
+            ("xftr", |g| assert!(xftr_group(g, &XftrParams::default()))),
+            ("clear_derived", XasGroup::clear_derived),
+        ];
+        for (name, step) in steps {
+            ran(&mut g);
+            step(&mut g);
+            assert_eq!(g.reduced_with, None, "after {name}");
+        }
+        // A failed run leaves no record either.
+        ran(&mut g);
+        let bad = AutobkParams {
+            kmin: 30.0,
+            ..AutobkParams::default()
+        };
+        assert!(reduce_group(&mut g, &pre, &bad, &ft, &xr, 0.0).is_err());
+        assert_eq!(g.reduced_with, None);
     }
 
     #[test]
