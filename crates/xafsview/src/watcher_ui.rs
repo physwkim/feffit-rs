@@ -134,11 +134,18 @@ struct Running {
     kind: PatternKind,
     pattern: String,
     interval: Duration,
-    next: Instant,
+    /// When the folder was last checked, or the watch began.
+    last: Instant,
     watch: Watch,
 }
 
 impl Running {
+    /// How long until the next check is due; none once it is.
+    fn wait(&self, now: Instant) -> Duration {
+        self.interval
+            .saturating_sub(now.saturating_duration_since(self.last))
+    }
+
     fn what(&self) -> String {
         match self.kind {
             PatternKind::Basename => format!("{}.*", self.pattern),
@@ -239,7 +246,7 @@ impl WatcherWindow {
             kind: self.kind,
             pattern: self.pattern.trim().to_owned(),
             interval,
-            next: Instant::now() + interval,
+            last: Instant::now(),
             watch: Watch::new(seen),
         };
         let msg = format!(
@@ -283,7 +290,7 @@ impl WatcherWindow {
         let Some(run) = &mut self.running else {
             return Err("not watching".to_owned());
         };
-        run.next = now + run.interval;
+        run.last = now;
         let found = listing(&run.dir, run.kind, &run.pattern)
             .map_err(|e| format!("{}: {e}", run.dir.display()))?;
         let (noticed, complete) = run.watch.check(found);
@@ -298,16 +305,16 @@ impl WatcherWindow {
     /// The app's per-frame turn: check the folder when it is due, and keep a
     /// frame coming for the next check.
     pub fn tick(&mut self, ctx: &egui::Context, now: Instant) {
-        let Some(next) = self.running.as_ref().map(|r| r.next) else {
+        let Some(wait) = self.running.as_ref().map(|r| r.wait(now)) else {
             return;
         };
-        if now >= next
+        if wait.is_zero()
             && let Err(e) = self.check(now)
         {
             self.error = Some(e);
         }
         if let Some(r) = &self.running {
-            ctx.request_repaint_after(r.next.saturating_duration_since(now));
+            ctx.request_repaint_after(r.wait(now));
         }
     }
 
@@ -597,6 +604,24 @@ mod tests {
 
     fn names(v: &[PathBuf]) -> Vec<String> {
         v.iter().map(|p| p.display().to_string()).collect()
+    }
+
+    /// An interval of any length is waited out, never added to the clock.
+    #[test]
+    fn a_huge_interval_does_not_overflow_the_clock() {
+        let dir = std::env::temp_dir().join(format!("xv_watch_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut w = WatcherWindow::new();
+        w.dir = dir.display().to_string();
+        w.pattern = "scan".to_owned();
+        w.interval = u64::MAX;
+        w.start(&[], true).unwrap();
+        let ctx = egui::Context::default();
+        w.tick(&ctx, Instant::now());
+        assert!(w.error.is_none());
+        let run = w.running.as_ref().unwrap();
+        assert!(run.wait(Instant::now()) > Duration::from_secs(3600));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
