@@ -440,6 +440,16 @@ mod tests {
         assert_eq!(g.reference.as_ref().unwrap().e0, Some(8979.0));
     }
 
+    /// A group never computed holds the E0 a calibration gives it, for the
+    /// next tool, and stays uncomputed.
+    #[test]
+    fn a_group_never_computed_keeps_its_calibrated_e0() {
+        let mut g = edge();
+        calibrate_group(&mut g, 8980.0, 8979.0, AlignWith::Mu, &params()).unwrap();
+        assert!(g.norm.is_none());
+        assert_eq!(g.settings(&params()).pre.e0, Some(8979.0));
+    }
+
     /// An alignment or a calibration leaves the shift, and its uncertainty,
     /// to 0.001 eV, as Athena writes them.
     #[test]

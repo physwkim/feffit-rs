@@ -259,6 +259,27 @@ fn a_standard_is_named_from_its_own_reading() {
     assert_eq!(r[3].arg_str("bkg_stan"), Some(r[2].key.as_str()));
 }
 
+/// A record never computed, calibrated, is saved with the E0 the
+/// calibration gives it, as Athena sets its `bkg_e0`, and keeps its kind.
+#[test]
+fn a_record_never_computed_keeps_its_calibrated_e0() {
+    use feffit::xasdata::Stages;
+    use feffit::xasdata::process::align::{AlignWith, calibrate_group};
+    let mut project = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+    let mut raw = project.records[0].clone();
+    raw.set_arg("is_xmu", "0");
+    project.records = vec![raw];
+    let (mut g, _) = project.to_groups(&base()).reduce(|| {}).groups.remove(0);
+
+    let (_, edge) = AlignWith::Mu.edge(&g).unwrap();
+    calibrate_group(&mut g, edge, edge - 1.5, AlignWith::Mu, &base()).unwrap();
+    assert_eq!(Stages::of(&g), Stages::Raw);
+    let saved = AthenaProject::from_groups([&g], &base(), "test").project;
+    let r = &saved.records[0];
+    assert_eq!(r.arg_f64("bkg_e0"), Some(edge - 1.5));
+    assert!(!r.arg_flag("is_xmu") && !r.arg_flag("is_xanes"));
+}
+
 #[test]
 fn each_record_is_computed_as_athena_does_for_its_kind() {
     use feffit::xasdata::Stages;

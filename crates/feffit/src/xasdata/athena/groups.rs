@@ -40,7 +40,9 @@ impl Stages {
 
     /// Compute these stages of `g` with `p`, which become its
     /// [`reduced_with`](XasGroup::reduced_with), so the next tool computes it
-    /// with them too.
+    /// with them too. A group computed in no stage whose settings are its
+    /// record holds `p`'s E0 there, as Athena sets a record's E0 whatever it
+    /// shows; the rest of `p` is its record's already.
     pub fn run(self, g: &mut XasGroup, p: &ReduceParams) -> Result<(), ReduceError> {
         match self {
             Stages::Background => reduce_group(g, &p.pre, &p.autobk, &p.ft, &p.xftr, 1.0)?,
@@ -49,7 +51,14 @@ impl Stages {
                 xftf_group(g, &p.ft);
                 xftr_group(g, &p.xftr);
             }
-            Stages::Raw => return Ok(()),
+            Stages::Raw => {
+                if let (None, Some(a)) = (&g.reduced_with, &mut g.athena) {
+                    if let Some(e0) = p.pre.e0 {
+                        a.hold_e0(e0);
+                    }
+                    return Ok(());
+                }
+            }
         }
         g.reduced_with = Some(p.clone());
         Ok(())
