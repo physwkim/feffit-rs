@@ -1814,6 +1814,39 @@ fn the_data_type_window_changes_what_the_group_is_computed_as() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Fluo corrects the flattened μ(E), as Athena's sa_fluo corrects its
+/// nsuff with flattening on.
+#[test]
+fn fluo_corrects_the_flattened_spectrum() {
+    use crate::mcp::SelfAbsArgs;
+    let dir = folder("fluoflat", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let fallback = h.state().reduction.reduce_params();
+    let app = h.state_mut();
+    let r = app.selfabs.apply_mcp(
+        &app.session.groups,
+        &fallback,
+        &SelfAbsArgs {
+            algorithm: Some("fluo".into()),
+            group: Some("cu".into()),
+            formula: Some("CuO".into()),
+            absorber: None,
+            edge: None,
+            angle_in: None,
+            angle_out: None,
+            density: None,
+            thickness: None,
+            make_group: None,
+        },
+    );
+    app.apply_group_tool(r).unwrap();
+    let cu = &app.session.groups[0];
+    assert_ne!(cu.flat, cu.norm);
+    assert_eq!(app.selfabs.corrected_before(), cu.flat.as_deref());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A merge of groups normalized already is normalized already, as Demeter's
 /// merge is a clone of its standard.
 #[test]

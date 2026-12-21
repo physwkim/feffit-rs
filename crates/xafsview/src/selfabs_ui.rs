@@ -1,5 +1,5 @@
 //! The **Self-absorption** window: Athena's corrections of fluorescence data
-//! ([`feffit::xasdata::process::selfabs`]): Fluo on normalized μ(E), Booth,
+//! ([`feffit::xasdata::process::selfabs`]): Fluo on flattened μ(E), Booth,
 //! Tröger and Atoms on χ(k), on the Elam cross sections of [`xraydb`].
 
 use eframe::egui;
@@ -84,7 +84,8 @@ impl Algorithm {
             Algorithm::Atoms => "atoms",
         }
     }
-    /// Fluo corrects normalized μ(E); the others χ(k).
+    /// Fluo corrects flattened μ(E), as Athena with its default flattening;
+    /// the others χ(k).
     fn usable(self) -> fn(&XasGroup) -> bool {
         match self {
             Algorithm::Fluo => has_norm,
@@ -126,6 +127,12 @@ pub struct SelfAbsWindow {
 }
 
 impl SelfAbsWindow {
+    /// The spectrum the last correction corrected.
+    #[cfg(test)]
+    pub(crate) fn corrected_before(&self) -> Option<&[f64]> {
+        self.corrected.as_ref().map(|c| c.before.as_slice())
+    }
+
     /// Build the window with its own plot (`PlotId` 12).
     pub fn new(render_state: &RenderState) -> Self {
         let mut plot = crate::plot::Plot::new(render_state, 12);
@@ -232,7 +239,7 @@ impl SelfAbsWindow {
                 }
             });
         ui.weak(match self.algorithm {
-            Algorithm::Fluo => "Corrects normalized μ(E) of a thick sample.",
+            Algorithm::Fluo => "Corrects flattened μ(E) of a thick sample.",
             Algorithm::Booth => "Corrects χ(k), for a thick or a thin sample.",
             Algorithm::Troger => "Corrects χ(k) of a thick sample.",
             Algorithm::Atoms => "Corrects χ(k) by an amplitude and a σ².",
@@ -400,7 +407,11 @@ impl SelfAbsWindow {
         let algorithm = self.algorithm;
         let mut warning = None;
         let (x, before, after, report) = if algorithm == Algorithm::Fluo {
-            let norm = g.norm.as_ref().ok_or("normalize the group first")?;
+            let flat = g
+                .flat
+                .as_ref()
+                .filter(|f| f.len() == g.energy.len())
+                .ok_or("normalize the group first")?;
             let e0 = g.e0.ok_or("the group has no E₀")?;
             // Demeter's bkg_nor1: a group normalized already has no range
             // found here, so its settings', else larch's rule, give it.
@@ -410,7 +421,7 @@ impl SelfAbsWindow {
                 norm_range(above, pre.norm1, pre.norm2).0
             });
             let f =
-                fluo(&tables, sample, &g.energy, norm, e0, nor1, g.energy_shift).map_err(err)?;
+                fluo(&tables, sample, &g.energy, flat, e0, nor1, g.energy_shift).map_err(err)?;
             if f.largest > 30.0 {
                 warning = Some(format!(
                     "the correction reaches {:.1}: the formula or the angles are likely wrong",
@@ -419,7 +430,7 @@ impl SelfAbsWindow {
             }
             (
                 g.energy.clone(),
-                norm.clone(),
+                flat.clone(),
                 f.mu,
                 format!("largest corrected value {:.3}", f.largest),
             )
@@ -499,7 +510,7 @@ impl SelfAbsWindow {
             return;
         };
         let (xl, yl) = if c.algorithm == Algorithm::Fluo {
-            ("Energy (eV)", "normalized μ(E)")
+            ("Energy (eV)", "flattened μ(E)")
         } else {
             ("k (Å⁻¹)", "χ(k)·k²")
         };

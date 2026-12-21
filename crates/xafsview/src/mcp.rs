@@ -921,7 +921,7 @@ pub struct SetE0Args {
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct SelfAbsArgs {
-    /// "fluo" (normalized μ(E)), "booth", "troger" or "atoms" (χ(k)).
+    /// "fluo" (flattened μ(E)), "booth", "troger" or "atoms" (χ(k)).
     pub algorithm: Option<String>,
     /// The group, by label. Picking one, the one picked too, guesses the
     /// absorber and edge from its E0.
@@ -1683,7 +1683,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Drive the Self-absorption window (opens it): correct a fluorescence group for self-absorption with Athena's Fluo (normalized μ(E)), Booth, Tröger or Atoms (χ(k)) algorithm, for the sample's formula, absorber, edge, angles and (Booth) density and thickness. Returns what the correction found; make_group adds the corrected spectrum as a group."
+        description = "Drive the Self-absorption window (opens it): correct a fluorescence group for self-absorption with Athena's Fluo (flattened μ(E)), Booth, Tröger or Atoms (χ(k)) algorithm, for the sample's formula, absorber, edge, angles and (Booth) density and thickness. Returns what the correction found; make_group adds the corrected spectrum as a group."
     )]
     async fn self_absorption(
         &self,
