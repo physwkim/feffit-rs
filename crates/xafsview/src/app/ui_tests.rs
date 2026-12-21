@@ -184,6 +184,46 @@ fn an_athena_project_opens_with_each_records_settings_and_saves_them_back() {
     assert_eq!(rbkg, [Some(1.0), Some(1.2)]);
 }
 
+/// After a tool replaced the current group, setting a field back to the
+/// value of the last refit runs the reduction again: the group no longer
+/// holds what that refit made.
+#[test]
+fn a_refit_after_a_tool_changed_the_group_is_not_skipped() {
+    let dir = folder("refit", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    h.state_mut().tab = Tab::Autobk;
+    h.run();
+    let spin = egui::accesskit::Role::SpinButton;
+    let set_kmax = |h: &mut Harness<'static, XafsViewApp>, v: &str| {
+        h.get_by_role_and_label(spin, "kmax").click();
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.key_press(egui::Key::Backspace);
+        h.get_by_role_and_label(spin, "kmax").type_text(v);
+        h.key_press(egui::Key::Enter);
+        h.run();
+    };
+    let kmax = |h: &Harness<'static, XafsViewApp>| {
+        h.state().session.groups[0]
+            .reduced_with
+            .as_ref()
+            .unwrap()
+            .ft
+            .kmax
+    };
+    let before = h.state().session.groups[0].clone();
+    set_kmax(&mut h, "12");
+    assert_eq!(kmax(&h), 12.0);
+    h.state_mut()
+        .apply_group_changes(vec![GroupChange::Replace(0, before.clone())]);
+    h.run();
+    assert_eq!(kmax(&h), before.reduced_with.as_ref().unwrap().ft.kmax);
+    set_kmax(&mut h, "12");
+    assert_eq!(kmax(&h), 12.0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn moving_the_ft_window_leaves_chi_as_it_is() {
     let dir = folder("ftwin", &[("cu.dat", CU_XMU)]);

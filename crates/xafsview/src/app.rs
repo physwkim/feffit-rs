@@ -3527,6 +3527,13 @@ impl XafsViewApp {
                 *slot = JobSlot::Changed(i);
             }
         }
+        if self
+            .last_refit_key
+            .as_ref()
+            .is_some_and(|(g, _)| *g == Some(i))
+        {
+            self.last_refit_key = None;
+        }
         self.lcf.group_changed(i);
         self.pca.group_changed(i);
         self.xanes.group_changed(i);
