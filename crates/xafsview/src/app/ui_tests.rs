@@ -1101,6 +1101,65 @@ fn an_edit_is_undone_unless_a_tool_changed_its_group() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The LCF and PCA windows draw the spectra they will fit until a fit is
+/// made, and draw them again when one changes.
+#[test]
+fn the_spectra_set_up_for_a_fit_are_drawn_as_they_are_now() {
+    use crate::mcp::{LcfArgs, PcaArgs};
+    let dir = folder(
+        "lcfdraw",
+        &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))],
+    );
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("low.dat")]);
+    let app = h.state_mut();
+    let lcf = LcfArgs {
+        target: Some("cu".into()),
+        standards: Some(vec!["low".into()]),
+        array: Some("norm".into()),
+        emin: None,
+        emax: None,
+        bounded: None,
+        run: Some(false),
+        series: None,
+        save: None,
+    };
+    let checked = app.session.checked();
+    app.lcf
+        .apply_mcp(&app.session.groups, &checked, &lcf)
+        .unwrap();
+    let pca = PcaArgs {
+        training: Some(vec!["cu".into(), "low".into()]),
+        array: Some("norm".into()),
+        emin: None,
+        emax: None,
+        action: None,
+        ncomps: None,
+        unknown: None,
+    };
+    app.pca.apply_mcp(&app.session.groups, &pca).unwrap();
+    h.run();
+    let top = |h: &mut Harness<'static, XafsViewApp>| {
+        let app = h.state_mut();
+        let all = (f64::NEG_INFINITY, f64::INFINITY);
+        let lcf = app.lcf.plot_mut().y_bounds_in_x_window(all.0, all.1);
+        let pca = app.pca.plot_mut().y_bounds_in_x_window(all.0, all.1);
+        (lcf.unwrap().1, pca.unwrap().1)
+    };
+    let before = top(&mut h);
+    let app = h.state_mut();
+    let mut taller = app.session.groups[0].clone();
+    for v in taller.norm.iter_mut().flatten() {
+        *v *= 3.0;
+    }
+    app.apply_group_changes(vec![GroupChange::Replace(0, taller)]);
+    h.run();
+    let after = top(&mut h);
+    assert!(after.0 > 2.0 * before.0, "LCF {before:?} → {after:?}");
+    assert!(after.1 > 2.0 * before.1, "PCA {before:?} → {after:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The XANES cursors are readings of a spectrum: a change of its group
 /// drops them.
 #[test]

@@ -168,16 +168,16 @@ impl LcfWindow {
         self.dirty = true;
     }
 
-    /// The group at `i` changed: a fit or series that used it no longer holds.
+    /// The group at `i` changed: a fit or series that used it no longer
+    /// holds, and the spectra drawn are drawn again.
     pub fn group_changed(&mut self, i: usize) {
         if self.result.as_ref().is_some_and(|r| r.from.holds(i)) {
             self.result = None;
-            self.dirty = true;
         }
         if self.series.as_ref().is_some_and(|s| s.from.holds(i)) {
             self.series = None;
-            self.dirty = true;
         }
+        self.dirty = true;
     }
 
     /// The window's plot, for gestures made without the pointer (MCP `graph`).
@@ -795,12 +795,11 @@ impl PcaWindow {
         if self.trained.as_ref().is_some_and(|t| t.from.holds(i)) {
             self.trained = None;
             self.reco = None;
-            self.dirty = true;
         }
         if self.reco.as_ref().is_some_and(|r| r.from.holds(i)) {
             self.reco = None;
-            self.dirty = true;
         }
+        self.dirty = true;
     }
 
     /// The window's plot, for gestures made without the pointer (MCP `graph`).
