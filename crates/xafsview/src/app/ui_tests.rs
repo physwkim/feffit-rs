@@ -653,6 +653,247 @@ fn rebin_makes_groups_on_athenas_grid() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn peak_fit_fits_steps_and_peaks_as_athena_does() {
+    use crate::mcp::{LineshapeArg, PeakFitArgs};
+    let dir = folder(
+        "peak_fit",
+        &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))],
+    );
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("low.dat")]);
+    h.state_mut().peak_fit.open = true;
+    h.run();
+    click(&mut h, "Add step");
+    click(&mut h, "Add peak");
+    click(&mut h, "Fit");
+    h.get_by_label("Performed peak fitting on cu using 2 lineshapes and 4 variables");
+    h.get_by_label_contains("R-factor =");
+    click(&mut h, "Plot sum");
+    h.get_by_label("Summed 2 lineshapes on cu");
+
+    let args = || PeakFitArgs {
+        group: None,
+        groups: None,
+        space: None,
+        emin: None,
+        emax: None,
+        lineshapes: None,
+        fit: None,
+        save: None,
+    };
+    let shape = |shape: &str| LineshapeArg {
+        shape: shape.into(),
+        name: None,
+        height: None,
+        center: None,
+        width: None,
+        extra: None,
+        fix: None,
+        exclude: None,
+    };
+    let app = h.state_mut();
+    let e0 = app.session.groups[0].e0.unwrap();
+    let core = xraydb::XrayDb::new().core_width("Cu", Some("K")).unwrap()["K"];
+    let sum = app
+        .peak_fit
+        .apply_mcp(
+            &app.session.groups,
+            &PeakFitArgs {
+                lineshapes: Some(vec![shape("atan")]),
+                fit: Some(false),
+                ..args()
+            },
+        )
+        .unwrap();
+    assert!(
+        sum.contains(&format!("center = {e0:.2}(fixed) width = {core:.3}\n")),
+        "a step starts at E0, fixed, as wide as the core hole: {sum}"
+    );
+
+    let saved = dir.join("cu.peak");
+    let fit = app
+        .peak_fit
+        .apply_mcp(
+            &app.session.groups,
+            &PeakFitArgs {
+                group: Some("cu".into()),
+                emin: Some(-250.0),
+                lineshapes: Some(vec![
+                    LineshapeArg {
+                        name: Some("edge".into()),
+                        fix: Some(vec![]),
+                        ..shape("erf")
+                    },
+                    LineshapeArg {
+                        center: Some(e0 + 5.0),
+                        fix: Some(vec!["center".into(), "extra".into()]),
+                        ..shape("pvoigt")
+                    },
+                    LineshapeArg {
+                        exclude: Some(true),
+                        ..shape("lorentzian")
+                    },
+                ]),
+                save: Some(saved.display().to_string()),
+                ..args()
+            },
+        )
+        .unwrap();
+    assert!(
+        fit.starts_with("Performed peak fitting on cu using 2 lineshapes and 5 variables"),
+        "{fit}"
+    );
+    assert!(fit.contains("warning: The lower bound of the fit is very far from E0"));
+    assert!(fit.contains("fraction = 0.500(fixed)"), "{fit}");
+    let text = std::fs::read_to_string(&saved).unwrap();
+    assert!(
+        text.starts_with("# peak fit of cu\n# R-factor = "),
+        "{text}"
+    );
+    assert!(text.contains("\n# energy data fit residual edge pseudo-voigt_"));
+    // The rows keep the fitted values: their sum is the fit.
+    let again = app
+        .peak_fit
+        .apply_mcp(
+            &app.session.groups,
+            &PeakFitArgs {
+                fit: Some(false),
+                ..args()
+            },
+        )
+        .unwrap();
+    let rfactor = |s: &str| {
+        s.lines()
+            .find(|l| l.starts_with("R-factor"))
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(rfactor(&again), rfactor(&fit));
+    let norm = app
+        .peak_fit
+        .apply_mcp(
+            &app.session.groups,
+            &PeakFitArgs {
+                space: Some("norm".into()),
+                fit: Some(false),
+                ..args()
+            },
+        )
+        .unwrap();
+    assert_ne!(rfactor(&norm), rfactor(&again), "fit to norm(E), not flat");
+
+    let seq = app
+        .peak_fit
+        .apply_mcp(
+            &app.session.groups,
+            &PeakFitArgs {
+                groups: Some(vec!["cu".into(), "low".into()]),
+                space: Some("flat".into()),
+                ..args()
+            },
+        )
+        .unwrap();
+    let lines: Vec<&str> = seq.lines().collect();
+    assert_eq!(lines[0], "Fit 2 of 2 group(s) in turn", "{seq}");
+    assert!(lines[1].starts_with("group\tR-factor\treduced chi-square\tedge height"));
+    assert!(
+        lines[2].starts_with("cu\t") && lines[3].starts_with("low\t"),
+        "{seq}"
+    );
+
+    // Reset, on the last group fitted: each height the data at its centre,
+    // a peak 0.5 eV wide, the 4th parameter free at 0.5.
+    h.run();
+    click(&mut h, "Reset");
+    let app = h.state_mut();
+    let low = &app.session.groups[1];
+    let at = feffit::xasproc::mathutils::interp_linear(
+        &[e0 + 5.0],
+        &low.energy,
+        low.flat.as_ref().unwrap(),
+    )[0];
+    let reset = app
+        .peak_fit
+        .apply_mcp(
+            &app.session.groups,
+            &PeakFitArgs {
+                fit: Some(false),
+                ..args()
+            },
+        )
+        .unwrap();
+    let want = format!(
+        "height = {at:.3} e0 = {:.2}(fixed) sigma = 0.500 fraction = 0.500\n",
+        e0 + 5.0
+    );
+    assert!(reset.contains(&want), "{want}: {reset}");
+
+    let app = h.state_mut();
+    let odd = app
+        .peak_fit
+        .apply_mcp(
+            &app.session.groups,
+            &PeakFitArgs {
+                lineshapes: Some(vec![
+                    LineshapeArg {
+                        center: Some(e0 + 250.0),
+                        width: Some(-1.0),
+                        ..shape("gaussian")
+                    },
+                    LineshapeArg {
+                        center: Some(e0 - 40.0),
+                        ..shape("pearson7")
+                    },
+                ]),
+                fit: Some(false),
+                ..args()
+            },
+        )
+        .unwrap();
+    for w in [
+        "well above the XANES data range",
+        "The width of gaussian ",
+        "well below the XANES data range",
+        "exponent = 1.500",
+    ] {
+        assert!(odd.contains(w), "{w}: {odd}");
+    }
+
+    for (bad, want) in [
+        (
+            PeakFitArgs {
+                lineshapes: Some(vec![shape("box")]),
+                ..args()
+            },
+            "no lineshape \"box\"; lineshapes: atan, erf, logistic,",
+        ),
+        (
+            PeakFitArgs {
+                group: Some("cu".into()),
+                groups: Some(vec!["low".into()]),
+                ..args()
+            },
+            "give group or groups, not both",
+        ),
+        (
+            PeakFitArgs {
+                groups: Some(vec!["low".into()]),
+                fit: Some(false),
+                ..args()
+            },
+            "groups are fitted in turn: leave fit out",
+        ),
+    ] {
+        let e = app
+            .peak_fit
+            .apply_mcp(&app.session.groups, &bad)
+            .unwrap_err();
+        assert!(e.starts_with(want), "{e}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The harness checks after every run that each input has an accessible name.
 #[test]
 fn every_tab_and_window_names_its_inputs() {
@@ -673,7 +914,8 @@ fn every_tab_and_window_names_its_inputs() {
     h.run();
     click(&mut h, "XANES μ(E)");
     click(&mut h, "Build map");
-    let windows: [fn(&mut XafsViewApp); 24] = [
+    let windows: [fn(&mut XafsViewApp); 25] = [
+        |a| a.peak_fit.open = true,
         |a| a.rebin.open = true,
         |a| a.data_type.open = true,
         |a| a.merge.open = true,
@@ -703,9 +945,12 @@ fn every_tab_and_window_names_its_inputs() {
         open(h.state_mut());
         h.run();
     }
-    // The second modes of the Align and Difference windows.
+    // The second modes of the Align and Difference windows, and a peak fit's
+    // lineshape rows.
     click(&mut h, "Calibrate");
     click(&mut h, "Log-ratio");
+    click(&mut h, "Add step");
+    click(&mut h, "Add peak");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

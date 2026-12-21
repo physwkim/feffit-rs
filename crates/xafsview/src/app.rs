@@ -23,6 +23,7 @@ use crate::mback_ui::MbackWindow;
 use crate::mcp;
 use crate::merge_ui::MergeWindow;
 use crate::open_data::OpenDataBrowser;
+use crate::peak_fit_ui::PeakFitWindow;
 use crate::plot_data::PlotDataWindow;
 use crate::rebin_ui::RebinWindow;
 use crate::reduce_ui::{ControlsChange, GraphType, ReductionUi, TheoryStd};
@@ -196,6 +197,7 @@ pub struct XafsViewApp {
     difference: DifferenceWindow,
     selfabs: SelfAbsWindow,
     rebin: RebinWindow,
+    peak_fit: PeakFitWindow,
     data_type: DataTypeWindow,
     /// The periodic-table + atom-data window.
     periodic: PeriodicTableWindow,
@@ -467,6 +469,7 @@ impl XafsViewApp {
         let difference = DifferenceWindow::new(render_state);
         let selfabs = SelfAbsWindow::new(render_state);
         let rebin = RebinWindow::new(render_state);
+        let peak_fit = PeakFitWindow::new(render_state);
         let insitu = InsituWindow::new(render_state);
         let periodic = PeriodicTableWindow::default();
         let ion_chamber = IonChamberWindow::default();
@@ -505,6 +508,7 @@ impl XafsViewApp {
             difference,
             selfabs,
             rebin,
+            peak_fit,
             data_type: DataTypeWindow::default(),
             periodic,
             ion_chamber,
@@ -917,6 +921,9 @@ impl XafsViewApp {
                 let r = self.rebin.apply_mcp(&self.session.groups, &fallback, &args);
                 let _ = reply.send(self.apply_group_tool(r));
             }
+            mcp::McpRequest::PeakFit { args, reply } => {
+                let _ = reply.send(self.peak_fit.apply_mcp(&self.session.groups, &args));
+            }
             mcp::McpRequest::DataType { args, reply } => {
                 let fallback = self.reduction.reduce_params();
                 let checked = self.session.checked();
@@ -1148,6 +1155,7 @@ impl XafsViewApp {
             "difference" => (&mut self.difference.open, "difference"),
             "self_absorption" => (&mut self.selfabs.open, "selfabs"),
             "rebin" => (&mut self.rebin.open, "rebin"),
+            "peak_fit" => (&mut self.peak_fit.open, "peak_fit"),
             "data_type" => (&mut self.data_type.open, "data_type"),
             "time_resolved" => (&mut self.time_resolved.open, "time_resolved"),
             "insitu_map" => (&mut self.insitu.open, "insitu"),
@@ -1334,10 +1342,11 @@ impl XafsViewApp {
             "difference" => self.difference.plot_mut(),
             "self_absorption" => self.selfabs.plot_mut(),
             "rebin" => self.rebin.plot_mut(),
+            "peak_fit" => self.peak_fit.plot_mut(),
             "insitu_map" => self.insitu.plot_mut(),
             other => {
                 return Err(format!(
-                    "no 1-D graph in window {other:?}; graphs: main, plot_data, xanes, mback, lcf, pca, merge, align, difference, self_absorption, rebin, insitu_map (wavelet shows an image, plot_sites a 3-D scene; edit_mu, time_resolved and the calculators are forms)"
+                    "no 1-D graph in window {other:?}; graphs: main, plot_data, xanes, mback, lcf, pca, merge, align, difference, self_absorption, rebin, peak_fit, insitu_map (wavelet shows an image, plot_sites a 3-D scene; edit_mu, time_resolved and the calculators are forms)"
                 ));
             }
         };
@@ -3367,6 +3376,7 @@ impl XafsViewApp {
         self.difference.remap_groups(remap);
         self.selfabs.remap_groups(remap);
         self.rebin.remap_groups(remap);
+        self.peak_fit.remap_groups(remap);
         self.clean_undo.remap_groups(remap);
         self.reduction.remap_groups(remap);
         if self.feffit_tab_run.remap(remap) {
@@ -5636,6 +5646,10 @@ impl XafsViewApp {
                     self.data_type.open = true;
                     ui.close();
                 }
+                if ui.button("Peak fit…").clicked() {
+                    self.peak_fit.open = true;
+                    ui.close();
+                }
                 ui.separator();
                 // EXAFS (k / R-domain) analysis.
                 if ui.button("Wavelet transform |W(k,R)|…").clicked() {
@@ -6141,6 +6155,7 @@ impl eframe::App for XafsViewApp {
             &checked,
             &fallback,
         ));
+        self.peak_fit.show(ui.ctx(), &self.session.groups, &checked);
         self.apply_group_changes(changes);
 
         // The Phase-8 atomic-data calculators are self-contained (no session,

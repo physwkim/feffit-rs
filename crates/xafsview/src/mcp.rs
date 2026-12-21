@@ -146,6 +146,10 @@ pub enum McpRequest {
         args: Box<RebinArgs>,
         reply: TextReply,
     },
+    PeakFit {
+        args: Box<PeakFitArgs>,
+        reply: TextReply,
+    },
     DataType {
         args: DataTypeArgs,
         reply: TextReply,
@@ -248,7 +252,7 @@ pub enum McpRequest {
 
 /// The pop-up windows `open_window` / `close_window` address, by name — the
 /// same windows the Tools menu, the top bar and the Log / Data buttons open.
-pub const WINDOW_NAMES: [&str; 25] = [
+pub const WINDOW_NAMES: [&str; 26] = [
     "open_data",
     "data",
     "log",
@@ -269,6 +273,7 @@ pub const WINDOW_NAMES: [&str; 25] = [
     "self_absorption",
     "rebin",
     "data_type",
+    "peak_fit",
     "time_resolved",
     "insitu_map",
     "plot_sites",
@@ -366,7 +371,8 @@ pub struct SetZoomArgs {
 pub struct ScreenshotArgs {
     /// Which window: "main" (default), or an open pop-up by its `open_window`
     /// name (plot_data, xanes, mback, lcf, pca, merge, align, difference,
-    /// self_absorption, rebin, insitu_map, wavelet, edit_mu, data, log, …).
+    /// self_absorption, rebin, peak_fit, insitu_map, wavelet, edit_mu, data,
+    /// log, …).
     pub window: Option<String>,
 }
 
@@ -374,8 +380,8 @@ pub struct ScreenshotArgs {
 pub struct GraphArgs {
     /// Which window's graph: "main" (default — the shared Autobk / Feffit
     /// plot), "plot_data", "xanes", "mback", "lcf", "pca", "merge", "align",
-    /// "difference", "self_absorption", "rebin" or "insitu_map" (the profile plot
-    /// under the map).
+    /// "difference", "self_absorption", "rebin", "peak_fit" or "insitu_map"
+    /// (the profile plot under the map).
     pub window: Option<String>,
     /// The gesture: "view" (report only); "zoom_in" / "zoom_out" (the toolbar
     /// buttons, about the view centre); "zoom_box" (a Zoom-mode drag from
@@ -564,8 +570,8 @@ pub struct WindowArgs {
     /// "plot_data", "edit_mu", "periodic_table", "ion_chamber", "powder",
     /// "xanes", "mback", "wavelet", "ke_convert", "lcf", "pca", "merge",
     /// "align", "difference", "self_absorption", "rebin", "data_type",
-    /// "time_resolved",
-    /// "insitu_map", "plot_sites", "feffit_batch", "about".
+    /// "peak_fit", "time_resolved", "insitu_map", "plot_sites", "feffit_batch",
+    /// "about".
     pub name: String,
 }
 
@@ -755,6 +761,52 @@ pub struct RebinArgs {
     pub exafs: Option<f64>,
     /// Add the rebinned groups, computed with each source's settings.
     pub make_group: Option<bool>,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub struct PeakFitArgs {
+    /// The group, by label (default the window's pick, else the first
+    /// normalized group).
+    pub group: Option<String>,
+    /// Several groups, by label, fitted in turn, each starting from the last
+    /// fit (Athena's "Fit marked").
+    pub groups: Option<Vec<String>>,
+    /// "flat" (flattened normalized μ(E), Athena's, the default) or "norm".
+    pub space: Option<String>,
+    /// Start of the fit range, eV from E0 (Athena's −15).
+    pub emin: Option<f64>,
+    /// End of the fit range, eV from E0 (Athena's 15).
+    pub emax: Option<f64>,
+    /// The lineshapes, in place of the window's; else the window's.
+    pub lineshapes: Option<Vec<LineshapeArg>>,
+    /// false: only sum the lineshapes as they are (Athena's "Plot sum").
+    pub fit: Option<bool>,
+    /// Write the fit to this file: the report as comments, then energy, data,
+    /// fit, residual and each lineshape.
+    pub save: Option<String>,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub struct LineshapeArg {
+    /// atan, erf, logistic (steps); gaussian, lorentzian, voigt, pvoigt,
+    /// pearson7, students_t (peaks).
+    pub shape: String,
+    pub name: Option<String>,
+    /// Default 1.
+    pub height: Option<f64>,
+    /// Absolute energy, eV (default E0).
+    pub center: Option<f64>,
+    /// eV (default: a step the core-hole width, a peak 1). Student's t takes
+    /// it as its degrees of freedom, as lmfit does.
+    pub width: Option<f64>,
+    /// The 4th parameter: Voigt's gamma, pseudo-Voigt's fraction, Pearson7's
+    /// exponent (default 0.5; Pearson7 1.5).
+    pub extra: Option<f64>,
+    /// The parameters held fixed, of "height", "center", "width", "extra"
+    /// (default: center alone, as Athena adds a lineshape).
+    pub fix: Option<Vec<String>>,
+    /// Leave it out of the fit.
+    pub exclude: Option<bool>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -1554,6 +1606,20 @@ impl XafsMcp {
         Parameters(a): Parameters<RebinArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         self.roundtrip(|reply| McpRequest::Rebin {
+            args: Box::new(a),
+            reply,
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Drive the Peak fit window (opens it): fit a normalized group's flattened (or normalized) μ(E) over E0 + emin … E0 + emax with a sum of steps and peaks, each height · shape(E; center, width[, extra]), as Athena does with larch (lmfit's lineshapes, weighted by the group's stddev when it has one). Returns the report: R-factor, chi-square, reduced chi-square, and each lineshape's values with their errors (\"fixed\" where held); a peak's area is its height. groups fits each in turn from the last fit and returns a table; fit false only sums; save writes the fit to a file."
+    )]
+    async fn peak_fit(
+        &self,
+        Parameters(a): Parameters<PeakFitArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.roundtrip(|reply| McpRequest::PeakFit {
             args: Box::new(a),
             reply,
         })

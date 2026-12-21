@@ -1,6 +1,5 @@
-//! What the Athena tool windows (merge, align / calibrate, difference /
-//! log-ratio, self-absorption) share: the group changes they hand back to the
-//! app, which alone writes the session, and their group pickers.
+//! What the Athena tool windows share: the group changes they hand back to
+//! the app, which alone writes the session, and their group pickers.
 
 use eframe::egui;
 use feffit::xasdata::XasGroup;

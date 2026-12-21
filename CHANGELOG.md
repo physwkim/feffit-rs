@@ -62,6 +62,13 @@ versioned independently.
     μ(E) is its normalization, edge step 1), and computed again as it; saved
     in Athena projects as `is_xanes` / `is_nor` and read back. Autobk
     normalizes a XANES group only and writes no χ for it.
+  - **Peak fit** (MCP `peak_fit`) of flattened or normalized XANES with a
+    sum of steps (arctan, error function, logistic) and peaks (Gaussian,
+    Lorentzian, Voigt, pseudo-Voigt, Pearson7, Student's t), each value free
+    or fixed, weighted by the group's stddev, as Demeter fits it with larch;
+    the checked groups fit in turn, each from the last, into a table. The
+    peaks are lmfit's, called by name: Demeter's template passes them in
+    larch 0.9's order, and larch now takes the amplitude first.
   A group a tool makes or shifts is computed with the settings of the group
   it came from, and a merge or a correction is of its source's data type.
 - Autobk's fixed edge step (step: auto or a value) and clamp count

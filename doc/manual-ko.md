@@ -312,6 +312,7 @@ FWHM 공유, 최대 개수는 peaks max). 피크 위치·FWHM·면적과 오차�
 | Self-absorption | 형광 데이터의 자기흡수 보정 |
 | Rebin | 촘촘한 quick/fly 스캔을 Athena의 세 구간 격자로 다시 나누기 |
 | Data type | 그룹의 데이터 종류(μ(E), XANES, norm(E)) 바꾸기 |
+| Peak fit | 정규화된 XANES를 계단과 피크의 합으로 맞추기 |
 | Wavelet transform | χ(k)의 \|W(k,R)\| 웨이블릿 맵 (2D 또는 3D) |
 | k ↔ E conversion | k와 에너지 환산 |
 | LCF | 표준 스펙트럼의 선형 결합 피팅 |
@@ -329,7 +330,7 @@ FWHM 공유, 최대 개수는 peaks max). 피크 위치·FWHM·면적과 오차�
 
 ### Athena의 그룹 도구
 
-아래 여섯 창은 Athena(Demeter)가 하는 계산을 그대로 따릅니다. 새로 만든 그룹은
+아래 일곱 창은 Athena(Demeter)가 하는 계산을 그대로 따릅니다. 새로 만든 그룹은
 그룹 목록 끝에 붙고 현재 그룹이 됩니다. 새 그룹은 원래 그룹(병합에서는 표준)의
 설정으로 계산되고, 그런 설정이 없으면 Autobk 탭의 값을 씁니다.
 
@@ -422,6 +423,35 @@ E₀ + Edge region from ~ to(기본 −30 ~ 50 eV, 빨간 선)는 XANES grid(0.5
 병합과 자기흡수 보정으로 만든 그룹은 원래 그룹(병합에서는 표준)의 종류를 따릅니다.
 
 ![Data type 창](images/xv-data-type.png)
+
+**Peak fit**은 Athena처럼 정규화된 XANES를 계단과 피크의 합으로 맞춥니다. 맞출
+데이터는 flattened(기본) 또는 normalized μ(E)이고, 범위는 E₀ 기준 Fit range
+from ~ to(기본 −15 ~ 15 eV, 빨간 선)입니다. **Add step**은 Arctan, Error
+function, Logistic 계단을, **Add peak**는 Gaussian, Lorentzian, Voigt,
+Pseudo-Voigt, Pearson7, Student's t 피크를 더합니다. 모양마다 height, 중심(center
+또는 e0), 폭(width 또는 sigma)이 있고, Voigt는 gamma, Pseudo-Voigt는 fraction,
+Pearson7은 exponent를 하나 더 가집니다. **fix**를 켠 값은 고정되고, **exclude**를
+켠 모양은 맞춤에서 빠집니다. 새 모양은 Athena처럼 높이 1에 중심을 고정한 채
+시작하며, 중심은 E₀, 계단의 폭은 흡수단의 코어홀 폭, 피크의 폭은 1 eV입니다.
+코어홀 폭은 xraydb의 표를 씁니다(Athena는 자체 표를 씁니다).
+
+**Fit**은 그룹에 표준편차가 있으면 그것으로 가중한 최소제곱으로 맞추고, 맞춘 값을
+각 칸에 다시 써 넣습니다. **Plot sum**은 맞추지 않고 지금 값의 합만 그립니다.
+아래에 R-factor, χ², 줄인 χ²와 각 값의 오차가 나오고, 피크의 넓이는 height와
+같습니다. **Plot components**와 **Plot residual**은 각 모양과 잔차를 함께
+그립니다. **Reset**은 Athena처럼 높이를 각 중심에서의 데이터 값으로, 피크의 폭을
+0.5 eV로 되돌리고 중심만 고정합니다. **Fit N checked group(s)**는 체크한 그룹을
+차례로 맞추되 앞 그룹의 결과에서 다음 그룹을 시작하고, 그룹마다 R-factor와 맞춘
+값을 표로 보여 줍니다. 중심이 E₀보다 30 eV 넘게 아래이거나 200 eV 넘게 위인 경우,
+폭이 음수인 경우 등 Athena가 묻는 경고는 결과 아래에 나옵니다. **Save fit…**은
+보고서를 주석으로 단 뒤 에너지, 데이터, 맞춤, 잔차, 모양별 열을 씁니다.
+
+피크 모양은 lmfit의 정의를 따라 넓이가 height인 모양입니다. Demeter의 larch
+템플릿은 이 함수들을 예전 larch의 인자 순서로 부르는데, 지금 larch에서는 첫
+인자가 넓이라서 이름을 붙여 부르는 쪽을 따랐습니다. Pearson7은 exponent가
+0.5이면 모양이 0이 되므로 lmfit처럼 1.5에서 시작합니다.
+
+![Peak fit 창](images/xv-peak-fit.png)
 
 ## 12. 설정
 
