@@ -110,6 +110,11 @@ impl AthenaRecord {
         self.arg_f64(key).is_some_and(|v| v != 0.0)
     }
 
+    /// The record's E0 setting, its `bkg_e0`.
+    pub(crate) fn e0(&self) -> Option<f64> {
+        e0_setting(&self.args)
+    }
+
     /// Set `key`, in place when present, else at the end.
     pub fn set_arg(&mut self, key: &str, value: impl Into<PerlValue>) {
         set_arg(&mut self.args, key, value.into());
@@ -123,11 +128,17 @@ fn set_arg(args: &mut Vec<(String, PerlValue)>, key: &str, value: PerlValue) {
     }
 }
 
+/// The E0 `args` set, their `bkg_e0`; 0, Demeter's default, sets none, and
+/// Athena finds the edge (Data/Mu.pm `initialize_e0`).
+fn e0_setting(args: &[(String, PerlValue)]) -> Option<f64> {
+    let (_, v) = args.iter().find(|(k, _)| k == "bkg_e0")?;
+    v.as_f64().filter(|e| e.is_finite() && *e != 0.0)
+}
+
 impl AthenaArgs {
     /// The record's E0 setting, its `bkg_e0`.
     pub(crate) fn e0(&self) -> Option<f64> {
-        let (_, v) = self.args.iter().find(|(k, _)| k == "bkg_e0")?;
-        v.as_f64().filter(|e| e.is_finite())
+        e0_setting(&self.args)
     }
 
     /// Hold `e0` as the record's E0 setting, as Athena sets its `bkg_e0`; one
@@ -1179,6 +1190,38 @@ $xdi = bless( {'comments' => 'a;b', 'npts' => 0}, 'Xray::XDI' );
             .collect();
         use crate::xasdata::DataType::{Mu, Xanes};
         assert_eq!(read, [(Xanes, false), (Mu, true), (Mu, false)]);
+    }
+
+    /// A record's E0 of 0, Demeter's default, sets none: its edge is found,
+    /// for the data and its foil alike.
+    #[test]
+    fn an_e0_of_0_has_the_edge_found() {
+        let record = |key: &str, label: &str, tied: &str| AthenaRecord {
+            key: key.to_owned(),
+            args: vec![
+                ("label".to_owned(), label.into()),
+                ("is_xmu".to_owned(), "1".into()),
+                ("reference".to_owned(), tied.into()),
+                ("bkg_e0".to_owned(), "0".into()),
+            ],
+            x: (0..5).map(|i| 100.0 + f64::from(i)).collect(),
+            y: (0..5).map(f64::from).collect(),
+            ..Default::default()
+        };
+        let project = AthenaProject {
+            records: vec![
+                record("aaaaa", "Y", "bbbbb"),
+                record("bbbbb", "  Ref Y", "aaaaa"),
+            ],
+            ..Default::default()
+        };
+        let imported = project.to_groups(&base());
+        let [read] = &imported.groups[..] else {
+            panic!("{:?}", imported.notes)
+        };
+        assert_eq!(read.params.pre.e0, None);
+        assert_eq!(read.group.e0_or_setting(), None);
+        assert_eq!(read.group.reference.as_ref().unwrap().e0, None);
     }
 
     /// Two readings of one project share its keys: each group saved stays

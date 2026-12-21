@@ -293,7 +293,7 @@ fn fold_references(read: &mut Vec<(&AthenaRecord, ImportedGroup)>, notes: &mut V
                     dropped.join(", ")
                 ));
             }
-            let e0 = read[f].0.arg_f64("bkg_e0").filter(|e| e.is_finite());
+            let e0 = read[f].0.e0();
             let athena = foil.athena.clone();
             (d, Reference { mu, e0, athena })
         })
@@ -600,7 +600,7 @@ fn record_params(
     let base = &for_any_group(base);
 
     let mut pre = base.pre.clone();
-    pre.e0 = f("bkg_e0").or(pre.e0);
+    pre.e0 = record.e0().or(pre.e0);
     pre.pre1 = f("bkg_pre1").or(pre.pre1);
     pre.pre2 = f("bkg_pre2").or(pre.pre2);
     pre.norm1 = f("bkg_nor1").or(pre.norm1);
