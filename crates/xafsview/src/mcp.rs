@@ -741,13 +741,13 @@ pub struct AlignArgs {
     /// "smoothed deriv(E)").
     pub smooth: Option<bool>,
     /// calibrate: the group, by label. Picking one, the one picked too, sets
-    /// `from` to the edge of what `compare` names (the group's E0, or its
-    /// foil's edge) and `to` to the tabulated edge nearest it.
+    /// `from` to the E0 of what `compare` names (the group's, or its foil's)
+    /// and `to` to the tabulated edge nearest it.
     pub group: Option<String>,
     /// calibrate: the energy (eV) on that edge that moves.
     pub from: Option<f64>,
-    /// calibrate: where it goes (eV). Calibrated on μ(E) it becomes the
-    /// group's E0; on the foil the group moves with it and keeps its E0
+    /// calibrate: where it goes (eV); it becomes the E0 of what is
+    /// calibrated. On the foil, the group moves with it and keeps its own E0
     /// setting.
     pub to: Option<f64>,
 }
@@ -1655,7 +1655,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Drive the Align / Calibrate window (opens it). mode \"align\": fit each data group's shift onto the standard by the derivatives of their μ(E) or of their reference foils (compare \"reference\"), as Athena does, and shift the groups (apply = false only reports). mode \"calibrate\": move the energy `from` on a group's edge, or on its foil's (compare \"reference\"), to `to` (picking the group sets them to that edge and the tabulated edge nearest it); on μ(E) `to` becomes the group's E0, by the foil the group keeps its E0 setting."
+        description = "Drive the Align / Calibrate window (opens it). mode \"align\": fit each data group's shift onto the standard by the derivatives of their μ(E) or of their reference foils (compare \"reference\"), as Athena does, and shift the groups (apply = false only reports). mode \"calibrate\": move the energy `from` on a group's edge, or on its foil's (compare \"reference\"), to `to` (picking the group sets them to that edge and the tabulated edge nearest it); `to` becomes the E0 of what is calibrated, and by the foil the group keeps its own."
     )]
     async fn align(
         &self,

@@ -262,7 +262,8 @@ impl AlignWindow {
                     }
                     AlignWith::Reference => {
                         "Move a point on the foil's edge to the foil's tabulated edge energy; \
-                         the group moves with it and keeps its E₀ setting."
+                         it becomes the foil's E₀, and the group moves with it and keeps its \
+                         E₀ setting."
                     }
                 });
                 if group_combo(ui, "Group", groups, &mut self.target, &usable) {
