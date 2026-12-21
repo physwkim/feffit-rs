@@ -8,7 +8,7 @@ use eframe::egui_wgpu::RenderState;
 use feffit::xasdata::XasGroup;
 use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::align::{
-    AlignFit, AlignWith, Alignment, align_groups, calibrate_group, shift_group,
+    AlignFit, AlignWith, Alignment, align_groups, apply_alignment, calibrate_group,
 };
 use feffit::xasproc::mathutils::dmude;
 use rsplot::YAxis;
@@ -383,12 +383,12 @@ impl AlignWindow {
                 continue;
             };
             let mut g = g.clone();
-            match shift_group(&mut g, r.shift, None, fallback) {
+            let error = r
+                .fit
+                .filter(|f| f.shift == r.shift)
+                .and_then(|f| f.delta_shift);
+            match apply_alignment(&mut g, r.shift, error, fallback) {
                 Ok(()) => {
-                    g.energy_shift_error = r
-                        .fit
-                        .filter(|f| f.shift == r.shift)
-                        .and_then(|f| f.delta_shift);
                     done.push(format!("{} {:+.3} eV", g.label, r.shift));
                     out.push(GroupChange::Replace(r.group, g));
                 }

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 use eframe::egui;
 use feffit::xasdata::XasGroup;
 use feffit::xasdata::batch::ReduceParams;
-use feffit::xasdata::process::align::{AlignFit, AlignWith, align_groups, shift_group};
+use feffit::xasdata::process::align::{AlignFit, AlignWith, align_groups, apply_alignment};
 
 use crate::group_remap::GroupRemap;
 use crate::group_tools::{GroupChange, group_combo, has_mu, pick};
@@ -423,13 +423,12 @@ impl WatcherWindow {
             let aligned = align_groups(s, &g, with, &self.fit)
                 .map_err(|e| e.to_string())
                 .and_then(|fit| {
-                    shift_group(&mut g, fit.shift, None, fallback)
+                    apply_alignment(&mut g, fit.shift, fit.delta_shift, fallback)
                         .map(|()| fit)
                         .map_err(|e| e.to_string())
                 });
             match aligned {
                 Ok(fit) => {
-                    g.energy_shift_error = fit.delta_shift;
                     let shift = fit.shift;
                     let by = match with {
                         AlignWith::Mu => "μ(E)",

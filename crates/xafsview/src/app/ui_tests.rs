@@ -1507,6 +1507,52 @@ fn xanes_cursors_go_with_a_change_of_their_group() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A shift the Align window applies is kept to 0.001 eV, with its
+/// uncertainty, as Athena writes them.
+#[test]
+fn an_applied_shift_is_kept_as_athena_writes_it() {
+    use crate::mcp::AlignArgs;
+    let dir = folder(
+        "align3",
+        &[("cu.dat", CU_XMU), ("low.dat", &shifted(-1.2345))],
+    );
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("low.dat")]);
+    let fallback = h.state().reduction.reduce_params();
+    let app = h.state_mut();
+    let r = app.align.apply_mcp(
+        &app.session.groups,
+        &fallback,
+        &AlignArgs {
+            mode: None,
+            compare: None,
+            standard: Some("cu".into()),
+            data: Some(vec!["low".into()]),
+            apply: Some(true),
+            emin: None,
+            emax: None,
+            smooth: None,
+            group: None,
+            from: None,
+            to: None,
+        },
+    );
+    app.apply_group_tool(r).unwrap();
+    let low = &app.session.groups[1];
+    let athena = |v: f64| format!("{v:.3}").parse::<f64>().unwrap();
+    assert_eq!(athena(low.energy_shift), low.energy_shift);
+    assert!(
+        (low.energy_shift - 1.2345).abs() < 0.05,
+        "{}",
+        low.energy_shift
+    );
+    let error = low
+        .energy_shift_error
+        .expect("a fitted shift's uncertainty");
+    assert_eq!(athena(error), error);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A merge that fails shows its error, not the report of the merge before.
 #[test]
 fn a_failed_merge_leaves_no_old_report() {
