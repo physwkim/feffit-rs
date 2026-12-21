@@ -751,7 +751,7 @@ impl InsituWindow {
             });
             ui.horizontal(|ui| {
                 let name = ui.label("Steps");
-                ui.add(egui::DragValue::new(&mut self.e_steps).range(2..=20000))
+                ui.add(crate::widgets::bounded(&mut self.e_steps, 2..=20000))
                     .labelled_by(name.id);
                 if ui
                     .button("From data")
@@ -904,7 +904,7 @@ impl InsituWindow {
             {
                 self.fit_profile();
             }
-            let field = ui.add(egui::DragValue::new(&mut self.fit_max_peaks).range(1..=10));
+            let field = ui.add(crate::widgets::bounded(&mut self.fit_max_peaks, 1..=10));
             let name = ui.label("peaks max");
             field.labelled_by(name.id);
         });

@@ -176,9 +176,8 @@ impl EditXmuState {
                 ui.horizontal(|ui| {
                     ui.label("auto");
                     ui.add(
-                        egui::DragValue::new(&mut self.auto_nsig)
+                        crate::widgets::bounded(&mut self.auto_nsig, 2.0..=100.0)
                             .speed(0.5)
-                            .range(2.0..=100.0)
                             .suffix(" σ"),
                     )
                     .on_hover_text(

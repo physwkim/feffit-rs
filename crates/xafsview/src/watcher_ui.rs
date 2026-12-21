@@ -447,20 +447,12 @@ impl WatcherWindow {
             });
             ui.horizontal(|ui| {
                 let l = ui.label("Interval");
-                ui.add(
-                    egui::DragValue::new(&mut self.interval)
-                        .range(1..=3600)
-                        .suffix(" s"),
-                )
-                .labelled_by(l.id);
+                ui.add(crate::widgets::bounded(&mut self.interval, 1..=3600).suffix(" s"))
+                    .labelled_by(l.id);
                 let l = ui.label("Stop after");
-                ui.add(
-                    egui::DragValue::new(&mut self.stop_after)
-                        .range(0..=100_000)
-                        .suffix(" scans"),
-                )
-                .labelled_by(l.id)
-                .on_hover_text("0: keep watching");
+                ui.add(crate::widgets::bounded(&mut self.stop_after, 0..=100_000).suffix(" scans"))
+                    .labelled_by(l.id)
+                    .on_hover_text("0: keep watching");
             });
             ui.checkbox(&mut self.align, "Align each group");
             if self.align {

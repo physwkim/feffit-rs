@@ -264,16 +264,14 @@ impl SelfAbsWindow {
         ui.horizontal(|ui| {
             changed |= ui
                 .add(
-                    egui::DragValue::new(&mut self.angle_in)
-                        .range(1.0..=90.0)
+                    crate::widgets::bounded(&mut self.angle_in, 1.0..=90.0)
                         .prefix("in ")
                         .suffix("°"),
                 )
                 .changed();
             changed |= ui
                 .add(
-                    egui::DragValue::new(&mut self.angle_out)
-                        .range(1.0..=90.0)
+                    crate::widgets::bounded(&mut self.angle_out, 1.0..=90.0)
                         .prefix("out ")
                         .suffix("°"),
                 )
@@ -283,22 +281,14 @@ impl SelfAbsWindow {
             ui.horizontal(|ui| {
                 let l = ui.label("density (g/cm³)");
                 changed |= ui
-                    .add(
-                        egui::DragValue::new(&mut self.density)
-                            .range(0.001..=30.0)
-                            .speed(0.01),
-                    )
+                    .add(crate::widgets::bounded(&mut self.density, 0.001..=30.0).speed(0.01))
                     .labelled_by(l.id)
                     .changed();
             });
             ui.horizontal(|ui| {
                 let l = ui.label("thickness (µm)");
                 changed |= ui
-                    .add(
-                        egui::DragValue::new(&mut self.thickness)
-                            .range(0.01..=1e6)
-                            .speed(1.0),
-                    )
+                    .add(crate::widgets::bounded(&mut self.thickness, 0.01..=1e6).speed(1.0))
                     .labelled_by(l.id)
                     .changed();
             });

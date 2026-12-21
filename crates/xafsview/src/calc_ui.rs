@@ -373,9 +373,7 @@ impl IonChamberWindow {
                 ui.checkbox(&mut g.on, g.name);
                 ui.add_enabled(
                     g.on,
-                    egui::DragValue::new(&mut g.frac)
-                        .speed(0.05)
-                        .range(0.0..=1.0),
+                    crate::widgets::bounded(&mut g.frac, 0.0..=1.0).speed(0.05),
                 )
                 .on_hover_text(format!("{} fraction", g.name));
                 ui.end_row();
@@ -386,20 +384,12 @@ impl IonChamberWindow {
         egui::Grid::new("ic_params").num_columns(2).show(ui, |ui| {
             crate::widgets::uniform_num_fields(ui);
             let name = ui.label("energy (eV)");
-            ui.add(
-                egui::DragValue::new(&mut self.energy)
-                    .speed(10.0)
-                    .range(100.0..=800_000.0),
-            )
-            .labelled_by(name.id);
+            ui.add(crate::widgets::bounded(&mut self.energy, 100.0..=800_000.0).speed(10.0))
+                .labelled_by(name.id);
             ui.end_row();
             let name = ui.label("length (cm)");
-            ui.add(
-                egui::DragValue::new(&mut self.length_cm)
-                    .speed(0.5)
-                    .range(0.01..=200.0),
-            )
-            .labelled_by(name.id);
+            ui.add(crate::widgets::bounded(&mut self.length_cm, 0.01..=200.0).speed(0.5))
+                .labelled_by(name.id);
             ui.end_row();
             let name = ui.label("voltage (V)");
             ui.add(egui::DragValue::new(&mut self.volts).speed(0.05))
@@ -407,9 +397,8 @@ impl IonChamberWindow {
             ui.end_row();
             let name = ui.label("sensitivity (A/V)");
             ui.add(
-                egui::DragValue::new(&mut self.sensitivity)
+                crate::widgets::bounded(&mut self.sensitivity, 1e-12..=1.0)
                     .speed(1e-8)
-                    .range(1e-12..=1.0)
                     .custom_formatter(|n, _| format!("{n:.2e}")),
             )
             .labelled_by(name.id);
@@ -614,28 +603,16 @@ impl PowderWindow {
                 .labelled_by(name.id);
             ui.end_row();
             let name = ui.label("energy (eV)");
-            ui.add(
-                egui::DragValue::new(&mut self.energy)
-                    .speed(10.0)
-                    .range(100.0..=800_000.0),
-            )
-            .labelled_by(name.id);
+            ui.add(crate::widgets::bounded(&mut self.energy, 100.0..=800_000.0).speed(10.0))
+                .labelled_by(name.id);
             ui.end_row();
             let name = ui.label("area (cm²)");
-            ui.add(
-                egui::DragValue::new(&mut self.area_cm2)
-                    .speed(0.05)
-                    .range(0.001..=100.0),
-            )
-            .labelled_by(name.id);
+            ui.add(crate::widgets::bounded(&mut self.area_cm2, 0.001..=100.0).speed(0.05))
+                .labelled_by(name.id);
             ui.end_row();
             let name = ui.label("target μx (absorbance)");
-            ui.add(
-                egui::DragValue::new(&mut self.absorbance)
-                    .speed(0.05)
-                    .range(0.01..=20.0),
-            )
-            .labelled_by(name.id);
+            ui.add(crate::widgets::bounded(&mut self.absorbance, 0.01..=20.0).speed(0.05))
+                .labelled_by(name.id);
             ui.end_row();
         });
         ui.weak("μx is the total absorbance (≈2.5 for transmission samples).");
@@ -815,9 +792,8 @@ impl KeConvertWindow {
                 ui.horizontal(|ui| {
                     let name = ui.label("k");
                     ui.add(
-                        egui::DragValue::new(&mut self.k)
+                        crate::widgets::bounded(&mut self.k, 0.0..=1000.0)
                             .speed(0.05)
-                            .range(0.0..=1000.0)
                             .suffix(" Å⁻¹"),
                     )
                     .labelled_by(name.id);

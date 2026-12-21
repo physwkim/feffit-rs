@@ -169,3 +169,20 @@ pub fn delete_box(ui: &mut egui::Ui) -> Response {
     }
     resp
 }
+
+#[cfg(test)]
+mod tests {
+    /// Drawing a field leaves a value set outside its drag range as set.
+    #[test]
+    fn a_bounded_field_keeps_a_value_outside_its_range() {
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, v: &mut f64| {
+                let name = ui.label("thickness");
+                ui.add(super::bounded(v, 0.01..=1e6)).labelled_by(name.id);
+            },
+            0.005,
+        );
+        h.run();
+        assert_eq!(*h.state(), 0.005);
+    }
+}

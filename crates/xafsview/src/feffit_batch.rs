@@ -254,10 +254,10 @@ impl FeffitBatch {
                     });
                 ui.horizontal(|ui| {
                     let name = ui.label("path index from");
-                    ui.add(egui::DragValue::new(&mut self.save_from).range(1..=99))
+                    ui.add(crate::widgets::bounded(&mut self.save_from, 1..=99))
                         .labelled_by(name.id);
                     let name = ui.label("to");
-                    ui.add(egui::DragValue::new(&mut self.save_to).range(1..=99))
+                    ui.add(crate::widgets::bounded(&mut self.save_to, 1..=99))
                         .labelled_by(name.id);
                 });
                 let any_item = self.save_sel.iter().any(|s| *s);

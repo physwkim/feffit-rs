@@ -229,11 +229,7 @@ impl XanesWindow {
                 ui.end_row();
                 let name = ui.label("sigma (eV)");
                 ch |= ui
-                    .add(
-                        egui::DragValue::new(&mut self.sigma)
-                            .speed(0.1)
-                            .range(0.05..=500.0),
-                    )
+                    .add(crate::widgets::bounded(&mut self.sigma, 0.05..=500.0).speed(0.1))
                     .labelled_by(name.id)
                     .changed();
                 ui.end_row();

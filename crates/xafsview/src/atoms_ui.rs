@@ -154,48 +154,24 @@ impl AtomsTab {
             .show(ui, |ui| {
                 crate::widgets::uniform_num_fields(ui);
                 let name = ui.label("a");
-                ui.add(
-                    egui::DragValue::new(&mut self.a)
-                        .speed(0.01)
-                        .range(0.1..=100.0),
-                )
-                .labelled_by(name.id);
+                ui.add(crate::widgets::bounded(&mut self.a, 0.1..=100.0).speed(0.01))
+                    .labelled_by(name.id);
                 let name = ui.label("b");
-                ui.add(
-                    egui::DragValue::new(&mut self.b)
-                        .speed(0.01)
-                        .range(0.1..=100.0),
-                )
-                .labelled_by(name.id);
+                ui.add(crate::widgets::bounded(&mut self.b, 0.1..=100.0).speed(0.01))
+                    .labelled_by(name.id);
                 let name = ui.label("c");
-                ui.add(
-                    egui::DragValue::new(&mut self.c)
-                        .speed(0.01)
-                        .range(0.1..=100.0),
-                )
-                .labelled_by(name.id);
+                ui.add(crate::widgets::bounded(&mut self.c, 0.1..=100.0).speed(0.01))
+                    .labelled_by(name.id);
                 ui.end_row();
                 let name = ui.label("α");
-                ui.add(
-                    egui::DragValue::new(&mut self.alpha)
-                        .speed(0.1)
-                        .range(1.0..=179.0),
-                )
-                .labelled_by(name.id);
+                ui.add(crate::widgets::bounded(&mut self.alpha, 1.0..=179.0).speed(0.1))
+                    .labelled_by(name.id);
                 let name = ui.label("β");
-                ui.add(
-                    egui::DragValue::new(&mut self.beta)
-                        .speed(0.1)
-                        .range(1.0..=179.0),
-                )
-                .labelled_by(name.id);
+                ui.add(crate::widgets::bounded(&mut self.beta, 1.0..=179.0).speed(0.1))
+                    .labelled_by(name.id);
                 let name = ui.label("γ");
-                ui.add(
-                    egui::DragValue::new(&mut self.gamma)
-                        .speed(0.1)
-                        .range(1.0..=179.0),
-                )
-                .labelled_by(name.id);
+                ui.add(crate::widgets::bounded(&mut self.gamma, 1.0..=179.0).speed(0.1))
+                    .labelled_by(name.id);
                 ui.end_row();
             });
 
@@ -214,24 +190,12 @@ impl AtomsTab {
                 ui.radio_value(&mut self.absorber, i, "").labelled_by(abs);
                 ui.add(egui::TextEdit::singleline(&mut row.element).desired_width(44.0))
                     .labelled_by(element);
-                ui.add(
-                    egui::DragValue::new(&mut row.x)
-                        .speed(0.001)
-                        .range(-1.0..=2.0),
-                )
-                .labelled_by(x);
-                ui.add(
-                    egui::DragValue::new(&mut row.y)
-                        .speed(0.001)
-                        .range(-1.0..=2.0),
-                )
-                .labelled_by(y);
-                ui.add(
-                    egui::DragValue::new(&mut row.z)
-                        .speed(0.001)
-                        .range(-1.0..=2.0),
-                )
-                .labelled_by(z);
+                ui.add(crate::widgets::bounded(&mut row.x, -1.0..=2.0).speed(0.001))
+                    .labelled_by(x);
+                ui.add(crate::widgets::bounded(&mut row.y, -1.0..=2.0).speed(0.001))
+                    .labelled_by(y);
+                ui.add(crate::widgets::bounded(&mut row.z, -1.0..=2.0).speed(0.001))
+                    .labelled_by(z);
                 if crate::widgets::delete_box(ui).clicked() {
                     remove = Some(i);
                 }
@@ -263,7 +227,7 @@ impl AtomsTab {
         let mut action = None;
         ui.horizontal(|ui| {
             let name = ui.label("Space group (No.)");
-            ui.add(egui::DragValue::new(&mut self.space_group).range(1..=230))
+            ui.add(crate::widgets::bounded(&mut self.space_group, 1..=230))
                 .labelled_by(name.id)
                 .on_hover_text("International number 1–230; 1 = P1 (no expansion)");
         });
@@ -274,12 +238,8 @@ impl AtomsTab {
             }
             ui.add_space(12.0);
             let name = ui.label("Cluster size (Å)");
-            ui.add(
-                egui::DragValue::new(&mut self.cluster_size)
-                    .speed(0.1)
-                    .range(1.0..=12.0),
-            )
-            .labelled_by(name.id);
+            ui.add(crate::widgets::bounded(&mut self.cluster_size, 1.0..=12.0).speed(0.1))
+                .labelled_by(name.id);
         });
 
         ui.add_space(8.0);
@@ -1157,11 +1117,7 @@ impl PlotSitesWindow {
         ui.horizontal(|ui| {
             let name = ui.label("Point size");
             if ui
-                .add(
-                    egui::DragValue::new(&mut self.point_size)
-                        .range(2.0..=30.0)
-                        .speed(0.2),
-                )
+                .add(crate::widgets::bounded(&mut self.point_size, 2.0..=30.0).speed(0.2))
                 .labelled_by(name.id)
                 .changed()
             {

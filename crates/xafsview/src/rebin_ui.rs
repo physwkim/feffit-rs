@@ -161,12 +161,7 @@ impl RebinWindow {
                                  speed: f64,
                                  unit: &str| {
                     let l = ui.label(name);
-                    let r = ui.add(
-                        egui::DragValue::new(v)
-                            .range(range)
-                            .speed(speed)
-                            .suffix(unit),
-                    );
+                    let r = ui.add(crate::widgets::bounded(v, range).speed(speed).suffix(unit));
                     changed |= r.labelled_by(l.id).changed();
                     ui.end_row();
                 };

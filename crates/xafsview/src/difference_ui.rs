@@ -257,7 +257,7 @@ impl DifferenceWindow {
                 ui.horizontal(|ui| {
                     let l = ui.label("2π jumps");
                     changed |= ui
-                        .add(egui::DragValue::new(&mut self.twopi).range(-10..=10))
+                        .add(crate::widgets::bounded(&mut self.twopi, -10..=10))
                         .labelled_by(l.id)
                         .changed();
                 });
