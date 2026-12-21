@@ -9,9 +9,10 @@
 use num_complex::Complex64;
 
 use crate::xafsft::{Window, xftf, xftr};
+use crate::xasproc::e0::resolve_e0;
 use crate::xasproc::mathutils::dmude;
 use crate::xasproc::{
-    AutobkParams, PreEdgeParams, ReduceError, autobk, autobk_delta_chi, find_e0, pre_edge,
+    AutobkParams, PreEdgeParams, ReduceError, autobk, autobk_delta_chi, pre_edge,
 };
 
 use crate::xasdata::group::XasGroup;
@@ -25,13 +26,10 @@ use crate::xasdata::group::XasGroup;
 ///
 /// A group [`normalized`](XasGroup::normalized) already is its own
 /// normalization, as Athena takes one: edge step 1, no pre-edge line, and an
-/// E0 set or found; no fitted ranges are recorded.
+/// E0 set within the data or else found; no fitted ranges are recorded.
 pub fn normalize(group: &mut XasGroup, params: &PreEdgeParams) -> Result<(), ReduceError> {
     if group.normalized {
-        let e0 = match params.e0 {
-            Some(e0) => e0,
-            None => find_e0(&group.energy, &group.mu)?,
-        };
+        let e0 = resolve_e0(&group.energy, &group.mu, params.e0)?;
         let n = group.energy.len();
         group.reduced_with = None;
         group.e0 = Some(e0);
@@ -268,6 +266,28 @@ pub fn xftr_group(group: &mut XasGroup, params: &XftrParams) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A set E0 outside a normalized group's energies is found again, as
+    /// for a group normalized here.
+    #[test]
+    fn a_normalized_groups_e0_outside_its_data_is_found() {
+        let energy: Vec<f64> = (0..400).map(|i| 8800.0 + 2.0 * f64::from(i)).collect();
+        let mu: Vec<f64> = energy
+            .iter()
+            .map(|&e| 0.5 + ((e - 8980.0) / 3.0).atan() / std::f64::consts::PI)
+            .collect();
+        let mut g = XasGroup::from_mu("nor", energy, mu);
+        g.normalized = true;
+        let found = crate::xasproc::find_e0(&g.energy, &g.mu).unwrap();
+        for (set, want) in [(Some(0.0), found), (Some(8990.0), 8990.0)] {
+            let p = PreEdgeParams {
+                e0: set,
+                ..PreEdgeParams::default()
+            };
+            normalize(&mut g, &p).unwrap();
+            assert_eq!(g.e0, Some(want));
+        }
+    }
 
     /// A reduce-pipeline round-trip: normalize → autobk → xftf → xftr fills the
     /// q-space fields, and a tight R-window around a single-frequency χ(k) returns
