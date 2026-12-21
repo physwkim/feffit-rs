@@ -470,6 +470,7 @@ impl PeakFitWindow {
         self.error = None;
         self.warnings.clear();
         self.sequence.clear();
+        self.shown = None;
         let (at, mut start) = self.included();
         let mut last = None;
         for &i in which {

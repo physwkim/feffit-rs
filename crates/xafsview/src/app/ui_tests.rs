@@ -1458,6 +1458,32 @@ fn peak_fit_fits_steps_and_peaks_as_athena_does() {
             .unwrap_err();
         assert!(e.starts_with(want), "{e}");
     }
+
+    // A sequence none of whose fits succeeds leaves no fit to save, not the
+    // one before it.
+    app.peak_fit
+        .apply_mcp(
+            &app.session.groups,
+            &PeakFitArgs {
+                group: Some("cu".into()),
+                emin: Some(-20.0),
+                emax: Some(20.0),
+                lineshapes: Some(vec![shape("erf")]),
+                ..args()
+            },
+        )
+        .unwrap();
+    let none = app.peak_fit.apply_mcp(
+        &app.session.groups,
+        &PeakFitArgs {
+            groups: Some(vec!["cu".into(), "low".into()]),
+            emin: Some(0.0),
+            emax: Some(0.0),
+            save: Some(dir.join("none.peak").display().to_string()),
+            ..args()
+        },
+    );
+    assert_eq!(none.unwrap_err(), "fit first");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
