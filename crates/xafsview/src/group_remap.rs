@@ -41,9 +41,45 @@ impl GroupRemap {
     }
 }
 
+/// The groups a result was computed from, by place, following the list's
+/// changes; a group removed drops out, as it can no longer change.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sources(Vec<usize>);
+
+impl Sources {
+    pub fn new(groups: impl IntoIterator<Item = usize>) -> Self {
+        Self(groups.into_iter().collect())
+    }
+
+    pub fn remap(&mut self, remap: GroupRemap) {
+        self.0.retain_mut(|i| match remap.index(*i) {
+            Some(j) => {
+                *i = j;
+                true
+            }
+            None => false,
+        });
+    }
+
+    pub fn holds(&self, i: usize) -> bool {
+        self.0.contains(&i)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sources_follow_their_groups() {
+        let mut s = Sources::new([0, 2, 3]);
+        s.remap(GroupRemap::Removed(2));
+        assert_eq!(s, Sources::new([0, 2]));
+        s.remap(GroupRemap::Swapped(0, 1));
+        assert!(s.holds(1) && s.holds(2) && !s.holds(0));
+        s.remap(GroupRemap::Cleared);
+        assert_eq!(s, Sources::default());
+    }
 
     #[test]
     fn indices_and_flags_follow_each_change() {

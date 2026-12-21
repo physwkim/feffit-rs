@@ -21,7 +21,7 @@ use feffit::xasproc::LincomboParams;
 use feffit::xasproc::energy_rows;
 use rsplot::YAxis;
 
-use crate::group_remap::GroupRemap;
+use crate::group_remap::{GroupRemap, Sources};
 use crate::plot::{BLUE, CYAN, GREEN, ORANGE, PURPLE, RED};
 
 /// Tab10-order palette (brightened, shared) cycled across the fit components.
@@ -94,6 +94,8 @@ fn array_toggle(ui: &mut egui::Ui, use_flat: &mut bool) -> bool {
 
 /// One LCF result: the fit on the common grid plus the labelled weights.
 struct LcfResult {
+    /// The target and the standards fitted.
+    from: Sources,
     grid: Vec<f64>,
     target: Vec<f64>,
     yfit: Vec<f64>,
@@ -108,6 +110,8 @@ struct LcfResult {
 /// Each checked group fit in turn with the same standards (Athena's LCF
 /// sequence), in list order.
 struct LcfSeries {
+    /// The standards and the groups fitted with them.
+    from: Sources,
     standards: Vec<String>,
     rows: Vec<(String, Result<LcfResult, String>)>,
 }
@@ -155,7 +159,25 @@ impl LcfWindow {
         self.target = self.target.and_then(|i| remap.index(i));
         self.seeded_for = self.seeded_for.and_then(|i| remap.index(i));
         remap.flags(&mut self.components);
+        if let Some(r) = &mut self.result {
+            r.from.remap(remap);
+        }
+        if let Some(s) = &mut self.series {
+            s.from.remap(remap);
+        }
         self.dirty = true;
+    }
+
+    /// The group at `i` changed: a fit or series that used it no longer holds.
+    pub fn group_changed(&mut self, i: usize) {
+        if self.result.as_ref().is_some_and(|r| r.from.holds(i)) {
+            self.result = None;
+            self.dirty = true;
+        }
+        if self.series.as_ref().is_some_and(|s| s.from.holds(i)) {
+            self.series = None;
+            self.dirty = true;
+        }
     }
 
     /// The window's plot, for gestures made without the pointer (MCP `graph`).
@@ -488,6 +510,7 @@ impl LcfWindow {
         };
         let lc = lincombo_fit(&rows[0], &rows[1..], &params).map_err(|e| e.to_string())?;
         Ok(LcfResult {
+            from: Sources::new(std::iter::once(ti).chain(comps.iter().copied())),
             grid,
             target: rows[0].clone(),
             yfit: lc.yfit,
@@ -518,6 +541,7 @@ impl LcfWindow {
         self.error = None;
         self.note = None;
         let comps = self.standards(groups, None);
+        let from = Sources::new(comps.iter().chain(checked).copied());
         let rows = checked
             .iter()
             .filter_map(|&i| {
@@ -527,6 +551,7 @@ impl LcfWindow {
             })
             .collect();
         self.series = Some(LcfSeries {
+            from,
             standards: comps.iter().map(|&i| groups[i].label.clone()).collect(),
             rows,
         });
@@ -706,12 +731,16 @@ fn series_table(ui: &mut egui::Ui, s: &LcfSeries) {
 
 /// A trained PCA model with the grid it was trained on.
 struct PcaTrained {
+    /// The training spectra.
+    from: Sources,
     grid: Vec<f64>,
     model: PcaModel,
 }
 
 /// A PCA reconstruction of one unknown.
 struct PcaReco {
+    /// The unknown.
+    from: Sources,
     label: String,
     ydat: Vec<f64>,
     yfit: Vec<f64>,
@@ -751,7 +780,27 @@ impl PcaWindow {
         self.target = self.target.and_then(|i| remap.index(i));
         self.seeded_for = self.seeded_for.and_then(|i| remap.index(i));
         remap.flags(&mut self.training);
+        if let Some(t) = &mut self.trained {
+            t.from.remap(remap);
+        }
+        if let Some(r) = &mut self.reco {
+            r.from.remap(remap);
+        }
         self.dirty = true;
+    }
+
+    /// The group at `i` changed: a model trained on it, and so every
+    /// reconstruction, or a reconstruction of it, no longer holds.
+    pub fn group_changed(&mut self, i: usize) {
+        if self.trained.as_ref().is_some_and(|t| t.from.holds(i)) {
+            self.trained = None;
+            self.reco = None;
+            self.dirty = true;
+        }
+        if self.reco.as_ref().is_some_and(|r| r.from.holds(i)) {
+            self.reco = None;
+            self.dirty = true;
+        }
     }
 
     /// The window's plot, for gestures made without the pointer (MCP `graph`).
@@ -1019,12 +1068,21 @@ impl PcaWindow {
     fn train(&mut self, groups: &[XasGroup]) {
         self.error = None;
         self.reco = None;
-        let spectra: Vec<(Vec<f64>, Vec<f64>)> = self
+        let used: Vec<usize> = self
             .training
             .iter()
             .enumerate()
-            .filter(|&(_, on)| *on)
-            .filter_map(|(i, _)| groups.get(i).and_then(|g| array_xy(g, self.use_flat)))
+            .filter(|&(i, on)| {
+                *on && groups
+                    .get(i)
+                    .and_then(|g| array_xy(g, self.use_flat))
+                    .is_some()
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let spectra: Vec<(Vec<f64>, Vec<f64>)> = used
+            .iter()
+            .filter_map(|&i| array_xy(&groups[i], self.use_flat))
             .collect();
         let curves: Vec<(&[f64], &[f64])> = spectra.iter().map(|(e, a)| (&e[..], &a[..])).collect();
         let (grid, rows) = match groups2matrix(&curves, self.emin, self.emax) {
@@ -1042,7 +1100,11 @@ impl PcaWindow {
             }
         };
         self.ncomps = model.nsig.max(1).min(fittable(&model));
-        self.trained = Some(PcaTrained { grid, model });
+        self.trained = Some(PcaTrained {
+            from: Sources::new(used),
+            grid,
+            model,
+        });
         self.dirty = true;
     }
 
@@ -1073,6 +1135,7 @@ impl PcaWindow {
             }
         };
         self.reco = Some(PcaReco {
+            from: Sources::new([ti]),
             label: groups[ti].label.clone(),
             ydat: fit.ydat,
             yfit: fit.yfit,

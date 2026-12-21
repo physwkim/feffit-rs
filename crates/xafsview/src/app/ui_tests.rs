@@ -838,6 +838,76 @@ fn the_group_values_list_each_groups_edge_shift_and_white_line() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A tool's result goes when a group it was computed from changes, by a tool
+/// or by AUTOBK, and stays when another group changes.
+#[test]
+fn a_tools_result_goes_with_a_change_of_its_groups() {
+    use crate::mcp::DifferenceArgs;
+    let dir = folder(
+        "stale",
+        &[
+            ("cu.dat", CU_XMU),
+            ("low.dat", &shifted(-2.0)),
+            ("other.dat", &shifted(1.0)),
+        ],
+    );
+    let mut h = harness();
+    load(
+        &mut h,
+        &[
+            dir.join("cu.dat"),
+            dir.join("low.dat"),
+            dir.join("other.dat"),
+        ],
+    );
+    let fallback = h.state().reduction.reduce_params();
+    let difference = |h: &mut Harness<'static, XafsViewApp>| {
+        let app = h.state_mut();
+        app.difference
+            .apply_mcp(
+                &app.session.groups,
+                &fallback,
+                &DifferenceArgs {
+                    mode: None,
+                    standard: Some("cu".into()),
+                    data: Some("low".into()),
+                    form: Some("norm".into()),
+                    multiplier: None,
+                    invert: None,
+                    xmin: None,
+                    xmax: None,
+                    make_group: None,
+                    qmin: None,
+                    qmax: None,
+                    twopi: None,
+                },
+            )
+            .unwrap();
+        h.run();
+    };
+    let none = "The area under the difference between the red lines.";
+    let replace = |h: &mut Harness<'static, XafsViewApp>, i: usize| {
+        let app = h.state_mut();
+        let g = app.session.groups[i].clone();
+        app.apply_group_changes(vec![GroupChange::Replace(i, g)]);
+        h.run();
+    };
+
+    difference(&mut h);
+    assert!(h.query_by_label(none).is_none());
+    replace(&mut h, 2);
+    assert!(h.query_by_label(none).is_none());
+    replace(&mut h, 1);
+    h.get_by_label(none);
+
+    difference(&mut h);
+    assert!(h.query_by_label(none).is_none());
+    assert!(h.state_mut().run_multi_autobk());
+    settle(&mut h);
+    h.get_by_label(none);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Each Athena group tool, driven as over MCP, adds or changes the groups it
 /// says it does.
 #[test]

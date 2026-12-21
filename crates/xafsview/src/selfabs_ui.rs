@@ -158,6 +158,14 @@ impl SelfAbsWindow {
         self.dirty = true;
     }
 
+    /// The group at `i` changed: a result computed from it no longer holds.
+    pub fn group_changed(&mut self, i: usize) {
+        if self.target == Some(i) {
+            self.corrected = None;
+            self.dirty = true;
+        }
+    }
+
     pub fn plot_mut(&mut self) -> &mut crate::plot::Plot {
         &mut self.plot
     }

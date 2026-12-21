@@ -126,6 +126,15 @@ impl MbackWindow {
         self.seeded_for = self.seeded_for.and_then(|i| remap.index(i));
         self.dirty = true;
     }
+
+    /// The group at `i` changed: a result computed from it no longer holds.
+    pub fn group_changed(&mut self, i: usize) {
+        if self.target == Some(i) {
+            self.result = None;
+            self.dirty = true;
+        }
+    }
+
     /// The window's plot, for gestures made without the pointer (MCP `graph`).
     pub fn plot_mut(&mut self) -> &mut crate::plot::Plot {
         &mut self.plot

@@ -2741,6 +2741,7 @@ impl XafsViewApp {
                 self.status.detail_error(format!("AUTOBK skipped {f}"));
                 failed.push(f);
                 self.session.groups[now] = g;
+                self.group_changed(now);
                 continue;
             }
             reduced += 1;
@@ -2777,6 +2778,7 @@ impl XafsViewApp {
                 }
             }
             self.session.groups[now] = g;
+            self.group_changed(now);
         }
         let fail = if write_failed > 0 {
             format!(", {write_failed} write error(s)")
@@ -3072,6 +3074,7 @@ impl XafsViewApp {
                 Err(e) => failed.push((now, e)),
             }
             self.session.groups[now] = g;
+            self.group_changed(now);
         }
         // Per-group χ outputs, the original Multiple-autobk behaviour: each group
         // writes its own <label>k.chi / <label>r.chi (its label, not the shared
@@ -3516,13 +3519,24 @@ impl XafsViewApp {
     }
 
     /// Every change to the group at `i` goes through here, so a running job
-    /// does not put back the group it started from over the change.
+    /// does not put back the group it started from over the change, and no
+    /// window keeps a result computed from the group before.
     fn group_changed(&mut self, i: usize) {
         for slot in &mut self.job_groups {
             if *slot == JobSlot::At(i) {
                 *slot = JobSlot::Changed(i);
             }
         }
+        self.lcf.group_changed(i);
+        self.pca.group_changed(i);
+        self.xanes.group_changed(i);
+        self.mback.group_changed(i);
+        self.merge.group_changed(i);
+        self.align.group_changed(i);
+        self.difference.group_changed(i);
+        self.selfabs.group_changed(i);
+        self.rebin.group_changed(i);
+        self.peak_fit.group_changed(i);
     }
 
     /// Apply a cleanup edit (or undo) to the current group, recording an undo

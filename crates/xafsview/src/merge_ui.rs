@@ -90,6 +90,11 @@ impl MergeWindow {
         self.dirty = true;
     }
 
+    /// The group at `i` changed: the plot of a merge holding it is redrawn.
+    pub fn group_changed(&mut self, i: usize) {
+        self.dirty |= self.standard == Some(i) || self.picked.get(i).copied().unwrap_or(false);
+    }
+
     pub fn plot_mut(&mut self) -> &mut crate::plot::Plot {
         &mut self.plot
     }

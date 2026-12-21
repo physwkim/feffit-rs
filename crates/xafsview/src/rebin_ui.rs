@@ -83,6 +83,14 @@ impl RebinWindow {
         self.dirty = true;
     }
 
+    /// The group at `i` changed: a preview of it no longer holds.
+    pub fn group_changed(&mut self, i: usize) {
+        if self.target == Some(i) {
+            self.shown = None;
+            self.dirty = true;
+        }
+    }
+
     pub fn plot_mut(&mut self) -> &mut crate::plot::Plot {
         &mut self.plot
     }

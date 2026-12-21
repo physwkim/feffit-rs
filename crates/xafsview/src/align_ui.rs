@@ -94,6 +94,17 @@ impl AlignWindow {
         self.dirty = true;
     }
 
+    /// The group at `i` changed: a shift of it, or every shift when it is the
+    /// standard, no longer holds.
+    pub fn group_changed(&mut self, i: usize) {
+        if self.standard == Some(i) {
+            self.rows.clear();
+        } else {
+            self.rows.retain(|r| r.group != i);
+        }
+        self.dirty = true;
+    }
+
     pub fn plot_mut(&mut self) -> &mut crate::plot::Plot {
         &mut self.plot
     }

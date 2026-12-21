@@ -103,6 +103,13 @@ impl DifferenceWindow {
         self.stale();
     }
 
+    /// The group at `i` changed: what was computed from it no longer holds.
+    pub fn group_changed(&mut self, i: usize) {
+        if self.standard == Some(i) || self.data == Some(i) {
+            self.stale();
+        }
+    }
+
     pub fn plot_mut(&mut self) -> &mut crate::plot::Plot {
         &mut self.plot
     }

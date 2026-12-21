@@ -56,6 +56,8 @@ struct Shown {
 
 /// One group of a fit of the checked groups.
 struct SeqRow {
+    /// The group's place; `None` once it was removed.
+    group: Option<usize>,
     label: String,
     fit: Result<PeakFit, String>,
 }
@@ -130,7 +132,22 @@ impl PeakFitWindow {
     pub fn remap_groups(&mut self, remap: GroupRemap) {
         self.target = self.target.and_then(|i| remap.index(i));
         self.shown = None;
+        for r in &mut self.sequence {
+            r.group = r.group.and_then(|i| remap.index(i));
+        }
         self.dirty = true;
+    }
+
+    /// The group at `i` changed: a fit of it, or a sequence through it (each
+    /// fit starts from the one before), no longer holds.
+    pub fn group_changed(&mut self, i: usize) {
+        if self.shown.as_ref().is_some_and(|s| s.source.index == i) {
+            self.shown = None;
+            self.dirty = true;
+        }
+        if self.sequence.iter().any(|r| r.group == Some(i)) {
+            self.sequence.clear();
+        }
     }
 
     pub fn plot_mut(&mut self) -> &mut crate::plot::Plot {
@@ -494,6 +511,7 @@ impl PeakFitWindow {
                 last = Some((i, out.clone()));
             }
             self.sequence.push(SeqRow {
+                group: Some(i),
                 label: g.label.clone(),
                 fit: fit.map_err(|e| e.to_string()),
             });
