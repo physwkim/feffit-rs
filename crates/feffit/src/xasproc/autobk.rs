@@ -325,7 +325,9 @@ fn resid(
         .collect();
     let ft = xftf_fast(&windowed, nfft, FT_KSTEP);
 
-    let mut out = Vec::with_capacity(2 * irbkg + 2 * nclamp);
+    let nch = chi.len();
+    let nc = nclamp.min(nch);
+    let mut out = Vec::with_capacity(2 * irbkg + 2 * nc);
     for c in ft.iter().take(irbkg) {
         out.push(c.re);
         out.push(c.im);
@@ -335,8 +337,6 @@ fn resid(
     }
     let mean_sq = out.iter().map(|v| v * v).sum::<f64>() / out.len() as f64;
     let scale = 0.1 + 10.0 * mean_sq;
-    let nch = chi.len();
-    let nc = nclamp.min(nch);
     for &c in chi.iter().take(nc) {
         out.push(clamp_lo.abs() * scale * c);
     }
@@ -531,7 +531,7 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
         p.nclamp, p.clamp_lo, p.clamp_hi,
     );
     let chisqr: f64 = final_resid.iter().map(|r| r * r).sum();
-    let redchi = chisqr / ((2 * irbkg + 2 * p.nclamp) as f64 - nspl as f64);
+    let redchi = chisqr / (2.0 * irbkg as f64 + 2.0 * p.nclamp as f64 - nspl as f64);
     let coefs_std: Vec<f64> = (0..nspl)
         .map(|i| match &covar {
             Some(c) => (redchi * c[i][i]).sqrt(),

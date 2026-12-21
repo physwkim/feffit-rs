@@ -123,3 +123,18 @@ fn autobk_matches_larch() {
          bkg={w_bkg:.2e} chi={w_chi:.2e} chie={w_chie:.2e}"
     );
 }
+
+/// A clamp count past the spectrum clamps every point, as larch's slices
+/// do, and does not overflow.
+#[test]
+fn a_clamp_count_past_the_spectrum_clamps_every_point() {
+    let (energy, mu) = load_xmu();
+    let with = |nclamp| {
+        let p = AutobkParams {
+            nclamp,
+            ..AutobkParams::default()
+        };
+        autobk(&energy, &mu, &p).expect("autobk")
+    };
+    assert_eq!(with(usize::MAX).chi, with(100_000).chi);
+}
