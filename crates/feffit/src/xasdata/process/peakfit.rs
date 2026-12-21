@@ -264,16 +264,14 @@ pub fn peak_fit(
         return Err(ProcessError::Invalid("add a lineshape to fit".into()));
     }
     let e0 = group.e0.ok_or_else(|| missing("E0"))?;
-    let y = match space {
-        PeakSpace::Flat => group
-            .flat
-            .as_ref()
-            .ok_or_else(|| missing("flattened μ(E)"))?,
-        PeakSpace::Norm => group
-            .norm
-            .as_ref()
-            .ok_or_else(|| missing("normalized μ(E)"))?,
+    let (y, what) = match space {
+        PeakSpace::Flat => (&group.flat, "flattened μ(E)"),
+        PeakSpace::Norm => (&group.norm, "normalized μ(E)"),
     };
+    let y = y
+        .as_ref()
+        .filter(|y| y.len() == group.energy.len())
+        .ok_or_else(|| missing(what))?;
     // Demeter's iofx: the first energy above `e`, counting past one not a
     // number, which the fit then leaves out.
     let at = |e: f64| {
@@ -518,6 +516,22 @@ mod tests {
             "{}",
             out.chi_square
         );
+    }
+
+    /// A spectrum shorter than the energies is refused, not read past.
+    #[test]
+    fn a_spectrum_off_the_energies_is_refused() {
+        let mut g = XasGroup::from_mu("g", (0..50).map(f64::from).collect(), vec![0.0; 50]);
+        g.e0 = Some(25.0);
+        g.flat = Some(vec![0.5; 40]);
+        let ls = Lineshape {
+            name: "step".into(),
+            shape: Shape::Atan,
+            values: [0.8, 24.0, 3.0, 0.0],
+            fixed: [false, false, false, true],
+        };
+        let r = peak_fit(&g, PeakSpace::Flat, -10.0, 20.0, &[ls], true);
+        assert!(matches!(r, Err(ProcessError::Missing { .. })), "{r:?}");
     }
 
     /// The range runs on past an energy that is not a number, which is left
