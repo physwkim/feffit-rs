@@ -210,9 +210,24 @@ impl WaveletWindow {
         }
     }
 
-    /// MCP `wavelet`: the parameter widgets, range-checked like the widgets,
+    /// MCP `wavelet`: the parameters [`check_mcp`](Self::check_mcp) gives,
     /// then the window opens for the result the app computes.
-    pub fn apply_mcp(&mut self, a: &crate::mcp::WaveletArgs) -> Result<(), String> {
+    pub fn apply_mcp(&mut self, p: WaveletParams) {
+        let WaveletParams {
+            kweight,
+            rmin,
+            rmax,
+            nr,
+            bandwidth,
+        } = p;
+        (self.kweight, self.rmin, self.rmax, self.nr, self.bandwidth) =
+            (kweight, rmin, rmax, nr, bandwidth);
+        self.open = true;
+    }
+
+    /// The parameters a `wavelet` call leaves, range-checked like the widgets,
+    /// the window left as it is.
+    pub fn check_mcp(&self, a: &crate::mcp::WaveletArgs) -> Result<WaveletParams, String> {
         fn check<T: PartialOrd + std::fmt::Display + Copy>(
             v: Option<T>,
             lo: T,
@@ -224,28 +239,13 @@ impl WaveletWindow {
                 other => Ok(other),
             }
         }
-        let kweight = check(a.kweight, 0, 3, "kweight")?;
-        let rmin = check(a.rmin, 0.1, 4.0, "rmin")?;
-        let rmax = check(a.rmax, 1.0, 10.0, "rmax")?;
-        let nr = check(a.nr, 32, 512, "nr")?;
-        let bandwidth = check(a.bandwidth, 0.2, 8.0, "bandwidth")?;
-        if let Some(v) = kweight {
-            self.kweight = v;
-        }
-        if let Some(v) = rmin {
-            self.rmin = v;
-        }
-        if let Some(v) = rmax {
-            self.rmax = v;
-        }
-        if let Some(v) = nr {
-            self.nr = v;
-        }
-        if let Some(v) = bandwidth {
-            self.bandwidth = v;
-        }
-        self.open = true;
-        Ok(())
+        Ok(WaveletParams {
+            kweight: check(a.kweight, 0, 3, "kweight")?.unwrap_or(self.kweight),
+            rmin: check(a.rmin, 0.1, 4.0, "rmin")?.unwrap_or(self.rmin),
+            rmax: check(a.rmax, 1.0, 10.0, "rmax")?.unwrap_or(self.rmax),
+            nr: check(a.nr, 32, 512, "nr")?.unwrap_or(self.nr),
+            bandwidth: check(a.bandwidth, 0.2, 8.0, "bandwidth")?.unwrap_or(self.bandwidth),
+        })
     }
 
     /// The last result serialized as CSV (see [`WaveletTransform::to_csv`]), or

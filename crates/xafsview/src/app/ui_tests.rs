@@ -1341,6 +1341,37 @@ fn a_refused_call_leaves_every_window_as_it_was() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A wavelet call refused for want of χ(k) leaves the window, its parameters
+/// and the transform shown as they were.
+#[test]
+fn a_wavelet_call_without_chi_changes_nothing() {
+    let dir = folder("waveletchi", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    let call = |app: &mut XafsViewApp, v: serde_json::Value| {
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        app.handle_mcp_request(
+            crate::mcp::McpRequest::Wavelet {
+                args: serde_json::from_value(v).unwrap(),
+                reply: tx,
+            },
+            &ctx,
+        );
+        rx.try_recv().unwrap()
+    };
+    call(app, serde_json::json!({})).unwrap();
+    app.wavelet.open = false;
+    app.session.current = None;
+    let e = call(app, serde_json::json!({"rmax": 7.5})).unwrap_err();
+    assert!(e.starts_with("No χ(k)"), "{e}");
+    assert!(!app.wavelet.open);
+    assert_ne!(app.wavelet.params().rmax, 7.5);
+    assert!(app.wavelet.result_csv().is_some());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The loader opened after an Athena project does not stage the project as a
 /// scan: the groups read from it are not rebuilt from columns.
 #[test]

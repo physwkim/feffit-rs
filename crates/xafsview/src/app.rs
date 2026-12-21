@@ -1039,11 +1039,12 @@ impl XafsViewApp {
                 let _ = reply.send(self.pca.apply_mcp(&self.session.groups, &args));
             }
             mcp::McpRequest::Wavelet { args, reply } => {
-                let _ = reply.send(
-                    self.wavelet
-                        .apply_mcp(&args)
-                        .and_then(|()| self.run_wavelet()),
-                );
+                let r = self.wavelet.check_mcp(&args).and_then(|p| {
+                    self.wavelet_chi()?;
+                    self.wavelet.apply_mcp(p);
+                    self.run_wavelet()
+                });
+                let _ = reply.send(r);
             }
             mcp::McpRequest::EditMu { args, reply } => {
                 let _ = reply.send(self.apply_mcp_edit_mu(&args));
@@ -3472,18 +3473,12 @@ impl XafsViewApp {
     /// Returns the status message.
     fn run_wavelet(&mut self) -> Result<String, String> {
         let p = self.wavelet.params();
-        let computed = self
-            .session
-            .current_group()
-            .and_then(|g| match (&g.k, &g.chi) {
-                (Some(k), Some(chi)) if k.len() >= 2 => {
-                    let kstep = k[1] - k[0];
-                    Some((morlet_cwt(k, chi, kstep, &p), kstep))
-                }
-                _ => None,
-            });
+        let computed = self.wavelet_chi().map(|(k, chi)| {
+            let kstep = k[1] - k[0];
+            (morlet_cwt(k, chi, kstep, &p), kstep)
+        });
         match computed {
-            Some((Some(wt), kstep)) => {
+            Ok((Some(wt), kstep)) => {
                 let info = format!(
                     "{} R × {} k samples, k-step {:.3} Å⁻¹",
                     wt.r.len(),
@@ -3493,20 +3488,29 @@ impl XafsViewApp {
                 self.wavelet.set_result(Some(wt), info.clone());
                 Ok(format!("Wavelet transform computed: {info}."))
             }
-            Some((None, _)) => {
+            Ok((None, _)) => {
                 self.wavelet.set_result(
                     None,
                     "Transform failed — check R range vs k-step (Nyquist).".to_owned(),
                 );
                 Err("Wavelet transform failed (R range exceeds Nyquist?).".to_owned())
             }
-            None => {
+            Err(e) => {
                 self.wavelet.set_result(
                     None,
                     "No χ(k) — run AUTOBK on the current group first.".to_owned(),
                 );
-                Err("No χ(k) for the wavelet transform — run AUTOBK first.".to_owned())
+                Err(e)
             }
+        }
+    }
+
+    /// The current group's χ(k) the wavelet transform takes, or why there is
+    /// none.
+    fn wavelet_chi(&self) -> Result<(&[f64], &[f64]), String> {
+        match self.session.current_group().map(|g| (&g.k, &g.chi)) {
+            Some((Some(k), Some(chi))) if k.len() >= 2 => Ok((k, chi)),
+            _ => Err("No χ(k) for the wavelet transform — run AUTOBK first.".to_owned()),
         }
     }
 
