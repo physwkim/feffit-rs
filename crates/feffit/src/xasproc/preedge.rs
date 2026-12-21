@@ -138,7 +138,6 @@ pub(crate) fn preedge_core(
 
     let e0 = resolve_e0(&energy, &mu, p.e0)?;
     let ie0 = index_nearest(&energy, e0);
-    let e0 = energy[ie0];
 
     let emin = energy.iter().cloned().fold(f64::INFINITY, f64::min);
     let emax = energy.iter().cloned().fold(f64::NEG_INFINITY, f64::max);

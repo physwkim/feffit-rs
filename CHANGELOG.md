@@ -134,6 +134,9 @@ versioned independently.
 - The In-situ window's reference combo, peaks-max field and XANES grid
   fields, and the Settings menu's font-size slider, are named by their labels
   for screen readers.
+- An E0 set between two measured energies (Autobk's E0 field, Calibrate's
+  edge energy) is kept as set when a group is normalized, as larch keeps
+  it; it was moved to the nearest measured energy.
 
 ## [0.4.1] - 2026-12-17
 

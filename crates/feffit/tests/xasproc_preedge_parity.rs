@@ -34,8 +34,8 @@ struct Ref {
     arrays: HashMap<String, Vec<(usize, f64)>>,
 }
 
-fn load_ref() -> Ref {
-    let text = std::fs::read_to_string(data("ref_preedge.txt")).unwrap();
+fn load_ref(name: &str) -> Ref {
+    let text = std::fs::read_to_string(data(name)).unwrap();
     let mut scalars = HashMap::new();
     let mut arrays: HashMap<String, Vec<(usize, f64)>> = HashMap::new();
     for line in text.lines() {
@@ -65,9 +65,23 @@ fn rel(g: f64, w: f64) -> f64 {
 
 #[test]
 fn pre_edge_matches_larch() {
+    matches_larch("ref_preedge.txt", &PreEdgeParams::default());
+}
+
+/// larch keeps an E0 between two energies as it is given.
+#[test]
+fn a_set_e0_between_energies_matches_larch() {
+    let p = PreEdgeParams {
+        e0: Some(8983.09),
+        ..PreEdgeParams::default()
+    };
+    matches_larch("ref_preedge_e0.txt", &p);
+}
+
+fn matches_larch(name: &str, p: &PreEdgeParams) {
     let (energy, mu) = load_xmu();
-    let r = load_ref();
-    let pe = pre_edge(&energy, &mu, &PreEdgeParams::default()).expect("pre_edge");
+    let r = load_ref(name);
+    let pe = pre_edge(&energy, &mu, p).expect("pre_edge");
 
     // scalars
     assert_eq!(pe.e0, r.scalars["e0"], "e0");
