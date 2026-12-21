@@ -13,14 +13,15 @@ summed as Atoms.pm sums netsig), on xraydb's Elam tables, and the rebinning
 of mu(E) onto Athena's three-region grid (Data/Process.pm rebin,
 process/larch/rebin.tmpl, with Athena's default grid and 3-point box), and
 the peak fit (PeakFit/Larch.pm, analysis/larch/peak_*.tmpl) with lmfit's
-lineshapes called by name, as the Rust port calls them.
+lineshapes called by name, as the Rust port calls them, and the white-line
+position (Data/Mu.pm find_white_line, process/larch/find_wl.tmpl).
 
 The inputs are the Cu foil mu(E) and curves made from formulas, which the Rust
 tests rebuild.
 
 Writes crates/feffit/tests/data/ref_merge.txt, ref_align.txt, ref_diff.txt,
-ref_logratio.txt, ref_selfabs.txt, ref_athena_rebin.txt and
-ref_peakfit.txt.
+ref_logratio.txt, ref_selfabs.txt, ref_athena_rebin.txt, ref_peakfit.txt
+and ref_whiteline.txt.
 
 Run from the repo root with the project venv:
     .venv/bin/python crates/feffit/scripts/ref_athena_tools.py
@@ -29,7 +30,7 @@ import os
 import numpy as np
 from lmfit import Minimizer, Parameters
 from larch import Group
-from larch.math import index_of, interp, savitzky_golay
+from larch.math import index_nearest, index_of, interp, savitzky_golay
 from larch.xafs import autobk, find_e0, xftf, xftr
 
 here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -629,3 +630,41 @@ with open(os.path.join(data, "ref_peakfit.txt"), "w") as f:
         row(f, "case%d_errors" % c, errs)
         row(f, "case%d_stats" % c, [out.chisqr, out.redchi, rfac, out.ndata, out.nvarys])
         row(f, "case%d_model" % c, func)
+
+# ---------------------------------------------------------------- white line
+
+
+def demeter_white_line(e, m, flat, e0, margin=6, grid=0.02):
+    """Data/Mu.pm find_white_line with process/larch/find_wl.tmpl, returning
+    the grid point of the maximum (Demeter's en + grid*(index - 1) took the
+    index 1-based, from Ifeffit)."""
+    i = int(np.argmax(e > e0))
+    prev = m[i]
+    i += 1
+    iwl = None
+    for j in range(i, len(m)):
+        if m[j] < prev:
+            iwl = j - 1
+            break
+        prev = m[j]
+    en, ex = e[iwl - margin], e[iwl + margin]
+    arr = np.linspace(en, ex, 1 + int((ex - en) / grid))
+    on = interp(e, flat, arr, fill_value=0.0)
+    return arr[index_nearest(on, max(on))]
+
+
+wl_e = 6500.0 + np.cumsum(np.where(np.arange(400) < 150, 0.7, 0.35))
+wl_mu = (
+    0.6 + 0.0004 * (wl_e - 6500) + (0.5 + np.arctan((wl_e - 6553.0) / 1.5) / np.pi)
+    + 0.55 * np.exp(-(((wl_e - 6559.3) / 2.4) ** 2)) + 0.003 * np.sin(wl_e / 1.3)
+)
+with open(os.path.join(data, "ref_whiteline.txt"), "w") as f:
+    f.write("# Demeter's find_white_line (larch template) on the Cu foil and a made white line\n")
+    for name, e, m in (("cu", energy, mu), ("peak", wl_e, wl_mu)):
+        g = Group()
+        pre_edge(e, m, group=g)
+        row(f, name + ".energy", e)
+        row(f, name + ".mu", m)
+        row(f, name + ".flat", g.flat)
+        row(f, name + ".e0", g.e0)
+        row(f, name + ".wl", demeter_white_line(e, m, g.flat, g.e0))

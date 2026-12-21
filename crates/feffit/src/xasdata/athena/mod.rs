@@ -856,6 +856,7 @@ $xdi = bless( {'comments' => 'a;b', 'npts' => 0}, 'Xray::XDI' );
         };
         let mut g = XasGroup::from_mu("cu", energy.clone(), step(8985.0));
         g.energy_shift = 1.5;
+        g.energy_shift_error = Some(0.012);
         let foil = step(8979.0);
         g.reference = Some(crate::xasdata::Reference {
             mu: foil.clone(),
@@ -868,6 +869,8 @@ $xdi = bless( {'comments' => 'a;b', 'npts' => 0}, 'Xray::XDI' );
         assert_eq!(r[1].arg_str("label"), Some("  Ref cu"));
         assert_eq!((&r[1].x, &r[1].y), (&r[0].x, &foil));
         assert_eq!(r[1].arg_f64("bkg_eshift"), Some(1.5));
+        assert_eq!(r[1].arg_f64("bkg_delta_eshift"), Some(0.012));
+        assert_eq!(r[2].arg_f64("bkg_delta_eshift"), Some(0.0));
         assert!(
             r[1].arg_f64("bkg_e0")
                 .is_some_and(|e0| (e0 - 8979.0).abs() < 3.0)
@@ -885,6 +888,12 @@ $xdi = bless( {'comments' => 'a;b', 'npts' => 0}, 'Xray::XDI' );
         assert_eq!(back.notes, Vec::<String>::new());
         let labels: Vec<&str> = back.groups.iter().map(|i| i.group.label.as_str()).collect();
         assert_eq!(labels, ["cu", "plain"]);
+        let errors: Vec<Option<f64>> = back
+            .groups
+            .iter()
+            .map(|i| i.group.energy_shift_error)
+            .collect();
+        assert_eq!(errors, [Some(0.012), None]);
         let read = back.groups[0].group.reference.as_ref().unwrap();
         assert_eq!(read.mu, foil);
         assert_eq!(

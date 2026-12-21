@@ -350,6 +350,7 @@ impl AthenaProject {
                     label,
                     energy: g.energy.clone(),
                     energy_shift: g.energy_shift,
+                    energy_shift_error: g.energy_shift_error,
                     mu: foil.mu.clone(),
                     athena: foil.athena.clone(),
                     ..Default::default()
@@ -477,6 +478,7 @@ fn import(
             record.y.clone(),
         );
         g.energy_shift = shift;
+        g.energy_shift_error = record.arg_f64("bkg_delta_eshift").filter(|&d| d != 0.0);
         g.i0 = i0;
         g.signal = signal;
         if flag("is_xanes") {
@@ -801,6 +803,7 @@ fn export(
         r.set_arg("is_nor", flag(g.normalized));
         r.set_arg("bkg_fixstep", flag(p.pre.step.is_some()));
         r.set_arg("bkg_eshift", g.energy_shift);
+        r.set_arg("bkg_delta_eshift", g.energy_shift_error.unwrap_or(0.0));
         let e0 = n.e0.unwrap_or(0.0);
         let emax = g.energy.iter().copied().fold(f64::NAN, f64::max) - e0;
         let spl2 = p.autobk.kmax.unwrap_or_else(|| etok(emax));

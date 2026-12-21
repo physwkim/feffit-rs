@@ -12,6 +12,7 @@ use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
 use feffit::xasdata::process::peakfit::{Lineshape, PeakSpace, Shape, peak_fit};
 use feffit::xasdata::process::rebin::{RebinGrid, rebin_group};
 use feffit::xasdata::process::selfabs::{Sample, XrayTables, atoms, booth, fluo, troger};
+use feffit::xasdata::process::whiteline::white_line;
 
 fn data(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -171,6 +172,16 @@ fn aligns_as_athena_does() {
         assert!((a.scale - want("scale")).abs() < 1e-6, "{case}: {a:?}");
         let d = a.delta_shift.unwrap();
         assert!((d - want("delta_esh")).abs() < 1e-3 * d, "{case}: {a:?}");
+    }
+}
+
+#[test]
+fn finds_white_lines_as_athena_does() {
+    let r = reference("ref_whiteline.txt");
+    for case in ["cu", "peak"] {
+        let get = |k: &str| &r[&format!("{case}.{k}")];
+        let wl = white_line(get("energy"), get("mu"), get("flat"), get("e0")[0]).unwrap();
+        assert!((wl - get("wl")[0]).abs() < 1e-9, "{case}: {wl}");
     }
 }
 

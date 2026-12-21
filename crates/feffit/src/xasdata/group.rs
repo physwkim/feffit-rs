@@ -41,6 +41,10 @@ pub struct XasGroup {
     /// Athena record's energy shift. An Athena export takes it off again.
     #[serde(default)]
     pub energy_shift: f64,
+    /// The uncertainty of `energy_shift` from the alignment that set it, as
+    /// Athena keeps `bkg_delta_eshift`; `None` once the shift is set by hand.
+    #[serde(default)]
+    pub energy_shift_error: Option<f64>,
     /// Absorption coefficient `mu(E)` (the working spectrum).
     pub mu: Vec<f64>,
 
@@ -228,6 +232,7 @@ impl XasGroup {
             filename: raw.filename,
             energy: raw.energy,
             energy_shift: raw.energy_shift,
+            energy_shift_error: raw.energy_shift_error,
             mu: raw.mu,
             i0: raw.i0,
             it: raw.it,
@@ -468,11 +473,13 @@ mod tests {
             athena: None,
         };
         g.reference = Some(foil.clone());
+        (g.energy_shift, g.energy_shift_error) = (1.5, Some(0.01));
         g.clear_derived();
         assert!(g.k.is_none() && g.q.is_none() && g.chiq_re.is_none());
         assert_eq!((g.label.as_str(), g.mu.len()), ("a", 2));
         assert_eq!(g.source_header, ["# beamline"]);
         assert_eq!(g.reference, Some(foil));
+        assert_eq!((g.energy_shift, g.energy_shift_error), (1.5, Some(0.01)));
     }
 
     #[test]
