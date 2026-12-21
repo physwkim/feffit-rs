@@ -27,6 +27,18 @@ pub fn uniform_num_fields(ui: &mut egui::Ui) {
     ui.spacing_mut().interact_size.x = NUM_FIELD_W;
 }
 
+/// A number field that holds what the user drags or types to `range`, but
+/// shows a setting outside it (one read from a file or set over MCP) as it
+/// is: egui would otherwise move it into the range just by drawing it.
+pub fn bounded<N: egui::emath::Numeric>(
+    value: &mut N,
+    range: std::ops::RangeInclusive<N>,
+) -> egui::DragValue<'_> {
+    egui::DragValue::new(value)
+        .range(range)
+        .clamp_existing_to_range(false)
+}
+
 /// A fixed-minimum-size plain button, so a row of action buttons is uniform.
 pub fn action(ui: &mut egui::Ui, text: &str, size: Vec2) -> Response {
     ui.add(egui::Button::new(text).min_size(size))

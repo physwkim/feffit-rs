@@ -1932,52 +1932,28 @@ impl FeffitUi {
                 .show(ui, |ui| {
                     crate::widgets::uniform_num_fields(ui);
                     let name = ui.label("kmin");
-                    ui.add(
-                        egui::DragValue::new(&mut self.ft.kmin)
-                            .speed(0.1)
-                            .range(KMIN_RANGE),
-                    )
-                    .labelled_by(name.id);
+                    ui.add(crate::widgets::bounded(&mut self.ft.kmin, KMIN_RANGE).speed(0.1))
+                        .labelled_by(name.id);
                     let name = ui.label("rmin");
-                    ui.add(
-                        egui::DragValue::new(&mut self.ft.rmin)
-                            .speed(0.05)
-                            .range(RMIN_RANGE),
-                    )
-                    .labelled_by(name.id);
+                    ui.add(crate::widgets::bounded(&mut self.ft.rmin, RMIN_RANGE).speed(0.05))
+                        .labelled_by(name.id);
                     ui.end_row();
                     let name = ui.label("kmax");
-                    ui.add(
-                        egui::DragValue::new(&mut self.ft.kmax)
-                            .speed(0.1)
-                            .range(KMAX_RANGE),
-                    )
-                    .labelled_by(name.id);
+                    ui.add(crate::widgets::bounded(&mut self.ft.kmax, KMAX_RANGE).speed(0.1))
+                        .labelled_by(name.id);
                     let name = ui.label("rmax");
-                    ui.add(
-                        egui::DragValue::new(&mut self.ft.rmax)
-                            .speed(0.05)
-                            .range(RMAX_RANGE),
-                    )
-                    .labelled_by(name.id);
+                    ui.add(crate::widgets::bounded(&mut self.ft.rmax, RMAX_RANGE).speed(0.05))
+                        .labelled_by(name.id);
                     ui.end_row();
                     let name = ui.label("dk");
-                    ui.add(
-                        egui::DragValue::new(&mut self.ft.dk)
-                            .speed(0.1)
-                            .range(0.0..=4.0),
-                    )
-                    .labelled_by(name.id);
+                    ui.add(crate::widgets::bounded(&mut self.ft.dk, 0.0..=4.0).speed(0.1))
+                        .labelled_by(name.id);
                     let name = ui.label("dr");
-                    ui.add(
-                        egui::DragValue::new(&mut self.ft.dr)
-                            .speed(0.05)
-                            .range(0.0..=2.0),
-                    )
-                    .labelled_by(name.id);
+                    ui.add(crate::widgets::bounded(&mut self.ft.dr, 0.0..=2.0).speed(0.05))
+                        .labelled_by(name.id);
                     ui.end_row();
                     let name = ui.label("kweight");
-                    ui.add(egui::DragValue::new(&mut self.ft.kweight).range(0..=4))
+                    ui.add(crate::widgets::bounded(&mut self.ft.kweight, 0..=4))
                         .labelled_by(name.id);
                     ui.label("fit space");
                     ui.horizontal(|ui| {
@@ -3406,6 +3382,22 @@ mod tests {
                 .any(|p| p.name == "s02" && p.kind == ParamKind::Fixed)
         );
         assert!(ui.paths.is_empty(), "paths cleared for app-side reload");
+    }
+
+    #[test]
+    fn drawing_the_tab_leaves_a_read_window_outside_the_fields_ranges() {
+        let inp = parse_feffit_inp(&INP_SAMPLE.replace("kmax    = 12.00", "kmax    = 22.00"));
+        let mut fit = FeffitUi::default();
+        fit.apply_inp(&inp).expect("a feffit.inp");
+        assert_eq!(fit.ft.kmax, 22.0);
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, f: &mut FeffitUi| {
+                f.controls(ui, &mut false, false, None, None);
+            },
+            fit,
+        );
+        h.run();
+        assert_eq!(h.state().ft.kmax, 22.0);
     }
 
     #[test]

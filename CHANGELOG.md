@@ -18,6 +18,9 @@ versioned independently.
 - **rsplot 0.9.1.** Graph titles, axis labels and legends in Korean (or any
   script the plot font lacks) are drawn in the app's font instead of as
   boxes.
+- A setting read from a file or set over MCP that lies outside a number
+  field's drag range (Autobk's fields, the Feffit tab's FT window) is no
+  longer cut to the range when the field is drawn.
 - The In-situ window's reference combo, peaks-max field and XANES grid
   fields, and the Settings menu's font-size slider, are named by their labels
   for screen readers.

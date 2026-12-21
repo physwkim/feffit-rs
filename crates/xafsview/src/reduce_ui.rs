@@ -455,9 +455,8 @@ impl ReductionUi {
                         let name = ui.label("Rbkg");
                         let r = ui
                             .add(
-                                egui::DragValue::new(&mut self.rbkg)
+                                crate::widgets::bounded(&mut self.rbkg, 0.2..=2.5)
                                     .speed(0.01)
-                                    .range(0.2..=2.5)
                                     .suffix(" Å"),
                             )
                             .labelled_by(name.id);
@@ -507,13 +506,13 @@ impl ReductionUi {
                                      XAFSView uses 2";
                         if manual {
                             let r = ui
-                                .add(egui::DragValue::new(&mut self.nnorm).range(0..=3))
+                                .add(crate::widgets::bounded(&mut self.nnorm, 0..=3))
                                 .labelled_by(name.id)
                                 .on_hover_text(hover);
                             change.refit |= r.drag_stopped() || r.lost_focus();
                         } else {
                             let mut shown = found.and_then(|g| g.nnorm).unwrap_or(self.nnorm);
-                            ui.add_enabled(false, egui::DragValue::new(&mut shown).range(0..=3))
+                            ui.add_enabled(false, crate::widgets::bounded(&mut shown, 0..=3))
                                 .labelled_by(name.id)
                                 .on_hover_text(hover);
                         }
@@ -536,37 +535,25 @@ impl ReductionUi {
                         crate::widgets::uniform_num_fields(ui);
                         let name = ui.label("kmin");
                         let r = ui
-                            .add(
-                                egui::DragValue::new(&mut self.kmin)
-                                    .speed(0.1)
-                                    .range(KMIN_RANGE),
-                            )
+                            .add(crate::widgets::bounded(&mut self.kmin, KMIN_RANGE).speed(0.1))
                             .labelled_by(name.id);
                         change.refit |= r.drag_stopped() || r.lost_focus();
                         ui.end_row();
                         let name = ui.label("kmax");
                         let r = ui
-                            .add(
-                                egui::DragValue::new(&mut self.kmax)
-                                    .speed(0.1)
-                                    .range(KMAX_RANGE),
-                            )
+                            .add(crate::widgets::bounded(&mut self.kmax, KMAX_RANGE).speed(0.1))
                             .labelled_by(name.id);
                         change.refit |= r.drag_stopped() || r.lost_focus();
                         ui.end_row();
                         let name = ui.label("dk");
                         let r = ui
-                            .add(
-                                egui::DragValue::new(&mut self.dk)
-                                    .speed(0.1)
-                                    .range(0.0..=3.0),
-                            )
+                            .add(crate::widgets::bounded(&mut self.dk, 0.0..=3.0).speed(0.1))
                             .labelled_by(name.id);
                         change.refit |= r.drag_stopped() || r.lost_focus();
                         ui.end_row();
                         let name = ui.label("kweight");
                         let r = ui
-                            .add(egui::DragValue::new(&mut self.kweight).range(0..=3))
+                            .add(crate::widgets::bounded(&mut self.kweight, 0..=3))
                             .labelled_by(name.id);
                         change.refit |= r.drag_stopped() || r.lost_focus();
                         ui.end_row();
@@ -597,21 +584,13 @@ impl ReductionUi {
                         ui.end_row();
                         let name = ui.label("clamp lo");
                         let r = ui
-                            .add(
-                                egui::DragValue::new(&mut self.clamp_lo)
-                                    .speed(0.5)
-                                    .range(0.0..=50.0),
-                            )
+                            .add(crate::widgets::bounded(&mut self.clamp_lo, 0.0..=50.0).speed(0.5))
                             .labelled_by(name.id);
                         change.refit |= r.drag_stopped() || r.lost_focus();
                         ui.end_row();
                         let name = ui.label("clamp hi");
                         let r = ui
-                            .add(
-                                egui::DragValue::new(&mut self.clamp_hi)
-                                    .speed(0.5)
-                                    .range(0.0..=50.0),
-                            )
+                            .add(crate::widgets::bounded(&mut self.clamp_hi, 0.0..=50.0).speed(0.5))
                             .labelled_by(name.id);
                         change.refit |= r.drag_stopped() || r.lost_focus();
                         ui.end_row();
@@ -637,9 +616,8 @@ impl ReductionUi {
                             let name = ui.label(label);
                             let r = ui
                                 .add(
-                                    egui::DragValue::new(value)
+                                    crate::widgets::bounded(value, range)
                                         .speed(speed)
-                                        .range(range)
                                         .suffix(" Å"),
                                 )
                                 .labelled_by(name.id);
