@@ -25,17 +25,20 @@ struct Row {
     exclude: bool,
 }
 
-/// What a fit depends on in its group, to see it changed under the window.
+/// The group a fit is of, by place, and what the fit depends on in it, to
+/// see it changed under the window.
 #[derive(PartialEq)]
 struct Source {
+    index: usize,
     label: String,
     n: usize,
     e0: Option<u64>,
 }
 
 impl Source {
-    fn of(g: &XasGroup) -> Self {
+    fn of(index: usize, g: &XasGroup) -> Self {
         Self {
+            index,
             label: g.label.clone(),
             n: g.energy.len(),
             e0: g.e0.map(f64::to_bits),
@@ -170,7 +173,9 @@ impl PeakFitWindow {
         if self.target.is_none() {
             self.target = groups.iter().position(has_norm);
         }
-        let current = self.target.and_then(|i| groups.get(i)).map(Source::of);
+        let current = self
+            .target
+            .and_then(|i| Some(Source::of(i, groups.get(i)?)));
         if self
             .shown
             .as_ref()
@@ -421,7 +426,7 @@ impl PeakFitWindow {
         self.error = None;
         self.note = None;
         self.warnings.clear();
-        let Some(g) = self.target.and_then(|i| groups.get(i)) else {
+        let Some((i, g)) = self.target.and_then(|i| Some((i, groups.get(i)?))) else {
             self.error = Some("pick a normalized group".to_owned());
             return;
         };
@@ -444,7 +449,7 @@ impl PeakFitWindow {
                     self.take_values(&at, &out);
                 }
                 self.shown = Some(Shown {
-                    source: Source::of(g),
+                    source: Source::of(i, g),
                     fit: out,
                     fitted: fit,
                 });
@@ -500,7 +505,7 @@ impl PeakFitWindow {
             self.take_values(&at, &out);
             self.target = Some(i);
             self.shown = Some(Shown {
-                source: Source::of(&groups[i]),
+                source: Source::of(i, &groups[i]),
                 fit: out,
                 fitted: true,
             });
@@ -568,7 +573,7 @@ impl PeakFitWindow {
     fn rebuild_plot(&mut self, groups: &[XasGroup]) {
         self.plot.clear();
         let Some(s) = &self.shown else { return };
-        let Some(g) = groups.iter().find(|g| g.label == s.source.label) else {
+        let Some(g) = groups.get(s.source.index) else {
             return;
         };
         let y = match self.space {
