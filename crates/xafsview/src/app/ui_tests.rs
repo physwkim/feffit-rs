@@ -1,6 +1,7 @@
 use super::*;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
+use rsplot::YAxis;
 
 const CU_XMU: &str = include_str!("../../../feffit/tests/data/cu.xmu");
 const SHORT: &str = "# energy mu\n8900 0.1\n8910 0.1\n8920 1.0\n8930 1.0\n8940 1.0\n";
@@ -596,6 +597,105 @@ fn the_lcf_series_fits_each_checked_group_with_the_standards() {
     };
     h.get_by_label(&cell(&h, 2));
     assert!(h.query_by_label(&cell(&h, 4)).is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// An LCF series spans weights 0..1, so its points fill every corner: the plot
+/// keeps them below the legend on its first build and when the legend grows,
+/// but leaves a view the user has zoomed alone.
+#[test]
+fn a_point_plot_keeps_its_points_below_the_legend() {
+    use crate::mcp::LcfArgs;
+    let files = [
+        ("a.dat", CU_XMU.to_owned()),
+        ("b.dat", shifted(3.0)),
+        ("m20.dat", cu_mixture(0.2)),
+        ("m70.dat", cu_mixture(0.7)),
+    ];
+    let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+    let dir = folder("lcf_legend", &files);
+    let mut h = harness();
+    let paths: Vec<_> = files.iter().map(|(n, _)| dir.join(n)).collect();
+    load(&mut h, &paths);
+    h.state_mut().session.selected = (0..4).collect();
+    h.state_mut().lcf.open = true;
+    let series = LcfArgs {
+        target: None,
+        standards: Some(vec!["a".into(), "b".into()]),
+        array: Some("norm".into()),
+        emin: Some(8960.0),
+        emax: Some(9060.0),
+        bounded: None,
+        run: None,
+        series: Some(true),
+        save: None,
+    };
+    let app = h.state_mut();
+    let checked = app.session.checked();
+    app.lcf
+        .apply_mcp(&app.session.groups, &checked, &series)
+        .unwrap();
+    // The series table below the plot and the legend's rows settle over a few
+    // frames, each refitting the plot once.
+    h.run_steps(8);
+
+    // A marker's radius past the data top must still clear the legend's last row.
+    let clearance = |h: &mut Harness<'static, XafsViewApp>| {
+        let plot = h.state_mut().lcf.plot_mut();
+        let area = plot.data_area().unwrap();
+        let (low, high) = plot.y_limits(YAxis::Left).unwrap();
+        let top = plot.data_range().y.unwrap().1;
+        let data = area.top() + ((high - top) / (high - low)) as f32 * area.height();
+        let legend = h
+            .query_all_by_label("b")
+            .map(|n| n.rect())
+            .filter(|r| area.contains_rect(*r))
+            .map(|r| r.bottom())
+            .fold(f32::NAN, f32::max);
+        data - 3.0 - legend
+    };
+    let grow = |h: &mut Harness<'static, XafsViewApp>| {
+        h.ctx.all_styles_mut(|s| {
+            s.text_styles.get_mut(&egui::TextStyle::Body).unwrap().size *= 1.6;
+        });
+        h.run_steps(8);
+    };
+    let first = clearance(&mut h);
+    assert!(first >= 0.0, "first build: {first}");
+    grow(&mut h);
+    let taller = clearance(&mut h);
+    assert!(taller >= 0.0, "taller legend: {taller}");
+
+    let plot = h.state_mut().lcf.plot_mut();
+    let (low, _) = plot.y_limits(YAxis::Left).unwrap();
+    plot.set_graph_y_limits(low, 0.6, YAxis::Left);
+    grow(&mut h);
+    let plot = h.state_mut().lcf.plot_mut();
+    assert_eq!(plot.y_limits(YAxis::Left), Some((low, 0.6)));
+
+    // Back on an ordinary fit the plot drops the points' room, however the
+    // legend changes after.
+    let fit = LcfArgs {
+        target: Some("m20".into()),
+        run: Some(true),
+        series: Some(false),
+        ..series
+    };
+    let app = h.state_mut();
+    let checked = app.session.checked();
+    app.lcf
+        .apply_mcp(&app.session.groups, &checked, &fit)
+        .unwrap();
+    grow(&mut h);
+    let plot = h.state_mut().lcf.plot_mut();
+    crate::plot::gesture(plot, crate::plot::Gesture::Reset).unwrap();
+    let (_, high) = plot.y_limits(YAxis::Left).unwrap();
+    let (y0, y1) = plot.data_range().y.unwrap();
+    let house = y1 + 0.02 * (y1 - y0);
+    assert!(
+        (high - house).abs() <= 1e-9 * (y1 - y0),
+        "{high} vs {house}"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 

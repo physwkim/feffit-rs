@@ -12,7 +12,7 @@ use std::collections::{HashMap, VecDeque};
 
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
-use rsplot::{CurveSpec, DataMargins, ErrorBars, ItemHandle, Plot1D, PlotId, Roi, Symbol};
+use rsplot::{CurveSpec, DataMargins, ErrorBars, ItemHandle, Plot1D, PlotId, Roi, Symbol, YAxis};
 
 /// Fraction of the data range left blank on each side of the data extent, so
 /// samples at the extremes are lifted just off the axis frame without wasting
@@ -22,7 +22,8 @@ const DATA_MARGIN: f64 = 0.02;
 
 /// The x and y margins while a plot holds joined markers with error bars
 /// ([`Plot::add_points_with_errors`]), whose symbols and caps at the extremes
-/// [`DATA_MARGIN`] would cut at the frame; clearing the plot restores it.
+/// [`DATA_MARGIN`] would cut at the frame; clearing the plot restores it. The
+/// top margin grows past this to clear the legend ([`point_top_margin`]).
 const POINT_MARGINS: (f64, f64) = (0.05, 0.08);
 
 fn margins((x, y): (f64, f64)) -> DataMargins {
@@ -32,6 +33,16 @@ fn margins((x, y): (f64, f64)) -> DataMargins {
         y_min: y,
         y_max: y,
     }
+}
+
+/// The top margin that keeps a point plot's data below a legend reaching
+/// `depth` px into a `height` px data area: rsplot widens the range by
+/// `top / (1 + bottom + top)` of the area at the top. A legend deeper than half
+/// the area gets half, so the data keep the lower half.
+fn point_top_margin(depth: f32, height: f32) -> f64 {
+    let bottom = POINT_MARGINS.1;
+    let f = f64::from(depth / height).clamp(0.0, 0.5);
+    (f * (1.0 + bottom) / (1.0 - f)).max(bottom)
 }
 
 /// Build a [`Plot1D`] with the house data margins applied. All GUI plots are
@@ -261,6 +272,13 @@ pub struct Plot {
     /// `None` until first shown, so a saved light preference re-themes the
     /// plot on its first frame.
     theme_synced: Option<bool>,
+    /// The top data margin while the plot holds points
+    /// ([`add_points_with_errors`](Self::add_points_with_errors)); `None`
+    /// otherwise.
+    point_top: Option<f64>,
+    /// How far below the data area's top the legend overlay reached when last
+    /// drawn, its inset and a symbol's room included.
+    legend_depth: Option<f32>,
     /// `Some(light)` once the owner chose the canvas itself
     /// ([`set_light`](Self::set_light), Plot Data's "Change BG color"); such a
     /// plot no longer follows the egui theme.
@@ -329,6 +347,8 @@ impl Plot {
             marker_handles: Vec::new(),
             empty_hint: None,
             theme_synced: None,
+            point_top: None,
+            legend_depth: None,
             theme_override: None,
             last_transform: None,
         }
@@ -428,15 +448,53 @@ impl Plot {
         let label = self.unused_label(legend.into());
         self.legend.push((label.clone(), color, false));
         self.record_pick_curve(&label, color, x, y);
+        let top = match (self.legend_depth, self.last_transform) {
+            (Some(depth), Some(t)) if t.area.height() > 0.0 => {
+                point_top_margin(depth, t.area.height())
+            }
+            _ => POINT_MARGINS.1,
+        };
+        self.set_point_margins(top);
         let mut spec = CurveSpec::new(x, y, color);
         spec.symbol = Some(Symbol::Circle);
         spec.y_error = yerr.map(|e| ErrorBars::PerPoint(e.to_vec()));
         let handle = self.inner.add_curve_spec(spec);
         self.inner.set_item_legend(handle, &label);
         self.handles.push(handle);
-        self.inner
-            .plot_mut()
-            .set_data_margins(margins(POINT_MARGINS));
+    }
+
+    /// The data area of the last [`show`] frame.
+    #[cfg(test)]
+    pub(crate) fn data_area(&self) -> Option<egui::Rect> {
+        self.last_transform.map(|t| t.area)
+    }
+
+    fn set_point_margins(&mut self, top: f64) {
+        let (x, y) = POINT_MARGINS;
+        self.inner.plot_mut().set_data_margins(DataMargins {
+            y_max: top,
+            ..margins((x, y))
+        });
+        self.point_top = Some(top);
+    }
+
+    /// Whether the view is still the data range widened by the point margins
+    /// with `top`, i.e. not zoomed or panned since rsplot last fit it.
+    fn at_point_home(&self, top: f64) -> bool {
+        let range = self.inner.data_range();
+        let (Some((x0, x1)), Some((y0, y1)), Some((ly, hy))) =
+            (range.x, range.y, self.inner.y_limits(YAxis::Left))
+        else {
+            return false;
+        };
+        let (lx, hx) = self.inner.x_limits();
+        let (mx, my) = POINT_MARGINS;
+        let (xr, yr) = (x1 - x0, y1 - y0);
+        let near = |a: f64, b: f64, span: f64| (a - b).abs() <= 1e-9 * span.abs();
+        near(lx, x0 - mx * xr, xr)
+            && near(hx, x1 + mx * xr, xr)
+            && near(ly, y0 - my * yr, yr)
+            && near(hy, y1 + top * yr, yr)
     }
 
     /// The shared body of the two add methods: record a declared curve inside a
@@ -638,9 +696,7 @@ impl Plot {
         // `Plot1D::clear` removed the marker items; drop the stale handles.
         // (`clear_curves` below spares markers, so it keeps the tracking.)
         self.marker_handles.clear();
-        self.inner
-            .plot_mut()
-            .set_data_margins(margins((DATA_MARGIN, DATA_MARGIN)));
+        self.set_house_margins();
     }
 
     /// Clear curve items and the recorded legend together. Shadows
@@ -652,9 +708,14 @@ impl Plot {
         self.handles.clear();
         self.declared = None;
         self.last_pick = None;
+        self.set_house_margins();
+    }
+
+    fn set_house_margins(&mut self) {
         self.inner
             .plot_mut()
             .set_data_margins(margins((DATA_MARGIN, DATA_MARGIN)));
+        self.point_top = None;
     }
 }
 
@@ -1196,6 +1257,26 @@ pub fn show(plot: &mut Plot, ui: &mut egui::Ui) {
             ((pivot_pos.x - area.left()) / area.width()).clamp(0.0, 1.0),
             ((pivot_pos.y - area.top()) / area.height()).clamp(0.0, 1.0),
         ));
+    }
+
+    // A point plot keeps its data under the legend. The legend's size is known
+    // only once drawn, so a new or resized legend refits the next frame, unless
+    // the user has moved the view off the data.
+    if let Some(size) = egui::AreaState::load(&ctx, legend_id).and_then(|s| s.size) {
+        plot.legend_depth = Some(size.y + 2.0 * PAD);
+    }
+    if let (Some(applied), Some(depth)) = (plot.point_top, plot.legend_depth)
+        && area.height() > 0.0
+    {
+        let top = point_top_margin(depth, area.height());
+        if (top - applied).abs() > 1e-3 {
+            let home = plot.at_point_home(applied);
+            plot.set_point_margins(top);
+            if home {
+                plot.inner.reset_zoom_to_data();
+                ctx.request_repaint();
+            }
+        }
     }
 }
 
