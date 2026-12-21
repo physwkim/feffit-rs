@@ -1238,6 +1238,11 @@ fn peak_fit_fits_steps_and_peaks_as_athena_does() {
     h.get_by_label_contains("R-factor =");
     click(&mut h, "Plot sum");
     h.get_by_label("Summed 2 lineshapes on cu");
+    // A sum of the flattened spectrum is not shown as one of the normalized.
+    click(&mut h, "normalized");
+    h.run();
+    assert!(h.query_by_label_contains("R-factor =").is_none());
+    click(&mut h, "flattened");
 
     let args = || PeakFitArgs {
         group: None,
