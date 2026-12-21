@@ -41,7 +41,9 @@ versioned independently.
     default "smoothed deriv(E)" does or not, over Athena's −20 to +50 eV
     about the standard's E0 or a range of one's own, for a foil whose signal
     carries the sample's edge; the fitted shifts can be edited before they
-    are applied. A
+    are applied. A fitted shift keeps its uncertainty (Athena's
+    `bkg_delta_eshift`, saved in Athena projects and read back); one edited
+    by hand has none, as Athena zeroes it. A
     group read with an Iref column keeps its foil, ln(It/Iref), which moves
     with it. **Calibrate** moves a point on the edge to a tabulated edge
     energy, which becomes E0, or a point on the foil's edge to the foil's,
@@ -78,6 +80,14 @@ versioned independently.
     stopped changing, and the one under way on Stop, as Athena does; each
     can be aligned to a standard, by the foils when both have one, else by
     μ(E), as Athena aligns on import, and the watch can stop after N scans.
+  - **Group values** (MCP `group_values`): the E0, edge step, energy shift
+    with its alignment's uncertainty and white-line position of the checked
+    or every group, with their average and sample standard deviation, as
+    Athena's parameter tables give them, one plotted against the groups'
+    order, saved as tab-separated text. The white line is Athena's first
+    maximum of μ(E) above E0 refined on the flattened μ(E) on a 0.02 eV
+    grid, at the grid point itself, where Demeter's template, written for
+    Ifeffit's 1-based index, reports the one below it.
   A group a tool makes or shifts is computed with the settings of the group
   it came from, and a merge or a correction is of its source's data type.
 - Autobk's fixed edge step (step: auto or a value) and clamp count

@@ -368,11 +368,13 @@ impl WatcherWindow {
                 .map_err(|e| e.to_string())
                 .and_then(|fit| {
                     shift_group(&mut g, fit.shift, None, fallback)
-                        .map(|()| fit.shift)
+                        .map(|()| fit)
                         .map_err(|e| e.to_string())
                 });
             match aligned {
-                Ok(shift) => {
+                Ok(fit) => {
+                    g.energy_shift_error = fit.delta_shift;
+                    let shift = fit.shift;
                     let by = match with {
                         AlignWith::Mu => "μ(E)",
                         AlignWith::Reference => "their foils",

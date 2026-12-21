@@ -20,6 +20,7 @@ mod file_browser;
 mod fonts;
 mod group_remap;
 mod group_tools;
+mod group_values_ui;
 mod import;
 mod insitu_ui;
 mod jobs;

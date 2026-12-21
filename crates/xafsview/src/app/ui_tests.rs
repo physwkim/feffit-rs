@@ -462,6 +462,115 @@ fn the_align_fit_takes_its_range_and_smoothing() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The Group values window lists each group's E0, edge step, energy shift with
+/// the uncertainty of the alignment that set it (none once the shift is
+/// edited by hand) and white line, with their average and spread.
+#[test]
+fn the_group_values_list_each_groups_edge_shift_and_white_line() {
+    use crate::mcp::{AlignArgs, GroupValuesArgs};
+    use feffit::xasdata::process::whiteline::white_line_of;
+    let dir = folder("values", &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("low.dat")]);
+    let fallback = h.state().reduction.reduce_params();
+    let align = |h: &mut Harness<'static, XafsViewApp>, apply| {
+        let app = h.state_mut();
+        let r = app.align.apply_mcp(
+            &app.session.groups,
+            &fallback,
+            &AlignArgs {
+                mode: None,
+                compare: None,
+                standard: Some("cu".into()),
+                data: Some(vec!["low".into()]),
+                apply: Some(apply),
+                emin: None,
+                emax: None,
+                smooth: None,
+                group: None,
+                from: None,
+                to: None,
+            },
+        );
+        app.apply_group_tool(r).unwrap();
+    };
+    align(&mut h, true);
+    let low = &h.state().session.groups[1];
+    let error = low
+        .energy_shift_error
+        .expect("a fitted shift keeps its uncertainty");
+
+    let values = |h: &mut Harness<'static, XafsViewApp>, groups: Option<&str>, save| {
+        let app = h.state_mut();
+        let checked = app.session.checked();
+        let a = GroupValuesArgs {
+            groups: groups.map(Into::into),
+            plot: Some("energy_shift".into()),
+            save,
+        };
+        app.group_values
+            .apply_mcp(&app.session.groups, &checked, &a)
+    };
+    h.state_mut().session.selected.clear();
+    assert_eq!(
+        values(&mut h, None, None).unwrap_err(),
+        "no group is checked"
+    );
+    let out = dir.join("values.txt");
+    let text = values(&mut h, Some("all"), Some(out.display().to_string())).unwrap();
+    let g = &h.state().session.groups;
+    let row = |i: usize, g: &XasGroup, err: &str| {
+        format!(
+            "{i}\t{}\t{:.5}\t{:.5}\t{:.5}\t{err}\t{:.3}",
+            g.label,
+            g.e0.unwrap(),
+            g.edge_step.unwrap(),
+            g.energy_shift,
+            white_line_of(g).unwrap()
+        )
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[2], row(0, &g[0], "nan"));
+    assert_eq!(lines[3], row(1, &g[1], &format!("{error:.5}")));
+    let mean = (g[0].e0.unwrap() + g[1].e0.unwrap()) / 2.0;
+    assert!(
+        lines[4].starts_with(&format!("# average\t\t{mean:.5}\t")),
+        "{}",
+        lines[4]
+    );
+    let shift_sd = (g[1].energy_shift - g[0].energy_shift).abs() / 2f64.sqrt();
+    let sd: Vec<&str> = lines[5].split('\t').collect();
+    assert_eq!(sd[4], format!("{shift_sd:.5}"), "{}", lines[5]);
+    assert!(text.ends_with(&format!("Saved 2 group(s) to {}", out.display())));
+    let saved = std::fs::read_to_string(&out).unwrap();
+    assert_eq!(saved, lines[..6].join("\n") + "\n");
+
+    // A fitted shift edited by hand before Apply has no uncertainty.
+    align(&mut h, false);
+    h.run();
+    let spin = egui::accesskit::Role::SpinButton;
+    h.get_by_role_and_label(spin, "low").click();
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.key_press(egui::Key::Backspace);
+    h.get_by_role_and_label(spin, "low").type_text("0.5");
+    h.key_press(egui::Key::Enter);
+    h.run();
+    click(&mut h, "Apply shifts");
+    let low = &h.state().session.groups[1];
+    assert!(
+        (low.energy_shift - 2.5).abs() < 0.01,
+        "{}",
+        low.energy_shift
+    );
+    assert_eq!(low.energy_shift_error, None);
+
+    h.state_mut().session.selected = [1].into_iter().collect();
+    let text = values(&mut h, Some("checked"), None).unwrap();
+    assert_eq!(text.lines().filter(|l| !l.starts_with('#')).count(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Each Athena group tool, driven as over MCP, adds or changes the groups it
 /// says it does.
 #[test]
@@ -1149,6 +1258,8 @@ fn the_watcher_aligns_by_the_foils_when_both_have_one() {
         (s1 - 1.5).abs() < 0.05,
         "by the foils, not the samples' 4.5: {s1}"
     );
+    let s_001 = h.state().session.groups.iter().find(|g| g.label == "s_001");
+    assert!(s_001.unwrap().energy_shift_error.is_some());
     let log = h.state().status.text(None);
     assert!(log.contains("Aligned s_001 to s_000 by +1."), "{log}");
     assert!(log.contains(", by their foils"), "{log}");
@@ -1191,7 +1302,8 @@ fn every_tab_and_window_names_its_inputs() {
     h.run();
     click(&mut h, "XANES μ(E)");
     click(&mut h, "Build map");
-    let windows: [fn(&mut XafsViewApp); 26] = [
+    let windows: [fn(&mut XafsViewApp); 27] = [
+        |a| a.group_values.open = true,
         |a| a.watcher.open = true,
         |a| a.peak_fit.open = true,
         |a| a.rebin.open = true,

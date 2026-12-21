@@ -12,7 +12,7 @@ use std::collections::{HashMap, VecDeque};
 
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
-use rsplot::{CurveSpec, DataMargins, ItemHandle, Plot1D, PlotId, Roi};
+use rsplot::{CurveSpec, DataMargins, ErrorBars, ItemHandle, Plot1D, PlotId, Roi, Symbol};
 
 /// Fraction of the data range left blank on each side of the data extent, so
 /// samples at the extremes are lifted just off the axis frame without wasting
@@ -402,6 +402,28 @@ impl Plot {
         legend: impl Into<String>,
     ) {
         self.add_entry(x, y, color, legend.into(), true);
+    }
+
+    /// A curve of joined points, with symmetric y error bars where `yerr`
+    /// gives them: a value over a series of groups. Not for a declared
+    /// rebuild.
+    pub fn add_points_with_errors(
+        &mut self,
+        x: &[f64],
+        y: &[f64],
+        yerr: Option<&[f64]>,
+        color: egui::Color32,
+        legend: impl Into<String>,
+    ) {
+        let label = self.unused_label(legend.into());
+        self.legend.push((label.clone(), color, false));
+        self.record_pick_curve(&label, color, x, y);
+        let mut spec = CurveSpec::new(x, y, color);
+        spec.symbol = Some(Symbol::Circle);
+        spec.y_error = yerr.map(|e| ErrorBars::PerPoint(e.to_vec()));
+        let handle = self.inner.add_curve_spec(spec);
+        self.inner.set_item_legend(handle, &label);
+        self.handles.push(handle);
     }
 
     /// The shared body of the two add methods: record a declared curve inside a

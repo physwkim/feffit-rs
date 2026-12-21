@@ -17,6 +17,7 @@ use crate::feffit_batch::{BatchAction, FeffitBatch};
 use crate::feffit_ui::{FeffitAction, FeffitPlot, FeffitUi, FitMode};
 use crate::group_remap::GroupRemap;
 use crate::group_tools::GroupChange;
+use crate::group_values_ui::GroupValuesWindow;
 use crate::import::ImportState;
 use crate::insitu_ui::{InsituAction, InsituWindow};
 use crate::mback_ui::MbackWindow;
@@ -198,6 +199,7 @@ pub struct XafsViewApp {
     difference: DifferenceWindow,
     selfabs: SelfAbsWindow,
     rebin: RebinWindow,
+    group_values: GroupValuesWindow,
     peak_fit: PeakFitWindow,
     watcher: WatcherWindow,
     data_type: DataTypeWindow,
@@ -471,6 +473,7 @@ impl XafsViewApp {
         let difference = DifferenceWindow::new(render_state);
         let selfabs = SelfAbsWindow::new(render_state);
         let rebin = RebinWindow::new(render_state);
+        let group_values = GroupValuesWindow::new(render_state);
         let peak_fit = PeakFitWindow::new(render_state);
         let insitu = InsituWindow::new(render_state);
         let periodic = PeriodicTableWindow::default();
@@ -510,6 +513,7 @@ impl XafsViewApp {
             difference,
             selfabs,
             rebin,
+            group_values,
             peak_fit,
             watcher: WatcherWindow::new(),
             data_type: DataTypeWindow::default(),
@@ -924,6 +928,13 @@ impl XafsViewApp {
                 let r = self.rebin.apply_mcp(&self.session.groups, &fallback, &args);
                 let _ = reply.send(self.apply_group_tool(r));
             }
+            mcp::McpRequest::GroupValues { args, reply } => {
+                let checked = self.session.checked();
+                let r = self
+                    .group_values
+                    .apply_mcp(&self.session.groups, &checked, &args);
+                let _ = reply.send(r);
+            }
             mcp::McpRequest::PeakFit { args, reply } => {
                 let _ = reply.send(self.peak_fit.apply_mcp(&self.session.groups, &args));
             }
@@ -1167,6 +1178,7 @@ impl XafsViewApp {
             "rebin" => (&mut self.rebin.open, "rebin"),
             "peak_fit" => (&mut self.peak_fit.open, "peak_fit"),
             "watcher" => (&mut self.watcher.open, "watcher"),
+            "group_values" => (&mut self.group_values.open, "group_values"),
             "data_type" => (&mut self.data_type.open, "data_type"),
             "time_resolved" => (&mut self.time_resolved.open, "time_resolved"),
             "insitu_map" => (&mut self.insitu.open, "insitu"),
@@ -1354,10 +1366,11 @@ impl XafsViewApp {
             "self_absorption" => self.selfabs.plot_mut(),
             "rebin" => self.rebin.plot_mut(),
             "peak_fit" => self.peak_fit.plot_mut(),
+            "group_values" => self.group_values.plot_mut(),
             "insitu_map" => self.insitu.plot_mut(),
             other => {
                 return Err(format!(
-                    "no 1-D graph in window {other:?}; graphs: main, plot_data, xanes, mback, lcf, pca, merge, align, difference, self_absorption, rebin, peak_fit, insitu_map (wavelet shows an image, plot_sites a 3-D scene; edit_mu, time_resolved and the calculators are forms)"
+                    "no 1-D graph in window {other:?}; graphs: main, plot_data, xanes, mback, lcf, pca, merge, align, difference, self_absorption, rebin, peak_fit, group_values, insitu_map (wavelet shows an image, plot_sites a 3-D scene; edit_mu, time_resolved and the calculators are forms)"
                 ));
             }
         };
@@ -5687,6 +5700,10 @@ impl XafsViewApp {
                     self.watcher.open = true;
                     ui.close();
                 }
+                if ui.button("Group values…").clicked() {
+                    self.group_values.open = true;
+                    ui.close();
+                }
                 ui.separator();
                 // EXAFS (k / R-domain) analysis.
                 if ui.button("Wavelet transform |W(k,R)|…").clicked() {
@@ -6194,6 +6211,8 @@ impl eframe::App for XafsViewApp {
             &fallback,
         ));
         self.peak_fit.show(ui.ctx(), &self.session.groups, &checked);
+        self.group_values
+            .show(ui.ctx(), &self.session.groups, &checked);
         let columns = self.import.as_ref().and_then(|i| i.file.path.clone());
         self.watcher
             .show(ui.ctx(), &self.session.groups, columns.as_deref());

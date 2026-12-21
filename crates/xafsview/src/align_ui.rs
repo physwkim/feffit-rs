@@ -329,7 +329,8 @@ impl AlignWindow {
     }
 
     /// Shift each row's group by its shift: the group is computed again with
-    /// its settings, its E0 where they put it.
+    /// its settings, its E0 where they put it. A fitted shift keeps its
+    /// uncertainty; one edited by hand has none, as Athena zeroes it.
     fn apply(&mut self, groups: &[XasGroup], fallback: &ReduceParams) -> Vec<GroupChange> {
         self.error = None;
         self.dirty = true;
@@ -343,6 +344,10 @@ impl AlignWindow {
             let mut g = g.clone();
             match shift_group(&mut g, r.shift, None, fallback) {
                 Ok(()) => {
+                    g.energy_shift_error = r
+                        .fit
+                        .filter(|f| f.shift == r.shift)
+                        .and_then(|f| f.delta_shift);
                     done.push(format!("{} {:+.3} eV", g.label, r.shift));
                     out.push(GroupChange::Replace(r.group, g));
                 }

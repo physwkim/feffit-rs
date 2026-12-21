@@ -146,6 +146,10 @@ pub enum McpRequest {
         args: Box<RebinArgs>,
         reply: TextReply,
     },
+    GroupValues {
+        args: Box<GroupValuesArgs>,
+        reply: TextReply,
+    },
     PeakFit {
         args: Box<PeakFitArgs>,
         reply: TextReply,
@@ -256,7 +260,7 @@ pub enum McpRequest {
 
 /// The pop-up windows `open_window` / `close_window` address, by name — the
 /// same windows the Tools menu, the top bar and the Log / Data buttons open.
-pub const WINDOW_NAMES: [&str; 27] = [
+pub const WINDOW_NAMES: [&str; 28] = [
     "open_data",
     "data",
     "log",
@@ -279,6 +283,7 @@ pub const WINDOW_NAMES: [&str; 27] = [
     "data_type",
     "peak_fit",
     "watcher",
+    "group_values",
     "time_resolved",
     "insitu_map",
     "plot_sites",
@@ -376,7 +381,8 @@ pub struct SetZoomArgs {
 pub struct ScreenshotArgs {
     /// Which window: "main" (default), or an open pop-up by its `open_window`
     /// name (plot_data, xanes, mback, lcf, pca, merge, align, difference,
-    /// self_absorption, rebin, peak_fit, insitu_map, wavelet, edit_mu, data,
+    /// self_absorption, rebin, peak_fit, group_values, insitu_map, wavelet,
+    /// edit_mu, data,
     /// log, …).
     pub window: Option<String>,
 }
@@ -385,8 +391,8 @@ pub struct ScreenshotArgs {
 pub struct GraphArgs {
     /// Which window's graph: "main" (default — the shared Autobk / Feffit
     /// plot), "plot_data", "xanes", "mback", "lcf", "pca", "merge", "align",
-    /// "difference", "self_absorption", "rebin", "peak_fit" or "insitu_map"
-    /// (the profile plot under the map).
+    /// "difference", "self_absorption", "rebin", "peak_fit", "group_values"
+    /// or "insitu_map" (the profile plot under the map).
     pub window: Option<String>,
     /// The gesture: "view" (report only); "zoom_in" / "zoom_out" (the toolbar
     /// buttons, about the view centre); "zoom_box" (a Zoom-mode drag from
@@ -575,7 +581,8 @@ pub struct WindowArgs {
     /// "plot_data", "edit_mu", "periodic_table", "ion_chamber", "powder",
     /// "xanes", "mback", "wavelet", "ke_convert", "lcf", "pca", "merge",
     /// "align", "difference", "self_absorption", "rebin", "data_type",
-    /// "peak_fit", "watcher", "time_resolved", "insitu_map", "plot_sites",
+    /// "peak_fit", "watcher", "group_values", "time_resolved", "insitu_map",
+    /// "plot_sites",
     /// "feffit_batch", "about".
     pub name: String,
 }
@@ -751,6 +758,18 @@ pub struct DifferenceArgs {
     pub qmax: Option<f64>,
     /// log_ratio: the number of 2π jumps added to the phase difference.
     pub twopi: Option<i32>,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub struct GroupValuesArgs {
+    /// "checked" (the default) or "all" groups.
+    pub groups: Option<String>,
+    /// What the graph plots against the groups' order: "e0", "edge_step",
+    /// "energy_shift" (with its alignment's uncertainty as error bars) or
+    /// "white_line".
+    pub plot: Option<String>,
+    /// Write the table to this file as tab-separated columns.
+    pub save: Option<String>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -1646,6 +1665,20 @@ impl XafsMcp {
         Parameters(a): Parameters<RebinArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         self.roundtrip(|reply| McpRequest::Rebin {
+            args: Box::new(a),
+            reply,
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Drive the Group values window (opens it): Athena's tables of each group's E0, edge step, energy shift with the uncertainty of the alignment that set it, and white-line position (the first maximum of μ(E) above E0, refined on the flattened μ(E)), over the checked or all groups, with their average and standard deviation; the graph plots one of them against the groups' order. Returns the table as tab-separated columns; save writes it."
+    )]
+    async fn group_values(
+        &self,
+        Parameters(a): Parameters<GroupValuesArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.roundtrip(|reply| McpRequest::GroupValues {
             args: Box::new(a),
             reply,
         })
