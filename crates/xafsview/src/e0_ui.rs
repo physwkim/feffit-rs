@@ -271,6 +271,9 @@ impl SetE0Window {
                     a.method
                 )
             })?;
+        if a.groups.is_some() && a.scope.is_some() {
+            return Err("give groups or scope, not both".to_owned());
+        }
         let (scope, picked) = match &a.groups {
             Some(labels) => (
                 self.scope,

@@ -897,7 +897,7 @@ pub struct DataTypeArgs {
     /// (normalized only) or "norm" (normalized already: its normalization is
     /// μ(E) itself, edge step 1).
     pub to: String,
-    /// The groups, by label; else those of `scope`.
+    /// The groups, by label; else those of `scope` (not both).
     pub groups: Option<Vec<String>>,
     /// "current", "checked" or "all"; left out, "current".
     pub scope: Option<String>,
@@ -913,7 +913,7 @@ pub struct SetE0Args {
     /// The fraction of the edge step for "fraction" (default 0.5; Athena takes
     /// 0.5 for one not above 0 and 1 for one above 1).
     pub fraction: Option<f64>,
-    /// The groups, by label; else those of `scope`.
+    /// The groups, by label; else those of `scope` (not both).
     pub groups: Option<Vec<String>>,
     /// "current", "checked" or "all"; left out, "current".
     pub scope: Option<String>,

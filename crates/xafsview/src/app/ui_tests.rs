@@ -1858,6 +1858,19 @@ fn a_group_named_twice_is_acted_on_once() {
         app.apply_group_tool(r).unwrap(),
         "1 group(s) changed to XANES"
     );
+    // A scope beside the groups is refused, not left unread.
+    let r = app.data_type.apply_mcp(
+        &app.session.groups,
+        app.session.current,
+        &[],
+        &fallback,
+        &DataTypeArgs {
+            to: "mu".into(),
+            groups: twice(),
+            scope: Some("bogus".into()),
+        },
+    );
+    assert_eq!(r.unwrap_err(), "give groups or scope, not both");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

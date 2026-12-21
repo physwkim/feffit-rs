@@ -197,6 +197,9 @@ impl DataTypeWindow {
             .into_iter()
             .find(|k| k.name() == a.to)
             .ok_or_else(|| format!("unknown data type {:?}; mu, xanes or norm", a.to))?;
+        if a.groups.is_some() && a.scope.is_some() {
+            return Err("give groups or scope, not both".to_owned());
+        }
         let (scope, picked) = match &a.groups {
             Some(labels) => (
                 self.scope,
