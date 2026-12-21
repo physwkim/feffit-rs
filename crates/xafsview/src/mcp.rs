@@ -162,6 +162,10 @@ pub enum McpRequest {
         args: DataTypeArgs,
         reply: TextReply,
     },
+    SetE0 {
+        args: SetE0Args,
+        reply: TextReply,
+    },
     Pca {
         args: Box<PcaArgs>,
         reply: TextReply,
@@ -260,7 +264,7 @@ pub enum McpRequest {
 
 /// The pop-up windows `open_window` / `close_window` address, by name — the
 /// same windows the Tools menu, the top bar and the Log / Data buttons open.
-pub const WINDOW_NAMES: [&str; 28] = [
+pub const WINDOW_NAMES: [&str; 29] = [
     "open_data",
     "data",
     "log",
@@ -281,6 +285,7 @@ pub const WINDOW_NAMES: [&str; 28] = [
     "self_absorption",
     "rebin",
     "data_type",
+    "set_e0",
     "peak_fit",
     "watcher",
     "group_values",
@@ -581,7 +586,8 @@ pub struct WindowArgs {
     /// "plot_data", "edit_mu", "periodic_table", "ion_chamber", "powder",
     /// "xanes", "mback", "wavelet", "ke_convert", "lcf", "pca", "merge",
     /// "align", "difference", "self_absorption", "rebin", "data_type",
-    /// "peak_fit", "watcher", "group_values", "time_resolved", "insitu_map",
+    /// "set_e0", "peak_fit", "watcher", "group_values", "time_resolved",
+    /// "insitu_map",
     /// "plot_sites",
     /// "feffit_batch", "about".
     pub name: String,
@@ -882,6 +888,22 @@ pub struct DataTypeArgs {
     /// (normalized only) or "norm" (normalized already: its normalization is
     /// μ(E) itself, edge step 1).
     pub to: String,
+    /// The groups, by label; else those of `scope`.
+    pub groups: Option<Vec<String>>,
+    /// "current" (default), "checked" or "all".
+    pub scope: Option<String>,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub struct SetE0Args {
+    /// "default" (larch's find_e0), "tabulated" (the absorber's edge energy:
+    /// the edge an Athena project names, else the edge nearest the group's
+    /// E0), "fraction" (of the edge step), "zero_crossing" (of the second
+    /// derivative) or "white_line" (its peak).
+    pub method: String,
+    /// The fraction of the edge step for "fraction" (default 0.5; Athena takes
+    /// 0.5 for one not above 0 and 1 for one above 1).
+    pub fraction: Option<f64>,
     /// The groups, by label; else those of `scope`.
     pub groups: Option<Vec<String>>,
     /// "current" (default), "checked" or "all".
@@ -1729,6 +1751,17 @@ impl XafsMcp {
         Parameters(a): Parameters<DataTypeArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         self.roundtrip(|reply| McpRequest::DataType { args: a, reply })
+            .await
+    }
+
+    #[tool(
+        description = "Set the E0 of groups with μ(E) as Athena does (opens the Set E0 window): \"default\" is larch's find_e0, \"tabulated\" the absorber's edge energy, \"fraction\" where μ(E) less the pre-edge line reaches `fraction` of the edge step, \"zero_crossing\" the zero of d²μ/dE² nearest the group's E0, \"white_line\" the white line's peak. Each group is computed again with its new E0 and its own settings; one whose E0 cannot be set keeps its own."
+    )]
+    async fn set_e0(
+        &self,
+        Parameters(a): Parameters<SetE0Args>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.roundtrip(|reply| McpRequest::SetE0 { args: a, reply })
             .await
     }
 

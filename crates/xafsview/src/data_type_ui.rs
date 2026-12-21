@@ -7,7 +7,7 @@ use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::change_data_type;
 use feffit::xasdata::{DataType, XasGroup};
 
-use crate::group_tools::{GroupChange, has_mu};
+use crate::group_tools::{GroupChange, Scope, has_mu};
 
 /// Athena's three choices of data type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,25 +66,6 @@ pub fn describe(g: &XasGroup) -> &'static str {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Scope {
-    Current,
-    Checked,
-    All,
-}
-
-impl Scope {
-    const ALL: [Scope; 3] = [Scope::Current, Scope::Checked, Scope::All];
-
-    fn label(self) -> &'static str {
-        match self {
-            Scope::Current => "current group",
-            Scope::Checked => "checked groups",
-            Scope::All => "all groups",
-        }
-    }
-}
-
 pub struct DataTypeWindow {
     pub open: bool,
     scope: Scope,
@@ -101,25 +82,6 @@ impl Default for DataTypeWindow {
             note: None,
         }
     }
-}
-
-/// The groups with μ(E) in `scope`.
-fn targets(
-    groups: &[XasGroup],
-    current: Option<usize>,
-    checked: &[usize],
-    scope: Scope,
-) -> Vec<usize> {
-    let all: Vec<usize> = (0..groups.len()).collect();
-    let picked = match scope {
-        Scope::Current => current.into_iter().collect(),
-        Scope::Checked => checked.to_vec(),
-        Scope::All => all,
-    };
-    picked
-        .into_iter()
-        .filter(|&i| groups.get(i).is_some_and(has_mu))
-        .collect()
 }
 
 /// Give `targets` the data type `to`, each computed again with its settings
@@ -167,7 +129,7 @@ impl DataTypeWindow {
             return Vec::new();
         }
         let mut open = self.open;
-        let picked = targets(groups, current, checked, self.scope);
+        let picked = self.scope.targets(groups, current, checked, has_mu);
         let mut clicked = false;
         let note = self.note.clone();
         crate::window::detached_with_action(
@@ -237,15 +199,8 @@ impl DataTypeWindow {
                 .map(|l| crate::group_tools::pick(groups, l, has_mu, "μ(E)"))
                 .collect::<Result<Vec<_>, _>>()?,
             None => {
-                self.scope = match a.scope.as_deref().unwrap_or("current") {
-                    "current" => Scope::Current,
-                    "checked" => Scope::Checked,
-                    "all" => Scope::All,
-                    other => {
-                        return Err(format!("unknown scope {other:?}; current, checked or all"));
-                    }
-                };
-                targets(groups, current, checked, self.scope)
+                self.scope = Scope::named(a.scope.as_deref())?;
+                self.scope.targets(groups, current, checked, has_mu)
             }
         };
         if picked.is_empty() {

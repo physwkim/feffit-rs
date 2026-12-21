@@ -541,7 +541,10 @@ impl ReductionUi {
                     .spacing([6.0, 4.0])
                     .show(ui, |ui| {
                         crate::widgets::uniform_num_fields(ui);
-                        ui.label("Eo");
+                        let name = ui
+                            .add(egui::Label::new("Eo").sense(egui::Sense::click()))
+                            .on_hover_text("Right-click: set E0 as Athena does");
+                        let mut menus = vec![name];
                         ui.horizontal(|ui| {
                             if ui.checkbox(&mut self.e0_auto, "auto").changed() {
                                 self.seed_manual_e0(detected_e0);
@@ -559,8 +562,19 @@ impl ReductionUi {
                                     egui::DragValue::new(&mut self.e0).speed(0.1).suffix(" eV"),
                                 );
                                 change.refit |= r.drag_stopped() || r.lost_focus();
+                                menus.push(r);
                             }
                         });
+                        for r in menus {
+                            r.context_menu(|ui| {
+                                for m in crate::e0_ui::Method::ALL {
+                                    if ui.button(format!("Set E0 to {}", m.label())).clicked() {
+                                        change.set_e0 = Some(m);
+                                        ui.close();
+                                    }
+                                }
+                            });
+                        }
                         ui.end_row();
 
                         let fitted_step = found.and_then(|g| g.edge_step);
@@ -804,6 +818,8 @@ pub struct ControlsChange {
     pub refit: bool,
     /// Only the graph type changed → re-render the current data, no refit.
     pub replot: bool,
+    /// The E0 menu asked for the current group's E0 to be set this way.
+    pub set_e0: Option<crate::e0_ui::Method>,
 }
 
 /// Display name for a window type.

@@ -312,6 +312,7 @@ FWHM 공유, 최대 개수는 peaks max). 피크 위치·FWHM·면적과 오차�
 | Self-absorption | 형광 데이터의 자기흡수 보정 |
 | Rebin | 촘촘한 quick/fly 스캔을 Athena의 세 구간 격자로 다시 나누기 |
 | Data type | 그룹의 데이터 종류(μ(E), XANES, norm(E)) 바꾸기 |
+| Set E0 | Athena의 방법으로 E₀ 정하기 |
 | Peak fit | 정규화된 XANES를 계단과 피크의 합으로 맞추기 |
 | Data watcher | 측정 중인 폴더를 지켜보다 끝난 스캔을 차례로 불러오기 |
 | Group values | 그룹마다의 E₀, 흡수단 높이, 에너지 이동, 화이트라인 위치 표와 추세 그래프 |
@@ -332,7 +333,7 @@ FWHM 공유, 최대 개수는 peaks max). 피크 위치·FWHM·면적과 오차�
 
 ### Athena의 그룹 도구
 
-아래 일곱 창은 Athena(Demeter)가 하는 계산을 그대로 따릅니다. 새로 만든 그룹은
+아래 여덟 창은 Athena(Demeter)가 하는 계산을 그대로 따릅니다. 새로 만든 그룹은
 그룹 목록 끝에 붙고 현재 그룹이 됩니다. 새 그룹은 원래 그룹(병합에서는 표준)의
 설정으로 계산되고, 그런 설정이 없으면 Autobk 탭의 값을 씁니다.
 
@@ -431,6 +432,25 @@ E₀ + Edge region from ~ to(기본 −30 ~ 50 eV, 빨간 선)는 XANES grid(0.5
 병합과 자기흡수 보정으로 만든 그룹은 원래 그룹(병합에서는 표준)의 종류를 따릅니다.
 
 ![Data type 창](images/xv-data-type.png)
+
+**Set E0**는 Athena처럼 E₀를 정합니다. 대상은 현재 그룹, 체크한 그룹, 모든 그룹
+가운데 고르고, 방법은 아래 다섯 가운데 고릅니다. **Set**을 누르면 각 그룹이 새
+E₀와 자기 설정으로 다시 계산되고, 현재 그룹이면 Autobk 탭의 Eo 칸에 새 값이
+들어갑니다(auto는 꺼집니다). E₀를 정할 수 없는 그룹은 그대로 남고 이름과 까닭이
+나옵니다. Autobk 탭에서 **Eo** 글자(auto를 끈 경우 값 칸도)를 오른쪽 클릭하면 같은
+메뉴로 현재 그룹의 E₀를 정할 수 있습니다.
+
+| 방법 | 계산 |
+| --- | --- |
+| Larch's default | larch의 find_e0 (평활한 미분이 가장 큰 곳) |
+| the tabulated value | 흡수 원소의 표 흡수단 에너지. Athena 프로젝트에서 읽은 그룹은 프로젝트에 적힌 원소·흡수단(bkg_z, fft_edge)을, 아니면 E₀에 가장 가까운 흡수단을 씁니다 |
+| a fraction of the edge step | μ(E)에서 pre-edge 직선을 뺀 값이 edge step의 fraction(기본 0.5)이 되는 곳. E₀를 고정해 다시 정규화하기를 E₀가 1 meV 안으로 움직일 때까지 최대 다섯 번 되풀이합니다 |
+| the zero crossing of the second derivative | 지금 E₀에서 가장 가까운, d²μ/dE²의 부호가 바뀌는 곳 |
+| the peak of the white line | flatten한 μ(E)의 E₀ 위 최댓값 (Group values의 화이트라인과 같음) |
+
+표 흡수단 방법을 고르면 그룹마다 어느 원소·흡수단의 값을 쓰는지 목록에 나옵니다.
+
+![Set E0 창](images/xv-set-e0.png)
 
 **Peak fit**은 Athena처럼 정규화된 XANES를 계단과 피크의 합으로 맞춥니다. 맞출
 데이터는 flattened(기본) 또는 normalized μ(E)이고, 범위는 E₀ 기준 Fit range

@@ -1023,6 +1023,132 @@ fn groups_made_from_xanes_groups_are_xanes() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Tools ▸ Set E0 sets E0 as Athena does and computes the group again with
+/// it, and the Autobk fields show it.
+#[test]
+fn the_set_e0_window_sets_e0_as_athena_does() {
+    use feffit::xasdata::process::e0::{E0Method, e0_by};
+    let dir = folder("sete0", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let before = h.state().session.groups[0].clone();
+    let fallback = h.state().reduction.reduce_params();
+    let want = e0_by(
+        &before,
+        E0Method::Fraction(0.5),
+        &before.settings(&fallback),
+    )
+    .unwrap();
+    h.state_mut().set_e0.open = true;
+    h.run();
+    click(&mut h, "a fraction of the edge step");
+    click(&mut h, "Set");
+    let g = &h.state().session.groups[0];
+    assert_eq!(g.e0, Some(want));
+    assert_eq!(g.reduced_with.as_ref().unwrap().autobk.ek0, Some(want));
+    assert!(g.chi.is_some() && g.chi != before.chi);
+    h.get_by_label(&format!(
+        "E0 of 1 group(s) set to a fraction of the edge step: cu {want:.2} eV"
+    ));
+    h.run();
+    let r = &h.state().reduction;
+    assert_eq!((r.e0_auto, r.e0), (false, want));
+
+    click(&mut h, "the tabulated value");
+    h.get_by_label_contains("→ Cu K 8979.00 eV");
+    click(&mut h, "Set");
+    assert_eq!(h.state().session.groups[0].e0, Some(8979.0));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A right-click on the Autobk tab's Eo sets the current group's E0, as
+/// Athena's E0 menu does.
+#[test]
+fn the_e0_menu_sets_the_current_groups_e0() {
+    let dir = folder("e0menu", &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("low.dat")]);
+    h.state_mut().tab = Tab::Autobk;
+    h.run();
+    let current = h.state().session.current.unwrap();
+    let other = h.state().session.groups[1 - current].clone();
+    h.get_by_label("Eo").click_secondary();
+    h.run();
+    click(&mut h, "Set E0 to the tabulated value");
+    let app = h.state();
+    assert_eq!(app.session.groups[current].e0, Some(8979.0));
+    assert_eq!(app.session.groups[1 - current].e0, other.e0);
+    assert!(
+        app.status
+            .line()
+            .contains("E0 of 1 group(s) set to the tabulated value")
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// MCP `set_e0` sets the E0 of the groups of a scope, or of those named, and
+/// names what it cannot do.
+#[test]
+fn mcp_sets_e0_of_groups() {
+    use crate::mcp::SetE0Args;
+    let dir = folder("mcpe0", &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("low.dat")]);
+    let fallback = h.state().reduction.reduce_params();
+    let app = h.state_mut();
+    let args = |method: &str, groups: Option<Vec<String>>, scope: Option<&str>| SetE0Args {
+        method: method.into(),
+        fraction: None,
+        groups,
+        scope: scope.map(Into::into),
+    };
+    let r = app.set_e0.apply_mcp(
+        &app.session.groups,
+        app.session.current,
+        &[],
+        &fallback,
+        &args("zero_crossing", None, Some("all")),
+    );
+    let msg = app.apply_group_tool(r).unwrap();
+    assert!(
+        msg.starts_with("E0 of 2 group(s) set to the zero crossing of the second derivative: cu "),
+        "{msg}"
+    );
+    let low = app
+        .session
+        .groups
+        .iter()
+        .position(|g| g.label == "low")
+        .unwrap();
+    let cu = 1 - low;
+    let (e_cu, e_low) = (
+        app.session.groups[cu].e0.unwrap(),
+        app.session.groups[low].e0.unwrap(),
+    );
+    assert!(((e_cu - e_low) - 2.0).abs() < 1e-6, "{e_cu} {e_low}");
+
+    let r = app.set_e0.apply_mcp(
+        &app.session.groups,
+        app.session.current,
+        &[],
+        &fallback,
+        &args("white_line", Some(vec!["low".into()]), None),
+    );
+    app.apply_group_tool(r).unwrap();
+    assert_eq!(app.session.groups[cu].e0, Some(e_cu));
+    assert!(app.session.groups[low].e0.unwrap() > e_low);
+
+    let bad = app.set_e0.apply_mcp(
+        &app.session.groups,
+        app.session.current,
+        &[],
+        &fallback,
+        &args("peak", None, None),
+    );
+    assert!(bad.unwrap_err().starts_with("unknown method \"peak\""));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Rebin makes a group on Athena's grid, computed with its source's settings;
 /// several groups are rebinned each.
 #[test]
@@ -1539,7 +1665,8 @@ fn every_tab_and_window_names_its_inputs() {
     h.run();
     click(&mut h, "XANES μ(E)");
     click(&mut h, "Build map");
-    let windows: [fn(&mut XafsViewApp); 27] = [
+    let windows: [fn(&mut XafsViewApp); 28] = [
+        |a| a.set_e0.open = true,
         |a| a.group_values.open = true,
         |a| a.watcher.open = true,
         |a| a.peak_fit.open = true,

@@ -13,6 +13,7 @@ use crate::calc_ui::{IonChamberWindow, KeConvertWindow, PeriodicTableWindow, Pow
 use crate::clean_ui::{CleanAction, CleanUndo, EditXmuState};
 use crate::data_type_ui::DataTypeWindow;
 use crate::difference_ui::DifferenceWindow;
+use crate::e0_ui::SetE0Window;
 use crate::feffit_batch::{BatchAction, FeffitBatch};
 use crate::feffit_ui::{FeffitAction, FeffitPlot, FeffitUi, FitMode};
 use crate::group_remap::GroupRemap;
@@ -203,6 +204,7 @@ pub struct XafsViewApp {
     peak_fit: PeakFitWindow,
     watcher: WatcherWindow,
     data_type: DataTypeWindow,
+    set_e0: SetE0Window,
     /// The periodic-table + atom-data window.
     periodic: PeriodicTableWindow,
     /// The ion-chamber / gas-absorption calculator.
@@ -517,6 +519,7 @@ impl XafsViewApp {
             peak_fit,
             watcher: WatcherWindow::new(),
             data_type: DataTypeWindow::default(),
+            set_e0: SetE0Window::default(),
             periodic,
             ion_chamber,
             powder,
@@ -958,6 +961,18 @@ impl XafsViewApp {
                 );
                 let _ = reply.send(self.apply_group_tool(r));
             }
+            mcp::McpRequest::SetE0 { args, reply } => {
+                let fallback = self.reduction.reduce_params();
+                let checked = self.session.checked();
+                let r = self.set_e0.apply_mcp(
+                    &self.session.groups,
+                    self.session.current,
+                    &checked,
+                    &fallback,
+                    &args,
+                );
+                let _ = reply.send(self.apply_group_tool(r));
+            }
             mcp::McpRequest::Pca { args, reply } => {
                 let _ = reply.send(self.pca.apply_mcp(&self.session.groups, &args));
             }
@@ -1181,6 +1196,7 @@ impl XafsViewApp {
             "watcher" => (&mut self.watcher.open, "watcher"),
             "group_values" => (&mut self.group_values.open, "group_values"),
             "data_type" => (&mut self.data_type.open, "data_type"),
+            "set_e0" => (&mut self.set_e0.open, "set_e0"),
             "time_resolved" => (&mut self.time_resolved.open, "time_resolved"),
             "insitu_map" => (&mut self.insitu.open, "insitu"),
             "plot_sites" => (&mut self.plot_sites.open, "plot_sites"),
@@ -5608,6 +5624,18 @@ impl XafsViewApp {
         if theory_clear {
             self.reduction.theory = None;
         }
+        if let Some(m) = change.set_e0 {
+            let fallback = self.reduction.reduce_params();
+            let (changes, msg) =
+                self.set_e0
+                    .set_current(&self.session.groups, self.session.current, m, &fallback);
+            if changes.is_empty() {
+                self.status.error(msg);
+            } else {
+                self.status.info(msg);
+            }
+            self.apply_group_changes(changes);
+        }
     }
 
     /// The top menu bar (XAFSView's menus; most entries are stubs until their
@@ -5691,6 +5719,10 @@ impl XafsViewApp {
                 }
                 if ui.button("Data type…").clicked() {
                     self.data_type.open = true;
+                    ui.close();
+                }
+                if ui.button("Set E0…").clicked() {
+                    self.set_e0.open = true;
                     ui.close();
                 }
                 if ui.button("Peak fit…").clicked() {
@@ -6205,6 +6237,13 @@ impl eframe::App for XafsViewApp {
                 .show(ui.ctx(), &self.session.groups, &checked, &fallback),
         );
         changes.extend(self.data_type.show(
+            ui.ctx(),
+            &self.session.groups,
+            self.session.current,
+            &checked,
+            &fallback,
+        ));
+        changes.extend(self.set_e0.show(
             ui.ctx(),
             &self.session.groups,
             self.session.current,

@@ -65,6 +65,55 @@ pub fn pick(
         .ok_or_else(|| format!("no group {label:?} with {what}"))
 }
 
+/// The groups a tool acts on, as Athena's menus offer them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Current,
+    Checked,
+    All,
+}
+
+impl Scope {
+    pub const ALL: [Scope; 3] = [Scope::Current, Scope::Checked, Scope::All];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Scope::Current => "current group",
+            Scope::Checked => "checked groups",
+            Scope::All => "all groups",
+        }
+    }
+
+    /// The scope MCP names, the current group when it names none.
+    pub fn named(name: Option<&str>) -> Result<Scope, String> {
+        match name.unwrap_or("current") {
+            "current" => Ok(Scope::Current),
+            "checked" => Ok(Scope::Checked),
+            "all" => Ok(Scope::All),
+            other => Err(format!("unknown scope {other:?}; current, checked or all")),
+        }
+    }
+
+    /// The groups of this scope that `ok` accepts.
+    pub fn targets(
+        self,
+        groups: &[XasGroup],
+        current: Option<usize>,
+        checked: &[usize],
+        ok: impl Fn(&XasGroup) -> bool,
+    ) -> Vec<usize> {
+        let picked: Vec<usize> = match self {
+            Scope::Current => current.into_iter().collect(),
+            Scope::Checked => checked.to_vec(),
+            Scope::All => (0..groups.len()).collect(),
+        };
+        picked
+            .into_iter()
+            .filter(|&i| groups.get(i).is_some_and(&ok))
+            .collect()
+    }
+}
+
 pub fn has_mu(g: &XasGroup) -> bool {
     g.mu.len() > 1 && g.mu.len() == g.energy.len()
 }
