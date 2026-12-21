@@ -51,26 +51,28 @@ self-contained.
 
 A short user manual with screenshots (Korean): [`doc/manual-ko.md`](doc/manual-ko.md).
 
-**Tabs** — Autobk (import + pre-edge/normalize + AUTOBK), Feffit (path fitting),
-Feffit_txt (fit report), Atoms (crystal → `feff.inp`), Feff (edit `feff.inp` /
-run FEFF8L), Folders (working directories), About.
+**Tabs** — Folders (working directories), Autobk (import + pre-edge/normalize +
+AUTOBK), Feffit (path fitting), Fit report, Atoms (crystal → `feff.inp`), Feff
+(edit `feff.inp` / run FEFF8L). Past the tabs, *Plot Data…* opens the
+multi-group overlay window (stacking, average, 5-point smoothing, NEXAFS
+normalize options, multiple-peak catching). The Autobk tab's *Open New file*
+stages raw scans and builds their μ(E), *Edit μ(E)* deglitches / trims /
+smooths, and *Multiple AUTOBK* reduces every loaded group with one parameter
+set; the Feffit tab's *Batch…* runs one fit setup per group, with Save Items.
 
 **Menu bar**
 
-- **File** — open a data file; quit.
-- **Multiple_data** — *Plot Data* multi-group overlay window (stacking, average,
-  5-point smoothing, NEXAFS normalize options, multiple-peak catching);
-  *Multiple AUTOBK* (reduce every loaded group with one parameter set); *Make
-  μ(E) from files* (batch column-import → numbered `.xmu`); *Feffit batch* (one
-  fit config per group, with Save Items).
-- **Smoothing** — *Edit μ(E)*: deglitch / trim / smooth.
+- **File** — open or save an Athena project (`.prj`).
 - **Periodic table** — element + atom-data browser.
-- **Tools** — wavelet transform |W(k,R)|; LCF; PCA; XANES tools (peak / cursors /
-  arctangent subtraction); MBACK / NEXAFS normalization; Athena's merge,
-  align / calibrate, difference / log-ratio and self-absorption; ion-chamber / gas
-  absorption; powder weight; k ↔ E conversion; Extract XAS measured time
-  (time-resolved); Plot Sites (3D scattering-cluster viewer).
-- **Change BG** — toggle dark / light theme.
+- **Tools** — Edit μ(E); ion-chamber / gas absorption; powder weight; XANES tools
+  (peak / cursors / arctangent subtraction); MBACK / NEXAFS normalization;
+  Athena's group tools: merge, align / calibrate, difference / log-ratio,
+  self-absorption, rebin, data type, set E0, peak fit, data watcher and group
+  values; wavelet transform |W(k,R)|; k ↔ E conversion; LCF; PCA; Extract XAS
+  measured time (time-resolved); in-situ map (scan series); Plot Sites (3D
+  scattering-cluster viewer).
+- **Settings** — font size; dark / light theme; the MCP server.
+- **Help** — About.
 
 Each pop-up is a real OS window (an egui immediate viewport), so it can be moved
 independently of the main window.
@@ -127,7 +129,8 @@ crates/xafsview/       # the XAFSView desktop GUI (egui/eframe + rsplot)
   src/plot_data.rs     # Plot Data overlay window (stack/average/peak/normalize)
   src/atoms_ui.rs      # Atoms/Feff tabs + Plot Sites 3D cluster viewer
   src/calc_ui.rs       # Tools calculators: periodic table, gas absorption, powder, k<->E
-  src/{analysis,xanes,mback,wavelet,timeres,insitu}_ui.rs  # Tools windows: LCF/PCA, XANES, MBACK, wavelet, time-resolved, in-situ map
+  src/{analysis,xanes,mback,timeres,insitu}_ui.rs  # Tools windows: LCF/PCA, XANES, MBACK, time-resolved, in-situ map
+  src/wavelet.rs       # Tools window: wavelet transform |W(k,R)|
   src/{merge,align,difference,selfabs,rebin,data_type,e0,peak_fit,group_values,watcher}_ui.rs
                        # Athena's group tools and data watcher; group_tools.rs is what they share
 scripts/ref_chi.py     # numpy-only reference generator (also emits cubic when scipy present)
