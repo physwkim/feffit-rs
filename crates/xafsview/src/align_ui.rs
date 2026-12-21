@@ -408,13 +408,15 @@ impl AlignWindow {
         if self.seeded == now {
             return;
         }
+        let edge = self.edge_now(groups);
+        if now.is_some() && edge.is_none() {
+            // Seeded from the group's own edge once it has one.
+            return;
+        }
         self.seeded = now;
         self.edge = None;
         self.dirty = true;
-        let Some(g) = self.target.and_then(|i| groups.get(i)) else {
-            return;
-        };
-        let Ok((_, e0)) = self.with.edge(g) else {
+        let Some(e0) = edge else {
             return;
         };
         self.from_off = 0.0;

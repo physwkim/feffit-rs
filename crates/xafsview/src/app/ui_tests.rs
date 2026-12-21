@@ -981,6 +981,46 @@ fn a_foil_calibrated_is_not_moved_again() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A group picked to calibrate before it has an edge takes `to` from its own
+/// edge once it has one, not from the group picked before it.
+#[test]
+fn calibrate_seeds_a_group_from_the_edge_it_gets() {
+    use crate::mcp::AlignArgs;
+    let dir = folder("seedlate", &[("cu.dat", CU_XMU), ("short5.dat", SHORT)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("short5.dat")]);
+    let fallback = h.state().reduction.reduce_params();
+    let app = h.state_mut();
+    let calibrate = |app: &mut XafsViewApp, group: Option<&str>, to: Option<f64>| {
+        let r = app.align.apply_mcp(
+            &app.session.groups,
+            &fallback,
+            &AlignArgs {
+                mode: Some("calibrate".into()),
+                compare: None,
+                standard: None,
+                data: None,
+                apply: None,
+                emin: None,
+                emax: None,
+                smooth: None,
+                group: group.map(Into::into),
+                from: None,
+                to,
+            },
+        );
+        app.apply_group_tool(r)
+    };
+    calibrate(app, Some("cu"), Some(9000.0)).unwrap();
+    calibrate(app, Some("short5"), None).unwrap_err();
+    let mut g = app.session.groups[0].clone();
+    g.label = "short5".into();
+    app.apply_group_changes(vec![GroupChange::Replace(1, g)]);
+    let msg = calibrate(app, None, None).unwrap();
+    assert!(msg.contains("→ 8979.00 eV"), "{msg}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// An MCP call refused for one of its arguments leaves the window as it was:
 /// the next call acts on the picks made before it.
 #[test]
