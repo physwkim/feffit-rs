@@ -9,6 +9,7 @@ use feffit::xasdata::process::align::{Spectrum, align_spectra};
 use feffit::xasdata::process::difference::{DiffForm, difference, spline_area};
 use feffit::xasdata::process::logratio::{ChiQ, log_ratio};
 use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
+use feffit::xasdata::process::rebin::{RebinGrid, rebin_group};
 use feffit::xasdata::process::selfabs::{Sample, XrayTables, atoms, booth, fluo, troger};
 
 fn data(name: &str) -> PathBuf {
@@ -287,4 +288,15 @@ fn corrects_self_absorption_as_athena_does() {
     // Demeter's own test values for Cu K (t/105_fluo.t), from its Elam tables.
     assert!((a.sigma2_norm - 0.000463).abs() < 1e-5);
     assert!((a.sigma2_i0 - 0.0006166).abs() < 1e-6);
+}
+
+#[test]
+fn rebins_as_athena_does() {
+    let r = reference("ref_athena_rebin.txt");
+    let (e, mu) = cu();
+    let mut g = XasGroup::from_mu("cu", e, mu);
+    g.e0 = Some(8979.0);
+    let out = rebin_group(&g, &RebinGrid::default()).unwrap();
+    assert_close("energy", &out.energy, &r["energy"], 1e-12);
+    assert_close("mu", &out.mu, &r["mu"], 1e-12);
 }

@@ -8,13 +8,15 @@ analysis/ifeffit/lr_fit.tmpl model: the larch template drops the log of the
 amplitude ratio) and the self-absorption corrections (Data/SelfAbsorption.pm,
 process/larch/sa_*.tmpl with the Ifeffit Booth thin-sample formula, and
 Xray/FluorescenceEXAFS.pm, with the McMaster, I0 and self-absorption sigma^2
-summed as Atoms.pm sums netsig), on xraydb's Elam tables.
+summed as Atoms.pm sums netsig), on xraydb's Elam tables, and the rebinning
+of mu(E) onto Athena's three-region grid (Data/Process.pm rebin,
+process/larch/rebin.tmpl, with Athena's default grid and 3-point box).
 
 The inputs are the Cu foil mu(E) and curves made from formulas, which the Rust
 tests rebuild.
 
 Writes crates/feffit/tests/data/ref_merge.txt, ref_align.txt, ref_diff.txt,
-ref_logratio.txt and ref_selfabs.txt.
+ref_logratio.txt, ref_selfabs.txt and ref_athena_rebin.txt.
 
 Run from the repo root with the project venv:
     .venv/bin/python crates/feffit/scripts/ref_athena_tools.py
@@ -478,3 +480,38 @@ with open(os.path.join(data, "ref_selfabs.txt"), "w") as f:
     amp, ss = self_abs("Cu", "K", cuo)
     row(f, "atoms", [amp, ss, mm, i0])
     row(f, "atoms_chi", amp * cu_grp.chi * np.exp((ss + mm + i0) * cu_grp.k**2))
+
+
+D_ETOK_DEMETER = 0.262468292  # Demeter::Constants $ETOK
+
+
+def demeter_rebin(e, x, e0, emin=-30.0, emax=50.0, pre=10.0, xanes=0.5, exafs=0.05):
+    first, last = e[0], e[-1]
+    grid = []
+    ee = first
+    while ee < emin + e0:
+        grid.append(ee)
+        ee += pre
+    ee = emin + e0
+    while ee < emax + e0:
+        grid.append(ee)
+        ee += xanes
+    ee = emax + e0
+    kk = np.sqrt(emax * D_ETOK_DEMETER) if emax >= 0 else 0.0
+    while ee < last:
+        grid.append(ee)
+        kk += exafs
+        ee = kk**2 / D_ETOK_DEMETER + e0
+    grid.append(last)
+    grid = np.array(grid)
+    # PDL conv1d with ones(3)/3; its wrapped end points are dropped
+    smooth = np.convolve(x, np.ones(3) / 3, mode="same")[1:-1]
+    out = interp(e[1:-1], smooth, grid, fill_value=0.0)
+    return grid[1:-1], out[1:-1]
+
+
+with open(os.path.join(data, "ref_athena_rebin.txt"), "w") as f:
+    f.write("# Demeter's rebin (larch template) of the Cu foil about E0 8979 eV\n")
+    grid, rebinned = demeter_rebin(energy, mu, 8979.0)
+    row(f, "energy", grid)
+    row(f, "mu", rebinned)

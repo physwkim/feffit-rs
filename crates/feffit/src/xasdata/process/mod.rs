@@ -1,13 +1,14 @@
 //! Athena's processing tools, computed as Demeter 0.9.26 does them with larch:
 //! [`merge`], energy [`align`]ment and calibration, the [`difference`]
 //! spectrum, the [`logratio`] / phase-difference cumulant fit, the
-//! [`selfabs`]orption corrections and the change of a group's data type
-//! ([`change_data_type`]).
+//! [`selfabs`]orption corrections, the [`rebin`]ning of μ(E) and the change
+//! of a group's data type ([`change_data_type`]).
 
 pub mod align;
 pub mod difference;
 pub mod logratio;
 pub mod merge;
+pub mod rebin;
 pub mod selfabs;
 
 use std::fmt;
