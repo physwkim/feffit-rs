@@ -1358,6 +1358,30 @@ fn a_refused_call_leaves_every_window_as_it_was() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The arctangent centroid of a region outside the spectrum is none, not
+/// the whole spectrum's.
+#[test]
+fn a_region_off_the_spectrum_has_no_centroid() {
+    let dir = folder("xanesregion", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let app = h.state_mut();
+    let groups = app.session.groups.clone();
+    let args =
+        |v: serde_json::Value| -> crate::mcp::XanesArgs { serde_json::from_value(v).unwrap() };
+    for (lo, hi) in [(20000.0, 20100.0), (100.0, 200.0)] {
+        let r = app
+            .xanes
+            .apply_mcp(
+                &groups,
+                &args(serde_json::json!({"spectrum": "cu", "arctan": true, "rlo": lo, "rhi": hi})),
+            )
+            .unwrap();
+        assert!(r.contains("arctangent on, no centroid"), "{r}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// An LCF target picked over MCP seeds the E range from its energies, and a
 /// target named again seeds it again, before the series checks the range.
 #[test]

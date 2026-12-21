@@ -540,11 +540,8 @@ impl XanesWindow {
     /// The centroid of the baseline-subtracted `peaks` over the region
     /// [rlo, rhi]; `None` when the region holds no points.
     fn region_centroid(&self, e: &[f64], peaks: &[f64]) -> Option<f64> {
-        let i_lo = e.iter().position(|&x| x >= self.rlo).unwrap_or(0);
-        let i_hi = e
-            .iter()
-            .rposition(|&x| x <= self.rhi)
-            .unwrap_or(e.len() - 1);
+        let i_lo = e.iter().position(|&x| x >= self.rlo)?;
+        let i_hi = e.iter().rposition(|&x| x <= self.rhi)?;
         if i_hi >= i_lo {
             centroid(&e[i_lo..=i_hi], &peaks[i_lo..=i_hi])
         } else {
