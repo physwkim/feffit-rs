@@ -1,5 +1,5 @@
-//! Autobk-tab reduction controls: edge/background/FT parameters laid out as the
-//! original XAFSView "Autobk parameters" 3-column grid, plus the graph selector.
+//! Autobk-tab reduction controls: the edge and background-spline parameters
+//! over the FT and back-FT ones, plus the graph selector.
 //! [`ReductionUi`] holds the editable values and
 //! renders the parameter grid; the app turns its
 //! [`pre_params`](ReductionUi::pre_params) /
@@ -9,10 +9,10 @@
 //! Open / Start / Edit button cluster live in the app (they need session
 //! and file-dialog access).
 
-use std::path::PathBuf;
-
 use eframe::egui;
-use feffit::xasdata::{AutobkParams, FtParams, PreEdgeParams, Window, XftrParams};
+use feffit::xasdata::{
+    AutobkParams, FtParams, PreEdgeParams, ReduceParams, Window, XasGroup, XftrParams,
+};
 
 use crate::group_remap::GroupRemap;
 
@@ -83,44 +83,16 @@ impl GraphType {
     }
 }
 
-/// A loaded theoretical χ(k) standard (a FEFF `chi.dat`) used to constrain the
-/// background fit via autobk's `k_std`/`chi_std` — the original "Theory" field.
+/// A χ(k) standard (a FEFF `chi.dat`, or the one a group was reduced with)
+/// constraining the background fit via autobk's `k_std`/`chi_std` — the
+/// original "Theory" field.
 pub struct TheoryStd {
-    /// Source path (shown in the Theory row).
-    pub path: PathBuf,
+    /// What the Theory row shows: the file's name.
+    pub name: String,
     /// k grid of the standard.
     pub k: Vec<f64>,
     /// χ values of the standard.
     pub chi: Vec<f64>,
-}
-
-/// The parameter state a refit depends on, comparable so the app can skip a
-/// committed edit that changed nothing — entering a field and leaving fires
-/// the same commit events (`drag_stopped`/`lost_focus`) as a real edit. Built
-/// by [`ReductionUi::refit_key`]; display-only state (graph type, band
-/// visibility) is deliberately absent.
-#[derive(PartialEq, Clone)]
-pub struct RefitKey {
-    e0_auto: bool,
-    e0: f64,
-    rbkg: f64,
-    kweight: i32,
-    kmin: f64,
-    kmax: f64,
-    dk: f64,
-    window: Window,
-    rmin: f64,
-    rmax: f64,
-    dr: f64,
-    clamp_lo: f64,
-    clamp_hi: f64,
-    pre_norm_auto: bool,
-    pre1: f64,
-    pre2: f64,
-    norm1: f64,
-    norm2: f64,
-    nnorm: usize,
-    theory: Option<PathBuf>,
 }
 
 /// Editable reduction parameters plus the active graph type and the optional
@@ -130,9 +102,20 @@ pub struct ReductionUi {
     pub e0_auto: bool,
     /// Manual E0 (eV), used when `e0_auto` is off.
     pub e0: f64,
+    /// Let `pre_edge` fit the edge step; when off, `step` is used.
+    pub step_auto: bool,
+    /// Fixed edge step, used when `step_auto` is off.
+    pub step: f64,
     /// AUTOBK `Rbkg` (Å).
     pub rbkg: f64,
-    /// k-weight for the background FT and the kʷ·χ(k) plot.
+    /// The k range, k-weight, taper and window AUTOBK fits its spline over,
+    /// apart from the FT's so moving the FT window leaves χ(k) as it is.
+    pub spl_kmin: f64,
+    pub spl_kmax: f64,
+    pub spl_kweight: i32,
+    pub spl_dk: f64,
+    pub spl_window: Window,
+    /// k-weight for the forward FT and the kʷ·χ(k) plot.
     pub kweight: i32,
     /// FT window lower bound (Å⁻¹).
     pub kmin: f64,
@@ -140,8 +123,7 @@ pub struct ReductionUi {
     pub kmax: f64,
     /// FT window taper width (Å⁻¹).
     pub dk: f64,
-    /// FT window function. Shared by the forward k-window and the reverse
-    /// R-window taper.
+    /// Forward-FT window function.
     pub window: Window,
     /// Reverse-FT R-window lower bound (Å) — the back-transform peak selection
     /// for the Fourier-filtered χ(q).
@@ -150,10 +132,14 @@ pub struct ReductionUi {
     pub rmax: f64,
     /// Reverse-FT R-window taper width (Å).
     pub dr: f64,
+    /// Reverse-FT R-window function.
+    pub rwindow: Window,
     /// Low-energy spline clamp weight.
     pub clamp_lo: f64,
     /// High-energy spline clamp weight.
     pub clamp_hi: f64,
+    /// Data points the clamps hold at each end of the spline.
+    pub nclamp: usize,
     /// Active graph type.
     pub graph: GraphType,
     /// When set, draw a draggable FT-window band on the kʷ·χ(k) (kmin/kmax) and
@@ -186,12 +172,21 @@ pub struct ReductionUi {
     /// The group index `output_file` belongs to; any other group writes under
     /// its own label.
     output_for: Option<usize>,
+    /// The group and parameter record [`follow_group`](Self::follow_group)
+    /// last saw.
+    followed: Option<(usize, Option<ReduceParams>)>,
+    /// The fields' settings when they last took a group's record. Fields
+    /// unlike it hold settings no group was reduced with yet.
+    loaded: Option<ReduceParams>,
 }
 
 /// The ranges of the k- and R-window fields, which a band drag on the graph
 /// is held to as well.
 const KMIN_RANGE: std::ops::RangeInclusive<f64> = 0.0..=6.0;
 const KMAX_RANGE: std::ops::RangeInclusive<f64> = 5.0..=20.0;
+/// The spline runs to the end of the data, which an Athena project often
+/// puts past the FT's 20 Å⁻¹.
+const SPLINE_KMAX_RANGE: std::ops::RangeInclusive<f64> = 5.0..=30.0;
 const R_RANGE: std::ops::RangeInclusive<f64> = 0.0..=8.0;
 
 impl Default for ReductionUi {
@@ -199,7 +194,15 @@ impl Default for ReductionUi {
         Self {
             e0_auto: true,
             e0: 0.0,
+            step_auto: true,
+            step: 1.0,
             rbkg: 1.0,
+            // The values the spline shared with the FT before it had its own.
+            spl_kmin: 2.0,
+            spl_kmax: 14.0,
+            spl_kweight: 2,
+            spl_dk: 1.0,
+            spl_window: Window::Hanning,
             kweight: 2,
             kmin: 2.0,
             kmax: 14.0,
@@ -208,8 +211,10 @@ impl Default for ReductionUi {
             rmin: 1.0,
             rmax: 3.0,
             dr: 0.2,
+            rwindow: Window::Hanning,
             clamp_lo: 0.0,
             clamp_hi: 1.0,
+            nclamp: AutobkParams::default().nclamp,
             graph: GraphType::MuBkg,
             show_range: false,
             pre_norm_auto: true,
@@ -225,6 +230,8 @@ impl Default for ReductionUi {
             theory: None,
             output_file: String::new(),
             output_for: None,
+            followed: None,
+            loaded: None,
         }
     }
 }
@@ -287,6 +294,9 @@ impl ReductionUi {
         if !self.e0_auto {
             p.e0 = Some(self.e0);
         }
+        if !self.step_auto {
+            p.step = Some(self.step);
+        }
         if !self.pre_norm_auto {
             p.pre1 = Some(self.pre1);
             p.pre2 = Some(self.pre2);
@@ -303,11 +313,12 @@ impl ReductionUi {
         AutobkParams {
             rbkg: self.rbkg,
             ek0: (!self.e0_auto).then_some(self.e0),
-            kmin: self.kmin,
-            kmax: Some(self.kmax),
-            kweight: self.kweight,
-            dk: self.dk,
-            win: self.window,
+            kmin: self.spl_kmin,
+            kmax: Some(self.spl_kmax),
+            kweight: self.spl_kweight,
+            dk: self.spl_dk,
+            win: self.spl_window,
+            nclamp: self.nclamp,
             clamp_lo: self.clamp_lo,
             clamp_hi: self.clamp_hi,
             k_std: self.theory.as_ref().map(|t| t.k.clone()),
@@ -316,30 +327,103 @@ impl ReductionUi {
         }
     }
 
-    /// The comparable refit-relevant parameter state (see [`RefitKey`]).
-    pub fn refit_key(&self) -> RefitKey {
-        RefitKey {
-            e0_auto: self.e0_auto,
-            e0: self.e0,
-            rbkg: self.rbkg,
-            kweight: self.kweight,
-            kmin: self.kmin,
-            kmax: self.kmax,
-            dk: self.dk,
-            window: self.window,
-            rmin: self.rmin,
-            rmax: self.rmax,
-            dr: self.dr,
-            clamp_lo: self.clamp_lo,
-            clamp_hi: self.clamp_hi,
-            pre_norm_auto: self.pre_norm_auto,
-            pre1: self.pre1,
-            pre2: self.pre2,
-            norm1: self.norm1,
-            norm2: self.norm2,
-            nnorm: self.nnorm,
-            theory: self.theory.as_ref().map(|t| t.path.clone()),
+    /// Everything a reduction runs with.
+    pub fn reduce_params(&self) -> ReduceParams {
+        ReduceParams {
+            pre: self.pre_params(),
+            autobk: self.autobk_params(),
+            ft: self.ft_params(),
+            xftr: self.xftr_params(),
         }
+    }
+
+    /// Show `p` in the fields, so that [`reduce_params`](Self::reduce_params)
+    /// gives it back.
+    pub fn load(&mut self, p: &ReduceParams) {
+        self.theory = match (&p.autobk.k_std, &p.autobk.chi_std) {
+            (Some(k), Some(chi)) => match self.theory.take() {
+                Some(t) if t.k == *k && t.chi == *chi => Some(t),
+                _ => Some(TheoryStd {
+                    name: "(the group's standard)".to_owned(),
+                    k: k.clone(),
+                    chi: chi.clone(),
+                }),
+            },
+            _ => None,
+        };
+        self.e0_auto = p.pre.e0.is_none();
+        if let Some(e0) = p.pre.e0 {
+            self.e0 = e0;
+        }
+        self.step_auto = p.pre.step.is_none();
+        if let Some(step) = p.pre.step {
+            self.step = step;
+        }
+        let ranges = [p.pre.pre1, p.pre.pre2, p.pre.norm1, p.pre.norm2];
+        self.pre_norm_auto = ranges.iter().all(Option::is_none);
+        for (field, value) in [
+            (&mut self.pre1, p.pre.pre1),
+            (&mut self.pre2, p.pre.pre2),
+            (&mut self.norm1, p.pre.norm1),
+            (&mut self.norm2, p.pre.norm2),
+        ] {
+            if let Some(v) = value {
+                *field = v;
+            }
+        }
+        if let Some(n) = p.pre.nnorm {
+            self.nnorm = n;
+        }
+        self.rbkg = p.autobk.rbkg;
+        self.spl_kmin = p.autobk.kmin;
+        if let Some(kmax) = p.autobk.kmax {
+            self.spl_kmax = kmax;
+        }
+        self.spl_kweight = p.autobk.kweight;
+        self.spl_dk = p.autobk.dk;
+        self.spl_window = p.autobk.win;
+        self.nclamp = p.autobk.nclamp;
+        self.clamp_lo = p.autobk.clamp_lo;
+        self.clamp_hi = p.autobk.clamp_hi;
+        self.kmin = p.ft.kmin;
+        self.kmax = p.ft.kmax;
+        self.kweight = p.ft.kweight;
+        self.dk = p.ft.dk;
+        self.window = p.ft.window;
+        self.rmin = p.xftr.rmin;
+        self.rmax = p.xftr.rmax;
+        self.dr = p.xftr.dr;
+        self.rwindow = p.xftr.window;
+    }
+
+    /// Show the settings the current group's graphs were made with, whenever
+    /// the current group or its record changes. A group without a record
+    /// leaves the fields as they are, and so do fields holding settings no
+    /// group was reduced with yet (an edit the live preview did not run, such
+    /// as one over MCP), until a run records them.
+    pub fn follow_group(&mut self, current: Option<(usize, &XasGroup)>) {
+        let Some((idx, g)) = current else {
+            self.followed = None;
+            return;
+        };
+        if self
+            .followed
+            .as_ref()
+            .is_some_and(|(i, rec)| *i == idx && rec.as_ref() == g.reduced_with.as_ref())
+        {
+            return;
+        }
+        if let Some(p) = &g.reduced_with {
+            let fields = self.reduce_params();
+            let unapplied = self.loaded.as_ref().is_some_and(|l| *l != fields);
+            if !unapplied || fields == *p {
+                self.load(p);
+                // What the fields show of `p`: a setting they have no field
+                // for must not read as an edit.
+                self.loaded = Some(self.reduce_params());
+            }
+        }
+        self.followed = Some((idx, g.reduced_with.clone()));
     }
 
     /// Forward-FT parameters for the χ(R) plot.
@@ -355,13 +439,13 @@ impl ReductionUi {
     }
 
     /// Reverse-FT parameters for the Fourier-filtered χ(q) plot. `qmax_out`
-    /// follows larch's `kmax + 2`; the R-window shares the FT window function.
+    /// follows larch's `kmax + 2`.
     pub fn xftr_params(&self) -> XftrParams {
         XftrParams {
             rmin: self.rmin,
             rmax: self.rmax,
             dr: self.dr,
-            window: self.window,
+            window: self.rwindow,
             qmax_out: self.kmax + 2.0,
             ..XftrParams::default()
         }
@@ -376,6 +460,18 @@ impl ReductionUi {
             && let Some(e0) = detected_e0
         {
             self.e0 = e0;
+        }
+    }
+
+    /// Leaving "auto" for the edge step: start the fixed step at the one the
+    /// reduction fitted for the current group, as [`seed_manual_e0`] does.
+    ///
+    /// [`seed_manual_e0`]: Self::seed_manual_e0
+    fn seed_manual_step(&mut self, fitted: Option<f64>) {
+        if !self.step_auto
+            && let Some(step) = fitted
+        {
+            self.step = step;
         }
     }
 
@@ -447,6 +543,32 @@ impl ReductionUi {
                                 let r = ui.add(
                                     egui::DragValue::new(&mut self.e0).speed(0.1).suffix(" eV"),
                                 );
+                                change.refit |= r.drag_stopped() || r.lost_focus();
+                            }
+                        });
+                        ui.end_row();
+
+                        let fitted_step = found.and_then(|g| g.edge_step);
+                        let name = ui.label("step");
+                        ui.horizontal(|ui| {
+                            if ui.checkbox(&mut self.step_auto, "auto").changed() {
+                                self.seed_manual_step(fitted_step);
+                                change.refit = true;
+                            }
+                            if self.step_auto {
+                                let mut shown = fitted_step.unwrap_or(self.step);
+                                ui.add_enabled(
+                                    false,
+                                    egui::DragValue::new(&mut shown).speed(0.001),
+                                )
+                                .labelled_by(name.id);
+                            } else {
+                                let r = ui
+                                    .add(
+                                        crate::widgets::bounded(&mut self.step, 1e-6..=f64::MAX)
+                                            .speed(0.001),
+                                    )
+                                    .labelled_by(name.id);
                                 change.refit |= r.drag_stopped() || r.lost_focus();
                             }
                         });
@@ -526,31 +648,85 @@ impl ReductionUi {
                 // buttons below it are pushed past the scroll fold. Plain spacing
                 // keeps the columns at their natural (content) height.
                 ui.add_space(16.0);
-                // column 2: k-range, FT window, spline clamps
+                // column 2: the background spline's k range, weight, window
+                // and clamps
                 egui::Grid::new("autobk_col2")
                     .num_columns(2)
                     .min_col_width(crate::widgets::NUM_FIELD_W)
                     .spacing([6.0, 4.0])
                     .show(ui, |ui| {
                         crate::widgets::uniform_num_fields(ui);
-                        let name = ui.label("kmin");
+                        ui.label("");
+                        ui.strong("Spline");
+                        ui.end_row();
+                        for (label, value, speed, range) in [
+                            ("spline kmin", &mut self.spl_kmin, 0.1, KMIN_RANGE),
+                            ("spline kmax", &mut self.spl_kmax, 0.1, SPLINE_KMAX_RANGE),
+                            ("spline dk", &mut self.spl_dk, 0.1, 0.0..=3.0),
+                        ] {
+                            let name = ui.label(label);
+                            let r = ui
+                                .add(crate::widgets::bounded(value, range).speed(speed))
+                                .labelled_by(name.id);
+                            change.refit |= r.drag_stopped() || r.lost_focus();
+                            ui.end_row();
+                        }
+                        let name = ui.label("spline kweight");
                         let r = ui
-                            .add(crate::widgets::bounded(&mut self.kmin, KMIN_RANGE).speed(0.1))
+                            .add(crate::widgets::bounded(&mut self.spl_kweight, 0..=3))
                             .labelled_by(name.id);
                         change.refit |= r.drag_stopped() || r.lost_focus();
                         ui.end_row();
-                        let name = ui.label("kmax");
+                        let name = ui.label("spline window");
+                        change.refit |=
+                            window_combo(ui, "autobk_spline_window", &mut self.spl_window, name.id);
+                        ui.end_row();
+                        for (label, value) in [
+                            ("clamp lo", &mut self.clamp_lo),
+                            ("clamp hi", &mut self.clamp_hi),
+                        ] {
+                            let name = ui.label(label);
+                            let r = ui
+                                .add(crate::widgets::bounded(value, 0.0..=50.0).speed(0.5))
+                                .labelled_by(name.id);
+                            change.refit |= r.drag_stopped() || r.lost_focus();
+                            ui.end_row();
+                        }
+                        let name = ui.label("nclamp");
                         let r = ui
-                            .add(crate::widgets::bounded(&mut self.kmax, KMAX_RANGE).speed(0.1))
-                            .labelled_by(name.id);
+                            .add(crate::widgets::bounded(&mut self.nclamp, 0..=20))
+                            .labelled_by(name.id)
+                            .on_hover_text("data points each clamp holds; Athena uses 5");
                         change.refit |= r.drag_stopped() || r.lost_focus();
                         ui.end_row();
-                        let name = ui.label("dk");
-                        let r = ui
-                            .add(crate::widgets::bounded(&mut self.dk, 0.0..=3.0).speed(0.1))
-                            .labelled_by(name.id);
-                        change.refit |= r.drag_stopped() || r.lost_focus();
+                    });
+            });
+            // The FT columns go on a second row: four side by side are wider
+            // than the panel.
+            ui.add_space(8.0);
+            ui.horizontal_top(|ui| {
+                // column 3: the forward FT's k-window
+                egui::Grid::new("autobk_col3")
+                    .num_columns(2)
+                    .min_col_width(crate::widgets::NUM_FIELD_W)
+                    .spacing([6.0, 4.0])
+                    .show(ui, |ui| {
+                        crate::widgets::uniform_num_fields(ui);
+                        ui.label("");
+                        ui.strong("FT");
                         ui.end_row();
+                        for (label, value, speed, range) in [
+                            ("kmin", &mut self.kmin, 0.1, KMIN_RANGE),
+                            ("kmax", &mut self.kmax, 0.1, KMAX_RANGE),
+                            ("dk", &mut self.dk, 0.1, 0.0..=3.0),
+                        ] {
+                            let name = ui.label(label);
+                            let r = ui
+                                .add(crate::widgets::bounded(value, range).speed(speed))
+                                .labelled_by(name.id);
+                            change.refit |= r.drag_stopped() || r.lost_focus();
+                            ui.end_row();
+                        }
                         let name = ui.label("kweight");
                         let r = ui
                             .add(crate::widgets::bounded(&mut self.kweight, 0..=3))
@@ -558,56 +734,25 @@ impl ReductionUi {
                         change.refit |= r.drag_stopped() || r.lost_focus();
                         ui.end_row();
                         let name = ui.label("Window");
-                        egui::ComboBox::from_id_salt("autobk_window")
-                            .selected_text(window_name(self.window))
-                            .show_ui(ui, |ui| {
-                                for w in [
-                                    Window::Hanning,
-                                    Window::Fha,
-                                    Window::Kaiser,
-                                    Window::Bes,
-                                    Window::Parzen,
-                                    Window::Welch,
-                                    Window::Sine,
-                                    Window::Gaussian,
-                                ] {
-                                    if ui
-                                        .selectable_value(&mut self.window, w, window_name(w))
-                                        .changed()
-                                    {
-                                        change.refit = true;
-                                    }
-                                }
-                            })
-                            .response
-                            .labelled_by(name.id);
-                        ui.end_row();
-                        let name = ui.label("clamp lo");
-                        let r = ui
-                            .add(crate::widgets::bounded(&mut self.clamp_lo, 0.0..=50.0).speed(0.5))
-                            .labelled_by(name.id);
-                        change.refit |= r.drag_stopped() || r.lost_focus();
-                        ui.end_row();
-                        let name = ui.label("clamp hi");
-                        let r = ui
-                            .add(crate::widgets::bounded(&mut self.clamp_hi, 0.0..=50.0).speed(0.5))
-                            .labelled_by(name.id);
-                        change.refit |= r.drag_stopped() || r.lost_focus();
+                        change.refit |=
+                            window_combo(ui, "autobk_window", &mut self.window, name.id);
                         ui.end_row();
                     });
 
                 ui.add_space(16.0);
-                // column 3: the reverse-FT R-window. (The graph-type / k-R-range
-                // display controls moved to the Autobk tab's "Graph" box, mirroring
-                // the Feffit panel's grouping.)
-                egui::Grid::new("autobk_col3")
+                // column 4: the reverse-FT R-window (the back-transform peak
+                // selection for the *Q.CHI graph; also the band draggable on
+                // *R.CHI). The graph-type / k-R-range display controls are in
+                // the Autobk tab's "Graph" box.
+                egui::Grid::new("autobk_col4")
                     .num_columns(2)
                     .min_col_width(crate::widgets::NUM_FIELD_W)
                     .spacing([6.0, 4.0])
                     .show(ui, |ui| {
                         crate::widgets::uniform_num_fields(ui);
-                        // Reverse-FT R-window (the back-transform peak selection
-                        // for the *Q.CHI graph; also the band draggable on *R.CHI).
+                        ui.label("");
+                        ui.strong("Back FT");
+                        ui.end_row();
                         for (label, value, speed, range) in [
                             ("rmin", &mut self.rmin, 0.05, R_RANGE),
                             ("rmax", &mut self.rmax, 0.05, R_RANGE),
@@ -624,6 +769,10 @@ impl ReductionUi {
                             change.refit |= r.drag_stopped() || r.lost_focus();
                             ui.end_row();
                         }
+                        let name = ui.label("R window");
+                        change.refit |=
+                            window_combo(ui, "autobk_rwindow", &mut self.rwindow, name.id);
+                        ui.end_row();
                     });
             });
         });
@@ -643,6 +792,31 @@ pub struct ControlsChange {
 }
 
 /// Display name for a window type.
+/// A window-function chooser named by the label `name`; whether the choice
+/// changed.
+fn window_combo(ui: &mut egui::Ui, salt: &str, win: &mut Window, name: egui::Id) -> bool {
+    let before = *win;
+    egui::ComboBox::from_id_salt(salt)
+        .selected_text(window_name(*win))
+        .show_ui(ui, |ui| {
+            for w in [
+                Window::Hanning,
+                Window::Fha,
+                Window::Kaiser,
+                Window::Bes,
+                Window::Parzen,
+                Window::Welch,
+                Window::Sine,
+                Window::Gaussian,
+            ] {
+                ui.selectable_value(win, w, window_name(w));
+            }
+        })
+        .response
+        .labelled_by(name);
+    *win != before
+}
+
 fn window_name(w: Window) -> &'static str {
     match w {
         Window::Hanning => "Hanning",
@@ -674,6 +848,158 @@ mod tests {
         r.graph = GraphType::ChiR;
         assert!(r.set_range_window(9.0, 1.0));
         assert_eq!((r.rmin, r.rmax), (1.0, *R_RANGE.end()));
+    }
+
+    /// Fields unlike the defaults everywhere, the spline apart from the FT.
+    fn edited() -> ReductionUi {
+        ReductionUi {
+            e0_auto: false,
+            e0: 8979.0,
+            step_auto: false,
+            step: 2.3,
+            rbkg: 1.3,
+            spl_kmin: 0.5,
+            spl_kmax: 22.0,
+            spl_kweight: 1,
+            spl_dk: 0.0,
+            spl_window: Window::Kaiser,
+            kweight: 3,
+            kmin: 3.0,
+            kmax: 11.0,
+            dk: 2.0,
+            window: Window::Welch,
+            rmin: 1.2,
+            rmax: 2.8,
+            dr: 0.1,
+            rwindow: Window::Sine,
+            clamp_lo: 2.0,
+            clamp_hi: 24.0,
+            nclamp: 5,
+            theory: Some(TheoryStd {
+                name: "feff.chi".to_owned(),
+                k: vec![0.0, 0.05, 0.1],
+                chi: vec![0.0, 0.01, 0.03],
+            }),
+            pre_norm_auto: false,
+            pre1: -120.0,
+            pre2: -40.0,
+            norm1: 100.0,
+            norm2: 700.0,
+            nnorm: 1,
+            ..ReductionUi::default()
+        }
+    }
+
+    #[test]
+    fn loading_parameters_shows_them_as_they_were() {
+        for ui in [ReductionUi::default(), edited()] {
+            let p = ui.reduce_params();
+            let mut other = if p == edited().reduce_params() {
+                ReductionUi::default()
+            } else {
+                edited()
+            };
+            other.load(&p);
+            assert_eq!(other.reduce_params(), p);
+        }
+    }
+
+    #[test]
+    fn the_theory_field_shows_the_standard_a_group_was_reduced_with() {
+        let file = edited();
+        let with = file.reduce_params();
+        let mut other = edited();
+        other.load(&with);
+        assert_eq!(
+            other.theory.as_ref().map(|t| t.name.as_str()),
+            Some("feff.chi"),
+            "the same standard keeps its file's name"
+        );
+        other.load(&ReductionUi::default().reduce_params());
+        assert!(other.theory.is_none(), "a group reduced without one");
+        other.load(&with);
+        assert_eq!(
+            other.theory.as_ref().map(|t| (t.name.as_str(), t.k.len())),
+            Some(("(the group's standard)", 3))
+        );
+        assert_eq!(other.reduce_params(), with);
+    }
+
+    #[test]
+    fn drawing_the_fields_leaves_a_loaded_setting_outside_their_ranges() {
+        let mut p = edited().reduce_params();
+        p.autobk.rbkg = 0.1;
+        p.autobk.clamp_hi = 96.0;
+        p.autobk.nclamp = 30;
+        p.autobk.kmax = Some(35.0);
+        p.ft.kmax = 25.0;
+        p.xftr.qmax_out = p.ft.kmax + 2.0;
+        let mut fields = ReductionUi::default();
+        fields.load(&p);
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, r: &mut ReductionUi| {
+                r.controls(ui, None);
+            },
+            fields,
+        );
+        h.run();
+        assert_eq!(h.state().reduce_params(), p);
+    }
+
+    #[test]
+    fn the_ft_window_and_the_spline_are_set_apart() {
+        let mut ui = ReductionUi::default();
+        let spline = ui.autobk_params();
+        ui.kmin = 4.0;
+        ui.kmax = 9.0;
+        ui.kweight = 1;
+        ui.dk = 2.5;
+        ui.window = Window::Welch;
+        assert_eq!(ui.autobk_params(), spline);
+        assert_eq!((ui.ft_params().kmin, ui.ft_params().kmax), (4.0, 9.0));
+        ui.rwindow = Window::Sine;
+        assert_eq!(ui.xftr_params().window, Window::Sine);
+        assert_eq!(ui.ft_params().window, Window::Welch);
+    }
+
+    #[test]
+    fn the_fields_follow_the_current_groups_record() {
+        let record = |rbkg| {
+            let ui = ReductionUi {
+                rbkg,
+                ..ReductionUi::default()
+            };
+            Some(ui.reduce_params())
+        };
+        let group = |rbkg| XasGroup {
+            reduced_with: record(rbkg),
+            ..XasGroup::default()
+        };
+        let (mut a, mut b, none) = (group(1.1), group(1.4), XasGroup::default());
+        let mut ui = ReductionUi::default();
+        ui.follow_group(Some((0, &a)));
+        assert_eq!(ui.rbkg, 1.1);
+        ui.follow_group(Some((1, &b)));
+        assert_eq!(ui.rbkg, 1.4);
+        ui.follow_group(Some((2, &none)));
+        assert_eq!(ui.rbkg, 1.4, "a group without a record leaves the fields");
+        ui.follow_group(Some((0, &a)));
+        assert_eq!(ui.rbkg, 1.1);
+
+        ui.rbkg = 2.0;
+        ui.follow_group(Some((1, &b)));
+        assert_eq!(ui.rbkg, 2.0, "an edit no group was reduced with stays");
+        b.reduced_with = record(2.0);
+        ui.follow_group(Some((1, &b)));
+        ui.follow_group(Some((0, &a)));
+        assert_eq!(
+            ui.rbkg, 1.1,
+            "once a run records the edit, the fields follow"
+        );
+
+        a.reduced_with = record(1.7);
+        ui.follow_group(Some((0, &a)));
+        assert_eq!(ui.rbkg, 1.7, "a new record of the same group shows");
     }
 
     #[test]

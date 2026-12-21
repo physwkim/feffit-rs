@@ -24,8 +24,8 @@ XAFSView 0.4.1 기준입니다. PLS-II 10C 빔라인에서 측정한 XAFS 데이
 
 ![메인 창](images/xv-main-folders.png)
 
-- **메뉴**: Periodic table(주기율표), Tools(도구 모음), Settings(글꼴·테마·MCP),
-  Help(About).
+- **메뉴**: File(Athena 프로젝트 열기·저장), Periodic table(주기율표),
+  Tools(도구 모음), Settings(글꼴·테마·MCP), Help(About).
 - **탭**: Folders → Autobk → Feffit → Fit report → Atoms → Feff. 왼쪽부터
   일상적인 작업 순서입니다. 오른쪽의 **Plot Data…** 버튼은 파일 겹쳐 보기 창을
   엽니다.
@@ -67,6 +67,40 @@ Autobk 탭에서 **Open New file**을 누르면 아래 창이 뜹니다.
 시리즈는 이렇게 한 번에 여는 것이 편합니다. 이미 만들어 둔 `*.xmu`도 같은 방법으로
 엽니다.
 
+### Athena 프로젝트 (.prj)
+
+![File 메뉴](images/xv-file-menu.png)
+
+- **File → Open Athena project (.prj)…**: Athena나 Larch가 저장한 `.prj`를
+  엽니다. 레코드 하나가 group 하나가 되고, 레코드에 적힌 설정(E₀, pre-edge·
+  normalization 범위, Rbkg, 스플라인 범위와 clamp, FT·역변환 창)으로 바로 배경
+  제거까지 합니다. 에너지 보정(E shift)은 에너지 축에 더해집니다. 설정은
+  Athena가 처리할 때와 같은 뜻으로 읽습니다. Nnorm(Athena는 항의 개수 1~3)은
+  차수(0~2)로, Slight·Strong 같은 clamp 이름은 Athena의 값(3, 24 등)으로
+  읽고, Athena는 clamp를 늘 다섯 점에 걸므로 nclamp는 5가 됩니다. 배경
+  표준(background standard)이 프로젝트 안의 다른 레코드이면 그 레코드의
+  χ(k)를 먼저 구해 배경 제거에 쓰고, Autobk 탭의 Theory 칸에 나타납니다.
+  XANES 레코드는 Athena처럼 정규화까지만 하고, χ(k)만 든 레코드는 χ(k)로
+  열고, 종류가 적히지 않은 레코드(예전 Athena 0.8의 일부)는 Athena처럼 아무
+  처리 없이 μ(E)만 엽니다. χ(R)·χ(q) 레코드는 건너뜁니다. Athena에서 스펙트럼을 자른 뒤 길이가
+  달라진 I0·signal·stddev는 읽지 않습니다. 그대로 읽지 못한 설정, 건너뛴
+  레코드와 배열은 Log에 적힙니다.
+- **File → Save as Athena project (.prj)…**: Run 체크된 group들(체크가 없으면
+  현재 group)을 `.prj` 하나로 저장합니다. group마다 처리에 쓴 설정을 함께
+  적습니다. 배경 제거를 하지 않은 group(XANES, χ(k)만 든 것 등)은 가져온
+  레코드의 설정과 종류를 그대로 적고, XAFSView에서 배경 제거를 한 group은
+  μ(E) 레코드로 적습니다. 배경 표준은 그 χ(k)를 가진 group을 함께
+  저장할 때만 Athena의 배경 표준으로 남고, 아니면 Log에 적힙니다. Athena에서
+  가져온 group은 원래 레코드의 나머지 항목도 그대로 다시 씁니다. 레코드에는
+  μ(E)와 I0(Athena에서 가져온 group이면 signal과 stddev도)만 들어가므로
+  It·If·Iref는 저장되지 않습니다. 참조(reference) 짝은 두 group을
+  함께 저장할 때만 이어지고, 하나만 저장하면 연결을 지웁니다. Athena에 없는
+  창 함수 Fha, Bes는 hanning, kaiser-bessel로, 3차 정규화는 Athena의 최고인
+  2차로 적습니다. 정수가 아닌 clamp(Athena는 정수로 읽음)와 nclamp가 5가 아닌
+  group(Athena는 5로 처리)도 이런 내용과 함께 Log에 남습니다.
+- JSON 형식으로 저장된 `.prj`도 엽니다. LCF·PCA 같은 분석 설정은 읽지 않고,
+  저장은 늘 Perl 형식으로 합니다.
+
 ## 5. 배경 제거 (Autobk 탭)
 
 ![Autobk 탭 위쪽](images/xv-autobk-top.png)
@@ -75,9 +109,24 @@ Autobk 탭에서 **Open New file**을 누르면 아래 창이 뜹니다.
   group을 지우거나 순서를 바꾸고, group마다 **Run 체크**를 켜고 끕니다. 체크는
   일괄 작업(Edit μ(E)의 "Remove in N checked groups", Feffit의 Batch)의
   대상을 정합니다.
-- **Autobk parameters**: E₀(auto 또는 직접 입력), Rbkg, pre-edge/normalization
-  범위(auto 또는 Pre1·Pre2·Nor1·Nor2·Nnorm), 푸리에 변환 창(kmin, kmax, dk,
-  kweight, Window), 역변환 창(rmin, rmax, dr).
+- **Autobk parameters**: 위 두 칸은 배경, 아래 두 칸은 푸리에 변환입니다.
+  - 왼쪽 위: E₀(auto 또는 직접 입력), edge step(step: auto면 정규화가 맞춘
+    값, 끄면 고정값), Rbkg, pre-edge/normalization 범위(auto 또는
+    Pre1·Pre2·Nor1·Nor2·Nnorm).
+  - **Spline**: 배경 스플라인을 맞추는 k 범위(spline kmin, spline kmax),
+    dk, kweight, window와 양 끝 clamp(clamp lo, clamp hi), clamp를 거는 점의
+    수(nclamp, Athena는 5).
+  - **FT**: 푸리에 변환 창(kmin, kmax, dk, kweight, Window).
+  - **Back FT**: 역변환 창(rmin, rmax, dr, R window).
+
+  스플라인 범위와 FT 창은 따로입니다. FT 창을 옮겨도 배경과 χ(k)는 그대로이고
+  χ(R)만 바뀝니다.
+- 현재 group을 바꾸면 그 group을 처리할 때 쓴 설정(Theory 표준 포함)이 칸에
+  다시 나타납니다.
+  칸을 고치면 현재 group에 바로 미리 보기로 적용되므로, 고친 값은 그 group의
+  설정이 됩니다. 아직 처리하지 않은 group으로 바꾸거나, 칸의 값이 아직 어느
+  group에도 적용되지 않았으면(MCP로 바꾼 값 등) 칸은 그대로 두고 다음 처리에
+  씁니다.
 - **Autobk Start**: 현재 group을 처리해 χ(k), χ(R)을 계산하고 `*k.chi`,
   `*r.chi`, `*.bkg`를 Autobk 폴더에 저장합니다.
 - **Multiple AUTOBK**: 불러온 모든 group을 지금 파라미터로 일괄 처리하고 각각

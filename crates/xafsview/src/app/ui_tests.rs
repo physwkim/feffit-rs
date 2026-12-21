@@ -115,6 +115,90 @@ fn labels(h: &Harness<'static, XafsViewApp>) -> Vec<String> {
     groups.iter().map(|g| g.label.clone()).collect()
 }
 
+const ATHENA_PRJ: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../feffit/tests/data/athena_larch.prj"
+);
+
+#[test]
+fn set_params_fixes_the_edge_step_and_sets_the_clamp_count() {
+    let mut h = harness();
+    let mut set = |args: serde_json::Value| {
+        h.state_mut()
+            .apply_mcp_params(serde_json::from_value(args).unwrap())
+    };
+    set(serde_json::json!({"autobk": {"edge_step": 1.5, "nclamp": 5}})).unwrap();
+    let p = h.state().reduction.reduce_params();
+    assert_eq!((p.pre.step, p.autobk.nclamp), (Some(1.5), 5));
+    let mut set = |args: serde_json::Value| {
+        h.state_mut()
+            .apply_mcp_params(serde_json::from_value(args).unwrap())
+    };
+    set(serde_json::json!({"autobk": {"edge_step_auto": true}})).unwrap();
+    assert!(set(serde_json::json!({"autobk": {"edge_step": 0.0}})).is_err());
+    assert_eq!(h.state().reduction.reduce_params().pre.step, None);
+}
+
+#[test]
+fn an_athena_project_opens_with_each_records_settings_and_saves_them_back() {
+    use feffit::xasdata::{AthenaProject, Window};
+    let mut h = harness();
+    h.run();
+    assert!(h.state_mut().load_athena(ATHENA_PRJ.into()));
+    settle(&mut h);
+    assert_eq!(labels(&h), ["cu_foil", "구리 호일"]);
+    let app = h.state();
+    assert_eq!(app.status.error_count(), 0, "{}", app.status.text(None));
+    let shown = |h: &Harness<'static, XafsViewApp>| {
+        let r = &h.state().reduction;
+        (r.rbkg, r.spl_kmin, r.spl_kmax, r.kmin, r.kmax, r.window)
+    };
+    // The last group read is the current one.
+    assert_eq!(shown(&h), (1.2, 0.5, 16.0, 3.0, 12.0, Window::Kaiser));
+    let r = &h.state().reduction;
+    assert_eq!(
+        (r.clamp_lo, r.clamp_hi, r.nclamp, r.nnorm),
+        (3.0, 24.0, 5, 1),
+        "Athena's clamp words, clamp count and post-edge terms"
+    );
+    h.state_mut().session.current = Some(0);
+    h.run();
+    assert_eq!(shown(&h), (1.0, 0.0, 18.0, 2.0, 14.0, Window::Hanning));
+
+    // A field set but not run (as over MCP) stays when the current group
+    // changes, and does not reach the saved settings.
+    h.state_mut().reduction.rbkg = 1.6;
+    h.state_mut().session.current = Some(1);
+    h.run();
+    assert_eq!(shown(&h), (1.6, 0.0, 18.0, 2.0, 14.0, Window::Hanning));
+    let out = std::env::temp_dir().join(format!("xafsview-ui-athena-{}.prj", std::process::id()));
+    let saved = h.state_mut().save_athena(&out);
+    assert_eq!(
+        saved.as_deref(),
+        Ok("Saved 2 group(s) to ".to_owned() + &file_name_of(&out) + ".").as_deref()
+    );
+    let back = AthenaProject::read(&out).unwrap();
+    std::fs::remove_file(&out).unwrap();
+    let rbkg: Vec<Option<f64>> = back.records.iter().map(|r| r.arg_f64("bkg_rbkg")).collect();
+    assert_eq!(rbkg, [Some(1.0), Some(1.2)]);
+}
+
+#[test]
+fn moving_the_ft_window_leaves_chi_as_it_is() {
+    let dir = folder("ftwin", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let before = h.state().session.groups[0].clone();
+    let app = h.state_mut();
+    app.reduction.kmin = 3.0;
+    app.reduction.kmax = 10.0;
+    assert!(app.recompute_reduction().is_some());
+    let after = &h.state().session.groups[0];
+    assert_eq!(after.chi, before.chi);
+    assert_ne!(after.chir_mag, before.chir_mag);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn a_job_result_follows_its_group_moved_while_the_job_runs() {
     let dir = folder("moved", &[("cu.dat", CU_XMU), ("short5.dat", SHORT)]);

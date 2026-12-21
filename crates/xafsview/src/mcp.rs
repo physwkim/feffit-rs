@@ -201,6 +201,10 @@ pub enum McpRequest {
         args: TheoryArgs,
         reply: TextReply,
     },
+    Athena {
+        args: AthenaProjectArgs,
+        reply: TextReply,
+    },
     RunMultiAutobk {
         reply: TextReply,
     },
@@ -405,9 +409,13 @@ pub struct AutobkPatch {
     pub e0: Option<f64>,
     /// Re-enable automatic E₀ detection.
     pub e0_auto: Option<bool>,
+    /// Fixed edge step. Setting it stops the normalization fitting the step.
+    pub edge_step: Option<f64>,
+    /// Re-enable the fitted edge step.
+    pub edge_step_auto: Option<bool>,
     /// AUTOBK Rbkg (Å).
     pub rbkg: Option<f64>,
-    /// k-weight for the background FT.
+    /// k-weight for the forward FT and the kʷ·χ(k) plot.
     pub kweight: Option<i32>,
     /// Forward-FT window lower bound (Å⁻¹).
     pub kmin: Option<f64>,
@@ -421,6 +429,16 @@ pub struct AutobkPatch {
     pub rmax: Option<f64>,
     /// Reverse-FT R-window taper width (Å).
     pub dr: Option<f64>,
+    /// Lower end of the k range AUTOBK fits its spline over (Å⁻¹).
+    pub spline_kmin: Option<f64>,
+    /// Upper end of the spline's k range (Å⁻¹).
+    pub spline_kmax: Option<f64>,
+    /// Taper width of the spline fit's k-window (Å⁻¹).
+    pub spline_dk: Option<f64>,
+    /// k-weight of the spline fit.
+    pub spline_kweight: Option<i32>,
+    /// Data points each spline clamp holds (Athena uses 5).
+    pub nclamp: Option<usize>,
     /// Pre-edge fit lower bound (eV, relative to E₀). Setting any of
     /// pre1/pre2/norm1/norm2/nnorm turns pre/norm auto-ranging off.
     pub pre1: Option<f64>,
@@ -915,6 +933,16 @@ pub struct TheoryArgs {
     pub path: Option<String>,
     /// Drop the loaded standard (the ✕ next to its name).
     pub clear: Option<bool>,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub struct AthenaProjectArgs {
+    /// "open" (add every record of the project as a group, reduced with its
+    /// own settings) or "save" (write the checked groups, else the current
+    /// one, as a project).
+    pub action: String,
+    /// The `.prj` file.
+    pub path: String,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -1545,6 +1573,17 @@ impl XafsMcp {
     }
 
     #[tool(
+        description = "File menu's Athena project: open a .prj (each record becomes a group computed as Athena does for its kind, with the settings its record holds, so it shows as it did in Athena) or save the checked groups (else the current one) as a .prj, each with the settings it was reduced with, else its record's; returns the summary and what was not carried over."
+    )]
+    async fn athena(
+        &self,
+        Parameters(a): Parameters<AthenaProjectArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.roundtrip(|reply| McpRequest::Athena { args: a, reply })
+            .await
+    }
+
+    #[tool(
         description = "The Autobk tab's Multiple AUTOBK: normalize → AUTOBK → FT every loaded group with the tab's current parameters and write each group's χ files; returns the summary when the job finishes."
     )]
     async fn run_multi_autobk(&self) -> Result<CallToolResult, ErrorData> {
@@ -1580,7 +1619,7 @@ impl XafsMcp {
 
 #[tool_handler(
     name = "xafsview",
-    instructions = "Remote control of a running XAFSView (XAFS data reduction + FEFF fitting GUI). Typical flow: load_data → set_params → run_autobk → run_fit → get_results; screenshot captures the main window or, with `window`, an open pop-up. open_window / close_window / set_theme / folders / data / open_data / log / plot_data / feffit_graph / set_path / feffit_file / feffit_batch / theory / run_multi_autobk / xanes / mback / lcf / pca / wavelet / edit_mu / build_feff_inp / run_feff / plot_sites / time_resolved / periodic_table / ion_chamber / powder / ke_convert / about drive the pop-up windows and the tabs without the mouse; graph makes the mouse gestures on a plot (zoom, box zoom, pan, click, band drag, legend click)."
+    instructions = "Remote control of a running XAFSView (XAFS data reduction + FEFF fitting GUI). Typical flow: load_data → set_params → run_autobk → run_fit → get_results; screenshot captures the main window or, with `window`, an open pop-up. open_window / close_window / set_theme / folders / data / open_data / log / plot_data / feffit_graph / set_path / feffit_file / feffit_batch / theory / athena / run_multi_autobk / xanes / mback / lcf / pca / wavelet / edit_mu / build_feff_inp / run_feff / plot_sites / time_resolved / periodic_table / ion_chamber / powder / ke_convert / about drive the pop-up windows and the tabs without the mouse; graph makes the mouse gestures on a plot (zoom, box zoom, pan, click, band drag, legend click)."
 )]
 impl ServerHandler for XafsMcp {}
 

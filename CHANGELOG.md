@@ -12,6 +12,37 @@ versioned independently.
 - **In-situ map in 3D**: a 2D map / 3D surface switch over the map draws the
   scans as a surface, x across, scan number in depth and the value up, in the
   map's own colours; the reference, Autoscale and min / max apply to it.
+- **Athena projects**: File → Open Athena project reads a Demeter / Larch
+  `.prj` (gzipped or plain) and reduces each record with the settings it
+  holds; File → Save as Athena project writes the checked groups, each with
+  the settings it was reduced with, keeping an imported record's other
+  entries. Settings are read as Athena reduces with them: Nnorm counts
+  terms (order + 1), clamp words take Athena's values, and nclamp is
+  Athena's 5. Each record is computed as Athena does for its kind: XANES
+  records are normalized only, a record of no kind is left as read, and a
+  background standard naming another record of the project is reduced
+  first and its χ(k) used; it is saved as that link when its group is saved
+  too. A group with no background of its own (XANES, χ(k)) is saved with
+  its record's settings and kind. An I0, signal or stddev that Athena left
+  at another length than its cut spectrum is not read. Both the Perl and
+  the JSON form are read; projects are written in the Perl form. What
+  cannot be carried over is named in the log. The MCP tool `athena` does
+  both.
+- Autobk's fixed edge step (step: auto or a value) and clamp count
+  (nclamp) fields, also MCP `set_params` `edge_step`, `edge_step_auto` and
+  `nclamp`.
+
+### Changed
+
+- The background spline has its own k range, k-weight, dk and window
+  (Autobk's Spline column, MCP `spline_*`), apart from the forward FT
+  window, so moving the FT window no longer refits the background. The
+  defaults are the values both shared before. The back FT has its own
+  window.
+- The Autobk fields, the Theory standard among them, show the settings the
+  current group was reduced with when the current group changes, unless
+  they hold settings no group was reduced with yet (such as ones set over
+  MCP), which stay for the next run.
 
 ### Fixed
 

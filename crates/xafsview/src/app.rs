@@ -19,7 +19,7 @@ use crate::mback_ui::MbackWindow;
 use crate::mcp;
 use crate::open_data::OpenDataBrowser;
 use crate::plot_data::PlotDataWindow;
-use crate::reduce_ui::{ControlsChange, GraphType, ReductionUi, RefitKey, TheoryStd};
+use crate::reduce_ui::{ControlsChange, GraphType, ReductionUi, TheoryStd};
 use crate::timeres_ui::TimeResolvedWindow;
 use crate::wavelet::{WaveletAction, WaveletWindow, morlet_cwt};
 use crate::xanes_ui::XanesWindow;
@@ -210,7 +210,7 @@ pub struct XafsViewApp {
     /// The `(current group, parameters)` the last committed-edit refit ran
     /// with, so a commit that changed nothing (field entered and left) skips
     /// the recompute. `None` until the first such refit.
-    last_refit_key: Option<(Option<usize>, RefitKey)>,
+    last_refit_key: Option<(Option<usize>, feffit::xasdata::ReduceParams)>,
     /// The tab shown on the previous frame, to detect tab switches for replot.
     last_tab: Tab,
     /// Whether the About window (Help menu) is open.
@@ -793,6 +793,30 @@ impl XafsViewApp {
             }
             mcp::McpRequest::Theory { args, reply } => {
                 let _ = reply.send(self.apply_mcp_theory(&args));
+            }
+            mcp::McpRequest::Athena { args, reply } => {
+                let path = std::path::PathBuf::from(&args.path);
+                match args.action.as_str() {
+                    "open" if self.jobs.busy() => {
+                        let _ = reply.send(Err(JOB_BUSY.to_owned()));
+                    }
+                    "open" => {
+                        if self.load_athena(path) {
+                            self.mcp_job_reply = Some(reply);
+                        } else {
+                            let _ = reply.send(Err(self.status.line().to_owned()));
+                        }
+                    }
+                    "save" => {
+                        let outcome = self.save_athena(&path);
+                        self.report_outcome(&outcome);
+                        let _ = reply.send(outcome);
+                    }
+                    other => {
+                        let _ =
+                            reply.send(Err(format!("unknown action {other:?}; one of open, save")));
+                    }
+                }
             }
             mcp::McpRequest::RunMultiAutobk { reply } => {
                 if self.jobs.busy() {
@@ -1518,7 +1542,7 @@ impl XafsViewApp {
             self.load_theory(mcp::native_path(p))?;
         }
         Ok(match &self.reduction.theory {
-            Some(t) => format!("theory: {} ({} points)", t.path.display(), t.k.len()),
+            Some(t) => format!("theory: {} ({} points)", t.name, t.k.len()),
             None => "theory: none".to_owned(),
         })
     }
@@ -1769,6 +1793,18 @@ impl XafsViewApp {
                 r.e0_auto = v;
                 set.push(format!("e0_auto={v}"));
             }
+            if let Some(v) = a.edge_step {
+                if !v.is_finite() || v <= 0.0 {
+                    return Err(format!("edge_step={v} must be positive"));
+                }
+                r.step = v;
+                r.step_auto = false;
+                set.push(format!("edge_step={v}"));
+            }
+            if let Some(v) = a.edge_step_auto {
+                r.step_auto = v;
+                set.push(format!("edge_step_auto={v}"));
+            }
             if let Some(v) = a.rbkg {
                 r.rbkg = v;
                 set.push(format!("rbkg={v}"));
@@ -1800,6 +1836,24 @@ impl XafsViewApp {
             if let Some(v) = a.dr {
                 r.dr = v;
                 set.push(format!("dr={v}"));
+            }
+            for (name, value, field) in [
+                ("spline_kmin", a.spline_kmin, &mut r.spl_kmin),
+                ("spline_kmax", a.spline_kmax, &mut r.spl_kmax),
+                ("spline_dk", a.spline_dk, &mut r.spl_dk),
+            ] {
+                if let Some(v) = value {
+                    *field = v;
+                    set.push(format!("{name}={v}"));
+                }
+            }
+            if let Some(v) = a.spline_kweight {
+                r.spl_kweight = v;
+                set.push(format!("spline_kweight={v}"));
+            }
+            if let Some(v) = a.nclamp {
+                r.nclamp = v;
+                set.push(format!("nclamp={v}"));
             }
             // Any explicit pre/norm range turns auto-ranging off, like typing
             // in the GUI fields would take effect only with Auto unchecked.
@@ -2109,6 +2163,144 @@ impl XafsViewApp {
         n
     }
 
+    fn open_athena_dialog(&mut self) {
+        let mut dlg = rfd::FileDialog::new().add_filter("Athena project", &["prj"]);
+        if let Some(dir) = &self.session.folders.data_dir {
+            dlg = dlg.set_directory(dir);
+        }
+        if let Some(path) = dlg.pick_file() {
+            self.load_athena(path);
+        }
+    }
+
+    fn save_athena_dialog(&mut self) {
+        let mut dlg = rfd::FileDialog::new()
+            .add_filter("Athena project", &["prj"])
+            .set_file_name("xafsview.prj");
+        if let Some(dir) = self
+            .session
+            .folders
+            .results_dir
+            .clone()
+            .or_else(|| self.session.folders.data_dir.clone())
+        {
+            dlg = dlg.set_directory(dir);
+        }
+        if let Some(path) = dlg.save_file() {
+            let outcome = self.save_athena(&path);
+            self.report_outcome(&outcome);
+        }
+    }
+
+    /// Read the Athena project at `path` and reduce each record's group with
+    /// the settings its record holds, on the job slot;
+    /// [`finish_athena`](Self::finish_athena) adds them. Returns whether the
+    /// job started; when not, the status line says why.
+    fn load_athena(&mut self, path: std::path::PathBuf) -> bool {
+        let imported = match feffit::xasdata::AthenaProject::read(&path) {
+            Ok(project) => project.to_groups(&self.reduction.reduce_params()),
+            Err(e) => {
+                self.status
+                    .error(format!("{}: not opened: {e}", file_name_of(&path)));
+                return false;
+            }
+        };
+        let total = imported.groups.len();
+        let started = self.start_job("Athena project", total, move |job| {
+            let done = std::sync::atomic::AtomicUsize::new(0);
+            let mut reduced = imported.reduce(|| {
+                job.progress(done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
+            });
+            for (g, _) in &mut reduced.groups {
+                g.filename = Some(path.clone());
+            }
+            Box::new(move |app: &mut Self| app.finish_athena(&path, reduced))
+        });
+        if !started {
+            self.status.error(JOB_BUSY);
+        }
+        started
+    }
+
+    /// Add the groups a [`load_athena`](Self::load_athena) job read, and
+    /// answer a parked MCP `athena` reply.
+    fn finish_athena(&mut self, path: &std::path::Path, reduced: feffit::xasdata::Reduced) {
+        let feffit::xasdata::Reduced {
+            groups: reduced,
+            notes,
+        } = reduced;
+        let start = self.session.groups.len();
+        let mut failed = Vec::new();
+        let n = reduced.len();
+        for (i, (g, r)) in reduced.into_iter().enumerate() {
+            if let Err(e) = r {
+                failed.push((start + i, e));
+            }
+            self.session.add_group(g);
+        }
+        for note in &notes {
+            self.status
+                .detail_error(format!("{}: {note}", file_name_of(path)));
+        }
+        if n > 0 {
+            self.clean_undo.clear();
+            self.edit_xmu.reset_seed();
+            self.show_all_groups = true;
+            self.plot_data.mark_dirty();
+            self.replot_active_tab();
+        }
+        let failed_note = failed_note(&self.session.groups, &failed);
+        let notes_note = match notes.len() {
+            0 => String::new(),
+            k => format!("; {k} item(s) not read as written (see the log)"),
+        };
+        let msg = format!(
+            "{}: read {n} record(s){failed_note}{notes_note}.",
+            file_name_of(path)
+        );
+        let outcome = if failed.is_empty() { Ok(msg) } else { Err(msg) };
+        self.report_outcome(&outcome);
+        if let Some(reply) = self.mcp_job_reply.take() {
+            let _ = reply.send(outcome.map(|m| {
+                let mut lines = vec![m];
+                lines.extend(notes);
+                lines.join("\n")
+            }));
+        }
+    }
+
+    /// Write the run set ([`Session::run_targets`]: the checked groups, or
+    /// the current one) to `path` as an Athena project, each group with the
+    /// settings it was reduced with.
+    fn save_athena(&mut self, path: &std::path::Path) -> Result<String, String> {
+        let targets = self.session.run_targets();
+        if targets.is_empty() {
+            return Err("No data to save.".to_owned());
+        }
+        let exported = feffit::xasdata::AthenaProject::from_groups(
+            targets.iter().filter_map(|&i| self.session.groups.get(i)),
+            &self.reduction.reduce_params(),
+            &format!("XAFSView {}", env!("CARGO_PKG_VERSION")),
+        );
+        exported
+            .project
+            .write(path)
+            .map_err(|e| format!("{}: not saved: {e}", file_name_of(path)))?;
+        for note in &exported.notes {
+            self.status
+                .detail_error(format!("{}: {note}", file_name_of(path)));
+        }
+        let mut msg = format!(
+            "Saved {} group(s) to {}",
+            exported.project.records.len(),
+            file_name_of(path)
+        );
+        if !exported.notes.is_empty() {
+            msg += &format!("; {} item(s) not saved (see the log)", exported.notes.len());
+        }
+        Ok(msg + ".")
+    }
+
     /// Load a FEFF `chi.dat` as the **Theory** standard — the `k_std`/`chi_std`
     /// constraint applied by AUTOBK so the background does not absorb real
     /// first-shell amplitude. Entry point is the "Theory" row in the Autobk tab's
@@ -2130,7 +2322,11 @@ impl XafsViewApp {
         let outcome = match feffit::xasdata::read_chi_dat(&path) {
             Ok((k, chi)) => {
                 let n = k.len();
-                self.reduction.theory = Some(TheoryStd { path, k, chi });
+                let name = path.file_name().map_or_else(
+                    || path.display().to_string(),
+                    |n| n.to_string_lossy().into_owned(),
+                );
+                self.reduction.theory = Some(TheoryStd { name, k, chi });
                 Ok(format!("Loaded theory χ(k) standard: {n} points"))
             }
             Err(e) => Err(format!("Theory open failed: {e}")),
@@ -4809,12 +5005,7 @@ impl XafsViewApp {
             .and_then(|g| g.filename.as_ref())
             .and_then(|p| p.file_name())
             .map(|s| s.to_string_lossy().into_owned());
-        let theory_name = self
-            .reduction
-            .theory
-            .as_ref()
-            .and_then(|t| t.path.file_name())
-            .map(|s| s.to_string_lossy().into_owned());
+        let theory_name = self.reduction.theory.as_ref().map(|t| t.name.clone());
 
         egui::Panel::left("autobk_controls")
             .resizable(true)
@@ -5148,7 +5339,7 @@ impl XafsViewApp {
         // preview — recompute + replot only, no file write — so the graph tracks
         // the new value the moment the drag/edit ends. A bare graph-type switch is
         // the cheap replot. Start wins when it and an edit land on the same frame.
-        let refit_key = (self.session.current, self.reduction.refit_key());
+        let refit_key = (self.session.current, self.reduction.reduce_params());
         if start_clicked {
             // No μ(E) for the current group but a file is open → build it first
             // (the original requires a separate Calc XMU click), then run the
@@ -5188,6 +5379,21 @@ impl XafsViewApp {
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
             let mut edit_clicked = false;
+            ui.menu_button("File", |ui| {
+                if ui.button("Open Athena project (.prj)…").clicked() {
+                    ui.close();
+                    self.open_athena_dialog();
+                }
+                let any = !self.session.groups.is_empty();
+                if ui
+                    .add_enabled(any, egui::Button::new("Save as Athena project (.prj)…"))
+                    .on_disabled_hover_text("Load data first.")
+                    .clicked()
+                {
+                    ui.close();
+                    self.save_athena_dialog();
+                }
+            });
             ui.menu_button("Periodic table", |ui| {
                 if ui.button("Periodic table + atom data…").clicked() {
                     self.periodic.open = true;
@@ -5488,6 +5694,8 @@ impl eframe::App for XafsViewApp {
         // Handle MCP tool requests after the job poll, so a just-finished job
         // is applied before a new request checks the job slot.
         self.poll_mcp(ui.ctx());
+        self.reduction
+            .follow_group(self.session.current.zip(self.session.current_group()));
         // A parked run_feff reply: the Feff tab drains its own worker only
         // while it is shown, so drain it here until the run reports.
         if self.mcp_feff_reply.is_some() {
