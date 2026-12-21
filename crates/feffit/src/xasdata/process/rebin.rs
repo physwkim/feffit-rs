@@ -52,7 +52,9 @@ impl Default for RebinGrid {
 impl RebinGrid {
     /// The grid from `first` to `last` about `e0`: `pre` steps up to
     /// e0 + emin, `xanes` steps up to e0 + emax, `exafs` steps in k above,
-    /// and `last`; no point lies outside `first` … `last`.
+    /// and `last`; no point lies outside `first` … `last`. Reversed bounds
+    /// are taken the right way round and equal ones refused, as Demeter's
+    /// `rebin_is_sensible` does.
     pub fn energies(&self, first: f64, last: f64, e0: f64) -> Result<Vec<f64>, ProcessError> {
         for (name, step) in [
             ("pre", self.pre),
@@ -71,6 +73,16 @@ impl RebinGrid {
         {
             return Err(ProcessError::NonFinite);
         }
+        let (emin, emax) = if self.emax < self.emin {
+            (self.emax, self.emin)
+        } else {
+            (self.emin, self.emax)
+        };
+        if emin == emax {
+            return Err(ProcessError::Invalid(
+                "The XANES region is of zero length (emin = emax)".to_owned(),
+            ));
+        }
         let mut grid = Vec::new();
         let mut push = |e: f64| {
             if e < first {
@@ -86,20 +98,20 @@ impl RebinGrid {
             }
         };
         let mut e = first;
-        while e < self.emin + e0 && e < last {
+        while e < emin + e0 && e < last {
             push(e)?;
             e += self.pre;
         }
-        e = self.emin + e0;
-        while e < self.emax + e0 && e < last {
+        e = emin + e0;
+        while e < emax + e0 && e < last {
             push(e)?;
             e += self.xanes;
         }
-        e = self.emax + e0;
-        let mut k = if self.emax < 0.0 {
+        e = emax + e0;
+        let mut k = if emax < 0.0 {
             0.0
         } else {
-            (self.emax * ETOK).sqrt()
+            (emax * ETOK).sqrt()
         };
         while e < last {
             push(e)?;
@@ -196,6 +208,26 @@ pub fn rebin_and_compute(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Reversed XANES bounds give the grid of the right way round, which
+    /// always rises; equal ones are refused.
+    #[test]
+    fn reversed_bounds_are_taken_the_right_way_round() {
+        let grid = |emin, emax| {
+            RebinGrid {
+                emin,
+                emax,
+                ..RebinGrid::default()
+            }
+            .energies(8800.0, 9500.0, 8980.0)
+        };
+        for (lo, hi) in [(50.0, 100.0), (-50.0, -30.0)] {
+            let g = grid(hi, lo).unwrap();
+            assert_eq!(g, grid(lo, hi).unwrap());
+            assert!(g.windows(2).all(|w| w[0] < w[1]), "{lo} {hi}");
+        }
+        assert!(grid(20.0, 20.0).is_err());
+    }
 
     /// As Athena makes one: E0 found again, not the source's fixed E0, and
     /// of the source's data type.
