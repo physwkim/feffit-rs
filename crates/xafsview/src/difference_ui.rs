@@ -119,7 +119,16 @@ impl DifferenceWindow {
         self.diff = None;
         self.lr = None;
         self.note = None;
+        self.error = None;
         self.dirty = true;
+    }
+
+    /// The difference shown is of the picks, settings and groups as they
+    /// are: made again whenever something cleared it.
+    fn ensure_difference(&mut self, groups: &[XasGroup]) {
+        if self.diff.is_none() && self.error.is_none() && self.pair(groups).is_some() {
+            self.compute_difference(groups);
+        }
     }
 
     fn usable(&self) -> fn(&XasGroup) -> bool {
@@ -229,8 +238,9 @@ impl DifferenceWindow {
                         .changed();
                 });
                 if changed {
-                    self.compute_difference(groups);
+                    self.stale();
                 }
+                self.ensure_difference(groups);
                 ui.separator();
                 if ui
                     .add_enabled(self.diff.is_some(), egui::Button::new("Make group"))
@@ -273,7 +283,6 @@ impl DifferenceWindow {
                 });
                 if changed {
                     self.stale();
-                    self.error = None;
                 }
                 let can = self.standard.is_some() && self.data.is_some();
                 if ui.add_enabled(can, egui::Button::new("Fit")).clicked() {
@@ -307,7 +316,6 @@ impl DifferenceWindow {
 
     fn compute_difference(&mut self, groups: &[XasGroup]) {
         self.stale();
-        self.error = None;
         let Some((s, d)) = self.pair(groups) else {
             return;
         };
@@ -358,7 +366,6 @@ impl DifferenceWindow {
 
     fn fit_log_ratio(&mut self, groups: &[XasGroup], fallback: &ReduceParams) {
         self.stale();
-        self.error = None;
         let Some((s, d)) = self.pair(groups) else {
             return;
         };

@@ -987,25 +987,41 @@ fn a_tools_result_goes_with_a_change_of_its_groups() {
         h.run();
     };
     let none = "The area under the difference between the red lines.";
-    let replace = |h: &mut Harness<'static, XafsViewApp>, i: usize| {
+    let replace = |h: &mut Harness<'static, XafsViewApp>, i: usize, scale: f64| {
         let app = h.state_mut();
-        let g = app.session.groups[i].clone();
+        let mut g = app.session.groups[i].clone();
+        for v in g.norm.iter_mut().flatten() {
+            *v *= scale;
+        }
         app.apply_group_changes(vec![GroupChange::Replace(i, g)]);
         h.run();
     };
+    // The area, the one label written with six decimals.
+    let area = |h: &Harness<'static, XafsViewApp>| {
+        let labels = h.get_all_by_role(egui::accesskit::Role::Label);
+        let mut area = labels
+            .filter_map(|n| n.accesskit_node().value())
+            .filter(|l| {
+                l.split_once('.')
+                    .is_some_and(|(_, d)| d.len() == 6 && l.parse::<f64>().is_ok())
+            });
+        area.next().expect("an area shown")
+    };
 
     difference(&mut h);
+    let before = area(&h);
+    replace(&mut h, 2, 1.0);
+    assert_eq!(area(&h), before);
+    // A change of its data: the difference of the data now is shown.
+    replace(&mut h, 1, 3.0);
     assert!(h.query_by_label(none).is_none());
-    replace(&mut h, 2);
-    assert!(h.query_by_label(none).is_none());
-    replace(&mut h, 1);
-    h.get_by_label(none);
+    assert_ne!(area(&h), before);
 
     difference(&mut h);
-    assert!(h.query_by_label(none).is_none());
+    let before = area(&h);
     assert!(h.state_mut().run_multi_autobk());
     settle(&mut h);
-    h.get_by_label(none);
+    assert_ne!(area(&h), before, "of the data AUTOBK normalized again");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
