@@ -1341,6 +1341,21 @@ fn a_refused_call_leaves_every_window_as_it_was() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The loader opened after an Athena project does not stage the project as a
+/// scan: the groups read from it are not rebuilt from columns.
+#[test]
+fn the_loader_does_not_stage_an_athena_project() {
+    let mut h = harness();
+    h.run();
+    assert!(h.state_mut().load_athena(ATHENA_PRJ.into()));
+    settle(&mut h);
+    let app = h.state_mut();
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    app.apply_mcp_open_data(serde_json::from_value(serde_json::json!({})).unwrap(), tx);
+    let r = rx.try_recv().unwrap();
+    assert!(r.is_ok() && !app.open_data.has_staged(), "{r:?}");
+}
+
 /// Autobk Start with a reading format that cannot build keeps the staged
 /// files and the loader, from MCP and from the button alike.
 #[test]

@@ -2306,11 +2306,13 @@ impl XafsViewApp {
     }
 
     /// The source files of the loaded groups, which the loader's Selected pane
-    /// is seeded with so it shows the current session.
+    /// is seeded with so it shows the current session; a group read from an
+    /// Athena project has the project as its source, which is no scan.
     fn loaded_paths(&self) -> Vec<std::path::PathBuf> {
         self.session
             .groups
             .iter()
+            .filter(|g| g.athena.is_none())
             .filter_map(|g| g.filename.clone())
             .collect()
     }
