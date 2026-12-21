@@ -1,5 +1,10 @@
 //! Athena's difference spectrum (Demeter `Diff.pm`,
 //! `analysis/larch/diff_diff.tmpl`) and the area under it.
+//!
+//! The difference lies on the standard's own, shifted energies, which the
+//! area's range about the data's E0 is taken on too. Demeter's lies on those
+//! less the data's shift, with that range still about the data's E0 on
+//! shifted energies; with no shift the two are the same.
 
 use super::{ProcessError, interp_extrapolated};
 use crate::xasdata::XasGroup;
