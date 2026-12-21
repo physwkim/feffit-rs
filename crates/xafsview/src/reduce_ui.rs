@@ -175,9 +175,10 @@ pub struct ReductionUi {
     /// The group and parameter record [`follow_group`](Self::follow_group)
     /// last saw.
     followed: Option<(usize, Option<ReduceParams>)>,
-    /// The fields' settings when they last took a group's record. Fields
-    /// unlike it hold settings no group was reduced with yet.
-    loaded: Option<ReduceParams>,
+    /// The fields' settings when they last took a group's record, or their
+    /// starting ones. Fields unlike it hold settings no group was reduced
+    /// with yet.
+    loaded: ReduceParams,
 }
 
 /// The ranges of the k- and R-window fields, which a band drag on the graph
@@ -191,7 +192,7 @@ const R_RANGE: std::ops::RangeInclusive<f64> = 0.0..=8.0;
 
 impl Default for ReductionUi {
     fn default() -> Self {
-        Self {
+        let mut ui = Self {
             e0_auto: true,
             e0: 0.0,
             step_auto: true,
@@ -231,8 +232,16 @@ impl Default for ReductionUi {
             output_file: String::new(),
             output_for: None,
             followed: None,
-            loaded: None,
-        }
+            // Set below to what the fields above make.
+            loaded: ReduceParams {
+                pre: PreEdgeParams::default(),
+                autobk: AutobkParams::default(),
+                ft: FtParams::default(),
+                xftr: XftrParams::default(),
+            },
+        };
+        ui.loaded = ui.reduce_params();
+        ui
     }
 }
 
@@ -415,12 +424,12 @@ impl ReductionUi {
         }
         if let Some(p) = &g.reduced_with {
             let fields = self.reduce_params();
-            let unapplied = self.loaded.as_ref().is_some_and(|l| *l != fields);
+            let unapplied = self.loaded != fields;
             if !unapplied || fields == *p {
                 self.load(p);
                 // What the fields show of `p`: a setting they have no field
                 // for must not read as an edit.
-                self.loaded = Some(self.reduce_params());
+                self.loaded = self.reduce_params();
             }
         }
         self.followed = Some((idx, g.reduced_with.clone()));
@@ -1007,7 +1016,16 @@ mod tests {
             ..XasGroup::default()
         };
         let (mut a, mut b, none) = (group(1.1), group(1.4), XasGroup::default());
-        let mut ui = ReductionUi::default();
+        // The fields' starting record is the defaults', not this edit's.
+        let mut ui = ReductionUi {
+            rbkg: 1.2,
+            ..ReductionUi::default()
+        };
+        ui.follow_group(Some((0, &a)));
+        assert_eq!(ui.rbkg, 1.2, "an edit made before any group stays");
+        ui.rbkg = ReductionUi::default().rbkg;
+        ui.follow_group(Some((0, &a)));
+        ui.follow_group(Some((1, &b)));
         ui.follow_group(Some((0, &a)));
         assert_eq!(ui.rbkg, 1.1);
         ui.follow_group(Some((1, &b)));
