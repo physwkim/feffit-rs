@@ -179,10 +179,13 @@ pub fn rebin_group(group: &XasGroup, grid: &RebinGrid) -> Result<XasGroup, Proce
     out.normalized = group.normalized;
     out.i0 = group.i0.as_ref().and_then(along);
     out.signal = group.signal.as_ref().and_then(along);
-    out.reference = group
-        .reference
-        .as_ref()
-        .and_then(|r| along(&r.mu).map(|mu| Reference { mu, athena: None }));
+    out.reference = group.reference.as_ref().and_then(|r| {
+        along(&r.mu).map(|mu| Reference {
+            mu,
+            e0: r.e0,
+            athena: None,
+        })
+    });
     Ok(out)
 }
 
@@ -335,6 +338,7 @@ mod tests {
         g.stddev = Some(line(4.0));
         g.reference = Some(Reference {
             mu: line(5.0),
+            e0: None,
             athena: None,
         });
         g.energy_shift = 1.5;

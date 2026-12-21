@@ -74,6 +74,7 @@ pub fn build_group(
         let iref = monitors.apply(col(cf, r.iref)?);
         g.reference = Some(Reference {
             mu: transmission_mu(&it, &iref),
+            e0: None,
             athena: None,
         });
     }

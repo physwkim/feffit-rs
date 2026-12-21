@@ -91,15 +91,19 @@ impl AlignWith {
     }
 
     /// [`spectrum`](Self::spectrum) and its edge: the group's E0 for its
-    /// μ(E), found when it has none; the one found for its foil.
+    /// μ(E), the foil's E0 setting for its foil, found when there is none.
     pub fn edge(self, g: &XasGroup) -> Result<(Vec<f64>, f64), ProcessError> {
         let mu = self.spectrum(g).ok_or_else(|| ProcessError::Missing {
             label: g.label.clone(),
             what: self.what(),
         })?;
-        let e0 = match (self, g.e0) {
-            (AlignWith::Mu, Some(e0)) => e0,
-            _ => find_e0(&g.energy, &mu).map_err(|error| ProcessError::Reduce {
+        let set = match self {
+            AlignWith::Mu => g.e0,
+            AlignWith::Reference => g.reference.as_ref().and_then(|r| r.e0),
+        };
+        let e0 = match set {
+            Some(e0) => e0,
+            None => find_e0(&g.energy, &mu).map_err(|error| ProcessError::Reduce {
                 label: g.label.clone(),
                 error,
             })?,
@@ -222,9 +226,9 @@ pub fn shift_group(
 }
 
 /// Calibrate `group` as Athena does: the energy `from`, on the spectrum
-/// `with` names, moves to `to`. Calibrated on its μ(E), `to` becomes its E0;
-/// calibrated on its foil, it keeps the E0 its settings give, as Athena
-/// leaves a record's E0 when its reference record is calibrated.
+/// `with` names, moves to `to`, which becomes that spectrum's E0, as Athena
+/// sets the E0 of the record it calibrates. Calibrated on its foil, the group
+/// keeps the E0 its settings give.
 pub fn calibrate_group(
     group: &mut XasGroup,
     from: f64,
@@ -236,7 +240,11 @@ pub fn calibrate_group(
         AlignWith::Mu => Some(to),
         AlignWith::Reference => None,
     };
-    shift_group(group, to - from, e0, fallback)
+    shift_group(group, to - from, e0, fallback)?;
+    if let (AlignWith::Reference, Some(foil)) = (with, group.reference.as_mut()) {
+        foil.e0 = Some(to);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -291,6 +299,7 @@ mod tests {
         g.mu = step(&g.energy, at);
         g.reference = Some(crate::xasdata::Reference {
             mu: step(&g.energy, foil),
+            e0: None,
             athena: None,
         });
         g
@@ -396,5 +405,17 @@ mod tests {
         assert_eq!(g.e0, Some(8980.0));
         let (_, now) = AlignWith::Reference.edge(&g).unwrap();
         assert!((now - 8979.0).abs() < 1e-9, "{now}");
+        assert_eq!(g.reference.as_ref().unwrap().e0, Some(8979.0));
+    }
+
+    /// A foil's E0 setting is its edge, as Athena reads a reference record's
+    /// E0; a shift of its group leaves it where it is.
+    #[test]
+    fn a_foil_with_an_e0_has_its_edge_there() {
+        let mut g = with_foil(8980.0, 8990.0);
+        g.reference.as_mut().unwrap().e0 = Some(8992.5);
+        assert_eq!(AlignWith::Reference.edge(&g).unwrap().1, 8992.5);
+        shift_group(&mut g, 2.0, None, &params()).unwrap();
+        assert_eq!(AlignWith::Reference.edge(&g).unwrap().1, 8992.5);
     }
 }

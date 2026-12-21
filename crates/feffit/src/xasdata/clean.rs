@@ -135,6 +135,7 @@ mod tests {
         g.it = Some((0..10).map(|i| 50.0 + i as f64).collect());
         g.reference = Some(crate::xasdata::Reference {
             mu: (0..10).map(|i| i as f64 * 0.2).collect(),
+            e0: None,
             athena: None,
         });
         g.e0 = Some(5.0);

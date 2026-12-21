@@ -952,6 +952,7 @@ $xdi = bless( {'comments' => 'a;b', 'npts' => 0}, 'Xray::XDI' );
         let foil = step(8979.0);
         g.reference = Some(crate::xasdata::Reference {
             mu: foil.clone(),
+            e0: None,
             athena: None,
         });
         let plain = XasGroup::from_mu("plain", energy.clone(), step(8980.0));
@@ -988,12 +989,46 @@ $xdi = bless( {'comments' => 'a;b', 'npts' => 0}, 'Xray::XDI' );
         assert_eq!(errors, [Some(0.012), None]);
         let read = back.groups[0].group.reference.as_ref().unwrap();
         assert_eq!(read.mu, foil);
+        assert_eq!(read.e0, r[1].arg_f64("bkg_e0"));
         assert_eq!(
             read.athena.as_ref().map(|a| a.key.as_str()),
             Some(r[1].key.as_str())
         );
         let again = AthenaProject::from_groups(back.groups.iter().map(|i| &i.group), &base(), "t");
         assert_eq!(again.project.records[1].key, r[1].key);
+
+        // A foil's E0 setting is saved as its record's E0.
+        let mut set = back.groups[0].group.clone();
+        set.reference.as_mut().unwrap().e0 = Some(8977.25);
+        let out = AthenaProject::from_groups([&set], &base(), "t");
+        assert_eq!(out.project.records[1].arg_f64("bkg_e0"), Some(8977.25));
+    }
+
+    /// The E0 a project gives a foil is the edge it is aligned and calibrated
+    /// by, as Athena takes a reference record's E0.
+    #[test]
+    fn a_projects_foil_e0_is_its_edge() {
+        use crate::xasdata::process::align::AlignWith;
+        let energy: Vec<f64> = (0..400).map(|i| 8800.0 + 2.0 * f64::from(i)).collect();
+        let step = |at: f64| -> Vec<f64> {
+            energy
+                .iter()
+                .map(|&e| 0.5 + ((e - at) / 3.0).atan() / std::f64::consts::PI)
+                .collect()
+        };
+        let mut g = XasGroup::from_mu("cu", energy.clone(), step(8985.0));
+        g.reference = Some(crate::xasdata::Reference {
+            mu: step(8979.0),
+            e0: None,
+            athena: None,
+        });
+        let mut out = AthenaProject::from_groups([&g], &base(), "test").project;
+        out.records[1].set_arg("bkg_e0", 8983.5);
+        let back = AthenaProject::parse(&out.to_text())
+            .unwrap()
+            .to_groups(&base());
+        let (_, edge) = AlignWith::Reference.edge(&back.groups[0].group).unwrap();
+        assert_eq!(edge, 8983.5);
     }
 
     /// A group reduced with no clamps is saved with the count Athena uses,
@@ -1104,6 +1139,7 @@ $xdi = bless( {'comments' => 'a;b', 'npts' => 0}, 'Xray::XDI' );
         let mut g = XasGroup::from_mu("cu", energy.clone(), step(8985.0));
         g.reference = Some(crate::xasdata::Reference {
             mu: step(8979.0),
+            e0: None,
             athena: None,
         });
         let mut panel = base();
@@ -1138,11 +1174,13 @@ $xdi = bless( {'comments' => 'a;b', 'npts' => 0}, 'Xray::XDI' );
         built.data_type = DataType::Xanes;
         built.reference = Some(Reference {
             mu: step.clone(),
+            e0: None,
             athena: None,
         });
         let mut read = XasGroup::from_mu("read", energy.clone(), step.clone());
         read.reference = Some(Reference {
             mu: step.clone(),
+            e0: None,
             athena: Some(AthenaArgs {
                 key: "rrrrr".to_owned(),
                 args: vec![

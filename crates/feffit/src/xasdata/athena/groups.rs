@@ -268,8 +268,9 @@ fn fold_references(read: &mut Vec<(&AthenaRecord, ImportedGroup)>, notes: &mut V
                 ));
                 interp_linear(&data.energy, &foil.energy, &foil.mu)
             };
+            let e0 = read[f].0.arg_f64("bkg_e0").filter(|e| e.is_finite());
             let athena = foil.athena.clone();
-            (d, Reference { mu, athena })
+            (d, Reference { mu, e0, athena })
         })
         .collect();
     for (d, foil) in placed {
@@ -380,7 +381,7 @@ impl AthenaProject {
                     Some(false) => DataType::Mu,
                     None => g.data_type,
                 };
-                let group = XasGroup {
+                let mut group = XasGroup {
                     label,
                     energy: g.energy.clone(),
                     energy_shift: g.energy_shift,
@@ -391,6 +392,15 @@ impl AthenaProject {
                     athena: foil.athena.clone(),
                     ..Default::default()
                 };
+                // Saved with its E0 setting; one not found there is noted by
+                // export, which finds its edge.
+                if let Some(e0) = foil.e0 {
+                    let mut pre = group.settings(fallback).pre.clone();
+                    pre.e0 = Some(e0);
+                    if normalize(&mut group, &pre).is_err() {
+                        group.clear_derived();
+                    }
+                }
                 Some((group, key))
             })
             .collect();

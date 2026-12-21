@@ -181,6 +181,11 @@ pub enum DataType {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Reference {
     pub mu: Vec<f64>,
+    /// Its E0 setting, as Athena keeps one for a foil: what its record says,
+    /// then the `to` of a calibration by it. A shift of its group leaves it
+    /// where it is; `None` finds it from `mu`.
+    #[serde(default)]
+    pub e0: Option<f64>,
     /// The Athena record it was read from, written back with it.
     pub athena: Option<AthenaArgs>,
 }
@@ -471,6 +476,7 @@ mod tests {
         g.chiq_re = Some(vec![0.0]);
         let foil = Reference {
             mu: vec![0.3, 0.4],
+            e0: None,
             athena: None,
         };
         g.reference = Some(foil.clone());
