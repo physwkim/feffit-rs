@@ -61,9 +61,15 @@ fn listing(dir: &Path, kind: PatternKind, pattern: &str) -> std::io::Result<List
     let mut out = Listing::new();
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
-        let meta = entry.metadata()?;
-        let name = entry.file_name();
-        if meta.is_file() && matches(kind, pattern, &name.to_string_lossy()) {
+        if !matches(kind, pattern, &entry.file_name().to_string_lossy()) {
+            continue;
+        }
+        // A file deleted since the folder was read is not there.
+        let meta = match entry.metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            m => m?,
+        };
+        if meta.is_file() {
             out.insert(
                 entry.path(),
                 Stamp {
