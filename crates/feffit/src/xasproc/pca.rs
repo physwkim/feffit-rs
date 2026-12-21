@@ -21,7 +21,7 @@
 //!   * `pca_fit(rescale=true)` fits a `scale` parameter bounded `min=0` through
 //!     lmfit's MINUIT lower-bound transform.
 
-use crate::lm::{LmConfig, lmfit_leastsq};
+use crate::lm::{LmfitConfig, lmfit_leastsq};
 use crate::params::parameters::Bounds;
 use nalgebra::{DMatrix, DVector, SymmetricEigen};
 
@@ -241,14 +241,11 @@ pub fn pca_fit(
             let yfit = &comps * &w + &mean;
             (&unk * sc - yfit).iter().copied().collect()
         };
-        let cfg = LmConfig {
+        let cfg = LmfitConfig {
             ftol: 1.0e-5,
             xtol: 1.0e-5,
             gtol: 1.0e-5,
-            // lmfit leastsq default max_nfev = 2000*(nvarys+1); nvarys = 1.
-            maxfev: 2000 * 2,
             epsfcn: 1.0e-5,
-            factor: 100.0,
         };
         let seed = [bounds.to_internal(1.0)];
         let result = lmfit_leastsq(|p| Ok(resid(p)), &seed, &cfg, || ReduceError::NonFinite)?;

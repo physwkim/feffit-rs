@@ -26,7 +26,7 @@
 //! `vary_e0` would need an energy-shift cubic re-interpolation and is not
 //! ported.
 
-use crate::lm::{LmConfig, lmfit_leastsq};
+use crate::lm::{LmfitConfig, lmfit_leastsq};
 use crate::params::parameters::Bounds;
 use nalgebra::{DMatrix, DVector};
 
@@ -126,20 +126,6 @@ pub struct Lincombo {
     pub yfit: Vec<f64>,
 }
 
-/// lmfit's `leastsq` defaults (no tolerance overrides in `lincombo_fit`):
-/// `ftol=xtol=1.5e-8`, `gtol=0`, `epsfcn=1e-10`, `maxfev=2*max_nfev` with
-/// `max_nfev` defaulting to 100000, `factor=100`.
-pub(crate) fn lmfit_default_cfg() -> LmConfig {
-    LmConfig {
-        ftol: 1.5e-8,
-        xtol: 1.5e-8,
-        gtol: 0.0,
-        maxfev: 200_000,
-        epsfcn: 1.0e-10,
-        factor: 100.0,
-    }
-}
-
 /// `larch.math.lincombo_fitting.lincombo_fit` (default config).
 ///
 /// `ycomps[i]` is component `i` sampled on the same grid as `ydat`. Fails, as
@@ -228,7 +214,7 @@ pub fn lincombo_fit(
     let result = lmfit_leastsq(
         |v| Ok(resid(v)),
         &seed,
-        &lmfit_default_cfg(),
+        &LmfitConfig::default(),
         || ReduceError::NonFinite,
     )?;
 

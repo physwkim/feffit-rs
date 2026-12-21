@@ -15,9 +15,8 @@ use num_complex::Complex64;
 use serde::{Deserialize, Serialize};
 
 use super::ProcessError;
-use crate::lm::lmfit_leastsq;
+use crate::lm::{LmfitConfig, lmfit_leastsq};
 use crate::xasdata::XasGroup;
-use crate::xasproc::lincombo::lmfit_default_cfg;
 use crate::xasproc::special::{erf, gamma};
 
 /// lmfit's `tiny`, the floor of a denominator.
@@ -322,7 +321,7 @@ pub fn peak_fit(
         let out = lmfit_leastsq(
             |x| Ok(resid(&model_of(&with(x)).1)),
             &x0,
-            &lmfit_default_cfg(),
+            &LmfitConfig::default(),
             || ProcessError::NonFinite,
         )?;
         let covar = out.covar();

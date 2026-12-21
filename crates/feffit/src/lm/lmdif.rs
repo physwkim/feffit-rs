@@ -769,17 +769,48 @@ where
     })
 }
 
+/// The controls larch passes to lmfit's `leastsq`; [`Default`] is lmfit's own.
+#[derive(Debug, Clone)]
+pub struct LmfitConfig {
+    pub ftol: f64,
+    pub xtol: f64,
+    pub gtol: f64,
+    pub epsfcn: f64,
+}
+
+impl Default for LmfitConfig {
+    fn default() -> Self {
+        LmfitConfig {
+            ftol: 1.5e-8,
+            xtol: 1.5e-8,
+            gtol: 0.0,
+            epsfcn: 1.0e-10,
+        }
+    }
+}
+
 /// lmfit's `leastsq` under its default `nan_policy='raise'`: the fit stops with
 /// `nonfinite()` at the first residual whose sum is not finite, seed included.
+/// It is capped at lmfit's `2000*(n+1)` evaluations; past that lmfit aborts
+/// mid-iteration with its last trial point and no covariance, where MINPACK
+/// here finishes the iteration and keeps its best point (`info` 5).
 pub fn lmfit_leastsq<F, E>(
     mut resid: F,
     x0: &[f64],
-    cfg: &LmConfig,
+    cfg: &LmfitConfig,
     nonfinite: impl Fn() -> E,
 ) -> Result<LmResult, E>
 where
     F: FnMut(&[f64]) -> Result<Vec<f64>, E>,
 {
+    let cfg = LmConfig {
+        ftol: cfg.ftol,
+        xtol: cfg.xtol,
+        gtol: cfg.gtol,
+        maxfev: 2000 * (x0.len() as i32 + 1),
+        epsfcn: cfg.epsfcn,
+        factor: 100.0,
+    };
     try_lmdif(
         |x| {
             let r = resid(x)?;
@@ -790,7 +821,7 @@ where
             }
         },
         x0,
-        cfg,
+        &cfg,
     )
 }
 
@@ -823,8 +854,16 @@ mod tests {
 
     #[test]
     fn a_finite_fit_is_unchanged_by_the_nan_rule() {
-        let plain = lmdif(line, &[0.0, 0.0], &LmConfig::default());
-        let raised = lmfit_leastsq(|p| Ok(line(p)), &[0.0, 0.0], &LmConfig::default(), || ())
+        let lmfit = LmConfig {
+            ftol: 1.5e-8,
+            xtol: 1.5e-8,
+            gtol: 0.0,
+            maxfev: 6000,
+            epsfcn: 1.0e-10,
+            factor: 100.0,
+        };
+        let plain = lmdif(line, &[0.0, 0.0], &lmfit);
+        let raised = lmfit_leastsq(|p| Ok(line(p)), &[0.0, 0.0], &LmfitConfig::default(), || ())
             .expect("finite");
         assert_eq!(
             (raised.x, raised.nfev, raised.info),
@@ -844,11 +883,31 @@ mod tests {
                     Ok(vec![p[0].sqrt() + 1.0])
                 },
                 &[seed],
-                &LmConfig::default(),
+                &LmfitConfig::default(),
                 || calls.get(),
             );
             assert_eq!(got.unwrap_err(), first_nan, "seed {seed}");
             assert_eq!(calls.get(), first_nan, "seed {seed}");
         }
+    }
+
+    /// The target moves with every evaluation, so no tolerance is ever met:
+    /// lmfit aborts this fit at 6000 evaluations, and scipy's MINPACK capped
+    /// there stops at 6000 too.
+    #[test]
+    fn a_fit_that_never_converges_stops_at_lmfits_cap() {
+        let mut calls = 0;
+        let got = lmfit_leastsq(
+            |p: &[f64]| {
+                calls += 1;
+                Ok(vec![p[0] - 1e-6 * f64::from(calls), p[1] - 2.0])
+            },
+            &[1.0, 1.0],
+            &LmfitConfig::default(),
+            || (),
+        )
+        .expect("finite");
+        assert_eq!(got.info, 5);
+        assert!((6000..6004).contains(&got.nfev), "nfev {}", got.nfev);
     }
 }

@@ -5,12 +5,11 @@
 //! for a foil whose signal carries the sample's edge inside that range.
 
 use super::{ProcessError, interp_extrapolated};
-use crate::lm::lmfit_leastsq;
+use crate::lm::{LmfitConfig, lmfit_leastsq};
 use crate::xasdata::XasGroup;
 use crate::xasdata::athena::Stages;
 use crate::xasdata::batch::ReduceParams;
 use crate::xasproc::deconvolve::savitzky_golay;
-use crate::xasproc::lincombo::lmfit_default_cfg;
 use crate::xasproc::mathutils::{dmude, index_of};
 use crate::xasproc::{ReduceError, find_e0};
 
@@ -162,7 +161,7 @@ pub fn align_spectra(
     let lm = lmfit_leastsq(
         resid,
         &[standard.e0 - data.e0, 1.0],
-        &lmfit_default_cfg(),
+        &LmfitConfig::default(),
         || ProcessError::NonFinite,
     )?;
     let nfree = (i2 - i1 - 2) as f64;

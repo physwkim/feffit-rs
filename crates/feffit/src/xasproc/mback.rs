@@ -22,7 +22,7 @@
 //! and none bounded, which reduces exactly to `scipy.optimize.leastsq` — the
 //! `lm` crate reproduces that bit-for-bit.
 
-use crate::lm::{LmConfig, lmfit_leastsq};
+use crate::lm::{LmfitConfig, lmfit_leastsq};
 
 use crate::xasproc::e0::resolve_e0;
 use crate::xasproc::error::{ReduceError, Region};
@@ -34,17 +34,13 @@ const TINY_ENERGY: f64 = 0.00050;
 /// `larch` `mback`'s `MAXORDER` cap on the normalization polynomial order.
 const MAXORDER: usize = 6;
 
-/// lmfit's `leastsq` tolerances as passed by `mback` / `mback_norm`
-/// (`gtol=ftol=xtol=epsfcn=1e-5`), with lmfit's default `maxfev` (`2 *
-/// max_nfev`, `max_nfev` defaulting to 100000) and `factor=100`.
-fn mback_lmcfg() -> LmConfig {
-    LmConfig {
+/// lmfit's `leastsq` tolerances as passed by `mback` / `mback_norm`.
+fn mback_lmcfg() -> LmfitConfig {
+    LmfitConfig {
         ftol: 1.0e-5,
         xtol: 1.0e-5,
         gtol: 1.0e-5,
-        maxfev: 200_000,
         epsfcn: 1.0e-5,
-        factor: 100.0,
     }
 }
 

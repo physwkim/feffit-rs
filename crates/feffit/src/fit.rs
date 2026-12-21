@@ -17,7 +17,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::feffdat::{FeffDatFile, PathParams, gnxas, sigma2_debye, sigma2_eins};
-use crate::lm::{LmConfig, lmfit_leastsq};
+use crate::lm::{LmfitConfig, lmfit_leastsq};
 use crate::params::{Expr, ExprError, FuncCtx, ParamError, Parameters, parse};
 
 use crate::dataset::DataSet;
@@ -628,13 +628,11 @@ fn fit_with(
     let x0 = params.internal_x0();
     apply_params(params, datasets, &compiled, defs, &bkg_names)?;
 
-    let cfg = LmConfig {
+    let cfg = LmfitConfig {
         ftol: 1.0e-6,
         xtol: 1.0e-6,
         gtol: 1.0e-6,
-        maxfev: 4000 * (nvarys as i32 + 1),
         epsfcn: 1.0e-10,
-        factor: 100.0,
     };
 
     // run the fit; the closure mutably borrows params + datasets only for the

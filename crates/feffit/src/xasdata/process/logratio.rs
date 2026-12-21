@@ -6,11 +6,10 @@
 //! the amplitude ratio; Demeter's larch template fits the ratio itself.
 
 use super::ProcessError;
-use crate::lm::lmfit_leastsq;
+use crate::lm::{LmfitConfig, lmfit_leastsq};
 use crate::outputs::complex_phase;
 use crate::xasdata::XasGroup;
 use crate::xasdata::reduce::{FtParams, XftrParams, xftf_group, xftr_group};
-use crate::xasproc::lincombo::lmfit_default_cfg;
 use crate::xasproc::mathutils::index_of;
 
 /// What [`log_ratio`] found.
@@ -84,7 +83,7 @@ pub fn log_ratio(
         let r = lmfit_leastsq(
             |p| Ok((i1..i2).map(|i| y[i] - model(p, q[i])).collect()),
             start,
-            &lmfit_default_cfg(),
+            &LmfitConfig::default(),
             || ProcessError::NonFinite,
         )?;
         let nfree = (i2 - i1 - start.len()) as f64;

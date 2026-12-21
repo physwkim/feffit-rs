@@ -108,6 +108,11 @@ versioned independently.
   weight outside 0..1 starts on its bound, where the bound transform's
   slope vanishes); the last weight, 1 minus the others, is clipped to 0..1
   as larch clips it. "Weights between 0 and 1" turns it off.
+- Every fit that follows lmfit stops after lmfit's 2000·(variables + 1)
+  evaluations: the EXAFS fit ran to 4000·(n + 1), and LCF, MBACK, Align,
+  Log-ratio and Peak fit to 200 000. A fit that converges is unchanged. At
+  the cap it keeps its best point and error bars, where lmfit aborts with
+  its last trial point and none.
 - The background spline has its own k range, k-weight, dk and window
   (Autobk's Spline column, MCP `spline_*`), apart from the forward FT
   window, so moving the FT window no longer refits the background. The
