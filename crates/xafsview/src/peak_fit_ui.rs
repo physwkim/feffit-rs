@@ -13,7 +13,7 @@ use rsplot::YAxis;
 use xraydb::XrayDb;
 
 use crate::group_remap::GroupRemap;
-use crate::group_tools::{group_combo, has_norm, pick};
+use crate::group_tools::{group_combo, has_norm, pick, pick_each};
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
 
 const COMPONENT_COLORS: [egui::Color32; 5] = [GREEN, PURPLE, CYAN, BROWN, PINK];
@@ -772,10 +772,7 @@ impl PeakFitWindow {
         let which: Vec<usize> = match (&a.group, &a.groups) {
             (Some(_), Some(_)) => return Err("give group or groups, not both".to_owned()),
             (Some(l), None) => vec![pick(groups, l, has_norm, "normalized μ(E)")?],
-            (None, Some(ls)) => ls
-                .iter()
-                .map(|l| pick(groups, l, has_norm, "normalized μ(E)"))
-                .collect::<Result<_, _>>()?,
+            (None, Some(ls)) => pick_each(groups, ls, has_norm, "normalized μ(E)")?,
             (None, None) => self
                 .target
                 .or_else(|| groups.iter().position(has_norm))

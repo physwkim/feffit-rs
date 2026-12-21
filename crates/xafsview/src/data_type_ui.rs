@@ -200,10 +200,7 @@ impl DataTypeWindow {
         let (scope, picked) = match &a.groups {
             Some(labels) => (
                 self.scope,
-                labels
-                    .iter()
-                    .map(|l| crate::group_tools::pick(groups, l, has_mu, "μ(E)"))
-                    .collect::<Result<Vec<_>, _>>()?,
+                crate::group_tools::pick_each(groups, labels, has_mu, "μ(E)")?,
             ),
             None => {
                 let scope = Scope::named(a.scope.as_deref())?;

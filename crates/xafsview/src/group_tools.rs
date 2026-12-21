@@ -65,6 +65,24 @@ pub fn pick(
         .ok_or_else(|| format!("no group {label:?} with {what}"))
 }
 
+/// [`pick`] each of `labels`, a group named twice once, in the order first
+/// named.
+pub fn pick_each(
+    groups: &[XasGroup],
+    labels: &[String],
+    ok: impl Fn(&XasGroup) -> bool,
+    what: &str,
+) -> Result<Vec<usize>, String> {
+    let mut out = Vec::new();
+    for l in labels {
+        let i = pick(groups, l, &ok, what)?;
+        if !out.contains(&i) {
+            out.push(i);
+        }
+    }
+    Ok(out)
+}
+
 /// The groups a tool acts on, as Athena's menus offer them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {

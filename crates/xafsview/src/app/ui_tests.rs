@@ -1817,6 +1817,50 @@ fn the_data_type_window_changes_what_the_group_is_computed_as() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A group named twice in a call is acted on once.
+#[test]
+fn a_group_named_twice_is_acted_on_once() {
+    use crate::mcp::{DataTypeArgs, RebinArgs};
+    let dir = folder("twice", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let fallback = h.state().reduction.reduce_params();
+    let app = h.state_mut();
+    let twice = || Some(vec!["cu".to_owned(), "cu".to_owned()]);
+    let r = app.rebin.apply_mcp(
+        &app.session.groups,
+        &fallback,
+        &RebinArgs {
+            group: None,
+            groups: twice(),
+            emin: None,
+            emax: None,
+            pre: None,
+            xanes: None,
+            exafs: None,
+            make_group: Some(true),
+        },
+    );
+    app.apply_group_tool(r).unwrap();
+    assert_eq!(app.session.groups.len(), 2);
+    let r = app.data_type.apply_mcp(
+        &app.session.groups,
+        app.session.current,
+        &[],
+        &fallback,
+        &DataTypeArgs {
+            to: "xanes".into(),
+            groups: twice(),
+            scope: None,
+        },
+    );
+    assert_eq!(
+        app.apply_group_tool(r).unwrap(),
+        "1 group(s) changed to XANES"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// An inverted difference is named standard first, as Diff.pm names it.
 #[test]
 fn an_inverted_difference_is_named_standard_first() {

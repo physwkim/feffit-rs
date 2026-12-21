@@ -12,7 +12,7 @@ use feffit::xasproc::find_e0;
 use rsplot::YAxis;
 
 use crate::group_remap::GroupRemap;
-use crate::group_tools::{GroupChange, group_combo, has_mu, pick};
+use crate::group_tools::{GroupChange, group_combo, has_mu, pick, pick_each};
 use crate::plot::{BLUE, ORANGE, RED};
 
 /// A rebinning shown.
@@ -321,10 +321,7 @@ impl RebinWindow {
             (None, Some(_)) if !a.make_group.unwrap_or(false) => {
                 return Err("groups are each made a rebinned group: give make_group".to_owned());
             }
-            (None, Some(ls)) => ls
-                .iter()
-                .map(|l| pick(groups, l, has_mu, "μ(E)"))
-                .collect::<Result<_, _>>()?,
+            (None, Some(ls)) => pick_each(groups, ls, has_mu, "μ(E)")?,
             (None, None) => self
                 .target
                 .or_else(|| groups.iter().position(has_mu))
