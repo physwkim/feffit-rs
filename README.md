@@ -127,8 +127,9 @@ crates/xafsview/       # the XAFSView desktop GUI (egui/eframe + rsplot)
   src/plot_data.rs     # Plot Data overlay window (stack/average/peak/normalize)
   src/atoms_ui.rs      # Atoms/Feff tabs + Plot Sites 3D cluster viewer
   src/calc_ui.rs       # Tools calculators: periodic table, gas absorption, powder, k<->E
-  src/{analysis,xanes,mback,wavelet,timeres}_ui.rs  # Tools windows: LCF/PCA, XANES, MBACK, wavelet, time-resolved
-  src/{merge,align,difference,selfabs}_ui.rs  # Athena's group tools; group_tools.rs is what they share
+  src/{analysis,xanes,mback,wavelet,timeres,insitu}_ui.rs  # Tools windows: LCF/PCA, XANES, MBACK, wavelet, time-resolved, in-situ map
+  src/{merge,align,difference,selfabs,rebin,data_type,e0,peak_fit,group_values,watcher}_ui.rs
+                       # Athena's group tools and data watcher; group_tools.rs is what they share
 scripts/ref_chi.py     # numpy-only reference generator (also emits cubic when scipy present)
 scripts/ref_xftf.py    # scipy.fftpack/scipy.special reference for xafsft
 scripts/ref_feffit.py  # larch.xafs.feffit residual reference (needs xraylarch)
