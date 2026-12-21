@@ -97,7 +97,7 @@ fn tabulated(db: &XrayDb, g: &XasGroup) -> Result<(String, f64), String> {
     let (sym, edge) = match recorded_edge(g) {
         Some(e) => e,
         None => {
-            let e0 = match g.e0 {
+            let e0 = match g.e0_or_setting() {
                 Some(e0) => e0,
                 None => find_e0(&g.energy, &g.mu).map_err(|e| e.to_string())?,
             };

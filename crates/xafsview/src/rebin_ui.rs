@@ -60,7 +60,7 @@ pub struct RebinWindow {
 
 /// The E0 the grid is laid about: the group's, else found.
 fn edge(g: &XasGroup) -> Option<f64> {
-    g.e0.or_else(|| find_e0(&g.energy, &g.mu).ok())
+    g.e0_or_setting().or_else(|| find_e0(&g.energy, &g.mu).ok())
 }
 
 impl RebinWindow {
