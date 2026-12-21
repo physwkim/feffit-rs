@@ -88,6 +88,9 @@ pub enum Error {
     Parse(String),
     /// A space-group number was not in the range 1‥230.
     SpaceGroup(u32),
+    /// The cell is too small for a cluster of this radius (Å), or has no
+    /// volume.
+    CellTooSmall(f64),
 }
 
 impl fmt::Display for Error {
@@ -98,6 +101,12 @@ impl fmt::Display for Error {
             Error::UnknownElement(s) => write!(f, "unknown element symbol `{s}`"),
             Error::Parse(m) => write!(f, "feff.inp parse error: {m}"),
             Error::SpaceGroup(n) => write!(f, "space-group number {n} is out of range 1..=230"),
+            Error::CellTooSmall(r) => {
+                write!(
+                    f,
+                    "the cell is too small for a {r} Å cluster, or has no volume"
+                )
+            }
         }
     }
 }

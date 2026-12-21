@@ -83,12 +83,18 @@ fn canonical(symbol: &str) -> String {
         .unwrap_or_else(|| symbol.trim().to_owned())
 }
 
+/// The most cell sites a cluster is gathered from, a hundred times what a
+/// 12 Å cluster of a one-site 1 Å cubic cell needs: a smaller cell, or one
+/// with no volume, is no crystal FEFF can be run on, and would not finish.
+const MAX_SITES_SEARCHED: f64 = 2.0e6;
+
 impl Crystal {
     /// Build the absorber-centred cluster of every atom within `cluster_size`
     /// (Å) of site `absorber_index`, for the given `edge`.
     ///
     /// Returns an error for an out-of-range absorber index, a non-positive
-    /// cluster size, or an unrecognised element symbol.
+    /// cluster size, an unrecognised element symbol, or a cell too small for
+    /// the cluster or with no volume.
     pub fn cluster(
         &self,
         absorber_index: usize,
@@ -110,7 +116,7 @@ impl Crystal {
         }
 
         let p0 = self.lattice.frac_to_cart(abs_site.frac);
-        let [na, nb, nc] = self.repl_counts(cluster_size);
+        let [na, nb, nc] = self.repl_counts(cluster_size)?;
 
         let mut atoms: Vec<ClusterAtom> = Vec::new();
         for i in -na..=na {
@@ -204,9 +210,10 @@ impl Crystal {
     /// Per-axis replication counts that guarantee every atom within
     /// `cluster_size` of any cell point is generated: `⌈r / dₚ⌉ + 1`, where
     /// `dₚ` is the interplanar spacing (cell volume / opposite-face area).
-    fn repl_counts(&self, cluster_size: f64) -> [i32; 3] {
+    /// Refused past [`MAX_SITES_SEARCHED`], which a cell with no volume is.
+    fn repl_counts(&self, cluster_size: f64) -> Result<[i32; 3], Error> {
         let [va, vb, vc] = self.lattice.vectors();
-        let vol = self.lattice.volume().max(1e-12);
+        let vol = self.lattice.volume();
         let area = |u: [f64; 3], w: [f64; 3]| {
             let c = [
                 u[1] * w[2] - u[2] * w[1],
@@ -215,15 +222,17 @@ impl Crystal {
             ];
             (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt()
         };
-        let count = |d_perp: f64| -> i32 {
-            let d = if d_perp > 1e-12 { d_perp } else { 1e-12 };
-            (cluster_size / d).ceil() as i32 + 1
-        };
-        [
-            count(vol / area(vb, vc).max(1e-12)),
-            count(vol / area(va, vc).max(1e-12)),
-            count(vol / area(va, vb).max(1e-12)),
-        ]
+        let count = |face: f64| (cluster_size * face / vol).ceil() + 1.0;
+        let n = [
+            count(area(vb, vc)),
+            count(area(va, vc)),
+            count(area(va, vb)),
+        ];
+        let searched = n.iter().map(|n| 2.0 * n + 1.0).product::<f64>() * self.sites.len() as f64;
+        if searched.is_nan() || searched > MAX_SITES_SEARCHED {
+            return Err(Error::CellTooSmall(cluster_size));
+        }
+        Ok(n.map(|n| n as i32))
     }
 }
 
@@ -425,5 +434,21 @@ mod tests {
             bad.cluster(0, 3.0, Edge::K),
             Err(Error::UnknownElement(_))
         ));
+        assert!(fcc_cu().cluster(0, 12.0, Edge::K).is_ok());
+        let mut lattices = [0.01, 0.0, f64::NAN].map(Lattice::cubic).to_vec();
+        lattices.push(Lattice {
+            gamma: 0.0,
+            ..Lattice::cubic(3.61)
+        });
+        for lattice in lattices {
+            let tiny = Crystal {
+                lattice,
+                ..fcc_cu()
+            };
+            assert!(matches!(
+                tiny.cluster(0, 6.0, Edge::K),
+                Err(Error::CellTooSmall(_))
+            ));
+        }
     }
 }
