@@ -429,6 +429,7 @@ impl AlignWindow {
 
     fn calibrate(&mut self, groups: &[XasGroup], fallback: &ReduceParams) -> Option<GroupChange> {
         self.error = None;
+        self.note = None;
         self.dirty = true;
         let i = self.target?;
         let mut g = groups.get(i)?.clone();

@@ -1345,6 +1345,47 @@ fn a_failed_merge_leaves_no_old_report() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A Calibrate that fails leaves no note of the one before.
+#[test]
+fn a_failed_calibrate_leaves_no_old_note() {
+    use crate::mcp::AlignArgs;
+    let dir = folder("oldnote", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let fallback = h.state().reduction.reduce_params();
+    let calibrate = |app: &mut XafsViewApp| {
+        let r = app.align.apply_mcp(
+            &app.session.groups,
+            &fallback,
+            &AlignArgs {
+                mode: Some("calibrate".into()),
+                compare: None,
+                standard: None,
+                data: None,
+                apply: None,
+                emin: None,
+                emax: None,
+                smooth: None,
+                group: Some("cu".into()),
+                from: None,
+                to: None,
+            },
+        );
+        app.apply_group_tool(r)
+    };
+    let app = h.state_mut();
+    calibrate(app).unwrap();
+    // A background from past the data's k cannot be removed.
+    let mut cu = app.session.groups[0].clone();
+    cu.reduced_with.as_mut().unwrap().autobk.kmin = 30.0;
+    app.apply_group_changes(vec![GroupChange::Replace(0, cu)]);
+    let e = calibrate(app).unwrap_err();
+    h.run();
+    h.get_by_label(&e);
+    assert!(h.query_by_label_contains("cu calibrated").is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A difference that cannot be reduced as a group says why over MCP, and
 /// adds nothing.
 #[test]
