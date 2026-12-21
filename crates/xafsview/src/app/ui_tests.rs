@@ -1391,6 +1391,12 @@ fn peak_fit_fits_steps_and_peaks_as_athena_does() {
         "{seq}"
     );
 
+    // A fit of one group leaves no sequence's table beside it.
+    h.run();
+    h.get_by_label("Checked groups");
+    click(&mut h, "Plot sum");
+    assert!(h.query_by_label("Checked groups").is_none());
+
     // Reset, on the last group fitted: each height the data at its centre,
     // a peak 0.5 eV wide, the 4th parameter free at 0.5.
     h.run();

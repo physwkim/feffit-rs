@@ -432,6 +432,7 @@ impl PeakFitWindow {
         self.error = None;
         self.note = None;
         self.warnings.clear();
+        self.sequence.clear();
         let Some((i, g)) = self.target.and_then(|i| Some((i, groups.get(i)?))) else {
             self.error = Some("pick a normalized group".to_owned());
             return;
@@ -786,7 +787,6 @@ impl PeakFitWindow {
                 self.sequence_table()
             )
         } else {
-            self.sequence.clear();
             self.run(groups, fit);
             if let Some(e) = &self.error {
                 return Err(e.clone());
