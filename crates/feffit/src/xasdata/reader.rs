@@ -161,6 +161,28 @@ impl ColumnFile {
         self.columns.get(index).map(|c| c.as_slice())
     }
 
+    /// The file with its rows in ascending order of column `key`, equal
+    /// values in file order; itself when they already are, or when there is
+    /// no such column.
+    pub fn sorted_by(&self, key: usize) -> std::borrow::Cow<'_, ColumnFile> {
+        use std::borrow::Cow;
+        let Some(k) = self.column(key) else {
+            return Cow::Borrowed(self);
+        };
+        if k.windows(2).all(|w| w[0] <= w[1]) {
+            return Cow::Borrowed(self);
+        }
+        let mut order: Vec<usize> = (0..k.len()).collect();
+        order.sort_by(|&a, &b| k[a].total_cmp(&k[b]));
+        let mut sorted = self.clone();
+        for c in &mut sorted.columns {
+            if c.len() == order.len() {
+                *c = order.iter().map(|&r| c[r]).collect();
+            }
+        }
+        Cow::Owned(sorted)
+    }
+
     /// Index of the first column whose label equals `name` (case-insensitive).
     pub fn label_index(&self, name: &str) -> Option<usize> {
         self.labels

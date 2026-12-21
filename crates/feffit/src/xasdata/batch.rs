@@ -53,13 +53,15 @@ pub fn group_name_from_path(path: &Path) -> Option<String> {
 /// The μ(E) group of one file: [`build_mu`] with `spec`, named for its file
 /// ([`group_name_from_path`], else "group"), with its source path and header,
 /// and with the reference foil, ln(Iₜ/I_ref) read under `monitors`, when
-/// `reference` names its columns.
+/// `reference` names its columns. Its points run in ascending energy, as
+/// Athena sorts a file it reads, whatever order the file has them in.
 pub fn build_group(
     cf: &ColumnFile,
     spec: &MuSpec,
     reference: Option<ReferenceColumns>,
     monitors: MonitorPolicy,
 ) -> Result<XasGroup, XmuError> {
+    let cf = &*cf.sorted_by(spec.energy_col());
     let (energy, mu) = build_mu(cf, spec, monitors)?;
     let label = cf
         .path
@@ -342,6 +344,23 @@ mod tests {
         assert_eq!(out[0].as_ref().unwrap().mu, vec![0.5, 1.5]);
         assert_eq!(out[1].as_ref().unwrap().mu, vec![0.7, 1.1]);
         assert_eq!(out[2].as_ref().unwrap_err(), &XmuError::BadColumn(1));
+    }
+
+    /// A file scanned down in energy makes a group whose points rise, its
+    /// μ(E) and foil with them.
+    #[test]
+    fn a_group_runs_in_ascending_energy() {
+        let cf = ColumnFile::from_text("# e mu iref\n3 0.3 1\n1 0.1 4\n2 0.2 2\n").unwrap();
+        let spec = MuSpec::Raw { energy: 0, mu: 1 };
+        let reference = Some(ReferenceColumns { it: 1, iref: 2 });
+        let g = build_group(&cf, &spec, reference, MonitorPolicy::AsRecorded).unwrap();
+        assert_eq!(g.energy, [1.0, 2.0, 3.0]);
+        assert_eq!(g.mu, [0.1, 0.2, 0.3]);
+        let foil: Vec<f64> = [(0.1f64, 4.0f64), (0.2, 2.0), (0.3, 1.0)]
+            .iter()
+            .map(|(it, iref)| (it / iref).ln())
+            .collect();
+        assert_eq!(g.reference.unwrap().mu, foil);
     }
 
     /// The reference foil is read under the monitor rule μ(E) is built

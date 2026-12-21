@@ -143,6 +143,9 @@ versioned independently.
 - An E0 set between two measured energies (Autobk's E0 field, Calibrate's
   edge energy) is kept as set when a group is normalized, as larch keeps
   it; it was moved to the nearest measured energy.
+- A file scanned down in energy is read with its points in ascending
+  energy, as Athena reads it, and its `.xmu` is written that way;
+  normalization and the group tools assumed rising energies.
 
 ## [0.4.1] - 2026-12-17
 
