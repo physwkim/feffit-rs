@@ -103,7 +103,8 @@ fn fraction_point(n: &XasGroup, fraction: f64) -> Option<f64> {
 /// between the points about it.
 fn zero_crossing(energy: &[f64], mu: &[f64], e0: f64) -> Option<f64> {
     let second = dmude(&dmude(mu, energy), energy);
-    let at = energy.iter().take_while(|&&e| e <= e0).count();
+    // Demeter's count, past an energy that is not a number.
+    let at = energy.iter().position(|&e| e > e0).unwrap_or(energy.len());
     let s0 = *second.get(at)?;
     if s0 == 0.0 {
         return None;
@@ -183,6 +184,17 @@ mod tests {
             .iter()
             .map(|e| 0.2 + 0.5 + ((e - at) / 2.0).atan() / std::f64::consts::PI)
             .collect()
+    }
+
+    /// The search starts past an energy that is not a number, as Demeter
+    /// counts past it.
+    #[test]
+    fn the_crossing_is_found_past_an_energy_not_a_number() {
+        let mut energy: Vec<f64> = (0..60).map(|i| 8950.0 + f64::from(i)).collect();
+        let mu = step(&energy, 8980.0);
+        energy[5] = f64::NAN;
+        let e = zero_crossing(&energy, &mu, 8980.0).unwrap();
+        assert!((e - 8980.0).abs() < 1.0, "{e}");
     }
 
     /// An arctan step turns at its centre, between two points of the grid.

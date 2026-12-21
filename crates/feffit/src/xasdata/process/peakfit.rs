@@ -274,7 +274,12 @@ pub fn peak_fit(
             .as_ref()
             .ok_or_else(|| missing("normalized μ(E)"))?,
     };
-    let at = |e: f64| group.energy.iter().take_while(|&&x| e >= x).count();
+    // Demeter's iofx: the first energy above `e`, counting past one not a
+    // number, which the fit then leaves out.
+    let at = |e: f64| {
+        let n = group.energy.len();
+        group.energy.iter().position(|&x| e < x).unwrap_or(n)
+    };
     let (i1, i2) = (at(e0 + emin), at(e0 + emax));
     let sigma = |j: usize| match &group.stddev {
         Some(s) if s.len() == group.energy.len() => s[j],
@@ -513,6 +518,29 @@ mod tests {
             "{}",
             out.chi_square
         );
+    }
+
+    /// The range runs on past an energy that is not a number, which is left
+    /// out, as Demeter's iofx counts past it.
+    #[test]
+    fn a_row_without_an_energy_is_left_out() {
+        let mut energy: Vec<f64> = (0..50).map(f64::from).collect();
+        let flat: Vec<f64> = energy
+            .iter()
+            .map(|&e| 0.5 + ((e - 25.0) / 2.0).atan() / std::f64::consts::PI)
+            .collect();
+        energy[20] = f64::NAN;
+        let mut g = XasGroup::from_mu("g", energy, vec![0.0; 50]);
+        g.e0 = Some(25.0);
+        g.flat = Some(flat);
+        let ls = Lineshape {
+            name: "step".into(),
+            shape: Shape::Atan,
+            values: [0.8, 24.0, 3.0, 0.0],
+            fixed: [false, false, false, true],
+        };
+        let out = peak_fit(&g, PeakSpace::Flat, -10.0, 10.0, &[ls], true).unwrap();
+        assert_eq!(out.ndata, 19);
     }
 
     /// A row with no spread to weigh it by is left out, as larch omits its
