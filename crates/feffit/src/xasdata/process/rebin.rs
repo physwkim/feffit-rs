@@ -14,7 +14,6 @@ use super::{ProcessError, interp_extrapolated};
 use crate::xasdata::athena::Stages;
 use crate::xasdata::batch::ReduceParams;
 use crate::xasdata::{Reference, XasGroup};
-use crate::xasproc::find_e0;
 
 /// Demeter's `$ETOK` (Demeter::Constants); larch's differs in the 7th digit.
 const ETOK: f64 = 0.262468292;
@@ -161,13 +160,10 @@ pub fn rebin_group(group: &XasGroup, grid: &RebinGrid) -> Result<XasGroup, Proce
             group.label
         )));
     }
-    let e0 = match group.e0_or_setting() {
-        Some(e0) => e0,
-        None => find_e0(energy, mu).map_err(|error| ProcessError::Reduce {
-            label: group.label.clone(),
-            error,
-        })?,
-    };
+    let e0 = group.e0_or_find().map_err(|error| ProcessError::Reduce {
+        label: group.label.clone(),
+        error,
+    })?;
     let eee = grid.energies(energy[0], energy[n - 1], e0)?;
     if eee.len() < 4 {
         return Err(ProcessError::TooFewPoints {

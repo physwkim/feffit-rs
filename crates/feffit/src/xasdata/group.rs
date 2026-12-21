@@ -228,6 +228,15 @@ impl XasGroup {
             .or_else(|| crate::xasdata::athena::settings_e0(self))
     }
 
+    /// Its E0 as the group tools take it: [`e0_or_setting`](Self::e0_or_setting),
+    /// else the one [`find_e0`](crate::xasproc::find_e0) finds on its μ(E).
+    pub fn e0_or_find(&self) -> Result<f64, crate::xasproc::ReduceError> {
+        match self.e0_or_setting() {
+            Some(e0) => Ok(e0),
+            None => crate::xasproc::find_e0(&self.energy, &self.mu),
+        }
+    }
+
     /// Number of points in the raw spectrum.
     pub fn len(&self) -> usize {
         self.energy.len()

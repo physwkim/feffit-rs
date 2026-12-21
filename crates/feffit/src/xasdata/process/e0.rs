@@ -47,10 +47,7 @@ pub fn e0_by(g: &XasGroup, method: E0Method, params: &ReduceParams) -> Result<f6
         label: g.label.clone(),
         error,
     };
-    let current = || match g.e0_or_setting() {
-        Some(e0) => Ok(e0),
-        None => find_e0(&g.energy, &g.mu).map_err(reduce),
-    };
+    let current = || g.e0_or_find().map_err(reduce);
     let normalized_at = |e0: f64| {
         let mut n = g.clone();
         normalize(&mut n, &with_e0(params.clone(), Some(e0)).pre).map_err(reduce)?;

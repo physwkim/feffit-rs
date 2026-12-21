@@ -97,17 +97,17 @@ impl AlignWith {
             label: g.label.clone(),
             what: self.what(),
         })?;
-        let set = match self {
-            AlignWith::Mu => g.e0_or_setting(),
-            AlignWith::Reference => g.reference.as_ref().and_then(|r| r.e0),
-        };
-        let e0 = match set {
-            Some(e0) => e0,
-            None => find_e0(&g.energy, &mu).map_err(|error| ProcessError::Reduce {
-                label: g.label.clone(),
-                error,
-            })?,
-        };
+        let e0 = match self {
+            AlignWith::Mu => g.e0_or_find(),
+            AlignWith::Reference => match g.reference.as_ref().and_then(|r| r.e0) {
+                Some(e0) => Ok(e0),
+                None => find_e0(&g.energy, &mu),
+            },
+        }
+        .map_err(|error| ProcessError::Reduce {
+            label: g.label.clone(),
+            error,
+        })?;
         Ok((mu, e0))
     }
 
@@ -452,6 +452,16 @@ mod tests {
         crate::xasdata::process::change_data_type(&mut g, xanes, false, &params()).unwrap();
         assert!(g.norm.is_none());
         assert_eq!(g.e0_or_setting(), Some(8979.0));
+    }
+
+    /// The tools' E0 is the one the group has or holds, else the one found.
+    #[test]
+    fn the_tools_e0_is_held_else_found() {
+        let mut g = edge();
+        let found = crate::xasproc::find_e0(&g.energy, &g.mu).unwrap();
+        assert_eq!(g.e0_or_find().unwrap(), found);
+        calibrate_group(&mut g, found, 8979.0, AlignWith::Mu, &params()).unwrap();
+        assert_eq!(g.e0_or_find().unwrap(), 8979.0);
     }
 
     /// An alignment or a calibration leaves the shift, and its uncertainty,
