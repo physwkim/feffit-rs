@@ -190,11 +190,7 @@ fn lmdif_matches_scipy_leastsq() {
 
         // covariance: present-vs-None must agree, and present values match.
         match (&c.cov, res.covar()) {
-            (None, got) => assert!(
-                got.is_none() || c.info == 5,
-                "[{}] expected singular covariance (None)",
-                c.name
-            ),
+            (None, got) => assert!(got.is_none(), "[{}] expected no covariance (None)", c.name),
             (Some(exp), Some(got)) => {
                 let n = res.x.len();
                 for i in 0..n {

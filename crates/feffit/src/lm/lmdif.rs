@@ -451,10 +451,9 @@ pub struct LmResult {
 impl LmResult {
     /// The (unscaled) covariance `(JᵀJ)⁻¹`, computed from the final R and the
     /// pivot exactly as `scipy.optimize.leastsq` does. `None` if R is singular
-    /// or if `lmdif` rejected its input (`info == 0`): no factorization ran,
-    /// so `fjac` holds nothing to invert.
+    /// or, as scipy gives none, unless the fit succeeded (`info` 1–4).
     pub fn covar(&self) -> Option<Vec<Vec<f64>>> {
-        if self.info == 0 {
+        if !(1..=4).contains(&self.info) {
             return None;
         }
         let n = self.x.len();
