@@ -185,6 +185,23 @@ fn a_non_finite_setting_is_not_used() {
     assert_eq!(p.autobk.clamp_lo, 0.0);
 }
 
+/// A record that fixes no E0 and no step has them found from its data, not
+/// taken from the settings it is read beside, which are another group's.
+#[test]
+fn a_record_takes_no_other_groups_edge() {
+    let mut project = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+    let r = &mut project.records[0];
+    r.args.retain(|(k, _)| k != "bkg_e0" && k != "bkg_step");
+    r.set_arg("bkg_fixstep", "1");
+    let mut panel = base();
+    panel.pre.e0 = Some(1.0);
+    panel.pre.step = Some(0.8);
+    panel.autobk.edge_step = Some(0.8);
+    let p = &project.to_groups(&panel).groups[0].params;
+    assert_eq!((p.pre.e0, p.pre.step), (None, None));
+    assert_eq!((p.autobk.ek0, p.autobk.edge_step), (None, None));
+}
+
 /// A record without `bkg_nnorm`, as Athena 0.8 wrote every one, is
 /// normalized as Demeter reads it: with 3 terms, a quadratic, whatever the
 /// settings it is read beside.

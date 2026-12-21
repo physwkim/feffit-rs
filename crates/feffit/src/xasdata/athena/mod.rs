@@ -1047,6 +1047,41 @@ $xdi = bless( {'comments' => 'a;b', 'npts' => 0}, 'Xray::XDI' );
         assert_ne!(r[2].key, r[0].key);
     }
 
+    /// A foil built here, with no settings of its own, is saved with the E0
+    /// and step found from it, not those the caller's settings fix for
+    /// another group.
+    #[test]
+    fn a_foil_built_here_has_its_own_edge() {
+        let energy: Vec<f64> = (0..400).map(|i| 8800.0 + 2.0 * f64::from(i)).collect();
+        let step = |at: f64| -> Vec<f64> {
+            energy
+                .iter()
+                .map(|&e| 0.5 + ((e - at) / 3.0).atan() / std::f64::consts::PI)
+                .collect()
+        };
+        let mut g = XasGroup::from_mu("cu", energy.clone(), step(8985.0));
+        g.reference = Some(crate::xasdata::Reference {
+            mu: step(8979.0),
+            athena: None,
+        });
+        let mut panel = base();
+        panel.pre.e0 = Some(8985.0);
+        panel.pre.step = Some(0.8);
+        panel.autobk.k_std = Some(vec![0.0, 1.0]);
+        panel.autobk.chi_std = Some(vec![0.0, 0.0]);
+        let out = AthenaProject::from_groups([&g], &panel, "test");
+        let foil = &out.project.records[1];
+        assert_eq!(foil.arg_str("label"), Some("  Ref cu"));
+        let e0 = foil.arg_f64("bkg_e0").unwrap();
+        assert!((e0 - 8979.0).abs() < 3.0, "{e0}");
+        assert_eq!(foil.arg_str("bkg_fixstep"), Some("0"));
+        assert!(
+            !out.notes.iter().any(|n| n.contains("background standard")),
+            "{:?}",
+            out.notes
+        );
+    }
+
     /// A foil is saved as Athena has it: of the type its own record gives it,
     /// else of its data's, and normalized when its record says so.
     #[test]

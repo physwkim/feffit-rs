@@ -210,7 +210,8 @@ impl XasGroup {
 
     /// The settings this group is computed with: what it was reduced with
     /// here, else what the Athena record it was read from says, else
-    /// `fallback`.
+    /// `fallback` less its E0, fixed edge step and background standard,
+    /// which are another group's.
     pub fn settings<'a>(&'a self, fallback: &'a ReduceParams) -> Cow<'a, ReduceParams> {
         crate::xasdata::athena::group_settings(self, fallback)
     }

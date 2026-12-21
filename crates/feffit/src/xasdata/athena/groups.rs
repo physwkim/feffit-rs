@@ -285,7 +285,8 @@ fn fold_references(read: &mut Vec<(&AthenaRecord, ImportedGroup)>, notes: &mut V
 impl AthenaProject {
     /// The project's spectra as groups, a reference record as its partner's
     /// foil. `base` supplies what a record does not say: the FFT size, the
-    /// output grids, any missing setting.
+    /// output grids, any missing setting but an E0, a fixed step or a
+    /// background standard, which are found or left unset.
     pub fn to_groups(&self, base: &ReduceParams) -> Imported {
         use std::hash::{BuildHasher, Hasher};
         let mut notes = Vec::new();
@@ -327,7 +328,8 @@ impl AthenaProject {
     /// `groups` as a new project, a group's foil as the reference record
     /// tied to it. A group's own [`reduced_with`](XasGroup::reduced_with)
     /// gives its settings, else the record it was read from, else
-    /// `fallback`; `program` names the writer in the header.
+    /// `fallback` less its E0, fixed step and background standard, which
+    /// are another group's; `program` names the writer in the header.
     pub fn from_groups<'a>(
         groups: impl IntoIterator<Item = &'a XasGroup>,
         fallback: &ReduceParams,
@@ -546,13 +548,14 @@ fn import(
 }
 
 /// What `record` says to reduce with, read as Athena reads it; `base` for
-/// what it does not say.
+/// what it does not say, but for what is only another group's.
 fn record_params(
     record: &AthenaRecord,
     base: &ReduceParams,
     mut note: impl FnMut(String),
 ) -> ReduceParams {
     let f = |key: &str| record.arg_f64(key);
+    let base = &for_any_group(base);
 
     let mut pre = base.pre.clone();
     pre.e0 = f("bkg_e0").or(pre.e0);
@@ -588,8 +591,6 @@ fn record_params(
     autobk.nclamp = ATHENA_NCLAMP;
     autobk.clamp_lo = clamp(record, "bkg_clamp1", 0.0, &mut note);
     autobk.clamp_hi = clamp(record, "bkg_clamp2", 24.0, &mut note);
-    autobk.k_std = None;
-    autobk.chi_std = None;
 
     let mut ft = base.ft.clone();
     ft.kmin = f("fft_kmin").unwrap_or(ft.kmin);
@@ -714,13 +715,27 @@ impl<'a> Source<'a> {
                 };
                 Cow::Owned(record_params(&record, fallback, |_| {}))
             }
-            Source::Fallback => Cow::Borrowed(fallback),
+            Source::Fallback => Cow::Owned(for_any_group(fallback)),
         }
     }
 }
 
+/// `p` without what belongs to the one group it was set for: its E0, edge
+/// step and background standard.
+fn for_any_group(p: &ReduceParams) -> ReduceParams {
+    let mut p = p.clone();
+    p.pre.e0 = None;
+    p.pre.step = None;
+    p.autobk.ek0 = None;
+    p.autobk.edge_step = None;
+    p.autobk.k_std = None;
+    p.autobk.chi_std = None;
+    p
+}
+
 /// The settings `g` is computed with: what it was reduced with here, else what
-/// the Athena record it was read from says, else `fallback`.
+/// the Athena record it was read from says, else `fallback` less what belongs
+/// to one group (E0, a fixed step, a background standard).
 pub(crate) fn group_settings<'a>(
     g: &'a XasGroup,
     fallback: &'a ReduceParams,

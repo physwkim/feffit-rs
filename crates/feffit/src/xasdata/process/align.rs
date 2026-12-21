@@ -304,7 +304,8 @@ mod tests {
         fixed.pre.e0 = Some(8980.0);
         let mut g = edge();
         normalize(&mut g, &fixed.pre).unwrap();
-        shift_group(&mut g, 2.0, None, &fixed).unwrap();
+        g.reduced_with = Some(fixed.clone());
+        shift_group(&mut g, 2.0, None, &params()).unwrap();
         assert_eq!(
             (g.energy[0], g.energy_shift, g.e0),
             (8802.0, 2.0, Some(8980.0))
@@ -388,8 +389,9 @@ mod tests {
         fixed.pre.e0 = Some(8980.0);
         let mut g = with_foil(8980.0, 8990.0);
         normalize(&mut g, &fixed.pre).unwrap();
+        g.reduced_with = Some(fixed.clone());
         let (_, found) = AlignWith::Reference.edge(&g).unwrap();
-        calibrate_group(&mut g, found, 8979.0, AlignWith::Reference, &fixed).unwrap();
+        calibrate_group(&mut g, found, 8979.0, AlignWith::Reference, &params()).unwrap();
         assert!((g.energy_shift - (8979.0 - found)).abs() < 1e-12);
         assert_eq!(g.e0, Some(8980.0));
         let (_, now) = AlignWith::Reference.edge(&g).unwrap();
