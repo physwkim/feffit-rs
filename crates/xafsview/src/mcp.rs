@@ -691,8 +691,9 @@ pub struct LcfArgs {
     pub emin: Option<f64>,
     /// Fit range high bound (eV).
     pub emax: Option<f64>,
-    /// "Weights between 0 and 1" (Athena's default, on); the last weight,
-    /// 1 minus the others, is clipped to 0..1 as larch clips it.
+    /// "Weights between 0 and 1" (on by default, as in Athena); the last
+    /// weight, 1 minus the others, is clipped to 0..1 as larch clips it,
+    /// where Athena leaves it unbounded.
     pub bounded: Option<bool>,
     /// Press "Run LCF" (default true).
     pub run: Option<bool>,
