@@ -1,6 +1,7 @@
 //! XANES linear-combination fitting — port of
-//! `larch.math.lincombo_fitting.lincombo_fit` (the default configuration:
-//! `sum_to_one=True`, `vary_e0=False`, no explicit per-component bounds).
+//! `larch.math.lincombo_fitting.lincombo_fit` (`vary_e0=False`), with or
+//! without `sum_to_one` and with or without Athena's 0 to 1 bounds on every
+//! weight (larch's `minvals` / `maxvals` of 0 and 1).
 //!
 //! Given a target spectrum `ydat` and `ncomps` component spectra `ycomps[i]`
 //! (all already on the target's energy grid — `groups2matrix`'s cubic
@@ -15,11 +16,18 @@
 //! same constrained optimum and agree to ~1e-9 (lmfit's default `ftol`/`xtol`
 //! are `1.5e-8`).
 //!
-//! Only the default config is ported. Per-component bounds and `vary_e0` would
-//! additionally need lmfit's MINUIT-style bounded-parameter transform and an
-//! energy-shift cubic re-interpolation; those are intentionally omitted.
+//! Bounded weights are fit through lmfit's MINUIT transform, from Athena's
+//! equal weights 1/n: from the least-squares seed a weight outside 0..1 would
+//! start on its bound, where the transform's gradient vanishes and lmfit's
+//! path, and so its result, turns on rounding. Under
+//! `sum_to_one` the last weight, `1 - sum(others)`, is clipped to the bounds
+//! as lmfit clips a constrained parameter, so a bounded fit's weights may sum
+//! to more than 1; Athena's own template leaves that weight unbounded.
+//! `vary_e0` would need an energy-shift cubic re-interpolation and is not
+//! ported.
 
 use crate::lm::{LmConfig, lmfit_leastsq};
+use crate::params::parameters::Bounds;
 use nalgebra::{DMatrix, DVector};
 
 use crate::xasproc::error::{ReduceError, Region};
@@ -81,11 +89,17 @@ pub fn groups2matrix(
 pub struct LincomboParams {
     /// force the weights to sum to 1 via a derived last weight. Default true.
     pub sum_to_one: bool,
+    /// keep every weight between 0 and 1, Athena's default (larch's default
+    /// leaves them free). Default false.
+    pub bounded: bool,
 }
 
 impl Default for LincomboParams {
     fn default() -> Self {
-        LincomboParams { sum_to_one: true }
+        LincomboParams {
+            sum_to_one: true,
+            bounded: false,
+        }
     }
 }
 
@@ -94,6 +108,10 @@ impl Default for LincomboParams {
 pub struct Lincombo {
     /// fitted component weights `c_i`.
     pub weights: Vec<f64>,
+    /// each weight's uncertainty, lmfit's `stderr` (the covariance scaled by
+    /// the reduced chi-square, the derived last weight's propagated); `None`
+    /// where lmfit gives none: no weight varies or the covariance is singular.
+    pub stderr: Option<Vec<f64>>,
     /// unconstrained least-squares seed weights (`np.linalg.lstsq`).
     pub weights_lstsq: Vec<f64>,
     /// sum of the fitted weights (1 when `sum_to_one`).
@@ -167,12 +185,19 @@ pub fn lincombo_fit(
         .copied()
         .collect();
 
-    // reconstruct the full weight vector from the varying subset
+    let bounds = if p.bounded {
+        Bounds { min: 0.0, max: 1.0 }
+    } else {
+        Bounds {
+            min: f64::NEG_INFINITY,
+            max: f64::INFINITY,
+        }
+    };
+    // the full weight vector from the minimiser's internal coordinates
     let full_weights = |v: &[f64]| -> Vec<f64> {
-        let mut c = vec![0.0; ncomps];
-        c[..nvary].copy_from_slice(&v[..nvary]);
+        let mut c: Vec<f64> = v[..nvary].iter().map(|&x| bounds.to_external(x)).collect();
         if p.sum_to_one {
-            c[ncomps - 1] = 1.0 - v[..nvary].iter().sum::<f64>();
+            c.push((1.0 - c.iter().sum::<f64>()).clamp(bounds.min, bounds.max));
         }
         c
     };
@@ -195,7 +220,11 @@ pub fn lincombo_fit(
         (0..npts).map(|j| yfit[j] - ydat[j]).collect()
     };
 
-    let seed: Vec<f64> = ls_vals[..nvary].to_vec();
+    let seed: Vec<f64> = if p.bounded {
+        vec![bounds.to_internal(1.0 / ncomps as f64); nvary]
+    } else {
+        ls_vals[..nvary].to_vec()
+    };
     let result = lmfit_leastsq(
         |v| Ok(resid(v)),
         &seed,
@@ -213,8 +242,27 @@ pub fn lincombo_fit(
     let denom: f64 = ydat.iter().map(|&y| y * y).sum();
     let rfactor = (0..npts).map(|j| (ydat[j] - yfit[j]).powi(2)).sum::<f64>() / denom;
 
+    // lmfit: the covariance in external coordinates, scaled by redchi, the
+    // derived last weight's propagated from it. lmfit propagates by a
+    // numerical derivative whose step, relative to each weight, falls below
+    // rounding for a weight near 0; this is exact.
+    let stderr = result.covar().map(|c| {
+        let g: Vec<f64> = result.x.iter().map(|&x| bounds.scale_gradient(x)).collect();
+        let cov = |i: usize, j: usize| c[i][j] * g[i] * g[j] * redchi;
+        let mut err: Vec<f64> = (0..nvary).map(|i| cov(i, i).sqrt()).collect();
+        if p.sum_to_one {
+            let total = (0..nvary)
+                .flat_map(|i| (0..nvary).map(move |j| (i, j)))
+                .map(|(i, j)| cov(i, j))
+                .sum::<f64>();
+            err.push(total.max(0.0).sqrt());
+        }
+        err
+    });
+
     Ok(Lincombo {
         weights,
+        stderr,
         weights_lstsq: ls_vals,
         total,
         chisqr,
@@ -306,7 +354,14 @@ mod tests {
         let fit = |xmin: f64, xmax: f64, ncomps: usize, sum_to_one: bool| {
             let curves = [(&e[..], &unknown[..]), (&e[..], &g0[..]), (&e[..], &g2[..])];
             groups2matrix(&curves[..=ncomps], xmin, xmax).and_then(|(_, rows)| {
-                lincombo_fit(&rows[0], &rows[1..], &LincomboParams { sum_to_one })
+                lincombo_fit(
+                    &rows[0],
+                    &rows[1..],
+                    &LincomboParams {
+                        sum_to_one,
+                        bounded: false,
+                    },
+                )
             })
         };
         let too_few = |need, got| {
@@ -398,7 +453,15 @@ mod tests {
         )
         .expect("matrix");
         let comps = rows[1..].to_vec();
-        let lc = lincombo_fit(&rows[0], &comps, &LincomboParams { sum_to_one: true }).expect("fit");
+        let lc = lincombo_fit(
+            &rows[0],
+            &comps,
+            &LincomboParams {
+                sum_to_one: true,
+                bounded: false,
+            },
+        )
+        .expect("fit");
         assert!((lc.weights[0] - 0.3).abs() < 1e-6, "w0={}", lc.weights[0]);
         assert!((lc.weights[1] - 0.7).abs() < 1e-6, "w1={}", lc.weights[1]);
     }
@@ -407,9 +470,25 @@ mod tests {
     fn lincombo_fits_one_component_as_larch_does() {
         let y: Vec<f64> = (0..20).map(|i| (i as f64 * 0.3).sin()).collect();
         let comp = vec![y.iter().map(|v| 0.9 * v).collect::<Vec<f64>>()];
-        let fixed = lincombo_fit(&y, &comp, &LincomboParams { sum_to_one: true }).expect("fit");
+        let fixed = lincombo_fit(
+            &y,
+            &comp,
+            &LincomboParams {
+                sum_to_one: true,
+                bounded: false,
+            },
+        )
+        .expect("fit");
         assert_eq!(fixed.weights, vec![1.0]);
-        let free = lincombo_fit(&y, &comp, &LincomboParams { sum_to_one: false }).expect("fit");
+        let free = lincombo_fit(
+            &y,
+            &comp,
+            &LincomboParams {
+                sum_to_one: false,
+                bounded: false,
+            },
+        )
+        .expect("fit");
         assert!(
             (free.weights[0] - 1.0 / 0.9).abs() < 1e-9,
             "{:?}",
@@ -421,8 +500,14 @@ mod tests {
     fn lincombo_refuses_what_larch_refuses() {
         let y = vec![1.0, 2.0];
         let comps = vec![vec![1.0, 0.0], vec![0.0, 1.0], vec![1.0, 1.0]];
-        let free = LincomboParams { sum_to_one: false };
-        let summed = LincomboParams { sum_to_one: true };
+        let free = LincomboParams {
+            sum_to_one: false,
+            bounded: false,
+        };
+        let summed = LincomboParams {
+            sum_to_one: true,
+            bounded: false,
+        };
         assert_eq!(
             lincombo_fit(&y, &[], &summed).err(),
             Some(ReduceError::TooFewComponents { need: 1, got: 0 })

@@ -38,13 +38,30 @@ impl Param {
         }
     }
 
+    fn bounds(&self) -> Bounds {
+        Bounds {
+            min: self.min,
+            max: self.max,
+        }
+    }
+}
+
+/// A value's `[min, max]`, with lmfit's MINUIT transform between the value
+/// and the unbounded coordinate a minimiser works in (`Parameter.setup_bounds`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Bounds {
+    pub min: f64,
+    pub max: f64,
+}
+
+impl Bounds {
     /// External (user) value → internal (unbounded) coordinate the minimiser
     /// optimises over (lmfit `Parameter.setup_bounds`). The value is first
     /// clamped to `[min, max]` (lmfit clamps on assignment). The four branches
     /// — both/upper-only/lower-only/no bound — match lmfit exactly.
-    fn to_internal(&self) -> f64 {
+    pub(crate) fn to_internal(self, value: f64) -> f64 {
         let (min, max) = (self.min, self.max);
-        let v = self.value.clamp(min, max);
+        let v = value.clamp(min, max);
         let internal = if min == f64::NEG_INFINITY && max == f64::INFINITY {
             v
         } else if max == f64::INFINITY {
@@ -58,10 +75,8 @@ impl Param {
     }
 
     /// Internal coordinate → external (bounded) value (lmfit
-    /// `Parameter.from_internal`; named `to_external` here as the inverse of
-    /// [`Param::to_internal`], since a `from_*` method taking `&self` reads as
-    /// a constructor).
-    fn to_external(&self, val: f64) -> f64 {
+    /// `Parameter.from_internal`).
+    pub(crate) fn to_external(self, val: f64) -> f64 {
         let (min, max) = (self.min, self.max);
         if min == f64::NEG_INFINITY && max == f64::INFINITY {
             val
@@ -77,7 +92,7 @@ impl Param {
     /// d(external)/d(internal) at internal value `val` — the MINUIT gradient
     /// scaling lmfit applies to transform the covariance to external space
     /// (lmfit `Parameter.scale_gradient`). `1.0` for an unbounded variable.
-    fn scale_gradient(&self, val: f64) -> f64 {
+    pub(crate) fn scale_gradient(self, val: f64) -> f64 {
         let (min, max) = (self.min, self.max);
         if min == f64::NEG_INFINITY && max == f64::INFINITY {
             1.0
@@ -288,7 +303,7 @@ impl Parameters {
     pub fn internal_x0(&self) -> Vec<f64> {
         self.var_names()
             .iter()
-            .map(|n| self.map[n].to_internal())
+            .map(|n| self.map[n].bounds().to_internal(self.map[n].value))
             .collect()
     }
 
@@ -300,7 +315,7 @@ impl Parameters {
         let names = self.var_names();
         for (n, &v) in names.iter().zip(internal) {
             if let Some(p) = self.map.get_mut(n) {
-                p.value = p.to_external(v);
+                p.value = p.bounds().to_external(v);
             }
         }
     }
@@ -314,7 +329,7 @@ impl Parameters {
         self.var_names()
             .iter()
             .zip(internal)
-            .map(|(n, &v)| self.map[n].scale_gradient(v))
+            .map(|(n, &v)| self.map[n].bounds().scale_gradient(v))
             .collect()
     }
 

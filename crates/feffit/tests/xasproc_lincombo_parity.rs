@@ -125,3 +125,92 @@ fn lincombo_matches_larch() {
     }
     eprintln!("lincombo worst: weights={wworst:.2e} lstsq={lworst:.2e} yfit={yworst:.2e}");
 }
+
+fn rows(name: &str) -> HashMap<String, Vec<f64>> {
+    std::fs::read_to_string(data(name))
+        .unwrap()
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        .map(|l| {
+            let mut it = l.split_whitespace();
+            let key = it.next().unwrap().to_owned();
+            (key, it.map(|v| v.parse().unwrap()).collect())
+        })
+        .collect()
+}
+
+/// Weights, their stderr and the fit statistics with and without sum_to_one
+/// and Athena's 0..1 bounds, against larch's lincombo_fit with minvals /
+/// maxvals from Athena's equal starting weights; two targets' free weights
+/// fall outside 0..1, and under sum_to_one a bounded last weight is clipped,
+/// so the weights may not sum to 1. A weight that ends on a bound only
+/// approaches it, to within lmfit's tolerance. The stderr is compared where
+/// no weight ends on a bound: there it is the ratio of the transform's
+/// vanishing slope to lmfit's finite-difference one, and so depends on how
+/// near the bound the fit stopped.
+#[test]
+fn bounded_lincombo_matches_larch() {
+    let r = rows("ref_lincombo_bounded.txt");
+    let comps: Vec<Vec<f64>> = (0..3).map(|i| r[&format!("comp{i}")].clone()).collect();
+    let close = |what: &str, got: &[f64], want: &[f64], tol: f64| {
+        assert_eq!(got.len(), want.len(), "{what}");
+        for (g, w) in got.iter().zip(want) {
+            assert!(
+                (g - w).abs() <= tol * (1.0 + w.abs()),
+                "{what}: {got:?} vs {want:?}"
+            );
+        }
+    };
+    for t in 0..5 {
+        let y = &r[&format!("target{t}")];
+        for (sum_to_one, bounded) in [(true, true), (true, false), (false, true), (false, false)] {
+            let key = format!(
+                "t{t}_{}_{}",
+                if sum_to_one { "unity" } else { "free" },
+                if bounded { "bounded" } else { "open" }
+            );
+            let fit = lincombo_fit(
+                y,
+                &comps,
+                &LincomboParams {
+                    sum_to_one,
+                    bounded,
+                },
+            )
+            .unwrap();
+            close(&key, &fit.weights, &r[&format!("{key}.weights")], 1e-6);
+            let stderr = fit.stderr.as_ref().unwrap();
+            let on_bound = bounded && fit.weights.iter().any(|w| w.min(1.0 - w) < 1e-6);
+            if on_bound {
+                assert!(stderr.iter().all(|e| e.is_finite()), "{key}: {stderr:?}");
+            } else {
+                close(&key, stderr, &r[&format!("{key}.stderr")], 1e-5);
+            }
+            let stats = [fit.chisqr, fit.redchi, fit.rfactor, fit.total];
+            close(&key, &stats, &r[&format!("{key}.stats")], 1e-6);
+        }
+    }
+    let y = &r["single"];
+    for (sum_to_one, bounded) in [(true, true), (true, false), (false, true), (false, false)] {
+        let key = format!(
+            "single_{}_{}",
+            if sum_to_one { "unity" } else { "free" },
+            if bounded { "bounded" } else { "open" }
+        );
+        let fit = lincombo_fit(
+            y,
+            &comps[..1],
+            &LincomboParams {
+                sum_to_one,
+                bounded,
+            },
+        )
+        .unwrap();
+        close(&key, &fit.weights, &r[&format!("{key}.weights")], 1e-9);
+        let want = r[&format!("{key}.stderr")][0];
+        match fit.stderr {
+            None => assert_eq!(want, -1.0, "{key}"),
+            Some(e) => close(&key, &e, &[want], 1e-5),
+        }
+    }
+}
