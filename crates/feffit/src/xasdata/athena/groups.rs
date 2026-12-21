@@ -830,7 +830,9 @@ fn export(
         let w = athena_window(p.autobk.win, &mut note);
         r.set_arg("bkg_kwindow", w);
         r.set_arg("bkg_win", w);
-        r.set_arg("bkg_nclamp", p.autobk.nclamp.to_string());
+        // What Athena computes with; Demeter refuses a record whose count is
+        // not a positive integer.
+        r.set_arg("bkg_nclamp", ATHENA_NCLAMP.to_string());
         for (k, v) in [
             ("bkg_clamp1", p.autobk.clamp_lo),
             ("bkg_clamp2", p.autobk.clamp_hi),

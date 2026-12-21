@@ -905,6 +905,27 @@ $xdi = bless( {'comments' => 'a;b', 'npts' => 0}, 'Xray::XDI' );
         assert_eq!(again.project.records[1].key, r[1].key);
     }
 
+    /// A group reduced with no clamps is saved with the count Athena uses,
+    /// which Demeter can read, and a note.
+    #[test]
+    fn the_clamp_count_saved_is_athenas() {
+        let energy: Vec<f64> = (0..400).map(|i| 8800.0 + 2.0 * f64::from(i)).collect();
+        let mu: Vec<f64> = energy
+            .iter()
+            .map(|&e| 0.5 + ((e - 8980.0) / 3.0).atan() / std::f64::consts::PI)
+            .collect();
+        let g = XasGroup::from_mu("g", energy, mu);
+        let mut p = base();
+        p.autobk.nclamp = 0;
+        let out = AthenaProject::from_groups([&g], &p, "test");
+        assert_eq!(out.project.records[0].arg_str("bkg_nclamp"), Some("5"));
+        assert!(
+            out.notes.iter().any(|n| n.contains("clamp count")),
+            "{:?}",
+            out.notes
+        );
+    }
+
     /// A group's data type and its being normalized already are saved as
     /// Athena's flags and read back.
     #[test]
