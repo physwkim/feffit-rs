@@ -326,10 +326,10 @@ pub fn peak_fit(
     let x0: Vec<f64> = free.iter().map(|&(l, i)| lineshapes[l].values[i]).collect();
     let ndata = energy.len();
     let (best, covar) = if fit && !free.is_empty() {
-        if ndata <= free.len() {
+        if ndata < free.len() {
             return Err(ProcessError::TooFewPoints {
                 what: "the fit range",
-                need: free.len() + 1,
+                need: free.len(),
             });
         }
         let out = lmfit_leastsq(
@@ -348,12 +348,8 @@ pub fn peak_fit(
     let r = resid(&model);
     let chi_square: f64 = r.iter().map(|v| v * v).sum();
     let nvarys = if fit { free.len() } else { 0 };
-    let nfree = ndata.saturating_sub(nvarys);
-    let chi_reduced = if nfree > 0 {
-        chi_square / nfree as f64
-    } else {
-        f64::NAN
-    };
+    // lmfit divides by max(1, nfree)
+    let chi_reduced = chi_square / ndata.saturating_sub(nvarys).max(1) as f64;
     let rfactor = chi_square / model.iter().map(|m| m * m).sum::<f64>();
     let mut errors = vec![[None; 4]; lineshapes.len()];
     if let Some(c) = covar {
@@ -544,6 +540,26 @@ mod tests {
         assert_eq!(out.ndata, 19);
         assert!(!out.energy.contains(&20.0));
         assert!(out.chi_square.is_finite(), "{}", out.chi_square);
+    }
+
+    /// A fit with as many points as free values is made, as lmfit makes one,
+    /// its χ² reduced by one.
+    #[test]
+    fn a_fit_with_a_point_for_each_value_is_made() {
+        let energy: Vec<f64> = (0..50).map(f64::from).collect();
+        let mut g = XasGroup::from_mu("g", energy.clone(), vec![0.0; 50]);
+        g.e0 = Some(25.0);
+        let step = |e: f64| 0.8 * (((e - 25.0) / 2.0).atan() / std::f64::consts::PI + 0.5);
+        g.flat = Some(energy.iter().map(|&e| step(e)).collect());
+        let ls = Lineshape {
+            name: "step".into(),
+            shape: Shape::Atan,
+            values: [0.7, 24.5, 2.5, 0.0],
+            fixed: [false, false, false, true],
+        };
+        let out = peak_fit(&g, PeakSpace::Flat, -2.0, 1.0, &[ls], true).unwrap();
+        assert_eq!((out.ndata, out.nvarys), (3, 3));
+        assert_eq!(out.chi_reduced, out.chi_square);
     }
 
     /// A lineshape without a name still heads its column.
