@@ -315,6 +315,34 @@ fn xftf_group_skips_an_empty_k_grid_and_runs_on_nan_k() {
     assert!(xftf_group(&mut g, &FtParams::default()));
 }
 
+/// A window reaching far past the data is the one whose taper lies out of
+/// sight, however far that is; a χ(k) running past the transform is cut there.
+#[test]
+fn xftf_group_takes_any_kmax_taper_and_k_range() {
+    let chir = |last: f64, kmax: f64, dk: f64, window: Window| {
+        let k: Vec<f64> = (0..300).map(|i| last * i as f64 / 299.0).collect();
+        let chi = k.iter().map(|k| (4.0 * k).sin()).collect();
+        let mut g = XasGroup::from_chi("c", k, chi);
+        let p = FtParams {
+            kmax,
+            dk,
+            window,
+            ..FtParams::default()
+        };
+        assert!(xftf_group(&mut g, &p));
+        g.chir_mag.expect("transformed")
+    };
+    let far = chir(15.0, 60.0, 1.0, Window::Hanning);
+    for kmax in [1e10, 1e300, f64::INFINITY] {
+        assert_eq!(chir(15.0, kmax, 1.0, Window::Hanning), far, "{kmax:e}");
+    }
+    let finite = |r: Vec<f64>| r.len() == far.len() && r.iter().all(|v| v.is_finite());
+    assert!(finite(chir(15.0, 12.0, 1e300, Window::Hanning)));
+    assert!(finite(chir(15.0, 1e300, 1.0, Window::Kaiser)));
+    assert!(finite(chir(15.0, 1e300, 1.0, Window::Sine)));
+    assert!(finite(chir(1e300, 12.0, 1.0, Window::Hanning)));
+}
+
 #[test]
 fn find_energy_step_below_100_points_is_nan_as_in_larch() {
     let e: Vec<f64> = (0..100).map(|i| 8900.0 + i as f64).collect();

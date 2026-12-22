@@ -11,7 +11,7 @@ use std::f64::consts::PI;
 use num_complex::Complex64;
 use rustfft::FftPlanner;
 
-use crate::xafsft::window::{Window, ftwindow};
+use crate::xafsft::window::{Window, ftwindow, uniform, window_over};
 
 /// Forward FT of an already-prepared (windowed, k-weighted) array.
 /// Returns `(kstep/sqrt(pi)) * fft(zero_pad(chi))[..nfft/2]`.
@@ -89,7 +89,8 @@ fn interp(xq: f64, xp: &[f64], fp: &[f64]) -> f64 {
 }
 
 /// Build the weighted chi(k) on a uniform grid plus the FT window
-/// (`xftf_prep`). Returns `(weighted_chi, win)`, each of length `npts`.
+/// (`xftf_prep`). Returns `(weighted_chi, win)` on the grid up to the last `k`,
+/// or as far as the `nfft` points a transform takes.
 #[allow(clippy::too_many_arguments)]
 pub fn xftf_prep(
     k: &[f64],
@@ -103,18 +104,21 @@ pub fn xftf_prep(
     nfft: usize,
     kstep: f64,
 ) -> (Vec<f64>, Vec<f64>) {
-    let _ = nfft; // nfft unused here, kept for signature parity with larch
     let dk2 = dk2.unwrap_or(dk);
     let kmaxv = max_of(k);
-    let npts = (1.01 + kmaxv / kstep) as usize;
+    let npts = ((1.01 + kmaxv / kstep) as usize).min(nfft);
+    // the window's shape depends on the grid it ends on, which reaches kmax + dk2
     let k_max = kmaxv.max(kmax + dk2);
     let nk = (1.01 + k_max / kstep) as usize;
-    let k_: Vec<f64> = (0..nk).map(|i| kstep * i as f64).collect();
-    let chi_: Vec<f64> = k_.iter().map(|&kq| interp(kq, k, chi)).collect();
-    let win = ftwindow(&k_, Some(kmin), Some(kmax), dk, Some(dk2), window);
+    let win = window_over(&uniform(kstep, nk, npts), kmin, kmax, dk, dk2, window);
 
-    let weighted: Vec<f64> = (0..npts).map(|i| chi_[i] * k_[i].powi(kweight)).collect();
-    (weighted, win[..npts].to_vec())
+    let weighted: Vec<f64> = (0..npts)
+        .map(|i| {
+            let kq = kstep * i as f64;
+            interp(kq, k, chi) * kq.powi(kweight)
+        })
+        .collect();
+    (weighted, win)
 }
 
 /// Output of a forward transform `xftf`.
