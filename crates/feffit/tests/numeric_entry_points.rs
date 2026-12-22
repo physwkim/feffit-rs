@@ -48,9 +48,9 @@ use feffit::xasdata::xmu::{
     transmission_mu,
 };
 use feffit::xasdata::{
-    ColumnFile, DataType, FtParams, RangeSide, Reference, Session, SmoothForm, Stages, XasGroup,
-    XftrParams, auto_deglitch, autobk_group, deglitch_point, deglitch_range, find_glitches,
-    normalize, reduce_all, reduce_group, smooth_mu, trim, xftf_group, xftr_group,
+    AthenaProject, ColumnFile, DataType, FtParams, RangeSide, Reference, Session, SmoothForm,
+    Stages, XasGroup, XftrParams, auto_deglitch, autobk_group, deglitch_point, deglitch_range,
+    find_glitches, normalize, reduce_all, reduce_group, smooth_mu, trim, xftf_group, xftr_group,
 };
 use feffit::xasproc::clean::{
     deglitch_point_mask, deglitch_range_mask, drop_indices_mask, glitch_indices, select, trim_mask,
@@ -2087,6 +2087,24 @@ fn projects() -> Vec<Case> {
             let mut g = like.clone();
             let done = compute_like(&mut g, &like, How::Merge(MergeSpace::Mu), &fallback(at));
             fills!(done, numbers(&g))
+        }),
+        ("AthenaProject::from_groups", |at| {
+            let mut g = normalized("a", at);
+            g.importance = Some(at.num("importance", 1.0));
+            let made = AthenaProject::from_groups([&g], &fallback(at), "test");
+            // Without a place in the format, or read off the group's own ranges.
+            at.not_taken(&[
+                "AutobkParams.kstep",
+                "FtParams.kstep",
+                "FtParams.rmax_out",
+                "XftrParams.qmax_out",
+                "PreEdgeParams.pre1",
+                "PreEdgeParams.pre2",
+                "PreEdgeParams.norm1",
+                "PreEdgeParams.norm2",
+            ]);
+            let lost = made.notes.into_iter().find(|n| n.contains("no number"));
+            fills!(lost.map_or(Ok(()), Err), made.project.to_text())
         }),
     ]
 }

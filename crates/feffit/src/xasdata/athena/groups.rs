@@ -1071,7 +1071,13 @@ fn export(
     if let Some(made_from) = made_from {
         r.set_arg("source", made_from.as_str());
     }
-    r.set_arg("importance", g.importance());
+    set_number(
+        &mut r,
+        &mut note,
+        "importance",
+        "importance",
+        g.importance(),
+    );
     if let Some((z, edge)) = absorber {
         r.set_arg("bkg_z", z.as_str());
         r.set_arg("fft_edge", edge.as_str());
@@ -1126,16 +1132,17 @@ fn export(
         } else {
             g
         };
-        for (k, v) in [
-            ("bkg_e0", n.e0),
-            ("bkg_step", n.edge_step),
-            ("bkg_fitted_step", n.edge_step),
-            ("bkg_pre1", n.pre1.or(*pre1)),
-            ("bkg_pre2", n.pre2.or(*pre2)),
-            ("bkg_nor1", n.norm1.or(*norm1)),
-            ("bkg_nor2", n.norm2.or(*norm2)),
+        for (k, what, v) in [
+            ("bkg_e0", "E0", n.e0),
+            ("bkg_step", "edge step", n.edge_step),
+            ("bkg_fitted_step", "edge step", n.edge_step),
+            ("bkg_pre1", "pre1", n.pre1.or(*pre1)),
+            ("bkg_pre2", "pre2", n.pre2.or(*pre2)),
+            ("bkg_nor1", "norm1", n.norm1.or(*norm1)),
+            ("bkg_nor2", "norm2", n.norm2.or(*norm2)),
             (
                 "bkg_nnorm",
+                "post-edge order",
                 n.nnorm.or(*nnorm).map(|order| {
                     if order > 2 {
                         note(format!(
@@ -1147,40 +1154,51 @@ fn export(
             ),
         ] {
             if let Some(v) = v {
-                r.set_arg(k, v);
+                set_number(&mut r, &mut note, k, what, v);
             }
         }
         let flag = |on: bool| if on { "1" } else { "0" };
         r.set_arg("is_xanes", flag(*data_type == DataType::Xanes));
         r.set_arg("is_nor", flag(*normalized));
         r.set_arg("bkg_fixstep", flag(step.is_some()));
-        r.set_arg("bkg_eshift", *energy_shift);
-        r.set_arg("bkg_delta_eshift", energy_shift_error.unwrap_or(0.0));
         let e0 = n.e0.unwrap_or(0.0);
         let emax = energy.iter().copied().fold(f64::NAN, f64::max) - e0;
         let spl2 = spl2.unwrap_or_else(|| etok(emax));
         let rbkg = reduced_with.as_ref().map(|r| r.autobk.rbkg).or(*rbkg);
-        r.set_arg("bkg_rbkg", rbkg.unwrap_or(*set_rbkg));
-        r.set_arg("bkg_spl1", *spl1);
-        r.set_arg("bkg_spl2", spl2);
-        r.set_arg("bkg_spl1e", spl1.powi(2) * KTOE);
-        r.set_arg("bkg_spl2e", spl2.powi(2) * KTOE);
+        for (k, what, v) in [
+            ("bkg_eshift", "energy shift", *energy_shift),
+            (
+                "bkg_delta_eshift",
+                "energy shift's error",
+                energy_shift_error.unwrap_or(0.0),
+            ),
+            ("bkg_rbkg", "rbkg", rbkg.unwrap_or(*set_rbkg)),
+            ("bkg_spl1", "background kmin", *spl1),
+            ("bkg_spl2", "background kmax", spl2),
+            ("bkg_spl1e", "background kmin in eV", spl1.powi(2) * KTOE),
+            ("bkg_spl2e", "background kmax in eV", spl2.powi(2) * KTOE),
+            ("bkg_dk", "background dk", *bkg_dk),
+        ] {
+            set_number(&mut r, &mut note, k, what, v);
+        }
         r.set_arg("bkg_kw", bkg_kw.to_string());
-        r.set_arg("bkg_dk", *bkg_dk);
         let w = athena_window(*bkg_win, &mut note);
         r.set_arg("bkg_kwindow", w);
         r.set_arg("bkg_win", w);
         // What Athena computes with; Demeter refuses a record whose count is
         // not a positive integer.
         r.set_arg("bkg_nclamp", ATHENA_NCLAMP.to_string());
-        for (k, v) in [("bkg_clamp1", *clamp_lo), ("bkg_clamp2", *clamp_hi)] {
-            if v.fract() != 0.0 {
+        for (k, what, v) in [
+            ("bkg_clamp1", "clamp lo", *clamp_lo),
+            ("bkg_clamp2", "clamp hi", *clamp_hi),
+        ] {
+            if v.is_finite() && v.fract() != 0.0 {
                 note(format!(
                     "{k} {v} is not a whole number; Athena reads it as {}",
                     v.trunc()
                 ));
             }
-            r.set_arg(k, v);
+            set_number(&mut r, &mut note, k, what, v);
         }
     }
     let FtParams {
@@ -1194,10 +1212,14 @@ fn export(
         nfft: _,
         kstep: _,
     } = ft;
-    r.set_arg("fft_kmin", *kmin);
-    r.set_arg("fft_kmax", *kmax);
+    for (k, what, v) in [
+        ("fft_kmin", "transform's kmin", *kmin),
+        ("fft_kmax", "transform's kmax", *kmax),
+        ("fft_dk", "transform's dk", *dk),
+    ] {
+        set_number(&mut r, &mut note, k, what, v);
+    }
     r.set_arg("fft_kw", kweight.to_string());
-    r.set_arg("fft_dk", *dk);
     let w = athena_window(*window, &mut note);
     r.set_arg("fft_kwindow", w);
     r.set_arg("fft_win", w);
@@ -1211,13 +1233,30 @@ fn export(
         qmax_out: _,
         nfft: _,
     } = xftr;
-    r.set_arg("bft_rmin", *rmin);
-    r.set_arg("bft_rmax", *rmax);
-    r.set_arg("bft_dr", *dr);
+    for (k, what, v) in [
+        ("bft_rmin", "back-transform's rmin", *rmin),
+        ("bft_rmax", "back-transform's rmax", *rmax),
+        ("bft_dr", "back-transform's dr", *dr),
+    ] {
+        set_number(&mut r, &mut note, k, what, v);
+    }
     let w = athena_window(*window, &mut note);
     r.set_arg("bft_rwindow", w);
     r.set_arg("bft_win", w);
     r
+}
+
+/// Set the record's `key` to `v`; one that is no number is noted, and the
+/// record keeps what it had.
+fn set_number(r: &mut AthenaRecord, note: &mut impl FnMut(String), key: &str, what: &str, v: f64) {
+    if v.is_finite() {
+        r.set_arg(key, v);
+    } else {
+        let held = r.arg_str(key).unwrap_or("not set");
+        note(format!(
+            "its {what} of {v} is no number to save; {key} stays {held}"
+        ));
+    }
 }
 
 /// A five-letter key not in `used`, as Athena makes them.
