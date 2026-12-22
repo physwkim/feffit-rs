@@ -483,7 +483,7 @@ impl AlignWindow {
         let deriv = |g: &XasGroup, with: AlignWith, shift: f64| {
             let mu = with.spectrum(g)?;
             let x: Vec<f64> = g.energy.iter().map(|e| e + shift).collect();
-            Some((x, fit.derivative(&mu, &g.energy)))
+            Some((x, fit.derivative(&mu, &g.energy).ok()?))
         };
         match self.mode {
             Mode::Align => {

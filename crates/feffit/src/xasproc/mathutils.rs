@@ -104,7 +104,11 @@ pub fn gradient(f: &[f64]) -> Vec<f64> {
 
 /// `d(mu)/d(energy)` the way larch computes it: `np.gradient(mu)/np.gradient(energy)`
 /// (the unit-spacing index gradients divide out, leaving the chain-rule derivative).
+/// A lone point has a slope of 0.
 pub fn dmude(mu: &[f64], energy: &[f64]) -> Vec<f64> {
+    if energy.len() == 1 {
+        return gradient(energy);
+    }
     let gm = gradient(mu);
     let ge = gradient(energy);
     gm.iter().zip(&ge).map(|(a, b)| a / b).collect()
@@ -452,8 +456,11 @@ pub fn interp_cubic(x: &[f64], y: &[f64], xnew: &[f64]) -> Result<Vec<f64>, Redu
 }
 
 /// Full discrete convolution `a * v` (numpy `np.convolve(a, v)`), length
-/// `a.len() + v.len() - 1`.
+/// `a.len() + v.len() - 1`; nothing of an empty array.
 pub fn convolve_full(a: &[f64], v: &[f64]) -> Vec<f64> {
+    if a.is_empty() || v.is_empty() {
+        return Vec::new();
+    }
     let n = a.len() + v.len() - 1;
     let mut out = vec![0.0; n];
     for (i, &ai) in a.iter().enumerate() {
@@ -468,6 +475,9 @@ pub fn convolve_full(a: &[f64], v: &[f64]) -> Vec<f64> {
 /// overlap, length `max(M,N) - min(M,N) + 1`.
 pub fn convolve_valid(a: &[f64], v: &[f64]) -> Vec<f64> {
     let full = convolve_full(a, v);
+    if full.is_empty() {
+        return full;
+    }
     let (m, n) = (a.len(), v.len());
     let minlen = m.min(n);
     let maxlen = m.max(n);

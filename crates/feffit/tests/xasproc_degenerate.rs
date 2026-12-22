@@ -576,7 +576,10 @@ fn deconvolve_refuses_what_larch_refuses() {
     let (e, mu) = edge(8, 0.0005);
     assert!(matches!(
         xas_deconvolve(&e, &mu, &p),
-        Err(ReduceError::LengthMismatch { .. })
+        Err(ReduceError::TooFewPoints {
+            region: Region::Smoothing,
+            ..
+        })
     ));
     let (e, mu) = edge(60, 1.0);
     assert_eq!(xas_deconvolve(&e, &mu, &p).map(|d| d.len()), Ok(60));
@@ -624,7 +627,11 @@ fn a_deconvolution_window_is_refused_before_it_is_laid_out() {
         assert!(
             matches!(
                 sharpened(esigma, window),
-                Err(ReduceError::LengthMismatch { x: 60, .. })
+                Err(ReduceError::TooFewPoints {
+                    region: Region::Smoothing,
+                    got: 60,
+                    ..
+                })
             ),
             "{esigma:e} {window:?}"
         );

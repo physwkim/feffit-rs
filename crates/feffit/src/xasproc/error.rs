@@ -18,6 +18,8 @@ pub enum Region {
     /// What AUTOBK fits: the real and imaginary χ(R) below `rbkg`, and the
     /// clamps.
     BelowRbkg,
+    /// The points a smoothing window runs over.
+    Smoothing,
     /// The 1 eV grid diffKK transforms on.
     KkGrid,
     /// The LCF or PCA fit range, on the reference spectrum's grid.
@@ -67,6 +69,9 @@ impl fmt::Display for Region {
                 "the k range (kmin to kmax) for the spline knots rbkg or nknots asks for"
             }
             Region::BelowRbkg => "the background fit below Rbkg",
+            Region::Smoothing => {
+                "the grid under the smoothing window (sgwindow, or esigma by default)"
+            }
             Region::KkGrid => "the 1 eV Kramers-Kronig grid",
             Region::FitRange => "the fit range",
         })

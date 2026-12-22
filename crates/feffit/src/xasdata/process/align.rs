@@ -39,14 +39,17 @@ impl Default for AlignFit {
 }
 
 impl AlignFit {
-    /// dμ/dE of `mu` on `energy`, smoothed when this fit smooths.
-    pub fn derivative(&self, mu: &[f64], energy: &[f64]) -> Vec<f64> {
+    /// dμ/dE of `mu` at each of `energy`, smoothed when this fit smooths, for
+    /// which fewer points than half the smoothing window are too few.
+    pub fn derivative(&self, mu: &[f64], energy: &[f64]) -> Result<Vec<f64>, ProcessError> {
         let d = dmude(mu, energy);
-        if self.smooth {
-            savitzky_golay(&d, SMOOTHING.0, SMOOTHING.1)
-        } else {
-            d
+        if !self.smooth {
+            return Ok(d);
         }
+        savitzky_golay(&d, SMOOTHING.0, SMOOTHING.1).map_err(|_| ProcessError::TooFewPoints {
+            what: "the smoothed derivative",
+            need: SMOOTHING.0 / 2 + 1,
+        })
     }
 }
 
@@ -148,18 +151,11 @@ pub fn align_spectra(
             need: 2,
         });
     }
-    // Shorter than half the window, larch's edge reflection runs out.
-    if fit.smooth && xs.len() <= SMOOTHING.0 / 2 {
-        return Err(ProcessError::TooFewPoints {
-            what: "the smoothed derivative",
-            need: SMOOTHING.0 / 2 + 1,
-        });
-    }
-    let target = fit.derivative(standard.mu, xs);
+    let target = fit.derivative(standard.mu, xs)?;
     let resid = |p: &[f64]| {
         let shifted: Vec<f64> = data.energy.iter().map(|e| e + p[0]).collect();
         let on_grid = interp_extrapolated(&shifted, data.mu, xs, 0.0);
-        let d = fit.derivative(&on_grid, xs);
+        let d = fit.derivative(&on_grid, xs)?;
         Ok((i1..i2).map(|i| target[i] - p[1] * d[i]).collect())
     };
     let lm = lmfit_leastsq(

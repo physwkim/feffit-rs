@@ -21,12 +21,16 @@ use feffit::params::Parameters;
 use feffit::xafsft::{
     Window, fft_padded, ftwindow, ifft_padded, xftf, xftf_fast, xftf_prep, xftr, xftr_fast,
 };
+use feffit::xasdata::process::align::AlignFit;
 use feffit::xasdata::{
-    FtParams, XasGroup, XftrParams, autobk_group, normalize, xftf_group, xftr_group,
+    FtParams, SmoothForm, XasGroup, XftrParams, autobk_group, normalize, smooth_mu, xftf_group,
+    xftr_group,
 };
+use feffit::xasproc::mathutils::{convolve_full, convolve_valid, dmude, gradient, polyfit, smooth};
 use feffit::xasproc::{
-    AutobkParams, Edge, MbackNormParams, MbackParams, PreEdgeParams, autobk, autobk_delta_chi,
-    diffkk, mathutils::polyfit, mback, mback_norm, pre_edge, preedge::norm_range,
+    AutobkParams, ConvParams, DeconvParams, Edge, MbackNormParams, MbackParams, PreEdgeParams,
+    autobk, autobk_delta_chi, diffkk, mback, mback_norm, pre_edge, preedge::norm_range,
+    xas_convolve, xas_deconvolve,
 };
 use feffit::{
     DataSet, FitDataSet, FitSpace, PathSpec, Spec, Transform, feffit, feffit_eval, xafsft,
@@ -201,6 +205,35 @@ macro_rules! says {
     };
 }
 
+/// What a function that gives a value for each of `given` points says.
+macro_rules! each {
+    ($given:expr, $done:expr) => {{
+        let (given, done) = ($given, $done);
+        match done.values() {
+            Some(n) if n != given => vec![format!("{MISCOUNTS} {n} values for {given} points")],
+            _ => vec![(&Said(done)).text()],
+        }
+    }};
+}
+
+const MISCOUNTS: &str = "gives";
+
+trait Values {
+    fn values(&self) -> Option<usize>;
+}
+
+impl Values for Vec<f64> {
+    fn values(&self) -> Option<usize> {
+        Some(self.len())
+    }
+}
+
+impl<E> Values for Result<Vec<f64>, E> {
+    fn values(&self) -> Option<usize> {
+        self.as_ref().ok().map(Vec::len)
+    }
+}
+
 /// What a function that writes to its argument says, with what it `wrote`.
 macro_rules! fills {
     ($done:expr, $wrote:expr) => {{
@@ -246,6 +279,9 @@ fn wrong(text: &str, param: &str, value: Value) -> Option<String> {
 }
 
 fn not_finite(text: &str) -> Option<String> {
+    if text.starts_with(MISCOUNTS) {
+        return Some(text.to_owned());
+    }
     let at = |word: &str| {
         text.match_indices(word).map(|(i, _)| i).find(|&i| {
             let ends = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric() && c != '_');
@@ -853,49 +889,113 @@ fn backgrounds() -> Vec<Case> {
     ]
 }
 
+/// Functions that give a value for each point of a spectrum.
+fn smoothed() -> Vec<Case> {
+    vec![
+        ("gradient", |at| {
+            let (energy, mu) = spectrum(at);
+            each!(energy.len(), gradient(&mu))
+        }),
+        ("dmude", |at| {
+            let (energy, mu) = spectrum(at);
+            each!(energy.len(), dmude(&mu, &energy))
+        }),
+        ("AlignFit::derivative", |at| {
+            let (energy, mu) = spectrum(at);
+            [true, false]
+                .into_iter()
+                .flat_map(|smooth| {
+                    let fit = AlignFit {
+                        smooth,
+                        ..AlignFit::default()
+                    };
+                    each!(energy.len(), fit.derivative(&mu, &energy))
+                })
+                .collect()
+        }),
+        ("smooth", |at| {
+            let (energy, mu) = spectrum(at);
+            [SmoothForm::Lorentzian, SmoothForm::Gaussian]
+                .into_iter()
+                .flat_map(|form| each!(energy.len(), smooth(&energy, &mu, 2.0, 1.0, 5, form)))
+                .collect()
+        }),
+        ("smooth_mu", |at| {
+            let mut group = XasGroup::from_mu("one", spectrum(at).0, spectrum(at).1);
+            let done = smooth_mu(&mut group, 2.0, SmoothForm::Gaussian);
+            fills!(done, group)
+        }),
+        ("xas_deconvolve", |at| {
+            let (energy, mu) = spectrum(at);
+            let p = DeconvParams::default();
+            each!(energy.len(), xas_deconvolve(&energy, &mu, &p))
+        }),
+        ("xas_convolve", |at| {
+            let (energy, mu) = spectrum(at);
+            let p = ConvParams::default();
+            each!(energy.len(), xas_convolve(&energy, &mu, &p))
+        }),
+        ("convolve_full", |at| {
+            let (energy, mu) = spectrum(at);
+            says!(convolve_full(&energy, &mu))
+        }),
+        ("convolve_valid", |at| {
+            let (energy, mu) = spectrum(at);
+            says!(convolve_valid(&energy, &mu))
+        }),
+    ]
+}
+
 #[test]
 fn every_number_is_computed_with_or_refused_by_name() {
     std::panic::set_hook(Box::new(|_| ()));
-    let wrong: Vec<String> = [transforms(), feffdat(), data_sets(), backgrounds(), edges()]
-        .concat()
-        .par_iter()
-        .flat_map(|&(function, run)| {
-            let own = call(function.to_owned(), run, At::default());
-            let (said, at) = match own {
-                Ok(done) => done,
-                Err(why) => return vec![format!("{function} {why}")],
+    let wrong: Vec<String> = [
+        transforms(),
+        feffdat(),
+        data_sets(),
+        backgrounds(),
+        edges(),
+        smoothed(),
+    ]
+    .concat()
+    .par_iter()
+    .flat_map(|&(function, run)| {
+        let own = call(function.to_owned(), run, At::default());
+        let (said, at) = match own {
+            Ok(done) => done,
+            Err(why) => return vec![format!("{function} {why}")],
+        };
+        let mut found: Vec<String> = said
+            .iter()
+            .filter_map(|text| match kind(text) {
+                Kind::Computed => not_finite(text),
+                _ => Some(format!("does not run: {text}")),
+            })
+            .map(|why| format!("{function} as it is {why}"))
+            .collect();
+        let calls: Vec<(String, Value)> = at
+            .asked
+            .into_inner()
+            .into_iter()
+            .flat_map(|(param, own)| own.swept().into_iter().map(move |v| (param.clone(), v)))
+            .collect();
+        found.par_extend(calls.into_par_iter().filter_map(|(param, value)| {
+            let name = format!("{function} with {param} = {value:?}");
+            let at = At {
+                swept: Some((param.clone(), value)),
+                ..At::default()
             };
-            let mut found: Vec<String> = said
-                .iter()
-                .filter_map(|text| match kind(text) {
-                    Kind::Computed => not_finite(text),
-                    _ => Some(format!("does not run: {text}")),
-                })
-                .map(|why| format!("{function} as it is {why}"))
-                .collect();
-            let calls: Vec<(String, Value)> = at
-                .asked
-                .into_inner()
-                .into_iter()
-                .flat_map(|(param, own)| own.swept().into_iter().map(move |v| (param.clone(), v)))
-                .collect();
-            found.par_extend(calls.into_par_iter().filter_map(|(param, value)| {
-                let name = format!("{function} with {param} = {value:?}");
-                let at = At {
-                    swept: Some((param.clone(), value)),
-                    ..At::default()
-                };
-                match call(name.clone(), run, at) {
-                    Err(why) => Some(format!("{name} {why}")),
-                    Ok((said, _)) => said
-                        .iter()
-                        .find_map(|text| wrong(text, &param, value))
-                        .map(|why| format!("{name}: {why}")),
-                }
-            }));
-            found
-        })
-        .collect();
+            match call(name.clone(), run, at) {
+                Err(why) => Some(format!("{name} {why}")),
+                Ok((said, _)) => said
+                    .iter()
+                    .find_map(|text| wrong(text, &param, value))
+                    .map(|why| format!("{name}: {why}")),
+            }
+        }));
+        found
+    })
+    .collect();
     let _ = std::panic::take_hook();
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
 }

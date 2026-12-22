@@ -10,8 +10,8 @@
 
 use crate::xasproc::error::{ReduceError, Region};
 use crate::xasproc::mathutils::{
-    MAX_GRID, convolve_full, convolve_valid, gaussian, interp_cubic, lorentzian, py_slice,
-    remove_dups, solve_linear,
+    MAX_GRID, convolve_full, convolve_valid, gaussian, interp_cubic, lorentzian, remove_dups,
+    solve_linear,
 };
 
 const TINY_ENERGY: f64 = 0.00050;
@@ -78,9 +78,15 @@ fn deconvolve_quotient(signal: &[f64], divisor: &[f64]) -> Vec<f64> {
 }
 
 /// `larch.math.savitzky_golay(y, window, order, deriv=0)`: polynomial-window
-/// smoothing with edge reflection. `pinv` of the Vandermonde is computed via the
-/// normal equations (well-conditioned for the small window).
-pub(crate) fn savitzky_golay(y: &[f64], window: usize, order: usize) -> Vec<f64> {
+/// smoothing with edge reflection, one value out for each of `y`. `pinv` of the
+/// Vandermonde is computed via the normal equations (well-conditioned for the
+/// small window). Data no longer than half the window have no reflection to
+/// fill it, and are refused.
+pub(crate) fn savitzky_golay(
+    y: &[f64],
+    window: usize,
+    order: usize,
+) -> Result<Vec<f64>, ReduceError> {
     let mut window = window;
     if window < order + 2 {
         window = order + 3;
@@ -89,6 +95,14 @@ pub(crate) fn savitzky_golay(y: &[f64], window: usize, order: usize) -> Vec<f64>
         window += 1;
     }
     let half = (window - 1) / 2;
+    let n = y.len();
+    if n <= half {
+        return Err(ReduceError::TooFewPoints {
+            region: Region::Smoothing,
+            need: half + 1,
+            got: n,
+        });
+    }
     let np1 = order + 1;
 
     // B^T B where B[k][i] = kv^i, kv in -half..=half
@@ -123,24 +137,20 @@ pub(crate) fn savitzky_golay(y: &[f64], window: usize, order: usize) -> Vec<f64>
         })
         .collect();
 
-    // Edge reflection with numpy's slices, which shorten on data shorter than
-    // the window; the caller's length check then refuses it, as larch's does.
-    let n = y.len();
-    let half = half as i64;
     let (first, last) = (y[0], y[n - 1]);
-    let mut padded: Vec<f64> = y[py_slice(n, 1, half + 1)]
+    let mut padded: Vec<f64> = y[1..=half]
         .iter()
         .rev()
         .map(|v| first - (v - first).abs())
         .collect();
     padded.extend_from_slice(y);
     padded.extend(
-        y[py_slice(n, -half - 1, -1)]
+        y[n - 1 - half..n - 1]
             .iter()
             .rev()
             .map(|v| last + (v - last).abs()),
     );
-    convolve_valid(&m, &padded)
+    Ok(convolve_valid(&m, &padded))
 }
 
 /// Tunable inputs to [`xas_deconvolve`].
@@ -175,8 +185,8 @@ impl Default for DeconvParams {
 
 /// `larch.xafs.deconvolve.xas_deconvolve`: sharpen `norm(E)` by deconvolving a
 /// peak shape. Returns `deconv` on the input energy grid. Fails, as larch does,
-/// on an empty spectrum or one [`interp_cubic`] refuses, including a grid
-/// shorter than the smoothing window.
+/// on an empty spectrum or one [`interp_cubic`] refuses, and on a grid no
+/// longer than half the smoothing window.
 pub fn xas_deconvolve(
     energy: &[f64],
     norm: &[f64],
@@ -236,16 +246,7 @@ pub fn xas_deconvolve(
         if sgwindow.is_multiple_of(2) {
             sgwindow += 1;
         }
-        // what savitzky_golay would return, before it lays the window out
-        let padded = ret.len() + 2 * (sgwindow / 2).min(ret.len() - 1);
-        let smoothed = padded.abs_diff(sgwindow) + 1;
-        if smoothed != x.len() {
-            return Err(ReduceError::LengthMismatch {
-                x: x.len(),
-                y: smoothed,
-            });
-        }
-        ret = savitzky_golay(&ret, sgwindow, p.sgorder);
+        ret = savitzky_golay(&ret, sgwindow, p.sgorder)?;
     }
 
     let xshift: Vec<f64> = x.iter().map(|&v| v + eshift).collect();
