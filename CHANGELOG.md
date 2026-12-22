@@ -249,6 +249,8 @@ versioned independently.
   the thousands, or not a number.
 - A fit of χ(k) data that are 0 through the k range says so instead of
   blaming the model's parameters.
+- A fit names the path whose fixed e0, ΔR, σ² or cumulant leaves no
+  χ(k); it blamed the variables.
 
 ## [0.4.1] - 2026-12-17
 

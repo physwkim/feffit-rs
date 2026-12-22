@@ -43,7 +43,7 @@ impl PathParams {
         }
     }
 
-    fn check(&self) -> Result<(), BadNumber> {
+    pub(crate) fn check(&self) -> Result<(), BadNumber> {
         for (name, v) in [
             ("degen", self.degen),
             ("s02", self.s02),

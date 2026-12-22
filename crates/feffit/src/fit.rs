@@ -16,7 +16,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::feffdat::{FeffDatFile, PathParams, gnxas, sigma2_debye, sigma2_eins};
+use crate::feffdat::{FeffDatFile, KGrid, PathParams, gnxas, sigma2_debye, sigma2_eins};
 use crate::lm::{LmfitConfig, lmfit_leastsq};
 use crate::params::{Expr, ExprError, FuncCtx, ParamError, Parameters, parse};
 
@@ -637,6 +637,16 @@ fn fit_with(
     // unconstrained least-squares (matching lmfit/larch with bounds).
     let x0 = params.internal_x0();
     apply_params(params, datasets, &compiled, defs, &bkg_names)?;
+    for (di, fds) in datasets.iter_mut().enumerate() {
+        let data = &mut fds.dataset;
+        let grid = KGrid::Explicit(data.model_k().to_vec());
+        for (pi, path) in data.paths.iter_mut().enumerate() {
+            if path.params.check().is_ok() {
+                path.calc_chi(&grid, data.interp)
+                    .map_err(|e| FitError::Shape(format!("dataset {di}, path {pi}: {e}")))?;
+            }
+        }
+    }
 
     let cfg = LmfitConfig {
         ftol: 1.0e-6,

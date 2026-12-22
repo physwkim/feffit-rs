@@ -89,6 +89,9 @@ impl Value {
                 1e-300,
                 1e300,
                 -1e300,
+                1e-12,
+                1e12,
+                -1e12,
             ]
             .map(Value::Num)
             .to_vec(),
