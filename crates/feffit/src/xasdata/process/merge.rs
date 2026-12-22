@@ -107,9 +107,9 @@ pub fn merge_groups(
         })
         .collect::<Result<Vec<f64>, _>>()?;
     let total: f64 = weights.iter().sum();
-    if total.is_nan() || total <= 0.0 {
+    if !total.is_finite() || total <= 0.0 {
         return Err(ProcessError::Invalid(format!(
-            "the scans' weights sum to {total}; a merge needs more than 0"
+            "the scans' weights sum to {total}; a merge needs a finite sum above 0"
         )));
     }
 

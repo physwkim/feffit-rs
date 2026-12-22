@@ -2,6 +2,7 @@
 //! are refused with a `ReduceError` where larch raises, never panicking.
 
 use feffit::xafsft::{Window, ftwindow};
+use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
 use feffit::xasdata::{
     FtParams, SmoothForm, XasGroup, XftrParams, reduce_group, smooth_mu, xftf_group, xftr_group,
 };
@@ -454,6 +455,28 @@ fn smoothing_takes_the_widths_larch_does_and_refuses_no_width() {
             );
         }
     }
+}
+
+/// Weights whose sum is not a finite number above 0 average nothing.
+#[test]
+fn a_merge_refuses_weights_with_no_finite_sum() {
+    let (e, mu) = edge(60, 0.5);
+    let merged = |importance: f64| {
+        let mut g = XasGroup::from_mu("scan", e.clone(), mu.clone());
+        g.importance = Some(importance);
+        merge_groups(&[&g, &g], MergeSpace::Mu, MergeWeight::Importance)
+            .map(|m| m.group.mu)
+            .map_err(|e| e.to_string())
+    };
+    for (importance, sum) in [(f64::INFINITY, "inf"), (f64::MAX, "inf"), (0.0, "0")] {
+        assert_eq!(
+            merged(importance),
+            Err(format!(
+                "the scans' weights sum to {sum}; a merge needs a finite sum above 0"
+            ))
+        );
+    }
+    assert!(merged(1e300).is_ok_and(|m| m.iter().zip(&mu).all(|(a, b)| (a - b).abs() < 1e-12)));
 }
 
 #[test]
