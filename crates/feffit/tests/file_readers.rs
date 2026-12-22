@@ -474,6 +474,10 @@ fn a_row_of_a_feff_inp_that_feff_cannot_read_is_named_by_its_line() {
         "1.8,,0,1,Cu",
         "! 1.8 1.8 0 1",
         "(1.8 1.8 0 1",
+        "Cu 1.8 1.8 0 1",
+        "1.8 1.8d 0 1",
+        "RPTH 7.0",
+        "SCFX 4",
     ];
     for atom in short.into_iter().chain(unread) {
         match FeffInp::parse(&inp("1 29 Cu", atom)) {
@@ -481,7 +485,7 @@ fn a_row_of_a_feff_inp_that_feff_cannot_read_is_named_by_its_line() {
             other => wrongs.push(format!("ATOMS, {atom}: {other:?}")),
         }
     }
-    for potential in ["1", "1 Cu", "1.0 29 Cu", "-1 29"] {
+    for potential in ["1", "1 Cu", "1.0 29 Cu", "-1 29", "Cu", "Cu 1 29"] {
         match FeffInp::parse(&inp(potential, "1.8 1.8 0 1")) {
             Err(e) if e.to_string().contains("line 3:") => {}
             other => wrongs.push(format!("POTENTIALS, {potential}: {other:?}")),
@@ -505,8 +509,33 @@ fn a_feff_inp_is_read_where_feff_reads_it() {
         "1.8,-1.8,0,1,O",
         "1.8 , -1.8, 0 1\tO",
         "1.8 -1.8 0 1 O\nEND\nATOMS\n2 0",
+        "1.8D+00 -0.18d1 0.d0 1 O",
+        "1.8 -1.8 0 1 O\nRPATH 7.0\n2 0 0 1 O",
+        "SCF 4\natom\n1.8 -1.8 0 1 O",
     ] {
         assert_eq!(read(rows), want, "{rows}");
+    }
+}
+
+/// FEFF knows a card by its first four letters.
+#[test]
+fn the_cards_of_a_feff_inp_are_read_by_the_letters_feff_matches() {
+    let read = |[title, hole, potentials, atoms]: [&str; 4]| {
+        FeffInp::parse(&format!(
+            "{title} copper\n{hole} 4\n{potentials}\n0 29 Cu\n{atoms}\n0 0 0 0 Cu 0.d0\nEND\n"
+        ))
+        .unwrap()
+    };
+    let want = read(["TITLE", "HOLE", "POTENTIALS", "ATOMS"]);
+    assert_eq!(want.title, ["copper"]);
+    assert_eq!(want.edge, Some(feffit::feffinp::Edge::L3));
+    assert_eq!((want.potentials.len(), want.atoms.len()), (1, 1));
+    assert_eq!(want.atoms[0].distance, Some(0.0));
+    for cards in [
+        ["TITL", "HOLES", "POTENTIAL", "ATOM"],
+        ["Titles", "hole", "pote", "Atomic"],
+    ] {
+        assert_eq!(read(cards), want, "{cards:?}");
     }
 }
 

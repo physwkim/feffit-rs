@@ -377,15 +377,17 @@ impl Backend {
 /// every lower ff2chi field, or prepend the card when absent.
 #[cfg(feature = "feff10")]
 fn ensure_path_output(inp: &str) -> String {
+    use crate::feffinp::{card, words};
+
     let mut saw_print = false;
     let mut changed = false;
+    let mut ended = false;
     let mut out = String::with_capacity(inp.len() + 24);
     for line in inp.lines() {
-        let toks: Vec<&str> = line.split_whitespace().collect();
-        if toks
-            .first()
-            .is_some_and(|t| t.eq_ignore_ascii_case("PRINT"))
-        {
+        let toks = words(line);
+        let card = toks.first().and_then(|t| card(t));
+        ended |= card == Some("END");
+        if card == Some("PRIN") && !ended {
             saw_print = true;
             let ff2chi = toks.get(6).and_then(|t| t.parse::<i64>().ok());
             if ff2chi.is_some_and(|v| v >= 3) {
@@ -469,6 +471,18 @@ mod tests {
         // Already requesting path files: untouched.
         let ok = "TITLE t\nPRINT 1 0 0 0 0 3\nATOMS\n";
         assert_eq!(ensure_path_output(ok), ok);
+        // The card as FEFF10 matches it: four letters, up to END.
+        for print in ["PRIN 1 0 0 0 0 0", "PRINTS,1,0", "PRINT 1 0 * no paths"] {
+            assert_eq!(
+                ensure_path_output(&format!("{print}\nATOMS\n")),
+                "PRINT 1 0 0 0 0 3\nATOMS\n",
+                "{print}"
+            );
+        }
+        assert_eq!(
+            ensure_path_output("ATOMS\nEND\nPRINT 1 0 0 0 0 3\n"),
+            "PRINT 1 0 0 0 0 3\nATOMS\nEND\nPRINT 1 0 0 0 0 3\n"
+        );
     }
 
     #[test]

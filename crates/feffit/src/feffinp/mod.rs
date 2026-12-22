@@ -41,6 +41,8 @@ pub use crystal::{Cluster, ClusterAtom, Crystal, Potential, Site};
 pub use element::{symbol_to_z, z_to_symbol};
 pub use lattice::Lattice;
 pub use parse::{FeffAtom, FeffInp};
+#[cfg(feature = "feff10")]
+pub(crate) use parse::{card, words};
 #[cfg(feature = "spacegroup")]
 pub use spacegroup::expand_sites;
 

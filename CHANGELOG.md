@@ -308,6 +308,11 @@ versioned independently.
 - A path expression that uses `vmu`, `vfermi`, `vint`, `rs_int` or
   `gam_ch` is refused by name when the feff file gives no number for it;
   it was taken as 0.
+- A feff.inp is read by the cards FEFF10 knows, by their first four
+  letters: a row of ATOMS or POTENTIALS that starts with a letter, or a
+  mistyped card there, is refused by its line number instead of ending
+  the list, and numbers such as -1.7d0 are read. A FEFF10 run also
+  writes its paths when the file abbreviates PRINT.
 
 ## [0.4.1] - 2026-12-17
 
