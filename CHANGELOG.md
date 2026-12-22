@@ -286,6 +286,8 @@ versioned independently.
 - An end of the PCA window's E range that was typed, or set over MCP,
   stays when the training set changes; the range went back to that of
   the first training spectrum.
+- A FEFF path with a half length below 0.05 Å is refused; the χ(k) it
+  gave was not its own.
 
 ## [0.4.1] - 2026-12-17
 

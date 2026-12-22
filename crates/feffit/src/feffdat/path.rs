@@ -157,16 +157,13 @@ impl FeffPath {
     }
 
     /// Compute chi(k), writing `self.k`, `self.chi`, `self.chi_imag`, or
-    /// leaving them as they are when the parameters give no finite chi(k).
+    /// leaving them as they are when the parameters give no finite chi(k) or
+    /// the path is shorter than 0.05 Å, where larch prints a line instead.
     /// Mirrors `_calc_chi` exactly (the EXAFS equation).
     pub fn calc_chi(&mut self, grid: &KGrid, interp: Interp) -> Result<(), BadNumber> {
         let fdat = &self.feffdat;
         self.params.check()?;
         let k = grid.points(fdat.k_max())?;
-        if fdat.reff < 0.05 {
-            // larch prints and returns without writing chi
-            return Ok(());
-        }
         let n = k.len();
 
         if !self.use_path {
@@ -177,6 +174,7 @@ impl FeffPath {
         }
 
         let reff = fdat.reff;
+        require(reff >= 0.05, "reff", "0.05 Å or more")?;
         let p = self.params;
 
         // e0-shifted energy, with the |e0|~=0 guard.

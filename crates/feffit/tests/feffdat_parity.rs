@@ -228,6 +228,24 @@ fn ff2chi_sum_linear() {
     assert!(diff < 1e-9, "ff2chi sum diff {diff:.3e} exceeds 1e-9");
 }
 
+/// A path too short to compute says so, alone and in a sum, and one switched
+/// off adds nothing whatever its length.
+#[test]
+fn a_path_too_short_to_compute_is_refused() {
+    let mut short = FeffDatFile::from_path(data_dir().join("feff0001.dat")).unwrap();
+    short.reff = 0.01;
+    let mut path = FeffPath::new(short).unwrap();
+    let grid = KGrid::default_step();
+    let refused = path.calc_chi(&grid, Interp::Cubic).unwrap_err();
+    assert_eq!(refused.to_string(), "reff must be 0.05 Å or more");
+    ff2chi(std::slice::from_mut(&mut path), &grid, Interp::Cubic).unwrap_err();
+
+    path.use_path = false;
+    path.calc_chi(&grid, Interp::Cubic).unwrap();
+    assert_eq!(path.chi, vec![0.0; path.k.len()]);
+    assert!(!path.k.is_empty());
+}
+
 fn check_cubic_against_ref(dat: &str, ref_name: &str, tol: f64) {
     let r = load_ref(ref_name);
     let ref_cubic = r
