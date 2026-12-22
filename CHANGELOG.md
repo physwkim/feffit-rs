@@ -196,6 +196,8 @@ versioned independently.
 - The MCP replies of a Feffit batch and of AUTOBK name each group whose
   result was dropped, and the log names those of a Feffit batch.
 - The wavelet map is cleared once its group is changed or removed.
+- The MCP tools `set_params` and `edit_mu` refuse a value outside its
+  field's range.
 
 ## [0.4.1] - 2026-12-17
 

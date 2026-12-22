@@ -18,6 +18,8 @@ use feffit::{
 };
 use rsplot::widget::form;
 
+use crate::calc_ui::check_change;
+
 /// What the FEFFIT controls need the app to do this frame.
 pub enum FeffitAction {
     /// Open a file dialog and add the chosen Feff path file(s).
@@ -103,12 +105,15 @@ const LOC_SIG: usize = 1;
 const LOC_THIRD: usize = 2;
 const LOC_FOURTH: usize = 3;
 
-/// The ranges of the FT-window fields, which a band drag on the graph is held
-/// to as well.
+/// The ranges of the Transform fields, which an MCP call is held to as well;
+/// those of the k- and R-window also bound a band drag on the graph.
 const KMIN_RANGE: std::ops::RangeInclusive<f64> = 0.0..=8.0;
 const KMAX_RANGE: std::ops::RangeInclusive<f64> = 6.0..=20.0;
 const RMIN_RANGE: std::ops::RangeInclusive<f64> = 0.0..=4.0;
 const RMAX_RANGE: std::ops::RangeInclusive<f64> = 1.0..=8.0;
+const DK_RANGE: std::ops::RangeInclusive<f64> = 0.0..=4.0;
+const DR_RANGE: std::ops::RangeInclusive<f64> = 0.0..=2.0;
+const KWEIGHT_RANGE: std::ops::RangeInclusive<i32> = 0..=4;
 
 /// One per-path fit parameter: a refined (`Vary` = "guess") or held
 /// (`Fixed` = "set") value, an `Expr` override (an expression over other
@@ -1171,6 +1176,23 @@ impl FeffitUi {
         }
     }
 
+    /// The transform values an MCP `set_params` call gives, held to their
+    /// fields' ranges; the fields stay as they are.
+    pub fn check_mcp(&self, f: &crate::mcp::FeffitPatch) -> Result<(), String> {
+        let ft = &self.ft;
+        for (name, v, now, range) in [
+            ("fit kmin", f.kmin, ft.kmin, KMIN_RANGE),
+            ("fit kmax", f.kmax, ft.kmax, KMAX_RANGE),
+            ("fit dk", f.dk, ft.dk, DK_RANGE),
+            ("fit rmin", f.rmin, ft.rmin, RMIN_RANGE),
+            ("fit rmax", f.rmax, ft.rmax, RMAX_RANGE),
+            ("fit dr", f.dr, ft.dr, DR_RANGE),
+        ] {
+            check_change(v, now, range, name)?;
+        }
+        check_change(f.kweight, ft.kweight, KWEIGHT_RANGE, "fit kweight")
+    }
+
     /// MCP `set_params`: the fit-transform settings, mutable — the Transform
     /// box edits the same struct field by field.
     pub fn ft_mut(&mut self) -> &mut FtSettings {
@@ -1957,14 +1979,14 @@ impl FeffitUi {
                         .labelled_by(name.id);
                     ui.end_row();
                     let name = ui.label("dk");
-                    ui.add(crate::widgets::bounded(&mut self.ft.dk, 0.0..=4.0).speed(0.1))
+                    ui.add(crate::widgets::bounded(&mut self.ft.dk, DK_RANGE).speed(0.1))
                         .labelled_by(name.id);
                     let name = ui.label("dr");
-                    ui.add(crate::widgets::bounded(&mut self.ft.dr, 0.0..=2.0).speed(0.05))
+                    ui.add(crate::widgets::bounded(&mut self.ft.dr, DR_RANGE).speed(0.05))
                         .labelled_by(name.id);
                     ui.end_row();
                     let name = ui.label("kweight");
-                    ui.add(crate::widgets::bounded(&mut self.ft.kweight, 0..=4))
+                    ui.add(crate::widgets::bounded(&mut self.ft.kweight, KWEIGHT_RANGE))
                         .labelled_by(name.id);
                     ui.label("fit space");
                     ui.horizontal(|ui| {

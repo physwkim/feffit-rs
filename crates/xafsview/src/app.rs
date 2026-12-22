@@ -9,8 +9,8 @@ use rsplot::widget::form;
 use crate::align_ui::AlignWindow;
 use crate::analysis_ui::{LcfWindow, PcaWindow};
 use crate::atoms_ui::{AtomsAction, AtomsTab, FeffAction, FeffTab, PlotSitesWindow};
-use crate::calc_ui::{IonChamberWindow, KeConvertWindow, PeriodicTableWindow, PowderWindow};
-use crate::clean_ui::{CleanAction, CleanUndo, EditXmuState};
+use crate::calc_ui::{IonChamberWindow, KeConvertWindow, PeriodicTableWindow, PowderWindow, check};
+use crate::clean_ui::{CleanAction, CleanUndo, EditXmuState, NSIG_RANGE, SIGMA_RANGE};
 use crate::data_type_ui::DataTypeWindow;
 use crate::difference_ui::DifferenceWindow;
 use crate::e0_ui::SetE0Window;
@@ -435,15 +435,6 @@ type FeffitJobFit = (usize, String, Result<(String, FeffitUi), String>);
 /// One AUTOBK-job target's outcome: the group's index when the job started,
 /// the group as the reduction left it, and the reduction's result.
 type Reduced = (usize, XasGroup, Result<(), ReduceError>);
-
-/// `value`, the one a call or its window gives for `name`, or its refusal.
-fn positive(name: &str, value: f64) -> Result<f64, String> {
-    if value.is_finite() && value > 0.0 {
-        Ok(value)
-    } else {
-        Err(format!("{name} must be a positive number, got {value}"))
-    }
-}
 
 /// The setup a batch built with `import` reads its files with, or why it
 /// cannot start.
@@ -1815,7 +1806,8 @@ impl XafsViewApp {
 
     /// The glitch threshold an MCP call gives, else the Edit μ(E) window's.
     fn nsig(&self, given: Option<f64>) -> Result<f64, String> {
-        positive("nsig", given.unwrap_or(self.edit_xmu.auto_nsig))
+        let nsig = check(given, NSIG_RANGE, "nsig")?;
+        Ok(nsig.unwrap_or(self.edit_xmu.auto_nsig))
     }
 
     /// MCP `edit_mu`: the named Edit μ(E) button as its [`CleanAction`], through
@@ -1865,8 +1857,8 @@ impl XafsViewApp {
                         return Err(format!("unknown form {other:?}; lorentzian or gaussian"));
                     }
                 };
-                let sigma = a.sigma.unwrap_or(self.edit_xmu.smooth_sigma);
-                CleanAction::Smooth(positive("sigma", sigma)?, form)
+                let sigma = check(a.sigma, SIGMA_RANGE, "sigma")?;
+                CleanAction::Smooth(sigma.unwrap_or(self.edit_xmu.smooth_sigma), form)
             }
             "undo" => CleanAction::Undo,
             other => {
@@ -2030,17 +2022,13 @@ impl XafsViewApp {
     /// it, and nothing is set.
     fn apply_mcp_params(&mut self, args: mcp::SetParamsArgs) -> Result<String, String> {
         if let Some(a) = &args.autobk {
-            if let Some(v) = a.edge_step.filter(|v| !v.is_finite() || *v <= 0.0) {
-                return Err(format!("edge_step={v} must be positive"));
-            }
-            if let Some(v) = a.nnorm.filter(|&v| v > 3) {
-                return Err(format!("nnorm={v} out of range (0–3)"));
-            }
+            self.reduction.check_mcp(a)?;
         }
         let mut params = Vec::new();
         let mut fitspace = None;
         let mut fit_mode = None;
         if let Some(f) = &args.feffit {
+            self.feffit.check_mcp(f)?;
             for p in f.params.iter().flatten() {
                 params.push(FeffitUi::global_param(
                     &p.name,

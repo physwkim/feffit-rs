@@ -1944,15 +1944,15 @@ fn a_formula_stays_for_a_group_whose_absorber_it_holds() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// Every call that takes a glitch threshold refuses one that is not positive.
+/// Every call that takes a glitch threshold refuses one its field does not take.
 #[test]
-fn a_glitch_threshold_must_be_positive() {
+fn a_glitch_threshold_is_held_to_its_fields_range() {
     let dir = folder("nsig", &[("cu.dat", CU_XMU)]);
     let mut h = harness();
     load(&mut h, &[dir.join("cu.dat")]);
     let app = h.state_mut();
     let mu = app.session.groups[0].mu.clone();
-    for nsig in [0.0, -3.0] {
+    for nsig in [0.0, -3.0, 1.9, 100.1] {
         let e = app.apply_mcp_deglitch(Some(nsig), true).unwrap_err();
         for action in ["find", "remove_auto"] {
             let v = serde_json::json!({"action": action, "nsig": nsig});
@@ -2036,28 +2036,6 @@ fn the_model_is_evaluated_at_the_groups_own_k() {
     let full = model(FitMode::NoFit, &k, &chi);
     let coarse = model(FitMode::NoFit, &every_other(&k), &every_other(&chi));
     near(&coarse[1..], &every_other(&full)[1..], 1e-10);
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-/// A smoothing width that is not positive is refused, and the spectrum and
-/// its undo history stay as they were.
-#[test]
-fn a_smoothing_width_must_be_positive() {
-    let dir = folder("sigma", &[("cu.dat", CU_XMU)]);
-    let mut h = harness();
-    load(&mut h, &[dir.join("cu.dat")]);
-    let app = h.state_mut();
-    let mu = app.session.groups[0].mu.clone();
-    let mut edit = |v| app.apply_mcp_edit_mu(&serde_json::from_value(v).unwrap());
-    for sigma in [0.0, -1.5] {
-        for form in ["lorentzian", "gaussian"] {
-            let e = edit(serde_json::json!({"action": "smooth", "sigma": sigma, "form": form}))
-                .unwrap_err();
-            assert!(e.contains("sigma must be a positive number"), "{e}");
-        }
-    }
-    edit(serde_json::json!({"action": "undo"})).unwrap_err();
-    assert_eq!(app.session.groups[0].mu, mu);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -3160,6 +3138,225 @@ fn a_wavelet_map_goes_with_its_group() {
     h.state_mut().remove_group(0);
     h.run();
     assert!(h.query_by_label("2D map").is_none(), "low removed");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_smoothing_width_is_held_to_its_fields_range() {
+    let dir = folder("sigmarange", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let app = h.state_mut();
+    let mu = app.session.groups[0].mu.clone();
+    let smooth = |app: &mut XafsViewApp, sigma: f64| {
+        let v = serde_json::json!({"action": "smooth", "sigma": sigma});
+        app.apply_mcp_edit_mu(&serde_json::from_value(v).unwrap())
+    };
+    for sigma in [-1.5, 0.0, 0.05, 20.5] {
+        let e = smooth(app, sigma).unwrap_err();
+        assert_eq!(e, format!("sigma {sigma} outside 0.1..=20"));
+    }
+    assert_eq!(app.session.groups[0].mu, mu);
+    for sigma in [0.1, 20.0] {
+        smooth(app, sigma).unwrap();
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `set_params` refuses a value its field does not take, and sets nothing of
+/// the call; the ends of the range are taken.
+#[test]
+fn set_params_holds_a_value_to_its_fields_range() {
+    use serde_json::json;
+    let mut h = harness();
+    let app = h.state_mut();
+    let set = |app: &mut XafsViewApp, tab: &str, name: &str, v: &serde_json::Value| {
+        let mut args = json!({"autobk": {"e0": 9000.0}, "feffit": {}});
+        args[tab][name] = v.clone();
+        app.apply_mcp_params(serde_json::from_value(args).unwrap())
+    };
+    let before = app.reduction.reduce_params();
+    let fields = [
+        (
+            "autobk",
+            "edge_step",
+            vec![json!(-1.0), json!(0.0)],
+            vec![json!(1e-6)],
+        ),
+        (
+            "autobk",
+            "rbkg",
+            vec![json!(0.1), json!(2.6)],
+            vec![json!(0.2), json!(2.5)],
+        ),
+        (
+            "autobk",
+            "kweight",
+            vec![json!(-1), json!(4)],
+            vec![json!(0), json!(3)],
+        ),
+        (
+            "autobk",
+            "kmin",
+            vec![json!(-0.1), json!(6.1)],
+            vec![json!(0.0), json!(6.0)],
+        ),
+        (
+            "autobk",
+            "kmax",
+            vec![json!(4.9), json!(20.1)],
+            vec![json!(5.0), json!(20.0)],
+        ),
+        (
+            "autobk",
+            "dk",
+            vec![json!(-0.1), json!(3.1)],
+            vec![json!(0.0), json!(3.0)],
+        ),
+        (
+            "autobk",
+            "rmin",
+            vec![json!(-0.1), json!(8.1)],
+            vec![json!(0.0), json!(8.0)],
+        ),
+        (
+            "autobk",
+            "rmax",
+            vec![json!(-0.1), json!(8.1)],
+            vec![json!(0.0), json!(8.0)],
+        ),
+        (
+            "autobk",
+            "dr",
+            vec![json!(-0.1), json!(2.1)],
+            vec![json!(0.0), json!(2.0)],
+        ),
+        (
+            "autobk",
+            "spline_kmin",
+            vec![json!(-0.1), json!(6.1)],
+            vec![json!(0.0), json!(6.0)],
+        ),
+        (
+            "autobk",
+            "spline_kmax",
+            vec![json!(4.9), json!(30.1)],
+            vec![json!(5.0), json!(30.0)],
+        ),
+        (
+            "autobk",
+            "spline_dk",
+            vec![json!(-0.1), json!(3.1)],
+            vec![json!(0.0), json!(3.0)],
+        ),
+        (
+            "autobk",
+            "spline_kweight",
+            vec![json!(-1), json!(4)],
+            vec![json!(0), json!(3)],
+        ),
+        (
+            "autobk",
+            "nclamp",
+            vec![json!(21)],
+            vec![json!(0), json!(20)],
+        ),
+        ("autobk", "nnorm", vec![json!(4)], vec![json!(0), json!(3)]),
+        (
+            "feffit",
+            "kmin",
+            vec![json!(-0.1), json!(8.1)],
+            vec![json!(0.0), json!(8.0)],
+        ),
+        (
+            "feffit",
+            "kmax",
+            vec![json!(5.9), json!(20.1)],
+            vec![json!(6.0), json!(20.0)],
+        ),
+        (
+            "feffit",
+            "kweight",
+            vec![json!(-1), json!(5)],
+            vec![json!(0), json!(4)],
+        ),
+        (
+            "feffit",
+            "dk",
+            vec![json!(-0.1), json!(4.1)],
+            vec![json!(0.0), json!(4.0)],
+        ),
+        (
+            "feffit",
+            "rmin",
+            vec![json!(-0.1), json!(4.1)],
+            vec![json!(0.0), json!(4.0)],
+        ),
+        (
+            "feffit",
+            "rmax",
+            vec![json!(0.9), json!(8.1)],
+            vec![json!(1.0), json!(8.0)],
+        ),
+        (
+            "feffit",
+            "dr",
+            vec![json!(-0.1), json!(2.1)],
+            vec![json!(0.0), json!(2.0)],
+        ),
+    ];
+    for (tab, name, refused, _) in &fields {
+        for v in refused {
+            let e = set(app, tab, name, v).expect_err(name);
+            assert!(e.contains(name), "{tab} {name} {v}: {e}");
+            assert_eq!(app.reduction.reduce_params(), before, "{tab} {name} {v}");
+        }
+    }
+    for (tab, name, _, taken) in &fields {
+        for v in taken {
+            set(app, tab, name, v).unwrap();
+        }
+    }
+}
+
+/// A value outside its field's range that a project or a feffit.inp put there
+/// is no change, so a call that repeats it is taken; another one is not.
+#[test]
+fn set_params_takes_an_out_of_range_value_the_field_holds() {
+    let dir = folder(
+        "repeatparam",
+        &[
+            ("cu.dat", CU_XMU),
+            (
+                "fit.inp",
+                "kmax = 22.0
+set s02 = 0.9
+",
+            ),
+        ],
+    );
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let rec = &mut h.state_mut().session.groups[0].reduced_with;
+    rec.as_mut().unwrap().autobk.kmax = Some(35.0);
+    h.run();
+    let app = h.state_mut();
+    app.load_feffit_inp_from(&dir.join("fit.inp")).unwrap();
+    let mut set = |v: serde_json::Value| app.apply_mcp_params(serde_json::from_value(v).unwrap());
+    let same = serde_json::json!({"autobk": {"spline_kmax": 35.0}, "feffit": {"kmax": 22.0}});
+    assert_eq!(set(same).unwrap(), "set: spline_kmax=35, fit kmax=22");
+    for (v, e) in [
+        (
+            serde_json::json!({"autobk": {"spline_kmax": 34.0}}),
+            "spline_kmax 34 outside 5..=30",
+        ),
+        (
+            serde_json::json!({"feffit": {"kmax": 21.0}}),
+            "fit kmax 21 outside 6..=20",
+        ),
+    ] {
+        assert_eq!(set(v).unwrap_err(), e);
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 

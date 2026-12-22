@@ -558,6 +558,17 @@ pub(crate) fn check<T: PartialOrd + std::fmt::Display + Copy>(
     }
 }
 
+/// [`check`] for a field a file or a project can set outside its range: the
+/// value it holds now is taken, being no change.
+pub(crate) fn check_change<T: PartialOrd + std::fmt::Display + Copy>(
+    v: Option<T>,
+    now: T,
+    range: std::ops::RangeInclusive<T>,
+    name: &str,
+) -> Result<(), String> {
+    check(v.filter(|v| *v != now), range, name).map(drop)
+}
+
 /// Sample powder-weight calculator: grams of a compound to reach a target
 /// absorbance over a given area.
 pub struct PowderWindow {

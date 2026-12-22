@@ -14,6 +14,7 @@ use feffit::xasdata::{
     AutobkParams, FtParams, PreEdgeParams, ReduceParams, Window, XasGroup, XftrParams,
 };
 
+use crate::calc_ui::check_change;
 use crate::group_remap::GroupRemap;
 
 /// Which reduction stage to display on the plot.
@@ -177,8 +178,15 @@ pub struct ReductionUi {
     loaded: ReduceParams,
 }
 
-/// The ranges of the k- and R-window fields, which a band drag on the graph
-/// is held to as well.
+/// The ranges of the fields, which an MCP call is held to as well; those of the
+/// k- and R-window also bound a band drag on the graph.
+const STEP_RANGE: std::ops::RangeInclusive<f64> = 1e-6..=f64::MAX;
+const RBKG_RANGE: std::ops::RangeInclusive<f64> = 0.2..=2.5;
+const NNORM_RANGE: std::ops::RangeInclusive<usize> = 0..=3;
+const NCLAMP_RANGE: std::ops::RangeInclusive<usize> = 0..=20;
+const KWEIGHT_RANGE: std::ops::RangeInclusive<i32> = 0..=3;
+const DK_RANGE: std::ops::RangeInclusive<f64> = 0.0..=3.0;
+const DR_RANGE: std::ops::RangeInclusive<f64> = 0.0..=2.0;
 const KMIN_RANGE: std::ops::RangeInclusive<f64> = 0.0..=6.0;
 const KMAX_RANGE: std::ops::RangeInclusive<f64> = 5.0..=20.0;
 /// The spline runs to the end of the data, which an Athena project often
@@ -241,6 +249,48 @@ impl Default for ReductionUi {
 }
 
 impl ReductionUi {
+    /// The values an MCP `set_params` call gives, held to their fields' ranges;
+    /// the fields stay as they are.
+    pub fn check_mcp(&self, a: &crate::mcp::AutobkPatch) -> Result<(), String> {
+        if let Some(v) = a.edge_step
+            && v != self.step
+            && !STEP_RANGE.contains(&v)
+        {
+            return Err(format!(
+                "edge_step {v} must be at least {}",
+                STEP_RANGE.start()
+            ));
+        }
+        for (name, v, now, range) in [
+            ("rbkg", a.rbkg, self.rbkg, RBKG_RANGE),
+            ("kmin", a.kmin, self.kmin, KMIN_RANGE),
+            ("kmax", a.kmax, self.kmax, KMAX_RANGE),
+            ("dk", a.dk, self.dk, DK_RANGE),
+            ("rmin", a.rmin, self.rmin, R_RANGE),
+            ("rmax", a.rmax, self.rmax, R_RANGE),
+            ("dr", a.dr, self.dr, DR_RANGE),
+            ("spline_kmin", a.spline_kmin, self.spl_kmin, KMIN_RANGE),
+            (
+                "spline_kmax",
+                a.spline_kmax,
+                self.spl_kmax,
+                SPLINE_KMAX_RANGE,
+            ),
+            ("spline_dk", a.spline_dk, self.spl_dk, DK_RANGE),
+        ] {
+            check_change(v, now, range, name)?;
+        }
+        check_change(a.kweight, self.kweight, KWEIGHT_RANGE, "kweight")?;
+        check_change(
+            a.spline_kweight,
+            self.spl_kweight,
+            KWEIGHT_RANGE,
+            "spline_kweight",
+        )?;
+        check_change(a.nclamp, self.nclamp, NCLAMP_RANGE, "nclamp")?;
+        check_change(a.nnorm, self.nnorm, NNORM_RANGE, "nnorm")
+    }
+
     /// Apply a band drag on the k (kmin/kmax) or R (rmin/rmax) graph, held to the
     /// ranges of those fields (see [`crate::plot::dragged_window`]). Returns
     /// whether the window changed.
@@ -612,7 +662,7 @@ impl ReductionUi {
                             } else {
                                 let r = ui
                                     .add(
-                                        crate::widgets::bounded(&mut self.step, 1e-6..=f64::MAX)
+                                        crate::widgets::bounded(&mut self.step, STEP_RANGE)
                                             .speed(0.001),
                                     )
                                     .labelled_by(name.id);
@@ -624,7 +674,7 @@ impl ReductionUi {
                         let name = ui.label("Rbkg");
                         let r = ui
                             .add(
-                                crate::widgets::bounded(&mut self.rbkg, 0.2..=2.5)
+                                crate::widgets::bounded(&mut self.rbkg, RBKG_RANGE)
                                     .speed(0.01)
                                     .suffix(" Å"),
                             )
@@ -675,13 +725,13 @@ impl ReductionUi {
                                      XAFSView uses 2";
                         if manual {
                             let r = ui
-                                .add(crate::widgets::bounded(&mut self.nnorm, 0..=3))
+                                .add(crate::widgets::bounded(&mut self.nnorm, NNORM_RANGE))
                                 .labelled_by(name.id)
                                 .on_hover_text(hover);
                             change.refit |= r.drag_stopped() || r.lost_focus();
                         } else {
                             let mut shown = found.and_then(|g| g.nnorm).unwrap_or(self.nnorm);
-                            ui.add_enabled(false, crate::widgets::bounded(&mut shown, 0..=3))
+                            ui.add_enabled(false, crate::widgets::bounded(&mut shown, NNORM_RANGE))
                                 .labelled_by(name.id)
                                 .on_hover_text(hover);
                         }
@@ -709,7 +759,7 @@ impl ReductionUi {
                         for (label, value, speed, range) in [
                             ("spline kmin", &mut self.spl_kmin, 0.1, KMIN_RANGE),
                             ("spline kmax", &mut self.spl_kmax, 0.1, SPLINE_KMAX_RANGE),
-                            ("spline dk", &mut self.spl_dk, 0.1, 0.0..=3.0),
+                            ("spline dk", &mut self.spl_dk, 0.1, DK_RANGE),
                         ] {
                             let name = ui.label(label);
                             let r = ui
@@ -720,7 +770,10 @@ impl ReductionUi {
                         }
                         let name = ui.label("spline kweight");
                         let r = ui
-                            .add(crate::widgets::bounded(&mut self.spl_kweight, 0..=3))
+                            .add(crate::widgets::bounded(
+                                &mut self.spl_kweight,
+                                KWEIGHT_RANGE,
+                            ))
                             .labelled_by(name.id);
                         change.refit |= r.drag_stopped() || r.lost_focus();
                         ui.end_row();
@@ -741,7 +794,7 @@ impl ReductionUi {
                         }
                         let name = ui.label("nclamp");
                         let r = ui
-                            .add(crate::widgets::bounded(&mut self.nclamp, 0..=20))
+                            .add(crate::widgets::bounded(&mut self.nclamp, NCLAMP_RANGE))
                             .labelled_by(name.id)
                             .on_hover_text("data points each clamp holds; Athena uses 5");
                         change.refit |= r.drag_stopped() || r.lost_focus();
@@ -765,7 +818,7 @@ impl ReductionUi {
                         for (label, value, speed, range) in [
                             ("kmin", &mut self.kmin, 0.1, KMIN_RANGE),
                             ("kmax", &mut self.kmax, 0.1, KMAX_RANGE),
-                            ("dk", &mut self.dk, 0.1, 0.0..=3.0),
+                            ("dk", &mut self.dk, 0.1, DK_RANGE),
                         ] {
                             let name = ui.label(label);
                             let r = ui
@@ -776,7 +829,7 @@ impl ReductionUi {
                         }
                         let name = ui.label("kweight");
                         let r = ui
-                            .add(crate::widgets::bounded(&mut self.kweight, 0..=3))
+                            .add(crate::widgets::bounded(&mut self.kweight, KWEIGHT_RANGE))
                             .labelled_by(name.id);
                         change.refit |= r.drag_stopped() || r.lost_focus();
                         ui.end_row();
@@ -803,7 +856,7 @@ impl ReductionUi {
                         for (label, value, speed, range) in [
                             ("rmin", &mut self.rmin, 0.05, R_RANGE),
                             ("rmax", &mut self.rmax, 0.05, R_RANGE),
-                            ("dr", &mut self.dr, 0.05, 0.0..=2.0),
+                            ("dr", &mut self.dr, 0.05, DR_RANGE),
                         ] {
                             let name = ui.label(label);
                             let r = ui
