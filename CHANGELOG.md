@@ -512,6 +512,9 @@ versioned independently.
 - MBACK / NEXAFS normalization refuses pre-edge and normalization ranges
   that hold fewer points than the values it fits; one of many equal
   answers was given as the edge step.
+- MBACK / NEXAFS normalization gives the same match for a μ(E) in any
+  unit. For raw counts, or a signal of 1e-9, the edge step came out
+  wrong by orders of magnitude.
 
 ## [0.4.1] - 2026-12-17
 

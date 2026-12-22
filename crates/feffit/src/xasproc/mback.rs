@@ -278,8 +278,10 @@ pub fn mback(
         norm2: Some(norm2),
         ..Default::default()
     };
-    stepped(MU, &energy, mu, &edge)?;
-    stepped(F2, &energy, f2, &edge)?;
+    // The fit starts from a scale of 1, so it is given a μ(E) as high as f2.
+    let mu_step = stepped(MU, &energy, mu, &edge)?.edge_step;
+    let unit = stepped(F2, &energy, f2, &edge)?.edge_step / mu_step;
+    let mu_fit: Vec<f64> = mu.iter().map(|m| m * unit).collect();
 
     // eoff = energy - e0, precomputed for the residual and norm_function
     let eoff: Vec<f64> = energy.iter().map(|&e| e - e0).collect();
@@ -295,9 +297,9 @@ pub fn mback(
                     norm += c * pw;
                     pw *= eoff[j];
                 }
-                let mut func = (f2[j] + norm - s * mu[j]) * theta[j] / weight[j];
+                let mut func = (f2[j] + norm - s * mu_fit[j]) * theta[j] / weight[j];
                 if p.leexiang {
-                    func = func / s * mu[j];
+                    func = func / s * mu_fit[j];
                 }
                 func
             })
@@ -312,7 +314,7 @@ pub fn mback(
         &mback_lmcfg(),
         || ReduceError::NonFinite,
     )?;
-    let s = result.x[0];
+    let s = result.x[0] * unit;
     require_scale(s)?;
     let coefs: Vec<f64> = result.x[1..].to_vec();
 
@@ -534,13 +536,15 @@ pub fn mback_norm(
     }
     require_points(&weights, 3)?;
 
-    // fit (offset + slope*E + f2) * scale to mu_pre, weighted
+    // fit (offset + slope*E + f2) * scale to mu_pre, weighted; to one of step 1,
+    // as the start for the scale is of f2's own size
+    let target: Vec<f64> = mu_pre.iter().map(|m| m / step).collect();
     let resid = |v: &[f64]| -> Vec<f64> {
         let (slope, offset, scale) = (v[0], v[1], v[2]);
         (0..n)
             .map(|j| {
                 let model = (offset + slope * energy[j] + f2[j]) * scale;
-                weights[j] * (model - mu_pre[j])
+                weights[j] * (model - target[j])
             })
             .collect()
     };
@@ -551,7 +555,7 @@ pub fn mback_norm(
         &mback_lmcfg(),
         || ReduceError::NonFinite,
     )?;
-    let (slope, offset, scale) = (result.x[0], result.x[1], result.x[2]);
+    let (slope, offset, scale) = (result.x[0], result.x[1], result.x[2] * step);
     require_scale(scale)?;
 
     let model: Vec<f64> = (0..n)
@@ -644,6 +648,34 @@ mod tests {
             }
         }
         assert!(refusals(&energy, &over, &f2)[0].contains("its edge step is -0.99"));
+    }
+
+    /// A raw signal is matched as its rescaled copy is, however large.
+    #[test]
+    fn the_unit_of_mu_does_not_change_the_match() {
+        let (energy, mu, f2) = edge_spectrum();
+        let steps = |k: f64| {
+            let mu: Vec<f64> = mu.iter().map(|m| m * k).collect();
+            let full = |leexiang| {
+                mback(&energy, &mu, &f2, None, &params(leexiang))
+                    .unwrap()
+                    .edge_step
+            };
+            let norm = mback_norm(&energy, &mu, &f2, &norm_params()).unwrap();
+            [full(false) / k, full(true) / k, norm.edge_step / k]
+        };
+        let one = steps(1.0);
+        for k in [1e-9, 1e-7, 1e7, 1e9] {
+            for (name, (got, want)) in ["mback", "leexiang", "mback_norm"]
+                .iter()
+                .zip(steps(k).iter().zip(&one))
+            {
+                assert!(
+                    (got / want - 1.0).abs() < 1e-9,
+                    "{name} at {k:e}: {got} for {want}"
+                );
+            }
+        }
     }
 
     /// The scale and a background of `order` take `order + 2` points, which
