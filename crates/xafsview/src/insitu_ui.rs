@@ -288,8 +288,6 @@ pub fn parse_series_dat(text: &str) -> Result<SeriesMap, String> {
 /// A map made of groups.
 struct FromGroups {
     map: SeriesMap,
-    /// The place of each row's group.
-    places: Vec<usize>,
     skipped: Skipped,
 }
 
@@ -312,9 +310,21 @@ impl std::fmt::Display for Skipped {
     }
 }
 
-/// Build the XANES map from the loaded groups: each group's normalized μ(E)
-/// (with `use_flat`, the flattened spectrum when available, else normalized;
-/// without it the plain normalized spectrum; raw μ when neither exists)
+/// The spectrum `g` has in a XANES map: the normalized one, or with `use_flat`
+/// the flattened one where there is one; else why it has none.
+fn xanes_spectrum(g: &XasGroup, use_flat: bool) -> Result<&[f64], &'static str> {
+    if g.energy.len() < 2 {
+        return Err("no data");
+    }
+    let flat = g.flat.as_ref().filter(|_| use_flat);
+    match flat.or(g.norm.as_ref()) {
+        Some(y) if y.len() == g.energy.len() => Ok(y),
+        Some(_) => Err("no data"),
+        None => Err("not normalized"),
+    }
+}
+
+/// Build the XANES map from the loaded groups: the [`xanes_spectrum`] of each
 /// interpolated onto `steps` points over `[start, stop]` eV.
 fn map_from_groups_xanes(
     groups: &[XasGroup],
@@ -323,25 +333,24 @@ fn map_from_groups_xanes(
     steps: usize,
     use_flat: bool,
 ) -> Result<FromGroups, String> {
+    let mut skipped = Skipped::default();
+    let mut spectra = Vec::new();
+    for g in groups {
+        match xanes_spectrum(g, use_flat) {
+            Ok(y) => spectra.push((g, y)),
+            Err(why) => skipped.add(why, g.label.clone()),
+        }
+    }
+    if spectra.is_empty() {
+        return Err(format!("no loaded group has a normalized μ(E).{skipped}"));
+    }
     if stop <= start || steps < 2 {
         return Err("energy grid needs stop > start and at least 2 steps".into());
     }
     let x = linspace(start, stop, steps);
     let mut labels = Vec::new();
     let mut rows = Vec::new();
-    let mut places = Vec::new();
-    let mut skipped = Skipped::default();
-    for (i, g) in groups.iter().enumerate() {
-        let normed = if use_flat {
-            g.flat.as_ref().or(g.norm.as_ref())
-        } else {
-            g.norm.as_ref()
-        };
-        let y = normed.unwrap_or(&g.mu);
-        if g.energy.len() < 2 || y.len() != g.energy.len() {
-            skipped.add("no data", g.label.clone());
-            continue;
-        }
+    for (g, y) in spectra {
         let row = on_grid(&x, &g.energy, y);
         if row.iter().all(|v| v.is_nan()) {
             let (first, last) = (g.energy[0], g.energy[g.energy.len() - 1]);
@@ -351,16 +360,11 @@ fn map_from_groups_xanes(
             );
             continue;
         }
-        places.push(i);
         labels.push(g.label.clone());
         rows.push(row);
     }
     if rows.is_empty() {
-        return Err(if skipped.0.is_empty() {
-            "no loaded group has a μ(E) spectrum".to_owned()
-        } else {
-            format!("no map from {start} to {stop} eV.{skipped}")
-        });
+        return Err(format!("no map from {start} to {stop} eV.{skipped}"));
     }
     Ok(FromGroups {
         map: SeriesMap {
@@ -369,7 +373,6 @@ fn map_from_groups_xanes(
             labels,
             rows,
         },
-        places,
         skipped,
     })
 }
@@ -380,9 +383,8 @@ fn map_from_groups_rdf(groups: &[XasGroup]) -> Result<FromGroups, String> {
     let mut x: Option<Vec<f64>> = None;
     let mut labels = Vec::new();
     let mut rows = Vec::new();
-    let mut places = Vec::new();
     let mut skipped = Skipped::default();
-    for (i, g) in groups.iter().enumerate() {
+    for g in groups {
         let (r, mag) = match (g.r.as_ref(), g.chir_mag.as_ref()) {
             (Some(r), Some(mag)) if r.len() >= 2 && mag.len() == r.len() => (r, mag),
             _ => {
@@ -391,7 +393,6 @@ fn map_from_groups_rdf(groups: &[XasGroup]) -> Result<FromGroups, String> {
             }
         };
         let grid = x.get_or_insert_with(|| r.clone());
-        places.push(i);
         labels.push(g.label.clone());
         if grid == r {
             rows.push(mag.clone());
@@ -409,7 +410,6 @@ fn map_from_groups_rdf(groups: &[XasGroup]) -> Result<FromGroups, String> {
             labels,
             rows,
         },
-        places,
         skipped,
     })
 }
@@ -619,8 +619,8 @@ struct Grid {
 
 impl Grid {
     /// `(start, stop, steps)` for a map of `groups`.
-    fn of(&self, groups: &[XasGroup]) -> (f64, f64, usize) {
-        let (start, stop, steps) = seeded_grid(groups).unwrap_or_default();
+    fn of(&self, groups: &[XasGroup], use_flat: bool) -> (f64, f64, usize) {
+        let (start, stop, steps) = seeded_grid(groups, use_flat).unwrap_or_default();
         (
             self.start.unwrap_or(start),
             self.stop.unwrap_or(stop),
@@ -941,7 +941,7 @@ impl InsituWindow {
                 "norm: edge-step normalized μ(E); flat: the flattened spectrum \
                  (post-edge curvature removed), falling back to norm",
             );
-            let (mut start, mut stop, mut steps) = self.grid.of(groups);
+            let (mut start, mut stop, mut steps) = self.grid.of(groups, self.xanes_flat);
             ui.horizontal(|ui| {
                 let name = ui.label("Start [eV]");
                 let field = ui.add(crate::widgets::number(&mut start).speed(1.0));
@@ -1361,17 +1361,19 @@ fn profile_axis_labels(
     (x, y)
 }
 
-/// The XANES grid seeded from `groups`: the intersection of their energy
-/// ranges, sampled at the largest group's point count; `None` with no group
-/// of two points.
-fn seeded_grid(groups: &[XasGroup]) -> Option<(f64, f64, usize)> {
+/// The XANES grid seeded from those of `groups` with a [`xanes_spectrum`]: the
+/// intersection of their energy ranges, sampled at the largest group's point
+/// count; `None` where there is none.
+fn seeded_grid(groups: &[XasGroup], use_flat: bool) -> Option<(f64, f64, usize)> {
+    let mapped = || {
+        groups
+            .iter()
+            .filter(|g| xanes_spectrum(g, use_flat).is_ok())
+    };
     let mut start = f64::NEG_INFINITY;
     let mut stop = f64::INFINITY;
     let mut steps = 0usize;
-    for g in groups {
-        if g.energy.len() < 2 {
-            continue;
-        }
+    for g in mapped() {
         start = start.max(g.energy[0]);
         stop = stop.min(*g.energy.last().expect("non-empty"));
         steps = steps.max(g.energy.len());
@@ -1383,10 +1385,7 @@ fn seeded_grid(groups: &[XasGroup]) -> Option<(f64, f64, usize)> {
         // Disjoint ranges: fall back to the union so the fields stay usable.
         start = f64::INFINITY;
         stop = f64::NEG_INFINITY;
-        for g in groups {
-            if g.energy.len() < 2 {
-                continue;
-            }
+        for g in mapped() {
             start = start.min(g.energy[0]);
             stop = stop.max(*g.energy.last().expect("non-empty"));
         }
@@ -1394,7 +1393,8 @@ fn seeded_grid(groups: &[XasGroup]) -> Option<(f64, f64, usize)> {
     Some((start, stop, steps.clamp(50, 2000)))
 }
 
-/// Every loaded group, for a line about all of them.
+/// Every loaded group, for what depends on all of them: a map does on those left
+/// out of it too.
 fn all_of(groups: &Groups) -> Vec<Stamp> {
     groups.stamps(0..groups.len())
 }
@@ -1405,21 +1405,17 @@ type Settings = (SeriesKind, bool, Grid);
 
 fn build_map(groups: &Groups, settings: Settings) -> Result<Built, String> {
     let (channel, flat, grid) = settings;
-    let FromGroups {
-        map,
-        places,
-        skipped,
-    } = match channel {
+    let FromGroups { map, skipped } = match channel {
         SeriesKind::Xanes => {
-            let (start, stop, steps) = grid.of(groups);
+            let (start, stop, steps) = grid.of(groups, flat);
             map_from_groups_xanes(groups, start, stop, steps, flat)
         }
         SeriesKind::Rdf => map_from_groups_rdf(groups),
     }?;
     let array = (channel == SeriesKind::Xanes).then_some(if flat { "flat" } else { "norm" });
-    let status = format!("Built from {} group(s).{skipped}", places.len());
+    let status = format!("Built from {} group(s).{skipped}", map.rows.len());
     Ok(Built {
-        view: Held::new(MapView::new(map, array), groups.stamps(places)),
+        view: Held::new(MapView::new(map, array), all_of(groups)),
         status: Held::new(status, all_of(groups)),
         settings: Some(settings),
     })
@@ -1571,15 +1567,14 @@ mod tests {
 
     #[test]
     fn groups_xanes_map_interpolates_onto_the_grid() {
-        let g0 = XasGroup::from_mu("g0", vec![0.0, 1.0, 2.0], vec![0.0, 1.0, 2.0]);
+        let mut g0 = XasGroup::from_mu("g0", vec![0.0, 1.0, 2.0], vec![9.0, 9.0, 9.0]);
+        g0.norm = Some(vec![0.0, 1.0, 2.0]);
         let mut g1 = XasGroup::from_mu("g1", vec![0.0, 2.0], vec![4.0, 0.0]);
         g1.norm = Some(vec![1.0, 3.0]);
         let empty = XasGroup::from_mu("none", vec![], vec![]);
         let built = map_from_groups_xanes(&[g0, g1, empty], 0.0, 2.0, 3, true);
-        let FromGroups { map: m, places, .. } = built.expect("xanes map");
+        let m = built.expect("xanes map").map;
         assert_eq!(m.labels, vec!["g0", "g1"]);
-        assert_eq!(places, vec![0, 1]);
-        // g0 uses μ directly; g1 prefers its normalized spectrum.
         assert_eq!(m.rows[0], vec![0.0, 1.0, 2.0]);
         assert_eq!(m.rows[1], vec![1.0, 2.0, 3.0]);
     }
@@ -1607,9 +1602,8 @@ mod tests {
         g0.chir_mag = Some(vec![0.1, 0.2, 0.3]);
         let raw = XasGroup::from_mu("raw", vec![0.0, 1.0], vec![0.0, 0.0]);
         let built = map_from_groups_rdf(&[raw, g0]);
-        let FromGroups { map: m, places, .. } = built.expect("rdf map");
+        let m = built.expect("rdf map").map;
         assert_eq!(m.labels, vec!["g0"]);
-        assert_eq!(places, vec![1]);
         assert_eq!(m.x, vec![0.0, 0.5, 1.0]);
         assert_eq!(m.rows[0], vec![0.1, 0.2, 0.3]);
     }
@@ -1741,7 +1735,7 @@ mod tests {
             .0
             .apply_mcp(&Groups::default(), &args)
             .unwrap_err();
-        assert_eq!(err, "no loaded group has a μ(E) spectrum");
+        assert_eq!(err, "no loaded group has a normalized μ(E).");
         assert!(!out.exists());
         std::fs::remove_dir_all(dir).unwrap();
     }

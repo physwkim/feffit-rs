@@ -6597,6 +6597,42 @@ fn an_insitu_grid_follows_the_groups_except_where_it_was_typed() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A group without a normalized spectrum has no row in an in-situ map of
+/// normalized ones, nor a say in its grid, and is named.
+#[test]
+fn an_insitu_map_leaves_out_and_names_a_group_that_is_not_normalized() {
+    let flat = "# energy mu\n8900 0.1\n8910 0.1\n8920 0.1\n8930 0.1\n8940 0.1\n";
+    let dir = folder("insituraw", &[("cu.dat", CU_XMU), ("raw.dat", flat)]);
+    let mut h = harness();
+    load(&mut h, &["cu.dat", "raw.dat"].map(|n| dir.join(n)));
+    let build = |h: &mut Harness<'static, XafsViewApp>, array: bool| {
+        let args = serde_json::from_value(json!({"channel": "xanes", "flat": array})).unwrap();
+        let app = h.state_mut();
+        let r = app.insitu.apply_mcp(&app.session.groups, &args);
+        h.run();
+        r
+    };
+    let cu = &h.state().session.groups[0].energy;
+    let x = format!("x {:.4}–{:.4}", cu[0], cu[cu.len() - 1]);
+    for array in [false, true] {
+        let r = build(&mut h, array).unwrap();
+        assert!(r.contains("1 scan(s)") && r.contains(&x), "{r}");
+        assert!(r.contains("Skipped (not normalized): raw."), "{r}");
+        h.get_by_label("Built from 1 group(s). Skipped (not normalized): raw.");
+    }
+    h.state_mut()
+        .session
+        .change(1, |g| g.norm = Some(g.mu.clone()));
+    h.run();
+    h.get_by_label("Build a map from the loaded groups, or open a series .dat file.");
+    h.state_mut().session.change(1, |g| g.norm = None);
+    h.state_mut().remove_group(0);
+    let e = build(&mut h, false).unwrap_err();
+    let why = "no loaded group has a normalized μ(E). Skipped (not normalized): raw.";
+    assert_eq!(e, why);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A scan has no value in an in-situ map at an energy it was not measured at,
 /// and is named; so is one measured nowhere on the grid, which has no row.
 #[test]

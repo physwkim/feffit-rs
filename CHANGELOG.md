@@ -369,6 +369,8 @@ versioned independently.
 - The in-situ XANES map's energy grid follows the loaded groups unless
   typed, and a scan has no value where it was not measured; its end
   value was repeated.
+- In the in-situ XANES map a group that is not normalized is left out
+  and named; its raw μ(E) was drawn as normalized.
 
 ## [0.4.1] - 2026-12-17
 
