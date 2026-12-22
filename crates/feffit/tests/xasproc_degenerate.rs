@@ -2,11 +2,12 @@
 //! are refused with a `ReduceError` where larch raises, never panicking.
 
 use feffit::xafsft::{Window, ftwindow, xftf, xftf_prep};
-use feffit::xasdata::process::e0::{E0Method, set_e0};
+use feffit::xasdata::process::align::{AlignWith, calibrate_group};
+use feffit::xasdata::process::e0::{E0Method, check_e0, set_e0};
 use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
 use feffit::xasdata::{
-    ColumnFile, FtParams, MonitorPolicy, MuSpec, RangeSide, ReduceParams, SmoothForm, XasGroup,
-    XftrParams, auto_deglitch, build_mu, deglitch_point, deglitch_range, find_glitches,
+    ColumnFile, FtParams, MonitorPolicy, MuSpec, RangeSide, ReduceParams, Reference, SmoothForm,
+    XasGroup, XftrParams, auto_deglitch, build_mu, deglitch_point, deglitch_range, find_glitches,
     read_chi_dat, reduce_group, smooth_mu, trim, xftf_group, xftr_group,
 };
 use feffit::xasproc::mathutils::{interp_cubic, interp_linear, polyfit, smooth};
@@ -263,6 +264,55 @@ fn an_e0_set_outside_the_data_is_told() {
         g.clear_derived();
         assert_eq!(g.e0_note(), None, "computed at none");
     }
+}
+
+/// A group is calibrated between energies its spectrum, or the foil it is
+/// calibrated by, can have its E0 at, and is left as it was by any other.
+#[test]
+fn a_calibration_outside_the_data_is_refused() {
+    let (energy, mu) = edge(400, 1.0);
+    let mut foil = mu.clone();
+    foil[..20].fill(f64::NAN);
+    let foiled = |foil: Option<&Vec<f64>>| {
+        let mut g = XasGroup::from_mu("cu", energy.clone(), mu.clone());
+        g.reference = foil.map(|mu| Reference {
+            mu: mu.clone(),
+            e0: None,
+            athena: None,
+        });
+        g
+    };
+    let calibrated = |g: &XasGroup, from: f64, to: f64, with| {
+        let mut g = g.clone();
+        let done = calibrate_group(&mut g, from, to, with, &ReduceParams::default());
+        let foil_e0 = g.reference.as_ref().and_then(|r| r.e0);
+        let e0 = g.e0_or_setting().or(foil_e0);
+        match done {
+            Ok(()) => assert_eq!(e0, Some(to), "{with:?} {from} to {to}"),
+            Err(_) => assert_eq!((g.energy, g.energy_shift, e0), (energy.clone(), 0.0, None)),
+        }
+        done.map_err(|e| e.to_string())
+    };
+    let g = foiled(Some(&foil));
+    let (by_mu, by_foil) = (AlignWith::Mu, AlignWith::Reference);
+    let measured = XasGroup::from_mu("cu", energy.clone(), foil.clone());
+    for (with, spectrum, first) in [(by_mu, &g, 8901.0), (by_foil, &measured, 8921.0)] {
+        for from in [first, 9298.0] {
+            assert_eq!(calibrated(&g, from, from + 1.5, with), Ok(()));
+        }
+        for from in [first - 1.0, 9299.0, 9.0] {
+            let want = check_e0(spectrum, from).unwrap_err().to_string();
+            assert!(want.contains("is outside its energies"), "{want}");
+            assert_eq!(calibrated(&g, from, 9100.0, with), Err(want));
+        }
+        // A shift of 0.0004 eV is held as none.
+        let want = check_e0(spectrum, first - 0.0004).unwrap_err().to_string();
+        assert_eq!(calibrated(&g, first, first - 0.0004, with), Err(want));
+    }
+    assert_eq!(
+        calibrated(&foiled(None), 9100.0, 9101.0, by_foil),
+        Err("'cu' has no reference foil".into())
+    );
 }
 
 /// AUTOBK carries a standard on at its end value, as larch does; the group

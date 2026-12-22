@@ -2991,7 +2991,8 @@ fn every_number_is_computed_with_or_refused_by_name() {
 }
 
 /// What a user calls an array or a number a caller knows by another name.
-const IN_WORDS: [(&str, &str); 7] = [
+const IN_WORDS: [(&str, &str); 8] = [
+    ("e0", "from"),
     ("e0", "tabulated"),
     ("x", "curves"),
     ("y", "curves"),

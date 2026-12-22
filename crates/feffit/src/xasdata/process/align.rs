@@ -9,6 +9,7 @@
 
 use std::ops::Range;
 
+use super::e0::check_e0;
 use super::{ProcessError, change_whole, interp_extrapolated};
 use crate::lm::{LmResult, LmfitConfig, lmfit_leastsq, uncertainty};
 use crate::number;
@@ -426,22 +427,42 @@ pub fn apply_alignment(
 /// `with` names, moves to `to`, which becomes that spectrum's E0, as Athena
 /// sets the E0 of the record it calibrates, its energy shift kept to 0.001
 /// eV. Calibrated on its foil, the group keeps the E0 its settings give. On
-/// failure `group` is left as it was.
+/// failure, as of an energy [outside that spectrum](check_e0), `group` is
+/// left as it was.
 pub fn calibrate_group(
     group: &mut XasGroup,
     from: f64,
     to: f64,
     with: AlignWith,
     fallback: &ReduceParams,
-) -> Result<(), ReduceError> {
+) -> Result<(), ProcessError> {
     number::size("from", from)?;
     number::size("to", to)?;
     let e0 = match with {
         AlignWith::Mu => Some(to),
         AlignWith::Reference => None,
     };
+    let within = |group: &XasGroup, e0| match with {
+        AlignWith::Mu => check_e0(group, e0),
+        AlignWith::Reference => {
+            let mu = with.spectrum(group).ok_or_else(|| ProcessError::Missing {
+                label: group.label.clone(),
+                what: with.what(),
+            })?;
+            let foil = XasGroup::from_mu(&group.label, group.energy.clone(), mu);
+            check_e0(&foil, e0)
+        }
+    };
+    within(group, from)?;
     change_whole(group, |group| {
-        shift_to(group, group.energy_shift + to - from, e0, fallback)?;
+        shift_to(group, group.energy_shift + to - from, e0, fallback).map_err(|error| {
+            ProcessError::Reduce {
+                label: group.label.clone(),
+                error,
+            }
+        })?;
+        // The shift is kept to 0.001 eV, so `to` can miss the data `from` was in.
+        within(group, to)?;
         if let (AlignWith::Reference, Some(foil)) = (with, group.reference.as_mut()) {
             foil.e0 = Some(to);
         }
