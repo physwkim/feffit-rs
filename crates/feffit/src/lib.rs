@@ -39,6 +39,8 @@ pub mod fit;
 pub mod outputs;
 pub mod transform;
 
+mod digits;
+
 // Absorbed sub-crates. These were sibling workspace crates; they now live here
 // as modules so the whole engine ships as a single publishable crate. Their
 // public APIs are unchanged — only the path (`feffit::feffdat::…` instead of

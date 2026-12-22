@@ -15,6 +15,7 @@ use num_complex::Complex64;
 use serde::{Deserialize, Serialize};
 
 use super::ProcessError;
+use crate::digits::{statistic, value_and_error};
 use crate::lm::{LmfitConfig, lmfit_leastsq};
 use crate::number;
 use crate::xasdata::XasGroup;
@@ -413,27 +414,6 @@ pub fn peak_fit(
     })
 }
 
-/// A result to `decimals`, or by its leading digits where those would say 0.
-fn rounded(v: f64, decimals: usize) -> String {
-    let s = format!("{v:.decimals$}");
-    if v != 0.0 && s.trim_matches(['-', '0', '.']).is_empty() {
-        return format!("{v:.2e}");
-    }
-    s
-}
-
-/// A value the fit was given, to `decimals` and to more where it has more.
-/// Past nine there is only the rounding of a sum.
-fn stated(v: f64, decimals: usize) -> String {
-    let mut s = rounded(v, 9);
-    if s.contains('e') {
-        return format!("{v:e}");
-    }
-    let zeros = s.len() - s.trim_end_matches('0').len();
-    s.truncate(s.len() - zeros.min(9 - decimals));
-    s
-}
-
 impl PeakFit {
     /// Athena's report: the statistics, then each lineshape's values and
     /// errors, and a peak's area.
@@ -441,29 +421,34 @@ impl PeakFit {
         let mut s = format!(
             "R-factor = {}\nchi-square = {}\nreduced chi-square = {}\n\
              {} data points, {} varied\n",
-            rounded(self.rfactor, 7),
-            rounded(self.chi_square, 5),
-            rounded(self.chi_reduced, 7),
+            statistic(self.rfactor, 7),
+            statistic(self.chi_square, 5),
+            statistic(self.chi_reduced, 7),
             self.ndata,
             self.nvarys
         );
         for (ls, err) in self.lineshapes.iter().zip(&self.errors) {
             s.push_str(&format!("{} ({})\n ", ls.name, ls.shape.name()));
-            let value = |i: usize| {
-                let write = if ls.fixed[i] { stated } else { rounded };
-                write(ls.values[i], if i == 1 { 2 } else { 3 })
+            let written = |i: usize| {
+                let v = ls.values[i];
+                let decimals = if i == 1 { 2 } else { 3 };
+                match err[i] {
+                    Some(e) => {
+                        let (v, e) = value_and_error(v, e, 3);
+                        (v, format!("({e})"))
+                    }
+                    None if ls.fixed[i] => {
+                        (value_and_error(v, 0.0, decimals).0, "(fixed)".to_owned())
+                    }
+                    None => (statistic(v, decimals), String::new()),
+                }
             };
-            for (i, e) in err.iter().enumerate().take(ls.shape.nparams()) {
-                let name = ls.shape.param_name(i);
-                let e = match e {
-                    Some(e) => format!("({})", rounded(*e, 3)),
-                    None if ls.fixed[i] => "(fixed)".to_owned(),
-                    None => String::new(),
-                };
-                s.push_str(&format!(" {name} = {}{e}", value(i)));
+            for i in 0..ls.shape.nparams() {
+                let (v, e) = written(i);
+                s.push_str(&format!(" {} = {v}{e}", ls.shape.param_name(i)));
             }
             if !ls.shape.is_step() {
-                s.push_str(&format!("\n  area = {}", value(0)));
+                s.push_str(&format!("\n  area = {}", written(0).0));
             }
             s.push('\n');
         }

@@ -998,22 +998,62 @@ fn a_peak_fit_tells_its_fixed_values_whole() {
         ),
         (
             [2.5e-10, 8979.0 + 1.0 / 3.0, 1.0005, 0.0],
-            "height = 2.5e-10(fixed) e0 = 8979.333333333(fixed) sigma = 1.0005(fixed)\n  area = 2.5e-10\n",
+            "height = 2.5e-10(fixed) e0 = 8979.333333(fixed) sigma = 1.0005(fixed)\n  area = 2.5e-10\n",
         ),
     ] {
         let (said, _) = report(values, [true; 4]);
         assert!(said.ends_with(want), "{want}: {said}");
     }
-    let (said, fitted) = report([1e-4, 8979.1234, 2.5, 0.0], [false, true, false, true]);
-    let height = format!("height = {:.2e}(", fitted[0]);
-    let sigma = format!(" e0 = 8979.1234(fixed) sigma = {:.3}(", fitted[2]);
-    let area = format!("area = {:.2e}\n", fitted[0]);
-    for part in [&height, &sigma, &area] {
-        assert!(said.contains(part.as_str()), "{part}: {said}");
-    }
-    for line in said.lines().take(3) {
-        let (name, value) = line.split_once(" = ").unwrap();
-        assert!(value.parse::<f64>().unwrap() > 0.0, "{name}: {said}");
+}
+
+/// A number the fit found shows two digits at least, however small, and the
+/// value it has as far as its error.
+#[test]
+fn a_peak_fit_tells_what_it_found_by_its_digits() {
+    let energy: Vec<f64> = (0..200).map(|i| 8950.0 + 0.5 * f64::from(i)).collect();
+    let bump = |e: f64| (-(e - 8979.3).powi(2) / 8.0).exp() * (1.0 + 0.02 * (7.0 * e).sin());
+    let mut g = XasGroup::from_mu("g", energy.clone(), vec![0.0; energy.len()]);
+    g.e0 = Some(8979.0);
+    for scale in [1.0, 3e-4, 1e-7] {
+        g.flat = Some(energy.iter().map(|&e| scale * bump(e)).collect());
+        let peak = Lineshape {
+            name: "peak".into(),
+            shape: Shape::Gaussian,
+            values: [4.0 * scale, 8979.5, 2.5, 0.0],
+            fixed: [false, false, false, true],
+        };
+        let out = peak_fit(&g, PeakSpace::Flat, -20.0, 20.0, &[peak], true).unwrap();
+        let said = out.report();
+        let tells = |text: &str, v: f64| {
+            let read: f64 = text.parse().unwrap();
+            assert!(
+                v != 0.0 && (read / v - 1.0).abs() < 0.05,
+                "{text}, {v}: {said}"
+            );
+        };
+        let after = |name: &str| {
+            let (_, rest) = said.split_once(&format!("{name} = ")).unwrap();
+            rest.split_whitespace().next().unwrap().to_owned()
+        };
+        for (name, v) in [
+            ("R-factor", out.rfactor),
+            ("\nchi-square", out.chi_square),
+            ("reduced chi-square", out.chi_reduced),
+            ("area", out.lineshapes[0].values[0]),
+        ] {
+            tells(&after(name), v);
+        }
+        for (i, name) in ["height", "e0", "sigma"].into_iter().enumerate() {
+            let (v, err) = (out.lineshapes[0].values[i], out.errors[0][i].unwrap());
+            let text = after(name);
+            let (value, error) = text.trim_end_matches(')').split_once('(').unwrap();
+            tells(value, v);
+            tells(error, err);
+            assert!(
+                (value.parse::<f64>().unwrap() - v).abs() < 0.1 * err,
+                "{name}: {said}"
+            );
+        }
     }
 }
 
