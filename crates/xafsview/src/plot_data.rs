@@ -294,9 +294,17 @@ pub struct PlotDataWindow {
 }
 
 impl PlotDataWindow {
-    /// The window's plot, for gestures made without the pointer (MCP `graph`).
-    pub fn plot_mut(&mut self) -> &mut crate::plot::Plot {
-        &mut self.plot
+    /// The window's 2D graph, for gestures made without the pointer (MCP
+    /// `graph`). A 3D view is drawn in its place, so an error there.
+    pub fn plot_mut(&mut self) -> Result<&mut crate::plot::Plot, String> {
+        match self.view {
+            View::Flat => Ok(&mut self.plot),
+            View::Lines | View::Surface => Err(
+                "plot_data shows its curves in 3D, where `graph` does nothing; \
+                 \"2D\" under Display in the Plot Data window goes back to the graph"
+                    .to_owned(),
+            ),
+        }
     }
 
     /// Build the window state with its own plot (id 7, distinct from the main

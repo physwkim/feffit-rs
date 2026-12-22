@@ -399,9 +399,10 @@ pub struct ScreenshotArgs {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct GraphArgs {
     /// Which window's graph: "main" (default — the shared Autobk / Feffit
-    /// plot), "plot_data", "xanes", "mback", "lcf", "pca", "merge", "align",
-    /// "difference", "self_absorption", "rebin", "peak_fit", "group_values"
-    /// or "insitu_map" (the profile plot under the map).
+    /// plot), "plot_data" (in its 2D view; refused in 3D), "xanes", "mback",
+    /// "lcf", "pca", "merge", "align", "difference", "self_absorption",
+    /// "rebin", "peak_fit", "group_values" or "insitu_map" (the profile plot
+    /// under the map).
     pub window: Option<String>,
     /// The gesture: "view" (report only); "zoom_in" / "zoom_out" (the toolbar
     /// buttons, about the view centre); "zoom_box" (a Zoom-mode drag from

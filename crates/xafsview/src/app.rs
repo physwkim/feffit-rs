@@ -1459,7 +1459,7 @@ impl XafsViewApp {
                 self.redraw_graph();
                 &mut self.plot
             }
-            "plot_data" => self.plot_data.plot_mut(),
+            "plot_data" => self.plot_data.plot_mut()?,
             "xanes" => self.xanes.plot_mut(),
             "mback" => self.mback.plot_mut(),
             "lcf" => self.lcf.plot_mut(),
@@ -1474,7 +1474,7 @@ impl XafsViewApp {
             "insitu_map" => self.insitu.plot_mut(),
             other => {
                 return Err(format!(
-                    "no 1-D graph in window {other:?}; graphs: main, plot_data, xanes, mback, lcf, pca, merge, align, difference, self_absorption, rebin, peak_fit, group_values, insitu_map (wavelet shows an image, plot_sites a 3-D scene; edit_mu, time_resolved and the calculators are forms)"
+                    "no 1-D graph in window {other:?}; graphs: main, plot_data, xanes, mback, lcf, pca, merge, align, difference, self_absorption, rebin, peak_fit, group_values, insitu_map (wavelet shows a map or a 3-D surface, plot_sites a 3-D scene; edit_mu, time_resolved and the calculators are forms)"
                 ));
             }
         })

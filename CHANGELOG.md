@@ -459,6 +459,9 @@ versioned independently.
 - Plot Data draws a sent Feffit fit on a saved `.result` graph whose
   header names the fit's x axis; it was hidden there, the axis taken as
   "x".
+- The MCP tool `graph` refuses Plot Data while it shows a 3D view and
+  names the button back to 2D; it zoomed and reported the hidden 2D
+  graph.
 
 ## [0.4.1] - 2026-12-17
 

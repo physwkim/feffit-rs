@@ -7586,6 +7586,49 @@ fn a_saved_graph_takes_the_fit_of_its_axis() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// `graph` neither moves nor reports a graph a 3D view is drawn in place of. The
+/// profile under the in-situ map is on the screen in both its views.
+#[test]
+fn a_graph_off_the_screen_takes_no_gesture() {
+    let dir = folder(
+        "hiddengraph",
+        &[("a.dat", CU_XMU), ("b.dat", &shifted(-2.0))],
+    );
+    let mut h = harness();
+    load(&mut h, &[dir.join("a.dat"), dir.join("b.dat")]);
+    plot_data(
+        &mut h,
+        json!({"graph_item": "norm", "action": "add_groups"}),
+    );
+    let on = |window: &str, action: &str| json!({"window": window, "action": action, "label": "a"});
+    let before = graph(&mut h, on("plot_data", "view")).unwrap();
+    for view in ["3D lines", "3D surface"] {
+        click(&mut h, view);
+        for action in ["view", "zoom_in", "reset", "legend_click"] {
+            let refused = graph(&mut h, on("plot_data", action)).unwrap_err();
+            assert!(
+                refused.contains("\"2D\" under Display"),
+                "{view}: {refused}"
+            );
+        }
+    }
+    click(&mut h, "2D");
+    assert_eq!(graph(&mut h, on("plot_data", "view")).unwrap(), before);
+
+    h.state_mut().plot_data.open = false;
+    let app = h.state_mut();
+    let args = serde_json::from_value(json!({"channel": "xanes"})).unwrap();
+    app.insitu.apply_mcp(&app.session.groups, &args).unwrap();
+    app.insitu.open = true;
+    h.run();
+    let flat = graph(&mut h, on("insitu_map", "view")).unwrap();
+    click(&mut h, "3D surface");
+    assert_eq!(graph(&mut h, on("insitu_map", "view")).unwrap(), flat);
+    let nearer = graph(&mut h, on("insitu_map", "zoom_in")).unwrap();
+    assert_ne!(nearer, flat);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A fit over MCP names each group it ran on, the checked ones rather than
 /// the current one, and reports those it fitted also when another has no χ(k).
 #[test]
