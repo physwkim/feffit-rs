@@ -39,6 +39,9 @@ pub enum ProcessError {
     TooFewPoints { what: &'static str, need: usize },
     /// The fit met a NaN or infinite value.
     NonFinite,
+    /// The χ(q) of the group labelled `label` is 0 from q `from` to `to`, where
+    /// a log ratio needs its logarithm.
+    NoAmplitude { label: String, from: f64, to: f64 },
     /// A setting is outside what the tool accepts.
     Invalid(String),
     /// A parameter is a number the tool cannot compute with.
@@ -59,6 +62,15 @@ impl fmt::Display for ProcessError {
                 write!(f, "{what} holds fewer than {need} points")
             }
             ProcessError::NonFinite => f.write_str("the fit met a NaN or infinite value"),
+            ProcessError::NoAmplitude { label, from, to } => {
+                write!(f, "the χ(q) of '{label}' is 0 ")?;
+                if from == to {
+                    write!(f, "at q = {from:.3}")?;
+                } else {
+                    write!(f, "from q = {from:.3} to {to:.3}")?;
+                }
+                f.write_str(" Å⁻¹, which has no logarithm; fit a range where it has an amplitude")
+            }
             ProcessError::Invalid(why) => f.write_str(why),
             ProcessError::BadNumber(e) => write!(f, "{e}"),
             ProcessError::Reduce { label, error } => write!(f, "'{label}': {error}"),

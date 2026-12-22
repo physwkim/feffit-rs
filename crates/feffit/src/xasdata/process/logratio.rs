@@ -42,11 +42,23 @@ pub struct ChiQ<'a> {
 
 /// Fit, over `qmin..qmax`, ln(|χ_d|/|χ_s|) = c₀ − 2c₂q² + ⅔c₄q⁴ and
 /// φ_d − φ_s = 2c₁q − ⁴⁄₃c₃q³ + 2π·`twopi`, with `standard` and `data` on the
-/// grid `q`.
+/// grid `q`. A χ(q) of 0 in that range has no logarithm and is refused.
 pub fn log_ratio(
     q: &[f64],
     standard: ChiQ,
     data: ChiQ,
+    qmin: f64,
+    qmax: f64,
+    twopi: i32,
+) -> Result<LogRatio, ProcessError> {
+    labelled(q, ("standard", standard), ("data", data), qmin, qmax, twopi)
+}
+
+/// [`log_ratio`] of two χ(q), each with the name a refusal gives it.
+fn labelled(
+    q: &[f64],
+    (standard_label, standard): (&str, ChiQ),
+    (data_label, data): (&str, ChiQ),
     qmin: f64,
     qmax: f64,
     twopi: i32,
@@ -85,6 +97,16 @@ pub fn log_ratio(
             what: "the range qmin to qmax of χ(q)",
             need: 3,
         });
+    }
+    for (label, m) in [(standard_label, &ms), (data_label, &md)] {
+        if let Some(from) = (i1..i2).find(|&i| m[i] == 0.0) {
+            let end = (from..i2).find(|&i| m[i] != 0.0).unwrap_or(i2);
+            return Err(ProcessError::NoAmplitude {
+                label: label.to_owned(),
+                from: q[from],
+                to: q[end - 1],
+            });
+        }
     }
     let offset = f64::from(twopi) * 2.0 * std::f64::consts::PI;
     let even_at = |p: &[f64], q: f64| p[0] - 2.0 * p[1] * q * q + (2.0 / 3.0) * p[2] * q.powi(4);
@@ -159,10 +181,10 @@ pub fn log_ratio_groups(
     };
     let (q, sre, sim) = transformed(standard)?;
     let (_, dre, dim) = transformed(data)?;
-    log_ratio(
+    labelled(
         &q,
-        ChiQ { re: &sre, im: &sim },
-        ChiQ { re: &dre, im: &dim },
+        (&standard.label, ChiQ { re: &sre, im: &sim }),
+        (&data.label, ChiQ { re: &dre, im: &dim }),
         qmin,
         qmax,
         twopi,

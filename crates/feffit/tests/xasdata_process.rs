@@ -9,14 +9,15 @@ use feffit::xasdata::process::align::{
 };
 use feffit::xasdata::process::difference::{DiffForm, difference, spline_area};
 use feffit::xasdata::process::e0::{E0Method, e0_by};
-use feffit::xasdata::process::logratio::{ChiQ, log_ratio};
+use feffit::xasdata::process::logratio::{ChiQ, log_ratio, log_ratio_groups};
 use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
 use feffit::xasdata::process::peakfit::{Lineshape, PeakFit, PeakSpace, Shape, peak_fit};
 use feffit::xasdata::process::rebin::{RebinGrid, rebin_group};
 use feffit::xasdata::process::selfabs::{Sample, XrayTables, atoms, booth, fluo, troger};
 use feffit::xasdata::process::whiteline::white_line;
 use feffit::xasdata::{
-    AthenaArgs, AthenaProject, PreEdgeParams, ReduceParams, Reference, XasGroup, normalize,
+    AthenaArgs, AthenaProject, FtParams, PreEdgeParams, ReduceParams, Reference, XasGroup,
+    XftrParams, normalize,
 };
 use feffit::xasproc::mathutils::interp_linear;
 use feffit::xasproc::{RebinParams, rebin_xafs};
@@ -743,6 +744,39 @@ fn fits_log_ratio_cumulants_as_athena_does() {
     assert_close("errors", &errors, &r["errors"], 1e-4);
     // The data is the standard damped by Δσ² = 0.003 Å² and scaled by 0.9.
     assert!((lr.cumulants[2] - 0.003).abs() < 2e-4, "{:?}", lr.cumulants);
+}
+
+/// ln 0 is no number to fit: the refusal says whose χ(q) it is and where.
+#[test]
+fn a_log_ratio_of_a_chi_of_0_says_whose_it_is_and_where() {
+    let k: Vec<f64> = (0..401).map(|i| 0.05 * f64::from(i)).collect();
+    let chi: Vec<f64> = k.iter().map(|k| (5.0 * k).sin()).collect();
+    let shell = XasGroup::from_chi("shell", k.clone(), chi);
+    let empty = XasGroup::from_chi("empty", k.clone(), vec![0.0; k.len()]);
+    let (ft, xftr) = (FtParams::default(), XftrParams::default());
+    for (standard, data) in [(&shell, &empty), (&empty, &shell)] {
+        let refused = log_ratio_groups(standard, data, &ft, &xftr, 4.0, 12.0, 0);
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "the χ(q) of 'empty' is 0 from q = 4.000 to 11.950 Å⁻¹, which has no logarithm; \
+             fit a range where it has an amplitude"
+        );
+    }
+
+    let r = reference("ref_logratio.txt");
+    let (mut re, mut im) = (r["dat.chiq_re"].clone(), r["dat.chiq_im"].clone());
+    let at = r["q"].iter().position(|q| *q > 6.0).unwrap();
+    (re[at], im[at]) = (0.0, 0.0);
+    let standard = ChiQ {
+        re: &r["std.chiq_re"],
+        im: &r["std.chiq_im"],
+    };
+    let data = ChiQ { re: &re, im: &im };
+    let fit = |qmin: f64| log_ratio(&r["q"], standard, data, qmin, 12.0, 0);
+    let refused = fit(4.0).unwrap_err().to_string();
+    let named = format!("the χ(q) of 'data' is 0 at q = {:.3} Å⁻¹", r["q"][at]);
+    assert!(refused.starts_with(&named), "{refused}");
+    assert!(fit(7.0).is_ok(), "no such point in the range");
 }
 
 struct Elam(xraydb::XrayDb);
