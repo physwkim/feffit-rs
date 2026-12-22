@@ -704,7 +704,7 @@ impl LcfWindow {
             0 => String::new(),
             k => format!(", {k} group(s) could not be fit"),
         };
-        std::fs::write(path, self.series_text())
+        crate::outputs::write_named(path, &self.series_text())
             .map(|()| format!("Saved {n} fit(s) to {}{failed}", path.display()))
             .map_err(|e| format!("{}: {e}", path.display()))
     }

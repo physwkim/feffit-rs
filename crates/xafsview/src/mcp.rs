@@ -1363,7 +1363,7 @@ impl XafsMcp {
     }
 }
 
-#[tool_router]
+#[tool_router(vis = "pub(crate)")]
 impl XafsMcp {
     #[tool(
         description = "Load XAS data (beamline column files or .xmu): columns are auto-detected, μ(E) is built and each file becomes a group. `path` loads one file (it becomes current); `paths` loads a batch with the first file's column mapping."

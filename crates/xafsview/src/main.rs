@@ -29,6 +29,7 @@ mod mback_ui;
 mod mcp;
 mod merge_ui;
 mod open_data;
+mod outputs;
 mod peak_fit_ui;
 mod peakfit;
 mod plot;

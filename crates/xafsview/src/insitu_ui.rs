@@ -562,7 +562,7 @@ impl InsituWindow {
         }
         let saved = args.save.as_ref().map(|path| {
             let shown = path.display();
-            std::fs::write(path, map.to_dat(self.reference))
+            crate::outputs::write_named(path, &map.to_dat(self.reference))
                 .map(|()| shown.to_string())
                 .map_err(|e| format!("save {shown}: {e}"))
         });
@@ -997,7 +997,7 @@ impl InsituWindow {
             && let Some(map) = &self.map
         {
             let dat = map.to_dat(self.reference);
-            self.status = match std::fs::write(&path, dat) {
+            self.status = match crate::outputs::write_named(&path, &dat) {
                 Ok(()) => format!("Saved {}.", path.display()),
                 Err(e) => format!("save {}: {e}", path.display()),
             };

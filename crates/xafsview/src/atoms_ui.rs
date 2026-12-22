@@ -893,7 +893,7 @@ fn save_feff_inp(text: &str, work_dir: Option<&Path>) {
         dlg = dlg.set_directory(d);
     }
     if let Some(path) = dlg.save_file() {
-        let _ = std::fs::write(path, text);
+        let _ = crate::outputs::write_named(&path, text);
     }
 }
 

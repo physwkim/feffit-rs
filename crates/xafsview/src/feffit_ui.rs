@@ -775,49 +775,31 @@ impl FeffitPlot {
         ((kx, kd, km), (qx, qd, qm))
     }
 
-    /// The `(filename, content)` transforms the original's Plot Data reads,
-    /// named from `stem`. The three k/r/q-space data files
-    /// (`<stem>k.dat`/`r.dat`/`q.dat`) are always produced; the three model
-    /// files (`<stem>k.fit`/`r.fit`/`q.fit`) are added only when a model was
-    /// fit (`has_model`) — "Only FT" has no model, so it persists data alone.
-    /// Single owner of the field→file mapping, shared by the single-fit
-    /// on-disk writer and the batch `(name, content)` builder so both stay
-    /// byte-identical.
-    pub fn output_pairs(&self, stem: &str, header: &str) -> Vec<(String, String)> {
+    /// The transforms the original's Plot Data reads, as
+    /// [`crate::outputs::FEFFIT`] orders them. The three k/r/q-space data files
+    /// are always produced; the three model files only when a model was fit
+    /// (`has_model`) — "Only FT" has no model, so it persists data alone.
+    /// `header` is the shared provenance block (built by the caller from the
+    /// group + FT params), emitted byte-identically into all six files.
+    pub fn output_files(&self, header: &str) -> [Option<String>; 6] {
         use crate::chi_io::{chik_string, complex5_string};
-        let (d, m) = (&self.data, &self.model);
-        // Data transforms always exist after a successful run, so the three
-        // `.dat` files always write. The `.fit` model files are added only
-        // when a model was actually fit — one uniform rule (persist exactly
-        // the transforms that exist), not a write-all-or-nothing gate.
         // R-space files name their axis `r`; q-space files name it `k` (the q
         // transform lives on a k-grid) — matching the reference UWXAFS files.
-        // `header` is the shared provenance block (built by the caller from the
-        // group + FT params), emitted byte-identically into all six files.
-        let [k_dat, r_dat, q_dat, k_fit, r_fit, q_fit] = crate::chi_io::FEFFIT.names(stem);
-        let mut pairs = vec![
-            (k_dat, chik_string(header, &self.data_k, &self.data_chi)),
-            (
-                r_dat,
-                complex5_string(header, "r", &d.r, &d.chir_mag, &d.chir_re, &d.chir_im),
-            ),
-            (
-                q_dat,
-                complex5_string(header, "k", &d.q, &d.chiq_mag, &d.chiq_re, &d.chiq_im),
-            ),
-        ];
-        if self.has_model {
-            pairs.push((k_fit, chik_string(header, &self.data_k, &self.model_chi)));
-            pairs.push((
-                r_fit,
-                complex5_string(header, "r", &m.r, &m.chir_mag, &m.chir_re, &m.chir_im),
-            ));
-            pairs.push((
-                q_fit,
-                complex5_string(header, "k", &m.q, &m.chiq_mag, &m.chiq_re, &m.chiq_im),
-            ));
-        }
-        pairs
+        let files = |chi: &[f64], t: &XafsOutput| {
+            [
+                chik_string(header, &self.data_k, chi),
+                complex5_string(header, "r", &t.r, &t.chir_mag, &t.chir_re, &t.chir_im),
+                complex5_string(header, "k", &t.q, &t.chiq_mag, &t.chiq_re, &t.chiq_im),
+            ]
+            .map(Some)
+        };
+        let [k_dat, r_dat, q_dat] = files(&self.data_chi, &self.data);
+        let [k_fit, r_fit, q_fit] = if self.has_model {
+            files(&self.model_chi, &self.model)
+        } else {
+            [None, None, None]
+        };
+        [k_dat, r_dat, q_dat, k_fit, r_fit, q_fit]
     }
 }
 
@@ -3209,7 +3191,7 @@ mod tests {
     }
 
     #[test]
-    fn output_pairs_writes_data_always_and_fit_only_with_a_model() {
+    fn output_files_always_has_the_data_and_the_fit_only_with_a_model() {
         let (k, chi) = cu_kchi();
 
         // No model ("Only FT"): the three data files write, no .fit.
@@ -3218,16 +3200,10 @@ mod tests {
             ..FeffitUi::default()
         };
         ft.run(&k, &chi).expect("only-FT runs");
-        let names: Vec<String> = ft
-            .plot()
-            .unwrap()
-            .output_pairs("g", "# g\r\n")
-            .into_iter()
-            .map(|(n, _)| n)
-            .collect();
+        let files = ft.plot().unwrap().output_files("# g\r\n");
         assert_eq!(
-            names,
-            ["gk.dat", "gr.dat", "gq.dat"],
+            files.map(|f| f.is_some()),
+            [true, true, true, false, false, false],
             "FT-only persists the three data files only"
         );
 
@@ -3235,16 +3211,9 @@ mod tests {
         let mut fit = feffit_ui_with_paths();
         fit.fit_mode = FitMode::NoFit;
         fit.run(&k, &chi).expect("no-fit eval runs");
-        let names: Vec<String> = fit
-            .plot()
-            .unwrap()
-            .output_pairs("g", "# g\r\n")
-            .into_iter()
-            .map(|(n, _)| n)
-            .collect();
-        assert_eq!(
-            names,
-            ["gk.dat", "gr.dat", "gq.dat", "gk.fit", "gr.fit", "gq.fit"],
+        let files = fit.plot().unwrap().output_files("# g\r\n");
+        assert!(
+            files.iter().all(Option::is_some),
             "a fitted model adds the three .fit files"
         );
     }

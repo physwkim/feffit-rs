@@ -23,7 +23,8 @@ use crate::plot::RED;
 
 /// The eight savable "items" of the original Save-Items dialog, each as
 /// `(display/file name, FeffitResult path-parameter key)`. An empty key marks
-/// the computed `reff + Δr`. Order matches the dialog (그림 1-5-3).
+/// the computed `reff + Δr`. Order matches the dialog (그림 1-5-3) and
+/// [`crate::outputs::SAVE_ITEMS`].
 const SAVE_ITEMS: [(&str, &str); 8] = [
     ("e0", "e0"),
     ("delr", "deltar"),
@@ -89,12 +90,11 @@ pub enum BatchAction {
     /// background-job slot ([`compute_runs`] on a worker, [`FeffitBatch::set_runs`]
     /// on completion).
     RunAll,
-    /// Write these `(filename, content)` pairs (one per selected Save-Items
-    /// item); the app picks the destination folder and reports the outcome.
-    SaveItems(Vec<(String, String)>),
+    /// Write one file per selected Save-Items item
+    /// ([`FeffitBatch::saved_items`]).
+    SaveItems,
     /// Write every fitted group's FEFFIT k/r/q `.dat`/`.fit` transforms
-    /// ([`FeffitBatch::feffit_output_files`]); the app names and writes them
-    /// and reports the outcome.
+    /// ([`FeffitBatch::feffit_output_files`]).
     SaveFeffitOutputs,
 }
 
@@ -294,10 +294,7 @@ impl FeffitBatch {
                     )
                     .clicked()
                 {
-                    let files = self.build_saved_items();
-                    if !files.is_empty() {
-                        bubble = Some(BatchAction::SaveItems(files));
-                    }
+                    bubble = Some(BatchAction::SaveItems);
                 }
             });
 
@@ -343,7 +340,7 @@ impl FeffitBatch {
                 None
             }
             Some(Button::SaveChi) => Some(BatchAction::SaveFeffitOutputs),
-            Some(Button::SaveItems) => Some(BatchAction::SaveItems(self.build_saved_items())),
+            Some(Button::SaveItems) => Some(BatchAction::SaveItems),
         };
         (action, self.state_text(groups, checked))
     }
@@ -400,7 +397,7 @@ impl FeffitBatch {
             }
             Some("save_items") => {
                 // The button's enable gate: an item and a run with a result
-                // (build_saved_items writes a header-only file otherwise).
+                // (saved_items writes a header-only file otherwise).
                 if !items.unwrap_or(self.save_sel).iter().any(|s| *s) {
                     return Err("no save item selected".to_owned());
                 }
@@ -532,27 +529,24 @@ impl FeffitBatch {
         (total, errors, dropped)
     }
 
-    /// Collect the FEFFIT k/r/q `.dat`/`.fit` files for every run that has a
-    /// fit result, as `(filename, content)` pairs under its group's stem in
-    /// `stems`, one per group of the session.
+    /// The FEFFIT k/r/q `.dat`/`.fit` files of every run that has a fit result,
+    /// with the index of the group it was fitted from.
     /// Each file carries the provenance header built from its source group (for
     /// the reduction params + raw source header) and the FT params of its run —
     /// the same header the single-fit writer produces.
     pub(crate) fn feffit_output_files(
         &self,
         groups: &[XasGroup],
-        stems: &[String],
-    ) -> Vec<(String, String)> {
+    ) -> Vec<(usize, [Option<String>; 6])> {
         self.runs
             .iter()
             .filter_map(|run| {
                 let plot = run.ui.plot()?;
-                let (g, stem) = groups.iter().zip(stems).nth(run.group_idx)?;
+                let g = groups.get(run.group_idx)?;
                 let (kmin, kmax, kweight, dk) = plot.header_ft();
                 let header = crate::chi_io::provenance_header(g, kmin, kmax, kweight, dk);
-                Some(plot.output_pairs(stem, &header))
+                Some((run.group_idx, plot.output_files(&header)))
             })
-            .flatten()
             .collect()
     }
 
@@ -560,7 +554,7 @@ impl FeffitBatch {
     /// groups, columns are path indices `from..=to`. Each cell is the item's
     /// value and propagated stderr for that path, or `0` when a group's fit has
     /// no such path (the original's `n = 0` filler).
-    fn build_saved_items(&self) -> Vec<(String, String)> {
+    pub(crate) fn saved_items(&self) -> [Option<String>; 8] {
         let (from, to) = if self.save_from <= self.save_to {
             (self.save_from, self.save_to)
         } else {
@@ -576,11 +570,11 @@ impl FeffitBatch {
             })
             .collect();
 
-        let mut files = Vec::new();
-        for (sel, (name, key)) in self.save_sel.iter().zip(SAVE_ITEMS) {
-            if !*sel {
-                continue;
+        std::array::from_fn(|i| {
+            if !self.save_sel[i] {
+                return None;
             }
+            let (name, key) = SAVE_ITEMS[i];
             let mut s = String::new();
             let _ = writeln!(s, "# Save items — {name}");
             let _ = writeln!(
@@ -609,9 +603,8 @@ impl FeffitBatch {
                 }
                 let _ = writeln!(s);
             }
-            files.push((format!("save_items_{}.txt", sanitize(name)), s));
-        }
-        files
+            Some(s)
+        })
     }
 
     /// The results grid: one row per run with its status and key stats.
@@ -659,23 +652,9 @@ impl FeffitBatch {
     }
 }
 
-/// A filename-safe form of an item name (`reff+delr` → `reff_delr`).
-fn sanitize(name: &str) -> String {
-    name.chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn sanitize_makes_item_names_filename_safe() {
-        assert_eq!(sanitize("reff+delr"), "reff_delr");
-        assert_eq!(sanitize("sigma2"), "sigma2");
-        assert_eq!(sanitize("e0"), "e0");
-    }
 
     #[test]
     fn save_items_covers_all_eight_dialog_items() {
@@ -720,7 +699,7 @@ mod tests {
     }
 
     #[test]
-    fn each_run_saves_under_its_groups_stem() {
+    fn each_run_saves_for_its_group() {
         use feffit::xasdata::XasGroup;
         let k: Vec<f64> = (0..400).map(|i| i as f64 * 0.05).collect();
         let chi: Vec<f64> = k.iter().map(|&k| 0.1 * (2.0 * k).sin()).collect();
@@ -733,12 +712,9 @@ mod tests {
             compute_runs(vec![1], &groups, &FeffitUi::default(), &|_| {}),
             Some,
         );
-        let names: Vec<String> = b
-            .feffit_output_files(&groups, &["sample".to_owned(), "sample_2".to_owned()])
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect();
-        assert_eq!(names, ["sample_2k.dat", "sample_2r.dat", "sample_2q.dat"]);
+        let files = b.feffit_output_files(&groups);
+        let of: Vec<usize> = files.iter().map(|(idx, _)| *idx).collect();
+        assert_eq!(of, [1]);
     }
 
     #[test]
@@ -781,8 +757,8 @@ mod tests {
         assert!(b.take_graph_dirty(), "a finished run marks the graph dirty");
         assert!(!b.take_graph_dirty(), "the flag is cleared after one read");
         // The data .dat transforms are now saveable across the run groups.
-        let stems = ["A", "B"].map(str::to_owned);
-        assert_eq!(b.feffit_output_files(&groups, &stems).len(), 6);
+        let files = b.feffit_output_files(&groups);
+        assert_eq!(files.iter().flat_map(|(_, f)| f).flatten().count(), 6);
     }
 
     #[test]
@@ -799,10 +775,10 @@ mod tests {
             .expect("a feffit.inp");
         let mut b = FeffitBatch::default();
         b.set_runs(compute_runs(vec![0], &groups, &template, &|_| {}), Some);
-        let files = b.feffit_output_files(&groups, &["A".to_owned()]);
+        let files = b.feffit_output_files(&groups);
         assert!(!files.is_empty());
-        for (name, content) in &files {
-            assert!(content.contains("k range=[3.00 11.00]"), "{name}");
+        for content in files.iter().flat_map(|(_, f)| f).flatten() {
+            assert!(content.contains("k range=[3.00 11.00]"), "{content}");
         }
     }
 
@@ -876,6 +852,6 @@ mod tests {
         // No runs yet → no fitted transforms to save (mirrors the disabled Save
         // buttons; the builder defends the same invariant).
         let b = FeffitBatch::default();
-        assert!(b.feffit_output_files(&[], &[]).is_empty());
+        assert!(b.feffit_output_files(&[]).is_empty());
     }
 }

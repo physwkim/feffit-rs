@@ -1,0 +1,364 @@
+//! The name and the write of every file XAFSView puts on disk. A path the user
+//! named is written as it is ([`write_named`], [`Outputs::write_typed`]). Under
+//! a name of XAFSView's own choosing ([`Outputs::place`]) a file is replaced
+//! only when it is ours to replace; anything else keeps its name and the output
+//! takes the first free `_2`, `_3`, ….
+
+use std::collections::HashSet;
+use std::fs::File;
+use std::io::{self, BufRead as _, BufReader, Write as _};
+use std::path::{Path, PathBuf};
+
+use feffit::xasdata::XasGroup;
+
+use crate::chi_io::{XMU_COLUMNS, XMU_SOURCE};
+
+/// The files one kind of result goes to, `<stem><suffix>` each. They share one
+/// stem, so a name taken by a file of one suffix is taken for all.
+pub(crate) struct Outputs<const N: usize> {
+    /// The stem of a result without a name.
+    pub(crate) blank: &'static str,
+    pub(crate) suffixes: [&'static str; N],
+}
+
+/// AUTOBK's χ(k), χ(R), μ₀(E) and μ₀−μ in k.
+pub(crate) const CHI: Outputs<4> = Outputs {
+    blank: "chi",
+    suffixes: ["k.chi", "r.chi", "e.bkg", "k.bkg"],
+};
+/// FEFFIT's data, then model, in k, R and q.
+pub(crate) const FEFFIT: Outputs<6> = Outputs {
+    blank: "feffit",
+    suffixes: ["k.dat", "r.dat", "q.dat", "k.fit", "r.fit", "q.fit"],
+};
+/// The μ(E) built from a scan.
+pub(crate) const XMU: Outputs<1> = Outputs {
+    blank: "group",
+    suffixes: [".xmu"],
+};
+
+/// The batch window's Save Items, one file per item.
+pub(crate) const SAVE_ITEMS: Outputs<8> = Outputs {
+    blank: "save_items",
+    suffixes: [
+        "_e0.txt",
+        "_delr.txt",
+        "_n.txt",
+        "_sigma2.txt",
+        "_third.txt",
+        "_fourth.txt",
+        "_ei.txt",
+        "_reff_delr.txt",
+    ],
+};
+
+/// What a set of files is written for, as the files themselves tell it.
+pub(crate) enum Owner {
+    /// The files do not tell it.
+    Unnamed,
+    /// The name of the scan a `.xmu` was built from.
+    Scan(Option<String>),
+}
+
+impl Owner {
+    /// Whether the file at `path` was written for this owner. One that cannot be
+    /// read was not.
+    fn wrote(&self, path: &Path) -> bool {
+        match self {
+            Self::Unnamed => true,
+            Self::Scan(scan) => {
+                let Ok(file) = File::open(path) else {
+                    return false;
+                };
+                let head: Result<Vec<String>, _> =
+                    BufReader::new(file).lines().skip(1).take(2).collect();
+                match head.unwrap_or_default().as_slice() {
+                    // XAFSView 0.4.1 and older recorded no scan: a file of
+                    // theirs is replaced, as they did.
+                    [columns, ..] if columns == XMU_COLUMNS => true,
+                    [from, columns] if columns == XMU_COLUMNS => {
+                        scan.is_some() && from.strip_prefix(XMU_SOURCE) == scan.as_deref()
+                    }
+                    _ => false,
+                }
+            }
+        }
+    }
+}
+
+/// The files the session's groups were read from, which no output replaces.
+pub(crate) struct Sources(HashSet<PathBuf>);
+
+impl Sources {
+    pub(crate) fn of(groups: &[XasGroup]) -> Self {
+        let paths = groups.iter().filter_map(|g| g.filename.as_deref());
+        Self(paths.filter_map(|p| p.canonicalize().ok()).collect())
+    }
+
+    fn hold(&self, path: &Path) -> bool {
+        path.canonicalize().is_ok_and(|p| self.0.contains(&p))
+    }
+}
+
+/// Where one set of files goes: a stem at which every one of them is free.
+pub(crate) struct Place<const N: usize> {
+    stem: String,
+    paths: [PathBuf; N],
+    owner: Owner,
+}
+
+/// The files a write put on disk, and each one it did not with the reason.
+#[derive(Default)]
+pub(crate) struct Written {
+    pub(crate) paths: Vec<PathBuf>,
+    pub(crate) failed: Vec<String>,
+}
+
+impl Written {
+    pub(crate) fn add(&mut self, other: Self) {
+        self.paths.extend(other.paths);
+        self.failed.extend(other.failed);
+    }
+
+    /// The paths of a set of which every file was written, else the first reason.
+    pub(crate) fn whole(self) -> Result<Vec<PathBuf>, String> {
+        self.failed.into_iter().next().map_or(Ok(self.paths), Err)
+    }
+}
+
+impl<const N: usize> Outputs<N> {
+    /// Where the files of each of the session's `groups` go, in order, each
+    /// under its label in its folder `dir`. No two share a name, compared
+    /// without case as Windows and macOS compare file names. A writer of some of
+    /// the groups still places them among all, or it takes the name of one it
+    /// left out.
+    pub(crate) fn session_places(
+        &self,
+        groups: &[XasGroup],
+        dir: impl Fn(&XasGroup) -> PathBuf,
+    ) -> Vec<Place<N>> {
+        let sources = Sources::of(groups);
+        let mut used = HashSet::new();
+        groups
+            .iter()
+            .map(|g| {
+                let label = g.label.trim();
+                self.first_free(&sources, label, dir(g), Owner::Unnamed, |stem| {
+                    used.insert(stem.to_lowercase())
+                })
+            })
+            .collect()
+    }
+
+    /// Where the files of `stem` go in `dir`, written for `owner`.
+    pub(crate) fn place(
+        &self,
+        sources: &Sources,
+        stem: &str,
+        dir: PathBuf,
+        owner: Owner,
+    ) -> Place<N> {
+        self.first_free(sources, stem, dir, owner, |_| true)
+    }
+
+    /// `take` claims a stem that is free on disk, and says whether it could.
+    fn first_free(
+        &self,
+        sources: &Sources,
+        stem: &str,
+        dir: PathBuf,
+        owner: Owner,
+        mut take: impl FnMut(&str) -> bool,
+    ) -> Place<N> {
+        // A path that cannot be looked at is left to the write, which says why.
+        let free = |path: &Path| {
+            path.symlink_metadata().is_err() || (owner.wrote(path) && !sources.hold(path))
+        };
+        let base = if stem.trim().is_empty() {
+            self.blank
+        } else {
+            stem
+        };
+        let mut stem = base.to_owned();
+        let mut n = 2;
+        loop {
+            let paths = self.paths(&dir, &stem);
+            if paths.iter().all(|path| free(path)) && take(&stem) {
+                return Place { stem, paths, owner };
+            }
+            stem = format!("{base}_{n}");
+            n += 1;
+        }
+    }
+
+    fn paths(&self, dir: &Path, stem: &str) -> [PathBuf; N] {
+        self.suffixes
+            .map(|suffix| dir.join(format!("{stem}{suffix}")))
+    }
+
+    /// Write the files of a `stem` the user typed, over whatever has the names.
+    pub(crate) fn write_typed(
+        &self,
+        dir: &Path,
+        stem: &str,
+        contents: [Option<String>; N],
+    ) -> Written {
+        write_set(&self.paths(dir, stem), contents, write_named)
+    }
+}
+
+impl<const N: usize> Place<N> {
+    pub(crate) fn stem(&self) -> &str {
+        &self.stem
+    }
+
+    /// Write the files of the set that have contents, in the order of its
+    /// suffixes.
+    pub(crate) fn write(&self, contents: [Option<String>; N]) -> Written {
+        write_set(&self.paths, contents, |path, content| {
+            let mut file = match File::create_new(path) {
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && self.owner.wrote(path) => {
+                    File::create(path)
+                }
+                file => file,
+            }?;
+            file.write_all(content.as_bytes())
+        })
+    }
+}
+
+/// Write to a path the user named, in a folder that exists: a Save dialog's or
+/// an MCP argument's.
+pub(crate) fn write_named(path: &Path, content: &str) -> io::Result<()> {
+    std::fs::write(path, content)
+}
+
+/// A configured output folder that is missing is made on demand.
+fn write_set<const N: usize>(
+    paths: &[PathBuf; N],
+    contents: [Option<String>; N],
+    write: impl Fn(&Path, &str) -> io::Result<()>,
+) -> Written {
+    let mut written = Written::default();
+    for (path, content) in paths.iter().zip(contents) {
+        let Some(content) = content else { continue };
+        let folder = path.parent().map_or(Ok(()), std::fs::create_dir_all);
+        match folder.and_then(|()| write(path, &content)) {
+            Ok(()) => written.paths.push(path.clone()),
+            Err(e) => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                written.failed.push(format!("{name}: {e}"));
+            }
+        }
+    }
+    written
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stems<const N: usize>(places: &[Place<N>]) -> Vec<&str> {
+        places.iter().map(|place| place.stem.as_str()).collect()
+    }
+
+    #[test]
+    fn session_places_never_repeat_a_file_name() {
+        let groups = ["a", "a", "A", "a_2", "", " ", "chi"]
+            .map(|label| XasGroup::from_chi(label, Vec::new(), Vec::new()));
+        assert_eq!(
+            stems(&CHI.session_places(&groups, |_| "absent".into())),
+            ["a", "a_2", "A_3", "a_2_2", "chi", "chi_2", "chi_3"]
+        );
+    }
+
+    #[test]
+    fn session_places_never_name_a_file_a_group_was_read_from() {
+        let dir = std::env::temp_dir().join(format!("xafsview_places_{}", std::process::id()));
+        let read = |label: &str, path: &str| {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "").unwrap();
+            let mut g = XasGroup::from_chi(label, Vec::new(), Vec::new());
+            g.filename = Some(path);
+            g
+        };
+        let groups = [
+            read("a", "in/a.dat"),
+            read("ak", "out/ak.chi"),
+            read("b", "in/bk.chi"),
+            read("c", "out/c_2e.bkg"),
+            read("c", "out/ck.dat"),
+        ];
+        let out = |_: &XasGroup| dir.join("in/../out");
+        assert_eq!(
+            stems(&CHI.session_places(&groups, out)),
+            ["a_2", "ak", "b", "c", "c_3"]
+        );
+        assert_eq!(
+            stems(&FEFFIT.session_places(&groups, out)),
+            ["a", "ak", "b", "c_2", "c_3"]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A write anywhere else would not ask whose file it replaces.
+    #[test]
+    fn no_other_module_writes_a_file() {
+        const WRITES: [&str; 7] = [
+            "fs::write",
+            "fs::copy",
+            "fs::rename",
+            "fs::hard_link",
+            "File::create",
+            "File::options",
+            "OpenOptions",
+        ];
+        fn scan(dir: &Path, found: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    scan(&path, found);
+                    continue;
+                }
+                if path.ends_with("src/outputs.rs") || path.ends_with("app/ui_tests.rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                let code = text.split("#[cfg(test)]\nmod ").next().unwrap();
+                for (i, line) in code.lines().enumerate() {
+                    if WRITES.iter().any(|write| line.contains(write)) {
+                        found.push(format!("{}:{}: {line}", path.display(), i + 1));
+                    }
+                }
+            }
+        }
+        let mut found = Vec::new();
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        scan(&src, &mut found);
+        assert!(found.is_empty(), "{found:#?}");
+    }
+
+    #[test]
+    fn a_missing_output_folder_is_created() {
+        let root = std::env::temp_dir().join(format!("xafsview_missing_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (dir, typed) in [("Feffit/own", false), ("Autobk/typed", true)] {
+            let dir = root.join(dir);
+            let content = [Some("e mu\n".to_owned())];
+            let written = if typed {
+                XMU.write_typed(&dir, "out", content)
+            } else {
+                let sources = Sources::of(&[]);
+                XMU.place(&sources, "out", dir.clone(), Owner::Unnamed)
+                    .write(content)
+            };
+            assert_eq!(written.whole(), Ok(vec![dir.join("out.xmu")]));
+            assert_eq!(
+                std::fs::read_to_string(dir.join("out.xmu")).unwrap(),
+                "e mu\n"
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

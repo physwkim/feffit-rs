@@ -235,7 +235,7 @@ impl TimeResolvedWindow {
     /// Write the table to `path`, reporting the outcome on the status line and
     /// returning it.
     fn save_to(&mut self, path: &Path) -> Result<String, String> {
-        let result = std::fs::write(path, self.table_text())
+        let result = crate::outputs::write_named(path, &self.table_text())
             .map(|()| format!("Saved {} row(s) to {}.", self.rows.len(), path.display()))
             .map_err(|e| format!("Save failed: {e}"));
         self.status = match &result {

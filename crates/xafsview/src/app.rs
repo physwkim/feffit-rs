@@ -25,6 +25,7 @@ use crate::mback_ui::MbackWindow;
 use crate::mcp;
 use crate::merge_ui::MergeWindow;
 use crate::open_data::OpenDataBrowser;
+use crate::outputs::{self, Owner, Place, Sources, Written};
 use crate::peak_fit_ui::PeakFitWindow;
 use crate::plot_data::PlotDataWindow;
 use crate::rebin_ui::RebinWindow;
@@ -136,6 +137,9 @@ pub struct XafsViewApp {
     import: ReadingFormat,
     /// Reduction (normalize/autobk/FT) parameters and the active graph type.
     reduction: ReductionUi,
+    /// The current group's own stem for the "Output file" field, with what it was
+    /// looked up for ([`Self::own_chi_stem`]).
+    own_chi_stem: Option<(u64, String)>,
     /// Autobk-graph view mode: when `true`, overlay every loaded group's
     /// principal curve for the selected graph type (the current group in full,
     /// the others for comparison) instead of only the current group. Turned on by
@@ -559,6 +563,7 @@ impl XafsViewApp {
             plot,
             import: ReadingFormat::default(),
             reduction: ReductionUi::default(),
+            own_chi_stem: None,
             show_all_groups: false,
             show_bkg: true,
             stack: 0.0,
@@ -1755,9 +1760,9 @@ impl XafsViewApp {
                     Err(self.status.line().to_owned())
                 }
             }
-            Some(BatchAction::SaveItems(files)) => self
-                .write_saved_items(files)
-                .map(|m| format!("{m}\n{text}")),
+            Some(BatchAction::SaveItems) => {
+                self.write_saved_items().map(|m| format!("{m}\n{text}"))
+            }
             Some(BatchAction::SaveFeffitOutputs) => self
                 .write_feffit_output_files()
                 .map(|m| format!("{m}\n{text}")),
@@ -2652,11 +2657,10 @@ impl XafsViewApp {
     }
 
     /// Persist the μ(E) of the session's group `idx` as a `.xmu` text file next
-    /// to its source file (without one, in a configured folder). `number`, when
-    /// set, is appended to the stem zero-padded ("Output file numbering"). A
-    /// file a group was read from, or not written for this source
-    /// ([`takes_xmu_of`]), keeps its name: the output takes the first `_2`,
-    /// `_3`, … it may. Returns the written file name, or a reason on failure.
+    /// to its source file (without one, in a configured folder), under the
+    /// source's name. `number`, when set, is appended to the stem zero-padded
+    /// ("Output file numbering"). Returns the written file name, or a reason on
+    /// failure.
     fn write_xmu_output(&self, idx: usize, number: Option<usize>) -> Result<String, String> {
         let g = &self.session.groups[idx];
         let input = g
@@ -2672,29 +2676,25 @@ impl XafsViewApp {
         let source = input
             .as_deref()
             .and_then(std::path::Path::file_name)
-            .map(|name| name.to_string_lossy());
-        let mut base = input
+            .map(|name| name.to_string_lossy().into_owned());
+        let mut stem = input
             .as_deref()
             .and_then(feffit::xasdata::group_name_from_path)
             .unwrap_or_else(|| g.label.clone());
         if let Some(i) = number {
-            base.push_str(&format!("{i:04}"));
+            stem.push_str(&format!("{i:04}"));
         }
-        let sources = crate::chi_io::Sources::of(&self.session.groups, &[".xmu"]);
-        let mut stem = base.clone();
-        let mut n = 2;
-        loop {
-            let name = format!("{stem}.xmu");
-            let out = dir.join(&name);
-            if !sources.named(&stem, || dir.to_path_buf()) && takes_xmu_of(&out, source.as_deref())
-            {
-                return write_xmu(&out, &g.label, source.as_deref(), &g.energy, &g.mu)
-                    .map(|()| name)
-                    .map_err(|e| format!("{}: {e}", file_name_of(&out)));
-            }
-            stem = format!("{base}_{n}");
-            n += 1;
-        }
+        let content = crate::chi_io::xmu_string(&g.label, source.as_deref(), &g.energy, &g.mu);
+        let paths = outputs::XMU
+            .place(
+                &Sources::of(&self.session.groups),
+                &stem,
+                dir.to_path_buf(),
+                Owner::Scan(source),
+            )
+            .write([Some(content)])
+            .whole()?;
+        Ok(file_name_of(&paths[0]))
     }
 
     /// Run normalize → autobk → xftf on the current group, then redraw.
@@ -2874,13 +2874,13 @@ impl XafsViewApp {
         } else if single && let Some(e0) = xanes_e0 {
             format!("XANES, normalized only (no background, no χ written): E₀ = {e0:.2} eV")
         } else {
-            match (single, current_info, saved.first()) {
-                (true, Some((e0, npts)), Some((kp, rp))) => format!(
+            match (single, current_info, saved.first().map(Vec::as_slice)) {
+                (true, Some((e0, npts)), Some([kp, rp, ..])) => format!(
                     "AUTOBK done: E₀ = {e0:.2} eV, {npts} k-points · saved {} + {}",
                     file_name_of(kp),
                     file_name_of(rp)
                 ),
-                (true, Some((e0, npts)), None) => {
+                (true, Some((e0, npts)), _) => {
                     format!("AUTOBK done: E₀ = {e0:.2} eV, {npts} k-points{fail}")
                 }
                 _ => {
@@ -2922,18 +2922,17 @@ impl XafsViewApp {
         }
     }
 
-    /// Write the χ files of each group at `idxs` that has them, under its stem
-    /// among all the session's groups, or, with `typed`, the name typed into
-    /// "Output file" for it. Returns the χ(k) and χ(R) paths written and how
-    /// many groups failed, each with its reason in the log.
+    /// Write the χ files of each group at `idxs` that has them, at its place
+    /// among all the session's groups, or, with `typed`, under the name typed
+    /// into "Output file" for it. Returns the paths each group's went to, χ(k)
+    /// and χ(R) first, and how many groups failed, each with its reason in the
+    /// log.
     fn save_chi_outputs(
         &mut self,
         idxs: impl IntoIterator<Item = usize>,
         typed: bool,
-    ) -> (Vec<(std::path::PathBuf, std::path::PathBuf)>, usize) {
-        let folders = &self.session.folders;
-        let stems =
-            crate::chi_io::CHI.session_stems(&self.session.groups, |g| chi_output_dir(folders, g));
+    ) -> (Vec<Vec<std::path::PathBuf>>, usize) {
+        let places = self.chi_places();
         let mut saved = Vec::new();
         let mut failed = 0usize;
         for i in idxs {
@@ -2941,12 +2940,15 @@ impl XafsViewApp {
             if g.k.as_deref().is_none_or(<[f64]>::is_empty) || g.r.is_none() {
                 continue;
             }
-            let stem = if typed {
-                self.reduction.output_stem(i, &stems[i])
-            } else {
-                stems[i].clone()
+            let files = self.chi_files(g);
+            let written = match self.reduction.typed_stem(i).filter(|_| typed) {
+                Some(stem) => {
+                    let dir = chi_output_dir(&self.session.folders, g);
+                    outputs::CHI.write_typed(&dir, &stem, files)
+                }
+                None => places[i].write(files),
             };
-            match self.write_chi_files(g, &stem) {
+            match written.whole() {
                 Ok(paths) => saved.push(paths),
                 Err(e) => {
                     failed += 1;
@@ -2955,92 +2957,101 @@ impl XafsViewApp {
                 }
             }
         }
+        self.own_chi_stem = None;
         (saved, failed)
     }
 
-    /// Write the AUTOBK outputs the original's "Output file" produces: χ(k) →
-    /// `<stem>k.chi` (k, χ), χ(R) → `<stem>r.chi` (R, |χ|, Re, Im), and the
-    /// background pair μ0(E) → `<stem>e.bkg` and μ0−μ in k → `<stem>k.bkg`, into
-    /// [`chi_output_dir`]. Returns the two χ paths (for the status line).
-    fn write_chi_files(
-        &self,
-        g: &XasGroup,
-        stem: &str,
-    ) -> std::io::Result<(std::path::PathBuf, std::path::PathBuf)> {
-        let dir = chi_output_dir(&self.session.folders, g);
-        let [k_path, r_path, bkg_e_path, bkg_k_path] =
-            crate::chi_io::CHI.names(stem).map(|name| dir.join(name));
+    /// Where each group's χ files go.
+    fn chi_places(&self) -> Vec<Place<4>> {
+        let folders = &self.session.folders;
+        outputs::CHI.session_places(&self.session.groups, |g| chi_output_dir(folders, g))
+    }
+
+    /// The current group and the stem its χ files would take. The disk is asked
+    /// again only when a name or folder this rests on has changed, or χ files
+    /// were written: the "Output file" field shows it on every frame.
+    fn own_chi_stem(&mut self) -> Option<(usize, String)> {
+        use std::hash::{Hash as _, Hasher as _};
+        let current = self.session.current?;
+        let mut hasher = std::hash::DefaultHasher::new();
+        current.hash(&mut hasher);
+        for g in &self.session.groups {
+            (
+                &g.label,
+                &g.filename,
+                chi_output_dir(&self.session.folders, g),
+            )
+                .hash(&mut hasher);
+        }
+        let key = hasher.finish();
+        if self.own_chi_stem.as_ref().is_none_or(|(of, _)| *of != key) {
+            let stem = self.chi_places().get(current)?.stem().to_owned();
+            self.own_chi_stem = Some((key, stem));
+        }
+        let (_, stem) = self.own_chi_stem.as_ref()?;
+        Some((current, stem.clone()))
+    }
+
+    /// The contents of the AUTOBK outputs the original's "Output file" produces,
+    /// as [`outputs::CHI`] orders them: χ(k) (k, χ), χ(R) (R, |χ|, Re, Im), and
+    /// the background pair μ0(E) and μ0−μ in k.
+    fn chi_files(&self, g: &XasGroup) -> [Option<String>; 4] {
+        use crate::chi_io::{chik_string, complex5_string, xy_string};
         // The same provenance header as the FEFFIT outputs, with the FT this
         // χ(R) came from: the group's, which the Autobk tab may no longer show.
         let fallback = self.reduction.reduce_params();
         let ft = &g.settings(&fallback).ft;
         let header = crate::chi_io::provenance_header(g, ft.kmin, ft.kmax, ft.kweight, ft.dk);
-        write_chik(
-            &k_path,
+        let k = g.k.as_deref().unwrap_or(&[]);
+        let chi = g.chi.as_deref().unwrap_or(&[]);
+        let chi_r = complex5_string(
             &header,
-            g.k.as_deref().unwrap_or(&[]),
-            g.chi.as_deref().unwrap_or(&[]),
-        )?;
-        write_chir(
-            &r_path,
-            &header,
+            "r",
             g.r.as_deref().unwrap_or(&[]),
             g.chir_mag.as_deref().unwrap_or(&[]),
             g.chir_re.as_deref().unwrap_or(&[]),
             g.chir_im.as_deref().unwrap_or(&[]),
-        )?;
-        // Original XAFSView also writes the AUTOBK background: μ0(E) → <stem>e.bkg
-        // and the background EXAFS in k → <stem>k.bkg. The k-space background is
-        // μ0−μ on the k grid, i.e. −edge_step·χ (χ = (μ−μ0)/edge_step).
-        if let Some(bkg) = g.bkg.as_deref()
-            && !g.energy.is_empty()
-            && bkg.len() == g.energy.len()
-        {
-            write_file(
-                &bkg_e_path,
-                crate::chi_io::xy_string(&header, " energy            bkg", &g.energy, bkg),
-            )?;
-        }
-        if let (Some(k), Some(chi), Some(step)) = (g.k.as_deref(), g.chi.as_deref(), g.edge_step) {
+        );
+        let bkg_e = g
+            .bkg
+            .as_deref()
+            .filter(|bkg| !g.energy.is_empty() && bkg.len() == g.energy.len())
+            .map(|bkg| xy_string(&header, " energy            bkg", &g.energy, bkg));
+        // The k-space background is μ0−μ on the k grid, i.e. −edge_step·χ
+        // (χ = (μ−μ0)/edge_step).
+        let bkg_k = g.edge_step.filter(|_| g.chi.is_some()).map(|step| {
             let bkg_k: Vec<f64> = chi.iter().map(|&c| -step * c).collect();
-            write_file(
-                &bkg_k_path,
-                crate::chi_io::xy_string(&header, " k                 bkg", k, &bkg_k),
-            )?;
-        }
-        Ok((k_path, r_path))
+            xy_string(&header, " k                 bkg", k, &bkg_k)
+        });
+        [
+            Some(chik_string(&header, k, chi)),
+            Some(chi_r),
+            bkg_e,
+            bkg_k,
+        ]
     }
 
-    /// Write the FEFFIT transforms the original's Plot Data reads: the data in
-    /// k/r/q space → `<stem>k.dat`/`<stem>r.dat`/`<stem>q.dat` and the model →
-    /// `<stem>k.fit`/`<stem>r.fit`/`<stem>q.fit`, into the Feffit folder (falling
-    /// back to the data folder). Returns the number of files written (6). The
-    /// provenance header is built from the group at `group_idx` — the group this
-    /// `plot` was fitted from — so a multi-group Feffit Run writes each group's
-    /// own provenance, not the current selection's.
+    /// Write the FEFFIT transforms the original's Plot Data reads, the data and
+    /// (once fitted) the model in k/r/q space, to `place`. Returns the number of
+    /// files written. The provenance header is built from the group at
+    /// `group_idx` — the group this `plot` was fitted from — so a multi-group
+    /// Feffit Run writes each group's own provenance, not the current
+    /// selection's.
     fn write_feffit_outputs(
         &self,
         plot: &FeffitPlot,
-        stem: &str,
+        place: &Place<6>,
         group_idx: usize,
-    ) -> std::io::Result<usize> {
-        let dir = self.feffit_output_dir();
+    ) -> Result<usize, String> {
         let (kmin, kmax, kweight, dk) = plot.header_ft();
-        let header = match self.session.groups.get(group_idx) {
-            Some(g) => crate::chi_io::provenance_header(g, kmin, kmax, kweight, dk),
-            None => format!("# {stem}\r\n"),
-        };
-        let files = plot.output_pairs(stem, &header);
-        let n = files.len();
-        for (name, content) in files {
-            write_file(&dir.join(name), content)?;
-        }
-        Ok(n)
+        let g = &self.session.groups[group_idx];
+        let header = crate::chi_io::provenance_header(g, kmin, kmax, kweight, dk);
+        Ok(place.write(plot.output_files(&header)).whole()?.len())
     }
 
-    /// Every group's FEFFIT file stem, whichever button writes the files.
-    fn feffit_stems(&self) -> Vec<String> {
-        crate::chi_io::FEFFIT.session_stems(&self.session.groups, |_| self.feffit_output_dir())
+    /// Where each group's FEFFIT files go, whichever button writes them.
+    fn feffit_places(&self) -> Vec<Place<6>> {
+        outputs::FEFFIT.session_places(&self.session.groups, |_| self.feffit_output_dir())
     }
 
     /// The folder the FEFFIT `.dat`/`.fit` transforms are written to: the Feffit
@@ -3061,33 +3072,37 @@ impl XafsViewApp {
     /// fitted group) to the Feffit folder — the same destination the single-fit
     /// `write_feffit_outputs` uses — reporting the outcome.
     fn write_feffit_output_files(&mut self) -> Result<String, String> {
-        let files = self
-            .feffit_batch
-            .feffit_output_files(&self.session.groups, &self.feffit_stems());
-        let dir = self.feffit_output_dir();
-        let mut written = 0usize;
-        let mut failed = 0usize;
-        for (name, content) in &files {
-            match write_file(&dir.join(name), content) {
-                Ok(()) => written += 1,
-                Err(e) => {
-                    failed += 1;
-                    // Per-file reason into the log; the summary line below only
-                    // carries the count.
-                    self.status.detail_error(format!("{name}: {e}"));
-                }
-            }
+        let places = self.feffit_places();
+        let mut written = Written::default();
+        for (idx, files) in self.feffit_batch.feffit_output_files(&self.session.groups) {
+            written.add(places[idx].write(files));
         }
-        let extra = if failed > 0 {
-            format!(" ({failed} failed)")
-        } else {
-            String::new()
+        let dir = self.feffit_output_dir();
+        self.report_written(written, "χ data+fit", &dir)
+    }
+
+    /// Report how many `what` files a batch save put in `dir`, and why each of
+    /// the others is not there.
+    fn report_written(
+        &mut self,
+        written: Written,
+        what: &str,
+        dir: &std::path::Path,
+    ) -> Result<String, String> {
+        let extra = match written.failed.len() {
+            0 => String::new(),
+            n => format!(" ({n} failed)"),
         };
         let msg = format!(
-            "Saved {written} χ data+fit file(s) to {}{extra}.",
+            "Saved {} {what} file(s) to {}{extra}.",
+            written.paths.len(),
             dir.display()
         );
-        let outcome = if failed > 0 { Err(msg) } else { Ok(msg) };
+        let failed = !written.failed.is_empty();
+        for reason in written.failed {
+            self.status.detail_error(reason);
+        }
+        let outcome = if failed { Err(msg) } else { Ok(msg) };
         self.report_outcome(&outcome);
         outcome
     }
@@ -3463,7 +3478,7 @@ impl XafsViewApp {
         let Some(path) = dlg.save_file() else {
             return;
         };
-        match std::fs::write(&path, csv) {
+        match outputs::write_named(&path, &csv) {
             Ok(()) => self
                 .status
                 .info(format!("Wavelet CSV saved to {}.", path.display())),
@@ -4387,7 +4402,7 @@ impl XafsViewApp {
 
     /// Write the batch "Save Items" files to the Results folder (the original's
     /// results folder; falls back to the data folder), reporting the outcome.
-    fn write_saved_items(&mut self, files: Vec<(String, String)>) -> Result<String, String> {
+    fn write_saved_items(&mut self) -> Result<String, String> {
         let Some(dir) = self
             .session
             .folders
@@ -4399,28 +4414,11 @@ impl XafsViewApp {
             self.report_outcome(&outcome);
             return outcome;
         };
-        let mut written = 0usize;
-        let mut failed = 0usize;
-        for (name, content) in &files {
-            match write_file(&dir.join(name), content) {
-                Ok(()) => written += 1,
-                Err(e) => {
-                    failed += 1;
-                    // Per-file reason into the log; the summary line below only
-                    // carries the count.
-                    self.status.detail_error(format!("{name}: {e}"));
-                }
-            }
-        }
-        let extra = if failed > 0 {
-            format!(" ({failed} failed)")
-        } else {
-            String::new()
-        };
-        let msg = format!("Saved {written} item file(s) to {}{extra}.", dir.display());
-        let outcome = if failed > 0 { Err(msg) } else { Ok(msg) };
-        self.report_outcome(&outcome);
-        outcome
+        let sources = Sources::of(&self.session.groups);
+        let written = outputs::SAVE_ITEMS
+            .place(&sources, "", dir.clone(), Owner::Unnamed)
+            .write(self.feffit_batch.saved_items());
+        self.report_written(written, "item", &dir)
     }
 
     /// Run the FEFFIT fit on the current group's `chi(k)` and redraw.
@@ -4536,7 +4534,7 @@ impl XafsViewApp {
             told.push(m);
         }
         let mut dropped = 0usize;
-        let stems = self.feffit_stems();
+        let places = self.feffit_places();
         for (idx, label, outcome) in fits {
             let Some(idx_now) = self.job_group(idx) else {
                 dropped += 1;
@@ -4550,7 +4548,7 @@ impl XafsViewApp {
                     fit_ok += 1;
                     let report = cfg.report_text();
                     // The data .dat files always write; "Only FT" has no model,
-                    // so output_pairs omits the .fit files. Keep a plot snapshot
+                    // so output_files omits the .fit files. Keep a plot snapshot
                     // for the overlay (owned, so the write + push don't clash).
                     let plot = cfg.plot().cloned();
                     if idx == focused {
@@ -4561,7 +4559,7 @@ impl XafsViewApp {
                         self.feffit.adopt_run(cfg);
                     }
                     if let Some(plot) = plot {
-                        match self.write_feffit_outputs(&plot, &stems[idx_now], idx_now) {
+                        match self.write_feffit_outputs(&plot, &places[idx_now], idx_now) {
                             Ok(n) => {
                                 saved += 1;
                                 msg.push_str(&format!(" · saved {n} .dat/.fit files"));
@@ -4980,7 +4978,7 @@ impl XafsViewApp {
         let outcome = if text.is_empty() {
             Err("Run a fit first — there is no result to save.".to_owned())
         } else {
-            std::fs::write(path, text)
+            outputs::write_named(path, &text)
                 .map(|()| format!("Saved fit result to {}", path.display()))
                 .map_err(|e| format!("Could not save result: {e}"))
         };
@@ -5539,15 +5537,7 @@ impl XafsViewApp {
                             });
                             ui.horizontal(|ui| {
                                 let name = form::label(ui, INFO_LABEL_W, "Output file");
-                                let folders = &self.session.folders;
-                                let stems = crate::chi_io::CHI
-                                    .session_stems(&self.session.groups, |g| {
-                                        chi_output_dir(folders, g)
-                                    });
-                                let own = self
-                                    .session
-                                    .current
-                                    .and_then(|i| Some((i, stems.get(i)?.as_str())));
+                                let own = self.own_chi_stem();
                                 self.reduction
                                     .output_file_ui(ui, own)
                                     .labelled_by(name.id)
@@ -6373,8 +6363,8 @@ impl eframe::App for XafsViewApp {
             Some(BatchAction::RunAll) => {
                 self.start_feffit_batch();
             }
-            Some(BatchAction::SaveItems(files)) => {
-                let _ = self.write_saved_items(files);
+            Some(BatchAction::SaveItems) => {
+                let _ = self.write_saved_items();
             }
             Some(BatchAction::SaveFeffitOutputs) => {
                 let _ = self.write_feffit_output_files();
@@ -6594,113 +6584,6 @@ fn chi_output_dir(folders: &Folders, g: &XasGroup) -> std::path::PathBuf {
         .to_path_buf()
 }
 
-/// The header lines [`write_xmu`] and [`takes_xmu_of`] share. The column names
-/// come last, where the column reader looks for them.
-const XMU_SOURCE: &str = "# source: ";
-const XMU_COLUMNS: &str = "#  energy            xmu";
-
-/// Whether the `.xmu` of the file named `source` may go to `path`: nothing is
-/// there, or what [`write_xmu`] wrote for that source. XAFSView 0.4.1 and older
-/// did not record the source, so a file of theirs is replaced, as they did.
-/// What cannot be read is not ours; a path that cannot be looked at at all is
-/// left to the write, which says why.
-fn takes_xmu_of(path: &std::path::Path, source: Option<&str>) -> bool {
-    use std::io::BufRead as _;
-    if std::fs::symlink_metadata(path).is_err() {
-        return true;
-    }
-    let Ok(file) = std::fs::File::open(path) else {
-        return false;
-    };
-    let head: Result<Vec<String>, _> = std::io::BufReader::new(file)
-        .lines()
-        .skip(1)
-        .take(2)
-        .collect();
-    match head.unwrap_or_default().as_slice() {
-        [columns, ..] if columns == XMU_COLUMNS => true,
-        [from, columns] if columns == XMU_COLUMNS => {
-            source.is_some() && from.strip_prefix(XMU_SOURCE) == source
-        }
-        _ => false,
-    }
-}
-
-/// Write a μ(E) spectrum as a two-column `.xmu` text file (energy, μ) with a
-/// short header that names its source file — the format the column reader reads
-/// back.
-fn write_xmu(
-    path: &std::path::Path,
-    label: &str,
-    source: Option<&str>,
-    energy: &[f64],
-    mu: &[f64],
-) -> std::io::Result<()> {
-    use std::fmt::Write as _;
-    let mut s = String::with_capacity(energy.len() * 32 + 96);
-    let _ = writeln!(s, "# {label}");
-    if let Some(source) = source {
-        let _ = writeln!(s, "{XMU_SOURCE}{source}");
-    }
-    let _ = writeln!(s, "{XMU_COLUMNS}");
-    for (&e, &m) in energy.iter().zip(mu) {
-        let _ = writeln!(s, "{e:14.6}  {m:18.10}");
-    }
-    write_file(path, s)
-}
-
-/// Serialize χ(k) as a two-column UWXAFS-style `.chi` file: `k` (Å⁻¹) and the
-/// unweighted `χ(k)` (k-weighting is applied at plot/FT time, not stored).
-fn write_chik(path: &std::path::Path, header: &str, k: &[f64], chi: &[f64]) -> std::io::Result<()> {
-    write_file(path, crate::chi_io::chik_string(header, k, chi))
-}
-
-/// Serialize a complex transform as a five-column UWXAFS file: the axis grid,
-/// `real`, `imag`, `ampl`, `phase`, all on the same grid. `sym` names the space
-/// (`"r"` for R-space, `"k"` for the q transform's k-grid) so r- and q-space
-/// files are labelled correctly.
-fn write_complex5(
-    path: &std::path::Path,
-    header: &str,
-    sym: &str,
-    x: &[f64],
-    mag: &[f64],
-    re: &[f64],
-    im: &[f64],
-) -> std::io::Result<()> {
-    write_file(
-        path,
-        crate::chi_io::complex5_string(header, sym, x, mag, re, im),
-    )
-}
-
-/// Serialize χ(R) as a five-column `.chi` file: `r` (Å), `real`, `imag`, `ampl`,
-/// `phase`, all on the same `R` grid.
-fn write_chir(
-    path: &std::path::Path,
-    header: &str,
-    r: &[f64],
-    mag: &[f64],
-    re: &[f64],
-    im: &[f64],
-) -> std::io::Result<()> {
-    write_complex5(path, header, "r", r, mag, re, im)
-}
-
-/// Write `content` to `path`, creating the parent directory tree first. The
-/// single write primitive for our output files (`.xmu` / `.chi` / `.bkg` /
-/// `.dat` / `.fit` / Save-Items), so "the destination folder exists" holds by
-/// construction at every writer — a configured-but-missing Feffit / Autobk /
-/// Results folder is created on demand instead of the write failing. The rfd
-/// save-dialog writers stay on `std::fs::write`: the user picked an existing
-/// directory there.
-fn write_file(path: &std::path::Path, content: impl AsRef<[u8]>) -> std::io::Result<()> {
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(path, content)
-}
-
 /// The status-line tail naming a batch's failed reductions: their count and the
 /// first one's group and reason, or nothing when none failed.
 fn failed_note(groups: &[XasGroup], failed: &[(usize, ReduceError)]) -> String {
@@ -6867,7 +6750,8 @@ mod tests {
             std::env::temp_dir().join(format!("xafsview_write_xmu_{}.xmu", std::process::id()));
         let energy = [7000.0, 7001.5, 7003.0];
         let mu = [0.10, 0.25, 0.42];
-        write_xmu(&path, "roundtrip", Some("scan 1.dat"), &energy, &mu).expect("write .xmu");
+        let content = crate::chi_io::xmu_string("roundtrip", Some("scan 1.dat"), &energy, &mu);
+        std::fs::write(&path, content).expect("write .xmu");
 
         let cf = ColumnFile::from_path(&path).expect("read .xmu back");
         assert_eq!(cf.labels, ["energy", "xmu"]);
@@ -6882,40 +6766,22 @@ mod tests {
     }
 
     #[test]
-    fn write_file_creates_missing_parent_dirs() {
-        // The output writers route through `write_file`; a configured-but-missing
-        // destination folder (e.g. a Feffit folder set in the Folders tab that
-        // doesn't exist yet) must be created on demand rather than failing the
-        // write — the bug behind "Only FT produced no .dat files".
-        let root = std::env::temp_dir().join(format!("xafsview_write_file_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let nested = root.join("Feffit").join("missing").join("out.dat");
-        assert!(
-            !nested.parent().unwrap().exists(),
-            "parent absent before write"
-        );
-
-        write_file(&nested, "k r q\n").expect("create parents and write");
-        assert_eq!(std::fs::read_to_string(&nested).unwrap(), "k r q\n");
-
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn write_chik_is_two_columns_and_write_chir_is_five() {
+    fn chik_file_is_two_columns_and_chir_file_is_five() {
         let pid = std::process::id();
         let kp = std::env::temp_dir().join(format!("xafsview_chik_{pid}k.chi"));
         let rp = std::env::temp_dir().join(format!("xafsview_chir_{pid}r.chi"));
 
         let k = [2.0, 2.05, 2.10];
         let chi = [0.012, -0.008, 0.003];
-        write_chik(&kp, "# demo\r\n", &k, &chi).expect("write k.chi");
+        let content = crate::chi_io::chik_string("# demo\r\n", &k, &chi);
+        std::fs::write(&kp, content).expect("write k.chi");
 
         let r = [0.0, 0.05, 0.10, 0.15];
         let mag = [1.0e-2, 2.0e-2, 1.5e-2, 5.0e-3];
         let re = [1.0e-2, 0.0, -1.5e-2, 5.0e-3];
         let im = [0.0, 2.0e-2, 0.0, 0.0];
-        write_chir(&rp, "# demo\r\n", &r, &mag, &re, &im).expect("write r.chi");
+        let content = crate::chi_io::complex5_string("# demo\r\n", "r", &r, &mag, &re, &im);
+        std::fs::write(&rp, content).expect("write r.chi");
 
         let ck = ColumnFile::from_path(&kp).expect("read k.chi");
         assert_eq!(ck.ncols(), 2, "χ(k) file is k + chi");

@@ -310,16 +310,14 @@ impl ReductionUi {
         }
     }
 
-    /// The χ-file stem for group `idx` run alone: the name typed for it, else
-    /// `stem`, its own among the session's groups.
-    pub fn output_stem(&self, idx: usize, stem: &str) -> String {
+    /// The χ-file stem typed for group `idx`, to run it alone.
+    pub fn typed_stem(&self, idx: usize) -> Option<String> {
         self.typed_output
             .as_ref()
             .filter(|(i, _)| *i == idx)
             .and_then(|(_, name)| std::path::Path::new(name.trim()).file_stem())
             .map(|s| s.to_string_lossy().trim().to_owned())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| stem.to_owned())
     }
 
     /// The "Output file" field for the current group, given with its own stem:
@@ -328,11 +326,11 @@ impl ReductionUi {
     pub fn output_file_ui(
         &mut self,
         ui: &mut egui::Ui,
-        current: Option<(usize, &str)>,
+        current: Option<(usize, String)>,
     ) -> egui::Response {
         self.typed_output
-            .take_if(|(i, _)| current.is_none_or(|(c, _)| *i != c));
-        let mut text = match (&self.typed_output, current) {
+            .take_if(|(i, _)| current.as_ref().is_none_or(|(c, _)| i != c));
+        let mut text = match (&self.typed_output, &current) {
             (Some((_, name)), _) => name.clone(),
             (None, Some((_, stem))) => format!("{stem}.chi"),
             (None, None) => String::new(),
@@ -1119,14 +1117,18 @@ mod tests {
             typed_output: Some((1, "mine.chi".to_owned())),
             ..Default::default()
         };
-        assert_eq!(r.output_stem(1, "B"), "mine");
-        assert_eq!(r.output_stem(0, "A"), "A", "another target keeps its own");
+        assert_eq!(r.typed_stem(1).as_deref(), Some("mine"));
+        assert_eq!(r.typed_stem(0), None, "another target keeps its own");
         r.remap_groups(GroupRemap::Removed(0));
-        assert_eq!(r.output_stem(0, "B"), "mine", "the name follows its group");
+        assert_eq!(
+            r.typed_stem(0).as_deref(),
+            Some("mine"),
+            "the name follows its group"
+        );
         r.remap_groups(GroupRemap::Removed(0));
-        assert_eq!(r.output_stem(0, "C"), "C", "the name's group is gone");
+        assert_eq!(r.typed_stem(0), None, "the name's group is gone");
         r.typed_output = Some((0, "  ".to_owned()));
-        assert_eq!(r.output_stem(0, "C"), "C", "a blank name is none");
+        assert_eq!(r.typed_stem(0), None, "a blank name is none");
     }
 
     /// Unchecking "auto pre/norm" seeds the manual ranges and Nnorm from what the

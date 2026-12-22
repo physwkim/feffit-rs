@@ -360,7 +360,7 @@ impl GroupValuesWindow {
     }
 
     fn save_to(&self, path: &Path) -> Result<String, String> {
-        std::fs::write(path, self.text())
+        crate::outputs::write_named(path, &self.text())
             .map(|()| format!("Saved {} group(s) to {}", self.rows.len(), path.display()))
             .map_err(|e| format!("{}: {e}", path.display()))
     }

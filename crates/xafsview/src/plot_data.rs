@@ -28,6 +28,7 @@ use feffit::xasdata::{
 use rsplot::{Colormap, ColormapName};
 
 use crate::file_browser::FileBrowser;
+use crate::outputs::write_named;
 use crate::plot_files::{FileType, GraphItem, LoadedTrace, derivative, load_result, load_trace};
 use crate::scene3d::{Axes3d, Axis, Scene3d, finite_span, grid_surface, polyline};
 use crate::widgets::file_name_of;
@@ -1591,7 +1592,7 @@ fn write_composite(
             let _ = writeln!(s, "{xx:14.6}  {yy:18.10}");
         }
     }
-    std::fs::write(path, s)
+    write_named(path, &s)
 }
 
 /// True when every curve shares a bit-identical x grid (same length and same
@@ -1676,7 +1677,7 @@ fn write_composite_table(
             push_row(&cells, false);
         }
     }
-    std::fs::write(path, s)
+    write_named(path, &s)
 }
 
 /// A 5-point centered moving average (the original's "Average (5 points)"), with
