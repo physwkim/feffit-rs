@@ -6,7 +6,7 @@ use feffit::xasdata::process::e0::{E0Method, set_e0};
 use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
 use feffit::xasdata::{
     ColumnFile, FtParams, MonitorPolicy, MuSpec, ReduceParams, SmoothForm, XasGroup, XftrParams,
-    build_mu, reduce_group, smooth_mu, xftf_group, xftr_group,
+    build_mu, read_chi_dat, reduce_group, smooth_mu, xftf_group, xftr_group,
 };
 use feffit::xasproc::mathutils::{interp_linear, smooth};
 use feffit::xasproc::{
@@ -196,6 +196,39 @@ fn a_dead_point_above_the_edge_costs_the_background_alone() {
         );
         assert_eq!((bad.1, finite(&bad.0.chi)), (Ok(()), finite(&whole.chi)));
     }
+}
+
+#[test]
+fn a_point_without_a_number_in_the_standard_is_refused_by_its_k() {
+    let (energy, mu) = edge(400, 1.0);
+    let path = std::env::temp_dir().join(format!("feffit_standard_{}.dat", std::process::id()));
+    let reduced = |k: [&str; 3], chi: [&str; 3]| {
+        let rows: String = (0..3).map(|i| format!("{} {}\n", k[i], chi[i])).collect();
+        std::fs::write(&path, format!("# k chi\n{rows}")).unwrap();
+        let (k, chi) = read_chi_dat(&path).unwrap();
+        let mut p = ReduceParams::default();
+        (p.autobk.k_std, p.autobk.chi_std) = (Some(k), Some(chi));
+        let mut g = XasGroup::from_mu("cu", energy.clone(), mu.clone());
+        let done = reduce_group(&mut g, &p.pre, &p.autobk, &p.ft, &p.xftr, 1.0);
+        (g, done.map_err(|e| e.to_string()))
+    };
+    let (k, chi) = (["0", "2.5", "9"], ["0", "0.1", "0"]);
+    assert_eq!(reduced(k, chi).1, Ok(()));
+    for bad in ["nan", "inf", "-inf"] {
+        for i in 0..3 {
+            let mut chi = chi;
+            chi[i] = bad;
+            let (g, told) = reduced(k, chi);
+            let want = format!("chi_std at k_std {} must be a finite number", k[i]);
+            assert!(told.clone().unwrap_err().starts_with(&want), "{told:?}");
+            assert!(g.norm.is_some() && g.bkg.is_none() && g.chi.is_none());
+            let mut k = k;
+            k[i] = bad;
+            let told = reduced(k, ["0", "0.1", "0"]).1.unwrap_err();
+            assert!(told.starts_with(&format!("k_std[{i}] must be")), "{told}");
+        }
+    }
+    std::fs::remove_file(&path).unwrap();
 }
 
 #[test]

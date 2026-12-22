@@ -389,7 +389,8 @@ fn resid(
 /// [`pre_edge`] fails when it has to supply `ek0` or `edge_step`; and on a
 /// parameter it cannot compute with, which the error names. A NaN or infinite
 /// μ from E0 to `kmax` is one, as the spline would carry it to every k where
-/// larch returns a χ(k) of NaN; below E0 it does no harm.
+/// larch returns a χ(k) of NaN; below E0 it does no harm. One in the standard
+/// is another: larch gives back the background it started from.
 pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Autobk, ReduceError> {
     if energy_in.len() != mu_in.len() {
         return Err(ReduceError::LengthMismatch {
@@ -489,6 +490,9 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
                     got: 0,
                 });
             }
+            let needs = "a finite number, as every point of the χ(k) standard";
+            number::finite("k_std", ks, 0..ks.len(), needs)?;
+            number::finite_at(("k_std", ks), ("chi_std", cs), 0..ks.len(), needs)?;
             Some(interp_linear(&kout, ks, cs))
         }
         _ => None,

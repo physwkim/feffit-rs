@@ -383,6 +383,8 @@ versioned independently.
   to remove, instead of an empty χ(k).
 - A χ(k) that could not be computed is no longer saved as a column of
   zeros; the file is not written and the reason is shown.
+- A theory standard with a point that is no number is refused, instead
+  of giving an unfitted background without a word.
 
 ## [0.4.1] - 2026-12-17
 
