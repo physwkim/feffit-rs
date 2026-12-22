@@ -86,7 +86,7 @@ impl FtGrid {
 }
 
 /// The unnormalized DFT of `input`, zero-padded or cut to `n` points.
-fn dft(input: &[Complex64], n: usize, direction: FftDirection) -> Vec<Complex64> {
+pub(crate) fn dft(input: &[Complex64], n: usize, direction: FftDirection) -> Vec<Complex64> {
     let mut buf = vec![Complex64::new(0.0, 0.0); n];
     let m = input.len().min(n);
     buf[..m].copy_from_slice(&input[..m]);
@@ -94,7 +94,7 @@ fn dft(input: &[Complex64], n: usize, direction: FftDirection) -> Vec<Complex64>
     buf
 }
 
-fn inverse(input: &[Complex64], n: usize) -> Vec<Complex64> {
+pub(crate) fn inverse(input: &[Complex64], n: usize) -> Vec<Complex64> {
     let mut buf = dft(input, n, FftDirection::Inverse);
     let inv = 1.0 / n as f64;
     for c in &mut buf {

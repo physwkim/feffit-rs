@@ -599,9 +599,12 @@ fn a_convolution_width_is_refused_before_its_grid_is_laid_out() {
             .map(|v| v.len())
             .map_err(|e| e.to_string())
     };
-    let refused = "the settings ask for more than 134217728 points in the spectrum";
-    for esigma in [1e17, 1e100, f64::INFINITY, 1.4e6] {
-        assert_eq!(broadened(esigma), Err(refused.to_owned()), "{esigma:e}");
+    for esigma in [1e17, 1e100, f64::INFINITY, 1.4e6, 2.1e4] {
+        let refused = broadened(esigma).unwrap_err();
+        assert!(
+            refused.starts_with("esigma must be "),
+            "{esigma:e}: {refused}"
+        );
     }
     assert_eq!(broadened(20.0), Ok(60));
 }
@@ -619,12 +622,7 @@ fn a_deconvolution_window_is_refused_before_it_is_laid_out() {
         };
         xas_deconvolve(&e, &mu, &p).map(|v| v.len())
     };
-    for (esigma, window) in [
-        (1e100, None),
-        (f64::INFINITY, None),
-        (1.0, Some(usize::MAX)),
-        (1.0, Some(121)),
-    ] {
+    for (esigma, window) in [(1e12, None), (1.0, Some(usize::MAX)), (1.0, Some(121))] {
         assert!(
             matches!(
                 sharpened(esigma, window),

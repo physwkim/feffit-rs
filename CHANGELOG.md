@@ -251,6 +251,8 @@ versioned independently.
   blaming the model's parameters.
 - A fit names the path whose fixed e0, ΔR, σ² or cumulant leaves no
   χ(k); it blamed the variables.
+- A very wide convolution or smoothing no longer holds the window for
+  minutes: it is computed through a transform, or refused.
 
 ## [0.4.1] - 2026-12-17
 

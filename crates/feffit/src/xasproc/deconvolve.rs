@@ -8,6 +8,7 @@
 //! grid built from the data step, using a cubic spline (FITPACK `splrep(s=0)`)
 //! for interpolation with larch's endpoint extrapolation.
 
+use crate::number::{require, size};
 use crate::xasproc::error::{ReduceError, Region};
 use crate::xasproc::mathutils::{
     MAX_GRID, convolve_full, convolve_valid, gaussian, interp_cubic, lorentzian, remove_dups,
@@ -198,6 +199,10 @@ pub fn xas_deconvolve(
             y: norm.len(),
         });
     }
+    size("esigma", p.esigma)?;
+    size("eshift", p.eshift)?;
+    let order = "a whole number between 0 and 10";
+    require(!p.smooth || p.sgorder <= 10, "sgorder", order)?;
     let esigma = p.esigma;
     let eshift = p.eshift + 0.5 * esigma;
 
@@ -274,6 +279,8 @@ impl Default for ConvParams {
     }
 }
 
+const CONVOLVES: &str = "so small that 50 of it are at most 2097152 steps of the data";
+
 /// `larch.xafs.deconvolve.xas_convolve`: broaden `norm(E)` by convolving a peak
 /// shape. Returns `conv` on the input energy grid, or the reason
 /// [`interp_cubic`] refused the spectrum. A width that needs a grid too long to
@@ -285,6 +292,8 @@ pub fn xas_convolve(energy: &[f64], norm: &[f64], p: &ConvParams) -> Result<Vec<
             y: norm.len(),
         });
     }
+    size("esigma", p.esigma)?;
+    size("eshift", p.eshift)?;
     let esigma = p.esigma;
     let eshift = p.eshift + 0.5 * esigma;
 
@@ -297,6 +306,7 @@ pub fn xas_convolve(energy: &[f64], norm: &[f64], p: &ConvParams) -> Result<Vec<
     let estep = 0.001_f64.max(0.001 * ((min_step * 1000.0) as i64 as f64));
 
     let npad = 1usize.saturating_add(((estep * 2.01).max(50.0 * esigma) / estep) as usize);
+    require(npad <= MAX_GRID, "esigma", CONVOLVES)?;
     let enmax = en.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
     let npts = npad.saturating_add((enmax / estep) as usize);
     if npts > MAX_GRID {

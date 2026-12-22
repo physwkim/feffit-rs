@@ -10,9 +10,12 @@
 //! convolution smoothing).
 
 use nalgebra::{DMatrix, DVector};
+use num_complex::Complex64;
+use rustfft::FftDirection;
 use rusty_fitpack::{splev, splrep};
 
 use crate::number::{self, BadNumber, require};
+use crate::xafsft::transform::{dft, inverse};
 use crate::xasproc::error::{ReduceError, Region};
 
 /// `larch.xafs.xafsutils.KTOE` — `1e20 * hbar^2 / (2 m_e e)`, taken at the
@@ -23,9 +26,8 @@ pub const KTOE: f64 = 3.809_982_116_154_859_7;
 /// `ETOK = 1/KTOE`, the eV→k^2 conversion factor.
 pub const ETOK: f64 = 1.0 / KTOE;
 
-/// The longest grid laid out from a caller's width or step: 1 GiB an array,
-/// where larch, holding several, no longer finishes.
-pub(crate) const MAX_GRID: usize = 1 << 27;
+/// The longest grid laid out from a caller's width or step: seconds of work.
+pub(crate) const MAX_GRID: usize = 1 << 21;
 
 /// `larch.xafs.xafsutils.etok`: photo-electron energy (eV) → wavenumber
 /// (`sqrt(E·ETOK)`); returns 0 for negative energy, matching larch's guard.
@@ -462,6 +464,9 @@ pub fn convolve_full(a: &[f64], v: &[f64]) -> Vec<f64> {
         return Vec::new();
     }
     let n = a.len() + v.len() - 1;
+    if a.len().saturating_mul(v.len()) > MOST_PRODUCTS {
+        return convolve_by_dft(a, v, n);
+    }
     let mut out = vec![0.0; n];
     for (i, &ai) in a.iter().enumerate() {
         for (j, &vj) in v.iter().enumerate() {
@@ -469,6 +474,23 @@ pub fn convolve_full(a: &[f64], v: &[f64]) -> Vec<f64> {
         }
     }
     out
+}
+
+/// The products summed one by one, as numpy does; more would take minutes, and
+/// go through a transform, equal to rounding.
+const MOST_PRODUCTS: usize = 1 << 29;
+
+fn convolve_by_dft(a: &[f64], v: &[f64], n: usize) -> Vec<f64> {
+    let transform = |y: &[f64]| {
+        let y: Vec<Complex64> = y.iter().map(|&y| Complex64::new(y, 0.0)).collect();
+        dft(&y, n.next_power_of_two(), FftDirection::Forward)
+    };
+    let mut product = transform(a);
+    for (p, v) in product.iter_mut().zip(transform(v)) {
+        *p *= v;
+    }
+    let sums = inverse(&product, product.len());
+    sums[..n].iter().map(|s| s.re).collect()
 }
 
 /// `np.convolve(a, v, mode='valid')`: the central part where the windows fully

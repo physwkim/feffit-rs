@@ -30,9 +30,9 @@ use feffit::xasdata::{
 use feffit::xasproc::clean::{deglitch_point_mask, deglitch_range_mask, glitch_indices, trim_mask};
 use feffit::xasproc::mathutils::{convolve_full, convolve_valid, dmude, gradient, polyfit, smooth};
 use feffit::xasproc::{
-    AutobkParams, ConvParams, DeconvParams, Edge, MbackNormParams, MbackParams, PreEdgeParams,
-    autobk, autobk_delta_chi, diffkk, mback, mback_norm, pre_edge, preedge::norm_range,
-    xas_convolve, xas_deconvolve,
+    AutobkParams, ConvParams, DeconvForm, DeconvParams, Edge, MbackNormParams, MbackParams,
+    PreEdgeParams, autobk, autobk_delta_chi, diffkk, mback, mback_norm, pre_edge,
+    preedge::norm_range, xas_convolve, xas_deconvolve,
 };
 use feffit::{
     DataSet, FitDataSet, FitSpace, PathSpec, Spec, Transform, feffit, feffit_eval, xafsft,
@@ -894,6 +894,8 @@ fn backgrounds() -> Vec<Case> {
     ]
 }
 
+const FORMS: [DeconvForm; 2] = [DeconvForm::Lorentzian, DeconvForm::Gaussian];
+
 /// Functions that give a value for each point of a spectrum.
 fn smoothed() -> Vec<Case> {
     vec![
@@ -922,23 +924,64 @@ fn smoothed() -> Vec<Case> {
             let (energy, mu) = spectrum(at);
             [SmoothForm::Lorentzian, SmoothForm::Gaussian]
                 .into_iter()
-                .flat_map(|form| each!(energy.len(), smooth(&energy, &mu, 2.0, 1.0, 5, form)))
+                .flat_map(|form| {
+                    let done = smooth(
+                        &energy,
+                        &mu,
+                        at.num("sigma", 2.0),
+                        at.num("xstep", 1.0),
+                        at.count("npad", 5),
+                        form,
+                    );
+                    each!(energy.len(), done)
+                })
                 .collect()
         }),
         ("smooth_mu", |at| {
             let mut group = XasGroup::from_mu("one", spectrum(at).0, spectrum(at).1);
-            let done = smooth_mu(&mut group, 2.0, SmoothForm::Gaussian);
+            let done = smooth_mu(&mut group, at.num("sigma", 2.0), SmoothForm::Gaussian);
             fills!(done, group)
         }),
         ("xas_deconvolve", |at| {
             let (energy, mu) = spectrum(at);
-            let p = DeconvParams::default();
+            FORMS
+                .into_iter()
+                .flat_map(|form| {
+                    let p = DeconvParams {
+                        form,
+                        esigma: at.num("DeconvParams.esigma", 1.0),
+                        eshift: at.num("DeconvParams.eshift", 0.0),
+                        smooth: true,
+                        sgwindow: at.unset_count("DeconvParams.sgwindow"),
+                        sgorder: at.count("DeconvParams.sgorder", 3),
+                    };
+                    each!(energy.len(), xas_deconvolve(&energy, &mu, &p))
+                })
+                .collect()
+        }),
+        ("xas_deconvolve", |at| {
+            let (energy, mu) = spectrum(at);
+            let p = DeconvParams {
+                esigma: at.num("DeconvParams.esigma", 1.0),
+                eshift: at.num("DeconvParams.eshift", 0.0),
+                smooth: false,
+                ..DeconvParams::default()
+            };
             each!(energy.len(), xas_deconvolve(&energy, &mu, &p))
         }),
         ("xas_convolve", |at| {
             let (energy, mu) = spectrum(at);
-            let p = ConvParams::default();
-            each!(energy.len(), xas_convolve(&energy, &mu, &p))
+            FORMS
+                .into_iter()
+                .flat_map(|form| {
+                    let p = ConvParams {
+                        form,
+                        esigma: at.num("ConvParams.esigma", 1.0),
+                        eshift: at.num("ConvParams.eshift", 0.0),
+                    };
+                    each!(energy.len(), xas_convolve(&energy, &mu, &p))
+                })
+                .collect()
         }),
         ("convolve_full", |at| {
             let (energy, mu) = spectrum(at);
