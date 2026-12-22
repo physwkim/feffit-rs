@@ -1742,7 +1742,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Drive the Merge window (opens it): pick the groups, the space (mu, norm, chi), the weight and the standard, and merge them, as Athena does, into a new group on the standard's grid with the spread of the scans. When the standard has a reference foil, a merge of mu or norm carries the foils of the scans that have one, merged the same way, so it can be aligned by reference; a merge of chi has none. Returns the new group's label and the scans used or left out."
+        description = "Drive the Merge window (opens it): pick the groups, the space (mu, norm, chi), the weight and the standard, and merge them, as Athena does, into a new group on the standard's grid with the spread of the scans. When the standard has a reference foil, a merge of mu or norm carries the foils of the scans that have one, merged the same way, so it can be aligned by reference; a merge of chi has none. Returns the new group's label, the scans used or left out, and those merged without their foil."
     )]
     async fn merge(
         &self,
@@ -1753,7 +1753,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Drive the Align / Calibrate window (opens it). mode \"align\": fit each data group's shift onto the standard by the derivatives of their μ(E) or of their reference foils (compare \"reference\"), as Athena does, and shift the groups (apply = false only reports). mode \"calibrate\": move the energy `from` on a group's edge, or on its foil's (compare \"reference\"), to `to` (picking the group sets them to that edge and the tabulated edge nearest it); `to` becomes the E0 of what is calibrated, and by the foil the group keeps its own."
+        description = "Drive the Align / Calibrate window (opens it). mode \"align\": fit each data group's shift onto the standard by the derivatives of their μ(E) or of their reference foils (compare \"reference\"), as Athena does, and shift the groups (apply = false only reports). mode \"calibrate\": move the energy `from` on a group's edge, or on its foil's (compare \"reference\"), to `to` (picking the group sets them to that edge and the tabulated edge nearest it); `to` becomes the E0 of what is calibrated, and by the foil the group keeps its own. Returns the shifts, those of align with their uncertainty and scale; align names each group it could not align or shift, and answers an error only when it could none."
     )]
     async fn align(
         &self,
@@ -1795,7 +1795,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Drive the Rebin window (opens it): rebin a group's μ(E) onto Athena's three-region grid (pre-edge steps in eV up to E0 + emin, XANES steps up to E0 + emax, even k steps above), each point first smoothed over 3, as Athena does for quick or fly scans. Reports the point counts; make_group adds the rebinned groups (\"<label> rebinned\"), computed with each source's settings and E0 found again."
+        description = "Drive the Rebin window (opens it): rebin a group's μ(E) onto Athena's three-region grid (pre-edge steps in eV up to E0 + emin, XANES steps up to E0 + emax, even k steps above), each point first smoothed over 3, as Athena does for quick or fly scans. Reports the point counts; make_group adds the rebinned groups (\"<label> rebinned\"), computed with each source's settings and E0 found again, and names each it could not make."
     )]
     async fn rebin(
         &self,
@@ -2109,7 +2109,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "File menu's Athena project: open a .prj (each record becomes a group computed as Athena does for its kind, with the settings its record holds, so it shows as it did in Athena) or save the checked groups (else the current one) as a .prj, each with the settings it was reduced with, else its record's; returns the summary and what was not carried over."
+        description = "File menu's Athena project: open a .prj (each record becomes a group computed as Athena does for its kind, with the settings its record holds, so it shows as it did in Athena) or save the checked groups (else the current one) as a .prj, each with the settings it was reduced with, else its record's; returns the summary and what was not carried over. A record that cannot be computed is opened too, and the answer is then an error that names it."
     )]
     async fn athena(
         &self,
