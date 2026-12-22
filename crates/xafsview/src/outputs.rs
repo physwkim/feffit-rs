@@ -2,10 +2,11 @@
 //! named is written as it is ([`write_named`], [`Outputs::write_typed`]). Under
 //! a name of XAFSView's own choosing ([`Outputs::place`]) a file is replaced
 //! only when it is ours to replace; anything else keeps its name and the output
-//! takes the first free `_2`, `_3`, …. A program that names its files itself
-//! runs in a folder of its own first ([`run_into`]).
+//! takes the first free `_2`, `_3`, …. The files of a group that share a name
+//! are those of one run ([`Places::write`]). A program that names its files
+//! itself runs in a folder of its own first ([`run_into`]).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
@@ -18,6 +19,7 @@ use crate::feffit_batch::{ITEMS_GROUP, ITEMS_TITLE, items_row_label};
 
 /// The files one kind of result goes to, `<stem><suffix>` each. They share one
 /// stem, so a name taken by a file of one suffix is taken for all.
+#[derive(Clone, Copy)]
 pub(crate) struct Outputs<const N: usize> {
     /// The stem of a result without a name.
     pub(crate) blank: &'static str,
@@ -85,7 +87,7 @@ fn is_device(name: &str) -> bool {
 }
 
 /// What the names of a set's files start with: a [`plain_name`] by itself.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Stem(String);
 
 impl Stem {
@@ -121,6 +123,7 @@ impl Stem {
 }
 
 /// What a set of files is written for, as the files themselves tell it.
+#[derive(Clone)]
 pub(crate) enum Owner {
     /// The group's [`provenance_identity`], which its files start with.
     Group(String),
@@ -200,10 +203,27 @@ impl Sources {
 }
 
 /// Where one set of files goes: a stem at which every one of them is free.
+#[derive(Clone)]
 pub(crate) struct Place<const N: usize> {
-    stem: Stem,
-    paths: [PathBuf; N],
+    set: Outputs<N>,
+    base: Stem,
+    number: u32,
+    dir: PathBuf,
     owner: Owner,
+}
+
+/// By the group's index, in the session's order.
+type ByGroup<T> = BTreeMap<usize, T>;
+
+/// Where the files of a session's groups go ([`Outputs::session_places`]).
+pub(crate) struct Places<const N: usize> {
+    first: ByGroup<Place<N>>,
+    /// Each group's places after the first, up to one that holds no other file
+    /// of the set than those told, which are the ones a run makes.
+    further: Option<([bool; N], ByGroup<Vec<Place<N>>>)>,
+    /// The [`Stem::folded`] of the `first`.
+    used: HashSet<String>,
+    sources: Sources,
 }
 
 /// The files a write put on disk, and each one it did not with the reason.
@@ -211,17 +231,25 @@ pub(crate) struct Place<const N: usize> {
 pub(crate) struct Written {
     pub(crate) paths: Vec<PathBuf>,
     pub(crate) failed: Vec<String>,
+    /// The stem of each set that did not go to its group's first place, and the
+    /// stem of that place, which holds the files of an earlier run.
+    pub(crate) beside: Vec<(String, String)>,
 }
 
 impl Written {
     pub(crate) fn add(&mut self, other: Self) {
         self.paths.extend(other.paths);
         self.failed.extend(other.failed);
+        self.beside.extend(other.beside);
     }
 
-    /// The paths of a set of which every file was written, else the first reason.
-    pub(crate) fn whole(self) -> Result<Vec<PathBuf>, String> {
-        self.failed.into_iter().next().map_or(Ok(self.paths), Err)
+    /// The first reason, if a file was not written.
+    pub(crate) fn whole(mut self) -> Result<Self, String> {
+        if self.failed.is_empty() {
+            Ok(self)
+        } else {
+            Err(self.failed.swap_remove(0))
+        }
     }
 }
 
@@ -236,7 +264,7 @@ impl<const N: usize> Outputs<N> {
         groups: &[XasGroup],
         wanted: &[usize],
         dir: impl Fn(&XasGroup) -> PathBuf,
-    ) -> HashMap<usize, Place<N>> {
+    ) -> Places<N> {
         let base = |g: &XasGroup| self.base(&g.label).folded();
         let bases: Vec<String> = groups.iter().map(base).collect();
         let taken: HashSet<&str> = bases.iter().map(String::as_str).collect();
@@ -251,18 +279,26 @@ impl<const N: usize> Outputs<N> {
         let families: HashSet<&str> = wanted.iter().map(|&i| first(i)).collect();
         let sources = Sources::of(groups);
         let mut used = HashSet::new();
-        (groups.iter().enumerate())
+        let first = (groups.iter().enumerate())
             .filter(|&(i, _)| families.contains(first(i)))
             .map(|(i, g)| {
                 let owner = Owner::Group(provenance_identity(g));
-                let place = self.first_free(&sources, &mut used, &g.label, dir(g), owner);
+                let place = self.under(&g.label, dir(g), owner).free(&sources, &used);
+                used.insert(place.stem().folded());
                 (i, place)
             })
-            .collect()
+            .collect();
+        Places {
+            first,
+            further: None,
+            used,
+            sources,
+        }
     }
 
     /// Where the files of what is called `label` go in `dir`, written for
-    /// `owner`.
+    /// `owner`. Each of them stands for itself: Save Items are saved one after
+    /// another, so what this write leaves out says nothing of a file there.
     pub(crate) fn place(
         &self,
         sources: &Sources,
@@ -270,42 +306,21 @@ impl<const N: usize> Outputs<N> {
         dir: PathBuf,
         owner: Owner,
     ) -> Place<N> {
-        self.first_free(sources, &mut HashSet::new(), label, dir, owner)
+        self.under(label, dir, owner).free(sources, &HashSet::new())
     }
 
     fn base(&self, label: &str) -> Stem {
         Stem::of(label).unwrap_or_else(|| Stem(self.blank.to_owned()))
     }
 
-    /// The place at the first stem not among the [`Stem::folded`] `used`, which
-    /// it joins.
-    fn first_free(
-        &self,
-        sources: &Sources,
-        used: &mut HashSet<String>,
-        label: &str,
-        dir: PathBuf,
-        owner: Owner,
-    ) -> Place<N> {
-        // A path that cannot be looked at is left to the write, which says why.
-        let free = |path: &Path| {
-            path.symlink_metadata().is_err() || (owner.wrote(path) && !sources.hold(path))
-        };
-        let base = self.base(label);
-        let mut n = 1;
-        let (stem, paths) = loop {
-            let stem = base.numbered(n);
-            let folded = stem.folded();
-            if !used.contains(&folded) {
-                let paths = self.paths(&dir, &stem);
-                if paths.iter().all(|path| free(path)) {
-                    used.insert(folded);
-                    break (stem, paths);
-                }
-            }
-            n += 1;
-        };
-        Place { stem, paths, owner }
+    fn under(&self, label: &str, dir: PathBuf, owner: Owner) -> Place<N> {
+        Place {
+            set: *self,
+            base: self.base(label),
+            number: 1,
+            dir,
+            owner,
+        }
     }
 
     fn paths(&self, dir: &Path, Stem(stem): &Stem) -> [PathBuf; N] {
@@ -324,15 +339,95 @@ impl<const N: usize> Outputs<N> {
     }
 }
 
+impl<const N: usize> Places<N> {
+    /// The stem of each group's first place.
+    pub(crate) fn stems(&self) -> impl Iterator<Item = (usize, String)> {
+        self.first.iter().map(|(&i, place)| (i, place.stem().0))
+    }
+
+    /// Write the files of the group at `i` that have contents. Those of the set
+    /// that have none are not touched, and the others go beside them only if
+    /// they are there already, the same to the byte: the files under one stem
+    /// are of one run. Else they go to the group's next place.
+    pub(crate) fn write(&mut self, i: usize, contents: [Option<String>; N]) -> Written {
+        let made = contents.each_ref().map(Option::is_some);
+        let of_one_run =
+            |place: &&Place<N>| !place.holds_others(made) || place.holds_already(&contents);
+        let first = &self.first[&i];
+        if of_one_run(&first) {
+            return first.write(contents);
+        }
+        let beside = first.stem();
+        let places = &self.further(made)[&i];
+        let place = places.iter().find(of_one_run).or(places.last()).unwrap();
+        Written {
+            beside: vec![(place.stem().0, beside.0)],
+            ..place.write(contents)
+        }
+    }
+
+    /// Those of all groups, so that a group's do not rest on which others are
+    /// written with it.
+    fn further(&mut self, made: [bool; N]) -> &ByGroup<Vec<Place<N>>> {
+        if self.further.as_ref().is_none_or(|(of, _)| *of != made) {
+            let mut used = self.used.clone();
+            let mut further = ByGroup::new();
+            for (&i, first) in &self.first {
+                let mut places: Vec<Place<N>> = Vec::new();
+                while places.last().is_none_or(|place| place.holds_others(made)) {
+                    let mut next = places.last().unwrap_or(first).clone();
+                    next.number += 1;
+                    places.push(next.free(&self.sources, &used));
+                }
+                used.extend(places.last().map(|place| place.stem().folded()));
+                further.insert(i, places);
+            }
+            self.further = Some((made, further));
+        }
+        &self.further.as_ref().unwrap().1
+    }
+}
+
 impl<const N: usize> Place<N> {
-    pub(crate) fn stem(&self) -> &str {
-        &self.stem.0
+    fn stem(&self) -> Stem {
+        self.base.numbered(self.number)
+    }
+
+    fn paths(&self) -> [PathBuf; N] {
+        self.set.paths(&self.dir, &self.stem())
+    }
+
+    /// This place or, if its [`Stem::folded`] is `used` or one of its files is
+    /// not free, the first after it where neither is so.
+    fn free(mut self, sources: &Sources, used: &HashSet<String>) -> Self {
+        loop {
+            // A path that cannot be looked at is left to the write, which says why.
+            let free = |path: &PathBuf| {
+                path.symlink_metadata().is_err() || (self.owner.wrote(path) && !sources.hold(path))
+            };
+            if !used.contains(&self.stem().folded()) && self.paths().iter().all(free) {
+                return self;
+            }
+            self.number += 1;
+        }
+    }
+
+    /// Whether a file of the set is here that is not one of the `made`.
+    fn holds_others(&self, made: [bool; N]) -> bool {
+        (self.paths().iter().zip(made)).any(|(path, made)| !made && path.symlink_metadata().is_ok())
+    }
+
+    fn holds_already(&self, contents: &[Option<String>; N]) -> bool {
+        let there = |(path, content): (&PathBuf, &Option<String>)| {
+            (content.as_ref()).is_none_or(|content| holds(path, content.as_bytes()))
+        };
+        self.paths().iter().zip(contents).all(there)
     }
 
     /// Write the files of the set that have contents, in the order of its
     /// suffixes.
     pub(crate) fn write(&self, contents: [Option<String>; N]) -> Written {
-        write_set(&self.paths, contents, |path, content| {
+        write_set(&self.paths(), contents, |path, content| {
             let mut file = match File::create_new(path) {
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists && self.owner.wrote(path) => {
                     File::create(path)
@@ -342,6 +437,13 @@ impl<const N: usize> Place<N> {
             file.write_all(content.as_bytes())
         })
     }
+}
+
+/// Whether the file at `path` has this `content`.
+fn holds(path: &Path, content: &[u8]) -> bool {
+    path.metadata()
+        .is_ok_and(|m| m.is_file() && m.len() == content.len() as u64)
+        && std::fs::read(path).is_ok_and(|now| now == content)
 }
 
 fn numbered(base: &str, n: u32) -> String {
@@ -476,11 +578,6 @@ fn deliver(made: &Path, dir: &Path, name: &str) -> Result<PathBuf, String> {
     let files: Vec<(OsString, Vec<u8>)> = std::fs::read_dir(made)
         .and_then(|entries| entries.map(read).collect())
         .map_err(|e| format!("read {}: {e}", made.display()))?;
-    let there = |path: &Path, content: &[u8]| {
-        path.metadata()
-            .is_ok_and(|m| m.is_file() && m.len() == content.len() as u64)
-            && std::fs::read(path).is_ok_and(|now| now == content)
-    };
     let mut n = 1;
     let folder = loop {
         let folder = run_folder(dir, name, n);
@@ -488,7 +585,7 @@ fn deliver(made: &Path, dir: &Path, name: &str) -> Result<PathBuf, String> {
         if (free(&folder) || folder.is_dir())
             && files.iter().all(|(file, content)| {
                 let path = folder.join(file);
-                free(&path) || there(&path, content)
+                free(&path) || holds(&path, content)
             })
         {
             break folder;
@@ -498,7 +595,7 @@ fn deliver(made: &Path, dir: &Path, name: &str) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&folder).map_err(|e| format!("create {}: {e}", folder.display()))?;
     for (file, content) in files {
         let path = folder.join(file);
-        if !there(&path, &content) {
+        if !holds(&path, &content) {
             File::create_new(&path)
                 .and_then(|mut file| file.write_all(&content))
                 .map_err(|e| format!("write {}: {e}", path.display()))?;
@@ -550,6 +647,8 @@ fn write_set<const N: usize>(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
 
     fn stems<const N: usize>(
@@ -559,7 +658,7 @@ mod tests {
     ) -> Vec<String> {
         let all: Vec<usize> = (0..groups.len()).collect();
         let places = of.session_places(groups, &all, dir);
-        all.iter().map(|i| places[i].stem().to_owned()).collect()
+        places.stems().map(|(_, stem)| stem).collect()
     }
 
     #[test]
@@ -600,9 +699,104 @@ mod tests {
             let some = [below(12), below(12)];
             for wanted in [&some[..1], &some] {
                 let places = CHI.session_places(&groups, wanted, |_| dir.clone());
+                let places: HashMap<usize, String> = places.stems().collect();
                 for i in wanted {
                     let labels: Vec<&str> = groups.iter().map(|g| g.label.as_str()).collect();
-                    assert_eq!(places[i].stem(), of_all[*i], "{i} of {labels:?}");
+                    assert_eq!(places[i], of_all[*i], "{i} of {labels:?}");
+                }
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// However full runs and runs that make the data files alone follow one
+    /// another, for one group or several, some of one label and source: nothing is
+    /// removed, no other's file changes, a model stands beside its own data, and
+    /// what a group's last run of either kind wrote stays as long as it makes no
+    /// other.
+    #[test]
+    fn files_under_one_stem_are_of_one_run() {
+        const N_DATA: usize = 3;
+        let dir = std::env::temp_dir().join(format!("xafsview_runs_{}", std::process::id()));
+        let labels = ["a", "a", "A", "a_2", "a_3", "b", "b"];
+        let theirs = ["ak.fit", "a_3r.dat", "b_2q.fit", "b_5k.dat", "a_4"];
+        let groups = labels.map(|label| XasGroup::from_chi(label, Vec::new(), Vec::new()));
+        let mut state = 1u64;
+        let mut below = |n: usize| {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (state >> 33) as usize % n
+        };
+        for _ in 0..40 {
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            for name in theirs.iter().filter(|_| below(4) == 0) {
+                std::fs::write(dir.join(name), "theirs").unwrap();
+            }
+            let on_disk = || -> BTreeMap<PathBuf, String> {
+                let entries = std::fs::read_dir(&dir).unwrap();
+                let paths = entries.map(|entry| entry.unwrap().path());
+                paths
+                    .map(|path| (path.clone(), std::fs::read_to_string(path).unwrap()))
+                    .collect()
+            };
+            let mut last: BTreeMap<(usize, bool), Vec<(PathBuf, String)>> = BTreeMap::new();
+            for _ in 0..12 {
+                let wanted: Vec<usize> = (0..=below(2)).map(|_| below(labels.len())).collect();
+                let (full, settings) = (below(2) == 0, below(3));
+                let before = on_disk();
+                let mut places = FEFFIT.session_places(&groups, &wanted, |_| dir.clone());
+                for &i in &wanted {
+                    let own = format!("{}{settings}", provenance_identity(&groups[i]));
+                    let contents = std::array::from_fn(|at| {
+                        let file = format!("{own} {}", at < N_DATA);
+                        (full || at < N_DATA).then_some(file)
+                    });
+                    let written = places.write(i, contents.clone());
+                    assert_eq!(written.failed, [""; 0]);
+                    if full {
+                        assert_eq!(written.beside, [], "a full run goes to the first place");
+                    }
+                    let made: Vec<(PathBuf, String)> = written
+                        .paths
+                        .into_iter()
+                        .zip(contents.into_iter().flatten())
+                        .collect();
+                    last.retain(|&(of, _), files| {
+                        let kept = |(path, text): &(PathBuf, String)| {
+                            made.iter().all(|(to, now)| to != path || now == text)
+                        };
+                        of != i || files.iter().all(kept)
+                    });
+                    last.insert((i, full), made);
+                }
+                let now = on_disk();
+                for (path, text) in &before {
+                    assert!(now.contains_key(path), "{} is gone", path.display());
+                    assert!(
+                        text != "theirs" || now[path] == "theirs",
+                        "{}",
+                        path.display()
+                    );
+                }
+                for ((i, full), files) in &last {
+                    for (path, text) in files {
+                        assert_eq!(
+                            &now[path],
+                            text,
+                            "group {i}, full {full}: {}",
+                            path.display()
+                        );
+                    }
+                }
+                for (path, text) in now.iter().filter(|(_, text)| *text != "theirs") {
+                    let Some(stem) = path.to_str().unwrap().strip_suffix("k.fit") else {
+                        continue;
+                    };
+                    let run = text.strip_suffix(" false").unwrap();
+                    for space in ["k", "r", "q"] {
+                        let data = &now[Path::new(&format!("{stem}{space}.dat"))];
+                        assert_eq!(*data, format!("{run} true"), "beside {}", path.display());
+                    }
                 }
             }
         }
@@ -686,7 +880,8 @@ mod tests {
                 XMU.place(&sources, "out", dir.clone(), Owner::Scan(None))
                     .write(content)
             };
-            assert_eq!(written.whole(), Ok(vec![dir.join("out.xmu")]));
+            let paths = written.whole().map(|written| written.paths);
+            assert_eq!(paths, Ok(vec![dir.join("out.xmu")]));
             assert_eq!(
                 std::fs::read_to_string(dir.join("out.xmu")).unwrap(),
                 "e mu\n"

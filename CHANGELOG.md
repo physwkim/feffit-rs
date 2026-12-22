@@ -228,6 +228,9 @@ versioned independently.
   refuses can no longer put output files outside the output folder or
   make names Windows cannot open.
 - The Feff tab says when feff.inp could not be saved or loaded.
+- An Only FT run whose data differ from an earlier fit's no longer
+  replaces that fit's .dat files; its own go to the next number, so a
+  set of files on disk always describes one run.
 
 ## [0.4.1] - 2026-12-17
 

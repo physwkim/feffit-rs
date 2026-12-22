@@ -28,7 +28,7 @@ use crate::mback_ui::MbackWindow;
 use crate::mcp;
 use crate::merge_ui::MergeWindow;
 use crate::open_data::OpenDataBrowser;
-use crate::outputs::{self, Owner, Place, Sources, Stem, Written};
+use crate::outputs::{self, Owner, Places, Sources, Stem, Written};
 use crate::peak_fit_ui::PeakFitWindow;
 use crate::plot_data::PlotDataWindow;
 use crate::rebin_ui::RebinWindow;
@@ -2729,11 +2729,11 @@ impl XafsViewApp {
             stem.push_str(&format!("{i:04}"));
         }
         let content = crate::chi_io::xmu_string(&g.label, source.as_deref(), &g.energy, &g.mu);
-        let paths = outputs::XMU
+        let written = outputs::XMU
             .place(sources, &stem, dir.to_path_buf(), Owner::Scan(source))
             .write([Some(content)])
             .whole()?;
-        Ok(file_name_of(&paths[0]))
+        Ok(file_name_of(&written.paths[0]))
     }
 
     /// Run normalize → autobk → xftf on the current group, then redraw.
@@ -2997,10 +2997,7 @@ impl XafsViewApp {
         typed: Option<&Stem>,
     ) -> (Vec<Vec<std::path::PathBuf>>, Vec<String>) {
         let idxs: Vec<usize> = idxs.into_iter().collect();
-        let places = match typed {
-            Some(_) => HashMap::new(),
-            None => self.chi_places(&idxs),
-        };
+        let mut places = self.chi_places(if typed.is_some() { &[] } else { &idxs });
         let mut saved = Vec::new();
         let mut failed = Vec::new();
         for i in idxs {
@@ -3014,10 +3011,10 @@ impl XafsViewApp {
                     let dir = chi_output_dir(&self.session.folders, g);
                     outputs::CHI.write_typed(&dir, stem, files)
                 }
-                None => places[&i].write(files),
+                None => places.write(i, files),
             };
             match written.whole() {
-                Ok(paths) => saved.push(paths),
+                Ok(written) => saved.push(written.paths),
                 Err(e) => failed.push(format!("{}: χ write failed: {e}", g.label)),
             }
         }
@@ -3026,7 +3023,7 @@ impl XafsViewApp {
     }
 
     /// Where the χ files of the groups at `idxs` go.
-    fn chi_places(&self, idxs: &[usize]) -> HashMap<usize, Place<4>> {
+    fn chi_places(&self, idxs: &[usize]) -> Places<4> {
         let folders = &self.session.folders;
         outputs::CHI.session_places(&self.session.groups, idxs, |g| chi_output_dir(folders, g))
     }
@@ -3052,10 +3049,7 @@ impl XafsViewApp {
         }
         if !self.own_chi_stems.1.contains_key(&current) {
             let places = self.chi_places(&[current]);
-            let stems = places
-                .iter()
-                .map(|(&i, place)| (i, place.stem().to_owned()));
-            self.own_chi_stems.1.extend(stems);
+            self.own_chi_stems.1.extend(places.stems());
         }
         Some((current, self.own_chi_stems.1.get(&current)?.clone()))
     }
@@ -3100,26 +3094,25 @@ impl XafsViewApp {
     }
 
     /// Write the FEFFIT transforms the original's Plot Data reads, the data and
-    /// (once fitted) the model in k/r/q space, to `place`. Returns the number of
-    /// files written. The provenance header is built from the group at
-    /// `group_idx` — the group this `plot` was fitted from — so a multi-group
-    /// Feffit Run writes each group's own provenance, not the current
-    /// selection's.
+    /// (once fitted) the model in k/r/q space, to its place among `places`. The
+    /// provenance header is built from the group at `group_idx` — the group this
+    /// `plot` was fitted from — so a multi-group Feffit Run writes each group's
+    /// own provenance, not the current selection's.
     fn write_feffit_outputs(
         &self,
         plot: &FeffitPlot,
-        place: &Place<6>,
+        places: &mut Places<6>,
         group_idx: usize,
-    ) -> Result<usize, String> {
+    ) -> Result<Written, String> {
         let (kmin, kmax, kweight, dk) = plot.header_ft();
         let g = &self.session.groups[group_idx];
         let header = crate::chi_io::provenance_header(g, kmin, kmax, kweight, dk);
-        Ok(place.write(plot.output_files(&header)).whole()?.len())
+        places.write(group_idx, plot.output_files(&header)).whole()
     }
 
     /// Where the FEFFIT files of the groups at `idxs` go, whichever button writes
     /// them.
-    fn feffit_places(&self, idxs: &[usize]) -> HashMap<usize, Place<6>> {
+    fn feffit_places(&self, idxs: &[usize]) -> Places<6> {
         let dir = |_: &XasGroup| self.feffit_output_dir();
         outputs::FEFFIT.session_places(&self.session.groups, idxs, dir)
     }
@@ -3144,10 +3137,10 @@ impl XafsViewApp {
     fn write_feffit_output_files(&mut self) -> Result<String, String> {
         let files = self.feffit_batch.feffit_output_files(&self.session.groups);
         let fitted: Vec<usize> = files.iter().map(|(idx, _)| *idx).collect();
-        let places = self.feffit_places(&fitted);
+        let mut places = self.feffit_places(&fitted);
         let mut written = Written::default();
         for (idx, files) in files {
-            written.add(places[&idx].write(files));
+            written.add(places.write(idx, files));
         }
         let dir = self.feffit_output_dir();
         self.report_written(written, "χ data+fit", &dir)
@@ -3166,9 +3159,10 @@ impl XafsViewApp {
             n => format!(" ({n} failed)"),
         };
         let msg = format!(
-            "Saved {} {what} file(s) to {}{extra}.",
+            "Saved {} {what} file(s) to {}{extra}{}.",
             written.paths.len(),
-            dir.display()
+            dir.display(),
+            beside_fits_note(written.beside.len())
         );
         let outcome = if written.failed.is_empty() {
             Ok(msg)
@@ -4600,7 +4594,8 @@ impl XafsViewApp {
         let fitted: Vec<usize> = (fits.iter())
             .filter_map(|(idx, ..)| self.job_group(*idx))
             .collect();
-        let places = self.feffit_places(&fitted);
+        let mut places = self.feffit_places(&fitted);
+        let mut beside = 0usize;
         for (idx, label, outcome) in fits {
             let Some(idx_now) = self.job_group(idx) else {
                 dropped += 1;
@@ -4625,10 +4620,17 @@ impl XafsViewApp {
                         self.feffit.adopt_run(cfg);
                     }
                     if let Some(plot) = plot {
-                        match self.write_feffit_outputs(&plot, &places[&idx_now], idx_now) {
-                            Ok(n) => {
+                        match self.write_feffit_outputs(&plot, &mut places, idx_now) {
+                            Ok(written) => {
                                 saved += 1;
+                                beside += written.beside.len();
+                                let n = written.paths.len();
                                 msg.push_str(&format!(" · saved {n} .dat/.fit files"));
+                                for (stem, fit) in written.beside {
+                                    msg.push_str(&format!(
+                                        " as {stem}: {fit} holds an earlier fit"
+                                    ));
+                                }
                             }
                             Err(e) => {
                                 // The fit succeeded but its files did not land —
@@ -4678,7 +4680,8 @@ impl XafsViewApp {
             }
         } else {
             let mut m = format!(
-                "Feffit: fit {fit_ok}/{targets_len} group(s); saved {saved} .dat/.fit set(s)"
+                "Feffit: fit {fit_ok}/{targets_len} group(s); saved {saved} .dat/.fit set(s){}",
+                beside_fits_note(beside)
             );
             if !no_chi.is_empty() {
                 m.push_str(&format!("; {} without χ(k)", no_chi.len()));
@@ -6679,6 +6682,15 @@ fn failed_note(failed: &[String]) -> String {
     failed.first().map_or_else(String::new, |first| {
         format!("; {} failed (first: {first})", failed.len())
     })
+}
+
+/// The status-line tail for the sets of .dat files that took the next number
+/// because those of their group's first name are an earlier fit's.
+fn beside_fits_note(sets: usize) -> String {
+    match sets {
+        0 => String::new(),
+        n => format!(" ({n} under the next number, beside an earlier fit)"),
+    }
 }
 
 /// The file-name portion of a path as an owned string (for status messages).

@@ -3253,6 +3253,123 @@ mod output_files {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// "Only FT" makes no .fit files. Those of a fit before it stay, and so do their
+    /// .dat files: a run of one group, of several and of the batch window puts data
+    /// that differ under the next number, and a full fit takes the first name again.
+    #[test]
+    fn an_only_ft_run_leaves_an_earlier_fit_whole() {
+        let dir = sweep_folder("onlyft");
+        let mut h = app_on(&dir, "project", fitted);
+        let out = dir.join("project/Feffit");
+        let kmax = |h: &mut Harness<'static, XafsViewApp>, kmax: f64| {
+            h.state_mut().feffit.ft_mut().kmax = kmax;
+        };
+        let run = |h: &mut Harness<'static, XafsViewApp>, mode: &str, checked: &[usize]| {
+            h.state_mut().session.selected = checked.iter().copied().collect();
+            let mode = Some(mode.to_owned());
+            ask(h, |reply| crate::mcp::McpRequest::RunFit { mode, reply }).unwrap()
+        };
+        let batch = |h: &mut Harness<'static, XafsViewApp>, args: serde_json::Value| {
+            let args = serde_json::from_value(args).unwrap();
+            ask(h, |reply| crate::mcp::McpRequest::FeffitBatch {
+                args,
+                reply,
+            })
+            .unwrap()
+        };
+        // Each stem's files with a mark of the settings their headers tell.
+        let sets = || {
+            let mut sets = std::collections::BTreeMap::<String, Vec<String>>::new();
+            for (path, text) in files_under(&out) {
+                let name = path.file_name().unwrap().to_str().unwrap();
+                let (stem, part) = name.rsplit_once('.').unwrap();
+                let text = String::from_utf8(text).unwrap();
+                let range = text
+                    .lines()
+                    .find_map(|line| line.strip_prefix("# k range=["));
+                let kmax = range.map_or("theirs", |of| {
+                    of.split_once(']').unwrap().0.split_once(' ').unwrap().1
+                });
+                let (stem, space) = stem.split_at(stem.len() - 1);
+                let files = sets.entry(stem.to_owned()).or_default();
+                files.push(format!("{space}.{part} {kmax}"));
+            }
+            sets
+        };
+        let of = |parts: &[&str], kmax: &str| -> Vec<String> {
+            let file = |space| {
+                parts
+                    .iter()
+                    .map(move |part| format!("{space}.{part} {kmax}"))
+            };
+            ["k", "q", "r"].into_iter().flat_map(file).collect()
+        };
+        let (fit, data) = (["dat", "fit"], ["dat"]);
+        let low = ".._low_ 1_2";
+        let mut on_disk = std::collections::BTreeMap::new();
+
+        kmax(&mut h, 10.0);
+        run(&mut h, "fit", &[0, 1]);
+        on_disk.insert("cu".to_owned(), of(&fit, "10.00"));
+        on_disk.insert(low.to_owned(), of(&fit, "10.00"));
+        assert_eq!(sets(), on_disk);
+
+        let said = run(&mut h, "only_ft", &[0]);
+        assert!(!said.contains("earlier fit"), "{said}");
+        assert_eq!(sets(), on_disk, "the data of that fit");
+
+        for shown in ["11.00", "11.50"] {
+            kmax(&mut h, shown.parse().unwrap());
+            let said = run(&mut h, "only_ft", &[0]);
+            on_disk.insert("cu_2".to_owned(), of(&data, shown));
+            assert_eq!(sets(), on_disk, "other data");
+            let told = " · saved 3 .dat/.fit files as cu_2: cu holds an earlier fit";
+            assert!(said.contains(told), "{said}");
+        }
+
+        kmax(&mut h, 9.0);
+        let said = run(&mut h, "only_ft", &[0, 1]);
+        on_disk.insert("cu_2".to_owned(), of(&data, "9.00"));
+        on_disk.insert(format!("{low}_2"), of(&data, "9.00"));
+        assert_eq!(sets(), on_disk, "both groups");
+        let told = "saved 2 .dat/.fit set(s) (2 under the next number, beside an earlier fit)";
+        assert!(said.contains(told), "{said}");
+
+        let said = run(&mut h, "fit", &[0]);
+        on_disk.insert("cu".to_owned(), of(&fit, "9.00"));
+        assert_eq!(sets(), on_disk, "a full fit");
+        assert!(!said.contains("earlier fit"), "{said}");
+
+        h.state_mut().session.selected = [0, 1].into();
+        for item in ["e0", "n"] {
+            batch(&mut h, serde_json::json!({ "action": "run_all" }));
+            let args = serde_json::json!({ "action": "save_items", "items": [item] });
+            batch(&mut h, args);
+        }
+        let items = files_under(&dir.join("project/Results"));
+        let items: Vec<_> = items.keys().map(|path| path.file_name().unwrap()).collect();
+        assert_eq!(items, ["save_items_e0.txt", "save_items_n.txt"]);
+
+        // The batch window, where another program has the next name.
+        std::fs::write(out.join("cu_2r.fit"), THEIRS).unwrap();
+        on_disk
+            .get_mut("cu_2")
+            .unwrap()
+            .push("r.fit theirs".to_owned());
+        kmax(&mut h, 8.0);
+        h.state_mut()
+            .feffit
+            .set_fit_mode(crate::feffit_ui::FitMode::OnlyFt);
+        batch(&mut h, serde_json::json!({ "action": "run_all" }));
+        let said = batch(&mut h, serde_json::json!({ "action": "save_chi" }));
+        on_disk.insert("cu_3".to_owned(), of(&data, "8.00"));
+        on_disk.insert(format!("{low}_2"), of(&data, "8.00"));
+        assert_eq!(sets(), on_disk, "the batch window");
+        let told = " (2 under the next number, beside an earlier fit).";
+        assert!(said.contains(told), "{said}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// The folder of a failed FEFF run stays for as long as the tab names it, and
     /// longer if there is anything in it that the run did not leave.
     #[test]
