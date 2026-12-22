@@ -9,7 +9,10 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use feffit::xasdata::process::change_data_type;
-use feffit::xasdata::{AthenaProject, DataType, ReduceParams, Window, XasGroup, reduce_group};
+use feffit::xasdata::{
+    AthenaProject, AthenaRecord, DataType, ReduceParams, Reference as Foil, Window, XasGroup,
+    reduce_group,
+};
 use feffit::xasdata::{AutobkParams, FtParams, PreEdgeParams, XftrParams};
 
 fn data(name: &str) -> PathBuf {
@@ -578,6 +581,38 @@ fn a_saved_project_reads_back_with_its_settings_and_unknown_args() {
         assert_eq!(h.label, g.label);
         assert_eq!(h.reduced_with, g.reduced_with);
     }
+}
+
+/// A record names the data file its group or foil was read from, and still
+/// does after the project is read and saved again.
+#[test]
+fn a_record_names_the_file_its_data_were_read_from() {
+    let scan = data("cu.xmu").to_string_lossy().into_owned();
+    let mut read = XasGroup::from_mu("cu", vec![1.0, 2.0, 3.0], vec![0.1, 0.5, 1.0]);
+    read.filename = Some(scan.clone().into());
+    read.reference = Some(Foil {
+        mu: read.mu.clone(),
+        e0: None,
+        athena: None,
+    });
+    let made = XasGroup::from_mu("made", read.energy.clone(), read.mu.clone());
+    let saved = |groups: &[XasGroup]| AthenaProject::from_groups(groups, &base(), "test").project;
+    let sources = |project: &AthenaProject| -> Vec<[Option<String>; 2]> {
+        let of = |r: &AthenaRecord| ["source", "file"].map(|k| r.arg_str(k).map(str::to_owned));
+        project.records.iter().map(of).collect()
+    };
+    let named = [Some(scan.clone()), Some(scan)];
+    let first = saved(&[read, made]);
+    assert_eq!(sources(&first), [named.clone(), named, [None, None]]);
+
+    let again = AthenaProject::parse(&first.to_text()).unwrap();
+    let opened = again.to_groups(&base()).groups.into_iter();
+    let opened = opened.map(|g| XasGroup {
+        filename: Some("project.prj".into()),
+        ..g.group
+    });
+    let second = saved(&opened.collect::<Vec<_>>());
+    assert_eq!(sources(&second), sources(&first));
 }
 
 /// The groups' projects' journals are saved with them, one after another and

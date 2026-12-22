@@ -337,6 +337,7 @@ pub(crate) fn foil_group(g: &XasGroup, foil: &Reference, label: String) -> XasGr
         Some(v.and_then(|(_, v)| v.as_f64()).is_some_and(|v| v != 0.0))
     };
     XasGroup {
+        filename: g.filename.clone().filter(|_| g.athena.is_none()),
         energy_shift: g.energy_shift,
         energy_shift_error: g.energy_shift_error,
         data_type: match says("is_xanes") {
@@ -943,8 +944,8 @@ fn export(
         nnorm: _,
         // The record tied to this one.
         reference: _,
+        filename,
         // Not in the format.
-        filename: _,
         it: _,
         iflu: _,
         iref: _,
@@ -1068,6 +1069,16 @@ fn export(
     r.set_arg("label", label.as_str());
     let titles = source_header.iter().map(|l| l.as_str().into()).collect();
     r.set_arg("titles", PerlValue::List(titles));
+    // The file of a group read from a project is the project; its record
+    // says where the data are from.
+    if athena.is_none()
+        && let Some(path) = filename
+    {
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.clone());
+        for k in ["file", "source"] {
+            r.set_arg(k, &*path.to_string_lossy());
+        }
+    }
     if let Some(made_from) = made_from {
         r.set_arg("source", made_from.as_str());
     }

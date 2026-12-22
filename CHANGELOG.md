@@ -29,8 +29,9 @@ versioned independently.
   spectrum is not read. Both the Perl and the JSON form are read;
   projects are written in the Perl form. A reference record ('Ref …') is
   read into its partner as that group's reference foil, and a group's
-  foil is written back as a reference record tied to it. What cannot be
-  carried over is named in the log. The MCP tool `athena` does both.
+  foil is written back as a reference record tied to it. Each record names
+  the file its group was read from. What cannot be carried over is named in
+  the log. The MCP tool `athena` does both.
 - **Athena's group tools** (Tools menu, MCP `merge`, `align`, `difference`,
   `self_absorption`), each computing as Demeter does:
   - **Merge** of μ(E), normalized μ(E) or χ(k) on the standard's grid,
