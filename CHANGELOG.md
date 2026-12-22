@@ -518,6 +518,8 @@ versioned independently.
 - Fit peaks of the In-situ windows gives the same fit for a profile in
   any unit; a very small one gave NaN, a very large one "singular normal
   matrix".
+- Fit peaks of the In-situ windows fits a clean peak on a level
+  background; it ended with "singular normal matrix".
 
 ## [0.4.1] - 2026-12-17
 

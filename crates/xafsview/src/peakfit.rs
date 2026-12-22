@@ -36,6 +36,8 @@
 //!   kept); PyMca has no cap.
 //! - the curve is fitted in a unit in which it is about 1, and a trial step
 //!   whose χ² is not finite is taken back; Gefit accepts one of NaN.
+//! - a parameter whose step changes nothing in the curve is stepped by 1e-5
+//!   itself; Gefit ends there with a singular matrix.
 //! - uncertainties are scaled by √(reduced χ²); Gefit reports the
 //!   unit-variance ones when the fit is unweighted.
 
@@ -587,18 +589,25 @@ where
     }
     let mut deriv: Vec<Vec<f64>> = Vec::with_capacity(free_index.len());
     for (k, &i) in free_index.iter().enumerate() {
-        let delta = (fitparam[k] + if fitparam[k] == 0.0 { 1.0 } else { 0.0 }) * DERIVATIVE_STEP;
-        pwork[i] = fitparam[k] + delta;
-        let f1 = model(x, &get_parameters(&pwork, cons));
-        pwork[i] = fitparam[k] - delta;
-        let f2 = model(x, &get_parameters(&pwork, cons));
-        pwork[i] = fitparam[k];
-        deriv.push(
+        let mut slope = |delta: f64| -> Vec<f64> {
+            pwork[i] = fitparam[k] + delta;
+            let f1 = model(x, &get_parameters(&pwork, cons));
+            pwork[i] = fitparam[k] - delta;
+            let f2 = model(x, &get_parameters(&pwork, cons));
+            pwork[i] = fitparam[k];
             f1.iter()
                 .zip(&f2)
                 .map(|(a, b)| (a - b) / (2.0 * delta) * derivfactor[k])
-                .collect(),
-        );
+                .collect()
+        };
+        let one = if fitparam[k] == 0.0 { 1.0 } else { fitparam[k] };
+        let mut d = slope(one * DERIVATIVE_STEP);
+        if d.iter().all(|v| *v == 0.0) {
+            // A background of 0 comes out as 1e-43, whose step is lost in the
+            // curve's last digit.
+            d = slope(DERIVATIVE_STEP);
+        }
+        deriv.push(d);
     }
     let yfit = model(x, &get_parameters(&pwork, cons));
     let deltay: Vec<f64> = y.iter().zip(&yfit).map(|(a, b)| a - b).collect();
@@ -830,10 +839,7 @@ mod tests {
         assert_eq!(fit.peaks.len(), 1);
 
         // Three equal peaks of the search FWHM (eight points) on a line,
-        // which the auto-scaled search finds at relevance 8.6 each. (On an
-        // exactly zero baseline the fitted slope collapses towards 1e-43,
-        // its 1e-5 relative derivative step vanishes in the data's ulp and
-        // the normal matrix is singular — in PyMca too.)
+        // which the auto-scaled search finds at relevance 8.6 each.
         let x: Vec<f64> = (0..200).map(|i| i as f64).collect();
         let three: Vec<f64> = x
             .iter()
@@ -898,6 +904,26 @@ mod tests {
                     "{unit:e}: {got} for {want}"
                 );
             }
+        }
+    }
+
+    /// On a background of exactly 0, or of a constant, the slope comes out as
+    /// good as 0, where a step relative to it moved no point and the fit ended
+    /// with a singular matrix.
+    #[test]
+    fn a_clean_peak_on_a_level_background_is_fitted() {
+        let x: Vec<f64> = (0..60).map(f64::from).collect();
+        for level in [0.0, 1.0] {
+            let y: Vec<f64> = x
+                .iter()
+                .map(|&v| level + gauss(v, 5.0, 30.0, 8.0))
+                .collect();
+            let fit = fit_area_gaussians(&x, &y, 1).expect("fit");
+            let p = &fit.peaks[0];
+            for (got, want) in [(p.center, 30.0), (p.fwhm, 8.0), (p.area, 5.0)] {
+                assert!((got - want).abs() < 1e-6, "{level}: {got} for {want}");
+            }
+            assert!((fit.offset - level).abs() < 1e-6 && fit.slope.abs() < 1e-6);
         }
     }
 
