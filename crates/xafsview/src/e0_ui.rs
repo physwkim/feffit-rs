@@ -5,7 +5,7 @@
 use eframe::egui;
 use feffit::xasdata::XasGroup;
 use feffit::xasdata::batch::ReduceParams;
-use feffit::xasdata::process::e0::{E0Method, set_e0};
+use feffit::xasdata::process::e0::{E0Method, check_e0, set_e0};
 use xraydb::XrayDb;
 
 use crate::edge;
@@ -207,7 +207,12 @@ impl SetE0Window {
                     let mut row = format!("{} — E0 {now}", g.label);
                     if self.settings.method == Method::Tabulated {
                         match edge::of_group(&self.db, g) {
-                            Ok(edge) => row.push_str(&format!(" → {edge} {:.2} eV", edge.energy)),
+                            Ok(edge) => {
+                                row.push_str(&format!(" → {edge} {:.2} eV", edge.energy));
+                                if let Err(e) = check_e0(g, edge.energy) {
+                                    row.push_str(&format!(" ({})", reason(&g.label, &e)));
+                                }
+                            }
                             Err(e) => row.push_str(&format!(" ({e})")),
                         }
                     }

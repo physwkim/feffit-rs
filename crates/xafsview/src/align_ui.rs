@@ -11,6 +11,7 @@ use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::align::{
     AlignFit, AlignWith, Alignment, align_groups, apply_alignment, calibrate_group,
 };
+use feffit::xasdata::process::e0::check_e0;
 use feffit::xasproc::mathutils::dmude;
 use rsplot::YAxis;
 use xraydb::XrayDb;
@@ -105,9 +106,15 @@ pub struct AlignWindow {
 impl Calibration {
     /// What was done, and `g` calibrated.
     fn run(&self, g: &XasGroup, fallback: &ReduceParams) -> Result<(String, XasGroup), String> {
+        let within = |g: &XasGroup, e0| {
+            check_e0(g, e0).map_err(|e| format!("{}: {}", g.label, reason(&g.label, &e)))
+        };
+        within(g, self.from)?;
         let mut g = g.clone();
         calibrate_group(&mut g, self.from, self.to, self.with, fallback)
             .map_err(|e| format!("{}: {e}", g.label))?;
+        // The shift is kept to 0.001 eV, so `to` can miss the data `from` was in.
+        within(&g, self.to)?;
         let by = match self.with {
             AlignWith::Mu => "",
             AlignWith::Reference => " by its foil",

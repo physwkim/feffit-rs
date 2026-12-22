@@ -2296,9 +2296,12 @@ fn a_guess_follows_the_e0_it_was_made_from() {
     let dir = folder("guess", &[("cu.dat", CU_XMU), ("er.dat", &shifted(-619.0))]);
     let mut h = harness();
     load(&mut h, &[dir.join("cu.dat"), dir.join("er.dat")]);
+    // The energies move along, so that they hold the edge E0 says it is.
     let set_e0 = |h: &mut Harness<'static, XafsViewApp>, e0: f64| {
         let app = h.state_mut();
         let mut g = app.session.groups[0].clone();
+        let by = e0 - g.e0.unwrap();
+        g.energy.iter_mut().for_each(|e| *e += by);
         g.e0 = Some(e0);
         app.apply_group_changes(vec![GroupChange::Replace(0, g)]);
         h.run();
@@ -2345,7 +2348,7 @@ fn a_guess_follows_the_e0_it_was_made_from() {
     let spin = egui::accesskit::Role::SpinButton;
     type_in(&mut h, spin, "from (eV)", "8340");
     type_in(&mut h, spin, "to (eV)", "8344");
-    set_e0(&mut h, 8981.0);
+    set_e0(&mut h, 8360.0);
     let shown = (field(&h, "from (eV)"), field(&h, "to (eV)"));
     assert_eq!(shown, ("8340.0".into(), "8344.0".into()));
     let said = call(&mut h, "align", again.clone());
@@ -2876,6 +2879,52 @@ fn assert_taken_for(h: &mut Harness<'static, XafsViewApp>, group: &str, edge: &s
     h.get_by_label_contains(&format!("→ {edge} {energy:.2} eV"));
     h.state_mut().set_e0.open = false;
     h.run();
+}
+
+/// No E0 outside a group's energies is set or reported: Set E0 and Calibrate
+/// name the group, say why and leave it as it was.
+#[test]
+fn an_e0_outside_the_energies_is_not_set() {
+    let above = |line: &&str| {
+        let energy = line.split_whitespace().next().and_then(|e| e.parse().ok());
+        energy.is_none_or(|e: f64| e > 8982.0)
+    };
+    let scan = shifted(12.0);
+    let cut: Vec<&str> = scan.lines().filter(above).collect();
+    let dir = folder(
+        "e0outside",
+        &[("cu.dat", &shifted(0.0)), ("cut.dat", &cut.join("\n"))],
+    );
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("cut.dat")]);
+    let app = h.state_mut();
+    let was = format!("{:?}", app.session.groups[1]);
+    let fallback = app.reduction.reduce_params();
+    let args = json!({"method": "tabulated", "scope": "all"});
+    let args = serde_json::from_value(args).unwrap();
+    let groups = &app.session.groups;
+    let r = app.set_e0.apply_mcp(groups, None, &[], &fallback, &args);
+    let said = app.apply_group_tool(r).unwrap();
+    let outside = "E0 8979.00 eV is outside its energies, 8982.86 to";
+    assert!(
+        said.starts_with(
+            "E0 of 1 group(s) set to the tabulated value: cu 8979.00 eV; not set: cut: "
+        ),
+        "{said}"
+    );
+    assert!(said.contains(outside), "{said}");
+    assert_eq!(format!("{:?}", app.session.groups[1]), was);
+    h.run();
+    h.get_by_label_contains(&format!("→ Cu K 8979.00 eV ({outside}"));
+
+    let app = h.state_mut();
+    let args = json!({"mode": "calibrate", "group": "cut", "from": 8979.0, "to": 8990.0});
+    let args = serde_json::from_value(args).unwrap();
+    let r = app.align.apply_mcp(&app.session.groups, &fallback, &args);
+    let said = app.apply_group_tool(r).unwrap_err();
+    assert!(said.starts_with(&format!("cut: {outside}")), "{said}");
+    assert_eq!(format!("{:?}", app.session.groups[1]), was);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// Every window that starts from an edge follows an Athena record as Set E0

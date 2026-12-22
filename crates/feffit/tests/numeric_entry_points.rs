@@ -38,7 +38,7 @@ use feffit::xasdata::process::align::{
     shift_group,
 };
 use feffit::xasdata::process::difference::{DiffForm, difference, spline_area};
-use feffit::xasdata::process::e0::{E0Method, e0_by, set_e0};
+use feffit::xasdata::process::e0::{E0Method, check_e0, e0_by, set_e0};
 use feffit::xasdata::process::logratio::{ChiQ, log_ratio, log_ratio_groups};
 use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
 use feffit::xasdata::process::peakfit::{Lineshape, PeakSpace, Shape, peak_fit};
@@ -408,9 +408,7 @@ fn wrong(text: &str, param: &str, value: Value) -> Option<String> {
     let own = param.rsplit(['.', ':']).next().unwrap();
     match kind(text) {
         Kind::Refused if matches!(value, Value::Points(_) | Value::Span(_)) => None,
-        Kind::Refused if !spoken(text).contains(&spoken(own)) => {
-            Some(format!("does not name it: {start}"))
-        }
+        Kind::Refused if !names(text, own) => Some(format!("does not name it: {start}")),
         Kind::Refused | Kind::Nothing => None,
         Kind::Computed if value.is_nan() => Some(format!("computes with NaN: {start}")),
         Kind::Computed => not_finite(text),
@@ -1645,6 +1643,11 @@ fn process_tools() -> Vec<Case> {
             at.unswept("what is looked for", &["PreEdgeParams.e0"]);
             at.unswept("of the steps after the normalization", &LATER);
             says!(e0_by(&normalized("scan", at), E0Method::WhiteLine, &params))
+        }),
+        ("check_e0", |at| {
+            says!(
+                check_e0(&normalized("scan", at), at.num("e0", 8979.0)).map(|()| Vec::<f64>::new())
+            )
         }),
         ("set_e0", |at| {
             let mut g = normalized("scan", at);
@@ -2986,8 +2989,9 @@ fn every_number_is_computed_with_or_refused_by_name() {
     assert!(found.is_empty(), "\n{}", found.join("\n"));
 }
 
-/// What a user calls an array a caller knows by another name.
-const IN_WORDS: [(&str, &str); 6] = [
+/// What a user calls an array or a number a caller knows by another name.
+const IN_WORDS: [(&str, &str); 7] = [
+    ("e0", "tabulated"),
     ("x", "curves"),
     ("y", "curves"),
     ("energies", "energy"),
@@ -2996,7 +3000,7 @@ const IN_WORDS: [(&str, &str); 6] = [
     ("k", "explicit"),
 ];
 
-/// Whether `text` speaks of the array `own`.
+/// Whether `text` speaks of the array or number `own`.
 fn names(text: &str, own: &str) -> bool {
     let (text, own) = (spoken(text), spoken(own));
     text.contains(&own)

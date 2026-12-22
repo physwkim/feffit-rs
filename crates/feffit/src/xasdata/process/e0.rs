@@ -7,8 +7,9 @@ use crate::xasdata::XasGroup;
 use crate::xasdata::athena::Stages;
 use crate::xasdata::batch::ReduceParams;
 use crate::xasdata::reduce::normalize;
-use crate::xasproc::find_e0;
+use crate::xasproc::e0::resolve_e0;
 use crate::xasproc::mathutils::dmude;
+use crate::xasproc::{ReduceError, Region, energy_rows, find_e0};
 
 /// How E0 is set.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -142,11 +143,49 @@ pub fn recorded_edge(g: &XasGroup) -> Option<(String, String)> {
     Some((z.clone(), edge.to_uppercase()))
 }
 
+/// Fails where a computation of `g` would not take `e0`, which lies outside its
+/// data, but put larch's own E0 in its place.
+pub fn check_e0(g: &XasGroup, e0: f64) -> Result<(), ProcessError> {
+    number::size("e0", e0)?;
+    if g.mu.len() != g.energy.len() {
+        return Err(ProcessError::Missing {
+            label: g.label.clone(),
+            what: "μ(E)",
+        });
+    }
+    let (energy, mu) = if g.normalized {
+        (g.energy.clone(), g.mu.clone())
+    } else {
+        let (rows, energy) = energy_rows(&g.energy, &g.mu);
+        (energy, rows.iter().map(|&i| g.mu[i]).collect())
+    };
+    let n = energy.len();
+    let error = if n < 3 {
+        ReduceError::TooFewPoints {
+            region: Region::Spectrum,
+            need: 3,
+            got: n,
+        }
+    } else if resolve_e0(&energy, &mu, Some(e0)) == Ok(e0) {
+        return Ok(());
+    } else {
+        ReduceError::E0Outside {
+            e0,
+            from: energy[1],
+            to: energy[n - 2],
+        }
+    };
+    Err(ProcessError::Reduce {
+        label: g.label.clone(),
+        error,
+    })
+}
+
 /// Set `g`'s E0 by `method` and compute it again with that E0 and its
 /// settings (else `fallback`'s), as Athena normalizes a group again once its
 /// E0 is set; one only normalized, as a spectrum no background can be fitted
-/// to is, is normalized alone. Returns the E0 the group has then, larch's own
-/// where the one set lies outside the data; on failure `g` is left as it was.
+/// to is, is normalized alone. Returns the E0 set; on failure, as of one
+/// [outside the data](check_e0), `g` is left as it was.
 pub fn set_e0(
     g: &mut XasGroup,
     method: E0Method,
@@ -154,6 +193,7 @@ pub fn set_e0(
 ) -> Result<f64, ProcessError> {
     let params = g.settings(fallback).into_owned();
     let e0 = e0_by(g, method, &params)?;
+    check_e0(g, e0)?;
     let params = with_e0(params, Some(e0));
     let stages = match Stages::of(g) {
         Stages::Normalize => Stages::Normalize,
@@ -163,7 +203,7 @@ pub fn set_e0(
         label: g.label.clone(),
         error,
     })?;
-    Ok(g.e0.unwrap_or(e0))
+    Ok(e0)
 }
 
 #[cfg(test)]

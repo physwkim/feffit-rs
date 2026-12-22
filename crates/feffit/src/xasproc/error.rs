@@ -72,6 +72,8 @@ pub enum ReduceError {
     },
     /// MBACK matches f2 to the spectrum only at `scale`, which is not above 0.
     NoMatch { scale: f64 },
+    /// The E0 given is not one of a spectrum measured from `from` to `to`.
+    E0Outside { e0: f64, from: f64, to: f64 },
     /// A parameter is a number the step cannot compute with.
     BadNumber(BadNumber),
     /// The energies, or the width, step or range given, ask for more than
@@ -147,6 +149,10 @@ impl fmt::Display for ReduceError {
                      check the element, the edge and the ranges (pre1 to pre2, norm1 to norm2)"
                 )
             }
+            ReduceError::E0Outside { e0, from, to } => write!(
+                f,
+                "E0 {e0:.2} eV is outside its energies, {from:.2} to {to:.2} eV"
+            ),
             ReduceError::BadNumber(e) => write!(f, "{e}"),
             ReduceError::TooManyPoints { region, most } => {
                 write!(
