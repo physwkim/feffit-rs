@@ -8,7 +8,6 @@
 
 use super::{ProcessError, interp_extrapolated};
 use crate::xasdata::XasGroup;
-use crate::xasdata::athena::AthenaArgs;
 use crate::xasproc::mathutils::index_of;
 
 /// The spectrum a merge averages.
@@ -26,8 +25,7 @@ pub enum MergeSpace {
 /// How the scans are weighted in the mean.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MergeWeight {
-    /// By each scan's importance, Athena's default: the one its Athena
-    /// record holds, else 1.
+    /// By each scan's [importance](XasGroup::importance), Athena's default.
     Importance,
     /// By each scan's edge step.
     EdgeStep,
@@ -102,11 +100,7 @@ pub fn merge_groups(
     let weights = used
         .iter()
         .map(|&i| match weight {
-            MergeWeight::Importance => Ok(groups[i]
-                .athena
-                .as_ref()
-                .and_then(AthenaArgs::importance)
-                .unwrap_or(1.0)),
+            MergeWeight::Importance => Ok(groups[i].importance()),
             MergeWeight::EdgeStep => groups[i]
                 .edge_step
                 .ok_or_else(|| missing(groups[i], "edge step")),
@@ -158,6 +152,8 @@ pub fn merge_groups(
         MergeSpace::Chi => XasGroup::from_chi(label, grid.to_vec(), mean),
     };
     group.stddev = Some(stddev);
+    // Athena's merge is a clone of its first scan.
+    group.importance = groups[0].importance;
     Ok(Merge {
         group,
         used,
@@ -195,22 +191,22 @@ mod tests {
     #[test]
     fn a_scan_weighs_its_importance() {
         let x = [1.0, 2.0, 3.0];
-        let weighed = |label: &str, y: f64, importance: &str| {
+        let weighed = |label: &str, y: f64, importance: f64| {
             let mut g = scan(label, &x, &[y; 3]);
-            g.athena = Some(AthenaArgs {
-                args: vec![("importance".to_owned(), importance.into())],
-                ..Default::default()
-            });
+            g.importance = Some(importance);
             g
         };
-        let (a, b) = (scan("a", &x, &[0.0; 3]), weighed("b", 1.0, "3"));
+        let (a, b) = (scan("a", &x, &[0.0; 3]), weighed("b", 1.0, 3.0));
         let m = merge_groups(&[&a, &b], MergeSpace::Mu, MergeWeight::Importance).unwrap();
         assert!(
             !m.group.mu.is_empty() && m.group.mu.iter().all(|&v| v == 0.75),
             "{:?}",
             m.group.mu
         );
-        let (c, d) = (weighed("c", 0.0, "0"), weighed("d", 1.0, "0"));
+        assert_eq!(m.group.importance, None);
+        let m = merge_groups(&[&b, &a], MergeSpace::Mu, MergeWeight::Importance).unwrap();
+        assert_eq!(m.group.importance, Some(3.0), "the first scan's");
+        let (c, d) = (weighed("c", 0.0, 0.0), weighed("d", 1.0, 0.0));
         assert!(matches!(
             merge_groups(&[&c, &d], MergeSpace::Mu, MergeWeight::Importance),
             Err(ProcessError::Invalid(_))

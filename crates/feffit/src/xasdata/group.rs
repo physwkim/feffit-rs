@@ -165,6 +165,10 @@ pub struct XasGroup {
     /// its key and the settings XAFSView does not set.
     #[serde(default)]
     pub athena: Option<AthenaArgs>,
+    /// Athena's importance, the group's weight in a merge; `None` is
+    /// Athena's default, 1.
+    #[serde(default)]
+    pub importance: Option<f64>,
 }
 
 /// Athena's data types of μ(E).
@@ -271,8 +275,14 @@ impl XasGroup {
             source_header: raw.source_header,
             reduced_with: raw.reduced_with,
             athena: raw.athena,
+            importance: raw.importance,
             ..XasGroup::default()
         };
+    }
+
+    /// Its weight in a merge by importance.
+    pub fn importance(&self) -> f64 {
+        self.importance.unwrap_or(1.0)
     }
 
     /// True when no spectrum has been loaded.

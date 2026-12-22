@@ -179,6 +179,7 @@ pub fn rebin_group(group: &XasGroup, grid: &RebinGrid) -> Result<XasGroup, Proce
     );
     out.filename = group.filename.clone();
     out.source_header = group.source_header.clone();
+    out.importance = group.importance;
     out.data_type = group.data_type;
     out.normalized = group.normalized;
     out.i0 = group.i0.as_ref().and_then(along);
@@ -261,7 +262,7 @@ mod tests {
     }
 
     /// As Athena makes one: E0 found again, not the source's fixed E0, and
-    /// of the source's data type.
+    /// of the source's data type and importance.
     #[test]
     fn a_rebinned_group_finds_its_e0_and_keeps_its_data_type() {
         use crate::xasdata::reduce::{FtParams, XftrParams};
@@ -283,11 +284,13 @@ mod tests {
         reduce_group(&mut g, &pre, &bk, &ft, &xr, 0.0).unwrap();
         assert!((g.e0.unwrap() - 9000.0).abs() < 0.5, "{:?}", g.e0);
         g.data_type = DataType::Xanes;
+        g.importance = Some(2.0);
         let fallback = g.reduced_with.clone().unwrap();
         let r = rebin_and_compute(&g, &RebinGrid::default(), &fallback).unwrap();
         let e0 = r.e0.unwrap();
         assert!((e0 - 8979.0).abs() < 2.0, "{e0}");
         assert_eq!(r.data_type, DataType::Xanes);
+        assert_eq!(r.importance, Some(2.0));
         assert!(r.norm.is_some() && r.chi.is_none());
     }
 
@@ -368,5 +371,27 @@ mod tests {
         assert!(close(&r.reference.as_ref().unwrap().mu, 5.0));
         assert!(r.it.is_none() && r.stddev.is_none());
         assert_eq!(r.energy.first(), Some(&8810.0));
+    }
+
+    /// A scan read from a project and rebinned is saved with its importance.
+    #[test]
+    fn a_rebinned_scan_is_saved_with_its_importance() {
+        use crate::xasdata::athena::AthenaProject;
+        let energy: Vec<f64> = (0..600).map(|i| 8800.0 + 1.3 * f64::from(i)).collect();
+        let mu = energy.iter().map(|e| ((e - 8980.0) / 3.0).atan()).collect();
+        let g = XasGroup::from_mu("cu", energy, mu);
+        let fallback = ReduceParams {
+            pre: Default::default(),
+            autobk: Default::default(),
+            ft: Default::default(),
+            xftr: Default::default(),
+        };
+        let mut project = AthenaProject::from_groups([&g], &fallback, "test").project;
+        project.records[0].set_arg("importance", "3");
+        let read = AthenaProject::parse(&project.to_text()).unwrap();
+        let read = read.to_groups(&fallback).groups.remove(0).group;
+        let r = rebin_group(&read, &RebinGrid::default()).unwrap();
+        let saved = AthenaProject::from_groups([&r], &fallback, "test").project;
+        assert_eq!(saved.records[0].arg_f64("importance"), Some(3.0));
     }
 }

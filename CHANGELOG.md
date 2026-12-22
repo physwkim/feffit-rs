@@ -35,8 +35,9 @@ versioned independently.
   - **Merge** of μ(E), normalized μ(E) or χ(k) on the standard's grid,
     weighted by importance (Athena's, 1 unless a project sets another) or
     by edge step, with the spread of the scans kept as
-    the group's stddev (saved in Athena projects, for χ(k) too). A scan more
-    than 10 points shorter than the standard is left out and named.
+    the group's stddev (saved in Athena projects, for χ(k) too). The merged
+    group has the first scan's importance, as Athena's is a copy of it. A
+    scan more than 10 points shorter than the standard is left out and named.
   - **Align** by a fit of shifted, scaled dμ/dE to the standard's, of μ(E)
     or of the reference foil measured with each scan, smoothed as Athena's
     default "smoothed deriv(E)" does or not, over Athena's −20 to +50 eV
@@ -60,7 +61,8 @@ versioned independently.
   - **Rebin** (MCP `rebin`) of μ(E) onto Athena's three-region grid
     (pre-edge, XANES and even-k steps about E0), each point first smoothed
     over 3, for quick and fly scans; the rebinned group keeps its source's
-    data type, settings, I0 and reference foil, and finds its E0 again. The
+    data type, settings, importance, I0 and reference foil, and finds its E0
+    again. The
     grid stays within the data's energies, where Demeter's turns back past
     data that ends below E0 + 50 eV.
   - **Set E0** (MCP `set_e0`, and a right-click on Autobk's Eo): the

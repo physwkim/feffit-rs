@@ -1299,7 +1299,8 @@ $xdi = bless( {'comments' => 'a;b', 'npts' => 0}, 'Xray::XDI' );
     }
 
     /// A foil is saved as Athena has it: of the type its own record gives it,
-    /// else of its data's, and normalized when its record says so.
+    /// else of its data's, normalized when its record says so, and of its
+    /// record's importance.
     #[test]
     fn a_foil_keeps_its_type_and_normalization() {
         use crate::xasdata::{DataType, Reference};
@@ -1324,10 +1325,12 @@ $xdi = bless( {'comments' => 'a;b', 'npts' => 0}, 'Xray::XDI' );
                 args: vec![
                     ("is_xanes".to_owned(), "1".into()),
                     ("is_nor".to_owned(), "1".into()),
+                    ("importance".to_owned(), "2".into()),
                 ],
                 ..Default::default()
             }),
         });
+        read.importance = Some(3.0);
         let out = AthenaProject::from_groups([&built, &read], &base(), "test");
         let r = &out.project.records;
         let flags = |i: usize| (r[i].arg_str("is_xanes"), r[i].arg_str("is_nor"));
@@ -1336,6 +1339,20 @@ $xdi = bless( {'comments' => 'a;b', 'npts' => 0}, 'Xray::XDI' );
         assert_eq!(r[3].arg_str("label"), Some("  Ref read"));
         assert_eq!(flags(3), (Some("1"), Some("1")));
         assert_eq!(r[3].arg_f64("bkg_step"), Some(1.0));
+        let importance = |i: usize| r[i].arg_f64("importance");
+        assert_eq!(
+            [importance(0), importance(1), importance(2), importance(3)],
+            [Some(1.0), Some(1.0), Some(3.0), Some(2.0)],
+            "a foil's is its record's"
+        );
+        let back = AthenaProject::parse(&out.project.to_text()).unwrap();
+        let again = back.to_groups(&base());
+        let read_back = again
+            .groups
+            .iter()
+            .find(|g| g.group.label == "read")
+            .unwrap();
+        assert_eq!(read_back.group.importance, Some(3.0));
     }
 
     /// A reference record folds into its partner only when the names tell

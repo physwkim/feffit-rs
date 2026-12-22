@@ -415,6 +415,7 @@ impl AthenaProject {
                     data_type,
                     normalized: says("is_nor").unwrap_or(false),
                     athena: foil.athena.clone(),
+                    importance: foil.athena.as_ref().and_then(AthenaArgs::importance),
                     ..Default::default()
                 };
                 // Saved with its E0 setting; one not found there is noted by
@@ -571,12 +572,14 @@ fn import(
         g
     };
     group.stddev = aligned("stddev", &record.stddev);
-    group.athena = Some(AthenaArgs {
+    let athena = AthenaArgs {
         key: record.key.clone(),
         args: record.args.clone(),
         other: record.other.clone(),
         project,
-    });
+    };
+    group.importance = athena.importance();
+    group.athena = Some(athena);
     if record.arg_flag("bkg_funnorm") {
         note("its functional normalization is not done; the usual one is".to_owned());
     }
@@ -872,6 +875,7 @@ fn export(
     }
     r.key = key.to_owned();
     r.set_arg("label", g.label.as_str());
+    r.set_arg("importance", g.importance());
 
     let chi_only = g.energy.is_empty();
     if chi_only {
