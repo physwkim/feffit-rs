@@ -1086,6 +1086,14 @@ struct LastRun {
     ran: Ran,
 }
 
+impl LastRun {
+    /// The paths fitted, by their place in it ([`feffit::PathParam::path`]).
+    fn paths(&self) -> Vec<&PathRow> {
+        let model = self.inputs.model.iter();
+        model.flat_map(|m| &m.paths).filter(|p| p.enabled).collect()
+    }
+}
+
 impl ModelInputs {
     /// Every fit variable, each name defined once: the global rows, the user
     /// functions, and the per-path variables of the enabled paths. A second
@@ -1439,7 +1447,12 @@ impl FeffitUi {
 
     /// The last fit result, if a fit has been run (for the batch result table).
     pub fn result(&self) -> Option<&FeffitResult> {
-        self.last_run.as_ref()?.ran.result.as_ref()
+        Some(self.last_fit()?.1)
+    }
+
+    fn last_fit(&self) -> Option<(&LastRun, &FeffitResult)> {
+        let last = self.last_run.as_ref()?;
+        Some((last, last.ran.result.as_ref()?))
     }
 
     pub fn global_params(&self) -> GlobalParams {
@@ -1468,13 +1481,10 @@ impl FeffitUi {
     /// path position, since [`run_group`](Self::run_group) builds the fit's path list from
     /// exactly those rows in order.
     pub fn saved_paths(&self) -> Vec<SavedPath> {
-        let Some(LastRun { inputs, ran }) = &self.last_run else {
+        let Some((last, res)) = self.last_fit() else {
             return Vec::new();
         };
-        let (Some(model), Some(res)) = (&inputs.model, &ran.result) else {
-            return Vec::new();
-        };
-        let rows: Vec<&PathRow> = model.paths.iter().filter(|p| p.enabled).collect();
+        let rows = last.paths();
         (rows.iter().enumerate())
             .map(|(pi, row)| SavedPath {
                 number: row.number,
@@ -1514,7 +1524,7 @@ impl FeffitUi {
     /// variables, derived constraints, and every path parameter with its
     /// propagated uncertainty. Empty string when no fit has been run.
     pub fn report_text(&self) -> String {
-        let Some(res) = self.result() else {
+        let Some((last, res)) = self.last_fit() else {
             return String::new();
         };
         let mut s = String::new();
@@ -1556,11 +1566,19 @@ impl FeffitUi {
         }
 
         s.push_str("\n=== Path parameters ===\n");
+        let paths = last.paths();
+        for row in &paths {
+            s.push_str(&format!(
+                "  path{}: {}\n",
+                row.number,
+                row.told_from(&paths)
+            ));
+        }
         for pp in &res.path_params {
             let (v, e) = value_and_error(pp.value, pp.stderr, 6);
             s.push_str(&format!(
                 "  ds{} path{} {:<8} = {v:>12} +/- {e}\n",
-                pp.dataset, pp.path, pp.name
+                pp.dataset, paths[pp.path].number, pp.name
             ));
         }
         s
@@ -1585,7 +1603,7 @@ impl FeffitUi {
             return s;
         }
 
-        let Some(res) = self.result() else {
+        let Some((last, res)) = self.last_fit() else {
             return "Run a fit first — this report needs fit results.".to_owned();
         };
         match kind {
@@ -1635,11 +1653,14 @@ impl FeffitUi {
             }
             ReportKind::PathSumm => {
                 let mut s = String::from("=== Path parameters ===\n");
-                let mut last = usize::MAX;
+                let paths = last.paths();
+                let mut told = usize::MAX;
                 for pp in &res.path_params {
-                    if pp.path != last {
-                        s.push_str(&format!("\n  path {}:\n", pp.path));
-                        last = pp.path;
+                    if pp.path != told {
+                        let row = paths[pp.path];
+                        let file = row.told_from(&paths);
+                        s.push_str(&format!("\n  path {}, {file}:\n", row.number));
+                        told = pp.path;
                     }
                     let (v, e) = value_and_error(pp.value, pp.stderr, 6);
                     s.push_str(&format!("    {:<8} = {v:>12} ± {e}\n", pp.name));

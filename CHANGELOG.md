@@ -536,6 +536,8 @@ versioned independently.
   names the file of each number in the header. The number was read from
   the file name, and of two paths named alike in different folders the
   second was left out.
+- The Fit report and Path summary give the number and file of a path,
+  not its place among the paths fitted, counted from 0.
 
 ## [0.4.1] - 2026-12-17
 

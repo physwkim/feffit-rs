@@ -19218,3 +19218,47 @@ fn every_path_of_a_batch_is_saved_under_its_own_number() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_fit_report_names_the_paths_it_fitted() {
+    use crate::feffit_ui::ReportKind;
+    let dir = folder("reportpaths", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    for n in 1..=3 {
+        let data = concat!(env!("CARGO_MANIFEST_DIR"), "/../feffit/tests/data");
+        let path = format!("{data}/feff000{n}.dat");
+        let args = serde_json::from_value(serde_json::json!({ "path": path })).unwrap();
+        h.state_mut().mcp_add_path(args).unwrap();
+    }
+    let args = serde_json::json!({ "index": 0, "enabled": false });
+    let args = serde_json::from_value(args).unwrap();
+    output_files::ask(&mut h, |reply| crate::mcp::McpRequest::SetPath {
+        args,
+        reply,
+    })
+    .unwrap();
+    h.state_mut().feffit.set_fit_mode(FitMode::Fit);
+    h.state_mut().run_feffit();
+    settle(&mut h);
+    let feffit = &h.state().feffit;
+    let named = |text: &str, start: &str| {
+        let lines = text.lines().map(str::trim);
+        let named = lines.filter(|l| l.starts_with(start) && l.ends_with(':'));
+        named.map(str::to_owned).collect::<Vec<_>>()
+    };
+    let summary = feffit.report_for(ReportKind::PathSumm);
+    assert_eq!(
+        named(&summary, "path "),
+        ["path 2, feff0002.dat:", "path 3, feff0003.dat:"]
+    );
+    let report = feffit.report_text();
+    let of = |n: usize| report.matches(&format!("  ds0 path{n} ")).count();
+    assert!(of(2) > 0 && of(2) == of(3), "{report}");
+    assert_eq!(of(0) + of(1), 0, "{report}");
+    assert!(
+        report.contains("  path2: feff0002.dat\n  path3: feff0003.dat\n"),
+        "{report}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
