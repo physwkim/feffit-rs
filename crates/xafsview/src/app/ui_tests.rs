@@ -488,6 +488,26 @@ fn a_standard_shorter_than_its_background_is_told_by_group() {
     let line = h.state().status.line();
     assert!(line.contains(", 2 with a short χ(k) standard"), "{line}");
 
+    let watcher = |h: &mut Harness<'static, XafsViewApp>, action: &str| {
+        let args = json!({"action": action, "dir": dir, "pattern": "w", "interval": 3600});
+        let args = serde_json::from_value(args).unwrap();
+        ask(h, |reply| McpRequest::Watcher { args, reply }).unwrap()
+    };
+    watcher(&mut h, "start");
+    for name in ["w.001", "w.002"] {
+        std::fs::write(dir.join(name), CU_XMU).unwrap();
+        watcher(&mut h, "check");
+    }
+    let mut status = watcher(&mut h, "status");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while !status.contains(": 1 scan(s) imported") {
+        assert!(std::time::Instant::now() < deadline, "{status}");
+        status = watcher(&mut h, "status");
+    }
+    assert_eq!(told(&status), ["w_001: "], "a scan watched: {status}");
+    watcher(&mut h, "stop");
+    settle(&mut h);
+
     theory(&mut h, json!({"clear": true}));
     h.state_mut().session.current = Some(0);
     h.run();

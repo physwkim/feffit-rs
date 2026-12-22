@@ -2550,23 +2550,28 @@ impl XafsViewApp {
             .iter()
             .map(|note| format!("{}: {note}", file_name_of(path)));
         let items = failed.into_iter().chain(notes).map(LogEntry::error);
-        self.end_reductions(outcome, items.collect(), start..start + n);
+        self.end_reductions(outcome, items.collect(), start..start + n, false);
     }
 
     /// End the job that reduced the groups at `reduced`: report `outcome` with
     /// `items` and the part of k each group's χ(k) standard covers when that is
-    /// not all of it, and answer the MCP request that started the job.
+    /// not all of it, and answer the MCP request that started the job. An
+    /// import that is `watched` answers no request: the Watcher keeps the items.
     fn end_reductions(
         &mut self,
         outcome: Result<String, String>,
         mut items: Vec<LogEntry>,
         reduced: impl IntoIterator<Item = usize>,
+        watched: bool,
     ) {
         items.extend(reduced.into_iter().filter_map(|i| {
             let g = &self.session.groups[i];
             let note = g.standard_note()?;
             Some(LogEntry::info(format!("{}: {note}", g.label)))
         }));
+        if watched {
+            self.watcher.import_told(&items);
+        }
         let told = self.status.report(outcome, items);
         if let Some(reply) = self.mcp_job_reply.take() {
             let _ = reply.send(told);
@@ -3008,7 +3013,7 @@ impl XafsViewApp {
         let wrong = [dropped, failed, write_failed].concat();
         let outcome = if wrong.is_empty() { Ok(msg) } else { Err(msg) };
         let items = wrong.into_iter().map(LogEntry::error).collect();
-        self.end_reductions(outcome, items, reduced);
+        self.end_reductions(outcome, items, reduced, false);
         // Show the whole batch at once when several were reduced.
         if targets_len > 1 {
             self.show_all_groups = true;
@@ -3310,7 +3315,7 @@ impl XafsViewApp {
         let wrong = [dropped, failed, write_failed].concat();
         let outcome = if wrong.is_empty() { Ok(msg) } else { Err(msg) };
         let items = wrong.into_iter().map(LogEntry::error).collect();
-        self.end_reductions(outcome, items, reduced);
+        self.end_reductions(outcome, items, reduced, false);
         // Show the whole batch at once, not just the current group.
         self.show_all_groups = true;
     }
@@ -3482,10 +3487,7 @@ impl XafsViewApp {
         let outcome = if wrong.is_empty() { Ok(msg) } else { Err(msg) };
         let mut items = told;
         items.extend(wrong.into_iter().map(LogEntry::error));
-        if watched {
-            self.watcher.import_told(&items);
-        }
-        self.end_reductions(outcome, items, reduced);
+        self.end_reductions(outcome, items, reduced, watched);
     }
 
     /// Open the Edit-μ(E) window; its energy widgets are seeded per frame
