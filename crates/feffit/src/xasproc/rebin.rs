@@ -13,7 +13,7 @@
 //! agree to round-off (~1e-16 on the Cu foil), see `cubic_spline_at`.
 
 use crate::xasproc::error::{ReduceError, Region};
-use crate::xasproc::mathutils::{etok, index_of, ktoe, remove_dups, remove_nans2};
+use crate::xasproc::mathutils::{MAX_GRID, etok, index_of, ktoe, remove_dups, remove_nans2};
 
 const TINY_ENERGY: f64 = 0.00050;
 
@@ -261,6 +261,12 @@ pub fn rebin_xafs(energy: &[f64], mu: &[f64], p: &RebinParams) -> Result<Rebinne
     let xanes_step = p
         .xanes_step
         .unwrap_or_else(|| 0.05 * (1.0_f64).max((e0 / 1250.0).trunc()));
+    if ![pre_step, xanes_step, exafs_kstep]
+        .iter()
+        .all(|step| step.is_finite() && *step > 0.0)
+    {
+        return Err(ReduceError::GridStep);
+    }
 
     // clip into data range
     pre1 = pre1.max(emin);
@@ -294,9 +300,15 @@ pub fn rebin_xafs(energy: &[f64], mu: &[f64], p: &RebinParams) -> Result<Rebinne
             start = etok(start);
             stop = etok(stop);
         }
-        let npts = 1 + (0.1 + (stop - start).abs() / step) as usize;
+        let npts = 1usize.saturating_add((0.1 + (stop - start).abs() / step) as usize);
         if npts < 2 {
             continue;
+        }
+        if npts > MAX_GRID - en.len() {
+            return Err(ReduceError::TooManyPoints {
+                region: Region::Spectrum,
+                most: MAX_GRID,
+            });
         }
         let lin_step = (stop - start) / (npts as f64 - 1.0);
         // np.linspace(start, stop, npts)[:-1] -> i = 0..npts-1

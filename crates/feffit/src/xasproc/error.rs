@@ -52,6 +52,8 @@ pub enum ReduceError {
     /// The width, step or range given asks for more than `most` points in
     /// `region`.
     TooManyPoints { region: Region, most: usize },
+    /// A step of the grid to lay out is not a number above 0.
+    GridStep,
 }
 
 impl fmt::Display for Region {
@@ -93,6 +95,7 @@ impl fmt::Display for ReduceError {
             ReduceError::SmoothingWidth => {
                 f.write_str("the smoothing width is not above 0, or is too large")
             }
+            ReduceError::GridStep => f.write_str("a grid step is not a number above 0"),
             ReduceError::TooManyPoints { region, most } => {
                 write!(
                     f,

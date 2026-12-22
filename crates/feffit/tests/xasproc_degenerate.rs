@@ -344,6 +344,37 @@ fn xftf_group_takes_any_kmax_taper_and_k_range() {
 }
 
 #[test]
+fn rebin_xafs_refuses_a_step_that_lays_no_grid() {
+    let (e, mu) = edge(500, 1.0);
+    let with = |pre_step: f64, xanes_step: f64, exafs_kstep: f64| {
+        let p = RebinParams {
+            pre_step,
+            xanes_step: Some(xanes_step),
+            exafs_kstep,
+            ..RebinParams::new(9150.0)
+        };
+        rebin_xafs(&e, &mu, &p).map(|r| r.energy.len())
+    };
+    assert!(with(2.0, 0.35, 0.05).is_ok_and(|n| n > 100));
+    for (step, why) in [
+        (0.0, "not a number above 0"),
+        (-1.0, "not a number above 0"),
+        (f64::NAN, "not a number above 0"),
+        (f64::INFINITY, "not a number above 0"),
+        (1e-300, "more than"),
+    ] {
+        for got in [
+            with(step, 0.35, 0.05),
+            with(2.0, step, 0.05),
+            with(2.0, 0.35, step),
+        ] {
+            let err = got.expect_err("no grid");
+            assert!(err.to_string().contains(why), "{step:e}: {err}");
+        }
+    }
+}
+
+#[test]
 fn xftr_group_ends_q_where_chi_of_q_ends() {
     let k: Vec<f64> = (0..300).map(|i| 0.05 * i as f64).collect();
     let chi = k.iter().map(|k| (4.0 * k).sin()).collect();
