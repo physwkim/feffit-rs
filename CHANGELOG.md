@@ -602,6 +602,9 @@ versioned independently.
   agrees with larch 2026.3.1 and with the real part of a known
   resonance.
 - The saved measured times say in their header what n/a means.
+- MBACK solves its fit directly instead of searching for it. For an
+  element whose tabulated f″ slopes over the scan, the search could stop
+  at a wrong edge step.
 
 ## [0.4.1] - 2026-12-17
 

@@ -18,9 +18,11 @@
 //! additionally require an `erfc` and lmfit's bounded-parameter transform (the
 //! `xi` width carries `min=0`), which the unbounded `lm` solve does not model.
 //!
-//! The fits use `lmfit.minimize(method='leastsq')` with every parameter varying
+//! Larch fits with `lmfit.minimize(method='leastsq')`, every parameter varying
 //! and none bounded, which reduces exactly to `scipy.optimize.leastsq` — the
-//! `lm` crate reproduces that bit-for-bit.
+//! `lm` crate reproduces that bit-for-bit. `mback_norm`'s fit is linear, so it is
+//! solved outright: from larch's start the search can stop at a scale below 0
+//! where the best is above it.
 
 use nalgebra::DVector;
 
@@ -152,6 +154,19 @@ fn above_background(
         step: 0.0,
         check,
     })
+}
+
+/// The slope and the value at 0 of the line nearest to `y`, each point times its
+/// `weights`.
+fn weighted_line(x: &[f64], y: &[f64], weights: &[f64]) -> (f64, f64) {
+    let sum = |of: &dyn Fn(usize) -> f64| -> f64 {
+        let of = weights.iter().enumerate().map(|(j, w)| w * w * of(j));
+        of.sum()
+    };
+    let all = sum(&|_| 1.0);
+    let (xm, ym) = (sum(&|j| x[j]) / all, sum(&|j| y[j]) / all);
+    let slope = sum(&|j| (x[j] - xm) * (y[j] - ym)) / sum(&|j| (x[j] - xm).powi(2));
+    (slope, ym - slope * xm)
 }
 
 /// The points and ranges are taken by their place among the energies.
@@ -608,27 +623,10 @@ pub fn mback_norm(
     require_step(MU, mu, e0, step.abs())?;
     require_scale(scale)?;
 
-    // fit (offset + slope*E + f2) * scale to mu_pre, weighted; to one of step 1,
-    // as the start for the scale is of f2's own size
-    let target: Vec<f64> = mu_pre.iter().map(|m| m / step).collect();
-    let resid = |v: &[f64]| -> Vec<f64> {
-        let (slope, offset, scale) = (v[0], v[1], v[2]);
-        (0..n)
-            .map(|j| {
-                let model = (offset + slope * energy[j] + f2[j]) * scale;
-                weights[j] * (model - target[j])
-            })
-            .collect()
-    };
-    let v0 = vec![0.0, -f2[0], f2[n - 1]];
-    let result = lmfit_leastsq(
-        |v| Ok(resid(v)),
-        &v0,
-        &mback_lmcfg(),
-        || ReduceError::NonFinite,
-    )?;
-    let (slope, offset, scale) = (result.x[0], result.x[1], result.x[2] * step);
-    require_scale(scale)?;
+    // The rest of (offset + slope*E + f2) * scale, fitted to mu_pre
+    let left: Vec<f64> = (0..n).map(|j| mu_pre[j] - scale * f2[j]).collect();
+    let (slope, offset) = weighted_line(energy, &left, &weights);
+    let (slope, offset) = (slope / scale, offset / scale);
 
     let model: Vec<f64> = (0..n)
         .map(|j| (offset + slope * energy[j] + f2[j]) * scale)
@@ -790,6 +788,35 @@ mod tests {
             lowest < 0.0,
             "no parabola goes below the pre-edge: {lowest}"
         );
+    }
+
+    /// The fit takes a line of its own, so one in f2 changes neither the step it finds
+    /// nor whether there is one.
+    #[test]
+    fn a_line_added_to_f2_does_not_change_the_match() {
+        let (energy, mu, f2) = scan(400.0, 0.0);
+        let steps = |level: f64, slope: f64| {
+            let line = |e: f64| level + slope * (e - 6539.0);
+            let f2: Vec<f64> = energy.iter().zip(&f2).map(|(&e, f)| f + line(e)).collect();
+            let full = |lee| mback(&energy, &mu, &f2, None, &params(lee)).map(|m| m.edge_step);
+            let norm = mback_norm(&energy, &mu, &f2, &norm_params()).map(|m| m.edge_step);
+            [full(false), full(true), norm]
+        };
+        let alone = steps(0.0, 0.0).map(Result::unwrap);
+        for level in [0.0, 2.0, 5.0, 10.0, 20.0, 40.0] {
+            for slope in [0.0, -1e-3, -3e-3, -1e-2, -3e-2] {
+                for (name, (got, want)) in ["mback", "leexiang", "mback_norm"]
+                    .iter()
+                    .zip(steps(level, slope).iter().zip(alone))
+                {
+                    let told = format!("{name} with {level} and {slope} a eV: {got:?} for {want}");
+                    assert!(
+                        matches!(got, Ok(s) if (s / want - 1.0).abs() < 1e-9),
+                        "{told}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
