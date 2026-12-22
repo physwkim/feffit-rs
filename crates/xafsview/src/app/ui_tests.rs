@@ -355,6 +355,55 @@ fn a_typed_setting_goes_to_the_group_it_was_typed_for() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// MCP requests handled in one frame do what they do in a frame each: those
+/// after a group was picked work with that group's settings.
+#[test]
+fn requests_in_one_frame_leave_what_they_leave_apart() {
+    use crate::mcp::McpRequest;
+    let dir = folder("oneframe", &[("a.dat", CU_XMU), ("b.dat", &shifted(-2.0))]);
+    let made = |apart: bool| -> Vec<(f64, f64)> {
+        let mut h = harness();
+        load(&mut h, &[dir.join("a.dat"), dir.join("b.dat")]);
+        let app = h.state_mut();
+        app.session.current = Some(1);
+        app.reduction.rbkg = 1.4;
+        assert!(app.recompute_reduction(1).is_some());
+        h.state_mut().session.current = Some(0);
+        h.state_mut().tab = Tab::Autobk;
+        h.run();
+        let set = serde_json::json!({ "autobk": { "kmin": 3.0 } });
+        let set = Box::new(serde_json::from_value(set).unwrap());
+        let reply = || tokio::sync::oneshot::channel().0;
+        let requests = [
+            McpRequest::SelectGroups {
+                indices: vec![1.into()],
+                reply: reply(),
+            },
+            McpRequest::SetParams {
+                args: set,
+                reply: reply(),
+            },
+            McpRequest::RunAutobk { reply: reply() },
+        ];
+        let ctx = h.ctx.clone();
+        for request in requests {
+            h.state_mut().handle_mcp_request(request, &ctx);
+            if apart {
+                h.step();
+            }
+        }
+        settle(&mut h);
+        let with = h.state().session.groups.iter().map(|g| {
+            let p = g.reduced_with.as_ref().unwrap();
+            (p.autobk.rbkg, p.ft.kmin)
+        });
+        with.collect()
+    };
+    let (together, apart) = (made(false), made(true));
+    assert_eq!((&together, together[1]), (&apart, (1.4, 3.0)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn moving_the_ft_window_leaves_chi_as_it_is() {
     let dir = folder("ftwin", &[("cu.dat", CU_XMU)]);
@@ -6807,6 +6856,12 @@ mod held_results {
         }
 
         if case.of.len() < EVERY.len() {
+            // The standard keeps its file's name only while its group is current.
+            let see = |h: &mut App| {
+                let mut s = see(h);
+                s.retain(|t| t != "theory.chi" && t != "(the group's standard)");
+                s
+            };
             let mut elsewhere = |h: &mut App, what: &str| {
                 let s1 = see(h);
                 let _ = (case.run)(h);

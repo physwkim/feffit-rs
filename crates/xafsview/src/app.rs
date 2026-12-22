@@ -694,6 +694,7 @@ impl XafsViewApp {
     /// methods the GUI buttons call, so an agent and a user produce identical
     /// sessions (including the written output files).
     fn handle_mcp_request(&mut self, req: mcp::McpRequest, ctx: &egui::Context) {
+        self.follow_current();
         match req {
             mcp::McpRequest::LoadData { paths, reply } => self.mcp_load_data(paths, reply),
             mcp::McpRequest::SetParams { args, reply } => {
@@ -2784,6 +2785,11 @@ impl XafsViewApp {
             Some(_) => {}
             None => self.reduction.load(&edit.from),
         }
+    }
+
+    fn follow_current(&mut self) {
+        self.reduction
+            .follow_group(self.session.current.zip(self.session.current_group()));
     }
 
     fn end_finished_edit(&mut self, ctx: &egui::Context) {
@@ -6302,8 +6308,7 @@ impl eframe::App for XafsViewApp {
         // What ends an edit without its tab being drawn: another tab, group or
         // window. Before the fields follow the group that is current now.
         self.end_finished_edit(ui.ctx());
-        self.reduction
-            .follow_group(self.session.current.zip(self.session.current_group()));
+        self.follow_current();
         // A parked run_feff reply: the Feff tab drains its own worker only
         // while it is shown, so drain it here until the run reports.
         if self.mcp_feff_reply.is_some() {
