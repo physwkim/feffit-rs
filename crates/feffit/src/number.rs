@@ -111,17 +111,22 @@ pub(crate) fn whole<T: Finite>(name: &'static str, v: &[T]) -> Result<(), BadNum
     finite(name, v, 0..v.len(), "a finite number")
 }
 
+/// A `y` for each point of `x`.
+pub(crate) fn paired<T>(x: &[f64], (y_name, y): (&'static str, &[T])) -> Result<(), BadNumber> {
+    require(
+        x.len() == y.len(),
+        y_name,
+        "as long as the array it goes with",
+    )
+}
+
 /// A curve each point of which the whole result depends on: as many `y` as
 /// `x`, and all of them numbers.
 pub(crate) fn curve<T: Finite>(
     (x_name, x): (&'static str, &[f64]),
     (y_name, y): (&'static str, &[T]),
 ) -> Result<(), BadNumber> {
-    require(
-        x.len() == y.len(),
-        y_name,
-        "as long as the array it goes with",
-    )?;
+    paired(x, (y_name, y))?;
     whole(x_name, x)?;
     finite_at((x_name, x), (y_name, y), 0..x.len(), "a finite number")
 }

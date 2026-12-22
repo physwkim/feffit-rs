@@ -404,6 +404,112 @@ fn takes_differences_and_their_areas_as_athena_does() {
     }
 }
 
+/// What a tool says of a curve with a point that is no number, where that
+/// point is in all of its answer.
+#[test]
+fn a_tool_names_the_point_a_curve_misses() {
+    let r = reference("ref_diff.txt");
+    let xs: Vec<f64> = (0..401).map(|i| 8900.0 + 0.5 * i as f64).collect();
+    let mut diff = r["plain.diff"].clone();
+    diff[100] = f64::NAN;
+    let area = spline_area(&xs, &diff, 8960.0, 9010.0).unwrap_err();
+    assert_eq!(area.to_string(), "y at x 8950 must be a finite number");
+    let area = spline_area(&xs, &diff[1..], 8960.0, 9010.0).unwrap_err();
+    assert_eq!(
+        area.to_string(),
+        "y must be as long as the array it goes with"
+    );
+
+    let cu = [("Cu".to_owned(), 1.0)];
+    let k: Vec<f64> = (1..200).map(|i| 0.05 * i as f64).collect();
+    let mut chi: Vec<f64> = k.iter().map(|k| (4.0 * k).sin() / k).collect();
+    chi[99] = f64::INFINITY;
+    let t = Elam(xraydb::XrayDb::new());
+    let s = || Sample {
+        formula: &cu,
+        absorber: "Cu",
+        edge: "K",
+        angle_in: 45.0,
+        angle_out: 45.0,
+    };
+    for (tool, refused) in [
+        ("booth", booth(&t, s(), &k, &chi, 8.94, 1e5).err()),
+        ("troger", troger(&t, s(), &k, &chi).err()),
+        ("atoms", atoms(&t, s(), &k, &chi).err()),
+    ] {
+        assert_eq!(
+            refused.expect(tool).to_string(),
+            "χ(k) at k 5 must be a finite number",
+            "{tool}"
+        );
+    }
+
+    let r = reference("ref_logratio.txt");
+    let mut re = r["std.chiq_re"].clone();
+    re[0] = f64::NAN;
+    let lr = |re: &[f64]| {
+        let (std_im, dat_re, dat_im) = (&r["std.chiq_im"], &r["dat.chiq_re"], &r["dat.chiq_im"]);
+        let (standard, data) = (
+            ChiQ { re, im: std_im },
+            ChiQ {
+                re: dat_re,
+                im: dat_im,
+            },
+        );
+        log_ratio(&r["q"], standard, data, 4.0, 12.0, 0)
+    };
+    assert_eq!(
+        lr(&re).unwrap_err().to_string(),
+        "standard.re at q 0 must be a finite number"
+    );
+}
+
+/// An alignment compares only the points in its range.
+#[test]
+fn an_alignment_needs_no_point_outside_its_range() {
+    let r = reference("ref_align.txt");
+    let (e, mu) = cu();
+    let de: Vec<f64> = e.iter().map(|v| v - 2.25).collect();
+    let fit = AlignFit {
+        range: ALIGN_RANGE,
+        smooth: false,
+    };
+    let align = |smu: &[f64], dmu: &[f64]| {
+        let (standard, data) = (
+            Spectrum {
+                energy: &e,
+                mu: smu,
+                e0: r["e0_std"][0],
+            },
+            Spectrum {
+                energy: &de,
+                mu: dmu,
+                e0: r["e0_dat"][0],
+            },
+        );
+        align_spectra(standard, data, &fit)
+    };
+    let missing = |at: f64| {
+        let mut mu = mu.clone();
+        mu[e.partition_point(|&e| e < at)] = f64::NAN;
+        mu
+    };
+    let whole = align(&mu, &mu).unwrap();
+    assert!((whole.shift - 2.25).abs() < 1e-6, "{whole:?}");
+    assert_eq!(align(&missing(9300.0), &mu), Ok(whole));
+    assert_eq!(align(&mu, &missing(9300.0)), Ok(whole));
+
+    let e0 = r["e0_std"][0];
+    for (who, refused) in [
+        ("the standard", align(&missing(e0 + 20.0), &mu)),
+        ("the data", align(&mu, &missing(e0 + 20.0))),
+        ("the data's mu", align(&mu, &mu[1..])),
+    ] {
+        let why = refused.unwrap_err().to_string();
+        assert!(why.contains(who), "{who}: {why}");
+    }
+}
+
 #[test]
 fn fits_log_ratio_cumulants_as_athena_does() {
     let r = reference("ref_logratio.txt");
@@ -535,7 +641,10 @@ fn corrects_self_absorption_as_athena_does() {
         0.0,
     )
     .unwrap_err();
-    assert!(e.to_string().contains("normalized μ(E) has"), "{e}");
+    assert!(
+        e.to_string().contains("normalized μ(E) must be as long"),
+        "{e}"
+    );
 
     let (k, chi) = (&r["k"], &r["chi"]);
     let (thin, thick) = booth(&t, sample(&cu, 49.0, 41.0), k, chi, 8.94, 4.6).unwrap();

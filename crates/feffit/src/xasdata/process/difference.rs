@@ -59,7 +59,7 @@ impl DiffForm {
                 .filter(|n| n.len() == e.len())
                 .ok_or_else(|| missing("normalized μ(E)"))
         };
-        if g.mu.len() < 2 {
+        if g.mu.len() < 2 || g.mu.len() != e.len() {
             return Err(missing("μ(E)"));
         }
         Ok(match self {
@@ -80,6 +80,7 @@ impl DiffForm {
 
 /// `data` less `multiplier` times `standard`, both in `form`, on the
 /// standard's energies (the data interpolated onto them); `invert` negates it.
+/// NaN at an energy the two do not both have a value for.
 pub fn difference(
     standard: &XasGroup,
     data: &XasGroup,
@@ -89,6 +90,8 @@ pub fn difference(
 ) -> Result<Vec<f64>, ProcessError> {
     number::size("multiplier", multiplier)?;
     let (ys, yd) = (form.of(standard)?, form.of(data)?);
+    number::whole("the standard's energy", &standard.energy)?;
+    number::whole("the data's energy", &data.energy)?;
     let sign = if invert { -1.0 } else { 1.0 };
     Ok(
         interp_extrapolated(&data.energy, &yd, &standard.energy, f64::NAN)
@@ -105,7 +108,8 @@ pub fn difference(
 pub fn spline_area(x: &[f64], y: &[f64], lo: f64, hi: f64) -> Result<f64, ProcessError> {
     number::size("lo", lo)?;
     number::size("hi", hi)?;
-    if x.len() < 3 || x.len() != y.len() {
+    number::curve(("x", x), ("y", y))?;
+    if x.len() < 3 {
         return Err(ProcessError::TooFewPoints {
             what: "the difference spectrum",
             need: 3,

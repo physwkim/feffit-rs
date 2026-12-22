@@ -148,6 +148,10 @@ pub fn align_spectra(
     number::end("range", fit.range.0)?;
     number::end("range", fit.range.1)?;
     let xs = standard.energy;
+    number::paired(xs, ("the standard's mu", standard.mu))?;
+    number::paired(data.energy, ("the data's mu", data.mu))?;
+    number::whole("the standard's energy", xs)?;
+    number::whole("the data's energy", data.energy)?;
     let i1 = index_of(xs, standard.e0 + fit.range.0);
     let i2 = index_of(xs, standard.e0 + fit.range.1);
     if i2 < i1 + 2 || data.energy.len() < 2 {
@@ -156,18 +160,25 @@ pub fn align_spectra(
         ));
     }
     let target = fit.derivative(standard.mu, xs)?;
+    let shifted_by = |shift: f64| {
+        let shifted: Vec<f64> = data.energy.iter().map(|e| e + shift).collect();
+        fit.derivative(&interp_extrapolated(&shifted, data.mu, xs, 0.0), xs)
+    };
+    let start = standard.e0 - data.e0;
+    for (name, d) in [
+        ("the derivative of the standard", &target),
+        ("the derivative of the data", &shifted_by(start)?),
+    ] {
+        let needs = "a finite number in the alignment range";
+        number::finite_at(("energy", xs), (name, d), i1..i2, needs)?;
+    }
     let resid = |p: &[f64]| {
-        let shifted: Vec<f64> = data.energy.iter().map(|e| e + p[0]).collect();
-        let on_grid = interp_extrapolated(&shifted, data.mu, xs, 0.0);
-        let d = fit.derivative(&on_grid, xs)?;
+        let d = shifted_by(p[0])?;
         Ok((i1..i2).map(|i| target[i] - p[1] * d[i]).collect())
     };
-    let lm = lmfit_leastsq(
-        resid,
-        &[standard.e0 - data.e0, 1.0],
-        &LmfitConfig::default(),
-        || ProcessError::NonFinite,
-    )?;
+    let lm = lmfit_leastsq(resid, &[start, 1.0], &LmfitConfig::default(), || {
+        ProcessError::NonFinite
+    })?;
     let nfree = (i2 - i1 - 2) as f64;
     let delta_shift = lm
         .covar()

@@ -222,19 +222,6 @@ impl<'a, T: XrayTables + ?Sized> Tables<'a, T> {
     }
 }
 
-/// A χ(k) correction needs a χ for every k.
-/// `y`, named `what`, holds a value for each point of `x`, named `of`.
-fn check_len(x: &[f64], of: &str, y: &[f64], what: &str) -> Result<(), ProcessError> {
-    if x.len() != y.len() {
-        return Err(ProcessError::Invalid(format!(
-            "{what} has {} points, {of} has {}",
-            y.len(),
-            x.len()
-        )));
-    }
-    Ok(())
-}
-
 /// Each point of `y`, at `x` named `of`, is a number; one that is not comes of
 /// what `set_by` names.
 fn check_finite(y: &[f64], x: &[f64], of: &str, set_by: &str) -> Result<(), ProcessError> {
@@ -295,7 +282,7 @@ pub fn fluo<T: XrayTables + ?Sized>(
     eshift: f64,
 ) -> Result<FluoCorrection, ProcessError> {
     let t = Tables::of(tables, sample)?;
-    check_len(energy, "the energy", norm, "normalized μ(E)")?;
+    number::curve(("energy", energy), ("normalized μ(E)", norm))?;
     number::size("e0", e0)?;
     number::size("nor1", nor1)?;
     number::size("eshift", eshift)?;
@@ -361,7 +348,7 @@ pub fn booth<T: XrayTables + ?Sized>(
     thickness: f64,
 ) -> Result<(Vec<f64>, bool), ProcessError> {
     let t = Tables::of(tables, sample)?;
-    check_len(k, "k", chi, "χ(k)")?;
+    number::curve(("k", k), ("χ(k)", chi))?;
     number::step("density", density)?;
     number::step("thickness", thickness)?;
     let (efluo, _) = t.efluo()?;
@@ -418,7 +405,7 @@ pub fn troger<T: XrayTables + ?Sized>(
     chi: &[f64],
 ) -> Result<Vec<f64>, ProcessError> {
     let t = Tables::of(tables, sample)?;
-    check_len(k, "k", chi, "χ(k)")?;
+    number::curve(("k", k), ("χ(k)", chi))?;
     let (efluo, _) = t.efluo()?;
     let amu = t.amu()?;
     let muf = sprintf6(t.mass_mu(efluo, amu));
@@ -607,7 +594,7 @@ pub fn atoms<T: XrayTables + ?Sized>(
     chi: &[f64],
 ) -> Result<AtomsCorrection, ProcessError> {
     let t = Tables::of(tables, sample)?;
-    check_len(k, "k", chi, "χ(k)")?;
+    number::curve(("k", k), ("χ(k)", chi))?;
     let sigma2_norm = t.mcmaster();
     let sigma2_i0 = t.i_zero();
     let (amplitude, sigma2_self) = t.self_absorption()?;

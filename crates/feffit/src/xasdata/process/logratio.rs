@@ -62,6 +62,14 @@ pub fn log_ratio(
             "the two χ(q) are not on one q grid".to_owned(),
         ));
     }
+    for (name, y) in [
+        ("standard.re", standard.re),
+        ("standard.im", standard.im),
+        ("data.re", data.re),
+        ("data.im", data.im),
+    ] {
+        number::curve(("q", q), (name, y))?;
+    }
     let mag = |c: ChiQ| -> Vec<f64> { c.re.iter().zip(c.im).map(|(a, b)| a.hypot(*b)).collect() };
     let (ms, md) = (mag(standard), mag(data));
     let ratio: Vec<f64> = md.iter().zip(&ms).map(|(d, s)| (d / s).ln()).collect();
@@ -131,8 +139,12 @@ pub fn log_ratio_groups(
             });
         };
         let mut t = XasGroup::from_chi("", k.clone(), chi.clone());
-        xftf_group(&mut t, ft)?;
-        xftr_group(&mut t, xftr)?;
+        xftf_group(&mut t, ft)
+            .and_then(|_| xftr_group(&mut t, xftr))
+            .map_err(|e| ProcessError::Reduce {
+                label: g.label.clone(),
+                error: e.into(),
+            })?;
         match (t.q, t.chiq_re, t.chiq_im) {
             (Some(q), Some(re), Some(im)) if q.len() > 2 => Ok((q, re, im)),
             (Some(_), ..) => Err(ProcessError::TooFewPoints {
