@@ -345,6 +345,7 @@ Tools › **In-situ map (scan series)…** 또는 Autobk 탭의 Analysis 묶음�
   그대로 남습니다.
 - **Open series file (.dat)…**: 예전 BL10C 프로그램이 내보낸 시리즈 파일
   (`RDF.dat`, `XANES.dat`, `*_Sub_*.dat`)과 이 창의 Save map 결과를 그대로 엽니다.
+  에너지가 내려가는 순서로 기록된 파일도 올바르게 열립니다.
 - **Reference (subtract)**: 기준 스캔을 골라 모든 줄에서 빼면 변화량만 보입니다.
 - **Autoscale** 또는 min / max로 색 범위를 정합니다.
 
@@ -379,7 +380,7 @@ FWHM 공유, 최대 개수는 peaks max). 피크 위치·FWHM·면적과 오차�
 | Ion chamber / gas absorption | 이온 챔버 가스·압력에 따른 흡수율과 플럭스 |
 | Powder weight | 목표 흡광도에 필요한 분말 시료 무게 |
 | XANES tools | 피크·골·반높이 커서, arctangent 단계 빼기 |
-| MBACK / NEXAFS normalization | 원자 산란 인자 표에 맞춘 정규화. Pre-edge와 정규화 범위는 그 스펙트럼을 Autobk 탭에서 정규화할 때 쓴 값을 그대로 씁니다. 고른 원소의 흡수단이 E₀에서 50 eV 넘게 떨어져 있으면 주황색으로 알려 줍니다. E₀에서 μ(E)나 f2가 올라가지 않으면 이유를 알려 주고 맞추지 않습니다 |
+| MBACK / NEXAFS normalization | 원자 산란 인자 표에 맞춘 정규화. Pre-edge와 정규화 범위는 그 스펙트럼을 Autobk 탭에서 정규화할 때 쓴 값을 그대로 씁니다. 고른 원소의 흡수단이 E₀에서 50 eV 넘게 떨어져 있으면 주황색으로 알려 줍니다. E₀에서 μ(E)나 f2가 올라가지 않거나, 아직 계산하지 않은 스펙트럼의 E₀가 데이터의 에너지 범위 밖이면 이유를 알려 주고 맞추지 않습니다 |
 | Merge | 여러 스캔의 평균과 퍼짐 (Athena의 merge) |
 | Align / Calibrate | 표준에 맞춘 에너지 정렬, 흡수단 에너지 보정 |
 | Difference / Log-ratio | 차이 스펙트럼과 넓이, 로그비·위상차 cumulant |
@@ -410,7 +411,8 @@ PCA의 E range는 직접 고치기 전에는 첫 학습 스펙트럼의 E₀ −
 
 **Wavelet transform** 창에서 **Compute**를 누르면 결과 위에 **2D map** /
 **3D surface** 단추가 생깁니다. 3D surface는 k, R을 바닥에, |W|를 높이와 색으로
-그리며, 마우스 조작은 Plot Data의 3D와 같습니다.
+그리며, 마우스 조작은 Plot Data의 3D와 같습니다. χ(k)의 k 간격이 고르지 않으면
+0.05 Å⁻¹ 간격으로 보간해 계산하고 창에 그렇게 적습니다.
 
 **Periodic table** 메뉴는 원소를 누르면 질량, 밀도, 흡수단, 형광선 에너지를 보여
 줍니다.
