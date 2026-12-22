@@ -6505,7 +6505,6 @@ const FREE: &[(&str, &[&str], &str)] = {
         ("ion_chamber", &["volts"], "its field takes any voltage"),
         ("ke_convert", &["e0", "energy"], ENERGY),
         ("lcf", &["emin", "emax"], ENERGY),
-        ("open_data", &["unstage[]"], TODO),
         ("pca", &["emin", "emax"], ENERGY),
         ("peak_fit", &["emin", "emax"], ENERGY),
         (

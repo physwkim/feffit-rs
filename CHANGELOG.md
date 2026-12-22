@@ -218,6 +218,7 @@ versioned independently.
   as the Atoms tab's fields do.
 - Over MCP, `insitu_map` and `time_resolved` refuse a save path that is
   a folder or lies in a missing folder before they change the window.
+- Over MCP, `open_data` refuses to unstage a file that is not staged.
 
 ## [0.4.1] - 2026-12-17
 

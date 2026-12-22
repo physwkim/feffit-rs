@@ -101,6 +101,10 @@ impl OpenDataBrowser {
         }
         let browsed = dir.as_deref().or(self.browser.dir());
         let unstaged: Vec<PathBuf> = unstage.iter().map(|f| Self::resolve(browsed, f)).collect();
+        let is_staged = |p: &&PathBuf| self.browser.staged().iter().any(|(s, ())| s == *p);
+        if let Some(p) = unstaged.iter().find(|p| !is_staged(p)) {
+            return Err(format!("{} is not staged", p.display()));
+        }
         let mut staged = Vec::with_capacity(stage.len());
         for f in stage {
             let p = Self::resolve(browsed, f);
