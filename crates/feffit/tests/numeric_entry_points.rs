@@ -2536,6 +2536,117 @@ fn no_field_state_was_computed_from_can_be_replaced() {
     );
 }
 
+/// Functions that leave a group with no results when they fail, and why.
+const EMPTIES: [(&str, &[&str]); 1] = [(
+    "asked for the results of new settings, which the old results are not",
+    &["Stages::run", "reduce_all", "reduce_group"],
+)];
+
+/// Each function that changes a group, called with a number it cannot compute
+/// with, and what it says then.
+type Failing = (&'static str, fn(&mut XasGroup) -> Option<String>);
+
+fn failing() -> Vec<Failing> {
+    fn said<T, E: Display>(done: Result<T, E>) -> Option<String> {
+        done.err().map(|e| e.to_string())
+    }
+    fn no_fft() -> ReduceParams {
+        let mut p = ReduceParams::default();
+        p.autobk.nfft = 0;
+        p
+    }
+    fn pre() -> PreEdgeParams {
+        PreEdgeParams {
+            e0: Some(f64::NAN),
+            ..PreEdgeParams::default()
+        }
+    }
+    const NAN: f64 = f64::NAN;
+    vec![
+        ("normalize", |g| said(normalize(g, &pre()))),
+        ("autobk_group", |g| {
+            said(autobk_group(g, &no_fft().autobk, 1.0))
+        }),
+        ("xftf_group", |g| {
+            let ft = FtParams {
+                kstep: 0.0,
+                ..FtParams::default()
+            };
+            said(xftf_group(g, &ft))
+        }),
+        ("xftr_group", |g| {
+            let xr = XftrParams {
+                rmin: NAN,
+                ..XftrParams::default()
+            };
+            said(xftr_group(g, &xr))
+        }),
+        ("deglitch_point", |g| said(deglitch_point(g, NAN))),
+        ("deglitch_range", |g| {
+            said(deglitch_range(g, RangeSide::Between, 9100.0, NAN))
+        }),
+        ("auto_deglitch", |g| said(auto_deglitch(g, NAN))),
+        ("trim", |g| said(trim(g, NAN, 9500.0))),
+        ("smooth_mu", |g| {
+            said(smooth_mu(g, NAN, SmoothForm::Gaussian))
+        }),
+        ("shift_group", |g| {
+            said(shift_group(g, 1.5, Some(8980.0), &no_fft()))
+        }),
+        ("apply_alignment", |g| {
+            said(apply_alignment(g, 1.5, Some(0.1), &no_fft()))
+        }),
+        ("calibrate_group", |g| {
+            said(calibrate_group(g, 8979.0, 8980.5, AlignWith::Mu, &no_fft()))
+        }),
+        ("calibrate_group", |g| {
+            let by_foil = AlignWith::Reference;
+            said(calibrate_group(g, 8979.0, 8980.5, by_foil, &no_fft()))
+        }),
+        ("set_e0", |g| said(set_e0(g, E0Method::Default, &no_fft()))),
+        ("change_data_type", |g| {
+            said(change_data_type(g, DataType::Mu, true, &no_fft()))
+        }),
+        ("compute_like", |g| {
+            let like = g.clone();
+            let how = How::Merge(MergeSpace::Mu);
+            said(compute_like(g, &like, how, &no_fft()))
+        }),
+    ]
+}
+
+/// A change that fails is no change: the group keeps its data, its settings
+/// and the results of them. The functions are read from the sources.
+#[test]
+fn a_group_whose_change_fails_is_left_as_it_was() {
+    let own = At::default();
+    let mut group = with_foil(&own);
+    autobk_group(&mut group, &AutobkParams::default(), 1.0).unwrap();
+    assert!(xftf_group(&mut group, &FtParams::default()).unwrap());
+    let was = format!("{group:?}");
+    let mut wrong = Vec::new();
+    for (function, change) in failing() {
+        let mut g = group.clone();
+        if change(&mut g).is_none() {
+            wrong.push(format!("{function} does not fail"));
+        }
+        if format!("{g:?}") != was {
+            wrong.push(format!("{function} leaves the group changed"));
+        }
+    }
+    let mut known: BTreeSet<String> = failing().iter().map(|(f, _)| (*f).to_owned()).collect();
+    known.extend(
+        EMPTIES
+            .iter()
+            .flat_map(|(_, f)| *f)
+            .map(|f| (*f).to_owned()),
+    );
+    let found = sources::changing("XasGroup");
+    let unknown = found.symmetric_difference(&known);
+    wrong.extend(unknown.map(|f| format!("{f} has no failing case, or is gone")));
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
 /// Every energy is as far from one that large: none is the nearest.
 #[test]
 fn no_point_is_nearest_to_an_energy_without_bounds() {

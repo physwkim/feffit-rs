@@ -4,7 +4,7 @@
 
 use super::difference::DiffForm;
 use super::merge::MergeSpace;
-use super::with_e0;
+use super::{change_whole, with_e0};
 use crate::xasdata::athena::{Stages, for_any_group};
 use crate::xasdata::batch::ReduceParams;
 use crate::xasdata::{DataType, XasGroup};
@@ -156,7 +156,7 @@ impl XasGroup {
 /// is not rebinned, at its E0 ([`XasGroup::e0_or_find`]), as Athena gives it
 /// the parameters of the group it came from. A step fixed for `like` and its
 /// background standard go with it only where it is on the scale of `like`'s
-/// μ(E).
+/// μ(E). On failure `group` is left as it was.
 pub fn compute_like(
     group: &mut XasGroup,
     like: &XasGroup,
@@ -190,5 +190,5 @@ pub fn compute_like(
     } else {
         Stages::Background
     };
-    stages.run(group, &params)
+    change_whole(group, |group| stages.run(group, &params))
 }

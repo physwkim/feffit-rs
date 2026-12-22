@@ -30,6 +30,18 @@ pub fn public_beside_private() -> BTreeSet<String> {
         .collect()
 }
 
+/// Each public function that changes in place the `of`s it is given.
+pub fn changing(of: &str) -> BTreeSet<String> {
+    let changed = [format!("&mut {of}"), format!("&mut [{of}]")];
+    let sources = Sources::read();
+    let changes = |(_, t): &(String, String)| changed.contains(t);
+    let changing = sources
+        .functions
+        .iter()
+        .filter(|(_, p)| p.iter().any(changes));
+    changing.map(|(function, _)| function.clone()).collect()
+}
+
 /// Each public function given numbers, with their names: a parameter's, or a
 /// public field's under its type's. The types of `filled` are taken to hold
 /// none, and those of `data` only points.

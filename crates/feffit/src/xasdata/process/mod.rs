@@ -73,9 +73,21 @@ impl From<BadNumber> for ProcessError {
     }
 }
 
+/// Run `change` on `group`, which is left as it was when that fails.
+fn change_whole<T, E>(
+    group: &mut XasGroup,
+    change: impl FnOnce(&mut XasGroup) -> Result<T, E>,
+) -> Result<T, E> {
+    let mut changed = group.clone();
+    let done = change(&mut changed)?;
+    *group = changed;
+    Ok(done)
+}
+
 /// Give a μ(E) group Athena's data type `data_type`, normalized already or
 /// not, and compute again what it had for its new type, with its settings
-/// (else `fallback`'s), as Athena does on changing a group's data type.
+/// (else `fallback`'s), as Athena does on changing a group's data type. On
+/// failure `group` is left as it was.
 pub fn change_data_type(
     group: &mut XasGroup,
     data_type: DataType,
@@ -84,14 +96,16 @@ pub fn change_data_type(
 ) -> Result<(), ReduceError> {
     let had = Stages::of(group);
     let params = group.settings(fallback).into_owned();
-    group.data_type = data_type;
-    group.normalized = normalized;
-    group.clear_derived();
-    match had {
-        Stages::Background | Stages::Normalize => Stages::Background.run(group, &params),
-        Stages::Raw => Stages::Raw.run(group, &params),
-        Stages::Transform => Ok(()),
-    }
+    change_whole(group, |group| {
+        group.data_type = data_type;
+        group.normalized = normalized;
+        group.clear_derived();
+        match had {
+            Stages::Background | Stages::Normalize => Stages::Background.run(group, &params),
+            Stages::Raw => Stages::Raw.run(group, &params),
+            Stages::Transform => Ok(()),
+        }
+    })
 }
 
 fn with_e0(mut params: ReduceParams, e0: Option<f64>) -> ReduceParams {

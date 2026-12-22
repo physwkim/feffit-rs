@@ -1,7 +1,7 @@
 //! Athena's ways of setting a group's E0 (Demeter `Data/E0.pm` `e0`, the E0
 //! menus of Athena's main window and its Group menu).
 
-use super::{ProcessError, with_e0};
+use super::{ProcessError, change_whole, with_e0};
 use crate::number;
 use crate::xasdata::XasGroup;
 use crate::xasdata::athena::Stages;
@@ -153,16 +153,14 @@ pub fn set_e0(
 ) -> Result<f64, ProcessError> {
     let params = g.settings(fallback).into_owned();
     let e0 = e0_by(g, method, &params)?;
-    let mut out = g.clone();
-    Stages::Background
-        .run(&mut out, &with_e0(params, Some(e0)))
-        .map_err(|error| ProcessError::Reduce {
+    let params = with_e0(params, Some(e0));
+    change_whole(g, |g| Stages::Background.run(g, &params)).map_err(|error| {
+        ProcessError::Reduce {
             label: g.label.clone(),
             error,
-        })?;
-    let e0 = out.e0.unwrap_or(e0);
-    *g = out;
-    Ok(e0)
+        }
+    })?;
+    Ok(g.e0.unwrap_or(e0))
 }
 
 #[cfg(test)]

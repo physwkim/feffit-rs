@@ -4,7 +4,7 @@
 //! The fit range is Athena's by default; unlike Athena's, it can be moved,
 //! for a foil whose signal carries the sample's edge inside that range.
 
-use super::{ProcessError, interp_extrapolated};
+use super::{ProcessError, change_whole, interp_extrapolated};
 use crate::lm::{LmfitConfig, lmfit_leastsq};
 use crate::number;
 use crate::xasdata::XasGroup;
@@ -210,7 +210,8 @@ pub fn align_groups(
 /// `fallback`'s). Its E0 stays where those settings put it; `e0` gives it a
 /// new one, as a calibration does. Settings that find E0 find it again on the
 /// moved energies, where Athena keeps the number it found when it read the
-/// data; a group read from a project holds that number as its setting.
+/// data; a group read from a project holds that number as its setting. On
+/// failure `group` is left as it was.
 pub fn shift_group(
     group: &mut XasGroup,
     delta: f64,
@@ -219,7 +220,7 @@ pub fn shift_group(
 ) -> Result<(), ReduceError> {
     number::size("delta", delta)?;
     e0.map_or(Ok(()), |e0| number::size("e0", e0))?;
-    move_by(group, delta, e0, fallback)
+    change_whole(group, |group| move_by(group, delta, e0, fallback))
 }
 
 fn move_by(
@@ -258,7 +259,8 @@ fn shift_to(
 
 /// Shift `group` by an alignment's `shift`, with `error` its uncertainty, as
 /// Athena applies one: the energy shift it ends with and the uncertainty are
-/// kept to 0.001 eV, as Athena writes them.
+/// kept to 0.001 eV, as Athena writes them. On failure `group` is left as it
+/// was.
 pub fn apply_alignment(
     group: &mut XasGroup,
     shift: f64,
@@ -267,15 +269,18 @@ pub fn apply_alignment(
 ) -> Result<(), ReduceError> {
     number::size("shift", shift)?;
     error.map_or(Ok(()), |error| number::size("error", error))?;
-    shift_to(group, group.energy_shift + shift, None, fallback)?;
-    group.energy_shift_error = error.map(athena_ev);
-    Ok(())
+    change_whole(group, |group| {
+        shift_to(group, group.energy_shift + shift, None, fallback)?;
+        group.energy_shift_error = error.map(athena_ev);
+        Ok(())
+    })
 }
 
 /// Calibrate `group` as Athena does: the energy `from`, on the spectrum
 /// `with` names, moves to `to`, which becomes that spectrum's E0, as Athena
 /// sets the E0 of the record it calibrates, its energy shift kept to 0.001
-/// eV. Calibrated on its foil, the group keeps the E0 its settings give.
+/// eV. Calibrated on its foil, the group keeps the E0 its settings give. On
+/// failure `group` is left as it was.
 pub fn calibrate_group(
     group: &mut XasGroup,
     from: f64,
@@ -289,11 +294,13 @@ pub fn calibrate_group(
         AlignWith::Mu => Some(to),
         AlignWith::Reference => None,
     };
-    shift_to(group, group.energy_shift + to - from, e0, fallback)?;
-    if let (AlignWith::Reference, Some(foil)) = (with, group.reference.as_mut()) {
-        foil.e0 = Some(to);
-    }
-    Ok(())
+    change_whole(group, |group| {
+        shift_to(group, group.energy_shift + to - from, e0, fallback)?;
+        if let (AlignWith::Reference, Some(foil)) = (with, group.reference.as_mut()) {
+            foil.e0 = Some(to);
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]
