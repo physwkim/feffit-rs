@@ -4732,6 +4732,7 @@ impl XafsViewApp {
                 let (total, errors, dropped) = app
                     .feffit_batch
                     .set_runs(runs, |idx| job_groups.get(idx)?.place());
+                let failed = errors + dropped > 0;
                 let mut msg = format!("Feffit batch: fit {}/{total} group(s).", total - errors);
                 if dropped > 0 {
                     msg.push_str(&format!(
@@ -4745,9 +4746,9 @@ impl XafsViewApp {
                         .feffit_batch
                         .state_text(&app.session.groups, &app.session.selected);
                     let text = format!("{msg}\n{table}");
-                    let _ = reply.send(if errors > 0 { Err(text) } else { Ok(text) });
+                    let _ = reply.send(if failed { Err(text) } else { Ok(text) });
                 }
-                if errors > 0 {
+                if failed {
                     app.status.error(msg);
                 } else {
                     app.status.info(msg);

@@ -2123,6 +2123,49 @@ fn staged_files_are_not_read_with_an_unstaged_files_columns() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A Feffit batch that loses a group to a removal while it runs reports a
+/// failure, in its MCP reply and on the status line.
+#[test]
+fn a_feffit_batch_with_a_group_removed_while_it_runs_fails() {
+    let dir = folder(
+        "batchgone",
+        &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))],
+    );
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("low.dat")]);
+    let feff = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../feffit/tests/data/feff0001.dat"
+    );
+    let path = serde_json::json!({ "path": feff });
+    h.state_mut()
+        .mcp_add_path(serde_json::from_value(path).unwrap())
+        .unwrap();
+    let ctx = h.ctx.clone();
+    let mut run_all = |remove: Option<usize>| {
+        let app = h.state_mut();
+        app.session.selected = [0, 1].into();
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let args = serde_json::from_value(serde_json::json!({"action": "run_all"})).unwrap();
+        app.handle_mcp_request(
+            crate::mcp::McpRequest::FeffitBatch { args, reply: tx },
+            &ctx,
+        );
+        if let Some(i) = remove {
+            app.remove_group(i);
+        }
+        settle(&mut h);
+        (rx.try_recv().unwrap(), h.state().status.error_count())
+    };
+    let (all, errors) = run_all(None);
+    assert!(all.unwrap().starts_with("Feffit batch: fit 2/2"));
+    let (one, after) = run_all(Some(1));
+    let one = one.unwrap_err();
+    assert!(one.contains("1 dropped: the group was removed"), "{one}");
+    assert_eq!(after, errors + 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A fit over MCP names each group it ran on, the checked ones rather than
 /// the current one, and reports those it fitted also when another has no χ(k).
 #[test]

@@ -177,6 +177,8 @@ versioned independently.
 - Open data no longer reads the staged files with the columns of a file
   that is no longer staged, when the new first file cannot be read; the
   window says that it cannot, and the log says so once.
+- A Feffit batch that loses a group, removed while it runs, is reported
+  as failed.
 
 ## [0.4.1] - 2026-12-17
 
