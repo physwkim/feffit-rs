@@ -1815,6 +1815,59 @@ fn a_saved_series_counts_the_fits_it_holds() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The χ files name the FT each group was reduced with, whichever group is
+/// shown when the job ends.
+#[test]
+fn a_chi_files_header_names_its_groups_settings() {
+    let dir = folder(
+        "chiheader",
+        &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))],
+    );
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("low.dat")]);
+    click(&mut h, "Autobk");
+    for (i, kmax) in [(0, 12.0), (1, 9.0)] {
+        h.state_mut().session.current = Some(i);
+        h.run();
+        let v = serde_json::json!({"autobk": {"kmax": kmax}});
+        let app = h.state_mut();
+        app.apply_mcp_params(serde_json::from_value(v).unwrap())
+            .unwrap();
+        app.recompute_reduction();
+        h.run();
+    }
+    let range = |name: &str| {
+        let text = std::fs::read_to_string(dir.join(name)).unwrap();
+        let line = text.lines().find(|l| l.contains("k range")).unwrap();
+        line.to_owned()
+    };
+    h.state_mut().session.current = Some(0);
+    h.run();
+    assert!(h.state_mut().run_multi_autobk());
+    h.state_mut().session.current = Some(1);
+    settle(&mut h);
+    for (g, name) in h.state().session.groups.iter().zip(["cuk.chi", "lowk.chi"]) {
+        let kmax = g.reduced_with.as_ref().unwrap().ft.kmax;
+        let line = range(name);
+        assert!(
+            line.contains(&format!(" {kmax:.2}]")),
+            "{name} {kmax}: {line}"
+        );
+    }
+    std::fs::remove_file(dir.join("cuk.chi")).unwrap();
+
+    let app = h.state_mut();
+    app.session.selected.clear();
+    app.session.current = Some(0);
+    h.run();
+    assert!(h.state_mut().run_reduction());
+    h.state_mut().session.current = Some(1);
+    settle(&mut h);
+    let line = range("cuk.chi");
+    assert!(line.contains(" 12.00]"), "{line}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// An LCF target picked over MCP seeds the E range from its energies, and a
 /// target named again seeds it again, before the series checks the range.
 #[test]

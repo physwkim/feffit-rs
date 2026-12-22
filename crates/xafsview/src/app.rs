@@ -3006,16 +3006,11 @@ impl XafsViewApp {
             .unwrap_or_else(|| std::path::PathBuf::from("."));
         let k_path = dir.join(format!("{stem}k.chi"));
         let r_path = dir.join(format!("{stem}r.chi"));
-        // AUTOBK χ files carry the same provenance header as the FEFFIT outputs,
-        // built from the group plus the reduce-tab FT params (this is the FT the
-        // χ(R) here came from).
-        let header = crate::chi_io::provenance_header(
-            g,
-            self.reduction.kmin,
-            self.reduction.kmax,
-            self.reduction.kweight,
-            self.reduction.dk,
-        );
+        // The same provenance header as the FEFFIT outputs, with the FT this
+        // χ(R) came from: the group's, which the Autobk tab may no longer show.
+        let fallback = self.reduction.reduce_params();
+        let ft = &g.settings(&fallback).ft;
+        let header = crate::chi_io::provenance_header(g, ft.kmin, ft.kmax, ft.kweight, ft.dk);
         write_chik(
             &k_path,
             &header,
