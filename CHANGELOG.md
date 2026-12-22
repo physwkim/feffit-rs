@@ -332,6 +332,8 @@ versioned independently.
   server box is checked.
 - A header line count typed in Open data counts for a build started over
   MCP before the field is left.
+- A fit is marked as stale when a path is replaced by another FEFF run's
+  file of the same name.
 
 ## [0.4.1] - 2026-12-17
 

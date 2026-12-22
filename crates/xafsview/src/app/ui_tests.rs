@@ -7724,6 +7724,60 @@ mod held_results {
         });
         assert!(found.is_empty(), "{}", found.join("\n"));
     }
+
+    const FEFF: &str = include_str!("../../../feffit/tests/data/feff0001.dat");
+
+    fn add_path(h: &mut App, path: &std::path::Path) {
+        let path = serde_json::json!({ "path": path });
+        let added = h
+            .state_mut()
+            .mcp_add_path(serde_json::from_value(path).unwrap());
+        added.unwrap();
+    }
+
+    /// A fit goes stale with the FEFF data it read, not with the name of their
+    /// file, which every FEFF run gives its first path.
+    #[test]
+    fn a_fit_is_of_the_path_data_it_read() {
+        let changed = |from: &str, to: &str| {
+            assert!(FEFF.contains(from), "{from}");
+            FEFF.replacen(from, to, 1)
+        };
+        let runs = [
+            ("copy", FEFF.to_owned(), false),
+            ("reff", changed("   2.5478 ", "   2.8000 "), true),
+            ("Vint", changed("Vint=-1.796E+01", "Vint=-1.700E+01"), true),
+            ("a row", changed("1.7856E-01", "1.8856E-01"), true),
+        ];
+        let dir = folder("pathdata", &[("cu.dat", CU_XMU), ("feff0001.dat", FEFF)]);
+        let mut h = harness();
+        load(&mut h, &[dir.join("cu.dat")]);
+        let app = h.state_mut();
+        app.session.folders.feffit_dir = Some(dir.clone());
+        app.tab = Tab::Feffit;
+        app.feffit_batch_open = true;
+        add_path(&mut h, &dir.join("feff0001.dat"));
+        let mode = Some("fit".to_owned());
+        ask!(&mut h, RunFit { mode: mode }).unwrap();
+        ask!(&mut h, FeffitBatch, {"action": "run_all"}).unwrap();
+        for (name, text, stale) in runs {
+            let run = dir.join(name);
+            std::fs::create_dir(&run).unwrap();
+            std::fs::write(run.join("feff0001.dat"), text).unwrap();
+            let first = vec![0.into()];
+            ask!(&mut h, RemovePaths { indices: first }).unwrap();
+            add_path(&mut h, &run.join("feff0001.dat"));
+            h.run();
+            let badge = h.query_by_label_contains("Parameters changed since this fit");
+            assert_eq!(badge.is_some(), stale, "{name}: tab");
+            let told = ask!(&mut h, GetResults {}).unwrap();
+            let changed = told.contains("parameters changed since this fit");
+            assert_eq!(changed, stale, "{name}: {told}");
+            let rows = ask!(&mut h, FeffitBatch, {}).unwrap();
+            assert_eq!(rows.contains("cu: ok (stale: "), stale, "{name}: {rows}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 /// Set E0, the data-type tool, Align and Rebin answer an error over MCP when

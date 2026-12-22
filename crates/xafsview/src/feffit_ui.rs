@@ -8,8 +8,10 @@
 //! applies to itself directly. The actual fit assembly lives in
 //! [`FeffitUi::run_group`], which the app calls with the group.
 
+use std::sync::Arc;
+
 use eframe::egui;
-use feffit::feffdat::{FeffPath, KGrid, ff2chi};
+use feffit::feffdat::{FeffDatFile, FeffPath, KGrid, ff2chi};
 use feffit::params::Parameters;
 use feffit::xasdata::{Window, XasGroup};
 use feffit::{
@@ -202,10 +204,30 @@ pub struct PathWiring {
     pub fourth: Option<String>,
 }
 
+/// A path's FEFF data as loaded, equal to another's when the files say the same,
+/// whatever they are called.
+#[derive(Clone)]
+struct FeffData(Arc<FeffPath>);
+
+impl PartialEq for FeffData {
+    fn eq(&self, other: &Self) -> bool {
+        // As text, which has every field and finds a NaN of the header equal to
+        // itself.
+        let said = |FeffData(path): &Self| {
+            let file = FeffDatFile {
+                filename: None,
+                ..path.feffdat().clone()
+            };
+            format!("{file:?}")
+        };
+        Arc::ptr_eq(&self.0, &other.0) || said(self) == said(other)
+    }
+}
+
 /// One loaded Feff path: the shared-parameter wiring (editable expressions over
 /// the global variables / the `.dat` file) plus the per-path local fit
 /// parameters ([`PATH_LOCALS`]).
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct PathRow {
     label: String,
     /// The path's number, fixed when it is added: its per-path variables are
@@ -214,7 +236,7 @@ struct PathRow {
     reff: f64,
     nleg: usize,
     enabled: bool,
-    path: FeffPath,
+    feff: FeffData,
     /// Editable expressions for the shared path parameters: `degen` (from the
     /// file), `e0`/`deltar` wired to the global variables, and `ei`.
     degen: String,
@@ -242,7 +264,7 @@ impl PathRow {
             reff,
             nleg,
             enabled: true,
-            path,
+            feff: FeffData(Arc::new(path)),
             degen,
             e0: "del_e0".to_owned(),
             ei: "0".to_owned(),
@@ -255,7 +277,7 @@ impl PathRow {
     /// Reset this path's parameters to the standard first-shell starter wiring
     /// (the original "Init" button for the selected path).
     fn reset_specs(&mut self) {
-        self.degen = format!("{}", self.path.feffdat().degen);
+        self.degen = format!("{}", self.feff.0.feffdat().degen);
         self.e0 = "del_e0".to_owned();
         self.ei = "0".to_owned();
         self.deltar = "alpha*reff".to_owned();
@@ -920,33 +942,192 @@ fn path_number(label: &str) -> Option<usize> {
     digits.parse().ok()
 }
 
-/// The fit-relevant slice of one path — its wiring and locals, identified by
-/// label (the `.dat` contents never change under the UI). Part of [`FitInputs`].
-#[derive(Clone, PartialEq)]
-struct PathInputs {
-    label: String,
-    enabled: bool,
-    degen: String,
-    e0: String,
-    ei: String,
-    deltar: String,
-    s02_override: Option<String>,
-    locals: [PathLocal; 4],
-}
-
-/// A comparable snapshot of everything that feeds [`FeffitUi::run_group`]: the paths'
-/// wiring, the global variables, the transform, the user functions, and the fit
-/// mode — but not the plot selection (changing the view does not invalidate a
-/// fit). Captured when a run completes; staleness of the shown result is
-/// *computed* by comparing the snapshot against the current inputs
+/// Everything a run reads but the group: [`run`](Self::run) has nothing else to
+/// read, so what is missing here cannot shape a fit. Not the plot selection
+/// (changing the view does not invalidate a fit). Kept with the result, whose
+/// staleness is *computed* by comparing it against the current inputs
 /// ([`FeffitUi::result_is_stale`]), so no edit path can forget to flag it.
 #[derive(Clone, PartialEq)]
 struct FitInputs {
-    paths: Vec<PathInputs>,
+    paths: Vec<PathRow>,
     params: Vec<ParamRow>,
     ft: FtSettings,
     user_funcs: String,
     fit_mode: FitMode,
+}
+
+/// What [`FitInputs::run`] made.
+struct Ran {
+    /// The one-line status.
+    summary: String,
+    plot: FeffitPlot,
+    /// None when nothing was fitted.
+    result: Option<FeffitResult>,
+}
+
+impl FitInputs {
+    /// Every fit variable, each name defined once: the global rows, the user
+    /// functions, and the per-path variables of the enabled paths. A second
+    /// definition of a name is an error naming both, never a silent replace.
+    fn fit_params(&self) -> Result<Parameters, String> {
+        let mut params = Parameters::new();
+        let mut owner: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        let mut claim = |name: &str, by: String| match owner.insert(name.to_owned(), by.clone()) {
+            Some(prev) => Err(format!("`{name}` is defined twice: {prev} and {by}.")),
+            None => Ok(()),
+        };
+        for row in &self.params {
+            claim(&row.name, "a global variable".to_owned())?;
+            match row.kind {
+                ParamKind::Vary => params
+                    .add_var_bounded(&row.name, row.value, row.bounds.min, row.bounds.max)
+                    .map_err(|e| e.to_string())?,
+                ParamKind::Fixed => params.add_fixed(&row.name, row.value),
+                ParamKind::Expr => params.add_expr(&row.name, row.expr.trim()),
+            }
+        }
+        // `%set name = expr` lines: fixed (numeric RHS) or expression parameters.
+        // Order-independent — the dependency resolve happens at fit time.
+        for (name, expr) in parse_user_funcs(&self.user_funcs) {
+            claim(&name, "a user function".to_owned())?;
+            match expr.parse::<f64>() {
+                Ok(v) => params.add_fixed(&name, v),
+                Err(_) => params.add_expr(&name, &expr),
+            }
+        }
+        for row in self.paths.iter().filter(|r| r.enabled) {
+            for (li, loc) in row.locals.iter().enumerate() {
+                if !loc.registers() {
+                    continue;
+                }
+                let name = row.local_name(li);
+                claim(&name, format!("path {}'s per-path parameter", row.number))?;
+                match loc.kind {
+                    ParamKind::Vary => params
+                        .add_var_bounded(&name, loc.value, loc.bounds.min, loc.bounds.max)
+                        .map_err(|e| e.to_string())?,
+                    _ => params.add_fixed(&name, loc.value),
+                }
+            }
+        }
+        Ok(params)
+    }
+
+    /// The group's own χ(k) against `dataset`'s paths at their current values,
+    /// and the transforms of both.
+    fn model_plot(
+        &self,
+        dataset: &mut DataSet,
+        data_k: &[f64],
+        data_chi: &[f64],
+        rmax_out: f64,
+        reduction: String,
+    ) -> Result<FeffitPlot, String> {
+        let model_chi = model_chi_at(dataset, data_k).map_err(|e| e.to_string())?;
+        let out = dataset
+            .save_outputs(rmax_out, false)
+            .map_err(|e| e.to_string())?;
+        Ok(FeffitPlot {
+            data_k: data_k.to_vec(),
+            data_chi: data_chi.to_vec(),
+            model_chi,
+            data: out.data,
+            model: out.model,
+            kweight: self.ft.kweight,
+            has_model: true,
+            reduction,
+        })
+    }
+
+    /// Run the [`FitMode`] against `g`'s χ(k).
+    ///
+    /// - [`FitMode::OnlyFt`]: Fourier-transform the data alone (no paths needed).
+    /// - [`FitMode::NoFit`]: forward-evaluate the model at the current guess
+    ///   values and overlay it — no optimisation, no statistics.
+    /// - [`FitMode::Fit`]: full least-squares fit, then overlay the best-fit model.
+    fn run(&self, g: &XasGroup) -> Result<Ran, String> {
+        let (Some(data_k), Some(data_chi)) = (&g.k, &g.chi) else {
+            return Err("no chi(k) — run AUTOBK on this group first".to_owned());
+        };
+        if data_k.is_empty() || data_chi.len() != data_k.len() {
+            return Err("Current group has no chi(k) — run AUTOBK first.".to_owned());
+        }
+        if !data_k.iter().all(|k| k.is_finite()) || data_k.windows(2).any(|w| w[1] < w[0]) {
+            return Err("chi(k): k must be finite and ascending.".to_owned());
+        }
+        let rmax_out = self.ft.rmax + 2.0;
+        let (ft, transform) = (&self.ft, self.ft.to_transform()?);
+        let reduction = crate::chi_io::provenance_reduction(g, ft.kmin, ft.kmax, ft.kweight, ft.dk);
+        // Every transform below reads χ as sampled on the transform's own grid.
+        let (grid_k, grid_chi) = on_transform_grid(&transform, data_k, data_chi);
+
+        // Only FT: transform the data on its own — no paths, no model, no fit.
+        if self.fit_mode == FitMode::OnlyFt {
+            let data = xafsft(&transform, &grid_chi, rmax_out).map_err(|e| e.to_string())?;
+            let plot = FeffitPlot {
+                data_k: data_k.to_vec(),
+                data_chi: data_chi.to_vec(),
+                model_chi: Vec::new(),
+                // Unused when `has_model` is false; clone the data so every plot
+                // array stays length-consistent without an empty-`XafsOutput`.
+                model: data.clone(),
+                data,
+                kweight: self.ft.kweight,
+                has_model: false,
+                reduction,
+            };
+            return Ok(Ran {
+                summary: "Only FT: transformed data χ(k) → χ(R)/χ(q).".to_owned(),
+                plot,
+                result: None,
+            });
+        }
+
+        if !self.paths.iter().any(|p| p.enabled) {
+            return Err("No enabled Feff paths to fit.".to_owned());
+        }
+
+        let mut params = self.fit_params()?;
+        let mut feff_paths = Vec::new();
+        let mut specs = Vec::new();
+        for row in self.paths.iter().filter(|r| r.enabled) {
+            feff_paths.push(FeffPath::clone(&row.feff.0));
+            specs.push(row.to_pathspec());
+        }
+
+        let dataset = DataSet::new(grid_k, grid_chi, feff_paths, transform);
+        let mut fds = vec![FitDataSet {
+            dataset,
+            specs,
+            epsilon_k: None,
+        }];
+
+        // No fit: forward-evaluate the model at the guess values, no optimisation.
+        if self.fit_mode == FitMode::NoFit {
+            feffit_eval(&mut params, &mut fds).map_err(|e| format!("model eval failed: {e}"))?;
+            let dataset = &mut fds[0].dataset;
+            return Ok(Ran {
+                summary: "No fit: forward model at the current guess values.".to_owned(),
+                plot: self.model_plot(dataset, data_k, data_chi, rmax_out, reduction)?,
+                result: None,
+            });
+        }
+
+        // Fit: full least-squares optimisation.
+        let res = feffit(&mut params, &mut fds).map_err(|e| format!("fit failed: {e}"))?;
+        let dataset = &mut fds[0].dataset;
+        let plot = self.model_plot(dataset, data_k, data_chi, rmax_out, reduction)?;
+
+        let summary = format!(
+            "Fit: χ²ᵣ = {:.4}, R = {:.5}, n_idp = {:.1}, nvarys = {}, info = {}",
+            res.chi2_reduced, res.rfactor, res.n_idp, res.nvarys, res.info
+        );
+        Ok(Ran {
+            summary,
+            plot,
+            result: Some(res),
+        })
+    }
 }
 
 /// FEFFIT tab state: the path list, the variables, the transform, the plot
@@ -1053,23 +1234,10 @@ impl FeffitUi {
         self.plot = fitted.plot;
     }
 
-    /// Snapshot the current fit inputs for the staleness comparison.
+    /// What a run started now would read.
     fn fit_inputs(&self) -> FitInputs {
         FitInputs {
-            paths: self
-                .paths
-                .iter()
-                .map(|p| PathInputs {
-                    label: p.label.clone(),
-                    enabled: p.enabled,
-                    degen: p.degen.clone(),
-                    e0: p.e0.clone(),
-                    ei: p.ei.clone(),
-                    deltar: p.deltar.clone(),
-                    s02_override: p.s02_override.clone(),
-                    locals: p.locals.clone(),
-                })
-                .collect(),
+            paths: self.paths.clone(),
             params: self.params.clone(),
             ft: self.ft.clone(),
             user_funcs: self.user_funcs.clone(),
@@ -1554,7 +1722,7 @@ impl FeffitUi {
     }
 
     /// The starting value of the free variable `name`: a `Vary` global row or
-    /// an enabled `Vary` per-path local, named as [`fit_params`](Self::fit_params)
+    /// an enabled `Vary` per-path local, named as [`fit_params`](FitInputs::fit_params)
     /// names them.
     fn guess_value_mut(&mut self, name: &str) -> Option<&mut f64> {
         if let Some(row) = self
@@ -1754,163 +1922,18 @@ impl FeffitUi {
         self.paths.iter().any(|p| p.enabled)
     }
 
-    /// Every fit variable, each name defined once: the global rows, the user
-    /// functions, and the per-path variables of the enabled paths. A second
-    /// definition of a name is an error naming both, never a silent replace.
-    fn fit_params(&self) -> Result<Parameters, String> {
-        let mut params = Parameters::new();
-        let mut owner: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-        let mut claim = |name: &str, by: String| match owner.insert(name.to_owned(), by.clone()) {
-            Some(prev) => Err(format!("`{name}` is defined twice: {prev} and {by}.")),
-            None => Ok(()),
-        };
-        for row in &self.params {
-            claim(&row.name, "a global variable".to_owned())?;
-            match row.kind {
-                ParamKind::Vary => params
-                    .add_var_bounded(&row.name, row.value, row.bounds.min, row.bounds.max)
-                    .map_err(|e| e.to_string())?,
-                ParamKind::Fixed => params.add_fixed(&row.name, row.value),
-                ParamKind::Expr => params.add_expr(&row.name, row.expr.trim()),
-            }
-        }
-        // `%set name = expr` lines: fixed (numeric RHS) or expression parameters.
-        // Order-independent — the dependency resolve happens at fit time.
-        for (name, expr) in parse_user_funcs(&self.user_funcs) {
-            claim(&name, "a user function".to_owned())?;
-            match expr.parse::<f64>() {
-                Ok(v) => params.add_fixed(&name, v),
-                Err(_) => params.add_expr(&name, &expr),
-            }
-        }
-        for row in self.paths.iter().filter(|r| r.enabled) {
-            for (li, loc) in row.locals.iter().enumerate() {
-                if !loc.registers() {
-                    continue;
-                }
-                let name = row.local_name(li);
-                claim(&name, format!("path {}'s per-path parameter", row.number))?;
-                match loc.kind {
-                    ParamKind::Vary => params
-                        .add_var_bounded(&name, loc.value, loc.bounds.min, loc.bounds.max)
-                        .map_err(|e| e.to_string())?,
-                    _ => params.add_fixed(&name, loc.value),
-                }
-            }
-        }
-        Ok(params)
-    }
-
-    /// The group's own χ(k) against `dataset`'s paths at their current values,
-    /// and the transforms of both.
-    fn model_plot(
-        &self,
-        dataset: &mut DataSet,
-        data_k: &[f64],
-        data_chi: &[f64],
-        rmax_out: f64,
-        reduction: String,
-    ) -> Result<FeffitPlot, String> {
-        let model_chi = model_chi_at(dataset, data_k).map_err(|e| e.to_string())?;
-        let out = dataset
-            .save_outputs(rmax_out, false)
-            .map_err(|e| e.to_string())?;
-        Ok(FeffitPlot {
-            data_k: data_k.to_vec(),
-            data_chi: data_chi.to_vec(),
-            model_chi,
-            data: out.data,
-            model: out.model,
-            kweight: self.ft.kweight,
-            has_model: true,
-            reduction,
-        })
-    }
-
     /// Run the active [`FitMode`] against `g`'s χ(k), storing the result
     /// (when fitting) and the data-vs-model plot arrays. Returns a one-line status
     /// on success or an error message.
-    ///
-    /// - [`FitMode::OnlyFt`]: Fourier-transform the data alone (no paths needed).
-    /// - [`FitMode::NoFit`]: forward-evaluate the model at the current guess
-    ///   values and overlay it — no optimisation, no statistics.
-    /// - [`FitMode::Fit`]: full least-squares fit, then overlay the best-fit model.
     pub fn run_group(&mut self, g: &XasGroup) -> Result<String, String> {
         // The result and plot always describe this run: a failure leaves none.
         self.clear_outcome();
-        let (Some(data_k), Some(data_chi)) = (&g.k, &g.chi) else {
-            return Err("no chi(k) — run AUTOBK on this group first".to_owned());
-        };
-        if data_k.is_empty() || data_chi.len() != data_k.len() {
-            return Err("Current group has no chi(k) — run AUTOBK first.".to_owned());
-        }
-        if !data_k.iter().all(|k| k.is_finite()) || data_k.windows(2).any(|w| w[1] < w[0]) {
-            return Err("chi(k): k must be finite and ascending.".to_owned());
-        }
-        let rmax_out = self.ft.rmax + 2.0;
-        let (ft, transform) = (&self.ft, self.ft.to_transform()?);
-        let reduction = crate::chi_io::provenance_reduction(g, ft.kmin, ft.kmax, ft.kweight, ft.dk);
-        // Every transform below reads χ as sampled on the transform's own grid.
-        let (grid_k, grid_chi) = on_transform_grid(&transform, data_k, data_chi);
-
-        // Only FT: transform the data on its own — no paths, no model, no fit.
-        if self.fit_mode == FitMode::OnlyFt {
-            let data = xafsft(&transform, &grid_chi, rmax_out).map_err(|e| e.to_string())?;
-            self.plot = Some(FeffitPlot {
-                data_k: data_k.to_vec(),
-                data_chi: data_chi.to_vec(),
-                model_chi: Vec::new(),
-                // Unused when `has_model` is false; clone the data so every plot
-                // array stays length-consistent without an empty-`XafsOutput`.
-                model: data.clone(),
-                data,
-                kweight: self.ft.kweight,
-                has_model: false,
-                reduction,
-            });
-            return Ok("Only FT: transformed data χ(k) → χ(R)/χ(q).".to_owned());
-        }
-
-        if !self.has_enabled_path() {
-            return Err("No enabled Feff paths to fit.".to_owned());
-        }
-
-        let mut params = self.fit_params()?;
-        let mut feff_paths = Vec::new();
-        let mut specs = Vec::new();
-        for row in self.paths.iter().filter(|r| r.enabled) {
-            feff_paths.push(row.path.clone());
-            specs.push(row.to_pathspec());
-        }
-
-        let dataset = DataSet::new(grid_k, grid_chi, feff_paths, transform);
-        let mut fds = vec![FitDataSet {
-            dataset,
-            specs,
-            epsilon_k: None,
-        }];
-
-        // No fit: forward-evaluate the model at the guess values, no optimisation.
-        if self.fit_mode == FitMode::NoFit {
-            feffit_eval(&mut params, &mut fds).map_err(|e| format!("model eval failed: {e}"))?;
-            let dataset = &mut fds[0].dataset;
-            self.plot = Some(self.model_plot(dataset, data_k, data_chi, rmax_out, reduction)?);
-            return Ok("No fit: forward model at the current guess values.".to_owned());
-        }
-
-        // Fit: full least-squares optimisation.
-        let res = feffit(&mut params, &mut fds).map_err(|e| format!("fit failed: {e}"))?;
-        let dataset = &mut fds[0].dataset;
-        self.plot = Some(self.model_plot(dataset, data_k, data_chi, rmax_out, reduction)?);
-
-        let summary = format!(
-            "Fit: χ²ᵣ = {:.4}, R = {:.5}, n_idp = {:.1}, nvarys = {}, info = {}",
-            res.chi2_reduced, res.rfactor, res.n_idp, res.nvarys, res.info
-        );
-        self.result = Some(res);
-        // Freshness snapshot: the badge compares the live inputs against this.
-        self.fitted_inputs = Some(self.fit_inputs());
-        Ok(summary)
+        let inputs = self.fit_inputs();
+        let ran = inputs.run(g)?;
+        self.fitted_inputs = ran.result.is_some().then_some(inputs);
+        self.result = ran.result;
+        self.plot = Some(ran.plot);
+        Ok(ran.summary)
     }
 
     #[cfg(test)]
@@ -2793,7 +2816,7 @@ mod tests {
         let want: Vec<f64> = ui
             .paths
             .iter()
-            .map(|r| 0.01 * r.path.feffdat().reff)
+            .map(|r| 0.01 * r.feff.0.feffdat().reff)
             .collect();
         assert_eq!(deltar, want);
     }
@@ -2835,7 +2858,10 @@ mod tests {
     fn a_variable_name_defined_twice_is_rejected() {
         let mut ui = feffit_ui_with_paths();
         ui.params.push(ParamRow::var("sig1", 0.0047));
-        let err = ui.fit_params().expect_err("duplicate sig1 must be refused");
+        let err = ui
+            .fit_inputs()
+            .fit_params()
+            .expect_err("duplicate sig1 must be refused");
         assert!(err.contains("sig1"), "{err}");
     }
 
@@ -2867,7 +2893,7 @@ mod tests {
             FeffPath::new(FeffDatFile::parse(FEFF0001).unwrap()).unwrap(),
             &inp.paths[0],
         );
-        let params = ui.fit_params().expect("no clash");
+        let params = ui.fit_inputs().fit_params().expect("no clash");
         assert_eq!(params.value("sig1"), Some(0.0047));
     }
 
@@ -3156,6 +3182,7 @@ mod tests {
         let row = ui.params.iter_mut().find(|r| r.name == "amp").unwrap();
         row.bounds = Bounds { min: 0.5, max: 0.5 };
         let err = ui
+            .fit_inputs()
             .fit_params()
             .expect_err("min == max leaves nothing to fit");
         assert!(err.contains("'amp'"), "{err}");
