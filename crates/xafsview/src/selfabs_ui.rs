@@ -18,6 +18,7 @@ use crate::group_tools::{GroupChange, Outcome, Pick, Said, has_chi, has_norm, pi
 use crate::limit::Limit;
 use crate::plot::{BLUE, ORANGE};
 use crate::session::{Groups, Held};
+use crate::widgets::when_some;
 
 const ANGLE: RangeInclusive<f64> = 1.0..=90.0;
 pub(crate) const ANGLE_IN: Limit<f64> = Limit::new("angle_in", ANGLE);
@@ -427,7 +428,8 @@ impl SelfAbsWindow {
                     .suffix("°"),
             );
         });
-        if self.settings.algorithm == Algorithm::Booth {
+        let booth = self.settings.algorithm == Algorithm::Booth;
+        when_some(ui, booth.then_some(()), |ui, ()| {
             ui.horizontal(|ui| {
                 let l = ui.label("density (g/cm³)");
                 ui.add(
@@ -443,7 +445,7 @@ impl SelfAbsWindow {
                 )
                 .labelled_by(l.id);
             });
-        }
+        });
         self.dirty |= self.settings != before;
         ui.separator();
         let mut out = None;

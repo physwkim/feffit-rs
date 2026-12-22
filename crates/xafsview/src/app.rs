@@ -38,6 +38,7 @@ use crate::status_log::LogEntry;
 use crate::timeres_ui::TimeResolvedWindow;
 use crate::watcher_ui::WatcherWindow;
 use crate::wavelet::{WaveletAction, WaveletWindow, morlet_cwt};
+use crate::widgets::when_some;
 use crate::xanes_ui::XanesWindow;
 use crate::{feffit_ui, reduce_ui};
 
@@ -4260,7 +4261,7 @@ impl XafsViewApp {
                         ui.add_space(6.0);
                         // Run fits every checked group (shared with the Autobk tab); this
                         // row shows and opens that selection.
-                        if n_groups > 0 {
+                        when_some(ui, (n_groups > 0).then_some(()), |ui, ()| {
                             ui.horizontal(|ui| {
                                 if ui
                                     .button("Data…")
@@ -4277,7 +4278,7 @@ impl XafsViewApp {
                                     self.session.selected.len()
                                 ));
                             });
-                        }
+                        });
                         ui.horizontal(|ui| {
                             // The batch — an occasional bulk op — opens in its own
                             // window (data_manager-style) so the central plot keeps
@@ -5263,12 +5264,12 @@ impl XafsViewApp {
         // The shared Run scope, so it is visible without opening the Data window.
         // (The graph-display toggles — Show all groups / Stacking / Show background
         // — moved to the Autobk tab's "Graph" box, mirroring the Feffit panel.)
-        if n > 0 {
+        when_some(ui, (n > 0).then_some(n), |ui, n| {
             ui.weak(format!(
                 "{}/{n} checked for Run",
                 self.session.selected.len()
             ));
-        }
+        });
         changed
     }
 
@@ -5404,11 +5405,11 @@ impl XafsViewApp {
                                         {
                                             toggle = Some((i, on));
                                         }
-                                        if (g.data_type, g.normalized)
-                                            != (feffit::xasdata::DataType::Mu, false)
-                                        {
+                                        let plain = (feffit::xasdata::DataType::Mu, false);
+                                        let other = (g.data_type, g.normalized) != plain;
+                                        when_some(ui, other.then_some(g), |ui, g| {
                                             ui.weak(crate::data_type_ui::describe(g));
-                                        }
+                                        });
                                         let row = ui.selectable_label(current == Some(i), &g.label);
                                         if reveal && current == Some(i) {
                                             row.scroll_to_me(Some(egui::Align::Center));
@@ -5698,23 +5699,22 @@ impl XafsViewApp {
                                     .labelled_by(name.id);
                             });
                             // Overlay every loaded group's curve for this graph type.
-                            if n > 1
-                                && ui
+                            let many = (n > 1).then_some(());
+                            when_some(ui, many, |ui, ()| {
+                                change.replot |= ui
                                     .checkbox(&mut self.show_all_groups, "Show all groups")
                                     .on_hover_text(
                                         "Overlay every loaded group's curve for this \
                                          graph type, not just the selected one",
                                     )
-                                    .changed()
-                            {
-                                change.replot = true;
-                            }
+                                    .changed();
+                            });
                             // Waterfall the overlays (Plot Data's "Stacking"); only
                             // shown once the overlays are on screen, since it offsets
                             // those curves.
-                            if n > 1
-                                && self.show_all_groups
-                                && ui
+                            let overlays = many.filter(|()| self.show_all_groups);
+                            when_some(ui, overlays, |ui, ()| {
+                                change.replot |= ui
                                     .add(
                                         crate::widgets::slider(&mut self.stack, 0.0..=5.0)
                                             .text("Stacking"),
@@ -5724,23 +5724,20 @@ impl XafsViewApp {
                                          stacked curves don't overlap (the focused group \
                                          stays at the baseline)",
                                     )
-                                    .changed()
-                            {
-                                change.replot = true;
-                            }
+                                    .changed();
+                            });
                             // The Autobk-computed background μ₀(E) is only drawn in
                             // the μ(E)+background view, so its toggle is offered there.
-                            if self.reduction.graph == GraphType::MuBkg
-                                && ui
+                            let bkg = self.reduction.graph == GraphType::MuBkg;
+                            when_some(ui, bkg.then_some(()), |ui, ()| {
+                                change.replot |= ui
                                     .checkbox(&mut self.show_bkg, "Show background")
                                     .on_hover_text(
                                         "Hide the Autobk-computed background μ₀(E) to \
                                          see only the raw μ(E) data files",
                                     )
-                                    .changed()
-                            {
-                                change.replot = true;
-                            }
+                                    .changed();
+                            });
                             // Reveal the draggable FT-window band on the kʷ·χ(k)
                             // (kmin/kmax) and |χ(R)| (rmin/rmax) graphs — the only
                             // two that draw it (see `active_window` below), so the
@@ -6640,12 +6637,13 @@ fn folder_row(ui: &mut egui::Ui, label: &str, dir: &mut Option<std::path::PathBu
     // A typed path is kept as typed (the writers create a missing output folder
     // on first save), but a path that does not exist yet is said so here, under
     // its field, instead of a silently accepted typo.
-    if dir.as_ref().is_some_and(|d| !d.is_dir()) {
+    let missing = dir.as_ref().filter(|d| !d.is_dir());
+    when_some(ui, missing, |ui, _| {
         ui.horizontal(|ui| {
             ui.add_space(FOLDER_LABEL_W + ui.spacing().item_spacing.x);
             ui.colored_label(ui.visuals().warn_fg_color, "⚠ folder does not exist yet");
         });
-    }
+    });
 }
 
 /// Whether the x ranges of two curves overlap (touching counts). An empty or

@@ -735,7 +735,7 @@ impl FeffTab {
             "feff_tab",
             self,
             |s, ui| {
-                s.status_line(ui);
+                ui.scope(|ui| s.status_line(ui));
                 // Bottom action row (그림 1-2-5: Select Feff Version / View
                 // Structure / Execute), uniform width, with the run button as the
                 // amber primary action. The original labels it "Execute"; renamed

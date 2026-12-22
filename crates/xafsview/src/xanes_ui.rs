@@ -21,6 +21,7 @@ use crate::group_tools::{Pick, Said, pick};
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, GREEN, ORANGE, PURPLE};
 use crate::session::{Groups, Held};
+use crate::widgets::when_some;
 
 /// One cursor readout: a label, the energy it marks, and an optional value.
 struct Readout {
@@ -269,7 +270,7 @@ impl XanesWindow {
         {
             self.dirty = true;
         }
-        if self.arc_on {
+        when_some(ui, self.arc_on.then_some(()), |ui, ()| {
             let mut ch = false;
             egui::Grid::new("xanes_arc").num_columns(2).show(ui, |ui| {
                 let name = ui.label("amplitude");
@@ -316,7 +317,7 @@ impl XanesWindow {
             if let Some(c) = self.arc_centroid(groups) {
                 ui.monospace(format!("peak centroid: {c:.3} eV"));
             }
-        }
+        });
 
         ui.separator();
         if ui.button("Clear cursors").clicked() {

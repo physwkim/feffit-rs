@@ -37,6 +37,7 @@ use crate::plot::{BLUE, ORANGE, RED};
 use crate::scene3d::{Axes3d, Axis, Scene3d, finite_span, grid_surface};
 use crate::session::{Groups, Held, Stamp};
 use crate::wavelet::plasma;
+use crate::widgets::{keyed_row, when_some};
 
 /// The XANES grid's point count.
 pub(crate) const E_STEPS: Limit<usize> = Limit::new("e_steps", 2..=20000);
@@ -931,7 +932,8 @@ impl InsituWindow {
             ui.selectable_value(&mut self.channel, SeriesKind::Rdf, "RDF |χ(R)|");
             ui.selectable_value(&mut self.channel, SeriesKind::Xanes, "XANES μ(E)");
         });
-        if self.channel == SeriesKind::Xanes {
+        let xanes = self.channel == SeriesKind::Xanes;
+        when_some(ui, xanes.then_some(()), |ui, ()| {
             // The same norm/flat choice as the XANES tool's "Array"; the legacy
             // BL10C XANES.dat was plain norm, so a comparison against it wants
             // "norm".
@@ -975,7 +977,7 @@ impl InsituWindow {
                     self.grid = Grid::default();
                 }
             });
-        }
+        });
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(!groups.is_empty(), egui::Button::new("Build map"))
@@ -997,13 +999,13 @@ impl InsituWindow {
                 action = Some(InsituAction::ReduceAndBuild);
             }
         });
-        if groups.is_empty() {
-            ui.weak("Load a scan series first (Open data / batch load).");
-        }
+        when_some(ui, groups.is_empty().then_some(()), |ui, ()| {
+            ui.weak("Load a scan series first (Open data / batch load).")
+        });
         let failed = self.failed.get(&self.settings());
-        if let Some(e) = failed.and_then(|e| e.get(groups)) {
-            ui.colored_label(RED, e);
-        }
+        when_some(ui, failed.and_then(|e| e.get(groups)), |ui, e| {
+            ui.colored_label(RED, e)
+        });
 
         ui.separator();
         if ui
@@ -1044,9 +1046,9 @@ impl InsituWindow {
             map.labels.len(),
             map.x.len()
         ));
-        if let Some(short) = map.cut_short() {
-            ui.colored_label(ORANGE, format!("Grey: {short}"));
-        }
+        when_some(ui, map.cut_short(), |ui, short| {
+            ui.colored_label(ORANGE, format!("Grey: {short}"))
+        });
 
         let ref_label = match view.reference {
             Some(r) => format!("{}: {}", r + 1, map.labels[r]),
@@ -1132,10 +1134,14 @@ impl InsituWindow {
             self.plot_dirty |= field.labelled_by(name.id).changed();
         });
         let fit = view.current_fit(self.profile, self.fit_max_peaks);
-        if let Some(Err(e)) = fit {
-            ui.colored_label(RED, format!("Fit failed: {e}"));
-        }
-        if let Some(Ok(f)) = fit {
+        when_some(ui, fit, |ui, fit| {
+            let f = match fit {
+                Ok(f) => f,
+                Err(e) => {
+                    ui.colored_label(RED, format!("Fit failed: {e}"));
+                    return;
+                }
+            };
             ui.label(format!(
                 "Fitted {} Gaussian(s) on a linear background.",
                 f.fit.peaks.len()
@@ -1163,7 +1169,7 @@ impl InsituWindow {
                 f.fit.chi2_reduced
             );
             ui.monospace(text);
-        }
+        });
 
         ui.separator();
         if ui
@@ -1253,9 +1259,12 @@ impl InsituWindow {
         });
         let w = ui.available_width().clamp(200.0, 1200.0);
         let img_h = (ui.available_height() * 0.5).clamp(120.0, 420.0);
-        if self.view3d {
-            ui.allocate_ui(egui::vec2(w, img_h), |ui| self.scene.show(ui));
-        } else {
+        keyed_row(ui, self.view3d, |ui| {
+            if self.view3d {
+                ui.allocate_ui(egui::vec2(w, img_h), |ui| self.scene.show(ui));
+                return;
+            }
+            let map = &view.map;
             let axis = format!(
                 "{}: {:.3} … {:.3}   (scan 1 at the top, scan {} at the bottom)",
                 map.kind.x_label(),
@@ -1323,7 +1332,7 @@ impl InsituWindow {
                     }
                 }
             }
-        }
+        });
 
         ui.separator();
         if self.plot_dirty {

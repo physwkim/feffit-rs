@@ -627,13 +627,14 @@ impl PlotDataWindow {
             ui.add(crate::widgets::number(&mut self.peak_hi).speed(0.5))
                 .labelled_by(name.id);
         });
-        if self.peak_mode == PeakMode::AtY {
+        let at_y = self.peak_mode == PeakMode::AtY;
+        when_some(ui, at_y.then_some(()), |ui, ()| {
             ui.horizontal(|ui| {
                 let name = ui.label("target y");
                 ui.add(crate::widgets::number(&mut self.peak_target).speed(0.01))
                     .labelled_by(name.id);
             });
-        }
+        });
         if ui.button("Catch peaks (loaded)").clicked() {
             self.catch_peaks();
             self.dirty = true;
@@ -775,21 +776,21 @@ impl PlotDataWindow {
         });
         // Only the raw-scan ratios read monitor counts; for every other item the
         // toggle would do nothing, so it is not offered.
-        if self.file_type != FileType::Raw {
-            // As many ids as with it, for the lists below.
-            ui.skip_ahead_auto_ids(1);
-        } else if ui
-            .checkbox(&mut self.clamp_monitors, "Clamp non-positive counts to 1")
-            .on_hover_text(
-                "A monitor reading ≤ 0 makes the ratio non-finite and takes the scan out \
+        let raw = self.file_type == FileType::Raw;
+        when_some(ui, raw.then_some(()), |ui, ()| {
+            if ui
+                .checkbox(&mut self.clamp_monitors, "Clamp non-positive counts to 1")
+                .on_hover_text(
+                    "A monitor reading ≤ 0 makes the ratio non-finite and takes the scan out \
                      of the autoscale. Flooring those counts at 1 keeps the rest visible — it \
                      edits the recorded data, and never applies to a bare channel.",
-            )
-            .changed()
-        {
-            self.reload_loaded(GraphItem::applies_monitor_policy);
-            self.dirty = true;
-        }
+                )
+                .changed()
+            {
+                self.reload_loaded(GraphItem::applies_monitor_policy);
+                self.dirty = true;
+            }
+        });
 
         ui.scope(|ui| self.trace_lists(ui));
         if ui

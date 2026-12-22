@@ -11984,6 +11984,411 @@ mod held_results {
         assert!(found.is_empty(), "{}", found.join("\n"));
     }
 
+    /// Controls that say something else after a change and are the same.
+    const RENAMED: [[&str; 2]; 4] = [
+        ["Button Hide", "Button Show"],
+        ["ComboBox graph item", "ComboBox xmu data type"],
+        ["SpinButton center", "SpinButton e0"],
+        ["SpinButton width", "SpinButton sigma"],
+    ];
+
+    /// What can take the keyboard, by its kind and its label. A graph says
+    /// nothing of itself.
+    fn takes_keys(h: &App) -> std::collections::BTreeMap<egui::accesskit::NodeId, String> {
+        let nodes = h.query_all_by(|n| n.role() != Role::Unknown);
+        let nodes = nodes.filter_map(|node| {
+            let n = node.accesskit_node();
+            let name = format!("{:?} {}", n.role(), n.label().unwrap_or_default());
+            let can = n.data().supports_action(Action::Focus);
+            can.then(|| (n.locate().0, name))
+        });
+        nodes.collect()
+    }
+
+    /// The name without the numbers in it and what it says in brackets.
+    fn unnumbered(name: &str) -> String {
+        let name = name.split(" (").next().unwrap();
+        name.chars().filter(|c| !c.is_ascii_digit()).collect()
+    }
+
+    /// Uses each setting and each button of the windows and the tabs, and tells
+    /// where that took the keyboard from another control, or gave it to one.
+    struct KeyboardSweep {
+        bench: Box<ToolBench>,
+        /// The window or the tab in use.
+        of: &'static str,
+        settings: Settings,
+        seen: BTreeSet<Setting>,
+        used: usize,
+        renamed: BTreeSet<[&'static str; 2]>,
+        /// Where each control was when it was last on the screen.
+        last: std::collections::BTreeMap<String, BTreeSet<egui::accesskit::NodeId>>,
+        found: BTreeSet<String>,
+    }
+
+    impl KeyboardSweep {
+        fn new(test: &str) -> Self {
+            Self {
+                bench: Box::new(ToolBench::new(test)),
+                of: "",
+                settings: Settings {
+                    elsewhere: BTreeSet::new(),
+                    chrome: BTreeSet::new(),
+                },
+                seen: BTreeSet::new(),
+                used: 0,
+                renamed: BTreeSet::new(),
+                last: Default::default(),
+                found: BTreeSet::new(),
+            }
+        }
+
+        /// `used` is the control the step uses, which may itself go elsewhere.
+        /// `None` where other controls may come under the same names: a call may
+        /// show another path or another peak, and a button move the files to
+        /// another list.
+        fn does(
+            &mut self,
+            what: &str,
+            used: Option<&str>,
+            change: impl FnOnce(&mut ToolBench, &Settings),
+        ) {
+            let before = takes_keys(&self.bench.h);
+            change(&mut self.bench, &self.settings);
+            settle(&mut self.bench.h);
+            let after = takes_keys(&self.bench.h);
+            let mut found = Vec::new();
+            for (id, was) in &before {
+                let Some(now) = after.get(id) else { continue };
+                let pair = RENAMED.into_iter().find(|[a, b]| {
+                    let of = |x: &str, y: &str| was == x && now == y;
+                    of(a, b) || of(b, a)
+                });
+                if let Some(pair) = pair {
+                    self.renamed.insert(pair);
+                } else if unnumbered(was) != unnumbered(now) {
+                    found.push(format!("the keyboard goes from {was} to {now}"));
+                }
+            }
+            let places = |all: &std::collections::BTreeMap<_, String>| {
+                let mut places = std::collections::BTreeMap::<String, BTreeSet<_>>::new();
+                for (id, name) in all {
+                    places.entry(name.clone()).or_default().insert(*id);
+                }
+                places
+            };
+            self.last.extend(places(&before));
+            let now = places(&after);
+            if used.is_none() {
+                self.last.clear();
+            }
+            for (name, is) in now.iter().filter(|(name, _)| Some(&***name) != used) {
+                let was = self.last.get(name);
+                if was.is_some_and(|was| !was.is_subset(is) && !is.is_subset(was)) {
+                    found.push(format!("{name} loses the keyboard"));
+                }
+            }
+            let found = found
+                .into_iter()
+                .map(|m| format!("{}: {what}: {m}", self.of));
+            self.found.extend(found);
+            self.used += 1;
+            assert!(self.used < 700, "{} does not end", self.of);
+        }
+
+        /// The entries of the combo box that are not picked; for another
+        /// control the one other value [`Settings::set`] finds.
+        fn choices(&mut self, of: &Setting) -> Vec<Option<String>> {
+            if !of.0.starts_with("ComboBox") {
+                return vec![None];
+            }
+            let h = &mut self.bench.h;
+            let before = ids(h);
+            self.settings.node(h, of).unwrap().click_accesskit();
+            h.run();
+            let entries = h.query_all_by(|_| true).filter_map(|e| {
+                let e = e.accesskit_node();
+                let new = !before.contains(&e.locate().0);
+                (new && e.toggled() == Some(Toggled::False)).then(|| e.label())
+            });
+            let entries = entries.collect();
+            escape(h);
+            entries
+        }
+
+        /// Sets each to its every other value and back, and with it the
+        /// settings that show only then.
+        fn each(&mut self, which: Vec<Setting>) {
+            for s in which {
+                let before = self.settings.now(&self.bench.h);
+                let Some((_, now)) = before.iter().find(|(k, _)| *k == s) else {
+                    continue;
+                };
+                // The choice made: the others of its kind are changed.
+                if now == "True" && !s.0.starts_with("CheckBox") {
+                    continue;
+                }
+                for to in self.choices(&s) {
+                    if self.settings.node(&self.bench.h, &s).is_none() {
+                        continue;
+                    }
+                    self.does(&format!("{s:?} set {to:?}"), Some(&s.0), |b, settings| {
+                        settings.set(&mut b.h, &s, to.as_deref());
+                    });
+                    let after = self.settings.now(&self.bench.h);
+                    let shown = after.iter().map(|(s, _)| s);
+                    let new: Vec<Setting> =
+                        shown.filter(|s| !self.seen.contains(s)).cloned().collect();
+                    self.seen.extend(new.iter().cloned());
+                    self.each(new);
+                    self.does(&format!("{s:?} set back"), Some(&s.0), |b, settings| {
+                        settings.set_back(&mut b.h, before.clone(), &after);
+                    });
+                }
+            }
+        }
+
+        fn run(&mut self, of: &'static str) {
+            let tab = Tab::ALL.into_iter().find(|t| t.label() == of);
+            if tab.is_some() && self.used > 0 {
+                // What another tab's settings made of the paths and the fits.
+                std::fs::remove_dir_all(&self.bench.dir).unwrap();
+                self.bench = ToolBench::new(&format!("keyboard {of}")).into();
+            }
+            self.of = of;
+            self.used = 0;
+            self.last.clear();
+            let h = &mut self.bench.h;
+            only(h, None);
+            let session = h.state().session.clone();
+            let window = tab.is_none().then_some(of);
+            let shown = tab.unwrap_or(Tab::Autobk);
+            let [a, b] = [Tab::Folders, Tab::Autobk].map(|t| {
+                h.state_mut().tab = t;
+                h.run();
+                ids(h)
+            });
+            self.settings.elsewhere.clear();
+            self.settings.chrome.clear();
+            self.settings.chrome = self.settings.buttons(h);
+            self.settings.elsewhere = b;
+            if tab.is_some() {
+                self.settings.elsewhere.retain(|id| a.contains(id));
+            }
+            h.state_mut().tab = shown;
+            only(h, window);
+
+            for (line, change) in lines(of) {
+                let says = |h: &App| h.query_all_by_label_contains(line).count();
+                let before = says(&self.bench.h);
+                self.last.clear();
+                self.does(line, Some(""), |b, settings| {
+                    change(b, settings);
+                    b.h.state_mut().tab = shown;
+                    only(&mut b.h, window);
+                });
+                assert_ne!(says(&self.bench.h), before, "{of}: {line}");
+            }
+            self.does("groups as loaded", None, |b, _| {
+                b.h.state_mut().session = session.clone();
+            });
+
+            let calls = self.bench.examples().into_iter().filter(|(tool, _)| {
+                // Seconds each, for what only one tab shows.
+                let slow = ["run_feff", "screenshot", "set_tab"].contains(tool) && of != "Feff";
+                Some(*tool) == window
+                    || (tab.is_some() && !slow && !crate::mcp::WINDOW_NAMES.contains(tool))
+            });
+            for (tool, args) in calls {
+                self.does(&format!("{tool} {args:.120}"), None, |b, _| {
+                    b.call(tool, &args).ok();
+                    b.h.state_mut().tab = shown;
+                    only(&mut b.h, window);
+                });
+            }
+
+            let before = self.settings.now(&self.bench.h);
+            let all: Vec<Setting> = before.iter().map(|(s, _)| s.clone()).collect();
+            self.seen = all.iter().cloned().collect();
+            self.each(all);
+            let before = self.settings.now(&self.bench.h);
+            for (s, to) in &before {
+                let on = to == "True" && s.0.starts_with("CheckBox");
+                if on && self.settings.node(&self.bench.h, s).is_some() {
+                    self.does(&format!("{s:?} off"), Some(&s.0), |b, settings| {
+                        settings.set(&mut b.h, s, None);
+                    });
+                }
+            }
+            let after = self.settings.now(&self.bench.h);
+            self.does("all on again", Some(""), |b, settings| {
+                settings.set_back(&mut b.h, before, &after);
+            });
+
+            let mut pressed = BTreeSet::new();
+            while let Some(button) = self.next_button(&mut pressed) {
+                let name = format!("Button {}", button.0);
+                let moves = ["=>", "Clear all"].contains(&&*button.0);
+                let used = (!moves).then_some(&*name);
+                // It may take a row away, and another then bring a new one.
+                self.last.clear();
+                self.does(&format!("{button:?} pressed"), used, |b, settings| {
+                    let buttons = settings.plain(&b.h, &CASE).into_iter();
+                    let (_, node) = { buttons }.find(|(k, _)| *k == button).unwrap();
+                    node.click_accesskit();
+                });
+                escape(&mut self.bench.h);
+                only(&mut self.bench.h, window);
+            }
+            self.does("no groups", Some(""), |b, _| b.h.state_mut().clear_groups());
+            self.does("groups back", Some(""), |b, _| {
+                b.h.state_mut().session = session;
+            });
+        }
+
+        /// A button not pressed yet. One stands for those that differ in a
+        /// number, and one for the elements of the periodic table.
+        fn next_button(&self, pressed: &mut BTreeSet<Setting>) -> Option<Setting> {
+            let buttons = self.settings.plain(&self.bench.h, &CASE).into_iter();
+            let mut buttons = buttons.map(|(button, _)| button).filter(|(label, _)| {
+                // They lead out of the bench's folder, or start FEFF.
+                !["»", "Up", "Run FEFF"].contains(&&**label) && !label.starts_with("📁")
+            });
+            buttons.find(|(label, nth)| {
+                let element = label.len() < 3 && label.chars().all(char::is_alphabetic);
+                let kind = if element {
+                    "Fe".to_owned()
+                } else {
+                    unnumbered(label)
+                };
+                pressed.insert((kind, if element { 0 } else { *nth }))
+            })
+        }
+    }
+
+    /// A line, and a step that shows it or takes it away.
+    type LineStep = (&'static str, fn(&mut ToolBench, &Settings));
+
+    /// Lines of the window or the tab `of` that no example and no other value of
+    /// a setting brings.
+    fn lines(of: &str) -> Vec<LineStep> {
+        fn call(b: &mut ToolBench, tool: &str, args: serde_json::Value) {
+            b.call(tool, &args).unwrap();
+        }
+        fn data_type(b: &mut ToolBench, to: &str) {
+            call(b, "data_type", json!({"to": to, "scope": "current"}));
+        }
+        fn map_from(b: &mut ToolBench, start: f64) {
+            call(
+                b,
+                "insitu_map",
+                json!({"channel": "xanes", "e_start": start}),
+            );
+        }
+        match of {
+            "data" => vec![
+                ("XANES", |b, _| data_type(b, "xanes")),
+                ("XANES", |b, _| data_type(b, "mu")),
+            ],
+            "Autobk" => vec![
+                ("no background", |b, _| data_type(b, "xanes")),
+                ("no background", |b, _| data_type(b, "mu")),
+            ],
+            "Feff" => vec![("Ran OK", |b, _| {
+                b.h.state_mut().feff_inp = "no atoms".to_owned();
+                b.call("run_feff", &json!({})).unwrap_err();
+            })],
+            "Feffit" => vec![("χ(k) of", |b, _| {
+                call(b, "set_params", json!({"autobk": {"rbkg": 1.3}}));
+                call(b, "run_multi_autobk", json!({}));
+            })],
+            "open_data" => vec![
+                ("📁", |b, _| {
+                    let [dir, raw] = ["project", "raw.dat"].map(|f| b.dir.join(f));
+                    let args = json!({"dir": dir, "clear": true, "stage": [raw]});
+                    call(b, "open_data", args);
+                }),
+                ("no finite number", |b, _| {
+                    let gap = b.dir.join("gap.dat");
+                    let text = "# energy i0 it iref\n1 1 1 1\n2 1 1 nan\n3 1 1 1\n";
+                    std::fs::write(&gap, text).unwrap();
+                    call(b, "open_data", json!({"clear": true, "stage": [gap]}));
+                }),
+                ("Header lines not changed", |b, settings| {
+                    let lines = "SpinButton Lines to treat as header (skip) before the data";
+                    settings.set(&mut b.h, &(lines.to_owned(), 0), Some("4"));
+                }),
+                ("📁", |b, _| call(b, "open_data", json!({"dir": b.dir}))),
+            ],
+            "insitu_map" => vec![
+                ("Grey:", |b, _| map_from(b, 8000.0)),
+                ("Grey:", |b, _| map_from(b, 9000.0)),
+                ("Gaussian(s)", |b, _| {
+                    call(b, "insitu_map", json!({"scan": 1, "x": 9050}));
+                    click(&mut b.h, "Fit peaks");
+                }),
+                ("energy grid needs", |b, settings| {
+                    let stop = "SpinButton Stop [eV]".to_owned();
+                    settings.set(&mut b.h, &(stop, 0), Some("1"));
+                    click(&mut b.h, "Build map");
+                }),
+            ],
+            "peak_fit" => vec![
+                ("far from E0", |b, _| {
+                    let step = json!([{"shape": "atan"}]);
+                    let far = json!({"lineshapes": step, "emin": -300, "fit": false});
+                    call(b, "peak_fit", far);
+                }),
+                ("cu_000: ", |b, settings| {
+                    for (field, to) in [("from", "5000"), ("to", "5001")] {
+                        let field = format!("SpinButton Fit range {field}");
+                        settings.set(&mut b.h, &(field, 0), Some(to));
+                    }
+                    click(&mut b.h, "Fit");
+                }),
+            ],
+            _ => vec![],
+        }
+    }
+
+    fn escape(h: &mut App) {
+        let escape = key(egui::Modifiers::NONE, egui::Key::Escape);
+        h.input_mut().events.extend(escape);
+        settle(h);
+    }
+
+    /// Whatever is shown or hidden in a window or a tab, the keyboard stays
+    /// where it is.
+    #[test]
+    fn a_control_keeps_the_keyboard_through_every_setting_and_button() {
+        let tabs = Tab::ALL.iter().map(|t| t.label());
+        let all: Vec<&'static str> = crate::mcp::WINDOW_NAMES.into_iter().chain(tabs).collect();
+        let threads = 4;
+        let sweeps: Vec<_> = std::thread::scope(|s| {
+            let runs = (0..threads).map(|i| {
+                let mine = all.iter().skip(i).step_by(threads);
+                s.spawn(move || {
+                    let mut sweep = KeyboardSweep::new(&format!("keyboard {i}"));
+                    for of in mine {
+                        sweep.run(of);
+                    }
+                    std::fs::remove_dir_all(&sweep.bench.dir).unwrap();
+                    (sweep.found, sweep.renamed)
+                })
+            });
+            let runs: Vec<_> = runs.collect();
+            runs.into_iter().map(|run| run.join().unwrap()).collect()
+        });
+        let found: Vec<&String> = sweeps.iter().flat_map(|(found, _)| found).collect();
+        assert!(found.is_empty(), "{found:#?}");
+        let renamed: BTreeSet<_> = sweeps
+            .iter()
+            .flat_map(|(_, renamed)| renamed)
+            .copied()
+            .collect();
+        assert_eq!(renamed, BTreeSet::from(RENAMED));
+    }
+
     /// The sites Cu, O and Fe without the first `n`.
     fn sites(n: usize) -> Vec<serde_json::Value> {
         let all = [("Cu", 0.0), ("O", 0.5), ("Fe", 0.25)];

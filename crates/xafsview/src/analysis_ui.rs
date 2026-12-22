@@ -25,6 +25,7 @@ use crate::group_tools::{GroupRef, Marks, Pick, Said, group_checkboxes, pick, pi
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, CYAN, GREEN, ORANGE, PURPLE, RED};
 use crate::session::{Groups, Held};
+use crate::widgets::when_some;
 use shared::{Shared, Spectrum};
 
 /// Tab10-order palette (brightened, shared) cycled across the fit components.
@@ -439,9 +440,9 @@ impl LcfWindow {
         {
             self.run(groups);
         }
-        if !can_run {
-            ui.weak("Pick a target and ≥2 standards.");
-        }
+        when_some(ui, (!can_run).then_some(()), |ui, ()| {
+            ui.weak("Pick a target and ≥2 standards.")
+        });
         let nstd = self.standards(groups, None).len();
         let (emin, emax) = self.range.ends();
         let can_series = !checked.is_empty() && nstd >= 2 && emin < emax;
@@ -459,9 +460,9 @@ impl LcfWindow {
         {
             self.run_series(groups, checked);
         }
-        if !can_series {
-            ui.weak("For a series, check groups in the list, pick ≥2 standards and set the E range (picking a target sets it).");
-        }
+        when_some(ui, (!can_series).then_some(()), |ui, ()| {
+            ui.weak("For a series, check groups in the list, pick ≥2 standards and set the E range (picking a target sets it).")
+        });
         if self.series.get(groups).is_some() {
             ui.horizontal(|ui| {
                 ui.label("Show:");
@@ -1161,9 +1162,9 @@ impl PcaWindow {
         {
             self.train(groups);
         }
-        if ntrain < 2 {
-            ui.weak("Select ≥2 training spectra.");
-        }
+        when_some(ui, (ntrain < 2).then_some(()), |ui, ()| {
+            ui.weak("Select ≥2 training spectra.")
+        });
 
         if let Some(t) = self.trained.get(groups) {
             ui.add(

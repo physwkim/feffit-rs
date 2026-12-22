@@ -23,7 +23,7 @@ use rsplot::widget::form;
 
 use crate::limit::{Limit, free};
 use crate::plot_files::GraphItem;
-use crate::widgets::Numbered;
+use crate::widgets::{Numbered, keyed_row, when_some};
 
 /// What the FEFFIT controls need the app to do this frame.
 pub enum FeffitAction {
@@ -2262,7 +2262,7 @@ impl FeffitUi {
                                     })
                                     .response
                                     .labelled_by(label.id);
-                                match loc.kind {
+                                keyed_row(ui, loc.kind == ParamKind::Expr, |ui| match loc.kind {
                                     ParamKind::Expr => {
                                         // expressions can be long — fill the row
                                         ui.add(
@@ -2275,7 +2275,7 @@ impl FeffitUi {
                                         ui.add(value_field(&mut loc.value, loc.kind, 0.001))
                                             .labelled_by(label.id);
                                     }
-                                }
+                                });
                                 if loc.kind == ParamKind::Vary {
                                     bounds_ui(ui, &mut loc.bounds, &name, 0.001);
                                 }
@@ -2403,7 +2403,7 @@ impl FeffitUi {
                             }
                         },
                         |ui| {
-                            match row.kind {
+                            keyed_row(ui, row.kind == ParamKind::Expr, |ui| match row.kind {
                                 ParamKind::Vary | ParamKind::Fixed => {
                                     ui.add(value_field(&mut row.value, row.kind, 0.01))
                                         .on_hover_text(format!("{} value", row.name));
@@ -2415,7 +2415,7 @@ impl FeffitUi {
                                     )
                                     .on_hover_text(format!("{} expression", row.name));
                                 }
-                            }
+                            });
                             if row.kind == ParamKind::Vary {
                                 bounds_ui(ui, &mut row.bounds, &row.name, 0.01);
                             }
@@ -2464,7 +2464,8 @@ impl FeffitUi {
             // ignores it. The original labels this "Graph type", which collides
             // with the Autobk tab's curve-kind selector of the same name;
             // "Component" says what Re/Im/Am/Ph are — components of complex χ.
-            if self.space != PlotSpace::K {
+            let complex = (self.space != PlotSpace::K).then_some(());
+            when_some(ui, complex, |ui, ()| {
                 ui.horizontal(|ui| {
                     rsplot::widget::form::label(ui, GRAPH_LABEL_W, "Component");
                     for (p, lbl) in [
@@ -2478,7 +2479,7 @@ impl FeffitUi {
                         }
                     }
                 });
-            }
+            });
             // A draggable FT-window band so the range can be set on the graph:
             // kmin/kmax on the k / q graphs, rmin/rmax on the R graph. Off by
             // default (the Autobk tab carries the same toggle).
@@ -2513,10 +2514,10 @@ impl FeffitUi {
                     ui.weak(format!("— {}", g.label));
                 }
             });
-            if self.last_run.is_some()
-                && let Some((fitted, g)) = fitted_group
-                && Some(fitted) != current_group.map(|(i, _)| i)
-            {
+            let current = current_group.map(|(i, _)| i);
+            let other =
+                fitted_group.filter(|(i, _)| self.last_run.is_some() && Some(*i) != current);
+            when_some(ui, other, |ui, (_, g)| {
                 ui.colored_label(
                     ui.visuals().warn_fg_color,
                     format!(
@@ -2525,10 +2526,9 @@ impl FeffitUi {
                         current_group.map_or("none", |(_, g)| g.label.as_str())
                     ),
                 );
-            }
-            if let (Some(p), Some((_, g))) = (self.plot(), fitted_group)
-                && !p.is_of(g)
-            {
+            });
+            let changed = fitted_group.filter(|(_, g)| self.plot().is_some_and(|p| !p.is_of(g)));
+            when_some(ui, changed, |ui, (_, g)| {
                 ui.colored_label(
                     ui.visuals().warn_fg_color,
                     format!(
@@ -2536,17 +2536,17 @@ impl FeffitUi {
                         g.label
                     ),
                 );
-            }
+            });
             // Freshness: the graph and the numbers below are the *last* run's; warn
             // when the inputs were edited since, so they are not read as the
             // current parameters' outcome.
-            if self.result_is_stale() {
+            when_some(ui, self.result_is_stale().then_some(()), |ui, ()| {
                 ui.colored_label(
                     ui.visuals().warn_fg_color,
                     "⚠ Parameters changed since this run — Run to refresh.",
                 );
-            }
-            if let Some(res) = self.result() {
+            });
+            when_some(ui, self.result(), |ui, res| {
                 ui.strong("Feffit out data");
                 egui::Grid::new("feffit_stats")
                     .num_columns(2)
@@ -2588,7 +2588,7 @@ impl FeffitUi {
                             ui.end_row();
                         }
                     });
-            }
+            });
 
             // --- View … result reports (the original's "Feffit out data" buttons) -
             ui.add_space(4.0);

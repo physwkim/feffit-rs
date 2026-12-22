@@ -22,6 +22,7 @@ use crate::group_tools::{
 use crate::limit::free;
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
 use crate::session::{Groups, Held};
+use crate::widgets::when_some;
 
 const PALETTE: [egui::Color32; 6] = [ORANGE, GREEN, PURPLE, CYAN, BROWN, PINK];
 
@@ -384,7 +385,7 @@ impl AlignWindow {
                         self.dirty = true;
                     }
                 });
-                if let Some((_, Calibration { mut to, .. })) = edge {
+                when_some(ui, edge, |ui, (_, Calibration { mut to, .. })| {
                     ui.horizontal(|ui| {
                         let l = ui.label("to (eV)");
                         if ui
@@ -399,7 +400,7 @@ impl AlignWindow {
                             ui.weak(format!("{sym} {label}"));
                         }
                     });
-                }
+                });
                 if ui
                     .add_enabled(edge.is_some(), egui::Button::new("Calibrate"))
                     .clicked()

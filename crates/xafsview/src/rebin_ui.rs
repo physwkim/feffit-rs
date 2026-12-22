@@ -15,6 +15,7 @@ use crate::group_tools::{GroupChange, Pick, Report, Said, has_mu, pick, pick_eac
 use crate::limit::Limit;
 use crate::plot::{BLUE, ORANGE, RED};
 use crate::session::{Groups, Held};
+use crate::widgets::when_some;
 
 pub(crate) const EMIN: Limit<f64> = Limit::new("emin", -500.0..=500.0);
 pub(crate) const EMAX: Limit<f64> = Limit::new("emax", -500.0..=2000.0);
@@ -127,9 +128,8 @@ impl RebinWindow {
         fallback: &ReduceParams,
     ) -> Vec<GroupChange> {
         self.settings.target.combo(ui, "Group", groups, has_mu);
-        if let Some(e0) = self.settings.target.get(groups).and_then(edge) {
-            ui.label(format!("Edge energy {e0:.2} eV"));
-        }
+        let e0 = self.settings.target.get(groups).and_then(edge);
+        when_some(ui, e0, |ui, e0| ui.label(format!("Edge energy {e0:.2} eV")));
         ui.separator();
         let g = &mut self.settings.grid;
         egui::Grid::new("rebin_grid")

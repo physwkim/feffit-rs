@@ -19,7 +19,7 @@ use crate::group_tools::{Pick, Said, has_norm, pick, pick_each};
 use crate::limit::free;
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
 use crate::session::{Groups, Held, Stamp};
-use crate::widgets::Numbered;
+use crate::widgets::{Numbered, when_some};
 
 const COMPONENT_COLORS: [egui::Color32; 5] = [GREEN, PURPLE, CYAN, BROWN, PINK];
 
@@ -305,9 +305,7 @@ impl PeakFitWindow {
             self.dirty = true;
         }
         let e0 = self.target.get(groups).and_then(|g| g.e0);
-        if let Some(e0) = e0 {
-            ui.label(format!("Edge energy {e0:.2} eV"));
-        }
+        when_some(ui, e0, |ui, e0| ui.label(format!("Edge energy {e0:.2} eV")));
         ui.horizontal(|ui| {
             ui.label("Fit to");
             ui.radio_value(&mut self.region.space, PeakSpace::Flat, "flattened");
@@ -380,26 +378,22 @@ impl PeakFitWindow {
         {
             self.save_dialog(groups);
         }
-        if let Some(s) = self.sequence.get(groups) {
-            ui.label(s.note());
-        } else if let Some(s) = self.shown.get(groups) {
-            ui.label(s.note());
-        }
-        for w in self.warnings(groups) {
-            ui.colored_label(ORANGE, w);
-        }
-        if let Some(e) = self.failed(groups, "\n") {
-            ui.colored_label(RED, e);
-        }
-        match &self.saved {
-            Some(Ok(n)) => {
-                ui.label(n);
+        let in_turn = self.sequence.get(groups).map(|s| s.note());
+        let note = in_turn.or_else(|| Some(self.shown.get(groups)?.note()));
+        when_some(ui, note, |ui, note| ui.label(note));
+        let warnings = Some(self.warnings(groups)).filter(|w| !w.is_empty());
+        when_some(ui, warnings, |ui, warnings| {
+            for w in warnings {
+                ui.colored_label(ORANGE, w);
             }
-            Some(Err(e)) => {
-                ui.colored_label(RED, e);
-            }
-            None => {}
-        }
+        });
+        when_some(ui, self.failed(groups, "\n"), |ui, e| {
+            ui.colored_label(RED, e)
+        });
+        when_some(ui, self.saved.as_ref(), |ui, saved| match saved {
+            Ok(n) => ui.label(n),
+            Err(e) => ui.colored_label(RED, e),
+        });
         ui.separator();
         let (steps, peaks): (Vec<Shape>, Vec<Shape>) =
             Shape::ALL.into_iter().partition(|s| s.is_step());

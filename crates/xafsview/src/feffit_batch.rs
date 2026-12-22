@@ -217,9 +217,11 @@ impl FeffitBatch {
                 groups.len()
             ));
         });
-        if groups.is_empty() {
-            ui.weak("No groups loaded.");
-        } else {
+        ui.scope(|ui| {
+            if groups.is_empty() {
+                ui.weak("No groups loaded.");
+                return;
+            }
             ui.weak("Click to toggle; shift-click to extend a range.");
             // Bounded so the list (which can run to hundreds of groups) doesn't
             // push "Run all" and the save actions off-screen.
@@ -232,7 +234,7 @@ impl FeffitBatch {
                     crate::widgets::select_group_list(ui, groups, checked, &mut anchor);
                     self.anchor = Pick::of(groups, anchor);
                 });
-        }
+        });
 
         ui.separator();
         ui.horizontal(|ui| {

@@ -604,23 +604,20 @@ impl ReductionUi {
         let chi_only = found.is_some_and(|g| Stages::of(g) == Stages::Transform);
         rsplot::widget::form::group(ui, |ui| {
             ui.strong("Autobk parameters");
-            if chi_only {
-                ui.weak("χ(k) only: FT and Back FT, no normalization or background");
-            } else if let Some(g) = found {
-                use feffit::xasdata::DataType;
-                match (g.data_type, g.normalized) {
-                    (DataType::Mu, false) => {}
-                    (DataType::Xanes, false) => {
-                        ui.weak("XANES: normalized only, no background (Tools ▸ Data type)");
-                    }
-                    (_, true) => {
-                        ui.weak(
-                            "Normalized already: no pre-edge line, edge step 1 \
-                             (Tools ▸ Data type)",
-                        );
-                    }
+            use feffit::xasdata::DataType;
+            let kind = found.map(|g| (g.data_type, g.normalized));
+            let skips = match kind {
+                _ if chi_only => Some("χ(k) only: FT and Back FT, no normalization or background"),
+                None | Some((DataType::Mu, false)) => None,
+                Some((DataType::Xanes, false)) => {
+                    Some("XANES: normalized only, no background (Tools ▸ Data type)")
                 }
-            }
+                Some((_, true)) => Some(
+                    "Normalized already: no pre-edge line, edge step 1 \
+                     (Tools ▸ Data type)",
+                ),
+            };
+            crate::widgets::when_some(ui, skips, |ui, skips| ui.weak(skips));
             ui.horizontal_top(|ui| {
                 if chi_only {
                     ui.disable();

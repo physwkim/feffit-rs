@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui;
 
 use crate::status_log::{LogEntry, StatusLog};
-use crate::widgets::{file_name_of, keyed_row, select_list};
+use crate::widgets::{file_name_of, keyed_row, select_list, when_some};
 
 /// Folder navigation plus the two-pane transfer list.
 ///
@@ -237,20 +237,19 @@ impl<T: Clone> FileBrowser<T> {
                 }
             }
         });
-        if self.subdirs.is_empty() {
-            ui.skip_ahead_auto_ids(1);
-        } else {
+        let subdirs = Some(&self.subdirs).filter(|dirs| !dirs.is_empty());
+        when_some(ui, subdirs, |ui, subdirs| {
             // One key for all: a wrapped row takes no scope for each.
-            keyed_row(ui, &self.subdirs, |ui| {
+            keyed_row(ui, subdirs, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    for d in &self.subdirs {
+                    for d in subdirs {
                         if ui.small_button(format!("📁 {}", file_name_of(d))).clicked() {
                             nav = Some(d.clone());
                         }
                     }
                 })
             });
-        }
+        });
         match nav {
             Some(target) => {
                 // The staged set survives navigation so files can be gathered

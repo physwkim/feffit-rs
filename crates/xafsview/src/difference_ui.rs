@@ -17,8 +17,9 @@ use crate::group_tools::{GroupChange, GroupRef, Outcome, Pick, Said, has_chi, ha
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, GREEN, ORANGE, RED};
 use crate::session::{Groups, Held};
+use crate::widgets::keyed_row;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Mode {
     Difference,
     LogRatio,
@@ -282,7 +283,7 @@ impl DifferenceWindow {
         changed |= self.settings.standard.combo(ui, "Standard", groups, usable);
         changed |= self.settings.data.combo(ui, "Data", groups, usable);
         let mut out = None;
-        match self.settings.mode {
+        keyed_row(ui, self.settings.mode, |ui| match self.settings.mode {
             Mode::Difference => {
                 ui.label(if self.settings.invert {
                     "m × standard − data, on the standard's energies."
@@ -384,7 +385,7 @@ impl DifferenceWindow {
                         .clicked();
                 });
             }
-        }
+        });
         self.dirty |= changed;
         if let Some(last) = self.last(groups) {
             last.show(ui);

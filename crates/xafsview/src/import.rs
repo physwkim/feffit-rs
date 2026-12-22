@@ -17,6 +17,7 @@ use feffit::xasdata::{ColumnFile, MonitorPolicy, MuSpec, ReadError, ReferenceCol
 use crate::group_tools::only;
 use crate::limit::Limit;
 use crate::status_log::LogEntry;
+use crate::widgets::when_some;
 
 /// The column file at `path`, with what to show wherever the file is: the rows
 /// not read, and the points without a number in the columns `used` picks. The
@@ -627,9 +628,9 @@ impl ImportState {
         if let Some(skip) = new_skip {
             self.reread(skip);
         }
-        if let Some(e) = &self.skip_error {
-            ui.colored_label(ui.visuals().error_fg_color, e);
-        }
+        when_some(ui, self.skip_error.as_ref(), |ui, e| {
+            ui.colored_label(ui.visuals().error_fg_color, e)
+        });
         let left_out = self.left_out();
         let Reading {
             file,
@@ -647,9 +648,9 @@ impl ImportState {
             file.ncols(),
             file.nrows()
         ));
-        if let Some(left_out) = left_out {
-            ui.colored_label(ui.visuals().warn_fg_color, left_out);
-        }
+        when_some(ui, left_out, |ui, left_out| {
+            ui.colored_label(ui.visuals().warn_fg_color, left_out)
+        });
 
         // File preview (the original "File preview" pane): the full file — the
         // header metadata block followed by *every* data row, each line-numbered
@@ -695,7 +696,7 @@ impl ImportState {
         ui.add_space(4.0);
 
         column_combo(ui, "imp_energy", "Energy", energy, labels);
-        match self.mode {
+        ui.scope(|ui| match self.mode {
             ImportMode::Transmission => {
                 column_combo(ui, "imp_i0", "I₀", i0, labels);
                 column_combo(ui, "imp_it", "Iₜ", it, labels);
@@ -730,7 +731,7 @@ impl ImportState {
             ImportMode::Raw => {
                 column_combo(ui, "imp_mu", "μ column", mu, labels);
             }
-        }
+        });
 
         // Raw μ reads a precomputed column and never divides by a monitor, so the
         // policy has nothing to act on there — don't offer a control that does
