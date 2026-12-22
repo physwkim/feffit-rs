@@ -422,6 +422,20 @@ impl GraphItem {
         matches!(self, GraphItem::ChiK | GraphItem::DatK | GraphItem::FitK)
     }
 
+    /// The monitor policy applies to the intensity ratios; a bare channel is
+    /// plotted as recorded.
+    pub fn applies_monitor_policy(self) -> bool {
+        matches!(
+            self,
+            GraphItem::Raw(
+                RawChannel::Transmission
+                    | RawChannel::Fluorescence
+                    | RawChannel::Reference
+                    | RawChannel::FluorescenceSdd
+            )
+        )
+    }
+
     /// The 0-based column holding this item's plotted value in a file of
     /// `ncols` columns. An R/q-space file in the UWXAFS layout
     /// `axis, real, imag, ampl, phase` ([`crate::chi_io::complex5_string`])

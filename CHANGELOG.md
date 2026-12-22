@@ -166,6 +166,9 @@ versioned independently.
 - A variable used only through a definition that depends on the path
   (`%set drcorr = alpha*reff`) is fitted; the fit was refused, naming the
   variable as not used by any path.
+- Plot Data removes and names a plotted file that can no longer be read
+  when G_kweight or the monitor clamp changes; it kept the curve at the
+  old setting, without saying so.
 
 ## [0.4.1] - 2026-12-17
 

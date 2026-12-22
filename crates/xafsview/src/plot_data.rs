@@ -534,9 +534,7 @@ impl PlotDataWindow {
             .add(egui::Slider::new(&mut self.kweight, 0..=3).text("G_kweight"))
             .changed()
         {
-            if self.loaded.files().iter().any(|t| t.item.applies_kweight()) {
-                self.reload_loaded();
-            }
+            self.reload_loaded(GraphItem::applies_kweight);
             self.dirty = true;
         }
         if ui
@@ -767,7 +765,7 @@ impl PlotDataWindow {
                 )
                 .changed()
         {
-            self.reload_loaded();
+            self.reload_loaded(GraphItem::applies_monitor_policy);
             self.dirty = true;
         }
 
@@ -1060,14 +1058,12 @@ impl PlotDataWindow {
             done.push(format!("graph item {} ({})", gi.label(), ft.label()));
         }
         if let Some(kw) = call.kweight {
+            done.push(format!("kweight {kw}"));
             if self.kweight != kw {
                 self.kweight = kw;
-                if self.loaded.files().iter().any(|t| t.item.applies_kweight()) {
-                    self.reload_loaded();
-                }
+                done.extend(self.reload_loaded(GraphItem::applies_kweight));
                 self.dirty = true;
             }
-            done.push(format!("kweight {kw}"));
         }
         if let Some(stack) = call.stack {
             self.stack = stack;
@@ -1242,19 +1238,26 @@ impl PlotDataWindow {
         }
     }
 
-    /// Re-read every loaded file (e.g. after a k-weight change, since k-space
-    /// files store unweighted χ, or a monitor-policy change).
-    fn reload_loaded(&mut self) {
+    /// Re-read the loaded files whose item a changed setting `affects`: k-space
+    /// files store unweighted χ, raw scans the recorded counts. One that can no
+    /// longer be read is dropped, as its curve would show the old setting;
+    /// returns the status line that names them.
+    fn reload_loaded(&mut self, affects: impl Fn(GraphItem) -> bool) -> Option<String> {
         let kw = self.kweight;
         let mon = self.monitor_policy();
-        self.loaded.reload_files(|t| {
-            // `*.result` curves carry final saved values (k-weight already baked
-            // in), and one path maps to many curves, so they are not re-read.
-            if t.item == GraphItem::Result {
-                return None;
-            }
-            load_trace(&t.path, t.item, kw, mon).ok()
-        });
+        let failures = self
+            .loaded
+            .reload_files(|t| affects(t.item).then(|| load_trace(&t.path, t.item, kw, mon)));
+        if failures.is_empty() {
+            return None;
+        }
+        self.traces_changed();
+        self.pick_status = format!(
+            "{} file(s) could not be read again and were removed: {}",
+            failures.len(),
+            failures.join("; ")
+        );
+        Some(self.pick_status.clone())
     }
 
     /// The current x/y axis labels — from a loaded `*.result`'s saved labels if
@@ -1972,18 +1975,33 @@ mod loaded {
             removed
         }
 
-        /// Replace each file `read` returns a new trace for, keeping its label.
+        /// Replace each file by the trace `read` returns for it, keeping its
+        /// label, and drop one whose read fails; `None` leaves the file as it
+        /// is. Returns the failures.
         pub(super) fn reload_files(
             &mut self,
-            mut read: impl FnMut(&LoadedTrace) -> Option<LoadedTrace>,
-        ) {
-            self.peaks.clear();
-            for t in &mut self.files {
-                if let Some(mut fresh) = read(t) {
-                    fresh.label = std::mem::take(&mut t.label);
-                    *t = fresh;
+            mut read: impl FnMut(&LoadedTrace) -> Option<Result<LoadedTrace, String>>,
+        ) -> Vec<String> {
+            let mut failures = Vec::new();
+            let peaks = &mut self.peaks;
+            self.files.retain_mut(|t| {
+                let Some(fresh) = read(t) else {
+                    return true;
+                };
+                peaks.clear();
+                match fresh {
+                    Ok(mut fresh) => {
+                        fresh.label = std::mem::take(&mut t.label);
+                        *t = fresh;
+                        true
+                    }
+                    Err(e) => {
+                        failures.push(e);
+                        false
+                    }
                 }
-            }
+            });
+            failures
         }
 
         /// One `(label, x, y)` row per curve from the last catch.
@@ -2077,7 +2095,9 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(labels(&loaded), ["a_k.chi [2]", "a_k.chi [3]"]);
-        loaded.reload_files(|t| Some(trace(t.path.to_str().unwrap(), "a_k.chi")));
+        let failures =
+            loaded.reload_files(|t| Some(Ok(trace(t.path.to_str().unwrap(), "a_k.chi"))));
+        assert!(failures.is_empty());
         assert_eq!(labels(&loaded), ["a_k.chi [2]", "a_k.chi [3]"]);
     }
 

@@ -4385,3 +4385,66 @@ fn the_watch_stops_after_the_scans_it_imported() {
     call(&mut h, "start");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A setting that re-reads a plotted file removes and names one that is gone;
+/// a curve the setting does not affect stays.
+#[test]
+fn a_plotted_file_that_is_gone_is_removed_and_named() {
+    use crate::mcp::{McpRequest, PlotDataArgs};
+    use egui::accesskit::Role;
+    const CHI: &str = "# k chi\n1.0 0.1\n2.0 0.2\n3.0 0.1\n";
+    const SCAN: &str = "scan\nEnergy\tI0\tIt\n8900\t100\t50\n8901\t0\t50\n8902\t100\t50\n";
+    let files = [
+        ("ak.chi", CHI),
+        ("bk.chi", CHI),
+        ("ck.chi", CHI),
+        ("scan.000", SCAN),
+    ];
+    let dir = folder("plotgone", &files);
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    let call = |h: &mut Harness<'static, XafsViewApp>, args: serde_json::Value| {
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let args = Box::new(serde_json::from_value::<PlotDataArgs>(args).unwrap());
+        h.state_mut()
+            .handle_mcp_request(McpRequest::PlotData { args, reply: tx }, &ctx);
+        h.run();
+        rx.try_recv().unwrap().unwrap()
+    };
+    let gone = |name: &str| std::fs::remove_file(dir.join(name)).unwrap();
+    h.state_mut().session.folders.data_dir = Some(dir.clone());
+    call(&mut h, serde_json::json!({"graph_item": "k.chi"}));
+    click(&mut h, "ADD or DEL Data Files…");
+    for name in ["ak.chi", "bk.chi", "ck.chi", "=>"] {
+        click(&mut h, name);
+    }
+    call(&mut h, serde_json::json!({"graph_item": "Transmission"}));
+    for name in ["scan.000", "=>", "OK"] {
+        click(&mut h, name);
+    }
+    h.get_by_label("Showing 4 file(s).");
+
+    gone("ak.chi");
+    gone("scan.000");
+    let reply = call(&mut h, serde_json::json!({"kweight": 3}));
+    assert!(
+        reply.contains("1 file(s) could not be read again and were removed: ak.chi: "),
+        "{reply}"
+    );
+    assert!(reply.contains(": 3 file(s), "), "{reply}");
+    h.get_by_label_contains("were removed: ak.chi: ");
+
+    gone("bk.chi");
+    h.get_by_role_and_label(Role::Slider, "G_kweight").focus();
+    h.run();
+    h.key_press(egui::Key::ArrowLeft);
+    h.run();
+    h.get_by_label_contains("were removed: bk.chi: ");
+    h.get_by_label("2 file(s) loaded:");
+
+    gone("ck.chi");
+    click(&mut h, "Clamp non-positive counts to 1");
+    h.get_by_label_contains("were removed: scan.000: ");
+    h.get_by_label("1 file(s) loaded:");
+    std::fs::remove_dir_all(dir).unwrap();
+}
