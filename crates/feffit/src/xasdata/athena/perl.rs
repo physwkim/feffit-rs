@@ -36,6 +36,10 @@ pub(super) struct SyntaxError {
     pub message: String,
 }
 
+/// How deep lists may lie in one another; those of Demeter's examples lie
+/// seven deep at most.
+const MAX_DEPTH: usize = 64;
+
 pub(super) struct Parser<'a> {
     s: &'a str,
     pos: usize,
@@ -144,9 +148,9 @@ impl<'a> Parser<'a> {
     /// The value of `{sigil}{name} = ` and where it ends, its `;` read.
     fn assigned(&mut self, sigil: char, name: &str) -> Result<(PerlValue, usize), SyntaxError> {
         let value = if sigil == '$' {
-            self.value()?
+            self.value(MAX_DEPTH)?
         } else if self.peek() == Some('(') {
-            self.list()?
+            self.list(MAX_DEPTH)?
         } else {
             return self.err(format!("expected `(` after `{sigil}{name} =`"));
         };
@@ -183,7 +187,11 @@ impl<'a> Parser<'a> {
     }
 
     /// A list `( … )`, `[ … ]` or `{ … }`; items are separated by `,` or `=>`.
-    fn list(&mut self) -> Result<PerlValue, SyntaxError> {
+    /// It may hold lists `depth` deep.
+    fn list(&mut self, depth: usize) -> Result<PerlValue, SyntaxError> {
+        let Some(depth) = depth.checked_sub(1) else {
+            return self.err(format!("lists nested more than {MAX_DEPTH} deep"));
+        };
         let close = match self.bump() {
             Some('(') => ')',
             Some('[') => ']',
@@ -197,7 +205,7 @@ impl<'a> Parser<'a> {
                 self.pos += 1;
                 return Ok(PerlValue::List(items));
             }
-            items.push(self.value()?);
+            items.push(self.value(depth)?);
             self.skip_space();
             if !(self.eat(",") || self.eat("=>")) && self.peek() != Some(close) {
                 return self.err(format!("expected `,` or `{close}` in a list"));
@@ -205,11 +213,11 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn value(&mut self) -> Result<PerlValue, SyntaxError> {
+    fn value(&mut self, depth: usize) -> Result<PerlValue, SyntaxError> {
         match self.peek() {
             Some('\'') => self.single_quoted().map(PerlValue::Str),
             Some('"') => self.double_quoted().map(PerlValue::Str),
-            Some('(' | '[' | '{') => self.list(),
+            Some('(' | '[' | '{') => self.list(depth),
             _ => {
                 let start = self.pos;
                 while self

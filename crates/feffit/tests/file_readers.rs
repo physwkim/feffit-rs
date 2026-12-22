@@ -204,6 +204,11 @@ fn good() -> Vec<(Kind, Vec<u8>)> {
 }
 
 /// Bytes of no file: spread over all values, and one that starts as gzip.
+fn nested(head: &str, open: &str) -> Vec<u8> {
+    let depth = 100_000;
+    [head, &open.repeat(depth)].concat().into_bytes()
+}
+
 fn binary() -> Vec<(&'static str, Vec<u8>)> {
     let mut state = 0x9e37_79b9_u32;
     let noise: Vec<u8> = (0..20_000)
@@ -219,6 +224,17 @@ fn binary() -> Vec<(&'static str, Vec<u8>)> {
         ("noise", noise),
         ("a gzip head and noise", gzip),
         ("zeros", vec![0; 4096]),
+        (
+            "lists in lists",
+            nested("# Athena project file -- \n@args = (", "["),
+        ),
+        (
+            "JSON lists in lists",
+            nested(
+                "{\"_____header1\": \"# Athena project file -- \", \"a\": ",
+                "[",
+            ),
+        ),
     ]
 }
 
