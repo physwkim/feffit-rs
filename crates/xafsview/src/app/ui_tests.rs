@@ -6633,6 +6633,43 @@ fn an_insitu_map_leaves_out_and_names_a_group_that_is_not_normalized() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Text that is no energy, typed as an end of the in-situ grid, builds no map.
+#[test]
+fn an_insitu_map_has_only_energies_whatever_is_typed_for_its_ends() {
+    let dir = folder("insitunan", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let call = |h: &mut Harness<'static, XafsViewApp>, v: serde_json::Value| {
+        let args = serde_json::from_value(v).unwrap();
+        let app = h.state_mut();
+        app.insitu.apply_mcp(&app.session.groups, &args).unwrap()
+    };
+    let first = call(&mut h, json!({"channel": "xanes"}));
+    h.run();
+    let ends = [
+        ("Start [eV]", "nan"),
+        ("Start [eV]", "-inf"),
+        ("Stop [eV]", "nan"),
+        ("Stop [eV]", "inf"),
+    ];
+    for (end, typed) in ends {
+        h.get_by_role_and_label(egui::accesskit::Role::SpinButton, end)
+            .click();
+        h.run();
+        h.get_by_role_and_label(egui::accesskit::Role::SpinButton, end)
+            .type_text(typed);
+        h.run();
+        h.key_press(egui::Key::Enter);
+        h.run();
+        click(&mut h, "Build map");
+        let shown = call(&mut h, json!({}));
+        assert!(first.starts_with(&shown), "{end} {typed}: {shown}");
+        h.get_by_label("energy grid needs stop > start and at least 2 steps");
+        click(&mut h, "From data");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A scan has no value in an in-situ map at an energy it was not measured at,
 /// and is named; so is one measured nowhere on the grid, which has no row.
 #[test]

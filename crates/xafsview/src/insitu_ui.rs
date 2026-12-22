@@ -344,7 +344,8 @@ fn map_from_groups_xanes(
     if spectra.is_empty() {
         return Err(format!("no loaded group has a normalized μ(E).{skipped}"));
     }
-    if stop <= start || steps < 2 {
+    let span = stop - start;
+    if !(span.is_finite() && span > 0.0 && steps >= 2) {
         return Err("energy grid needs stop > start and at least 2 steps".into());
     }
     let x = linspace(start, stop, steps);

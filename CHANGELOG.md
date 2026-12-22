@@ -371,6 +371,7 @@ versioned independently.
   value was repeated.
 - In the in-situ XANES map a group that is not normalized is left out
   and named; its raw μ(E) was drawn as normalized.
+- In the in-situ XANES map an infinite Start or Stop is refused.
 
 ## [0.4.1] - 2026-12-17
 
