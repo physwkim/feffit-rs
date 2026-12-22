@@ -28,7 +28,7 @@ use crate::number::{self, require};
 use crate::xasproc::e0::resolve_e0;
 use crate::xasproc::error::{ReduceError, Region};
 use crate::xasproc::mathutils::{index_nearest, index_of, remove_dups};
-use crate::xasproc::preedge::{PreEdgeParams, check_edge, pre_edge, preedge_core};
+use crate::xasproc::preedge::{PreEdgeParams, PreedgeCore, check_edge, pre_edge, preedge_core};
 
 /// smallest tolerated energy step, in eV (`larch` `TINY_ENERGY`).
 const TINY_ENERGY: f64 = 0.00050;
@@ -58,6 +58,50 @@ fn linspace(start: f64, stop: f64, num: usize) -> Vec<f64> {
     let mut v: Vec<f64> = (0..num).map(|i| start + i as f64 * step).collect();
     v[num - 1] = stop;
     v
+}
+
+/// A curve that has to step up at E0, and what to check where it does not.
+type Curve = (&'static str, &'static str);
+const MU: Curve = ("μ(E)", "E0 and the sign of μ(E)");
+const F2: Curve = ("f2", "the element, the edge and E0");
+const FITTED: Curve = ("the fitted f2", "the element and the edge");
+
+/// [`preedge_core`] of a curve that steps up at E0.
+fn stepped(
+    curve: Curve,
+    energy: &[f64],
+    y: &[f64],
+    p: &PreEdgeParams,
+) -> Result<PreedgeCore, ReduceError> {
+    let found = preedge_core(energy, y, p)?;
+    let step = found.post_edge[found.ie0] - found.pre_edge[found.ie0];
+    require_step(curve, y, found.e0, step)?;
+    Ok(found)
+}
+
+/// Refuses a `step` of `y` that is one down or lost in rounding: larch takes
+/// the size of the one, and puts 1e-12 for the other.
+fn require_step((curve, check): Curve, y: &[f64], e0: f64, step: f64) -> Result<(), ReduceError> {
+    let top = y.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    if step > 1.0e-12 && step > 1.0e-9 * top {
+        Ok(())
+    } else {
+        Err(ReduceError::NoEdge {
+            curve,
+            e0,
+            step,
+            check,
+        })
+    }
+}
+
+/// Refuses a fit that matches f2 to no spectrum, or to one turned over.
+fn require_scale(scale: f64) -> Result<(), ReduceError> {
+    if scale > 0.0 {
+        Ok(())
+    } else {
+        Err(ReduceError::NoMatch { scale })
+    }
 }
 
 /// Tunable inputs to [`mback`]; defaults reproduce larch's `mback` defaults.
@@ -125,7 +169,8 @@ pub struct Mback {
 ///
 /// Fails on non-finite `energy`/`mu`/`f2`, which larch cannot align either, on the
 /// [`pre_edge`] failures, and, as lmfit does, on a fit residual that turns
-/// non-finite.
+/// non-finite. Unlike larch it also fails where `mu` or `f2` does not step up at
+/// `e0`, or the two match only at a scale of 0 or below.
 pub fn mback(
     energy_in: &[f64],
     mu_in: &[f64],
@@ -206,6 +251,20 @@ pub fn mback(
         *w = wnor;
     }
 
+    let edge = PreEdgeParams {
+        e0: Some(e0),
+        nnorm: Some(2),
+        nvict: 0,
+        npre: 1,
+        pre1: Some(pre1),
+        pre2: Some(pre2),
+        norm1: Some(norm1),
+        norm2: Some(norm2),
+        ..Default::default()
+    };
+    stepped(MU, &energy, mu, &edge)?;
+    stepped(F2, &energy, f2, &edge)?;
+
     // eoff = energy - e0, precomputed for the residual and norm_function
     let eoff: Vec<f64> = energy.iter().map(|&e| e - e0).collect();
 
@@ -238,6 +297,7 @@ pub fn mback(
         || ReduceError::NonFinite,
     )?;
     let s = result.x[0];
+    require_scale(s)?;
     let coefs: Vec<f64> = result.x[1..].to_vec();
 
     // norm_function = c0 + sum_{i=1..order} c_i * eoff^i  (a*erfc term = 0)
@@ -257,21 +317,7 @@ pub fn mback(
 
     // edge step / normalization from f2 + norm_function
     let f2_plus: Vec<f64> = (0..n).map(|j| f2[j] + norm_function[j]).collect();
-    let pre_f2 = preedge_core(
-        &energy,
-        &f2_plus,
-        &PreEdgeParams {
-            e0: Some(e0),
-            nnorm: Some(2),
-            nvict: 0,
-            npre: 1,
-            pre1: Some(pre1),
-            pre2: Some(pre2),
-            norm1: Some(norm1),
-            norm2: Some(norm2),
-            ..Default::default()
-        },
-    )?;
+    let pre_f2 = stepped(FITTED, &energy, &f2_plus, &edge)?;
     let edge_step = pre_f2.edge_step / s;
     let norm: Vec<f64> = (0..n)
         .map(|j| (s * mu[j] - pre_f2.pre_edge[j]) / pre_f2.edge_step)
@@ -403,6 +449,10 @@ pub fn mback_norm(
         },
     )?;
 
+    let ie0 = index_nearest(&pe.energy, pe.e0);
+    let step = pe.post_edge[ie0] - pe.pre_edge[ie0];
+    require_step(MU, mu, pe.e0, step)?;
+
     let e0 = p.e0.unwrap_or(pe.e0);
     let pre1 = p.pre1.unwrap_or(pe.pre1);
     let pre2 = p.pre2.unwrap_or(pe.pre2);
@@ -445,6 +495,19 @@ pub fn mback_norm(
         });
     }
 
+    let edge = PreEdgeParams {
+        e0: Some(e0),
+        nnorm: Some(nnorm),
+        nvict,
+        npre: 1,
+        pre1: Some(pre1),
+        pre2: Some(pre2),
+        norm1: Some(norm1),
+        norm2: Some(norm2),
+        ..Default::default()
+    };
+    stepped(F2, energy, f2, &edge)?;
+
     let mut weights = vec![1.0f64; n];
     for w in &mut weights[ipre2.min(n)..] {
         *w = 0.0;
@@ -472,28 +535,14 @@ pub fn mback_norm(
         || ReduceError::NonFinite,
     )?;
     let (slope, offset, scale) = (result.x[0], result.x[1], result.x[2]);
+    require_scale(scale)?;
 
     let model: Vec<f64> = (0..n)
         .map(|j| (offset + slope * energy[j] + f2[j]) * scale)
         .collect();
     let mback_mu: Vec<f64> = (0..n).map(|j| model[j] + pe.pre_edge[j]).collect();
 
-    let pre_f2 = preedge_core(
-        energy,
-        &model,
-        &PreEdgeParams {
-            e0: Some(e0),
-            nnorm: Some(nnorm),
-            nvict,
-            npre: 1,
-            pre1: Some(pre1),
-            pre2: Some(pre2),
-            norm1: Some(norm1),
-            norm2: Some(norm2),
-            ..Default::default()
-        },
-    )?;
-    let step_new = pre_f2.edge_step;
+    let step_new = stepped(FITTED, energy, &model, &edge)?.edge_step;
     let norm: Vec<f64> = mu_pre.iter().map(|&m| m / step_new).collect();
 
     Ok(MbackNorm {
@@ -527,6 +576,77 @@ mod tests {
         let mu = energy.iter().map(|&e| step(e, 0.1, 1.1)).collect();
         let f2 = energy.iter().map(|&e| step(e, 0.5, 4.0)).collect();
         (energy, mu, f2)
+    }
+
+    /// The first grid point above the step.
+    const E0: f64 = 6540.0;
+
+    fn params(leexiang: bool) -> MbackParams {
+        MbackParams {
+            e0: Some(E0),
+            leexiang,
+            ..Default::default()
+        }
+    }
+
+    fn norm_params() -> MbackNormParams {
+        MbackNormParams {
+            e0: Some(E0),
+            ..MbackNormParams::defaults()
+        }
+    }
+
+    /// Why each of the three fits refuses `mu` against `f2`.
+    fn refusals(energy: &[f64], mu: &[f64], f2: &[f64]) -> Vec<String> {
+        let mback = [false, true].map(|lee| mback(energy, mu, f2, None, &params(lee)).err());
+        let norm = mback_norm(energy, mu, f2, &norm_params()).err();
+        mback
+            .into_iter()
+            .chain([norm])
+            .map(|e| e.expect("no edge to match").to_string())
+            .collect()
+    }
+
+    /// An f2 of 0 fits at a scale of 0, by which the edge step was then
+    /// divided, and a μ(E) turned over at a scale below 0.
+    #[test]
+    fn a_curve_without_an_edge_is_refused_by_name() {
+        let (energy, mu, f2) = edge_spectrum();
+        let level = |v: f64| vec![v; energy.len()];
+        let over: Vec<f64> = mu.iter().map(|m| -m).collect();
+        for (mu, f2, curve) in [
+            (&mu, &level(0.0), "f2"),
+            (&mu, &level(3.9), "f2"),
+            (&level(0.0), &f2, "μ(E)"),
+            (&level(0.7), &f2, "μ(E)"),
+            (&over, &f2, "μ(E)"),
+        ] {
+            let named = format!("{curve} does not step up at E0 = 6540.0 eV");
+            for refused in refusals(&energy, mu, f2) {
+                assert!(refused.starts_with(&named), "{named}: {refused}");
+            }
+        }
+        assert!(refusals(&energy, &over, &f2)[0].contains("its edge step is -0.99"));
+    }
+
+    /// Noise can step up at E0 by chance and still run against f2.
+    #[test]
+    fn a_scale_below_0_is_refused() {
+        let (energy, _, f2) = edge_spectrum();
+        let noise = |seed: usize| -> Vec<f64> {
+            let at = |i: usize| ((i * i * seed) % 101) as f64 / 101.0;
+            (0..energy.len()).map(at).collect()
+        };
+        for refused in [
+            mback(&energy, &noise(12), &f2, None, &params(false)).err(),
+            mback_norm(&energy, &noise(56), &f2, &norm_params()).err(),
+        ] {
+            let refused = refused.expect("noise has no edge").to_string();
+            assert!(
+                refused.starts_with("f2 matches the spectrum only at a scale of -0.04"),
+                "{refused}"
+            );
+        }
     }
 
     /// The L3 cap at a next-higher edge below `e0` (Mn L2 at 650 eV against Mn

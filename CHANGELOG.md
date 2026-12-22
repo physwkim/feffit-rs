@@ -506,6 +506,9 @@ versioned independently.
 - LCF, PCA, the alignment, AUTOBK and Feffit refuse a spectrum with a
   value beyond ±1e140, naming the point, its value and what to check;
   they gave NaN, inf or an unfitted background, or said the data were 0.
+- MBACK / NEXAFS normalization refuses a spectrum or an f2 without an
+  edge step up at E₀, and a match at a scale of 0 or below, and names
+  what to check; it gave edge steps such as -6e307 or 4.06 for them.
 
 ## [0.4.1] - 2026-12-17
 

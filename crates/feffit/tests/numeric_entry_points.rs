@@ -3289,8 +3289,12 @@ fn wrong_in_size(c: &Call, text: &str) -> Option<String> {
         let value = text.contains("e19") || text.contains("e200");
         value && text.contains("must be between -1e140 and 1e140: look for a wrong unit")
     };
+    // The search for E0 takes the rise out of the dead point for the edge.
+    let edge_at_the_point = matches!(c.value, Value::Holds(149, _))
+        && text.contains("does not step up at E0 = 9050.0 eV");
     match kind(text) {
         Kind::Refused if too_large && named(text) => None,
+        Kind::Refused if edge_at_the_point => None,
         Kind::Refused => Some(format!("does not take it: {start}")),
         Kind::Computed if too_large && text != c.own => Some(format!("computes: {start}")),
         Kind::Computed if !COUNTS.contains(&c.function) => not_finite(text),

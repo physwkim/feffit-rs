@@ -76,7 +76,7 @@ fn every_short_or_disordered_spectrum_reduces_or_is_refused() {
             let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
             assert_eq!((bits(&g.energy), bits(&g.mu)), (bits(e), bits(mu)));
         }
-        let f2: Vec<f64> = e.iter().map(|&x| 1.0e4 / x).collect();
+        let f2: Vec<f64> = mu.iter().map(|&m| 0.5 + 3.0 * m).collect();
         let f1: Vec<f64> = e.iter().map(|&x| -1.0e3 / x).collect();
         let _ = mback_norm(e, mu, &f2, &MbackNormParams::defaults());
         let _ = diffkk(e, mu, &f1, &f2, &Default::default());
@@ -463,7 +463,7 @@ fn a_background_with_a_knot_a_residual_keeps_a_finite_redchi() {
 #[test]
 fn diffkk_needs_two_points_on_its_kk_grid() {
     let (e, mu) = edge(14, 0.0005);
-    let f2: Vec<f64> = e.iter().map(|&x| 1.0e4 / x).collect();
+    let f2 = mu.clone();
     let f1: Vec<f64> = e.iter().map(|&x| -1.0e3 / x).collect();
     assert_eq!(
         diffkk(&e, &mu, &f1, &f2, &Default::default()).err(),
@@ -1009,7 +1009,7 @@ fn mback_norm_fits_the_energies_as_given() {
         .collect();
     e.extend((1..20).map(|i| 8900.0 + i as f64));
     let mu: Vec<f64> = (0..e.len()).map(|i| i as f64).collect();
-    let f2: Vec<f64> = e.iter().map(|&x| 1.0e4 / x).collect();
+    let f2: Vec<f64> = mu.iter().map(|&m| 0.5 + 0.1 * m).collect();
     let p = MbackNormParams::defaults();
     let pe = pre_edge(
         &e,

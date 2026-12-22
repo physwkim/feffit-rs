@@ -2396,9 +2396,12 @@ fn mbacks_element_follows_the_e0_of_its_spectrum() {
     );
     let mut h = harness();
     load(&mut h, &[dir.join("cu.dat"), dir.join("er.dat")]);
+    // The energies move along, so that the edge stays where E0 says it is.
     let set_e0 = |h: &mut Harness<'static, XafsViewApp>, i: usize, e0: f64| {
         let app = h.state_mut();
         let mut g = app.session.groups[i].clone();
+        let by = e0 - g.e0.unwrap();
+        g.energy.iter_mut().for_each(|e| *e += by);
         g.e0 = Some(e0);
         app.apply_group_changes(vec![GroupChange::Replace(i, g)]);
         h.run();

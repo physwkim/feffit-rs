@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use crate::digits::statistic;
 use crate::number::BadNumber;
 
 /// The part of a spectrum a reduction step found too short.
@@ -58,6 +59,17 @@ pub enum ReduceError {
     /// `ncomps` PCA components were chosen but only `rank` of them are
     /// linearly independent over the fit range.
     DependentComponents { rank: usize, ncomps: usize },
+    /// `curve`, the μ(E) or the f2 MBACK matches to each other, does not step up
+    /// at `e0`: its edge step there is `step`.
+    NoEdge {
+        curve: &'static str,
+        e0: f64,
+        step: f64,
+        /// What the caller can look at.
+        check: &'static str,
+    },
+    /// MBACK matches f2 to the spectrum only at `scale`, which is not above 0.
+    NoMatch { scale: f64 },
     /// A parameter is a number the step cannot compute with.
     BadNumber(BadNumber),
     /// The energies, or the width, step or range given, ask for more than
@@ -108,6 +120,28 @@ impl fmt::Display for ReduceError {
                 write!(
                     f,
                     "{ncomps} component(s) chosen (ncomps); only {rank} are independent"
+                )
+            }
+            ReduceError::NoEdge {
+                curve,
+                e0,
+                step,
+                check,
+            } => {
+                let step = statistic(*step, 3);
+                write!(
+                    f,
+                    "{curve} does not step up at E0 = {e0:.1} eV from the pre-edge range (pre1 to \
+                     pre2) to the normalization range (norm1 to norm2): its edge step is {step}; \
+                     check {check}"
+                )
+            }
+            ReduceError::NoMatch { scale } => {
+                let scale = statistic(*scale, 3);
+                write!(
+                    f,
+                    "f2 matches the spectrum only at a scale of {scale}, which has to be above 0; \
+                     check the element, the edge and the ranges (pre1 to pre2, norm1 to norm2)"
                 )
             }
             ReduceError::BadNumber(e) => write!(f, "{e}"),
