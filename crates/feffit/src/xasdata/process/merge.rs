@@ -6,7 +6,7 @@
 //! Demeter takes it on their unshifted energies and trims the shifted grid
 //! to it; with no shift the two are the same.
 
-use super::{ProcessError, interp_extrapolated};
+use super::{How, ProcessError, interp_extrapolated};
 use crate::xasdata::XasGroup;
 use crate::xasproc::mathutils::index_of;
 
@@ -147,15 +147,8 @@ pub fn merge_groups(
     let stddev = spread.iter().map(|s| (s * n / (n - 1.0)).sqrt()).collect();
 
     let label = format!("data merged as {}", space.what());
-    let mut group = match space {
-        MergeSpace::Mu | MergeSpace::Norm => XasGroup::from_mu(label, grid.to_vec(), mean),
-        MergeSpace::Chi => XasGroup::from_chi(label, grid.to_vec(), mean),
-    };
+    let mut group = XasGroup::made(groups[0], How::Merge(space), label, grid.to_vec(), mean);
     group.stddev = Some(stddev);
-    group.merged = Some(space);
-    // Athena's merge is a clone of its first scan.
-    group.importance = groups[0].importance;
-    group.absorber = groups[0].absorber.clone();
     Ok(Merge {
         group,
         used,

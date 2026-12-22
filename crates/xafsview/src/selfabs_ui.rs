@@ -7,10 +7,9 @@ use std::ops::RangeInclusive;
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
 use feffit::xasdata::XasGroup;
-use feffit::xasdata::athena::Stages;
 use feffit::xasdata::batch::ReduceParams;
-use feffit::xasdata::process::compute_like;
 use feffit::xasdata::process::selfabs::{Sample, XrayTables, atoms, booth, fluo, troger};
+use feffit::xasdata::process::{How, compute_like};
 use feffit::xasproc::preedge::norm_range;
 use rsplot::YAxis;
 use xraydb::XrayDb;
@@ -485,17 +484,13 @@ impl SelfAbsWindow {
         let label = crate::plot::unique_label(format!("SA {}", src.label), |l| {
             groups.iter().any(|g| g.label == l)
         });
-        let (mut g, stages) = if c.algorithm == Algorithm::Fluo {
-            let mut g = XasGroup::from_mu(label, c.x.clone(), c.after.clone());
-            g.data_type = src.data_type;
-            (g, Stages::Background)
+        let how = if c.algorithm == Algorithm::Fluo {
+            How::CorrectedMu
         } else {
-            (
-                XasGroup::from_chi(label, c.x.clone(), c.after.clone()),
-                Stages::Transform,
-            )
+            How::CorrectedChi
         };
-        if let Err(e) = compute_like(&mut g, src, stages, fallback) {
+        let mut g = XasGroup::made(src, how, label, c.x.clone(), c.after.clone());
+        if let Err(e) = compute_like(&mut g, src, how, fallback) {
             self.failures
                 .add(format!("{}: {e}", g.label), Sources::new(self.target));
             return None;

@@ -206,11 +206,10 @@ fn a_record_takes_no_other_groups_edge() {
 /// here and once saved, as Athena's tabulated E0 needs; a rebinned foil's too.
 #[test]
 fn a_made_group_keeps_the_absorber_and_edge() {
-    use feffit::xasdata::Stages;
-    use feffit::xasdata::process::compute_like;
     use feffit::xasdata::process::e0::recorded_edge;
     use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
     use feffit::xasdata::process::rebin::{RebinGrid, rebin_and_compute};
+    use feffit::xasdata::process::{How, compute_like};
     let mut project = AthenaProject::read(&data("athena_larch.prj")).unwrap();
     project.records.truncate(1);
     project.records[0].set_arg("bkg_z", "La");
@@ -227,10 +226,11 @@ fn a_made_group_keeps_the_absorber_and_edge() {
 
     let (scans, weight) = ([&scan, &scan], MergeWeight::Importance);
     let mut merge = merge_groups(&scans, MergeSpace::Mu, weight).unwrap().group;
-    compute_like(&mut merge, &scan, Stages::Background, &base()).unwrap();
+    compute_like(&mut merge, &scan, How::Merge(MergeSpace::Mu), &base()).unwrap();
     let rebinned = rebin_and_compute(&scan, &RebinGrid::default(), &base()).unwrap();
-    let mut made = XasGroup::from_mu("made", scan.energy.clone(), scan.mu.clone());
-    compute_like(&mut made, &scan, Stages::Background, &base()).unwrap();
+    let how = How::CorrectedMu;
+    let mut made = XasGroup::made(&scan, how, "made", scan.energy.clone(), scan.mu.clone());
+    compute_like(&mut made, &scan, how, &base()).unwrap();
     let groups = [scan, merge, rebinned, made];
     for g in &groups {
         assert_eq!(recorded_edge(g), edge, "{}", g.label);

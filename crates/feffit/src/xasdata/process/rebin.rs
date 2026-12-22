@@ -10,10 +10,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{ProcessError, interp_extrapolated};
-use crate::xasdata::athena::Stages;
+use super::{How, ProcessError, compute_like, interp_extrapolated};
+use crate::xasdata::XasGroup;
 use crate::xasdata::batch::ReduceParams;
-use crate::xasdata::{Reference, XasGroup};
 
 /// Demeter's `$ETOK` (Demeter::Constants); larch's differs in the 7th digit.
 const ETOK: f64 = 0.262468292;
@@ -170,27 +169,21 @@ pub fn rebin_group(group: &XasGroup, grid: &RebinGrid) -> Result<XasGroup, Proce
             need: 4,
         });
     }
-    let along = |y: &Vec<f64>| (y.len() == n).then(|| rebin_array(energy, y, &eee));
-    let mut out = XasGroup::from_mu(
+    let mut on_grid = group.clone();
+    on_grid.edit_columns(|y| {
+        let along = y.len() == n;
+        if along {
+            *y = rebin_array(energy, y, &eee);
+        }
+        along
+    });
+    Ok(XasGroup::made(
+        &on_grid,
+        How::Rebin,
         format!("{} rebinned", group.label),
         eee[1..eee.len() - 1].to_vec(),
         rebin_array(energy, mu, &eee),
-    );
-    out.source_header = group.source_header.clone();
-    out.importance = group.importance;
-    out.absorber = group.absorber.clone();
-    out.data_type = group.data_type;
-    out.normalized = group.normalized;
-    out.i0 = group.i0.as_ref().and_then(along);
-    out.signal = group.signal.as_ref().and_then(along);
-    out.reference = group.reference.as_ref().and_then(|r| {
-        along(&r.mu).map(|mu| Reference {
-            mu,
-            e0: r.e0,
-            athena: r.athena.clone(),
-        })
-    });
-    Ok(out)
+    ))
 }
 
 /// [`rebin_group`] computed as Athena computes a rebinned group: as its data
@@ -201,21 +194,17 @@ pub fn rebin_and_compute(
     fallback: &ReduceParams,
 ) -> Result<XasGroup, ProcessError> {
     let mut out = rebin_group(group, grid)?;
-    let mut p = group.settings(fallback).into_owned();
-    p.pre.e0 = None;
-    p.autobk.ek0 = None;
-    Stages::Background
-        .run(&mut out, &p)
-        .map_err(|error| ProcessError::Reduce {
-            label: out.label.clone(),
-            error,
-        })?;
+    compute_like(&mut out, group, How::Rebin, fallback).map_err(|error| ProcessError::Reduce {
+        label: out.label.clone(),
+        error,
+    })?;
     Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::xasdata::Reference;
 
     /// Reversed XANES bounds give the grid of the right way round, which
     /// always rises; equal ones are refused.

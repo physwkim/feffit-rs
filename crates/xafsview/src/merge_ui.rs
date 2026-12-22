@@ -5,10 +5,9 @@
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
 use feffit::xasdata::XasGroup;
-use feffit::xasdata::athena::Stages;
 use feffit::xasdata::batch::ReduceParams;
-use feffit::xasdata::process::compute_like;
 use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
+use feffit::xasdata::process::{How, compute_like};
 use rsplot::YAxis;
 
 use crate::group_remap::{Failures, GroupRemap, Sources};
@@ -231,18 +230,9 @@ impl MergeWindow {
         let order = self.order(groups);
         let refs: Vec<&XasGroup> = order.iter().map(|&i| &groups[i]).collect();
         let m = merge_groups(&refs, self.space, self.weight).map_err(|e| e.to_string())?;
-        let standard = refs[0];
         let mut g = m.group;
-        let stages = match self.space {
-            MergeSpace::Chi => Stages::Transform,
-            MergeSpace::Mu | MergeSpace::Norm => {
-                g.data_type = standard.data_type;
-                g.normalized = standard.normalized;
-                Stages::Background
-            }
-        };
         g.label = crate::plot::unique_label(g.label, |l| groups.iter().any(|h| h.label == l));
-        compute_like(&mut g, standard, stages, fallback)
+        compute_like(&mut g, refs[0], How::Merge(self.space), fallback)
             .map_err(|e| format!("{}: {e}", g.label))?;
         let (x, mean) = curve(&g, self.space)
             .map_or((Vec::new(), Vec::new()), |(x, y)| (x.to_vec(), y.to_vec()));

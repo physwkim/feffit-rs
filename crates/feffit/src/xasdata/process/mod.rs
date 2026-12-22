@@ -9,6 +9,7 @@ pub mod align;
 pub mod difference;
 pub mod e0;
 pub mod logratio;
+mod made;
 pub mod merge;
 pub mod peakfit;
 pub mod rebin;
@@ -17,11 +18,11 @@ pub mod whiteline;
 
 use std::fmt;
 
-use crate::xasdata::athena::{Stages, for_any_group};
+use crate::xasdata::athena::Stages;
 use crate::xasdata::batch::ReduceParams;
 use crate::xasdata::{DataType, XasGroup};
 use crate::xasproc::ReduceError;
-use merge::MergeSpace;
+pub use made::{How, compute_like};
 
 /// Why a processing tool could not run on the groups it was given.
 #[derive(Clone, Debug, PartialEq)]
@@ -61,39 +62,6 @@ impl fmt::Display for ProcessError {
 }
 
 impl std::error::Error for ProcessError {}
-
-/// Compute `stages` of a group a tool made from `like`, with the settings
-/// `like` is computed with (else `fallback`'s) and, for a μ(E), its E0
-/// ([`XasGroup::e0_or_find`]), as Athena gives a merge, a difference or a
-/// corrected spectrum the parameters, `bkg_e0`, `bkg_z` and `fft_edge` among
-/// them, of the group it came from. Only a [merge](XasGroup::merged) has
-/// `like`'s background standard, and only one of μ(E) a step fixed for it: the
-/// other spectra are not on the scale of `like`'s μ(E). Athena fixes a merge
-/// of normalized μ(E) at that step too, which divides it by the step twice.
-pub fn compute_like(
-    group: &mut XasGroup,
-    like: &XasGroup,
-    stages: Stages,
-    fallback: &ReduceParams,
-) -> Result<(), ReduceError> {
-    let e0 = match stages {
-        Stages::Transform => None,
-        Stages::Background | Stages::Normalize | Stages::Raw => Some(like.e0_or_find()?),
-    };
-    group.absorber = like.absorber.clone();
-    let settings = like.settings(fallback);
-    let params = match group.merged {
-        Some(MergeSpace::Mu | MergeSpace::Chi) => settings.into_owned(),
-        Some(MergeSpace::Norm) => {
-            let mut p = settings.into_owned();
-            p.pre.step = None;
-            p.autobk.edge_step = None;
-            p
-        }
-        None => for_any_group(&settings),
-    };
-    stages.run(group, &with_e0(params, e0))
-}
 
 /// Give a μ(E) group Athena's data type `data_type`, normalized already or
 /// not, and compute again what it had for its new type, with its settings
@@ -162,6 +130,7 @@ pub(crate) fn interp_extrapolated(x: &[f64], y: &[f64], xnew: &[f64], fill: f64)
 
 #[cfg(test)]
 mod tests {
+    use super::merge::MergeSpace;
     use super::*;
     use crate::xasdata::reduce::{FtParams, XftrParams};
     use crate::xasdata::{ColumnFile, MonitorPolicy, MuSpec, build_mu};
@@ -189,10 +158,10 @@ mod tests {
     fn a_group_made_like_another_takes_its_e0() {
         let like = cu();
         let found = crate::xasproc::find_e0(&like.energy, &like.mu).unwrap();
-        let mut made = like.clone();
-        made.mu = like.mu.iter().map(|m| m * m).collect();
-        made.label = "made".to_owned();
-        compute_like(&mut made, &like, Stages::Normalize, &params()).unwrap();
+        let mu = like.mu.iter().map(|m| m * m).collect();
+        let how = How::CorrectedMu;
+        let mut made = XasGroup::made(&like, how, "made", like.energy.clone(), mu);
+        compute_like(&mut made, &like, how, &params()).unwrap();
         assert_eq!(made.e0, Some(found));
     }
 
@@ -206,10 +175,9 @@ mod tests {
         p.autobk.k_std = Some(vec![0.0, 20.0]);
         p.autobk.chi_std = Some(vec![0.0, 0.0]);
         Stages::Background.run(&mut like, &p).unwrap();
-        let of = |merged| {
+        let of = |how| {
             let mut made = cu();
-            made.merged = merged;
-            compute_like(&mut made, &like, Stages::Background, &params()).unwrap();
+            compute_like(&mut made, &like, how, &params()).unwrap();
             let bk = &made.reduced_with.as_ref().unwrap().autobk;
             (made.edge_step.unwrap(), bk.k_std.is_some())
         };
@@ -217,10 +185,10 @@ mod tests {
         Stages::Background.run(&mut fitted, &params()).unwrap();
         let own = fitted.edge_step.unwrap();
         assert!((own - 7.0).abs() > 1.0);
-        assert_eq!(of(Some(MergeSpace::Mu)), (7.0, true));
-        let (step, standard) = of(Some(MergeSpace::Norm));
+        assert_eq!(of(How::Merge(MergeSpace::Mu)), (7.0, true));
+        let (step, standard) = of(How::Merge(MergeSpace::Norm));
         assert!((step - own).abs() < 1e-3 * own && standard, "{step} {own}");
-        let (step, standard) = of(None);
+        let (step, standard) = of(How::CorrectedMu);
         assert!((step - own).abs() < 1e-3 * own && !standard, "{step} {own}");
     }
 

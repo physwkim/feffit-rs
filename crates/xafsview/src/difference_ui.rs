@@ -5,12 +5,11 @@
 
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
-use feffit::xasdata::athena::Stages;
+use feffit::xasdata::XasGroup;
 use feffit::xasdata::batch::ReduceParams;
-use feffit::xasdata::process::compute_like;
 use feffit::xasdata::process::difference::{DiffForm, difference, spline_area};
 use feffit::xasdata::process::logratio::{LogRatio, log_ratio_groups};
-use feffit::xasdata::{DataType, XasGroup};
+use feffit::xasdata::process::{How, compute_like};
 use rsplot::YAxis;
 
 use crate::group_remap::GroupRemap;
@@ -378,13 +377,9 @@ impl DifferenceWindow {
             crate::plot::unique_label(format!("diff {} - {}", first.label, second.label), |l| {
                 groups.iter().any(|g| g.label == l)
             });
-        let mut g = XasGroup::from_mu(label, diff.energy.clone(), diff.diff.clone());
-        if self.form != DiffForm::Mu {
-            g.data_type = DataType::Xanes;
-            g.normalized = true;
-        }
-        compute_like(&mut g, d, Stages::Background, fallback)
-            .map_err(|e| format!("{}: {e}", g.label))?;
+        let how = How::Difference(self.form);
+        let mut g = XasGroup::made(d, how, label, diff.energy.clone(), diff.diff.clone());
+        compute_like(&mut g, d, how, fallback).map_err(|e| format!("{}: {e}", g.label))?;
         self.note = Some(format!("made {:?}", g.label));
         Ok(GroupChange::Add(g))
     }
