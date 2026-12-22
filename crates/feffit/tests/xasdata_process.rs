@@ -423,6 +423,17 @@ fn peak_cases() -> Vec<[Start; 2]> {
     ]
 }
 
+/// The caller says which group the reason is about.
+#[test]
+fn rebin_leaves_the_groups_name_out_of_its_reason() {
+    let energy = vec![8970.0, 8980.0, 8975.0, 8990.0, 9000.0];
+    let g = XasGroup::from_mu("copper foil", energy, vec![0.0, 0.5, 0.4, 1.0, 1.0]);
+    let err = rebin_group(&g, &RebinGrid::default()).unwrap_err();
+    let reason = err.to_string();
+    assert!(reason.contains("do not rise point by point"), "{reason}");
+    assert!(!reason.contains("copper foil"), "{reason}");
+}
+
 /// Of width 0 a step is sharp and half up at its centre, a point of the data.
 #[test]
 fn a_step_of_width_0_is_a_sharp_step() {

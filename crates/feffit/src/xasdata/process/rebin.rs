@@ -155,10 +155,9 @@ pub fn rebin_group(group: &XasGroup, grid: &RebinGrid) -> Result<XasGroup, Proce
         });
     }
     if !energy.windows(2).all(|w| w[1] > w[0]) {
-        return Err(ProcessError::Invalid(format!(
-            "'{}': its energies do not rise point by point",
-            group.label
-        )));
+        return Err(ProcessError::Invalid(
+            "its energies do not rise point by point".to_owned(),
+        ));
     }
     let e0 = group.e0_or_find().map_err(|error| ProcessError::Reduce {
         label: group.label.clone(),
