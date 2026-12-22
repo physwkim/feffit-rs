@@ -33,6 +33,13 @@ fn space_name(space: MergeSpace) -> &'static str {
     }
 }
 
+fn weight_name(weight: MergeWeight) -> &'static str {
+    match weight {
+        MergeWeight::Importance => "importance",
+        MergeWeight::EdgeStep => "edge step",
+    }
+}
+
 /// The curve of `g` a merge in `space` reads.
 fn curve(g: &XasGroup, space: MergeSpace) -> Option<(&[f64], &[f64])> {
     match space {
@@ -45,6 +52,7 @@ fn curve(g: &XasGroup, space: MergeSpace) -> Option<(&[f64], &[f64])> {
 /// The last merge made, for the plot and the report.
 struct Made {
     space: MergeSpace,
+    weight: MergeWeight,
     x: Vec<f64>,
     mean: Vec<f64>,
     stddev: Vec<f64>,
@@ -171,8 +179,9 @@ impl MergeWindow {
         });
         ui.horizontal(|ui| {
             ui.label("Weight:");
-            ui.selectable_value(&mut self.weight, MergeWeight::Importance, "importance");
-            ui.selectable_value(&mut self.weight, MergeWeight::EdgeStep, "edge step");
+            for w in [MergeWeight::Importance, MergeWeight::EdgeStep] {
+                ui.selectable_value(&mut self.weight, w, weight_name(w));
+            }
         });
         ui.separator();
         let why = match self.space {
@@ -239,6 +248,7 @@ impl MergeWindow {
         let names = |idx: &[usize]| idx.iter().map(|&i| refs[i].label.clone()).collect();
         let made = Made {
             space: self.space,
+            weight: self.weight,
             x,
             mean,
             stddev: g.stddev.clone().unwrap_or_default(),
@@ -291,7 +301,12 @@ impl MergeWindow {
             ui.weak("Merge adds the average as a new group.");
             return;
         };
-        ui.label(format!("{}: {} scans", m.label, m.used.len()));
+        let weight = weight_name(m.weight);
+        ui.label(format!(
+            "{}: {} scans, weighted by {weight}",
+            m.label,
+            m.used.len()
+        ));
         ui.monospace(m.used.join(", "));
         for line in m.left_out() {
             ui.colored_label(ORANGE, line);

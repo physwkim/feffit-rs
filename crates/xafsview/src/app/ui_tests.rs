@@ -5957,6 +5957,8 @@ mod held_results {
         },
         Case {
             name: "data",
+            // Its rows pick groups.
+            parts: 0,
             tools: &["data"],
             of: EVERY,
             ..CASE
@@ -6027,7 +6029,10 @@ mod held_results {
         Case {
             name: "merge",
             press: &["Merge"],
-            says: &["a, b"],
+            says: &[
+                "a, b",
+                "data merged as μ(E): 2 scans, weighted by importance",
+            ],
             tools: &["merge"],
             of: &["a", "b"],
             run: |h| {
@@ -6762,18 +6767,25 @@ mod held_results {
                 elsewhere: BTreeSet::new(),
                 chrome: BTreeSet::new(),
             };
-            let shown = it.now(h).into_iter().map(|((kind, _), _)| kind);
-            it.chrome = shown.filter(|k| k.starts_with("Button ")).collect();
+            it.chrome = it.buttons(h);
             (case.run)(h).ok();
             if let Ok((open, _)) = h.state_mut().mcp_window_slot(case.tools[0]) {
                 *open = false;
                 pick(h, case);
                 settle(h);
+                // A window has buttons of its own under the same names.
+                it.chrome.clear();
+                it.chrome = it.buttons(h);
                 it.elsewhere = ids(h);
                 *h.state_mut().mcp_window_slot(case.tools[0]).unwrap().0 = true;
                 settle(h);
             }
             it
+        }
+
+        fn buttons(&self, h: &App) -> BTreeSet<String> {
+            let shown = self.now(h).into_iter().map(|((kind, _), _)| kind);
+            shown.filter(|k| k.starts_with("Button ")).collect()
         }
 
         fn all<'h>(&self, h: &'h App) -> Vec<(Setting, String, egui_kittest::Node<'h>)> {
@@ -7536,9 +7548,10 @@ fn a_failed_merge_leaves_no_old_report() {
         r
     };
     merge(&mut h, &["cu", "low"]).unwrap();
-    h.get_by_label("data merged as μ(E): 2 scans");
+    let report = "data merged as μ(E): 2 scans, weighted by importance";
+    h.get_by_label(report);
     let e = merge(&mut h, &["cu"]).unwrap_err();
-    assert!(h.query_by_label("data merged as μ(E): 2 scans").is_none());
+    assert!(h.query_by_label(report).is_none());
     h.get_by_label(&e);
     std::fs::remove_dir_all(dir).unwrap();
 }
