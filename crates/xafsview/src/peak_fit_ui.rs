@@ -572,6 +572,8 @@ impl PeakFitWindow {
         let mut warnings = first.map_or_else(Vec::new, |e0| self.sanity(e0, &start, false));
         let mut last = None;
         let mut rows = Vec::new();
+        // Each fit started from those of the groups before it.
+        let from = |n: usize| groups.stamps(which[..=n].iter().copied());
         for (n, &i) in which.iter().enumerate() {
             let Some(g) = groups.get(i) else { continue };
             let fit = self.region.fit(g, &start, true);
@@ -579,13 +581,11 @@ impl PeakFitWindow {
                 Ok(out) => {
                     warnings.extend(self.check_fitted(g, out));
                     start.clone_from(&out.lineshapes);
-                    last = Some((i, out.clone()));
+                    last = Some((i, out.clone(), from(n)));
                 }
-                // Met on the groups before it too, whose fits it started from.
-                Err(e) => self.failures.add(
-                    format!("{}: {e} ({})", g.label, self.region),
-                    groups.stamps(which[..=n].iter().copied()),
-                ),
+                Err(e) => self
+                    .failures
+                    .add(format!("{}: {e} ({})", g.label, self.region), from(n)),
             }
             rows.push(SeqRow {
                 label: g.label.clone(),
@@ -598,7 +598,7 @@ impl PeakFitWindow {
             rows,
         };
         self.sequence = Held::new(sequence, groups.stamps(which.iter().copied()));
-        if let Some((i, out)) = last {
+        if let Some((i, out, of)) = last {
             self.take_values(&at, &out);
             self.target = Some(i);
             let shown = Shown {
@@ -609,7 +609,7 @@ impl PeakFitWindow {
                 warnings: Vec::new(),
                 fit: Ok(out),
             };
-            self.shown = Held::new(shown, groups.stamps([i]));
+            self.shown = Held::new(shown, of);
         }
     }
 

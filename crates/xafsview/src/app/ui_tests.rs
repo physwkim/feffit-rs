@@ -5293,6 +5293,830 @@ fn a_tools_result_goes_with_a_change_of_its_groups() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Whatever is computed from groups is shown, plotted and saved only while
+/// they are as they were: every tool computes on known groups, which then
+/// change in every way a user can change them.
+mod held_results {
+    use super::*;
+    use crate::mcp::McpRequest;
+    use egui::accesskit::Role;
+    use std::collections::BTreeSet;
+
+    type App = Harness<'static, XafsViewApp>;
+
+    macro_rules! ask {
+        ($h:expr, $request:ident { $($field:ident: $value:expr),* }) => {{
+            let h: &mut App = $h;
+            let (reply, mut rx) = tokio::sync::oneshot::channel();
+            let ctx = h.ctx.clone();
+            h.state_mut()
+                .handle_mcp_request(McpRequest::$request { $($field: $value,)* reply }, &ctx);
+            let answer: Result<String, String> = rx.try_recv().unwrap_or_else(|_| {
+                settle(h);
+                rx.try_recv().unwrap()
+            });
+            answer
+        }};
+        ($h:expr, $request:ident, $args:tt) => {
+            ask!($h, $request { args: serde_json::from_value(serde_json::json!($args)).unwrap() })
+        };
+    }
+
+    struct Case {
+        name: &'static str,
+        /// The tools whose results it reads; the first names its window.
+        tools: &'static [&'static str],
+        /// The groups it is computed from, the first of them the current one.
+        of: &'static [&'static str],
+        run: fn(&mut App) -> Result<String, String>,
+        /// Whether what it holds is a failure.
+        fails: bool,
+        save: Save,
+        /// How a result kept after its groups changed says so.
+        badge: Option<&'static str>,
+        /// Lines that record what was done to groups or files, which stay.
+        records: &'static [&'static str],
+    }
+
+    enum Save {
+        None,
+        /// The text of what the window saves.
+        Text(fn(&mut App, &std::path::Path) -> Option<String>),
+        /// It saves the held result that it shows.
+        Shown,
+    }
+
+    const CASE: Case = Case {
+        name: "",
+        tools: &[],
+        of: &["a"],
+        run: |_| Ok(String::new()),
+        fails: false,
+        save: Save::None,
+        badge: None,
+        records: &[],
+    };
+
+    const EVERY: &[&str] = &["a", "b", "c", "other", "far"];
+
+    const CASES: &[Case] = &[
+        Case {
+            name: "main graph",
+            tools: &["run_autobk", "run_multi_autobk", "set_graph"],
+            ..CASE
+        },
+        Case {
+            name: "main graph of all groups",
+            tools: &["set_graph"],
+            of: &["a", "b", "c", "other"],
+            run: |h| ask!(h, SetGraph, {"show_all_groups": true}),
+            ..CASE
+        },
+        Case {
+            name: "data",
+            tools: &["data"],
+            of: EVERY,
+            ..CASE
+        },
+        Case {
+            name: "lcf fit",
+            tools: &["lcf"],
+            of: &["b", "a", "c"],
+            run: |h| {
+                ask!(h, Lcf, {"target": "b", "standards": ["a", "c"], "emin": 8960.0,
+                    "emax": 9060.0, "run": true})
+            },
+            ..CASE
+        },
+        Case {
+            name: "lcf series",
+            tools: &["lcf"],
+            of: &["b", "a", "c", "far"],
+            run: |h| {
+                ask!(h, Lcf, {"standards": ["a", "c"], "emin": 8960.0, "emax": 9060.0,
+                    "series": true})
+            },
+            save: Save::Shown,
+            ..CASE
+        },
+        Case {
+            name: "pca",
+            tools: &["pca"],
+            of: &["a", "b", "c"],
+            run: |h| {
+                ask!(h, Pca, {"training": ["a", "c"], "unknown": "b", "emin": 8960.0,
+                    "emax": 9060.0, "action": "train"})?;
+                ask!(h, Pca, {"action": "fit"})
+            },
+            ..CASE
+        },
+        Case {
+            name: "xanes",
+            tools: &["xanes"],
+            run: |h| {
+                let _ = ask!(h, Xanes, {"cursor": "clear"});
+                ask!(h, Xanes, {"spectrum": "a", "array": "norm", "arctan": true,
+                    "rlo": 8960.0, "rhi": 9000.0, "cursor": "peak"})
+            },
+            ..CASE
+        },
+        Case {
+            name: "mback",
+            tools: &["mback"],
+            run: |h| ask!(h, Mback, {"spectrum": "a", "z": 29, "edge": "K"}),
+            ..CASE
+        },
+        Case {
+            name: "merge",
+            tools: &["merge"],
+            of: &["a", "b"],
+            run: |h| {
+                let r = ask!(h, Merge, {"groups": ["a", "b"]});
+                drop_made(h);
+                r
+            },
+            ..CASE
+        },
+        Case {
+            name: "merge that fails",
+            tools: &["merge"],
+            of: &["a", "far"],
+            run: |h| {
+                let r = ask!(h, Merge, {"groups": ["a", "far"]});
+                drop_made(h);
+                r
+            },
+            fails: true,
+            ..CASE
+        },
+        Case {
+            name: "align",
+            tools: &["align"],
+            of: &["a", "b", "far"],
+            run: |h| {
+                ask!(h, Align, {"mode": "align", "standard": "a", "data": ["b", "far"],
+                    "apply": false})
+            },
+            ..CASE
+        },
+        Case {
+            name: "difference",
+            tools: &["difference"],
+            of: &["a", "b"],
+            run: |h| ask!(h, Difference, {"mode": "difference", "standard": "a", "data": "b"}),
+            ..CASE
+        },
+        Case {
+            name: "log-ratio",
+            tools: &["difference"],
+            of: &["a", "b"],
+            run: |h| ask!(h, Difference, {"mode": "log_ratio", "standard": "a", "data": "b"}),
+            ..CASE
+        },
+        Case {
+            name: "self_absorption",
+            tools: &["self_absorption"],
+            run: |h| ask!(h, SelfAbs, {"group": "a", "formula": "CuO", "absorber": "Cu", "edge": "K"}),
+            ..CASE
+        },
+        Case {
+            name: "self_absorption that fails",
+            tools: &["self_absorption"],
+            run: |h| {
+                ask!(h, SelfAbs, {"group": "a", "formula": "Li2O", "absorber": "Li",
+                    "edge": "K"})
+            },
+            fails: true,
+            ..CASE
+        },
+        Case {
+            name: "rebin",
+            tools: &["rebin"],
+            run: |h| ask!(h, Rebin, {"group": "a"}),
+            ..CASE
+        },
+        Case {
+            name: "group_values",
+            tools: &["group_values"],
+            of: EVERY,
+            run: |h| ask!(h, GroupValues, {"groups": "all"}),
+            save: Save::Text(|h, path| {
+                ask!(h, GroupValues, {"save": path}).ok()?;
+                std::fs::read_to_string(path).ok()
+            }),
+            records: &["Saved "],
+            ..CASE
+        },
+        Case {
+            name: "peak_fit",
+            tools: &["peak_fit"],
+            run: |h| {
+                ask!(h, PeakFit, {"group": "a", "space": "flat", "emin": -20.0, "emax": 20.0,
+                    "lineshapes": [{"shape": "atan", "name": "edge"}], "fit": true})
+            },
+            save: Save::Shown,
+            ..CASE
+        },
+        Case {
+            name: "peak_fit that warns",
+            tools: &["peak_fit"],
+            run: |h| {
+                ask!(h, PeakFit, {"group": "a", "space": "flat", "emin": -20.0, "emax": 30.0,
+                    "lineshapes": [{"shape": "atan", "name": "edge"},
+                        {"shape": "gaussian", "name": "odd", "center": 8996.0, "width": -3.0,
+                            "fix": []}],
+                    "fit": true})
+            },
+            save: Save::Shown,
+            ..CASE
+        },
+        Case {
+            name: "peak_fit in turn",
+            tools: &["peak_fit"],
+            of: &["a", "b"],
+            run: |h| {
+                ask!(h, PeakFit, {"groups": ["a", "b"], "space": "flat", "emin": -20.0,
+                    "emax": 20.0, "lineshapes": [{"shape": "atan", "name": "edge"}]})
+            },
+            save: Save::Shown,
+            ..CASE
+        },
+        Case {
+            name: "wavelet",
+            tools: &["wavelet"],
+            run: |h| ask!(h, Wavelet, {"nr": 32}),
+            save: Save::Text(|h, _| {
+                let app = h.state();
+                app.wavelet.result_csv(&app.session.groups)
+            }),
+            ..CASE
+        },
+        Case {
+            name: "insitu_map",
+            tools: &["insitu_map"],
+            of: EVERY,
+            run: |h| ask!(h, InsituMap, {"channel": "xanes", "scan": 2}),
+            save: Save::Text(|h, path| {
+                ask!(h, InsituMap, {"save": path}).ok()?;
+                std::fs::read_to_string(path).ok()
+            }),
+            records: &["Saved "],
+            ..CASE
+        },
+        Case {
+            name: "glitch marks",
+            tools: &["edit_mu", "deglitch"],
+            run: |h| ask!(h, EditMu, {"action": "find", "nsig": 3.0}),
+            ..CASE
+        },
+        Case {
+            name: "set_e0",
+            tools: &["set_e0"],
+            of: &["far"],
+            run: |h| ask!(h, SetE0, {"method": "white_line", "groups": ["far"]}),
+            fails: true,
+            ..CASE
+        },
+        Case {
+            name: "data_type",
+            tools: &["data_type"],
+            of: &["far"],
+            run: |h| ask!(h, DataType, {"to": "mu", "groups": ["far"]}),
+            records: &["0 group(s) changed to "],
+            fails: true,
+            ..CASE
+        },
+        Case {
+            name: "run_fit",
+            tools: &["run_fit", "get_results", "feffit_graph", "feffit_file"],
+            run: |h| {
+                fit_model(h);
+                ask!(
+                    h,
+                    RunFit {
+                        mode: Some("fit".into())
+                    }
+                )
+            },
+            save: Save::Shown,
+            badge: Some("changed since"),
+            ..CASE
+        },
+        Case {
+            name: "feffit_batch",
+            tools: &["feffit_batch"],
+            of: &["a", "b", "far"],
+            run: |h| {
+                fit_model(h);
+                ask!(h, FeffitBatch, {"action": "run_all", "show_all_fits": true})
+            },
+            save: Save::Shown,
+            badge: Some("stale"),
+            fails: true,
+            ..CASE
+        },
+    ];
+
+    /// The tools that hold nothing computed from the loaded groups, and why.
+    const HOLD_NOTHING: &[(&str, &str)] = &[
+        ("load_data", "it adds groups"),
+        (
+            "add_path",
+            "a path of the fit's model comes from a Feff file",
+        ),
+        (
+            "remove_paths",
+            "a path of the fit's model comes from a Feff file",
+        ),
+        (
+            "set_path",
+            "a path of the fit's model comes from a Feff file",
+        ),
+        ("select_groups", "it picks groups"),
+        ("remove_groups", "it takes groups away"),
+        ("set_zoom", "it moves the view of a graph"),
+        ("graph", "it moves the view of a graph"),
+        ("set_tab", "it turns to another view"),
+        (
+            "set_params",
+            "it changes settings; run_autobk and run_fit compute",
+        ),
+        ("open_window", "it shows a window"),
+        ("close_window", "it hides a window"),
+        ("set_theme", "it colours the windows"),
+        ("screenshot", "it takes the picture as it is asked"),
+        ("log", "its lines are what happened, when it did"),
+        (
+            "watcher",
+            "its lines are what became of each scan as it came in",
+        ),
+        (
+            "plot_data",
+            "its curves are copies taken when they were added",
+        ),
+        ("athena", "it writes the groups as it is asked"),
+        ("open_data", "it reads files to make groups of"),
+        ("time_resolved", "it reads the times in files"),
+        ("theory", "its standard comes from a file"),
+        ("folders", "it holds the folders of the project"),
+        ("build_feff_inp", "it computes from a crystal's cell"),
+        ("run_feff", "it computes from a feff.inp"),
+        ("plot_sites", "it shows the atoms of a feff.inp"),
+        ("ke_convert", "it computes from the numbers typed"),
+        ("ion_chamber", "it computes from the numbers typed"),
+        ("powder", "it computes from the numbers typed"),
+        ("periodic_table", "it shows the elements' tables"),
+        ("about", "it names the program"),
+    ];
+
+    /// What of the app holds what a tool computes or is given.
+    macro_rules! fields {
+        ($($tool:literal: $($held:ident),+;)+ _: $($other:ident),+ $(,)?) => {
+            /// Every field of the app: a new one has to be put under the tool
+            /// that shows it, or below when it holds nothing shown to a user
+            /// that comes from the groups.
+            #[expect(dead_code)]
+            fn every_field(app: &XafsViewApp) {
+                let XafsViewApp { $($($held: _,)+)+ $($other: _),+ } = app;
+            }
+            const FIELDS: &[&str] = &[$($tool),+];
+        };
+    }
+
+    fields! {
+        "data": session, data_window_open, data_window_reveal, data_check_anchor;
+        "set_graph": plot, show_all_groups, show_bkg, stack, last_tab, drawn;
+        "set_params": reduction, last_refit_key, own_chi_stems;
+        "set_tab": tab;
+        "run_fit": feffit, feffit_tab_run, feffit_show_all_fits;
+        "feffit_batch": feffit_batch, feffit_batch_open;
+        "open_data": open_data, import;
+        "edit_mu": edit_xmu, glitches;
+        "wavelet": wavelet;
+        "plot_data": plot_data;
+        "lcf": lcf;
+        "pca": pca;
+        "xanes": xanes;
+        "mback": mback;
+        "merge": merge;
+        "align": align;
+        "difference": difference;
+        "self_absorption": selfabs;
+        "rebin": rebin;
+        "group_values": group_values;
+        "peak_fit": peak_fit;
+        "watcher": watcher;
+        "data_type": data_type;
+        "set_e0": set_e0;
+        "periodic_table": periodic;
+        "ion_chamber": ion_chamber;
+        "powder": powder;
+        "ke_convert": ke_convert;
+        "time_resolved": time_resolved;
+        "insitu_map": insitu, insitu_rebuild_after_reduce;
+        "build_feff_inp": atoms_tab;
+        "run_feff": feff_tab, feff_inp;
+        "plot_sites": plot_sites;
+        "folders": sub_base_draft;
+        "about": about_open;
+        "log": status;
+        _: jobs, ui_scale, dark_mode, mcp, mcp_port, mcp_job_reply, mcp_feff_reply,
+            mcp_shot_replies, mcp_shot_tx, mcp_shot_rx,
+    }
+
+    /// The Feffit tab with the first Cu path in its fit.
+    fn fit_model(h: &mut App) {
+        let app = h.state_mut();
+        app.tab = Tab::Feffit;
+        if app.feffit.path_count() == 0 {
+            let feff = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../feffit/tests/data/feff0001.dat"
+            );
+            app.mcp_add_path(serde_json::from_value(serde_json::json!({"path": feff})).unwrap())
+                .unwrap();
+        }
+    }
+
+    /// Take away the groups a tool made: here only what it shows counts.
+    fn drop_made(h: &mut App) {
+        let made = (0..labels(h).len())
+            .filter(|&i| !EVERY.contains(&labels(h)[i].as_str()))
+            .map(Into::into)
+            .collect();
+        ask!(h, RemoveGroups { indices: made }).unwrap();
+    }
+
+    fn at(h: &App, label: &str) -> usize {
+        labels(h).iter().position(|l| l == label).unwrap()
+    }
+
+    /// Edit the group `who` as its own window does, the one then current.
+    fn on(
+        h: &mut App,
+        who: &str,
+        edit: impl FnOnce(&mut App) -> Result<String, String>,
+    ) -> Result<String, String> {
+        let i = at(h, who);
+        let s = &mut h.state_mut().session;
+        let was = (s.current.replace(i), std::mem::take(&mut s.selected));
+        let done = edit(h);
+        let app = h.state_mut();
+        (app.session.current, app.session.selected) = was;
+        app.replot_active_tab();
+        done
+    }
+
+    fn reduce(h: &mut App, who: &str) -> Result<String, String> {
+        on(h, who, |h| ask!(h, RunAutobk {}))
+    }
+
+    type Edit = fn(&mut App, &str) -> Result<String, String>;
+
+    fn smooth(h: &mut App, who: &str) -> Result<String, String> {
+        on(
+            h,
+            who,
+            |h| ask!(h, EditMu, {"action": "smooth", "sigma": 1.0, "form": "gaussian"}),
+        )
+    }
+
+    /// The ways a group changes, each with the tool that makes the change.
+    const EDITS: &[(&str, &str, Edit)] = &[
+        ("deglitched", "deglitch", |h, who| {
+            on(h, who, |h| {
+                ask!(
+                    h,
+                    Deglitch {
+                        nsig: Some(3.0.into()),
+                        apply: true
+                    }
+                )
+            })
+        }),
+        ("smoothed", "", smooth),
+        ("smoothed and undone", "", |h, who| {
+            on(h, who, |h| ask!(h, EditMu, {"action": "undo"}))
+        }),
+        ("aligned", "align", |h, who| {
+            let standard = if who == "other" { "c" } else { "other" };
+            on(
+                h,
+                who,
+                |h| ask!(h, Align, {"standard": standard, "data": [who], "apply": true}),
+            )
+        }),
+        ("given another E0", "set_e0", |h, who| {
+            on(
+                h,
+                who,
+                |h| ask!(h, SetE0, {"method": "fraction", "fraction": 0.3, "groups": [who]}),
+            )
+        }),
+        ("made XANES", "data_type", |h, who| {
+            on(
+                h,
+                who,
+                |h| ask!(h, DataType, {"to": "xanes", "groups": [who]}),
+            )
+        }),
+        ("made μ(E)", "data_type", |h, who| {
+            on(h, who, |h| ask!(h, DataType, {"to": "mu", "groups": [who]}))
+        }),
+        ("reduced again", "", |h, who| {
+            on(h, who, |h| {
+                ask!(
+                    h,
+                    SetParams {
+                        args: Box::new(
+                            serde_json::from_value(serde_json::json!({"autobk": {"rbkg": 1.4}}))
+                                .unwrap()
+                        )
+                    }
+                )?;
+                ask!(h, RunAutobk {})
+            })
+        }),
+    ];
+
+    /// How the lines begin by which the windows of those tools say what they
+    /// did, which stay.
+    const DONE: &[&str] = &["E0 of ", "shifted "];
+
+    /// All a user can read: the labels, the buttons that can be pressed, the
+    /// picks, the curves of the graphs, and what the window saves.
+    fn screen(h: &mut App, case: &Case, dir: &std::path::Path) -> BTreeSet<String> {
+        settle(h);
+        let nodes = h.query_all_by(|_| true);
+        let mut shown: Vec<String> = nodes
+            .filter_map(|n| {
+                let n = n.accesskit_node();
+                match n.role() {
+                    Role::Label => n.value(),
+                    Role::Button if !n.is_disabled() => {
+                        Some(format!("[{}] {:?}", n.label()?, n.toggled()))
+                    }
+                    Role::ComboBox => Some(format!("{}: {}", n.label()?, n.value()?)),
+                    _ => None,
+                }
+            })
+            .collect();
+        let status = h.state().status.line().to_owned();
+        shown.swap_remove(shown.iter().position(|t| *t == status).unwrap());
+        // The log counts what went wrong before.
+        let records = case.records.iter().chain(DONE).chain(&["[Log"]);
+        shown.retain(|t| !records.clone().any(|r| t.starts_with(r)));
+        for window in ["main", case.tools[0]] {
+            let Ok(plot) = h.state_mut().graph_of(window) else {
+                continue;
+            };
+            shown.push(format!("{window} titled {:?}", plot.graph_title()));
+            shown.push(format!("{window} marks {}", plot.get_all_markers().len()));
+            for c in plot.get_all_curves() {
+                use std::hash::{Hash as _, Hasher as _};
+                let data = plot.curve_data(c).unwrap();
+                let mut hash = std::hash::DefaultHasher::new();
+                for v in data.x.iter().chain(&data.y) {
+                    v.to_bits().hash(&mut hash);
+                }
+                let name = plot.item_legend(c).unwrap_or("");
+                shown.push(format!("{window} curve {name:?} {:016x}", hash.finish()));
+            }
+        }
+        let saves = shown.iter().any(|t| {
+            (t.starts_with("[Save") || t.starts_with("[Export")) && !t.starts_with("[Save curve/")
+        });
+        match case.save {
+            Save::Text(save) if saves => {
+                let text = save(h, &dir.join("saved.txt")).unwrap();
+                shown.push(format!("saved {text}"));
+            }
+            Save::Text(_) | Save::Shown => {}
+            Save::None => assert!(!saves, "{} saves what is not read here", case.name),
+        }
+        shown.into_iter().collect()
+    }
+
+    /// The spectrum up to 9400 eV, with a spike for a deglitch to take out.
+    fn spiked(text: &str) -> String {
+        let mut rows: Vec<[f64; 2]> = text
+            .lines()
+            .filter_map(|l| {
+                let mut v = l.split_whitespace().map(str::parse);
+                Some([v.next()?.ok()?, v.next()?.ok()?])
+            })
+            .filter(|[e, _]| *e < 9400.0)
+            .collect();
+        let at = rows.len() * 3 / 4;
+        rows[at][1] += 0.4;
+        let rows: Vec<String> = rows.iter().map(|[e, mu]| format!("{e} {mu}")).collect();
+        format!("# energy mu\n{}\n", rows.join("\n"))
+    }
+
+    /// A spectrum of another edge that ends just above it: it can be
+    /// normalized, but has no χ(k) and no energy in common with the others.
+    fn far() -> String {
+        shifted(-1900.0)
+            .lines()
+            .filter(|l| {
+                let e = l.split_whitespace().next().map(str::parse::<f64>);
+                matches!(e, Some(Ok(e)) if e < 7082.0)
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn sweep(case: &Case) -> Vec<String> {
+        let mut found = Vec::new();
+        let texts = [
+            ("other.dat", spiked(&cu_mixture(0.9))),
+            ("a.dat", spiked(CU_XMU)),
+            ("b.dat", spiked(&cu_mixture(0.5))),
+            ("c.dat", spiked(&cu_mixture(0.1))),
+            ("far.dat", far()),
+        ];
+        let files: Vec<(&str, &str)> = texts.iter().map(|(n, t)| (*n, t.as_str())).collect();
+        let dir = folder(&format!("held {}", case.name), &files);
+        let mut h = harness();
+        let paths: Vec<_> = files.iter().map(|(n, _)| dir.join(n)).collect();
+        load(&mut h, &paths);
+        let h = &mut h;
+        ask!(h, DataType, {"to": "xanes", "groups": ["far"]}).unwrap();
+        reduce(h, "far").unwrap();
+        h.state_mut().session.folders.feffit_dir = Some(dir.clone());
+        h.state_mut().tab = Tab::Autobk;
+        if let Ok((open, _)) = h.state_mut().mcp_window_slot(case.tools[0]) {
+            *open = true;
+        }
+        let pick = |h: &mut App| {
+            let of: Vec<usize> = case
+                .of
+                .iter()
+                .filter(|l| labels(h).iter().any(|k| k == *l))
+                .map(|l| at(h, l))
+                .collect();
+            let s = &mut h.state_mut().session;
+            s.current = of.first().copied();
+            s.selected = of.into_iter().collect();
+            h.state_mut().replot_active_tab();
+        };
+        pick(h);
+        let blank = screen(h, case, &dir);
+        let r = (case.run)(h);
+        assert_eq!(r.is_err(), case.fails, "{}: {r:?}", case.name);
+        let mut s0 = screen(h, case, &dir);
+
+        let compute = |h: &mut App, who: Option<&str>| {
+            let mut done = (case.run)(h);
+            if let Some(who) = who
+                && done.is_err() != case.fails
+            {
+                let _ = reduce(h, who);
+                done = (case.run)(h);
+            }
+            done.is_err() == case.fails
+        };
+        let mut held = true;
+        let mut own = |h: &mut App, s0: &mut BTreeSet<String>, who: &str, what: &str| {
+            let here = labels(h).iter().any(|l| l == who);
+            let s1 = screen(h, case, &dir);
+            let done = compute(h, here.then_some(who));
+            let s2 = screen(h, case, &dir);
+            // A tool refuses a group removed and leaves its window as it was.
+            let names_it = |t: &str| {
+                !here
+                    && t.split(|c: char| !c.is_alphanumeric())
+                        .any(|word| word == who)
+            };
+            // A hint of what to do is no result.
+            let stale: Vec<&String> = s0
+                .intersection(&s1)
+                .filter(|t| held && (!s2.contains(*t) || names_it(t)) && !blank.contains(*t))
+                .collect();
+            let says =
+                |s: &BTreeSet<String>| case.badge.is_some_and(|b| s.iter().any(|t| t.contains(b)));
+            if !stale.is_empty() && (!says(&s1) || says(&s2)) {
+                found.push(format!("{}: {what}: stale {stale:.200?}", case.name));
+            }
+            let changed = s0.difference(&s2).next().is_some();
+            *s0 = s2;
+            held = done;
+            (done, changed)
+        };
+        for (what, tool, edit) in EDITS {
+            let who = case.of[0];
+            if case.tools.contains(tool) || who == "far" {
+                continue;
+            }
+            if let Err(e) = edit(h, who) {
+                panic!("{}: {who} not {what}: {e}", case.name);
+            }
+            let (done, _) = own(h, &mut s0, who, what);
+            // XANES has no χ(k) to compute with.
+            assert!(done || *what == "made XANES", "{}: {who} {what}", case.name);
+        }
+        for who in case.of {
+            let i = at(h, who);
+            let saved = h.state().session.groups[i].clone();
+            let donor = if *who == "c" { "b" } else { "c" };
+            let mut new = h.state().session.groups[at(h, donor)].clone();
+            new.label = saved.label.clone();
+            h.state_mut().session.change(i, |g| *g = new);
+            let (_, changed) = own(h, &mut s0, who, &format!("{who} given new data"));
+            assert!(changed, "{} shows nothing of {who}", case.name);
+            ask!(
+                h,
+                RemoveGroups {
+                    indices: vec![i.into()]
+                }
+            )
+            .unwrap();
+            own(h, &mut s0, who, &format!("{who} removed"));
+            h.state_mut().session.add_group(saved);
+            pick(h);
+            assert!(compute(h, None), "{}: {who} back", case.name);
+            s0 = screen(h, case, &dir);
+        }
+
+        if case.of.len() < EVERY.len() {
+            let mut elsewhere = |h: &mut App, what: &str| {
+                let s1 = screen(h, case, &dir);
+                let _ = (case.run)(h);
+                let s2 = screen(h, case, &dir);
+                if s1 != s2 {
+                    let (gone, new): (Vec<_>, Vec<_>) =
+                        (s1.difference(&s2).collect(), s2.difference(&s1).collect());
+                    found.push(format!(
+                        "{}: {what}: {gone:.200?} != {new:.200?}",
+                        case.name
+                    ));
+                }
+            };
+            smooth(h, "other").unwrap();
+            elsewhere(h, "other smoothed");
+            let i = at(h, "other");
+            h.state_mut().move_group(i, false);
+            elsewhere(h, "other moved");
+            let i = at(h, "other");
+            ask!(
+                h,
+                RemoveGroups {
+                    indices: vec![i.into()]
+                }
+            )
+            .unwrap();
+            elsewhere(h, "other removed");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+        found
+    }
+
+    #[test]
+    fn every_tool_is_swept_or_holds_nothing() {
+        let tools: BTreeSet<String> = crate::mcp::XafsMcp::tool_router()
+            .list_all()
+            .into_iter()
+            .map(|t| t.name.into_owned())
+            .chain(crate::mcp::WINDOW_NAMES.iter().map(|&n| n.to_owned()))
+            .collect();
+        let swept: BTreeSet<&str> = CASES.iter().flat_map(|c| c.tools).copied().collect();
+        let free: BTreeSet<&str> = HOLD_NOTHING.iter().map(|(n, _)| *n).collect();
+        for t in &tools {
+            assert!(
+                swept.contains(&**t) != free.contains(&**t),
+                "{t} needs a case that computes with it, or a reason why it holds nothing"
+            );
+        }
+        for t in swept.iter().chain(&free).chain(FIELDS) {
+            assert!(tools.contains(*t), "no tool {t}");
+        }
+    }
+
+    #[test]
+    fn a_result_goes_with_a_change_of_its_groups() {
+        let found: Vec<String> = std::thread::scope(|s| {
+            let only = std::env::var("ONLY").unwrap_or_default();
+            let runs: Vec<_> = CASES
+                .iter()
+                .filter(|c| c.name.contains(&only))
+                .map(|case| s.spawn(move || sweep(case)))
+                .collect();
+            runs.into_iter()
+                .flat_map(|r| {
+                    r.join().unwrap_or_else(|e| {
+                        vec![
+                            e.downcast_ref::<String>()
+                                .cloned()
+                                .unwrap_or("panicked".to_owned()),
+                        ]
+                    })
+                })
+                .collect()
+        });
+        assert!(found.is_empty(), "{}", found.join("\n"));
+    }
+}
+
 /// Set E0, the data-type tool, Align and Rebin answer an error over MCP when
 /// no group they were to change or make could be computed.
 #[test]
