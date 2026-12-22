@@ -14,7 +14,7 @@ use feffit::xasdata::XasGroup;
 use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::align::{AlignFit, AlignWith, align_groups, apply_alignment};
 
-use crate::group_remap::{GroupRemap, Picks};
+use crate::group_remap::{GroupRemap, Picks, reason};
 use crate::group_tools::{GroupChange, group_combo, has_mu, pick};
 use crate::import::{BatchSetup, ImportState};
 use crate::limit::{Limit, free};
@@ -475,7 +475,7 @@ impl WatcherWindow {
             let mut g = groups[i].clone();
             let with = AlignWith::for_pair(s, &g);
             let aligned = align_groups(s, &g, with, &self.fit)
-                .map_err(|e| e.to_string())
+                .map_err(|e| reason(&g.label, &e))
                 .and_then(|fit| {
                     apply_alignment(&mut g, fit.shift, fit.delta_shift, fallback)
                         .map(|()| fit)

@@ -6910,6 +6910,36 @@ fn the_watcher_aligns_by_the_foils_when_both_have_one() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A scan the watcher could not align is named once in the line saying so.
+#[test]
+fn a_scan_watched_and_not_aligned_is_named_once() {
+    let dir = folder("watchname", &[("cu.000", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.000")]);
+    let call = |h: &mut Harness<'static, XafsViewApp>, action: &str| {
+        let app = h.state_mut();
+        let args = serde_json::json!({
+            "action": action, "dir": dir, "pattern": "cu", "interval": 3600
+        });
+        app.watcher
+            .apply_mcp(
+                &app.session.groups,
+                app.import.as_ref(),
+                &serde_json::from_value(args).unwrap(),
+            )
+            .unwrap();
+        settle(h);
+    };
+    call(&mut h, "start");
+    std::fs::write(dir.join("cu.001"), SHORT).unwrap();
+    call(&mut h, "check");
+    call(&mut h, "stop");
+    let log = h.state().status.text(None);
+    assert!(log.contains("cu_001: not aligned: "), "{log}");
+    assert!(!log.contains("'cu_001'"), "{log}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The harness checks after every run that each input has an accessible name.
 #[test]
 fn every_tab_and_window_names_its_inputs() {
