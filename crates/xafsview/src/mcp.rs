@@ -26,6 +26,8 @@ use rmcp::{
 };
 use tokio_util::sync::CancellationToken;
 
+use crate::limit::Given;
+
 /// Default listen port for `--mcp` / the Settings toggle.
 pub const DEFAULT_PORT: u16 = 8787;
 
@@ -1164,7 +1166,8 @@ pub struct GasArg {
     /// Fill gas: helium, nitrogen, argon, krypton or xenon.
     pub name: String,
     /// Mixture fraction (0–1).
-    pub frac: f64,
+    #[schemars(transform = crate::calc_ui::FRAC.schema())]
+    pub frac: Given<f64>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -1173,13 +1176,16 @@ pub struct IonChamberArgs {
     /// unchecked).
     pub gases: Option<Vec<GasArg>>,
     /// Photon energy (eV, 100–800000).
-    pub energy: Option<f64>,
+    #[schemars(transform = crate::calc_ui::ENERGY.schema())]
+    pub energy: Option<Given<f64>>,
     /// Chamber length (cm, 0.01–200).
-    pub length_cm: Option<f64>,
+    #[schemars(transform = crate::calc_ui::LENGTH.schema())]
+    pub length_cm: Option<Given<f64>>,
     /// Amplifier output voltage (V).
-    pub volts: Option<f64>,
+    pub volts: Option<Given<f64>>,
     /// Amplifier sensitivity (A/V, 1e-12–1).
-    pub sensitivity: Option<f64>,
+    #[schemars(transform = crate::calc_ui::SENSITIVITY.schema())]
+    pub sensitivity: Option<Given<f64>>,
     /// "include Compton electrons".
     pub with_compton: Option<bool>,
     /// "count both carriers".
@@ -1191,22 +1197,26 @@ pub struct PowderArgs {
     /// Chemical formula (e.g. "Fe2O3").
     pub formula: Option<String>,
     /// Photon energy (eV, 100–800000).
-    pub energy: Option<f64>,
+    #[schemars(transform = crate::calc_ui::ENERGY.schema())]
+    pub energy: Option<Given<f64>>,
     /// Pellet area (cm², 0.001–100).
-    pub area_cm2: Option<f64>,
+    #[schemars(transform = crate::calc_ui::AREA.schema())]
+    pub area_cm2: Option<Given<f64>>,
     /// Target total absorbance μx (0.01–20).
-    pub absorbance: Option<f64>,
+    #[schemars(transform = crate::calc_ui::ABSORBANCE.schema())]
+    pub absorbance: Option<Given<f64>>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct KeConvertArgs {
     /// Edge energy E₀ (eV); omitted keeps the field (seeded from the active
     /// group's E₀ when the window opens).
-    pub e0: Option<f64>,
+    pub e0: Option<Given<f64>>,
     /// Photon energy (eV) for the E ⇒ k row.
-    pub energy: Option<f64>,
+    pub energy: Option<Given<f64>>,
     /// Wavenumber (Å⁻¹, 0–1000) for the k ⇒ E row.
-    pub k: Option<f64>,
+    #[schemars(transform = crate::calc_ui::K.schema())]
+    pub k: Option<Given<f64>>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]

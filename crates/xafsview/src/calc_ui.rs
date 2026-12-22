@@ -14,7 +14,17 @@
 use eframe::egui;
 use xraydb::{CrossSectionKind, XrayDb};
 
+use crate::limit::{Limit, free};
 use crate::plot::RED;
+
+/// Both calculators' photon energy (eV).
+pub(crate) const ENERGY: Limit<f64> = Limit::new("energy", 100.0..=800_000.0);
+pub(crate) const FRAC: Limit<f64> = Limit::new("frac", 0.0..=1.0);
+pub(crate) const LENGTH: Limit<f64> = Limit::new("length_cm", 0.01..=200.0);
+pub(crate) const SENSITIVITY: Limit<f64> = Limit::new("sensitivity", 1e-12..=1.0);
+pub(crate) const AREA: Limit<f64> = Limit::new("area_cm2", 0.001..=100.0);
+pub(crate) const ABSORBANCE: Limit<f64> = Limit::new("absorbance", 0.01..=20.0);
+pub(crate) const K: Limit<f64> = Limit::new("k", 0.0..=1000.0);
 
 /// Element symbols indexed by `Z - 1` (Z = 1..=118).
 #[rustfmt::skip]
@@ -374,7 +384,7 @@ impl IonChamberWindow {
                 ui.checkbox(&mut g.on, g.name);
                 ui.add_enabled(
                     g.on,
-                    crate::widgets::bounded(&mut g.frac, 0.0..=1.0).speed(0.05),
+                    crate::widgets::bounded(&mut g.frac, FRAC.range).speed(0.05),
                 )
                 .on_hover_text(format!("{} fraction", g.name));
                 ui.end_row();
@@ -385,11 +395,11 @@ impl IonChamberWindow {
         egui::Grid::new("ic_params").num_columns(2).show(ui, |ui| {
             crate::widgets::uniform_num_fields(ui);
             let name = ui.label("energy (eV)");
-            ui.add(crate::widgets::bounded(&mut self.energy, 100.0..=800_000.0).speed(10.0))
+            ui.add(crate::widgets::bounded(&mut self.energy, ENERGY.range).speed(10.0))
                 .labelled_by(name.id);
             ui.end_row();
             let name = ui.label("length (cm)");
-            ui.add(crate::widgets::bounded(&mut self.length_cm, 0.01..=200.0).speed(0.5))
+            ui.add(crate::widgets::bounded(&mut self.length_cm, LENGTH.range).speed(0.5))
                 .labelled_by(name.id);
             ui.end_row();
             let name = ui.label("voltage (V)");
@@ -398,7 +408,7 @@ impl IonChamberWindow {
             ui.end_row();
             let name = ui.label("sensitivity (A/V)");
             ui.add(
-                crate::widgets::bounded(&mut self.sensitivity, 1e-12..=1.0)
+                crate::widgets::bounded(&mut self.sensitivity, SENSITIVITY.range)
                     .speed(1e-8)
                     .custom_formatter(|n, _| format!("{n:.2e}")),
             )
@@ -470,6 +480,7 @@ impl IonChamberWindow {
     /// MCP `ion_chamber`: the gas mix and parameter fields (range-checked like
     /// the widgets), then "Compute fluxes" and the result table as text.
     pub fn apply_mcp(&mut self, a: &crate::mcp::IonChamberArgs) -> Result<String, String> {
+        let mut mix = Vec::new();
         for g in a.gases.iter().flatten() {
             if !self.gases.iter().any(|row| row.name == g.name) {
                 return Err(format!(
@@ -477,20 +488,21 @@ impl IonChamberWindow {
                     g.name
                 ));
             }
-            if !(0.0..=1.0).contains(&g.frac) {
-                return Err(format!("gas {} fraction {} outside 0..=1", g.name, g.frac));
-            }
+            let frac = FRAC
+                .check(&g.frac)
+                .map_err(|e| format!("gas {}: {e}", g.name))?;
+            mix.push((&g.name, frac));
         }
-        let energy = check(a.energy, 100.0..=800_000.0, "energy")?;
-        let length_cm = check(a.length_cm, 0.01..=200.0, "length_cm")?;
-        let sensitivity = check(a.sensitivity, 1e-12..=1.0, "sensitivity")?;
+        let energy = ENERGY.check_opt(&a.energy)?;
+        let length_cm = LENGTH.check_opt(&a.length_cm)?;
+        let sensitivity = SENSITIVITY.check_opt(&a.sensitivity)?;
         self.open = true;
-        if let Some(mix) = &a.gases {
+        if a.gases.is_some() {
             for row in &mut self.gases {
-                match mix.iter().find(|g| g.name == row.name) {
-                    Some(g) => {
+                match mix.iter().find(|(name, _)| *name == row.name) {
+                    Some((_, frac)) => {
                         row.on = true;
-                        row.frac = g.frac;
+                        row.frac = *frac;
                     }
                     None => row.on = false,
                 }
@@ -502,7 +514,7 @@ impl IonChamberWindow {
         if let Some(v) = length_cm {
             self.length_cm = v;
         }
-        if let Some(v) = a.volts {
+        if let Some(v) = free(&a.volts, "the voltage field takes any number") {
             self.volts = v;
         }
         if let Some(v) = sensitivity {
@@ -630,15 +642,15 @@ impl PowderWindow {
                 .labelled_by(name.id);
             ui.end_row();
             let name = ui.label("energy (eV)");
-            ui.add(crate::widgets::bounded(&mut self.energy, 100.0..=800_000.0).speed(10.0))
+            ui.add(crate::widgets::bounded(&mut self.energy, ENERGY.range).speed(10.0))
                 .labelled_by(name.id);
             ui.end_row();
             let name = ui.label("area (cm²)");
-            ui.add(crate::widgets::bounded(&mut self.area_cm2, 0.001..=100.0).speed(0.05))
+            ui.add(crate::widgets::bounded(&mut self.area_cm2, AREA.range).speed(0.05))
                 .labelled_by(name.id);
             ui.end_row();
             let name = ui.label("target μx (absorbance)");
-            ui.add(crate::widgets::bounded(&mut self.absorbance, 0.01..=20.0).speed(0.05))
+            ui.add(crate::widgets::bounded(&mut self.absorbance, ABSORBANCE.range).speed(0.05))
                 .labelled_by(name.id);
             ui.end_row();
         });
@@ -684,9 +696,9 @@ impl PowderWindow {
     /// MCP `powder`: the fields (range-checked like the widgets), then
     /// "Compute weight" and the result table as text.
     pub fn apply_mcp(&mut self, a: &crate::mcp::PowderArgs) -> Result<String, String> {
-        let energy = check(a.energy, 100.0..=800_000.0, "energy")?;
-        let area_cm2 = check(a.area_cm2, 0.001..=100.0, "area_cm2")?;
-        let absorbance = check(a.absorbance, 0.01..=20.0, "absorbance")?;
+        let energy = ENERGY.check_opt(&a.energy)?;
+        let area_cm2 = AREA.check_opt(&a.area_cm2)?;
+        let absorbance = ABSORBANCE.check_opt(&a.absorbance)?;
         if let Some(f) = &a.formula {
             parse_formula(&self.db, f)?;
         }
@@ -845,7 +857,7 @@ impl KeConvertWindow {
                 ui.horizontal(|ui| {
                     let name = ui.label("k");
                     ui.add(
-                        crate::widgets::bounded(&mut self.k, 0.0..=1000.0)
+                        crate::widgets::bounded(&mut self.k, K.range)
                             .speed(0.05)
                             .suffix(" Å⁻¹"),
                     )
@@ -886,13 +898,13 @@ impl KeConvertWindow {
         a: &crate::mcp::KeConvertArgs,
         group_e0: Option<f64>,
     ) -> Result<String, String> {
-        let k = check(a.k, 0.0..=1000.0, "k")?;
+        let k = K.check_opt(&a.k)?;
         self.open = true;
         self.seed(group_e0);
-        if let Some(v) = a.e0 {
+        if let Some(v) = free(&a.e0, "the E₀ field takes any energy") {
             self.e0 = v;
         }
-        if let Some(v) = a.energy {
+        if let Some(v) = free(&a.energy, "the E field takes any energy") {
             self.energy = v;
         }
         if let Some(v) = k {
@@ -996,9 +1008,9 @@ mod tests {
         let a = crate::mcp::IonChamberArgs {
             gases: Some(vec![crate::mcp::GasArg {
                 name: "argon".into(),
-                frac: 0.5,
+                frac: 0.5.into(),
             }]),
-            energy: Some(9000.0),
+            energy: Some(9000.0.into()),
             length_cm: None,
             volts: None,
             sensitivity: None,
@@ -1012,7 +1024,7 @@ mod tests {
         let bad = crate::mcp::IonChamberArgs {
             gases: Some(vec![crate::mcp::GasArg {
                 name: "neon".into(),
-                frac: 1.0,
+                frac: 1.0.into(),
             }]),
             energy: None,
             length_cm: None,
@@ -1029,14 +1041,14 @@ mod tests {
         let mut w = KeConvertWindow::default();
         let a = crate::mcp::KeConvertArgs {
             e0: None,
-            energy: Some(11664.3),
-            k: Some(5.1232),
+            energy: Some(11664.3.into()),
+            k: Some(5.1232.into()),
         };
         let text = w.apply_mcp(&a, Some(11564.3)).unwrap();
         assert!(text.starts_with("E₀ = 11564.300 eV"), "{text}");
         assert!(text.contains("k = 5.1232 Å⁻¹"), "{text}");
         let b = crate::mcp::KeConvertArgs {
-            e0: Some(8979.0),
+            e0: Some(8979.0.into()),
             energy: None,
             k: None,
         };
