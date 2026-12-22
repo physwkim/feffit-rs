@@ -1027,17 +1027,17 @@ pub struct SiteArg {
 pub struct AtomsArgs {
     /// TITLE for the feff.inp.
     pub title: Option<String>,
-    /// Lattice a (Å).
+    /// Lattice a (Å, 0.1–100).
     pub a: Option<f64>,
-    /// Lattice b (Å).
+    /// Lattice b (Å, 0.1–100).
     pub b: Option<f64>,
-    /// Lattice c (Å).
+    /// Lattice c (Å, 0.1–100).
     pub c: Option<f64>,
-    /// Lattice α (°).
+    /// Lattice α (°, 1–179).
     pub alpha: Option<f64>,
-    /// Lattice β (°).
+    /// Lattice β (°, 1–179).
     pub beta: Option<f64>,
-    /// Lattice γ (°).
+    /// Lattice γ (°, 1–179).
     pub gamma: Option<f64>,
     /// Absorption edge: "K", "L1", "L2" or "L3".
     pub edge: Option<String>,

@@ -25,6 +25,10 @@ use rsplot::{Colormap, ColormapName, PointMarker, Scatter3D, SceneWidget, Vec3};
 use crate::plot::{GREEN, RED};
 
 /// The four selectable edges, paired with their labels.
+/// The lattice lengths (Å) and angles (°) the cell fields take.
+const LENGTH: std::ops::RangeInclusive<f64> = 0.1..=100.0;
+const ANGLE: std::ops::RangeInclusive<f64> = 1.0..=179.0;
+
 const EDGES: [(Edge, &str); 4] = [
     (Edge::K, "K"),
     (Edge::L1, "L1"),
@@ -154,23 +158,23 @@ impl AtomsTab {
             .show(ui, |ui| {
                 crate::widgets::uniform_num_fields(ui);
                 let name = ui.label("a");
-                ui.add(crate::widgets::bounded(&mut self.a, 0.1..=100.0).speed(0.01))
+                ui.add(crate::widgets::bounded(&mut self.a, LENGTH).speed(0.01))
                     .labelled_by(name.id);
                 let name = ui.label("b");
-                ui.add(crate::widgets::bounded(&mut self.b, 0.1..=100.0).speed(0.01))
+                ui.add(crate::widgets::bounded(&mut self.b, LENGTH).speed(0.01))
                     .labelled_by(name.id);
                 let name = ui.label("c");
-                ui.add(crate::widgets::bounded(&mut self.c, 0.1..=100.0).speed(0.01))
+                ui.add(crate::widgets::bounded(&mut self.c, LENGTH).speed(0.01))
                     .labelled_by(name.id);
                 ui.end_row();
                 let name = ui.label("α");
-                ui.add(crate::widgets::bounded(&mut self.alpha, 1.0..=179.0).speed(0.1))
+                ui.add(crate::widgets::bounded(&mut self.alpha, ANGLE).speed(0.1))
                     .labelled_by(name.id);
                 let name = ui.label("β");
-                ui.add(crate::widgets::bounded(&mut self.beta, 1.0..=179.0).speed(0.1))
+                ui.add(crate::widgets::bounded(&mut self.beta, ANGLE).speed(0.1))
                     .labelled_by(name.id);
                 let name = ui.label("γ");
-                ui.add(crate::widgets::bounded(&mut self.gamma, 1.0..=179.0).speed(0.1))
+                ui.add(crate::widgets::bounded(&mut self.gamma, ANGLE).speed(0.1))
                     .labelled_by(name.id);
                 ui.end_row();
             });
@@ -401,6 +405,22 @@ impl AtomsTab {
                     .ok_or_else(|| format!("unknown edge {e:?}; one of K, L1, L2, L3"))
             })
             .transpose()?;
+        for (name, v, range) in [
+            ("a", a.a, LENGTH),
+            ("b", a.b, LENGTH),
+            ("c", a.c, LENGTH),
+            ("alpha", a.alpha, ANGLE),
+            ("beta", a.beta, ANGLE),
+            ("gamma", a.gamma, ANGLE),
+        ] {
+            if let Some(v) = v.filter(|v| !range.contains(v)) {
+                return Err(format!(
+                    "{name} {v} outside {}..={}",
+                    range.start(),
+                    range.end()
+                ));
+            }
+        }
         if let Some(sg) = a.space_group.filter(|sg| !(1..=230).contains(sg)) {
             return Err(format!("space_group {sg} outside 1..=230"));
         }
@@ -1535,6 +1555,40 @@ mod tests {
     }
 
     /// A run refused before it starts keeps the backend the tab had.
+    /// A lattice the cell fields could not hold is refused, the cell kept;
+    /// one they hold but too small for the cluster fails to build.
+    #[test]
+    fn a_lattice_off_the_fields_is_refused() {
+        let args =
+            |v: serde_json::Value| -> crate::mcp::AtomsArgs { serde_json::from_value(v).unwrap() };
+        let mut tab = AtomsTab::default();
+        let mut inp = String::new();
+        let a = tab.a;
+        for v in [
+            serde_json::json!({"a": 0.01}),
+            serde_json::json!({"c": 0.0}),
+            serde_json::json!({"gamma": 0.0}),
+            serde_json::json!({"beta": 180.0}),
+        ] {
+            let e = tab.apply_mcp(&args(v.clone()), &mut inp).unwrap_err();
+            assert!(e.contains("outside"), "{v}: {e}");
+        }
+        assert_eq!(tab.a, a);
+        let e = tab
+            .apply_mcp(
+                &args(serde_json::json!({"a": 0.1, "b": 0.1, "c": 0.1})),
+                &mut inp,
+            )
+            .unwrap_err();
+        assert!(e.contains("cell is too small"), "{e}");
+        tab.apply_mcp(
+            &args(serde_json::json!({"a": 3.5, "b": 3.5, "c": 3.5, "gamma": 120.0})),
+            &mut inp,
+        )
+        .unwrap();
+        assert_eq!((tab.a, tab.gamma), (3.5, 120.0));
+    }
+
     #[test]
     fn a_refused_run_keeps_the_backend() {
         let mut tab = FeffTab::default();
