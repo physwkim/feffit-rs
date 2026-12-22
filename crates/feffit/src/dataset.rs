@@ -297,7 +297,7 @@ impl DataSet {
     /// region of `fftf(chi, kw)`), and converted to `eps_k` by the Parseval
     /// scale, matching larch's `all_kweights` branch.
     pub fn estimate_noise(&mut self, chi: &[f64], rmin: f64, rmax: f64) -> Result<(), BadNumber> {
-        number::whole("chi", chi)?;
+        number::finite("chi", chi, 0..chi.len(), number::squared("a finite number"))?;
         number::extent("rmin", rmin)?;
         number::extent("rmax", rmax)?;
         let high_r = self.noise_range(rmin, rmax);
@@ -376,6 +376,14 @@ impl DataSet {
         let grid = KGrid::Explicit(self.model_k.clone());
         let (_mk, model_chi) = ff2chi(&mut self.paths, &grid, self.interp)?;
         Ok(model_chi)
+    }
+
+    /// Whether the data are numbers a fit can sum the squares of.
+    pub(crate) fn check_data(&self) -> Result<(), BadNumber> {
+        let (k, chi) = (("data_k", &self.data_k[..]), &self.data_chi[..]);
+        number::curve(k, ("data_chi", chi))?;
+        let needs = number::squared("a finite number");
+        number::finite_at(k, ("data_chi", chi), 0..chi.len(), needs)
     }
 
     /// Whether there is an uncertainty for the residual to be weighted by: the

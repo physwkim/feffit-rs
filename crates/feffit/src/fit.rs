@@ -638,6 +638,9 @@ fn fit_with(
     // prepare datasets and pre-parse the path-parameter expressions
     let mut compiled: Vec<Vec<CompiledPathSpec>> = Vec::with_capacity(datasets.len());
     for (di, fds) in datasets.iter_mut().enumerate() {
+        fds.dataset
+            .check_data()
+            .map_err(|e| FitError::Shape(format!("dataset {di}: {e}")))?;
         compiled.push(prepared(di, fds)?);
         // Data ending below `kmin` leave nothing to fit in any space: the
         // k residual is empty (lmdif then rejects the problem) and the R/q

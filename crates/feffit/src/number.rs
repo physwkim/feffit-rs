@@ -15,6 +15,8 @@ pub struct BadNumber {
     pub at: Option<Place>,
     /// What the function needs it to be.
     pub needs: &'static str,
+    /// The number itself, where it is one but too far from 0.
+    pub found: Option<f64>,
 }
 
 /// Where in an array a number is.
@@ -42,6 +44,9 @@ impl fmt::Display for BadNumber {
             Some(Place::Row { row, point }) => write!(f, "[{row}][{point}]")?,
             Some(Place::X { x, value }) => write!(f, " at {x} {value}")?,
         }
+        if let Some(v) = self.found {
+            write!(f, ", {v:e},")?;
+        }
         write!(f, " must be {}", self.needs)
     }
 }
@@ -56,49 +61,80 @@ pub(crate) fn require(ok: bool, name: &'static str, needs: &'static str) -> Resu
             name,
             at: None,
             needs,
+            found: None,
         })
     }
 }
 
+/// What the numbers of an array must be: finite, as `what` says, and no
+/// further from 0 than `most`.
+pub(crate) struct Needs {
+    what: &'static str,
+    most: f64,
+}
+
+impl From<&'static str> for Needs {
+    fn from(what: &'static str) -> Self {
+        Needs {
+            what,
+            most: f64::MAX,
+        }
+    }
+}
+
+/// The needs of a tool that sums the squares of an array, which overflow long
+/// before its numbers do.
+pub(crate) fn squared(what: &'static str) -> Needs {
+    Needs { what, most: 1e140 }
+}
+
 pub(crate) trait Finite {
-    fn is_finite(&self) -> bool;
+    /// The number of it that is not finite, or further from 0 than `most`.
+    fn past(&self, most: f64) -> Option<f64>;
 }
 
 impl Finite for f64 {
-    fn is_finite(&self) -> bool {
-        f64::is_finite(*self)
+    fn past(&self, most: f64) -> Option<f64> {
+        (self.is_nan() || self.abs() > most).then_some(*self)
     }
 }
 
 impl Finite for Complex64 {
-    fn is_finite(&self) -> bool {
-        self.re.is_finite() && self.im.is_finite()
+    fn past(&self, most: f64) -> Option<f64> {
+        self.re.past(most).or(self.im.past(most))
     }
 }
 
-/// The numbers of the array `v` at `rows`, all finite, told by index.
+/// The numbers of the array `v` at `rows`, all as `needs` says, told by index.
 pub(crate) fn finite<T: Finite>(
     name: &'static str,
     v: &[T],
     rows: Range<usize>,
-    needs: &'static str,
+    needs: impl Into<Needs>,
 ) -> Result<(), BadNumber> {
-    match rows.clone().find(|&i| !v[i].is_finite()) {
+    let Needs { what, most } = needs.into();
+    match rows.clone().find_map(|i| Some((i, v[i].past(most)?))) {
         None => Ok(()),
-        Some(i) => Err(BadNumber {
+        Some((i, v)) => Err(BadNumber {
             name,
             at: Some(Place::Index(i)),
-            needs,
+            needs: if v.is_finite() {
+                "between -1e140 and 1e140: look for a wrong unit or a wrong column"
+            } else {
+                what
+            },
+            found: v.is_finite().then_some(v),
         }),
     }
 }
 
-/// The y of a curve at `rows`, all finite, told by the x of the point.
+/// The y of a curve at `rows`, all as `needs` says, told by the x of the
+/// point.
 pub(crate) fn finite_at<T: Finite>(
     (x_name, x): (&'static str, &[f64]),
     (name, y): (&'static str, &[T]),
     rows: Range<usize>,
-    needs: &'static str,
+    needs: impl Into<Needs>,
 ) -> Result<(), BadNumber> {
     finite(name, y, rows, needs).map_err(|e| BadNumber {
         at: e.at.map(|at| match at {
@@ -145,7 +181,7 @@ pub(crate) fn curve<T: Finite>(
 }
 
 /// Curves on one grid of `n` points, each of which the whole result depends
-/// on, told by curve and point.
+/// on, for a tool that sums their squares, told by curve and point.
 pub(crate) fn rows(name: &'static str, rows: &[Vec<f64>], n: usize) -> Result<(), BadNumber> {
     for (row, v) in rows.iter().enumerate() {
         if v.len() != n {
@@ -153,9 +189,10 @@ pub(crate) fn rows(name: &'static str, rows: &[Vec<f64>], n: usize) -> Result<()
                 name,
                 at: Some(Place::Index(row)),
                 needs: "as long as the grid it is on",
+                found: None,
             });
         }
-        whole(name, v).map_err(|e| BadNumber {
+        finite(name, v, 0..n, squared("a finite number")).map_err(|e| BadNumber {
             at: e.at.map(|at| match at {
                 Place::Index(point) => Place::Row { row, point },
                 at => at,

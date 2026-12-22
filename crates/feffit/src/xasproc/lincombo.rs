@@ -147,7 +147,7 @@ pub fn lincombo_fit(
     if ncomps == 0 {
         return Err(ReduceError::TooFewComponents { need: 1, got: 0 });
     }
-    number::whole("ydat", ydat)?;
+    number::finite("ydat", ydat, 0..npts, number::squared("a finite number"))?;
     number::rows("ycomps", ycomps, npts)?;
     // varying weights: all of them, or all-but-last under sum_to_one
     let nvary = if p.sum_to_one { ncomps - 1 } else { ncomps };

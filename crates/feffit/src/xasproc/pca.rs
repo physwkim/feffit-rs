@@ -208,7 +208,12 @@ pub fn pca_fit(
 ) -> Result<PcaFit, ReduceError> {
     let nfreq = model.mean.len();
     number::paired(&model.mean, ("unknown", unknown))?;
-    number::whole("unknown", unknown)?;
+    number::finite(
+        "unknown",
+        unknown,
+        0..nfreq,
+        number::squared("a finite number"),
+    )?;
     number::whole("mean", &model.mean)?;
     number::rows("components", &model.components, nfreq)?;
     let ncomps = ncomps.min(model.components.len());

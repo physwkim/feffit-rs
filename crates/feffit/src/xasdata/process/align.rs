@@ -219,7 +219,7 @@ pub fn align_spectra(
         ("the derivative of the standard", &target),
         ("the derivative of the data", &shifted_by(start)?),
     ] {
-        let needs = "a finite number in the alignment range";
+        let needs = number::squared("a finite number in the alignment range");
         number::finite_at(("energy", xs), (name, d), rows.clone(), needs)?;
     }
     let lm = loop {

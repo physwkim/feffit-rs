@@ -8,6 +8,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Debug, Display};
+use std::ops::Mul;
 use std::panic::catch_unwind;
 use std::path::Path;
 use std::sync::mpsc;
@@ -120,6 +121,8 @@ enum Value {
     Length(usize),
     /// What one array holds at a point.
     Holds(usize, f64),
+    /// What all of one array is multiplied by.
+    Times(f64),
 }
 
 impl Value {
@@ -152,8 +155,21 @@ impl Value {
                 let lengths = [0, n / 2, n - 1, n + 1].map(Value::Length);
                 lengths.into_iter().chain(holds).collect()
             }
-            Value::Holds(..) => Vec::new(),
+            Value::Holds(..) | Value::Times(_) => Vec::new(),
         }
+    }
+
+    /// The sizes swept through an array: of all of it, and of one point.
+    fn sizes(self, overflows: bool) -> Vec<Value> {
+        let Value::Length(n) = self else {
+            return Vec::new();
+        };
+        let mut sizes = [1e7, 1e-7].map(Value::Times).to_vec();
+        sizes.extend([0.0, 1e-30].map(|v| Value::Holds(n / 2, v)));
+        if overflows {
+            sizes.extend([Value::Times(OVERFLOWS), Value::Holds(n / 2, OVERFLOWS)]);
+        }
+        sizes
     }
 
     fn of_an_array(self) -> bool {
@@ -268,13 +284,17 @@ impl At {
     }
 
     /// An array the function is given, one of its points or its length swept.
-    fn array<T: Clone + From<f64>>(&self, name: &str, mut all: Vec<T>) -> Vec<T> {
+    fn array<T>(&self, name: &str, mut all: Vec<T>) -> Vec<T>
+    where
+        T: Clone + From<f64> + Mul<Output = T>,
+    {
         match self.ask(name, Value::Length(all.len())) {
             Value::Length(n) => {
                 let last = all.last().cloned();
                 all.resize(n, last.unwrap_or(0.0.into()));
             }
             Value::Holds(i, v) => all[i] = v.into(),
+            Value::Times(by) => all.iter_mut().for_each(|v| *v = v.clone() * by.into()),
             _ => {}
         }
         all
@@ -2887,6 +2907,7 @@ struct Call<'a> {
 fn sweep(
     cases: &[Case],
     arrays: bool,
+    values: impl Fn(&str, &str, Value) -> Vec<Value> + Sync,
     wrong: impl Fn(&Call, &str) -> Option<String> + Sync,
 ) -> Vec<String> {
     cases
@@ -2910,7 +2931,11 @@ fn sweep(
             let alone = asked.len() == 1;
             let calls: Vec<(String, Value)> = asked
                 .into_iter()
-                .flat_map(|(param, own)| own.swept().into_iter().map(move |v| (param.clone(), v)))
+                .flat_map(|(param, own)| {
+                    values(function, &param, own)
+                        .into_iter()
+                        .map(move |v| (param.clone(), v))
+                })
                 .filter(|(_, v)| !(alone && matches!(v, Value::Length(_))))
                 .collect();
             found.par_extend(calls.into_par_iter().filter_map(|(param, value)| {
@@ -2944,8 +2969,18 @@ fn sweep(
 #[test]
 fn every_number_is_computed_with_or_refused_by_name() {
     std::panic::set_hook(Box::new(|_| ()));
-    let mut found = sweep(&cases(), false, |c, text| wrong(text, c.param, c.value));
-    found.extend(sweep(&mathematics(), false, |_, _| None));
+    let mut found = sweep(
+        &cases(),
+        false,
+        |_, _, own| own.swept(),
+        |c, text| wrong(text, c.param, c.value),
+    );
+    found.extend(sweep(
+        &mathematics(),
+        false,
+        |_, _, own| own.swept(),
+        |_, _| None,
+    ));
     let _ = std::panic::take_hook();
     assert!(found.is_empty(), "\n{}", found.join("\n"));
 }
@@ -3180,8 +3215,13 @@ fn wrong_of_an_array(c: &Call, text: &str) -> Option<String> {
 #[test]
 fn every_point_of_an_array_is_computed_with_or_refused_by_name() {
     std::panic::set_hook(Box::new(|_| ()));
-    let mut found = sweep(&cases(), true, wrong_of_an_array);
-    found.extend(sweep(&mathematics(), true, |_, _| None));
+    let mut found = sweep(&cases(), true, |_, _, own| own.swept(), wrong_of_an_array);
+    found.extend(sweep(
+        &mathematics(),
+        true,
+        |_, _, own| own.swept(),
+        |_, _| None,
+    ));
     let swept: BTreeSet<&str> = cases().iter().map(|(function, _)| *function).collect();
     let excused = GAPS.iter().map(|(_, _, functions)| *functions);
     let excused = excused.chain(UNPAIRED.iter().chain(&UNNAMED).map(|(_, f)| *f));
@@ -3191,6 +3231,89 @@ fn every_point_of_an_array_is_computed_with_or_refused_by_name() {
             .filter(|f| !swept.contains(**f))
             .map(|f| format!("{f} has no case")),
     );
+    let _ = std::panic::take_hook();
+    assert!(found.is_empty(), "\n{}", found.join("\n"));
+}
+
+/// A number whose square is past the largest there is.
+const OVERFLOWS: f64 = 1e200;
+
+/// The functions that sum the squares of a spectrum they are given.
+const SQUARES: [&str; 8] = [
+    "DataSet::estimate_noise",
+    "align_groups",
+    "align_spectra",
+    "autobk",
+    "feffit",
+    "lincombo_fit",
+    "pca_fit",
+    "pca_train",
+];
+
+/// Arrays that are where the points lie, not what was measured there.
+const AXES: [&str; 15] = [
+    "array",
+    "curves (first x)",
+    "curves (last x)",
+    "data_k",
+    "energy",
+    "energy (data)",
+    "energy (standard)",
+    "Explicit",
+    "k",
+    "k_std",
+    "q",
+    "r",
+    "t",
+    "x",
+    "xnew",
+];
+
+/// Functions that have a gap where the counts are 0.
+const COUNTS: [&str; 4] = [
+    "build_group",
+    "build_mu",
+    "fluorescence_mu",
+    "transmission_mu",
+];
+
+/// What is wrong with `text`, said of a spectrum in another unit, or with one
+/// point of it very small or very large.
+fn wrong_in_size(c: &Call, text: &str) -> Option<String> {
+    let start: String = text.chars().take(160).collect();
+    let too_large = matches!(
+        c.value,
+        Value::Times(OVERFLOWS) | Value::Holds(_, OVERFLOWS)
+    );
+    let named = |text: &str| {
+        let value = text.contains("e19") || text.contains("e200");
+        value && text.contains("must be between -1e140 and 1e140: look for a wrong unit")
+    };
+    match kind(text) {
+        Kind::Refused if too_large && named(text) => None,
+        Kind::Refused => Some(format!("does not take it: {start}")),
+        Kind::Computed if too_large && text != c.own => Some(format!("computes: {start}")),
+        Kind::Computed if !COUNTS.contains(&c.function) => not_finite(text),
+        Kind::Computed | Kind::Nothing => None,
+    }
+}
+
+#[test]
+fn a_spectrum_is_taken_in_any_unit_whose_squares_are_finite() {
+    std::panic::set_hook(Box::new(|_| ()));
+    let sizes = |function: &str, param: &str, own: Value| {
+        if AXES.contains(&param.rsplit(['.', ':']).next().unwrap()) {
+            return Vec::new();
+        }
+        own.sizes(SQUARES.contains(&function))
+    };
+    let mut found = sweep(&cases(), true, sizes, wrong_in_size);
+    let swept: BTreeSet<&str> = cases().iter().map(|(function, _)| *function).collect();
+    let listed = SQUARES
+        .iter()
+        .chain(&COUNTS)
+        .filter(|f| !swept.contains(**f));
+    found.extend(listed.map(|f| format!("{f} has no case")));
     let _ = std::panic::take_hook();
     assert!(found.is_empty(), "\n{}", found.join("\n"));
 }

@@ -503,6 +503,9 @@ versioned independently.
   a negative reduced χ².
 - AIC and BIC of a Feffit fit that leaves no misfit at all are numbers,
   as in larch; they were -inf.
+- LCF, PCA, the alignment, AUTOBK and Feffit refuse a spectrum with a
+  value beyond ±1e140, naming the point, its value and what to check;
+  they gave NaN, inf or an unfitted background, or said the data were 0.
 
 ## [0.4.1] - 2026-12-17
 

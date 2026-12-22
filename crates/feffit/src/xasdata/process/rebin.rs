@@ -317,7 +317,8 @@ mod tests {
             Err(ProcessError::BadNumber(BadNumber {
                 name: "xanes",
                 at: None,
-                needs: "a number between 1e-12 and 1e12"
+                needs: "a number between 1e-12 and 1e12",
+                found: None,
             }))
         );
         let g = RebinGrid {

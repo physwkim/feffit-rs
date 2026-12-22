@@ -129,6 +129,7 @@ fn standard(k: &[f64], chi: &[f64]) -> Result<(), BadNumber> {
     number::paired(k, ("chi_std", chi))?;
     let needs = "a finite number, as every point of the χ(k) standard";
     number::finite("k_std", k, 0..k.len(), needs)?;
+    let needs = number::squared(needs);
     number::finite_at(("k_std", k), ("chi_std", chi), 0..k.len(), needs)?;
     match k.windows(2).position(|w| w[1] < w[0]) {
         None => Ok(()),
@@ -136,6 +137,7 @@ fn standard(k: &[f64], chi: &[f64]) -> Result<(), BadNumber> {
             name: "k_std",
             at: Some(Place::Index(i + 1)),
             needs: "no less than the k before it: a χ(k) standard rises in k",
+            found: None,
         }),
     }
 }
@@ -476,8 +478,10 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
         ("energy", energy_in),
         ("mu", mu_in),
         iek0..n.min(iemax + 6),
-        "a finite number for a background: remove the point, or clamp the counts when the file \
-         is read",
+        number::squared(
+            "a finite number for a background: remove the point, or clamp the counts when the \
+             file is read",
+        ),
     )?;
     let order = 3;
     // larch's interpolating spline through the fit range needs order+1 points
