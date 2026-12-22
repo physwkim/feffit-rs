@@ -11,12 +11,14 @@
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
 use feffit::digits::statistic;
+use feffit::xasdata::process::e0::check_e0;
 use feffit::xasdata::{
     Edge, MbackNorm, MbackNormParams, ReduceError, ReduceParams, XasGroup, mback_norm,
 };
 use rsplot::YAxis;
 use xraydb::XrayDb;
 
+use crate::failures::reason;
 use crate::group_tools::{Pick, Said, pick};
 use crate::limit::Limit;
 use crate::plot::{BLUE, ORANGE, RED};
@@ -69,6 +71,9 @@ struct MbackResult {
 }
 
 pub(crate) const Z: Limit<u16> = Limit::new("z", 1..=98);
+
+/// Where a run's E0 and ranges are set.
+const SET: &str = "E0 and the ranges are set on the Autobk tab";
 
 /// The spectrum, Z and edge of a run.
 type Run = (Pick, u16, EdgeSel);
@@ -354,6 +359,13 @@ impl MbackWindow {
             return;
         }
         let of = groups.stamps([at]);
+        let e0 = g.e0_or_setting();
+        // A group not computed yet can have one its data does not reach.
+        if let Some(Err(e)) = e0.map(|e0| check_e0(g, e0)) {
+            let e = format!("MBACK: {}; {SET}", reason(&g.label, &e));
+            self.failed = Said::new(self.now(), Held::new(e, of));
+            return;
+        }
         let zs = self.z.to_string();
         // Chantler f″ on the spectrum's energy grid (xraydb).
         let f2 = match self.db.f2_chantler(&zs, &g.energy) {
@@ -375,7 +387,7 @@ impl MbackWindow {
         let defaults = ReduceParams::default();
         let own = &g.settings(&defaults).pre;
         let params = MbackNormParams {
-            e0: g.e0_or_setting(),
+            e0,
             pre1: own.pre1,
             pre2: own.pre2,
             norm1: own.norm1,
@@ -405,7 +417,6 @@ impl MbackWindow {
     /// Why the fit was refused and, where that can lie in the spectrum's E0 and
     /// ranges, where those are set.
     fn refusal(&self, e: &ReduceError) -> String {
-        const SET: &str = "E0 and the ranges are set on the Autobk tab";
         match (e, self.edge.capping_edge()) {
             (ReduceError::BadNumber(b), Some(next)) if b.name == "next_edge_energy" => format!(
                 "MBACK: the normalization range (norm1 to norm2) starts above the {next} edge, \

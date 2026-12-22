@@ -2643,6 +2643,38 @@ fn mback_guesses_the_element_of_a_spectrum_not_computed_yet() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// An E0 set outside the energies leaves a computed group at the E0 found. Not
+/// computed yet, the group has the one set, and MBACK refuses it.
+#[test]
+fn mback_refuses_an_e0_set_outside_the_energies() {
+    use serde_json::json;
+    let dir = folder("mbackoutside", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let run = |h: &mut Harness<'static, XafsViewApp>, set: f64, computed: bool| {
+        let app = h.state_mut();
+        let mut g = app.session.groups[0].clone();
+        g.reduced_with.as_mut().unwrap().pre.e0 = Some(set);
+        g.e0 = computed.then_some(8977.58);
+        app.apply_group_changes(vec![GroupChange::Replace(0, g)]);
+        let args = serde_json::from_value(json!({"spectrum": "cu", "z": 29, "edge": "K"}));
+        let said = app.mback.apply_mcp(&app.session.groups, &args.unwrap());
+        h.run();
+        said
+    };
+    assert!(run(&mut h, 8979.0, false).is_ok());
+    for set in [8000.0, 12000.0] {
+        let said = run(&mut h, set, true).unwrap();
+        assert!(said.contains("MBACK edge step 2.16477"), "{said}");
+        let why = run(&mut h, set, false).unwrap_err();
+        let outside = format!("MBACK: E0 {set:.2} eV is outside its energies, ");
+        assert!(why.contains(&outside), "{why}");
+        assert!(why.contains("set on the Autobk tab"), "{why}");
+        h.get_by_label_contains(&outside);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// MBACK fits over the ranges its group was normalized with, and shows the edge
 /// step the group has. The numbers are larch's: `pre_edge` with these settings,
 /// then `mback_norm` with `nvict=0`.
