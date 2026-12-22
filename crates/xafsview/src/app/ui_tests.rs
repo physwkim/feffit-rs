@@ -4448,3 +4448,82 @@ fn a_plotted_file_that_is_gone_is_removed_and_named() {
     h.get_by_label("1 file(s) loaded:");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+fn plot_data(h: &mut Harness<'static, XafsViewApp>, args: serde_json::Value) {
+    let ctx = h.ctx.clone();
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    let args = Box::new(serde_json::from_value(args).unwrap());
+    h.state_mut()
+        .handle_mcp_request(crate::mcp::McpRequest::PlotData { args, reply: tx }, &ctx);
+    h.run();
+    rx.try_recv().unwrap().unwrap();
+}
+
+/// Cu loaded, its χ(k) in Plot Data, and the peak range set to 0 to 10.
+fn chi_in_plot_data(test: &str) -> (Harness<'static, XafsViewApp>, std::path::PathBuf) {
+    let dir = folder(test, &[("cu.000", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.000")]);
+    plot_data(
+        &mut h,
+        serde_json::json!({"graph_item": "k.chi", "action": "add_groups"}),
+    );
+    let to = |h: &Harness<'static, XafsViewApp>, act: fn(&egui_kittest::Node<'_>)| {
+        act(&h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "to"));
+    };
+    to(&h, |n| n.click());
+    h.run();
+    to(&h, |n| n.type_text("10"));
+    h.key_press(egui::Key::Enter);
+    h.run();
+    (h, dir)
+}
+
+const CAUGHT: &str = "cu_000:  x = ";
+
+/// The button is below the fold of the window's control column.
+fn catch_peaks(h: &mut Harness<'static, XafsViewApp>) {
+    h.get_by_label("Catch peaks (loaded)").click_accesskit();
+    h.run();
+    h.get_by_label_contains(CAUGHT);
+}
+
+#[test]
+fn caught_peaks_go_when_the_kweight_changes_their_curve() {
+    let (mut h, dir) = chi_in_plot_data("peakskw");
+    catch_peaks(&mut h);
+    plot_data(
+        &mut h,
+        serde_json::json!({"graph_item": "f", "stack": 1.0, "same_height": true}),
+    );
+    h.get_by_label_contains(CAUGHT);
+    plot_data(&mut h, serde_json::json!({"kweight": 3}));
+    h.get_by_label("no peaks caught");
+
+    catch_peaks(&mut h);
+    h.get_by_role_and_label(egui::accesskit::Role::Slider, "G_kweight")
+        .focus();
+    h.run();
+    h.key_press(egui::Key::ArrowLeft);
+    h.run();
+    h.get_by_label("no peaks caught");
+
+    // |χ(R)| does not follow G_kweight.
+    plot_data(
+        &mut h,
+        serde_json::json!({"graph_item": "r.chi", "action": "add_groups"}),
+    );
+    catch_peaks(&mut h);
+    plot_data(&mut h, serde_json::json!({"kweight": 0}));
+    h.get_by_label_contains(CAUGHT);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn caught_peaks_go_when_smoothing_changes_their_curve() {
+    let (mut h, dir) = chi_in_plot_data("peakssmooth");
+    catch_peaks(&mut h);
+    click(&mut h, "Average (5 points)");
+    h.get_by_label("no peaks caught");
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -169,6 +169,9 @@ versioned independently.
 - Plot Data removes and names a plotted file that can no longer be read
   when G_kweight or the monitor clamp changes; it kept the curve at the
   old setting, without saying so.
+- Plot Data drops the caught peaks when G_kweight changes the curve of
+  an added group or "Average (5 points)" is switched; it went on listing
+  and marking the peaks of the earlier curves.
 
 ## [0.4.1] - 2026-12-17
 

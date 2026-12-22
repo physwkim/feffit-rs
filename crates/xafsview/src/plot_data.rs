@@ -200,16 +200,12 @@ pub struct PlotDataWindow {
     /// Whether the detached window is shown. Opened from the main window's top
     /// bar (or "Send to Plot Data", or MCP); the window's close button clears it.
     pub open: bool,
-    /// k-weight applied to any loaded k-space file (their χ is stored unweighted).
-    kweight: i32,
     /// Vertical offset added to trace `i` (`i · stack`), in data units.
     stack: f64,
     /// "Same height": scale each curve to a common peak amplitude before
     /// stacking (the original's waterfall "Same height").
     same_height: bool,
     show_average: bool,
-    /// "Average (5 points)": display-smooth each curve (5-point moving average).
-    smooth5: bool,
     /// "Change BG color": swap the canvas against the UI theme — a white canvas
     /// under the dark theme, a dark one under the light theme (the original's
     /// black/white swap, relative to the theme rather than absolute).
@@ -288,11 +284,9 @@ impl PlotDataWindow {
         Self {
             plot,
             open: false,
-            kweight: 2,
             stack: 0.0,
             same_height: false,
             show_average: false,
-            smooth5: false,
             swap_bg: false,
             // Corrected from the context on the first paint (dirty anyway).
             theme_dark: true,
@@ -530,12 +524,12 @@ impl PlotDataWindow {
         // G_kweight is shown always (like the original), even with no k-space
         // file loaded; a change re-reads any loaded k-space file (their χ is
         // stored unweighted) so the overlay tracks the slider.
+        let mut kw = self.loaded.kweight();
         if ui
-            .add(egui::Slider::new(&mut self.kweight, 0..=3).text("G_kweight"))
+            .add(egui::Slider::new(&mut kw, 0..=3).text("G_kweight"))
             .changed()
         {
-            self.reload_loaded(GraphItem::applies_kweight);
-            self.dirty = true;
+            self.set_kweight(kw);
         }
         if ui
             .add(egui::Slider::new(&mut self.stack, 0.0..=5.0).text("Stacking"))
@@ -556,11 +550,13 @@ impl PlotDataWindow {
         {
             self.dirty = true;
         }
+        let mut smooth = self.loaded.smooth5();
         if ui
-            .checkbox(&mut self.smooth5, "Average (5 points)")
+            .checkbox(&mut smooth, "Average (5 points)")
             .on_hover_text("Display-smooth each curve with a 5-point moving average")
             .changed()
         {
+            self.loaded.set_smooth5(smooth);
             self.dirty = true;
         }
         if ui
@@ -635,8 +631,8 @@ impl PlotDataWindow {
         }
     }
 
-    /// Apply the chosen finder to every loaded file over `[peak_lo, peak_hi]`,
-    /// collecting one `(label, x, y)` row per file — the original "Multiple peaks
+    /// Apply the chosen finder to every loaded curve over `[peak_lo, peak_hi]`,
+    /// collecting one `(label, x, y)` row per curve — the original "Multiple peaks
     /// catching", which tabulates a peak position across all plotted spectra. A
     /// marker is drawn at each caught x on rebuild.
     fn catch_peaks(&mut self) {
@@ -646,25 +642,11 @@ impl PlotDataWindow {
             PeakMode::AtY => x_at_y_in_range(x, y, self.peak_target, self.peak_lo, self.peak_hi)
                 .map(|px| (px, self.peak_target)),
         };
-        let mut peaks = Vec::new();
-        for t in self.loaded.files() {
-            let y = if self.smooth5 {
-                smooth5(&t.y)
-            } else {
-                t.y.clone()
-            };
-            if let Some((px, py)) = find(&t.x, &y) {
-                peaks.push((t.label.clone(), px, py));
-            }
-        }
-        // The added groups join the catch, k-weighted like their drawn traces.
-        for t in self.loaded.groups() {
-            let y0 = self.group_y(t);
-            let y = if self.smooth5 { smooth5(&y0) } else { y0 };
-            if let Some((px, py)) = find(&t.x, &y) {
-                peaks.push((t.label.clone(), px, py));
-            }
-        }
+        let peaks = self
+            .loaded
+            .curves()
+            .filter_map(|(label, x, y)| find(x, &y).map(|(px, py)| (label.to_owned(), px, py)))
+            .collect();
         self.loaded.set_peaks(peaks);
     }
 
@@ -1059,10 +1041,8 @@ impl PlotDataWindow {
         }
         if let Some(kw) = call.kweight {
             done.push(format!("kweight {kw}"));
-            if self.kweight != kw {
-                self.kweight = kw;
-                done.extend(self.reload_loaded(GraphItem::applies_kweight));
-                self.dirty = true;
+            if self.loaded.kweight() != kw {
+                done.extend(self.set_kweight(kw));
             }
         }
         if let Some(stack) = call.stack {
@@ -1112,7 +1092,7 @@ impl PlotDataWindow {
             self.displayed_item().x_label(),
             self.loaded.files().len(),
             self.loaded.groups().len(),
-            self.kweight,
+            self.loaded.kweight(),
             if self.canvas_dark() { "dark" } else { "light" },
         ));
         Ok(done.join("; "))
@@ -1206,7 +1186,7 @@ impl PlotDataWindow {
     /// Per-file load failures go to `log`; `pick_status` only carries the
     /// count.
     fn load_staged(&mut self, log: &mut crate::status_log::StatusLog) {
-        let (kw, mon) = (self.kweight, self.monitor_policy());
+        let (kw, mon) = (self.loaded.kweight(), self.monitor_policy());
         let staged = self.browser.take_staged();
         let (traces, failures) = reconcile(self.loaded.take_files(), staged, |path, item| {
             if item == GraphItem::Result {
@@ -1238,12 +1218,20 @@ impl PlotDataWindow {
         }
     }
 
+    /// Set G_kweight and re-read the k-space files under it; returns the status
+    /// line naming those that could not be.
+    fn set_kweight(&mut self, kweight: i32) -> Option<String> {
+        self.loaded.set_kweight(kweight);
+        self.dirty = true;
+        self.reload_loaded(GraphItem::applies_kweight)
+    }
+
     /// Re-read the loaded files whose item a changed setting `affects`: k-space
     /// files store unweighted χ, raw scans the recorded counts. One that can no
     /// longer be read is dropped, as its curve would show the old setting;
     /// returns the status line that names them.
     fn reload_loaded(&mut self, affects: impl Fn(GraphItem) -> bool) -> Option<String> {
-        let kw = self.kweight;
+        let kw = self.loaded.kweight();
         let mon = self.monitor_policy();
         let failures = self
             .loaded
@@ -1294,8 +1282,8 @@ impl PlotDataWindow {
         self.overlay.as_ref().filter(|_| self.show_overlay)
     }
 
-    /// Build the displayed traces from the loaded files — palette colours,
-    /// 5-point smoothing, and "same height" applied, before any stacking offset.
+    /// Build the displayed traces from the loaded curves — palette colours and
+    /// "same height" applied, before any stacking offset.
     /// One source of truth for both drawing and saving.
     fn built_traces(&self) -> Vec<(String, Vec<f64>, Vec<f64>, Color32)> {
         // Bright curves on a dark canvas; the muted tab10 on a white one, where
@@ -1309,49 +1297,21 @@ impl PlotDataWindow {
         // palette past PALETTE[0]=BLUE (and [1]=ORANGE) so a loaded file does
         // not share the sent-fit data colour.
         const FIT_PALETTE_SPAN: usize = 2;
-        let mut traces: Vec<(String, Vec<f64>, Vec<f64>, Color32)> = Vec::new();
-        for t in self.loaded.files() {
-            let mut y = if self.smooth5 {
-                smooth5(&t.y)
-            } else {
-                t.y.clone()
-            };
-            // "Same height": normalize each curve to unit peak-to-peak so every
-            // trace gets the same height before the stacking offset separates them.
-            if self.same_height {
-                y = same_height_scale(&y);
-            }
-            let color = palette[(traces.len() + FIT_PALETTE_SPAN) % palette.len()];
-            traces.push((t.label.clone(), t.x.clone(), y, color));
-        }
-        // The added session groups, after the files — k-weight applied here at
-        // build time (their χ is stored unweighted, see [`GroupTrace`]), then
-        // the same smoothing / same-height treatment as the files above.
-        for t in self.loaded.groups() {
-            let mut y = self.group_y(t);
-            if self.smooth5 {
-                y = smooth5(&y);
-            }
-            if self.same_height {
-                y = same_height_scale(&y);
-            }
-            let color = palette[(traces.len() + FIT_PALETTE_SPAN) % palette.len()];
-            traces.push((t.label.clone(), t.x.clone(), y, color));
-        }
-        traces
-    }
-
-    /// A group trace's y with the current G_kweight applied — the group store
-    /// keeps χ unweighted, like the k-space files on disk.
-    fn group_y(&self, t: &GroupTrace) -> Vec<f64> {
-        if t.item.applies_kweight() {
-            t.x.iter()
-                .zip(&t.y)
-                .map(|(&k, &c)| c * k.powi(self.kweight))
-                .collect()
-        } else {
-            t.y.clone()
-        }
+        self.loaded
+            .curves()
+            .enumerate()
+            .map(|(i, (label, x, y))| {
+                // "Same height": normalize each curve to unit peak-to-peak so every
+                // trace gets the same height before the stacking offset separates them.
+                let y = if self.same_height {
+                    same_height_scale(&y)
+                } else {
+                    y
+                };
+                let color = palette[(i + FIT_PALETTE_SPAN) % palette.len()];
+                (label.to_owned(), x.to_vec(), y, color)
+            })
+            .collect()
     }
 
     /// Every displayed curve with its stacking offset applied — exactly what is
@@ -1508,7 +1468,7 @@ impl PlotDataWindow {
             .shown_overlay()
             .is_some_and(|ov| overlay_shares_axis(ov, self.displayed_item()));
         let (g_kweight, k_graph, same_height) = (
-            self.kweight,
+            self.loaded.kweight(),
             self.displayed_item().applies_kweight(),
             self.same_height,
         );
@@ -1887,23 +1847,83 @@ fn reconcile(
     (loaded, failures)
 }
 
-/// The plotted files and session groups, and the peaks last caught on them.
-/// Every change to the curves drops the peaks, which describe the curves as
-/// they were when caught, and keeps every label distinct, since a label names
-/// one curve (its legend entry, highlight and peak row).
+/// The plotted files and session groups, the settings that shape their curves,
+/// and the peaks last caught on them. Every change to the curves drops the
+/// peaks, which describe the curves as they were when caught, and keeps every
+/// label distinct, since a label names one curve (its legend entry, highlight
+/// and peak row).
 mod loaded {
-    use super::GroupTrace;
+    use super::{GroupTrace, smooth5};
     use crate::plot::unique_label;
     use crate::plot_files::LoadedTrace;
 
-    #[derive(Default)]
     pub(super) struct Loaded {
         files: Vec<LoadedTrace>,
         groups: Vec<GroupTrace>,
+        /// G_kweight: applied to a k-space file as it is read and to a group's
+        /// k-space curve in [`curves`](Self::curves).
+        kweight: i32,
+        /// "Average (5 points)": display-smooth each curve (5-point moving average).
+        smooth5: bool,
         peaks: Vec<(String, f64, f64)>,
     }
 
+    impl Default for Loaded {
+        fn default() -> Self {
+            Self {
+                files: Vec::new(),
+                groups: Vec::new(),
+                kweight: 2,
+                smooth5: false,
+                peaks: Vec::new(),
+            }
+        }
+    }
+
     impl Loaded {
+        /// Every curve as `(label, x, y)`, the files then the groups: what is
+        /// drawn, before Same height and stacking, and what peaks are caught on.
+        pub(super) fn curves(&self) -> impl Iterator<Item = (&str, &[f64], Vec<f64>)> {
+            let files = self.files.iter().map(|t| (&t.label, &t.x, t.y.clone()));
+            let groups = self.groups.iter().map(|t| {
+                let y = if t.item.applies_kweight() {
+                    t.x.iter()
+                        .zip(&t.y)
+                        .map(|(&k, &c)| c * k.powi(self.kweight))
+                        .collect()
+                } else {
+                    t.y.clone()
+                };
+                (&t.label, &t.x, y)
+            });
+            files.chain(groups).map(|(label, x, y)| {
+                let y = if self.smooth5 { smooth5(&y) } else { y };
+                (label.as_str(), x.as_slice(), y)
+            })
+        }
+
+        pub(super) fn kweight(&self) -> i32 {
+            self.kweight
+        }
+
+        /// The groups' curves follow at once; the files' once
+        /// [`reload_files`](Self::reload_files) has read them again.
+        pub(super) fn set_kweight(&mut self, kweight: i32) {
+            self.kweight = kweight;
+            if self.groups.iter().any(|t| t.item.applies_kweight()) {
+                self.peaks.clear();
+            }
+        }
+
+        pub(super) fn smooth5(&self) -> bool {
+            self.smooth5
+        }
+
+        pub(super) fn set_smooth5(&mut self, on: bool) {
+            self.smooth5 = on;
+            self.peaks.clear();
+        }
+
         pub(super) fn files(&self) -> &[LoadedTrace] {
             &self.files
         }
