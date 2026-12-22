@@ -71,6 +71,10 @@ pub struct AthenaArgs {
     /// reading's records, which a second reading of the project shares.
     #[serde(default)]
     pub project: u64,
+    /// The k and χ(k) of the record its `bkg_stan` names, the standard of the
+    /// first background computed with the record's settings.
+    #[serde(default)]
+    pub standard: Option<(Vec<f64>, Vec<f64>)>,
 }
 
 /// One spectrum of a project.
@@ -157,7 +161,7 @@ impl AthenaArgs {
 
     /// The key its `bkg_stan` gives, of the record whose χ(k) is its
     /// background standard.
-    pub(crate) fn standard(&self) -> Option<&str> {
+    pub(crate) fn standard_key(&self) -> Option<&str> {
         let (_, v) = self.args.iter().find(|(k, _)| k == "bkg_stan")?;
         v.as_str().map(str::trim)
     }
@@ -165,7 +169,8 @@ impl AthenaArgs {
     /// Name no background standard: the settings a background was computed
     /// with hold it, or that there was none.
     pub(crate) fn clear_standard(&mut self) {
-        if self.standard().is_some() {
+        self.standard = None;
+        if self.standard_key().is_some() {
             set_arg(&mut self.args, "bkg_stan", "None".into());
         }
     }

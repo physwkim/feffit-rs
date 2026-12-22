@@ -21,11 +21,12 @@ versioned independently.
   Athena's 5. Each record is computed as Athena does for its kind: XANES
   records are normalized only, a record of no kind is left as read, and a
   background standard naming another record of the project is reduced
-  first and its χ(k) used; it is saved as that link when its group is saved
-  too. A group with no background of its own (XANES, χ(k)) is saved with
-  its record's settings and kind. An I0, signal or stddev that Athena left
-  at another length than its cut spectrum is not read. Both the Perl and
-  the JSON form are read; projects are written in the Perl form. A
+  first and its χ(k) used, for a XANES record once it is made μ(E); it is
+  saved as that link when its group is saved too. A group with no background
+  of its own (XANES, χ(k)) is saved with its record's settings and kind. An
+  I0, signal or stddev that Athena left at another length than its cut
+  spectrum is not read. Both the Perl and the JSON form are read; projects
+  are written in the Perl form. A
   reference record ('Ref …') is read into its partner as that group's
   reference foil, and a group's foil is written back as a reference record
   tied to it. What cannot be carried over is named in the log. The MCP tool

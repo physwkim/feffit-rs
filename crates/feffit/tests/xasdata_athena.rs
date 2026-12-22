@@ -327,8 +327,8 @@ fn each_record_is_computed_as_athena_does_for_its_kind() {
         [
             (Stages::Background, None),
             (Stages::Background, Some(0)),
-            (Stages::Normalize, None),
-            (Stages::Raw, None),
+            (Stages::Normalize, Some(0)),
+            (Stages::Raw, Some(0)),
         ]
     );
     let reduced = imported.reduce(|| {});
@@ -351,15 +351,15 @@ fn each_record_is_computed_as_athena_does_for_its_kind() {
         both.project.records[1].arg_str("bkg_stan"),
         Some(key.as_str())
     );
-    let alone = AthenaProject::from_groups([served], &base(), "test");
-    assert_eq!(
-        alone.notes,
-        [format!(
+    let lost = |g: &XasGroup| {
+        format!(
             "'{}': its χ(k) background standard is not a group saved with it, \
              so Athena will not use it",
-            served.label
-        )]
-    );
+            g.label
+        )
+    };
+    let alone = AthenaProject::from_groups([served], &base(), "test");
+    assert_eq!(alone.notes, [lost(served)]);
     assert_eq!(alone.project.records[0].arg_str("bkg_stan"), Some("None"));
 
     // Saved, the XANES group keeps its record's settings, not the fallback's.
@@ -367,7 +367,7 @@ fn each_record_is_computed_as_athena_does_for_its_kind() {
     fallback.autobk.rbkg = 1.7;
     fallback.ft.kmax = 9.0;
     let saved = AthenaProject::from_groups([xanes], &fallback, "test");
-    assert!(saved.notes.is_empty(), "{:?}", saved.notes);
+    assert_eq!(saved.notes, [lost(xanes)]);
     let r = &saved.project.records[0];
     let record = &project.records[2];
     for k in ["bkg_rbkg", "fft_kmax", "is_xanes", "is_xmu"] {
@@ -475,6 +475,46 @@ fn a_saved_project_reads_back_with_its_settings_and_unknown_args() {
         assert_eq!(h.label, g.label);
         assert_eq!(h.reduced_with, g.reduced_with);
     }
+}
+
+/// A record normalized only has its background computed with its record's
+/// standard when it is made μ(E), as Athena does, whatever became of the
+/// standard meanwhile; the standard's own standard is still used.
+#[test]
+fn a_record_made_mu_is_computed_with_its_standard() {
+    let mut project = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+    project.records.truncate(2);
+    let key = project.records[0].key.clone();
+    project.records[1].set_arg("bkg_stan", "None");
+    for (name, xanes) in [("mu", "0"), ("xanes", "1")] {
+        let mut r = project.records[1].clone();
+        r.key = name.to_owned();
+        r.set_arg("label", name);
+        r.set_arg("is_xanes", xanes);
+        r.set_arg("bkg_stan", key.as_str());
+        project.records.push(r);
+    }
+    let mut served = project.records[3].clone();
+    served.key = "served".to_owned();
+    served.set_arg("bkg_stan", "mu");
+    project.records.push(served);
+    let reduced = project.to_groups(&base()).reduce(|| {});
+    assert!(reduced.notes.is_empty(), "{:?}", reduced.notes);
+    let mut groups: Vec<XasGroup> = reduced.groups.into_iter().map(|(g, _)| g).collect();
+    let plain = groups[1].chi.clone().unwrap();
+    let with_standard = groups[2].chi.clone().unwrap();
+    assert!(plain != with_standard);
+
+    groups[0].clear_derived();
+    for i in [3, 4] {
+        change_data_type(&mut groups[i], DataType::Mu, false, &base()).unwrap();
+    }
+    assert!(groups[3].chi.as_ref() == Some(&with_standard));
+    let mu = (groups[2].k.clone(), groups[2].chi.clone());
+    let bk = &groups[4].reduced_with.as_ref().unwrap().autobk;
+    assert!((bk.k_std.clone(), bk.chi_std.clone()) == mu);
+    let out = AthenaProject::from_groups(&groups[2..], &base(), "test").project;
+    assert_eq!(out.records[2].arg_str("bkg_stan"), Some("mu"));
 }
 
 /// A record with no background computed here keeps its link to its standard

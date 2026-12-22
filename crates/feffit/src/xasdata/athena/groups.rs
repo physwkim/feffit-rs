@@ -107,8 +107,12 @@ impl Imported {
     /// done.
     pub fn reduce(self, progress: impl Fn() + Sync) -> Reduced {
         let Imported { groups, mut notes } = self;
+        let background = |g: &ImportedGroup| g.stages == Stages::Background;
         let serves: Vec<bool> = (0..groups.len())
-            .map(|i| groups.iter().any(|g| g.standard == Some(i)))
+            .map(|i| {
+                let served = |g: &ImportedGroup| background(g) && g.standard == Some(i);
+                groups.iter().any(served)
+            })
             .collect();
         let mut items: Vec<(ImportedGroup, Option<Result<(), ReduceError>>)> =
             groups.into_iter().map(|g| (g, None)).collect();
@@ -116,42 +120,53 @@ impl Imported {
             *done = Some(item.run());
             progress();
         };
+        let mut hand_standards = |items: &mut [(ImportedGroup, _)], computed_with_it: bool| {
+            for i in 0..items.len() {
+                let item = &items[i].0;
+                let Some(s) = item
+                    .standard
+                    .filter(|_| background(item) == computed_with_it)
+                else {
+                    continue;
+                };
+                let (standard, done) = &items[s];
+                let found = match (&standard.group.k, &standard.group.chi, done) {
+                    (Some(k), Some(chi), Some(Ok(()))) => Some((k.clone(), chi.clone())),
+                    _ => None,
+                };
+                let label = standard.group.label.clone();
+                let item = &mut items[i].0;
+                if computed_with_it && serves[i] {
+                    notes.push(format!(
+                        "'{}': its background standard '{label}' is not used: \
+                         it is itself another group's standard",
+                        item.group.label
+                    ));
+                } else if let Some((k, chi)) = found {
+                    if let Some(record) = &mut item.group.athena {
+                        record.standard = Some((k.clone(), chi.clone()));
+                    }
+                    item.params.autobk.k_std = Some(k);
+                    item.params.autobk.chi_std = Some(chi);
+                } else {
+                    notes.push(format!(
+                        "'{}': its background standard '{label}' has no χ(k), so it is not used",
+                        item.group.label
+                    ));
+                }
+            }
+        };
         items
             .par_iter_mut()
             .enumerate()
             .filter(|(i, _)| serves[*i])
             .for_each(|(_, item)| run(item));
-        for i in 0..items.len() {
-            let Some(s) = items[i].0.standard else {
-                continue;
-            };
-            let (standard, done) = &items[s];
-            let found = match (&standard.group.k, &standard.group.chi, done) {
-                (Some(k), Some(chi), Some(Ok(()))) => Some((k.clone(), chi.clone())),
-                _ => None,
-            };
-            let label = standard.group.label.clone();
-            let item = &mut items[i].0;
-            if serves[i] {
-                notes.push(format!(
-                    "'{}': its background standard '{label}' is not used: \
-                     it is itself another group's standard",
-                    item.group.label
-                ));
-            } else if let Some((k, chi)) = found {
-                item.params.autobk.k_std = Some(k);
-                item.params.autobk.chi_std = Some(chi);
-            } else {
-                notes.push(format!(
-                    "'{}': its background standard '{label}' has no χ(k), so it is not used",
-                    item.group.label
-                ));
-            }
-        }
+        hand_standards(&mut items, true);
         items
             .par_iter_mut()
             .filter(|(_, done)| done.is_none())
             .for_each(run);
+        hand_standards(&mut items, false);
         let groups = items
             .into_iter()
             .map(|(item, done)| (item.group, done.unwrap_or(Ok(()))))
@@ -334,7 +349,7 @@ impl AthenaProject {
             .collect();
         let mut groups = Vec::with_capacity(read.len());
         for (i, (record, mut item)) in read.into_iter().enumerate() {
-            if item.stages == Stages::Background
+            if item.stages != Stages::Transform
                 && let Some(stan) = record.arg_str("bkg_stan").map(str::trim)
                 && !matches!(stan, "" | "None" | "0")
             {
@@ -578,6 +593,7 @@ fn import(
         args: record.args.clone(),
         other: record.other.clone(),
         project,
+        standard: None,
     };
     group.importance = athena.importance();
     group.merged = match record.arg_str("is_merge").map(str::trim) {
@@ -765,7 +781,12 @@ impl<'a> Source<'a> {
                     args: a.args.clone(),
                     ..Default::default()
                 };
-                Cow::Owned(record_params(&record, fallback, |_| {}))
+                let mut p = record_params(&record, fallback, |_| {});
+                if let Some((k, chi)) = &a.standard {
+                    p.autobk.k_std = Some(k.clone());
+                    p.autobk.chi_std = Some(chi.clone());
+                }
+                Cow::Owned(p)
             }
             Source::Fallback => Cow::Owned(for_any_group(fallback)),
         }
@@ -827,6 +848,13 @@ fn export(
     let mut note = |what: String| notes.push(format!("'{}': {what}", g.label));
     let source = Source::of(g);
     let p = source.params(fallback);
+    // The record a group not computed since it was read still names.
+    let named = || {
+        let a = g.athena.as_ref()?;
+        renamed
+            .get(&(a.project, a.standard_key()?.to_owned()))
+            .cloned()
+    };
     let standard = match (&p.autobk.k_std, &p.autobk.chi_std) {
         (Some(k_std), Some(chi_std)) => {
             // A twin from another reading of the project has the same χ.
@@ -834,7 +862,9 @@ fn export(
             let found = chis
                 .iter()
                 .filter(|c| c.key != key && c.k == k_std.as_slice() && c.chi == chi_std.as_slice())
-                .min_by_key(|c| c.project != mine);
+                .min_by_key(|c| c.project != mine)
+                .map(|c| c.key.to_owned())
+                .or_else(named);
             if found.is_none() {
                 note(
                     "its χ(k) background standard is not a group saved with it, \
@@ -842,13 +872,9 @@ fn export(
                         .to_owned(),
                 );
             }
-            found.map(|c| c.key.to_owned())
+            found
         }
-        _ => g
-            .athena
-            .as_ref()
-            .and_then(|a| renamed.get(&(a.project, a.standard()?.to_owned())))
-            .cloned(),
+        _ => named(),
     };
     let mut r = AthenaRecord {
         args: g
