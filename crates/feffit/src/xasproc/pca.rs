@@ -22,6 +22,7 @@
 //!     lmfit's MINUIT lower-bound transform.
 
 use crate::lm::{LmfitConfig, lmfit_leastsq};
+use crate::number;
 use crate::params::parameters::Bounds;
 use nalgebra::{DMatrix, DVector, SymmetricEigen};
 
@@ -76,21 +77,13 @@ pub fn pca_train(ydat: &[Vec<f64>]) -> Result<PcaModel, ReduceError> {
         return Err(ReduceError::TooFewComponents { need: 2, got: narr });
     }
     let nfreq = ydat[0].len();
-    if let Some(row) = ydat.iter().find(|r| r.len() != nfreq) {
-        return Err(ReduceError::LengthMismatch {
-            x: nfreq,
-            y: row.len(),
-        });
-    }
+    number::rows("ydat", ydat, nfreq)?;
     if nfreq < 2 {
         return Err(ReduceError::TooFewPoints {
             region: Region::FitRange,
             need: 2,
             got: nfreq,
         });
-    }
-    if !ydat.iter().flatten().all(|v| v.is_finite()) {
-        return Err(ReduceError::NonFinite);
     }
     let nf = nfreq as f64;
     let na = narr as f64;
@@ -214,22 +207,10 @@ pub fn pca_fit(
     rescale: bool,
 ) -> Result<PcaFit, ReduceError> {
     let nfreq = model.mean.len();
-    if unknown.len() != nfreq {
-        return Err(ReduceError::LengthMismatch {
-            x: nfreq,
-            y: unknown.len(),
-        });
-    }
-    if let Some(row) = model.components.iter().find(|row| row.len() != nfreq) {
-        return Err(ReduceError::LengthMismatch {
-            x: nfreq,
-            y: row.len(),
-        });
-    }
-    let of_model = model.components.iter().flatten().chain(&model.mean);
-    if !unknown.iter().chain(of_model).all(|v| v.is_finite()) {
-        return Err(ReduceError::NonFinite);
-    }
+    number::paired(&model.mean, ("unknown", unknown))?;
+    number::whole("unknown", unknown)?;
+    number::whole("mean", &model.mean)?;
+    number::rows("components", &model.components, nfreq)?;
     let ncomps = ncomps.min(model.components.len());
 
     // comps = components[:ncomps].T  -> (nfreq, ncomps)

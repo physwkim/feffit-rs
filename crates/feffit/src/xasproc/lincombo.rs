@@ -68,12 +68,8 @@ pub fn groups2matrix(
     let &(x0, y0) = curves
         .first()
         .ok_or(ReduceError::TooFewComponents { need: 1, got: 0 })?;
-    if x0.len() != y0.len() {
-        return Err(ReduceError::LengthMismatch {
-            x: x0.len(),
-            y: y0.len(),
-        });
-    }
+    number::paired(x0, ("y", y0))?;
+    number::whole("x", x0)?;
     if x0.is_empty() {
         return Err(ReduceError::TooFewPoints {
             region: Region::Spectrum,
@@ -83,6 +79,7 @@ pub fn groups2matrix(
     }
     let imin = index_of(x0, xmin);
     let imax = (index_of(x0, xmax) + 1).max(imin);
+    number::finite_at(("x", x0), ("y", y0), imin..imax, "a finite number")?;
     let xdat = x0[imin..imax].to_vec();
     let mut rows = Vec::with_capacity(curves.len());
     rows.push(y0[imin..imax].to_vec());
@@ -150,12 +147,8 @@ pub fn lincombo_fit(
     if ncomps == 0 {
         return Err(ReduceError::TooFewComponents { need: 1, got: 0 });
     }
-    if let Some(c) = ycomps.iter().find(|c| c.len() != npts) {
-        return Err(ReduceError::LengthMismatch {
-            x: npts,
-            y: c.len(),
-        });
-    }
+    number::whole("ydat", ydat)?;
+    number::rows("ycomps", ycomps, npts)?;
     // varying weights: all of them, or all-but-last under sum_to_one
     let nvary = if p.sum_to_one { ncomps - 1 } else { ncomps };
     let need = nvary.max(1);
@@ -165,13 +158,6 @@ pub fn lincombo_fit(
             need,
             got: npts,
         });
-    }
-    if !ydat
-        .iter()
-        .chain(ycomps.iter().flatten())
-        .all(|v| v.is_finite())
-    {
-        return Err(ReduceError::NonFinite);
     }
     let denom: f64 = ydat.iter().map(|&y| y * y).sum();
     if denom == 0.0 {
@@ -413,6 +399,7 @@ mod tests {
         let short = [0.0, 1.0, 2.0];
         let dup = [0.0, 1.0, 1.0, 2.0];
         let matrix = |x: &[f64], y: &[f64]| groups2matrix(&[(&x0[..], &x0[..]), (x, y)], 0.0, 3.0);
+        let told = |m: Result<_, ReduceError>| m.unwrap_err().to_string();
         assert_eq!(
             matrix(&short, &short),
             Err(ReduceError::TooFewPoints {
@@ -423,12 +410,12 @@ mod tests {
         );
         assert_eq!(matrix(&dup, &dup), Err(ReduceError::NotIncreasing));
         assert_eq!(
-            matrix(&x0, &short),
-            Err(ReduceError::LengthMismatch { x: 4, y: 3 })
+            told(matrix(&x0, &short)),
+            "y must be as long as the array it goes with"
         );
         assert_eq!(
-            matrix(&[0.0, f64::NAN, 2.0, 3.0], &x0),
-            Err(ReduceError::NonFinite)
+            told(matrix(&[0.0, f64::NAN, 2.0, 3.0], &x0)),
+            "x[1] must be a finite number"
         );
     }
 
@@ -528,8 +515,10 @@ mod tests {
         let fit = lincombo_fit(&y, &comps, &summed).expect("two points, two varied weights");
         assert!(fit.redchi.is_finite());
         assert_eq!(
-            lincombo_fit(&[1.0, f64::NAN], &comps, &summed).err(),
-            Some(ReduceError::NonFinite)
+            lincombo_fit(&[1.0, f64::NAN], &comps, &summed)
+                .unwrap_err()
+                .to_string(),
+            "ydat[1] must be a finite number"
         );
     }
 }

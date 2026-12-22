@@ -21,6 +21,11 @@ pub struct BadNumber {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Place {
     Index(usize),
+    /// At a point of one of several curves on the same grid.
+    Row {
+        row: usize,
+        point: usize,
+    },
     /// At the point of a curve whose `x` is `value`.
     X {
         x: &'static str,
@@ -34,6 +39,7 @@ impl fmt::Display for BadNumber {
         match self.at {
             None => {}
             Some(Place::Index(i)) => write!(f, "[{i}]")?,
+            Some(Place::Row { row, point }) => write!(f, "[{row}][{point}]")?,
             Some(Place::X { x, value }) => write!(f, " at {x} {value}")?,
         }
         write!(f, " must be {}", self.needs)
@@ -129,6 +135,28 @@ pub(crate) fn curve<T: Finite>(
     paired(x, (y_name, y))?;
     whole(x_name, x)?;
     finite_at((x_name, x), (y_name, y), 0..x.len(), "a finite number")
+}
+
+/// Curves on one grid of `n` points, each of which the whole result depends
+/// on, told by curve and point.
+pub(crate) fn rows(name: &'static str, rows: &[Vec<f64>], n: usize) -> Result<(), BadNumber> {
+    for (row, v) in rows.iter().enumerate() {
+        if v.len() != n {
+            return Err(BadNumber {
+                name,
+                at: Some(Place::Index(row)),
+                needs: "as long as the grid it is on",
+            });
+        }
+        whole(name, v).map_err(|e| BadNumber {
+            at: e.at.map(|at| match at {
+                Place::Index(point) => Place::Row { row, point },
+                at => at,
+            }),
+            ..e
+        })?;
+    }
+    Ok(())
 }
 
 /// The step of a grid.

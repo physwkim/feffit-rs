@@ -645,15 +645,24 @@ fn pca_refuses_what_larch_cannot_train_on() {
     );
     let mut nan = b.clone();
     nan[3] = f64::NAN;
+    let told = |e: Option<ReduceError>| e.unwrap().to_string();
     assert_eq!(
-        pca_train(&[a.clone(), nan.clone()]).err(),
-        Some(ReduceError::NonFinite)
+        told(pca_train(&[a.clone(), nan.clone()]).err()),
+        "ydat[1][3] must be a finite number"
+    );
+    assert_eq!(
+        told(pca_train(&[a.clone(), b[..9].to_vec()]).err()),
+        "ydat[1] must be as long as the grid it is on"
     );
 
     let model = pca_train(&[a.clone(), b.clone()]).expect("two varying spectra");
     assert_eq!(
-        pca_fit(&nan, &model, 1, true).err(),
-        Some(ReduceError::NonFinite)
+        told(pca_fit(&nan, &model, 1, true).err()),
+        "unknown[3] must be a finite number"
+    );
+    assert_eq!(
+        told(pca_fit(&b[..9], &model, 1, true).err()),
+        "unknown must be as long as the array it goes with"
     );
 }
 
@@ -666,13 +675,15 @@ fn a_model_whose_parts_do_not_fit_is_refused() {
 
     let mut short = model.clone();
     short.components[0].pop();
-    let refused = pca_fit(&a, &short, 1, false).err();
-    assert_eq!(refused, Some(ReduceError::LengthMismatch { x: 10, y: 9 }));
+    let refused = |model| pca_fit(&a, model, 1, false).unwrap_err().to_string();
+    assert_eq!(
+        refused(&short),
+        "components[0] must be as long as the grid it is on"
+    );
 
     let mut nan = model;
     nan.mean[3] = f64::NAN;
-    let refused = pca_fit(&a, &nan, 1, false).err();
-    assert_eq!(refused, Some(ReduceError::NonFinite));
+    assert_eq!(refused(&nan), "mean[3] must be a finite number");
 }
 
 /// larch's `pca_fit` on the same arrays: no component fits the mean alone;

@@ -394,12 +394,8 @@ pub(crate) fn lstsq(a: &DMatrix<f64>, b: &DVector<f64>, rcond: Option<f64>) -> L
 /// NaN everywhere.
 pub fn interp_cubic(x: &[f64], y: &[f64], xnew: &[f64]) -> Result<Vec<f64>, ReduceError> {
     let order = 3;
-    if x.len() != y.len() {
-        return Err(ReduceError::LengthMismatch {
-            x: x.len(),
-            y: y.len(),
-        });
-    }
+    number::curve(("x", x), ("y", y))?;
+    number::whole("xnew", xnew)?;
     if x.len() <= order {
         return Err(ReduceError::TooFewPoints {
             region: Region::Spectrum,
@@ -412,11 +408,6 @@ pub fn interp_cubic(x: &[f64], y: &[f64], xnew: &[f64]) -> Result<Vec<f64>, Redu
     idx.sort_by(|&i, &j| x[i].total_cmp(&x[j]));
     let xs: Vec<f64> = idx.iter().map(|&i| x[i]).collect();
     let ys: Vec<f64> = idx.iter().map(|&i| y[i]).collect();
-    if xs.iter().any(|v| !v.is_finite()) {
-        return Err(ReduceError::NonFinite);
-    }
-    number::curve(("x", x), ("y", y))?;
-    number::whole("xnew", xnew)?;
     if xs.windows(2).any(|w| w[0] >= w[1]) {
         return Err(ReduceError::NotIncreasing);
     }

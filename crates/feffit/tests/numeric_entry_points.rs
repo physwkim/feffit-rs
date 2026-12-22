@@ -2938,7 +2938,9 @@ fn every_number_is_computed_with_or_refused_by_name() {
 }
 
 /// What a user calls an array a caller knows by another name.
-const IN_WORDS: [(&str, &str); 4] = [
+const IN_WORDS: [(&str, &str); 6] = [
+    ("x", "curves"),
+    ("y", "curves"),
     ("energies", "energy"),
     ("μ(e)", "mu"),
     ("χ(k)", "chi"),
@@ -3101,12 +3103,7 @@ const UNPAIRED: [(&str, &[&str]); 5] = [
 ];
 
 /// Functions that refuse a point without naming its array, and why.
-const UNNAMED: [(&str, &[&str]); 5] = [
-    (
-        "says that the spectrum has such a point",
-        &["interp_cubic", "lincombo_fit", "pca_fit", "pca_train"],
-    ),
-    ("speaks of the x and y of each curve", &["groups2matrix"]),
+const UNNAMED: [(&str, &[&str]); 3] = [
     ("speaks of χ(R), which is one array to it", &["xftr_group"]),
     (
         "passes over the point, and says what is then missing",
@@ -3174,7 +3171,7 @@ fn every_point_of_an_array_is_computed_with_or_refused_by_name() {
     found.extend(sweep(&mathematics(), true, |_, _| None));
     let swept: BTreeSet<&str> = cases().iter().map(|(function, _)| *function).collect();
     let excused = GAPS.iter().map(|(_, _, functions)| *functions);
-    let excused = excused.chain([&UNPAIRED, &UNNAMED].into_iter().flatten().map(|(_, f)| *f));
+    let excused = excused.chain(UNPAIRED.iter().chain(&UNNAMED).map(|(_, f)| *f));
     found.extend(
         excused
             .flatten()
