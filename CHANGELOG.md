@@ -298,6 +298,8 @@ versioned independently.
   dropped.
 - A feff.inp built with coordinates of -1000 Å or 10000 Å and beyond
   keeps its columns apart.
+- The 3D cluster window no longer freezes on a feff.inp whose potential
+  index is very large.
 
 ## [0.4.1] - 2026-12-17
 

@@ -13,6 +13,7 @@
 //! it to the full cell (`feffinp`'s `expand`, via the `spacegroup` feature)
 //! before building the cluster.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 
@@ -1347,31 +1348,21 @@ impl PlotSitesWindow {
                 return;
             }
         };
-        if parsed.atoms.is_empty() {
-            self.error = Some("no ATOMS in feff.inp".to_owned());
-            return;
-        }
-
         // Absorber (ipot 0) anchors the shell radii; default to the origin.
         if let Some(a) = parsed.atoms.iter().find(|a| a.ipot == 0) {
             self.absorber = [a.xyz[0] as f32, a.xyz[1] as f32, a.xyz[2] as f32];
         }
-        self.max_ipot = parsed.atoms.iter().map(|a| a.ipot).max().unwrap_or(0);
 
-        // Legend: count per (ipot, tag), in ipot order.
-        for ipot in 0..=self.max_ipot {
-            let count = parsed.atoms.iter().filter(|a| a.ipot == ipot).count();
-            if count == 0 {
-                continue;
-            }
-            let tag = parsed
-                .atoms
-                .iter()
-                .find(|a| a.ipot == ipot)
-                .map(|a| a.tag.clone())
-                .unwrap_or_default();
-            self.legend.push((ipot, tag, count));
+        // Legend: each ipot's first tag and its count, in ipot order.
+        let mut kinds: BTreeMap<usize, (&str, usize)> = BTreeMap::new();
+        for a in &parsed.atoms {
+            kinds.entry(a.ipot).or_insert((&a.tag, 0)).1 += 1;
         }
+        self.max_ipot = kinds.last_key_value().map_or(0, |(&ipot, _)| ipot);
+        self.legend = kinds
+            .into_iter()
+            .map(|(ipot, (tag, count))| (ipot, tag.to_owned(), count))
+            .collect();
 
         // Cache atoms with their distance from the absorber, then derive the
         // sorted unique shell radii (merging near-equal radii; ≤ 10 shells, as

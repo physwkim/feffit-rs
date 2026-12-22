@@ -7962,6 +7962,32 @@ fn a_merge_names_the_foils_it_leaves_out() {
     std::fs::remove_dir_all(&bench.dir).unwrap();
 }
 
+/// The cluster window takes no longer over a potential that is numbered high.
+#[test]
+fn a_cluster_is_shown_whatever_its_potentials_are_numbered() {
+    use std::time::{Duration, Instant};
+    let window = std::thread::spawn(|| {
+        let mut h = harness();
+        let app = h.state_mut();
+        app.feff_inp = format!(
+            " POTENTIALS\n 0 29 Cu\n {max} 8 O\n 7 29 Cu\n\n ATOMS\n\
+             0 0 0 0 Cu 0\n 1.9 0 0 {max} O 1.9\n -1.9 0 0 {max} O 1.9\n 0 2.5 0 7 Cu 2.5\n",
+            max = usize::MAX
+        );
+        app.plot_sites.open = true;
+        h.run();
+        let shown = |label: &str| h.query_by_label_contains(label).is_some();
+        let max = format!("{}", usize::MAX);
+        (shown("4 atoms"), shown(&max))
+    });
+    let start = Instant::now();
+    while !window.is_finished() {
+        assert!(start.elapsed() < Duration::from_secs(60), "not shown yet");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(window.join().unwrap(), (true, true));
+}
+
 /// A merge or a self-absorption correction of XANES groups is XANES too.
 #[test]
 fn groups_made_from_xanes_groups_are_xanes() {
