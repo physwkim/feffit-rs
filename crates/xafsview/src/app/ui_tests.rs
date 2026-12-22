@@ -7347,6 +7347,63 @@ fn a_scan_watched_and_aligned_over_less_than_the_range_is_told() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Whether a sent fit is drawn, and why not, is told alike in the window and in
+/// the reply; the average the 3D views leave out is told of under its box.
+#[test]
+fn a_curve_the_view_leaves_out_is_called_hidden() {
+    use crate::plot_files::GraphItem;
+    let dir = folder("hiddenfit", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let told = |h: &mut Harness<'static, XafsViewApp>, args: serde_json::Value| {
+        let ctx = h.ctx.clone();
+        let args = serde_json::from_value(args).unwrap();
+        let reply = h.state_mut().apply_mcp_plot_data(&ctx, args).unwrap();
+        h.run();
+        let fit = reply.split("fit sent (").nth(1).unwrap();
+        let all = h.query_all_by_label_contains("hidden: ");
+        let window: Vec<String> = all
+            .map(|n| n.accesskit_node().value().unwrap_or_default())
+            .collect();
+        (fit.split_once("), kweight").unwrap().0.to_owned(), window)
+    };
+    let send = |h: &mut Harness<'static, XafsViewApp>, x: &[f64]| {
+        let (x, y) = (x.to_vec(), x.to_vec());
+        let plot_data = &mut h.state_mut().plot_data;
+        plot_data.set_fit_overlay("sent".to_owned(), GraphItem::FitR, x, y.clone(), y, 2);
+    };
+    let in_2d_only = "hidden: drawn in 2D only";
+    let because = |why: &str| (why.to_owned(), vec![why.to_owned()]);
+    let drawn = ("shown".to_owned(), Vec::new());
+
+    send(&mut h, &[0.0, 1.0]);
+    assert_eq!(told(&mut h, json!({})), drawn);
+    for view in ["3D lines", "3D surface"] {
+        click(&mut h, view);
+        assert_eq!(told(&mut h, json!({})), because(in_2d_only), "{view}");
+        let off = told(&mut h, json!({"show_fit": false}));
+        assert_eq!(off, ("hidden".to_owned(), Vec::new()), "{view}");
+        click(&mut h, "Average of loaded");
+        let average = told(&mut h, json!({}));
+        assert_eq!(average.1, [in_2d_only], "{view}");
+        click(&mut h, "2D");
+        assert_eq!(told(&mut h, json!({"show_fit": true})), drawn, "{view}");
+        click(&mut h, "Average of loaded");
+    }
+
+    send(&mut h, &[]);
+    let empty = told(&mut h, json!({}));
+    assert_eq!(empty, because("hidden: it has no points"));
+    send(&mut h, &[0.0, 1.0]);
+    let on_k = told(
+        &mut h,
+        json!({"graph_item": "k.chi", "action": "add_groups"}),
+    );
+    let axes = "hidden: the graph's x axis is k (Å⁻¹), the fit's is R (Å)";
+    assert_eq!(on_k, because(axes));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A fit over MCP names each group it ran on, the checked ones rather than
 /// the current one, and reports those it fitted also when another has no χ(k).
 #[test]

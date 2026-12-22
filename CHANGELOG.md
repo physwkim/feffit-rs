@@ -447,6 +447,9 @@ versioned independently.
   over MCP removed or moved a group above it; it could remove or pick
   another group, or do nothing.
 - LCF and PCA say on a greyed group that it has to be normalized first.
+- Plot Data says why a sent Feffit fit or the average is not drawn, in
+  the window and in the `plot_data` reply, which called a fit shown in
+  the 3D views.
 
 ## [0.4.1] - 2026-12-17
 

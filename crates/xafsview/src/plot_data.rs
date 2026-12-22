@@ -129,8 +129,8 @@ impl FitOverlay {
 }
 
 /// Whether a sent fit belongs on a graph displaying `displayed`: the two share
-/// an x axis (k, R, q or E). The one rule deciding whether the overlay is drawn,
-/// so an R-space fit and k-space files are never mixed on one axis.
+/// an x axis (k, R, q or E), so an R-space fit and k-space files are never mixed
+/// on one axis.
 fn overlay_shares_axis(ov: &FitOverlay, displayed: GraphItem) -> bool {
     ov.item.x_label() == displayed.x_label()
 }
@@ -198,6 +198,9 @@ enum View {
     /// The curves resampled onto one x grid and joined into a surface.
     Surface,
 }
+
+/// What the window tells of a curve asked for that the 3D views leave out.
+const IN_2D_ONLY: &str = "hidden: drawn in 2D only";
 
 /// The Plot Data window state: a detached OS window owning its own graph, the
 /// loaded-file overlay, and the original's control set.
@@ -475,17 +478,8 @@ impl PlotDataWindow {
             self.dirty = true;
         }
         ui.weak(label);
-        // Say why nothing is drawn when the files are in another space, instead
-        // of drawing the fit on an axis that is not its own.
-        if self.show_overlay
-            && let Some(ov) = &self.overlay
-            && !overlay_shares_axis(ov, self.displayed_item())
-        {
-            ui.weak(format!(
-                "hidden: the graph's x axis is {}, the fit's is {}",
-                self.displayed_item().x_label(),
-                ov.item.x_label()
-            ));
+        if let Some(why) = self.shown_overlay().and_then(|ov| self.fit_hidden(ov)) {
+            ui.weak(why);
         }
         if ui.button("Clear fit").clicked() {
             self.clear_fit();
@@ -546,6 +540,9 @@ impl PlotDataWindow {
             .changed()
         {
             self.dirty = true;
+        }
+        if self.show_average && self.view != View::Flat {
+            ui.weak(IN_2D_ONLY);
         }
         let mut smooth = self.loaded.smooth5();
         if ui
@@ -1083,10 +1080,10 @@ impl PlotDataWindow {
         let fit = match (&self.overlay, self.show_overlay) {
             (None, _) => "none".to_owned(),
             (Some(ov), false) => format!("{} (hidden)", ov.label),
-            (Some(ov), true) if overlay_shares_axis(ov, self.displayed_item()) => {
-                format!("{} (shown)", ov.label)
+            (Some(ov), true) => {
+                let hidden = self.fit_hidden(ov);
+                format!("{} ({})", ov.label, hidden.as_deref().unwrap_or("shown"))
             }
-            (Some(ov), true) => format!("{} (hidden: off-axis)", ov.label),
         };
         done.push(format!(
             "displayed {} vs {}: {}, {} group(s), fit {fit}, kweight {}, canvas {}",
@@ -1305,12 +1302,28 @@ impl PlotDataWindow {
         self.overlay.as_ref().filter(|_| self.show_overlay)
     }
 
-    /// The sent fit when it is drawn: only in 2D, and on a graph whose x axis is
-    /// its own.
+    /// Why a sent fit is not drawn although "Show Feffit fit" is on; `None` when
+    /// it is drawn.
+    fn fit_hidden(&self, ov: &FitOverlay) -> Option<String> {
+        let displayed = self.displayed_item();
+        if self.view != View::Flat {
+            Some(IN_2D_ONLY.to_owned())
+        } else if !overlay_shares_axis(ov, displayed) {
+            Some(format!(
+                "hidden: the graph's x axis is {}, the fit's is {}",
+                displayed.x_label(),
+                ov.item.x_label()
+            ))
+        } else {
+            ov.x.is_empty()
+                .then(|| "hidden: it has no points".to_owned())
+        }
+    }
+
+    /// The sent fit when it is drawn.
     fn drawn_overlay(&self) -> Option<&FitOverlay> {
         self.shown_overlay()
-            .filter(|ov| overlay_shares_axis(ov, self.displayed_item()))
-            .filter(|ov| self.view == View::Flat && !ov.x.is_empty())
+            .filter(|ov| self.fit_hidden(ov).is_none())
     }
 
     /// The drawn curves that "Same height" leaves as they are, when it is on.
