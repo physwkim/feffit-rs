@@ -458,7 +458,7 @@ impl AlignWindow {
                     AlignWith::Reference => " by its foil",
                 };
                 self.note = Some(format!(
-                    "{} calibrated{by}: {:.2} → {:.2} eV, shift {:+.3} eV",
+                    "{} calibrated{by}: {:.2} → {} eV, shift {:+.3} eV",
                     g.label,
                     from,
                     self.to,

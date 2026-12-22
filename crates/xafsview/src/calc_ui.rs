@@ -531,10 +531,10 @@ impl IonChamberWindow {
             .gases
             .iter()
             .filter(|g| g.on)
-            .map(|g| format!("{} {:.3}", g.name, g.frac))
+            .map(|g| format!("{} {}", g.name, g.frac))
             .collect();
         let setup = format!(
-            "gases: {}; energy {} eV; length {} cm; {} V; sensitivity {:.2e} A/V; compton {}; both carriers {}",
+            "gases: {}; energy {} eV; length {} cm; {} V; sensitivity {:e} A/V; compton {}; both carriers {}",
             gases.join(", "),
             self.energy,
             self.length_cm,
@@ -888,7 +888,7 @@ impl KeConvertWindow {
             None => "k = 0 Å⁻¹ (at/below edge)".to_owned(),
         };
         Ok(format!(
-            "E₀ = {:.3} eV\nE = {:.3} eV ⇒ {e_to_k}\nk = {:.4} Å⁻¹ ⇒ E = {:.3} eV",
+            "E₀ = {} eV\nE = {} eV ⇒ {e_to_k}\nk = {} Å⁻¹ ⇒ E = {:.3} eV",
             self.e0,
             self.energy,
             self.k,
@@ -991,7 +991,7 @@ mod tests {
             both_carriers: None,
         };
         let text = w.apply_mcp(&a).unwrap();
-        assert!(text.starts_with("gases: argon 0.500;"), "{text}");
+        assert!(text.starts_with("gases: argon 0.5;"), "{text}");
         assert!(text.contains("incident"), "{text}");
         assert!(matches!(w.result, Some(Ok(_))));
         let bad = crate::mcp::IonChamberArgs {
@@ -1018,7 +1018,7 @@ mod tests {
             k: Some(5.1232.into()),
         };
         let text = w.apply_mcp(&a, Some(11564.3)).unwrap();
-        assert!(text.starts_with("E₀ = 11564.300 eV"), "{text}");
+        assert!(text.starts_with("E₀ = 11564.3 eV"), "{text}");
         assert!(text.contains("k = 5.1232 Å⁻¹"), "{text}");
         let b = crate::mcp::KeConvertArgs {
             e0: Some(8979.0.into()),
@@ -1026,7 +1026,7 @@ mod tests {
             k: None,
         };
         let text = w.apply_mcp(&b, Some(11564.3)).unwrap();
-        assert!(text.starts_with("E₀ = 8979.000 eV"), "{text}");
+        assert!(text.starts_with("E₀ = 8979 eV"), "{text}");
     }
 
     #[test]

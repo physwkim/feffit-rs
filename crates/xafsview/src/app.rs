@@ -3764,7 +3764,7 @@ impl XafsViewApp {
                 if n > 0 {
                     (true, format!("Auto deglitch: removed {n} point(s)"))
                 } else {
-                    (false, format!("Auto deglitch: no candidates at {nsig:.0}σ"))
+                    (false, format!("Auto deglitch: no candidates at {nsig}σ"))
                 }
             }
             CleanAction::DeglitchPoint(e) => {
@@ -3781,7 +3781,7 @@ impl XafsViewApp {
                 (n > 0, format!("Trim: removed {n} point(s)"))
             }
             CleanAction::Smooth(sigma, form) => match feffit::xasdata::smooth_mu(g, sigma, form) {
-                Ok(()) => (true, format!("Smoothed μ(E) (σ = {sigma:.2} eV)")),
+                Ok(()) => (true, format!("Smoothed μ(E) (σ = {sigma} eV)")),
                 Err(e) => (false, format!("Smoothing skipped ({e}).")),
             },
             CleanAction::Undo => unreachable!("handled above"),
@@ -3856,7 +3856,7 @@ impl XafsViewApp {
         self.glitches = Held::new(energies.clone(), of);
         if energies.is_empty() {
             self.mark_glitches();
-            return Ok(format!("Auto deglitch: no candidates at {nsig:.0}σ."));
+            return Ok(format!("Auto deglitch: no candidates at {nsig}σ."));
         }
         // The markers are energies — show them on the E-space graph, which is
         // the Autobk tab's (the Edit μ(E) window can be driven from any tab).
@@ -3912,7 +3912,7 @@ impl XafsViewApp {
             Err("No data to deglitch.".to_owned())
         } else if total == 0 {
             Ok(format!(
-                "Auto deglitch: no candidates at {nsig:.0}σ in {targeted} group(s)."
+                "Auto deglitch: no candidates at {nsig}σ in {targeted} group(s)."
             ))
         } else {
             Ok(format!(

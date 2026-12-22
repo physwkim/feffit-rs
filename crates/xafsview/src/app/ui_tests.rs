@@ -1165,10 +1165,10 @@ fn calibrate_moves_the_edge_the_group_has_now() {
     assert_eq!(app.session.groups[0].e0, Some(8979.0));
     move_e0(app, 8981.0);
     let msg = calibrate(app, None);
-    assert!(msg.contains("8981.00 → 8979.00"), "{msg}");
+    assert!(msg.contains("8981.00 → 8979 eV"), "{msg}");
     move_e0(app, 8983.0);
     let msg = calibrate(app, Some("cu"));
-    assert!(msg.contains("8983.00 → 8979.00"), "{msg}");
+    assert!(msg.contains("8983.00 → 8979 eV"), "{msg}");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1203,13 +1203,10 @@ fn a_foil_calibrated_is_not_moved_again() {
     };
     let app = h.state_mut();
     let msg = calibrate(app, Some(8985.0));
-    assert!(
-        msg.contains("8985.00 → 8980.00 eV, shift -5.000 eV"),
-        "{msg}"
-    );
+    assert!(msg.contains("8985.00 → 8980 eV, shift -5.000 eV"), "{msg}");
     let shift = app.session.groups[0].energy_shift;
     let msg = calibrate(app, None);
-    assert!(msg.contains("8980.00 → 8980.00 eV"), "{msg}");
+    assert!(msg.contains("8980.00 → 8980 eV"), "{msg}");
     assert!((app.session.groups[0].energy_shift - shift).abs() < 1e-9);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -1259,7 +1256,7 @@ fn calibrate_seeds_a_group_from_the_edge_it_gets() {
     g.label = "short5".into();
     app.apply_group_changes(vec![GroupChange::Replace(1, g)]);
     let msg = calibrate(app, None, None).unwrap();
-    assert!(msg.contains("→ 8979.00 eV"), "{msg}");
+    assert!(msg.contains("→ 8979 eV"), "{msg}");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1795,6 +1792,114 @@ fn the_peak_centroid_shown_follows_the_region() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// What says a setting back says it as it was given.
+#[test]
+fn a_setting_is_said_as_it_was_given() {
+    type Said = Result<String, String>;
+    fn args<T: serde::de::DeserializeOwned>(v: serde_json::Value) -> T {
+        serde_json::from_value(v).unwrap()
+    }
+    fn edit(app: &mut XafsViewApp, v: serde_json::Value) -> Said {
+        app.apply_mcp_edit_mu(&args(v))
+    }
+    fn xanes(app: &mut XafsViewApp, v: serde_json::Value) -> Said {
+        let groups = app.session.groups.clone();
+        app.xanes.apply_mcp(&groups, &args(v))
+    }
+    use serde_json::json;
+    type Ask = fn(&mut XafsViewApp) -> Said;
+    let cases: [(&str, Ask, &[&str]); 9] = [
+        (
+            "find",
+            |app| edit(app, json!({"action": "find", "nsig": 50.5})),
+            &["no candidates at 50.5σ"],
+        ),
+        (
+            "remove_auto",
+            |app| edit(app, json!({"action": "remove_auto", "nsig": 50.5})),
+            &["no candidates at 50.5σ"],
+        ),
+        (
+            "all checked",
+            |app| {
+                app.dispatch_clean_action(CleanAction::AutoDeglitchChecked(50.5))
+                    .0
+            },
+            &["no candidates at 50.5σ"],
+        ),
+        (
+            "smooth",
+            |app| edit(app, json!({"action": "smooth", "sigma": 0.125})),
+            &["σ = 0.125 eV"],
+        ),
+        (
+            "xanes cursor",
+            |app| {
+                let region = json!({"spectrum": "cu", "cursor": "x_at_y", "y": 0.1234,
+                    "rlo": 8977.25, "rhi": 8990.35});
+                xanes(app, region)
+            },
+            &["region [8977.25, 8990.35] eV", "x@0.1234 "],
+        ),
+        (
+            "xanes nothing found",
+            |app| {
+                let none = json!({"cursor": "half_max", "rlo": 9000.25, "rhi": 9000.25});
+                xanes(app, none)
+            },
+            &["nothing found in [9000.25, 9000.25] eV"],
+        ),
+        (
+            "ion chamber",
+            |app| {
+                let gases = json!([{"name": "argon", "frac": 0.0625}]);
+                let a = json!({"gases": gases, "sensitivity": 1.234e-9});
+                app.ion_chamber.apply_mcp(&args(a))
+            },
+            &["argon 0.0625;", "sensitivity 1.234e-9 A/V"],
+        ),
+        (
+            "ke_convert",
+            |app| {
+                let a = json!({"e0": 8979.0625, "energy": 9000.0625, "k": 2.03125});
+                app.ke_convert.apply_mcp(&args(a), None)
+            },
+            &[
+                "E₀ = 8979.0625 eV",
+                "E = 9000.0625 eV ⇒",
+                "k = 2.03125 Å⁻¹ ⇒",
+            ],
+        ),
+        (
+            "calibrate",
+            |app| {
+                let a = json!({"mode": "calibrate", "group": "cu", "to": 8979.125});
+                let with = app.reduction.reduce_params();
+                let groups = &app.session.groups;
+                app.align
+                    .apply_mcp(groups, &with, &args(a))
+                    .map(|(said, _)| said)
+            },
+            &["→ 8979.125 eV"],
+        ),
+    ];
+    let dir = folder("asgiven", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let app = h.state_mut();
+    let mut rounded = Vec::new();
+    for (what, ask, given) in cases {
+        let (Ok(said) | Err(said)) = ask(app);
+        for given in given {
+            if !said.contains(given) {
+                rounded.push(format!("{what}, {given:?}: {said}"));
+            }
+        }
+    }
+    assert!(rounded.is_empty(), "{}", rounded.join("\n"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The level cursors search the whole spectrum, the half-max one the
 /// region, and each says where it found nothing.
 #[test]
@@ -1814,7 +1919,7 @@ fn a_xanes_cursor_not_found_says_where_it_looked() {
     );
     assert_eq!(
         fails(serde_json::json!({"cursor": "half_max", "rlo": 9000.0, "rhi": 9000.0})),
-        "half_max: nothing found in [9000.0, 9000.0] eV"
+        "half_max: nothing found in [9000, 9000] eV"
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
