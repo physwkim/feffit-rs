@@ -16,12 +16,14 @@ use xraydb::XrayDb;
 
 use crate::group_remap::{Failures, GroupRemap, Sources};
 use crate::group_tools::{GroupChange, group_combo, has_chi, has_norm, pick};
+use crate::limit::Limit;
 use crate::plot::{BLUE, ORANGE, RED};
 
-/// The fields' ranges, a `self_absorption` call's too.
 const ANGLE: RangeInclusive<f64> = 1.0..=90.0;
-const DENSITY: RangeInclusive<f64> = 0.001..=30.0;
-const THICKNESS: RangeInclusive<f64> = 0.01..=1e6;
+pub(crate) const ANGLE_IN: Limit<f64> = Limit::new("angle_in", ANGLE);
+pub(crate) const ANGLE_OUT: Limit<f64> = Limit::new("angle_out", ANGLE);
+pub(crate) const DENSITY: Limit<f64> = Limit::new("density", 0.001..=30.0);
+pub(crate) const THICKNESS: Limit<f64> = Limit::new("thickness", 0.01..=1e6);
 
 /// barns/atom from cm²/g: × the atomic weight / Avogadro's number in 10²⁴.
 const BARN_MOLE: f64 = 0.602214076;
@@ -288,14 +290,14 @@ impl SelfAbsWindow {
         ui.horizontal(|ui| {
             changed |= ui
                 .add(
-                    crate::widgets::bounded(&mut self.angle_in, ANGLE)
+                    crate::widgets::bounded(&mut self.angle_in, ANGLE_IN.range)
                         .prefix("in ")
                         .suffix("°"),
                 )
                 .changed();
             changed |= ui
                 .add(
-                    crate::widgets::bounded(&mut self.angle_out, ANGLE)
+                    crate::widgets::bounded(&mut self.angle_out, ANGLE_OUT.range)
                         .prefix("out ")
                         .suffix("°"),
                 )
@@ -305,14 +307,14 @@ impl SelfAbsWindow {
             ui.horizontal(|ui| {
                 let l = ui.label("density (g/cm³)");
                 changed |= ui
-                    .add(crate::widgets::bounded(&mut self.density, DENSITY).speed(0.01))
+                    .add(crate::widgets::bounded(&mut self.density, DENSITY.range).speed(0.01))
                     .labelled_by(l.id)
                     .changed();
             });
             ui.horizontal(|ui| {
                 let l = ui.label("thickness (µm)");
                 changed |= ui
-                    .add(crate::widgets::bounded(&mut self.thickness, THICKNESS).speed(1.0))
+                    .add(crate::widgets::bounded(&mut self.thickness, THICKNESS.range).speed(1.0))
                     .labelled_by(l.id)
                     .changed();
             });
@@ -544,7 +546,15 @@ impl SelfAbsWindow {
         fallback: &ReduceParams,
         a: &crate::mcp::SelfAbsArgs,
     ) -> Result<(String, Vec<GroupChange>), String> {
-        let (algorithm, target, edge) = self.check_mcp(groups, a)?;
+        let SelfAbsCall {
+            algorithm,
+            target,
+            edge,
+            angle_in,
+            angle_out,
+            density,
+            thickness,
+        } = self.check_mcp(groups, a)?;
         self.open = true;
         self.dirty = true;
         self.algorithm = algorithm;
@@ -563,18 +573,10 @@ impl SelfAbsWindow {
         if let Some(e) = edge {
             self.edge = e;
         }
-        if let Some(v) = a.angle_in {
-            self.angle_in = v;
-        }
-        if let Some(v) = a.angle_out {
-            self.angle_out = v;
-        }
-        if let Some(v) = a.density {
-            self.density = v;
-        }
-        if let Some(v) = a.thickness {
-            self.thickness = v;
-        }
+        self.angle_in = angle_in;
+        self.angle_out = angle_out;
+        self.density = density;
+        self.thickness = thickness;
         self.correct(groups, fallback);
         if let Some(e) = self.failures.text() {
             return Err(e);
@@ -609,12 +611,12 @@ impl SelfAbsWindow {
     }
 
     /// Every argument of a `self_absorption` call checked, the window left as
-    /// it is: the algorithm, the group and the edge to set.
+    /// it is.
     fn check_mcp(
         &self,
         groups: &[XasGroup],
         a: &crate::mcp::SelfAbsArgs,
-    ) -> Result<(Algorithm, Option<usize>, Option<String>), String> {
+    ) -> Result<SelfAbsCall, String> {
         let algorithm = match &a.algorithm {
             Some(name) => Algorithm::ALL
                 .into_iter()
@@ -650,14 +652,26 @@ impl SelfAbsWindow {
                 .symbol(v.trim())
                 .map_err(|_| format!("no element {v:?}"))?;
         }
-        for (v, range, name) in [
-            (a.angle_in, ANGLE, "angle_in"),
-            (a.angle_out, ANGLE, "angle_out"),
-            (a.density, DENSITY, "density"),
-            (a.thickness, THICKNESS, "thickness"),
-        ] {
-            crate::calc_ui::check(v, range, name)?;
-        }
-        Ok((algorithm, target, edge))
+        Ok(SelfAbsCall {
+            algorithm,
+            target,
+            edge,
+            angle_in: ANGLE_IN.check_opt(&a.angle_in)?.unwrap_or(self.angle_in),
+            angle_out: ANGLE_OUT.check_opt(&a.angle_out)?.unwrap_or(self.angle_out),
+            density: DENSITY.check_opt(&a.density)?.unwrap_or(self.density),
+            thickness: THICKNESS.check_opt(&a.thickness)?.unwrap_or(self.thickness),
+        })
     }
+}
+
+/// A `self_absorption` call checked by [`SelfAbsWindow::check_mcp`]: the
+/// controls as it leaves them; an `edge` of `None` is the group's own.
+struct SelfAbsCall {
+    algorithm: Algorithm,
+    target: Option<usize>,
+    edge: Option<String>,
+    angle_in: f64,
+    angle_out: f64,
+    density: f64,
+    thickness: f64,
 }

@@ -14,6 +14,7 @@ use xraydb::XrayDb;
 
 use crate::group_remap::{Failures, GroupRemap, Sources, reason};
 use crate::group_tools::{group_combo, has_norm, pick, pick_each};
+use crate::limit::free;
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
 
 const COMPONENT_COLORS: [egui::Color32; 5] = [GREEN, PURPLE, CYAN, BROWN, PINK];
@@ -791,10 +792,10 @@ impl PeakFitWindow {
         let first = which[0];
         self.open = true;
         self.space = space;
-        if let Some(v) = a.emin {
+        if let Some(v) = free(&a.emin, "the range fields take any energy") {
             self.emin = v;
         }
-        if let Some(v) = a.emax {
+        if let Some(v) = free(&a.emax, "the range fields take any energy") {
             self.emax = v;
         }
         self.target = Some(first);
@@ -908,11 +909,11 @@ impl PeakFitWindow {
         if let Some(n) = &l.name {
             row.ls.name.clone_from(n);
         }
-        for (i, v) in [l.height, l.center, l.width, l.extra]
+        for (i, v) in [&l.height, &l.center, &l.width, &l.extra]
             .into_iter()
             .enumerate()
         {
-            if let Some(v) = v {
+            if let Some(v) = free(v, "a lineshape's fields take any number") {
                 row.ls.values[i] = v;
             }
         }

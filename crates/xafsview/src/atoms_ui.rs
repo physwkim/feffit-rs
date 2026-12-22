@@ -22,13 +22,23 @@ use feffit::feffdat::FeffDatFile;
 use feffit::feffinp::{Crystal, Edge, FeffInp, Lattice, Site};
 use rsplot::{Colormap, ColormapName, PointMarker, Scatter3D, SceneWidget, Vec3};
 
+use crate::limit::Limit;
 use crate::plot::{GREEN, RED};
 
-/// The four selectable edges, paired with their labels.
 /// The lattice lengths (Å) and angles (°) the cell fields take.
 const LENGTH: std::ops::RangeInclusive<f64> = 0.1..=100.0;
 const ANGLE: std::ops::RangeInclusive<f64> = 1.0..=179.0;
+pub(crate) const A: Limit<f64> = Limit::new("a", LENGTH);
+pub(crate) const B: Limit<f64> = Limit::new("b", LENGTH);
+pub(crate) const C: Limit<f64> = Limit::new("c", LENGTH);
+pub(crate) const ALPHA: Limit<f64> = Limit::new("alpha", ANGLE);
+pub(crate) const BETA: Limit<f64> = Limit::new("beta", ANGLE);
+pub(crate) const GAMMA: Limit<f64> = Limit::new("gamma", ANGLE);
+pub(crate) const SPACE_GROUP: Limit<u32> = Limit::new("space_group", 1..=230);
+pub(crate) const CLUSTER_SIZE: Limit<f64> = Limit::new("cluster_size", 1.0..=12.0);
+pub(crate) const POINT_SIZE: Limit<f32> = Limit::new("point_size", 2.0..=30.0);
 
+/// The four selectable edges, paired with their labels.
 const EDGES: [(Edge, &str); 4] = [
     (Edge::K, "K"),
     (Edge::L1, "L1"),
@@ -158,23 +168,23 @@ impl AtomsTab {
             .show(ui, |ui| {
                 crate::widgets::uniform_num_fields(ui);
                 let name = ui.label("a");
-                ui.add(crate::widgets::bounded(&mut self.a, LENGTH).speed(0.01))
+                ui.add(crate::widgets::bounded(&mut self.a, A.range).speed(0.01))
                     .labelled_by(name.id);
                 let name = ui.label("b");
-                ui.add(crate::widgets::bounded(&mut self.b, LENGTH).speed(0.01))
+                ui.add(crate::widgets::bounded(&mut self.b, B.range).speed(0.01))
                     .labelled_by(name.id);
                 let name = ui.label("c");
-                ui.add(crate::widgets::bounded(&mut self.c, LENGTH).speed(0.01))
+                ui.add(crate::widgets::bounded(&mut self.c, C.range).speed(0.01))
                     .labelled_by(name.id);
                 ui.end_row();
                 let name = ui.label("α");
-                ui.add(crate::widgets::bounded(&mut self.alpha, ANGLE).speed(0.1))
+                ui.add(crate::widgets::bounded(&mut self.alpha, ALPHA.range).speed(0.1))
                     .labelled_by(name.id);
                 let name = ui.label("β");
-                ui.add(crate::widgets::bounded(&mut self.beta, ANGLE).speed(0.1))
+                ui.add(crate::widgets::bounded(&mut self.beta, BETA.range).speed(0.1))
                     .labelled_by(name.id);
                 let name = ui.label("γ");
-                ui.add(crate::widgets::bounded(&mut self.gamma, ANGLE).speed(0.1))
+                ui.add(crate::widgets::bounded(&mut self.gamma, GAMMA.range).speed(0.1))
                     .labelled_by(name.id);
                 ui.end_row();
             });
@@ -228,9 +238,12 @@ impl AtomsTab {
         let mut action = None;
         ui.horizontal(|ui| {
             let name = ui.label("Space group (No.)");
-            ui.add(crate::widgets::bounded(&mut self.space_group, 1..=230))
-                .labelled_by(name.id)
-                .on_hover_text("International number 1–230; 1 = P1 (no expansion)");
+            ui.add(crate::widgets::bounded(
+                &mut self.space_group,
+                SPACE_GROUP.range,
+            ))
+            .labelled_by(name.id)
+            .on_hover_text("International number 1–230; 1 = P1 (no expansion)");
         });
         ui.horizontal(|ui| {
             ui.label("Edge");
@@ -239,7 +252,7 @@ impl AtomsTab {
             }
             ui.add_space(12.0);
             let name = ui.label("Cluster size (Å)");
-            ui.add(crate::widgets::bounded(&mut self.cluster_size, 1.0..=12.0).speed(0.1))
+            ui.add(crate::widgets::bounded(&mut self.cluster_size, CLUSTER_SIZE.range).speed(0.1))
                 .labelled_by(name.id);
         });
 
@@ -338,31 +351,22 @@ impl AtomsTab {
         a: &crate::mcp::AtomsArgs,
         feff_inp: &mut String,
     ) -> Result<String, String> {
-        let edge = self.check_mcp(a)?;
+        let AtomsCall {
+            cell,
+            edge,
+            space_group,
+            cluster_size,
+            absorber,
+        } = self.check_mcp(a)?;
         if let Some(t) = &a.title {
             self.title = t.clone();
         }
-        for (v, slot) in [
-            (a.a, &mut self.a),
-            (a.b, &mut self.b),
-            (a.c, &mut self.c),
-            (a.alpha, &mut self.alpha),
-            (a.beta, &mut self.beta),
-            (a.gamma, &mut self.gamma),
-        ] {
-            if let Some(v) = v {
-                *slot = v;
-            }
-        }
+        [self.a, self.b, self.c, self.alpha, self.beta, self.gamma] = cell;
         if let Some(e) = edge {
             self.edge = e;
         }
-        if let Some(sg) = a.space_group {
-            self.space_group = sg;
-        }
-        if let Some(r) = a.cluster_size {
-            self.cluster_size = r;
-        }
+        self.space_group = space_group;
+        self.cluster_size = cluster_size;
         if let Some(sites) = &a.sites {
             self.sites = sites
                 .iter()
@@ -374,7 +378,7 @@ impl AtomsTab {
                 })
                 .collect();
         }
-        if let Some(i) = a.absorber {
+        if let Some(i) = absorber {
             self.absorber = i;
         }
         self.keep_absorber();
@@ -405,8 +409,8 @@ impl AtomsTab {
     }
 
     /// Every argument of a `build_feff_inp` call checked, the window left as
-    /// it is: the edge.
-    fn check_mcp(&self, a: &crate::mcp::AtomsArgs) -> Result<Option<Edge>, String> {
+    /// it is.
+    fn check_mcp(&self, a: &crate::mcp::AtomsArgs) -> Result<AtomsCall, String> {
         let edge = a
             .edge
             .as_deref()
@@ -415,44 +419,40 @@ impl AtomsTab {
                     .ok_or_else(|| format!("unknown edge {e:?}; one of K, L1, L2, L3"))
             })
             .transpose()?;
-        for (name, v, range) in [
-            ("a", a.a, LENGTH),
-            ("b", a.b, LENGTH),
-            ("c", a.c, LENGTH),
-            ("alpha", a.alpha, ANGLE),
-            ("beta", a.beta, ANGLE),
-            ("gamma", a.gamma, ANGLE),
-        ] {
-            if let Some(v) = v.filter(|v| !range.contains(v)) {
-                return Err(format!(
-                    "{name} {v} outside {}..={}",
-                    range.start(),
-                    range.end()
-                ));
-            }
-        }
-        if let Some(sg) = a.space_group.filter(|sg| !(1..=230).contains(sg)) {
-            return Err(format!("space_group {sg} outside 1..=230"));
-        }
-        if let Some(r) = a.cluster_size.filter(|r| !(1.0..=12.0).contains(r)) {
-            return Err(format!("cluster_size {r} outside 1..=12"));
-        }
+        let cell = [
+            A.check_opt(&a.a)?.unwrap_or(self.a),
+            B.check_opt(&a.b)?.unwrap_or(self.b),
+            C.check_opt(&a.c)?.unwrap_or(self.c),
+            ALPHA.check_opt(&a.alpha)?.unwrap_or(self.alpha),
+            BETA.check_opt(&a.beta)?.unwrap_or(self.beta),
+            GAMMA.check_opt(&a.gamma)?.unwrap_or(self.gamma),
+        ];
+        let space_group = SPACE_GROUP
+            .check_opt(&a.space_group)?
+            .unwrap_or(self.space_group);
+        let cluster_size = CLUSTER_SIZE
+            .check_opt(&a.cluster_size)?
+            .unwrap_or(self.cluster_size);
         let nsites = a.sites.as_ref().map_or(self.sites.len(), Vec::len);
-        if let Some(i) = a.absorber.filter(|&i| i >= nsites) {
-            return Err(format!("absorber {i} outside the {nsites} site(s)"));
+        if nsites == 0 {
+            return Err("Add at least one site.".to_owned());
         }
-        if let Some(sites) = &a.sites {
-            if sites.is_empty() {
-                return Err("Add at least one site.".to_owned());
-            }
-            if let Some(s) = sites
-                .iter()
-                .find(|s| feffit::feffinp::symbol_to_z(s.element.trim()).is_none())
-            {
-                return Err(format!("unknown element symbol `{}`", s.element));
-            }
+        let absorber = Limit::new("absorber", 0..=nsites - 1).check_opt(&a.absorber)?;
+        if let Some(s) = a
+            .sites
+            .iter()
+            .flatten()
+            .find(|s| feffit::feffinp::symbol_to_z(s.element.trim()).is_none())
+        {
+            return Err(format!("unknown element symbol `{}`", s.element));
         }
-        Ok(edge)
+        Ok(AtomsCall {
+            cell,
+            edge,
+            space_group,
+            cluster_size,
+            absorber,
+        })
     }
 
     /// Generate the feff.inp text plus the one-line build status from the
@@ -513,6 +513,16 @@ impl AtomsTab {
         );
         Ok((cluster.to_feff_inp(), status))
     }
+}
+
+/// A `build_feff_inp` call checked by [`AtomsTab::check_mcp`]: a, b, c, α, β
+/// and γ, then the other fields; one left `None` keeps the tab's.
+struct AtomsCall {
+    cell: [f64; 6],
+    edge: Option<Edge>,
+    space_group: u32,
+    cluster_size: f64,
+    absorber: Option<usize>,
 }
 
 /// Wrap a fractional coordinate into `[0, 1)`.
@@ -1047,7 +1057,12 @@ impl PlotSitesWindow {
         a: &crate::mcp::PlotSitesArgs,
     ) -> Result<String, String> {
         self.sync_sources(feff_inp, path_files);
-        let face = self.check_mcp(a)?;
+        let PlotSitesCall {
+            face,
+            point_size,
+            shell_count,
+            path_idx,
+        } = self.check_mcp(a)?;
         self.open = true;
         if a.reset_view == Some(true) {
             self.scene.reset_camera();
@@ -1055,7 +1070,7 @@ impl PlotSitesWindow {
         if let Some(face) = face {
             self.scene.set_viewpoint(face);
         }
-        if let Some(p) = a.point_size {
+        if let Some(p) = point_size {
             self.point_size = p;
             self.dirty = true;
         }
@@ -1063,7 +1078,7 @@ impl PlotSitesWindow {
             self.all_shells = all;
             self.dirty = true;
         }
-        if let Some(n) = a.shell_count {
+        if let Some(n) = shell_count {
             self.shell_count = n;
             self.dirty = true;
         }
@@ -1071,7 +1086,7 @@ impl PlotSitesWindow {
             self.view_path = on;
             self.dirty = true;
         }
-        if let Some(i) = a.path_idx {
+        if let Some(i) = path_idx {
             self.path_idx = i;
             self.dirty = true;
         }
@@ -1079,11 +1094,8 @@ impl PlotSitesWindow {
     }
 
     /// Every argument of a `plot_sites` call checked against the sources
-    /// synced, the window left as it is: the viewpoint.
-    fn check_mcp(
-        &self,
-        a: &crate::mcp::PlotSitesArgs,
-    ) -> Result<Option<rsplot::CameraFace>, String> {
+    /// synced, the window left as it is.
+    fn check_mcp(&self, a: &crate::mcp::PlotSitesArgs) -> Result<PlotSitesCall, String> {
         let face = match a.viewpoint.as_deref() {
             None => None,
             Some(v) => Some(match v.to_ascii_lowercase().as_str() {
@@ -1101,28 +1113,21 @@ impl PlotSitesWindow {
                 }
             }),
         };
-        if let Some(p) = a.point_size.filter(|p| !(2.0..=30.0).contains(p)) {
-            return Err(format!("point_size {p} outside 2..=30"));
+        let nsh = self.shells.len();
+        if a.shell_count.is_some() && nsh == 0 {
+            return Err("no shells: the feff.inp has no cluster".to_owned());
         }
-        if let Some(n) = a.shell_count {
-            let nsh = self.shells.len();
-            if nsh == 0 {
-                return Err("no shells: the feff.inp has no cluster".to_owned());
-            }
-            if !(1..=nsh).contains(&n) {
-                return Err(format!("shell_count {n} outside 1..={nsh}"));
-            }
+        let npaths = self.paths.len();
+        if (a.view_path.is_some() || a.path_idx.is_some()) && npaths == 0 {
+            return Err("no path files: run FEFF (run_feff) to enable View Path".to_owned());
         }
-        if a.view_path.is_some() || a.path_idx.is_some() {
-            if self.paths.is_empty() {
-                return Err("no path files: run FEFF (run_feff) to enable View Path".to_owned());
-            }
-            let last = self.paths.len() - 1;
-            if let Some(i) = a.path_idx.filter(|&i| i > last) {
-                return Err(format!("path_idx {i} outside 0..={last}"));
-            }
-        }
-        Ok(face)
+        Ok(PlotSitesCall {
+            face,
+            point_size: POINT_SIZE.check_opt(&a.point_size)?,
+            shell_count: Limit::new("shell_count", 1..=nsh).check_opt(&a.shell_count)?,
+            path_idx: Limit::new("path_idx", 0..=npaths.saturating_sub(1))
+                .check_opt(&a.path_idx)?,
+        })
     }
 
     /// The window as text: the cluster (or its parse error), the potential
@@ -1195,7 +1200,7 @@ impl PlotSitesWindow {
         ui.horizontal(|ui| {
             let name = ui.label("Point size");
             if ui
-                .add(crate::widgets::bounded(&mut self.point_size, 2.0..=30.0).speed(0.2))
+                .add(crate::widgets::bounded(&mut self.point_size, POINT_SIZE.range).speed(0.2))
                 .labelled_by(name.id)
                 .changed()
             {
@@ -1497,6 +1502,15 @@ impl PlotSitesWindow {
         );
         self.scene.set_bounds(render_state, bounds);
     }
+}
+
+/// A `plot_sites` call's viewpoint and numbers, checked by
+/// [`PlotSitesWindow::check_mcp`].
+struct PlotSitesCall {
+    face: Option<rsplot::CameraFace>,
+    point_size: Option<f32>,
+    shell_count: Option<usize>,
+    path_idx: Option<usize>,
 }
 
 /// Grow `lo`/`hi` to include point `p`.

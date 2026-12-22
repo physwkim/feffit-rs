@@ -28,13 +28,13 @@ use feffit::xasdata::XasGroup;
 use feffit::xasproc::mathutils::interp_linear;
 use rsplot::{Colormap, ColormapMesh3D, YAxis};
 
+use crate::limit::{Limit, free};
 use crate::plot::{BLUE, RED};
 use crate::scene3d::{Axes3d, Axis, Scene3d, finite_span, grid_surface};
 use crate::wavelet::plasma;
 
-/// The XANES grid's point counts, the field's and MCP's.
-const E_STEPS_MIN: usize = 2;
-const E_STEPS_MAX: usize = 20000;
+/// The XANES grid's point count.
+pub(crate) const E_STEPS: Limit<usize> = Limit::new("e_steps", 2..=20000);
 
 /// Which physical axis a series map lives on.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -603,19 +603,11 @@ impl InsituWindow {
             Some("xanes") => Some(SeriesKind::Xanes),
             Some(other) => return Err(format!("unknown channel '{other}' (rdf or xanes)")),
         };
-        if let Some(v) = args
-            .e_steps
-            .filter(|v| !(E_STEPS_MIN..=E_STEPS_MAX).contains(v))
-        {
-            return Err(format!("e_steps {v} outside {E_STEPS_MIN}..={E_STEPS_MAX}"));
-        }
-        if args.x.is_some_and(|x| !x.is_finite()) {
-            return Err("`x` must be finite".to_owned());
-        }
-        let grid_given = args.e_start.is_some()
-            || args.e_stop.is_some()
-            || args.e_steps.is_some()
-            || args.flat.is_some();
+        let e_steps = E_STEPS.check_opt(&args.e_steps)?;
+        let e_start = free(&args.e_start, "the grid's ends take any energy");
+        let e_stop = free(&args.e_stop, "the grid's ends take any energy");
+        let grid_given =
+            e_start.is_some() || e_stop.is_some() || e_steps.is_some() || args.flat.is_some();
         if grid_given && (channel != Some(SeriesKind::Xanes) || args.file.is_some()) {
             return Err(
                 "e_start, e_stop, e_steps and flat set the grid a XANES map is built on: \
@@ -647,9 +639,9 @@ impl InsituWindow {
                         seeded_grid(groups).unwrap_or((*start, *stop, *steps));
                 }
                 *flat = args.flat.unwrap_or(*flat);
-                *start = args.e_start.unwrap_or(*start);
-                *stop = args.e_stop.unwrap_or(*stop);
-                *steps = args.e_steps.unwrap_or(*steps);
+                *start = e_start.unwrap_or(*start);
+                *stop = e_stop.unwrap_or(*stop);
+                *steps = e_steps.unwrap_or(*steps);
             }
             let (map, status) = build_map(groups, channel, grid)?;
             Some(Built {
@@ -664,12 +656,9 @@ impl InsituWindow {
             return Err("no map".to_owned());
         };
         let (n, m) = (map.labels.len(), map.x.len());
-        let reference = match args.reference {
-            Some(r) if r == 0 || r > n => {
-                return Err(format!("reference {r} out of range (1..={n})"));
-            }
-            r => r.map(|r| r - 1),
-        };
+        let reference = Limit::new("reference", 1..=n)
+            .check_opt(&args.reference)?
+            .map(|r| r - 1);
         let cell = if args.scan.is_some() || args.x.is_some() {
             if n == 0 || m == 0 {
                 return Err("the map is empty".to_owned());
@@ -679,14 +668,11 @@ impl InsituWindow {
                 Some(_) => (0, 0),
                 None => self.sel.unwrap_or((0, 0)),
             };
-            let i = match args.scan {
-                Some(s) if s == 0 || s > n => {
-                    return Err(format!("scan {s} out of range (1..={n})"));
-                }
+            let i = match Limit::new("scan", 1..=n).check_opt(&args.scan)? {
                 Some(s) => s - 1,
                 None => ci.min(n - 1),
             };
-            let j = match args.x {
+            let j = match free(&args.x, "the nearest point is picked") {
                 Some(x) => map
                     .x
                     .iter()
@@ -799,11 +785,8 @@ impl InsituWindow {
             });
             ui.horizontal(|ui| {
                 let name = ui.label("Steps");
-                ui.add(crate::widgets::bounded(
-                    &mut self.e_steps,
-                    E_STEPS_MIN..=E_STEPS_MAX,
-                ))
-                .labelled_by(name.id);
+                ui.add(crate::widgets::bounded(&mut self.e_steps, E_STEPS.range))
+                    .labelled_by(name.id);
                 if ui
                     .button("From data")
                     .on_hover_text("Reset the grid to the loaded groups' common energy range")

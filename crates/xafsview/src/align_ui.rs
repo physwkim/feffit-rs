@@ -16,6 +16,7 @@ use xraydb::XrayDb;
 
 use crate::group_remap::{Failures, GroupRemap, Sources, reason};
 use crate::group_tools::{GroupChange, checked, group_checkboxes, group_combo, pick};
+use crate::limit::free;
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
 
 const PALETTE: [egui::Color32; 6] = [ORANGE, GREEN, PURPLE, CYAN, BROWN, PINK];
@@ -608,8 +609,9 @@ impl AlignWindow {
             self.rows.clear();
         }
         if a.emin.is_some() || a.emax.is_some() || a.smooth.is_some() {
-            self.fit.range.0 = a.emin.unwrap_or(self.fit.range.0);
-            self.fit.range.1 = a.emax.unwrap_or(self.fit.range.1);
+            let any = "the range fields take any energy";
+            self.fit.range.0 = free(&a.emin, any).unwrap_or(self.fit.range.0);
+            self.fit.range.1 = free(&a.emax, any).unwrap_or(self.fit.range.1);
             self.fit.smooth = a.smooth.unwrap_or(self.fit.smooth);
             self.rows.clear();
         }
@@ -666,10 +668,12 @@ impl AlignWindow {
                     self.seeded = None;
                 }
                 self.reseed(groups);
-                if let (Some(v), Some(e0)) = (a.from, from_edge) {
+                if let (Some(v), Some(e0)) =
+                    (free(&a.from, "the from field takes any energy"), from_edge)
+                {
                     self.from_off = v - e0;
                 }
-                if let Some(v) = a.to {
+                if let Some(v) = free(&a.to, "the to field takes any energy") {
                     self.to = v;
                 }
                 let out: Vec<GroupChange> = self.calibrate(groups, fallback).into_iter().collect();

@@ -17,6 +17,7 @@ use feffit::xasdata::process::align::{AlignFit, AlignWith, align_groups, apply_a
 use crate::group_remap::GroupRemap;
 use crate::group_tools::{GroupChange, group_combo, has_mu, pick};
 use crate::import::{BatchSetup, ImportState};
+use crate::limit::{Limit, free};
 use crate::plot::RED;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,9 +58,9 @@ struct Stamp {
 
 type Listing = BTreeMap<PathBuf, Stamp>;
 
-/// The Interval and Stop after fields' ranges, seconds and scans.
-const INTERVAL: std::ops::RangeInclusive<u64> = 1..=3600;
-const STOP_AFTER: std::ops::RangeInclusive<usize> = 0..=100_000;
+/// The Interval field, in seconds.
+pub(crate) const INTERVAL: Limit<u64> = Limit::new("interval", 1..=3600);
+pub(crate) const STOP_AFTER: Limit<usize> = Limit::new("stop_after", 0..=100_000);
 
 /// The scans in `dir` matching the pattern; this app's own outputs, written
 /// beside each scan imported, are none.
@@ -522,12 +523,15 @@ impl WatcherWindow {
             });
             ui.horizontal(|ui| {
                 let l = ui.label("Interval");
-                ui.add(crate::widgets::bounded(&mut self.interval, INTERVAL).suffix(" s"))
+                ui.add(crate::widgets::bounded(&mut self.interval, INTERVAL.range).suffix(" s"))
                     .labelled_by(l.id);
                 let l = ui.label("Stop after");
-                ui.add(crate::widgets::bounded(&mut self.stop_after, STOP_AFTER).suffix(" scans"))
-                    .labelled_by(l.id)
-                    .on_hover_text("0: keep watching");
+                ui.add(
+                    crate::widgets::bounded(&mut self.stop_after, STOP_AFTER.range)
+                        .suffix(" scans"),
+                )
+                .labelled_by(l.id)
+                .on_hover_text("0: keep watching");
             });
             ui.checkbox(&mut self.align, "Align each group");
             if self.align {
@@ -592,7 +596,13 @@ impl WatcherWindow {
         import: Option<&ImportState>,
         a: &crate::mcp::WatcherArgs,
     ) -> Result<String, String> {
-        let (kind, standard, action) = self.check_mcp(groups, import, a)?;
+        let WatcherCall {
+            kind,
+            interval,
+            stop_after,
+            standard,
+            action,
+        } = self.check_mcp(groups, import, a)?;
         self.open = true;
         if let Some(d) = &a.dir {
             self.dir = d.display().to_string();
@@ -603,17 +613,14 @@ impl WatcherWindow {
         if let Some(k) = kind {
             self.kind = k;
         }
-        if let Some(v) = a.interval {
-            self.interval = v;
-        }
-        if let Some(v) = a.stop_after {
-            self.stop_after = v;
-        }
+        self.interval = interval;
+        self.stop_after = stop_after;
         if let Some(v) = a.align {
             self.align = v;
         }
-        self.fit.range.0 = a.emin.unwrap_or(self.fit.range.0);
-        self.fit.range.1 = a.emax.unwrap_or(self.fit.range.1);
+        let any = "the range fields take any energy";
+        self.fit.range.0 = free(&a.emin, any).unwrap_or(self.fit.range.0);
+        self.fit.range.1 = free(&a.emax, any).unwrap_or(self.fit.range.1);
         self.standard = standard;
         match action {
             WatchAction::Start => self.start(groups, import),
@@ -647,13 +654,13 @@ impl WatcherWindow {
     }
 
     /// Every argument of a `watcher` call checked, and what its action needs,
-    /// the window left as it is: the kind, the standard and the action.
+    /// the window left as it is.
     fn check_mcp(
         &self,
         groups: &[XasGroup],
         import: Option<&ImportState>,
         a: &crate::mcp::WatcherArgs,
-    ) -> Result<(Option<PatternKind>, Option<usize>, WatchAction), String> {
+    ) -> Result<WatcherCall, String> {
         let kind = match a.kind.as_deref() {
             None => None,
             Some("basename") => Some(PatternKind::Basename),
@@ -662,22 +669,19 @@ impl WatcherWindow {
                 return Err(format!("kind {other:?}: give \"basename\" or \"wildcard\""));
             }
         };
+        let interval = INTERVAL.check_opt(&a.interval)?.unwrap_or(self.interval);
+        let stop_after = STOP_AFTER
+            .check_opt(&a.stop_after)?
+            .unwrap_or(self.stop_after);
         // A running watch keeps the folder, pattern and interval it started
         // with, as the window's fields do.
         if let Some(r) = &self.running
             && (a.dir.as_ref().is_some_and(|d| **d != r.dir)
                 || a.pattern.as_ref().is_some_and(|p| p.trim() != r.pattern)
                 || kind.is_some_and(|k| k != r.kind)
-                || a.interval
-                    .is_some_and(|v| Duration::from_secs(v) != r.interval))
+                || a.interval.is_some() && Duration::from_secs(interval) != r.interval)
         {
             return Err("stop the watch to change its folder, pattern or interval".to_owned());
-        }
-        if let Some(v) = a.interval.filter(|v| !INTERVAL.contains(v)) {
-            return Err(format!("interval {v} outside 1..=3600 seconds"));
-        }
-        if let Some(v) = a.stop_after.filter(|v| !STOP_AFTER.contains(v)) {
-            return Err(format!("stop_after {v} outside 0..=100000"));
         }
         let standard = match &a.standard {
             Some(l) => Some(pick(groups, l, has_mu, "μ(E)")?),
@@ -690,7 +694,7 @@ impl WatcherWindow {
                     import,
                     dir.as_deref().unwrap_or(&self.dir),
                     a.pattern.as_deref().unwrap_or(&self.pattern),
-                    a.interval.unwrap_or(self.interval),
+                    interval,
                 )?;
                 WatchAction::Start
             }
@@ -706,8 +710,23 @@ impl WatcherWindow {
                 ));
             }
         };
-        Ok((kind, standard, action))
+        Ok(WatcherCall {
+            kind,
+            interval,
+            stop_after,
+            standard,
+            action,
+        })
     }
+}
+
+/// A `watcher` call checked by [`WatcherWindow::check_mcp`].
+struct WatcherCall {
+    kind: Option<PatternKind>,
+    interval: u64,
+    stop_after: usize,
+    standard: Option<usize>,
+    action: WatchAction,
 }
 
 enum WatchAction {
@@ -849,7 +868,7 @@ mod tests {
             dir: None,
             pattern: None,
             kind: None,
-            interval: Some(u64::MAX),
+            interval: Some(u64::MAX.into()),
             stop_after: None,
             align: None,
             emin: None,
@@ -857,7 +876,7 @@ mod tests {
             standard: None,
         };
         let e = w.apply_mcp(&[], None, &a).unwrap_err();
-        assert_eq!(e, format!("interval {} outside 1..=3600 seconds", u64::MAX));
+        assert_eq!(e, format!("interval {} outside 1..=3600", u64::MAX));
         assert_eq!(w.interval, 120);
     }
 
@@ -866,7 +885,7 @@ mod tests {
     fn a_refused_call_sets_no_field() {
         let mut w = WatcherWindow::new();
         let (dir, pattern) = (w.dir.clone(), w.pattern.clone());
-        for (action, interval) in [("start", Some(0)), ("begin", None)] {
+        for (action, interval) in [("start", Some(0.into())), ("begin", None)] {
             let a = crate::mcp::WatcherArgs {
                 action: action.into(),
                 dir: Some("/new".into()),
@@ -936,12 +955,12 @@ mod tests {
         w.dir = dir.display().to_string();
         w.pattern = "scan".to_owned();
         w.start(&[], Some(&two_columns())).unwrap();
-        let args = |interval| crate::mcp::WatcherArgs {
+        let args = |interval: u64| crate::mcp::WatcherArgs {
             action: "status".into(),
             dir: Some(dir.display().to_string().into()),
             pattern: Some("scan".into()),
             kind: Some("basename".into()),
-            interval: Some(interval),
+            interval: Some(interval.into()),
             stop_after: None,
             align: None,
             emin: None,

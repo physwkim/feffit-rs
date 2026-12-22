@@ -563,17 +563,18 @@ pub struct InsituMapArgs {
     /// Reference scan (1-based, series order): the map shows value − reference
     /// (the Sub map, diverging colors). Left out, the shown map keeps its
     /// reference and a map built by this call has none.
-    pub reference: Option<usize>,
+    pub reference: Option<Given<usize>>,
     /// XANES grid start (eV), with channel "xanes" only; left out, the
     /// window's, which a window with no grid yet seeds from the groups'
     /// common energy range.
-    pub e_start: Option<f64>,
+    pub e_start: Option<Given<f64>>,
     /// XANES grid stop (eV), above e_start, with channel "xanes" only; left
     /// out, the window's, seeded as e_start is.
-    pub e_stop: Option<f64>,
-    /// XANES grid point count (2–20000), with channel "xanes" only; left
+    pub e_stop: Option<Given<f64>>,
+    /// XANES grid point count, with channel "xanes" only; left
     /// out, the window's, seeded as e_start is.
-    pub e_steps: Option<usize>,
+    #[schemars(transform = crate::insitu_ui::E_STEPS.schema())]
+    pub e_steps: Option<Given<usize>>,
     /// XANES rows from the flattened spectrum (true) or the plain normalized
     /// one (false, the window's default — what the legacy BL10C XANES.dat
     /// holds), with channel "xanes" only.
@@ -586,8 +587,8 @@ pub struct InsituMapArgs {
     /// order) picks the row and `x` the nearest column; the profile plot under
     /// the map follows. Either alone keeps the other coordinate of the current
     /// selection (the first row / column when there is none).
-    pub scan: Option<usize>,
-    pub x: Option<f64>,
+    pub scan: Option<Given<usize>>,
+    pub x: Option<Given<f64>>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -625,10 +626,12 @@ pub struct PlotDataArgs {
     pub show_fit: Option<bool>,
     /// "Change BG color": swap the canvas against the UI theme.
     pub swap_bg: Option<bool>,
-    /// G_kweight (0–3) applied to k-space curves.
-    pub kweight: Option<i32>,
-    /// Stacking offset between curves (data units, 0–5).
-    pub stack: Option<f64>,
+    /// G_kweight applied to k-space curves.
+    #[schemars(transform = crate::plot_data::KWEIGHT.schema())]
+    pub kweight: Option<Given<i32>>,
+    /// Stacking offset between curves (data units).
+    #[schemars(transform = crate::plot_data::STACK.schema())]
+    pub stack: Option<Given<f64>>,
     /// "Same height": scale every curve to one peak-to-peak height.
     pub same_height: Option<bool>,
 }
@@ -652,26 +655,27 @@ pub struct XanesArgs {
     /// Which array: "norm" or "flat".
     pub array: Option<String>,
     /// Region low bound (eV) for the peak / valley / half-max searches.
-    pub rlo: Option<f64>,
+    pub rlo: Option<Given<f64>>,
     /// Region high bound (eV).
-    pub rhi: Option<f64>,
+    pub rhi: Option<Given<f64>>,
     /// A cursor button: "peak", "valley", "half_step", "half_max", "x_at_y"
     /// (needs `y`), or "clear" (Clear cursors). Applied after the settings.
     pub cursor: Option<String>,
     /// The target level for the "x_at_y" cursor.
-    pub y: Option<f64>,
+    pub y: Option<Given<f64>>,
     /// "Arctangent subtraction" on / off.
     pub arctan: Option<bool>,
     /// Arctangent amplitude.
-    pub amp: Option<f64>,
+    pub amp: Option<Given<f64>>,
     /// Arctangent center (eV).
-    pub center: Option<f64>,
-    /// Arctangent sigma (eV, 0.05–500).
-    pub sigma: Option<f64>,
+    pub center: Option<Given<f64>>,
+    /// Arctangent sigma (eV).
+    #[schemars(transform = crate::xanes_ui::SIGMA.schema())]
+    pub sigma: Option<Given<f64>>,
     /// Linear-baseline slope.
-    pub slope: Option<f64>,
+    pub slope: Option<Given<f64>>,
     /// Linear-baseline intercept.
-    pub intercept: Option<f64>,
+    pub intercept: Option<Given<f64>>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -679,8 +683,9 @@ pub struct MbackArgs {
     /// The spectrum to normalize, by group label (needs μ(E)). Picking one,
     /// the one picked too, re-guesses the element and edge from its E₀.
     pub spectrum: Option<String>,
-    /// Element atomic number Z (1–98), after the guess.
-    pub z: Option<u16>,
+    /// Element atomic number Z, after the guess.
+    #[schemars(transform = crate::mback_ui::Z.schema())]
+    pub z: Option<Given<u16>>,
     /// Edge: "K", "L1", "L2" or "L3", after the guess.
     pub edge: Option<String>,
     /// Press "Run MBACK" (default true).
@@ -698,9 +703,9 @@ pub struct LcfArgs {
     /// Which array: "norm" or "flat".
     pub array: Option<String>,
     /// Fit range low bound (eV).
-    pub emin: Option<f64>,
+    pub emin: Option<Given<f64>>,
     /// Fit range high bound (eV).
-    pub emax: Option<f64>,
+    pub emax: Option<Given<f64>>,
     /// "Weights between 0 and 1" (on by default, as in Athena); the last
     /// weight, 1 minus the others, is clipped to 0..1 as larch clips it,
     /// where Athena leaves it unbounded.
@@ -748,8 +753,8 @@ pub struct AlignArgs {
     /// only reports them.
     pub apply: Option<bool>,
     /// align: the fit range, eV about the standard's E0 (Athena's −20, 50).
-    pub emin: Option<f64>,
-    pub emax: Option<f64>,
+    pub emin: Option<Given<f64>>,
+    pub emax: Option<Given<f64>>,
     /// align: compare the derivatives smoothed (default true, as Athena's
     /// "smoothed deriv(E)").
     pub smooth: Option<bool>,
@@ -758,11 +763,11 @@ pub struct AlignArgs {
     /// and `to` to the tabulated edge nearest it.
     pub group: Option<String>,
     /// calibrate: the energy (eV) on that edge that moves.
-    pub from: Option<f64>,
+    pub from: Option<Given<f64>>,
     /// calibrate: where it goes (eV); it becomes the E0 of what is
     /// calibrated. On the foil, the group moves with it and keeps its own E0
     /// setting.
-    pub to: Option<f64>,
+    pub to: Option<Given<f64>>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -778,19 +783,20 @@ pub struct DifferenceArgs {
     /// "second_deriv" or "norm_second_deriv".
     pub form: Option<String>,
     /// difference: the multiplier m of data − m × standard (default 1).
-    pub multiplier: Option<f64>,
+    pub multiplier: Option<Given<f64>>,
     /// difference: negate it.
     pub invert: Option<bool>,
     /// difference: the area's bounds, eV from the data's E0 (default −20, 30).
-    pub xmin: Option<f64>,
-    pub xmax: Option<f64>,
+    pub xmin: Option<Given<f64>>,
+    pub xmax: Option<Given<f64>>,
     /// difference: add the difference as a new group.
     pub make_group: Option<bool>,
     /// log_ratio: the fit range, Å⁻¹ (default 4, 12).
-    pub qmin: Option<f64>,
-    pub qmax: Option<f64>,
+    pub qmin: Option<Given<f64>>,
+    pub qmax: Option<Given<f64>>,
     /// log_ratio: the number of 2π jumps added to the phase difference.
-    pub twopi: Option<i32>,
+    #[schemars(transform = crate::difference_ui::TWOPI.schema())]
+    pub twopi: Option<Given<i32>>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -814,15 +820,20 @@ pub struct RebinArgs {
     /// (the window previews one group).
     pub groups: Option<Vec<String>>,
     /// Start of the edge (XANES) region, eV from E0 (Athena's −30).
-    pub emin: Option<f64>,
+    #[schemars(transform = crate::rebin_ui::EMIN.schema())]
+    pub emin: Option<Given<f64>>,
     /// End of the edge region, eV from E0 (Athena's 50).
-    pub emax: Option<f64>,
+    #[schemars(transform = crate::rebin_ui::EMAX.schema())]
+    pub emax: Option<Given<f64>>,
     /// Pre-edge grid step, eV (Athena's 10).
-    pub pre: Option<f64>,
+    #[schemars(transform = crate::rebin_ui::PRE.schema())]
+    pub pre: Option<Given<f64>>,
     /// XANES grid step, eV (Athena's 0.5).
-    pub xanes: Option<f64>,
+    #[schemars(transform = crate::rebin_ui::XANES.schema())]
+    pub xanes: Option<Given<f64>>,
     /// EXAFS grid step, Å⁻¹ (Athena's 0.05).
-    pub exafs: Option<f64>,
+    #[schemars(transform = crate::rebin_ui::EXAFS.schema())]
+    pub exafs: Option<Given<f64>>,
     /// Add the rebinned groups, computed with each source's settings.
     pub make_group: Option<bool>,
 }
@@ -838,9 +849,9 @@ pub struct PeakFitArgs {
     /// "flat" (flattened normalized μ(E), Athena's, the default) or "norm".
     pub space: Option<String>,
     /// Start of the fit range, eV from E0 (Athena's −15).
-    pub emin: Option<f64>,
+    pub emin: Option<Given<f64>>,
     /// End of the fit range, eV from E0 (Athena's 15).
-    pub emax: Option<f64>,
+    pub emax: Option<Given<f64>>,
     /// The lineshapes, in place of the window's; else the window's.
     pub lineshapes: Option<Vec<LineshapeArg>>,
     /// false: only sum the lineshapes as they are (Athena's "Plot sum").
@@ -864,19 +875,20 @@ pub struct WatcherArgs {
     /// "basename" (files named `<pattern>.<anything>`, the default) or
     /// "wildcard" (* any run of characters, ? any one).
     pub kind: Option<String>,
-    /// Seconds between checks, 1–3600 (Athena's 120).
-    pub interval: Option<u64>,
-    /// Stop after this many scans are imported (0: keep watching), up to
-    /// 100000.
-    pub stop_after: Option<usize>,
+    /// Seconds between checks (Athena's 120).
+    #[schemars(transform = crate::watcher_ui::INTERVAL.schema())]
+    pub interval: Option<Given<u64>>,
+    /// Stop after this many scans are imported (0: keep watching).
+    #[schemars(transform = crate::watcher_ui::STOP_AFTER.schema())]
+    pub stop_after: Option<Given<usize>>,
     /// Align each imported scan to `standard` (default true), as Athena
     /// does: by the foils when both have one, else by μ(E), on smoothed
     /// derivatives.
     pub align: Option<bool>,
     /// The alignment's fit range, eV about the standard's E0 (Athena's −20,
     /// 50).
-    pub emin: Option<f64>,
-    pub emax: Option<f64>,
+    pub emin: Option<Given<f64>>,
+    pub emax: Option<Given<f64>>,
     /// The group to align to, by label; left out, the window's, else the first
     /// group with μ(E).
     pub standard: Option<String>,
@@ -889,15 +901,15 @@ pub struct LineshapeArg {
     pub shape: String,
     pub name: Option<String>,
     /// Default 1.
-    pub height: Option<f64>,
+    pub height: Option<Given<f64>>,
     /// Absolute energy, eV (default E0).
-    pub center: Option<f64>,
+    pub center: Option<Given<f64>>,
     /// eV (default: a step the core-hole width, a peak 1). Student's t takes
     /// it as its degrees of freedom, as lmfit does.
-    pub width: Option<f64>,
+    pub width: Option<Given<f64>>,
     /// The 4th parameter: Voigt's gamma, pseudo-Voigt's fraction, Pearson7's
     /// exponent (default 0.5; Pearson7 1.5).
-    pub extra: Option<f64>,
+    pub extra: Option<Given<f64>>,
     /// The parameters held fixed, of "height", "center", "width", "extra"
     /// (default: center alone, as Athena adds a lineshape).
     pub fix: Option<Vec<String>>,
@@ -948,12 +960,16 @@ pub struct SelfAbsArgs {
     /// "K", "L1", "L2", "L3" or "M5".
     pub edge: Option<String>,
     /// Incident and outgoing angles to the surface, degrees (default 45).
-    pub angle_in: Option<f64>,
-    pub angle_out: Option<f64>,
+    #[schemars(transform = crate::selfabs_ui::ANGLE_IN.schema())]
+    pub angle_in: Option<Given<f64>>,
+    #[schemars(transform = crate::selfabs_ui::ANGLE_OUT.schema())]
+    pub angle_out: Option<Given<f64>>,
     /// booth: density, g/cm³ (default 1).
-    pub density: Option<f64>,
+    #[schemars(transform = crate::selfabs_ui::DENSITY.schema())]
+    pub density: Option<Given<f64>>,
     /// booth: thickness, µm (default 100000, a thick sample).
-    pub thickness: Option<f64>,
+    #[schemars(transform = crate::selfabs_ui::THICKNESS.schema())]
+    pub thickness: Option<Given<f64>>,
     /// Add the correction as a new group.
     pub make_group: Option<bool>,
 }
@@ -965,32 +981,37 @@ pub struct PcaArgs {
     /// Which array: "norm" or "flat".
     pub array: Option<String>,
     /// E range low bound (eV).
-    pub emin: Option<f64>,
+    pub emin: Option<Given<f64>>,
     /// E range high bound (eV).
-    pub emax: Option<f64>,
+    pub emax: Option<Given<f64>>,
     /// "train" (Train on the checked set) or "fit" (Fit unknown: needs a
     /// trained model and `unknown`). Applied after the settings.
     pub action: Option<String>,
     /// Number of components for the reconstruction: 1 to one fewer than the
     /// trained spectra (or grid points), as the window's slider offers. Not
     /// before a training, nor with action "train", which sets it.
-    pub ncomps: Option<usize>,
+    pub ncomps: Option<Given<usize>>,
     /// The unknown spectrum to reconstruct, by group label.
     pub unknown: Option<String>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct WaveletArgs {
-    /// k-weight (0–3).
-    pub kweight: Option<i32>,
-    /// R min (Å, 0.1–4).
-    pub rmin: Option<f64>,
-    /// R max (Å, 1–10).
-    pub rmax: Option<f64>,
-    /// R samples (32–512).
-    pub nr: Option<usize>,
-    /// Morlet σ (0.2–8).
-    pub bandwidth: Option<f64>,
+    /// k-weight.
+    #[schemars(transform = crate::wavelet::KWEIGHT.schema())]
+    pub kweight: Option<Given<i32>>,
+    /// R min (Å).
+    #[schemars(transform = crate::wavelet::RMIN.schema())]
+    pub rmin: Option<Given<f64>>,
+    /// R max (Å).
+    #[schemars(transform = crate::wavelet::RMAX.schema())]
+    pub rmax: Option<Given<f64>>,
+    /// R samples.
+    #[schemars(transform = crate::wavelet::NR.schema())]
+    pub nr: Option<Given<usize>>,
+    /// Morlet σ.
+    #[schemars(transform = crate::wavelet::BANDWIDTH.schema())]
+    pub bandwidth: Option<Given<f64>>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -1040,27 +1061,35 @@ pub struct SiteArg {
 pub struct AtomsArgs {
     /// TITLE for the feff.inp.
     pub title: Option<String>,
-    /// Lattice a (Å, 0.1–100).
-    pub a: Option<f64>,
-    /// Lattice b (Å, 0.1–100).
-    pub b: Option<f64>,
-    /// Lattice c (Å, 0.1–100).
-    pub c: Option<f64>,
-    /// Lattice α (°, 1–179).
-    pub alpha: Option<f64>,
-    /// Lattice β (°, 1–179).
-    pub beta: Option<f64>,
-    /// Lattice γ (°, 1–179).
-    pub gamma: Option<f64>,
+    /// Lattice a (Å).
+    #[schemars(transform = crate::atoms_ui::A.schema())]
+    pub a: Option<Given<f64>>,
+    /// Lattice b (Å).
+    #[schemars(transform = crate::atoms_ui::B.schema())]
+    pub b: Option<Given<f64>>,
+    /// Lattice c (Å).
+    #[schemars(transform = crate::atoms_ui::C.schema())]
+    pub c: Option<Given<f64>>,
+    /// Lattice α (°).
+    #[schemars(transform = crate::atoms_ui::ALPHA.schema())]
+    pub alpha: Option<Given<f64>>,
+    /// Lattice β (°).
+    #[schemars(transform = crate::atoms_ui::BETA.schema())]
+    pub beta: Option<Given<f64>>,
+    /// Lattice γ (°).
+    #[schemars(transform = crate::atoms_ui::GAMMA.schema())]
+    pub gamma: Option<Given<f64>>,
     /// Absorption edge: "K", "L1", "L2" or "L3".
     pub edge: Option<String>,
-    /// International space-group number (1–230; 1 = P1, no expansion).
-    pub space_group: Option<u32>,
-    /// Cluster radius (Å, 1–12).
-    pub cluster_size: Option<f64>,
+    /// International space-group number (1 = P1, no expansion).
+    #[schemars(transform = crate::atoms_ui::SPACE_GROUP.schema())]
+    pub space_group: Option<Given<u32>>,
+    /// Cluster radius (Å).
+    #[schemars(transform = crate::atoms_ui::CLUSTER_SIZE.schema())]
+    pub cluster_size: Option<Given<f64>>,
     /// Index of the absorber among `sites` (0-based); left out, the tab's,
     /// or the first site when the `sites` given are fewer.
-    pub absorber: Option<usize>,
+    pub absorber: Option<Given<usize>>,
     /// The asymmetric unit — replaces the site table when given.
     pub sites: Option<Vec<SiteArg>>,
 }
@@ -1135,7 +1164,7 @@ pub struct OpenDataArgs {
     /// Fluorescence channels to sum — replaces the checked set.
     pub channels: Option<Vec<String>>,
     /// Header lines to skip, overriding auto-detection; -1 returns to auto.
-    pub header_lines: Option<i64>,
+    pub header_lines: Option<Given<i64>>,
     /// "Output file numbering" for the batch .xmu files.
     pub number_outputs: Option<bool>,
     /// "Clamp non-positive counts to 1".
@@ -1165,7 +1194,7 @@ pub struct PeriodicTableArgs {
 pub struct GasArg {
     /// Fill gas: helium, nitrogen, argon, krypton or xenon.
     pub name: String,
-    /// Mixture fraction (0–1).
+    /// Mixture fraction.
     #[schemars(transform = crate::calc_ui::FRAC.schema())]
     pub frac: Given<f64>,
 }
@@ -1175,15 +1204,15 @@ pub struct IonChamberArgs {
     /// The fill-gas mix — replaces the checked gases (an unlisted gas is
     /// unchecked).
     pub gases: Option<Vec<GasArg>>,
-    /// Photon energy (eV, 100–800000).
+    /// Photon energy (eV).
     #[schemars(transform = crate::calc_ui::ENERGY.schema())]
     pub energy: Option<Given<f64>>,
-    /// Chamber length (cm, 0.01–200).
+    /// Chamber length (cm).
     #[schemars(transform = crate::calc_ui::LENGTH.schema())]
     pub length_cm: Option<Given<f64>>,
     /// Amplifier output voltage (V).
     pub volts: Option<Given<f64>>,
-    /// Amplifier sensitivity (A/V, 1e-12–1).
+    /// Amplifier sensitivity (A/V).
     #[schemars(transform = crate::calc_ui::SENSITIVITY.schema())]
     pub sensitivity: Option<Given<f64>>,
     /// "include Compton electrons".
@@ -1196,13 +1225,13 @@ pub struct IonChamberArgs {
 pub struct PowderArgs {
     /// Chemical formula (e.g. "Fe2O3").
     pub formula: Option<String>,
-    /// Photon energy (eV, 100–800000).
+    /// Photon energy (eV).
     #[schemars(transform = crate::calc_ui::ENERGY.schema())]
     pub energy: Option<Given<f64>>,
-    /// Pellet area (cm², 0.001–100).
+    /// Pellet area (cm²).
     #[schemars(transform = crate::calc_ui::AREA.schema())]
     pub area_cm2: Option<Given<f64>>,
-    /// Target total absorbance μx (0.01–20).
+    /// Target total absorbance μx.
     #[schemars(transform = crate::calc_ui::ABSORBANCE.schema())]
     pub absorbance: Option<Given<f64>>,
 }
@@ -1214,7 +1243,7 @@ pub struct KeConvertArgs {
     pub e0: Option<Given<f64>>,
     /// Photon energy (eV) for the E ⇒ k row.
     pub energy: Option<Given<f64>>,
-    /// Wavenumber (Å⁻¹, 0–1000) for the k ⇒ E row.
+    /// Wavenumber (Å⁻¹) for the k ⇒ E row.
     #[schemars(transform = crate::calc_ui::K.schema())]
     pub k: Option<Given<f64>>,
 }
@@ -1235,16 +1264,17 @@ pub struct PlotSitesArgs {
     pub reset_view: Option<bool>,
     /// Viewpoint menu: side, front, back, top, bottom, right or left.
     pub viewpoint: Option<String>,
-    /// Atom marker size (2–30).
-    pub point_size: Option<f32>,
+    /// Atom marker size.
+    #[schemars(transform = crate::atoms_ui::POINT_SIZE.schema())]
+    pub point_size: Option<Given<f32>>,
     /// "All shells" on / off.
     pub all_shells: Option<bool>,
     /// "Shell #": how many shells to draw (1..=shell count; All shells off).
-    pub shell_count: Option<usize>,
+    pub shell_count: Option<Given<usize>>,
     /// "View Path" overlay on / off (needs a FEFF run's path files).
     pub view_path: Option<bool>,
     /// "Path #": 0-based index into the last FEFF run's path files.
-    pub path_idx: Option<usize>,
+    pub path_idx: Option<Given<usize>>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -1258,9 +1288,11 @@ pub struct FeffitBatchArgs {
     /// Save-items selection — replaces the checked set: e0, delr, n, sigma2,
     /// third, fourth, ei, reff+delr.
     pub items: Option<Vec<String>>,
-    /// Save-items path index range (1–99).
-    pub path_from: Option<usize>,
-    pub path_to: Option<usize>,
+    /// Save-items path index range.
+    #[schemars(transform = crate::feffit_batch::PATH_FROM.schema())]
+    pub path_from: Option<Given<usize>>,
+    #[schemars(transform = crate::feffit_batch::PATH_TO.schema())]
+    pub path_to: Option<Given<usize>>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]

@@ -14,6 +14,7 @@ use rsplot::YAxis;
 
 use crate::group_remap::GroupRemap;
 use crate::group_tools::{GroupChange, group_combo, has_chi, has_mu, pick};
+use crate::limit::{Limit, free};
 use crate::plot::{BLUE, GREEN, ORANGE, RED};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -277,7 +278,7 @@ impl DifferenceWindow {
                 ui.horizontal(|ui| {
                     let l = ui.label("2π jumps");
                     changed |= ui
-                        .add(crate::widgets::bounded(&mut self.twopi, TWOPI))
+                        .add(crate::widgets::bounded(&mut self.twopi, TWOPI.range))
                         .labelled_by(l.id)
                         .changed();
                 });
@@ -492,7 +493,7 @@ impl DifferenceWindow {
         fallback: &ReduceParams,
         a: &crate::mcp::DifferenceArgs,
     ) -> Result<(String, Vec<GroupChange>), String> {
-        let (mode, standard, data, form) = self.check_mcp(groups, a)?;
+        let (mode, standard, data, form, twopi) = self.check_mcp(groups, a)?;
         self.open = true;
         self.mode = mode;
         self.standard = standard;
@@ -500,16 +501,16 @@ impl DifferenceWindow {
         self.form = form;
         match self.mode {
             Mode::Difference => {
-                if let Some(m) = a.multiplier {
+                if let Some(m) = free(&a.multiplier, "the field takes any factor") {
                     self.multiplier = m;
                 }
                 if let Some(v) = a.invert {
                     self.invert = v;
                 }
-                if let Some(v) = a.xmin {
+                if let Some(v) = free(&a.xmin, "the area's fields take any energy") {
                     self.xmin = v;
                 }
-                if let Some(v) = a.xmax {
+                if let Some(v) = free(&a.xmax, "the area's fields take any energy") {
                     self.xmax = v;
                 }
                 self.compute_difference(groups);
@@ -537,13 +538,13 @@ impl DifferenceWindow {
                 ))
             }
             Mode::LogRatio => {
-                if let Some(v) = a.qmin {
+                if let Some(v) = free(&a.qmin, "the q fields take any wavenumber") {
                     self.qmin = v;
                 }
-                if let Some(v) = a.qmax {
+                if let Some(v) = free(&a.qmax, "the q fields take any wavenumber") {
                     self.qmax = v;
                 }
-                if let Some(v) = a.twopi {
+                if let Some(v) = twopi {
                     self.twopi = v;
                 }
                 self.fit_log_ratio(groups, fallback);
@@ -567,12 +568,12 @@ impl DifferenceWindow {
     }
 
     /// Every argument of a `difference` call checked, the window left as it
-    /// is: the mode, the standard and data picked, and the form.
+    /// is: the mode, the standard and data picked, the form and the 2π jumps.
     fn check_mcp(
         &self,
         groups: &[XasGroup],
         a: &crate::mcp::DifferenceArgs,
-    ) -> Result<(Mode, Option<usize>, Option<usize>, DiffForm), String> {
+    ) -> Result<DifferenceCall, String> {
         let mode = match a.mode.as_deref().unwrap_or("difference") {
             "difference" => Mode::Difference,
             "log_ratio" => Mode::LogRatio,
@@ -602,13 +603,13 @@ impl DifferenceWindow {
                 })?,
             _ => self.form,
         };
-        crate::calc_ui::check(a.twopi, TWOPI, "twopi")?;
-        Ok((mode, standard, data, form))
+        Ok((mode, standard, data, form, TWOPI.check_opt(&a.twopi)?))
     }
 }
 
-/// The 2π jumps' range, a `difference` call's too.
-const TWOPI: std::ops::RangeInclusive<i32> = -10..=10;
+type DifferenceCall = (Mode, Option<usize>, Option<usize>, DiffForm, Option<i32>);
+
+pub(crate) const TWOPI: Limit<i32> = Limit::new("twopi", -10..=10);
 
 const CUMULANTS: [&str; 5] = ["Δc0 (ln A)", "ΔR (Å)", "Δσ² (Å²)", "ΔC3 (Å³)", "ΔC4 (Å⁴)"];
 

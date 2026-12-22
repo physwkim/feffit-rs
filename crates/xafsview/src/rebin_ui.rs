@@ -3,8 +3,6 @@
 //! on a fine, even grid: a coarse pre-edge, a fine XANES and an even step in
 //! k above.
 
-use std::ops::RangeInclusive;
-
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
 use feffit::xasdata::XasGroup;
@@ -14,14 +12,14 @@ use rsplot::YAxis;
 
 use crate::group_remap::{Failures, GroupRemap, Sources, reason};
 use crate::group_tools::{GroupChange, group_combo, has_mu, pick, pick_each};
+use crate::limit::Limit;
 use crate::plot::{BLUE, ORANGE, RED};
 
-/// The grid fields' ranges, a `rebin` call's too.
-const EMIN: RangeInclusive<f64> = -500.0..=500.0;
-const EMAX: RangeInclusive<f64> = -500.0..=2000.0;
-const PRE: RangeInclusive<f64> = 0.01..=200.0;
-const XANES: RangeInclusive<f64> = 0.01..=50.0;
-const EXAFS: RangeInclusive<f64> = 0.001..=1.0;
+pub(crate) const EMIN: Limit<f64> = Limit::new("emin", -500.0..=500.0);
+pub(crate) const EMAX: Limit<f64> = Limit::new("emax", -500.0..=2000.0);
+pub(crate) const PRE: Limit<f64> = Limit::new("pre", 0.01..=200.0);
+pub(crate) const XANES: Limit<f64> = Limit::new("xanes", 0.01..=50.0);
+pub(crate) const EXAFS: Limit<f64> = Limit::new("exafs", 0.001..=1.0);
 
 /// A rebinning shown.
 struct Shown {
@@ -176,11 +174,15 @@ impl RebinWindow {
                 let mut field = |ui: &mut egui::Ui,
                                  name: &str,
                                  v: &mut f64,
-                                 range: RangeInclusive<f64>,
+                                 limit: Limit<f64>,
                                  speed: f64,
                                  unit: &str| {
                     let l = ui.label(name);
-                    let r = ui.add(crate::widgets::bounded(v, range).speed(speed).suffix(unit));
+                    let r = ui.add(
+                        crate::widgets::bounded(v, limit.range)
+                            .speed(speed)
+                            .suffix(unit),
+                    );
                     changed |= r.labelled_by(l.id).changed();
                     ui.end_row();
                 };
@@ -376,14 +378,14 @@ impl RebinWindow {
             return Err("pick a group with μ(E)".to_owned());
         }
         let mut grid = self.grid;
-        for (v, given, range, name) in [
-            (&mut grid.emin, a.emin, EMIN, "emin"),
-            (&mut grid.emax, a.emax, EMAX, "emax"),
-            (&mut grid.pre, a.pre, PRE, "pre"),
-            (&mut grid.xanes, a.xanes, XANES, "xanes"),
-            (&mut grid.exafs, a.exafs, EXAFS, "exafs"),
+        for (v, given, limit) in [
+            (&mut grid.emin, &a.emin, EMIN),
+            (&mut grid.emax, &a.emax, EMAX),
+            (&mut grid.pre, &a.pre, PRE),
+            (&mut grid.xanes, &a.xanes, XANES),
+            (&mut grid.exafs, &a.exafs, EXAFS),
         ] {
-            if let Some(x) = crate::calc_ui::check(given, range, name)? {
+            if let Some(x) = limit.check_opt(given)? {
                 *v = x;
             }
         }

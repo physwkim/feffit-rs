@@ -22,9 +22,12 @@ use feffit::xasproc::energy_rows;
 use rsplot::YAxis;
 
 use crate::group_remap::{Failures, GroupRemap, Sources};
+use crate::limit::{Limit, free};
 use crate::plot::{BLUE, CYAN, GREEN, ORANGE, PURPLE, RED};
 
 /// Tab10-order palette (brightened, shared) cycled across the fit components.
+const ANY_ENERGY: &str = "the E range fields take any energy";
+
 const PALETTE: [Color32; 6] = [BLUE, ORANGE, GREEN, RED, PURPLE, CYAN];
 
 /// The spectrum (energy, array) for a group as normalized or flattened μ(E), on
@@ -466,6 +469,8 @@ impl LcfWindow {
             target,
             use_flat,
             standards,
+            emin,
+            emax,
         } = self.check_mcp(groups, checked, a)?;
         self.open = true;
         self.components.resize(groups.len(), false);
@@ -475,10 +480,10 @@ impl LcfWindow {
             self.use_flat = flat;
             self.dirty = true;
         }
-        if let Some(v) = a.emin {
+        if let Some(v) = emin {
             self.emin = v;
         }
-        if let Some(v) = a.emax {
+        if let Some(v) = emax {
             self.emax = v;
         }
         if let Some(picked) = standards {
@@ -545,6 +550,8 @@ impl LcfWindow {
             .as_ref()
             .map(|labels| normalized_indices(groups, labels))
             .transpose()?;
+        let emin = free(&a.emin, ANY_ENERGY);
+        let emax = free(&a.emax, ANY_ENERGY);
         // The standards checked once the call is applied, but `except`.
         let counted = |except: Option<usize>| match &standards {
             Some(picked) => picked.iter().filter(|&&i| Some(i) != except).count(),
@@ -558,7 +565,7 @@ impl LcfWindow {
                 return Err("Check groups to fit and pick ≥2 standards.".to_owned());
             }
             let (lo, hi) = self.seeded_range(groups, target, a.target.is_some());
-            if a.emin.unwrap_or(lo) >= a.emax.unwrap_or(hi) {
+            if emin.unwrap_or(lo) >= emax.unwrap_or(hi) {
                 return Err("Set the E range, emin below emax.".to_owned());
             }
         } else if a.run.unwrap_or(true) && (target.is_none() || counted(target) < 2) {
@@ -568,6 +575,8 @@ impl LcfWindow {
             target,
             use_flat,
             standards,
+            emin,
+            emax,
         })
     }
 
@@ -1102,7 +1111,7 @@ impl PcaWindow {
         };
         // The slider offers the components of the model trained, which a
         // training sets afresh.
-        if let Some(n) = a.ncomps {
+        let ncomps = if let Some(n) = &a.ncomps {
             let Some(t) = &self.trained else {
                 return Err("Train first: ncomps picks among the trained components.".to_owned());
             };
@@ -1110,10 +1119,10 @@ impl PcaWindow {
                 return Err("a training sets ncomps: give it in a later call".to_owned());
             }
             let maxc = fittable(&t.model).max(1);
-            if !(1..=maxc).contains(&n) {
-                return Err(format!("ncomps {n} outside 1..={maxc}"));
-            }
-        }
+            Some(Limit::new("ncomps", 1..=maxc).check(n)?)
+        } else {
+            None
+        };
         let ntrain = match &training {
             Some(picked) => {
                 let mut on = vec![false; groups.len()];
@@ -1144,6 +1153,7 @@ impl PcaWindow {
             use_flat,
             target,
             action,
+            ncomps,
         })
     }
 
@@ -1160,6 +1170,7 @@ impl PcaWindow {
             use_flat,
             target,
             action,
+            ncomps,
         } = self.check_mcp(groups, a)?;
         self.open = true;
         self.training.resize(groups.len(), false);
@@ -1175,14 +1186,14 @@ impl PcaWindow {
             self.use_flat = flat;
             self.dirty = true;
         }
-        if let Some(v) = a.emin {
+        if let Some(v) = free(&a.emin, ANY_ENERGY) {
             self.emin = v;
         }
-        if let Some(v) = a.emax {
+        if let Some(v) = free(&a.emax, ANY_ENERGY) {
             self.emax = v;
         }
         self.target = target;
-        if let Some(n) = a.ncomps {
+        if let Some(n) = ncomps {
             self.ncomps = n;
         }
         if let Some(action) = action {
@@ -1424,6 +1435,8 @@ struct LcfCall {
     target: Option<usize>,
     use_flat: Option<bool>,
     standards: Option<Vec<usize>>,
+    emin: Option<f64>,
+    emax: Option<f64>,
 }
 
 /// A `pca` call checked by [`PcaWindow::check_mcp`]: the training set, the
@@ -1433,6 +1446,7 @@ struct PcaCall {
     use_flat: Option<bool>,
     target: Option<usize>,
     action: Option<PcaAction>,
+    ncomps: Option<usize>,
 }
 
 enum PcaAction {

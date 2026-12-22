@@ -19,7 +19,13 @@ use rayon::prelude::*;
 
 use crate::feffit_ui::{FeffitPlot, FeffitUi, SavedPath};
 use crate::group_remap::GroupRemap;
+use crate::limit::Limit;
 use crate::plot::RED;
+
+/// The path indices the save-items files can hold.
+const PATHS: std::ops::RangeInclusive<usize> = 1..=99;
+pub(crate) const PATH_FROM: Limit<usize> = Limit::new("path_from", PATHS);
+pub(crate) const PATH_TO: Limit<usize> = Limit::new("path_to", PATHS);
 
 /// The eight savable "items" of the original Save-Items dialog, each as
 /// `(display/file name, FeffitResult path-parameter key)`. An empty key marks
@@ -283,10 +289,10 @@ impl FeffitBatch {
                     });
                 ui.horizontal(|ui| {
                     let name = ui.label("path index from");
-                    ui.add(crate::widgets::bounded(&mut self.save_from, 1..=99))
+                    ui.add(crate::widgets::bounded(&mut self.save_from, PATHS))
                         .labelled_by(name.id);
                     let name = ui.label("to");
-                    ui.add(crate::widgets::bounded(&mut self.save_to, 1..=99))
+                    ui.add(crate::widgets::bounded(&mut self.save_to, PATHS))
                         .labelled_by(name.id);
                 });
                 let any_item = self.save_sel.iter().any(|s| *s);
@@ -383,11 +389,8 @@ impl FeffitBatch {
             }
             None => None,
         };
-        for (v, name) in [(a.path_from, "path_from"), (a.path_to, "path_to")] {
-            if let Some(p) = v.filter(|p| !(1..=99).contains(p)) {
-                return Err(format!("{name} {p} outside 1..=99"));
-            }
-        }
+        let path_from = PATH_FROM.check_opt(&a.path_from)?;
+        let path_to = PATH_TO.check_opt(&a.path_to)?;
         let button = match a.action.as_deref().map(str::to_ascii_lowercase).as_deref() {
             None => None,
             Some("run_all") => {
@@ -423,8 +426,8 @@ impl FeffitBatch {
         Ok(BatchCall {
             show_all_fits: a.show_all_fits,
             items,
-            path_from: a.path_from,
-            path_to: a.path_to,
+            path_from,
+            path_to,
             button,
         })
     }
@@ -809,8 +812,8 @@ mod tests {
             action: None,
             show_all_fits: Some(false),
             items: Some(vec!["E0".into(), "reff+delr".into()]),
-            path_from: Some(2),
-            path_to: Some(3),
+            path_from: Some(2.into()),
+            path_to: Some(3.into()),
         };
         let call = b.check_mcp(&checked, &a).unwrap();
         let (action, text) = b.apply_mcp(&groups, &checked, call);
@@ -851,7 +854,7 @@ mod tests {
         // A refused call changes nothing, the settings it names too.
         let refused = crate::mcp::FeffitBatchArgs {
             show_all_fits: Some(true),
-            path_from: Some(5),
+            path_from: Some(5.into()),
             ..a
         };
         assert!(

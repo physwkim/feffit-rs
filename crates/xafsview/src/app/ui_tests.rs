@@ -418,7 +418,7 @@ fn aligning_by_reference_moves_each_group_by_its_foil() {
             smooth: None,
             group: Some("b".into()),
             from: None,
-            to: Some(8981.0),
+            to: Some(8981.0.into()),
         },
     );
     let msg = app.apply_group_tool(r).unwrap();
@@ -497,8 +497,8 @@ fn the_align_fit_takes_its_range_and_smoothing() {
                 standard: Some("cu".into()),
                 data: Some(vec!["noisy".into()]),
                 apply: Some(false),
-                emin,
-                emax,
+                emin: emin.map(Into::into),
+                emax: emax.map(Into::into),
                 smooth,
                 group: None,
                 from: None,
@@ -625,8 +625,8 @@ fn the_lcf_series_fits_each_checked_group_with_the_standards() {
         target: None,
         standards: Some(vec!["a".into(), "b".into()]),
         array: Some("norm".into()),
-        emin: Some(8960.0),
-        emax: Some(9060.0),
+        emin: Some(8960.0.into()),
+        emax: Some(9060.0.into()),
         bounded,
         run: None,
         series: Some(series),
@@ -705,7 +705,7 @@ fn the_lcf_series_fits_each_checked_group_with_the_standards() {
     assert_eq!(none, "Check groups to fit and pick ≥2 standards.");
     h.state_mut().session.selected = [2, 3].into_iter().collect();
     let mut flat = args(true, None, None);
-    (flat.emin, flat.emax) = (Some(9000.0), Some(9000.0));
+    (flat.emin, flat.emax) = (Some(9000.0.into()), Some(9000.0.into()));
     assert_eq!(
         lcf(&mut h, flat).unwrap_err(),
         "Set the E range, emin below emax."
@@ -746,8 +746,8 @@ fn a_point_plot_keeps_its_points_below_the_legend() {
         target: None,
         standards: Some(vec!["a".into(), "b".into()]),
         array: Some("norm".into()),
-        emin: Some(8960.0),
-        emax: Some(9060.0),
+        emin: Some(8960.0.into()),
+        emax: Some(9060.0.into()),
         bounded: None,
         run: None,
         series: Some(true),
@@ -1011,8 +1011,8 @@ fn a_foil_calibrated_is_not_moved_again() {
                 emax: None,
                 smooth: None,
                 group: from.map(|_| "s".into()),
-                from,
-                to: Some(8980.0),
+                from: from.map(Into::into),
+                to: Some(8980.0.into()),
             },
         );
         app.apply_group_tool(r).unwrap()
@@ -1064,7 +1064,7 @@ fn calibrate_seeds_a_group_from_the_edge_it_gets() {
                 smooth: None,
                 group: group.map(Into::into),
                 from: None,
-                to,
+                to: to.map(Into::into),
             },
         );
         app.apply_group_tool(r)
@@ -1118,7 +1118,7 @@ fn a_group_picked_again_over_mcp_is_seeded_again() {
                 &app.session.groups,
                 &MbackArgs {
                     spectrum: Some("cu".into()),
-                    z,
+                    z: z.map(Into::into),
                     edge: None,
                     run: Some(false),
                 },
@@ -4640,7 +4640,7 @@ fn pca_takes_the_components_its_slider_offers() {
     };
     let e = app
         .pca
-        .apply_mcp(&app.session.groups, &pca(None, Some(1)))
+        .apply_mcp(&app.session.groups, &pca(None, Some(1.into())))
         .unwrap_err();
     assert!(e.starts_with("Train first"), "{e}");
     app.pca
@@ -4648,30 +4648,30 @@ fn pca_takes_the_components_its_slider_offers() {
         .unwrap();
     let e = app
         .pca
-        .apply_mcp(&app.session.groups, &pca(Some("train"), Some(1)))
+        .apply_mcp(&app.session.groups, &pca(Some("train"), Some(1.into())))
         .unwrap_err();
     assert!(e.starts_with("a training sets ncomps"), "{e}");
     assert_eq!(
         app.pca
-            .apply_mcp(&app.session.groups, &pca(None, Some(3)))
+            .apply_mcp(&app.session.groups, &pca(None, Some(3.into())))
             .unwrap_err(),
         "ncomps 3 outside 1..=2"
     );
     app.pca
-        .apply_mcp(&app.session.groups, &pca(None, Some(2)))
+        .apply_mcp(&app.session.groups, &pca(None, Some(2.into())))
         .unwrap();
     // An unknown is cut to the range the model was trained on.
     let fit = PcaArgs {
-        emin: Some(20000.0),
-        emax: Some(20100.0),
+        emin: Some(20000.0.into()),
+        emax: Some(20100.0.into()),
         unknown: Some("low".into()),
         ..pca(Some("fit"), None)
     };
     app.pca.apply_mcp(&app.session.groups, &fit).unwrap();
     // A training that fails is the call's failure, not the next one's.
     let off = PcaArgs {
-        emin: Some(20000.0),
-        emax: Some(20100.0),
+        emin: Some(20000.0.into()),
+        emax: Some(20100.0.into()),
         ..pca(Some("train"), None)
     };
     app.pca.apply_mcp(&app.session.groups, &off).unwrap_err();
@@ -5511,7 +5511,7 @@ fn rebin_makes_groups_on_athenas_grid() {
         emin: None,
         emax: None,
         pre: None,
-        xanes: Some(1.0),
+        xanes: Some(1.0.into()),
         exafs: None,
         make_group: Some(true),
     };
@@ -5668,7 +5668,7 @@ fn peak_fit_fits_steps_and_peaks_as_athena_does() {
             &app.session.groups,
             &PeakFitArgs {
                 group: Some("cu".into()),
-                emin: Some(-250.0),
+                emin: Some((-250.0).into()),
                 lineshapes: Some(vec![
                     LineshapeArg {
                         name: Some("edge".into()),
@@ -5676,7 +5676,7 @@ fn peak_fit_fits_steps_and_peaks_as_athena_does() {
                         ..shape("erf")
                     },
                     LineshapeArg {
-                        center: Some(e0 + 5.0),
+                        center: Some((e0 + 5.0).into()),
                         fix: Some(vec!["center".into(), "extra".into()]),
                         ..shape("pvoigt")
                     },
@@ -5793,12 +5793,12 @@ fn peak_fit_fits_steps_and_peaks_as_athena_does() {
             &PeakFitArgs {
                 lineshapes: Some(vec![
                     LineshapeArg {
-                        center: Some(e0 + 250.0),
-                        width: Some(-1.0),
+                        center: Some((e0 + 250.0).into()),
+                        width: Some((-1.0).into()),
                         ..shape("gaussian")
                     },
                     LineshapeArg {
-                        center: Some(e0 - 40.0),
+                        center: Some((e0 - 40.0).into()),
                         ..shape("pearson7")
                     },
                 ]),
@@ -5856,8 +5856,8 @@ fn peak_fit_fits_steps_and_peaks_as_athena_does() {
             &app.session.groups,
             &PeakFitArgs {
                 groups: Some(vec!["cu".into(), "low".into()]),
-                emin: Some(-20.0),
-                emax: Some(20.0),
+                emin: Some((-20.0).into()),
+                emax: Some(20.0.into()),
                 lineshapes: Some(vec![shape("erf")]),
                 save: Some(file.display().to_string().into()),
                 ..args()
@@ -5873,8 +5873,8 @@ fn peak_fit_fits_steps_and_peaks_as_athena_does() {
         &app.session.groups,
         &PeakFitArgs {
             groups: Some(vec!["cu".into(), "low".into()]),
-            emin: Some(0.0),
-            emax: Some(0.0),
+            emin: Some(0.0.into()),
+            emax: Some(0.0.into()),
             save: Some(dir.join("none.peak").display().to_string().into()),
             ..args()
         },
@@ -5914,7 +5914,7 @@ fn the_watcher_imports_each_scan_once_the_next_begins() {
     let start = WatcherArgs {
         dir: Some(dir.display().to_string().into()),
         pattern: Some("cu".into()),
-        interval: Some(3600),
+        interval: Some(3600.into()),
         ..args("start")
     };
     {
@@ -5969,7 +5969,7 @@ fn the_watcher_imports_each_scan_once_the_next_begins() {
     assert_eq!(labels(&h).len(), 3, "{:?}", labels(&h));
 
     let again = WatcherArgs {
-        stop_after: Some(1),
+        stop_after: Some(1.into()),
         align: Some(false),
         ..args("start")
     };
@@ -6024,7 +6024,7 @@ fn the_first_scan_watched_is_the_default_standard() {
             dir: Some(dir.display().to_string().into()),
             pattern: Some("s".into()),
             kind: None,
-            interval: Some(3600),
+            interval: Some(3600.into()),
             stop_after: None,
             align: None,
             emin: None,
@@ -6064,11 +6064,11 @@ fn the_watcher_aligns_by_the_foils_when_both_have_one() {
             dir: Some(dir.display().to_string().into()),
             pattern: Some("s".into()),
             kind: None,
-            interval: Some(3600),
+            interval: Some(3600.into()),
             stop_after: None,
             align: None,
-            emin: range.map(|r| r.0),
-            emax: range.map(|r| r.1),
+            emin: range.map(|r| r.0.into()),
+            emax: range.map(|r| r.1.into()),
             standard: None,
         };
         app.watcher
@@ -6229,8 +6229,8 @@ fn the_watch_stops_after_the_scans_it_imported() {
             dir: Some(dir.display().to_string().into()),
             pattern: Some("cu".into()),
             kind: None,
-            interval: Some(3600),
-            stop_after: Some(2),
+            interval: Some(3600.into()),
+            stop_after: Some(2.into()),
             align: Some(false),
             emin: None,
             emax: None,

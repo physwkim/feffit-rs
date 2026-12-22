@@ -22,7 +22,14 @@ use rsplot::{Colormap, ColormapMesh3D, ColormapName};
 use std::f64::consts::PI;
 
 use crate::group_remap::GroupRemap;
+use crate::limit::Limit;
 use crate::scene3d::{Axes3d, Axis, Scene3d, finite_span, grid_surface};
+
+pub(crate) const KWEIGHT: Limit<i32> = Limit::new("kweight", 0..=3);
+pub(crate) const RMIN: Limit<f64> = Limit::new("rmin", 0.1..=4.0);
+pub(crate) const RMAX: Limit<f64> = Limit::new("rmax", 1.0..=10.0);
+pub(crate) const NR: Limit<usize> = Limit::new("nr", 32..=512);
+pub(crate) const BANDWIDTH: Limit<f64> = Limit::new("bandwidth", 0.2..=8.0);
 
 /// A Morlet wavelet transform of `χ(k)`: a 2-D `|W(k,R)|` magnitude grid.
 pub struct WaveletTransform {
@@ -248,23 +255,12 @@ impl WaveletWindow {
     /// The parameters a `wavelet` call leaves, range-checked like the widgets,
     /// the window left as it is.
     pub fn check_mcp(&self, a: &crate::mcp::WaveletArgs) -> Result<WaveletParams, String> {
-        fn check<T: PartialOrd + std::fmt::Display + Copy>(
-            v: Option<T>,
-            lo: T,
-            hi: T,
-            name: &str,
-        ) -> Result<Option<T>, String> {
-            match v {
-                Some(x) if x < lo || x > hi => Err(format!("{name} {x} outside {lo}..={hi}")),
-                other => Ok(other),
-            }
-        }
         Ok(WaveletParams {
-            kweight: check(a.kweight, 0, 3, "kweight")?.unwrap_or(self.kweight),
-            rmin: check(a.rmin, 0.1, 4.0, "rmin")?.unwrap_or(self.rmin),
-            rmax: check(a.rmax, 1.0, 10.0, "rmax")?.unwrap_or(self.rmax),
-            nr: check(a.nr, 32, 512, "nr")?.unwrap_or(self.nr),
-            bandwidth: check(a.bandwidth, 0.2, 8.0, "bandwidth")?.unwrap_or(self.bandwidth),
+            kweight: KWEIGHT.check_opt(&a.kweight)?.unwrap_or(self.kweight),
+            rmin: RMIN.check_opt(&a.rmin)?.unwrap_or(self.rmin),
+            rmax: RMAX.check_opt(&a.rmax)?.unwrap_or(self.rmax),
+            nr: NR.check_opt(&a.nr)?.unwrap_or(self.nr),
+            bandwidth: BANDWIDTH.check_opt(&a.bandwidth)?.unwrap_or(self.bandwidth),
         })
     }
 
@@ -321,15 +317,17 @@ impl WaveletWindow {
             |ui| {
                 ui.horizontal(|ui| {
                     let name = ui.label("k-weight");
-                    ui.add(crate::widgets::bounded(&mut self.kweight, 0..=3))
+                    ui.add(crate::widgets::bounded(&mut self.kweight, KWEIGHT.range))
                         .labelled_by(name.id);
                     let name = ui.label("σ");
-                    ui.add(crate::widgets::bounded(&mut self.bandwidth, 0.2..=8.0).speed(0.1))
-                        .labelled_by(name.id);
+                    ui.add(
+                        crate::widgets::bounded(&mut self.bandwidth, BANDWIDTH.range).speed(0.1),
+                    )
+                    .labelled_by(name.id);
                 });
-                ui.add(egui::Slider::new(&mut self.rmin, 0.1..=4.0).text("R min (Å)"));
-                ui.add(egui::Slider::new(&mut self.rmax, 1.0..=10.0).text("R max (Å)"));
-                ui.add(egui::Slider::new(&mut self.nr, 32..=512).text("R samples"));
+                ui.add(egui::Slider::new(&mut self.rmin, RMIN.range).text("R min (Å)"));
+                ui.add(egui::Slider::new(&mut self.rmax, RMAX.range).text("R max (Å)"));
+                ui.add(egui::Slider::new(&mut self.nr, NR.range).text("R samples"));
 
                 ui.horizontal(|ui| {
                     if ui

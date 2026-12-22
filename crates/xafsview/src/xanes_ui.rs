@@ -17,6 +17,7 @@ use rsplot::YAxis;
 
 use crate::analysis_ui::array_xy;
 use crate::group_remap::GroupRemap;
+use crate::limit::{Limit, free};
 use crate::plot::{BLUE, GREEN, ORANGE, PURPLE};
 
 /// One cursor readout: a label, the energy it marks, and an optional value.
@@ -25,6 +26,8 @@ struct Readout {
     x: f64,
     y: Option<f64>,
 }
+
+pub(crate) const SIGMA: Limit<f64> = Limit::new("sigma", 0.05..=500.0);
 
 /// The XANES-tools window.
 pub struct XanesWindow {
@@ -234,7 +237,7 @@ impl XanesWindow {
                 ui.end_row();
                 let name = ui.label("sigma (eV)");
                 ch |= ui
-                    .add(crate::widgets::bounded(&mut self.sigma, 0.05..=500.0).speed(0.1))
+                    .add(crate::widgets::bounded(&mut self.sigma, SIGMA.range).speed(0.1))
                     .labelled_by(name.id)
                     .changed();
                 ui.end_row();
@@ -314,6 +317,7 @@ impl XanesWindow {
         let XanesCall {
             target,
             use_flat,
+            sigma,
             cursor,
         } = self.check_mcp(groups, a)?;
         self.open = true;
@@ -323,26 +327,26 @@ impl XanesWindow {
             self.set_array(flat);
         }
         self.reseed(groups);
-        if let Some(v) = a.rlo {
+        if let Some(v) = free(&a.rlo, "the region's fields take any energy") {
             self.rlo = v;
         }
-        if let Some(v) = a.rhi {
+        if let Some(v) = free(&a.rhi, "the region's fields take any energy") {
             self.rhi = v;
         }
         if let Some(on) = a.arctan {
             self.arc_on = on;
         }
         for (v, slot) in [
-            (a.amp, &mut self.amp),
-            (a.center, &mut self.center),
-            (a.slope, &mut self.slope),
-            (a.intercept, &mut self.intercept),
+            (&a.amp, &mut self.amp),
+            (&a.center, &mut self.center),
+            (&a.slope, &mut self.slope),
+            (&a.intercept, &mut self.intercept),
         ] {
-            if let Some(v) = v {
+            if let Some(v) = free(v, "the baseline's other fields take any number") {
                 *slot = v;
             }
         }
-        if let Some(s) = a.sigma {
+        if let Some(s) = sigma {
             self.sigma = s;
         }
         if let Some((name, cursor)) = cursor {
@@ -395,7 +399,7 @@ impl XanesWindow {
     }
 
     /// Every argument of an `xanes` call checked, and what its cursor needs,
-    /// the window left as it is: the spectrum, the array and the cursor.
+    /// the window left as it is.
     fn check_mcp(
         &self,
         groups: &[XasGroup],
@@ -416,9 +420,7 @@ impl XanesWindow {
             Some("flat") => Some(true),
             Some(other) => return Err(format!("unknown array {other:?}; norm or flat")),
         };
-        if let Some(s) = a.sigma.filter(|s| !(0.05..=500.0).contains(s)) {
-            return Err(format!("sigma {s} outside 0.05..=500"));
-        }
+        let sigma = SIGMA.check_opt(&a.sigma)?;
         let cursor = match a.cursor.as_deref().map(str::to_ascii_lowercase) {
             None => None,
             Some(name) => {
@@ -427,7 +429,9 @@ impl XanesWindow {
                     "valley" => XanesCursor::Valley,
                     "half_step" => XanesCursor::HalfStep,
                     "half_max" => XanesCursor::HalfMax,
-                    "x_at_y" => XanesCursor::XAtY(a.y.ok_or("x_at_y needs `y`")?),
+                    "x_at_y" => XanesCursor::XAtY(
+                        free(&a.y, "the y field takes any height").ok_or("x_at_y needs `y`")?,
+                    ),
                     "clear" => XanesCursor::Clear,
                     other => {
                         return Err(format!(
@@ -451,6 +455,7 @@ impl XanesWindow {
         Ok(XanesCall {
             target,
             use_flat,
+            sigma,
             cursor,
         })
     }
@@ -614,6 +619,7 @@ impl XanesWindow {
 struct XanesCall {
     target: Option<usize>,
     use_flat: Option<bool>,
+    sigma: Option<f64>,
     cursor: Option<(String, XanesCursor)>,
 }
 

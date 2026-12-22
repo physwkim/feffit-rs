@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 use eframe::egui;
 use feffit::xasdata::{ColumnFile, MonitorPolicy, MuSpec, ReferenceColumns};
 
+use crate::limit::Limit;
+
 /// The measurement geometry the user selects.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ImportMode {
@@ -291,14 +293,11 @@ impl ImportState {
     }
 
     fn set_mcp(&mut self, a: &crate::mcp::OpenDataArgs) -> Result<(), String> {
-        if let Some(n) = a.header_lines {
+        if let Some(n) = &a.header_lines {
+            // The field's range, and -1 for its "auto" button.
             let max = (self.file.header.len() + self.file.nrows()) as i64;
-            let skip = match n {
-                -1 => None,
-                0..=i64::MAX if n <= max => Some(n as usize),
-                _ => return Err(format!("header_lines {n} outside -1..={max} (-1 = auto)")),
-            };
-            self.set_header_skip(skip)
+            let n = Limit::new("header_lines", -1..=max).check(n)?;
+            self.set_header_skip(usize::try_from(n).ok())
                 .map_err(|e| format!("header_lines {n}: {e}"))?;
             self.skip_error = None;
         }

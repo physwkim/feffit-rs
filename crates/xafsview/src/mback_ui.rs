@@ -15,6 +15,7 @@ use rsplot::YAxis;
 use xraydb::XrayDb;
 
 use crate::group_remap::{Failures, GroupRemap, Sources};
+use crate::limit::Limit;
 use crate::plot::{BLUE, ORANGE, RED};
 
 /// Selectable absorption edges (those MBACK handles).
@@ -103,6 +104,8 @@ struct MbackResult {
     edge_step: f64,
     edge_step_poly: f64,
 }
+
+pub(crate) const Z: Limit<u16> = Limit::new("z", 1..=98);
 
 /// The MBACK / NEXAFS normalization window.
 pub struct MbackWindow {
@@ -228,7 +231,7 @@ impl MbackWindow {
         ui.separator();
         ui.horizontal(|ui| {
             let name = ui.label("element Z");
-            ui.add(crate::widgets::bounded(&mut self.z, 1..=98))
+            ui.add(crate::widgets::bounded(&mut self.z, Z.range))
                 .labelled_by(name.id);
             let sym = self.db.symbol(&self.z.to_string()).unwrap_or("?");
             ui.monospace(sym);
@@ -299,7 +302,7 @@ impl MbackWindow {
         groups: &[XasGroup],
         a: &crate::mcp::MbackArgs,
     ) -> Result<String, String> {
-        let (target, edge) = self.check_mcp(groups, a)?;
+        let (target, z, edge) = self.check_mcp(groups, a)?;
         self.open = true;
         self.target = target;
         if a.spectrum.is_some() {
@@ -307,7 +310,7 @@ impl MbackWindow {
             self.seeded_for = None;
         }
         self.reseed(groups);
-        if let Some(z) = a.z {
+        if let Some(z) = z {
             self.z = z;
         }
         if let Some(e) = edge {
@@ -338,12 +341,12 @@ impl MbackWindow {
     }
 
     /// Every argument of an `mback` call checked, and what its run needs,
-    /// the window left as it is: the spectrum and the edge.
+    /// the window left as it is: the spectrum, Z and the edge.
     fn check_mcp(
         &self,
         groups: &[XasGroup],
         a: &crate::mcp::MbackArgs,
-    ) -> Result<(Option<usize>, Option<EdgeSel>), String> {
+    ) -> Result<MbackCall, String> {
         let target = match &a.spectrum {
             Some(label) => Some(
                 groups
@@ -353,9 +356,7 @@ impl MbackWindow {
             ),
             None => self.target,
         };
-        if let Some(z) = a.z.filter(|z| !(1..=98).contains(z)) {
-            return Err(format!("z {z} outside 1..=98"));
-        }
+        let z = Z.check_opt(&a.z)?;
         let edge = match a.edge.as_deref().map(str::to_ascii_uppercase).as_deref() {
             None => None,
             Some("K") => Some(EdgeSel::K),
@@ -367,7 +368,7 @@ impl MbackWindow {
         if a.run.unwrap_or(true) && target.and_then(|i| groups.get(i)).is_none() {
             return Err("Pick a spectrum with μ(E).".to_owned());
         }
-        Ok((target, edge))
+        Ok((target, z, edge))
     }
 
     fn run(&mut self, groups: &[XasGroup]) {
@@ -457,6 +458,9 @@ impl MbackWindow {
         });
     }
 }
+
+/// A checked `mback` call's spectrum, Z and edge.
+type MbackCall = (Option<usize>, Option<u16>, Option<EdgeSel>);
 
 #[cfg(test)]
 mod tests {

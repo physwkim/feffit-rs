@@ -28,6 +28,7 @@ use feffit::xasdata::{
 use rsplot::{Colormap, ColormapName};
 
 use crate::file_browser::FileBrowser;
+use crate::limit::Limit;
 use crate::outputs::write_named;
 use crate::plot_files::{FileType, GraphItem, LoadedTrace, derivative, load_result, load_trace};
 use crate::scene3d::{Axes3d, Axis, Scene3d, finite_span, grid_surface, polyline};
@@ -61,6 +62,9 @@ impl PeakMode {
 
 /// Feffit data vs model curve colours, shared by the Feffit tab's own plot
 /// ([`replot_feffit`](crate::app)) and this window's "Send to Plot Data" overlay.
+pub(crate) const KWEIGHT: Limit<i32> = Limit::new("kweight", 0..=3);
+pub(crate) const STACK: Limit<f64> = Limit::new("stack", 0.0..=5.0);
+
 pub(crate) const FIT_DATA: Color32 = crate::plot::BLUE;
 pub(crate) const FIT_MODEL: Color32 = crate::plot::RED;
 
@@ -527,13 +531,13 @@ impl PlotDataWindow {
         // stored unweighted) so the overlay tracks the slider.
         let mut kw = self.loaded.kweight();
         if ui
-            .add(egui::Slider::new(&mut kw, 0..=3).text("G_kweight"))
+            .add(egui::Slider::new(&mut kw, KWEIGHT.range).text("G_kweight"))
             .changed()
         {
             self.set_kweight(kw);
         }
         if ui
-            .add(egui::Slider::new(&mut self.stack, 0.0..=5.0).text("Stacking"))
+            .add(egui::Slider::new(&mut self.stack, STACK.range).text("Stacking"))
             .changed()
         {
             self.dirty = true;
@@ -1130,12 +1134,8 @@ impl PlotDataWindow {
             }
             None => None,
         };
-        if let Some(kw) = a.kweight.filter(|kw| !(0..=3).contains(kw)) {
-            return Err(format!("kweight {kw} outside 0..=3"));
-        }
-        if let Some(stack) = a.stack.filter(|s| !(0.0..=5.0).contains(s)) {
-            return Err(format!("stack {stack} outside 0..=5"));
-        }
+        let kweight = KWEIGHT.check_opt(&a.kweight)?;
+        let stack = STACK.check_opt(&a.stack)?;
         if a.show_fit.is_some() && self.overlay.is_none() && !fit_sent {
             return Err("No Feffit fit has been sent to Plot Data.".to_owned());
         }
@@ -1164,8 +1164,8 @@ impl PlotDataWindow {
         };
         Ok(PlotDataCall {
             item,
-            kweight: a.kweight,
-            stack: a.stack,
+            kweight,
+            stack,
             same_height: a.same_height,
             swap_bg: a.swap_bg,
             show_fit: a.show_fit,
