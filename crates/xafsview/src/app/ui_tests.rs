@@ -7607,7 +7607,7 @@ fn a_graph_off_the_screen_takes_no_gesture() {
         for action in ["view", "zoom_in", "reset", "legend_click"] {
             let refused = graph(&mut h, on("plot_data", action)).unwrap_err();
             assert!(
-                refused.contains("\"2D\" under Display"),
+                refused.contains(view) && refused.contains("view \"2D\" first"),
                 "{view}: {refused}"
             );
         }
@@ -7700,6 +7700,55 @@ fn a_graph_takes_a_gesture_only_while_it_is_shown() {
             }
         }
     }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A client of the tools goes between the views of Plot Data as the buttons do,
+/// and is told of the one it is in, whoever chose it.
+#[test]
+fn plot_data_over_mcp_goes_between_its_views() {
+    let dir = folder("mcpviews", &[("a.dat", CU_XMU), ("b.dat", &shifted(-2.0))]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("a.dat"), dir.join("b.dat")]);
+    let added = plot_data(
+        &mut h,
+        json!({"graph_item": "norm", "action": "add_groups"}),
+    );
+    assert!(added.ends_with(", view 2D"), "{added}");
+    let on = json!({"window": "plot_data", "action": "view"});
+    let before = graph(&mut h, on.clone()).unwrap();
+    let pressed = |h: &Harness<'static, XafsViewApp>| -> Vec<&str> {
+        let on = |view: &&str| {
+            h.get_by_label(view).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+        };
+        ["2D", "3D lines", "3D surface"]
+            .into_iter()
+            .filter(on)
+            .collect()
+    };
+    for view in ["3D lines", "3D surface"] {
+        let turned = plot_data(&mut h, json!({"view": view}));
+        assert!(turned.ends_with(&format!(", view {view}")), "{turned}");
+        assert_eq!(pressed(&h), [view]);
+        let refused = graph(&mut h, on.clone()).unwrap_err();
+        assert!(refused.contains("view \"2D\" first"), "{refused}");
+    }
+    let back = plot_data(&mut h, json!({"view": "2d"}));
+    assert!(back.ends_with(", view 2D"), "{back}");
+    assert_eq!(pressed(&h), ["2D"]);
+    assert_eq!(graph(&mut h, on).unwrap(), before);
+
+    click(&mut h, "3D lines");
+    let kept = plot_data(&mut h, json!({"kweight": 1}));
+    assert!(kept.ends_with(", view 3D lines"), "{kept}");
+    let args = serde_json::from_value(json!({"view": "3D", "kweight": 3})).unwrap();
+    let app = h.state();
+    let refused = app.plot_data.check_mcp(&args, &app.session.groups, false);
+    let refused = refused.err().unwrap();
+    assert!(
+        refused.contains("one of 2D, 3D lines, 3D surface"),
+        "{refused}"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -14915,14 +14964,14 @@ fn a_clicked_legend_row_highlights_its_own_curve() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-fn plot_data(h: &mut Harness<'static, XafsViewApp>, args: serde_json::Value) {
+fn plot_data(h: &mut Harness<'static, XafsViewApp>, args: serde_json::Value) -> String {
     let ctx = h.ctx.clone();
     let (tx, mut rx) = tokio::sync::oneshot::channel();
     let args = Box::new(serde_json::from_value(args).unwrap());
     h.state_mut()
         .handle_mcp_request(crate::mcp::McpRequest::PlotData { args, reply: tx }, &ctx);
     h.run();
-    rx.try_recv().unwrap().unwrap();
+    rx.try_recv().unwrap().unwrap()
 }
 
 /// Cu loaded, its χ(k) in Plot Data, and the peak range set to 0 to 10.
@@ -15671,7 +15720,10 @@ impl ToolBench {
             ("periodic_table", json!({"element": "Fe"})),
             (
                 "plot_data",
-                json!({"graph_item": "k.chi", "action": "add_groups", "kweight": 2, "stack": 0}),
+                json!({
+                    "graph_item": "k.chi", "action": "add_groups", "view": "2D", "kweight": 2,
+                    "stack": 0,
+                }),
             ),
             (
                 "plot_sites",
@@ -16424,6 +16476,7 @@ fn another_text(tool: &str, path: &str, v: &serde_json::Value) -> Option<serde_j
         (_, _, Some("CuFeO2")) => json!("CuFeS2"),
         (_, _, Some("Fe2O3")) => json!("CuO"),
         (_, _, Some("k.chi")) => json!("r.chi"),
+        ("plot_data", "view", _) => json!("3D lines"),
         (_, _, Some("basename")) => json!("wildcard"),
         (_, _, Some("e0")) => json!("edge_step"),
         (_, _, Some("all")) => json!("checked"),

@@ -467,6 +467,8 @@ versioned independently.
   screen, its window closed or another tab or view shown, and name the
   call that shows it; they moved the hidden graph and reported its
   range.
+- The MCP tool `plot_data` takes the `view` (2D, 3D lines, 3D surface),
+  and its reply names the present one.
 
 ## [0.4.1] - 2026-12-17
 

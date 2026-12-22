@@ -416,7 +416,7 @@ pub struct ScreenshotArgs {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct GraphArgs {
     /// Which window's graph: "main" (default — the shared Autobk / Feffit
-    /// plot), "plot_data" (in its 2D view; refused in 3D), "xanes", "mback",
+    /// plot), "plot_data" (in its 2D view, see its `view`), "xanes", "mback",
     /// "lcf", "pca", "merge", "align", "difference", "self_absorption",
     /// "rebin", "peak_fit", "group_values" or "insitu_map" (the profile plot
     /// under the map). It must be on screen: the pop-up open, and for "main" the
@@ -667,6 +667,9 @@ pub struct PlotDataArgs {
     /// "r.chi", "k.dat", "r.dat", "q.dat", "k.fit", "r.fit", "q.fit", "e.bkg",
     /// "k.bkg", … — selecting its file type too. Applied before `action`.
     pub graph_item: Option<String>,
+    /// How the curves are drawn: "2D", "3D lines" or "3D surface". `graph`,
+    /// the stacking offset and a sent fit are of the 2D view.
+    pub view: Option<String>,
     /// "Show Feffit fit (data + model)" for a sent fit.
     pub show_fit: Option<bool>,
     /// "Change BG color": swap the canvas against the UI theme.
@@ -1708,7 +1711,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Drive the Plot Data window (opens it): `action` add_groups / clear / clear_fit / send_fit, `graph_item` by combo label (k.chi, r.chi, norm, …), and the display controls show_fit, swap_bg, kweight, stack, same_height. Only the given fields change. Returns what is displayed, why a sent fit is not drawn, what of a loaded file was not read, and each curve same_height leaves as it is."
+        description = "Drive the Plot Data window (opens it): `action` add_groups / clear / clear_fit / send_fit, `graph_item` by combo label (k.chi, r.chi, norm, …), and the display controls view (2D, 3D lines, 3D surface), show_fit, swap_bg, kweight, stack, same_height. Only the given fields change. Returns what is displayed and in which view, why a sent fit is not drawn, what of a loaded file was not read, and each curve same_height leaves as it is."
     )]
     async fn plot_data(
         &self,

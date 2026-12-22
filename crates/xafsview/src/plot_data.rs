@@ -204,6 +204,18 @@ enum View {
     Surface,
 }
 
+impl View {
+    const ALL: [View; 3] = [View::Flat, View::Lines, View::Surface];
+
+    fn label(self) -> &'static str {
+        match self {
+            View::Flat => "2D",
+            View::Lines => "3D lines",
+            View::Surface => "3D surface",
+        }
+    }
+}
+
 /// A curve as the present view draws it.
 struct DrawnCurve {
     /// Its legend entry.
@@ -304,11 +316,10 @@ impl PlotDataWindow {
     pub fn plot_mut(&mut self) -> Result<&mut crate::plot::Plot, String> {
         match self.view {
             View::Flat => Ok(&mut self.plot),
-            View::Lines | View::Surface => Err(
-                "plot_data shows its curves in 3D, where `graph` does nothing; \
-                 \"2D\" under Display in the Plot Data window goes back to the graph"
-                    .to_owned(),
-            ),
+            View::Lines | View::Surface => Err(format!(
+                "plot_data has no graph in its {} view — plot_data with view \"2D\" first",
+                self.view.label()
+            )),
         }
     }
 
@@ -516,13 +527,9 @@ impl PlotDataWindow {
     fn display_controls(&mut self, ui: &mut egui::Ui) {
         ui.strong("Display");
         ui.horizontal(|ui| {
-            for (view, text) in [
-                (View::Flat, "2D"),
-                (View::Lines, "3D lines"),
-                (View::Surface, "3D surface"),
-            ] {
+            for view in View::ALL {
                 if ui
-                    .selectable_value(&mut self.view, view, text)
+                    .selectable_value(&mut self.view, view, view.label())
                     .on_hover_text(
                         "3D draws the loaded files and groups only; Stacking, the \
                          average and a sent fit stay in 2D",
@@ -1085,6 +1092,10 @@ impl PlotDataWindow {
             self.refresh_available();
             done.push(format!("graph item {} ({})", gi.label(), ft.label()));
         }
+        if let Some(view) = call.view {
+            self.view = view;
+            self.dirty = true;
+        }
         if let Some(kw) = call.kweight {
             done.push(format!("kweight {kw}"));
             if self.loaded.kweight() != kw {
@@ -1133,13 +1144,14 @@ impl PlotDataWindow {
             }
         };
         done.push(format!(
-            "displayed {} vs {}: {}, {} group(s), fit {fit}, kweight {}, canvas {}",
+            "displayed {} vs {}: {}, {} group(s), fit {fit}, kweight {}, canvas {}, view {}",
             self.displayed_item().label(),
             self.axis_labels().0,
             self.loaded.file_count(),
             self.loaded.groups().len(),
             self.loaded.kweight(),
             if self.canvas_dark() { "dark" } else { "light" },
+            self.view.label(),
         ));
         let left_out = self.loaded.files().iter().filter_map(LoadedTrace::told);
         done.extend(left_out.map(|e| e.message));
@@ -1178,6 +1190,19 @@ impl PlotDataWindow {
             }
             None => None,
         };
+        let view = match &a.view {
+            Some(name) => {
+                let named = |v: &View| v.label().eq_ignore_ascii_case(name);
+                let found = View::ALL.into_iter().find(named);
+                Some(found.ok_or_else(|| {
+                    format!(
+                        "unknown view {name:?}; one of {}",
+                        View::ALL.map(View::label).join(", ")
+                    )
+                })?)
+            }
+            None => None,
+        };
         let kweight = KWEIGHT.check_opt(&a.kweight)?;
         let stack = STACK.check_opt(&a.stack)?;
         if a.show_fit.is_some() && self.overlay.is_none() && !fit_sent {
@@ -1208,6 +1233,7 @@ impl PlotDataWindow {
         };
         Ok(PlotDataCall {
             item,
+            view,
             kweight,
             stack,
             same_height: a.same_height,
@@ -2121,6 +2147,7 @@ use loaded::Loaded;
 /// A `plot_data` call checked by [`PlotDataWindow::check_mcp`].
 pub struct PlotDataCall {
     item: Option<(FileType, GraphItem)>,
+    view: Option<View>,
     kweight: Option<i32>,
     stack: Option<f64>,
     same_height: Option<bool>,
