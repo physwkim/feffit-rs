@@ -1784,6 +1784,37 @@ fn a_result_names_the_settings_it_was_run_with() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A saved LCF series counts the fits it holds, not the groups tried.
+#[test]
+fn a_saved_series_counts_the_fits_it_holds() {
+    let dir = folder(
+        "seriescount",
+        &[
+            ("cu.dat", CU_XMU),
+            ("low.dat", &shifted(-2.0)),
+            ("mix.dat", &cu_mixture(0.3)),
+            ("raw.dat", &shifted(1.0)),
+        ],
+    );
+    let mut h = harness();
+    let paths = ["cu.dat", "low.dat", "mix.dat", "raw.dat"].map(|n| dir.join(n));
+    load(&mut h, &paths);
+    let app = h.state_mut();
+    let mut groups = app.session.groups.clone();
+    groups[3].clear_derived();
+    let path = dir.join("series.txt");
+    let args = serde_json::from_value(serde_json::json!({
+        "target": "mix", "standards": ["cu", "low"], "series": true, "save": path,
+    }));
+    let read = app.lcf.apply_mcp(&groups, &[2, 3], &args.unwrap()).unwrap();
+    let end = format!(
+        "Saved 1 fit(s) to {}, 1 group(s) could not be fit",
+        path.display()
+    );
+    assert!(read.ends_with(&end), "{read}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// An LCF target picked over MCP seeds the E range from its energies, and a
 /// target named again seeds it again, before the series checks the range.
 #[test]

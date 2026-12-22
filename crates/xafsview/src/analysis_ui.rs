@@ -695,9 +695,14 @@ impl LcfWindow {
     }
 
     fn save_series(&self, path: &Path) -> Result<String, String> {
-        let n = self.series.as_ref().map_or(0, |s| s.rows.len());
+        let rows = self.series.as_ref().map_or(&[][..], |s| &s.rows);
+        let n = rows.iter().filter(|(_, r)| r.is_ok()).count();
+        let failed = match rows.len() - n {
+            0 => String::new(),
+            k => format!(", {k} group(s) could not be fit"),
+        };
         std::fs::write(path, self.series_text())
-            .map(|()| format!("Saved {n} fit(s) to {}", path.display()))
+            .map(|()| format!("Saved {n} fit(s) to {}{failed}", path.display()))
             .map_err(|e| format!("{}: {e}", path.display()))
     }
 
