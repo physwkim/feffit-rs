@@ -207,8 +207,7 @@ impl AtomsTab {
             }
         });
         if let Some(i) = remove {
-            self.sites.remove(i);
-            self.keep_absorber();
+            self.remove_site(i);
         }
         if ui.button("➕ Add site").clicked() {
             self.sites.push(SiteRow {
@@ -385,6 +384,17 @@ impl AtomsTab {
             Some(Err(e)) => Err(e.clone()),
             None => Err("build did not run".to_owned()),
         }
+    }
+
+    /// The site at `i` taken out: the absorber stays on its site, or is the
+    /// first one when it was the site taken out.
+    fn remove_site(&mut self, i: usize) {
+        self.sites.remove(i);
+        self.absorber = match self.absorber.cmp(&i) {
+            std::cmp::Ordering::Less => self.absorber,
+            std::cmp::Ordering::Equal => 0,
+            std::cmp::Ordering::Greater => self.absorber - 1,
+        };
     }
 
     /// The absorber kept when it is still a site, else the first site.

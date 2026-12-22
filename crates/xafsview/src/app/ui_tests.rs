@@ -1605,6 +1605,47 @@ fn a_xanes_cursor_not_found_says_where_it_looked() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Removing a site above the absorber's leaves the absorber on its atom.
+#[test]
+fn the_absorber_stays_on_its_atom_when_a_site_above_goes() {
+    let mut h = harness();
+    h.state_mut().tab = Tab::Atoms;
+    let site = |e: &str, x: f64| serde_json::json!({"element": e, "x": x, "y": 0.0, "z": 0.0});
+    let sites = [site("Cu", 0.0), site("O", 0.5), site("Fe", 0.25)];
+    let absorber = |h: &mut Harness<'static, XafsViewApp>, v: serde_json::Value| -> String {
+        let app = h.state_mut();
+        let args = serde_json::from_value(v).unwrap();
+        app.atoms_tab.apply_mcp(&args, &mut app.feff_inp).unwrap();
+        let row = app.feff_inp.lines().skip_while(|l| !l.contains("ipot"));
+        let row = row.skip(1).find(|l| !l.trim().is_empty()).unwrap();
+        row.split_whitespace().nth(1).unwrap().to_owned()
+    };
+    let args = serde_json::json!({"sites": sites, "absorber": 2});
+    assert_eq!(absorber(&mut h, args), "26");
+    h.run();
+    // The remove box has no text to find it by: it follows the row's z.
+    let spin = egui::accesskit::Role::SpinButton;
+    let z = h
+        .get_all_by_role_and_label(spin, "z")
+        .next()
+        .unwrap()
+        .rect();
+    let pos = z.right_center() + egui::vec2(17.0, 0.0);
+    h.event(egui::Event::PointerMoved(pos));
+    h.run();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        });
+        h.run();
+    }
+    assert_eq!(h.get_all_by_role_and_label(spin, "z").count(), 2);
+    assert_eq!(absorber(&mut h, serde_json::json!({})), "26");
+}
+
 /// An LCF target picked over MCP seeds the E range from its energies, and a
 /// target named again seeds it again, before the series checks the range.
 #[test]
