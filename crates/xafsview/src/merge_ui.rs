@@ -380,9 +380,10 @@ impl MergeWindow {
 impl Made {
     fn summary(&self) -> String {
         let mut msg = format!(
-            "made {:?} from {} scans in {} on the grid of {:?}",
+            "made {:?} from {} scans ({}) in {} on the grid of {:?}",
             self.label,
             self.used.len(),
+            self.used.join(", "),
             space_name(self.space),
             self.used.first().map_or("", String::as_str),
         );

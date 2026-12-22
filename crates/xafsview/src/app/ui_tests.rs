@@ -10173,6 +10173,17 @@ fn a_merge_is_aligned_by_reference_when_its_standard_is() {
     std::fs::remove_dir_all(&bench.dir).unwrap();
 }
 
+/// A merge of the scans checked before names those it took, as it promises.
+#[test]
+fn a_merge_names_the_scans_it_used() {
+    let mut bench = ToolBench::new("mergenames");
+    let checked = json!({ "space": "mu", "groups": ["cu_000", "cu_001"] });
+    bench.call("merge", &checked).unwrap();
+    let said = bench.call("merge", &json!({})).unwrap();
+    assert!(said.contains("2 scans (cu_000, cu_001)"), "{said}");
+    std::fs::remove_dir_all(&bench.dir).unwrap();
+}
+
 /// A foil whose detector read nothing cannot be normalized: the merge says
 /// whose it is without, in the tool's answer and in the window.
 #[test]
