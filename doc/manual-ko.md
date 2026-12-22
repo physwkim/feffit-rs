@@ -138,6 +138,10 @@ Autobk 탭에서 **Open New file**을 누르면 아래 창이 뜹니다.
   레코드)도 레코드에 적힌 설정이 나타납니다. 그 밖에 아직 처리하지 않은 group으로 바꾸거나, 칸의 값이 아직 어느
   group에도 적용되지 않았으면(MCP로 바꾼 값 등) 칸은 그대로 두고 다음 처리에
   씁니다.
+- Theory 표준의 k 범위가 배경의 k 범위보다 짧으면, Larch·Athena처럼 표준이 없는
+  구간은 표준의 끝 값으로 계산합니다. 현재 group이 그렇게 처리된 것이면 Theory 칸
+  아래에 표준이 덮는 k 범위가 나타나고, 처리할 때마다 해당하는 group의 이름과 함께
+  Log에도 적힙니다. 가능하면 배경의 k 범위를 모두 덮는 표준을 쓰십시오.
 - χ(k)만 든 group은 FT와 Back FT 칸만 쓰입니다. E₀·normalization·Spline·Theory
   칸은 꺼지고 그 까닭이 위에 적힙니다.
 - **Autobk Start**: 현재 group을 처리해 χ(k), χ(R)을 계산하고 `*k.chi`,

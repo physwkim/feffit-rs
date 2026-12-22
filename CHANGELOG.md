@@ -420,6 +420,10 @@ versioned independently.
   spectrum after a new E0, an alignment or a calibration, unless typed;
   before, they stayed at the old energies, and the peak centroid was
   computed from them.
+- A Theory standard that covers only part of the background's k range is
+  named, in the log and the MCP reply for each group reduced with it and
+  under the Theory row for the current group. Outside its range it
+  counts as its end value, as in Larch and Athena, and nothing said so.
 
 ## [0.4.1] - 2026-12-17
 

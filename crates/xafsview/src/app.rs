@@ -2523,6 +2523,7 @@ impl XafsViewApp {
         } = reduced;
         let mut failed = Vec::new();
         let n = reduced.len();
+        let start = self.session.groups.len();
         for (g, r) in reduced {
             let i = self.session.add_group(g);
             if let Err(e) = r {
@@ -2546,7 +2547,24 @@ impl XafsViewApp {
             .iter()
             .map(|note| format!("{}: {note}", file_name_of(path)));
         let items = failed.into_iter().chain(notes).map(LogEntry::error);
-        let told = self.status.report(outcome, items.collect());
+        self.end_reductions(outcome, items.collect(), start..start + n);
+    }
+
+    /// End the job that reduced the groups at `reduced`: report `outcome` with
+    /// `items` and the part of k each group's χ(k) standard covers when that is
+    /// not all of it, and answer the MCP request that started the job.
+    fn end_reductions(
+        &mut self,
+        outcome: Result<String, String>,
+        mut items: Vec<LogEntry>,
+        reduced: impl IntoIterator<Item = usize>,
+    ) {
+        items.extend(reduced.into_iter().filter_map(|i| {
+            let g = &self.session.groups[i];
+            let note = g.standard_note()?;
+            Some(LogEntry::info(format!("{}: {note}", g.label)))
+        }));
+        let told = self.status.report(outcome, items);
         if let Some(reply) = self.mcp_job_reply.take() {
             let _ = reply.send(told);
         }
@@ -2982,14 +3000,10 @@ impl XafsViewApp {
         let wrong = [dropped, failed, write_failed].concat();
         let outcome = if wrong.is_empty() { Ok(msg) } else { Err(msg) };
         let items = wrong.into_iter().map(LogEntry::error).collect();
-        let told = self.status.report(outcome, items);
+        self.end_reductions(outcome, items, reduced);
         // Show the whole batch at once when several were reduced.
         if targets_len > 1 {
             self.show_all_groups = true;
-        }
-        // A parked MCP run_autobk reply belongs to this job (single job slot).
-        if let Some(reply) = self.mcp_job_reply.take() {
-            let _ = reply.send(told);
         }
         // The In-situ window's Re-reduce & build: the groups now carry the
         // fresh reduction, so rebuild its map. A write failure doesn't block
@@ -3288,11 +3302,7 @@ impl XafsViewApp {
         let wrong = [dropped, failed, write_failed].concat();
         let outcome = if wrong.is_empty() { Ok(msg) } else { Err(msg) };
         let items = wrong.into_iter().map(LogEntry::error).collect();
-        let told = self.status.report(outcome, items);
-        // Answer a parked MCP run_multi_autobk with the same summary.
-        if let Some(reply) = self.mcp_job_reply.take() {
-            let _ = reply.send(told);
-        }
+        self.end_reductions(outcome, items, reduced);
         // Show the whole batch at once, not just the current group.
         self.show_all_groups = true;
     }
@@ -3417,7 +3427,7 @@ impl XafsViewApp {
         let (read_errors, build_errors) = (read_fail.len(), build_fail.len());
         let built = groups.len();
         let start = self.session.groups.len();
-        let reduced = outcomes.iter().filter(|r| r.is_ok()).count();
+        let mut reduced: Vec<usize> = Vec::new();
         let mut failed: Vec<String> = Vec::new();
         let mut xmu_failed: Vec<String> = Vec::new();
         // All added first: no `.xmu` lands on a file another of them was read from.
@@ -3428,8 +3438,9 @@ impl XafsViewApp {
         let sources = Sources::of(&self.session.groups);
         for ((idx, number), outcome) in added.into_iter().zip(outcomes) {
             let label = &self.session.groups[idx].label;
-            if let Err(e) = outcome {
-                failed.push(format!("{label}: {e}"));
+            match outcome {
+                Ok(()) => reduced.push(idx),
+                Err(e) => failed.push(format!("{label}: {e}")),
             }
             if let Err(e) = self.write_xmu_output(&sources, idx, number) {
                 xmu_failed.push(format!("{label}: .xmu not written: {e}"));
@@ -3442,7 +3453,7 @@ impl XafsViewApp {
             // Show every μ(E) just built at once, not just the last group.
             self.show_all_groups = true;
         }
-        let chi_note = if reduced > 0 {
+        let chi_note = if !reduced.is_empty() {
             format!(
                 ", saved {} χ pair(s) ({} not written)",
                 chi_saved.len(),
@@ -3451,12 +3462,14 @@ impl XafsViewApp {
         } else {
             String::new()
         };
+        let part_note = part_note(reduced.iter().map(|&i| &self.session.groups[i]));
         let failed_note = failed_note(&failed);
         let msg = format!(
             "Batch μ(E): built {built}, wrote {written} .xmu \
-             ({} not written), build errors {build_errors}, \
-             unreadable {read_errors}, AUTOBK reduced {reduced}{chi_note}{failed_note}.",
-            xmu_failed.len()
+             ({} not written), build errors {build_errors}, unreadable {read_errors}, \
+             AUTOBK reduced {}{chi_note}{part_note}{failed_note}.",
+            xmu_failed.len(),
+            reduced.len()
         );
         let wrong = [read_fail, build_fail, failed, xmu_failed, chi_failed].concat();
         if watched {
@@ -3466,11 +3479,7 @@ impl XafsViewApp {
         let items = skipped
             .into_iter()
             .chain(wrong.into_iter().map(LogEntry::error));
-        let told = self.status.report(outcome, items.collect());
-        // Answer a parked MCP batch load_data with the same summary.
-        if let Some(reply) = self.mcp_job_reply.take() {
-            let _ = reply.send(told);
-        }
+        self.end_reductions(outcome, items.collect(), reduced);
     }
 
     /// Open the Edit-μ(E) window; its energy widgets are seeded per frame
@@ -5598,6 +5607,10 @@ impl XafsViewApp {
                                     }
                                 }
                             });
+                            let short = self.session.current_group();
+                            if let Some(note) = short.and_then(XasGroup::standard_note) {
+                                ui.colored_label(ui.visuals().warn_fg_color, note);
+                            }
                         }); // end Data box
                         if group_switched {
                             self.replot_graph();
@@ -6630,10 +6643,12 @@ fn reduced_line(how: &str, g: &XasGroup) -> String {
 }
 
 /// The status-line tail counting those of the reduced `groups` that went
-/// through a part of the stages only.
+/// through a part of the stages only, or whose χ(k) standard covers a part of
+/// their background only.
 fn part_note<'a>(groups: impl Iterator<Item = &'a XasGroup>) -> String {
-    let (mut xanes, mut chi_only) = (0, 0);
+    let (mut xanes, mut chi_only, mut short) = (0, 0, 0);
     for g in groups {
+        short += usize::from(g.standard_note().is_some());
         match Stages::of(g) {
             Stages::Normalize => xanes += 1,
             Stages::Transform => chi_only += 1,
@@ -6644,7 +6659,9 @@ fn part_note<'a>(groups: impl Iterator<Item = &'a XasGroup>) -> String {
         0 => String::new(),
         n => format!(", {n} {what}"),
     };
-    note(xanes, "XANES normalized only") + &note(chi_only, "χ(k) transformed only")
+    note(xanes, "XANES normalized only")
+        + &note(chi_only, "χ(k) transformed only")
+        + &note(short, "with a short χ(k) standard")
 }
 
 /// The status-line tail naming a batch's failed reductions: their count and the

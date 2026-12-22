@@ -423,6 +423,93 @@ fn a_group_of_chi_alone_is_reduced_from_its_chi() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A χ(k) standard that covers a part of its background's k is told for each
+/// group once by every reduction asked for, and is on screen for the current
+/// group as long as it is so. A field changed by hand does not log it.
+#[test]
+fn a_standard_shorter_than_its_background_is_told_by_group() {
+    use crate::mcp::McpRequest;
+    use output_files::ask;
+    use serde_json::json;
+    const COVERS: &str = "the χ(k) standard of the background covers k 0.00 to 5.00 Å⁻¹ of ";
+    fn told(text: &str) -> Vec<&str> {
+        let of = |line| str::split_once(line, COVERS).map(|(group, _)| group);
+        text.lines().filter_map(of).collect()
+    }
+    let texts = [0.0, 1.0, 2.0, 3.0].map(shifted);
+    let names = ["a.dat", "b.dat", "c.dat", "d.dat"];
+    let files: Vec<_> = names.into_iter().zip(texts.iter().map(|t| &**t)).collect();
+    let dir = folder("shortstd", &files);
+    let std_k = || (0..=100).map(|i| 0.05 * f64::from(i));
+    let std_chi = |k: f64| (4.4 * k).sin() / (1.0 + k);
+    let rows: String = std_k().map(|k| format!("{k} {}\n", std_chi(k))).collect();
+    std::fs::write(dir.join("std.chi"), rows).unwrap();
+
+    let mut h = harness();
+    load(&mut h, &[dir.join("a.dat"), dir.join("b.dat")]);
+    h.state_mut().tab = Tab::Autobk;
+    h.state_mut().session.folders.autobk_dir = Some(dir.clone());
+    h.state_mut().session.current = Some(0);
+    h.state_mut().session.selected.clear();
+    h.run();
+    let theory = |h: &mut Harness<'static, XafsViewApp>, args: serde_json::Value| {
+        let args = serde_json::from_value(args).unwrap();
+        h.state_mut().apply_mcp_theory(&args).unwrap();
+    };
+    let set_rbkg = |h: &mut Harness<'static, XafsViewApp>, rbkg: &str| {
+        type_in(h, "Rbkg", rbkg);
+        h.key_press(egui::Key::Enter);
+        h.run();
+        let line = h.state().status.line();
+        assert!(line.starts_with("AUTOBK preview: "), "{line}");
+        h.query_by_label_contains(COVERS).is_some()
+    };
+    assert!(!set_rbkg(&mut h, "1.1"), "no standard");
+    theory(&mut h, json!({"path": dir.join("std.chi")}));
+    assert!(set_rbkg(&mut h, "1.2") && set_rbkg(&mut h, "1.3"));
+    let log = |h: &Harness<'static, XafsViewApp>| h.state().status.text(None);
+    assert_eq!(told(&log(&h)), [""; 0], "a field changed by hand");
+
+    h.get_by_label("Autobk Start").click_accesskit();
+    settle(&mut h);
+    assert_eq!(told(&log(&h)), ["INFO: a: "], "Autobk Start");
+    let reply = ask(&mut h, |reply| McpRequest::RunAutobk { reply }).unwrap();
+    assert_eq!(told(&reply), ["a: "], "run_autobk");
+
+    let reply = ask(&mut h, |reply| McpRequest::RunMultiAutobk { reply }).unwrap();
+    assert_eq!(told(&reply), ["a: ", "b: "], "run_multi_autobk");
+    let line = h.state().status.line();
+    assert!(line.contains(", 2 with a short χ(k) standard"), "{line}");
+
+    let args = json!({"stage": [dir.join("c.dat"), dir.join("d.dat")], "start": true});
+    let args = serde_json::from_value(args).unwrap();
+    let reply = ask(&mut h, |reply| McpRequest::OpenData { args, reply }).unwrap();
+    assert_eq!(told(&reply), ["c: ", "d: "], "open_data");
+    let line = h.state().status.line();
+    assert!(line.contains(", 2 with a short χ(k) standard"), "{line}");
+
+    theory(&mut h, json!({"clear": true}));
+    h.state_mut().session.current = Some(0);
+    h.run();
+    assert!(h.query_by_label_contains(COVERS).is_some(), "still a's");
+    theory(&mut h, json!({"clear": true}));
+    assert!(!set_rbkg(&mut h, "1.4"), "reduced without the standard");
+
+    let path = dir.join("short.prj");
+    write_kinds_project(&path);
+    let mut project = feffit::xasdata::AthenaProject::read(&path).unwrap();
+    project.records[0].set_arg("bkg_stan", "chi");
+    project.records[1].x = std_k().collect();
+    project.records[1].y = std_k().map(std_chi).collect();
+    project.write(&path).unwrap();
+    let args = serde_json::from_value(json!({"action": "open", "path": path})).unwrap();
+    let reply = ask(&mut h, |reply| McpRequest::Athena { args, reply }).unwrap();
+    assert_eq!(told(&reply), ["xmu: "], "athena");
+    let first = reply.lines().next().unwrap();
+    assert_eq!(first, "short.prj: read 4 record(s).");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// After a tool replaced the current group, setting a field back to the
 /// value of the last refit runs the reduction again: the group no longer
 /// holds what that refit made.
