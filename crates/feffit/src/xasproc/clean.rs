@@ -153,10 +153,9 @@ pub fn removed_count(mask: &[bool]) -> usize {
     mask.iter().filter(|&&keep| !keep).count()
 }
 
-/// Select the kept (`mask == true`) elements of `arr`, which must be co-indexed
-/// with `mask`.
+/// Select the kept (`mask == true`) elements of `arr`, which `mask` goes with
+/// point for point; those of one past the end of the other are dropped.
 pub fn select(mask: &[bool], arr: &[f64]) -> Vec<f64> {
-    debug_assert_eq!(mask.len(), arr.len(), "mask and array must be co-indexed");
     arr.iter()
         .zip(mask)
         .filter_map(|(&v, &keep)| keep.then_some(v))

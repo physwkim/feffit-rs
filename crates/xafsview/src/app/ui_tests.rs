@@ -3044,7 +3044,10 @@ fn a_point_that_is_not_finite_is_deglitched() {
             app.apply_mcp_edit_mu(&serde_json::from_value(v).unwrap())
         };
         let refused = edit("smooth").unwrap_err();
-        assert!(refused.contains("NaN or infinite"), "{refused}");
+        assert!(
+            refused.contains(&format!("mu at energy {at} must be")),
+            "{refused}"
+        );
         let found = edit("find").unwrap();
         assert!(found.contains(&format!("{at:.1}")), "{found}");
         edit("remove_auto").unwrap();

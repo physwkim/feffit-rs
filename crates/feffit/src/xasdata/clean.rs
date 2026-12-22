@@ -8,7 +8,7 @@
 //! keeps every raw array the same length and resets derived results
 //! ([`XasGroup::clear_derived`]).
 
-use crate::number::BadNumber;
+use crate::number::{self, BadNumber};
 use crate::xasproc::ReduceError;
 use crate::xasproc::clean::{
     deglitch_point_mask, deglitch_range_mask, drop_indices_mask, glitch_indices, removed_count,
@@ -38,9 +38,14 @@ fn apply_keep_mask(group: &mut XasGroup, mask: &[bool]) -> usize {
     removed
 }
 
+fn check(group: &XasGroup) -> Result<(), BadNumber> {
+    number::paired(&group.energy, ("mu", &group.mu))
+}
+
 /// Remove the single point whose energy is nearest `e` (larch deglitch "Remove
 /// point"). Returns the number of points removed (0 or 1).
 pub fn deglitch_point(group: &mut XasGroup, e: f64) -> Result<usize, BadNumber> {
+    check(group)?;
     let mask = deglitch_point_mask(&group.energy, e)?;
     Ok(apply_keep_mask(group, &mask))
 }
@@ -54,6 +59,7 @@ pub fn deglitch_range(
     e1: f64,
     e2: f64,
 ) -> Result<usize, BadNumber> {
+    check(group)?;
     let mask = deglitch_range_mask(&group.energy, side, e1, e2)?;
     Ok(apply_keep_mask(group, &mask))
 }
@@ -68,6 +74,7 @@ const GLITCH_WINDOW: usize = 7;
 /// [`crate::xasproc::clean::glitch_indices`]). A dry run for [`auto_deglitch`]:
 /// callers preview these (plot markers, a count) before removing anything.
 pub fn find_glitches(group: &XasGroup, nsig: f64) -> Result<Vec<f64>, BadNumber> {
+    check(group)?;
     Ok(glitch_indices(&group.mu, nsig, GLITCH_WINDOW)?
         .into_iter()
         .map(|i| group.energy[i])
@@ -78,6 +85,7 @@ pub fn find_glitches(group: &XasGroup, nsig: f64) -> Result<Vec<f64>, BadNumber>
 /// reports at the same `nsig`) from `group`. Returns the number of points
 /// removed; 0 leaves the group untouched.
 pub fn auto_deglitch(group: &mut XasGroup, nsig: f64) -> Result<usize, BadNumber> {
+    check(group)?;
     let drop = glitch_indices(&group.mu, nsig, GLITCH_WINDOW)?;
     let mask = drop_indices_mask(&group.energy, &drop);
     Ok(apply_keep_mask(group, &mask))
@@ -86,6 +94,7 @@ pub fn auto_deglitch(group: &mut XasGroup, nsig: f64) -> Result<usize, BadNumber
 /// Trim the spectrum to the inclusive energy window `[lo, hi]` (XAFSView "Edit
 /// XMU" trim). Returns the number of points removed.
 pub fn trim(group: &mut XasGroup, lo: f64, hi: f64) -> Result<usize, BadNumber> {
+    check(group)?;
     let mask = trim_mask(&group.energy, lo, hi)?;
     Ok(apply_keep_mask(group, &mask))
 }
@@ -98,9 +107,7 @@ pub fn trim(group: &mut XasGroup, lo: f64, hi: f64) -> Result<usize, BadNumber> 
 /// strictly increasing, on a `sigma` that [`smooth`] refuses, and on a NaN or
 /// infinite value, which the convolution would spread over every point.
 pub fn smooth_mu(group: &mut XasGroup, sigma: f64, form: SmoothForm) -> Result<(), ReduceError> {
-    if group.energy.iter().chain(&group.mu).any(|v| !v.is_finite()) {
-        return Err(ReduceError::NonFinite);
-    }
+    number::curve(("energy", &group.energy), ("mu", &group.mu))?;
     let min_step = group
         .energy
         .windows(2)
@@ -203,9 +210,10 @@ mod tests {
             let mut g = group();
             g.mu[4] = bad;
             let before = g.mu.clone();
+            let refused = smooth_mu(&mut g, 0.5, SmoothForm::Gaussian).unwrap_err();
             assert_eq!(
-                smooth_mu(&mut g, 0.5, SmoothForm::Gaussian),
-                Err(ReduceError::NonFinite)
+                refused.to_string(),
+                "mu at energy 4 must be a finite number"
             );
             assert_eq!(g.mu[..4], before[..4]);
             assert_eq!(g.e0, Some(5.0), "a refused edit wipes nothing");

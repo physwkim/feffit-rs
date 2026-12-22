@@ -5,8 +5,9 @@ use feffit::xafsft::{Window, ftwindow, xftf, xftf_prep};
 use feffit::xasdata::process::e0::{E0Method, set_e0};
 use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
 use feffit::xasdata::{
-    ColumnFile, FtParams, MonitorPolicy, MuSpec, ReduceParams, SmoothForm, XasGroup, XftrParams,
-    build_mu, read_chi_dat, reduce_group, smooth_mu, xftf_group, xftr_group,
+    ColumnFile, FtParams, MonitorPolicy, MuSpec, RangeSide, ReduceParams, SmoothForm, XasGroup,
+    XftrParams, auto_deglitch, build_mu, deglitch_point, deglitch_range, find_glitches,
+    read_chi_dat, reduce_group, smooth_mu, trim, xftf_group, xftr_group,
 };
 use feffit::xasproc::mathutils::{interp_cubic, interp_linear, polyfit, smooth};
 use feffit::xasproc::rebin::sort_xafs;
@@ -1117,6 +1118,27 @@ fn a_cursor_passes_over_a_point_that_is_no_number() {
 fn sorting_unequal_arrays_keeps_the_points_both_have() {
     let sorted = sort_xafs(&[3.0, 1.0, 2.0], &[30.0, 10.0], true, true);
     assert_eq!(sorted, (vec![1.0, 3.0], vec![10.0, 30.0]));
+}
+
+/// No edit can say which energy a μ of such a group is at.
+#[test]
+fn a_group_with_more_energies_than_mu_is_not_edited() {
+    let (e, mut mu) = edge(60, 1.0);
+    mu.truncate(50);
+    let g = XasGroup::from_mu("g", e, mu);
+    let (nsig, side) = (3.0, RangeSide::Above);
+    for refused in [
+        deglitch_point(&mut g.clone(), 8955.0).err(),
+        deglitch_range(&mut g.clone(), side, 8940.0, 0.0).err(),
+        find_glitches(&g, nsig).err(),
+        auto_deglitch(&mut g.clone(), nsig).err(),
+        trim(&mut g.clone(), 8910.0, 8930.0).err(),
+    ] {
+        assert_eq!(
+            refused.expect("a μ of no energy").to_string(),
+            "mu must be as long as the array it goes with"
+        );
+    }
 }
 
 /// numpy raises for both; arrays of unequal length have the points both have.
