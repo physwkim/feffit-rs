@@ -5057,7 +5057,8 @@ fn a_tool_that_changes_no_group_says_so_over_mcp() {
     app.apply_group_changes(vec![GroupChange::Replace(1, cu)]);
     let e = to(app, "mu").unwrap_err();
     assert!(e.starts_with("0 group(s) changed to μ(E)"), "{e}");
-    assert_eq!(to(app, "xanes").unwrap(), "0 group(s) changed to XANES");
+    let told = to(app, "xanes").unwrap();
+    assert_eq!(told, "0 group(s) changed to XANES; already XANES: cu");
 
     let mut low = app.session.groups[2].clone();
     low.reduced_with.as_mut().unwrap().autobk.kmin = 30.0;
@@ -8273,10 +8274,16 @@ fn leaves_out(tool: &str, dir: &std::path::Path) -> LeavesOut {
             json!({"method": "default", "scope": "all"}),
             vec![TOO_SHORT, "without μ(E): chi_only"],
         )]),
-        "data_type" => Items(vec![(
-            json!({"to": "xanes", "scope": "all"}),
-            vec!["without μ(E): chi_only"],
-        )]),
+        "data_type" => Items(vec![
+            (
+                json!({"to": "xanes", "scope": "all"}),
+                vec!["without μ(E): chi_only"],
+            ),
+            (
+                json!({"to": "xanes", "groups": ["cu_000", "cu_001"]}),
+                vec!["already XANES: cu_000, cu_001"],
+            ),
+        ]),
         "align" => Items(vec![(
             json!({"standard": "cu_000", "data": ["cu_001", "short5"]}),
             vec![TOO_SHORT],

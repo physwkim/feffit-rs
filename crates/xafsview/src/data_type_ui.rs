@@ -101,8 +101,8 @@ impl DataTypeWindow {
 
     /// Give `targets` the data type picked, each computed again with its
     /// settings (else `fallback`'s); a group that fails to compute keeps its
-    /// old type. Returns the changes and what happened, an error when every
-    /// group to change failed.
+    /// old type, and one of that type already is left as it is. Returns the
+    /// changes and what happened, an error when every group to change failed.
     fn change(
         &mut self,
         groups: &[XasGroup],
@@ -111,10 +111,12 @@ impl DataTypeWindow {
     ) -> Result<(Vec<GroupChange>, String), String> {
         let (data_type, normalized) = self.to.flags();
         let mut out = Vec::new();
+        let mut already = Vec::new();
         self.failures.clear();
         for &i in targets {
             let mut g = groups[i].clone();
             if (g.data_type, g.normalized) == (data_type, normalized) {
+                already.push(g.label);
                 continue;
             }
             match change_data_type(&mut g, data_type, normalized, fallback) {
@@ -124,7 +126,11 @@ impl DataTypeWindow {
                     .add(format!("{}: {e}", groups[i].label), Sources::new([i])),
             }
         }
-        let mut msg = format!("{} group(s) changed to {}", out.len(), self.to.label());
+        let to = self.to.label();
+        let mut msg = format!("{} group(s) changed to {to}", out.len());
+        if !already.is_empty() {
+            msg.push_str(&format!("; already {to}: {}", already.join(", ")));
+        }
         self.note = Some(msg.clone());
         if let Some(e) = self.failures.joined("; ") {
             msg.push_str(&format!("; {NOT_CHANGED}: {e}"));
