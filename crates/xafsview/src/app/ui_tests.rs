@@ -19755,6 +19755,57 @@ fn a_window_names_the_groups_it_leaves_out() {
     std::fs::remove_dir_all(&bench.dir).unwrap();
 }
 
+/// Rebin and Peak fit name the checked groups they leave out, which the count
+/// on their buttons does not tell of.
+#[test]
+fn a_run_over_the_checked_groups_names_those_it_leaves_out() {
+    let dir = folder("checkedleft", &[("cu.dat", CU_XMU), ("raw.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &["cu.dat", "raw.dat"].map(|n| dir.join(n)));
+    let session = &mut h.state_mut().session;
+    let cu = session.groups[0].clone();
+    session.change(1, |g| g.norm = None);
+    session.add_group(XasGroup::from_chi(
+        "chi_only",
+        cu.k.unwrap(),
+        cu.chi.unwrap(),
+    ));
+    let fit = |h: &mut Harness<'static, XafsViewApp>, on: &[usize]| {
+        h.state_mut().session.selected = on.iter().copied().collect();
+        h.run();
+        click(h, "Fit 1 checked group(s)");
+        h.run();
+        let told = h.get_by_label_contains("Fit 1 of 1 group(s) in turn, ");
+        told.accesskit_node().value().unwrap()
+    };
+    let app = h.state_mut();
+    let steps = json!({"group": "cu", "lineshapes": [{"shape": "atan"}], "fit": false});
+    let steps = serde_json::from_value(steps).unwrap();
+    app.peak_fit.apply_mcp(&app.session.groups, &steps).unwrap();
+    let told = fit(&mut h, &[0, 1, 2]);
+    assert!(
+        told.ends_with("; without normalized μ(E): raw, chi_only"),
+        "{told}"
+    );
+    let told = fit(&mut h, &[0]);
+    assert!(!told.contains("without"), "{told}");
+    h.state_mut().peak_fit.open = false;
+
+    h.state_mut().rebin.open = true;
+    let rebin = |h: &mut Harness<'static, XafsViewApp>, on: &[usize]| {
+        h.state_mut().session.selected = on.iter().copied().collect();
+        h.run();
+        click(h, "Rebin 2 checked group(s)");
+        h.run();
+        let told = h.get_by_label_contains("made 2 rebinned group(s)");
+        told.accesskit_node().value().unwrap()
+    };
+    let told = rebin(&mut h, &[0, 1, 2]);
+    assert_eq!(told, "made 2 rebinned group(s); without μ(E): chi_only");
+    assert_eq!(rebin(&mut h, &[0, 1]), "made 2 rebinned group(s)");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// What a test presses finds no desktop: with its session bus, its display and
 /// its programs traps, a process pressing Browse and a plot's Save, Copy and
 /// Print, and their shortcuts, springs none of them.

@@ -11,7 +11,7 @@ use feffit::xasdata::process::rebin::{RebinGrid, rebin_and_compute, rebin_group}
 use rsplot::YAxis;
 
 use crate::failures::{Failures, reason};
-use crate::group_tools::{GroupChange, Pick, Report, Said, has_mu, pick, pick_each};
+use crate::group_tools::{GroupChange, Pick, Report, Said, has_mu, pick, pick_each, without};
 use crate::limit::Limit;
 use crate::plot::{BLUE, ORANGE, RED};
 use crate::session::{Groups, Held};
@@ -170,20 +170,19 @@ impl RebinWindow {
             let target = self.settings.target.at(groups).into_iter().collect();
             out.extend(self.make(groups, target, fallback).0);
         }
-        let marked: Vec<usize> = checked
+        let marked = checked
             .iter()
-            .copied()
-            .filter(|&i| groups.get(i).is_some_and(has_mu))
-            .collect();
+            .filter(|&&i| groups.get(i).is_some_and(has_mu))
+            .count();
         if ui
             .add_enabled(
-                !marked.is_empty(),
-                egui::Button::new(format!("Rebin {} checked group(s)", marked.len())),
+                marked > 0,
+                egui::Button::new(format!("Rebin {marked} checked group(s)")),
             )
             .on_hover_text("Make a rebinned group of each checked group with μ(E)")
             .clicked()
         {
-            out.extend(self.make(groups, marked, fallback).0);
+            out.extend(self.make(groups, checked.to_vec(), fallback).0);
         }
         if let Some(report) = self.made.get(&self.settings) {
             report.show(ui, groups);
@@ -219,14 +218,16 @@ impl RebinWindow {
         self.preview = Said::new(self.settings, Held::new(made, of));
     }
 
-    /// Rebinned groups of `which`, each computed as Athena computes one, and
-    /// what happened.
+    /// Rebinned groups of those of `which` with μ(E), each computed as Athena
+    /// computes one, and what happened, the others named.
     fn make(
         &mut self,
         groups: &Groups,
         which: Vec<usize>,
         fallback: &ReduceParams,
     ) -> (Vec<GroupChange>, String) {
+        let (which, left_out): (Vec<_>, Vec<_>) =
+            which.into_iter().partition(|&i| has_mu(&groups[i]));
         let mut out = Vec::new();
         let mut failures = Failures::default();
         let mut taken: Vec<String> = groups.iter().map(|g| g.label.clone()).collect();
@@ -249,7 +250,7 @@ impl RebinWindow {
             _ => format!("made {} rebinned group(s)", out.len()),
         };
         let report = Report {
-            done: Some(done),
+            done: Some(done + &without(groups, &left_out, "μ(E)")),
             undone: "not rebinned",
             failures,
         };

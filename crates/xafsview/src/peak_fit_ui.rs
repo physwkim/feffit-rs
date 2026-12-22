@@ -15,7 +15,7 @@ use xraydb::XrayDb;
 
 use crate::chi_io::one_line;
 use crate::failures::{Failures, reason};
-use crate::group_tools::{Pick, Said, has_norm, pick, pick_each};
+use crate::group_tools::{Pick, Said, has_norm, pick, pick_each, without};
 use crate::limit::free;
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
 use crate::session::{Groups, Held, Stamp};
@@ -87,15 +87,18 @@ struct SeqRow {
 struct Sequence {
     region: Region,
     rows: Vec<SeqRow>,
+    /// Which of the checked groups are in no row, as `without` says it.
+    left_out: String,
 }
 
 impl Sequence {
     fn note(&self) -> String {
         format!(
-            "Fit {} of {} group(s) in turn, {}",
+            "Fit {} of {} group(s) in turn, {}{}",
             self.rows.iter().filter(|r| r.fit.is_ok()).count(),
             self.rows.len(),
-            self.region
+            self.region,
+            self.left_out
         )
     }
 }
@@ -359,21 +362,20 @@ impl PeakFitWindow {
                 self.reset(groups);
             }
         });
-        let marked: Vec<usize> = checked
+        let marked = checked
             .iter()
-            .copied()
-            .filter(|&i| groups.get(i).is_some_and(has_norm))
-            .collect();
-        let can_seq = !marked.is_empty() && self.rows.iter().any(|r| !r.exclude);
+            .filter(|&&i| groups.get(i).is_some_and(has_norm))
+            .count();
+        let can_seq = marked > 0 && self.rows.iter().any(|r| !r.exclude);
         if ui
             .add_enabled(
                 can_seq,
-                egui::Button::new(format!("Fit {} checked group(s)", marked.len())),
+                egui::Button::new(format!("Fit {marked} checked group(s)")),
             )
             .on_hover_text("Fit each checked group in turn, each starting from the last fit")
             .clicked()
         {
-            self.fit_sequence(groups, &marked);
+            self.fit_sequence(groups, checked);
         }
         let fitted = self.shown.get(groups).is_some_and(|s| s.fitted);
         if ui
@@ -603,12 +605,14 @@ impl PeakFitWindow {
         }
     }
 
-    /// Athena's "Fit marked": the groups in turn, each fit starting from the
-    /// last good one; the rows and the plot keep the last.
+    /// Athena's "Fit marked": the normalized groups in turn, each fit starting
+    /// from the last good one; the rows and the plot keep the last.
     fn fit_sequence(&mut self, groups: &Groups, which: &[usize]) {
         self.dirty = true;
         self.saved = None;
         self.shown.clear();
+        let (which, left_out): (Vec<usize>, Vec<usize>) =
+            which.iter().partition(|&&i| has_norm(&groups[i]));
         let mut failures = Failures::default();
         let (at, mut start) = self.included();
         let first = which.first().and_then(|&i| groups.get(i)?.e0);
@@ -636,6 +640,7 @@ impl PeakFitWindow {
         let sequence = Sequence {
             region: self.region,
             rows,
+            left_out: without(groups, &left_out, "normalized μ(E)"),
         };
         let of_all = || groups.stamps(which.iter().copied());
         self.sequence = Held::new(sequence, of_all());
