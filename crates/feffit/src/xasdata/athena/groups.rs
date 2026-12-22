@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use rayon::prelude::*;
 
 use super::{AthenaArgs, AthenaProject, AthenaRecord, PerlValue};
+use crate::digits::given;
 use crate::number;
 use crate::xafsft::Window;
 use crate::xasdata::batch::{ReduceParams, reduce_group};
@@ -573,15 +574,6 @@ impl AthenaProject {
                 let mut group = foil_group(g, foil, label);
                 group.energy = group.energy[span.clone()].to_vec();
                 group.mu = group.mu[span].to_vec();
-                // Saved with its E0 setting; one not found there is noted by
-                // export, which finds its edge.
-                if let Some(e0) = foil.e0 {
-                    let mut pre = group.settings(fallback).pre.clone();
-                    pre.e0 = Some(e0);
-                    if normalize(&mut group, &pre).is_err() {
-                        group.clear_derived();
-                    }
-                }
                 Some((group, key))
             })
             .collect();
@@ -602,7 +594,7 @@ impl AthenaProject {
             }
         };
         let mut records = Vec::with_capacity(groups.len());
-        let mut export = |g: &XasGroup, key: &str, standard: Standard| {
+        let mut export = |g: &XasGroup, key: &str, standard: Standard, set_e0: Option<f64>| {
             let computed = |g: &XasGroup| !g.energy.is_empty() && g.data_type != DataType::Xanes;
             if standard == Standard::Lost {
                 notes.push(format!(
@@ -620,12 +612,13 @@ impl AthenaProject {
                 ));
             }
             let named = standard.group().map(|s| keys[s].as_str());
-            export(g, key, &renamed, named, fallback, &mut notes)
+            export(g, key, &renamed, named, set_e0, fallback, &mut notes)
         };
         for (i, ((g, key), foil)) in groups.iter().zip(&keys).zip(&foils).enumerate() {
-            let mut r = export(g, key, standards[i]);
+            let mut r = export(g, key, standards[i], settings_e0(g));
             if let Some((foil, foil_key)) = foil {
-                let mut f = export(foil, foil_key, standard_of(foil, None));
+                let set_e0 = g.reference.as_ref().and_then(|r| r.e0);
+                let mut f = export(foil, foil_key, standard_of(foil, None), set_e0);
                 tie(&mut r, foil_key);
                 tie(&mut f, key);
                 records.push(r);
@@ -1042,13 +1035,14 @@ pub(crate) fn settings_e0(g: &XasGroup) -> Option<f64> {
     }
 }
 
-/// `g` as the record `key`, whose background standard is the record
-/// `standard`.
+/// `g`, whose E0 is set at `set_e0`, as the record `key`, whose background
+/// standard is the record `standard`.
 fn export(
     g: &XasGroup,
     key: &str,
     renamed: &HashMap<(u64, String), String>,
     standard: Option<&str>,
+    set_e0: Option<f64>,
     fallback: &ReduceParams,
     notes: &mut Vec<String>,
 ) -> AthenaRecord {
@@ -1122,7 +1116,7 @@ fn export(
         pre2,
         norm1,
         norm2,
-        e0: _, // the E0 it gave
+        e0: _, // `set_e0`
         // Not in the format.
         nvict: _,
         npre: _,
@@ -1249,7 +1243,11 @@ fn export(
         let n: &XasGroup = if e0.is_none() {
             let mut c = XasGroup::from_mu("", energy.clone(), mu.clone());
             c.normalized = *normalized;
-            if normalize(&mut c, pre).is_err() {
+            let pre = PreEdgeParams {
+                e0: set_e0,
+                ..pre.clone()
+            };
+            if normalize(&mut c, &pre).is_err() {
                 note("its edge was not found, so no E0 is saved".to_owned());
             }
             found = c;
@@ -1257,6 +1255,16 @@ fn export(
         } else {
             g
         };
+        // Athena too takes the one it finds, and holds it as the E0 set.
+        if let (Some(set), Some(found)) = (set_e0, n.e0)
+            && set != found
+        {
+            let set = given(set, format!("{set:.2}"));
+            note(format!(
+                "E0 {set} eV is outside its energies: {found:.2} eV, the one found on its μ(E), \
+                 is saved"
+            ));
+        }
         for (k, what, v) in [
             ("bkg_e0", "E0", n.e0),
             ("bkg_step", "edge step", n.edge_step),

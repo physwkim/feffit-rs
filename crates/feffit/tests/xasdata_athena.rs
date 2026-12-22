@@ -467,6 +467,70 @@ fn a_group_with_missing_points_is_named_in_a_save() {
     assert_eq!(missing(chi.group.chi.as_ref().unwrap()), [1]);
 }
 
+/// An E0 set outside the energies is saved as the one the group was computed
+/// at, and the save says so of each group and foil it changes.
+#[test]
+fn an_e0_outside_the_energies_is_named_in_a_save() {
+    let project = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+    let read = project.to_groups(&base()).groups.remove(0).group;
+    let mut p = base();
+    p.autobk.nclamp = 5;
+    let scan = |label: &str, set: Option<f64>, foil: Option<Option<f64>>| {
+        let mut g = XasGroup::from_mu(label, read.energy.clone(), read.mu.clone());
+        g.reference = foil.map(|e0| Foil {
+            mu: read.mu.clone(),
+            e0,
+            athena: None,
+        });
+        let mut p = p.clone();
+        p.pre.e0 = set;
+        reduce_group(&mut g, &p.pre, &p.autobk, &p.ft, &p.xftr, 0.0).unwrap();
+        g
+    };
+    let (first, last) = (read.energy[0], *read.energy.last().unwrap());
+    let mut uncomputed = scan("not computed", Some(last + 0.5), None);
+    uncomputed.clear_derived();
+    let mut record = project.clone();
+    record.records[0].set_arg("bkg_e0", "5000");
+    record.records[0].set_arg("label", "record");
+    let groups = [
+        scan("auto", None, Some(None)),
+        scan("inside", Some(8980.0), Some(Some(8979.0))),
+        scan("below", Some(first - 0.5), None),
+        scan("foil", None, Some(Some(100.0))),
+        uncomputed,
+        record.to_groups(&base()).groups.remove(0).group,
+    ];
+    let saved = AthenaProject::from_groups(&groups, &base(), "test");
+    let note = |label: &str, set: &str| {
+        format!(
+            "'{label}': E0 {set} eV is outside its energies: 8977.58 eV, the one found on its \
+             μ(E), is saved"
+        )
+    };
+    assert_eq!(
+        saved.notes,
+        [
+            note("below", "8785.704"),
+            note("  Ref foil", "100.00"),
+            note("not computed", "11362.97"),
+            note("record", "5000.00"),
+        ]
+    );
+
+    let back = AthenaProject::parse(&saved.project.to_text()).unwrap();
+    let back = back.to_groups(&base()).reduce(|| {});
+    let below = &back.groups[2].0;
+    assert_eq!(below.reduced_with.as_ref().unwrap().pre.e0, Some(8977.58));
+    assert_eq!(
+        (below.e0, below.edge_step),
+        (groups[2].e0, groups[2].edge_step)
+    );
+    assert_eq!(below.chi, groups[2].chi);
+    let foils = |i: usize| back.groups[i].0.reference.as_ref().unwrap().e0;
+    assert_eq!((foils(1), foils(3)), (Some(8979.0), Some(8977.58)));
+}
+
 /// Two readings of one project, both reduced, have twin standards of the
 /// same χ(k): each saved group names the standard of its own reading.
 #[test]
