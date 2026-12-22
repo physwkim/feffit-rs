@@ -5,7 +5,7 @@
 
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
-use feffit::digits::statistic;
+use feffit::digits::{given, statistic};
 use feffit::xasdata::XasGroup;
 use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::align::{
@@ -121,9 +121,9 @@ impl Calibration {
             AlignWith::Reference => " by its foil",
         };
         let note = format!(
-            "{} calibrated{by}: {:.2} → {} eV, shift {:+.3} eV",
+            "{} calibrated{by}: {} → {} eV, shift {:+.3} eV",
             g.label,
-            self.from,
+            given(self.from, format!("{:.2}", self.from)),
             self.to,
             self.to - self.from
         );

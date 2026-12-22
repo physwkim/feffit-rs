@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::digits::statistic;
+use crate::digits::{given, statistic};
 use crate::number::BadNumber;
 
 /// The part of a spectrum a reduction step found too short.
@@ -149,10 +149,10 @@ impl fmt::Display for ReduceError {
                      check the element, the edge and the ranges (pre1 to pre2, norm1 to norm2)"
                 )
             }
-            ReduceError::E0Outside { e0, from, to } => write!(
-                f,
-                "E0 {e0:.2} eV is outside its energies, {from:.2} to {to:.2} eV"
-            ),
+            ReduceError::E0Outside { e0, from, to } => {
+                let [e0, from, to] = [e0, from, to].map(|&e| given(e, format!("{e:.2}")));
+                write!(f, "E0 {e0} eV is outside its energies, {from} to {to} eV")
+            }
             ReduceError::BadNumber(e) => write!(f, "{e}"),
             ReduceError::TooManyPoints { region, most } => {
                 write!(

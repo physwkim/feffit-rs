@@ -2236,6 +2236,29 @@ fn calibrate_moves_the_edge_the_group_has_now() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Calibrate tells the energies as they were given, so that their difference
+/// is the shift told with them; so does its refusal of one off the data.
+#[test]
+fn calibrate_tells_its_energies_to_the_last_digit() {
+    let mut bench = ToolBench::new("calibdigits");
+    let from =
+        |from: f64| json!({ "mode": "calibrate", "group": "cu_000", "from": from, "to": 8979.456 });
+    let said = bench.call("align", &from(8979.123)).unwrap();
+    let told = "8979.123 → 8979.456 eV, shift +0.333 eV";
+    assert!(said.ends_with(told), "{said}");
+    let said = bench.call("align", &from(8979.0)).unwrap();
+    assert!(
+        said.contains("8979.00 → 8979.456 eV, shift +0.456 eV"),
+        "{said}"
+    );
+    let said = bench.call("align", &from(8000.123)).unwrap_err();
+    assert!(
+        said.contains("E0 8000.123 eV is outside its energies"),
+        "{said}"
+    );
+    std::fs::remove_dir_all(&bench.dir).unwrap();
+}
+
 /// The edge named beside Calibrate's `to` is the one tabulated there, typed or
 /// given over MCP; beside another energy none is.
 #[test]
@@ -2905,7 +2928,7 @@ fn an_e0_outside_the_energies_is_not_set() {
     let groups = &app.session.groups;
     let r = app.set_e0.apply_mcp(groups, None, &[], &fallback, &args);
     let said = app.apply_group_tool(r).unwrap();
-    let outside = "E0 8979.00 eV is outside its energies, 8982.86 to";
+    let outside = "E0 8979.00 eV is outside its energies, 8982.862 to";
     assert!(
         said.starts_with(
             "E0 of 1 group(s) set to the tabulated value: cu 8979.00 eV; not set: cut: "
