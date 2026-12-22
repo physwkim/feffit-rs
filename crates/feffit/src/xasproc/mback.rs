@@ -22,6 +22,8 @@
 //! and none bounded, which reduces exactly to `scipy.optimize.leastsq` — the
 //! `lm` crate reproduces that bit-for-bit.
 
+use nalgebra::DVector;
+
 use crate::lm::{LmfitConfig, lmfit_leastsq};
 use crate::number::{self, require};
 
@@ -76,9 +78,9 @@ fn require_points(weights: &[f64], variables: usize) -> Result<(), ReduceError> 
 
 /// A curve that has to step up at E0, and what to check where it does not.
 type Curve = (&'static str, &'static str);
-const MU: Curve = ("μ(E)", "E0 and the sign of μ(E)");
-const F2: Curve = ("f2", "the element, the edge and E0");
-const FITTED: Curve = ("the fitted f2", "the element and the edge");
+const MU: Curve = ("μ(E)", "E0 and the ranges");
+const F2: Curve = ("f2", "the element, the edge, E0 and the ranges");
+const FITTED: Curve = ("the fitted f2", "the element, the edge and the ranges");
 
 /// [`preedge_core`] of a curve that steps up at E0.
 fn stepped(
@@ -107,6 +109,49 @@ fn require_step((curve, check): Curve, y: &[f64], e0: f64, step: f64) -> Result<
             check,
         })
     }
+}
+
+/// What of `y`, times the `weights` of the fit, no polynomial of `order` in the
+/// energy takes: MBACK matches μ(E) and f2 by that alone, so the scale it finds has
+/// the sign of the product of the two. A line or parabola carried from a short range
+/// to E0 instead follows the noise and the oscillations in the range.
+fn above_background(
+    (curve, check): Curve,
+    e0: f64,
+    energy: &[f64],
+    y: &[f64],
+    weights: &[f64],
+    order: usize,
+) -> Result<DVector<f64>, ReduceError> {
+    let fitted = || energy.iter().zip(weights).filter(|(_, w)| **w > 0.0);
+    let lo = fitted().fold(f64::INFINITY, |m, (e, _)| m.min(*e));
+    let hi = fitted().fold(f64::NEG_INFINITY, |m, (e, _)| m.max(*e));
+    let (middle, half) = (0.5 * (lo + hi), 0.5 * (hi - lo));
+    let weighted = |j: usize, v: f64| weights[j] * v;
+    let power = |i: usize| {
+        DVector::from_fn(energy.len(), |j, _| {
+            weighted(j, ((energy[j] - middle) / half).powi(i as i32))
+        })
+    };
+    // The part of `v` across `basis`, unless rounding is all that is left of it.
+    let across = |basis: &[DVector<f64>], mut v: DVector<f64>| {
+        let size = v.norm();
+        for b in basis {
+            v.axpy(-b.dot(&v), b, 1.0);
+        }
+        (v.norm() > 1.0e-9 * size).then_some(v)
+    };
+    let mut basis = Vec::new();
+    for i in 0..=order {
+        basis.extend(across(&basis, power(i)).map(|v| v.normalize()));
+    }
+    let y = DVector::from_fn(y.len(), |j, _| weighted(j, y[j]));
+    across(&basis, y).ok_or(ReduceError::NoEdge {
+        curve,
+        e0,
+        step: 0.0,
+        check,
+    })
 }
 
 /// Refuses a fit that matches f2 to no spectrum, or to one turned over.
@@ -183,8 +228,9 @@ pub struct Mback {
 ///
 /// Fails on non-finite `energy`/`mu`/`f2`, which larch cannot align either, on the
 /// [`pre_edge`] failures, and, as lmfit does, on a fit residual that turns
-/// non-finite. Unlike larch it also fails where `mu` or `f2` does not step up at
-/// `e0`, or the two match only at a scale of 0 or below.
+/// non-finite. Unlike larch it also fails where `f2` does not step up at `e0`,
+/// `mu` is no more than a background, or the two match only at a scale of 0 or
+/// below.
 pub fn mback(
     energy_in: &[f64],
     mu_in: &[f64],
@@ -278,9 +324,21 @@ pub fn mback(
         norm2: Some(norm2),
         ..Default::default()
     };
+    stepped(F2, &energy, f2, &edge)?;
+
     // The fit starts from a scale of 1, so it is given a μ(E) as high as f2.
-    let mu_step = stepped(MU, &energy, mu, &edge)?.edge_step;
-    let unit = stepped(F2, &energy, f2, &edge)?.edge_step / mu_step;
+    let weights: Vec<f64> = (0..n)
+        .map(|j| theta[j] / weight[j] * if p.leexiang { mu[j].abs() } else { 1.0 })
+        .collect();
+    let edge_of = |curve, y| above_background(curve, e0, &energy, y, &weights, order);
+    let (of_mu, of_f2) = (edge_of(MU, mu)?, edge_of(F2, f2)?);
+    let shared = of_mu.dot(&of_f2);
+    let unit = if p.leexiang {
+        of_f2.norm_squared() / shared
+    } else {
+        shared / of_mu.norm_squared()
+    };
+    require_scale(unit)?;
     let mu_fit: Vec<f64> = mu.iter().map(|m| m * unit).collect();
 
     // eoff = energy - e0, precomputed for the residual and norm_function
@@ -467,10 +525,6 @@ pub fn mback_norm(
         },
     )?;
 
-    let ie0 = index_nearest(&pe.energy, pe.e0);
-    let step = pe.post_edge[ie0] - pe.pre_edge[ie0];
-    require_step(MU, mu, pe.e0, step)?;
-
     let e0 = p.e0.unwrap_or(pe.e0);
     let pre1 = p.pre1.unwrap_or(pe.pre1);
     let pre2 = p.pre2.unwrap_or(pe.pre2);
@@ -524,7 +578,7 @@ pub fn mback_norm(
         norm2: Some(norm2),
         ..Default::default()
     };
-    stepped(F2, energy, f2, &edge)?;
+    let f2_step = stepped(F2, energy, f2, &edge)?.edge_step;
 
     let mut weights = vec![1.0f64; n];
     for w in &mut weights[ipre2.min(n)..] {
@@ -535,6 +589,13 @@ pub fn mback_norm(
         *w = r;
     }
     require_points(&weights, 3)?;
+
+    let edge_of = |curve, y| above_background(curve, e0, energy, y, &weights, 1);
+    let (of_mu, of_f2) = (edge_of(MU, &mu_pre)?, edge_of(F2, f2)?);
+    let scale = of_mu.dot(&of_f2) / of_f2.norm_squared();
+    let step = scale * f2_step;
+    require_step(MU, mu, e0, step.abs())?;
+    require_scale(scale)?;
 
     // fit (offset + slope*E + f2) * scale to mu_pre, weighted; to one of step 1,
     // as the start for the scale is of f2's own size
@@ -640,14 +701,83 @@ mod tests {
             (&mu, &level(3.9), "f2"),
             (&level(0.0), &f2, "μ(E)"),
             (&level(0.7), &f2, "μ(E)"),
-            (&over, &f2, "μ(E)"),
         ] {
             let named = format!("{curve} does not step up at E0 = 6540.0 eV");
             for refused in refusals(&energy, mu, f2) {
                 assert!(refused.starts_with(&named), "{named}: {refused}");
             }
         }
-        assert!(refusals(&energy, &over, &f2)[0].contains("its edge step is -0.99"));
+        for refused in refusals(&energy, &over, &f2) {
+            let named = "f2 matches the spectrum only at a scale of -";
+            assert!(refused.starts_with(named), "{refused}");
+            assert!(refused.contains("the sign of μ(E)"), "{refused}");
+        }
+    }
+
+    /// μ(E) of an edge of step 1 at 6539 eV, measured from 6389 eV to `end` eV past
+    /// it, and its f2. Where the scan is short, its oscillation bends the parabola
+    /// through the normalization range to below the pre-edge line at E0.
+    fn scan(end: f64, noise: f64) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+        let n = 1 + (150.0 + end) as usize;
+        let energy: Vec<f64> = (0..n).map(|i| 6389.0 + i as f64).collect();
+        let past = |e: f64| (e - 6539.0).max(0.0);
+        let height = |e: f64| 0.5 + ((e - 6539.0) / 1.5).atan() / std::f64::consts::PI;
+        let mu = energy.iter().enumerate().map(|(i, &e)| {
+            let k = (0.262_468 * past(e)).sqrt();
+            let fine = 0.05 * (3.6 * k).sin() * (-0.05 * k).exp();
+            let random = (i as f64 * 12.9898).sin() * 43758.5453;
+            let noise = noise * (random - random.floor() - 0.5);
+            1.5 - 2e-4 * (e - 6389.0) + height(e) * (1.0 + fine) + noise
+        });
+        let mu = mu.collect();
+        let f2 = energy
+            .iter()
+            .map(|&e| 0.5 + 3.4 * height(e) - 1e-3 * past(e));
+        let f2 = f2.collect();
+        (energy, mu, f2)
+    }
+
+    #[test]
+    fn a_short_scan_with_an_edge_is_matched() {
+        let steps = |energy: &[f64], mu: &[f64], f2: &[f64]| {
+            let mback = [false, true].map(|lee| {
+                let found = mback(energy, mu, f2, None, &params(lee));
+                found.unwrap().edge_step
+            });
+            let p = MbackNormParams {
+                pre2: Some(-50.0),
+                norm1: Some(100.0),
+                nnorm: Some(2),
+                ..norm_params()
+            };
+            let norm = mback_norm(energy, mu, f2, &p).unwrap();
+            [mback[0], mback[1], norm.edge_step]
+        };
+        let mut lowest = f64::INFINITY;
+        for end in (108..=200).step_by(4).chain([400, 800]) {
+            for noise in [0.0, 0.02] {
+                let (energy, mu, f2) = scan(end.into(), noise);
+                let edge = PreEdgeParams {
+                    e0: Some(6539.0),
+                    nnorm: Some(2),
+                    pre1: Some(-150.0),
+                    pre2: Some(-50.0),
+                    norm1: Some(100.0),
+                    norm2: Some(end.into()),
+                    ..Default::default()
+                };
+                let found = preedge_core(&energy, &mu, &edge).unwrap();
+                lowest = lowest.min(found.post_edge[found.ie0] - found.pre_edge[found.ie0]);
+                for step in steps(&energy, &mu, &f2) {
+                    let told = format!("{step} to {end} eV with noise {noise}");
+                    assert!((0.7..1.4).contains(&step), "{told}");
+                }
+            }
+        }
+        assert!(
+            lowest < 0.0,
+            "no parabola goes below the pre-edge: {lowest}"
+        );
     }
 
     /// A raw signal is matched as its rescaled copy is, however large.

@@ -146,7 +146,8 @@ impl fmt::Display for ReduceError {
                 write!(
                     f,
                     "f2 matches the spectrum only at a scale of {scale}, which has to be above 0; \
-                     check the element, the edge and the ranges (pre1 to pre2, norm1 to norm2)"
+                     check the element, the edge, the sign of μ(E) and the ranges (pre1 to pre2, \
+                     norm1 to norm2)"
                 )
             }
             ReduceError::E0Outside { e0, from, to } => {
