@@ -46,16 +46,23 @@ impl Default for AlignFit {
 
 impl AlignFit {
     /// dμ/dE of `mu` at each of `energy`, smoothed when this fit smooths, for
-    /// which fewer points than half the smoothing window are too few.
+    /// which fewer points than half the smoothing window are too few; NaN
+    /// before the first finite μ and after the last.
     pub fn derivative(&self, mu: &[f64], energy: &[f64]) -> Result<Vec<f64>, ProcessError> {
-        let d = dmude(mu, energy);
-        if !self.smooth {
-            return Ok(d);
+        number::paired(energy, ("mu", mu))?;
+        let span = number::measured(mu);
+        let mut d = dmude(&mu[span.clone()], &energy[span.clone()]);
+        if self.smooth {
+            d = savitzky_golay(&d, SMOOTHING.0, SMOOTHING.1).map_err(|_| {
+                ProcessError::TooFewPoints {
+                    what: "the smoothed derivative",
+                    need: SMOOTHING.0 / 2 + 1,
+                }
+            })?;
         }
-        savitzky_golay(&d, SMOOTHING.0, SMOOTHING.1).map_err(|_| ProcessError::TooFewPoints {
-            what: "the smoothed derivative",
-            need: SMOOTHING.0 / 2 + 1,
-        })
+        let mut whole = vec![f64::NAN; mu.len()];
+        whole[span].copy_from_slice(&d);
+        Ok(whole)
     }
 }
 
@@ -65,6 +72,19 @@ pub struct Spectrum<'a> {
     pub energy: &'a [f64],
     pub mu: &'a [f64],
     pub e0: f64,
+}
+
+impl Spectrum<'_> {
+    /// From its first finite μ to its last: a foil may be measured over less
+    /// than its group's energies.
+    fn measured(self) -> Self {
+        let span = number::measured(self.mu);
+        Spectrum {
+            energy: &self.energy[span.clone()],
+            mu: &self.mu[span],
+            ..self
+        }
+    }
 }
 
 /// What [`align_spectra`] found.
@@ -156,14 +176,18 @@ pub fn align_spectra(
     number::size("the data's e0", data.e0)?;
     number::end("range", fit.range.0)?;
     number::end("range", fit.range.1)?;
-    let xs = standard.energy;
-    number::paired(xs, ("the standard's mu", standard.mu))?;
+    number::paired(standard.energy, ("the standard's mu", standard.mu))?;
     number::paired(data.energy, ("the data's mu", data.mu))?;
-    number::whole("the standard's energy", xs)?;
+    number::whole("the standard's energy", standard.energy)?;
     number::whole("the data's energy", data.energy)?;
+    let [standard, data] = [standard, data].map(Spectrum::measured);
+    for (what, s) in [("the standard's mu", standard), ("the data's mu", data)] {
+        number::require(s.mu.len() > 1, what, "a finite number at 2 points or more")?;
+    }
+    let xs = standard.energy;
     let i1 = index_of(xs, standard.e0 + fit.range.0);
     let i2 = index_of(xs, standard.e0 + fit.range.1);
-    if i2 < i1 + 2 || data.energy.len() < 2 {
+    if i2 < i1 + 2 {
         return Err(ProcessError::Invalid(
             "the alignment range holds fewer than 2 points about the standard's E0".to_owned(),
         ));

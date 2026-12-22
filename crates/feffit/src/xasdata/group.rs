@@ -200,7 +200,7 @@ pub enum DataType {
 
 /// A reference foil's μ(E), point for point with its group's energies, so an
 /// energy shift of the group moves it too: Athena ties a record and its
-/// reference record to one shift.
+/// reference record to one shift. NaN where the foil was not measured.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Reference {
     pub mu: Vec<f64>,

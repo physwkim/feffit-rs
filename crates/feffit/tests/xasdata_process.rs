@@ -579,6 +579,58 @@ fn an_alignment_ends_where_the_data_end() {
     }
 }
 
+/// A foil with no value at the ends of its group's energies aligns by the
+/// points it has, and the plot shows its derivative at each of them.
+#[test]
+fn a_foil_aligns_over_the_energies_it_was_measured_at() {
+    let (e, mu) = cu();
+    let e0 = 8977.58;
+    let foil = |low: f64, from: f64, to: f64| {
+        let mut g = XasGroup::from_mu("scan", e.iter().map(|e| e - low).collect(), mu.clone());
+        let measured = |e: &f64| (from..=to).contains(&(e - e0));
+        let part = e.iter().zip(&mu);
+        let mu = part.map(|(e, mu)| if measured(e) { *mu } else { f64::NAN });
+        g.reference = Some(Reference {
+            mu: mu.collect(),
+            e0: Some(e0 - low),
+            athena: None,
+        });
+        g
+    };
+    let whole = foil(0.0, -200.0, 1000.0);
+    for smooth in [true, false] {
+        let range = ALIGN_RANGE;
+        let fit = AlignFit { range, smooth };
+        let align = |standard: &XasGroup, data: &XasGroup| {
+            align_groups(standard, data, AlignWith::Reference, &fit).unwrap()
+        };
+        for (from, to, end, begin) in [
+            (-200.0, 12.0, true, false),
+            (-8.0, 1000.0, false, true),
+            (-8.0, 12.0, true, true),
+        ] {
+            for (found, who) in [
+                (align(&whole, &foil(3.0, from, to)), "the data"),
+                (align(&foil(-3.0, from, to), &whole), "the standard"),
+            ] {
+                assert!(
+                    (found.shift - 3.0).abs() < 0.03,
+                    "{from} to {to}: {found:?}"
+                );
+                let cut = found.cut.unwrap();
+                assert_eq!(cut.contains(&format!("{who} end")), end, "{cut}");
+                assert_eq!(cut.contains(&format!("{who} begin")), begin, "{cut}");
+            }
+        }
+        let part = foil(0.0, -8.0, 12.0);
+        let seen = &part.reference.as_ref().unwrap().mu;
+        let d = fit.derivative(seen, &part.energy).unwrap();
+        for (d, mu) in d.iter().zip(seen) {
+            assert_eq!(d.is_finite(), mu.is_finite());
+        }
+    }
+}
+
 /// An alignment compares only the points in its range.
 #[test]
 fn an_alignment_needs_no_point_outside_its_range() {

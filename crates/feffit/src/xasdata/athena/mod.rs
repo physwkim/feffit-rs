@@ -1431,7 +1431,8 @@ $xdi = bless( {'comments' => 'a;b', 'npts' => 0}, 'Xray::XDI' );
         let labels: Vec<&str> = read.groups.iter().map(|i| i.group.label.as_str()).collect();
         assert_eq!(labels, ["X", "Y", "Z"]);
         let foil = read.groups[0].group.reference.as_ref().unwrap();
-        assert_eq!(foil.mu, [0.0, 0.5, 1.5, 2.5, 3.5]);
+        assert!(foil.mu[0].is_nan());
+        assert_eq!(foil.mu[1..], [0.5, 1.5, 2.5, 3.5]);
         assert!(read.groups[1..].iter().all(|i| i.group.reference.is_none()));
         assert_eq!(
             read.notes,
@@ -1439,7 +1440,7 @@ $xdi = bless( {'comments' => 'a;b', 'npts' => 0}, 'Xray::XDI' );
                 "'Y' and 'Z' are tied as each other's reference, but their names do not \
                  tell which is the foil (Athena names it 'Ref …'), so both are kept as groups",
                 "'X': its reference 'Ref X' was measured on other energies; \
-                 it is interpolated onto these",
+                 it is interpolated onto these, with no value outside 100.5 to 104.5 eV",
             ]
         );
     }

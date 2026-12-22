@@ -117,6 +117,13 @@ pub(crate) fn whole<T: Finite>(name: &'static str, v: &[T]) -> Result<(), BadNum
     finite(name, v, 0..v.len(), "a finite number")
 }
 
+/// From the first number of `v` to its last, whatever is missing between.
+pub(crate) fn measured(v: &[f64]) -> Range<usize> {
+    let first = v.iter().position(|x| x.is_finite()).unwrap_or(v.len());
+    let last = v.iter().rposition(|x| x.is_finite());
+    first..last.map_or(first, |i| i + 1)
+}
+
 /// A `y` for each point of `x`.
 pub(crate) fn paired<T>(x: &[f64], (y_name, y): (&'static str, &[T])) -> Result<(), BadNumber> {
     require(

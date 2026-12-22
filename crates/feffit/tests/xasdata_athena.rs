@@ -328,6 +328,74 @@ fn data_named_as_a_foil_keep_their_own() {
     );
 }
 
+/// A foil measured over part of its data's energies has no value at the rest
+/// and is saved as the points it has; one that reaches none stays a group.
+#[test]
+fn a_foil_has_no_value_where_it_was_not_measured() {
+    let project = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+    let mut scan = project.to_groups(&base()).groups.remove(0).group;
+    scan.label = "scan".to_owned();
+    scan.reference = Some(Foil {
+        mu: scan.mu.iter().map(|m| 2.0 * m).collect(),
+        e0: None,
+        athena: None,
+    });
+    let whole = AthenaProject::from_groups([&scan], &base(), "test").project;
+    let n = scan.energy.len();
+    for kept in [0..n - 40, 1..n] {
+        let mut cut = whole.clone();
+        let foil = &mut cut.records[1];
+        foil.x = foil.x[kept.clone()].to_vec();
+        foil.y = foil.y[kept.clone()].to_vec();
+        let (x, y) = (foil.x.clone(), foil.y.clone());
+        let (from, to) = (scan.energy[kept.start], scan.energy[kept.end - 1]);
+        for _ in 0..2 {
+            let read = cut.to_groups(&base());
+            assert_eq!(
+                read.notes,
+                [format!(
+                    "'scan': its reference 'Ref scan' was measured on other energies; it is \
+                     interpolated onto these, with no value outside {from:.1} to {to:.1} eV"
+                )]
+            );
+            let [item] = &read.groups[..] else {
+                panic!("{kept:?}: {} groups", read.groups.len());
+            };
+            let foil = &item.group.reference.as_ref().unwrap().mu;
+            assert_eq!(foil.len(), n);
+            for (i, v) in foil.iter().enumerate() {
+                assert_eq!(v.is_finite(), kept.contains(&i), "{kept:?}: point {i}");
+            }
+            cut = AthenaProject::from_groups([&item.group], &base(), "test").project;
+            assert_eq!((&cut.records[1].x, &cut.records[1].y), (&x, &y), "{kept:?}");
+        }
+    }
+
+    let mut away = whole.clone();
+    away.records[1].x.iter_mut().for_each(|e| *e += 1e4);
+    let read = away.to_groups(&base());
+    let labels: Vec<&str> = read.groups.iter().map(|i| i.group.label.trim()).collect();
+    assert_eq!(labels, ["scan", "Ref scan"]);
+    assert_eq!(
+        read.notes,
+        [format!(
+            "'scan': its reference 'Ref scan', measured from {:.1} to {:.1} eV, reaches none of \
+             its energies, so it is kept as a group",
+            scan.energy[0] + 1e4,
+            scan.energy[n - 1] + 1e4
+        )]
+    );
+
+    let foil = scan.reference.as_mut().unwrap();
+    foil.mu.fill(f64::NAN);
+    let saved = AthenaProject::from_groups([&scan], &base(), "test");
+    assert_eq!(saved.project.records.len(), 1);
+    assert_eq!(
+        saved.notes,
+        ["'scan': its reference foil has no value at its energies and is not saved"]
+    );
+}
+
 /// Two readings of one project, both reduced, have twin standards of the
 /// same χ(k): each saved group names the standard of its own reading.
 #[test]

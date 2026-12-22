@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use rayon::prelude::*;
 
 use super::{AthenaArgs, AthenaProject, AthenaRecord, PerlValue};
+use crate::number;
 use crate::xafsft::Window;
 use crate::xasdata::batch::{ReduceParams, reduce_group};
 use crate::xasdata::group::{DataType, Reference, XasGroup};
@@ -229,7 +230,8 @@ fn named_after(label: &str) -> Option<&str> {
 /// Put each reference record, a μ(E) record named as Athena names them and
 /// tied to a μ(E) record not so named, into that record's group as its foil.
 /// A record says nothing else of being one, and data may be called `Ref …`
-/// too: of two so named, the foil is the one named after the other.
+/// too: of two so named, the foil is the one named after the other. A foil
+/// that reaches none of the data's energies stays a group.
 fn fold_references(read: &mut Vec<(&AthenaRecord, ImportedGroup)>, notes: &mut Vec<String>) {
     let index: HashMap<&str, usize> = read
         .iter()
@@ -248,11 +250,33 @@ fn fold_references(read: &mut Vec<(&AthenaRecord, ImportedGroup)>, notes: &mut V
         after(i).is_some_and(|data| after(j).is_none() || (data == label(j) && tied(j) == Some(i)))
     };
     let mut folds: Vec<(usize, usize)> = Vec::new();
+    let mut told = HashSet::new();
+    let ends = |i: usize| {
+        let e = &read[i].1.group.energy;
+        (e[0], e[e.len() - 1])
+    };
     for i in 0..read.len() {
         let Some(j) = tied(i) else {
             continue;
         };
         if !(foil(i, j) && mu(i) && mu(j)) {
+            continue;
+        }
+        let (from, to) = ends(i);
+        if !read[j]
+            .1
+            .group
+            .energy
+            .iter()
+            .any(|e| (from..=to).contains(e))
+        {
+            told.insert((i.min(j), i.max(j)));
+            notes.push(format!(
+                "'{}': its reference '{}', measured from {from:.1} to {to:.1} eV, reaches \
+                 none of its energies, so it is kept as a group",
+                label(j),
+                label(i)
+            ));
             continue;
         }
         if folds.iter().any(|&(_, d)| d == j) {
@@ -265,7 +289,6 @@ fn fold_references(read: &mut Vec<(&AthenaRecord, ImportedGroup)>, notes: &mut V
         }
         folds.push((i, j));
     }
-    let mut seen = HashSet::new();
     for i in 0..read.len() {
         let Some(j) = tied(i) else {
             continue;
@@ -274,7 +297,7 @@ fn fold_references(read: &mut Vec<(&AthenaRecord, ImportedGroup)>, notes: &mut V
         let folded = folds
             .iter()
             .any(|&(f, d)| f == i || d == i || f == j || d == j);
-        if !folded && mu(i) && mu(j) && seen.insert(pair) {
+        if !folded && mu(i) && mu(j) && told.insert(pair) {
             notes.push(format!(
                 "'{}' and '{}' are tied as each other's reference, but their names do not \
                  tell which is the foil (Athena names it 'Ref …'), so both are kept as groups",
@@ -290,13 +313,27 @@ fn fold_references(read: &mut Vec<(&AthenaRecord, ImportedGroup)>, notes: &mut V
             let mu = if foil.energy == data.energy {
                 foil.mu.clone()
             } else {
+                let (from, to) = ends(f);
+                let mut mu = interp_linear(&data.energy, &foil.energy, &foil.mu);
+                let mut short = false;
+                for (mu, e) in mu.iter_mut().zip(&data.energy) {
+                    if !(from..=to).contains(e) {
+                        *mu = f64::NAN;
+                        short = true;
+                    }
+                }
                 notes.push(format!(
                     "'{}': its reference '{}' was measured on other energies; \
-                     it is interpolated onto these",
+                     it is interpolated onto these{}",
                     label(d),
-                    label(f)
+                    label(f),
+                    if short {
+                        format!(", with no value outside {from:.1} to {to:.1} eV")
+                    } else {
+                        String::new()
+                    }
                 ));
-                interp_linear(&data.energy, &foil.energy, &foil.mu)
+                mu
             };
             let dropped: Vec<&str> = [
                 ("I0", foil.i0.is_some()),
@@ -440,6 +477,14 @@ impl AthenaProject {
             .enumerate()
             .map(|(i, g)| {
                 let foil = g.reference.as_ref()?;
+                let span = number::measured(&foil.mu);
+                if span.is_empty() {
+                    notes.push(format!(
+                        "'{}': its reference foil has no value at its energies and is not saved",
+                        g.label
+                    ));
+                    return None;
+                }
                 let label = format!("  Ref {}", g.label);
                 let key = match foil.athena.as_ref().map(|a| a.key.as_str()) {
                     Some(k) if !k.is_empty() && !used.contains(k) => k.to_owned(),
@@ -447,6 +492,8 @@ impl AthenaProject {
                 };
                 used.insert(key.clone());
                 let mut group = foil_group(g, foil, label);
+                group.energy = group.energy[span.clone()].to_vec();
+                group.mu = group.mu[span].to_vec();
                 // Saved with its E0 setting; one not found there is noted by
                 // export, which finds its edge.
                 if let Some(e0) = foil.e0 {
