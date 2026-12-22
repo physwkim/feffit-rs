@@ -567,8 +567,11 @@ impl FeffitBatch {
     /// groups, columns are path numbers `from..=to`. Each cell is the item's
     /// value and propagated stderr for that path, or `0` when a group's fit has
     /// no such path (the original's `n = 0` filler). With the files, whose their
-    /// rows are.
-    pub(crate) fn saved_items(&self, groups: &Groups) -> (Vec<Row>, [Option<String>; 8]) {
+    /// rows are, and each fitted path the range leaves out.
+    pub(crate) fn saved_items(
+        &self,
+        groups: &Groups,
+    ) -> (Vec<Row>, [Option<String>; 8], Vec<String>) {
         let (from, to) = if self.save_from <= self.save_to {
             (self.save_from, self.save_to)
         } else {
@@ -589,6 +592,15 @@ impl FeffitBatch {
                 (!sp.is_empty()).then_some((row, sp))
             })
             .unzip();
+        // "Run all" fits every group with the same paths.
+        let (inside, outside): (Vec<_>, Vec<_>) =
+            (fitted.first().into_iter().flatten()).partition(|sp| (from..=to).contains(&sp.number));
+        let left_out = outside.iter().map(|sp| {
+            format!(
+                "path {}, {}: not saved, its number is outside {from} to {to}",
+                sp.number, sp.file
+            )
+        });
 
         let files = std::array::from_fn(|i| {
             if !self.save_sel[i] {
@@ -602,11 +614,8 @@ impl FeffitBatch {
                 "# value and propagated stderr per path number; unused paths are 0, \
                  a stderr the fit does not give is NaN"
             );
-            // "Run all" fits every group with the same paths.
-            for sp in fitted.first().into_iter().flatten() {
-                if (from..=to).contains(&sp.number) {
-                    let _ = writeln!(s, "# path{}: {}", sp.number, sp.file);
-                }
+            for sp in &inside {
+                let _ = writeln!(s, "# path{}: {}", sp.number, sp.file);
             }
             for Row { named, .. } in &rows {
                 let _ = writeln!(s, "{named}");
@@ -636,7 +645,7 @@ impl FeffitBatch {
             }
             Some(s)
         });
-        (rows, files)
+        (rows, files, left_out.collect())
     }
 
     /// The results grid: one row per run with its status and key stats.

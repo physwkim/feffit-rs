@@ -3293,23 +3293,30 @@ impl XafsViewApp {
             }
         }
         let dir = self.feffit_output_dir();
-        self.report_written(written, "χ data+fit", &dir)
+        self.report_written(written, "χ data+fit", &dir, Vec::new())
     }
 
-    /// Report how many `what` files a batch save put in `dir`, and why each of
-    /// the others is not there.
+    /// Report how many `what` files a batch save put in `dir`, why each of the
+    /// others is not there, and the fitted paths they do not have.
     fn report_written(
         &mut self,
         written: Written,
         what: &str,
         dir: &std::path::Path,
+        left_out: Vec<String>,
     ) -> Result<String, String> {
         let extra = match written.failed.len() {
             0 => String::new(),
             n => format!(" ({n} failed)"),
         };
+        let without = left_out.first().map_or_else(String::new, |first| {
+            format!(
+                "; {} fitted path(s) left out (first: {first})",
+                left_out.len()
+            )
+        });
         let msg = format!(
-            "Saved {} {what} file(s) to {}{extra}{}.",
+            "Saved {} {what} file(s) to {}{extra}{}{without}.",
             written.paths.len(),
             dir.display(),
             beside_fits_note(written.beside.len())
@@ -3320,7 +3327,9 @@ impl XafsViewApp {
             Err(msg)
         };
         let failed = written.failed.into_iter().map(LogEntry::error);
-        self.status.report(outcome, failed.collect())
+        let left_out = left_out.into_iter().map(LogEntry::info);
+        self.status
+            .report(outcome, failed.chain(left_out).collect())
     }
 
     /// Run normalize → AUTOBK → FT on every loaded group with one shared set of
@@ -4220,11 +4229,11 @@ impl XafsViewApp {
             return outcome;
         };
         let groups = &self.session.groups;
-        let (rows, files) = self.feffit_batch.saved_items(groups);
+        let (rows, files, left_out) = self.feffit_batch.saved_items(groups);
         let written = outputs::SAVE_ITEMS
             .place(&Sources::of(groups), "", dir.clone(), Owner::Table(rows))
             .write(files);
-        self.report_written(written, "item", &dir)
+        self.report_written(written, "item", &dir, left_out)
     }
 
     /// Run the FEFFIT fit on the current group's `chi(k)` and redraw.

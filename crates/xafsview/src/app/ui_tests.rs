@@ -19413,3 +19413,68 @@ fn a_call_that_switches_the_tab_or_graph_says_so() {
     assert_eq!(last(&told), feff, "{told}");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn saving_items_names_the_fitted_paths_outside_the_range() {
+    use serde_json::json;
+    let dir = folder("outsiderange", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    h.state_mut().session.folders.results_dir = Some(dir.join("out"));
+    load(&mut h, &[dir.join("cu.dat")]);
+    h.state_mut().session.selected = [0].into();
+    for n in 1..=3 {
+        let data = concat!(env!("CARGO_MANIFEST_DIR"), "/../feffit/tests/data");
+        let args = json!({ "path": format!("{data}/feff000{n}.dat") });
+        let args = serde_json::from_value(args).unwrap();
+        h.state_mut().mcp_add_path(args).unwrap();
+    }
+    h.state_mut().feffit.set_fit_mode(FitMode::Fit);
+    let batch = |h: &mut Harness<'static, XafsViewApp>, args: serde_json::Value| {
+        let args = serde_json::from_value(args).unwrap();
+        output_files::ask(h, |reply| crate::mcp::McpRequest::FeffitBatch {
+            args,
+            reply,
+        })
+        .unwrap()
+    };
+    let save = |from: usize, to: usize| {
+        json!({
+            "action": "save_items", "items": ["n"], "path_from": from, "path_to": to,
+        })
+    };
+    let outside = |n: usize, range: &str| {
+        format!("path {n}, feff000{n}.dat: not saved, its number is outside {range}")
+    };
+    batch(&mut h, json!({ "action": "run_all" }));
+
+    let told = batch(&mut h, save(2, 1));
+    assert!(
+        told.contains(&format!(
+            "; 1 fitted path(s) left out (first: {}).",
+            outside(3, "1 to 2")
+        )),
+        "{told}"
+    );
+    let told = batch(&mut h, save(2, 2));
+    for n in [1, 3] {
+        assert!(told.contains(&outside(n, "2 to 2")), "{told}");
+    }
+    let told = batch(&mut h, save(1, 3));
+    assert!(!told.contains("left out"), "{told}");
+
+    batch(&mut h, json!({ "path_from": 1, "path_to": 1 }));
+    h.state_mut().feffit_batch_open = true;
+    h.run();
+    for button in ["Save items", "Save items to work folder"] {
+        h.get_by_label(button).click_accesskit();
+        settle(&mut h);
+    }
+    let status = &h.state().status;
+    let first = format!(
+        "; 2 fitted path(s) left out (first: {}).",
+        outside(2, "1 to 1")
+    );
+    assert!(status.line().ends_with(&first), "{}", status.line());
+    assert!(status.text(None).contains(&outside(3, "1 to 1")));
+    std::fs::remove_dir_all(dir).unwrap();
+}
