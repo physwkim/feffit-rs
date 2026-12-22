@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use feffit::feffdat::{FeffDatFile, FeffPath};
 use feffit::feffinp::FeffInp;
+use feffit::params::expr::{self, Expr};
 use feffit::xasdata::{AthenaProject, ColumnFile, Session, XasGroup, read_chi_dat};
 
 /// How much a reader found: its points, atoms or records.
@@ -37,6 +38,12 @@ impl Found for ColumnFile {
 impl Found for (Vec<f64>, Vec<f64>) {
     fn found(&self) -> usize {
         self.0.len().min(self.1.len())
+    }
+}
+
+impl Found for Expr {
+    fn found(&self) -> usize {
+        1
     }
 }
 
@@ -102,6 +109,7 @@ enum Kind {
     Project,
     PlainProject,
     JsonProject,
+    Expression,
     Session,
     Notes,
 }
@@ -143,6 +151,9 @@ fn readers() -> Vec<Reader> {
         reader("reader.rs read_chi_dat", COLUMNS, |g| {
             read_chi_dat(&g.path).outcome()
         }),
+        reader("expr.rs parse", &[Kind::Expression], |g| {
+            expr::parse(&g.text()).outcome()
+        }),
         reader("parse.rs parse", &[Kind::FeffInp], |g| {
             FeffInp::parse(&g.text()).outcome()
         }),
@@ -162,7 +173,6 @@ fn readers() -> Vec<Reader> {
 /// themselves.
 const NO_READERS: &[(&str, &str)] = &[
     ("batch.rs group_name_from_path", "the name alone"),
-    ("expr.rs parse", "an expression"),
     ("mod.rs run", "writes the input FEFF reads"),
     ("mod.rs run_in", "FEFF reads the input"),
     ("mod.rs write", "writes"),
@@ -192,6 +202,7 @@ fn good() -> Vec<(Kind, Vec<u8>)> {
     let mut session = Session::default();
     session.add_group(XasGroup::from_mu("foil", vec![1.0, 2.0], vec![0.1, 0.2]));
     vec![
+        (Kind::Expression, b"2*amp + sin(0.5)**2".to_vec()),
         (Kind::Session, session.to_json().unwrap().into_bytes()),
         (Kind::FeffDat, data("feff0001.dat")),
         (Kind::Columns, data("cu.xmu")),
@@ -224,6 +235,11 @@ fn binary() -> Vec<(&'static str, Vec<u8>)> {
         ("noise", noise),
         ("a gzip head and noise", gzip),
         ("zeros", vec![0; 4096]),
+        ("brackets in brackets", nested("", "(")),
+        ("a sign on a sign", nested("", "-")),
+        ("a power of a power", nested("2", "**2")),
+        ("a sum without end", nested("1", "+1")),
+        ("a call of a call", nested("", "sin(")),
         (
             "lists in lists",
             nested("# Athena project file -- \n@args = (", "["),

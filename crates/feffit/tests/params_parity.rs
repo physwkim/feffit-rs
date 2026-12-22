@@ -177,3 +177,31 @@ fn cycle_is_detected() {
     p.add_expr("b", "a * 2");
     assert!(p.update_constraints().is_err(), "expected a cycle error");
 }
+
+/// An expression of 400 numbers, names and signs is evaluated and
+/// differentiated in the stack of a thread, whatever they nest; a longer one is
+/// refused.
+#[test]
+fn the_longest_expression_is_evaluated_and_a_longer_one_refused() {
+    let nested = |open: &str, close: &str, n: usize| open.repeat(n) + "a" + &close.repeat(n);
+    let of = |src: String| {
+        let mut p = Parameters::new();
+        p.add_var("a", 1.0);
+        p.add_expr("b", &src);
+        p.update_constraints()?;
+        p.value_grads().map(|g| g["b"].0)
+    };
+    for (open, close, longest, value) in [
+        ("(", ")", 199, 1.0),
+        ("-", "", 399, -1.0),
+        ("", "**a", 199, 1.0),
+        ("", "+a", 199, 200.0),
+        ("abs(", ")", 133, 1.0),
+    ] {
+        assert_eq!(of(nested(open, close, longest)), Ok(value), "{open}{close}");
+        let refused = of(nested(open, close, longest + 1))
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("more than the 400"), "{refused}");
+    }
+}

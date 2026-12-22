@@ -267,9 +267,19 @@ impl Parser {
     }
 }
 
+/// The longest expression read, in numbers, names and signs. Each may nest the
+/// rest one level deeper, for the parser and for whatever walks its tree.
+const MAX_PARTS: usize = 400;
+
 /// Parse an expression string into an [`Expr`] AST.
 pub fn parse(s: &str) -> Result<Expr, ExprError> {
     let toks = tokenize(s)?;
+    if toks.len() > MAX_PARTS {
+        return Err(ExprError::Parse(format!(
+            "{} numbers, names and signs are more than the {MAX_PARTS} an expression may have",
+            toks.len()
+        )));
+    }
     let mut p = Parser { toks, pos: 0 };
     let e = p.parse_expr()?;
     if p.pos != p.toks.len() {

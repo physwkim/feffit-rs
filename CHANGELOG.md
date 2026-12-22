@@ -271,6 +271,8 @@ versioned independently.
   reduction it was fitted on; they were written as fits of the new one.
 - The wavelet window, its log line and its MCP reply name the group,
   k-weight, σ and R range of the map.
+- A parameter's expression of more than 400 numbers, names and signs is
+  refused; one of some thousands ended the program.
 
 ## [0.4.1] - 2026-12-17
 
