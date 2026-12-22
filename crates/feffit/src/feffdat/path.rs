@@ -7,7 +7,7 @@ use num_complex::Complex64;
 
 use crate::feffdat::constants::{ETOK, SMALL_ENERGY};
 use crate::feffdat::interp::{CubicSpline, Interp, interp_linear};
-use crate::feffdat::parser::{FeffDatError, FeffDatFile};
+use crate::feffdat::parser::{FeffDatError, FeffDatFile, TABLE};
 use crate::number::{self, BadNumber, require};
 use crate::xafsft::MAX_NFFT;
 
@@ -129,10 +129,13 @@ impl FeffPath {
         feffdat.check()?;
         let params = PathParams::defaults(feffdat.degen);
         // pre-calculate spline coefficients (larch: create_spline_coefs)
-        let spline_pha = CubicSpline::new(&feffdat.k, &feffdat.pha);
-        let spline_amp = CubicSpline::new(&feffdat.k, &feffdat.amp);
-        let spline_rep = CubicSpline::new(&feffdat.k, &feffdat.rep);
-        let spline_lam = CubicSpline::new(&feffdat.k, &feffdat.lam);
+        let spline = |column: &[f64]| {
+            CubicSpline::new(&feffdat.k, column).ok_or_else(|| feffdat.lacks(TABLE))
+        };
+        let spline_pha = spline(&feffdat.pha)?;
+        let spline_amp = spline(&feffdat.amp)?;
+        let spline_rep = spline(&feffdat.rep)?;
+        let spline_lam = spline(&feffdat.lam)?;
         Ok(FeffPath {
             feffdat,
             params,

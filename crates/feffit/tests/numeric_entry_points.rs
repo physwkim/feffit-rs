@@ -15,7 +15,8 @@ use std::time::Duration;
 
 use feffit::bkg::{bkg_knots, nspline, splev};
 use feffit::feffdat::{
-    self, FeffPath, Interp, KGrid, PathParams, ff2chi, gnxas, path2chi, sigma2_debye, sigma2_eins,
+    self, CubicSpline, FeffPath, Interp, KGrid, PathParams, ff2chi, gnxas, path2chi, sigma2_debye,
+    sigma2_eins,
 };
 #[cfg(feature = "spacegroup")]
 use feffit::feffinp::expand_sites;
@@ -2053,6 +2054,10 @@ fn mathematics() -> Vec<Case> {
         }),
         ("atomic_mass", |at| {
             says!(feffdat::atomic_mass(at.int("iz", 29).into()))
+        }),
+        ("CubicSpline::eval", |at| {
+            let (k, chi) = chi_of_k(at);
+            says!(CubicSpline::new(&k, &chi).map(|s| s.eval(at.num("t", 2.02))))
         }),
         ("Parameters::var_scale_gradients", |at| {
             let mut p = Parameters::new();

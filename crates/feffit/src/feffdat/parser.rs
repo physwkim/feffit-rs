@@ -15,6 +15,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::feffdat::constants::ktoe;
+use crate::feffdat::interp::CubicSpline;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Potential {
@@ -79,6 +80,9 @@ pub struct FeffDatFile {
     pub amp: Vec<f64>,
 }
 
+/// The part of a file its path's splines are made from.
+pub(crate) const TABLE: &str = "table of amplitudes and phases over a rising k";
+
 /// Why a `feffNNNN.dat` file gives no path.
 #[derive(Debug)]
 pub enum FeffDatError {
@@ -139,24 +143,24 @@ impl FeffDatFile {
 
     /// Whether the file has every part a path is computed from.
     pub(crate) fn check(&self) -> Result<(), FeffDatError> {
-        let n = self.k.len();
         let columns = [&self.pha, &self.amp, &self.rep, &self.lam];
         let part = if self.nleg == 0 {
             "line of its legs, degeneracy and half length"
         } else if self.geom.len() < 2 {
             "positions of its atoms"
-        } else if n < 2
-            || !self.k.windows(2).all(|w| w[0] < w[1])
-            || columns.iter().any(|c| c.len() != n)
-        {
-            "table of amplitudes and phases over a rising k"
+        } else if !columns.iter().all(|c| CubicSpline::fits(&self.k, c)) {
+            TABLE
         } else {
             return Ok(());
         };
-        Err(FeffDatError::Missing {
+        Err(self.lacks(part))
+    }
+
+    pub(crate) fn lacks(&self, part: &'static str) -> FeffDatError {
+        FeffDatError::Missing {
             file: self.filename.clone(),
             part,
-        })
+        }
     }
 
     /// Largest wavenumber present in the tabulated grid.
