@@ -171,19 +171,21 @@ fn fit_range_without_data_is_an_error_in_every_space() {
 
 #[test]
 fn an_r_range_without_a_point_is_an_error() {
-    for (rmin, rmax) in [(4.0, 1.0), (40.0, 41.0), (2.0, 2.0)] {
-        let (data_k, data_chi, degen) = short_data(10.0);
-        let trans = over_r(3.0, 10.0, rmin, rmax, FitSpace::R);
-        let mut fds = vec![fit_dataset(data_k, data_chi, degen, trans, false)];
-        let mut p = Parameters::new();
-        p.add_var("amp", 1.0);
-        p.add_var("sig2", 0.003);
+    for space in [FitSpace::R, FitSpace::Q, FitSpace::W] {
+        for (rmin, rmax) in [(4.0, 1.0), (40.0, 41.0), (2.0, 2.0)] {
+            let (data_k, data_chi, degen) = short_data(10.0);
+            let trans = over_r(3.0, 10.0, rmin, rmax, space);
+            let mut fds = vec![fit_dataset(data_k, data_chi, degen, trans, false)];
+            let mut p = Parameters::new();
+            p.add_var("amp", 1.0);
+            p.add_var("sig2", 0.003);
 
-        let Err(err) = feffit(&mut p, &mut fds) else {
-            panic!("{rmin}-{rmax}: fit ran");
-        };
-        let msg = err.to_string();
-        assert!(msg.contains("R-range"), "{rmin}-{rmax}: {msg}");
+            let Err(err) = feffit(&mut p, &mut fds) else {
+                panic!("{space:?} {rmin}-{rmax}: fit ran");
+            };
+            let msg = err.to_string();
+            assert!(msg.contains("R-range"), "{space:?} {rmin}-{rmax}: {msg}");
+        }
     }
 }
 

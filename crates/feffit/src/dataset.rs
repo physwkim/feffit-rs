@@ -178,6 +178,11 @@ impl DataSet {
     pub fn prepare_fit(&mut self, epsilon_k: Option<f64>) -> Result<(), BadNumber> {
         self.prepared = false;
         let trans = &self.transform;
+        require(
+            trans.rmax() > trans.rmin(),
+            "rmax",
+            "above rmin, for a fit R-range with points in it",
+        )?;
         let kstep = trans.kstep();
         let kmax_data = self
             .data_k

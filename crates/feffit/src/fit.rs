@@ -21,6 +21,8 @@ use crate::lm::{LmfitConfig, lmfit_leastsq};
 use crate::params::{Expr, ExprError, FuncCtx, ParamError, Parameters, parse};
 
 use crate::dataset::DataSet;
+use crate::number;
+use crate::transform::FitSpace;
 
 /// A path-parameter value: a fixed number or an expression string.
 #[derive(Debug, Clone)]
@@ -74,6 +76,8 @@ pub struct FitDataSet {
 pub struct Best {
     pub name: String,
     pub value: f64,
+    /// NaN when the fit leaves every uncertainty undefined: the Jacobian is
+    /// singular, or the range holds fewer independent points than variables.
     pub stderr: f64,
 }
 
@@ -92,7 +96,8 @@ pub struct PathParam {
     /// Parameter name (one of [`PATH_PNAMES`]).
     pub name: String,
     pub value: f64,
-    /// Propagated uncertainty (`0` for a constant spec).
+    /// Propagated uncertainty (`0` for a constant spec), NaN where
+    /// [`Best::stderr`] is.
     pub stderr: f64,
 }
 
@@ -237,24 +242,45 @@ fn unused_vars(
         .collect()
 }
 
-fn compile(spec: &Spec) -> Result<CompiledSpec, FitError> {
-    Ok(match spec {
-        Spec::Const(v) => CompiledSpec::Const(*v),
-        Spec::Expr(s) => CompiledSpec::Expr(parse(s)?),
-    })
+/// Data set `di` ready to be evaluated, and the specs of its paths.
+fn prepared(di: usize, fds: &mut FitDataSet) -> Result<Vec<CompiledPathSpec>, FitError> {
+    if fds.dataset.paths.len() != fds.specs.len() {
+        return Err(FitError::Shape(format!(
+            "dataset has {} paths but {} specs",
+            fds.dataset.paths.len(),
+            fds.specs.len()
+        )));
+    }
+    fds.dataset
+        .prepare_fit(fds.epsilon_k)
+        .map_err(|e| FitError::Shape(format!("dataset {di}: {e}")))?;
+    let specs = fds.specs.iter().enumerate();
+    specs
+        .map(|(pi, spec)| CompiledPathSpec::new(di, pi, spec))
+        .collect()
 }
 
 impl CompiledPathSpec {
-    fn from(spec: &PathSpec) -> Result<Self, FitError> {
+    fn new(di: usize, pi: usize, spec: &PathSpec) -> Result<Self, FitError> {
+        let compile = |name, spec: &Spec| {
+            Ok::<_, FitError>(match spec {
+                Spec::Const(v) => {
+                    number::size(name, *v)
+                        .map_err(|e| FitError::Shape(format!("dataset {di}, path {pi}: {e}")))?;
+                    CompiledSpec::Const(*v)
+                }
+                Spec::Expr(s) => CompiledSpec::Expr(parse(s)?),
+            })
+        };
         Ok(CompiledPathSpec {
-            degen: compile(&spec.degen)?,
-            s02: compile(&spec.s02)?,
-            e0: compile(&spec.e0)?,
-            ei: compile(&spec.ei)?,
-            deltar: compile(&spec.deltar)?,
-            sigma2: compile(&spec.sigma2)?,
-            third: compile(&spec.third)?,
-            fourth: compile(&spec.fourth)?,
+            degen: compile("degen", &spec.degen)?,
+            s02: compile("s02", &spec.s02)?,
+            e0: compile("e0", &spec.e0)?,
+            ei: compile("ei", &spec.ei)?,
+            deltar: compile("deltar", &spec.deltar)?,
+            sigma2: compile("sigma2", &spec.sigma2)?,
+            third: compile("third", &spec.third)?,
+            fourth: compile("fourth", &spec.fourth)?,
         })
     }
 
@@ -501,25 +527,10 @@ fn eval_with(
     datasets: &mut [FitDataSet],
     defs: &[PathDef],
 ) -> Result<(), FitError> {
-    let mut compiled: Vec<Vec<CompiledPathSpec>> = Vec::with_capacity(datasets.len());
-    for (di, fds) in datasets.iter_mut().enumerate() {
-        if fds.dataset.paths.len() != fds.specs.len() {
-            return Err(FitError::Shape(format!(
-                "dataset has {} paths but {} specs",
-                fds.dataset.paths.len(),
-                fds.specs.len()
-            )));
-        }
-        fds.dataset
-            .prepare_fit(fds.epsilon_k)
-            .map_err(|e| FitError::Shape(format!("dataset {di}: {e}")))?;
-        let cspecs = fds
-            .specs
-            .iter()
-            .map(CompiledPathSpec::from)
-            .collect::<Result<Vec<_>, _>>()?;
-        compiled.push(cspecs);
-    }
+    let each = datasets.iter_mut().enumerate();
+    let compiled = each
+        .map(|(di, fds)| prepared(di, fds))
+        .collect::<Result<Vec<_>, _>>()?;
     // No background-refinement variables in the forward evaluation: pass an empty
     // name list per dataset so `apply_params` resolves only the path expressions
     // (`apply_params` calls `update_constraints` itself).
@@ -551,16 +562,7 @@ fn fit_with(
     // prepare datasets and pre-parse the path-parameter expressions
     let mut compiled: Vec<Vec<CompiledPathSpec>> = Vec::with_capacity(datasets.len());
     for (di, fds) in datasets.iter_mut().enumerate() {
-        if fds.dataset.paths.len() != fds.specs.len() {
-            return Err(FitError::Shape(format!(
-                "dataset has {} paths but {} specs",
-                fds.dataset.paths.len(),
-                fds.specs.len()
-            )));
-        }
-        fds.dataset
-            .prepare_fit(fds.epsilon_k)
-            .map_err(|e| FitError::Shape(format!("dataset {di}: {e}")))?;
+        compiled.push(prepared(di, fds)?);
         // Data ending below `kmin` leave nothing to fit in any space: the
         // k residual is empty (lmdif then rejects the problem) and the R/q
         // transforms of an all-zero window give NaN statistics.
@@ -579,19 +581,18 @@ fn fit_with(
             )));
         }
         let t = &fds.dataset.transform;
-        if t.fitspace() == crate::transform::FitSpace::R && fds.dataset.fit_r_range().is_empty() {
+        let none_in_r = match t.fitspace() {
+            FitSpace::K => false,
+            FitSpace::R | FitSpace::W => fds.dataset.fit_r_range().is_empty(),
+            FitSpace::Q => t.rwin()[..t.nfft() / 2].iter().all(|w| *w == 0.0),
+        };
+        if none_in_r {
             return Err(FitError::Shape(format!(
-                "dataset {di}: no point of χ(R) in the fit R-range {:.2}–{:.2} Å",
+                "dataset {di}: no point of χ(R) in the fit R-range, rmin {:.2} to rmax {:.2} Å",
                 t.rmin(),
                 t.rmax()
             )));
         }
-        let cspecs = fds
-            .specs
-            .iter()
-            .map(CompiledPathSpec::from)
-            .collect::<Result<Vec<_>, _>>()?;
-        compiled.push(cspecs);
     }
 
     // Reject varied parameters no path references before touching the fit
@@ -941,7 +942,7 @@ mod unused_vars_tests {
             deltar: Spec::Expr("0.01*reff".into()),
             ..PathSpec::defaults(12.0)
         };
-        let compiled = vec![vec![CompiledPathSpec::from(&spec).unwrap()]];
+        let compiled = vec![vec![CompiledPathSpec::new(0, 0, &spec).unwrap()]];
         assert_eq!(unused_vars(&params, &compiled, &[]), ["del_e0", "alpha"]);
         let defs = [
             ("drcorr".to_owned(), parse("alpha*reff").unwrap()),
@@ -959,7 +960,7 @@ mod unused_vars_tests {
             e0: Spec::Expr("e1".into()),
             ..PathSpec::defaults(12.0)
         };
-        let compiled = vec![vec![CompiledPathSpec::from(&spec).unwrap()]];
+        let compiled = vec![vec![CompiledPathSpec::new(0, 0, &spec).unwrap()]];
         assert!(unused_vars(&params, &compiled, &[]).is_empty());
     }
 }

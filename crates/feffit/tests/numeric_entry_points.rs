@@ -17,11 +17,14 @@ use feffit::bkg::{bkg_knots, nspline, splev};
 use feffit::feffdat::{
     FeffPath, Interp, KGrid, PathParams, ff2chi, gnxas, path2chi, sigma2_debye, sigma2_eins,
 };
+use feffit::params::Parameters;
 use feffit::xafsft::{
     Window, fft_padded, ftwindow, ifft_padded, xftf, xftf_fast, xftf_prep, xftr, xftr_fast,
 };
 use feffit::xasdata::{FtParams, XasGroup, XftrParams, xftf_group, xftr_group};
-use feffit::{DataSet, FitSpace, Transform, xafsft};
+use feffit::{
+    DataSet, FitDataSet, FitSpace, PathSpec, Spec, Transform, feffit, feffit_eval, xafsft,
+};
 use num_complex::Complex64;
 use rayon::prelude::*;
 
@@ -384,6 +387,41 @@ fn at_data_sets(at: &At, run: impl Fn(&mut DataSet) -> Vec<String>) -> Vec<Strin
     SPACES.into_iter().flat_map(of).collect()
 }
 
+/// What `run` says of a fit of one variable to a data set in each space.
+fn at_fits(
+    at: &At,
+    run: impl Fn(&mut Parameters, &mut [FitDataSet]) -> Vec<String>,
+) -> Vec<String> {
+    let spec = |name: &str, own| Spec::Const(at.num(&format!("PathSpec.{name}"), own));
+    let specs = PathSpec {
+        degen: spec("degen", 6.0),
+        s02: Spec::Expr("amp".to_owned()),
+        e0: spec("e0", 1.0),
+        ei: spec("ei", 0.1),
+        deltar: spec("deltar", 0.01),
+        sigma2: spec("sigma2", 0.004),
+        third: spec("third", 1e-5),
+        fourth: spec("fourth", 1e-6),
+    };
+    at_data_sets(at, |ds| {
+        let mut params = Parameters::new();
+        params.add_var("amp", 0.9);
+        let fds = FitDataSet {
+            dataset: ds.clone(),
+            specs: vec![specs.clone()],
+            epsilon_k: at.unset("FitDataSet.epsilon_k"),
+        };
+        run(&mut params, &mut [fds])
+    })
+}
+
+/// A path of no amplitude leaves the uncertainties undefined, which `Best`
+/// says with NaN.
+fn fit(params: &mut Parameters, fds: &mut [FitDataSet]) -> Vec<String> {
+    let done = format!("{:?}", feffit(params, fds));
+    vec![done.replace("stderr: NaN", "stderr: undefined")]
+}
+
 fn data_sets() -> Vec<Case> {
     vec![
         ("Transform::fftf", |at| {
@@ -445,6 +483,19 @@ fn data_sets() -> Vec<Case> {
         ("DataSet::save_outputs", |at| {
             at_data_sets(at, |ds| {
                 says(ds.save_outputs(at.num("rmax_out", 6.0), true))
+            })
+        }),
+        ("feffit", |at| at_fits(at, fit)),
+        ("feffit", |at| {
+            at_fits(at, |params, fds| {
+                fds[0].dataset.enable_refine_bkg();
+                fit(params, fds)
+            })
+        }),
+        ("feffit_eval", |at| {
+            at_fits(at, |params, fds| {
+                let done = feffit_eval(params, fds);
+                fills(done, fds[0].dataset.paths[0].params)
             })
         }),
         ("nspline", |at| {

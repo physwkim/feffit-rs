@@ -242,6 +242,8 @@ versioned independently.
   loaded; when all were, it closed the window without a word.
 - Loading staged files, deleting files and auto-deglitching the checked
   groups say which items were left out and why, not only how many.
+- A fit whose R range lies past the end of the R grid is refused; in
+  q-space it fitted nothing and reported an R-factor of NaN.
 
 ## [0.4.1] - 2026-12-17
 
