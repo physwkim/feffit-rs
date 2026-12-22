@@ -2060,6 +2060,28 @@ fn the_athena_reply_lists_what_was_not_carried_over() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The XANES cursors are readings of one array: the other array drops them.
+#[test]
+fn xanes_cursors_go_with_a_change_of_array() {
+    let dir = folder("xanesarray", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let app = h.state_mut();
+    let groups = app.session.groups.clone();
+    let mut call = |v: serde_json::Value| {
+        let args: crate::mcp::XanesArgs = serde_json::from_value(v).unwrap();
+        app.xanes.apply_mcp(&groups, &args).unwrap()
+    };
+    let peak = serde_json::json!({
+        "spectrum": "cu", "array": "norm", "rlo": 9050.0, "rhi": 9200.0, "cursor": "peak"
+    });
+    assert!(call(peak).contains("cursors: 1"));
+    assert!(call(serde_json::json!({"array": "norm"})).contains("cursors: 1"));
+    let r = call(serde_json::json!({"array": "flat"}));
+    assert!(r.contains("(flat)") && r.contains("cursors: 0"), "{r}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// An LCF target picked over MCP seeds the E range from its energies, and a
 /// target named again seeds it again, before the series checks the range.
 #[test]

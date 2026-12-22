@@ -166,21 +166,13 @@ impl XanesWindow {
                     }
                 }
             });
-        if ui
-            .horizontal(|ui| {
-                ui.label("Array:");
-                let a = ui
-                    .selectable_value(&mut self.use_flat, false, "norm")
-                    .clicked();
-                let b = ui
-                    .selectable_value(&mut self.use_flat, true, "flat")
-                    .clicked();
-                a || b
-            })
-            .inner
-        {
-            self.dirty = true;
-        }
+        let mut flat = self.use_flat;
+        ui.horizontal(|ui| {
+            ui.label("Array:");
+            ui.selectable_value(&mut flat, false, "norm");
+            ui.selectable_value(&mut flat, true, "flat");
+        });
+        self.set_array(flat);
 
         self.reseed(groups);
 
@@ -277,6 +269,16 @@ impl XanesWindow {
         }
     }
 
+    /// Take the flattened or the normalized μ(E): the cursors read from the
+    /// other array go.
+    fn set_array(&mut self, flat: bool) {
+        if self.use_flat != flat {
+            self.use_flat = flat;
+            self.readouts.clear();
+            self.dirty = true;
+        }
+    }
+
     /// A newly picked spectrum: seed the region + arctangent center from its
     /// span / e0, drop the previous spectrum's cursors, and replot. Keyed to
     /// the picked index rather than a one-shot flag: a Pt-seeded region kept
@@ -318,7 +320,7 @@ impl XanesWindow {
         self.dirty = true;
         self.target = target;
         if let Some(flat) = use_flat {
-            self.use_flat = flat;
+            self.set_array(flat);
         }
         self.reseed(groups);
         if let Some(v) = a.rlo {
