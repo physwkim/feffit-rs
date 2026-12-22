@@ -8,6 +8,7 @@
 
 use num_complex::Complex64;
 
+use crate::number::BadNumber;
 use crate::xafsft::{Window, xftf, xftr};
 use crate::xasproc::e0::resolve_e0;
 use crate::xasproc::mathutils::dmude;
@@ -158,12 +159,12 @@ impl Default for FtParams {
 ///
 /// Fills `r`, `chir_mag`, `chir_re`, `chir_im`. Does nothing (returns `false`)
 /// if the group has no `k`/`chi` yet — run [`autobk_group`] first — or its
-/// `k` grid is empty.
-pub fn xftf_group(group: &mut XasGroup, params: &FtParams) -> bool {
+/// `k` grid is empty. Fails, leaving `group` untouched, on parameters no
+/// transform can run with.
+pub fn xftf_group(group: &mut XasGroup, params: &FtParams) -> Result<bool, BadNumber> {
     let (Some(k @ [_, ..]), Some(chi)) = (group.k.as_deref(), group.chi.as_ref()) else {
-        return false;
+        return Ok(false);
     };
-    group.reduced_with = None;
     let out = xftf(
         k,
         chi,
@@ -176,12 +177,13 @@ pub fn xftf_group(group: &mut XasGroup, params: &FtParams) -> bool {
         params.rmax_out,
         params.nfft,
         Some(params.kstep),
-    );
+    )?;
+    group.reduced_with = None;
     group.r = Some(out.r);
     group.chir_mag = Some(out.chir_mag);
     group.chir_re = Some(out.chir_re);
     group.chir_im = Some(out.chir_im);
-    true
+    Ok(true)
 }
 
 /// Parameters for the reverse Fourier transform `chi(R) → chi(q)` — the
@@ -223,19 +225,20 @@ impl Default for XftrParams {
 ///
 /// Fills `q`, `chiq_mag`, `chiq_re`, `chiq_im`. Clears them and returns `false`
 /// if the group has no `chi(R)` yet — run [`xftf_group`] first — or its R grid
-/// has fewer than two points, so no step to transform with.
-pub fn xftr_group(group: &mut XasGroup, params: &XftrParams) -> bool {
-    group.reduced_with = None;
+/// has fewer than two points, so no step to transform with. Fails, leaving
+/// `group` untouched, on parameters no transform can run with.
+pub fn xftr_group(group: &mut XasGroup, params: &XftrParams) -> Result<bool, BadNumber> {
     let (Some(r @ [_, _, ..]), Some(re), Some(im)) = (
         group.r.as_deref(),
         group.chir_re.as_ref(),
         group.chir_im.as_ref(),
     ) else {
+        group.reduced_with = None;
         group.q = None;
         group.chiq_mag = None;
         group.chiq_re = None;
         group.chiq_im = None;
-        return false;
+        return Ok(false);
     };
     let chir: Vec<Complex64> = re
         .iter()
@@ -253,12 +256,20 @@ pub fn xftr_group(group: &mut XasGroup, params: &XftrParams) -> bool {
         params.window,
         params.qmax_out,
         params.nfft,
-    );
+    )
+    .map_err(|e| match e.name {
+        "rw" => BadNumber {
+            name: "rweight",
+            ..e
+        },
+        _ => e,
+    })?;
+    group.reduced_with = None;
     group.q = Some(out.q);
     group.chiq_mag = Some(out.chiq_mag);
     group.chiq_re = Some(out.chiq_re);
     group.chiq_im = Some(out.chiq_im);
-    true
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -337,7 +348,7 @@ mod tests {
             dk: 1.0,
             ..FtParams::default()
         };
-        assert!(xftf_group(&mut g, &ft), "forward FT should run");
+        assert_eq!(xftf_group(&mut g, &ft), Ok(true));
 
         let xr = XftrParams {
             rmin: r0 - 0.4,
@@ -348,7 +359,7 @@ mod tests {
             qmax_out: 14.0,
             nfft: 2048,
         };
-        assert!(xftr_group(&mut g, &xr), "reverse FT should run");
+        assert_eq!(xftr_group(&mut g, &xr), Ok(true));
 
         let q = g.q.as_ref().expect("q grid filled");
         let chiq_re = g.chiq_re.as_ref().expect("chiq_re filled");
@@ -382,7 +393,7 @@ mod tests {
     #[test]
     fn xftr_group_without_chir_is_a_noop() {
         let mut g = XasGroup::default();
-        assert!(!xftr_group(&mut g, &XftrParams::default()));
+        assert_eq!(xftr_group(&mut g, &XftrParams::default()), Ok(false));
         assert!(g.q.is_none());
     }
 
@@ -400,9 +411,9 @@ mod tests {
             rmax_out: 0.0,
             ..FtParams::default()
         };
-        assert!(xftf_group(&mut g, &ft));
+        assert_eq!(xftf_group(&mut g, &ft), Ok(true));
         assert_eq!(g.r.as_ref().map(Vec::len), Some(1));
-        assert!(!xftr_group(&mut g, &XftrParams::default()));
+        assert_eq!(xftr_group(&mut g, &XftrParams::default()), Ok(false));
         assert!(g.q.is_none() && g.chiq_re.is_none());
     }
 }

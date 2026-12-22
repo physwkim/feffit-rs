@@ -128,8 +128,8 @@ pub fn log_ratio_groups(
             });
         };
         let mut t = XasGroup::from_chi("", k.clone(), chi.clone());
-        xftf_group(&mut t, ft);
-        xftr_group(&mut t, xftr);
+        xftf_group(&mut t, ft)?;
+        xftr_group(&mut t, xftr)?;
         match (t.q, t.chiq_re, t.chiq_im) {
             (Some(q), Some(re), Some(im)) => Ok((q, re, im)),
             _ => Err(ProcessError::Missing {

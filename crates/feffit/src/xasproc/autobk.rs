@@ -12,7 +12,7 @@
 use std::f64::consts::PI;
 
 use crate::lm::{LmConfig, lmdif};
-use crate::xafsft::{Window, ftwindow, xftf_fast};
+use crate::xafsft::{FtGrid, Taper, Window, listed};
 use num_complex::Complex64;
 use rusty_fitpack::{splev, splrep};
 
@@ -298,7 +298,7 @@ fn resid(
     order: usize,
     kout: &[f64],
     ftwin: &[f64],
-    nfft: usize,
+    ft_grid: FtGrid,
     irbkg: usize,
     nclamp: usize,
     clamp_lo: f64,
@@ -323,7 +323,7 @@ fn resid(
         .zip(ftwin)
         .map(|(c, w)| Complex64::new(c * w, 0.0))
         .collect();
-    let ft = xftf_fast(&windowed, nfft, FT_KSTEP);
+    let ft = ft_grid.forward(&windowed);
 
     let nch = chi.len();
     let nc = nclamp.min(nch);
@@ -377,10 +377,12 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
 
     let kstep = p.kstep;
     let nfft = p.nfft;
+    let grid = FtGrid::new(nfft, kstep)?;
+    let ft_grid = FtGrid::new(nfft, FT_KSTEP)?;
     let kmin = p.kmin;
 
     let iek0 = index_of(&energy, ek0);
-    let rgrid = PI / (kstep * nfft as f64);
+    let rgrid = grid.rstep();
     let rbkg = p.rbkg.max(2.0 * rgrid); // larch raises rbkg, leaves rgrid as is
 
     // ungridded k (kraw)
@@ -451,7 +453,12 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
     };
 
     // FT window times k-weighting
-    let win = ftwindow(&kout, Some(kmin), Some(kmax), p.dk, Some(p.dk), p.win);
+    let taper = Taper::new(
+        ["kmin", "kmax", "dk", "dk"],
+        [kmin, kmax, p.dk, p.dk],
+        p.win,
+    )?;
+    let win = taper.over(&listed(&kout));
     let ftwin: Vec<f64> = kout
         .iter()
         .zip(&win)
@@ -522,7 +529,7 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
     let chi_std_r = chi_std.as_deref();
     let fcn = |v: &[f64]| -> Vec<f64> {
         resid(
-            v, ncoefs, &kraw_fit, &mu_fit, chi_std_r, &knots_r, order, &kout_r, &ftwin_r, nfft,
+            v, ncoefs, &kraw_fit, &mu_fit, chi_std_r, &knots_r, order, &kout_r, &ftwin_r, ft_grid,
             irbkg, p.nclamp, p.clamp_lo, p.clamp_hi,
         )
     };
@@ -551,7 +558,7 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
     // chisqr / redchi exactly as larch: chisqr = sum(resid(best)^2),
     // redchi = chisqr / (2*irbkg + 2*nclamp - nspl)
     let final_resid = resid(
-        &best, ncoefs, &kraw_fit, &mu_fit, chi_std_r, &knots, order, &kout, &ftwin, nfft, irbkg,
+        &best, ncoefs, &kraw_fit, &mu_fit, chi_std_r, &knots, order, &kout, &ftwin, ft_grid, irbkg,
         p.nclamp, p.clamp_lo, p.clamp_hi,
     );
     let chisqr: f64 = final_resid.iter().map(|r| r * r).sum();

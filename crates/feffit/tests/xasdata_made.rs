@@ -476,13 +476,13 @@ fn edits() -> Vec<Edit> {
         ),
         edit(
             "xftf_group",
-            |g| assert!(xftf_group(g, &settings().ft)),
+            |g| assert!(xftf_group(g, &settings().ft).unwrap()),
             SETTINGS,
             Again,
         ),
         edit(
             "xftr_group",
-            |g| assert!(xftr_group(g, &settings().xftr)),
+            |g| assert!(xftr_group(g, &settings().xftr).unwrap()),
             SETTINGS,
             Again,
         ),

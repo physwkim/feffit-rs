@@ -117,6 +117,7 @@ impl Ref {
             0.0,
             fitspace,
         )
+        .unwrap()
     }
 
     fn dataset(&self) -> DataSet {

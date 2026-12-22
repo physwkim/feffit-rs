@@ -49,8 +49,10 @@ impl Stages {
             Stages::Background => reduce_group(g, &p.pre, &p.autobk, &p.ft, &p.xftr, 1.0)?,
             Stages::Normalize => normalize(g, &p.pre)?,
             Stages::Transform => {
-                xftf_group(g, &p.ft);
-                xftr_group(g, &p.xftr);
+                let mut done = g.clone();
+                xftf_group(&mut done, &p.ft)?;
+                xftr_group(&mut done, &p.xftr)?;
+                *g = done;
             }
             Stages::Raw => {
                 if let (None, Some(a)) = (&g.reduced_with, &mut g.athena) {

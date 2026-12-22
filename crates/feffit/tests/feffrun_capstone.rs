@@ -105,7 +105,8 @@ fn feffrun_to_feffit_recovers_known_path_params() {
         Window::Hanning, // R window
         0.0,             // rbkg (unused: fit in k-space)
         FitSpace::K,     // fit space
-    );
+    )
+    .unwrap();
 
     let dataset = DataSet::new(data_k, data_chi, vec![fit_path], transform);
     let mut fds = vec![FitDataSet {

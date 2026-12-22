@@ -186,6 +186,7 @@ impl Ref {
             0.0,
             fitspace,
         )
+        .unwrap()
     }
 }
 
@@ -881,6 +882,7 @@ fn fit_with_defs(
             0.0,
             FitSpace::R,
         )
+        .unwrap()
     };
     let path = || FeffPath::from_path(data_dir().join("feff0001.dat")).unwrap();
     let truth = path();

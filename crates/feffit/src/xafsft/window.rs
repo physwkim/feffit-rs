@@ -2,6 +2,7 @@
 
 use std::f64::consts::PI;
 
+use crate::number::{BadNumber, require};
 use crate::xafsft::bessel::i0;
 
 /// FT window type. Parsed from a name by its first three lowercased letters,
@@ -68,6 +69,28 @@ pub(crate) fn uniform(step: f64, n: usize, wanted: usize) -> Points<impl Fn(usiz
     }
 }
 
+/// The points `x`, all of them wanted.
+pub(crate) fn listed(x: &[f64]) -> Points<impl Fn(usize) -> f64> {
+    Points {
+        n: x.len(),
+        wanted: x.len(),
+        min: min_of(x),
+        max: max_of(x),
+        at: |i: usize| x[i],
+    }
+}
+
+/// A window's range, from `xmin` to `xmax`, and the widths of its tapers. No
+/// window is built without one.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Taper {
+    pub(crate) xmin: f64,
+    pub(crate) xmax: f64,
+    pub(crate) dx: f64,
+    pub(crate) dx2: f64,
+    pub(crate) window: Window,
+}
+
 /// Build a Fourier-transform window over `x` (port of `ftwindow`).
 ///
 /// `xmin`/`xmax` default to `min(x)`/`max(x)` when `None`; `dx2` defaults to `dx`.
@@ -78,150 +101,176 @@ pub fn ftwindow(
     dx: f64,
     dx2: Option<f64>,
     window: Window,
-) -> Vec<f64> {
-    let points = Points {
-        n: x.len(),
-        wanted: x.len(),
-        min: min_of(x),
-        max: max_of(x),
-        at: |i: usize| x[i],
-    };
+) -> Result<Vec<f64>, BadNumber> {
+    let points = listed(x);
     let (xmin, xmax) = (xmin.unwrap_or(points.min), xmax.unwrap_or(points.max));
-    window_over(&points, xmin, xmax, dx, dx2.unwrap_or(dx), window)
+    let taper = Taper::new(
+        ["xmin", "xmax", "dx", "dx2"],
+        [xmin, xmax, dx, dx2.unwrap_or(dx)],
+        window,
+    )?;
+    Ok(taper.over(&points))
 }
 
-/// [`ftwindow`] over `points`, at the wanted ones.
-pub(crate) fn window_over<F: Fn(usize) -> f64>(
-    points: &Points<F>,
-    xmin: f64,
-    xmax: f64,
-    dx: f64,
-    mut dx2: f64,
-    window: Window,
-) -> Vec<f64> {
-    let Points { n, wanted, .. } = *points;
-    let x = &points.at;
-    let mut fwin = vec![0.0; wanted];
-    if wanted == 0 {
-        return fwin;
+impl Taper {
+    /// `names` are the caller's for the range's ends and the two widths. An
+    /// end may lie anywhere past the points, a width may be any number.
+    pub(crate) fn new(
+        names: [&'static str; 4],
+        [xmin, xmax, dx, dx2]: [f64; 4],
+        window: Window,
+    ) -> Result<Self, BadNumber> {
+        require(!xmin.is_nan(), names[0], "a number")?;
+        require(!xmax.is_nan(), names[1], "a number")?;
+        require(dx.is_finite(), names[2], "a finite number")?;
+        require(dx2.is_finite(), names[3], "a finite number")?;
+        Ok(Self {
+            xmin,
+            xmax,
+            dx,
+            dx2,
+            window,
+        })
     }
 
-    let mut dx1 = dx;
-
-    let mut xstep = (x(n - 1) - x(0)) / (n as f64 - 1.0);
-    if xstep < 0.0 || xstep.is_nan() {
-        xstep = 1.0e-3;
+    /// Where the upper taper would end.
+    pub(crate) fn end(&self) -> f64 {
+        self.xmax + self.dx2
     }
-    let xeps = 1.0e-4 * xstep;
 
-    let mut x1 = points.min.max(xmin - dx1 / 2.0);
-    let mut x2 = xmin + dx1 / 2.0 + xeps;
-    let mut x3 = xmax - dx2 / 2.0 - xeps;
-    let mut x4 = points.max.min(xmax + dx2 / 2.0);
+    /// [`ftwindow`] over `points`, at the wanted ones.
+    pub(crate) fn over<F: Fn(usize) -> f64>(&self, points: &Points<F>) -> Vec<f64> {
+        let Taper {
+            xmin,
+            xmax,
+            dx,
+            mut dx2,
+            window,
+        } = *self;
+        let Points { n, wanted, .. } = *points;
+        let x = &points.at;
+        let mut fwin = vec![0.0; wanted];
+        if wanted == 0 {
+            return fwin;
+        }
 
-    match window {
-        Window::Fha => {
-            if dx1 < 0.0 {
-                dx1 = 0.0;
+        let mut dx1 = dx;
+
+        let mut xstep = (x(n - 1) - x(0)) / (n as f64 - 1.0);
+        if xstep < 0.0 || xstep.is_nan() {
+            xstep = 1.0e-3;
+        }
+        let xeps = 1.0e-4 * xstep;
+
+        let mut x1 = points.min.max(xmin - dx1 / 2.0);
+        let mut x2 = xmin + dx1 / 2.0 + xeps;
+        let mut x3 = xmax - dx2 / 2.0 - xeps;
+        let mut x4 = points.max.min(xmax + dx2 / 2.0);
+
+        match window {
+            Window::Fha => {
+                if dx1 < 0.0 {
+                    dx1 = 0.0;
+                }
+                if dx2 > 1.0 {
+                    dx2 = 1.0;
+                }
+                x2 = x1 + xeps + dx1 * (xmax - xmin) / 2.0;
+                x3 = x4 - xeps - dx2 * (xmax - xmin) / 2.0;
             }
-            if dx2 > 1.0 {
-                dx2 = 1.0;
+            Window::Gaussian => {
+                dx1 = dx1.max(xeps);
             }
-            x2 = x1 + xeps + dx1 * (xmax - xmin) / 2.0;
-            x3 = x4 - xeps - dx2 * (xmax - xmin) / 2.0;
+            _ => {}
         }
-        Window::Gaussian => {
-            dx1 = dx1.max(xeps);
-        }
-        _ => {}
-    }
 
-    let asint = |val: f64| -> i64 { ((val + xeps) / xstep) as i64 };
-    let (mut i1, mut i2, mut i3, mut i4) = (asint(x1), asint(x2), asint(x3), asint(x4));
-    let last = n as i64 - 1;
-    i1 = i1.clamp(0, last);
-    i2 = i2.clamp(0, last);
-    i3 = i3.clamp(0, last);
-    i4 = i4.clamp(0, last);
-    if i2 == i1 {
-        i1 = (i2 - 1).max(0);
-    }
-    if i4 == i3 {
-        i3 = (i4 - 1).max(i2);
-    }
-    let (i1, i2, i3, i4) = (i1 as usize, i2 as usize, i3 as usize, i4 as usize);
-    x1 = x(i1);
-    x2 = x(i2);
-    x3 = x(i3);
-    x4 = x(i4);
-    if x1 == x2 {
-        x2 += xeps;
-    }
-    if x3 == x4 {
-        x4 += xeps;
-    }
+        let asint = |val: f64| -> i64 { ((val + xeps) / xstep) as i64 };
+        let (mut i1, mut i2, mut i3, mut i4) = (asint(x1), asint(x2), asint(x3), asint(x4));
+        let last = n as i64 - 1;
+        i1 = i1.clamp(0, last);
+        i2 = i2.clamp(0, last);
+        i3 = i3.clamp(0, last);
+        i4 = i4.clamp(0, last);
+        if i2 == i1 {
+            i1 = (i2 - 1).max(0);
+        }
+        if i4 == i3 {
+            i3 = (i4 - 1).max(i2);
+        }
+        let (i1, i2, i3, i4) = (i1 as usize, i2 as usize, i3 as usize, i4 as usize);
+        x1 = x(i1);
+        x2 = x(i2);
+        x3 = x(i3);
+        x4 = x(i4);
+        if x1 == x2 {
+            x2 += xeps;
+        }
+        if x3 == x4 {
+            x4 += xeps;
+        }
 
-    // initial flat top
-    if i3 > i2 {
-        for v in fwin.iter_mut().take(i3).skip(i2) {
-            *v = 1.0;
+        // initial flat top
+        if i3 > i2 {
+            for v in fwin.iter_mut().take(i3).skip(i2) {
+                *v = 1.0;
+            }
         }
-    }
 
-    let mut set = |from: usize, to: usize, value: &dyn Fn(f64) -> f64| {
-        for (i, w) in fwin.iter_mut().enumerate().take(to + 1).skip(from) {
-            *w = value(x(i));
-        }
-    };
-    match window {
-        Window::Hanning | Window::Fha => {
-            set(i1, i2, &|x| {
-                (((PI / 2.0) * (x - x1) / (x2 - x1)).sin()).powi(2)
-            });
-            set(i3, i4, &|x| {
-                (((PI / 2.0) * (x - x3) / (x4 - x3)).cos()).powi(2)
-            });
-        }
-        Window::Parzen => {
-            set(i1, i2, &|x| (x - x1) / (x2 - x1));
-            set(i3, i4, &|x| 1.0 - (x - x3) / (x4 - x3));
-        }
-        Window::Welch => {
-            set(i1, i2, &|x| 1.0 - ((x - x2) / (x2 - x1)).powi(2));
-            set(i3, i4, &|x| 1.0 - ((x - x3) / (x4 - x3)).powi(2));
-        }
-        Window::Kaiser | Window::Bes => {
-            let cen = (x4 + x1) / 2.0;
-            let wid = (x4 - x1) / 2.0;
-            let arg = |xi: f64| {
-                let a = 1.0 - (xi - cen).powi(2) / (wid * wid);
-                if a < 0.0 { 0.0 } else { a }
-            };
-            if window == Window::Bes {
-                let denom = i0(dx);
-                set(0, n - 1, &|x| {
-                    if x <= x1 || x >= x4 {
-                        0.0
-                    } else {
-                        i0(dx * arg(x).sqrt()) / denom
-                    }
+        let mut set = |from: usize, to: usize, value: &dyn Fn(f64) -> f64| {
+            for (i, w) in fwin.iter_mut().enumerate().take(to + 1).skip(from) {
+                *w = value(x(i));
+            }
+        };
+        match window {
+            Window::Hanning | Window::Fha => {
+                set(i1, i2, &|x| {
+                    (((PI / 2.0) * (x - x1) / (x2 - x1)).sin()).powi(2)
                 });
-            } else {
-                let scale = (i0(dx) - 1.0).max(1.0e-10);
-                set(0, n - 1, &|x| (i0(dx * arg(x).sqrt()) - 1.0) / scale);
+                set(i3, i4, &|x| {
+                    (((PI / 2.0) * (x - x3) / (x4 - x3)).cos()).powi(2)
+                });
+            }
+            Window::Parzen => {
+                set(i1, i2, &|x| (x - x1) / (x2 - x1));
+                set(i3, i4, &|x| 1.0 - (x - x3) / (x4 - x3));
+            }
+            Window::Welch => {
+                set(i1, i2, &|x| 1.0 - ((x - x2) / (x2 - x1)).powi(2));
+                set(i3, i4, &|x| 1.0 - ((x - x3) / (x4 - x3)).powi(2));
+            }
+            Window::Kaiser | Window::Bes => {
+                let cen = (x4 + x1) / 2.0;
+                let wid = (x4 - x1) / 2.0;
+                let arg = |xi: f64| {
+                    let a = 1.0 - (xi - cen).powi(2) / (wid * wid);
+                    if a < 0.0 { 0.0 } else { a }
+                };
+                if window == Window::Bes {
+                    let denom = i0(dx);
+                    set(0, n - 1, &|x| {
+                        if x <= x1 || x >= x4 {
+                            0.0
+                        } else {
+                            i0(dx * arg(x).sqrt()) / denom
+                        }
+                    });
+                } else {
+                    let scale = (i0(dx) - 1.0).max(1.0e-10);
+                    set(0, n - 1, &|x| (i0(dx * arg(x).sqrt()) - 1.0) / scale);
+                }
+            }
+            Window::Sine => {
+                set(i1, i4, &|x| (PI * (x4 - x) / (x4 - x1)).sin());
+            }
+            Window::Gaussian => {
+                let cen = (x4 + x1) / 2.0;
+                set(0, n - 1, &|x| {
+                    (-((x - cen).powi(2)) / (2.0 * dx1 * dx1)).exp()
+                });
             }
         }
-        Window::Sine => {
-            set(i1, i4, &|x| (PI * (x4 - x) / (x4 - x1)).sin());
-        }
-        Window::Gaussian => {
-            let cen = (x4 + x1) / 2.0;
-            set(0, n - 1, &|x| {
-                (-((x - cen).powi(2)) / (2.0 * dx1 * dx1)).exp()
-            });
-        }
+        fwin
     }
-    fwin
 }
 
 fn min_of(x: &[f64]) -> f64 {

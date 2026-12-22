@@ -11,7 +11,9 @@ pub mod transform;
 pub mod window;
 
 pub use bessel::i0;
+pub(crate) use transform::FtGrid;
 pub use transform::{
     XftfOut, XftrOut, fft_padded, ifft_padded, xftf, xftf_fast, xftf_prep, xftr, xftr_fast,
 };
+pub(crate) use window::{Taper, listed};
 pub use window::{Window, ftwindow};

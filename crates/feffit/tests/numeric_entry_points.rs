@@ -1,0 +1,417 @@
+//! Every number a caller chooses, at the values that break arithmetic: each
+//! function computes a finite result, returns its documented nothing, or
+//! refuses the number by its parameter's name. None panics, hangs, or
+//! allocates by a parameter's value.
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::fmt::Debug;
+use std::panic::catch_unwind;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+
+use feffit::xafsft::{
+    Window, fft_padded, ftwindow, ifft_padded, xftf, xftf_fast, xftf_prep, xftr, xftr_fast,
+};
+use feffit::xasdata::{FtParams, XasGroup, XftrParams, xftf_group, xftr_group};
+use feffit::{FitSpace, Transform};
+use num_complex::Complex64;
+use rayon::prelude::*;
+
+/// The most one call may ask of the allocator at once, and may return as text.
+const MOST: usize = 1 << 28;
+const LIMIT: Duration = Duration::from_secs(8);
+
+struct Capped;
+
+unsafe impl GlobalAlloc for Capped {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if layout.size() > MOST {
+            eprintln!(
+                "{}: asks for {} bytes",
+                thread::current().name().unwrap_or("a test"),
+                layout.size()
+            );
+            return std::ptr::null_mut();
+        }
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Capped = Capped;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Value {
+    Num(f64),
+    Count(usize),
+    Int(i32),
+}
+
+impl Value {
+    /// The values swept through a parameter whose own is `self`.
+    fn swept(self) -> Vec<Value> {
+        match self {
+            Value::Num(_) => [
+                0.0,
+                -1.0,
+                f64::NAN,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                1e-300,
+                1e300,
+                -1e300,
+            ]
+            .map(Value::Num)
+            .to_vec(),
+            Value::Count(_) => [0, 1, 1 << 40, usize::MAX].map(Value::Count).to_vec(),
+            Value::Int(_) => [0, -1, i32::MIN, i32::MAX].map(Value::Int).to_vec(),
+        }
+    }
+
+    fn is_nan(self) -> bool {
+        matches!(self, Value::Num(v) if v.is_nan())
+    }
+}
+
+/// The parameters of one call: each its case's own value but the one swept.
+#[derive(Default)]
+struct At {
+    swept: Option<(String, Value)>,
+    asked: RefCell<BTreeMap<String, Value>>,
+}
+
+impl At {
+    fn ask(&self, name: &str, own: Value) -> Value {
+        self.asked.borrow_mut().insert(name.to_owned(), own);
+        match &self.swept {
+            Some((swept, v)) if swept == name => *v,
+            _ => own,
+        }
+    }
+
+    fn num(&self, name: &str, own: f64) -> f64 {
+        match self.ask(name, Value::Num(own)) {
+            Value::Num(v) => v,
+            _ => own,
+        }
+    }
+
+    /// A parameter left out in the case itself.
+    fn unset(&self, name: &str) -> Option<f64> {
+        let v = self.num(name, f64::MIN);
+        (v != f64::MIN).then_some(v)
+    }
+
+    fn count(&self, name: &str, own: usize) -> usize {
+        match self.ask(name, Value::Count(own)) {
+            Value::Count(v) => v,
+            _ => own,
+        }
+    }
+
+    fn int(&self, name: &str, own: i32) -> i32 {
+        match self.ask(name, Value::Int(own)) {
+            Value::Int(v) => v,
+            _ => own,
+        }
+    }
+}
+
+/// A function, and what it says at the parameters given: one text a call.
+type Case = (&'static str, fn(&At) -> Vec<String>);
+
+fn says(what: impl Debug) -> Vec<String> {
+    vec![format!("{what:?}")]
+}
+
+/// What a function that fills in `group` says, with what it filled in.
+fn fills(done: impl Debug, group: &XasGroup) -> Vec<String> {
+    let done = format!("{done:?}");
+    let kind = kind(&done);
+    if kind == Kind::Computed {
+        vec![format!("{done} {group:?}")]
+    } else {
+        vec![done]
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Kind {
+    Refused,
+    Nothing,
+    Computed,
+}
+
+fn kind(text: &str) -> Kind {
+    if text.starts_with("Err(") {
+        Kind::Refused
+    } else if ["None", "false", "Ok(None)", "Ok(false)", "Ok(0)", "0"].contains(&text) {
+        Kind::Nothing
+    } else {
+        Kind::Computed
+    }
+}
+
+/// What is wrong with `text`, said with `param` at `value`.
+fn wrong(text: &str, param: &str, value: Value) -> Option<String> {
+    let start: String = text.chars().take(160).collect();
+    let own = param.rsplit('.').next().unwrap();
+    match kind(text) {
+        Kind::Refused if !text.contains(own) => Some(format!("does not name it: {start}")),
+        Kind::Refused | Kind::Nothing => None,
+        Kind::Computed if value.is_nan() => Some(format!("computes with NaN: {start}")),
+        Kind::Computed => not_finite(text),
+    }
+}
+
+fn not_finite(text: &str) -> Option<String> {
+    let at = |word: &str| {
+        text.match_indices(word).map(|(i, _)| i).find(|&i| {
+            let ends = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric() && c != '_');
+            ends(text[..i].chars().next_back()) && ends(text[i + word.len()..].chars().next())
+        })
+    };
+    let i = at("NaN").or_else(|| at("inf"))?;
+    let from = text[..i].rfind(|c: char| c.is_alphabetic()).unwrap_or(0);
+    let from = text[..from].rfind(' ').unwrap_or(0);
+    let around: String = text[from..].chars().take(100).collect();
+    Some(format!("not finite: {around}"))
+}
+
+/// `run` in a thread of its own, named for what it does, so that one that
+/// hangs is left behind.
+fn call(name: String, run: fn(&At) -> Vec<String>, at: At) -> Result<(Vec<String>, At), String> {
+    let (send, receive) = mpsc::channel();
+    thread::Builder::new()
+        .name(name)
+        .spawn(move || {
+            let done = catch_unwind(std::panic::AssertUnwindSafe(|| (run(&at), at)));
+            let _ = send.send(done);
+        })
+        .unwrap();
+    match receive.recv_timeout(LIMIT) {
+        Ok(Ok(done)) => Ok(done),
+        Ok(Err(panic)) => Err(format!(
+            "panics: {}",
+            panic
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+                .unwrap_or_default()
+        )),
+        Err(_) => Err("hangs".to_owned()),
+    }
+}
+
+const NFFT: usize = 256;
+
+fn chi_of_k() -> (Vec<f64>, Vec<f64>) {
+    let k: Vec<f64> = (0..200).map(|i| 0.05 * f64::from(i)).collect();
+    let chi = k.iter().map(|k| (4.0 * k).sin() * (-0.1 * k).exp());
+    let chi = chi.collect();
+    (k, chi)
+}
+
+fn complex() -> Vec<Complex64> {
+    let (_, chi) = chi_of_k();
+    chi.iter().map(|&c| Complex64::new(c, -0.5 * c)).collect()
+}
+
+fn ft(at: &At, window: Window) -> FtParams {
+    FtParams {
+        kmin: at.num("FtParams.kmin", 2.0),
+        kmax: at.num("FtParams.kmax", 9.0),
+        kweight: at.int("FtParams.kweight", 2),
+        dk: at.num("FtParams.dk", 1.0),
+        window,
+        rmax_out: at.num("FtParams.rmax_out", 6.0),
+        nfft: at.count("FtParams.nfft", NFFT),
+        kstep: at.num("FtParams.kstep", 0.05),
+    }
+}
+
+fn xr(at: &At, window: Window) -> XftrParams {
+    XftrParams {
+        rmin: at.num("XftrParams.rmin", 1.0),
+        rmax: at.num("XftrParams.rmax", 3.0),
+        dr: at.num("XftrParams.dr", 0.2),
+        rweight: at.int("XftrParams.rweight", 1),
+        window,
+        qmax_out: at.num("XftrParams.qmax_out", 9.0),
+        nfft: at.count("XftrParams.nfft", NFFT),
+    }
+}
+
+fn cases() -> Vec<Case> {
+    vec![
+        ("xftf_fast", |at| {
+            says(xftf_fast(
+                &complex(),
+                at.count("nfft", NFFT),
+                at.num("kstep", 0.05),
+            ))
+        }),
+        ("xftr_fast", |at| {
+            says(xftr_fast(
+                &complex(),
+                at.count("nfft", NFFT),
+                at.num("kstep", 0.05),
+            ))
+        }),
+        ("fft_padded", |at| {
+            says(fft_padded(&complex(), at.count("n", NFFT)))
+        }),
+        ("ifft_padded", |at| {
+            says(ifft_padded(&complex(), at.count("n", NFFT)))
+        }),
+        ("ftwindow", |at| {
+            let (k, _) = chi_of_k();
+            let window = |w| {
+                ftwindow(
+                    &k,
+                    at.unset("xmin"),
+                    at.unset("xmax"),
+                    at.num("dx", 1.0),
+                    at.unset("dx2"),
+                    w,
+                )
+            };
+            says(window(Window::Hanning))
+        }),
+        ("xftf_prep", |at| {
+            let (k, chi) = chi_of_k();
+            says(xftf_prep(
+                &k,
+                &chi,
+                at.num("kmin", 2.0),
+                at.num("kmax", 9.0),
+                at.int("kweight", 2),
+                at.num("dk", 1.0),
+                at.unset("dk2"),
+                Window::Hanning,
+                at.count("nfft", NFFT),
+                at.num("kstep", 0.05),
+            ))
+        }),
+        ("xftf", |at| {
+            let (k, chi) = chi_of_k();
+            let chir = |w| {
+                xftf(
+                    &k,
+                    &chi,
+                    at.num("kmin", 2.0),
+                    at.num("kmax", 9.0),
+                    at.int("kweight", 2),
+                    at.num("dk", 1.0),
+                    at.unset("dk2"),
+                    w,
+                    at.num("rmax_out", 6.0),
+                    at.count("nfft", NFFT),
+                    at.unset("kstep"),
+                )
+            };
+            says(chir(Window::Hanning))
+        }),
+        ("xftr", |at| {
+            let r: Vec<f64> = (0..200).map(|i| 0.05 * f64::from(i)).collect();
+            let chiq = |w| {
+                xftr(
+                    &r,
+                    &complex(),
+                    at.num("rmin", 1.0),
+                    at.num("rmax", 3.0),
+                    at.num("dr", 0.2),
+                    at.unset("dr2"),
+                    at.int("rw", 1),
+                    w,
+                    at.num("qmax_out", 9.0),
+                    at.count("nfft", NFFT),
+                )
+            };
+            says(chiq(Window::Hanning))
+        }),
+        ("xftf_group", |at| {
+            let (k, chi) = chi_of_k();
+            let mut g = XasGroup::from_chi("c", k, chi);
+            fills(xftf_group(&mut g, &ft(at, Window::Hanning)), &g)
+        }),
+        ("xftr_group", |at| {
+            let (k, chi) = chi_of_k();
+            let mut g = XasGroup::from_chi("c", k, chi);
+            let _ = xftf_group(&mut g, &ft(&At::default(), Window::Hanning));
+            fills(xftr_group(&mut g, &xr(at, Window::Hanning)), &g)
+        }),
+        ("Transform::new", |at| {
+            says(Transform::new(
+                at.num("kmin", 2.0),
+                at.num("kmax", 9.0),
+                vec![at.int("kweight", 2)],
+                at.num("dk", 1.0),
+                at.unset("dk2"),
+                Window::Hanning,
+                at.count("nfft", NFFT),
+                at.num("kstep", 0.05),
+                at.num("rmin", 1.0),
+                at.num("rmax", 3.0),
+                at.num("dr", 0.2),
+                at.unset("dr2"),
+                Window::Hanning,
+                at.num("rbkg", 0.0),
+                FitSpace::R,
+            ))
+        }),
+    ]
+}
+
+#[test]
+fn every_number_is_computed_with_or_refused_by_name() {
+    std::panic::set_hook(Box::new(|_| ()));
+    let wrong: Vec<String> = cases()
+        .par_iter()
+        .flat_map(|&(function, run)| {
+            let own = call(function.to_owned(), run, At::default());
+            let (said, at) = match own {
+                Ok(done) => done,
+                Err(why) => return vec![format!("{function} {why}")],
+            };
+            let mut found: Vec<String> = said
+                .iter()
+                .filter_map(|text| match kind(text) {
+                    Kind::Computed => not_finite(text),
+                    _ => Some(format!("does not run: {text}")),
+                })
+                .map(|why| format!("{function} as it is {why}"))
+                .collect();
+            let calls: Vec<(String, Value)> = at
+                .asked
+                .into_inner()
+                .into_iter()
+                .flat_map(|(param, own)| own.swept().into_iter().map(move |v| (param.clone(), v)))
+                .collect();
+            found.par_extend(calls.into_par_iter().filter_map(|(param, value)| {
+                let name = format!("{function} with {param} = {value:?}");
+                let at = At {
+                    swept: Some((param.clone(), value)),
+                    ..At::default()
+                };
+                match call(name.clone(), run, at) {
+                    Err(why) => Some(format!("{name} {why}")),
+                    Ok((said, _)) => said
+                        .iter()
+                        .find_map(|text| wrong(text, &param, value))
+                        .map(|why| format!("{name}: {why}")),
+                }
+            }));
+            found
+        })
+        .collect();
+    let _ = std::panic::take_hook();
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}

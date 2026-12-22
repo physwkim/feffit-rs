@@ -119,7 +119,7 @@ fn autobk_then_xftf_gives_cu_first_shell_peak() {
             ..FtParams::default()
         },
     );
-    assert!(did, "xftf should run once k/chi exist");
+    assert_eq!(did, Ok(true), "xftf should run once k/chi exist");
 
     let r = g.r.as_ref().unwrap();
     let mag = g.chir_mag.as_ref().unwrap();

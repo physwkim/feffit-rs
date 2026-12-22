@@ -78,8 +78,8 @@ fn every_short_or_disordered_spectrum_reduces_or_is_refused() {
 
         let k: Vec<f64> = (0..e.len()).map(|i| i as f64 * 0.05).collect();
         let mut chi_only = XasGroup::from_chi("c", k, mu.clone());
-        xftf_group(&mut chi_only, &FtParams::default());
-        xftr_group(&mut chi_only, &XftrParams::default());
+        let _ = xftf_group(&mut chi_only, &FtParams::default());
+        let _ = xftr_group(&mut chi_only, &XftrParams::default());
     });
 }
 
@@ -249,9 +249,7 @@ fn autobk_refuses_a_k_grid_longer_than_its_transform() {
             "the settings ask for more than {most} points in the k range above E0"
         ))
     };
-    for kstep in [0.0, 1e-300, 0.002] {
-        assert_eq!(points(kstep, 2048), refused(2048), "{kstep:e}");
-    }
+    assert_eq!(points(0.002, 2048), refused(2048));
     let n = points(0.05, 2048).expect("autobk");
     assert_eq!(points(0.05, n), Ok(n));
     assert_eq!(points(0.05, n - 1), refused(n - 1));
@@ -292,27 +290,30 @@ fn diffkk_needs_two_points_on_its_kk_grid() {
 fn ftwindow_off_the_grid_stays_on_the_grid() {
     let x: Vec<f64> = (0..21).map(|i| i as f64 * 0.05).collect();
     // window entirely above the grid
-    let w = ftwindow(&x, Some(2.0), Some(12.0), 1.0, None, Window::Hanning);
+    let ftwindow = |x: &[f64], xmin, xmax, dx| {
+        ftwindow(x, Some(xmin), Some(xmax), dx, None, Window::Hanning).expect("a window")
+    };
+    let w = ftwindow(&x, 2.0, 12.0, 1.0);
     assert_eq!(w.len(), x.len());
     // window ending below the grid's start
-    let w = ftwindow(&x, Some(0.0), Some(0.1), 1.0, None, Window::Hanning);
+    let w = ftwindow(&x, 0.0, 0.1, 1.0);
     assert_eq!(w.len(), x.len());
     // a one-point grid
-    let w = ftwindow(&[0.0], Some(0.0), Some(1.0), 0.1, None, Window::Hanning);
+    let w = ftwindow(&[0.0], 0.0, 1.0, 0.1);
     assert_eq!(w.len(), 1);
 }
 
 #[test]
 fn xftf_group_skips_an_empty_k_grid_and_runs_on_nan_k() {
     let mut empty = XasGroup::from_chi("e", vec![], vec![]);
-    assert!(!xftf_group(&mut empty, &FtParams::default()));
+    assert_eq!(xftf_group(&mut empty, &FtParams::default()), Ok(false));
 
     let k: Vec<f64> = (0..200)
         .map(|i| if i == 50 { f64::NAN } else { i as f64 * 0.05 })
         .collect();
     let chi = vec![0.1; 200];
     let mut g = XasGroup::from_chi("n", k, chi);
-    assert!(xftf_group(&mut g, &FtParams::default()));
+    assert_eq!(xftf_group(&mut g, &FtParams::default()), Ok(true));
 }
 
 /// A window reaching far past the data is the one whose taper lies out of
@@ -329,7 +330,7 @@ fn xftf_group_takes_any_kmax_taper_and_k_range() {
             window,
             ..FtParams::default()
         };
-        assert!(xftf_group(&mut g, &p));
+        assert_eq!(xftf_group(&mut g, &p), Ok(true));
         g.chir_mag.expect("transformed")
     };
     let far = chir(15.0, 60.0, 1.0, Window::Hanning);
@@ -380,13 +381,13 @@ fn xftr_group_ends_q_where_chi_of_q_ends() {
     let k: Vec<f64> = (0..300).map(|i| 0.05 * i as f64).collect();
     let chi = k.iter().map(|k| (4.0 * k).sin()).collect();
     let mut g = XasGroup::from_chi("c", k, chi);
-    assert!(xftf_group(&mut g, &FtParams::default()));
+    assert_eq!(xftf_group(&mut g, &FtParams::default()), Ok(true));
     for qmax_out in [14.0, 51.0, 52.0, 1e300] {
         let p = XftrParams {
             qmax_out,
             ..XftrParams::default()
         };
-        assert!(xftr_group(&mut g, &p));
+        assert_eq!(xftr_group(&mut g, &p), Ok(true));
         let q = g.q.as_deref().expect("q");
         assert_eq!(q.len(), g.chiq_re.as_ref().expect("chi(q)").len());
         assert!((q[20] - 1.0).abs() < 1e-3, "{qmax_out:e}: {}", q[20]);

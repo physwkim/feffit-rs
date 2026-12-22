@@ -583,14 +583,16 @@ fn fit_with(
                 .fold(f64::NEG_INFINITY, f64::max);
             return Err(FitError::Shape(format!(
                 "dataset {di}: no data in the fit k-range {:.2}–{:.2} Å⁻¹ (the data end at k = {data_kmax:.2})",
-                t.kmin, t.kmax
+                t.kmin(),
+                t.kmax()
             )));
         }
         let t = &fds.dataset.transform;
-        if t.fitspace == crate::transform::FitSpace::R && fds.dataset.fit_r_range().is_empty() {
+        if t.fitspace() == crate::transform::FitSpace::R && fds.dataset.fit_r_range().is_empty() {
             return Err(FitError::Shape(format!(
                 "dataset {di}: no point of χ(R) in the fit R-range {:.2}–{:.2} Å",
-                t.rmin, t.rmax
+                t.rmin(),
+                t.rmax()
             )));
         }
         let cspecs = fds

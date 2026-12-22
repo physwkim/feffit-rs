@@ -140,7 +140,10 @@ pub fn reduce_group(
         if xanes {
             Ok(())
         } else {
-            autobk_group(group, bk, err_sigma)
+            autobk_group(group, bk, err_sigma)?;
+            xftf_group(group, ft)?;
+            xftr_group(group, xr)?;
+            Ok(())
         }
     });
     if reduced.is_err() {
@@ -148,12 +151,8 @@ pub fn reduce_group(
         group.reduced_with = settings;
         return reduced;
     }
-    if !xanes {
-        xftf_group(group, ft);
-        xftr_group(group, xr);
-        if let Some(record) = &mut group.athena {
-            record.clear_standard();
-        }
+    if !xanes && let Some(record) = &mut group.athena {
+        record.clear_standard();
     }
     group.reduced_with = Some(ReduceParams {
         pre: pre.clone(),
@@ -462,8 +461,12 @@ mod tests {
             ("autobk", |g| {
                 autobk_group(g, &AutobkParams::default(), 0.0).unwrap()
             }),
-            ("xftf", |g| assert!(xftf_group(g, &FtParams::default()))),
-            ("xftr", |g| assert!(xftr_group(g, &XftrParams::default()))),
+            ("xftf", |g| {
+                assert!(xftf_group(g, &FtParams::default()).unwrap())
+            }),
+            ("xftr", |g| {
+                assert!(xftr_group(g, &XftrParams::default()).unwrap())
+            }),
         ];
         for (name, step) in steps {
             ran(&mut g);

@@ -45,3 +45,17 @@ pub(crate) fn size(name: &'static str, v: f64) -> Result<(), BadNumber> {
         "a number between -1e12 and 1e12",
     )
 }
+
+/// How far an output grid runs from 0; one past its end takes all of it.
+pub(crate) fn extent(name: &'static str, v: f64) -> Result<(), BadNumber> {
+    require(v >= 0.0, name, "a number of 0 or more")
+}
+
+/// The power of k or R that weights a transform.
+pub(crate) fn weight(name: &'static str, w: i32) -> Result<(), BadNumber> {
+    require(
+        (0..=10).contains(&w),
+        name,
+        "a whole number between 0 and 10",
+    )
+}

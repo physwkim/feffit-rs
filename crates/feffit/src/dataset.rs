@@ -46,7 +46,7 @@ pub struct DataSet {
     model_k: Vec<f64>,
     chi_interp: Vec<f64>,
     n_idp: f64,
-    /// One uncertainty per k-weight in `transform.kweight` (larch's
+    /// One uncertainty per k-weight in `transform.kweight()` (larch's
     /// per-k-weight `epsilon_k`/`epsilon_r` lists; a single entry for the
     /// scalar-k-weight case).
     epsilon_k: Vec<f64>,
@@ -126,11 +126,11 @@ impl DataSet {
     pub fn n_idp(&self) -> f64 {
         self.n_idp
     }
-    /// Uncertainty in chi(k), one entry per k-weight in `transform.kweight`.
+    /// Uncertainty in chi(k), one entry per k-weight in `transform.kweight()`.
     pub fn epsilon_k(&self) -> &[f64] {
         &self.epsilon_k
     }
-    /// Uncertainty in chi(R), one entry per k-weight in `transform.kweight`.
+    /// Uncertainty in chi(R), one entry per k-weight in `transform.kweight()`.
     pub fn epsilon_r(&self) -> &[f64] {
         &self.epsilon_r
     }
@@ -145,9 +145,10 @@ impl DataSet {
     /// range.
     pub fn fit_k_range(&self) -> std::ops::Range<usize> {
         let trans = &self.transform;
-        let nfft_half = trans.nfft as f64 / 2.0;
-        let iqmax = itrunc(nfft_half.min(0.01 + trans.kmax / trans.kstep)).min(self.model_k.len());
-        let iqmin = itrunc(0.0f64.max(0.01 + trans.kmin / trans.kstep)).min(iqmax);
+        let nfft_half = trans.nfft() as f64 / 2.0;
+        let iqmax =
+            itrunc(nfft_half.min(0.01 + trans.kmax() / trans.kstep())).min(self.model_k.len());
+        let iqmin = itrunc(0.0f64.max(0.01 + trans.kmin() / trans.kstep())).min(iqmax);
         iqmin..iqmax
     }
 
@@ -155,9 +156,9 @@ impl DataSet {
     /// `[irmin:irmax]` of χ(R); empty when no grid point lies in the range.
     pub fn fit_r_range(&self) -> std::ops::Range<usize> {
         let trans = &self.transform;
-        let nfft_half = trans.nfft as f64 / 2.0;
-        let irmax = itrunc(nfft_half.min(0.01 + trans.rmax / trans.rstep()));
-        let irmin = itrunc(0.0f64.max(0.01 + trans.rmin / trans.rstep())).min(irmax);
+        let nfft_half = trans.nfft() as f64 / 2.0;
+        let irmax = itrunc(nfft_half.min(0.01 + trans.rmax() / trans.rstep()));
+        let irmin = itrunc(0.0f64.max(0.01 + trans.rmin() / trans.rstep())).min(irmax);
         irmin..irmax
     }
 
@@ -175,13 +176,13 @@ impl DataSet {
     /// not ported (no autobk here).
     pub fn prepare_fit(&mut self, epsilon_k: Option<f64>) {
         let trans = &self.transform;
-        let kstep = trans.kstep;
+        let kstep = trans.kstep();
         let kmax_data = self
             .data_k
             .iter()
             .copied()
             .fold(f64::NEG_INFINITY, f64::max);
-        let ikmax = itrunc(1.01 + kmax_data / kstep).min(trans.nfft);
+        let ikmax = itrunc(1.01 + kmax_data / kstep).min(trans.nfft());
 
         self.model_k = trans.k_grid()[..ikmax].to_vec();
         // _chi = numpy.interp(model.k, data.k, data.chi)  (linear, endpoint-clamped)
@@ -191,7 +192,7 @@ impl DataSet {
             .map(|&kq| interp_linear(kq, &self.data_k, &self.data_chi))
             .collect();
 
-        self.n_idp = 1.0 + 2.0 * (trans.rmax - trans.rmin) * (trans.kmax - trans.kmin) / PI;
+        self.n_idp = 1.0 + 2.0 * (trans.rmax() - trans.rmin()) * (trans.kmax() - trans.kmin()) / PI;
 
         match epsilon_k {
             Some(eps_k) => self.set_epsilon_k(eps_k),
@@ -208,10 +209,10 @@ impl DataSet {
         if self.refine_bkg {
             self.transform.enable_refine_bkg();
             let (rmax, kmin, kmax, rbkg) = (
-                self.transform.rmax,
-                self.transform.kmin,
-                self.transform.kmax,
-                self.transform.rbkg,
+                self.transform.rmax(),
+                self.transform.kmin(),
+                self.transform.kmax(),
+                self.transform.rbkg(),
             );
             self.n_idp = 1.0 + 2.0 * rmax * (kmax - kmin) / PI;
             let ns = bkg::nspline(rbkg, kmin, kmax);
@@ -229,10 +230,10 @@ impl DataSet {
     /// matching larch's list-valued branch (a single-element list for a scalar
     /// k-weight).
     pub fn set_epsilon_k(&mut self, eps_k: f64) {
-        let kstep = self.transform.kstep;
-        let kmin = self.transform.kmin;
-        let kmax = self.transform.kmax;
-        let kweights = self.transform.kweight.clone();
+        let kstep = self.transform.kstep();
+        let kmin = self.transform.kmin();
+        let kmax = self.transform.kmax();
+        let kweights = self.transform.kweight().to_vec();
 
         let mut ek = Vec::with_capacity(kweights.len());
         let mut er = Vec::with_capacity(kweights.len());
@@ -253,11 +254,11 @@ impl DataSet {
     /// scale, matching larch's `all_kweights` branch.
     pub fn estimate_noise(&mut self, chi: &[f64], rmin: f64, rmax: f64) {
         let rstep = self.transform.rstep();
-        let nfft = self.transform.nfft;
-        let kstep = self.transform.kstep;
-        let kmin = self.transform.kmin;
-        let kmax = self.transform.kmax;
-        let kweights = self.transform.kweight.clone();
+        let nfft = self.transform.nfft();
+        let kstep = self.transform.kstep();
+        let kmin = self.transform.kmin();
+        let kmax = self.transform.kmax();
+        let kweights = self.transform.kweight().to_vec();
 
         let irmin = itrunc(0.01 + rmin / rstep);
         let irmax = itrunc((nfft as f64 / 2.0).min(1.01 + rmax / rstep));
@@ -270,7 +271,7 @@ impl DataSet {
         let mut ek = Vec::with_capacity(kweights.len());
         let mut er = Vec::with_capacity(kweights.len());
         for &kw in &kweights {
-            let chir = self.transform.fftf(chi, kw);
+            let chir = self.transform.forward(chi, kw);
             let highr = realimag(&chir[irmin..irmax]);
             let ss: f64 = highr.iter().map(|v| v * v).sum();
             let eps_r = (ss / highr.len() as f64).sqrt() / kwin_ave;
@@ -353,16 +354,16 @@ impl DataSet {
         }
 
         let trans = &self.transform;
-        let nfft_half = trans.nfft as f64 / 2.0;
+        let nfft_half = trans.nfft() as f64 / 2.0;
 
         // For >1 k-weight the residual is the per-k-weight blocks concatenated,
-        // in `transform.kweight` order, exactly larch's `all_kweights` branch.
+        // in `transform.kweight()` order, exactly larch's `all_kweights` branch.
         let mut out = Vec::new();
-        match trans.fitspace {
+        match trans.fitspace() {
             FitSpace::K => {
                 let range = self.fit_k_range();
                 let k = trans.k_grid();
-                for (i, &kw) in trans.kweight.iter().enumerate() {
+                for (i, &kw) in trans.kweight().iter().enumerate() {
                     let eps = self.epsilon_k[i];
                     for j in range.clone() {
                         out.push((diff[j] / eps) * k[j].powi(kw));
@@ -371,8 +372,8 @@ impl DataSet {
             }
             FitSpace::R => {
                 let range = self.fit_r_range();
-                for (i, &kw) in trans.kweight.iter().enumerate() {
-                    let chir = trans.fftf(&diff, kw);
+                for (i, &kw) in trans.kweight().iter().enumerate() {
+                    let chir = trans.forward(&diff, kw);
                     let eps = self.epsilon_r[i];
                     for c in &chir[range.clone()] {
                         out.push(c.re / eps);
@@ -381,10 +382,10 @@ impl DataSet {
                 }
             }
             FitSpace::Q => {
-                let iqmin = itrunc(0.0f64.max(0.01 + trans.kmin / trans.kstep));
-                let iqmax = itrunc(nfft_half.min(0.01 + trans.kmax / trans.kstep));
-                for (i, &kw) in trans.kweight.iter().enumerate() {
-                    let chir = trans.fftf(&diff, kw);
+                let iqmin = itrunc(0.0f64.max(0.01 + trans.kmin() / trans.kstep()));
+                let iqmax = itrunc(nfft_half.min(0.01 + trans.kmax() / trans.kstep()));
+                for (i, &kw) in trans.kweight().iter().enumerate() {
+                    let chir = trans.forward(&diff, kw);
                     let chiq = trans.fftr(&chir);
                     let eps = self.epsilon_r[i];
                     // larch: realimag(chiq[iqmin:iqmax] / eps_r)[::2] -> the real parts
@@ -401,10 +402,10 @@ impl DataSet {
                 // (larch's `'w'` branch only supports a scalar `epsilon_k`; this
                 // per-k-weight indexing matches it for one k-weight and stays
                 // consistent with k/R/q for more.)
-                for (i, &kw) in trans.kweight.iter().enumerate() {
+                for (i, &kw) in trans.kweight().iter().enumerate() {
                     let eps = self.epsilon_k[i];
                     let scaled: Vec<f64> = diff.iter().map(|d| d / eps).collect();
-                    let (wav, ncols) = trans.cwt(&scaled, kw);
+                    let (wav, ncols) = trans.wavelet(&scaled, kw);
                     for row in wav.chunks(ncols) {
                         out.extend(row.iter().map(|c| c.re));
                         out.extend(row.iter().map(|c| c.im));

@@ -31,6 +31,10 @@ fn short_data(kmax_data: f64) -> (Vec<f64>, Vec<f64>, f64) {
 }
 
 fn transform(kmin: f64, kmax: f64, space: FitSpace) -> Transform {
+    over_r(kmin, kmax, 1.0, 4.0, space)
+}
+
+fn over_r(kmin: f64, kmax: f64, rmin: f64, rmax: f64, space: FitSpace) -> Transform {
     Transform::new(
         kmin,
         kmax,
@@ -40,14 +44,15 @@ fn transform(kmin: f64, kmax: f64, space: FitSpace) -> Transform {
         Window::Hanning,
         2048,
         0.05,
-        1.0,
-        4.0,
+        rmin,
+        rmax,
         0.0,
         None,
         Window::Hanning,
         0.0,
         space,
     )
+    .expect("a transform")
 }
 
 fn k_transform(kmin: f64, kmax: f64) -> Transform {
@@ -95,7 +100,7 @@ fn k_space_residual_stops_at_the_data_kmax() {
 #[test]
 fn chi_of_q_ends_with_its_transform_at_any_kmax() {
     let (data_k, data_chi, _) = short_data(10.0);
-    for (kmax, points) in [(17.0, 381), (49.0, 1021), (50.0, 1024), (1e300, 1024)] {
+    for (kmax, points) in [(17.0, 381), (49.0, 1021), (50.0, 1024), (1e12, 1024)] {
         let path = FeffPath::from_path(PATH).unwrap();
         let trans = k_transform(2.0, kmax);
         let mut ds = DataSet::new(data_k.clone(), data_chi.clone(), vec![path], trans);
@@ -167,8 +172,7 @@ fn fit_range_without_data_is_an_error_in_every_space() {
 fn an_r_range_without_a_point_is_an_error() {
     for (rmin, rmax) in [(4.0, 1.0), (40.0, 41.0), (2.0, 2.0)] {
         let (data_k, data_chi, degen) = short_data(10.0);
-        let mut trans = transform(3.0, 10.0, FitSpace::R);
-        (trans.rmin, trans.rmax) = (rmin, rmax);
+        let trans = over_r(3.0, 10.0, rmin, rmax, FitSpace::R);
         let mut fds = vec![fit_dataset(data_k, data_chi, degen, trans, false)];
         let mut p = Parameters::new();
         p.add_var("amp", 1.0);

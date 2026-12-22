@@ -295,7 +295,7 @@ impl PathRow {
 /// to the last data k (larch `xftf_prep`).
 fn on_transform_grid(trans: &Transform, k: &[f64], chi: &[f64]) -> (Vec<f64>, Vec<f64>) {
     let kmax = k.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let n = ((1.01 + kmax / trans.kstep) as usize).min(trans.k_grid().len());
+    let n = ((1.01 + kmax / trans.kstep()) as usize).min(trans.k_grid().len());
     let grid = trans.k_grid()[..n].to_vec();
     let resampled = grid
         .iter()
@@ -309,7 +309,7 @@ fn on_transform_grid(trans: &Transform, k: &[f64], chi: &[f64]) -> (Vec<f64>, Ve
 fn model_chi_at(dataset: &mut DataSet, k: &[f64]) -> Vec<f64> {
     // The first point of a path's grid is taken as k = 0 and extrapolated from
     // the next two, so a `k` that starts later is given a point before it.
-    let lead = usize::from(k.first().is_some_and(|&k| k >= dataset.transform.kstep));
+    let lead = usize::from(k.first().is_some_and(|&k| k >= dataset.transform.kstep()));
     let mut grid = vec![0.0; lead];
     grid.extend_from_slice(k);
     let (_, mut chi) = ff2chi(&mut dataset.paths, &KGrid::Explicit(grid), dataset.interp);
@@ -591,7 +591,7 @@ impl Default for FtSettings {
 impl FtSettings {
     /// Build the [`Transform`] for the fit. `nfft`/`kstep` use larch's defaults;
     /// `rbkg = 0` so the R-window starts at `rmin` (the fit lower bound).
-    fn to_transform(&self) -> Transform {
+    fn to_transform(&self) -> Result<Transform, String> {
         Transform::new(
             self.kmin,
             self.kmax,
@@ -609,6 +609,7 @@ impl FtSettings {
             0.0,
             self.fitspace,
         )
+        .map_err(|e| e.to_string())
     }
 }
 
@@ -1832,7 +1833,7 @@ impl FeffitUi {
             return Err("chi(k): k must be finite and ascending.".to_owned());
         }
         let rmax_out = self.ft.rmax + 2.0;
-        let transform = self.ft.to_transform();
+        let transform = self.ft.to_transform()?;
         // Every transform below reads χ as sampled on the transform's own grid.
         let (grid_k, grid_chi) = on_transform_grid(&transform, data_k, data_chi);
 

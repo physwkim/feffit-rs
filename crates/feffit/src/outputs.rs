@@ -93,11 +93,11 @@ fn linspace(start: f64, stop: f64, num: usize) -> impl Iterator<Item = f64> {
 /// `chi` is sampled on the transform's k-grid (`trans.k_grid()`); the forward FT
 /// uses the first k-weight (larch `get_kweight`). `rmax_out` bounds the R-grid.
 pub fn xafsft(trans: &Transform, chi: &[f64], rmax_out: f64) -> XafsOutput {
-    let kw0 = trans.kweight[0];
-    let outr = trans.fftf(chi, kw0);
+    let kw0 = trans.kweight()[0];
+    let outr = trans.forward(chi, kw0);
 
     let rstep = trans.rstep();
-    let nfft_half = trans.nfft as f64 / 2.0;
+    let nfft_half = trans.nfft() as f64 / 2.0;
     // int(min(nfft/2, 1.01 + rmax_out/rstep)) — Python int() truncates toward 0.
     let irmax = nfft_half.min(1.01 + rmax_out / rstep) as usize;
 
@@ -111,8 +111,8 @@ pub fn xafsft(trans: &Transform, chi: &[f64], rmax_out: f64) -> XafsOutput {
     // fftr), then take the first nq points on the q-grid, which has more than
     // the nfft/2 of χ(q) once kmax nears the end of the k-grid.
     let outq = trans.fftr(&outr);
-    let qmax_out = trans.kmax + 2.0;
-    let nq = (1.05 + qmax_out / trans.kstep) as usize;
+    let qmax_out = trans.kmax() + 2.0;
+    let nq = (1.05 + qmax_out / trans.kstep()) as usize;
     let q: Vec<f64> = linspace(0.0, qmax_out, nq).take(outq.len()).collect();
     let outq = &outq[..q.len()];
     let chiq_re: Vec<f64> = outq.iter().map(|c| c.re).collect();

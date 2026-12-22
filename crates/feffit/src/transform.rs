@@ -8,7 +8,8 @@
 
 use std::f64::consts::PI;
 
-use crate::xafsft::{Window, fft_padded, ftwindow, ifft_padded, xftf_fast, xftr_fast};
+use crate::number::{self, BadNumber, require};
+use crate::xafsft::{FtGrid, Taper, Window, listed};
 use num_complex::Complex64;
 
 /// Which space the fit residual is evaluated in (larch `fitspace`).
@@ -24,31 +25,19 @@ pub enum FitSpace {
     W,
 }
 
-/// FT parameters plus cached k/R windows (`TransformGroup`).
+/// FT parameters plus cached k/R windows (`TransformGroup`). The windows are
+/// built from the parameters, so a change of one is a new transform.
 #[derive(Debug, Clone)]
 pub struct Transform {
-    pub kmin: f64,
-    pub kmax: f64,
-    /// The k-weight(s) the fit is evaluated at. larch's `kweight` is either a
-    /// scalar or a list; this port stores it uniformly as a non-empty list (a
-    /// single-element list is the scalar case). When more than one is given the
-    /// residual is the per-k-weight residuals concatenated, exactly larch's
-    /// list-valued `kweight` (`FeffitDataSet._residual`).
-    pub kweight: Vec<i32>,
-    pub dk: f64,
-    pub dk2: Option<f64>,
-    pub window: Window,
-    pub nfft: usize,
-    pub kstep: f64,
-    pub rmin: f64,
-    pub rmax: f64,
-    pub dr: f64,
-    pub dr2: Option<f64>,
-    pub rwindow: Window,
-    pub rbkg: f64,
-    pub fitspace: FitSpace,
+    grid: FtGrid,
+    k_taper: Taper,
+    kweight: Vec<i32>,
+    /// The R window's range, from `max(rbkg, rmin)`.
+    r_taper: Taper,
+    rmin: f64,
+    rbkg: f64,
+    fitspace: FitSpace,
 
-    rstep: f64,
     /// `kstep * arange(nfft)` — the full FFT-grid k array.
     k_: Vec<f64>,
     kwin: Vec<f64>,
@@ -58,6 +47,12 @@ pub struct Transform {
 impl Transform {
     /// Construct a transform; the k/R windows are built eagerly (they depend
     /// only on the FT parameters, not on the data, exactly as larch caches them).
+    ///
+    /// `kweight` is the k-weight(s) the fit is evaluated at. larch's is either
+    /// a scalar or a list; this port takes a list, of at least one. When more
+    /// than one is given the residual is the per-k-weight residuals
+    /// concatenated, exactly larch's list-valued `kweight`
+    /// (`FeffitDataSet._residual`).
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         kmin: f64,
@@ -75,42 +70,46 @@ impl Transform {
         rwindow: Window,
         rbkg: f64,
         fitspace: FitSpace,
-    ) -> Self {
-        assert!(
-            !kweight.is_empty(),
-            "Transform requires at least one k-weight"
-        );
-        let rstep = PI / (kstep * nfft as f64);
-        let k_: Vec<f64> = (0..nfft).map(|i| kstep * i as f64).collect();
-        let r_: Vec<f64> = (0..nfft).map(|i| rstep * i as f64).collect();
-
-        // kwin: ftwindow over the full nfft k-grid (larch builds it on self.k_).
-        let kwin = ftwindow(&k_, Some(kmin), Some(kmax), dk, dk2, window);
-        // rwin: xmin = max(rbkg, rmin), over the full nfft R-grid.
-        let rwin_xmin = rbkg.max(rmin);
-        let rwin = ftwindow(&r_, Some(rwin_xmin), Some(rmax), dr, dr2, rwindow);
-
-        Transform {
-            kmin,
-            kmax,
-            kweight,
-            dk,
-            dk2,
+    ) -> Result<Self, BadNumber> {
+        let grid = FtGrid::new(nfft, kstep)?;
+        require(!kweight.is_empty(), "kweight", "one k-weight or more")?;
+        for &kw in &kweight {
+            number::weight("kweight", kw)?;
+        }
+        for (name, v) in [
+            ("kmin", kmin),
+            ("kmax", kmax),
+            ("rmin", rmin),
+            ("rmax", rmax),
+            ("rbkg", rbkg),
+        ] {
+            number::size(name, v)?;
+        }
+        let k_taper = Taper::new(
+            ["kmin", "kmax", "dk", "dk2"],
+            [kmin, kmax, dk, dk2.unwrap_or(dk)],
             window,
-            nfft,
-            kstep,
-            rmin,
-            rmax,
-            dr,
-            dr2,
+        )?;
+        let r_taper = Taper::new(
+            ["rmin", "rmax", "dr", "dr2"],
+            [rbkg.max(rmin), rmax, dr, dr2.unwrap_or(dr)],
             rwindow,
+        )?;
+        let k_: Vec<f64> = (0..nfft).map(|i| kstep * i as f64).collect();
+        // larch builds the k window on the whole of self.k_.
+        let kwin = k_taper.over(&listed(&k_));
+        Ok(Transform {
+            grid,
+            k_taper,
+            kweight,
+            r_taper,
+            rmin,
             rbkg,
             fitspace,
-            rstep,
             k_,
             kwin,
-            rwin,
-        }
+            rwin: r_window(grid, &r_taper),
+        })
     }
 
     /// larch's default transform: kmin=0, kmax=20, kweight=2, dk=4, kaiser k-win;
@@ -133,11 +132,72 @@ impl Transform {
             0.0,
             FitSpace::R,
         )
+        .expect("larch's defaults lay a grid")
+    }
+
+    pub fn kmin(&self) -> f64 {
+        self.k_taper.xmin
+    }
+
+    pub fn kmax(&self) -> f64 {
+        self.k_taper.xmax
+    }
+
+    pub fn kweight(&self) -> &[i32] {
+        &self.kweight
+    }
+
+    pub fn dk(&self) -> f64 {
+        self.k_taper.dx
+    }
+
+    pub fn dk2(&self) -> f64 {
+        self.k_taper.dx2
+    }
+
+    pub fn window(&self) -> Window {
+        self.k_taper.window
+    }
+
+    pub fn nfft(&self) -> usize {
+        self.grid.nfft()
+    }
+
+    pub fn kstep(&self) -> f64 {
+        self.grid.kstep()
+    }
+
+    pub fn rmin(&self) -> f64 {
+        self.rmin
+    }
+
+    pub fn rmax(&self) -> f64 {
+        self.r_taper.xmax
+    }
+
+    pub fn dr(&self) -> f64 {
+        self.r_taper.dx
+    }
+
+    pub fn dr2(&self) -> f64 {
+        self.r_taper.dx2
+    }
+
+    pub fn rwindow(&self) -> Window {
+        self.r_taper.window
+    }
+
+    pub fn rbkg(&self) -> f64 {
+        self.rbkg
+    }
+
+    pub fn fitspace(&self) -> FitSpace {
+        self.fitspace
     }
 
     /// `rstep = pi / (kstep * nfft)`.
     pub fn rstep(&self) -> f64 {
-        self.rstep
+        self.grid.rstep()
     }
 
     /// Apply larch's `refine_bkg` transform adjustments (`prepare_fit`):
@@ -147,17 +207,9 @@ impl Transform {
     /// `rwin` lazily *after* the mutation.
     pub fn enable_refine_bkg(&mut self) {
         self.rbkg = self.rbkg.max(self.rmin);
-        self.rmin = self.rstep;
-        let r_: Vec<f64> = (0..self.nfft).map(|i| self.rstep * i as f64).collect();
-        let xmin = self.rbkg.max(self.rmin);
-        self.rwin = ftwindow(
-            &r_,
-            Some(xmin),
-            Some(self.rmax),
-            self.dr,
-            self.dr2,
-            self.rwindow,
-        );
+        self.rmin = self.rstep();
+        self.r_taper.xmin = self.rbkg.max(self.rmin);
+        self.rwin = r_window(self.grid, &self.r_taper);
     }
 
     /// The full FFT-grid k array (`kstep * arange(nfft)`).
@@ -177,20 +229,26 @@ impl Transform {
 
     /// Forward FT of `chi` (on the `k_` grid), windowed and k-weighted:
     /// `xftf_fast(chi * kwin * k_**kweight)`. Port of `TransformGroup.fftf`.
-    pub fn fftf(&self, chi: &[f64], kweight: i32) -> Vec<Complex64> {
-        let m = chi.len();
+    pub fn fftf(&self, chi: &[f64], kweight: i32) -> Result<Vec<Complex64>, BadNumber> {
+        number::weight("kweight", kweight)?;
+        Ok(self.forward(chi, kweight))
+    }
+
+    /// [`fftf`](Self::fftf) at one of the transform's own k-weights.
+    pub(crate) fn forward(&self, chi: &[f64], kweight: i32) -> Vec<Complex64> {
+        let m = chi.len().min(self.k_.len());
         let cx: Vec<Complex64> = (0..m)
             .map(|i| Complex64::new(chi[i] * self.kwin[i] * self.k_[i].powi(kweight), 0.0))
             .collect();
-        xftf_fast(&cx, self.nfft, self.kstep)
+        self.grid.forward(&cx)
     }
 
     /// Reverse FT of `chir`, windowed by the R-window: `xftr_fast(chir * rwin)`.
     /// Port of `TransformGroup.fftr`.
     pub fn fftr(&self, chir: &[Complex64]) -> Vec<Complex64> {
-        let m = chir.len();
+        let m = chir.len().min(self.rwin.len());
         let cx: Vec<Complex64> = (0..m).map(|i| chir[i] * self.rwin[i]).collect();
-        xftr_fast(&cx, self.nfft, self.kstep)
+        self.grid.reverse(&cx)
     }
 
     /// The Cauchy-wavelet transform of `chi`, restricted to the fit's
@@ -201,11 +259,17 @@ impl Transform {
     /// so the caller can recover the 2-D shape. Only the rows/cols inside the
     /// `[rmin, rmax) × [kmin, kmax)` mask are computed (larch zeroes the rest
     /// with `_cauchymask` and then slices to exactly this region).
-    pub fn cwt(&self, chi: &[f64], kweight: i32) -> (Vec<Complex64>, usize) {
-        let nkpts = chi.len();
-        let nfft = self.nfft;
-        let kstep = self.kstep;
-        let rstep = self.rstep;
+    pub fn cwt(&self, chi: &[f64], kweight: i32) -> Result<(Vec<Complex64>, usize), BadNumber> {
+        number::weight("kweight", kweight)?;
+        Ok(self.wavelet(chi, kweight))
+    }
+
+    /// [`cwt`](Self::cwt) at one of the transform's own k-weights.
+    pub(crate) fn wavelet(&self, chi: &[f64], kweight: i32) -> (Vec<Complex64>, usize) {
+        let nkpts = chi.len().min(self.k_.len());
+        let nfft = self.nfft();
+        let kstep = self.kstep();
+        let rstep = self.rstep();
 
         // apply k-weighting + window (larch: chi*kwin*k**kweight when kweight!=0)
         let weighted: Vec<f64> = if kweight != 0 {
@@ -228,12 +292,12 @@ impl Transform {
                 }
             })
             .collect();
-        let ffchi_full = fft_padded(&chix, 2 * nfft);
+        let ffchi_full = self.grid.fft_doubled(&chix);
         let ffchi = &ffchi_full[..nfft];
 
         // nrpts is the FULL R-grid count: it enters the Cauchy filter (the wavelet
         // order) and the normalisation, independent of which rows we keep.
-        let nrpts = (self.rmax / rstep).round() as usize;
+        let nrpts = (self.rmax() / rstep).round() as usize;
         let omega: Vec<f64> = (0..nfft)
             .map(|j| PI * j as f64 / (kstep * nfft as f64))
             .collect();
@@ -243,10 +307,10 @@ impl Transform {
 
         // mask / slice bounds (larch make_cwt_arrays); int() truncates toward 0
         let nfft_half = nfft as f64 / 2.0;
-        let ikmin = (0.0f64.max(0.01 + self.kmin / kstep)) as usize;
-        let ikmax = ((nfft_half.min(0.01 + self.kmax / kstep)) as usize).min(nkpts);
+        let ikmin = (0.0f64.max(0.01 + self.kmin() / kstep)) as usize;
+        let ikmax = ((nfft_half.min(0.01 + self.kmax() / kstep)) as usize).min(nkpts);
         let irmin = (0.0f64.max(0.01 + self.rmin / rstep)) as usize;
-        let irmax = (nfft_half.min(0.01 + self.rmax / rstep)) as usize;
+        let irmax = (nfft_half.min(0.01 + self.rmax() / rstep)) as usize;
         let ncols = ikmax.saturating_sub(ikmin);
 
         let mut out = Vec::with_capacity(irmax.saturating_sub(irmin) * ncols);
@@ -262,9 +326,15 @@ impl Transform {
                     ffchi[j] * filt.exp()
                 })
                 .collect();
-            let row = ifft_padded(&prod, 2 * nfft);
+            let row = self.grid.ifft_doubled(&prod);
             out.extend_from_slice(&row[ikmin..ikmax]);
         }
         (out, ncols)
     }
+}
+
+fn r_window(grid: FtGrid, taper: &Taper) -> Vec<f64> {
+    let rstep = grid.rstep();
+    let r_: Vec<f64> = (0..grid.nfft()).map(|i| rstep * i as f64).collect();
+    taper.over(&listed(&r_))
 }
