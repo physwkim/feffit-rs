@@ -10157,6 +10157,120 @@ fn a_plotted_file_that_is_gone_is_removed_and_named() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+fn graph(h: &mut Harness<'static, XafsViewApp>, args: serde_json::Value) -> Result<String, String> {
+    let args = serde_json::from_value(args).unwrap();
+    let shown = output_files::ask(h, |reply| crate::mcp::McpRequest::Graph { args, reply });
+    h.run();
+    shown
+}
+
+/// Two files of one name: the curve of the group not in focus is drawn as
+/// "cu [2]", a name no group has.
+#[test]
+fn a_clicked_curve_is_of_the_group_it_was_drawn_of() {
+    let dir = folder("clickedcurve", &[]);
+    for (sub, text) in [("a", CU_XMU), ("b", &shifted(-2.0))] {
+        std::fs::create_dir_all(dir.join(sub)).unwrap();
+        std::fs::write(dir.join(sub).join("cu.dat"), text).unwrap();
+    }
+    let mut h = harness();
+    load(&mut h, &[dir.join("a/cu.dat"), dir.join("b/cu.dat")]);
+    h.state_mut().tab = Tab::Autobk;
+    let energies = |h: &Harness<'static, XafsViewApp>| -> Vec<Vec<f64>> {
+        let groups = h.state().session.groups.iter();
+        groups.map(|g| g.energy.clone()).collect()
+    };
+    // (Show all groups, current, clicked, on its background)
+    for (all, current, clicked, bkg) in [
+        (true, 1, 1, true),
+        (false, 0, 0, false),
+        (false, 1, 1, false),
+        (true, 0, 0, false),
+        (true, 0, 1, false),
+        (true, 1, 0, false),
+        (true, 1, 1, false),
+    ] {
+        let app = h.state_mut();
+        app.session.current = Some(current);
+        app.show_all_groups = all;
+        app.replot_graph();
+        h.run();
+        let mut want = energies(&h);
+        let g = &h.state().session.groups[clicked];
+        let (i, m) = if bkg {
+            let apart = |i: &usize| (g.mu[*i] - g.bkg.as_ref().unwrap()[*i]).abs();
+            let i = (0..g.mu.len()).max_by(|a, b| apart(a).total_cmp(&apart(b)));
+            (i.unwrap(), g.bkg.as_ref().unwrap()[i.unwrap()])
+        } else {
+            (g.mu.len() / 3, g.mu[g.mu.len() / 3])
+        };
+        let e = g.energy[i];
+        let near = serde_json::json!({
+            "action": "zoom_box", "x": e - 1.5, "x2": e + 1.5, "y": m - 0.02, "y2": m + 0.02
+        });
+        graph(&mut h, near).unwrap();
+        let at = serde_json::json!({"action": "click", "x": e, "y": m});
+        let pick = graph(&mut h, at).unwrap();
+        let args = serde_json::json!({"action": "remove_point"});
+        let args = serde_json::from_value(args).unwrap();
+        let removed = output_files::ask(&mut h, |reply| crate::mcp::McpRequest::EditMu {
+            args,
+            reply,
+        });
+        let case = format!("group {current}, clicked {clicked}, {pick}: {removed:?}");
+        assert_eq!(pick.contains("pick: background at"), bkg, "{case}");
+        assert_eq!(removed.is_ok(), clicked == current, "{case}");
+        if clicked == current {
+            want[current].remove(i);
+        }
+        assert!(energies(&h) == want, "{case}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Groups that carry the names Plot Data gives its own curves.
+#[test]
+fn a_clicked_legend_row_highlights_its_own_curve() {
+    let files = [("average.dat", CU_XMU), ("fit data.dat", &shifted(-2.0))];
+    let dir = folder("clickedrow", &files);
+    let mut h = harness();
+    load(&mut h, &files.map(|(name, _)| dir.join(name)));
+    plot_data(
+        &mut h,
+        serde_json::json!({"graph_item": "k.chi", "action": "add_groups", "stack": 0.5}),
+    );
+    let x: Vec<f64> = (0..200).map(|i| 0.1 * f64::from(i)).collect();
+    let wave = |s: f64| x.iter().map(|x| s * (4.0 * x).sin()).collect();
+    h.state_mut().plot_data.set_fit_overlay(
+        "sent".to_owned(),
+        crate::plot_files::GraphItem::FitK,
+        x.clone(),
+        wave(1.0),
+        wave(0.5),
+        2,
+    );
+    h.get_by_label("Average of loaded").click();
+    h.run();
+    let row = |h: &mut Harness<'static, XafsViewApp>, label: &str| {
+        let args =
+            serde_json::json!({"action": "legend_click", "window": "plot_data", "label": label});
+        graph(h, args).unwrap();
+        h.render().unwrap().into_raw()
+    };
+    let none = h.render().unwrap().into_raw();
+    let mut seen = vec![none];
+    for own in ["average", "fit data [2]", "average [2]"] {
+        let shown = row(&mut h, own);
+        assert!(!seen.contains(&shown), "{own}");
+        seen.push(shown);
+        assert!(row(&mut h, own) == seen[0], "{own}");
+    }
+    for sent in ["fit data", "fit model"] {
+        assert!(row(&mut h, sent) == seen[0], "{sent}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 fn plot_data(h: &mut Harness<'static, XafsViewApp>, args: serde_json::Value) {
     let ctx = h.ctx.clone();
     let (tx, mut rx) = tokio::sync::oneshot::channel();

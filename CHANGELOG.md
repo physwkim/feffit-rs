@@ -336,6 +336,8 @@ versioned independently.
   file of the same name.
 - "Use fit as guess" and "Undo" no longer give a new path the values of
   a removed one.
+- A point clicked on another group's curve is no longer removed from the
+  current group when the two share a label.
 
 ## [0.4.1] - 2026-12-17
 

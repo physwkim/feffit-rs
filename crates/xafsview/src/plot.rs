@@ -152,10 +152,25 @@ pub struct AxisWindow {
     pub max: f64,
 }
 
+/// What a curve was drawn of, for an owner that acts on a click on it. A label
+/// does not say: groups may share one, and a repeated one is drawn numbered
+/// ([`unique_label`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum CurveOf {
+    /// The group of this stamp.
+    Group(crate::session::Stamp),
+    /// Plot Data's loaded file or added group with this label, which that
+    /// window keeps distinct.
+    Trace(String),
+    /// Plot Data's average of its traces.
+    Average,
+}
+
 /// One legend-bearing curve's samples, kept so a graph click can hit-test the
 /// plotted data (rsplot exposes no queryable copy of a curve's points). Recorded
 /// in lockstep with [`Plot::legend`] and cleared with it.
 struct PickCurve {
+    of: Option<CurveOf>,
     /// The curve's legend label (shown in the click readout).
     label: String,
     /// The curve's colour (drawn as the readout's swatch).
@@ -167,6 +182,7 @@ struct PickCurve {
 /// The nearest data point to the user's last left-click on a plot's data area,
 /// drawn as a pinned bottom readout by [`show`].
 struct Pick {
+    of: Option<CurveOf>,
     /// The clicked curve's legend label.
     label: String,
     /// The clicked curve's colour (the readout swatch).
@@ -220,11 +236,11 @@ pub struct Plot {
     /// [`show`] defers the [`window_dragged`](Self::window_dragged) commit until the button is
     /// released, so the reduction recomputes once per drag, not once per frame.
     window_dragging: bool,
-    /// The legend entry the user clicked this frame (its label), set in [`show`]
-    /// and consumed by [`take_legend_click`]. Lets a caller (Plot Data) drive a
-    /// "highlight the clicked curve" selection; plots that never take it are
-    /// unaffected.
-    legend_clicked: Option<String>,
+    /// What the curve of the legend entry clicked this frame was drawn of, set
+    /// in [`show`] and consumed by [`take_legend_click`]. Lets a caller (Plot
+    /// Data) drive a "highlight the clicked curve" selection; plots that never
+    /// take it are unaffected.
+    legend_clicked: Option<CurveOf>,
     /// Every legend-bearing curve's samples, recorded alongside
     /// [`legend`](Self::legend) so a graph *click* can hit-test the plotted data
     /// (rsplot keeps no queryable copy of a curve's samples). Cleared with the
@@ -303,6 +319,7 @@ const PICK_THRESHOLD_PX: f32 = 40.0;
 /// against the retained curves by legend label on commit (duplicate labels pair
 /// in declaration order).
 struct CurveDecl {
+    of: Option<CurveOf>,
     label: String,
     color: egui::Color32,
     emphasized: bool,
@@ -397,7 +414,21 @@ impl Plot {
         color: egui::Color32,
         legend: impl Into<String>,
     ) {
-        self.add_entry(x, y, color, legend.into(), false);
+        self.add_entry(None, x, y, color, legend.into(), false);
+    }
+
+    /// [`add_curve_with_legend`](Self::add_curve_with_legend) for a curve the
+    /// owner acts on when it is clicked: [`last_pick`](Self::last_pick) and
+    /// [`take_legend_click`] give `of` back.
+    pub fn add_curve_of(
+        &mut self,
+        of: CurveOf,
+        x: &[f64],
+        y: &[f64],
+        color: egui::Color32,
+        legend: impl Into<String>,
+    ) {
+        self.add_entry(Some(of), x, y, color, legend.into(), false);
     }
 
     /// rsplot replaces a curve whose legend is reused, so a repeated label is
@@ -409,9 +440,17 @@ impl Plot {
     /// Record a curve's samples for click hit-testing. Kept in lockstep with the
     /// [`legend`](Self::legend) push so [`show`]'s click handler can find the
     /// nearest point without rsplot exposing the drawn data.
-    fn record_pick_curve(&mut self, label: &str, color: egui::Color32, x: &[f64], y: &[f64]) {
+    fn record_pick_curve(
+        &mut self,
+        of: Option<CurveOf>,
+        label: &str,
+        color: egui::Color32,
+        x: &[f64],
+        y: &[f64],
+    ) {
         let points: Vec<(f64, f64)> = x.iter().copied().zip(y.iter().copied()).collect();
         self.pick_curves.push(PickCurve {
+            of,
             label: label.to_owned(),
             color,
             points,
@@ -431,7 +470,20 @@ impl Plot {
         color: egui::Color32,
         legend: impl Into<String>,
     ) {
-        self.add_entry(x, y, color, legend.into(), true);
+        self.add_entry(None, x, y, color, legend.into(), true);
+    }
+
+    /// [`add_emphasized_curve`](Self::add_emphasized_curve) for a curve the
+    /// owner acts on when it is clicked, as [`add_curve_of`](Self::add_curve_of).
+    pub fn add_emphasized_curve_of(
+        &mut self,
+        of: CurveOf,
+        x: &[f64],
+        y: &[f64],
+        color: egui::Color32,
+        legend: impl Into<String>,
+    ) {
+        self.add_entry(Some(of), x, y, color, legend.into(), true);
     }
 
     /// A curve of joined points, with symmetric y error bars where `yerr`
@@ -447,7 +499,7 @@ impl Plot {
     ) {
         let label = self.unused_label(legend.into());
         self.legend.push((label.clone(), color, false));
-        self.record_pick_curve(&label, color, x, y);
+        self.record_pick_curve(None, &label, color, x, y);
         let top = match (self.legend_depth, self.last_transform) {
             (Some(depth), Some(t)) if t.area.height() > 0.0 => {
                 point_top_margin(depth, t.area.height())
@@ -497,12 +549,21 @@ impl Plot {
             && near(hy, y1 + top * yr, yr)
     }
 
-    /// The shared body of the two add methods: record a declared curve inside a
+    /// The shared body of the add methods: record a declared curve inside a
     /// declare session, or add + bookkeep immediately outside one.
-    fn add_entry(&mut self, x: &[f64], y: &[f64], color: egui::Color32, label: String, emph: bool) {
+    fn add_entry(
+        &mut self,
+        of: Option<CurveOf>,
+        x: &[f64],
+        y: &[f64],
+        color: egui::Color32,
+        label: String,
+        emph: bool,
+    ) {
         if let Some(declared) = &mut self.declared {
             let label = unique_label(label, |l| declared.iter().any(|d| d.label == l));
             declared.push(CurveDecl {
+                of,
                 label,
                 color,
                 emphasized: emph,
@@ -513,7 +574,7 @@ impl Plot {
         }
         let label = self.unused_label(label);
         self.legend.push((label.clone(), color, emph));
-        self.record_pick_curve(&label, color, x, y);
+        self.record_pick_curve(of, &label, color, x, y);
         let handle = Self::push_curve(&mut self.inner, x, y, color, &label, emph);
         self.handles.push(handle);
     }
@@ -616,12 +677,13 @@ impl Plot {
                         // copying them again.
                         let points = std::mem::take(&mut old_picks[j].points);
                         self.pick_curves.push(PickCurve {
+                            of: d.of,
                             label: d.label.clone(),
                             color: d.color,
                             points,
                         });
                     } else {
-                        self.record_pick_curve(&d.label, d.color, &d.x, &d.y);
+                        self.record_pick_curve(d.of, &d.label, d.color, &d.x, &d.y);
                     }
                     handle
                 }
@@ -634,7 +696,7 @@ impl Plot {
                         &d.label,
                         d.emphasized,
                     );
-                    self.record_pick_curve(&d.label, d.color, &d.x, &d.y);
+                    self.record_pick_curve(d.of, &d.label, d.color, &d.x, &d.y);
                     changed = true;
                     handle
                 }
@@ -651,13 +713,13 @@ impl Plot {
         changed
     }
 
-    /// The last clicked data point (the pinned readout) as `(curve label, x)`,
-    /// if a click has landed on a curve. `x` is in the data space of the
-    /// current graph — the caller knows whether that axis is energy, k, or R —
-    /// and the label is the clicked curve's legend entry, so a caller that
-    /// overlays several groups can tell whose curve was picked.
-    pub fn last_pick(&self) -> Option<(&str, f64)> {
-        self.last_pick.as_ref().map(|p| (p.label.as_str(), p.x))
+    /// The last clicked data point (the pinned readout) as `(curve, x)`, if a
+    /// click has landed on a curve added with
+    /// [`add_curve_of`](Self::add_curve_of). `x` is in the data space of the
+    /// current graph — the caller knows whether that axis is energy, k, or R.
+    pub fn last_pick(&self) -> Option<(&CurveOf, f64)> {
+        let p = self.last_pick.as_ref()?;
+        Some((p.of.as_ref()?, p.x))
     }
 
     /// Y bounds `(min, max)` over every curve's samples whose x lies within
@@ -801,10 +863,11 @@ pub fn take_window_drag(plot: &mut Plot) -> Option<AxisWindow> {
     plot.window_dragged.take()
 }
 
-/// Take the legend entry (its label) the user clicked since the last call, if
-/// any. Plot Data uses it to toggle which curve is highlighted; callers that
-/// never take it leave the click inert.
-pub fn take_legend_click(plot: &mut Plot) -> Option<String> {
+/// Take what the curve of the legend entry clicked since the last call was
+/// drawn of; `None` when no entry was, or its curve does not say
+/// ([`Plot::add_curve_of`]). Plot Data uses it to toggle which curve is
+/// highlighted; callers that never take it leave the click inert.
+pub fn take_legend_click(plot: &mut Plot) -> Option<CurveOf> {
     plot.legend_clicked.take()
 }
 
@@ -933,14 +996,14 @@ pub fn gesture(plot: &mut Plot, g: Gesture) -> Result<String, String> {
             plot.window_dragging = false;
         }
         Gesture::LegendClick { label } => {
-            if !plot.legend.iter().any(|(l, _, _)| *l == label) {
+            let Some(row) = plot.legend.iter().position(|(l, _, _)| *l == label) else {
                 let names: Vec<&str> = plot.legend.iter().map(|(l, _, _)| l.as_str()).collect();
                 return Err(format!(
                     "no legend entry {label:?}; entries: {}",
                     names.join(", ")
                 ));
-            }
-            plot.legend_clicked = Some(label);
+            };
+            plot.legend_clicked = plot.pick_curves[row].of.clone();
         }
         Gesture::View => {}
     }
@@ -1149,7 +1212,7 @@ pub fn show(plot: &mut Plot, ui: &mut egui::Ui) {
         .legend_folded
         .unwrap_or(plot.legend.len() > LEGEND_AUTO_FOLD);
     let foldable = plot.legend.len() > LEGEND_AUTO_FOLD;
-    let mut legend_click: Option<String> = None;
+    let mut legend_click = None;
     let mut fold_click = false;
     egui::Area::new(legend_id)
         .order(egui::Order::Foreground)
@@ -1238,8 +1301,8 @@ pub fn show(plot: &mut Plot, ui: &mut egui::Ui) {
     }
 
     // A legend row was clicked this frame — record it for `take_legend_click`.
-    if legend_click.is_some() {
-        plot.legend_clicked = legend_click;
+    if let Some(row) = legend_click {
+        plot.legend_clicked = plot.pick_curves[row].of.clone();
     }
 
     // Re-derive the fraction from where the legend actually ended up this frame
@@ -1519,7 +1582,7 @@ fn draw_legend(
     ui: &mut egui::Ui,
     entries: &[(String, egui::Color32, bool)],
     data_bg: egui::Color32,
-) -> Option<String> {
+) -> Option<usize> {
     // Pick a label colour that contrasts with the data-area background (dark
     // text on a light canvas, light text on a dark one) rather than inheriting
     // the egui theme's text colour, which need not match the canvas.
@@ -1545,7 +1608,7 @@ fn draw_legend(
     let labels: Vec<&str> = entries.iter().map(|(l, _, _)| l.as_str()).collect();
     let affixes = common_affixes(&labels);
     let mut clicked = None;
-    for (label, color, emph) in entries {
+    for (i, (label, color, emph)) in entries.iter().enumerate() {
         let mut frame = egui::Frame::new()
             .inner_margin(egui::Margin::symmetric(4, 1))
             .corner_radius(egui::CornerRadius::same(3));
@@ -1596,7 +1659,7 @@ fn draw_legend(
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         if row.clicked() {
-            clicked = Some(label.clone());
+            clicked = Some(i);
         }
     }
     clicked
@@ -1689,6 +1752,7 @@ fn nearest_pick(
             best = Some((
                 p.dist_px,
                 Pick {
+                    of: c.of.clone(),
                     label: c.label.clone(),
                     color: c.color,
                     x: p.x,
@@ -1838,6 +1902,7 @@ mod tests {
 
     fn curve(label: &str, points: &[(f64, f64)]) -> PickCurve {
         PickCurve {
+            of: None,
             label: label.to_owned(),
             color: Color32::WHITE,
             points: points.to_vec(),

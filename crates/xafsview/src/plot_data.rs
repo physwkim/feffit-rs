@@ -31,6 +31,7 @@ use crate::chi_io::one_line;
 use crate::file_browser::FileBrowser;
 use crate::limit::Limit;
 use crate::outputs::write_named;
+use crate::plot::CurveOf;
 use crate::plot_files::{FileType, GraphItem, LoadedTrace, derivative, load_result, load_trace};
 use crate::scene3d::{Axes3d, Axis, Scene3d, finite_span, grid_surface, polyline};
 use crate::status_log::{LogEntry, StatusLog};
@@ -231,11 +232,10 @@ pub struct PlotDataWindow {
     overlay: Option<FitOverlay>,
     /// Whether the sent fit is drawn (on top of the loaded files).
     show_overlay: bool,
-    /// The legend label of the loaded-file, group (or "average") curve highlighted by a
-    /// legend click on the window's graph (drawn with a thicker line, brought to
+    /// The loaded-file, group (or average) curve highlighted by a legend click on the window's graph (drawn with a thicker line, brought to
     /// front). `None` = nothing highlighted; clicking the same entry again clears
     /// it. A click on the sent-fit curves is ignored.
-    highlighted: Option<String>,
+    highlighted: Option<CurveOf>,
 
     // --- file viewer --------------------------------------------------------
     /// The selected *File type* for browsing/loading files.
@@ -341,21 +341,10 @@ impl PlotDataWindow {
     }
 
     /// Toggle the legend-click highlight for an overlay curve (a loaded file,
-    /// an added group or the "average"). A click on the sent-fit curves is
-    /// ignored, so it does not disturb a loaded-file highlight. Marks the graph
-    /// dirty when it changes anything.
-    fn toggle_highlight(&mut self, label: String) {
-        let is_overlay = label == "average"
-            || self.loaded.files().iter().any(|t| t.label == label)
-            || self.loaded.groups().iter().any(|t| t.label == label);
-        if !is_overlay {
-            return;
-        }
-        self.highlighted = if self.highlighted.as_deref() == Some(label.as_str()) {
-            None
-        } else {
-            Some(label)
-        };
+    /// an added group or the average) and mark the graph dirty. The sent fit's
+    /// curves have no [`CurveOf`], so a click on them does not disturb it.
+    fn toggle_highlight(&mut self, of: CurveOf) {
+        self.highlighted = (self.highlighted.as_ref() != Some(&of)).then_some(of);
         self.dirty = true;
     }
 
@@ -446,8 +435,8 @@ impl PlotDataWindow {
         self.open = self.open && keep_open;
         // A legend click on a loaded-file / group / average curve toggles its highlight;
         // the next rebuild redraws it emphasized.
-        if let Some(label) = crate::plot::take_legend_click(&mut self.plot) {
-            self.toggle_highlight(label);
+        if let Some(of) = crate::plot::take_legend_click(&mut self.plot) {
+            self.toggle_highlight(of);
         }
     }
 
@@ -1490,8 +1479,10 @@ impl PlotDataWindow {
         };
         // A highlight names a curve drawn now, or nothing: removing a file or
         // hiding the average takes its highlight with it.
-        self.highlighted = self.highlighted.take().filter(|h| {
-            traces.iter().any(|(label, ..)| label == h) || (h == "average" && avg.is_some())
+        self.highlighted = self.highlighted.take().filter(|h| match h {
+            CurveOf::Trace(of) => traces.iter().any(|(label, ..)| label == of),
+            CurveOf::Average => avg.is_some(),
+            CurveOf::Group(_) => false,
         });
         let highlighted = self.highlighted.clone();
         // While one curve is highlighted, every other curve is drawn translucent
@@ -1536,20 +1527,22 @@ impl PlotDataWindow {
         // legend-highlighted one.
         for (idx, (label, x, y, color)) in traces.into_iter().enumerate() {
             let ys = stack_offset_y(y, idx, stack);
-            if highlighted.as_deref() == Some(label.as_str()) {
-                self.plot.add_emphasized_curve(&x, &ys, color, label);
+            let of = CurveOf::Trace(label.clone());
+            if highlighted.as_ref() == Some(&of) {
+                self.plot.add_emphasized_curve_of(of, &x, &ys, color, label);
             } else {
                 let c = if dimming { dim(color) } else { color };
-                self.plot.add_curve_with_legend(&x, &ys, c, label);
+                self.plot.add_curve_of(of, &x, &ys, c, label);
             }
         }
 
         if let Some((x, y)) = avg {
-            if highlighted.as_deref() == Some("average") {
-                self.plot.add_emphasized_curve(&x, &y, fg, "average");
+            let of = CurveOf::Average;
+            if highlighted.as_ref() == Some(&of) {
+                self.plot.add_emphasized_curve_of(of, &x, &y, fg, "average");
             } else {
                 let c = if dimming { dim(fg) } else { fg };
-                self.plot.add_curve_with_legend(&x, &y, c, "average");
+                self.plot.add_curve_of(of, &x, &y, c, "average");
             }
         }
         self.plot.commit_declare();
@@ -2546,8 +2539,11 @@ mod tests {
             x: e.x,
             y: e.y,
         }]);
-        w.toggle_highlight("g".to_owned());
+        w.toggle_highlight(CurveOf::Trace("g".to_owned()));
         h.run();
-        assert_eq!(h.state().0.highlighted.as_deref(), Some("g"));
+        assert_eq!(
+            h.state().0.highlighted,
+            Some(CurveOf::Trace("g".to_owned()))
+        );
     }
 }

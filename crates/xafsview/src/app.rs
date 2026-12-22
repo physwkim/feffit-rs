@@ -4092,63 +4092,44 @@ impl XafsViewApp {
                 } else {
                     y
                 };
-                self.plot.add_curve_with_legend(&x, &y, color, &g.label);
+                let of = crate::plot::CurveOf::Group(self.session.groups.stamp(i));
+                self.plot.add_curve_of(of, &x, &y, color, &g.label);
                 j += 1;
             }
         }
     }
 
-    /// Whether a click landing on the Autobk graph's curve `label` picked a
-    /// point of the current group (its principal curve, or an auxiliary one
-    /// such as the background) rather than another group's Show-all overlay.
-    /// Overlays are legended by their own group's label
-    /// ([`overlay_other_groups`](Self::overlay_other_groups)), so any other
-    /// group's label marks one; a label the current group shares with another
-    /// group is taken as the current group's own curve.
     /// Edit μ(E)'s "use clicked": the last clicked data point's energy, only
     /// when it is an energy of the group being edited — the shared plot must
     /// be showing the Autobk tab's graph (the Feffit tab draws k/R/q on the
     /// same plot) in an energy space, and the clicked curve must be the current
     /// group's, not another group's Show-all overlay.
     fn picked_energy(&self) -> Option<f64> {
-        (self.tab == Tab::Autobk && self.reduction.graph.x_is_energy())
-            .then(|| self.plot.last_pick())
-            .flatten()
-            .filter(|(label, _)| {
-                !self.show_all_groups
-                    || Self::pick_is_current_group(
-                        &self.session.groups,
-                        self.session.current,
-                        label,
-                    )
-            })
-            .map(|(_, x)| x)
-    }
-
-    fn pick_is_current_group(groups: &[XasGroup], cur: Option<usize>, label: &str) -> bool {
-        let is_current = cur
-            .and_then(|i| groups.get(i))
-            .is_some_and(|g| g.label == label);
-        is_current
-            || !groups
-                .iter()
-                .enumerate()
-                .any(|(i, g)| Some(i) != cur && g.label == label)
+        if self.tab != Tab::Autobk || !self.reduction.graph.x_is_energy() {
+            return None;
+        }
+        let cur = self.session.current_stamp()?;
+        match self.plot.last_pick()? {
+            (crate::plot::CurveOf::Group(of), x) if of.same_group(cur) => Some(x),
+            _ => None,
+        }
     }
 
     /// Draw the Autobk tab's own base curves for the selected graph type into the
     /// (already-cleared) shared plot. Called only by [`replot_graph`](Self::replot_graph), which then
     /// appends the Plot Data overlay.
     fn replot_graph_base(&mut self) {
-        use crate::plot::{BLUE, ORANGE};
+        use crate::plot::{BLUE, CurveOf, ORANGE};
 
         let graph = self.reduction.graph;
         let kweight = self.reduction.kweight;
         let show_bkg = self.show_bkg;
-        let Some(g) = self.session.current_group() else {
+        let (Some(g), Some(stamp)) = (self.session.current_group(), self.session.current_stamp())
+        else {
             self.plot.set_graph_title("XAFSView");
             return;
         };
+        let of = || CurveOf::Group(stamp);
         // Title the graph with the scan it shows: with tens of groups loaded,
         // the axis labels say *what* is plotted but not *which* scan.
         self.plot.set_graph_title(g.label.as_str());
@@ -4166,11 +4147,11 @@ impl XafsViewApp {
                     // already says it is μ(E)), so the AUTOBK view identifies which
                     // scan is shown rather than repeating "μ(E)".
                     self.plot
-                        .add_curve_with_legend(&g.energy, &g.mu, BLUE, &g.label);
+                        .add_curve_of(of(), &g.energy, &g.mu, BLUE, &g.label);
                 }
                 if show_bkg && let Some(bkg) = &g.bkg {
                     self.plot
-                        .add_curve_with_legend(&g.energy, bkg, ORANGE, "background");
+                        .add_curve_of(of(), &g.energy, bkg, ORANGE, "background");
                 }
             }
             GraphType::KChi => {
@@ -4182,14 +4163,14 @@ impl XafsViewApp {
                         .zip(chi)
                         .map(|(&kk, &c)| c * kk.powi(kweight))
                         .collect();
-                    self.plot.add_curve_with_legend(k, &y, BLUE, &g.label);
+                    self.plot.add_curve_of(of(), k, &y, BLUE, &g.label);
                 }
             }
             GraphType::ChiR => {
                 self.plot.set_graph_x_label("R (Å)");
                 self.plot.set_graph_y_label("|χ(R)|", rsplot::YAxis::Left);
                 if let (Some(r), Some(mag)) = (&g.r, &g.chir_mag) {
-                    self.plot.add_curve_with_legend(r, mag, BLUE, &g.label);
+                    self.plot.add_curve_of(of(), r, mag, BLUE, &g.label);
                 }
             }
             GraphType::ChiQ => {
@@ -4205,11 +4186,11 @@ impl XafsViewApp {
                         .zip(chi)
                         .map(|(&kk, &c)| c * kk.powi(kweight))
                         .collect();
-                    self.plot.add_curve_with_legend(k, &y, BLUE, &g.label);
+                    self.plot.add_curve_of(of(), k, &y, BLUE, &g.label);
                 }
                 if let (Some(q), Some(re)) = (&g.q, &g.chiq_re) {
                     self.plot
-                        .add_curve_with_legend(q, re, ORANGE, "Re[χ(q)] (filtered)");
+                        .add_curve_of(of(), q, re, ORANGE, "Re[χ(q)] (filtered)");
                 }
             }
             GraphType::MuDeriv => {
@@ -4221,10 +4202,9 @@ impl XafsViewApp {
                 if !g.energy.is_empty() && !g.mu.is_empty() {
                     let d1 = deriv(&g.mu, &g.energy);
                     let d2 = deriv(&d1, &g.energy);
+                    self.plot.add_curve_of(of(), &g.energy, &d1, BLUE, &g.label);
                     self.plot
-                        .add_curve_with_legend(&g.energy, &d1, BLUE, &g.label);
-                    self.plot
-                        .add_curve_with_legend(&g.energy, &d2, ORANGE, "XMU''");
+                        .add_curve_of(of(), &g.energy, &d2, ORANGE, "XMU''");
                 }
             }
             GraphType::BkgEDeriv => {
@@ -4234,8 +4214,7 @@ impl XafsViewApp {
                     .set_graph_y_label("d(BKG)/dE", rsplot::YAxis::Left);
                 if let Some(bkg) = &g.bkg {
                     let d1 = deriv(bkg, &g.energy);
-                    self.plot
-                        .add_curve_with_legend(&g.energy, &d1, BLUE, &g.label);
+                    self.plot.add_curve_of(of(), &g.energy, &d1, BLUE, &g.label);
                 }
             }
             GraphType::BkgKDeriv => {
@@ -4248,7 +4227,7 @@ impl XafsViewApp {
                 if let (Some(k), Some(chi), Some(step)) = (&g.k, &g.chi, g.edge_step) {
                     let bkg_k: Vec<f64> = chi.iter().map(|&c| -step * c).collect();
                     let d1 = deriv(&bkg_k, k);
-                    self.plot.add_curve_with_legend(k, &d1, BLUE, &g.label);
+                    self.plot.add_curve_of(of(), k, &d1, BLUE, &g.label);
                 }
             }
             GraphType::MuBkgEDeriv => {
@@ -4260,12 +4239,12 @@ impl XafsViewApp {
                 if !g.energy.is_empty() && !g.mu.is_empty() {
                     let dmu = deriv(&g.mu, &g.energy);
                     self.plot
-                        .add_curve_with_legend(&g.energy, &dmu, BLUE, &g.label);
+                        .add_curve_of(of(), &g.energy, &dmu, BLUE, &g.label);
                 }
                 if let Some(bkg) = &g.bkg {
                     let dbkg = deriv(bkg, &g.energy);
                     self.plot
-                        .add_curve_with_legend(&g.energy, &dbkg, ORANGE, "BKG(E)'");
+                        .add_curve_of(of(), &g.energy, &dbkg, ORANGE, "BKG(E)'");
                 }
             }
             GraphType::BkgEDeriv2 => {
@@ -4276,8 +4255,7 @@ impl XafsViewApp {
                 if let Some(bkg) = &g.bkg {
                     let d1 = deriv(bkg, &g.energy);
                     let d2 = deriv(&d1, &g.energy);
-                    self.plot
-                        .add_curve_with_legend(&g.energy, &d2, BLUE, &g.label);
+                    self.plot.add_curve_of(of(), &g.energy, &d2, BLUE, &g.label);
                 }
             }
             GraphType::Norm => {
@@ -4291,7 +4269,7 @@ impl XafsViewApp {
                 // somehow unavailable — `reduce` always sets them together.
                 if let Some(flat) = g.flat.as_ref().or(g.norm.as_ref()) {
                     self.plot
-                        .add_curve_with_legend(&g.energy, flat, BLUE, &g.label);
+                        .add_curve_of(of(), &g.energy, flat, BLUE, &g.label);
                 }
             }
         }
@@ -6872,30 +6850,6 @@ mod tests {
         assert!(spans_overlap(&[6339.0, 7100.0], &[6400.0, 6900.0]));
         assert!(spans_overlap(&[7100.0, 6339.0], &[7100.0, 7500.0]));
         assert!(!spans_overlap(&[], &[1.0, 2.0]));
-    }
-
-    #[test]
-    fn pick_is_current_group_rejects_other_groups_overlay_labels() {
-        let groups = vec![
-            XasGroup::from_mu("a", vec![1.0], vec![0.1]),
-            XasGroup::from_mu("b", vec![1.0], vec![0.1]),
-        ];
-        // The current group's own curve and its auxiliary curves pass …
-        assert!(XafsViewApp::pick_is_current_group(&groups, Some(1), "b"));
-        assert!(XafsViewApp::pick_is_current_group(
-            &groups,
-            Some(1),
-            "background"
-        ));
-        // … another group's overlay (legended by that group's label) does not.
-        assert!(!XafsViewApp::pick_is_current_group(&groups, Some(1), "a"));
-        // A label the current group shares with another group is the current
-        // group's own curve, not an overlay.
-        let dup = vec![
-            XasGroup::from_mu("a", vec![1.0], vec![0.1]),
-            XasGroup::from_mu("a", vec![1.0], vec![0.1]),
-        ];
-        assert!(XafsViewApp::pick_is_current_group(&dup, Some(0), "a"));
     }
 
     #[test]
