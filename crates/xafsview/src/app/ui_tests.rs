@@ -1958,6 +1958,35 @@ fn a_load_keeps_the_columns_chosen_in_open_data() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The columns of Open data's file preview are told apart by the blank between
+/// them, whatever the size of the numbers in the file.
+#[test]
+fn the_columns_of_a_file_preview_stay_apart() {
+    let rows = [[8900.0, 99_999.5, -9_999.5], [8901.0, 123_456.5, -2.5e7]];
+    let text = rows.map(|r| r.map(|v| v.to_string()).join(" ")).join("\n");
+    let dir = folder(
+        "preview",
+        &[("counts.dat", &format!("# e i0 i1\n{text}\n"))],
+    );
+    let mut h = harness();
+    let app = h.state_mut();
+    app.open_data.open_on(None, Vec::new());
+    let name = dir.join("counts.dat").display().to_string();
+    app.open_data
+        .apply_mcp(None, &[name.into()], &[], false)
+        .unwrap();
+    app.sync_import_to_representative();
+    h.run();
+    let shown: Vec<Vec<f64>> = h
+        .get_all_by_role(egui::accesskit::Role::Label)
+        .filter_map(|n| n.accesskit_node().value())
+        .filter(|l| l.starts_with("   ") && l.contains("890"))
+        .map(|l| l.split_whitespace().skip(1).flat_map(str::parse).collect())
+        .collect();
+    assert_eq!(shown, rows);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Picking a group keeps a formula that holds its absorber, whichever call
 /// set it, and replaces one that does not.
 #[test]

@@ -514,7 +514,7 @@ impl ImportState {
                                 let mut row = String::new();
                                 for c in 0..ncols {
                                     if let Some(col) = self.file.column(c) {
-                                        row.push_str(&format!("{:>12.5}", col[r]));
+                                        row.push_str(&format!(" {:>11.5}", col[r]));
                                     }
                                 }
                                 ui.monospace(format!("{:>4} {row}", i + 1));

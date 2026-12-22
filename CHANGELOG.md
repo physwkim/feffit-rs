@@ -313,6 +313,8 @@ versioned independently.
   mistyped card there, is refused by its line number instead of ending
   the list, and numbers such as -1.7d0 are read. A FEFF10 run also
   writes its paths when the file abbreviates PRINT.
+- Open data's file preview keeps its columns apart for numbers of 100000
+  and more.
 
 ## [0.4.1] - 2026-12-17
 
