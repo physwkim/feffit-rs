@@ -17263,6 +17263,7 @@ impl ToolBench {
                 json!({"action": "load_result", "path": at("report.txt")}),
             ),
             ("feffit_graph", json!({"space": "r", "part": "mag"})),
+            ("feffit_graph", json!({"show_all_fits": true})),
             (
                 "folders",
                 json!({
@@ -19789,5 +19790,40 @@ fn a_call_that_turns_on_show_all_says_so() {
     assert_eq!(last(&told), "switched: show all fits = true", "{told}");
     let told = fit(&mut h);
     assert!(!told.contains("switched"), "{told}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn show_all_fits_of_the_feffit_tab_is_set_over_mcp() {
+    use crate::mcp::McpRequest;
+    use serde_json::{from_value, json};
+    type Ui = Harness<'static, XafsViewApp>;
+    let dir = folder("showallfits", &[("a.dat", CU_XMU), ("b.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("a.dat"), dir.join("b.dat")]);
+    h.state_mut().session.selected = [0, 1].into();
+    output_files::ask(&mut h, |reply| McpRequest::RunMultiAutobk { reply }).unwrap();
+    let data = concat!(env!("CARGO_MANIFEST_DIR"), "/../feffit/tests/data");
+    let args = from_value(json!({ "path": format!("{data}/feff0001.dat") })).unwrap();
+    h.state_mut().mcp_add_path(args).unwrap();
+    h.state_mut().tab = Tab::Feffit;
+    let mode = Some("fit".to_owned());
+    output_files::ask(&mut h, |reply| McpRequest::RunFit { mode, reply }).unwrap();
+
+    let graph = |h: &mut Ui, args: serde_json::Value| {
+        let args = from_value(args).unwrap();
+        let told = output_files::ask(h, |reply| McpRequest::FeffitGraph { args, reply }).unwrap();
+        h.run();
+        (told, main_graph(h).len() - 1)
+    };
+    let (told, both) = graph(&mut h, json!({ "space": "q" }));
+    let (off, one) = graph(&mut h, json!({ "space": "q", "show_all_fits": false }));
+    assert_eq!(both, 2 * one, "curves; {told}; {off}");
+    assert!(off.contains("show all fits = false"), "{off}");
+    let batch = &h.state().feffit_batch;
+    assert!(batch.show_on_graph(), "the batch window's own switch");
+
+    let (on, curves) = graph(&mut h, json!({ "show_all_fits": true }));
+    assert_eq!((on, curves), (told, both), "the graph of q stays");
     std::fs::remove_dir_all(dir).unwrap();
 }

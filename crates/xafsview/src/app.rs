@@ -1386,16 +1386,19 @@ impl XafsViewApp {
         Ok(done.join("; "))
     }
 
-    /// MCP `feffit_graph`: the Feffit tab's space / component selectors, then
-    /// the replot their clicks trigger.
+    /// MCP `feffit_graph`: the Feffit tab's space / component selectors and
+    /// graph checkboxes, then the replot their clicks trigger.
     fn apply_mcp_feffit_graph(&mut self, args: &mcp::FeffitGraphArgs) -> Result<String, String> {
         use crate::feffit_ui::{PlotPart, PlotSpace};
-        let space = match args.space.to_ascii_lowercase().as_str() {
-            "k" => PlotSpace::K,
-            "r" => PlotSpace::R,
-            "q" => PlotSpace::Q,
-            "kq" | "k+q" => PlotSpace::KQ,
-            other => return Err(format!("unknown space {other:?}; one of k, r, q, kq")),
+        let space = match args.space.as_deref().map(str::to_ascii_lowercase) {
+            None => self.feffit.plot_selection().0,
+            Some(s) => match s.as_str() {
+                "k" => PlotSpace::K,
+                "r" => PlotSpace::R,
+                "q" => PlotSpace::Q,
+                "kq" | "k+q" => PlotSpace::KQ,
+                other => return Err(format!("unknown space {other:?}; one of k, r, q, kq")),
+            },
         };
         let part = match args.part.as_deref().map(str::to_ascii_lowercase) {
             None => None,
@@ -1412,6 +1415,9 @@ impl XafsViewApp {
             }),
         };
         self.feffit.set_plot_selection(space, part);
+        if let Some(all) = args.show_all_fits {
+            self.feffit_show_all_fits = all;
+        }
         if let Some(show) = args.show_range {
             self.feffit.show_range = show;
         }
@@ -1419,7 +1425,8 @@ impl XafsViewApp {
         let (space, part) = self.feffit.plot_selection();
         let (xlabel, ylabel) = crate::feffit_ui::space_labels(space, part);
         Ok(format!(
-            "feffit graph: {ylabel} vs {xlabel}; show k/R range = {}{}",
+            "feffit graph: {ylabel} vs {xlabel}; show all fits = {}; show k/R range = {}{}",
+            self.feffit_show_all_fits,
             self.feffit.show_range,
             self.behind_note(Tab::Feffit)
         ))

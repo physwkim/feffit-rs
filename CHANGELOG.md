@@ -568,6 +568,8 @@ versioned independently.
   fits" says so.
 - The Feffit tab's path list shows each path's number, and the MCP tool
   `add_path` returns it with the index.
+- The MCP tool `feffit_graph` sets the Feffit tab's "Show all fits"
+  (`show_all_fits`); `space` may be left out.
 
 ## [0.4.1] - 2026-12-17
 

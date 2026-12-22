@@ -689,9 +689,12 @@ pub struct PlotDataArgs {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct FeffitGraphArgs {
     /// The Feffit tab's graph space: "k", "r", "q" or "kq" (K+Q overlay).
-    pub space: String,
+    pub space: Option<String>,
     /// The complex-χ component for R / q: "re", "im", "mag" (Am) or "pha" (Ph).
     pub part: Option<String>,
+    /// Overlay the fit of every group of the tab's last Run, not just the
+    /// current one's (the tab's "Show all fits" checkbox).
+    pub show_all_fits: Option<bool>,
     /// Show the draggable fit-range band — kmin/kmax on k / q, rmin/rmax on R
     /// (the "Show k/R range" checkbox); `graph` action "drag_window" then
     /// moves it.
@@ -1349,7 +1352,8 @@ pub struct FeffitBatchArgs {
     /// (Save χ data+fit (all groups)) or "save_items" (Save items to work
     /// folder). Applied after the settings below.
     pub action: Option<String>,
-    /// "Show all fits": overlay every batch fit on the Feffit graph.
+    /// "Show all fits": overlay every batch fit on the Feffit graph. The
+    /// Feffit tab's own checkbox of that name is `feffit_graph`'s.
     pub show_all_fits: Option<bool>,
     /// Save-items selection — replaces the checked set: e0, delr, n, sigma2,
     /// third, fourth, ei, reff+delr.
@@ -1728,7 +1732,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Select the Feffit tab's graph: space k / r / q / kq and, for r / q, the component re / im / mag / pha; `show_range` toggles the draggable fit-range band. It is on screen while the Feffit tab is in front (set_tab); send_fit uses this space, not the component."
+        description = "Select the Feffit tab's graph: space k / r / q / kq and, for r / q, the component re / im / mag / pha; toggle `show_all_fits` (the fits of every group of the tab's last Run) and/or `show_range` (the draggable fit-range band). What is left out stays as it is. The graph is on screen while the Feffit tab is in front (set_tab); send_fit uses this space, not the component."
     )]
     async fn feffit_graph(
         &self,
