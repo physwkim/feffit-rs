@@ -3,6 +3,8 @@
 //! on a fine, even grid: a coarse pre-edge, a fine XANES and an even step in
 //! k above.
 
+use std::ops::RangeInclusive;
+
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
 use feffit::xasdata::XasGroup;
@@ -13,6 +15,13 @@ use rsplot::YAxis;
 use crate::group_remap::GroupRemap;
 use crate::group_tools::{GroupChange, group_combo, has_mu, pick, pick_each};
 use crate::plot::{BLUE, ORANGE, RED};
+
+/// The grid fields' ranges, a `rebin` call's too.
+const EMIN: RangeInclusive<f64> = -500.0..=500.0;
+const EMAX: RangeInclusive<f64> = -500.0..=2000.0;
+const PRE: RangeInclusive<f64> = 0.01..=200.0;
+const XANES: RangeInclusive<f64> = 0.01..=50.0;
+const EXAFS: RangeInclusive<f64> = 0.001..=1.0;
 
 /// A rebinning shown.
 struct Shown {
@@ -163,7 +172,7 @@ impl RebinWindow {
                 let mut field = |ui: &mut egui::Ui,
                                  name: &str,
                                  v: &mut f64,
-                                 range: std::ops::RangeInclusive<f64>,
+                                 range: RangeInclusive<f64>,
                                  speed: f64,
                                  unit: &str| {
                     let l = ui.label(name);
@@ -171,25 +180,11 @@ impl RebinWindow {
                     changed |= r.labelled_by(l.id).changed();
                     ui.end_row();
                 };
-                field(
-                    ui,
-                    "Edge region from",
-                    &mut g.emin,
-                    -500.0..=500.0,
-                    1.0,
-                    " eV",
-                );
-                field(
-                    ui,
-                    "Edge region to",
-                    &mut g.emax,
-                    -500.0..=2000.0,
-                    1.0,
-                    " eV",
-                );
-                field(ui, "Pre-edge grid", &mut g.pre, 0.01..=200.0, 0.1, " eV");
-                field(ui, "XANES grid", &mut g.xanes, 0.01..=50.0, 0.01, " eV");
-                field(ui, "EXAFS grid", &mut g.exafs, 0.001..=1.0, 0.001, " Å⁻¹");
+                field(ui, "Edge region from", &mut g.emin, EMIN, 1.0, " eV");
+                field(ui, "Edge region to", &mut g.emax, EMAX, 1.0, " eV");
+                field(ui, "Pre-edge grid", &mut g.pre, PRE, 0.1, " eV");
+                field(ui, "XANES grid", &mut g.xanes, XANES, 0.01, " eV");
+                field(ui, "EXAFS grid", &mut g.exafs, EXAFS, 0.001, " Å⁻¹");
             });
         ui.weak("Edge region: eV from E0. Each point is first smoothed over 3 points.");
         if changed {
@@ -371,14 +366,14 @@ impl RebinWindow {
             return Err("pick a group with μ(E)".to_owned());
         }
         let mut grid = self.grid;
-        for (v, given) in [
-            (&mut grid.emin, a.emin),
-            (&mut grid.emax, a.emax),
-            (&mut grid.pre, a.pre),
-            (&mut grid.xanes, a.xanes),
-            (&mut grid.exafs, a.exafs),
+        for (v, given, range, name) in [
+            (&mut grid.emin, a.emin, EMIN, "emin"),
+            (&mut grid.emax, a.emax, EMAX, "emax"),
+            (&mut grid.pre, a.pre, PRE, "pre"),
+            (&mut grid.xanes, a.xanes, XANES, "xanes"),
+            (&mut grid.exafs, a.exafs, EXAFS, "exafs"),
         ] {
-            if let Some(x) = given {
+            if let Some(x) = crate::calc_ui::check(given, range, name)? {
                 *v = x;
             }
         }

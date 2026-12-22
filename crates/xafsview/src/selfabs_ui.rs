@@ -2,6 +2,8 @@
 //! ([`feffit::xasdata::process::selfabs`]): Fluo on flattened μ(E), Booth,
 //! Tröger and Atoms on χ(k), on the Elam cross sections of [`xraydb`].
 
+use std::ops::RangeInclusive;
+
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
 use feffit::xasdata::XasGroup;
@@ -16,6 +18,11 @@ use xraydb::XrayDb;
 use crate::group_remap::GroupRemap;
 use crate::group_tools::{GroupChange, group_combo, has_chi, has_norm, pick};
 use crate::plot::{BLUE, ORANGE, RED};
+
+/// The fields' ranges, a `self_absorption` call's too.
+const ANGLE: RangeInclusive<f64> = 1.0..=90.0;
+const DENSITY: RangeInclusive<f64> = 0.001..=30.0;
+const THICKNESS: RangeInclusive<f64> = 0.01..=1e6;
 
 /// barns/atom from cm²/g: × the atomic weight / Avogadro's number in 10²⁴.
 const BARN_MOLE: f64 = 0.602214076;
@@ -280,14 +287,14 @@ impl SelfAbsWindow {
         ui.horizontal(|ui| {
             changed |= ui
                 .add(
-                    crate::widgets::bounded(&mut self.angle_in, 1.0..=90.0)
+                    crate::widgets::bounded(&mut self.angle_in, ANGLE)
                         .prefix("in ")
                         .suffix("°"),
                 )
                 .changed();
             changed |= ui
                 .add(
-                    crate::widgets::bounded(&mut self.angle_out, 1.0..=90.0)
+                    crate::widgets::bounded(&mut self.angle_out, ANGLE)
                         .prefix("out ")
                         .suffix("°"),
                 )
@@ -297,14 +304,14 @@ impl SelfAbsWindow {
             ui.horizontal(|ui| {
                 let l = ui.label("density (g/cm³)");
                 changed |= ui
-                    .add(crate::widgets::bounded(&mut self.density, 0.001..=30.0).speed(0.01))
+                    .add(crate::widgets::bounded(&mut self.density, DENSITY).speed(0.01))
                     .labelled_by(l.id)
                     .changed();
             });
             ui.horizontal(|ui| {
                 let l = ui.label("thickness (µm)");
                 changed |= ui
-                    .add(crate::widgets::bounded(&mut self.thickness, 0.01..=1e6).speed(1.0))
+                    .add(crate::widgets::bounded(&mut self.thickness, THICKNESS).speed(1.0))
                     .labelled_by(l.id)
                     .changed();
             });
@@ -644,6 +651,14 @@ impl SelfAbsWindow {
             self.db
                 .symbol(v.trim())
                 .map_err(|_| format!("no element {v:?}"))?;
+        }
+        for (v, range, name) in [
+            (a.angle_in, ANGLE, "angle_in"),
+            (a.angle_out, ANGLE, "angle_out"),
+            (a.density, DENSITY, "density"),
+            (a.thickness, THICKNESS, "thickness"),
+        ] {
+            crate::calc_ui::check(v, range, name)?;
         }
         Ok((algorithm, target, edge))
     }

@@ -2441,6 +2441,69 @@ fn an_insitu_reply_is_of_its_own_call() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A tool window's MCP call takes the values its fields take: one outside a
+/// field's range is refused with the range, the ends of the range are not.
+#[test]
+fn a_value_outside_its_fields_range_is_refused_over_mcp() {
+    use serde_json::json;
+    let dir = folder("ranges", &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("low.dat")]);
+    let app = h.state_mut();
+    let fallback = app.reduction.reduce_params();
+    let groups = app.session.groups.clone();
+    let mut call = |tool: &str, name: &str, v: serde_json::Value| {
+        let mut a = json!({"group": "cu", "formula": "Cu", "standard": "cu", "data": "low"});
+        a[name] = v;
+        let (r, open) = match tool {
+            "self_absorption" => (
+                app.selfabs
+                    .apply_mcp(&groups, &fallback, &serde_json::from_value(a).unwrap()),
+                &mut app.selfabs.open,
+            ),
+            "rebin" => (
+                app.rebin
+                    .apply_mcp(&groups, &fallback, &serde_json::from_value(a).unwrap()),
+                &mut app.rebin.open,
+            ),
+            _ => (
+                app.difference
+                    .apply_mcp(&groups, &fallback, &serde_json::from_value(a).unwrap()),
+                &mut app.difference.open,
+            ),
+        };
+        (r.err().unwrap_or_default(), std::mem::take(open))
+    };
+    for (tool, name, below, lo, hi, above) in [
+        ("self_absorption", "angle_in", 0.0, 1.0, 90.0, 120.0),
+        ("self_absorption", "angle_out", -45.0, 1.0, 90.0, 90.5),
+        ("self_absorption", "density", 0.0, 0.001, 30.0, 31.0),
+        ("self_absorption", "thickness", -1.0, 0.01, 1e6, 2e6),
+        ("rebin", "emin", -501.0, -500.0, 500.0, 501.0),
+        ("rebin", "emax", -501.0, -500.0, 2000.0, 2001.0),
+        ("rebin", "pre", 0.0, 0.01, 200.0, 201.0),
+        ("rebin", "xanes", 0.0, 0.01, 50.0, 51.0),
+        ("rebin", "exafs", 0.0, 0.001, 1.0, 1.5),
+    ] {
+        for v in [below, above] {
+            let want = format!("{name} {v} outside {lo}..={hi}");
+            assert_eq!(call(tool, name, json!(v)), (want, false), "{tool}");
+        }
+        for v in [lo, hi] {
+            let (e, open) = call(tool, name, json!(v));
+            assert!(open && !e.contains("outside"), "{tool} {name} {v}: {e}");
+        }
+    }
+    for v in [-11, 11] {
+        let want = format!("twopi {v} outside -10..=10");
+        assert_eq!(call("difference", "twopi", json!(v)), (want, false));
+    }
+    for v in [-10, 10] {
+        assert_eq!(call("difference", "twopi", json!(v)), (String::new(), true));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// An LCF target picked over MCP seeds the E range from its energies, and a
 /// target named again seeds it again, before the series checks the range.
 #[test]

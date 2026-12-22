@@ -278,7 +278,7 @@ impl DifferenceWindow {
                 ui.horizontal(|ui| {
                     let l = ui.label("2π jumps");
                     changed |= ui
-                        .add(crate::widgets::bounded(&mut self.twopi, -10..=10))
+                        .add(crate::widgets::bounded(&mut self.twopi, TWOPI))
                         .labelled_by(l.id)
                         .changed();
                 });
@@ -607,9 +607,13 @@ impl DifferenceWindow {
                 })?,
             _ => self.form,
         };
+        crate::calc_ui::check(a.twopi, TWOPI, "twopi")?;
         Ok((mode, standard, data, form))
     }
 }
+
+/// The 2π jumps' range, a `difference` call's too.
+const TWOPI: std::ops::RangeInclusive<i32> = -10..=10;
 
 const CUMULANTS: [&str; 5] = ["Δc0 (ln A)", "ΔR (Å)", "Δσ² (Å²)", "ΔC3 (Å³)", "ΔC4 (Å⁴)"];
 

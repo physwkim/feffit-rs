@@ -481,9 +481,9 @@ impl IonChamberWindow {
                 return Err(format!("gas {} fraction {} outside 0..=1", g.name, g.frac));
             }
         }
-        let energy = check(a.energy, 100.0, 800_000.0, "energy")?;
-        let length_cm = check(a.length_cm, 0.01, 200.0, "length_cm")?;
-        let sensitivity = check(a.sensitivity, 1e-12, 1.0, "sensitivity")?;
+        let energy = check(a.energy, 100.0..=800_000.0, "energy")?;
+        let length_cm = check(a.length_cm, 0.01..=200.0, "length_cm")?;
+        let sensitivity = check(a.sensitivity, 1e-12..=1.0, "sensitivity")?;
         self.open = true;
         if let Some(mix) = &a.gases {
             for row in &mut self.gases {
@@ -543,14 +543,17 @@ impl IonChamberWindow {
 }
 
 /// Range check for an optional MCP value, reported as the field name.
-fn check<T: PartialOrd + std::fmt::Display + Copy>(
+pub(crate) fn check<T: PartialOrd + std::fmt::Display + Copy>(
     v: Option<T>,
-    lo: T,
-    hi: T,
+    range: std::ops::RangeInclusive<T>,
     name: &str,
 ) -> Result<Option<T>, String> {
     match v {
-        Some(x) if x < lo || x > hi => Err(format!("{name} {x} outside {lo}..={hi}")),
+        Some(x) if !range.contains(&x) => Err(format!(
+            "{name} {x} outside {}..={}",
+            range.start(),
+            range.end()
+        )),
         other => Ok(other),
     }
 }
@@ -670,9 +673,9 @@ impl PowderWindow {
     /// MCP `powder`: the fields (range-checked like the widgets), then
     /// "Compute weight" and the result table as text.
     pub fn apply_mcp(&mut self, a: &crate::mcp::PowderArgs) -> Result<String, String> {
-        let energy = check(a.energy, 100.0, 800_000.0, "energy")?;
-        let area_cm2 = check(a.area_cm2, 0.001, 100.0, "area_cm2")?;
-        let absorbance = check(a.absorbance, 0.01, 20.0, "absorbance")?;
+        let energy = check(a.energy, 100.0..=800_000.0, "energy")?;
+        let area_cm2 = check(a.area_cm2, 0.001..=100.0, "area_cm2")?;
+        let absorbance = check(a.absorbance, 0.01..=20.0, "absorbance")?;
         if let Some(f) = &a.formula {
             parse_formula(&self.db, f)?;
         }
@@ -872,7 +875,7 @@ impl KeConvertWindow {
         a: &crate::mcp::KeConvertArgs,
         group_e0: Option<f64>,
     ) -> Result<String, String> {
-        let k = check(a.k, 0.0, 1000.0, "k")?;
+        let k = check(a.k, 0.0..=1000.0, "k")?;
         self.open = true;
         self.seed(group_e0);
         if let Some(v) = a.e0 {
