@@ -131,7 +131,8 @@ fn bounds() -> (Vec3, Vec3) {
 }
 
 /// A surface over a `rows × cols` grid whose node `(row, col)` is the data
-/// point `at(row, col)`, coloured by its height (the y value).
+/// point `at(row, col)`, coloured by its height (the y value), with a hole
+/// around a node that is no number.
 pub fn grid_surface(
     axes: &Axes3d,
     rows: usize,
@@ -158,7 +159,12 @@ pub fn grid_surface(
                 row * cols + col,
             ]
             .map(|i| i as u32);
-            indices.extend([a, b, c, b, d, c]);
+            for triangle in [[a, b, c], [b, d, c]] {
+                let mut corners = triangle.iter().map(|&i| positions[i as usize]);
+                if corners.all(|p| p.iter().all(|v| v.is_finite())) {
+                    indices.extend(triangle);
+                }
+            }
         }
     }
     ColormapMesh3D::new()
@@ -316,5 +322,31 @@ mod tests {
             [0, 1, 3, 1, 4, 3, 1, 2, 4, 2, 5, 4]
         );
         assert_eq!(mesh.value_data(), [0.5; 6]);
+    }
+
+    #[test]
+    fn a_grid_surface_has_a_hole_around_a_node_that_is_no_number() {
+        let axes = Axes3d::new(
+            Axis::span("x", 0.0, 2.0),
+            Axis::span("y", 0.0, 1.0),
+            Axis::span("z", 0.0, 1.0),
+        );
+        let without = |gaps: &[(usize, usize)], v: f64| {
+            let height = |at| if gaps.contains(&at) { v } else { 0.5 };
+            let mesh = grid_surface(
+                &axes,
+                2,
+                3,
+                |r, c| [c as f64, height((r, c)), r as f64],
+                Colormap::new(rsplot::ColormapName::Plasma, 0.0, 1.0),
+            );
+            assert_eq!(mesh.len(), 6);
+            mesh.indices().unwrap().to_vec()
+        };
+        for v in [f64::NAN, f64::INFINITY] {
+            assert_eq!(without(&[(0, 0)], v), [1, 4, 3, 1, 2, 4, 2, 5, 4]);
+            assert_eq!(without(&[(0, 1)], v), [2, 5, 4]);
+            assert_eq!(without(&[(0, 1), (1, 2)], v), [0u32; 0]);
+        }
     }
 }
