@@ -1498,7 +1498,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Add a Feff path file (feffNNNN.dat) to the Feffit model, optionally overriding its parameter wiring with expressions over the global parameters (see set_params)."
+        description = "Add a Feff path file (feffNNNN.dat) to the Feffit model, optionally overriding its parameter wiring with expressions over the global parameters (see set_params). Returns its index in the path list, which set_path and remove_paths take, and its number, which ends its variables' names (sig2) and which the list, the errors and the reports show."
     )]
     async fn add_path(
         &self,

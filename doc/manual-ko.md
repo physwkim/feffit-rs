@@ -246,7 +246,7 @@ Bottom / Right / Left / Side 방향으로 바로 돌립니다.
 1. **Transform**: 피팅에 쓸 k 창(kmin, kmax, dk, kweight, 창 함수)과 R 범위(rmin,
    rmax, dr), fit space(k / R / q)를 정합니다.
 2. **Paths › Add feff path…**로 경로 파일을 추가합니다. 체크 상자로 피팅에
-   넣을 경로를 고릅니다.
+   넣을 경로를 고릅니다. 목록의 파일 이름 뒤에 경로 번호가 나옵니다.
 3. 경로 하나를 고르면 아래에 **Per-path parameters**(N, σ², third, fourth)와
    공통 **Wiring**이 나옵니다. 각 값은 `guess`(피팅 변수), `set`(고정),
    식(다른 변수로 표현) 중 하나입니다. 기본 연결은 진폭 = amp·N, E₀ 이동 =

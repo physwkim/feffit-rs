@@ -1223,10 +1223,10 @@ impl XafsViewApp {
             third: args.third,
             fourth: args.fourth,
         };
-        self.feffit.add_path_wired(label.clone(), fp, wiring);
+        let added = self.feffit.add_path_wired(label.clone(), fp, wiring);
         self.status.info(format!("Added Feff path {label}."));
         Ok(format!(
-            "added path \"{label}\": reff = {reff:.4} Å, nleg = {nleg}, degen = {degen}"
+            "added {added}: reff = {reff:.4} Å, nleg = {nleg}, degen = {degen}"
         ))
     }
 

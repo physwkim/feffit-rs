@@ -12912,7 +12912,7 @@ mod held_results {
             let path = |i: usize| ask!(h, SetPath, {"index": i}).unwrap();
             (0..n).map(path).collect()
         };
-        let row = ": CheckBox include this path in the fit |  | p1  (reff=2.548) | ";
+        let row = ": CheckBox include this path in the fit |  | p1  (path 2, reff=2.548) | ";
         let first_removed: Change = &|h| {
             let indices = vec![0.into()];
             ask!(h, RemovePaths { indices: indices })
@@ -13572,6 +13572,39 @@ mod held_results {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// The path list and the MCP replies give the number an error calls a path
+    /// by, which is not its place in the list once another was removed.
+    #[test]
+    fn the_path_list_shows_the_number_of_each_path() {
+        let files = ["p1", "p2", "p3", "p4"];
+        let dir = folder("pathnumbers", &files.map(|f| (f, FEFF)));
+        let mut h = harness();
+        h.state_mut().tab = Tab::Feffit;
+        for f in &files[..3] {
+            add_path(&mut h, &dir.join(f));
+        }
+        ask!(
+            &mut h,
+            RemovePaths {
+                indices: vec![0.into()]
+            }
+        )
+        .unwrap();
+        h.run();
+        for (index, number) in [(0, 2), (1, 3)] {
+            let row = format!("p{number}  (path {number}, reff=2.548)");
+            assert!(h.query_by_label(&row).is_some(), "{row}");
+            let told = ask!(&mut h, SetPath, {"index": index}).unwrap();
+            let name = format!("index {index}: path {number} \"p{number}\": ");
+            assert!(told.starts_with(&name), "{told}");
+        }
+        let fourth = serde_json::json!({ "path": dir.join("p4") });
+        let fourth = serde_json::from_value(fourth).unwrap();
+        let told = h.state_mut().mcp_add_path(fourth).unwrap();
+        assert!(told.contains("index 2: path 4 \"p4\": "), "{told}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// The selected path stays selected while another is removed; when it is
     /// removed itself, the next one is selected, or the last.
     #[test]
@@ -13595,8 +13628,8 @@ mod held_results {
                 add_path(&mut h, &dir.join(f));
             }
             h.run();
-            h.get_by_label(&format!("{}  (reff=2.548)", files[selected]))
-                .click();
+            let row = format!("{}  (path {}, reff=2.548)", files[selected], selected + 1);
+            h.get_by_label(&row).click();
             h.run();
             let indices = removed.iter().map(|&i| i.into()).collect();
             ask!(&mut h, RemovePaths { indices: indices }).unwrap();

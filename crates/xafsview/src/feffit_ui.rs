@@ -1977,8 +1977,8 @@ impl FeffitUi {
     }
 
     /// MCP `add_path`: add a path with [`PathWiring`] overrides applied over
-    /// the standard starter wiring.
-    pub fn add_path_wired(&mut self, label: String, path: FeffPath, w: PathWiring) {
+    /// the standard starter wiring; returns its [`path_name`](Self::path_name).
+    pub fn add_path_wired(&mut self, label: String, path: FeffPath, w: PathWiring) -> String {
         let mut row = PathRow::new(label, path, self.next_path_number());
         if let Some(s) = w.degen {
             row.degen = s;
@@ -2012,6 +2012,7 @@ impl FeffitUi {
             }
         }
         self.paths.push(row);
+        self.path_name(self.paths.len() - 1)
     }
 
     /// MCP `set_path`: one path row's controls — Init, the include checkbox,
@@ -2088,14 +2089,20 @@ impl FeffitUi {
         Ok(self.path_text(idx))
     }
 
-    /// One path row as text: its index in the list, number, label, geometry, the include / selected flags,
+    /// What an MCP reply calls a path: its index in the list, which the tools
+    /// take, and its number and label, which the list and the errors show.
+    fn path_name(&self, idx: usize) -> String {
+        let p = &self.paths[idx];
+        format!("index {idx}: path {} \"{}\"", p.number, p.label)
+    }
+
+    /// One path row as text: its name, geometry, the include / selected flags,
     /// each per-path local, the shared wiring and the s02 override.
     fn path_text(&self, idx: usize) -> String {
         let p = &self.paths[idx];
         let mut s = format!(
-            "index {idx}: path {} \"{}\": reff = {:.4} Å, nleg = {}, enabled = {}, selected = {}\n",
-            p.number,
-            p.label,
+            "{}: reff = {:.4} Å, nleg = {}, enabled = {}, selected = {}\n",
+            self.path_name(idx),
             p.reff,
             p.nleg,
             p.enabled,
@@ -2262,7 +2269,8 @@ impl FeffitUi {
                                 ui.checkbox(&mut p.enabled, "")
                                     .on_hover_text("include this path in the fit");
                                 let selected = i == self.selected_path;
-                                let text = format!("{}  (reff={:.3})", p.label, p.reff);
+                                let text =
+                                    format!("{}  (path {}, reff={:.3})", p.label, p.number, p.reff);
                                 if ui.selectable_label(selected, text).clicked() {
                                     self.selected_path = i;
                                 }

@@ -566,6 +566,8 @@ versioned independently.
   expression" with no name.
 - The reply of an MCP call that turns on "Show all groups" or "Show all
   fits" says so.
+- The Feffit tab's path list shows each path's number, and the MCP tool
+  `add_path` returns it with the index.
 
 ## [0.4.1] - 2026-12-17
 
