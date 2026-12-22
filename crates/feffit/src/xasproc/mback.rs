@@ -29,7 +29,7 @@ use crate::number::{self, require};
 
 use crate::xasproc::e0::resolve_e0;
 use crate::xasproc::error::{ReduceError, Region};
-use crate::xasproc::mathutils::{index_nearest, index_of, remove_dups};
+use crate::xasproc::mathutils::{index_nearest, index_of, py_slice, remove_dups};
 use crate::xasproc::preedge::{PreEdgeParams, PreedgeCore, check_edge, pre_edge, preedge_core};
 
 /// smallest tolerated energy step, in eV (`larch` `TINY_ENERGY`).
@@ -154,6 +154,14 @@ fn above_background(
     })
 }
 
+/// The points and ranges are taken by their place among the energies.
+fn require_order(energy: &[f64]) -> Result<(), ReduceError> {
+    if energy.windows(2).any(|w| w[0] > w[1]) {
+        return Err(ReduceError::NotIncreasing);
+    }
+    Ok(())
+}
+
 /// Refuses a fit that matches f2 to no spectrum, or to one turned over.
 fn require_scale(scale: f64) -> Result<(), ReduceError> {
     if scale > 0.0 {
@@ -226,11 +234,11 @@ pub struct Mback {
 /// `xraydb.f2_chantler(z, energy)`); `f1` is the optional `f'(E)`, echoed back
 /// untouched. `energy`/`mu`/`f2` must share the same length.
 ///
-/// Fails on non-finite `energy`/`mu`/`f2`, which larch cannot align either, on the
-/// [`pre_edge`] failures, and, as lmfit does, on a fit residual that turns
-/// non-finite. Unlike larch it also fails where `f2` does not step up at `e0`,
-/// `mu` is no more than a background, or the two match only at a scale of 0 or
-/// below.
+/// Fails on non-finite `energy`/`mu`/`f2`, which larch cannot align either, on
+/// energies that run back, on the [`pre_edge`] failures, and, as lmfit does, on a
+/// fit residual that turns non-finite. Unlike larch it also fails where `f2` does
+/// not step up at `e0`, `mu` is no more than a background, or the two match only at
+/// a scale of 0 or below.
 pub fn mback(
     energy_in: &[f64],
     mu_in: &[f64],
@@ -251,6 +259,7 @@ pub fn mback(
     let mu = mu_in;
     number::curve(("energy", &energy), ("mu", mu))?;
     number::curve(("energy", &energy), ("f2", f2))?;
+    require_order(energy_in)?;
 
     let emin = energy.iter().cloned().fold(f64::INFINITY, f64::min);
     let emax = energy.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
@@ -292,11 +301,12 @@ pub fn mback(
     // theta: 1 where the fit is evaluated, 0 elsewhere
     let mut theta = vec![0.0f64; n];
     let pre_hi = (p2 + 1).min(n);
-    let nor_hi = (n2 + 1).min(n);
+    // Repeats nudged apart may end above the next point, and n2 lie before n1.
+    let post = py_slice(n, n1 as i64, n2 as i64 + 1);
     for t in &mut theta[p1..pre_hi] {
         *t = 1.0;
     }
-    for t in &mut theta[n1..nor_hi] {
+    for t in &mut theta[post.clone()] {
         *t = 1.0;
     }
 
@@ -308,8 +318,8 @@ pub fn mback(
     for w in &mut weight[p1..pre_hi] {
         *w = wpre;
     }
-    let wnor = weight[n1..nor_hi].iter().sum::<f64>().sqrt();
-    for w in &mut weight[n1..nor_hi] {
+    let wnor = weight[post.clone()].iter().sum::<f64>().sqrt();
+    for w in &mut weight[post] {
         *w = wnor;
     }
 
@@ -487,9 +497,9 @@ pub struct MbackNorm {
 /// `larch.xafs.mback.mback_norm`: simplified MBACK for normalization.
 ///
 /// `f2` is the tabulated `f''(E)` on `energy` (`xraydb.f2_chantler(z, energy)`).
-/// Unlike [`mback`], larch fits on the energies as given; only its `pre_edge`
-/// steps merge repeats. Runs `pre_edge` internally for the polynomial
-/// normalization and edge ranges, and fails where [`mback`] does.
+/// Unlike [`mback`], larch fits on the energies as given, so a repeated one stands;
+/// only its `pre_edge` steps merge repeats. Runs `pre_edge` internally for the
+/// polynomial normalization and edge ranges, and fails where [`mback`] does.
 pub fn mback_norm(
     energy: &[f64],
     mu_in: &[f64],
@@ -505,6 +515,7 @@ pub fn mback_norm(
     let mu = mu_in;
     number::curve(("energy", energy), ("mu", mu))?;
     number::curve(("energy", energy), ("f2", f2))?;
+    require_order(energy)?;
 
     // pre_edge for the polynomial normalization (larch passes nvict through,
     // everything else auto).
@@ -642,6 +653,7 @@ pub fn mback_norm(
 
 #[cfg(test)]
 mod tests {
+    use super::super::diffkk::diffkk;
     use super::*;
 
     /// A synthetic K edge at 6539 eV on a 6400–7000 eV grid, with a `f2` of the
@@ -777,6 +789,59 @@ mod tests {
         assert!(
             lowest < 0.0,
             "no parabola goes below the pre-edge: {lowest}"
+        );
+    }
+
+    #[test]
+    fn energies_out_of_order_are_refused() {
+        let (energy, mu, f2) = edge_spectrum();
+        let with = |i: usize, new: &[f64]| {
+            let mut energy = energy.clone();
+            energy[i..i + new.len()].copy_from_slice(new);
+            energy
+        };
+        // The point nearest to norm1 comes after the last one below norm2.
+        let narrow = MbackParams {
+            norm1: 110.0,
+            norm2: Some(110.3),
+            ..params(false)
+        };
+        let crossed = with(125, &[6655.0, 6651.2, 6656.0, 6657.0]);
+        assert_eq!(
+            mback(&crossed, &mu, &f2, None, &narrow).err(),
+            Some(ReduceError::NotIncreasing)
+        );
+        for run_back in [
+            with(0, &[6402.0, 6400.0]),
+            with(299, &[7000.0, 6998.0]),
+            crossed,
+        ] {
+            for refused in [
+                mback(&run_back, &mu, &f2, None, &params(false)).err(),
+                mback_norm(&run_back, &mu, &f2, &norm_params()).err(),
+                diffkk(&run_back, &mu, &f2, &f2, &params(false)).err(),
+            ] {
+                assert_eq!(refused, Some(ReduceError::NotIncreasing));
+            }
+        }
+        // Nudged apart, the last repeat comes to lie above the point after it.
+        let close = with(125, &[6650.0, 6650.0, 6650.0, 6650.0008]);
+        for in_order in [with(150, &[6702.0]), close.clone()] {
+            assert!(mback(&in_order, &mu, &f2, None, &params(false)).is_ok());
+            assert!(mback_norm(&in_order, &mu, &f2, &norm_params()).is_ok());
+        }
+        let between = MbackParams {
+            norm1: 110.0007,
+            norm2: Some(110.0007),
+            ..params(false)
+        };
+        assert_eq!(
+            mback(&close, &mu, &f2, None, &between).err(),
+            Some(ReduceError::TooFewPoints {
+                region: Region::EdgeRanges,
+                need: 5,
+                got: 3
+            })
         );
     }
 

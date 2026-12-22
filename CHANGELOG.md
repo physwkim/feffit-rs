@@ -582,6 +582,9 @@ versioned independently.
   fit, linear combination, alignment and log ratio.
 - A value that a fit leaves on its min or max shows no ± and says that
   it is on its bound; the other values keep theirs.
+- The library's `mback`, `mback_norm` and `diffkk` refuse energies that
+  run back: `mback` could panic on them, and `mback_norm` matched over
+  the wrong points. The app sorts a scan when it reads it.
 
 ## [0.4.1] - 2026-12-17
 
