@@ -1820,6 +1820,25 @@ fn the_group_values_list_each_groups_edge_shift_and_white_line() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// An uncertainty the log ratio does not give is a dash in the reply too, not
+/// a value that reads as exact.
+#[test]
+fn a_log_ratio_says_over_mcp_which_uncertainty_is_missing() {
+    use crate::mcp::McpRequest as Ask;
+    use serde_json::{from_value, json};
+
+    let dir = folder("logratio", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let args = json!({ "mode": "log_ratio", "standard": "cu", "data": "cu", "twopi": 0 });
+    let args = from_value(args).unwrap();
+    let said = output_files::ask(&mut h, |reply| Ask::Difference { args, reply }).unwrap();
+    assert_eq!(said.matches(" ± —").count(), 5, "{said}");
+    h.run();
+    assert_eq!(h.query_all_by_label("± —").count(), 5);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// What a group tool finds too small for the decimals of its text is told by
 /// its digits, over MCP, in its window and in the file it saves.
 #[test]

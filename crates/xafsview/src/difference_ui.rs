@@ -5,7 +5,7 @@
 
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
-use feffit::digits::{statistic, value_and_error};
+use feffit::digits::value_and_error;
 use feffit::xasdata::XasGroup;
 use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::difference::{DiffForm, difference, spline_area};
@@ -496,7 +496,7 @@ impl DifferenceWindow {
                             ui.label(*name);
                             let (v, e) = cumulant(lr, i);
                             ui.monospace(v);
-                            ui.monospace(e.map_or("—".to_owned(), |e| format!("± {e}")));
+                            ui.monospace(format!("± {e}"));
                             ui.end_row();
                         }
                     });
@@ -574,8 +574,7 @@ impl DifferenceWindow {
                     .enumerate()
                     .map(|(i, n)| {
                         let (v, e) = cumulant(lr, i);
-                        let e = e.map_or(String::new(), |e| format!(" ± {e}"));
-                        format!("{n} {v}{e}")
+                        format!("{n} {v} ± {e}")
                     })
                     .collect();
                 Ok((table.join(", "), Vec::new()))
@@ -630,12 +629,8 @@ pub(crate) const TWOPI: Limit<i32> = Limit::new("twopi", -10..=10);
 const CUMULANTS: [&str; 5] = ["Δc0 (ln A)", "ΔR (Å)", "Δσ² (Å²)", "ΔC3 (Å³)", "ΔC4 (Å⁴)"];
 
 /// The text of a cumulant difference and of its error.
-fn cumulant(lr: &LogRatio, i: usize) -> (String, Option<String>) {
-    let v = lr.cumulants[i];
-    match lr.errors[i].map(|e| value_and_error(v, e, 6)) {
-        Some((v, e)) => (v, Some(e)),
-        None => (statistic(v, 6), None),
-    }
+fn cumulant(lr: &LogRatio, i: usize) -> (String, String) {
+    value_and_error(lr.cumulants[i], lr.errors[i], 6)
 }
 
 /// The forms by their MCP names.
