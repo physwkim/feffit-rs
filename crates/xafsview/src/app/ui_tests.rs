@@ -4481,6 +4481,66 @@ mod output_files {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// The header of an AUTOBK or a Feffit file tells the settings it was made with
+    /// to their last digit, and in the original's decimals where those hold them.
+    #[test]
+    fn a_files_header_tells_its_settings_to_the_last_digit() {
+        let dir = sweep_folder("exactheader");
+        use serde_json::json;
+        let mut h = app_on(&dir, "project", |h, dir| load(h, &[dir.join("cu.dat")]));
+        let mut told = |autobk: serde_json::Value, feffit: serde_json::Value| {
+            let _ = std::fs::remove_dir_all(dir.join("project"));
+            let set = serde_json::from_value(json!({"autobk": autobk, "feffit": feffit}));
+            h.state_mut().apply_mcp_params(set.unwrap()).unwrap();
+            ask(&mut h, |reply| crate::mcp::McpRequest::RunAutobk { reply }).unwrap();
+            let mode = Some("only_ft".to_owned());
+            ask(&mut h, |reply| crate::mcp::McpRequest::RunFit {
+                mode,
+                reply,
+            })
+            .unwrap();
+            ["Autobk/cuk.chi", "Feffit/cuk.dat"].map(|file| {
+                let text = std::fs::read_to_string(dir.join("project").join(file)).unwrap();
+                let lines = text.lines().map(str::to_owned);
+                let is = |l: &String| {
+                    ["# e0", "# k range", "# bkg r"]
+                        .iter()
+                        .any(|s| l.starts_with(s))
+                };
+                lines.filter(is).collect::<Vec<_>>()
+            })
+        };
+        let long = told(
+            json!({"e0": 8979.123, "edge_step": 2.6543, "pre1": -151.25, "pre2": -33.3333,
+                   "rbkg": 1.234, "kmin": 2.345, "kmax": 12.0625, "dk": 0.755}),
+            json!({"kmin": 3.0625, "kmax": 11.3333, "dk": 1.125}),
+        );
+        let e0 = "# e0 = 8979.123; pre-edge range =[-151.25 -33.3333]; edge step = 2.6543";
+        let rbkg = "# bkg r =[0.00 1.234]";
+        let range = "# k range=[2.345 12.0625]; k weight= 2.00; sills  dk1, dk2  = 0.755 0.755";
+        assert_eq!(long[0], [e0, range, rbkg]);
+        let range = "# k range=[3.0625 11.3333]; k weight= 2.00; sills  dk1, dk2  = 1.125 1.125";
+        assert_eq!(long[1], [e0, range, rbkg]);
+
+        let short = told(
+            json!({"e0": 8979.1, "edge_step": 2.71, "pre1": -150, "pre2": -33.5,
+                   "rbkg": 1.2, "kmin": 2, "kmax": 12.25, "dk": 0.5}),
+            json!({"kmin": 3, "kmax": 11.5, "dk": 1}),
+        );
+        let e0 = "# e0 = 8979.10; pre-edge range =[-150.0 -33.5]; edge step = 2.710";
+        let rbkg = "# bkg r =[0.00 1.20]";
+        let range = "# k range=[2.00 12.25]; k weight= 2.00; sills  dk1, dk2  = 0.50 0.50";
+        assert_eq!(short[0], [e0, range, rbkg]);
+        let range = "# k range=[3.00 11.50]; k weight= 2.00; sills  dk1, dk2  = 1.00 1.00";
+        assert_eq!(short[1], [e0, range, rbkg]);
+
+        // A fitted step is a result: the original's three decimals.
+        let fitted = told(json!({"edge_step_auto": true}), json!({}));
+        let (_, step) = fitted[0][0].split_once("edge step = ").unwrap();
+        assert_eq!(step.split_once('.').unwrap().1.len(), 3, "{step}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// "Only FT" makes no .fit files. Those of a fit before it stay, and so do their
     /// .dat files: a run of one group, of several and of the batch window puts data
     /// that differ under the next number, and a full fit takes the first name again.

@@ -59,6 +59,15 @@ pub(crate) fn provenance_header(
     provenance_identity(g) + &provenance_reduction(g, kmin, kmax, kweight, dk)
 }
 
+/// `v` to the `decimals` of the original's layout, and to more where it has
+/// more. Past nine there is only the rounding of an E − E₀.
+fn stated(v: f64, decimals: usize) -> String {
+    let mut s = format!("{v:.9}");
+    let zeros = s.len() - s.trim_end_matches('0').len();
+    s.truncate(s.len() - zeros.min(9 - decimals));
+    s
+}
+
 /// The lines of [`provenance_header`] a new reduction changes: its parameters
 /// (e0 / pre-edge range / edge step, the FT k-range / k-weight / dk, and rbkg),
 /// then the raw source-file header echoed verbatim, and a separator.
@@ -79,21 +88,26 @@ pub(crate) fn provenance_reduction(
         String::with_capacity(256 + g.source_header.iter().map(|h| h.len() + 4).sum::<usize>());
     push_crlf(&mut s, "# using simple minimization");
     if let (Some(e0), Some(step)) = (g.e0, g.edge_step) {
-        let (p1, p2) = (g.pre1.unwrap_or(0.0), g.pre2.unwrap_or(0.0));
+        let [p1, p2] = [g.pre1, g.pre2].map(|p| stated(p.unwrap_or(0.0), 1));
+        let e0 = stated(e0, 2);
+        // A fitted step is a result, a fixed one a setting.
+        let step = match &g.reduced_with {
+            Some(p) if p.pre.step.is_some() => stated(step, 3),
+            _ => format!("{step:.3}"),
+        };
         push_crlf(
             &mut s,
-            &format!("# e0 = {e0:.2}; pre-edge range =[{p1:.1} {p2:.1}]; edge step = {step:.3}"),
+            &format!("# e0 = {e0}; pre-edge range =[{p1} {p2}]; edge step = {step}"),
         );
     }
     let kw = kweight as f64;
+    let [kmin, kmax, dk] = [kmin, kmax, dk].map(|v| stated(v, 2));
     push_crlf(
         &mut s,
-        &format!(
-            "# k range=[{kmin:.2} {kmax:.2}]; k weight= {kw:.2}; sills  dk1, dk2  = {dk:.2} {dk:.2}"
-        ),
+        &format!("# k range=[{kmin} {kmax}]; k weight= {kw:.2}; sills  dk1, dk2  = {dk} {dk}"),
     );
     if let Some(rbkg) = g.rbkg {
-        push_crlf(&mut s, &format!("# bkg r =[0.00 {rbkg:.2}]"));
+        push_crlf(&mut s, &format!("# bkg r =[0.00 {}]", stated(rbkg, 2)));
     }
     // The beamline block: the raw source header echoed verbatim as comments
     // (the original reflows it with fixed-width quirks we do not reproduce).

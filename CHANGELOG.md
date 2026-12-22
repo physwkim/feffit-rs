@@ -349,6 +349,9 @@ versioned independently.
 - An MCP call that names a group or an import column by a label several
   share is refused and lists their indices; the index is accepted in the
   same argument.
+- The header of a χ or Feffit file states the settings it was made with
+  to their last digit; values that fit the XAFSView layout are written
+  as before.
 
 ## [0.4.1] - 2026-12-17
 
