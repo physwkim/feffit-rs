@@ -464,6 +464,8 @@ versioned independently.
   graph.
 - A key pressed on a file or a curve in Open data or Plot Data acts on
   that one, also after a request changed the list.
+- Plot Data's average and 3D surface no longer lose the point before a
+  missing one: one unreadable μ in a scan left two gaps.
 
 ## [0.4.1] - 2026-12-17
 
