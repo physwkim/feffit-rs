@@ -476,6 +476,11 @@ versioned independently.
   path selected; removing one before it selected the next path.
 - A key pressed or text typed on a Feffit path acts on that path, also
   when an MCP client removed or selected another one meanwhile.
+- Send to Plot Data sends an R or q fit as its magnitude, whatever
+  component the Feffit graph shows; Re, Im or phase was drawn on a graph
+  labelled |χ(R)| or |χ(q)|, over the magnitudes of files. The button
+  and the reply name the quantity sent, and the reply no longer tells of
+  a model after "Only FT".
 
 ## [0.4.1] - 2026-12-17
 

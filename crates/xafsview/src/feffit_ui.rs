@@ -22,6 +22,7 @@ use feffit::{
 use rsplot::widget::form;
 
 use crate::limit::{Limit, free};
+use crate::plot_files::GraphItem;
 
 /// What the FEFFIT controls need the app to do this frame.
 pub enum FeffitAction {
@@ -703,6 +704,18 @@ pub enum PlotSpace {
     Q,
     /// `kʷ·χ(k)` and `χ(q)` overlaid (both vs Å⁻¹) — the original's "K+Q".
     KQ,
+}
+
+impl PlotSpace {
+    /// The item of Plot Data a fit of this space is sent as. Those of R and q
+    /// are magnitudes, as in their files; K+Q goes as its k half.
+    pub fn fit_item(self) -> GraphItem {
+        match self {
+            PlotSpace::K | PlotSpace::KQ => GraphItem::FitK,
+            PlotSpace::R => GraphItem::FitR,
+            PlotSpace::Q => GraphItem::FitQ,
+        }
+    }
 }
 
 /// For R/Q space, which component to draw.
@@ -2620,7 +2633,10 @@ impl FeffitUi {
                 action = Some(FeffitAction::Run);
             }
             if widgets::action_enabled(ui, "Send to Plot Data", ROW_BTN, self.plot().is_some())
-                .on_hover_text("open the Plot Data overlay for this group")
+                .on_hover_text(format!(
+                    "open Plot Data with this fit as {}, the quantity its files are drawn as",
+                    self.space.fit_item().y_label()
+                ))
                 .clicked()
             {
                 action = Some(FeffitAction::SendToPlotData);

@@ -661,7 +661,8 @@ pub struct PlotDataArgs {
     /// A button of the window: "add_groups" (Add loaded groups — overlay every
     /// session group as the graph item), "clear" (Clear All), "clear_fit"
     /// (drop the sent Feffit fit), or "send_fit" (the Feffit tab's Send to Plot
-    /// Data: the last fit's data + model in the Feffit graph's space).
+    /// Data: the last fit's data + model in the Feffit graph's space, as
+    /// kʷ·χ(k) for k and kq, |χ(R)| for r and |χ(q)| for q).
     pub action: Option<String>,
     /// Graph item by its combo label — "f", "norm", "f'", "f''" (xmu), "k.chi",
     /// "r.chi", "k.dat", "r.dat", "q.dat", "k.fit", "r.fit", "q.fit", "e.bkg",
@@ -1725,7 +1726,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Select the Feffit tab's graph: space k / r / q / kq and, for r / q, the component re / im / mag / pha; `show_range` toggles the draggable fit-range band. The Feffit graph replots (and send_fit uses this space)."
+        description = "Select the Feffit tab's graph: space k / r / q / kq and, for r / q, the component re / im / mag / pha; `show_range` toggles the draggable fit-range band. The Feffit graph replots (and send_fit uses this space, not the component)."
     )]
     async fn feffit_graph(
         &self,

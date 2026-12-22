@@ -7500,6 +7500,84 @@ fn a_k_fit_stays_off_a_graph_of_the_background() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A fit goes to Plot Data as the quantity its own files are drawn as, whatever
+/// component the Feffit graph shows, and lies on their curves.
+#[test]
+fn a_sent_fit_lies_on_the_files_of_its_space() {
+    use crate::mcp::McpRequest;
+    let dir = folder("sentpart", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    assert!(h.state_mut().run_multi_autobk());
+    settle(&mut h);
+    let feff = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../feffit/tests/data/feff0001.dat"
+    );
+    let app = h.state_mut();
+    app.session.folders.data_dir = Some(dir.clone());
+    app.session.folders.feffit_dir = Some(dir.clone());
+    app.mcp_add_path(serde_json::from_value(json!({"path": feff})).unwrap())
+        .unwrap();
+    let run = |h: &mut Harness<'static, XafsViewApp>, mode: &str| {
+        let mode = Some(mode.to_owned());
+        output_files::ask(h, |reply| McpRequest::RunFit { mode, reply }).unwrap();
+    };
+    run(&mut h, "nofit");
+
+    let spaces = [
+        ("k", "k", "kʷ·χ(k)"),
+        ("r", "r", "|χ(R)|"),
+        ("q", "q", "|χ(q)|"),
+        ("kq", "k", "kʷ·χ(k)"),
+    ];
+    let mut replies = Vec::new();
+    for (space, of, quantity) in spaces {
+        for (kind, sent) in [("dat", "fit data"), ("fit", "fit model")] {
+            let file = format!("cu{of}.{kind}");
+            let item = format!("{of}.{kind}");
+            plot_data(&mut h, json!({"graph_item": item, "action": "clear"}));
+            click(&mut h, "ADD or DEL Data Files…");
+            for name in [&file, "=>", "OK"] {
+                click(&mut h, name);
+            }
+            for part in ["mag", "re", "im", "pha"] {
+                let args = serde_json::from_value(json!({"space": space, "part": part})).unwrap();
+                output_files::ask(&mut h, |reply| McpRequest::FeffitGraph { args, reply }).unwrap();
+                for (kweight, same_height) in [(2, false), (3, false), (3, kind == "dat")] {
+                    let case = format!("{file}, {space} {part}, {kweight} {same_height}");
+                    let args = json!({
+                        "action": "send_fit",
+                        "kweight": kweight,
+                        "same_height": same_height,
+                    });
+                    let reply = plot_data(&mut h, args);
+                    assert!(reply.contains("cu (shown)"), "{case}: {reply}");
+                    crate::desktop::SAVE_TO.set(Some(dir.join("all.result")));
+                    h.get_by_label("Save in single file…").click_accesskit();
+                    h.run();
+                    let (curves, _) = crate::plot_files::load_result(&dir.join("all.result"));
+                    let curve = |label: &str| curves.iter().find(|c| c.label == label).unwrap();
+                    let (read, sent) = (curve(&file), curve(sent));
+                    assert_eq!(sent.y_label, quantity, "{case}");
+                    assert_eq!(sent.x.len(), read.x.len(), "{case}");
+                    let near = |(a, b): (&f64, &f64)| (a - b).abs() < 1e-4 * (1.0 + b.abs());
+                    assert!(sent.y.iter().zip(&read.y).all(near), "{case}");
+                    replies.push((reply, format!("(data + model) to Plot Data as {quantity}.")));
+                }
+            }
+        }
+    }
+    for (reply, told) in replies {
+        assert!(reply.contains(&told), "{told}: {reply}");
+    }
+
+    run(&mut h, "only_ft");
+    let reply = plot_data(&mut h, json!({"action": "send_fit"}));
+    assert!(reply.contains("(data) to Plot Data as kʷ·χ(k)."), "{reply}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// "Save in single file…" writes the curves the view draws, as it draws them.
 #[test]
 fn the_single_file_holds_what_is_drawn() {

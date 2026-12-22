@@ -4936,6 +4936,15 @@ impl XafsViewApp {
     }
 
     fn send_to_plot_data(&mut self, fit: SentFit) -> String {
+        let curves = if fit.model.is_empty() {
+            "data"
+        } else {
+            "data + model"
+        };
+        let told = format!(
+            "Sent the Feffit fit ({curves}) to Plot Data as {}.",
+            fit.item.y_label()
+        );
         self.plot_data.set_fit_overlay(
             fit.label,
             fit.item,
@@ -4944,9 +4953,9 @@ impl XafsViewApp {
             fit.model,
             fit.kweight,
         );
-        // Plot Data draws a sent fit in 2D only, on a graph of its own x axis.
+        // Plot Data draws a sent fit in 2D only, on a graph of its own axes.
         self.plot_data.open();
-        "Sent the Feffit fit (data + model) to Plot Data.".to_owned()
+        told
     }
 
     /// The Feffit fit as Send to Plot Data sends it.
@@ -4955,29 +4964,18 @@ impl XafsViewApp {
             Some(g) => format!("Feffit fit — {g}"),
             None => "Feffit fit".to_owned(),
         };
-        let (space, part) = self.feffit.plot_selection();
+        let (space, _) = self.feffit.plot_selection();
         let Some(p) = self.feffit.plot() else {
             return Err("Run Feffit first, then send it to Plot Data.".to_owned());
         };
         let has_model = p.has_model;
-        // Plot Data's own graph owns the axis labels; the fit's own labels are
-        // dropped — it is drawn on top of the loaded files on that window's axes.
-        let (x, data_y, model_y, _xlabel, _ylabel) = p.series(space, part);
+        let magnitude = crate::feffit_ui::PlotPart::Mag;
+        let (x, data_y, model_y, ..) = p.series(space, magnitude);
         // "Only FT" has no model — send an empty model so Plot Data draws data alone.
         let model_y = if has_model { model_y } else { Vec::new() };
-        // The series goes over as the matching .fit graph item, so Plot Data
-        // labels its axes for that space and, for k-space (kʷ·χ(k) at the fit's
-        // k-weight), re-weights to its own G_kweight. The K+Q selection sends
-        // the k series.
-        use crate::feffit_ui::PlotSpace;
-        let item = match space {
-            PlotSpace::K | PlotSpace::KQ => crate::plot_files::GraphItem::FitK,
-            PlotSpace::R => crate::plot_files::GraphItem::FitR,
-            PlotSpace::Q => crate::plot_files::GraphItem::FitQ,
-        };
         Ok(SentFit {
             label,
-            item,
+            item: space.fit_item(),
             x,
             data: data_y,
             model: model_y,
