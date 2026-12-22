@@ -13,9 +13,9 @@ use feffit::xasproc::mathutils::{interp_cubic, interp_linear, polyfit, smooth};
 use feffit::xasproc::rebin::sort_xafs;
 use feffit::xasproc::xanes::{centroid, peak, valley, x_at_y};
 use feffit::xasproc::{
-    Autobk, AutobkParams, ConvParams, DeconvParams, MbackNormParams, PreEdgeParams, RebinParams,
-    ReduceError, Region, autobk, autobk_delta_chi, diffkk, find_e0, find_energy_step, mback_norm,
-    pca_fit, pca_train, pre_edge, rebin_xafs, xas_convolve, xas_deconvolve,
+    Autobk, AutobkParams, ConvParams, DeconvParams, MbackNormParams, MbackParams, PreEdgeParams,
+    RebinParams, ReduceError, Region, autobk, autobk_delta_chi, diffkk, find_e0, find_energy_step,
+    mback_norm, pca_fit, pca_train, pre_edge, rebin_xafs, xas_convolve, xas_deconvolve,
 };
 use feffit::{DataSet, Transform};
 use rayon::prelude::*;
@@ -465,8 +465,13 @@ fn diffkk_needs_two_points_on_its_kk_grid() {
     let (e, mu) = edge(14, 0.0005);
     let f2 = mu.clone();
     let f1: Vec<f64> = e.iter().map(|&x| -1.0e3 / x).collect();
+    // As many variables as the points MBACK fits here.
+    let mb = MbackParams {
+        order: 2,
+        ..Default::default()
+    };
     assert_eq!(
-        diffkk(&e, &mu, &f1, &f2, &Default::default()).err(),
+        diffkk(&e, &mu, &f1, &f2, &mb).err(),
         Some(too_few(Region::KkGrid, 2, 0))
     );
 }

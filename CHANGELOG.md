@@ -509,6 +509,9 @@ versioned independently.
 - MBACK / NEXAFS normalization refuses a spectrum or an f2 without an
   edge step up at E₀, and a match at a scale of 0 or below, and names
   what to check; it gave edge steps such as -6e307 or 4.06 for them.
+- MBACK / NEXAFS normalization refuses pre-edge and normalization ranges
+  that hold fewer points than the values it fits; one of many equal
+  answers was given as the edge step.
 
 ## [0.4.1] - 2026-12-17
 

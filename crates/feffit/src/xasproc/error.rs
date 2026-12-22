@@ -29,6 +29,8 @@ pub enum Region {
     WhiteLine,
     /// The LCF or PCA fit range, on the reference spectrum's grid.
     FitRange,
+    /// The pre-edge and normalization ranges together, which MBACK fits.
+    EdgeRanges,
 }
 
 /// Why a reduction, fitting or interpolation step refused its input. larch
@@ -94,6 +96,7 @@ impl fmt::Display for Region {
             Region::KkGrid => "the 1 eV Kramers-Kronig grid",
             Region::WhiteLine => "the 0.02 eV grid about the white line",
             Region::FitRange => "the fit range",
+            Region::EdgeRanges => "what MBACK fits about E0 (pre1 to pre2 and norm1 to norm2)",
         })
     }
 }

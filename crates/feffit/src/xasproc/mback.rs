@@ -60,6 +60,20 @@ fn linspace(start: f64, stop: f64, num: usize) -> Vec<f64> {
     v
 }
 
+/// Refuses a fit of `variables` whose `weights` leave it fewer points.
+fn require_points(weights: &[f64], variables: usize) -> Result<(), ReduceError> {
+    let got = weights.iter().filter(|w| **w > 0.0).count();
+    if got >= variables {
+        Ok(())
+    } else {
+        Err(ReduceError::TooFewPoints {
+            region: Region::EdgeRanges,
+            need: variables,
+            got,
+        })
+    }
+}
+
 /// A curve that has to step up at E0, and what to check where it does not.
 type Curve = (&'static str, &'static str);
 const MU: Curve = ("μ(E)", "E0 and the sign of μ(E)");
@@ -239,6 +253,8 @@ pub fn mback(
     for t in &mut theta[n1..nor_hi] {
         *t = 1.0;
     }
+
+    require_points(&theta, order + 2)?;
 
     // weights: sqrt of the included-point count in each region
     let mut weight = vec![1.0f64; n];
@@ -516,6 +532,7 @@ pub fn mback_norm(
     for (w, &r) in weights[inor1..inor2].iter_mut().zip(&ramp) {
         *w = r;
     }
+    require_points(&weights, 3)?;
 
     // fit (offset + slope*E + f2) * scale to mu_pre, weighted
     let resid = |v: &[f64]| -> Vec<f64> {
@@ -627,6 +644,45 @@ mod tests {
             }
         }
         assert!(refusals(&energy, &over, &f2)[0].contains("its edge step is -0.99"));
+    }
+
+    /// The scale and a background of `order` take `order + 2` points, which
+    /// ranges of a few eV do not hold.
+    #[test]
+    fn ranges_with_fewer_points_than_variables_are_refused() {
+        let (energy, mu, f2) = edge_spectrum();
+        let mback = |order: usize| {
+            let p = MbackParams {
+                pre1: Some(-60.0),
+                pre2: -58.0,
+                norm1: 100.0,
+                norm2: Some(101.0),
+                order,
+                ..params(false)
+            };
+            mback(&energy, &mu, &f2, None, &p).map(|_| ())
+        };
+        assert_eq!(
+            mback(3).unwrap_err().to_string(),
+            "what MBACK fits about E0 (pre1 to pre2 and norm1 to norm2) has 4 usable point(s); 5 needed"
+        );
+        assert_eq!(mback(2), Ok(()));
+
+        let norm = |norm2: f64| {
+            let p = MbackNormParams {
+                pre1: Some(-140.0),
+                pre2: Some(-138.0),
+                norm1: Some(100.0),
+                norm2: Some(norm2),
+                ..norm_params()
+            };
+            mback_norm(&energy, &mu, &f2, &p).map(|_| ())
+        };
+        assert_eq!(
+            norm(100.0).unwrap_err().to_string(),
+            "what MBACK fits about E0 (pre1 to pre2 and norm1 to norm2) has 2 usable point(s); 3 needed"
+        );
+        assert_eq!(norm(102.0), Ok(()));
     }
 
     /// Noise can step up at E0 by chance and still run against f2.
