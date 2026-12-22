@@ -287,7 +287,7 @@ impl FeffitBatch {
         egui::CollapsingHeader::new("Save items")
             .default_open(false)
             .show(ui, |ui| {
-                ui.label("Items to save (per path index):");
+                ui.label("Items to save (per path number):");
                 egui::Grid::new("save_items_grid")
                     .num_columns(2)
                     .show(ui, |ui| {
@@ -299,7 +299,7 @@ impl FeffitBatch {
                         }
                     });
                 ui.horizontal(|ui| {
-                    let name = ui.label("path index from");
+                    let name = ui.label("path number from");
                     ui.add(crate::widgets::bounded(&mut self.save_from, PATHS))
                         .labelled_by(name.id);
                     let name = ui.label("to");
@@ -315,7 +315,8 @@ impl FeffitBatch {
                     )
                     .on_hover_text(
                         "One file per item; rows are groups, columns are path \
-                         indices (value and stderr; unused paths are 0).",
+                         numbers (value and stderr; unused paths are 0). A path's \
+                         number is the one in its variables: sig2 is path 2's.",
                     )
                     .clicked()
                 {
@@ -563,7 +564,7 @@ impl FeffitBatch {
     }
 
     /// Build one output file per selected Save-Items item: rows are the fitted
-    /// groups, columns are path indices `from..=to`. Each cell is the item's
+    /// groups, columns are path numbers `from..=to`. Each cell is the item's
     /// value and propagated stderr for that path, or `0` when a group's fit has
     /// no such path (the original's `n = 0` filler). With the files, whose their
     /// rows are.
@@ -598,9 +599,15 @@ impl FeffitBatch {
             let _ = writeln!(s, "{ITEMS_TITLE}{name}");
             let _ = writeln!(
                 s,
-                "# value and propagated stderr per path index; unused paths are 0, \
+                "# value and propagated stderr per path number; unused paths are 0, \
                  a stderr the fit does not give is NaN"
             );
+            // "Run all" fits every group with the same paths.
+            for sp in fitted.first().into_iter().flatten() {
+                if (from..=to).contains(&sp.number) {
+                    let _ = writeln!(s, "# path{}: {}", sp.number, sp.file);
+                }
+            }
             for Row { named, .. } in &rows {
                 let _ = writeln!(s, "{named}");
             }

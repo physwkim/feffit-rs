@@ -1354,7 +1354,8 @@ pub struct FeffitBatchArgs {
     /// Save-items selection — replaces the checked set: e0, delr, n, sigma2,
     /// third, fourth, ei, reff+delr.
     pub items: Option<Vec<String>>,
-    /// Save-items path index range.
+    /// Save-items path number range. A path's number is the one in its
+    /// variables: sig2 is path 2's.
     #[schemars(transform = crate::feffit_batch::PATH_FROM.schema())]
     pub path_from: Option<Given<usize>>,
     #[schemars(transform = crate::feffit_batch::PATH_TO.schema())]

@@ -8,6 +8,7 @@
 //! applies to itself directly. The actual fit assembly lives in
 //! [`FeffitUi::run_group`], which the app calls with the group.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use eframe::egui;
@@ -21,6 +22,7 @@ use feffit::{
 };
 use rsplot::widget::form;
 
+use crate::chi_io::one_line;
 use crate::limit::{Limit, free};
 use crate::plot_files::GraphItem;
 use crate::widgets::{Numbered, keyed_row, when_some};
@@ -336,6 +338,18 @@ impl PathRow {
         self.deltar = "alpha*reff".to_owned();
         self.s02_override = None;
         self.locals = default_locals();
+    }
+
+    /// Its label, with its folder where another of `rows` has the same.
+    fn told_from(&self, rows: &[&PathRow]) -> String {
+        let label = one_line(&self.label);
+        let file = self.feff.0.feffdat().filename.as_deref();
+        match file.and_then(|f| Path::new(f).parent()) {
+            Some(folder) if rows.iter().filter(|p| p.label == self.label).count() > 1 => {
+                format!("{label} in {}", one_line(&folder.display().to_string()))
+            }
+            _ => label,
+        }
     }
 
     /// The variable name of local `li`: `<base><number>`.
@@ -991,13 +1005,14 @@ fn pick_part(
     }
 }
 
-/// One fitted path's data for the batch "Save Items": its feff path number
-/// (parsed from the `feffNNNN.dat` label), its `reff`, and the path parameters
-/// that were fitted (each as `value` + propagated stderr).
+/// One fitted path's data for the batch "Save Items": its number and file, its
+/// `reff`, and the path parameters that were fitted (each as `value` +
+/// propagated stderr).
 pub struct SavedPath {
-    /// The feff path number (`feff0007.dat` → 7), or the 1-based position when
-    /// the label carries no number.
+    /// [`PathRow::number`].
     pub number: usize,
+    /// Its label, with the folder where another path fitted has the same.
+    pub file: String,
     /// Half path length from the feff file.
     pub reff: f64,
     /// `(parameter name, value, stderr)` for each fitted path parameter, names
@@ -1026,18 +1041,6 @@ impl SavedPath {
             self.param(key).unwrap_or((0.0, Some(0.0)))
         }
     }
-}
-
-/// The feff path number embedded in a `feffNNNN.dat` label (`feff0007.dat` → 7),
-/// if present.
-fn path_number(label: &str) -> Option<usize> {
-    let lower = label.to_ascii_lowercase();
-    let start = lower.find("feff")? + 4;
-    let digits: String = lower[start..]
-        .chars()
-        .take_while(char::is_ascii_digit)
-        .collect();
-    digits.parse().ok()
 }
 
 /// Everything a run reads but the group: [`run`](Self::run) has nothing else to
@@ -1471,13 +1474,11 @@ impl FeffitUi {
         let (Some(model), Some(res)) = (&inputs.model, &ran.result) else {
             return Vec::new();
         };
-        model
-            .paths
-            .iter()
-            .filter(|p| p.enabled)
-            .enumerate()
+        let rows: Vec<&PathRow> = model.paths.iter().filter(|p| p.enabled).collect();
+        (rows.iter().enumerate())
             .map(|(pi, row)| SavedPath {
-                number: path_number(&row.label).unwrap_or(pi + 1),
+                number: row.number,
+                file: row.told_from(&rows),
                 reff: row.reff,
                 params: res
                     .path_params
@@ -2834,17 +2835,10 @@ fn window_name(w: Window) -> &'static str {
 mod tests {
     use super::*;
     #[test]
-    fn path_number_parses_feff_label() {
-        assert_eq!(path_number("feff0007.dat"), Some(7));
-        assert_eq!(path_number("FEFF0123.DAT"), Some(123));
-        assert_eq!(path_number("dir/feff0002.dat"), Some(2));
-        assert_eq!(path_number("custom_path.dat"), None);
-    }
-
-    #[test]
     fn saved_path_item_maps_keys_and_computes_reff_plus_delr() {
         let sp = SavedPath {
             number: 1,
+            file: "feff0001.dat".to_owned(),
             reff: 2.50,
             params: vec![
                 ("degen".to_owned(), 12.0, Some(1.5)),
@@ -3923,7 +3917,6 @@ mod tests {
         ui.run(&k, &chi).expect("fit should run");
 
         let saved = ui.saved_paths();
-        // Two enabled paths, numbered from their feff0001/feff0002 labels.
         assert_eq!(saved.len(), 2, "both enabled paths are saved");
         assert_eq!(saved[0].number, 1);
         assert_eq!(saved[1].number, 2);

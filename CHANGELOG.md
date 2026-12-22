@@ -532,6 +532,10 @@ versioned independently.
   search before it off the graph.
 - The graph follows a k-weight set over MCP set_params; it kept the
   curve of the k-weight before.
+- Save items numbers a path as its variables do (sig2 is path 2's) and
+  names the file of each number in the header. The number was read from
+  the file name, and of two paths named alike in different folders the
+  second was left out.
 
 ## [0.4.1] - 2026-12-17
 

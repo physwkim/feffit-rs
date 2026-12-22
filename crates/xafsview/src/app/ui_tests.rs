@@ -19142,3 +19142,79 @@ fn as_replotted(h: &mut Harness<'static, XafsViewApp>) -> (Vec<String>, Vec<Stri
     h.state_mut().replot_active_tab();
     (shown, main_graph(h))
 }
+
+#[test]
+fn every_path_of_a_batch_is_saved_under_its_own_number() {
+    use serde_json::json;
+    let dir = folder("pathnumbers", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    h.state_mut().session.folders.results_dir = Some(dir.join("out"));
+    load(&mut h, &[dir.join("cu.dat")]);
+    h.state_mut().session.selected = [0].into();
+    let feff = |n: usize| {
+        let data = concat!(env!("CARGO_MANIFEST_DIR"), "/../feffit/tests/data");
+        std::fs::read_to_string(format!("{data}/feff000{n}.dat")).unwrap()
+    };
+    // Two of one name, and one without a number in it.
+    for (file, from) in [
+        ("a/feff0003.dat", 1),
+        ("b/feff0003.dat", 2),
+        ("a/first.dat", 3),
+    ] {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, feff(from)).unwrap();
+        let args = serde_json::from_value(json!({ "path": path })).unwrap();
+        h.state_mut().mcp_add_path(args).unwrap();
+    }
+    h.state_mut().feffit.set_fit_mode(FitMode::Fit);
+    let mut batch = |args: serde_json::Value| {
+        let args = serde_json::from_value(args).unwrap();
+        output_files::ask(&mut h, |reply| crate::mcp::McpRequest::FeffitBatch {
+            args,
+            reply,
+        })
+        .unwrap()
+    };
+    let save = json!({
+        "action": "save_items", "items": ["reff+delr"], "path_from": 1, "path_to": 4,
+    });
+    batch(json!({ "action": "run_all" }));
+    batch(save.clone());
+    let table = dir.join("out/save_items_reff_delr.txt");
+    let text = std::fs::read_to_string(&table).unwrap();
+    let row = text.lines().find(|l| l.starts_with("  ")).unwrap();
+    let values: Vec<f64> = row
+        .split_whitespace()
+        .skip(1)
+        .step_by(2)
+        .map(|v| v.parse().unwrap())
+        .collect();
+    assert_eq!(values.len(), 4);
+    assert!(values[..3].iter().all(|&v| v > 1.0), "{text}");
+    assert_eq!(values[3], 0.0, "{text}");
+    let told: Vec<&str> = text.lines().filter(|l| l.starts_with("# path")).collect();
+    let folder = |sub: &str| dir.join(sub).display().to_string();
+    assert_eq!(
+        told,
+        [
+            format!("# path1: feff0003.dat in {}", folder("a")),
+            format!("# path2: feff0003.dat in {}", folder("b")),
+            "# path3: first.dat".to_owned(),
+        ]
+    );
+
+    // A table written before the paths were named, and one of XAFSView 0.4.1.
+    let lines = || text.lines().filter(|l| !l.starts_with("# path"));
+    let earlier: String = lines().map(|l| format!("{l}\n")).collect();
+    let of_0_4_1: String = lines()
+        .filter(|l| !l.starts_with("# group: "))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    for older in [earlier, of_0_4_1] {
+        std::fs::write(&table, &older).unwrap();
+        batch(save.clone());
+        assert_eq!(std::fs::read_to_string(&table).unwrap(), text);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
