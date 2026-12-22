@@ -261,15 +261,15 @@ pub fn average_curves(curves: &[(&[f64], &[f64])]) -> Option<(Vec<f64>, Vec<f64>
 /// giving a matrix whose rows are directly comparable — the common-grid step LCF
 /// and PCA need before fitting. The curves may run in any x order. Returns
 /// `(grid, rows)` with `rows[i]` curve `i` on `grid`, or `None` if there are no
-/// curves, `npts < 2`, the overlap is empty (also rejecting NaN bounds), or any
-/// curve is mis-shaped / shorter than two.
+/// curves, `npts` is not 2 to 1048576, a bound is NaN, the overlap is empty, or
+/// any curve is mis-shaped / shorter than two.
 pub fn resample_matrix(
     curves: &[(&[f64], &[f64])],
     xmin: f64,
     xmax: f64,
     npts: usize,
 ) -> Option<(Vec<f64>, Vec<Vec<f64>>)> {
-    if curves.is_empty() || npts < 2 {
+    if curves.is_empty() || !(2..=1 << 20).contains(&npts) || xmin.is_nan() || xmax.is_nan() {
         return None;
     }
     let curves = ascending(curves)?;

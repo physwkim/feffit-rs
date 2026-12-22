@@ -21,7 +21,7 @@ use feffit::params::Parameters;
 use feffit::xafsft::{
     Window, fft_padded, ftwindow, ifft_padded, xftf, xftf_fast, xftf_prep, xftr, xftr_fast,
 };
-use feffit::xasdata::batch::{ReduceParams, average_curves};
+use feffit::xasdata::batch::{ReduceParams, average_curves, resample_matrix};
 use feffit::xasdata::process::align::{
     AlignFit, AlignWith, Spectrum, align_groups, align_spectra, apply_alignment, calibrate_group,
     shift_group,
@@ -1662,6 +1662,12 @@ fn mixtures() -> Vec<Case> {
             let all = mixture(at);
             let curves: Vec<(&[f64], &[f64])> = all.iter().map(|(x, y)| (&x[..], &y[..])).collect();
             says!(average_curves(&curves))
+        }),
+        ("resample_matrix", |at| {
+            let all = mixture(at);
+            let curves: Vec<(&[f64], &[f64])> = all.iter().map(|(x, y)| (&x[..], &y[..])).collect();
+            let (xmin, xmax) = (at.num("xmin", 8960.0), at.num("xmax", 9010.0));
+            says!(resample_matrix(&curves, xmin, xmax, at.count("npts", 50)))
         }),
     ]
 }
