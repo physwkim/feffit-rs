@@ -189,6 +189,10 @@ versioned independently.
   step, replaced the whole spectrum with NaN and reported success. A
   width of 0 or less is refused, and a very small one leaves μ(E) as it
   is.
+- Loading a scan no longer writes its `.xmu` over a raw `.xmu` or over
+  that of another scan of the same name, and χ and FEFFIT files no
+  longer replace a file a loaded group was read from; the output takes
+  `_2`, `_3` instead.
 
 ## [0.4.1] - 2026-12-17
 

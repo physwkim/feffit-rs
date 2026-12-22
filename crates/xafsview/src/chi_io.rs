@@ -12,36 +12,108 @@
 //! reduction parameters and the raw source header it embeds live on the
 //! [`XasGroup`], not on the transform output.
 
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
 use feffit::xasdata::XasGroup;
 
-/// The stem a blank label writes AUTOBK χ files under.
-pub(crate) const CHI_STEM: &str = "chi";
-/// The stem a blank label writes FEFFIT transforms under.
-pub(crate) const FEFFIT_STEM: &str = "feffit";
+/// The files one kind of result goes to, `<stem><suffix>` each.
+pub(crate) struct Outputs<const N: usize> {
+    /// The stem of a group with a blank label.
+    blank: &'static str,
+    suffixes: [&'static str; N],
+}
 
-/// The file stem of each of the session's `groups`, in order, so that no two
-/// name the same files: a blank label becomes `blank`, and a repeat — compared
-/// case-insensitively, as Windows and macOS compare file names — takes the
-/// first free `_2`, `_3`, …. A writer of some of the groups still names them
-/// among all of them, or it writes over the files of a group it left out.
-pub(crate) fn session_stems(groups: &[XasGroup], blank: &str) -> Vec<String> {
-    let mut used = std::collections::HashSet::new();
-    groups
-        .iter()
-        .map(|g| {
-            let base = match g.label.trim() {
-                "" => blank,
-                s => s,
-            };
-            let mut stem = base.to_owned();
-            let mut n = 2;
-            while !used.insert(stem.to_lowercase()) {
-                stem = format!("{base}_{n}");
-                n += 1;
+/// AUTOBK's χ(k), χ(R), μ₀(E) and μ₀−μ in k.
+pub(crate) const CHI: Outputs<4> = Outputs {
+    blank: "chi",
+    suffixes: ["k.chi", "r.chi", "e.bkg", "k.bkg"],
+};
+/// FEFFIT's data, then model, in k, R and q.
+pub(crate) const FEFFIT: Outputs<6> = Outputs {
+    blank: "feffit",
+    suffixes: ["k.dat", "r.dat", "q.dat", "k.fit", "r.fit", "q.fit"],
+};
+
+impl<const N: usize> Outputs<N> {
+    /// The files of `stem`, in the order of the constant.
+    pub(crate) fn names(&self, stem: &str) -> [String; N] {
+        self.suffixes.map(|suffix| format!("{stem}{suffix}"))
+    }
+
+    /// The file stem of each of the session's `groups`, in order, so that no
+    /// two name the same files and none names, in its group's output folder
+    /// `dir`, a file a group was read from: the label, or the first free `_2`,
+    /// `_3`, …. Repeats are compared case-insensitively, as Windows and macOS
+    /// compare file names. A writer of some of the groups still names them
+    /// among all of them, or it writes over the files of a group it left out.
+    pub(crate) fn session_stems(
+        &self,
+        groups: &[XasGroup],
+        dir: impl Fn(&XasGroup) -> PathBuf,
+    ) -> Vec<String> {
+        let sources = Sources::of(groups, &self.suffixes);
+        let mut used = HashSet::new();
+        groups
+            .iter()
+            .map(|g| {
+                let base = match g.label.trim() {
+                    "" => self.blank,
+                    s => s,
+                };
+                let mut stem = base.to_owned();
+                let mut n = 2;
+                while sources.named(&stem, || dir(g)) || !used.insert(stem.to_lowercase()) {
+                    stem = format!("{base}_{n}");
+                    n += 1;
+                }
+                stem
+            })
+            .collect()
+    }
+}
+
+/// The files the session's groups were read from that end in one of a kind of
+/// output's suffixes, each with that suffix, by stem in lower case.
+pub(crate) struct Sources<'a>(HashMap<String, Vec<(&'a Path, &'static str)>>);
+
+impl<'a> Sources<'a> {
+    pub(crate) fn of(groups: &'a [XasGroup], suffixes: &[&'static str]) -> Self {
+        let mut by_stem: HashMap<String, Vec<_>> = HashMap::new();
+        for path in groups.iter().filter_map(|g| g.filename.as_deref()) {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let name = name.to_lowercase();
+            for &suffix in suffixes {
+                if let Some(stem) = name.strip_suffix(suffix) {
+                    by_stem
+                        .entry(stem.to_owned())
+                        .or_default()
+                        .push((path, suffix));
+                }
             }
-            stem
+        }
+        Self(by_stem)
+    }
+
+    /// Whether an output of `stem` in `dir` would land on one of them.
+    pub(crate) fn named(&self, stem: &str, dir: impl FnOnce() -> PathBuf) -> bool {
+        self.0.get(&stem.to_lowercase()).is_some_and(|sources| {
+            let dir = dir();
+            sources
+                .iter()
+                .any(|(path, suffix)| same_file(path, &dir.join(format!("{stem}{suffix}"))))
         })
-        .collect()
+    }
+}
+
+/// Whether two paths point to the same file. Canonicalizes both (so case-folding
+/// and `..` are resolved on macOS); falls back to a path compare when `b` does
+/// not exist yet (in which case it is a different, new file).
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => a == b,
+    }
 }
 
 /// Build the provenance header block the original XAFSView writes above every
@@ -216,8 +288,52 @@ mod tests {
     fn session_stems_never_repeat_a_file_name() {
         let groups = ["a", "a", "A", "a_2", "", " ", "chi"]
             .map(|label| XasGroup::from_chi(label, Vec::new(), Vec::new()));
-        let stems = session_stems(&groups, "chi");
+        let stems = CHI.session_stems(&groups, |_| PathBuf::new());
         assert_eq!(stems, ["a", "a_2", "A_3", "a_2_2", "chi", "chi_2", "chi_3"]);
+    }
+
+    #[test]
+    fn session_stems_never_name_a_file_a_group_was_read_from() {
+        let read = |label: &str, path: &str| {
+            let mut g = XasGroup::from_chi(label, Vec::new(), Vec::new());
+            g.filename = Some(path.into());
+            g
+        };
+        let groups = [
+            read("a", "in/a.dat"),
+            read("ak", "out/ak.chi"),
+            read("b", "in/bk.chi"),
+            read("c", "out/c_2e.bkg"),
+            read("c", "out/ck.dat"),
+        ];
+        let out = |_: &XasGroup| PathBuf::from("out");
+        assert_eq!(
+            CHI.session_stems(&groups, out),
+            ["a_2", "ak", "b", "c", "c_3"]
+        );
+        assert_eq!(
+            FEFFIT.session_stems(&groups, out),
+            ["a", "ak", "b", "c_2", "c_3"]
+        );
+    }
+
+    #[test]
+    fn same_file_tells_a_source_from_a_new_file() {
+        let dir = std::env::temp_dir();
+        let pid = std::process::id();
+        let a = dir.join(format!("xafsview_same_a_{pid}.xmu"));
+        let b = dir.join(format!("xafsview_same_b_{pid}.xmu"));
+        std::fs::write(&a, "x").expect("write a");
+        std::fs::write(&b, "y").expect("write b");
+
+        assert!(same_file(&a, &a), "a path is the same file as itself");
+        assert!(!same_file(&a, &b), "distinct existing files differ");
+        // A not-yet-existing output beside an existing source is a new file.
+        let c = dir.join(format!("xafsview_same_c_{pid}.xmu"));
+        assert!(!same_file(&a, &c), "non-existent output is distinct");
+
+        let _ = std::fs::remove_file(&a);
+        let _ = std::fs::remove_file(&b);
     }
 
     use super::*;

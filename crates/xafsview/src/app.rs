@@ -1735,7 +1735,7 @@ impl XafsViewApp {
     fn apply_mcp_feffit_batch(&mut self, a: mcp::FeffitBatchArgs, reply: mcp::TextReply) {
         let call = self
             .feffit_batch
-            .check_mcp(&self.session.groups, &self.session.selected, &a)
+            .check_mcp(&self.session.selected, &a)
             .and_then(|call| {
                 if call.runs_all() && self.jobs.busy() {
                     Err(JOB_BUSY.to_owned())
@@ -1767,8 +1767,8 @@ impl XafsViewApp {
             Some(BatchAction::SaveItems(files)) => self
                 .write_saved_items(files)
                 .map(|m| format!("{m}\n{text}")),
-            Some(BatchAction::SaveFeffitOutputs(files)) => self
-                .write_feffit_output_files(files)
+            Some(BatchAction::SaveFeffitOutputs) => self
+                .write_feffit_output_files()
                 .map(|m| format!("{m}\n{text}")),
         };
         let _ = reply.send(outcome);
@@ -2641,19 +2641,13 @@ impl XafsViewApp {
                     g.label = format!("group{}", self.session.groups.len() + 1);
                 }
                 let n = g.energy.len();
+                let idx = self.session.add_group(g);
                 // Persist μ(E) as a .xmu next to the source (the original's
                 // "Output file"); a single Calc XMU is never numbered.
-                let xmu = match self.write_xmu_output(
-                    g.filename.as_deref(),
-                    &g.label,
-                    &g.energy,
-                    &g.mu,
-                    None,
-                ) {
+                let xmu = match self.write_xmu_output(idx, None) {
                     Ok(name) => format!(" · wrote {name}"),
                     Err(e) => format!(" · .xmu not written: {e}"),
                 };
-                self.session.add_group(g);
                 self.status.info(format!("Built μ(E): {n} points{xmu}"));
                 self.reduction.graph = GraphType::MuBkg;
                 // New spectrum: re-seed the editor.
@@ -2669,46 +2663,51 @@ impl XafsViewApp {
         }
     }
 
-    /// Persist a μ(E) spectrum as a `.xmu` text file next to its source file (or
-    /// in a configured folder). `index`, when set, appends a zero-padded sequence
-    /// number to the stem ("Output file numbering"). Returns the written file
-    /// name on success, or a reason on failure.
-    fn write_xmu_output(
-        &self,
-        input: Option<&std::path::Path>,
-        label: &str,
-        energy: &[f64],
-        mu: &[f64],
-        index: Option<usize>,
-    ) -> Result<String, String> {
-        let Some(dir) = input
-            .and_then(|p| p.parent())
-            .filter(|d| !d.as_os_str().is_empty())
-            .map(std::path::Path::to_path_buf)
-            .or_else(|| self.session.folders.data_dir.clone())
-            .or_else(|| self.session.folders.autobk_dir.clone())
-        else {
-            return Err("no output folder".to_owned());
-        };
-        let stem = input
+    /// Persist the μ(E) of the session's group `idx` as a `.xmu` text file next
+    /// to its source file (without one, in a configured folder). `number`, when
+    /// set, is appended to the stem zero-padded ("Output file numbering"). A
+    /// file a group was read from, or not written for this source
+    /// ([`takes_xmu_of`]), keeps its name: the output takes the first `_2`,
+    /// `_3`, … it may. Returns the written file name, or a reason on failure.
+    fn write_xmu_output(&self, idx: usize, number: Option<usize>) -> Result<String, String> {
+        let g = &self.session.groups[idx];
+        let input = g
+            .filename
+            .as_deref()
+            .and_then(|p| std::path::absolute(p).ok());
+        let dir = input
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .or(self.session.folders.data_dir.as_deref())
+            .or(self.session.folders.autobk_dir.as_deref())
+            .ok_or("no output folder")?;
+        let source = input
+            .as_deref()
+            .and_then(std::path::Path::file_name)
+            .map(|name| name.to_string_lossy());
+        let mut base = input
+            .as_deref()
             .and_then(feffit::xasdata::group_name_from_path)
-            .unwrap_or_else(|| label.to_owned());
-        let name = match index {
-            Some(i) => format!("{stem}{i:04}.xmu"),
-            None => format!("{stem}.xmu"),
-        };
-        let out = dir.join(&name);
-        // Never overwrite the source itself (e.g. Raw mode re-reading a `.xmu`,
-        // where the derived output resolves to the same file — case-insensitively
-        // on macOS).
-        if let Some(inp) = input
-            && same_file(inp, &out)
-        {
-            return Err("would overwrite the source file".to_owned());
+            .unwrap_or_else(|| g.label.clone());
+        if let Some(i) = number {
+            base.push_str(&format!("{i:04}"));
         }
-        write_xmu(&out, label, energy, mu)
-            .map(|()| name)
-            .map_err(|e| e.to_string())
+        let sources = crate::chi_io::Sources::of(&self.session.groups, &[".xmu"]);
+        let mut stem = base.clone();
+        let mut n = 2;
+        loop {
+            let name = format!("{stem}.xmu");
+            let out = dir.join(&name);
+            if !sources.named(&stem, || dir.to_path_buf())
+                && takes_xmu_of(&out, source.as_deref()).map_err(|e| format!("{name}: {e}"))?
+            {
+                return write_xmu(&out, &g.label, source.as_deref(), &g.energy, &g.mu)
+                    .map(|()| name)
+                    .map_err(|e| e.to_string());
+            }
+            stem = format!("{base}_{n}");
+            n += 1;
+        }
     }
 
     /// Run normalize → autobk → xftf on the current group, then redraw.
@@ -2944,7 +2943,9 @@ impl XafsViewApp {
         idxs: impl IntoIterator<Item = usize>,
         typed: bool,
     ) -> (Vec<(std::path::PathBuf, std::path::PathBuf)>, usize) {
-        let stems = crate::chi_io::session_stems(&self.session.groups, crate::chi_io::CHI_STEM);
+        let folders = &self.session.folders;
+        let stems =
+            crate::chi_io::CHI.session_stems(&self.session.groups, |g| chi_output_dir(folders, g));
         let mut saved = Vec::new();
         let mut failed = 0usize;
         for i in idxs {
@@ -2972,27 +2973,15 @@ impl XafsViewApp {
     /// Write the AUTOBK outputs the original's "Output file" produces: χ(k) →
     /// `<stem>k.chi` (k, χ), χ(R) → `<stem>r.chi` (R, |χ|, Re, Im), and the
     /// background pair μ0(E) → `<stem>e.bkg` and μ0−μ in k → `<stem>k.bkg`, into
-    /// the Autobk folder (falling back to the data folder, then the source
-    /// folder). Returns the two χ paths (for the status line).
+    /// [`chi_output_dir`]. Returns the two χ paths (for the status line).
     fn write_chi_files(
         &self,
         g: &XasGroup,
         stem: &str,
     ) -> std::io::Result<(std::path::PathBuf, std::path::PathBuf)> {
-        let dir = self
-            .session
-            .folders
-            .autobk_dir
-            .clone()
-            .or_else(|| self.session.folders.data_dir.clone())
-            .or_else(|| {
-                g.filename
-                    .as_ref()
-                    .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
-            })
-            .unwrap_or_else(|| std::path::PathBuf::from("."));
-        let k_path = dir.join(format!("{stem}k.chi"));
-        let r_path = dir.join(format!("{stem}r.chi"));
+        let dir = chi_output_dir(&self.session.folders, g);
+        let [k_path, r_path, bkg_e_path, bkg_k_path] =
+            crate::chi_io::CHI.names(stem).map(|name| dir.join(name));
         // The same provenance header as the FEFFIT outputs, with the FT this
         // χ(R) came from: the group's, which the Autobk tab may no longer show.
         let fallback = self.reduction.reduce_params();
@@ -3020,14 +3009,14 @@ impl XafsViewApp {
             && bkg.len() == g.energy.len()
         {
             write_file(
-                &dir.join(format!("{stem}e.bkg")),
+                &bkg_e_path,
                 crate::chi_io::xy_string(&header, " energy            bkg", &g.energy, bkg),
             )?;
         }
         if let (Some(k), Some(chi), Some(step)) = (g.k.as_deref(), g.chi.as_deref(), g.edge_step) {
             let bkg_k: Vec<f64> = chi.iter().map(|&c| -step * c).collect();
             write_file(
-                &dir.join(format!("{stem}k.bkg")),
+                &bkg_k_path,
                 crate::chi_io::xy_string(&header, " k                 bkg", k, &bkg_k),
             )?;
         }
@@ -3061,6 +3050,11 @@ impl XafsViewApp {
         Ok(n)
     }
 
+    /// Every group's FEFFIT file stem, whichever button writes the files.
+    fn feffit_stems(&self) -> Vec<String> {
+        crate::chi_io::FEFFIT.session_stems(&self.session.groups, |_| self.feffit_output_dir())
+    }
+
     /// The folder the FEFFIT `.dat`/`.fit` transforms are written to: the Feffit
     /// folder, falling back to the data folder, then the working directory. The
     /// single owner of "where FEFFIT transforms go", shared by the single-fit
@@ -3078,10 +3072,10 @@ impl XafsViewApp {
     /// Write the batch panel's FEFFIT `.dat`/`.fit` transforms (one set per
     /// fitted group) to the Feffit folder — the same destination the single-fit
     /// `write_feffit_outputs` uses — reporting the outcome.
-    fn write_feffit_output_files(
-        &mut self,
-        files: Vec<(String, String)>,
-    ) -> Result<String, String> {
+    fn write_feffit_output_files(&mut self) -> Result<String, String> {
+        let files = self
+            .feffit_batch
+            .feffit_output_files(&self.session.groups, &self.feffit_stems());
         let dir = self.feffit_output_dir();
         let mut written = 0usize;
         let mut failed = 0usize;
@@ -3345,23 +3339,21 @@ impl XafsViewApp {
             .collect();
         let mut written = 0usize;
         let mut write_failed = 0usize;
-        for (group, index) in groups {
-            let input = group.filename.clone();
-            match self.write_xmu_output(
-                input.as_deref(),
-                &group.label,
-                &group.energy,
-                &group.mu,
-                index,
-            ) {
+        // All added first: no `.xmu` lands on a file another of them was read from.
+        let added: Vec<(usize, Option<usize>)> = groups
+            .into_iter()
+            .map(|(group, number)| (self.session.add_group(group), number))
+            .collect();
+        for (idx, number) in added {
+            match self.write_xmu_output(idx, number) {
                 Ok(_) => written += 1,
                 Err(e) => {
                     write_failed += 1;
+                    let label = &self.session.groups[idx].label;
                     self.status
-                        .detail_error(format!("{}: .xmu not written: {e}", group.label));
+                        .detail_error(format!("{label}: .xmu not written: {e}"));
                 }
             }
-            self.session.add_group(group);
         }
         let (chi_saved, chi_failed) = self.save_chi_outputs(start..start + built, false);
         if built > 0 {
@@ -4545,7 +4537,7 @@ impl XafsViewApp {
             told.push(m);
         }
         let mut dropped = 0usize;
-        let stems = crate::chi_io::session_stems(&self.session.groups, crate::chi_io::FEFFIT_STEM);
+        let stems = self.feffit_stems();
         for (idx, label, outcome) in fits {
             let Some(idx_now) = self.job_group(idx) else {
                 dropped += 1;
@@ -5534,10 +5526,11 @@ impl XafsViewApp {
                             });
                             ui.horizontal(|ui| {
                                 let name = form::label(ui, INFO_LABEL_W, "Output file");
-                                let stems = crate::chi_io::session_stems(
-                                    &self.session.groups,
-                                    crate::chi_io::CHI_STEM,
-                                );
+                                let folders = &self.session.folders;
+                                let stems = crate::chi_io::CHI
+                                    .session_stems(&self.session.groups, |g| {
+                                        chi_output_dir(folders, g)
+                                    });
                                 let own = self
                                     .session
                                     .current
@@ -6370,8 +6363,8 @@ impl eframe::App for XafsViewApp {
             Some(BatchAction::SaveItems(files)) => {
                 let _ = self.write_saved_items(files);
             }
-            Some(BatchAction::SaveFeffitOutputs(files)) => {
-                let _ = self.write_feffit_output_files(files);
+            Some(BatchAction::SaveFeffitOutputs) => {
+                let _ = self.write_feffit_output_files();
             }
             None => {}
         }
@@ -6576,28 +6569,64 @@ fn spans_overlap(a: &[f64], b: &[f64]) -> bool {
     }
 }
 
-/// Whether two paths point to the same file. Canonicalizes both (so case-folding
-/// and `..` are resolved on macOS); falls back to a path compare when `b` does
-/// not exist yet (in which case it is a different, new file).
-fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(ca), Ok(cb)) => ca == cb,
-        _ => a == b,
-    }
+/// The folder a group's AUTOBK files are written to: the Autobk folder, falling
+/// back to the data folder, then the group's source folder.
+fn chi_output_dir(folders: &Folders, g: &XasGroup) -> std::path::PathBuf {
+    folders
+        .autobk_dir
+        .as_deref()
+        .or(folders.data_dir.as_deref())
+        .or_else(|| g.filename.as_deref()?.parent())
+        .unwrap_or(std::path::Path::new("."))
+        .to_path_buf()
+}
+
+/// The header lines [`write_xmu`] and [`takes_xmu_of`] share. The column names
+/// come last, where the column reader looks for them.
+const XMU_SOURCE: &str = "# source: ";
+const XMU_COLUMNS: &str = "#  energy            xmu";
+
+/// Whether the `.xmu` of the file named `source` may go to `path`: nothing is
+/// there, or what [`write_xmu`] wrote for that source. XAFSView 0.4.1 and older
+/// did not record the source, so a file of theirs is replaced, as they did.
+fn takes_xmu_of(path: &std::path::Path, source: Option<&str>) -> std::io::Result<bool> {
+    use std::io::BufRead as _;
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(e) => return Err(e),
+    };
+    let head: Result<Vec<String>, _> = std::io::BufReader::new(file)
+        .lines()
+        .skip(1)
+        .take(2)
+        .collect();
+    Ok(match head.unwrap_or_default().as_slice() {
+        [columns, ..] if columns == XMU_COLUMNS => true,
+        [from, columns] if columns == XMU_COLUMNS => {
+            source.is_some() && from.strip_prefix(XMU_SOURCE) == source
+        }
+        _ => false,
+    })
 }
 
 /// Write a μ(E) spectrum as a two-column `.xmu` text file (energy, μ) with a
-/// short header — the format the column reader reads back.
+/// short header that names its source file — the format the column reader reads
+/// back.
 fn write_xmu(
     path: &std::path::Path,
     label: &str,
+    source: Option<&str>,
     energy: &[f64],
     mu: &[f64],
 ) -> std::io::Result<()> {
     use std::fmt::Write as _;
-    let mut s = String::with_capacity(energy.len() * 32 + 64);
+    let mut s = String::with_capacity(energy.len() * 32 + 96);
     let _ = writeln!(s, "# {label}");
-    let _ = writeln!(s, "#  energy            xmu");
+    if let Some(source) = source {
+        let _ = writeln!(s, "{XMU_SOURCE}{source}");
+    }
+    let _ = writeln!(s, "{XMU_COLUMNS}");
     for (&e, &m) in energy.iter().zip(mu) {
         let _ = writeln!(s, "{e:14.6}  {m:18.10}");
     }
@@ -6822,9 +6851,10 @@ mod tests {
             std::env::temp_dir().join(format!("xafsview_write_xmu_{}.xmu", std::process::id()));
         let energy = [7000.0, 7001.5, 7003.0];
         let mu = [0.10, 0.25, 0.42];
-        write_xmu(&path, "roundtrip", &energy, &mu).expect("write .xmu");
+        write_xmu(&path, "roundtrip", Some("scan 1.dat"), &energy, &mu).expect("write .xmu");
 
         let cf = ColumnFile::from_path(&path).expect("read .xmu back");
+        assert_eq!(cf.labels, ["energy", "xmu"]);
         assert_eq!(cf.nrows(), 3);
         assert_eq!(cf.ncols(), 2);
         let e = cf.column(0).expect("energy column");
@@ -6889,25 +6919,6 @@ mod tests {
 
         let _ = std::fs::remove_file(&kp);
         let _ = std::fs::remove_file(&rp);
-    }
-
-    #[test]
-    fn same_file_guards_against_overwriting_the_source() {
-        let dir = std::env::temp_dir();
-        let pid = std::process::id();
-        let a = dir.join(format!("xafsview_same_a_{pid}.xmu"));
-        let b = dir.join(format!("xafsview_same_b_{pid}.xmu"));
-        std::fs::write(&a, "x").expect("write a");
-        std::fs::write(&b, "y").expect("write b");
-
-        assert!(same_file(&a, &a), "a path is the same file as itself");
-        assert!(!same_file(&a, &b), "distinct existing files differ");
-        // A not-yet-existing output beside an existing source is a new file.
-        let c = dir.join(format!("xafsview_same_c_{pid}.xmu"));
-        assert!(!same_file(&a, &c), "non-existent output is distinct");
-
-        let _ = std::fs::remove_file(&a);
-        let _ = std::fs::remove_file(&b);
     }
 
     #[test]

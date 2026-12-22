@@ -2264,6 +2264,150 @@ fn groups_of_the_same_name_keep_files_of_their_own() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A `.xmu` goes over nothing but what an earlier load of the same file wrote:
+/// a raw `.xmu`, one of another scan of the same name and one a group was read
+/// from each keep their name.
+#[test]
+fn a_built_xmu_spares_the_files_it_was_not_written_to_for_its_scan() {
+    let old_release = "# old\n#  energy            xmu\n   8900.000000        0.1000000000\n";
+    let dir = folder(
+        "sparexmu",
+        &[
+            ("cu.dat", CU_XMU),
+            ("cu.xmu", SHORT),
+            ("old.dat", CU_XMU),
+            ("old.xmu", old_release),
+            ("scan.dat", CU_XMU),
+            ("scan.txt", &shifted(-2.0)),
+            ("scan0002.xmu", SHORT),
+        ],
+    );
+    let start = |name: &str| {
+        let item = crate::plot_files::GraphItem::XmuF;
+        let policy = feffit::xasdata::MonitorPolicy::AsRecorded;
+        crate::plot_files::load_trace(&dir.join(name), item, 0, policy)
+            .unwrap()
+            .x[0]
+    };
+    let e0 = start("cu.dat");
+    // The file a new session names on loading `name` alone.
+    let wrote = |name: &str| {
+        let mut h = harness();
+        let ctx = h.ctx.clone();
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let paths = vec![dir.join(name)];
+        h.state_mut()
+            .handle_mcp_request(crate::mcp::McpRequest::LoadData { paths, reply: tx }, &ctx);
+        let r = rx.try_recv().unwrap().unwrap();
+        r.split_once(" · ").unwrap().1.to_owned()
+    };
+    for time in ["first", "again"] {
+        assert_eq!(wrote("cu.dat"), "wrote cu_2.xmu", "{time}");
+        assert_eq!(start("cu_2.xmu"), e0, "{time}");
+        assert_eq!(wrote("old.dat"), "wrote old.xmu", "{time}");
+        assert_eq!(start("old.xmu"), e0, "{time}");
+        assert_eq!(wrote("scan.dat"), "wrote scan.xmu", "{time}");
+        assert_eq!(wrote("scan.txt"), "wrote scan_2.xmu", "{time}");
+        assert_eq!(start("scan.xmu"), e0, "{time}");
+        assert_eq!(start("scan_2.xmu"), e0 - 2.0, "{time}");
+    }
+    assert_eq!(wrote("scan_2.xmu"), "wrote scan_2_2.xmu");
+    assert_eq!(start("scan_2_2.xmu"), e0 - 2.0);
+
+    let both = [dir.join("scan.dat"), dir.join("scan.txt")];
+    for name in ["scan.xmu", "scan_2.xmu"] {
+        std::fs::remove_file(dir.join(name)).unwrap();
+    }
+    load(&mut harness(), &both);
+    assert_eq!(start("scan.xmu"), e0, "loaded together");
+    assert_eq!(start("scan_2.xmu"), e0 - 2.0, "loaded together");
+
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    let args = serde_json::json!({ "stage": both, "number_outputs": true, "start": true });
+    let args = Box::new(serde_json::from_value(args).unwrap());
+    h.state_mut()
+        .handle_mcp_request(crate::mcp::McpRequest::OpenData { args, reply: tx }, &ctx);
+    settle(&mut h);
+    rx.try_recv().unwrap().unwrap();
+    assert_eq!(start("scan0001.xmu"), e0, "numbered");
+    assert_eq!(start("scan0002_2.xmu"), e0 - 2.0, "numbered");
+    for name in ["cu.xmu", "scan0002.xmu"] {
+        let text = std::fs::read_to_string(dir.join(name)).unwrap();
+        assert_eq!(text, SHORT, "{name}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A session of `cu.dat` and of `out/<name>`, whose folder takes the outputs.
+fn beside_an_output(test: &str, name: &str) -> (Harness<'static, XafsViewApp>, std::path::PathBuf) {
+    let dir = folder(test, &[("cu.dat", CU_XMU)]);
+    let out = dir.join("out");
+    std::fs::create_dir(&out).unwrap();
+    std::fs::write(out.join(name), shifted(1.0)).unwrap();
+    let mut h = harness();
+    let folders = &mut h.state_mut().session.folders;
+    folders.autobk_dir = Some(out.clone());
+    folders.feffit_dir = Some(out.clone());
+    let ctx = h.ctx.clone();
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    let paths = vec![dir.join("cu.dat"), out.join(name)];
+    h.state_mut()
+        .handle_mcp_request(crate::mcp::McpRequest::LoadData { paths, reply: tx }, &ctx);
+    settle(&mut h);
+    rx.try_recv().unwrap().unwrap();
+    h.state_mut().session.selected = [0].into();
+    h.state_mut().session.current = Some(0);
+    (h, dir)
+}
+
+/// The χ files of a group leave the file another group was read from.
+#[test]
+fn a_reduced_group_spares_a_loaded_chi_file() {
+    let (mut h, dir) = beside_an_output("sparechi", "cuk.chi");
+    let read = |name: &str| std::fs::read_to_string(dir.join("out").join(name)).unwrap();
+    assert_eq!(read("cuk.chi"), shifted(1.0), "loading");
+    click(&mut h, "Autobk");
+    let field = h.get_by_label("Output file").accesskit_node().value();
+    assert_eq!(field.as_deref(), Some("cu_2.chi"));
+    std::fs::remove_file(dir.join("out/cu_2k.chi")).unwrap();
+    h.get_by_label("Autobk Start").click();
+    settle(&mut h);
+    assert_eq!(read("cuk.chi"), shifted(1.0), "Autobk Start");
+    let source = dir.join("cu.dat").display().to_string();
+    assert!(read("cu_2k.chi").contains(&source));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The FEFFIT files of a group leave the file another group was read from,
+/// from the Feffit tab and from the batch window.
+#[test]
+fn a_fitted_group_spares_a_loaded_dat_file() {
+    let (mut h, dir) = beside_an_output("sparedat", "cuk.dat");
+    let read = |name: &str| std::fs::read_to_string(dir.join("out").join(name)).unwrap();
+    let source = dir.join("cu.dat").display().to_string();
+    h.state_mut().run_feffit();
+    settle(&mut h);
+    assert_eq!(read("cuk.dat"), shifted(1.0), "a fit");
+    assert!(read("cu_2k.dat").contains(&source), "a fit");
+    std::fs::remove_file(dir.join("out/cu_2k.dat")).unwrap();
+    let ctx = h.ctx.clone();
+    for action in ["run_all", "save_chi"] {
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let args = serde_json::from_value(serde_json::json!({ "action": action })).unwrap();
+        h.state_mut().handle_mcp_request(
+            crate::mcp::McpRequest::FeffitBatch { args, reply: tx },
+            &ctx,
+        );
+        settle(&mut h);
+        rx.try_recv().unwrap().unwrap();
+    }
+    assert_eq!(read("cuk.dat"), shifted(1.0), "a batch fit");
+    assert!(read("cu_2k.dat").contains(&source), "a batch fit");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A fit over MCP names each group it ran on, the checked ones rather than
 /// the current one, and reports those it fitted also when another has no χ(k).
 #[test]

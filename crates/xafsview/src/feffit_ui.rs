@@ -789,31 +789,26 @@ impl FeffitPlot {
         // transform lives on a k-grid) — matching the reference UWXAFS files.
         // `header` is the shared provenance block (built by the caller from the
         // group + FT params), emitted byte-identically into all six files.
+        let [k_dat, r_dat, q_dat, k_fit, r_fit, q_fit] = crate::chi_io::FEFFIT.names(stem);
         let mut pairs = vec![
+            (k_dat, chik_string(header, &self.data_k, &self.data_chi)),
             (
-                format!("{stem}k.dat"),
-                chik_string(header, &self.data_k, &self.data_chi),
-            ),
-            (
-                format!("{stem}r.dat"),
+                r_dat,
                 complex5_string(header, "r", &d.r, &d.chir_mag, &d.chir_re, &d.chir_im),
             ),
             (
-                format!("{stem}q.dat"),
+                q_dat,
                 complex5_string(header, "k", &d.q, &d.chiq_mag, &d.chiq_re, &d.chiq_im),
             ),
         ];
         if self.has_model {
+            pairs.push((k_fit, chik_string(header, &self.data_k, &self.model_chi)));
             pairs.push((
-                format!("{stem}k.fit"),
-                chik_string(header, &self.data_k, &self.model_chi),
-            ));
-            pairs.push((
-                format!("{stem}r.fit"),
+                r_fit,
                 complex5_string(header, "r", &m.r, &m.chir_mag, &m.chir_re, &m.chir_im),
             ));
             pairs.push((
-                format!("{stem}q.fit"),
+                q_fit,
                 complex5_string(header, "k", &m.q, &m.chiq_mag, &m.chiq_re, &m.chiq_im),
             ));
         }
