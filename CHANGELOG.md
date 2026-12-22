@@ -410,6 +410,8 @@ versioned independently.
 - MBACK takes its element and edge from the E₀ its spectrum has now,
   unless they were set by hand; it kept those guessed when the spectrum
   was picked, also after its E₀ was changed.
+- MBACK, LCF and PCA say why a run failed only while the settings it
+  failed with are set; the line stayed after the setting was corrected.
 
 ## [0.4.1] - 2026-12-17
 

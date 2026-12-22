@@ -14,8 +14,7 @@ use feffit::xasdata::{Edge, MbackNorm, MbackNormParams, XasGroup, mback_norm};
 use rsplot::YAxis;
 use xraydb::XrayDb;
 
-use crate::group_remap::Failures;
-use crate::group_tools::{Pick, pick};
+use crate::group_tools::{Pick, Said, pick};
 use crate::limit::Limit;
 use crate::plot::{BLUE, ORANGE, RED};
 use crate::session::{Groups, Held};
@@ -114,6 +113,9 @@ struct MbackResult {
 
 pub(crate) const Z: Limit<u16> = Limit::new("z", 1..=98);
 
+/// The spectrum, Z and edge of a run.
+type Run = (Pick, u16, EdgeSel);
+
 /// The MBACK / NEXAFS normalization window.
 pub struct MbackWindow {
     pub open: bool,
@@ -127,7 +129,8 @@ pub struct MbackWindow {
     given: bool,
     /// Of the target.
     result: Held<MbackResult>,
-    failures: Failures,
+    /// Why the last run gave none.
+    failed: Said<Run, Held<String>>,
     dirty: bool,
     /// The list's write the plot was drawn after.
     drawn: u64,
@@ -153,7 +156,7 @@ impl MbackWindow {
             edge: EdgeSel::K,
             given: false,
             result: Held::default(),
-            failures: Failures::default(),
+            failed: Said::default(),
             dirty: true,
             drawn: 0,
         }
@@ -236,7 +239,7 @@ impl MbackWindow {
         if !can_run {
             ui.weak("Pick a spectrum with μ(E).");
         }
-        if let Some(e) = self.failures.text(groups) {
+        if let Some(e) = self.failure(groups) {
             ui.colored_label(RED, e);
         }
     }
@@ -246,7 +249,7 @@ impl MbackWindow {
     fn picked(&mut self) {
         self.given = false;
         self.result.clear();
-        self.failures.clear();
+        self.failed = Said::default();
         self.dirty = true;
     }
 
@@ -296,8 +299,8 @@ impl MbackWindow {
         }
         if a.run.unwrap_or(true) {
             self.run(groups);
-            if let Some(e) = self.failures.text(groups) {
-                return Err(e);
+            if let Some(e) = self.failure(groups) {
+                return Err(e.clone());
             }
         }
         let settings = self.settings(groups);
@@ -343,8 +346,18 @@ impl MbackWindow {
         Ok((target, z, edge))
     }
 
+    /// The settings a run is made with now.
+    fn now(&self) -> Run {
+        (self.target, self.z, self.edge)
+    }
+
+    /// Why the last run failed, while its settings are still set.
+    fn failure(&self, groups: &Groups) -> Option<&String> {
+        self.failed.get(&self.now())?.get(groups)
+    }
+
     fn run(&mut self, groups: &Groups) {
-        self.failures.clear();
+        self.failed = Said::default();
         self.result.clear();
         self.dirty = true;
         let Some(at) = self.target.at(groups) else {
@@ -360,7 +373,8 @@ impl MbackWindow {
         let f2 = match self.db.f2_chantler(&zs, &g.energy) {
             Ok(v) => v,
             Err(e) => {
-                self.failures.add(format!("f2_chantler: {e}"), of);
+                let e = format!("f2_chantler: {e}");
+                self.failed = Said::new(self.now(), Held::new(e, of));
                 return;
             }
         };
@@ -380,7 +394,8 @@ impl MbackWindow {
         let mb: MbackNorm = match mback_norm(&g.energy, &g.mu, &f2, &params) {
             Ok(mb) => mb,
             Err(e) => {
-                self.failures.add(format!("MBACK: {e}"), of);
+                let e = format!("MBACK: {e}");
+                self.failed = Said::new(self.now(), Held::new(e, of));
                 return;
             }
         };

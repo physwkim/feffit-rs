@@ -2001,6 +2001,34 @@ fn mbacks_element_follows_the_e0_of_its_spectrum() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Why a run failed is said while the settings it failed with are set, and not
+/// beside others.
+#[test]
+fn a_reason_goes_with_the_settings_a_run_failed_with() {
+    use serde_json::json;
+    let dir = folder("reasons", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    fn args<T: serde::de::DeserializeOwned>(v: serde_json::Value) -> T {
+        serde_json::from_value(v).unwrap()
+    }
+    let app = h.state_mut();
+    let e = app
+        .mback
+        .apply_mcp(
+            &app.session.groups,
+            &args(json!({"spectrum": "cu", "edge": "L3"})),
+        )
+        .unwrap_err();
+    h.run();
+    h.get_by_label(&e);
+    click(&mut h, "K");
+    assert!(h.query_by_label(&e).is_none(), "{e}");
+    click(&mut h, "Run MBACK");
+    h.get_by_label_contains("spectrum cu, Z 29 (Cu) K edge");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A group whose E0 is a tabulated energy itself has that edge in every
 /// window: Er L3 at its 8358 eV is not taken for Ni K, 25 eV below.
 #[test]
