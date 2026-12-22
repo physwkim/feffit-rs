@@ -6502,12 +6502,9 @@ const FREE: &[(&str, &[&str], &str)] = {
         ),
         ("insitu_map", &["e_start", "e_stop"], ENERGY),
         ("insitu_map", &["x"], "the nearest point is picked"),
-        ("insitu_map", &["save"], TODO),
         ("ion_chamber", &["volts"], "its field takes any voltage"),
-        ("group_values", &["save"], TODO),
         ("ke_convert", &["e0", "energy"], ENERGY),
         ("lcf", &["emin", "emax"], ENERGY),
-        ("lcf", &["save"], TODO),
         ("open_data", &["unstage[]"], TODO),
         ("pca", &["emin", "emax"], ENERGY),
         ("peak_fit", &["emin", "emax"], ENERGY),
@@ -6526,7 +6523,6 @@ const FREE: &[(&str, &[&str], &str)] = {
             &["lineshapes[].name"],
             "the user's name for the lineshape",
         ),
-        ("peak_fit", &["save"], TODO),
         (
             "set_params",
             &[
@@ -6570,7 +6566,7 @@ const FREE: &[(&str, &[&str], &str)] = {
             &["xmin", "xmax", "ymin", "ymax"],
             "the view goes to any part of the axis",
         ),
-        ("time_resolved", &["files[]", "save"], TODO),
+        ("time_resolved", &["files[]"], TODO),
         ("watcher", &["emin", "emax"], ENERGY),
         (
             "watcher",

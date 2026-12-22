@@ -410,6 +410,9 @@ impl GroupValuesWindow {
                 })?,
             None => self.plot_what,
         };
+        if let Some(p) = &a.save {
+            p.check_save()?;
+        }
         // The rows refresh lists.
         let none = match which {
             Which::Checked => !checked.iter().any(|&i| i < groups.len()),

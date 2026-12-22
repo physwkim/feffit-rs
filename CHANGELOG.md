@@ -216,6 +216,8 @@ versioned independently.
   texture is drawn instead of ending the app.
 - Over MCP, `build_feff_inp` refuses a site coordinate outside -1 to 2,
   as the Atoms tab's fields do.
+- Over MCP, `insitu_map` and `time_resolved` refuse a save path that is
+  a folder or lies in a missing folder before they change the window.
 
 ## [0.4.1] - 2026-12-17
 

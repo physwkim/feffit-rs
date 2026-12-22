@@ -867,6 +867,9 @@ impl PeakFitWindow {
         if a.save.is_some() && !fit {
             return Err("save writes a fit: leave fit out".to_owned());
         }
+        if let Some(p) = &a.save {
+            p.check_save()?;
+        }
         let rows = match &a.lineshapes {
             Some(list) => {
                 let e0 = groups[which[0]].e0;

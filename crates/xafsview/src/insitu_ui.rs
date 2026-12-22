@@ -603,6 +603,9 @@ impl InsituWindow {
             Some("xanes") => Some(SeriesKind::Xanes),
             Some(other) => return Err(format!("unknown channel '{other}' (rdf or xanes)")),
         };
+        if let Some(p) = &args.save {
+            p.check_save()?;
+        }
         let e_steps = E_STEPS.check_opt(&args.e_steps)?;
         let e_start = free(&args.e_start, "the grid's ends take any energy");
         let e_stop = free(&args.e_stop, "the grid's ends take any energy");
@@ -1556,13 +1559,19 @@ mod tests {
         );
         assert!(out.is_file());
 
-        // A save that fails shows in the window, as its Save button's does.
+        // A folder is refused before the window is touched; a save that fails
+        // later shows in it, as its Save button's does.
         h.state_mut().0.open = false;
-        let args: crate::mcp::InsituMapArgs =
-            serde_json::from_value(serde_json::json!({"save": dir})).unwrap();
-        let err = h.state_mut().0.apply_mcp(&[], &args).unwrap_err();
-        let window = &h.state().0;
-        assert!(window.open && window.status == err, "{err}");
+        let mut save = |path: std::path::PathBuf| {
+            let args = serde_json::from_value(serde_json::json!({"save": path})).unwrap();
+            let err = h.state_mut().0.apply_mcp(&[], &args).unwrap_err();
+            let window = &h.state().0;
+            (window.open, window.status == err, err)
+        };
+        let err = format!("save {}: this is a folder", dir.display());
+        assert_eq!(save(dir.clone()), (false, false, err));
+        let (open, shown, err) = save(dir.join("x".repeat(300)));
+        assert!(open && shown, "{err}");
 
         // A rebuild that fails refuses the call: the shown map is not saved.
         std::fs::remove_file(&out).unwrap();

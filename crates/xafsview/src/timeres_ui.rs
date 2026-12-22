@@ -201,6 +201,9 @@ impl TimeResolvedWindow {
         if a.save.is_some() && rows == 0 {
             return Err("no files listed — give `files` first".to_owned());
         }
+        if let Some(p) = &a.save {
+            p.check_save()?;
+        }
         Ok(())
     }
 

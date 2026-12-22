@@ -352,6 +352,20 @@ pub(crate) fn write_named(path: &Path, content: &str) -> io::Result<()> {
     std::fs::write(path, content)
 }
 
+/// An error where [`write_named`] can write no file: in a folder that does not
+/// exist, or in place of a folder.
+pub(crate) fn check_named(path: &Path) -> Result<(), String> {
+    let shown = path.display();
+    if path.is_dir() {
+        return Err(format!("{shown}: this is a folder"));
+    }
+    match path.parent() {
+        Some(dir) if dir.as_os_str().is_empty() || dir.is_dir() => Ok(()),
+        Some(dir) => Err(format!("{shown}: no folder {}", dir.display())),
+        None => Err("names no file".to_owned()),
+    }
+}
+
 /// A configured output folder that is missing is made on demand.
 fn write_set<const N: usize>(
     paths: &[PathBuf; N],

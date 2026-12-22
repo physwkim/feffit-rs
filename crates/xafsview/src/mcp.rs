@@ -2280,6 +2280,13 @@ async fn serve(
 #[schemars(transparent)]
 pub struct McpPath(std::path::PathBuf);
 
+impl McpPath {
+    /// An error where no file can be saved.
+    pub fn check_save(&self) -> Result<(), String> {
+        crate::outputs::check_named(self).map_err(|e| format!("save {e}"))
+    }
+}
+
 impl From<&str> for McpPath {
     fn from(s: &str) -> Self {
         Self(std::path::Path::new(s.trim()).components().collect())
