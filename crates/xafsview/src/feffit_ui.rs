@@ -768,6 +768,64 @@ impl ReportKind {
     }
 }
 
+/// The power of ten of the first digit of `v`.
+fn magnitude(v: f64) -> i32 {
+    let text = format!("{v:e}");
+    let power = text.split_once('e').and_then(|(_, p)| p.parse().ok());
+    power.unwrap_or(0)
+}
+
+/// `v`, which the fit was given, as `layout` has it, or to its last digit, the
+/// tenth at most, where the layout cuts it off.
+fn given(v: f64, layout: String) -> String {
+    let holds = |x: f64| (x - v).abs() <= v.abs() * 1e-10;
+    if !v.is_finite() || layout.parse().is_ok_and(holds) {
+        return layout;
+    }
+    let v: f64 = format!("{v:.9e}").parse().unwrap_or(v);
+    if v.abs() < 1e-4 {
+        format!("{v:e}")
+    } else {
+        v.to_string()
+    }
+}
+
+/// `v`, which the fit found to `err`, as `layout` has it while two digits show
+/// of the smaller of the two, else to its fourth.
+fn found(v: f64, err: f64, layout: String) -> String {
+    let decimals = layout.split_once('.').map_or(0, |(_, d)| d.len()) as i32;
+    let told = [v, err].into_iter().filter(|x| x.is_finite() && *x != 0.0);
+    let Some(first) = told.map(magnitude).min() else {
+        return layout;
+    };
+    if !v.is_finite() || decimals > -first || layout.parse() == Ok(v) {
+        return layout;
+    }
+    let decimals = (3 - first).min(9 - magnitude(v)).max(decimals);
+    if v.abs() < 1e-4 {
+        format!("{v:.*e}", (decimals + magnitude(v)) as usize)
+    } else {
+        format!("{v:.*}", decimals as usize)
+    }
+}
+
+/// A fit's value and its error, laid out with `decimals`. A value without an
+/// error follows from what the fit was given.
+pub(crate) fn value_and_error(v: f64, err: f64, decimals: usize) -> (String, String) {
+    let layout = format!("{v:.decimals$}");
+    let value = if err == 0.0 {
+        given(v, layout)
+    } else {
+        found(v, err, layout)
+    };
+    (value, statistic(err, decimals))
+}
+
+/// A number of the fit that has no error, laid out with `decimals`.
+pub(crate) fn statistic(v: f64, decimals: usize) -> String {
+    found(v, v, format!("{v:.decimals$}"))
+}
+
 /// What the text pop-up of the action rows shows.
 enum TextView {
     /// The last run's log, as it is now.
@@ -1208,8 +1266,12 @@ impl FitInputs {
         let plot = self.model_plot(dataset, data_k, data_chi, rmax_out, reduction)?;
 
         let summary = format!(
-            "Fit: χ²ᵣ = {:.4}, R = {:.5}, n_idp = {:.1}, nvarys = {}, info = {}",
-            res.chi2_reduced, res.rfactor, res.n_idp, res.nvarys, res.info
+            "Fit: χ²ᵣ = {}, R = {}, n_idp = {:.1}, nvarys = {}, info = {}",
+            statistic(res.chi2_reduced, 4),
+            statistic(res.rfactor, 5),
+            res.n_idp,
+            res.nvarys,
+            res.info
         );
         Ok(Ran {
             summary,
@@ -1470,9 +1532,18 @@ impl FeffitUi {
         s.push_str(&format!("  n_independent  = {:.3}\n", res.n_idp));
         s.push_str(&format!("  n_varys        = {}\n", res.nvarys));
         s.push_str(&format!("  n_data         = {}\n", res.ndata));
-        s.push_str(&format!("  chi_square     = {:.6}\n", res.chi_square));
-        s.push_str(&format!("  reduced chi^2  = {:.6}\n", res.chi2_reduced));
-        s.push_str(&format!("  R-factor       = {:.6}\n", res.rfactor));
+        s.push_str(&format!(
+            "  chi_square     = {}\n",
+            statistic(res.chi_square, 6)
+        ));
+        s.push_str(&format!(
+            "  reduced chi^2  = {}\n",
+            statistic(res.chi2_reduced, 6)
+        ));
+        s.push_str(&format!(
+            "  R-factor       = {}\n",
+            statistic(res.rfactor, 6)
+        ));
         s.push_str(&format!("  Akaike (AIC)   = {:.4}\n", res.aic));
         s.push_str(&format!("  Bayesian (BIC) = {:.4}\n", res.bic));
         s.push_str(&format!("  n_function_evals = {}\n", res.nfev));
@@ -1480,26 +1551,23 @@ impl FeffitUi {
 
         s.push_str("\n=== Variables ===\n");
         for b in &res.best {
-            s.push_str(&format!(
-                "  {:<14} = {:>12.6} +/- {:.6}\n",
-                b.name, b.value, b.stderr
-            ));
+            let (v, e) = value_and_error(b.value, b.stderr, 6);
+            s.push_str(&format!("  {:<14} = {v:>12} +/- {e}\n", b.name));
         }
         if !res.derived.is_empty() {
             s.push_str("\n=== Derived (constraints) ===\n");
             for d in &res.derived {
-                s.push_str(&format!(
-                    "  {:<14} = {:>12.6} +/- {:.6}\n",
-                    d.name, d.value, d.stderr
-                ));
+                let (v, e) = value_and_error(d.value, d.stderr, 6);
+                s.push_str(&format!("  {:<14} = {v:>12} +/- {e}\n", d.name));
             }
         }
 
         s.push_str("\n=== Path parameters ===\n");
         for pp in &res.path_params {
+            let (v, e) = value_and_error(pp.value, pp.stderr, 6);
             s.push_str(&format!(
-                "  ds{} path{} {:<8} = {:>12.6} +/- {:.6}\n",
-                pp.dataset, pp.path, pp.name, pp.value, pp.stderr
+                "  ds{} path{} {:<8} = {v:>12} +/- {e}\n",
+                pp.dataset, pp.path, pp.name
             ));
         }
         s
@@ -1514,7 +1582,8 @@ impl FeffitUi {
             let mut s = String::from("=== Fixed variables ===\n");
             let mut any = false;
             for row in self.params.iter().filter(|r| r.kind == ParamKind::Fixed) {
-                s.push_str(&format!("  {:<14} = {:>12.6}\n", row.name, row.value));
+                let v = given(row.value, format!("{:.6}", row.value));
+                s.push_str(&format!("  {:<14} = {v:>12}\n", row.name));
                 any = true;
             }
             if !any {
@@ -1531,10 +1600,8 @@ impl FeffitUi {
             ReportKind::FitValues => {
                 let mut s = String::from("=== Free variables (value ± stderr) ===\n");
                 for b in &res.best {
-                    s.push_str(&format!(
-                        "  {:<14} = {:>12.6} ± {:.6}\n",
-                        b.name, b.value, b.stderr
-                    ));
+                    let (v, e) = value_and_error(b.value, b.stderr, 6);
+                    s.push_str(&format!("  {:<14} = {v:>12} ± {e}\n", b.name));
                 }
                 s
             }
@@ -1575,10 +1642,8 @@ impl FeffitUi {
                         s.push_str(&format!("\n  path {}:\n", pp.path));
                         last = pp.path;
                     }
-                    s.push_str(&format!(
-                        "    {:<8} = {:>12.6} ± {:.6}\n",
-                        pp.name, pp.value, pp.stderr
-                    ));
+                    let (v, e) = value_and_error(pp.value, pp.stderr, 6);
+                    s.push_str(&format!("    {:<8} = {v:>12} ± {e}\n", pp.name));
                 }
                 s
             }
@@ -1594,9 +1659,18 @@ impl FeffitUi {
                     "  n_data, n_free = {}, {}  (residual points, minus n_varys)\n",
                     res.ndata, res.nfree
                 ));
-                s.push_str(&format!("  chi_square     = {:.6}\n", res.chi_square));
-                s.push_str(&format!("  reduced chi^2  = {:.6}\n", res.chi2_reduced));
-                s.push_str(&format!("  R-factor       = {:.6}\n", res.rfactor));
+                s.push_str(&format!(
+                    "  chi_square     = {}\n",
+                    statistic(res.chi_square, 6)
+                ));
+                s.push_str(&format!(
+                    "  reduced chi^2  = {}\n",
+                    statistic(res.chi2_reduced, 6)
+                ));
+                s.push_str(&format!(
+                    "  R-factor       = {}\n",
+                    statistic(res.rfactor, 6)
+                ));
                 s.push_str(&format!("  Akaike (AIC)   = {:.4}\n", res.aic));
                 s.push_str(&format!("  Bayesian (BIC) = {:.4}\n", res.bic));
                 s
@@ -2210,7 +2284,7 @@ impl FeffitUi {
                                         .labelled_by(label.id);
                                     }
                                     _ => {
-                                        ui.add(crate::widgets::number(&mut loc.value).speed(0.001))
+                                        ui.add(value_field(&mut loc.value, loc.kind, 0.001))
                                             .labelled_by(label.id);
                                     }
                                 }
@@ -2343,7 +2417,7 @@ impl FeffitUi {
                         |ui| {
                             match row.kind {
                                 ParamKind::Vary | ParamKind::Fixed => {
-                                    ui.add(crate::widgets::number(&mut row.value).speed(0.01))
+                                    ui.add(value_field(&mut row.value, row.kind, 0.01))
                                         .on_hover_text(format!("{} value", row.name));
                                 }
                                 ParamKind::Expr => {
@@ -2515,12 +2589,14 @@ impl FeffitUi {
                     .show(ui, |ui| {
                         for b in &res.best {
                             ui.monospace(&b.name);
-                            ui.monospace(format!("{:.5} ± {:.5}", b.value, b.stderr));
+                            let (v, e) = value_and_error(b.value, b.stderr, 5);
+                            ui.monospace(format!("{v} ± {e}"));
                             ui.end_row();
                         }
                         for d in &res.derived {
                             ui.weak(&d.name);
-                            ui.weak(format!("{:.5} ± {:.5}", d.value, d.stderr));
+                            let (v, e) = value_and_error(d.value, d.stderr, 5);
+                            ui.weak(format!("{v} ± {e}"));
                             ui.end_row();
                         }
                     });
@@ -2645,8 +2721,21 @@ fn text_window(ui: &mut egui::Ui, id: &str, title: &str, body: &str) -> bool {
 /// A statistics grid row.
 fn stat_row(ui: &mut egui::Ui, label: &str, value: f64) {
     ui.label(label);
-    ui.monospace(format!("{value:.5}"));
+    ui.monospace(statistic(value, 5));
     ui.end_row();
+}
+
+/// The field of the number a parameter is held at or starts from.
+fn value_field(value: &mut f64, kind: ParamKind, speed: f64) -> crate::widgets::NumberField<'_> {
+    crate::widgets::number(value)
+        .speed(speed)
+        .custom_formatter(move |v, decimals| {
+            let layout = egui::emath::format_with_decimals_in_range(v, decimals);
+            match kind {
+                ParamKind::Fixed => given(v, layout),
+                _ => found(v, v, layout),
+            }
+        })
 }
 
 /// The min and max fields of the free variable `name`. A cleared field, shown
@@ -2662,7 +2751,7 @@ fn bounds_ui(ui: &mut egui::Ui, bounds: &mut Bounds, name: &str, speed: f64) {
                 .custom_formatter(|v, decimals| match v {
                     f64::INFINITY => "∞".to_owned(),
                     f64::NEG_INFINITY => "-∞".to_owned(),
-                    _ => egui::emath::format_with_decimals_in_range(v, decimals),
+                    _ => given(v, egui::emath::format_with_decimals_in_range(v, decimals)),
                 })
                 .custom_parser(move |text| match text.trim() {
                     "" => Some(none),
@@ -3382,6 +3471,33 @@ mod tests {
                 "{} should require a fit",
                 kind.title()
             );
+        }
+    }
+
+    #[test]
+    fn a_fits_number_leaves_its_layout_where_that_loses_digits() {
+        for (v, err, told) in [
+            // Given: to its last digit, the tenth at most.
+            (12.0, 0.0, "12.000000 ± 0.000000"),
+            (1e-6, 0.0, "0.000001 ± 0.000000"),
+            (-1.2e-6, 0.0, "-1.2e-6 ± 0.000000"),
+            (0.00123456789, 0.0, "0.00123456789 ± 0.000000"),
+            (0.1 + 0.2, 0.0, "0.300000 ± 0.000000"),
+            (2.0 / 3.0, 0.0, "0.6666666667 ± 0.000000"),
+            (12345.678901234, 0.0, "12345.678901 ± 0.000000"),
+            // Found: two digits of it and of its error show, or four do.
+            (1.04e-5, 1.04e-5, "0.000010 ± 0.000010"),
+            (9.4e-6, 0.5, "9.400e-6 ± 0.500000"),
+            (0.934521876, 9.4e-6, "0.934521876 ± 9.400e-6"),
+            (3.4219e-5, 1.234e-7, "3.42190e-5 ± 1.234e-7"),
+            (12345.678901234, 1e-9, "12345.678901 ± 1.000e-9"),
+            (0.0, 1e-9, "0.000000 ± 1.000e-9"),
+            (3.4219e-7, f64::NAN, "3.422e-7 ± NaN"),
+            (f64::NAN, f64::NAN, "NaN ± NaN"),
+            (1e-310, 1e-9, "1.000e-310 ± 1.000e-9"),
+        ] {
+            let (v, err) = value_and_error(v, err, 6);
+            assert_eq!(format!("{v} ± {err}"), told);
         }
     }
 

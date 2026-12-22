@@ -18,7 +18,7 @@ use feffit::xasdata::XasGroup;
 use rayon::prelude::*;
 
 use crate::chi_io::one_line;
-use crate::feffit_ui::{FeffitPlot, FeffitUi, SavedPath};
+use crate::feffit_ui::{FeffitPlot, FeffitUi, SavedPath, statistic, value_and_error};
 use crate::group_remap::{GroupRemap, Picks};
 use crate::limit::Limit;
 use crate::outputs::{Row, made_id};
@@ -492,8 +492,10 @@ impl FeffitBatch {
                 Some(r) => {
                     let _ = write!(
                         s,
-                        "\n  {label}: {status}; chi2_reduced = {:.4}, rfactor = {:.5}, nvarys = {}",
-                        r.chi2_reduced, r.rfactor, r.nvarys
+                        "\n  {label}: {status}; chi2_reduced = {}, rfactor = {}, nvarys = {}",
+                        statistic(r.chi2_reduced, 4),
+                        statistic(r.rfactor, 5),
+                        r.nvarys
                     );
                 }
                 None => {
@@ -623,7 +625,8 @@ impl FeffitBatch {
                         .find(|sp| sp.number == p)
                         .map(|sp| sp.item(key))
                         .unwrap_or((0.0, 0.0));
-                    let _ = write!(s, " {v:>15.6} {e:>15.6}");
+                    let (v, e) = value_and_error(v, e, 6);
+                    let _ = write!(s, " {v:>15} {e:>15}");
                 }
                 let _ = writeln!(s);
             }
@@ -666,8 +669,8 @@ impl FeffitBatch {
                     });
                     match run.ui.result() {
                         Some(r) => {
-                            ui.monospace(format!("{:.4}", r.chi2_reduced));
-                            ui.monospace(format!("{:.5}", r.rfactor));
+                            ui.monospace(statistic(r.chi2_reduced, 4));
+                            ui.monospace(statistic(r.rfactor, 5));
                             ui.monospace(format!("{}", r.nvarys));
                         }
                         None => {

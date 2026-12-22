@@ -4547,6 +4547,183 @@ mod output_files {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A number of a fit that is too small for the decimals of its text is told by
+    /// its digits, a given one by all of them. The others keep the decimals.
+    #[test]
+    fn a_fits_small_numbers_are_told_in_each_of_its_texts() {
+        use crate::feffit_ui::ReportKind;
+        use crate::mcp::McpRequest as Ask;
+        use serde_json::{from_value, json};
+
+        fn check(at: &str, (v, err): (f64, f64), (to_v, to_err): (&str, &str), decimals: usize) {
+            let close = |text: &str, x: f64, by: f64| {
+                let read: f64 = text.parse().unwrap();
+                assert!((read - x).abs() <= by, "{at}: {text} for {x} ± {err}");
+            };
+            let digits = 0.05 * v.abs().min(err);
+            close(
+                to_v,
+                v,
+                if err == 0.0 {
+                    0.0
+                } else {
+                    digits.max(1e-9 * v.abs())
+                },
+            );
+            close(to_err, err, 0.05 * err);
+            let fits = |x: f64| x == 0.0 || x.abs() >= 10_f64.powi(1 - decimals as i32);
+            if fits(v) && fits(err) {
+                let layout = (format!("{v:.decimals$}"), format!("{err:.decimals$}"));
+                assert_eq!((to_v, to_err), (&*layout.0, &*layout.1), "{at}");
+            }
+        }
+        /// The number behind each `key` of `text`.
+        fn check_statistics(text: &str, keys: &[(&str, f64, usize)]) {
+            for &(key, x, decimals) in keys {
+                let (_, rest) = text
+                    .split_once(key)
+                    .unwrap_or_else(|| panic!("{key}: {text}"));
+                let told = rest.split_whitespace().next().unwrap().trim_matches(',');
+                check(key, (x, x), (told, told), decimals);
+            }
+        }
+
+        let dir = sweep_folder("smallnumbers");
+        let mut h = app_on(&dir, "project", |h, dir| load(h, &[dir.join("cu.dat")]));
+        let feff = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../feffit/tests/data/feff0001.dat"
+        );
+        let app = h.state_mut();
+        let path = from_value(json!({ "path": feff })).unwrap();
+        app.mcp_add_path(path).unwrap();
+        let params = json!({ "feffit": { "params": [
+            { "name": "held", "kind": "fixed", "value": 1.2345e-6 },
+            { "name": "tiny", "kind": "expr", "expr": "alpha*1e-4" },
+        ] } });
+        app.apply_mcp_params(from_value(params).unwrap()).unwrap();
+        let args = json!({
+            "index": 0,
+            "third": { "enabled": true, "kind": "set", "value": 1.2e-6 },
+            "fourth": { "enabled": true, "kind": "expr", "expr": "tiny" },
+        });
+        let args = from_value(args).unwrap();
+        ask(&mut h, |reply| Ask::SetPath { args, reply }).unwrap();
+        h.state_mut().tab = Tab::Feffit;
+        let name = "feffit_batch".to_owned();
+        ask(&mut h, |reply| Ask::OpenWindow { name, reply }).unwrap();
+
+        // The second fit is to the first one's model, which leaves next to no
+        // misfit and errors.
+        for fit in ["data", "model"] {
+            let mode = Some("fit".to_owned());
+            let said = ask(&mut h, |reply| Ask::RunFit { mode, reply }).unwrap();
+            let batch = |args: serde_json::Value| {
+                let args = from_value(args).unwrap();
+                |reply| Ask::FeffitBatch { args, reply }
+            };
+            let batch_said = ask(&mut h, batch(json!({ "action": "run_all" }))).unwrap();
+            let items = json!({ "action": "save_items", "items": ["sigma2", "third", "fourth"] });
+            ask(&mut h, batch(items)).unwrap();
+            let log = dir.join("log.txt");
+            let args = json!({ "action": "save_result", "path": log });
+            let args = from_value(args).unwrap();
+            ask(&mut h, |reply| Ask::FeffitFile { args, reply }).unwrap();
+            let results = ask(&mut h, |reply| Ask::GetResults { reply }).unwrap();
+            h.run();
+
+            let shown: Vec<String> = h
+                .query_all_by(|n| n.role() == egui::accesskit::Role::Label)
+                .map(|n| n.accesskit_node().value().unwrap_or_default())
+                .collect();
+            let feffit = &h.state().feffit;
+            let r = feffit.result().unwrap();
+            let (chi2, reduced, rfactor) = (r.chi_square, r.chi2_reduced, r.rfactor);
+            if fit == "model" {
+                assert!(reduced < 1e-5 && rfactor < 1e-6, "{reduced} {rfactor}");
+            }
+
+            let variables = r.best.iter().chain(&r.derived);
+            let variables = variables.map(|b| (b.name.clone(), (b.value, b.stderr)));
+            let of_path = r.path_params.iter();
+            let of_path = of_path.map(|p| (p.name.clone(), (p.value, p.stderr)));
+            let known: std::collections::HashMap<_, _> = variables.clone().chain(of_path).collect();
+            assert!(known["tiny"].0.abs() < 1e-6 && known["fourth"].1 < 1e-6);
+            for (text, lines) in [
+                (results.clone(), 4 + 1 + 8),
+                (std::fs::read_to_string(&log).unwrap(), 4 + 1 + 8),
+                (feffit.report_for(ReportKind::FitValues), 4),
+                (feffit.report_for(ReportKind::PathSumm), 8),
+            ] {
+                let text = text.replace("+/-", "±");
+                let told = text.lines().filter_map(|l| {
+                    let (name, rest) = l.split_once(" = ")?;
+                    let (v, err) = rest.split_once(" ± ")?;
+                    Some((name.split_whitespace().last()?, (v.trim(), err)))
+                });
+                let told: Vec<_> = told.collect();
+                assert_eq!(told.len(), lines, "{text}");
+                for (name, told) in told {
+                    check(name, known[name], told, 6);
+                }
+            }
+            let fixed = feffit.report_for(ReportKind::FixValues);
+            assert!(
+                fixed.contains("  held           =    1.2345e-6\n"),
+                "{fixed}"
+            );
+
+            for item in ["sigma2", "third", "fourth"] {
+                let table = dir.join(format!("project/Results/save_items_{item}.txt"));
+                let table = std::fs::read_to_string(table).unwrap();
+                let row = table.lines().find(|l| !l.starts_with('#')).unwrap();
+                let row: Vec<&str> = row.split_whitespace().collect();
+                check(item, known[item], (row[1], row[2]), 6);
+            }
+
+            let grid = shown.iter().filter_map(|l| l.split_once(" ± "));
+            let grid: Vec<_> = grid.collect();
+            assert_eq!(grid.len(), variables.clone().count());
+            for ((name, known), told) in variables.zip(grid) {
+                check(&name, known, told, 5);
+            }
+
+            check_statistics(&said, &[("χ²ᵣ = ", reduced, 4), ("R = ", rfactor, 5)]);
+            let summary = feffit.report_for(ReportKind::ResultsSumm);
+            for text in [&results, &summary] {
+                let keys = [
+                    ("chi_square     = ", chi2, 6),
+                    ("reduced chi^2  = ", reduced, 6),
+                    ("R-factor       = ", rfactor, 6),
+                ];
+                check_statistics(text, &keys);
+            }
+            let keys = [("chi2_reduced = ", reduced, 4), ("rfactor = ", rfactor, 5)];
+            check_statistics(&batch_said, &keys);
+            let shown = shown.join("\n");
+            let keys = [
+                ("\nred. χ²\n", reduced, 5),
+                ("\nχ²\n", chi2, 5),
+                ("\nR-factor\n", rfactor, 5),
+            ];
+            check_statistics(&shown, &keys);
+            let (_, row) = shown.split_once("\nnvarys\ncu\nok\n").unwrap();
+            check_statistics(&format!("\n{row}"), &[("\n", reduced, 4)]);
+            let (_, row) = row.split_once('\n').unwrap();
+            check_statistics(&format!("\n{row}"), &[("\n", rfactor, 5)]);
+
+            let model = feffit.plot().unwrap().model_chi.clone();
+            h.state_mut().session.change(0, |g| g.chi = Some(model));
+        }
+
+        let role = egui::accesskit::Role::SpinButton;
+        for (field, value) in [("held value", "1.2345e-6"), ("third1", "1.2e-6")] {
+            let field = h.get_by_role_and_label(role, field);
+            assert_eq!(field.accesskit_node().value().as_deref(), Some(value));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// The header of an AUTOBK or a Feffit file tells the settings it was made with
     /// to their last digit, and in the original's decimals where those hold them.
     #[test]

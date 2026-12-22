@@ -359,6 +359,10 @@ versioned independently.
   repeated the typed one.
 - MCP `set_params` keeps the value and the expression of a fit parameter
   that a call leaves out; the value became 0 and the expression empty.
+- Feffit results: a value or error too small for the fixed decimals,
+  such as a third or fourth cumulant, is written with its digits
+  (`1.2e-6`) instead of as 0.000000, in the report, the View windows,
+  the batch table, the Save items files and the parameter fields.
 
 ## [0.4.1] - 2026-12-17
 
