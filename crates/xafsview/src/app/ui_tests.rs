@@ -1972,6 +1972,59 @@ fn a_glitch_threshold_is_held_to_its_fields_range() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The candidates a glitch search found are marked on the spectrum they were
+/// found on, and on no other group's, nor on a graph of another axis.
+#[test]
+fn glitch_marks_stay_with_their_spectrum() {
+    let dir = folder(
+        "glitchmarks",
+        &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))],
+    );
+    let mut h = harness();
+    load(&mut h, &["cu.dat", "low.dat"].map(|n| dir.join(n)));
+    let app = h.state_mut();
+    app.session.change(0, |g| g.mu[5] += 5.0);
+    app.session.current = Some(0);
+    app.apply_mcp_edit_mu(&serde_json::from_value(serde_json::json!({"action": "find"})).unwrap())
+        .unwrap();
+    let ctx = h.ctx.clone();
+    let mut marks = |ask: &dyn Fn(&mut XafsViewApp)| {
+        ask(h.state_mut());
+        settle(&mut h);
+        h.state().plot.get_all_markers().len()
+    };
+    let show = |i: usize| {
+        let ctx = ctx.clone();
+        move |app: &mut XafsViewApp| {
+            let (reply, _rx) = tokio::sync::oneshot::channel();
+            let indices = vec![i.into()];
+            app.handle_mcp_request(
+                crate::mcp::McpRequest::SelectGroups { indices, reply },
+                &ctx,
+            );
+        }
+    };
+    let graph = |name: &'static str| {
+        move |app: &mut XafsViewApp| {
+            let args = serde_json::from_value(serde_json::json!({ "graph": name })).unwrap();
+            app.apply_mcp_graph(args).unwrap();
+        }
+    };
+    let found = marks(&|_| ());
+    assert!(found > 0);
+    assert_eq!(marks(&show(1)), 0, "another group");
+    assert_eq!(marks(&show(0)), found, "its own again");
+    assert_eq!(marks(&graph("*K.CHI")), 0, "a k axis");
+    assert_eq!(marks(&graph("XMU + BKG")), found);
+    assert_eq!(marks(&|app| app.tab = Tab::Feffit), 0, "the fit's graph");
+    assert_eq!(marks(&|app| app.tab = Tab::Autobk), found);
+    let edit = |app: &mut XafsViewApp| {
+        app.session.change(0, |g| g.mu[5] -= 5.0);
+    };
+    assert_eq!(marks(&edit), 0, "the spectrum changed");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A point that is not a number is found and removed as a glitch, and a
 /// smoothing that would spread it over the spectrum is refused.
 #[test]

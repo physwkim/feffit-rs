@@ -257,6 +257,8 @@ versioned independently.
 - Results of the LCF, PCA, MBACK and XANES windows go once a group they
   were computed from changes or is removed; they stayed on the window as
   if they were of the new data.
+- Glitch markers are drawn only on the spectrum that was searched; they
+  stayed on the graph of the next group.
 
 ## [0.4.1] - 2026-12-17
 

@@ -34,7 +34,7 @@ use crate::plot_data::PlotDataWindow;
 use crate::rebin_ui::RebinWindow;
 use crate::reduce_ui::{ControlsChange, GraphType, ReductionUi, TheoryStd};
 use crate::selfabs_ui::SelfAbsWindow;
-use crate::session::{Found, Groups, Session, Stamp};
+use crate::session::{Found, Groups, Held, Session, Stamp};
 use crate::status_log::LogEntry;
 use crate::timeres_ui::TimeResolvedWindow;
 use crate::watcher_ui::WatcherWindow;
@@ -246,6 +246,9 @@ pub struct XafsViewApp {
     /// for (see [`redraw_graph`](Self::redraw_graph)).
     last_tab: Tab,
     drawn: u64,
+    /// The energies the last glitch search found on one group, marked while the
+    /// shared plot shows that group on an energy axis.
+    glitches: Held<Vec<f64>>,
     /// Whether the About window (Help menu) is open.
     about_open: bool,
     /// The status strip's line plus the cumulative session message log — every
@@ -592,6 +595,7 @@ impl XafsViewApp {
             last_refit_key: None,
             last_tab: Tab::Atoms,
             drawn: 0,
+            glitches: Held::default(),
             about_open: false,
             status: Default::default(),
             jobs: Default::default(),
@@ -3603,6 +3607,7 @@ impl XafsViewApp {
             last_refit_key: _,
             last_tab: _,
             drawn: _,
+            glitches: _,
             about_open: _,
             status: _,
             jobs: _,
@@ -3744,7 +3749,6 @@ impl XafsViewApp {
             }
         }
         self.edit_xmu.reset_seed();
-        self.plot.set_x_markers(&[], GLITCH_MARKER);
     }
 
     /// An MCP reply from a group tool, with its changes put into the session.
@@ -3758,8 +3762,7 @@ impl XafsViewApp {
     }
 
     /// What follows a μ(E) edit, or its undo, once group `edited` holds the
-    /// new spectrum. Any edit moves the data the glitch-candidate markers
-    /// pointed at. And the edit cleared the group's derived arrays
+    /// new spectrum. The edit cleared the group's derived arrays
     /// ([`XasGroup::clear_derived`]: e0, χ(k), the FTs), which left the Autobk
     /// fields at "0.0 eV" and the k/R graphs blank until the next AUTOBK run;
     /// so the current group gets the same live-preview reduction a finished
@@ -3767,7 +3770,6 @@ impl XafsViewApp {
     /// written), with the result's E₀ and k-point count, or why it failed,
     /// appended to `msg`.
     fn after_mu_edit(&mut self, edited: usize, msg: &mut String) {
-        self.plot.set_x_markers(&[], GLITCH_MARKER);
         if self.session.current == Some(edited) && !self.session.groups[edited].mu.is_empty() {
             match self.recompute_reduction() {
                 Some((e0, n)) => msg.push_str(&format!(" E₀ = {e0:.2} eV, {n} k-points.")),
@@ -3787,8 +3789,10 @@ impl XafsViewApp {
             return Err("Load a spectrum to edit.".to_owned());
         }
         let energies = feffit::xasdata::find_glitches(g, nsig).map_err(|e| e.to_string())?;
+        let of = self.session.groups.stamps(self.session.current);
+        self.glitches = Held::new(energies.clone(), of);
         if energies.is_empty() {
-            self.plot.set_x_markers(&[], GLITCH_MARKER);
+            self.mark_glitches();
             return Ok(format!("Auto deglitch: no candidates at {nsig:.0}σ."));
         }
         // The markers are energies — show them on the E-space graph, which is
@@ -3796,7 +3800,6 @@ impl XafsViewApp {
         self.tab = Tab::Autobk;
         self.reduction.graph = GraphType::MuBkg;
         self.replot_graph();
-        self.plot.set_x_markers(&energies, GLITCH_MARKER);
         let shown: Vec<String> = energies.iter().take(6).map(|e| format!("{e:.1}")).collect();
         let more = if energies.len() > shown.len() {
             ", …"
@@ -3814,8 +3817,7 @@ impl XafsViewApp {
     /// batch edit (the Edit-μ(E) button and the MCP `deglitch` tool both come
     /// through here). Returns `(points removed, groups changed, groups
     /// targeted, an entry for each without μ(E))`. It drops the undo snapshots
-    /// of each group it changed (they no longer describe one edit) and, on any
-    /// removal, stale candidate markers.
+    /// of each group it changed: they no longer describe one edit.
     fn deglitch_targets(
         &mut self,
         nsig: f64,
@@ -3832,9 +3834,6 @@ impl XafsViewApp {
                 groups += 1;
                 self.session.change(idx, |slot| *slot = g);
             }
-        }
-        if total > 0 {
-            self.plot.set_x_markers(&[], GLITCH_MARKER);
         }
         Ok((total, groups, targets.len(), skipped))
     }
@@ -3886,6 +3885,17 @@ impl XafsViewApp {
         }
     }
 
+    /// Mark the glitch candidates on the shared plot when it shows the group
+    /// they were found on, and take the marks off when it does not.
+    fn mark_glitches(&mut self) {
+        let shown = self.tab == Tab::Autobk
+            && self.reduction.graph.x_is_energy()
+            && self.glitches.of() == self.session.groups.stamps(self.session.current);
+        let found = self.glitches.get(&self.session.groups);
+        let xs = found.filter(|_| shown).map_or(&[][..], Vec::as_slice);
+        self.plot.set_x_markers(xs, GLITCH_MARKER);
+    }
+
     /// Redraw the shared plot for the active group according to the selected
     /// [`GraphType`]. Curves that need a stage not yet computed are skipped.
     /// Autobk-tab content: callers outside the Autobk tab's own controls go
@@ -3906,6 +3916,7 @@ impl XafsViewApp {
             self.overlay_other_groups();
         }
         let changed = self.plot.commit_declare();
+        self.mark_glitches();
         // On the k-weighted χ graphs, y-autoscale over the FT k-window only:
         // the AUTOBK spline can hook sharply at the data end (parity with the
         // original tool), and fitting y to the hook squashes the oscillations
@@ -4783,6 +4794,7 @@ impl XafsViewApp {
         if self.feffit_batch.show_on_graph() {
             self.overlay_feffit_runs();
         }
+        self.mark_glitches();
     }
 
     /// Overlay every Feffit-batch run's data + model curves for the selected

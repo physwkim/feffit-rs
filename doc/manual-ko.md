@@ -170,6 +170,7 @@ Autobk 탭의 **Edit μ(E)** 버튼(또는 Tools 메뉴)으로 엽니다.
 ![Edit μ(E) 창](images/xv-edit-mu.png)
 
 - **Deglitch**: **Find**가 튀는 점을 자동으로 찾고(기준 nσ), **Remove**가 지웁니다.
+  찾은 점의 표시는 검색한 스펙트럼에만 나오고, 그 group의 데이터가 바뀌면 사라집니다.
   **Remove in N checked groups**는 체크한 group 전부에 적용합니다. 점 하나는
   에너지를 입력하거나 그래프에서 클릭한 뒤 **use clicked**로 지정해 **Remove
   point**, 구간은 **Remove range**로 지웁니다.
