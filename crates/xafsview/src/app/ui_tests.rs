@@ -1803,6 +1803,7 @@ fn the_group_values_list_each_groups_edge_shift_and_white_line() {
 fn a_group_tools_small_numbers_are_told_by_their_digits() {
     use crate::mcp::McpRequest as Ask;
     use feffit::xasdata::process::logratio::log_ratio_groups;
+    use feffit::xasdata::process::peakfit::{Lineshape, PeakSpace, Shape, peak_fit};
     use output_files::ask;
     use serde_json::{from_value, json};
 
@@ -1887,6 +1888,65 @@ fn a_group_tools_small_numbers_are_told_by_their_digits() {
         let step = line.split('\t').nth(3).unwrap();
         check(&mut h, "edge step", step, x);
     }
+
+    // A pre-edge peak of 3e-5 over an edge that is an arctangent.
+    for i in [0, 1] {
+        h.state_mut().session.change(i, |g| {
+            let e0 = g.e0.unwrap();
+            let y = g.energy.iter().enumerate().map(|(n, e)| {
+                let x = e - e0;
+                0.5 + x.atan() / std::f64::consts::PI
+                    + 1e-5 * (-(x + 12.0).powi(2) / 4.5).exp()
+                    + 1e-7 * ((n * n) as f64).sin()
+            });
+            g.flat = Some(y.collect());
+        });
+    }
+    let e0 = h.state().session.groups[0].e0.unwrap();
+    let args = json!({"groups": ["cu", "mix"], "emin": -30, "emax": 30, "lineshapes": [
+        {"shape": "atan", "name": "edge", "height": 1, "center": e0, "width": 1, "fix": ["center"]},
+        {"shape": "gaussian", "name": "faint", "height": 1e-5, "center": e0 - 12.0, "width": 1.5,
+         "fix": ["center"]},
+    ]});
+    let args = from_value(args).unwrap();
+    let said = ask(&mut h, |reply| Ask::PeakFit { args, reply }).unwrap();
+    let mut shapes = [
+        (Shape::Atan, "edge", 1.0, e0, 1.0),
+        (Shape::Gaussian, "faint", 1e-5, e0 - 12.0, 1.5),
+    ]
+    .map(|(shape, name, height, center, width)| Lineshape {
+        name: name.to_owned(),
+        shape,
+        values: [height, center, width, 0.0],
+        fixed: [false, true, false, false],
+    })
+    .to_vec();
+    let table: Vec<Vec<&str>> = said.lines().map(|l| l.split('\t').collect()).collect();
+    let head = table.iter().find(|r| r[0] == "group").unwrap();
+    for i in [0, 1] {
+        let g = &h.state().session.groups[i];
+        let fit = peak_fit(g, PeakSpace::Flat, -30.0, 30.0, &shapes, true).unwrap();
+        let row = table.iter().find(|r| r[0] == g.label).unwrap();
+        assert_eq!(row.len(), head.len(), "{said}");
+        for (column, text) in head.iter().zip(row).skip(1) {
+            let of = |of: &str| fit.lineshapes.iter().position(|s| of.starts_with(&s.name));
+            let x = match (*column, of(column)) {
+                ("R-factor", _) => fit.rfactor,
+                ("reduced chi-square", _) => fit.chi_reduced,
+                (name, Some(l)) => {
+                    let p = if name.contains("height") { 0 } else { 2 };
+                    match name.ends_with(" error") {
+                        true => fit.errors[l][p].unwrap(),
+                        false => fit.lineshapes[l].values[p],
+                    }
+                }
+                other => panic!("{other:?}"),
+            };
+            check(&mut h, column, text, x);
+        }
+        shapes = fit.lineshapes;
+    }
+    assert!(head.contains(&"faint height error"), "{said}");
 
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     std::fs::remove_dir_all(dir).unwrap();
@@ -12257,15 +12317,17 @@ fn a_peak_fit_warns_of_the_values_it_ended_at() {
                     .map(str::to_owned)
                     .collect::<Vec<_>>()
             };
-            let odd = row("group").iter().position(|h| h.starts_with("odd"));
+            let column = |i: usize| {
+                let name = format!("odd {}", shape.param_name(i));
+                row("group").iter().position(|h| *h == name).unwrap()
+            };
             // The row of a group not fitted has the reason alone.
-            let (far, negative) = match &row(label)[1..] {
-                [_] => (false, false),
+            let (far, negative) = match &row(label)[..] {
+                [_, _] => (false, false),
                 cells => {
-                    let odd = odd.unwrap();
-                    let center: f64 = cells[odd].parse().unwrap();
+                    let center: f64 = cells[column(1)].parse().unwrap();
                     let far = !(e0 - 30.0..=e0 + 200.0).contains(&center);
-                    (far, cells[odd + 1].starts_with('-'))
+                    (far, cells[column(2)].starts_with('-'))
                 }
             };
             for (n, (is, what)) in [

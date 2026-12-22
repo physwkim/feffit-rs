@@ -13,6 +13,7 @@ use rsplot::YAxis;
 use xraydb::XrayDb;
 
 use crate::chi_io::one_line;
+use crate::feffit_ui::{statistic, value_and_error};
 use crate::group_remap::{Failures, reason};
 use crate::group_tools::{Pick, Said, has_norm, pick, pick_each};
 use crate::limit::free;
@@ -952,7 +953,7 @@ impl PeakFitWindow {
 }
 
 /// The fits of the checked groups: R-factor, reduced χ² and each varied
-/// value, a group a row.
+/// value with its error, a group a row.
 fn sequence_cells(sequence: &[SeqRow]) -> (Vec<String>, Vec<Vec<String>>) {
     let mut head: Vec<String> = ["group", "R-factor", "reduced chi-square"]
         .map(String::from)
@@ -972,7 +973,9 @@ fn sequence_cells(sequence: &[SeqRow]) -> (Vec<String>, Vec<Vec<String>>) {
     if let Some(f) = first {
         for &(l, i) in &varied {
             let ls = &f.lineshapes[l];
-            head.push(format!("{} {}", ls.name, ls.shape.param_name(i)));
+            let value = format!("{} {}", ls.name, ls.shape.param_name(i));
+            let error = format!("{value} error");
+            head.extend([value, error]);
         }
     }
     let rows = sequence
@@ -981,13 +984,16 @@ fn sequence_cells(sequence: &[SeqRow]) -> (Vec<String>, Vec<Vec<String>>) {
             let mut row = vec![r.label.clone()];
             match &r.fit {
                 Ok(f) => {
-                    row.push(format!("{:.6}", f.rfactor));
-                    row.push(format!("{:.6}", f.chi_reduced));
-                    row.extend(
-                        varied
-                            .iter()
-                            .map(|&(l, i)| format!("{:.4}", f.lineshapes[l].values[i])),
-                    );
+                    row.push(statistic(f.rfactor, 6));
+                    row.push(statistic(f.chi_reduced, 6));
+                    row.extend(varied.iter().flat_map(|&(l, i)| {
+                        let v = f.lineshapes[l].values[i];
+                        let (v, e) = match f.errors[l][i] {
+                            Some(e) => value_and_error(v, e, 4),
+                            None => (statistic(v, 4), "—".to_owned()),
+                        };
+                        [v, e]
+                    }));
                 }
                 Err(e) => row.push(e.clone()),
             }
