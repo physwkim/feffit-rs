@@ -6,7 +6,7 @@ fit with five unbounded global variables, two of which feed path parameters
 through expressions (`deltar = 'alpha*reff'` exercises the per-path `reff`
 symbol). Emits the synthesized data, the best-fit values + uncertainties, and
 the rescaled fit statistics (chi_square, reduced, rfactor, aic, bic) consumed by
-`crates/feffit/tests/parity.rs`.
+`crates/feffit/tests/fit_parity.rs`.
 
 Unbounded variables are used deliberately so lmfit's internal<->external
 parameter transform is the identity and the fit reduces to a plain

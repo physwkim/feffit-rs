@@ -49,7 +49,7 @@ def main():
             os.path.dirname(__file__),
             "..",
             "crates",
-            "xasproc",
+            "feffit",
             "tests",
             "data",
             "ref_clean.txt",

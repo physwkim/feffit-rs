@@ -71,7 +71,7 @@ def main():
         os.path.dirname(__file__),
         "..",
         "crates",
-        "xasproc",
+        "feffit",
         "tests",
         "data",
         "ref_groups2matrix.txt",
