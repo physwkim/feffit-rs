@@ -417,9 +417,9 @@ versioned independently.
 - The In-situ map window says why no map was built, or how a profile's
   peak fit went, only beside the settings or the profile it was of.
 - XANES tools: the region and the arctangent's centre follow the
-  spectrum after a new E0, an alignment or a calibration, unless typed;
-  before, they stayed at the old energies, and the peak centroid was
-  computed from them.
+  spectrum after a new E0, an alignment or a calibration; values typed
+  move only by the group's energy shift. Before, they stayed at the old
+  energies, and the peak centroid was computed from them.
 - A Theory standard that covers only part of the background's k range is
   named, in the log and the MCP reply for each group reduced with it and
   under the Theory row for the current group. Outside its range it
