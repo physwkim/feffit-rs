@@ -97,7 +97,8 @@ Autobk 탭에서 **Open New file**을 누르면 아래 창이 뜹니다.
   레코드의 설정과 종류를 그대로 적고, XAFSView에서 배경 제거를 한 group은
   μ(E) 레코드로 적습니다. 배경 표준은 그 χ(k)를 가진 group을 함께
   저장할 때만 Athena의 배경 표준으로 남고, 아니면 Log에 적힙니다. Athena에서
-  가져온 group은 원래 레코드의 나머지 항목도 그대로 다시 씁니다. 레코드에는
+  가져온 group은 원래 레코드의 나머지 항목과 그 프로젝트의 journal(메모)도
+  그대로 다시 씁니다. 레코드에는
   μ(E)와 I0(Athena에서 가져온 group이면 signal과 stddev도)만 들어가므로
   It·If·Iref는 저장되지 않습니다. group 안의 기준 포일은 Athena처럼 그 group과
   짝지은 'Ref …' 레코드로 저장됩니다. 그 밖의 참조(reference) 짝은 두 group을

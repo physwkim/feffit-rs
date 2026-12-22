@@ -75,6 +75,9 @@ pub struct AthenaArgs {
     /// first background computed with the record's settings.
     #[serde(default)]
     pub standard: Option<(Vec<f64>, Vec<f64>)>,
+    /// The journal of the project it came with, saved again with it.
+    #[serde(default)]
+    pub journal: Vec<String>,
 }
 
 /// One spectrum of a project.

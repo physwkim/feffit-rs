@@ -477,6 +477,36 @@ fn a_saved_project_reads_back_with_its_settings_and_unknown_args() {
     }
 }
 
+/// The groups' projects' journals are saved with them, one after another and
+/// each once, whichever of a project's groups are saved.
+#[test]
+fn a_journal_is_saved_with_the_groups_of_its_project() {
+    let read = |lines: &[&str]| -> Vec<XasGroup> {
+        let mut project = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+        project.journal = lines.iter().map(|&l| l.to_owned()).collect();
+        let reduced = project.to_groups(&base()).reduce(|| {});
+        reduced.groups.into_iter().map(|(g, _)| g).collect()
+    };
+    let first = read(&["시료 A, 20 K", "", "glitch in scan 3"]);
+    let second = read(&["second beamtime"]);
+    let blank = read(&[""]);
+    let here = XasGroup::from_mu("here", first[0].energy.clone(), first[0].mu.clone());
+    let saved = |groups: &[&XasGroup]| {
+        AthenaProject::from_groups(groups.iter().copied(), &base(), "test")
+            .project
+            .journal
+    };
+    assert_eq!(
+        saved(&[&first[1]]),
+        ["시료 A, 20 K", "", "glitch in scan 3"]
+    );
+    assert_eq!(
+        saved(&[&here, &first[0], &blank[0], &second[0], &first[1]]),
+        ["시료 A, 20 K", "", "glitch in scan 3", "second beamtime"]
+    );
+    assert!(saved(&[&here, &blank[0]]).is_empty());
+}
+
 /// A record normalized only has its background computed with its record's
 /// standard when it is made μ(E), as Athena does, whatever became of the
 /// standard meanwhile; the standard's own standard is still used.

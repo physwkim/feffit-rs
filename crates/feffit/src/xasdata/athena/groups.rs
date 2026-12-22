@@ -339,7 +339,7 @@ impl AthenaProject {
         let mut read: Vec<(&AthenaRecord, ImportedGroup)> = self
             .records
             .iter()
-            .filter_map(|r| Some((r, import(r, project, base, &mut notes)?)))
+            .filter_map(|r| Some((r, import(r, project, &self.journal, base, &mut notes)?)))
             .collect();
         fold_references(&mut read, &mut notes);
         let index: HashMap<&str, usize> = read
@@ -371,7 +371,8 @@ impl AthenaProject {
     /// tied to it. A group's own [`reduced_with`](XasGroup::reduced_with)
     /// gives its settings, else the record it was read from, else
     /// `fallback` less its E0, fixed step and background standard, which
-    /// are another group's; `program` names the writer in the header.
+    /// are another group's; `program` names the writer in the header. The
+    /// journal is those of the projects the groups were read from, in turn.
     pub fn from_groups<'a>(
         groups: impl IntoIterator<Item = &'a XasGroup>,
         fallback: &ReduceParams,
@@ -503,6 +504,13 @@ impl AthenaProject {
                 dropped.join(", ")
             ));
         }
+        let mut journals: Vec<&[String]> = Vec::new();
+        for a in groups.iter().filter_map(|g| g.athena.as_ref()) {
+            let written = a.journal.iter().any(|line| !line.trim().is_empty());
+            if written && !journals.contains(&a.journal.as_slice()) {
+                journals.push(&a.journal);
+            }
+        }
         Exported {
             project: AthenaProject {
                 header: vec![
@@ -510,6 +518,7 @@ impl AthenaProject {
                     format!("# Written by {program}"),
                 ],
                 records,
+                journal: journals.concat(),
                 ..Default::default()
             },
             notes,
@@ -520,6 +529,7 @@ impl AthenaProject {
 fn import(
     record: &AthenaRecord,
     project: u64,
+    journal: &[String],
     base: &ReduceParams,
     notes: &mut Vec<String>,
 ) -> Option<ImportedGroup> {
@@ -594,6 +604,7 @@ fn import(
         other: record.other.clone(),
         project,
         standard: None,
+        journal: journal.to_vec(),
     };
     group.importance = athena.importance();
     group.merged = match record.arg_str("is_merge").map(str::trim) {
