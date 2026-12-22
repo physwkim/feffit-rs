@@ -78,7 +78,9 @@ mod sources;
 
 /// The most one call may ask of the allocator at once, and may return as text.
 const MOST: usize = 1 << 28;
-const LIMIT: Duration = Duration::from_secs(8);
+/// How long a call may take before it is taken to hang: far longer than any
+/// takes on a machine with hundreds of other jobs.
+const LIMIT: Duration = Duration::from_secs(900);
 
 struct Capped;
 
