@@ -3376,10 +3376,18 @@ mod output_files {
             })
         };
         let folder = std::fs::read(dir.join("feff0009.dat")).unwrap_err();
+        let lacks = |n: u32| {
+            let part = match n {
+                6 => "table of amplitudes and phases over a rising k",
+                _ => "line of its legs, degeneracy and half length",
+            };
+            format!("not a whole FEFF path, it has no {part}")
+        };
+        let file = |n: u32| dir.join(format!("feff{n:04}.dat")).display().to_string();
         let why = |n: u32| match n {
             3 => "feff path file not found".to_owned(),
-            9 => format!("feff path file not read: {folder}"),
-            _ => "feff path file not read: the file holds no FEFF path".to_owned(),
+            9 => format!("feff path file not read: {}: {folder}", file(9)),
+            _ => format!("feff path file not read: {}: {}", file(n), lacks(n)),
         };
         for others in [&[3][..], &[6], &[7], &[8], &[9], &[3, 7, 8, 9]] {
             let (n, all) = (others.len(), [&[1], others].concat());
@@ -3395,7 +3403,7 @@ mod output_files {
 
         let path = serde_json::json!({ "path": dir.join("feff0007.dat") });
         let path = serde_json::from_value(path).unwrap();
-        let told = "Path load failed: the file holds no FEFF path".to_owned();
+        let told = format!("Path load failed: {}: {}", file(7), lacks(7));
         assert_eq!(h.state_mut().mcp_add_path(path), Err(told));
         std::fs::remove_dir_all(dir).unwrap();
     }

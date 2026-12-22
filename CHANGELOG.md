@@ -234,7 +234,8 @@ versioned independently.
 - A name typed into Output file keeps what follows its dots: "scan.001"
   and "scan.002" no longer both write "scank.chi"; only .chi and .bkg
   are dropped.
-- Adding a .dat file that holds no FEFF path no longer ends the program.
+- Adding a .dat file that holds no FEFF path no longer ends the program;
+  the message names the part the file lacks, also for one cut short.
 - A line break or tab in a group's label or a file's name is written as
   `\n` or `\t` in output files, where it broke the header or the
   columns.

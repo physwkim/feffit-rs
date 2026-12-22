@@ -833,7 +833,7 @@ mod path_def_tests {
 
     fn path(file: &str) -> FeffPath {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data");
-        FeffPath::new(FeffDatFile::from_path(dir.join(file)).unwrap())
+        FeffPath::from_path(dir.join(file)).unwrap()
     }
 
     /// Forward-evaluate two Cu paths whose `deltar`/`sigma2` are the given

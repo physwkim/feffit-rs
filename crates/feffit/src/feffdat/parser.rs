@@ -10,8 +10,9 @@
 //! Only the `pha/amp/rep/lam/k` arrays and `reff/degen` feed the EXAFS
 //! equation; the rest is metadata reproduced for reporting parity.
 
+use std::fmt;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::feffdat::constants::ktoe;
 
@@ -78,6 +79,41 @@ pub struct FeffDatFile {
     pub amp: Vec<f64>,
 }
 
+/// Why a `feffNNNN.dat` file gives no path.
+#[derive(Debug)]
+pub enum FeffDatError {
+    /// The file could not be read.
+    Io { file: PathBuf, source: io::Error },
+    /// The file, or a text of none, lacks a part of a path.
+    Missing {
+        file: Option<String>,
+        part: &'static str,
+    },
+}
+
+impl fmt::Display for FeffDatError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            FeffDatError::Io { file, source } => write!(f, "{}: {source}", file.display()),
+            FeffDatError::Missing { file, part } => {
+                if let Some(file) = file {
+                    write!(f, "{file}: ")?;
+                }
+                write!(f, "not a whole FEFF path, it has no {part}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for FeffDatError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            FeffDatError::Io { source, .. } => Some(source),
+            FeffDatError::Missing { .. } => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
     Header,
@@ -87,14 +123,40 @@ enum Mode {
 
 impl FeffDatFile {
     /// Read and parse a `feffNNNN.dat` file from disk.
-    pub fn from_path(path: impl AsRef<Path>) -> io::Result<Self> {
+    pub fn from_path(path: impl AsRef<Path>) -> Result<Self, FeffDatError> {
         let p = path.as_ref();
         // Lenient decode: the TITLE line can carry CP949/EUC-KR text from a
         // Korean-typed feff.inp, which a strict UTF-8 read would reject.
-        let text = crate::textio::read_to_string_lenient(p)?;
-        let mut f = Self::parse(&text);
+        let text = crate::textio::read_to_string_lenient(p).map_err(|source| FeffDatError::Io {
+            file: p.to_owned(),
+            source,
+        })?;
+        let mut f = Self::read(&text);
         f.filename = Some(p.to_string_lossy().into_owned());
+        f.check()?;
         Ok(f)
+    }
+
+    /// Whether the file has every part a path is computed from.
+    pub(crate) fn check(&self) -> Result<(), FeffDatError> {
+        let n = self.k.len();
+        let columns = [&self.pha, &self.amp, &self.rep, &self.lam];
+        let part = if self.nleg == 0 {
+            "line of its legs, degeneracy and half length"
+        } else if self.geom.len() < 2 {
+            "positions of its atoms"
+        } else if n < 2
+            || !self.k.windows(2).all(|w| w[0] < w[1])
+            || columns.iter().any(|c| c.len() != n)
+        {
+            "table of amplitudes and phases over a rising k"
+        } else {
+            return Ok(());
+        };
+        Err(FeffDatError::Missing {
+            file: self.filename.clone(),
+            part,
+        })
     }
 
     /// Largest wavenumber present in the tabulated grid.
@@ -110,7 +172,13 @@ impl FeffDatFile {
     }
 
     /// Parse the textual contents of a `feffNNNN.dat` file.
-    pub fn parse(text: &str) -> Self {
+    pub fn parse(text: &str) -> Result<Self, FeffDatError> {
+        let f = Self::read(text);
+        f.check()?;
+        Ok(f)
+    }
+
+    fn read(text: &str) -> Self {
         let mut f = FeffDatFile::default();
         let mut mode = Mode::Header;
         let mut pcounter: usize = 0;

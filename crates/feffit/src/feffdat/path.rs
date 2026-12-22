@@ -1,14 +1,13 @@
 //! The EXAFS path sum, a port of `larch.xafs.feffdat.FeffPathGroup._calc_chi`,
 //! `path2chi`, and `ff2chi`.
 
-use std::io;
 use std::path::Path;
 
 use num_complex::Complex64;
 
 use crate::feffdat::constants::{ETOK, SMALL_ENERGY};
 use crate::feffdat::interp::{CubicSpline, Interp, interp_linear};
-use crate::feffdat::parser::FeffDatFile;
+use crate::feffdat::parser::{FeffDatError, FeffDatFile};
 use crate::number::{self, BadNumber, require};
 use crate::xafsft::MAX_NFFT;
 
@@ -120,20 +119,21 @@ pub struct FeffPath {
 
 impl FeffPath {
     /// Read a feff.dat file and wrap it as a path with default parameters.
-    pub fn from_path(path: impl AsRef<Path>) -> io::Result<Self> {
-        let feffdat = FeffDatFile::from_path(path)?;
-        Ok(Self::new(feffdat))
+    pub fn from_path(path: impl AsRef<Path>) -> Result<Self, FeffDatError> {
+        Self::new(FeffDatFile::from_path(path)?)
     }
 
     /// Build a path from an already-parsed file, with default parameters.
-    pub fn new(feffdat: FeffDatFile) -> Self {
+    /// Fails when the file lacks a part of a path.
+    pub fn new(feffdat: FeffDatFile) -> Result<Self, FeffDatError> {
+        feffdat.check()?;
         let params = PathParams::defaults(feffdat.degen);
         // pre-calculate spline coefficients (larch: create_spline_coefs)
         let spline_pha = CubicSpline::new(&feffdat.k, &feffdat.pha);
         let spline_amp = CubicSpline::new(&feffdat.k, &feffdat.amp);
         let spline_rep = CubicSpline::new(&feffdat.k, &feffdat.rep);
         let spline_lam = CubicSpline::new(&feffdat.k, &feffdat.lam);
-        FeffPath {
+        Ok(FeffPath {
             feffdat,
             params,
             use_path: true,
@@ -144,7 +144,7 @@ impl FeffPath {
             k: Vec::new(),
             chi: Vec::new(),
             chi_imag: Vec::new(),
-        }
+        })
     }
 
     /// Replace the path parameters (builder-style).

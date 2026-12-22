@@ -2673,11 +2673,11 @@ mod tests {
         };
         ui.add_path(
             "feff0001.dat".into(),
-            FeffPath::new(FeffDatFile::parse(FEFF0001)),
+            FeffPath::new(FeffDatFile::parse(FEFF0001).unwrap()).unwrap(),
         );
         ui.add_path(
             "feff0002.dat".into(),
-            FeffPath::new(FeffDatFile::parse(FEFF0002)),
+            FeffPath::new(FeffDatFile::parse(FEFF0002).unwrap()).unwrap(),
         );
         ui
     }
@@ -2793,7 +2793,10 @@ mod tests {
         let mut ui = feffit_ui_with_paths();
         ui.paths.remove(0);
         assert!(matches!(ui.paths[0].to_pathspec().sigma2, Spec::Expr(ref s) if s == "sig2"));
-        ui.add_path("again".into(), FeffPath::new(FeffDatFile::parse(FEFF0001)));
+        ui.add_path(
+            "again".into(),
+            FeffPath::new(FeffDatFile::parse(FEFF0001).unwrap()).unwrap(),
+        );
         assert!(matches!(ui.paths[1].to_pathspec().sigma2, Spec::Expr(ref s) if s == "sig3"));
     }
 
@@ -2812,10 +2815,14 @@ mod tests {
         let mut ui = FeffitUi::default();
         ui.apply_inp(&inp).expect("a feffit.inp");
         for (ip, file) in inp.paths.iter().zip([FEFF0001, FEFF0002]) {
-            ui.add_inp_path(ip.file.clone(), FeffPath::new(FeffDatFile::parse(file)), ip);
+            ui.add_inp_path(
+                ip.file.clone(),
+                FeffPath::new(FeffDatFile::parse(file).unwrap()).unwrap(),
+                ip,
+            );
         }
         assert!(matches!(ui.paths[0].to_pathspec().degen, Spec::Expr(ref s) if s == "n1"));
-        let file_degen = FeffDatFile::parse(FEFF0002).degen;
+        let file_degen = FeffDatFile::parse(FEFF0002).unwrap().degen;
         assert!(matches!(ui.paths[1].to_pathspec().degen, Spec::Const(d) if d == file_degen));
     }
 
@@ -2826,7 +2833,7 @@ mod tests {
         ui.apply_inp(&inp).expect("a feffit.inp");
         ui.add_inp_path(
             "feff0001.dat".into(),
-            FeffPath::new(FeffDatFile::parse(FEFF0001)),
+            FeffPath::new(FeffDatFile::parse(FEFF0001).unwrap()).unwrap(),
             &inp.paths[0],
         );
         let params = ui.fit_params().expect("no clash");
@@ -2877,7 +2884,11 @@ mod tests {
 
     #[test]
     fn seeded_path_wires_default_variables() {
-        let row = PathRow::new("p".into(), FeffPath::new(FeffDatFile::parse(FEFF0001)), 1);
+        let row = PathRow::new(
+            "p".into(),
+            FeffPath::new(FeffDatFile::parse(FEFF0001).unwrap()).unwrap(),
+            1,
+        );
         let spec = row.to_pathspec();
         // Amplitude is the shared `amp` times the per-path N (fixed at 1); e0/Δr
         // wire to the shared globals; σ² is the per-path `sig1` variable.
@@ -2895,7 +2906,11 @@ mod tests {
     fn per_path_sigma_uses_the_path_number() {
         // Path 2's σ² is a distinct variable `sig2`, so two paths refine
         // independent Debye-Waller factors.
-        let row = PathRow::new("p".into(), FeffPath::new(FeffDatFile::parse(FEFF0001)), 2);
+        let row = PathRow::new(
+            "p".into(),
+            FeffPath::new(FeffDatFile::parse(FEFF0001).unwrap()).unwrap(),
+            2,
+        );
         let spec1 = row.to_pathspec();
         assert!(matches!(spec1.sigma2, Spec::Expr(ref s) if s == "sig2"));
         assert!(matches!(spec1.s02, Spec::Expr(ref s) if s == "amp*N2"));
@@ -2903,7 +2918,11 @@ mod tests {
 
     #[test]
     fn disabled_local_becomes_a_constant_and_registers_no_variable() {
-        let mut row = PathRow::new("p".into(), FeffPath::new(FeffDatFile::parse(FEFF0001)), 1);
+        let mut row = PathRow::new(
+            "p".into(),
+            FeffPath::new(FeffDatFile::parse(FEFF0001).unwrap()).unwrap(),
+            1,
+        );
         // Turn σ² off: it should fall back to its constant value, not `sig1`.
         row.locals[LOC_SIG].enabled = false;
         row.locals[LOC_SIG].value = 0.005;
@@ -3393,7 +3412,7 @@ mod tests {
         ui.apply_inp(&inp).expect("a feffit.inp");
         ui.add_inp_path(
             "feff0001.dat".into(),
-            FeffPath::new(FeffDatFile::parse(FEFF0001)),
+            FeffPath::new(FeffDatFile::parse(FEFF0001).unwrap()).unwrap(),
             &inp.paths[0],
         );
         let spec = ui.paths[0].to_pathspec();
@@ -3418,7 +3437,7 @@ mod tests {
         ui.apply_inp(&inp).expect("a feffit.inp");
         ui.add_inp_path(
             "feff0001.dat".into(),
-            FeffPath::new(FeffDatFile::parse(FEFF0001)),
+            FeffPath::new(FeffDatFile::parse(FEFF0001).unwrap()).unwrap(),
             &inp.paths[0],
         );
         let spec = ui.paths[0].to_pathspec();
@@ -3642,7 +3661,11 @@ mod tests {
         // The "Add ▾" menu offers the shared global variables the default path
         // wiring references; σ² is per-path now, not a global.
         let offered: Vec<&str> = STANDARD_VARS.iter().map(|(n, _, _)| *n).collect();
-        let row = PathRow::new("p".into(), FeffPath::new(FeffDatFile::parse(FEFF0001)), 1);
+        let row = PathRow::new(
+            "p".into(),
+            FeffPath::new(FeffDatFile::parse(FEFF0001).unwrap()).unwrap(),
+            1,
+        );
         let spec = row.to_pathspec();
         let wiring = format!("{:?} {:?} {:?}", spec.s02, spec.e0, spec.deltar);
         for needed in ["amp", "del_e0", "alpha"] {

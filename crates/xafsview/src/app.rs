@@ -1199,7 +1199,8 @@ impl XafsViewApp {
     /// with the given wiring overrides.
     fn mcp_add_path(&mut self, args: mcp::AddPathArgs) -> Result<String, String> {
         let path = args.path.to_path_buf();
-        let fp = read_path_file(&path).map_err(|e| format!("Path load failed: {e}"))?;
+        let fp = feffit::feffdat::FeffPath::from_path(&path)
+            .map_err(|e| format!("Path load failed: {e}"))?;
         let label = args.label.unwrap_or_else(|| {
             path.file_name()
                 .map(|s| s.to_string_lossy().into_owned())
@@ -4455,7 +4456,7 @@ impl XafsViewApp {
         };
         let mut added = 0usize;
         for path in paths {
-            match read_path_file(&path) {
+            match feffit::feffdat::FeffPath::from_path(&path) {
                 Ok(fp) => {
                     let label = path
                         .file_name()
@@ -5161,7 +5162,7 @@ impl XafsViewApp {
         let (files, differing) = self.find_path_files(&base, &inp.paths);
         for (ip, resolved) in inp.paths.iter().zip(files) {
             let read = match resolved {
-                Some(p) => match read_path_file(&p) {
+                Some(p) => match feffit::feffdat::FeffPath::from_path(&p) {
                     Ok(fp) => Ok((p, fp)),
                     Err(e) => Err(format!("feff path file not read: {e}")),
                 },
@@ -6696,17 +6697,6 @@ fn failed_note(failed: &[String]) -> String {
     failed.first().map_or_else(String::new, |first| {
         format!("; {} failed (first: {first})", failed.len())
     })
-}
-
-/// The FEFF path of a `feffNNNN.dat` file. A text without the table of one is an
-/// error: there is nothing to make a path of.
-fn read_path_file(path: &std::path::Path) -> std::io::Result<feffit::feffdat::FeffPath> {
-    let file = feffit::feffdat::FeffDatFile::from_path(path)?;
-    if file.k.len() < 2 {
-        let kind = std::io::ErrorKind::InvalidData;
-        return Err(std::io::Error::new(kind, "the file holds no FEFF path"));
-    }
-    Ok(feffit::feffdat::FeffPath::new(file))
 }
 
 /// The status-line tail for the sets of .dat files that took the next number

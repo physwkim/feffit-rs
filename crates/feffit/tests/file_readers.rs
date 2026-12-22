@@ -1,0 +1,306 @@
+//! Every reader of a file or a text, given one that is empty, cut short,
+//! binary, or of another kind: it says what is wrong, and never panics.
+
+use std::collections::BTreeSet;
+use std::fmt::Display;
+use std::io::Read;
+use std::panic::catch_unwind;
+use std::path::{Path, PathBuf};
+
+use feffit::feffdat::{FeffDatFile, FeffPath};
+use feffit::xasdata::{AthenaProject, ColumnFile, Session, XasGroup, read_chi_dat};
+
+/// How much a reader found: its points, atoms or records.
+trait Found {
+    fn found(&self) -> usize;
+}
+
+impl Found for FeffDatFile {
+    fn found(&self) -> usize {
+        self.k.len()
+    }
+}
+
+impl Found for FeffPath {
+    fn found(&self) -> usize {
+        self.feffdat.k.len()
+    }
+}
+
+impl Found for ColumnFile {
+    fn found(&self) -> usize {
+        self.nrows()
+    }
+}
+
+impl Found for (Vec<f64>, Vec<f64>) {
+    fn found(&self) -> usize {
+        self.0.len().min(self.1.len())
+    }
+}
+
+impl Found for Session {
+    fn found(&self) -> usize {
+        self.groups.len()
+    }
+}
+
+impl Found for AthenaProject {
+    fn found(&self) -> usize {
+        self.records.len()
+    }
+}
+
+trait Outcome {
+    fn outcome(self) -> Result<usize, String>;
+}
+
+impl<T: Found> Outcome for T {
+    fn outcome(self) -> Result<usize, String> {
+        Ok(self.found())
+    }
+}
+
+impl<T: Found, E: Display> Outcome for Result<T, E> {
+    fn outcome(self) -> Result<usize, String> {
+        self.map(|v| v.found()).map_err(|e| e.to_string())
+    }
+}
+
+/// A file's content, given as each reader takes it.
+struct Given {
+    path: PathBuf,
+    bytes: Vec<u8>,
+}
+
+impl Given {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.bytes).into_owned()
+    }
+}
+
+struct Reader {
+    /// The source file and the function.
+    name: &'static str,
+    read: fn(&Given) -> Result<usize, String>,
+    /// The kinds of file it reads.
+    kinds: &'static [Kind],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    FeffDat,
+    Columns,
+    FeffInp,
+    Project,
+    PlainProject,
+    JsonProject,
+    Session,
+    Notes,
+}
+
+const FEFF_DAT: &[Kind] = &[Kind::FeffDat];
+/// A path's table is one of columns, too, and so is a session's list of
+/// numbers, one to a line.
+const COLUMNS: &[Kind] = &[Kind::Columns, Kind::FeffDat, Kind::Session];
+const PROJECTS: &[Kind] = &[Kind::PlainProject, Kind::JsonProject];
+const ANY_PROJECT: &[Kind] = &[Kind::Project, Kind::PlainProject, Kind::JsonProject];
+
+fn readers() -> Vec<Reader> {
+    let reader = |name, kinds, read| Reader { name, read, kinds };
+    vec![
+        reader("group.rs from_json", &[Kind::Session], |g| {
+            Session::from_json(&g.text()).outcome()
+        }),
+        reader("parser.rs from_path", FEFF_DAT, |g| {
+            FeffDatFile::from_path(&g.path).outcome()
+        }),
+        reader("parser.rs parse", FEFF_DAT, |g| {
+            FeffDatFile::parse(&g.text()).outcome()
+        }),
+        reader("path.rs from_path", FEFF_DAT, |g| {
+            FeffPath::from_path(&g.path).outcome()
+        }),
+        reader("reader.rs from_path", COLUMNS, |g| {
+            ColumnFile::from_path(&g.path).outcome()
+        }),
+        reader("reader.rs from_path_skip", COLUMNS, |g| {
+            ColumnFile::from_path_skip(&g.path, Some(1)).outcome()
+        }),
+        reader("reader.rs from_text", COLUMNS, |g| {
+            ColumnFile::from_text(&g.text()).outcome()
+        }),
+        reader("reader.rs from_text_skip", COLUMNS, |g| {
+            ColumnFile::from_text_skip(&g.text(), Some(1)).outcome()
+        }),
+        reader("reader.rs read_chi_dat", COLUMNS, |g| {
+            read_chi_dat(&g.path).outcome()
+        }),
+        reader("mod.rs read", ANY_PROJECT, |g| {
+            AthenaProject::read(&g.path).outcome()
+        }),
+        reader("mod.rs from_bytes", ANY_PROJECT, |g| {
+            AthenaProject::from_bytes(&g.bytes).outcome()
+        }),
+        reader("mod.rs parse", PROJECTS, |g| {
+            AthenaProject::parse(&g.text()).outcome()
+        }),
+    ]
+}
+
+/// The functions that take a path or a text and read no file's content by
+/// themselves.
+const NO_READERS: &[(&str, &str)] = &[
+    ("batch.rs group_name_from_path", "the name alone"),
+    ("expr.rs parse", "an expression"),
+    ("mod.rs run", "writes the input FEFF reads"),
+    ("mod.rs run_in", "FEFF reads the input"),
+    ("mod.rs write", "writes"),
+    ("parse.rs parse", "takes any text as an input without atoms"),
+    ("textio.rs read_to_string_lenient", "takes any text"),
+];
+
+fn data(name: &str) -> Vec<u8> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    std::fs::read(dir.join(name)).unwrap()
+}
+
+const JSON: &str = r##"{"_____header1": "# Athena project file -- Demeter version 0.9.26",
+"_____order": ["abcde"],
+"abcde": {"args": {"label": "a", "datatype": "xmu"},
+"x": ["1", "2", "3"], "y": ["0.1", "0.2", "0.4"]}}
+"##;
+
+const NOTES: &str = "Notes of the run\n\n  2 scans of the foil, 3 of the film.\n\
+    Beam lost at 14:30.\n---- night shift ----\nk of it is in the log.\n";
+
+fn good() -> Vec<(Kind, Vec<u8>)> {
+    let project = data("athena_larch.prj");
+    let mut plain = Vec::new();
+    flate2::read::MultiGzDecoder::new(&project[..])
+        .read_to_end(&mut plain)
+        .unwrap();
+    let mut session = Session::default();
+    session.add_group(XasGroup::from_mu("foil", vec![1.0, 2.0], vec![0.1, 0.2]));
+    vec![
+        (Kind::Session, session.to_json().unwrap().into_bytes()),
+        (Kind::FeffDat, data("feff0001.dat")),
+        (Kind::Columns, data("cu.xmu")),
+        (Kind::FeffInp, data("feff.inp")),
+        (Kind::Project, project),
+        (Kind::PlainProject, plain),
+        (Kind::JsonProject, JSON.as_bytes().to_vec()),
+        (Kind::Notes, NOTES.as_bytes().to_vec()),
+    ]
+}
+
+/// Bytes of no file: spread over all values, and one that starts as gzip.
+fn binary() -> Vec<(&'static str, Vec<u8>)> {
+    let mut state = 0x9e37_79b9_u32;
+    let noise: Vec<u8> = (0..20_000)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state >> 11) as u8
+        })
+        .collect();
+    let gzip = [&[0x1f, 0x8b, 8, 0], &noise[..]].concat();
+    vec![
+        ("noise", noise),
+        ("a gzip head and noise", gzip),
+        ("zeros", vec![0; 4096]),
+    ]
+}
+
+/// What is wrong with what `reader` says of `bytes`; `good` when it may be
+/// read.
+fn wrong(reader: &Reader, dir: &Path, bytes: Vec<u8>, may_read: bool) -> Option<String> {
+    let path = dir.join("given.dat");
+    std::fs::write(&path, &bytes).unwrap();
+    let given = Given { path, bytes };
+    let read = reader.read;
+    match catch_unwind(|| read(&given)) {
+        Err(_) => Some("panics".to_owned()),
+        Ok(Ok(0)) => Some("reads it as one with nothing in it".to_owned()),
+        Ok(Ok(n)) if !may_read => Some(format!("reads {n} of it")),
+        Ok(Err(e)) if e.trim().is_empty() => Some("says nothing".to_owned()),
+        Ok(_) => None,
+    }
+}
+
+#[test]
+fn a_reader_says_what_is_wrong_with_any_file_it_cannot_read() {
+    let dir = std::env::temp_dir().join(format!("feffit_file_readers_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut wrongs = Vec::new();
+    for reader in readers() {
+        let mut check = |what: &str, bytes: &[u8], may_read: bool| {
+            if let Some(w) = wrong(&reader, &dir, bytes.to_vec(), may_read) {
+                wrongs.push(format!("{}, {what}: {w}", reader.name));
+                return false;
+            }
+            true
+        };
+        check("an empty file", &[], false);
+        check("empty lines", b"\n\r\n  \n", false);
+        for (what, bytes) in binary() {
+            check(what, &bytes, false);
+        }
+        for (kind, bytes) in good() {
+            let reads = reader.kinds.contains(&kind);
+            check(&format!("{kind:?}"), &bytes, reads);
+            for cut in (1..32).filter(|_| reads) {
+                let end = bytes.len() * cut / 32;
+                let what = format!("{end} of the {} bytes of {kind:?}", bytes.len());
+                if !check(&what, &bytes[..end], reads) {
+                    break;
+                }
+            }
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(wrongs.is_empty(), "\n{}", wrongs.join("\n"));
+}
+
+/// A public function that takes a path, a text or bytes has a case above, or
+/// a reason here for none.
+#[test]
+fn every_reader_is_swept() {
+    let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+    let mut found = BTreeSet::new();
+    while let Some(dir) = dirs.pop() {
+        for path in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+            if path.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            let file = path.file_name().unwrap().to_string_lossy().into_owned();
+            let text = std::fs::read_to_string(&path).unwrap();
+            for item in text
+                .split(" pub fn ")
+                .skip(1)
+                .chain(text.split("\npub fn ").skip(1))
+            {
+                let signature = item.split('{').next().unwrap();
+                let name = signature.split(['(', '<']).next().unwrap();
+                let content = [
+                    "path: impl AsRef<Path>",
+                    ": &Path",
+                    "text: &str",
+                    "s: &str) -> Result",
+                    "bytes: &[u8]",
+                ];
+                if content.iter().any(|what| signature.contains(what)) {
+                    found.insert(format!("{file} {name}"));
+                }
+            }
+        }
+    }
+    let swept: BTreeSet<String> = readers()
+        .iter()
+        .map(|r| r.name.to_owned())
+        .chain(NO_READERS.iter().map(|(name, _)| (*name).to_owned()))
+        .collect();
+    assert_eq!(found, swept, "the functions, and those with a case");
+}

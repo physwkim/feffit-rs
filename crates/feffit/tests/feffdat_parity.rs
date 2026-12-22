@@ -171,7 +171,7 @@ fn check_linear_against_ref(dat: &str, ref_name: &str, tol: f64) {
     let f = FeffDatFile::from_path(data_dir().join(dat)).unwrap();
     assert_scalars_match(&f, &r);
 
-    let mut path = FeffPath::new(f).with_params(params_from_ref(&r));
+    let mut path = FeffPath::new(f).unwrap().with_params(params_from_ref(&r));
     path.calc_chi(&KGrid::default_step(), Interp::Linear)
         .unwrap();
 
@@ -236,7 +236,7 @@ fn check_cubic_against_ref(dat: &str, ref_name: &str, tol: f64) {
         .expect("reference has no chi_cubic column (regenerate with scipy installed)");
     let f = FeffDatFile::from_path(data_dir().join(dat)).unwrap();
 
-    let mut path = FeffPath::new(f).with_params(params_from_ref(&r));
+    let mut path = FeffPath::new(f).unwrap().with_params(params_from_ref(&r));
     path.calc_chi(&KGrid::default_step(), Interp::Cubic)
         .unwrap();
 
