@@ -390,6 +390,10 @@ fn each_record_is_computed_as_athena_does_for_its_kind() {
     change_data_type(&mut whole, DataType::Mu, false, &p).unwrap();
     assert!(whole.chi.is_some());
     assert_eq!(flags(&whole), (Some(0.0), Some(1.0)));
+    // A record of no kind made XANES is saved with both of a XANES record's.
+    let mut made = raw.clone();
+    change_data_type(&mut made, DataType::Xanes, false, &p).unwrap();
+    assert_eq!(flags(&made), (Some(1.0), Some(1.0)));
 }
 
 /// The settings an export writes from the group; the rest are written back

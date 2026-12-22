@@ -937,7 +937,7 @@ fn export(
         r.signal = g.signal.clone();
     }
     r.stddev = g.stddev.clone();
-    if !matches!(source, Source::Record(_)) {
+    if !matches!(source, Source::Record(_)) || g.data_type == DataType::Xanes {
         r.set_arg("is_xmu", if chi_only { "0" } else { "1" });
         r.set_arg("is_chi", if chi_only { "1" } else { "0" });
         for k in ["is_xanes", "is_xmudat"] {
