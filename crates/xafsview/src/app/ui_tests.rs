@@ -1024,9 +1024,10 @@ fn lcf_fits_only_energies_every_spectrum_was_measured_at() {
         told
     };
 
+    let (lo, hi) = span(&h, 0);
     let read = lcf(
         &mut h,
-        json!({"target": "cu", "standards": ["short", "low"], "array": "norm"}),
+        json!({"target": "cu", "standards": ["short", "low"], "array": "norm", "emin": lo, "emax": hi}),
     )
     .unwrap();
     let (start, end) = span(&h, 1);
@@ -1078,6 +1079,117 @@ fn lcf_fits_only_energies_every_spectrum_was_measured_at() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// An LCF and a PCA whose E range was not set take Athena's, about the E0 the
+/// target or the first training spectrum has now, up to where that one was
+/// measured, which is no range cut short; an end set stays.
+#[test]
+fn an_lcf_or_pca_starts_from_athenas_range_about_e0() {
+    let dir = folder(
+        "athenarange",
+        &[
+            ("cu.dat", CU_XMU),
+            ("low.dat", &shifted(-2.0)),
+            ("mix.dat", &cu_mixture(0.3)),
+            ("short.dat", &up_to(CU_XMU, 9005.0)),
+        ],
+    );
+    let mut h = harness();
+    let paths = ["cu.dat", "low.dat", "mix.dat", "short.dat"].map(|n| dir.join(n));
+    load(&mut h, &paths);
+    let e0 = |h: &Harness<'static, XafsViewApp>, i: usize| h.state().session.groups[i].e0.unwrap();
+    let range = |lo: f64, hi: f64| format!("E range [{lo:?}, {hi:?}] eV");
+    let lcf = |h: &mut Harness<'static, XafsViewApp>, args: serde_json::Value| {
+        let app = h.state_mut();
+        let args = serde_json::from_value(args).unwrap();
+        let told = app.lcf.apply_mcp(&app.session.groups, &[0, 2], &args);
+        h.run();
+        told.unwrap()
+    };
+    let pca = |h: &mut Harness<'static, XafsViewApp>, args: serde_json::Value| {
+        let app = h.state_mut();
+        let args = serde_json::from_value(args).unwrap();
+        let told = app.pca.apply_mcp(&app.session.groups, &args);
+        h.run();
+        told.unwrap()
+    };
+    let shown = |h: &Harness<'static, XafsViewApp>| -> f64 {
+        let role = egui::accesskit::Role::SpinButton;
+        let low = h.get_by_role_and_label(role, "E range").value();
+        low.unwrap().parse().unwrap()
+    };
+
+    let cu = e0(&h, 0);
+    let lcf_about = |e0: f64| range(e0 - 20.0, e0 + 30.0);
+    let pca_about = |e0: f64| range(e0 - 20.0, e0 + 80.0);
+    let last = *h.state().session.groups[3].energy.last().unwrap();
+    assert!(e0(&h, 3) + 30.0 > last);
+
+    let told = lcf(&mut h, json!({"target": "cu", "standards": ["low", "mix"]}));
+    assert!(told.contains(&lcf_about(cu)), "{told}");
+    assert!(told.contains("R-factor"), "{told}");
+    assert!((shown(&h) - (cu - 20.0)).abs() < 0.01, "{}", shown(&h));
+    let told = lcf(&mut h, json!({"series": true}));
+    assert!(told.contains(&lcf_about(cu)), "{told}");
+    let ends = format!("\t{:?}\t{:?}", cu - 20.0, cu + 30.0);
+    assert_eq!(told.lines().filter(|l| l.ends_with(&ends)).count(), 2);
+    let told = lcf(&mut h, json!({"target": "short"}));
+    assert!(told.contains(&range(e0(&h, 3) - 20.0, last)), "{told}");
+    assert!(!told.contains("E range used"), "{told}");
+    lcf(&mut h, json!({"target": "cu"}));
+    h.state_mut().lcf.open = false;
+
+    let told = pca(
+        &mut h,
+        json!({"training": ["cu", "low"], "action": "train"}),
+    );
+    assert!(told.contains(&pca_about(cu)), "{told}");
+    assert!((shown(&h) - (cu - 20.0)).abs() < 0.01, "{}", shown(&h));
+    let training = ["mix", "short"];
+    let told = pca(&mut h, json!({"training": training, "action": "train"}));
+    assert!(told.contains(&pca_about(e0(&h, 2))), "{told}");
+    assert!(told.contains("'short' was measured"), "{told}");
+    pca(&mut h, json!({"training": ["cu", "low"]}));
+
+    let renormalize = |h: &mut Harness<'static, XafsViewApp>, e0: f64| {
+        let params = feffit::xasproc::PreEdgeParams {
+            e0: Some(e0),
+            ..Default::default()
+        };
+        h.state_mut()
+            .session
+            .change(0, |g| feffit::xasdata::normalize(g, &params).unwrap());
+        h.run();
+    };
+    renormalize(&mut h, cu + 5.0);
+    assert!((shown(&h) - (cu - 15.0)).abs() < 0.01, "{}", shown(&h));
+    let told = pca(&mut h, json!({}));
+    assert!(told.contains(&pca_about(cu + 5.0)), "{told}");
+    h.state_mut().pca.open = false;
+    let told = lcf(&mut h, json!({"run": false}));
+    assert!(told.contains(&lcf_about(cu + 5.0)), "{told}");
+    let calibrate = json!({"mode": "calibrate", "group": "cu", "to": 8990.0});
+    let app = h.state_mut();
+    let r = app.align.apply_mcp(
+        &app.session.groups,
+        &app.reduction.reduce_params(),
+        &serde_json::from_value(calibrate).unwrap(),
+    );
+    app.apply_group_tool(r).unwrap();
+    h.run();
+    assert_eq!(e0(&h, 0), 8990.0);
+    assert_eq!(shown(&h), 8970.0);
+    let told = lcf(&mut h, json!({"run": false}));
+    assert!(told.contains(&lcf_about(8990.0)), "{told}");
+
+    lcf(&mut h, json!({"emin": 8950.0, "run": false}));
+    renormalize(&mut h, 8985.0);
+    let told = lcf(&mut h, json!({"run": false}));
+    assert!(told.contains(&range(8950.0, 9015.0)), "{told}");
+    let told = lcf(&mut h, json!({"target": "cu", "run": false}));
+    assert!(told.contains(&lcf_about(8985.0)), "{told}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// PCA trains on the energies its spectra share, and reconstructs an unknown
 /// on those of them it was measured at, saying where each stops.
 #[test]
@@ -1122,7 +1234,10 @@ fn pca_uses_only_energies_every_spectrum_was_measured_at() {
     let training = ["cu", "low", "short"];
     let read = pca(
         &mut h,
-        json!({"training": training, "array": "norm", "action": "train"}),
+        json!({
+            "training": training, "array": "norm", "emin": ends[0].0, "emax": ends[0].1,
+            "action": "train",
+        }),
     )
     .unwrap();
     assert!(read.contains(&used(2, "short")), "{read}");
@@ -6573,7 +6688,7 @@ fn an_end_of_the_pca_range_set_stays_with_another_training_set() {
         .session
         .groups
         .iter()
-        .map(|g| (g.energy[0], *g.energy.last().unwrap()))
+        .map(|g| (g.e0.unwrap() - 20.0, g.e0.unwrap() + 80.0))
         .collect();
     let pca = |h: &mut Harness<'static, XafsViewApp>, args: serde_json::Value| {
         let app = h.state_mut();
@@ -7139,7 +7254,7 @@ fn a_tools_error_names_its_group_once() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// An LCF target picked over MCP seeds the E range from its energies, and a
+/// An LCF target picked over MCP seeds the E range from its E0, and a
 /// target named again seeds it again, before the series checks the range.
 #[test]
 fn an_lcf_target_picked_seeds_the_e_range() {
@@ -7163,8 +7278,8 @@ fn an_lcf_target_picked_seeds_the_e_range() {
     let app = h.state_mut();
     let groups = app.session.groups.clone();
     let args = |v: serde_json::Value| -> crate::mcp::LcfArgs { serde_json::from_value(v).unwrap() };
-    let e = &groups[0].energy;
-    let range = format!("E range [{:?}, {:?}] eV", e[0], e[e.len() - 1]);
+    let e0 = groups[0].e0.unwrap();
+    let range = format!("E range [{:?}, {:?}] eV", e0 - 20.0, e0 + 30.0);
     let r = app
         .lcf
         .apply_mcp(

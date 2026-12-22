@@ -723,16 +723,18 @@ pub struct MbackArgs {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct LcfArgs {
     /// The target spectrum, by group label (must be normalized). Picking one,
-    /// the one picked too, reseeds the E range from its span.
+    /// the one picked too, sets the E range back to Athena's default.
     pub target: Option<GroupRef>,
     /// The standards to check, by group label — exactly this set (others are
     /// unchecked).
     pub standards: Option<Vec<GroupRef>>,
     /// Which array: "norm" or "flat".
     pub array: Option<String>,
-    /// Fit range low bound (eV).
+    /// Fit range low bound (eV); until one is set, 20 eV below the target's
+    /// E₀, or its first energy.
     pub emin: Option<Given<f64>>,
-    /// Fit range high bound (eV).
+    /// Fit range high bound (eV); until one is set, 30 eV above the target's
+    /// E₀, or its last energy.
     pub emax: Option<Given<f64>>,
     /// "Weights between 0 and 1" (on by default, as in Athena); the last
     /// weight, 1 minus the others, is clipped to 0..1 as larch clips it,
@@ -1010,11 +1012,11 @@ pub struct PcaArgs {
     pub training: Option<Vec<GroupRef>>,
     /// Which array: "norm" or "flat".
     pub array: Option<String>,
-    /// E range low bound (eV); until one is set, the first energy of the first
-    /// training spectrum.
+    /// E range low bound (eV); until one is set, 20 eV below the E₀ of the
+    /// first training spectrum, or its first energy.
     pub emin: Option<Given<f64>>,
-    /// E range high bound (eV); until one is set, the last energy of the first
-    /// training spectrum.
+    /// E range high bound (eV); until one is set, 80 eV above the E₀ of the
+    /// first training spectrum, or its last energy.
     pub emax: Option<Given<f64>>,
     /// "train" (Train on the checked set) or "fit" (Fit unknown: needs a
     /// trained model and `unknown`). Applied after the settings.

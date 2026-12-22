@@ -45,6 +45,19 @@ pub(crate) fn array_xy(g: &XasGroup, use_flat: bool) -> Option<(Vec<f64>, Vec<f6
     (!rows.is_empty()).then(|| (energy, rows.iter().map(|&i| arr[i]).collect()))
 }
 
+/// Athena's default ranges, eV from E0.
+const LCF_RANGE: (f64, f64) = (-20.0, 30.0);
+const PCA_RANGE: (f64, f64) = (-20.0, 80.0);
+
+/// The E range `from_e0` of a group, where it was measured; `None` as for
+/// [`array_xy`].
+fn default_range(g: &XasGroup, use_flat: bool, from_e0: (f64, f64)) -> Option<(f64, f64)> {
+    let e0 = g.e0?;
+    let (e, _) = array_xy(g, use_flat)?;
+    let measured = |v: f64| v.clamp(e[0], e[e.len() - 1]);
+    Some((measured(e0 + from_e0.0), measured(e0 + from_e0.1)))
+}
+
 /// Checkboxes over the groups, kept in `marks`. Returns true if the selection
 /// changed this frame.
 fn group_checkboxes(ui: &mut egui::Ui, groups: &Groups, marks: &mut Marks) -> bool {
@@ -260,6 +273,21 @@ struct LcfSeries {
     rows: Vec<(String, Result<LcfResult, String>)>,
 }
 
+/// An E range: the ends that were set, the others those of `default`.
+#[derive(Clone, Copy, Default)]
+struct ERange {
+    emin: Option<f64>,
+    emax: Option<f64>,
+    default: (f64, f64),
+}
+
+impl ERange {
+    fn ends(self) -> (f64, f64) {
+        let (lo, hi) = self.default;
+        (self.emin.unwrap_or(lo), self.emax.unwrap_or(hi))
+    }
+}
+
 /// What the graph and the table under it show.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LcfView {
@@ -281,10 +309,9 @@ pub struct LcfWindow {
     target: Option<usize>,
     components: Marks,
     use_flat: bool,
-    emin: f64,
-    emax: f64,
+    range: ERange,
     /// The target index the fit range was last seeded for; a different pick
-    /// reseeds it from the new target's span.
+    /// drops the ends set.
     seeded_for: Option<usize>,
     /// Every weight kept between 0 and 1, Athena's default.
     bounded: bool,
@@ -325,8 +352,7 @@ impl LcfWindow {
             target: None,
             components: Marks::default(),
             use_flat: true,
-            emin: 0.0,
-            emax: 0.0,
+            range: ERange::default(),
             seeded_for: None,
             bounded: true,
             result: Held::default(),
@@ -404,10 +430,9 @@ impl LcfWindow {
         }
         ui.horizontal(|ui| {
             let name = ui.label("E range");
-            ui.add(crate::widgets::number(&mut self.emin).speed(1.0))
-                .labelled_by(name.id);
-            ui.add(crate::widgets::number(&mut self.emax).speed(1.0))
-                .on_hover_text("highest energy");
+            let (emin, emax) = self.range.ends();
+            end_field(ui, &mut self.range.emin, emin).labelled_by(name.id);
+            end_field(ui, &mut self.range.emax, emax).on_hover_text("highest energy");
         });
 
         ui.separator();
@@ -438,7 +463,8 @@ impl LcfWindow {
             ui.weak("Pick a target and ≥2 standards.");
         }
         let nstd = self.standards(groups, None).len();
-        let can_series = !checked.is_empty() && nstd >= 2 && self.emin < self.emax;
+        let (emin, emax) = self.range.ends();
+        let can_series = !checked.is_empty() && nstd >= 2 && emin < emax;
         if ui
             .add_enabled(
                 can_series,
@@ -494,43 +520,47 @@ impl LcfWindow {
     }
 
     /// A newly picked target: the previous target's fit no longer describes
-    /// what is shown, and the fit range is reseeded from the new span (keyed
+    /// what is shown, and the fit range is the new target's (keyed
     /// to the picked index, not a one-shot flag — a Pt-seeded range kept
     /// across a switch to a Mn target has no overlap with it).
     /// `named`: picked by name over MCP, which reseeds the same group too.
     fn reseed(&mut self, groups: &[XasGroup], named: bool) {
+        self.range = self.seeded_range(groups, self.target, named);
         if !named && self.seeded_for == self.target {
             return;
         }
-        (self.emin, self.emax) = self.seeded_range(groups, self.target, named);
         self.seeded_for = self.target;
         self.result.clear();
         self.failures.clear();
         self.dirty = true;
     }
 
-    /// The E range [`reseed`](Self::reseed) leaves for `target`: the
-    /// target's energies when it is a new target, or one `named`, with an
-    /// array, else the range as it is.
-    fn seeded_range(&self, groups: &[XasGroup], target: Option<usize>, named: bool) -> (f64, f64) {
-        if (named || self.seeded_for != target)
-            && let Some((e, _)) = target
-                .and_then(|i| groups.get(i))
-                .and_then(|g| array_xy(g, self.use_flat))
-            && e.len() >= 2
-        {
-            return (e[0], e[e.len() - 1]);
+    /// The E range [`reseed`](Self::reseed) leaves for `target`: its default,
+    /// without the ends set when it is a new target or one `named`. A target
+    /// with no array leaves the range as it is.
+    fn seeded_range(&self, groups: &[XasGroup], target: Option<usize>, named: bool) -> ERange {
+        let default = target
+            .and_then(|i| groups.get(i))
+            .and_then(|g| default_range(g, self.use_flat, LCF_RANGE));
+        match default {
+            None => self.range,
+            Some(default) if named || self.seeded_for != target => ERange {
+                default,
+                ..ERange::default()
+            },
+            Some(default) => ERange {
+                default,
+                ..self.range
+            },
         }
-        (self.emin, self.emax)
     }
 
     /// The array, E range and bounds a fit uses, as the controls are now.
     fn fit_settings(&self) -> String {
+        let (emin, emax) = self.range.ends();
         format!(
-            "array {}, E range [{:?}, {:?}] eV, weights {}",
+            "array {}, E range [{emin:?}, {emax:?}] eV, weights {}",
             if self.use_flat { "flat" } else { "norm" },
-            self.emin,
-            self.emax,
             if self.bounded {
                 "between 0 and 1"
             } else {
@@ -574,12 +604,8 @@ impl LcfWindow {
             self.use_flat = flat;
             self.dirty = true;
         }
-        if let Some(v) = emin {
-            self.emin = v;
-        }
-        if let Some(v) = emax {
-            self.emax = v;
-        }
+        self.range.emin = emin.or(self.range.emin);
+        self.range.emax = emax.or(self.range.emax);
         if let Some(picked) = standards {
             self.components = Marks::of(groups, picked);
             self.dirty = true;
@@ -660,7 +686,7 @@ impl LcfWindow {
             if checked.is_empty() || counted(None) < 2 {
                 return Err("Check groups to fit and pick ≥2 standards.".to_owned());
             }
-            let (lo, hi) = self.seeded_range(groups, target, a.target.is_some());
+            let (lo, hi) = self.seeded_range(groups, target, a.target.is_some()).ends();
             if emin.unwrap_or(lo) >= emax.unwrap_or(hi) {
                 return Err("Set the E range, emin below emax.".to_owned());
             }
@@ -701,7 +727,7 @@ impl LcfWindow {
             .iter()
             .map(|(name, (e, y))| Spectrum { name, e, y })
             .collect();
-        let shared = Shared::new(&spectra, (self.emin, self.emax))?;
+        let shared = Shared::new(&spectra, self.range.ends())?;
         let labels = fitted.into_iter().skip(1).map(|(name, _)| name);
         let params = LincomboParams {
             sum_to_one: true,
@@ -1165,17 +1191,17 @@ impl PcaWindow {
         }
     }
 
-    /// The E range. An end that was not set is that of the first training
-    /// spectrum, whose edge the others share, or before one is checked that of
-    /// the first group.
+    /// The E range. An end that was not set is the default of the first
+    /// training spectrum, as in Athena, or before one is checked that of the
+    /// first group.
     fn range(&self, groups: &Groups) -> (f64, f64) {
         let (lo, hi) = self
             .training
             .places(groups)
             .into_iter()
             .chain(0..groups.len())
-            .find_map(|i| array_xy(groups.get(i)?, self.use_flat))
-            .map_or((0.0, 0.0), |(e, _)| (e[0], e[e.len() - 1]));
+            .find_map(|i| default_range(groups.get(i)?, self.use_flat, PCA_RANGE))
+            .unwrap_or_default();
         (self.emin.unwrap_or(lo), self.emax.unwrap_or(hi))
     }
 
@@ -1639,7 +1665,7 @@ mod tests {
             let Shown(w, groups) = h.state_mut();
             (w.open, w.seeded_for, w.target) = (true, Some(0), Some(0));
             w.components = Marks::of(groups, [1, 2]);
-            (w.emin, w.emax) = (emin, emax);
+            (w.range.emin, w.range.emax) = (Some(emin), Some(emax));
             w.result.clear();
             w.run(groups);
             let got = match (w.result.get(groups), w.failures.text(groups)) {

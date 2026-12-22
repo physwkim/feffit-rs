@@ -140,6 +140,12 @@ versioned independently.
   current group was reduced with when the current group changes, unless
   they hold settings no group was reduced with yet (such as ones set over
   MCP), which stay for the next run.
+- The E range of the LCF and PCA windows starts as Athena's: from 20 eV
+  below to 30 eV above the target's E₀ for LCF, to 80 eV above the first
+  training spectrum's E₀ for PCA, instead of the whole spectrum. A fit
+  whose range was left alone therefore gives other weights and another
+  R-factor than before; type the ends to fit the whole spectrum. An LCF
+  range left alone follows the target's E₀ when that changes.
 
 ### Fixed
 
