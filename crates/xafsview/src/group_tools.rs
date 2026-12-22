@@ -392,6 +392,14 @@ pub fn checked(groups: &Groups, marks: &Marks, ok: impl Fn(&XasGroup) -> bool) -
     places
 }
 
+/// The row of the group at `i` in a list of groups. Its widgets are known by
+/// the group, so the keyboard stays with it when the list changes;
+/// `Ui::push_id` would mix in the row's place.
+pub fn group_row(ui: &mut egui::Ui, groups: &Groups, i: usize, row: impl FnOnce(&mut egui::Ui)) {
+    let id = ui.make_persistent_id(groups.stamp(i).id());
+    ui.scope_builder(egui::UiBuilder::new().scope_id(id), row);
+}
+
 /// Checkboxes over the groups, enabled for those `ok` accepts, with `why` on
 /// the others. Returns whether a box changed.
 pub fn group_checkboxes(

@@ -412,6 +412,9 @@ versioned independently.
   was picked, also after its E₀ was changed.
 - MBACK, LCF and PCA say why a run failed only while the settings it
   failed with are set; the line stayed after the setting was corrected.
+- A key pressed on a group in the Data window or the Autobk Group list
+  acts on that group, also when a request over MCP removed or moved a
+  group above it; it could remove another group.
 
 ## [0.4.1] - 2026-12-17
 

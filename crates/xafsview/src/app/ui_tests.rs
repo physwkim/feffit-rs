@@ -11052,6 +11052,56 @@ fn the_data_type_window_changes_what_the_group_is_computed_as() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A key pressed on a group's row acts on that group, also when a group above
+/// it was removed or moved since the keyboard came to the row.
+#[test]
+fn a_groups_row_keeps_the_keyboard_through_a_change_of_the_list() {
+    use egui::accesskit::Role;
+    let names = ["a.dat", "b.dat", "c.dat", "d.dat"];
+    let dir = folder("rowfocus", &names.map(|name| (name, CU_XMU)));
+    let loaded = || {
+        let mut h = harness();
+        load(&mut h, &names.map(|name| dir.join(name)));
+        h
+    };
+    let change_the_list = |h: &mut Harness<'static, XafsViewApp>| {
+        h.state_mut().remove_group(0);
+        h.run();
+        assert!(h.state_mut().move_group(1, true));
+        h.run();
+        assert_eq!(labels(h), ["c", "b", "d"]);
+    };
+
+    let mut h = loaded();
+    h.state_mut().data_window_open = true;
+    h.run();
+    h.get_all_by_label("Remove").nth(2).unwrap().focus();
+    h.run();
+    change_the_list(&mut h);
+    h.key_press(egui::Key::Space);
+    h.run();
+    assert_eq!(labels(&h), ["b", "d"], "the ✕ of c");
+
+    let mut h = loaded();
+    h.state_mut().tab = Tab::Autobk;
+    h.run();
+    h.get_by_role_and_label(Role::ComboBox, "Group").click();
+    h.run();
+    h.get_by_role_and_label(Role::Button, "c").focus();
+    h.run();
+    change_the_list(&mut h);
+    h.key_press(egui::Key::Space);
+    h.run();
+    let app = h.state();
+    let current = app.session.current.map(|i| &app.session.groups[i].label);
+    assert_eq!(
+        current.map(String::as_str),
+        Some("c"),
+        "c in the Group list"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A group named twice in a call is acted on once.
 #[test]
 fn a_group_named_twice_is_acted_on_once() {

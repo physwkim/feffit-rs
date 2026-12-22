@@ -19,7 +19,7 @@ use crate::e0_ui::SetE0Window;
 use crate::feffit_batch::{BatchAction, FeffitBatch};
 use crate::feffit_ui::{FeffitAction, FeffitPlot, FeffitUi, FitMode};
 use crate::group_remap::{GroupRemap, Picks};
-use crate::group_tools::{GroupChange, Pick};
+use crate::group_tools::{GroupChange, Pick, group_row};
 use crate::group_values_ui::GroupValuesWindow;
 use crate::import::{BatchSetup, ImportState, ReadingFormat};
 use crate::insitu_ui::{InsituAction, InsituWindow};
@@ -5265,10 +5265,13 @@ impl XafsViewApp {
                 .selected_text(text)
                 .width(180.0)
                 .show_ui(ui, |ui| {
-                    for (i, g) in self.session.groups.iter().enumerate() {
-                        if ui.selectable_label(current == Some(i), &g.label).clicked() {
-                            select = Some(i);
-                        }
+                    let groups = &self.session.groups;
+                    for (i, g) in groups.iter().enumerate() {
+                        group_row(ui, groups, i, |ui| {
+                            if ui.selectable_label(current == Some(i), &g.label).clicked() {
+                                select = Some(i);
+                            }
+                        });
                     }
                 })
                 .response
@@ -5408,8 +5411,9 @@ impl XafsViewApp {
                             .id_salt("data_manager_list")
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
-                                for (i, g) in s.session.groups.iter().enumerate() {
-                                    ui.push_id(i, |ui| {
+                                let groups = &s.session.groups;
+                                for (i, g) in groups.iter().enumerate() {
+                                    group_row(ui, groups, i, |ui| {
                                         ui.horizontal(|ui| {
                                             if crate::widgets::delete_box(ui)
                                                 .on_hover_text("Remove this data")
