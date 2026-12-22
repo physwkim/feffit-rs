@@ -170,7 +170,7 @@ impl DataSet {
             .iter()
             .copied()
             .fold(f64::NEG_INFINITY, f64::max);
-        let ikmax = itrunc(1.01 + kmax_data / kstep);
+        let ikmax = itrunc(1.01 + kmax_data / kstep).min(trans.nfft);
 
         self.model_k = trans.k_grid()[..ikmax].to_vec();
         // _chi = numpy.interp(model.k, data.k, data.chi)  (linear, endpoint-clamped)

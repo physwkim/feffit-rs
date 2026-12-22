@@ -106,6 +106,18 @@ fn chi_of_q_ends_with_its_transform_at_any_kmax() {
     }
 }
 
+/// Data running past the transform's 2048 points are cut there.
+#[test]
+fn the_model_grid_ends_with_the_transform() {
+    for last in [102.4, 110.0, 1e300] {
+        let path = FeffPath::from_path(PATH).unwrap();
+        let trans = k_transform(2.0, 17.0);
+        let mut ds = DataSet::new(vec![0.0, last], vec![0.0, 1.0], vec![path], trans);
+        ds.prepare_fit(None);
+        assert_eq!(ds.model_k().len(), 2048, "{last:e}");
+    }
+}
+
 #[test]
 fn k_space_fit_runs_with_data_below_kmax() {
     let (data_k, data_chi, degen) = short_data(10.0);
