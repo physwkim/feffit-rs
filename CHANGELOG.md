@@ -588,6 +588,9 @@ versioned independently.
 - An E₀ set outside a group's data is told, by group and with both
   values: the reduction takes the one it finds on μ(E) in its place, as
   larch does, and nothing said so.
+- The wavelet map gives R as it is for any k step: a step whose inverse
+  is no whole number (0.03, 0.08) put it up to 4 % off. χ(k) on uneven
+  steps is interpolated onto even ones, and the window says so.
 
 ## [0.4.1] - 2026-12-17
 

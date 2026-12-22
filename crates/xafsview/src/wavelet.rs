@@ -10,14 +10,16 @@
 //! and its Morlet carrier has period `scale = fs/f` samples, so it matches a
 //! signal of angular frequency `2π·f` per unit-`k`. EXAFS `χ(k)` oscillates as
 //! `sin(2kR + φ)` — angular frequency `2R` — so the analyzing frequency that
-//! responds to a shell at `R` is `f = R/π`, i.e. **`R = π·f`**. The sampling
-//! rate is `fs = 1/kstep` (it must be an integer; the autobk `kstep = 0.05`
-//! grid gives `fs = 20`).
+//! responds to a shell at `R` is `f = R/π`, i.e. **`R = π·f`**. `fcwt` takes a
+//! whole number for `fs`, which `1/kstep` need not be; the scale is all it uses,
+//! so it is given one fixed `fs` and the frequencies `f·kstep·fs`.
 
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
 use egui::Color32;
 use fcwt::{FastCwt, LinFreqs, MorletWavelet};
+use feffit::xasdata::FtParams;
+use feffit::xasproc::mathutils::interp_linear;
 use rsplot::{Colormap, ColormapMesh3D, ColormapName};
 use std::f64::consts::PI;
 
@@ -41,6 +43,10 @@ pub struct WaveletTransform {
     pub magnitude: Vec<Vec<f64>>,
     /// Largest magnitude in the grid (for color scaling).
     pub max: f64,
+    /// Step of `k` (Å⁻¹).
+    pub kstep: f64,
+    /// Whether χ(k) came on uneven steps and was interpolated onto even ones.
+    pub interpolated: bool,
 }
 
 impl WaveletTransform {
@@ -74,18 +80,40 @@ impl WaveletTransform {
     }
 }
 
+/// The sampling rate `fcwt` is told, whatever the step of k.
+const FS: usize = 20;
+
+/// χ(k) on even steps, the step, and whether it had to be interpolated for that.
+///
+/// Steps are even where no point is more than 0.001 Å⁻¹ off them, which is 0.02 rad
+/// of the phase `2kR` at 10 Å: k rounded to three decimals stays as it is. Other
+/// data go onto the steps of the Fourier transform, and as many of them at most.
+fn on_even_steps(k: &[f64], chi: &[f64]) -> (Vec<f64>, Vec<f64>, f64, bool) {
+    let (first, last) = (k[0], k[k.len() - 1]);
+    let step = (last - first) / (k.len() - 1) as f64;
+    let off = |(i, k): (usize, &f64)| (k - (first + step * i as f64)).abs();
+    if step > 0.0 && k.iter().enumerate().map(off).all(|d| d <= 0.001) {
+        return (k.to_vec(), chi.to_vec(), step, false);
+    }
+    let mut points: Vec<(f64, f64)> = k.iter().copied().zip(chi.iter().copied()).collect();
+    points.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (k, chi): (Vec<f64>, Vec<f64>) = points.into_iter().unzip();
+    let FtParams { kstep, nfft, .. } = FtParams::default();
+    let steps = ((k[k.len() - 1] - k[0]) / kstep + 1e-9) as usize;
+    let even: Vec<f64> = (0..=steps.min(nfft - 1))
+        .map(|i| k[0] + kstep * i as f64)
+        .collect();
+    let chi = interp_linear(&even, &k, &chi);
+    (even, chi, kstep, true)
+}
+
 /// Compute the Morlet continuous wavelet transform of k-weighted `χ(k)`.
 ///
-/// `k` is a uniform grid of step `kstep`; `chi` is co-indexed. `p` carries the
-/// k-weighting, R range, scale count, and Morlet σ (see [`WaveletParams`]).
+/// `chi` is co-indexed with `k`. `p` carries the k-weighting, R range, scale
+/// count, and Morlet σ (see [`WaveletParams`]).
 /// Returns `None` when the inputs are too short, mis-shaped, or the requested
-/// `rmax` exceeds the Nyquist limit for this `kstep` (`rmax/π > fs/2`).
-pub fn morlet_cwt(
-    k: &[f64],
-    chi: &[f64],
-    kstep: f64,
-    p: &WaveletParams,
-) -> Option<WaveletTransform> {
+/// `rmax` exceeds the Nyquist limit for the step of `k` (`rmax > π/(2·kstep)`).
+pub fn morlet_cwt(k: &[f64], chi: &[f64], p: &WaveletParams) -> Option<WaveletTransform> {
     let WaveletParams {
         kweight,
         rmin,
@@ -93,18 +121,19 @@ pub fn morlet_cwt(
         nr,
         bandwidth,
     } = *p;
-    let n = k.len();
-    if n < 8 || chi.len() != n || kstep <= 0.0 || nr == 0 || rmax <= rmin || rmin <= 0.0 {
+    if k.len() < 8 || chi.len() != k.len() || nr == 0 || rmax <= rmin || rmin <= 0.0 {
         return None;
     }
-    let fs = (1.0 / kstep).round() as usize;
-    if fs < 2 {
+    let (k, chi, kstep, interpolated) = on_even_steps(k, chi);
+    let n = k.len();
+    if n < 8 {
         return None;
     }
     // R = π·f  ⇒  f = R/π. fcwt requires end_freq ≤ Nyquist (fs/2).
-    let fmin = (rmin / PI) as f32;
-    let fmax = (rmax / PI) as f32;
-    if fmax <= 0.0 || fmax > (fs / 2) as f32 || fmin >= fmax {
+    let per_step = kstep * FS as f64;
+    let fmin = (rmin / PI * per_step) as f32;
+    let fmax = (rmax / PI * per_step) as f32;
+    if fmax <= 0.0 || fmax > (FS / 2) as f32 || fmin >= fmax {
         return None;
     }
 
@@ -114,12 +143,12 @@ pub fn morlet_cwt(
     // off below, so the k-supported region is unaffected.
     let npad = n.next_power_of_two();
     let mut signal = vec![0.0f32; npad];
-    for (slot, (&kk, &c)) in signal.iter_mut().zip(k.iter().zip(chi)) {
+    for (slot, (&kk, &c)) in signal.iter_mut().zip(k.iter().zip(&chi)) {
         *slot = (c * kk.powi(kweight)) as f32;
     }
 
     let wavelet = MorletWavelet::new(bandwidth as f32);
-    let scales = LinFreqs::new(&wavelet, fs, fmin, fmax, nr);
+    let scales = LinFreqs::new(&wavelet, FS, fmin, fmax, nr);
     let mut cwt = FastCwt::new(wavelet, scales, true);
     let result = cwt.cwt(&signal);
     let rows = result.rows();
@@ -133,7 +162,7 @@ pub fn morlet_cwt(
     let r: Vec<f64> = (0..rows.len())
         .map(|row| {
             let f = fmin + (df / nr as f32) * (nr as f32 - 1.0 - row as f32);
-            PI * f as f64
+            PI * f as f64 / per_step
         })
         .collect();
 
@@ -156,10 +185,12 @@ pub fn morlet_cwt(
     }
 
     Some(WaveletTransform {
-        k: k.to_vec(),
+        k,
         r,
         magnitude,
         max,
+        kstep,
+        interpolated,
     })
 }
 
@@ -459,43 +490,69 @@ pub(crate) fn plasma(t: f64) -> Color32 {
 mod tests {
     use super::*;
 
-    /// A pure `sin(2·R0·k)` tone must produce a wavelet ridge at `R ≈ R0`,
-    /// validating the `R = π·f` calibration end-to-end through fcwt.
-    #[test]
-    fn ridge_lands_at_expected_r() {
-        let kstep = 0.05;
-        let r0 = 2.5;
-        let k: Vec<f64> = (0..360).map(|i| i as f64 * kstep).collect();
-        let chi: Vec<f64> = k.iter().map(|&kk| (2.0 * r0 * kk).sin()).collect();
-
+    /// R of the ridge of a pure `sin(2·R0·k)` at R0 = 2.5 Å.
+    fn ridge(k: &[f64]) -> (f64, WaveletTransform) {
+        let chi: Vec<f64> = k.iter().map(|&kk| (2.0 * 2.5 * kk).sin()).collect();
         let p = WaveletParams {
             kweight: 0,
             rmin: 1.0,
             rmax: 4.0,
-            nr: 240,
+            nr: 300,
             bandwidth: 2.0,
         };
-        let wt = morlet_cwt(&k, &chi, kstep, &p).expect("cwt");
-        assert_eq!(wt.magnitude.len(), 240);
-        assert_eq!(wt.magnitude[0].len(), k.len());
+        let wt = morlet_cwt(k, &chi, &p).expect("cwt");
+        assert_eq!((wt.r.len(), wt.magnitude.len()), (300, 300));
+        assert_eq!(wt.magnitude[0].len(), wt.k.len());
 
         // Row with the largest total magnitude over the well-supported middle.
-        let lo = k.len() / 4;
-        let hi = 3 * k.len() / 4;
-        let mut best_row = 0;
-        let mut best_sum = -1.0_f64;
-        for (row, m) in wt.magnitude.iter().enumerate() {
-            let s: f64 = m[lo..hi].iter().sum();
-            if s > best_sum {
-                best_sum = s;
-                best_row = row;
-            }
+        let middle = wt.k.len() / 4..3 * wt.k.len() / 4;
+        let total = |row: &usize| wt.magnitude[*row][middle.clone()].iter().sum::<f64>();
+        let row = (0..300).max_by(|a, b| total(a).total_cmp(&total(b)));
+        (wt.r[row.unwrap()], wt)
+    }
+
+    /// The `R = π·f` calibration end-to-end through fcwt, for steps with and
+    /// without a whole inverse.
+    #[test]
+    fn ridge_lands_at_expected_r_whatever_the_step() {
+        for step in [0.025, 0.03, 0.04, 0.05, 0.06, 0.07, 0.08, 0.1] {
+            let n = (18.0 / step) as usize;
+            let k: Vec<f64> = (0..n).map(|i| 1.0 + i as f64 * step).collect();
+            let (r, wt) = ridge(&k);
+            assert!((r - 2.5).abs() < 0.02, "{r:.3} at a step of {step}");
+            assert!((wt.kstep - step).abs() < 1e-12);
+            assert_eq!((wt.k, wt.interpolated), (k, false));
         }
-        let r_peak = wt.r[best_row];
-        assert!(
-            (r_peak - r0).abs() < 0.35,
-            "wavelet ridge should sit at R≈{r0}, got {r_peak:.3}"
-        );
+    }
+
+    #[test]
+    fn uneven_steps_are_interpolated_onto_those_of_the_fourier_transform() {
+        // Even steps of energy, as of χ(k) taken straight from the measured points.
+        let of_energy = |e: f64| (0.262_468 * e).sqrt();
+        let uneven: Vec<f64> = (4..1200).map(|i| of_energy(i as f64)).collect();
+        let backwards: Vec<f64> = uneven.iter().rev().copied().collect();
+        for k in [uneven, backwards] {
+            let (r, wt) = ridge(&k);
+            assert!((r - 2.5).abs() < 0.02, "{r:.3}");
+            assert!(wt.interpolated);
+            assert_eq!((wt.kstep, wt.k[0]), (0.05, of_energy(4.0)));
+            let last = of_energy(1199.0) - wt.k[wt.k.len() - 1];
+            assert!((0.0..0.05).contains(&last), "{last}");
+        }
+    }
+
+    #[test]
+    fn steps_are_even_to_three_decimals() {
+        let step = 0.0333;
+        let k = |off: f64| -> Vec<f64> {
+            let mut k: Vec<f64> = (0..400).map(|i| step * i as f64).collect();
+            k[200] += off;
+            k
+        };
+        assert!(!ridge(&k(0.0009)).1.interpolated);
+        assert!(ridge(&k(0.0011)).1.interpolated);
+        let rounded: Vec<f64> = k(0.0).iter().map(|k| (k * 1e3).round() / 1e3).collect();
+        assert!(!ridge(&rounded).1.interpolated);
     }
 
     #[test]
@@ -505,6 +562,8 @@ mod tests {
             r: vec![3.0, 1.0],
             magnitude: vec![vec![0.0, 2.0, 1.0], vec![4.0, 0.5, 0.0]],
             max: 4.0,
+            kstep: 0.05,
+            interpolated: false,
         };
         let axes = surface_axes(&wt).unwrap();
         let mesh = surface(&axes, &wt);
@@ -517,7 +576,6 @@ mod tests {
 
     #[test]
     fn rejects_bad_shapes_and_nyquist() {
-        let k: Vec<f64> = (0..40).map(|i| i as f64 * 0.05).collect();
         let chi = vec![0.0; 40];
         let base = WaveletParams {
             kweight: 0,
@@ -526,12 +584,23 @@ mod tests {
             nr: 64,
             bandwidth: 1.0,
         };
-        // mismatched lengths
-        assert!(morlet_cwt(&k, &chi[..30], 0.05, &base).is_none());
-        // rmin >= rmax
-        assert!(morlet_cwt(&k, &chi, 0.05, &WaveletParams { rmin: 4.0, ..base }).is_none());
-        // rmax beyond Nyquist: fs=20 → Nyq f=10 → R=π·10≈31.4; ask R=40
-        assert!(morlet_cwt(&k, &chi, 0.05, &WaveletParams { rmax: 40.0, ..base }).is_none());
+        for step in [0.05, 0.07, 0.3] {
+            let k: Vec<f64> = (0..40).map(|i| i as f64 * step).collect();
+            let to = |rmax| morlet_cwt(&k, &chi, &WaveletParams { rmax, ..base });
+            // mismatched lengths
+            assert!(morlet_cwt(&k, &chi[..30], &base).is_none());
+            // rmin >= rmax
+            assert!(to(1.0).is_none());
+            // A wave needs two samples: 2·rmax·step may not exceed π.
+            let nyquist = PI / (2.0 * step);
+            assert!(to(0.999 * nyquist).is_some(), "at a step of {step}");
+            assert!(to(1.001 * nyquist).is_none(), "at a step of {step}");
+        }
+        // too short, as given and on even steps
+        let short: Vec<f64> = (0..7).map(|i| i as f64 * 0.05).collect();
+        assert!(morlet_cwt(&short, &chi[..7], &base).is_none());
+        let narrow: Vec<f64> = (0..40).map(|i| 1e-4 * (i * i) as f64).collect();
+        assert!(morlet_cwt(&narrow, &chi, &base).is_none());
     }
 
     #[test]
@@ -541,6 +610,8 @@ mod tests {
             r: vec![3.0, 1.0],
             magnitude: vec![vec![1.0, 2.0], vec![3.0, 4.0]],
             max: 4.0,
+            kstep: 0.05,
+            interpolated: false,
         };
         let csv = wt.to_csv();
         let lines: Vec<&str> = csv.lines().collect();

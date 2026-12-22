@@ -3640,22 +3640,24 @@ impl XafsViewApp {
             .session
             .current_group()
             .map_or_else(String::new, |g| g.label.clone());
-        let computed = self.wavelet_chi().map(|(k, chi)| {
-            let kstep = k[1] - k[0];
-            (morlet_cwt(k, chi, kstep, &p), kstep)
-        });
+        let computed = self.wavelet_chi().map(|(k, chi)| morlet_cwt(k, chi, &p));
         match computed {
-            Ok((Some(wt), kstep)) => {
+            Ok(Some(wt)) => {
+                let interpolated = if wt.interpolated {
+                    " (χ(k) interpolated: its own steps are uneven)"
+                } else {
+                    ""
+                };
                 let info = format!(
-                    "{label}: {p}, {} R × {} k samples, k-step {:.3} Å⁻¹",
+                    "{label}: {p}, {} R × {} k samples, k-step {:.3} Å⁻¹{interpolated}",
                     wt.r.len(),
                     wt.k.len(),
-                    kstep
+                    wt.kstep
                 );
                 self.wavelet.set_result(of, Some(wt), info.clone());
                 Ok(format!("Wavelet transform computed: {info}."))
             }
-            Ok((None, _)) => {
+            Ok(None) => {
                 self.wavelet.set_result(
                     of,
                     None,
