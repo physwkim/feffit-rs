@@ -113,10 +113,7 @@ fn edge_at(db: &XrayDb, energy: f64) -> Option<(String, String)> {
 
 /// The tabulated energy of the edge guessed for a spectrum's edge at `e0`.
 fn nearest_edge(db: &XrayDb, e0: f64) -> f64 {
-    // Er L3 at its 8358 eV would be taken for Ni K.
-    edge_at(db, e0)
-        .filter(|(_, label)| ["K", "L3"].contains(&label.as_str()))
-        .or_else(|| crate::mback_ui::guess_edge(db, e0))
+    crate::mback_ui::guess_edge(db, e0)
         .and_then(|(sym, label)| db.xray_edge(&sym, &label).ok())
         .map_or(e0, |x| x.energy)
 }
