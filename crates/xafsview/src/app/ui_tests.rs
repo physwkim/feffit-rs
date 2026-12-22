@@ -7507,6 +7507,85 @@ fn the_single_file_holds_what_is_drawn() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A saved graph has the x axis its file names: a sent fit on that axis is
+/// drawn on it, a k-space one at the weight the graph was saved at.
+#[test]
+fn a_saved_graph_takes_the_fit_of_its_axis() {
+    use crate::plot_files::GraphItem;
+    let rows = "# curve 1: a\n0 1\n1 2\n";
+    let named = |header: &str| format!("{header}{rows}");
+    let (r, x_only) = ("# x-axis: R (Å)\n# y-axis: |χ(R)|\n", "# x-axis: R (Å)\n");
+    let k = "# x-axis: k (Å⁻¹)\n# y-axis: kʷ·χ(k)\n";
+    let files = [
+        ("r.result", &*named(r)),
+        ("x_only.result", &*named(x_only)),
+        ("no_x.result", &*named("# x-axis:\n# y-axis: |χ(R)|\n")),
+        ("bare.result", rows),
+        ("k.result", &*named(k)),
+    ];
+    let dir = folder("savedaxis", &files);
+    let mut h = harness();
+    h.state_mut().session.folders.data_dir = Some(dir.clone());
+    let ask = |h: &mut Harness<'static, XafsViewApp>, args: serde_json::Value| {
+        let ctx = h.ctx.clone();
+        let args = serde_json::from_value(args).unwrap();
+        let reply = h.state_mut().apply_mcp_plot_data(&ctx, args).unwrap();
+        h.run();
+        reply
+    };
+    let open = |h: &mut Harness<'static, XafsViewApp>, file: &str| {
+        ask(h, json!({"graph_item": "result", "action": "clear"}));
+        click(h, "ADD or DEL Data Files…");
+        for name in [file, "=>", "OK"] {
+            click(h, name);
+        }
+    };
+    let send = |h: &mut Harness<'static, XafsViewApp>, item| {
+        let (x, y) = (vec![0.0, 1.0, 2.0], vec![0.0, 1.0, 4.0]);
+        let plot_data = &mut h.state_mut().plot_data;
+        plot_data.set_fit_overlay("sent".to_owned(), item, x, y.clone(), y, 2);
+    };
+
+    let hidden = |x: &str| format!("hidden: the graph's x axis is {x}, the fit's is R (Å)");
+    for (file, x, fit) in [
+        ("r.result", "R (Å)", "shown".to_owned()),
+        ("x_only.result", "R (Å)", "shown".to_owned()),
+        ("no_x.result", "x", hidden("x")),
+        ("bare.result", "x", hidden("x")),
+        ("k.result", "k (Å⁻¹)", hidden("k (Å⁻¹)")),
+    ] {
+        open(&mut h, file);
+        send(&mut h, GraphItem::FitR);
+        let reply = ask(&mut h, json!({}));
+        let told = format!("displayed result vs {x}: 1 file(s), 0 group(s), fit sent ({fit}), ");
+        assert!(reply.contains(&told), "{file}: {reply}");
+    }
+
+    let save = |h: &mut Harness<'static, XafsViewApp>| {
+        crate::desktop::SAVE_TO.set(Some(dir.join("k.result")));
+        h.get_by_label("Save in single file…").click_accesskit();
+        h.run();
+        let text = std::fs::read_to_string(dir.join("k.result")).unwrap();
+        let blocks = text.split("# curve ").skip(1);
+        let rows = blocks.map(|b| b.trim_end().split_once('\n').unwrap().1.to_owned());
+        rows.collect::<Vec<String>>()
+    };
+    ask(
+        &mut h,
+        json!({"graph_item": "k.chi", "action": "clear", "kweight": 3}),
+    );
+    send(&mut h, GraphItem::FitK);
+    h.run();
+    let saved = save(&mut h);
+    assert!(saved.len() == 2 && saved[0].contains("8.0"), "{saved:?}");
+    open(&mut h, "k.result");
+    send(&mut h, GraphItem::FitK);
+    h.run();
+    let beside = save(&mut h);
+    assert_eq!(beside, [&saved[..], &saved[..]].concat());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A fit over MCP names each group it ran on, the checked ones rather than
 /// the current one, and reports those it fitted also when another has no χ(k).
 #[test]

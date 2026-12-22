@@ -128,11 +128,11 @@ impl FitOverlay {
     }
 }
 
-/// Whether a sent fit belongs on a graph displaying `displayed`: the two share
-/// an x axis (k, R, q or E), so an R-space fit and k-space files are never mixed
-/// on one axis.
-fn overlay_shares_axis(ov: &FitOverlay, displayed: GraphItem) -> bool {
-    ov.item.x_label() == displayed.x_label()
+/// Whether a sent fit belongs on a graph whose x axis is labelled `x_label`: it
+/// is the fit's own (k, R or q), so an R-space fit and k-space files are never
+/// mixed on one axis.
+fn overlay_shares_axis(ov: &FitOverlay, x_label: &str) -> bool {
+    ov.item.x_label() == x_label
 }
 
 /// A session group's curve added via "Add loaded groups": its y is kept
@@ -1102,7 +1102,7 @@ impl PlotDataWindow {
         done.push(format!(
             "displayed {} vs {}: {}, {} group(s), fit {fit}, kweight {}, canvas {}",
             self.displayed_item().label(),
-            self.displayed_item().x_label(),
+            self.axis_labels().0,
             self.loaded.file_count(),
             self.loaded.groups().len(),
             self.loaded.kweight(),
@@ -1282,16 +1282,11 @@ impl PlotDataWindow {
         Some(self.pick_status.clone())
     }
 
-    /// The current x/y axis labels — from a loaded `*.result`'s saved labels if
-    /// present, else the loaded files' own graph item (so they track the data
-    /// even if the picker's selector has since moved); falls back to the selector
-    /// when nothing is loaded.
+    /// The current x/y axis labels — the first loaded file's, else those of the
+    /// [`displayed_item`](Self::displayed_item).
     fn axis_labels(&self) -> (String, String) {
-        // A loaded file may carry its own axis labels (a saved .result).
-        if let Some(t) = self.loaded.files().first()
-            && let Some((x, y)) = &t.axis
-        {
-            return (x.clone(), y.clone());
+        if let Some(t) = self.loaded.files().first() {
+            return (t.x_label.clone(), t.y_label.clone());
         }
         let item = self.displayed_item();
         (item.x_label().to_owned(), item.y_label().to_owned())
@@ -1319,13 +1314,12 @@ impl PlotDataWindow {
     /// Why a sent fit is not drawn although "Show Feffit fit" is on; `None` when
     /// it is drawn.
     fn fit_hidden(&self, ov: &FitOverlay) -> Option<String> {
-        let displayed = self.displayed_item();
+        let (x_label, _) = self.axis_labels();
         if self.view != View::Flat {
             Some(IN_2D_ONLY.to_owned())
-        } else if !overlay_shares_axis(ov, displayed) {
+        } else if !overlay_shares_axis(ov, &x_label) {
             Some(format!(
-                "hidden: the graph's x axis is {}, the fit's is {}",
-                displayed.x_label(),
+                "hidden: the graph's x axis is {x_label}, the fit's is {}",
                 ov.item.x_label()
             ))
         } else {
@@ -1340,7 +1334,9 @@ impl PlotDataWindow {
         let ov = self
             .shown_overlay()
             .filter(|ov| self.fit_hidden(ov).is_none())?;
-        let k_graph = self.displayed_item().applies_kweight();
+        let item = self.displayed_item();
+        // Curves saved on a k axis carry the G_kweight they were drawn at.
+        let k_graph = item.applies_kweight() || item == GraphItem::Result;
         let (data, model) = overlay_curves(ov, self.loaded.kweight(), k_graph, same_height);
         Some((&ov.x, data, model))
     }
@@ -2131,7 +2127,8 @@ mod tests {
             path: PathBuf::from(path),
             label: label.to_owned(),
             item: GraphItem::Result,
-            axis: None,
+            x_label: "x".to_owned(),
+            y_label: "y".to_owned(),
             x: vec![0.0],
             y: vec![0.0],
             left_out: None,
@@ -2283,8 +2280,8 @@ mod tests {
         for t in &loaded {
             assert_eq!(t.item, GraphItem::Result);
             assert_eq!(
-                t.axis.as_ref().map(|(x, y)| (x.as_str(), y.as_str())),
-                Some(("k (Å⁻¹)", "kʷ·χ(k)"))
+                (t.x_label.as_str(), t.y_label.as_str()),
+                ("k (Å⁻¹)", "kʷ·χ(k)")
             );
         }
         let _ = std::fs::remove_file(&p);
@@ -2318,17 +2315,15 @@ mod tests {
     #[test]
     fn overlay_is_drawn_only_on_its_own_x_axis() {
         let fit = |item| overlay(item, vec![1.0], vec![1.0], vec![1.0], 2);
-        assert!(overlay_shares_axis(&fit(GraphItem::FitK), GraphItem::ChiK));
-        assert!(overlay_shares_axis(&fit(GraphItem::FitK), GraphItem::DatK));
-        assert!(overlay_shares_axis(&fit(GraphItem::FitR), GraphItem::ChiR));
-        assert!(overlay_shares_axis(&fit(GraphItem::FitQ), GraphItem::DatQ));
-        assert!(!overlay_shares_axis(&fit(GraphItem::FitR), GraphItem::ChiK));
-        assert!(!overlay_shares_axis(&fit(GraphItem::FitK), GraphItem::ChiR));
-        assert!(!overlay_shares_axis(&fit(GraphItem::FitK), GraphItem::DatQ));
-        assert!(!overlay_shares_axis(
-            &fit(GraphItem::FitR),
-            GraphItem::XmuNorm
-        ));
+        let shares = |ov, displayed: GraphItem| overlay_shares_axis(&fit(ov), displayed.x_label());
+        assert!(shares(GraphItem::FitK, GraphItem::ChiK));
+        assert!(shares(GraphItem::FitK, GraphItem::DatK));
+        assert!(shares(GraphItem::FitR, GraphItem::ChiR));
+        assert!(shares(GraphItem::FitQ, GraphItem::DatQ));
+        assert!(!shares(GraphItem::FitR, GraphItem::ChiK));
+        assert!(!shares(GraphItem::FitK, GraphItem::ChiR));
+        assert!(!shares(GraphItem::FitK, GraphItem::DatQ));
+        assert!(!shares(GraphItem::FitR, GraphItem::XmuNorm));
     }
 
     #[test]
@@ -2554,7 +2549,8 @@ mod tests {
             path: PathBuf::from(label),
             label: label.to_owned(),
             item: GraphItem::XmuNorm,
-            axis: None,
+            x_label: GraphItem::XmuNorm.x_label().to_owned(),
+            y_label: GraphItem::XmuNorm.y_label(),
             x,
             y,
             left_out: None,

@@ -456,6 +456,9 @@ versioned independently.
 - Plot Data's Save in single file writes the curves as drawn: in 2D also
   the average and the sent Feffit fit, when they are shown, and in 3D
   without the stacking offset, which only 2D has.
+- Plot Data draws a sent Feffit fit on a saved `.result` graph whose
+  header names the fit's x axis; it was hidden there, the axis taken as
+  "x".
 
 ## [0.4.1] - 2026-12-17
 

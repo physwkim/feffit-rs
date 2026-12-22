@@ -263,7 +263,9 @@ Bottom / Right / Left / Side 방향으로 바로 돌립니다.
   않습니다). **Load inp**는 예전 feffit `.inp`를 읽습니다. 경로 파일은 `.inp` 옆에서
   먼저 찾고, 없으면 FEFF를 돌린 폴더(Atoms, `feff_2`, …)에서 찾습니다. 폴더마다
   내용이 다르면 어느 폴더의 것을 썼는지 알려 줍니다.
-- **Send to Plot Data**: data·fit 곡선을 Plot Data 창으로 보냅니다.
+- **Send to Plot Data**: data·fit 곡선을 Plot Data 창으로 보냅니다. fit은 2D
+  그래프의 x축이 fit과 같을 때만 그려집니다. 저장한 `.result` 파일은 파일
+  머리글에 적힌 x축을 따릅니다.
 - **Batch…**: 같은 모델을 체크한 여러 group에 한꺼번에 적용하고 결과를 표로
   모읍니다.
 - 피팅한 뒤 group을 다시 처리하면 결과에 **stale** 표시가 붙습니다. 결과는 남아

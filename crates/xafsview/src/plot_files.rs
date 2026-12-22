@@ -471,11 +471,11 @@ pub struct LoadedTrace {
     pub path: PathBuf,
     /// Legend label (the file name).
     pub label: String,
-    /// The graph item this was read as (carries the axis labels).
+    /// The graph item this was read as.
     pub item: GraphItem,
-    /// Axis labels restored from a `*.result` file, overriding `item`'s labels;
-    /// `None` for ordinary single-item files (which use `item`).
-    pub axis: Option<(String, String)>,
+    /// Axis labels: `item`'s, or those the header of a `*.result` file names.
+    pub x_label: String,
+    pub y_label: String,
     /// x grid (energy / k / R / q).
     pub x: Vec<f64>,
     /// y curve, with k-weighting / derivative already applied.
@@ -524,7 +524,8 @@ pub fn load_trace(
             path: path.to_path_buf(),
             label: name,
             item,
-            axis: None,
+            x_label: item.x_label().to_owned(),
+            y_label: item.y_label(),
             x,
             y,
             left_out,
@@ -609,16 +610,14 @@ pub fn load_result(path: &Path) -> (Vec<LoadedTrace>, Vec<String>) {
 
     // Axis labels are written once, in the file header.
     let header_value = |key: &str| {
-        text.lines().find_map(|l| {
-            l.trim_start()
-                .strip_prefix(key)
-                .map(|v| v.trim().to_owned())
-        })
+        text.lines()
+            .find_map(|l| l.trim_start().strip_prefix(key).map(str::trim))
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned)
     };
-    let axis = match (header_value("# x-axis:"), header_value("# y-axis:")) {
-        (Some(x), Some(y)) => Some((x, y)),
-        _ => None,
-    };
+    let item = GraphItem::Result;
+    let x_label = header_value("# x-axis:").unwrap_or_else(|| item.x_label().to_owned());
+    let y_label = header_value("# y-axis:").unwrap_or_else(|| item.y_label());
 
     let mut out: Vec<LoadedTrace> = Vec::new();
     let mut unread = Vec::new();
@@ -653,8 +652,9 @@ pub fn load_result(path: &Path) -> (Vec<LoadedTrace>, Vec<String>) {
             Ok((x, y, left_out)) => out.push(LoadedTrace {
                 path: path.to_path_buf(),
                 label,
-                item: GraphItem::Result,
-                axis: axis.clone(),
+                item,
+                x_label: x_label.clone(),
+                y_label: y_label.clone(),
                 x,
                 y,
                 left_out,
