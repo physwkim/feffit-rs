@@ -339,7 +339,8 @@ impl SelfAbsWindow {
         out
     }
 
-    /// A newly picked group: the absorber and edge are guessed from its E0.
+    /// A newly picked group: the absorber and edge are guessed from its E0,
+    /// and a formula without that absorber becomes the element.
     fn reseed(&mut self, groups: &[XasGroup]) {
         if self.seeded_for == self.target {
             return;
@@ -350,7 +351,8 @@ impl SelfAbsWindow {
         if let Some(e0) = self.target.and_then(|i| groups.get(i)).and_then(|g| g.e0)
             && let Some((sym, label)) = crate::mback_ui::guess_edge(&self.db, e0)
         {
-            if self.formula.is_empty() || self.absorber != sym {
+            let holds_it = |f: Vec<(String, f64)>| f.iter().any(|(s, _)| *s == sym);
+            if !self.formula().is_ok_and(holds_it) {
                 self.formula = sym.clone();
             }
             self.absorber = sym;

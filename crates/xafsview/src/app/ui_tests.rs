@@ -1919,6 +1919,31 @@ fn a_load_keeps_the_columns_chosen_in_open_data() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Picking a group keeps a formula that holds its absorber, whichever call
+/// set it, and replaces one that does not.
+#[test]
+fn a_formula_stays_for_a_group_whose_absorber_it_holds() {
+    let dir = folder("formula", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let app = h.state_mut();
+    let fallback = app.reduction.reduce_params();
+    let mut call = |v: serde_json::Value| {
+        let a: crate::mcp::SelfAbsArgs = serde_json::from_value(v).unwrap();
+        app.selfabs
+            .apply_mcp(&app.session.groups, &fallback, &a)
+            .map(|(msg, _)| msg)
+    };
+    let both = call(serde_json::json!({"algorithm": "fluo", "group": "cu", "formula": "CuO"}));
+    assert!(both.as_ref().unwrap().contains(" of CuO: "), "{both:?}");
+    call(serde_json::json!({"group": "cu", "formula": "Fe2O3", "absorber": "Fe"})).ok();
+    let guessed = call(serde_json::json!({"group": "cu"})).unwrap();
+    assert!(guessed.contains(" of Cu: "), "{guessed}");
+    call(serde_json::json!({"formula": "CuO", "absorber": "O"})).ok();
+    assert_eq!(call(serde_json::json!({"group": "cu"})), both);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// An LCF target picked over MCP seeds the E range from its energies, and a
 /// target named again seeds it again, before the series checks the range.
 #[test]

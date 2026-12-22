@@ -936,7 +936,8 @@ pub struct SelfAbsArgs {
     /// The group, by label. Picking one, the one picked too, guesses the
     /// absorber and edge from its E0.
     pub group: Option<String>,
-    /// The sample's formula, e.g. "CuO" or "Fe2O3".
+    /// The sample's formula, e.g. "CuO" or "Fe2O3"; left out, the window's,
+    /// unless a picked group's absorber is not in it: then that element.
     pub formula: Option<String>,
     /// The absorbing element's symbol.
     pub absorber: Option<String>,
