@@ -641,7 +641,7 @@ impl PeakFitWindow {
             return;
         };
         let name = s.label.split_whitespace().collect::<Vec<_>>().join("_");
-        if let Some(path) = rfd::FileDialog::new()
+        if let Some(path) = crate::desktop::FileDialog::new()
             .add_filter("peak fit", &["peak"])
             .set_file_name(crate::outputs::plain_name(&format!("{name}.peak")))
             .save_file()

@@ -2453,7 +2453,7 @@ impl XafsViewApp {
     }
 
     fn open_athena_dialog(&mut self) {
-        let mut dlg = rfd::FileDialog::new().add_filter("Athena project", &["prj"]);
+        let mut dlg = crate::desktop::FileDialog::new().add_filter("Athena project", &["prj"]);
         if let Some(dir) = &self.session.folders.data_dir {
             dlg = dlg.set_directory(dir);
         }
@@ -2463,7 +2463,7 @@ impl XafsViewApp {
     }
 
     fn save_athena_dialog(&mut self) {
-        let mut dlg = rfd::FileDialog::new()
+        let mut dlg = crate::desktop::FileDialog::new()
             .add_filter("Athena project", &["prj"])
             .set_file_name("xafsview.prj");
         if let Some(dir) = self
@@ -2609,7 +2609,7 @@ impl XafsViewApp {
     /// first-shell amplitude. Entry point is the "Theory" row in the Autobk tab's
     /// Data box.
     fn open_theory_file(&mut self) {
-        let mut dlg = rfd::FileDialog::new().add_filter("FEFF chi.dat", &["dat"]);
+        let mut dlg = crate::desktop::FileDialog::new().add_filter("FEFF chi.dat", &["dat"]);
         if let Some(dir) = &self.session.folders.data_dir {
             dlg = dlg.set_directory(dir);
         }
@@ -3521,7 +3521,7 @@ impl XafsViewApp {
                 .error("No wavelet result to export — Compute first.");
             return;
         };
-        let mut dlg = rfd::FileDialog::new()
+        let mut dlg = crate::desktop::FileDialog::new()
             .add_filter("CSV", &["csv"])
             .set_file_name("wavelet.csv");
         if let Some(dir) = self
@@ -4442,7 +4442,8 @@ impl XafsViewApp {
 
     /// Open a dialog and add the chosen Feff path file(s) to the fit.
     fn add_feff_path(&mut self) {
-        let mut dlg = rfd::FileDialog::new().add_filter("FEFF path (feffNNNN.dat)", &["dat"]);
+        let mut dlg =
+            crate::desktop::FileDialog::new().add_filter("FEFF path (feffNNNN.dat)", &["dat"]);
         let atoms = self.session.folders.atoms_dir.as_deref();
         if let Some(dir) = self.feff_tab.last_folder(atoms).or(atoms) {
             dlg = dlg.set_directory(dir);
@@ -5025,7 +5026,7 @@ impl XafsViewApp {
             return;
         }
         let stem = self.feffit_fit_label().unwrap_or("feffit").to_owned();
-        let mut dlg = rfd::FileDialog::new()
+        let mut dlg = crate::desktop::FileDialog::new()
             .add_filter("Text", &["txt", "log", "out"])
             .set_file_name(outputs::plain_name(&format!("{stem}.txt")));
         if let Some(dir) = self
@@ -5062,8 +5063,8 @@ impl XafsViewApp {
 
     /// Load a saved result/text file into the Feffit pop-up viewer ("Load result").
     fn load_feffit_result(&mut self) {
-        let mut dlg =
-            rfd::FileDialog::new().add_filter("Text", &["txt", "log", "out", "fit", "dat"]);
+        let mut dlg = crate::desktop::FileDialog::new()
+            .add_filter("Text", &["txt", "log", "out", "fit", "dat"]);
         if let Some(dir) = self
             .session
             .folders
@@ -5105,7 +5106,7 @@ impl XafsViewApp {
     /// `feffNNNN.dat` (resolved relative to the `.inp`, falling back to the Atoms
     /// folder by file name) with its per-parameter expression overrides.
     fn load_feffit_inp(&mut self) {
-        let mut dlg = rfd::FileDialog::new().add_filter("Feffit input", &["inp"]);
+        let mut dlg = crate::desktop::FileDialog::new().add_filter("Feffit input", &["inp"]);
         if let Some(dir) = self
             .session
             .folders
@@ -6181,7 +6182,8 @@ impl XafsViewApp {
                                         crate::widgets::BROWSE_BTN,
                                     )
                                     .clicked()
-                                        && let Some(picked) = rfd::FileDialog::new().pick_folder()
+                                        && let Some(picked) =
+                                            crate::desktop::FileDialog::new().pick_folder()
                                     {
                                         sub_base_pick = Some(picked);
                                     }
@@ -6621,7 +6623,7 @@ fn folder_row(ui: &mut egui::Ui, label: &str, dir: &mut Option<std::path::PathBu
             ui,
             |ui| {
                 if crate::widgets::action(ui, "Browse…", crate::widgets::BROWSE_BTN).clicked()
-                    && let Some(picked) = rfd::FileDialog::new().pick_folder()
+                    && let Some(picked) = crate::desktop::FileDialog::new().pick_folder()
                 {
                     *dir = Some(picked);
                 }

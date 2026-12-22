@@ -916,8 +916,8 @@ impl FeffTab {
     }
 }
 
-fn feff_inp_dialog(work_dir: Option<&Path>) -> rfd::FileDialog {
-    let dialog = rfd::FileDialog::new().add_filter("feff input", &["inp"]);
+fn feff_inp_dialog(work_dir: Option<&Path>) -> crate::desktop::FileDialog {
+    let dialog = crate::desktop::FileDialog::new().add_filter("feff input", &["inp"]);
     match work_dir {
         Some(dir) => dialog.set_directory(dir),
         None => dialog,

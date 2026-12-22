@@ -6460,12 +6460,6 @@ mod held_results {
             settle(h);
             let shown = it.now(h).into_iter().map(|((kind, _), _)| kind);
             it.chrome = shown.filter(|k| k.starts_with("Button ")).collect();
-            // Its Save would open a dialog of the desktop.
-            assert!(
-                it.chrome
-                    .iter()
-                    .any(|k| k.starts_with("Button Save curve/"))
-            );
             (case.run)(h).ok();
             if let Ok((open, _)) = h.state_mut().mcp_window_slot(case.tools[0]) {
                 *open = false;
@@ -10430,4 +10424,99 @@ fn a_window_names_the_groups_it_leaves_out() {
     let log = status.text(None);
     assert!(log.contains("chi_only: no μ(E) — left as it is\n"), "{log}");
     std::fs::remove_dir_all(&bench.dir).unwrap();
+}
+
+/// What a test presses finds no desktop: with its session bus, its display and
+/// its programs traps, a process pressing Browse and a plot's Save, Copy and
+/// Print, and their shortcuts, springs none of them.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_test_reaches_no_desktop() {
+    use std::net::TcpListener;
+    use std::os::unix::{fs::PermissionsExt as _, net::UnixListener};
+    const TRAPPED: &str = "XAFSVIEW_TEST_TRAPPED";
+    if std::env::var_os(TRAPPED).is_some() {
+        return press_all_that_wants_the_desktop();
+    }
+    let dir = folder("desktop", &[]);
+    let called = dir.join("called");
+    for program in ["zenity", "lpstat", "lp"] {
+        let script = format!(
+            "#!/bin/sh\necho {program} >> '{}'\nexit 1\n",
+            called.display()
+        );
+        let path = dir.join(program);
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let (tx, reached) = std::sync::mpsc::channel();
+    let bus = dir.join("bus");
+    let listener = UnixListener::bind(&bus).unwrap();
+    let bus = format!("unix:path={}", bus.display());
+    let on_bus = tx.clone();
+    std::thread::spawn(move || {
+        listener
+            .incoming()
+            .for_each(|_| on_bus.send("bus").unwrap())
+    });
+    // A display given as a socket's path would be taken for the one numbered 0.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let display = format!("127.0.0.1:{}", listener.local_addr().unwrap().port() - 6000);
+    std::thread::spawn(move || {
+        listener
+            .incoming()
+            .for_each(|_| tx.send("display").unwrap())
+    });
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["app::ui_tests::a_test_reaches_no_desktop", "--exact"])
+        .env(TRAPPED, "1")
+        .env("DBUS_SESSION_BUS_ADDRESS", bus)
+        .env("DISPLAY", display)
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("WAYLAND_SOCKET")
+        .env("PATH", &dir)
+        .output()
+        .unwrap();
+    let mut sprung: Vec<String> = reached.try_iter().map(str::to_owned).collect();
+    let called = std::fs::read_to_string(called).unwrap_or_default();
+    sprung.extend(called.lines().map(str::to_owned));
+    assert!(sprung.is_empty(), "{sprung:?}");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+fn press_all_that_wants_the_desktop() {
+    let mut h = harness();
+    h.run();
+    h.get_all_by_label("Browse…").next().unwrap().click();
+    h.run();
+    click(&mut h, "Autobk");
+    let mut under = egui::Pos2::ZERO;
+    for name in ["Save curve/", "Copy a snapshot", "Open print"] {
+        let button = h.get_all_by_label_contains(name).next().unwrap();
+        button.click();
+        under = button.rect().center_bottom() + egui::vec2(0.0, 200.0);
+        h.run();
+        h.key_press(egui::Key::Escape);
+        h.run();
+    }
+    h.event(egui::Event::PointerMoved(under));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: under,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        });
+    }
+    h.run();
+    for key in [egui::Key::S, egui::Key::C, egui::Key::P] {
+        h.key_press_modifiers(egui::Modifiers::COMMAND, key);
+        h.run();
+    }
 }

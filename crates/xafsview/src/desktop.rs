@@ -1,0 +1,67 @@
+//! The file and folder dialogs of the desktop, and what keeps a test off it:
+//! a test's dialogs are cancelled unopened, and on Linux the calls rsplot's
+//! toolbar and shortcuts make themselves find no desktop.
+
+use std::path::{Path, PathBuf};
+
+/// The one way to an [`rfd::FileDialog`]; in a test, one the user cancels.
+#[derive(Default)]
+pub struct FileDialog(rfd::FileDialog);
+
+impl FileDialog {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn add_filter(self, name: &str, extensions: &[&str]) -> Self {
+        Self(self.0.add_filter(name, extensions))
+    }
+
+    pub fn set_directory(self, dir: impl AsRef<Path>) -> Self {
+        Self(self.0.set_directory(dir))
+    }
+
+    pub fn set_file_name(self, name: impl Into<String>) -> Self {
+        Self(self.0.set_file_name(name))
+    }
+
+    pub fn pick_file(self) -> Option<PathBuf> {
+        self.ask(rfd::FileDialog::pick_file)
+    }
+
+    pub fn pick_files(self) -> Option<Vec<PathBuf>> {
+        self.ask(rfd::FileDialog::pick_files)
+    }
+
+    pub fn pick_folder(self) -> Option<PathBuf> {
+        self.ask(rfd::FileDialog::pick_folder)
+    }
+
+    pub fn save_file(self) -> Option<PathBuf> {
+        self.ask(rfd::FileDialog::save_file)
+    }
+
+    fn ask<T>(self, open: fn(rfd::FileDialog) -> Option<T>) -> Option<T> {
+        if cfg!(test) { None } else { open(self.0) }
+    }
+}
+
+/// Run by the loader before `main`, hence before any thread of a test.
+#[cfg(all(test, target_os = "linux"))]
+#[used]
+#[unsafe(link_section = ".init_array")]
+static OFF_THE_DESKTOP: extern "C" fn() = off_the_desktop;
+
+/// Leaves the process no session bus, display or program to reach a dialog,
+/// the clipboard or a printer by. A bus or `PATH` left unset has a default.
+#[cfg(all(test, target_os = "linux"))]
+extern "C" fn off_the_desktop() {
+    // SAFETY: no other thread runs yet that could read the environment.
+    unsafe {
+        std::env::remove_var("DISPLAY");
+        std::env::remove_var("WAYLAND_DISPLAY");
+        std::env::remove_var("WAYLAND_SOCKET");
+        std::env::set_var("DBUS_SESSION_BUS_ADDRESS", "disabled:");
+        std::env::set_var("PATH", "/nonexistent");
+    }
+}

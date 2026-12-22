@@ -1334,7 +1334,7 @@ impl PlotDataWindow {
             self.pick_status = "Nothing to save — load a file first.".to_owned();
             return;
         }
-        let mut dlg = rfd::FileDialog::new()
+        let mut dlg = crate::desktop::FileDialog::new()
             // The original's wide-table layout (`XANES.dat` / `k3-EXAFS.dat` /
             // `RDF.dat`) is the default; `.result` keeps the round-trippable
             // labelled-block format that `load_result` reads back.

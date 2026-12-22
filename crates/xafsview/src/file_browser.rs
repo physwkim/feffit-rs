@@ -217,7 +217,7 @@ impl<T: Clone> FileBrowser<T> {
                 .on_hover_text("Jump to a folder outside this tree")
                 .clicked()
             {
-                let mut fd = rfd::FileDialog::new();
+                let mut fd = crate::desktop::FileDialog::new();
                 if let Some(dir) = self.dir.as_ref() {
                     fd = fd.set_directory(dir);
                 }

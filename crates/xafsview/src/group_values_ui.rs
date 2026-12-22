@@ -209,7 +209,7 @@ impl GroupValuesWindow {
             .add_enabled(!self.rows.is_empty(), egui::Button::new("Save…"))
             .on_hover_text("Write the table as tab-separated columns")
             .clicked()
-            && let Some(path) = rfd::FileDialog::new()
+            && let Some(path) = crate::desktop::FileDialog::new()
                 .add_filter("text", &["txt", "dat"])
                 .set_file_name("group_values.txt")
                 .save_file()

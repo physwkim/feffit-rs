@@ -13,6 +13,7 @@ mod calc_ui;
 mod chi_io;
 mod clean_ui;
 mod data_type_ui;
+mod desktop;
 mod difference_ui;
 mod e0_ui;
 mod feffit_batch;

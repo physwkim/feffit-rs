@@ -359,7 +359,7 @@ impl LcfWindow {
                 .button("Save series…")
                 .on_hover_text("Write the series table as tab-separated columns")
                 .clicked()
-                && let Some(path) = rfd::FileDialog::new()
+                && let Some(path) = crate::desktop::FileDialog::new()
                     .add_filter("text", &["txt", "dat"])
                     .set_file_name("lcf_series.txt")
                     .save_file()

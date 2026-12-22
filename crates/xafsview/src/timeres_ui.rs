@@ -143,7 +143,7 @@ impl TimeResolvedWindow {
 
     /// "Pick files…": replace the table with a dialog-picked file series.
     fn pick_files(&mut self) {
-        if let Some(paths) = rfd::FileDialog::new().pick_files() {
+        if let Some(paths) = crate::desktop::FileDialog::new().pick_files() {
             self.set_files(&paths);
         }
     }
@@ -231,7 +231,7 @@ impl TimeResolvedWindow {
 
     /// "Save as a single file": write the table to a dialog-chosen text file.
     fn save_single_file(&mut self) {
-        if let Some(path) = rfd::FileDialog::new()
+        if let Some(path) = crate::desktop::FileDialog::new()
             .set_file_name("measured_time.txt")
             .save_file()
         {

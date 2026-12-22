@@ -538,7 +538,7 @@ impl WatcherWindow {
                 ui.add(egui::TextEdit::singleline(&mut self.dir).desired_width(260.0))
                     .labelled_by(l.id);
                 if ui.button("Browse…").clicked()
-                    && let Some(d) = rfd::FileDialog::new().pick_folder()
+                    && let Some(d) = crate::desktop::FileDialog::new().pick_folder()
                 {
                     self.dir = d.display().to_string();
                 }

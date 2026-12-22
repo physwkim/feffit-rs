@@ -901,7 +901,7 @@ impl InsituWindow {
                  XANES ((E, μ) column pairs)",
             )
             .clicked()
-            && let Some(path) = rfd::FileDialog::new()
+            && let Some(path) = crate::desktop::FileDialog::new()
                 .add_filter("series data", &["dat", "txt"])
                 .pick_file()
         {
@@ -1050,7 +1050,7 @@ impl InsituWindow {
                  (first row = long names) and re-opens here",
             )
             .clicked()
-            && let Some(path) = rfd::FileDialog::new()
+            && let Some(path) = crate::desktop::FileDialog::new()
                 .set_file_name("insitu_map.dat")
                 .save_file()
         {
