@@ -5,13 +5,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+use feffit::xasdata::process::align::{AlignWith, apply_alignment, calibrate_group, shift_group};
 use feffit::xasdata::process::difference::DiffForm;
+use feffit::xasdata::process::e0::{E0Method, set_e0};
 use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
 use feffit::xasdata::process::rebin::{RebinGrid, rebin_group};
-use feffit::xasdata::process::{How, compute_like};
+use feffit::xasdata::process::{How, change_data_type, compute_like};
 use feffit::xasdata::{
-    AthenaArgs, AutobkParams, DataType, FtParams, PreEdgeParams, ReduceParams, Reference, Window,
-    XasGroup, XftrParams, reduce_group,
+    AthenaArgs, AutobkParams, DataType, FtParams, PreEdgeParams, RangeSide, ReduceParams,
+    Reference, SmoothForm, Stages, Window, XasGroup, XftrParams, auto_deglitch, autobk_group,
+    deglitch_point, deglitch_range, normalize, reduce_all, reduce_group, smooth_mu, trim,
+    xftf_group, xftr_group,
 };
 use serde_json::Value;
 
@@ -424,4 +428,250 @@ fn a_made_group_is_computed_with_the_settings_the_table_says() {
             made
         },
     );
+}
+
+/// What an edit of a group in place leaves of its derived stages.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Computed {
+    /// Computed again with its settings, which then hold the standard its
+    /// record held for its first background.
+    Again,
+    /// Dropped: the spectrum is another.
+    Dropped,
+}
+
+/// A function that edits a group in place, by its name before anything else
+/// in `name`, and the fields it is about.
+struct Edit {
+    name: &'static str,
+    run: fn(&mut XasGroup),
+    about: &'static str,
+    computed: Computed,
+}
+
+const E0: &str = "reduced_with.pre.e0 reduced_with.autobk.ek0";
+const POINTS: &str = "energy mu i0 it iflu iref signal stddev reference.mu";
+
+fn edits() -> Vec<Edit> {
+    use Computed::{Again, Dropped};
+    let edit = |name, run, about, computed| Edit {
+        name,
+        run,
+        about,
+        computed,
+    };
+    const SETTINGS: &str = "reduced_with.*";
+    vec![
+        edit(
+            "normalize",
+            |g| normalize(g, &settings().pre).unwrap(),
+            SETTINGS,
+            Again,
+        ),
+        edit(
+            "autobk_group",
+            |g| autobk_group(g, &settings().autobk, 1.0).unwrap(),
+            SETTINGS,
+            Again,
+        ),
+        edit(
+            "xftf_group",
+            |g| assert!(xftf_group(g, &settings().ft)),
+            SETTINGS,
+            Again,
+        ),
+        edit(
+            "xftr_group",
+            |g| assert!(xftr_group(g, &settings().xftr)),
+            SETTINGS,
+            Again,
+        ),
+        edit(
+            "reduce_all",
+            |g| {
+                let p = settings();
+                let gs = std::slice::from_mut(g);
+                let done = reduce_all(gs, &p.pre, &p.autobk, &p.ft, &p.xftr, 1.0);
+                assert!(done[0].1.is_ok());
+            },
+            "",
+            Again,
+        ),
+        edit(
+            "run of a record's Stages",
+            |g| Stages::Background.run(g, &settings()).unwrap(),
+            "",
+            Again,
+        ),
+        edit(
+            "shift_group",
+            |g| shift_group(g, 0.25, None, &ReduceParams::default()).unwrap(),
+            "energy energy_shift",
+            Again,
+        ),
+        edit(
+            "apply_alignment",
+            |g| apply_alignment(g, 0.25, Some(0.5), &ReduceParams::default()).unwrap(),
+            "energy energy_shift energy_shift_error",
+            Again,
+        ),
+        edit(
+            "calibrate_group",
+            |g| {
+                calibrate_group(g, 8980.0, 8979.0, AlignWith::Mu, &ReduceParams::default()).unwrap()
+            },
+            "energy energy_shift reduced_with.pre.e0 reduced_with.autobk.ek0",
+            Again,
+        ),
+        edit(
+            "calibrate_group by the foil",
+            |g| {
+                calibrate_group(
+                    g,
+                    8980.0,
+                    8978.0,
+                    AlignWith::Reference,
+                    &ReduceParams::default(),
+                )
+                .unwrap()
+            },
+            "energy energy_shift reference.e0",
+            Again,
+        ),
+        edit(
+            "set_e0",
+            |g| {
+                set_e0(g, E0Method::Default, &ReduceParams::default()).unwrap();
+            },
+            E0,
+            Again,
+        ),
+        edit(
+            "change_data_type",
+            |g| change_data_type(g, DataType::Mu, true, &ReduceParams::default()).unwrap(),
+            "normalized",
+            Again,
+        ),
+        edit(
+            "change_data_type to XANES",
+            |g| change_data_type(g, DataType::Xanes, false, &ReduceParams::default()).unwrap(),
+            "data_type",
+            Again,
+        ),
+        edit(
+            "deglitch_point",
+            |g| assert_eq!(deglitch_point(g, 9100.0), 1),
+            POINTS,
+            Dropped,
+        ),
+        edit(
+            "deglitch_range",
+            |g| assert!(deglitch_range(g, RangeSide::Between, 9100.0, 9110.0) > 0),
+            POINTS,
+            Dropped,
+        ),
+        edit(
+            "auto_deglitch",
+            |g| assert!(auto_deglitch(g, 3.0) > 0),
+            POINTS,
+            Dropped,
+        ),
+        edit(
+            "trim",
+            |g| assert!(trim(g, 8800.0, 9500.0) > 0),
+            POINTS,
+            Dropped,
+        ),
+        edit(
+            "smooth_mu",
+            |g| smooth_mu(g, 1.0, SmoothForm::Gaussian).unwrap(),
+            "mu",
+            Dropped,
+        ),
+        edit(
+            "reduce_group, failing",
+            |g| {
+                let mut p = settings();
+                p.autobk.nfft = 0;
+                reduce_group(g, &p.pre, &p.autobk, &p.ft, &p.xftr, 1.0).unwrap_err();
+            },
+            "",
+            Dropped,
+        ),
+    ]
+}
+
+/// A tool that edits a group in place changes the fields it is about, and no
+/// other.
+#[test]
+fn an_edit_in_place_changes_only_what_it_is_about() {
+    let source = mu_group();
+    let before = fields(&source);
+    let all: BTreeSet<String> = fields(&xanes_group())
+        .into_keys()
+        .chain(blank().into_keys())
+        .collect();
+    let mut wrong = Vec::new();
+    for edit in edits() {
+        let mut g = source.clone();
+        (edit.run)(&mut g);
+        let after = fields(&g);
+        for f in &all {
+            let derived = DERIVED.split_whitespace().any(|d| d == f);
+            let changed = before.get(f) != after.get(f);
+            if edit.computed == Computed::Again && f == "athena.standard" {
+                continue;
+            }
+            if !derived && changed != names(edit.about, &all).any(|a| a == f) {
+                let what = if changed { "changes" } else { "leaves" };
+                wrong.push(format!("{} {what} {f}", edit.name));
+            }
+            if derived && edit.computed == Computed::Dropped && after.contains_key(f) {
+                wrong.push(format!("{} leaves {f} of the spectrum before", edit.name));
+            }
+        }
+        if edit.computed == Computed::Again && g.norm.is_none() {
+            wrong.push(format!("{} does not compute it again", edit.name));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A public function that takes a group to change has a case above, or a
+/// reason here for none.
+#[test]
+fn every_function_that_edits_a_group_is_swept() {
+    let elsewhere = [(
+        "compute_like",
+        "a_made_group_is_computed_with_the_settings_the_table_says",
+    )];
+    let swept: BTreeSet<&str> = edits()
+        .iter()
+        .map(|e| e.name.split([' ', ',']).next().unwrap())
+        .chain(elsewhere.map(|(name, _)| name))
+        .collect();
+    let mut dirs = vec![PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")];
+    let mut found = BTreeSet::new();
+    while let Some(dir) = dirs.pop() {
+        for path in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+            if path.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            for item in text.split("pub fn ").skip(1) {
+                let signature = item.split('{').next().unwrap();
+                let takes = signature.rsplit_once("->").map_or(signature, |(p, _)| p);
+                let name = signature.split(['(', '<']).next().unwrap();
+                let edits = ["&mut XasGroup", "&mut [XasGroup]"]
+                    .iter()
+                    .any(|group| takes.contains(group));
+                if edits {
+                    found.insert(name.to_owned());
+                }
+            }
+        }
+    }
+    let found: BTreeSet<&str> = found.iter().map(String::as_str).collect();
+    assert_eq!(found, swept, "the functions, and those with a case");
 }
