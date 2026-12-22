@@ -344,6 +344,11 @@ impl XanesWindow {
             self.sigma = s;
         }
         if let Some((name, cursor)) = cursor {
+            let none = match cursor {
+                XanesCursor::HalfStep => "the spectrum does not cross 0.5".to_owned(),
+                XanesCursor::XAtY(y) => format!("the spectrum does not cross {y}"),
+                _ => format!("nothing found in [{:.1}, {:.1}] eV", self.rlo, self.rhi),
+            };
             let found = match cursor {
                 XanesCursor::Peak => self.cursor_peak(groups, true),
                 XanesCursor::Valley => self.cursor_peak(groups, false),
@@ -359,10 +364,7 @@ impl XanesWindow {
                 }
             };
             if !found {
-                return Err(format!(
-                    "{name}: nothing found in [{:.1}, {:.1}] eV",
-                    self.rlo, self.rhi
-                ));
+                return Err(format!("{name}: {none}"));
             }
         }
         let mut out = vec![format!(

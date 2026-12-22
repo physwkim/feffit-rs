@@ -1581,6 +1581,30 @@ fn the_peak_centroid_shown_follows_the_region() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The level cursors search the whole spectrum, the half-max one the
+/// region, and each says where it found nothing.
+#[test]
+fn a_xanes_cursor_not_found_says_where_it_looked() {
+    let dir = folder("xanesnone", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let app = h.state_mut();
+    let groups = app.session.groups.clone();
+    let mut fails = |v: serde_json::Value| -> String {
+        let args = serde_json::from_value(v).unwrap();
+        app.xanes.apply_mcp(&groups, &args).unwrap_err()
+    };
+    assert_eq!(
+        fails(serde_json::json!({"spectrum": "cu", "cursor": "x_at_y", "y": 5.0})),
+        "x_at_y: the spectrum does not cross 5"
+    );
+    assert_eq!(
+        fails(serde_json::json!({"cursor": "half_max", "rlo": 9000.0, "rhi": 9000.0})),
+        "half_max: nothing found in [9000.0, 9000.0] eV"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// An LCF target picked over MCP seeds the E range from its energies, and a
 /// target named again seeds it again, before the series checks the range.
 #[test]
