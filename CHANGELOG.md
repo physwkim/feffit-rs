@@ -501,6 +501,8 @@ versioned independently.
   variable the data do not determine, shows a dash for the uncertainties
   and the reduced χ² it cannot give, and says why. It showed NaN, ± 0 or
   a negative reduced χ².
+- AIC and BIC of a Feffit fit that leaves no misfit at all are numbers,
+  as in larch; they were -inf.
 
 ## [0.4.1] - 2026-12-17
 

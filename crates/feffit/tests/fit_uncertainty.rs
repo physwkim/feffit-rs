@@ -12,6 +12,10 @@ use feffit::{DataSet, FeffitResult, FitDataSet, FitSpace, PathSpec, Spec, Transf
 /// with the variables and definitions of `params`, and `specs` for its e0,
 /// deltar, σ² and third.
 fn fitted(params: &mut Parameters, kmax: f64, specs: [&str; 4]) -> FeffitResult {
+    fitted_with(1e-3, params, kmax, specs)
+}
+
+fn fitted_with(noise: f64, params: &mut Parameters, kmax: f64, specs: [&str; 4]) -> FeffitResult {
     let k: Vec<f64> = (0..300).map(|i| 0.05 * f64::from(i)).collect();
     let transform = Transform::new(
         3.0,
@@ -61,7 +65,7 @@ fn fitted(params: &mut Parameters, kmax: f64, specs: [&str; 4]) -> FeffitResult 
     feffit::feffit_eval(&mut Parameters::new(), &mut of_truth).unwrap();
     let mut chi = of_truth[0].dataset.model_chi_sum().unwrap();
     for (i, chi) in chi.iter_mut().enumerate() {
-        *chi += 1e-3 * (1.7 * i as f64).sin();
+        *chi += noise * (1.7 * i as f64).sin();
     }
     feffit(params, &mut [set(chi, model)]).unwrap()
 }
@@ -151,6 +155,18 @@ fn a_variable_ending_on_its_bound_is_named_for_the_missing_uncertainties() {
         }
     }
     assert!(on_it > 0);
+}
+
+/// larch's values, from the least χ² lmfit counts with, 1e-250 a point.
+#[test]
+fn a_fit_without_misfit_has_information_criteria() {
+    let mut params = variables(&[("amp", 0.9)]);
+    let fit = fitted_with(0.0, &mut params, 13.0, ["0", "0", "0.004", "0"]);
+    assert_eq!((fit.chi_square, fit.best[0].value), (0.0, 0.9));
+    let least = fit.n_idp * 1e-250_f64.ln();
+    let near = |got: f64, want: f64| (got - want).abs() < 1e-9 * want.abs();
+    assert!(near(fit.aic, least + 2.0), "{}", fit.aic);
+    assert!(near(fit.bic, least + fit.n_idp.ln()), "{}", fit.bic);
 }
 
 /// `sqrt(amp - amp)` has no slope, where first-order propagation has nothing

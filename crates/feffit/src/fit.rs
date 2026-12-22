@@ -799,7 +799,8 @@ fn fit_with(
     }
     let rfactor = chisqr / dat_ss;
 
-    let neg2_loglikel = n_idp * (chi_square / n_idp).ln();
+    // A fit without any misfit has lmfit's least χ² here, not a likelihood of infinity.
+    let neg2_loglikel = n_idp * (chi_square / n_idp).max(1e-250).ln();
     let aic = neg2_loglikel + 2.0 * nvarys as f64;
     let bic = neg2_loglikel + n_idp.ln() * nvarys as f64;
 
