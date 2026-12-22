@@ -20,6 +20,7 @@ use crate::edge;
 use crate::failures::{Failures, reason};
 use crate::group_tools::{
     GroupChange, Marks, Pick, Report, Said, checked, group_checkboxes, group_row, pick, pick_each,
+    without,
 };
 use crate::limit::free;
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
@@ -711,6 +712,7 @@ impl AlignWindow {
                 if !failed.is_empty() {
                     msg.push_str(&format!("; not aligned: {}", failed.join("\n")));
                 }
+                msg += &left_out(groups, with, &self.data, self.standard);
                 if table.is_empty() {
                     return Err(msg);
                 }
@@ -775,7 +777,8 @@ impl AlignWindow {
                     return Err("pick a standard".to_owned());
                 };
                 if checked(groups, &data, usable).iter().all(|&i| i == s) {
-                    return Err("pick the data to align".to_owned());
+                    let left_out = left_out(groups, with, &data, standard);
+                    return Err(format!("pick the data to align{left_out}"));
                 }
                 (standard, data, self.target)
             }
@@ -801,6 +804,13 @@ impl AlignWindow {
             target,
         })
     }
+}
+
+/// What a reply adds on the marked data without the spectrum compared.
+fn left_out(groups: &Groups, with: AlignWith, data: &Marks, standard: Pick) -> String {
+    let mut left_out = checked(groups, data, |g| with.spectrum(g).is_none());
+    left_out.retain(|&i| Some(i) != standard.at(groups));
+    without(groups, &left_out, with.what())
 }
 
 /// An `align` call checked by [`AlignWindow::check_mcp`]: the comparison,

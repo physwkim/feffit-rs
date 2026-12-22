@@ -15142,6 +15142,51 @@ fn a_merge_names_the_scans_it_used() {
     std::fs::remove_dir_all(&bench.dir).unwrap();
 }
 
+/// A call that keeps the groups checked before names those its own spectrum
+/// leaves out, whether enough are left or not.
+#[test]
+fn a_call_names_the_checked_groups_it_leaves_out() {
+    let mut bench = ToolBench::new("leftout");
+    let xanes = json!({ "to": "xanes", "groups": ["cu_002"] });
+    bench.call("data_type", &xanes).unwrap();
+    let all = json!({ "space": "mu", "groups": ["cu_000", "cu_001", "cu_002"] });
+    let said = bench.call("merge", &all).unwrap();
+    assert!(
+        said.contains("3 scans") && !said.contains("without"),
+        "{said}"
+    );
+    let said = bench.call("merge", &json!({ "space": "chi" })).unwrap();
+    assert!(said.contains("2 scans (cu_000, cu_001)"), "{said}");
+    assert!(said.ends_with("; without χ(k): cu_002"), "{said}");
+    let few = json!({ "space": "mu", "groups": ["cu_000", "cu_002"] });
+    bench.call("merge", &few).unwrap();
+    let said = bench.call("merge", &json!({ "space": "chi" })).unwrap_err();
+    assert!(said.ends_with("; without χ(k): cu_002"), "{said}");
+
+    for i in [0, 1] {
+        bench.h.state_mut().session.change(i, |g| {
+            g.reference = Some(feffit::xasdata::Reference {
+                mu: g.mu.clone(),
+                e0: None,
+                athena: None,
+            });
+        });
+    }
+    let align = |data: serde_json::Value| json!({ "compare": "mu", "standard": "cu_000", "data": data, "apply": false });
+    let by_foil = json!({ "compare": "reference", "apply": false });
+    let both = align(json!(["cu_000", "cu_001", "cu_002"]));
+    let said = bench.call("align", &both).unwrap();
+    assert!(!said.contains("without"), "{said}");
+    let said = bench.call("align", &by_foil).unwrap();
+    assert!(said.starts_with("cu_001: shift "), "{said}");
+    assert!(said.ends_with("; without reference foil: cu_002"), "{said}");
+    bench.call("align", &align(json!(["cu_002"]))).unwrap();
+    let said = bench.call("align", &by_foil).unwrap_err();
+    let none = "pick the data to align; without reference foil: cu_002";
+    assert_eq!(said, none);
+    std::fs::remove_dir_all(&bench.dir).unwrap();
+}
+
 /// A foil whose detector read nothing cannot be normalized: the merge says
 /// whose it is without, in the tool's answer and in the window.
 #[test]

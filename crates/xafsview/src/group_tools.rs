@@ -362,13 +362,18 @@ impl Scope {
         current: Option<usize>,
         checked: &[usize],
     ) -> String {
-        let without = self.targets(groups, current, checked, |g| !has_mu(g));
-        if without.is_empty() {
-            return String::new();
-        }
-        let labels: Vec<&str> = without.iter().map(|&i| &*groups[i].label).collect();
-        format!("; without μ(E): {}", labels.join(", "))
+        let left_out = self.targets(groups, current, checked, |g| !has_mu(g));
+        without(groups, &left_out, "μ(E)")
     }
+}
+
+/// What a reply adds on the groups at `left_out`, which lack `what`.
+pub fn without(groups: &[XasGroup], left_out: &[usize], what: &str) -> String {
+    if left_out.is_empty() {
+        return String::new();
+    }
+    let labels: Vec<&str> = left_out.iter().map(|&i| &*groups[i].label).collect();
+    format!("; without {what}: {}", labels.join(", "))
 }
 
 pub fn has_mu(g: &XasGroup) -> bool {

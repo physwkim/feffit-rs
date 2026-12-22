@@ -12,7 +12,7 @@ use rsplot::YAxis;
 
 use crate::group_tools::{
     GroupChange, Marks, Pick, Said, checked, group_checkboxes, group_rows, has_chi, has_mu,
-    has_norm, pick, pick_each,
+    has_norm, pick, pick_each, without,
 };
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
 use crate::session::{Groups, Held};
@@ -32,6 +32,15 @@ fn space_name(space: MergeSpace) -> &'static str {
         MergeSpace::Mu => "mu",
         MergeSpace::Norm => "norm",
         MergeSpace::Chi => "chi",
+    }
+}
+
+/// What a scan has to have to be merged in `space`.
+fn what(space: MergeSpace) -> &'static str {
+    match space {
+        MergeSpace::Mu => "μ(E)",
+        MergeSpace::Norm => "normalized μ(E)",
+        MergeSpace::Chi => "χ(k)",
     }
 }
 
@@ -311,8 +320,13 @@ impl MergeWindow {
         self.weight = weight;
         self.picked = picked;
         self.standard = standard;
-        let (g, msg) = self.merge(groups, fallback)?;
-        Ok((msg, vec![g]))
+        let usable = usable(space);
+        let left_out = checked(groups, &self.picked, |g| !usable(g));
+        let left_out = without(groups, &left_out, what(space));
+        match self.merge(groups, fallback) {
+            Ok((g, msg)) => Ok((msg + &left_out, vec![g])),
+            Err(e) => Err(e + &left_out),
+        }
     }
 
     /// Every argument of a `merge` call checked, the window left as it is:
@@ -337,11 +351,7 @@ impl MergeWindow {
                 return Err(format!("unknown weight {other:?}; importance or edge_step"));
             }
         };
-        let what = match space {
-            MergeSpace::Mu => "μ(E)",
-            MergeSpace::Norm => "normalized μ(E)",
-            MergeSpace::Chi => "χ(k)",
-        };
+        let what = what(space);
         let picked = match &a.groups {
             Some(labels) => Marks::of(groups, pick_each(groups, labels, usable(space), what)?),
             None => self.picked.clone(),
