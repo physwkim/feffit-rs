@@ -198,6 +198,9 @@ versioned independently.
 - The wavelet map is cleared once its group is changed or removed.
 - The MCP tools `set_params` and `edit_mu` refuse a value outside its
   field's range.
+- AUTOBK and FEFFIT outputs no longer replace a `.chi`, `.bkg`, `.dat`
+  or `.fit` file that was not written for the same group and source;
+  they take `_2`, `_3`, … instead.
 
 ## [0.4.1] - 2026-12-17
 

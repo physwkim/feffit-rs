@@ -6,12 +6,12 @@
 
 use std::collections::HashSet;
 use std::fs::File;
-use std::io::{self, BufRead as _, BufReader, Write as _};
+use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use feffit::xasdata::XasGroup;
 
-use crate::chi_io::{XMU_COLUMNS, XMU_SOURCE};
+use crate::chi_io::{XMU_COLUMNS, XMU_SOURCE, provenance_identity};
 
 /// The files one kind of result goes to, `<stem><suffix>` each. They share one
 /// stem, so a name taken by a file of one suffix is taken for all.
@@ -56,6 +56,8 @@ pub(crate) const SAVE_ITEMS: Outputs<8> = Outputs {
 pub(crate) enum Owner {
     /// The files do not tell it.
     Unnamed,
+    /// The group's [`provenance_identity`], which its files start with.
+    Group(String),
     /// The name of the scan a `.xmu` was built from.
     Scan(Option<String>),
 }
@@ -64,12 +66,21 @@ impl Owner {
     /// Whether the file at `path` was written for this owner. One that cannot be
     /// read was not.
     fn wrote(&self, path: &Path) -> bool {
+        if matches!(self, Self::Unnamed) {
+            return true;
+        }
+        let Ok(file) = File::open(path) else {
+            return false;
+        };
         match self {
             Self::Unnamed => true,
+            Self::Group(identity) => {
+                let mut head = Vec::new();
+                file.take(identity.len() as u64)
+                    .read_to_end(&mut head)
+                    .is_ok_and(|_| head == identity.as_bytes())
+            }
             Self::Scan(scan) => {
-                let Ok(file) = File::open(path) else {
-                    return false;
-                };
                 let head: Result<Vec<String>, _> =
                     BufReader::new(file).lines().skip(1).take(2).collect();
                 match head.unwrap_or_default().as_slice() {
@@ -143,9 +154,13 @@ impl<const N: usize> Outputs<N> {
             .iter()
             .map(|g| {
                 let label = g.label.trim();
-                self.first_free(&sources, label, dir(g), Owner::Unnamed, |stem| {
-                    used.insert(stem.to_lowercase())
-                })
+                self.first_free(
+                    &sources,
+                    label,
+                    dir(g),
+                    Owner::Group(provenance_identity(g)),
+                    |stem| used.insert(stem.to_lowercase()),
+                )
             })
             .collect()
     }

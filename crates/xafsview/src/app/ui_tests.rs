@@ -2454,6 +2454,71 @@ fn a_fitted_group_spares_a_loaded_dat_file() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The χ and FEFFIT files of a group go over nothing but what was written for
+/// it, by this release or 0.4.1: files of the user's and of a group of the same
+/// name from elsewhere keep their names, and a second run goes over its own.
+#[test]
+fn a_groups_files_go_only_over_its_own() {
+    let dir = folder("sparegroup", &[("cu.dat", CU_XMU), ("old.dat", CU_XMU)]);
+    let out = dir.join("out");
+    std::fs::create_dir(&out).unwrap();
+    let header = |label: &str, from: &std::path::Path| {
+        let from = from.display();
+        format!("# data  : {label}\r\n# chi: from {from}\r\n# using simple minimization\r\n")
+    };
+    let elsewhere = header("cu", &dir.join("elsewhere/cu.dat"));
+    let foreign = [
+        ("cue.bkg", "a background of the user's\n"),
+        ("cu_2k.chi", elsewhere.as_str()),
+        ("cur.fit", ""),
+        ("cu_2q.dat", elsewhere.as_str()),
+    ];
+    for (name, text) in foreign {
+        std::fs::write(out.join(name), text).unwrap();
+    }
+    let ours = header("old", &dir.join("old.dat"));
+    for name in ["oldk.chi", "oldr.dat"] {
+        std::fs::write(out.join(name), &ours).unwrap();
+    }
+
+    for run in ["first", "second"] {
+        let mut h = harness();
+        let app = h.state_mut();
+        app.session.folders.autobk_dir = Some(out.clone());
+        app.session.folders.feffit_dir = Some(out.clone());
+        load(&mut h, &[dir.join("cu.dat"), dir.join("old.dat")]);
+        h.state_mut().session.selected = [0, 1].into();
+        h.state_mut().run_feffit();
+        settle(&mut h);
+        for (name, text) in foreign {
+            let now = std::fs::read_to_string(out.join(name)).unwrap();
+            assert_eq!(now, text, "{run}: {name}");
+        }
+        let mut names: Vec<String> = std::fs::read_dir(&out)
+            .unwrap()
+            .map(|f| f.unwrap().file_name().into_string().unwrap())
+            .filter(|name| foreign.iter().all(|(n, _)| n != name))
+            .collect();
+        names.sort();
+        let mut own: Vec<String> = ["cu_3", "old"]
+            .iter()
+            .flat_map(|stem| {
+                [
+                    "e.bkg", "k.bkg", "k.chi", "k.dat", "q.dat", "r.chi", "r.dat",
+                ]
+                .map(|suffix| format!("{stem}{suffix}"))
+            })
+            .collect();
+        own.sort();
+        assert_eq!(names, own, "{run}");
+        for name in ["oldk.chi", "oldr.dat"] {
+            let now = std::fs::read_to_string(out.join(name)).unwrap();
+            assert!(now.starts_with(&ours) && now != ours, "{run}: {name}");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A fit over MCP names each group it ran on, the checked ones rather than
 /// the current one, and reports those it fitted also when another has no χ(k).
 #[test]

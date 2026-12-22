@@ -14,6 +14,17 @@
 
 use feffit::xasdata::XasGroup;
 
+/// The first lines of [`provenance_header`]: the group and its source, by which
+/// a file is known as this group's ([`crate::outputs::Owner::Group`]).
+pub(crate) fn provenance_identity(g: &XasGroup) -> String {
+    let src = g
+        .filename
+        .as_ref()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "(in-memory)".to_owned());
+    format!("# data  : {}\r\n# chi: from {src}\r\n", g.label)
+}
+
 /// Build the provenance header block the original XAFSView writes above every
 /// `.chi`/`.dat`/`.fit`/`.bkg` file: the data title, χ source, reduction
 /// parameters (e0 / pre-edge range / edge step, the FT k-range / k-weight / dk,
@@ -35,13 +46,7 @@ pub(crate) fn provenance_header(
 ) -> String {
     let mut s =
         String::with_capacity(256 + g.source_header.iter().map(|h| h.len() + 4).sum::<usize>());
-    push_crlf(&mut s, &format!("# data  : {}", g.label));
-    let src = g
-        .filename
-        .as_ref()
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|| "(in-memory)".to_owned());
-    push_crlf(&mut s, &format!("# chi: from {src}"));
+    s.push_str(&provenance_identity(g));
     push_crlf(&mut s, "# using simple minimization");
     if let (Some(e0), Some(step)) = (g.e0, g.edge_step) {
         let (p1, p2) = (g.pre1.unwrap_or(0.0), g.pre2.unwrap_or(0.0));
