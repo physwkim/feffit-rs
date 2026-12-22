@@ -3894,20 +3894,27 @@ fn peak_fit_fits_steps_and_peaks_as_athena_does() {
         assert!(e.starts_with(want), "{e}");
     }
 
-    // A sequence none of whose fits succeeds leaves no fit to save, not the
-    // one before it.
-    app.peak_fit
+    // A sequence saves its last fit, and says which that is.
+    let file = dir.join("last.peak");
+    let r = app
+        .peak_fit
         .apply_mcp(
             &app.session.groups,
             &PeakFitArgs {
-                group: Some("cu".into()),
+                groups: Some(vec!["cu".into(), "low".into()]),
                 emin: Some(-20.0),
                 emax: Some(20.0),
                 lineshapes: Some(vec![shape("erf")]),
+                save: Some(file.display().to_string().into()),
                 ..args()
             },
         )
         .unwrap();
+    let saved = format!("Saved the peak fit of low to {}", file.display());
+    assert!(r.ends_with(&saved), "{r}");
+
+    // A sequence none of whose fits succeeds leaves no fit to save, not the
+    // one before it.
     let none = app.peak_fit.apply_mcp(
         &app.session.groups,
         &PeakFitArgs {

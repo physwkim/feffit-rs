@@ -611,7 +611,13 @@ impl PeakFitWindow {
         }
         text.push_str(&s.fit.columns());
         std::fs::write(path, text)
-            .map(|()| format!("Saved the peak fit to {}", path.display()))
+            .map(|()| {
+                format!(
+                    "Saved the peak fit of {} to {}",
+                    s.source.label,
+                    path.display()
+                )
+            })
             .map_err(|e| format!("cannot write {}: {e}", path.display()))
     }
 

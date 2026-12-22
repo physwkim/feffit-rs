@@ -844,7 +844,8 @@ pub struct PeakFitArgs {
     /// false: only sum the lineshapes as they are (Athena's "Plot sum").
     pub fit: Option<bool>,
     /// Write the fit to this file: the report as comments, then energy, data,
-    /// fit, residual and each lineshape. Not with `fit` false.
+    /// fit, residual and each lineshape. With `groups`, the last one that
+    /// fitted. Not with `fit` false.
     pub save: Option<McpPath>,
 }
 
