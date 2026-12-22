@@ -436,6 +436,15 @@ type FeffitJobFit = (usize, String, Result<(String, FeffitUi), String>);
 /// the group as the reduction left it, and the reduction's result.
 type Reduced = (usize, XasGroup, Result<(), ReduceError>);
 
+/// `value`, the one a call or its window gives for `name`, or its refusal.
+fn positive(name: &str, value: f64) -> Result<f64, String> {
+    if value.is_finite() && value > 0.0 {
+        Ok(value)
+    } else {
+        Err(format!("{name} must be a positive number, got {value}"))
+    }
+}
+
 /// The setup a batch built with `import` reads its files with, or why it
 /// cannot start.
 fn batch_start(import: &ImportState) -> Result<BatchSetup, String> {
@@ -1811,11 +1820,7 @@ impl XafsViewApp {
 
     /// The glitch threshold an MCP call gives, else the Edit μ(E) window's.
     fn nsig(&self, given: Option<f64>) -> Result<f64, String> {
-        let nsig = given.unwrap_or(self.edit_xmu.auto_nsig);
-        if !nsig.is_finite() || nsig <= 0.0 {
-            return Err(format!("nsig must be a positive number, got {nsig}"));
-        }
-        Ok(nsig)
+        positive("nsig", given.unwrap_or(self.edit_xmu.auto_nsig))
     }
 
     /// MCP `edit_mu`: the named Edit μ(E) button as its [`CleanAction`], through
@@ -1865,7 +1870,8 @@ impl XafsViewApp {
                         return Err(format!("unknown form {other:?}; lorentzian or gaussian"));
                     }
                 };
-                CleanAction::Smooth(a.sigma.unwrap_or(self.edit_xmu.smooth_sigma), form)
+                let sigma = a.sigma.unwrap_or(self.edit_xmu.smooth_sigma);
+                CleanAction::Smooth(positive("sigma", sigma)?, form)
             }
             "undo" => CleanAction::Undo,
             other => {

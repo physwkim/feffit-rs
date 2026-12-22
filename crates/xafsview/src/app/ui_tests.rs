@@ -2039,6 +2039,28 @@ fn the_model_is_evaluated_at_the_groups_own_k() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A smoothing width that is not positive is refused, and the spectrum and
+/// its undo history stay as they were.
+#[test]
+fn a_smoothing_width_must_be_positive() {
+    let dir = folder("sigma", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let app = h.state_mut();
+    let mu = app.session.groups[0].mu.clone();
+    let mut edit = |v| app.apply_mcp_edit_mu(&serde_json::from_value(v).unwrap());
+    for sigma in [0.0, -1.5] {
+        for form in ["lorentzian", "gaussian"] {
+            let e = edit(serde_json::json!({"action": "smooth", "sigma": sigma, "form": form}))
+                .unwrap_err();
+            assert!(e.contains("sigma must be a positive number"), "{e}");
+        }
+    }
+    edit(serde_json::json!({"action": "undo"})).unwrap_err();
+    assert_eq!(app.session.groups[0].mu, mu);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A fit over MCP names each group it ran on, the checked ones rather than
 /// the current one, and reports those it fitted also when another has no χ(k).
 #[test]
