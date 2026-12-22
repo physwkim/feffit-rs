@@ -108,8 +108,8 @@ pub struct ReferenceColumns {
 /// Why a `mu` build failed.
 #[derive(Debug, PartialEq, Eq)]
 pub enum XmuError {
-    /// A referenced column index does not exist in the file.
-    BadColumn(usize),
+    /// The file has no column of the index given for `column`.
+    BadColumn { column: &'static str, index: usize },
     /// No fluorescence channels were given.
     NoChannels,
 }
@@ -117,7 +117,12 @@ pub enum XmuError {
 impl std::fmt::Display for XmuError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            XmuError::BadColumn(i) => write!(f, "column index {i} is out of range"),
+            XmuError::BadColumn { column, index } => {
+                write!(
+                    f,
+                    "column index {index} is out of range for the {column} column"
+                )
+            }
             XmuError::NoChannels => write!(f, "no fluorescence channels selected"),
         }
     }
@@ -125,9 +130,14 @@ impl std::fmt::Display for XmuError {
 
 impl std::error::Error for XmuError {}
 
-/// Fetch a column or fail with [`XmuError::BadColumn`].
-pub(crate) fn col(cf: &ColumnFile, i: usize) -> Result<&[f64], XmuError> {
-    cf.column(i).ok_or(XmuError::BadColumn(i))
+/// Fetch the column given for `column` or fail with [`XmuError::BadColumn`].
+pub(crate) fn col<'a>(
+    cf: &'a ColumnFile,
+    column: &'static str,
+    index: usize,
+) -> Result<&'a [f64], XmuError> {
+    cf.column(index)
+        .ok_or(XmuError::BadColumn { column, index })
 }
 
 impl MuSpec {
@@ -159,31 +169,31 @@ pub fn build_mu(
     spec: &MuSpec,
     monitors: MonitorPolicy,
 ) -> Result<(Vec<f64>, Vec<f64>), XmuError> {
-    let energy = col(cf, spec.energy_col())?.to_vec();
+    let energy = col(cf, "energy", spec.energy_col())?.to_vec();
     let mu = match spec {
         MuSpec::Transmission { i0, it, .. } => {
-            let i0 = monitors.apply(col(cf, *i0)?);
-            let it = monitors.apply(col(cf, *it)?);
+            let i0 = monitors.apply(col(cf, "i0", *i0)?);
+            let it = monitors.apply(col(cf, "it", *it)?);
             transmission_mu(&i0, &it)
         }
         MuSpec::Fluorescence { i0, channels, .. } => {
             if channels.is_empty() {
                 return Err(XmuError::NoChannels);
             }
-            let i0 = monitors.apply(col(cf, *i0)?);
+            let i0 = monitors.apply(col(cf, "i0", *i0)?);
             let mut chans: Vec<&[f64]> = Vec::with_capacity(channels.len());
             for &c in channels {
-                chans.push(col(cf, c)?);
+                chans.push(col(cf, "channels", c)?);
             }
             let signal = monitors.apply(&sum_channels(&chans)).into_owned();
             fluorescence_mu(&signal, &i0)
         }
         MuSpec::Reference { it, iref, .. } => {
-            let it = monitors.apply(col(cf, *it)?);
-            let iref = monitors.apply(col(cf, *iref)?);
+            let it = monitors.apply(col(cf, "it", *it)?);
+            let iref = monitors.apply(col(cf, "iref", *iref)?);
             transmission_mu(&it, &iref)
         }
-        MuSpec::Raw { mu, .. } => col(cf, *mu)?.to_vec(),
+        MuSpec::Raw { mu, .. } => col(cf, "mu", *mu)?.to_vec(),
     };
     Ok((energy, mu))
 }
@@ -330,7 +340,10 @@ mod tests {
         };
         assert_eq!(
             build_mu(&cf, &spec, MonitorPolicy::AsRecorded),
-            Err(XmuError::BadColumn(9))
+            Err(XmuError::BadColumn {
+                column: "it",
+                index: 9
+            })
         );
     }
 

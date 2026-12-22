@@ -70,8 +70,8 @@ pub fn build_group(
         .unwrap_or_else(|| "group".to_owned());
     let mut g = XasGroup::from_mu(label, energy, mu);
     if let Some(r) = reference {
-        let it = monitors.apply(col(cf, r.it)?);
-        let iref = monitors.apply(col(cf, r.iref)?);
+        let it = monitors.apply(col(cf, "reference it", r.it)?);
+        let iref = monitors.apply(col(cf, "reference iref", r.iref)?);
         g.reference = Some(Reference {
             mu: transmission_mu(&it, &iref),
             e0: None,
@@ -349,7 +349,11 @@ mod tests {
         assert_eq!(out.len(), 3);
         assert_eq!(out[0].as_ref().unwrap().mu, vec![0.5, 1.5]);
         assert_eq!(out[1].as_ref().unwrap().mu, vec![0.7, 1.1]);
-        assert_eq!(out[2].as_ref().unwrap_err(), &XmuError::BadColumn(1));
+        let (column, index) = ("mu", 1);
+        assert_eq!(
+            out[2].as_ref().unwrap_err(),
+            &XmuError::BadColumn { column, index }
+        );
     }
 
     /// A file scanned down in energy makes a group whose points rise, its
@@ -391,7 +395,8 @@ mod tests {
         assert_eq!(g.reference, None);
         let wide = Some(ReferenceColumns { it: 2, iref: 7 });
         let e = build_group(&cf, &spec, wide, MonitorPolicy::AsRecorded).unwrap_err();
-        assert_eq!(e, XmuError::BadColumn(7));
+        let (column, index) = ("reference iref", 7);
+        assert_eq!(e, XmuError::BadColumn { column, index });
     }
 
     #[test]

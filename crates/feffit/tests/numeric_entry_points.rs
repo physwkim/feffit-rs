@@ -26,7 +26,9 @@ use feffit::params::Parameters;
 use feffit::xafsft::{
     Window, fft_padded, ftwindow, ifft_padded, xftf, xftf_fast, xftf_prep, xftr, xftr_fast,
 };
-use feffit::xasdata::batch::{ReduceParams, average_curves, peak_in_range, resample_matrix};
+use feffit::xasdata::batch::{
+    ReduceParams, average_curves, build_group, peak_in_range, resample_matrix,
+};
 use feffit::xasdata::process::align::{
     AlignFit, AlignWith, Spectrum, align_groups, align_spectra, apply_alignment, calibrate_group,
     shift_group,
@@ -40,7 +42,10 @@ use feffit::xasdata::process::rebin::{RebinGrid, rebin_and_compute, rebin_group}
 use feffit::xasdata::process::selfabs::{Sample, XrayTables, atoms, booth, fluo, troger};
 use feffit::xasdata::process::whiteline::{white_line, white_line_of};
 use feffit::xasdata::process::{How, change_data_type, compute_like};
-use feffit::xasdata::xmu::{fluorescence_mu, sum_channels, transmission_mu};
+use feffit::xasdata::xmu::{
+    MonitorPolicy, MuSpec, ReferenceColumns, build_mu, fluorescence_mu, sum_channels,
+    transmission_mu,
+};
 use feffit::xasdata::{
     ColumnFile, DataType, FtParams, RangeSide, Reference, Session, SmoothForm, Stages, XasGroup,
     XftrParams, auto_deglitch, autobk_group, deglitch_point, deglitch_range, find_glitches,
@@ -1807,13 +1812,52 @@ fn columns_of(at: &At) -> ColumnFile {
     }
 }
 
+fn mu_specs(at: &At) -> [MuSpec; 4] {
+    let energy = at.count("MuSpec.energy", 0);
+    let (i0, it) = (at.count("MuSpec.i0", 1), at.count("MuSpec.it", 2));
+    [
+        MuSpec::Transmission { energy, i0, it },
+        MuSpec::Fluorescence {
+            energy,
+            i0,
+            channels: vec![4, at.count("MuSpec.channels", 4)],
+        },
+        MuSpec::Reference {
+            energy,
+            it,
+            iref: at.count("MuSpec.iref", 3),
+        },
+        MuSpec::Raw {
+            energy,
+            mu: at.count("MuSpec.mu", 4),
+        },
+    ]
+}
+
 fn columns() -> Vec<Case> {
+    const POLICIES: [MonitorPolicy; 2] =
+        [MonitorPolicy::AsRecorded, MonitorPolicy::ClampNonPositive];
     vec![
         ("ColumnFile::column", |at| {
             says!(columns_of(at).column(at.count("index", 2)))
         }),
         ("ColumnFile::sorted_by", |at| {
             says!(&columns_of(at).sorted_by(at.count("key", 2)).columns)
+        }),
+        ("build_mu", |at| {
+            let of = |spec| POLICIES.map(|p| build_mu(&columns_of(at), &spec, p));
+            let all = mu_specs(at).into_iter().flat_map(of);
+            all.flat_map(|done| says!(done)).collect()
+        }),
+        ("build_group", |at| {
+            let reference = ReferenceColumns {
+                it: at.count("ReferenceColumns.it", 2),
+                iref: at.count("ReferenceColumns.iref", 3),
+            };
+            let of = |spec| build_group(&columns_of(at), &spec, Some(reference), POLICIES[0]);
+            let all = mu_specs(at).into_iter().map(of);
+            all.flat_map(|done| says!(done.map(|g| (g.energy, g.mu, g.reference.map(|r| r.mu)))))
+                .collect()
         }),
         ("transmission_mu", |at| {
             let cf = columns_of(at);
