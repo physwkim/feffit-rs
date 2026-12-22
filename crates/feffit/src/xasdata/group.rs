@@ -473,7 +473,7 @@ impl Session {
         let dst = if up {
             idx.checked_sub(1)
         } else {
-            Some(idx + 1)
+            idx.checked_add(1)
         };
         let Some(dst) = dst.filter(|&d| idx < n && d < n) else {
             return false;

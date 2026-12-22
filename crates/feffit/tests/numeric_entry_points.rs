@@ -1846,6 +1846,13 @@ fn sessions() -> Vec<Case> {
         ("Session::remove_group", |at| {
             at_session(at, |s, idx| s.remove_group(idx).is_some())
         }),
+        ("Session::move_group", |at| {
+            [
+                at_session(at, |s, idx| s.move_group(idx, true)),
+                at_session(at, |s, idx| s.move_group(idx, false)),
+            ]
+            .concat()
+        }),
         ("Session::is_selected", |at| {
             at_session(at, |s, idx| s.is_selected(idx))
         }),
