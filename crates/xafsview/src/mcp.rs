@@ -76,7 +76,7 @@ pub enum McpRequest {
         reply: TextReply,
     },
     Deglitch {
-        nsig: f64,
+        nsig: Option<f64>,
         apply: bool,
         reply: TextReply,
     },
@@ -84,7 +84,7 @@ pub enum McpRequest {
         reply: TextReply,
     },
     RunFit {
-        mode: String,
+        mode: Option<String>,
         reply: TextReply,
     },
     GetResults {
@@ -421,9 +421,9 @@ pub struct GraphArgs {
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct DeglitchArgs {
-    /// Spike threshold in robust σ of the 7-point rolling window (default 10):
-    /// points deviating from their rolling median by more than this are
-    /// glitches.
+    /// Spike threshold in robust σ of the 7-point rolling window: points
+    /// deviating from their rolling median by more than this are glitches.
+    /// Left out, the Edit μ(E) window's (10 in a new one).
     pub nsig: Option<f64>,
     /// `true` removes the candidate points from every targeted group (re-run
     /// run_autobk afterwards); `false`/absent is a dry run that only reports
@@ -441,8 +441,9 @@ pub struct SetTabArgs {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct RunFitArgs {
     /// Fit mode for this run, set on the Feffit tab before running: "fit"
-    /// (default — the full least-squares fit), "nofit" (evaluate the model
-    /// without varying), or "only_ft" (Fourier transforms only, no model).
+    /// (the full least-squares fit), "nofit" (evaluate the model without
+    /// varying), or "only_ft" (Fourier transforms only, no model, a new
+    /// tab's); left out, the tab's.
     pub mode: Option<String>,
 }
 
@@ -993,11 +994,13 @@ pub struct EditMuArgs {
     /// "trim" (`lo`, `hi`), "smooth" (`sigma`, `form`), or "undo". The batch
     /// "Remove in N checked groups" is the `deglitch` tool with apply = true.
     pub action: String,
-    /// Spike threshold in robust σ for find / remove_auto (default 10).
+    /// Spike threshold in robust σ for find / remove_auto; left out, the
+    /// window's (10 in a new one).
     pub nsig: Option<f64>,
     /// Energy (eV) of the point to remove (remove_point).
     pub energy: Option<f64>,
-    /// Range side for remove_range: "above", "below" or "between" (default above).
+    /// Range side for remove_range: "above", "below" or "between"; left out,
+    /// the window's ("above" in a new one).
     pub side: Option<String>,
     /// Reference energy (eV) for remove_range.
     pub e1: Option<f64>,
@@ -1007,9 +1010,10 @@ pub struct EditMuArgs {
     pub lo: Option<f64>,
     /// Trim window high bound (eV).
     pub hi: Option<f64>,
-    /// Smoothing width σ (eV, default 1).
+    /// Smoothing width σ (eV); left out, the window's (1 in a new one).
     pub sigma: Option<f64>,
-    /// Smoothing line shape: "lorentzian" (default) or "gaussian".
+    /// Smoothing line shape: "lorentzian" or "gaussian"; left out, the
+    /// window's ("lorentzian" in a new one).
     pub form: Option<String>,
 }
 
@@ -1463,7 +1467,7 @@ impl XafsMcp {
         Parameters(a): Parameters<DeglitchArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         self.roundtrip(|reply| McpRequest::Deglitch {
-            nsig: a.nsig.unwrap_or(10.0),
+            nsig: a.nsig,
             apply: a.apply.unwrap_or(false),
             reply,
         })
@@ -1504,14 +1508,14 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Run a Feffit fit against the current group's χ(k) and return the fit report. Requires χ(k) (run_autobk first) and, for mode \"fit\"/\"nofit\" (default \"fit\"), at least one loaded Feff path; mode \"only_ft\" transforms without a model."
+        description = "Run a Feffit fit against the current group's χ(k) and return the fit report. Requires χ(k) (run_autobk first) and, for mode \"fit\"/\"nofit\" (left out, the Feffit tab's), at least one loaded Feff path; mode \"only_ft\" transforms without a model."
     )]
     async fn run_fit(
         &self,
         Parameters(a): Parameters<RunFitArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         self.roundtrip(|reply| McpRequest::RunFit {
-            mode: a.mode.unwrap_or_else(|| "fit".to_owned()),
+            mode: a.mode,
             reply,
         })
         .await

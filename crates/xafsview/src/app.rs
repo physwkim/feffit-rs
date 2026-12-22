@@ -823,12 +823,19 @@ impl XafsViewApp {
                 if self.jobs.busy() {
                     let _ = reply.send(Err(JOB_BUSY.to_owned()));
                 } else {
-                    match Self::parse_fit_mode(&mode).and_then(|m| Ok((m, self.feffit_run()?))) {
+                    let call = mode
+                        .as_deref()
+                        .map(Self::parse_fit_mode)
+                        .transpose()
+                        .and_then(|m| Ok((m, self.feffit_run()?)));
+                    match call {
                         Err(e) => {
                             let _ = reply.send(Err(e));
                         }
                         Ok((m, run)) => {
-                            self.feffit.set_fit_mode(m);
+                            if let Some(m) = m {
+                                self.feffit.set_fit_mode(m);
+                            }
                             self.start_feffit(run);
                             if self.jobs.busy() {
                                 // Started: park the reply for finish_feffit (or
@@ -1823,8 +1830,8 @@ impl XafsViewApp {
             v.ok_or_else(|| format!("edit_mu {:?} needs `{name}`", a.action))
         };
         let action = match a.action.to_ascii_lowercase().as_str() {
-            "find" => CleanAction::AutoFind(a.nsig.unwrap_or(10.0)),
-            "remove_auto" => CleanAction::AutoDeglitch(a.nsig.unwrap_or(10.0)),
+            "find" => CleanAction::AutoFind(a.nsig.unwrap_or(self.edit_xmu.auto_nsig)),
+            "remove_auto" => CleanAction::AutoDeglitch(a.nsig.unwrap_or(self.edit_xmu.auto_nsig)),
             "remove_point" => CleanAction::DeglitchPoint(match a.energy {
                 Some(e) => e,
                 // The window's "use clicked": the pinned pick, when it is on
@@ -1835,7 +1842,8 @@ impl XafsViewApp {
             }),
             "remove_range" => {
                 let side = match a.side.as_deref().map(str::to_ascii_lowercase).as_deref() {
-                    None | Some("above") => RangeSide::Above,
+                    None => self.edit_xmu.range_side,
+                    Some("above") => RangeSide::Above,
                     Some("below") => RangeSide::Below,
                     Some("between") => RangeSide::Between,
                     Some(other) => {
@@ -1854,13 +1862,14 @@ impl XafsViewApp {
             "trim" => CleanAction::Trim(need(a.lo, "lo")?, need(a.hi, "hi")?),
             "smooth" => {
                 let form = match a.form.as_deref().map(str::to_ascii_lowercase).as_deref() {
-                    None | Some("lorentzian") => SmoothForm::Lorentzian,
+                    None => self.edit_xmu.smooth_form,
+                    Some("lorentzian") => SmoothForm::Lorentzian,
                     Some("gaussian") => SmoothForm::Gaussian,
                     Some(other) => {
                         return Err(format!("unknown form {other:?}; lorentzian or gaussian"));
                     }
                 };
-                CleanAction::Smooth(a.sigma.unwrap_or(1.0), form)
+                CleanAction::Smooth(a.sigma.unwrap_or(self.edit_xmu.smooth_sigma), form)
             }
             "undo" => CleanAction::Undo,
             other => {
@@ -1957,7 +1966,8 @@ impl XafsViewApp {
     /// MCP `deglitch`: a dry run lists each Run-target group's auto-glitch
     /// candidates; `apply` removes them through [`Self::deglitch_targets`],
     /// the same owner the GUI batch button uses.
-    fn apply_mcp_deglitch(&mut self, nsig: f64, apply: bool) -> Result<String, String> {
+    fn apply_mcp_deglitch(&mut self, nsig: Option<f64>, apply: bool) -> Result<String, String> {
+        let nsig = nsig.unwrap_or(self.edit_xmu.auto_nsig);
         if !nsig.is_finite() || nsig <= 0.0 {
             return Err(format!("nsig must be a positive number, got {nsig}"));
         }

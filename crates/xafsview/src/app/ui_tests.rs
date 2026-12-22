@@ -1343,13 +1343,64 @@ fn a_refused_call_leaves_every_window_as_it_was() {
     let (tx, mut rx) = tokio::sync::oneshot::channel();
     app.handle_mcp_request(
         crate::mcp::McpRequest::RunFit {
-            mode: "fit".into(),
+            mode: Some("fit".into()),
             reply: tx,
         },
         &ctx,
     );
     assert!(rx.try_recv().unwrap().is_err());
     app.tab = Tab::Feffit;
+    h.run();
+    assert_eq!(
+        h.get_by_label("Fit").accesskit_node().value().as_deref(),
+        Some("Only FT")
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A setting a call leaves out is the window's.
+#[test]
+fn a_setting_left_out_of_a_call_is_the_windows() {
+    let dir = folder("leftout", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    app.edit_xmu.auto_nsig = 1.0e6;
+    let edit = |action: &str| -> crate::mcp::EditMuArgs {
+        serde_json::from_value(serde_json::json!({ "action": action })).unwrap()
+    };
+    let r = app.apply_mcp_edit_mu(&edit("find")).unwrap();
+    assert!(r.contains("1000000σ"), "{r}");
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    app.handle_mcp_request(
+        crate::mcp::McpRequest::Deglitch {
+            nsig: None,
+            apply: false,
+            reply: tx,
+        },
+        &ctx,
+    );
+    let r = rx.try_recv().unwrap().unwrap();
+    assert!(r.contains("1000000σ"), "{r}");
+
+    assert!(app.run_multi_autobk());
+    settle(&mut h);
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    h.state_mut().handle_mcp_request(
+        crate::mcp::McpRequest::RunFit {
+            mode: None,
+            reply: tx,
+        },
+        &ctx,
+    );
+    settle(&mut h);
+    h.run();
+    assert!(
+        rx.try_recv().unwrap().is_ok(),
+        "the tab's Only FT runs with no path"
+    );
+    h.state_mut().tab = Tab::Feffit;
     h.run();
     assert_eq!(
         h.get_by_label("Fit").accesskit_node().value().as_deref(),

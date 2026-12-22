@@ -85,15 +85,15 @@ pub struct EditXmuState {
     /// Whether the window is shown.
     pub open: bool,
     /// Automatic spike-detection threshold, in robust σ of the rolling window.
-    auto_nsig: f64,
+    pub(crate) auto_nsig: f64,
     deglitch_e: f64,
-    range_side: RangeSide,
+    pub(crate) range_side: RangeSide,
     range1: f64,
     range2: f64,
     trim_lo: f64,
     trim_hi: f64,
-    smooth_sigma: f64,
-    smooth_form: SmoothForm,
+    pub(crate) smooth_sigma: f64,
+    pub(crate) smooth_form: SmoothForm,
     /// The label of the group the energy widgets were seeded from, once seeded.
     seeded: Option<String>,
 }
