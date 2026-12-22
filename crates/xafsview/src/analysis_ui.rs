@@ -1124,13 +1124,14 @@ impl PcaWindow {
             self.ncomps = n;
         }
         let ntrain = self.training.iter().filter(|b| **b).count();
-        match action {
-            None => {}
-            Some(PcaAction::Train) => self.train(groups),
-            Some(PcaAction::Fit) => self.fit_unknown(groups),
-        }
-        if let Some(e) = &self.error {
-            return Err(e.clone());
+        if let Some(action) = action {
+            match action {
+                PcaAction::Train => self.train(groups),
+                PcaAction::Fit => self.fit_unknown(groups),
+            }
+            if let Some(e) = &self.error {
+                return Err(e.clone());
+            }
         }
         let mut out = vec![format!(
             "training {ntrain} ({}), E range [{:.1}, {:.1}] eV",

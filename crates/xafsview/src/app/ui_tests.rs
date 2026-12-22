@@ -1965,6 +1965,16 @@ fn pca_takes_the_components_its_slider_offers() {
     app.pca
         .apply_mcp(&app.session.groups, &pca(None, Some(2)))
         .unwrap();
+    // A training that fails is the call's failure, not the next one's.
+    let off = PcaArgs {
+        emin: Some(20000.0),
+        emax: Some(20100.0),
+        ..pca(Some("train"), None)
+    };
+    app.pca.apply_mcp(&app.session.groups, &off).unwrap_err();
+    app.pca
+        .apply_mcp(&app.session.groups, &pca(None, None))
+        .unwrap();
     std::fs::remove_dir_all(dir).unwrap();
 }
 
