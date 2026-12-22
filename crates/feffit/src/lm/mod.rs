@@ -33,10 +33,11 @@ pub(crate) fn exact_fit(misfit: f64) -> bool {
     misfit <= EXACT
 }
 
-/// The uncertainty of a value by its `variance` in a fit with this misfit.
-/// A variance of 0 gives none: no fitted value is known exactly.
-pub(crate) fn uncertainty(variance: f64, misfit: f64) -> Option<f64> {
-    (!exact_fit(misfit) && variance > 0.0 && variance.is_finite()).then(|| variance.sqrt())
+/// The uncertainty of a value by its `variance` in a fit with this `misfit`,
+/// Σ residual² over Σ data². A variance of 0 gives none, as no fitted value is
+/// known exactly, nor does a misfit up to 1e-14, which is the data's rounding.
+pub fn uncertainty(variance: f64, misfit: f64) -> Option<f64> {
+    (misfit > EXACT && variance > 0.0 && variance.is_finite()).then(|| variance.sqrt())
 }
 
 pub use lmdif::{LmConfig, LmResult, LmfitConfig, enorm, lmdif, lmfit_leastsq, try_lmdif};

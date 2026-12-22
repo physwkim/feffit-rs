@@ -24,7 +24,9 @@ use feffit::feffdat::{
 #[cfg(feature = "spacegroup")]
 use feffit::feffinp::expand_sites;
 use feffit::feffinp::{self, Crystal, FeffInp, Lattice, Site, z_to_symbol};
-use feffit::lm::{LmConfig, LmResult, LmfitConfig, enorm, lmdif, lmfit_leastsq, try_lmdif};
+use feffit::lm::{
+    LmConfig, LmResult, LmfitConfig, enorm, lmdif, lmfit_leastsq, try_lmdif, uncertainty,
+};
 use feffit::outputs::complex_phase;
 use feffit::params::Parameters;
 use feffit::xafsft::{
@@ -2320,6 +2322,9 @@ fn solvers() -> Vec<Case> {
         }),
         ("enorm", |at| {
             says!(enorm(&at.array("x", oscillation(at).1)))
+        }),
+        ("uncertainty", |at| {
+            says!(uncertainty(at.num("variance", 4.0), at.num("misfit", 1e-3)))
         }),
         ("Parameters::set_var_values", |at| {
             bounded_at(at, |p, v| p.set_var_values(v))

@@ -576,9 +576,6 @@ versioned independently.
   Cr K, La L3 for V K.
 - MBACK guesses the element of a spectrum not computed yet; it kept that
   of the spectrum picked before.
-- A fit that matches its data exactly gives no uncertainties, and Feffit
-  says why, instead of ± 0 or a number made of rounding: Feffit, peak
-  fit, linear combination, alignment and log ratio.
 - A value that a fit leaves on its min or max shows no ± and says that
   it is on its bound; the other values keep theirs.
 - The library's `mback`, `mback_norm` and `diffkk` refuse energies that
@@ -609,6 +606,10 @@ versioned independently.
   edge it was run for: without `z` they are guessed.
 - A path's E0 shift used a slightly outdated electron constant (4.5e-8
   relative); it now uses the same one as the rest of the program.
+- A fit that matches its data exactly gives no uncertainties, and Feffit
+  says why, instead of ± 0 or a number made of rounding: Feffit, peak
+  fit, linear combination, alignment, log ratio and Fit peaks of the
+  In-situ windows.
 
 ## [0.4.1] - 2026-12-17
 
