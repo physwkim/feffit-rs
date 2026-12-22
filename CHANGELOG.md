@@ -290,6 +290,8 @@ versioned independently.
   gave was not its own.
 - FEFF paths whose tables end at different k are summed up to the
   shortest; the sum could end the program.
+- `DataSet::enable_refine_bkg` takes effect also after the data set was
+  prepared.
 
 ## [0.4.1] - 2026-12-17
 

@@ -111,9 +111,11 @@ impl DataSet {
     /// Enable background refinement for this dataset (larch `refine_bkg=True`).
     /// The knot vector and the transform/n_idp adjustments are applied in
     /// [`DataSet::prepare_fit`]; the `bkg00..bkgNN` coefficients are supplied by
-    /// the fit loop via [`DataSet::set_bkg_coefs`].
+    /// the fit loop via [`DataSet::set_bkg_coefs`]. A data set prepared before
+    /// is to be prepared again.
     pub fn enable_refine_bkg(&mut self) {
         self.refine_bkg = true;
+        self.prepared = false;
     }
 
     /// Whether background refinement is enabled.

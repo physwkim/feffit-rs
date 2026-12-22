@@ -112,6 +112,24 @@ fn chi_of_q_ends_with_its_transform_at_any_kmax() {
     }
 }
 
+/// A background refined from now on is laid out, and its points counted, in a
+/// data set prepared before without one.
+#[test]
+fn a_background_is_refined_whenever_it_is_asked_for() {
+    let (data_k, data_chi, _) = short_data(10.0);
+    let residual = |prepare_first: bool| {
+        let path = FeffPath::from_path(PATH).unwrap();
+        let trans = transform(2.0, 9.0, FitSpace::R);
+        let mut ds = DataSet::new(data_k.clone(), data_chi.clone(), vec![path], trans);
+        if prepare_first {
+            ds.prepare_fit(None).unwrap();
+        }
+        ds.enable_refine_bkg();
+        (ds.residual(false).unwrap(), ds.bkg_nspline(), ds.n_idp())
+    };
+    assert_eq!(residual(true), residual(false));
+}
+
 /// Data running past the transform's 2048 points are cut there.
 #[test]
 fn the_model_grid_ends_with_the_transform() {
