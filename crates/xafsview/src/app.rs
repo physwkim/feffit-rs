@@ -2742,7 +2742,6 @@ impl XafsViewApp {
                 Err(e) => Err(format!("AUTOBK failed for {}: {e}", g.label)),
             }
         })?;
-        self.group_changed(current);
         self.plot_data.mark_dirty();
         self.replot_active_tab();
         match &info {
@@ -2886,7 +2885,6 @@ impl XafsViewApp {
             if let Err(e) = outcome {
                 failed.push(format!("{}: {e}", g.label));
                 self.session.reduce(now, |slot| *slot = g);
-                self.group_changed(now);
                 continue;
             }
             reduced.push(now);
@@ -2898,7 +2896,6 @@ impl XafsViewApp {
                 current_info = Some((g.e0.unwrap_or(0.0), g.k.as_ref().map_or(0, |k| k.len())));
             }
             self.session.reduce(now, |slot| *slot = g);
-            self.group_changed(now);
         }
         let (saved, write_failed) = self.save_chi_outputs(reduced.iter().copied(), typed.as_ref());
         let fail = if write_failed.is_empty() {
@@ -3231,7 +3228,6 @@ impl XafsViewApp {
                 Err(e) => failed.push(format!("{}: {e}", g.label)),
             }
             self.session.reduce(now, |slot| *slot = g);
-            self.group_changed(now);
             written.push(now);
         }
         let (saved, write_failed) = self.save_chi_outputs(written, None);
@@ -3459,7 +3455,7 @@ impl XafsViewApp {
     /// Returns the status message.
     fn run_wavelet(&mut self) -> Result<String, String> {
         let p = self.wavelet.params();
-        let source = self.session.current;
+        let of = self.session.groups.stamps(self.session.current);
         let computed = self.wavelet_chi().map(|(k, chi)| {
             let kstep = k[1] - k[0];
             (morlet_cwt(k, chi, kstep, &p), kstep)
@@ -3472,12 +3468,12 @@ impl XafsViewApp {
                     wt.k.len(),
                     kstep
                 );
-                self.wavelet.set_result(source, Some(wt), info.clone());
+                self.wavelet.set_result(of, Some(wt), info.clone());
                 Ok(format!("Wavelet transform computed: {info}."))
             }
             Ok((None, _)) => {
                 self.wavelet.set_result(
-                    source,
+                    of,
                     None,
                     "Transform failed — check R range vs k-step (Nyquist).".to_owned(),
                 );
@@ -3485,7 +3481,7 @@ impl XafsViewApp {
             }
             Err(e) => {
                 self.wavelet.set_result(
-                    source,
+                    of,
                     None,
                     "No χ(k) — run AUTOBK on the current group first.".to_owned(),
                 );
@@ -3507,7 +3503,7 @@ impl XafsViewApp {
     /// reporting the outcome. No-op (with a status hint) when nothing has been
     /// computed yet or the user cancels the dialog.
     fn export_wavelet_csv(&mut self) {
-        let Some(csv) = self.wavelet.result_csv() else {
+        let Some(csv) = self.wavelet.result_csv(&self.session.groups) else {
             self.status
                 .error("No wavelet result to export — Compute first.");
             return;
@@ -3571,9 +3567,6 @@ impl XafsViewApp {
         self.difference.remap_groups(remap);
         self.selfabs.remap_groups(remap);
         self.rebin.remap_groups(remap);
-        self.data_type.remap_groups(remap);
-        self.set_e0.remap_groups(remap);
-        self.wavelet.remap_groups(remap);
         self.peak_fit.remap_groups(remap);
         self.watcher.remap_groups(remap);
         self.reduction.remap_groups(remap);
@@ -3598,24 +3591,6 @@ impl XafsViewApp {
             Found::Changed(_) => Err("changed"),
             Found::Removed => Err("removed"),
         }
-    }
-
-    /// Every change to the group at `i` ends here, so no window keeps a result
-    /// computed from the group before.
-    fn group_changed(&mut self, i: usize) {
-        self.lcf.group_changed(i);
-        self.pca.group_changed(i);
-        self.xanes.group_changed(i);
-        self.mback.group_changed(i);
-        self.merge.group_changed(i);
-        self.align.group_changed(i);
-        self.difference.group_changed(i);
-        self.selfabs.group_changed(i);
-        self.rebin.group_changed(i);
-        self.data_type.group_changed(i);
-        self.set_e0.group_changed(i);
-        self.wavelet.group_changed(i);
-        self.peak_fit.group_changed(i);
     }
 
     /// Apply a cleanup edit (or undo) to the current group, recording an undo
@@ -3697,9 +3672,7 @@ impl XafsViewApp {
                     self.session.add_group(g);
                 }
                 GroupChange::Replace(i, g) => {
-                    if self.session.change(i, |slot| *slot = g).is_some() {
-                        self.group_changed(i);
-                    }
+                    self.session.change(i, |slot| *slot = g);
                 }
             }
         }
@@ -3729,7 +3702,6 @@ impl XafsViewApp {
     /// written), with the result's E₀ and k-point count, or why it failed,
     /// appended to `msg`.
     fn after_mu_edit(&mut self, edited: usize, msg: &mut String) {
-        self.group_changed(edited);
         self.plot.set_x_markers(&[], GLITCH_MARKER);
         if self.session.current == Some(edited) && !self.session.groups[edited].mu.is_empty() {
             match self.recompute_reduction() {
@@ -3797,7 +3769,6 @@ impl XafsViewApp {
                 total += n;
                 groups += 1;
                 self.session.change(idx, |slot| *slot = g);
-                self.group_changed(idx);
             }
         }
         if total > 0 {
@@ -5560,7 +5531,6 @@ impl XafsViewApp {
                                 && let Some(i) = self.session.current
                             {
                                 self.session.change(i, |g| g.label = label);
-                                self.group_changed(i);
                             }
                             ui.horizontal(|ui| {
                                 form::label(ui, INFO_LABEL_W, "Data File");
@@ -6363,7 +6333,7 @@ impl eframe::App for XafsViewApp {
             .session
             .current_group()
             .is_some_and(|g| g.k.is_some() && g.chi.is_some());
-        match self.wavelet.show(ui.ctx(), has_chi) {
+        match self.wavelet.show(ui.ctx(), &self.session.groups, has_chi) {
             Some(WaveletAction::Compute) => match self.run_wavelet() {
                 Ok(msg) => self.status.info(msg),
                 Err(e) => self.status.error(e),

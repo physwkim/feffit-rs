@@ -19,6 +19,7 @@ use crate::analysis_ui::array_xy;
 use crate::group_remap::GroupRemap;
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, GREEN, ORANGE, PURPLE};
+use crate::session::{Groups, Held};
 
 /// One cursor readout: a label, the energy it marks, and an optional value.
 struct Readout {
@@ -43,8 +44,8 @@ pub struct XanesWindow {
     /// The spectrum (`target` index) the region / arctangent center were last
     /// seeded for; a different pick reseeds them from the new spectrum.
     seeded_for: Option<usize>,
-    /// Cursor results, most recent last (capped).
-    readouts: Vec<Readout>,
+    /// Cursor results of the target, most recent last (capped).
+    readouts: Held<Vec<Readout>>,
     // Arctangent-step baseline subtraction.
     arc_on: bool,
     amp: f64,
@@ -53,27 +54,21 @@ pub struct XanesWindow {
     slope: f64,
     intercept: f64,
     dirty: bool,
+    /// The list's write the plot was drawn after.
+    drawn: u64,
 }
 
 impl XanesWindow {
     /// Follow a change to the session's group list: the target stays on its
-    /// group, or is cleared with it and the cursors read from it.
+    /// group, or is cleared with it.
     pub fn remap_groups(&mut self, remap: GroupRemap) {
         self.target = self.target.and_then(|i| remap.index(i));
-        if self.target.is_none() {
-            self.readouts.clear();
-        }
         self.seeded_for = self.seeded_for.and_then(|i| remap.index(i));
-        self.dirty = true;
     }
 
-    /// The group at `i` changed: the plot and centroid of it are redrawn,
-    /// and the cursors read from it before go.
-    pub fn group_changed(&mut self, i: usize) {
-        if self.target == Some(i) {
-            self.readouts.clear();
-            self.dirty = true;
-        }
+    /// The cursors read from the target as it is.
+    fn cursors(&self, groups: &Groups) -> &[Readout] {
+        self.readouts.get(groups).map_or(&[], Vec::as_slice)
     }
 
     /// The window's plot, for gestures made without the pointer (MCP `graph`).
@@ -95,7 +90,7 @@ impl XanesWindow {
             rhi: 0.0,
             yval: 0.5,
             seeded_for: None,
-            readouts: Vec::new(),
+            readouts: Held::default(),
             arc_on: false,
             amp: 1.0,
             center: 0.0,
@@ -103,14 +98,16 @@ impl XanesWindow {
             slope: 0.0,
             intercept: 0.0,
             dirty: true,
+            drawn: 0,
         }
     }
 
     /// Render the window over `groups`.
-    pub fn show(&mut self, ctx: &egui::Context, groups: &[XasGroup]) {
+    pub fn show(&mut self, ctx: &egui::Context, groups: &Groups) {
         if !self.open {
             return;
         }
+        self.dirty |= groups.written_since(&mut self.drawn);
         let mut open = self.open;
         crate::window::detached_panels(
             ctx,
@@ -129,7 +126,7 @@ impl XanesWindow {
                     ui,
                     "xanes",
                     self,
-                    |s, ui| s.readout_table(ui),
+                    |s, ui| s.readout_table(ui, groups),
                     |s, ui| {
                         if s.dirty {
                             s.rebuild_plot(groups);
@@ -150,7 +147,7 @@ impl XanesWindow {
             .and_then(|g| array_xy(g, self.use_flat))
     }
 
-    fn controls(&mut self, ui: &mut egui::Ui, groups: &[XasGroup]) {
+    fn controls(&mut self, ui: &mut egui::Ui, groups: &Groups) {
         ui.heading("XANES");
         ui.label("Edge / peak cursors and arctangent subtraction.");
 
@@ -311,7 +308,7 @@ impl XanesWindow {
     /// and the arctangent centroid as text.
     pub fn apply_mcp(
         &mut self,
-        groups: &[XasGroup],
+        groups: &Groups,
         a: &crate::mcp::XanesArgs,
     ) -> Result<String, String> {
         let XanesCall {
@@ -388,8 +385,9 @@ impl XanesWindow {
                 None => "arctangent on, no centroid".to_owned(),
             });
         }
-        out.push(format!("cursors: {}", self.readouts.len()));
-        for r in &self.readouts {
+        let cursors = self.cursors(groups);
+        out.push(format!("cursors: {}", cursors.len()));
+        for r in cursors {
             out.push(match r.y {
                 Some(v) => format!("  {} {:.3} eV {v:.4}", r.label, r.x),
                 None => format!("  {} {:.3} eV", r.label, r.x),
@@ -460,17 +458,23 @@ impl XanesWindow {
         })
     }
 
-    fn push_readout(&mut self, label: String, x: f64, y: Option<f64>) {
+    fn push_readout(&mut self, groups: &Groups, label: String, x: f64, y: Option<f64>) {
         const CAP: usize = 12;
-        self.readouts.push(Readout { label, x, y });
-        if self.readouts.len() > CAP {
-            self.readouts.remove(0);
+        let r = Readout { label, x, y };
+        match self.readouts.get_mut(groups) {
+            Some(rs) => {
+                rs.push(r);
+                if rs.len() > CAP {
+                    rs.remove(0);
+                }
+            }
+            None => self.readouts = Held::new(vec![r], groups.stamps(self.target)),
         }
         self.dirty = true;
     }
 
     /// The cursor functions place a cursor and say whether one was found.
-    fn cursor_peak(&mut self, groups: &[XasGroup], want_max: bool) -> bool {
+    fn cursor_peak(&mut self, groups: &Groups, want_max: bool) -> bool {
         let Some((e, y)) = self.target_xy(groups) else {
             return false;
         };
@@ -483,11 +487,11 @@ impl XanesWindow {
             return false;
         };
         let label = if want_max { "peak" } else { "valley" };
-        self.push_readout(label.to_owned(), px, Some(py));
+        self.push_readout(groups, label.to_owned(), px, Some(py));
         true
     }
 
-    fn cursor_half_step(&mut self, groups: &[XasGroup]) -> bool {
+    fn cursor_half_step(&mut self, groups: &Groups) -> bool {
         let Some((e, y)) = self.target_xy(groups) else {
             return false;
         };
@@ -495,11 +499,11 @@ impl XanesWindow {
         let Some(px) = x_at_y(&e, &y, 0.5) else {
             return false;
         };
-        self.push_readout("half-step".to_owned(), px, Some(0.5));
+        self.push_readout(groups, "half-step".to_owned(), px, Some(0.5));
         true
     }
 
-    fn cursor_half_max(&mut self, groups: &[XasGroup]) -> bool {
+    fn cursor_half_max(&mut self, groups: &Groups) -> bool {
         let Some((e, y)) = self.target_xy(groups) else {
             return false;
         };
@@ -516,18 +520,18 @@ impl XanesWindow {
         else {
             return false;
         };
-        self.push_readout("half-max".to_owned(), hx, Some(py * 0.5));
+        self.push_readout(groups, "half-max".to_owned(), hx, Some(py * 0.5));
         true
     }
 
-    fn cursor_x_at_y(&mut self, groups: &[XasGroup]) -> bool {
+    fn cursor_x_at_y(&mut self, groups: &Groups) -> bool {
         let Some((e, y)) = self.target_xy(groups) else {
             return false;
         };
         let Some(px) = x_at_y(&e, &y, self.yval) else {
             return false;
         };
-        self.push_readout(format!("x@{:.3}", self.yval), px, Some(self.yval));
+        self.push_readout(groups, format!("x@{:.3}", self.yval), px, Some(self.yval));
         true
     }
 
@@ -563,7 +567,7 @@ impl XanesWindow {
         self.region_centroid(&e, &peaks)
     }
 
-    fn rebuild_plot(&mut self, groups: &[XasGroup]) {
+    fn rebuild_plot(&mut self, groups: &Groups) {
         self.plot.clear();
         let Some((e, y)) = self.target_xy(groups) else {
             return;
@@ -584,14 +588,16 @@ impl XanesWindow {
             }
         }
 
-        for r in &self.readouts {
-            self.plot.add_x_marker(r.x, PURPLE);
+        let cursors: Vec<f64> = self.cursors(groups).iter().map(|r| r.x).collect();
+        for x in cursors {
+            self.plot.add_x_marker(x, PURPLE);
         }
     }
 
-    fn readout_table(&mut self, ui: &mut egui::Ui) {
+    fn readout_table(&mut self, ui: &mut egui::Ui, groups: &Groups) {
         ui.strong("Cursors");
-        if self.readouts.is_empty() {
+        let cursors = self.cursors(groups);
+        if cursors.is_empty() {
             ui.weak("Use the region tools or x@y to mark edge/peak positions.");
             return;
         }
@@ -602,7 +608,7 @@ impl XanesWindow {
                 ui.strong("energy (eV)");
                 ui.strong("value");
                 ui.end_row();
-                for r in &self.readouts {
+                for r in cursors {
                     ui.label(&r.label);
                     ui.monospace(format!("{:.3}", r.x));
                     match r.y {

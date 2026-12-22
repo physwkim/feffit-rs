@@ -14,10 +14,11 @@ use feffit::xasproc::preedge::norm_range;
 use rsplot::YAxis;
 use xraydb::XrayDb;
 
-use crate::group_remap::{Failures, GroupRemap, Sources};
+use crate::group_remap::{Failures, GroupRemap};
 use crate::group_tools::{GroupChange, group_combo, has_chi, has_norm, pick};
 use crate::limit::Limit;
 use crate::plot::{BLUE, ORANGE, RED};
+use crate::session::{Groups, Held};
 
 const ANGLE: RangeInclusive<f64> = 1.0..=90.0;
 pub(crate) const ANGLE_IN: Limit<f64> = Limit::new("angle_in", ANGLE);
@@ -128,17 +129,19 @@ pub struct SelfAbsWindow {
     density: f64,
     thickness: f64,
     seeded_for: Option<usize>,
-    corrected: Option<Corrected>,
+    corrected: Held<Corrected>,
     note: Option<String>,
     failures: Failures,
     dirty: bool,
+    /// The list's write the plot was drawn after.
+    drawn: u64,
 }
 
 impl SelfAbsWindow {
     /// The spectrum the last correction corrected.
     #[cfg(test)]
-    pub(crate) fn corrected_before(&self) -> Option<&[f64]> {
-        self.corrected.as_ref().map(|c| c.before.as_slice())
+    pub(crate) fn corrected_before(&self, groups: &Groups) -> Option<&[f64]> {
+        self.corrected.get(groups).map(|c| c.before.as_slice())
     }
 
     /// Build the window with its own plot (`PlotId` 12).
@@ -160,28 +163,17 @@ impl SelfAbsWindow {
             density: 1.0,
             thickness: 100000.0,
             seeded_for: None,
-            corrected: None,
+            corrected: Held::default(),
             note: None,
             failures: Failures::default(),
             dirty: true,
+            drawn: 0,
         }
     }
 
     pub fn remap_groups(&mut self, remap: GroupRemap) {
         self.target = self.target.and_then(|i| remap.index(i));
         self.seeded_for = self.seeded_for.and_then(|i| remap.index(i));
-        self.failures.remap(remap);
-        self.corrected = None;
-        self.dirty = true;
-    }
-
-    /// The group at `i` changed: a result computed from it no longer holds.
-    pub fn group_changed(&mut self, i: usize) {
-        self.failures.group_changed(i);
-        if self.target == Some(i) {
-            self.corrected = None;
-            self.dirty = true;
-        }
     }
 
     pub fn plot_mut(&mut self) -> &mut crate::plot::Plot {
@@ -191,13 +183,14 @@ impl SelfAbsWindow {
     pub fn show(
         &mut self,
         ctx: &egui::Context,
-        groups: &[XasGroup],
+        groups: &Groups,
         fallback: &ReduceParams,
     ) -> Vec<GroupChange> {
         let mut out = Vec::new();
         if !self.open {
             return out;
         }
+        self.dirty |= groups.written_since(&mut self.drawn);
         let mut open = self.open;
         crate::window::detached_panels(
             ctx,
@@ -217,10 +210,10 @@ impl SelfAbsWindow {
                     ui,
                     "selfabs",
                     self,
-                    |s, ui| s.report(ui),
+                    |s, ui| s.report(ui, groups),
                     |s, ui| {
                         if s.dirty {
-                            s.rebuild_plot();
+                            s.rebuild_plot(groups);
                             s.dirty = false;
                         }
                         crate::plot::show(&mut s.plot, ui);
@@ -235,7 +228,7 @@ impl SelfAbsWindow {
     fn controls(
         &mut self,
         ui: &mut egui::Ui,
-        groups: &[XasGroup],
+        groups: &Groups,
         fallback: &ReduceParams,
     ) -> Option<GroupChange> {
         let mut changed = false;
@@ -320,7 +313,7 @@ impl SelfAbsWindow {
             });
         }
         if changed {
-            self.corrected = None;
+            self.corrected.clear();
             self.failures.clear();
             self.dirty = true;
         }
@@ -334,13 +327,16 @@ impl SelfAbsWindow {
                 self.correct(groups, fallback);
             }
             if ui
-                .add_enabled(self.corrected.is_some(), egui::Button::new("Make group"))
+                .add_enabled(
+                    self.corrected.get(groups).is_some(),
+                    egui::Button::new("Make group"),
+                )
                 .clicked()
             {
                 out = self.make_group(groups, fallback);
             }
         });
-        if let Some(e) = self.failures.text() {
+        if let Some(e) = self.failures.text(groups) {
             ui.colored_label(RED, e);
         }
         if let Some(n) = &self.note {
@@ -356,7 +352,7 @@ impl SelfAbsWindow {
             return;
         }
         self.seeded_for = self.target;
-        self.corrected = None;
+        self.corrected.clear();
         self.dirty = true;
         if let Some(e0) = self.target.and_then(|i| groups.get(i)).and_then(|g| g.e0)
             && let Some((sym, label)) = crate::mback_ui::guess_edge(&self.db, e0)
@@ -375,14 +371,14 @@ impl SelfAbsWindow {
         crate::calc_ui::parse_formula(&self.db, &self.formula)
     }
 
-    fn correct(&mut self, groups: &[XasGroup], fallback: &ReduceParams) {
+    fn correct(&mut self, groups: &Groups, fallback: &ReduceParams) {
         self.failures.clear();
         self.note = None;
         self.dirty = true;
-        self.corrected = None;
+        self.corrected.clear();
         match self.run(groups, fallback) {
-            Ok(c) => self.corrected = Some(c),
-            Err(e) => self.failures.add(e, Sources::new(self.target)),
+            Ok(c) => self.corrected = Held::new(c, groups.stamps(self.target)),
+            Err(e) => self.failures.add(e, groups.stamps(self.target)),
         }
     }
 
@@ -485,8 +481,8 @@ impl SelfAbsWindow {
     /// The correction as a new group computed with the source's settings:
     /// from μ(E) normalized again with the source's E0, of the source's data
     /// type, where Athena makes every Fluo correction μ(E).
-    fn make_group(&mut self, groups: &[XasGroup], fallback: &ReduceParams) -> Option<GroupChange> {
-        let c = self.corrected.as_ref()?;
+    fn make_group(&mut self, groups: &Groups, fallback: &ReduceParams) -> Option<GroupChange> {
+        let c = self.corrected.get(groups)?;
         let src = self.target.and_then(|i| groups.get(i))?;
         let label = crate::plot::unique_label(format!("SA {}", src.label), |l| {
             groups.iter().any(|g| g.label == l)
@@ -499,16 +495,16 @@ impl SelfAbsWindow {
         let mut g = XasGroup::made(src, how, label, c.x.clone(), c.after.clone());
         if let Err(e) = compute_like(&mut g, src, how, fallback) {
             self.failures
-                .add(format!("{}: {e}", g.label), Sources::new(self.target));
+                .add(format!("{}: {e}", g.label), groups.stamps(self.target));
             return None;
         }
         self.note = Some(format!("made {:?}", g.label));
         Some(GroupChange::Add(g))
     }
 
-    fn rebuild_plot(&mut self) {
+    fn rebuild_plot(&mut self, groups: &Groups) {
         self.plot.clear();
-        let Some(c) = &self.corrected else {
+        let Some(c) = self.corrected.get(groups) else {
             return;
         };
         let (xl, yl) = if c.algorithm == Algorithm::Fluo {
@@ -531,9 +527,9 @@ impl SelfAbsWindow {
             .add_curve_with_legend(&c.x, &weigh(&c.after), ORANGE, "corrected");
     }
 
-    fn report(&mut self, ui: &mut egui::Ui) {
+    fn report(&mut self, ui: &mut egui::Ui, groups: &Groups) {
         ui.strong("Correction");
-        let Some(c) = &self.corrected else {
+        let Some(c) = self.corrected.get(groups) else {
             ui.weak("Correct shows the measured and corrected spectra.");
             return;
         };
@@ -547,7 +543,7 @@ impl SelfAbsWindow {
     /// Correct and (with `make_group`) Make group.
     pub fn apply_mcp(
         &mut self,
-        groups: &[XasGroup],
+        groups: &Groups,
         fallback: &ReduceParams,
         a: &crate::mcp::SelfAbsArgs,
     ) -> Result<(String, Vec<GroupChange>), String> {
@@ -583,10 +579,10 @@ impl SelfAbsWindow {
         self.density = density;
         self.thickness = thickness;
         self.correct(groups, fallback);
-        if let Some(e) = self.failures.text() {
+        if let Some(e) = self.failures.text(groups) {
             return Err(e);
         }
-        let Some(c) = &self.corrected else {
+        let Some(c) = self.corrected.get(groups) else {
             return Err("no correction".to_owned());
         };
         let mut msg = format!(
@@ -602,7 +598,7 @@ impl SelfAbsWindow {
         }
         let out: Vec<GroupChange> = if a.make_group.unwrap_or(false) {
             let made = self.make_group(groups, fallback);
-            if let Some(e) = self.failures.text() {
+            if let Some(e) = self.failures.text(groups) {
                 return Err(e);
             }
             made.into_iter().collect()

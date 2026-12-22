@@ -2,6 +2,8 @@
 
 use feffit::xasdata::process::ProcessError;
 
+use crate::session::{Groups, Held, Stamp};
+
 /// A change to the session's group list that shifts or invalidates stored group
 /// indices. The app's `remove_group`, `clear_groups` and `move_group`, the only
 /// places the list shrinks or reorders, hand it to every holder of a group
@@ -43,36 +45,6 @@ impl GroupRemap {
     }
 }
 
-/// The groups a result was computed from, by place, following the list's
-/// changes; a group removed drops out, as it can no longer change.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Sources(Vec<usize>);
-
-impl Sources {
-    pub fn new(groups: impl IntoIterator<Item = usize>) -> Self {
-        Self(groups.into_iter().collect())
-    }
-
-    pub fn remap(&mut self, remap: GroupRemap) {
-        self.0.retain_mut(|i| match remap.index(*i) {
-            Some(j) => {
-                *i = j;
-                true
-            }
-            None => false,
-        });
-    }
-
-    pub fn with(mut self, i: usize) -> Self {
-        self.0.push(i);
-        self
-    }
-
-    pub fn holds(&self, i: usize) -> bool {
-        self.0.contains(&i)
-    }
-}
-
 /// Why a tool failed on the group `label`, for a line that names the group
 /// itself: `e` names one only when it is another, such as a standard.
 pub fn reason(label: &str, e: &ProcessError) -> String {
@@ -83,14 +55,14 @@ pub fn reason(label: &str, e: &ProcessError) -> String {
     }
 }
 
-/// What a window could not do, a line each with the groups it was met on: a
-/// line goes once one of them is changed or removed, as it may no longer hold.
+/// What a window could not do, a line each, read only while the groups it was
+/// met on are as they were.
 #[derive(Debug, Default)]
-pub struct Failures(Vec<(String, Sources)>);
+pub struct Failures(Vec<Held<String>>);
 
 impl Failures {
-    pub fn add(&mut self, text: String, on: Sources) {
-        self.0.push((text, on));
+    pub fn add(&mut self, text: String, met_on: Vec<Stamp>) {
+        self.0.push(Held::new(text, met_on));
     }
 
     pub fn clear(&mut self) {
@@ -98,58 +70,24 @@ impl Failures {
     }
 
     /// The lines, or `None` when there are none.
-    pub fn text(&self) -> Option<String> {
-        self.joined("\n")
+    pub fn text(&self, groups: &Groups) -> Option<String> {
+        self.joined(groups, "\n")
     }
 
-    pub fn joined(&self, sep: &str) -> Option<String> {
-        let lines: Vec<&str> = self.0.iter().map(|(t, _)| t.as_str()).collect();
+    pub fn joined(&self, groups: &Groups, sep: &str) -> Option<String> {
+        let lines: Vec<&str> = self
+            .0
+            .iter()
+            .filter_map(|l| l.get(groups))
+            .map(String::as_str)
+            .collect();
         (!lines.is_empty()).then(|| lines.join(sep))
-    }
-
-    pub fn remap(&mut self, remap: GroupRemap) {
-        self.0.retain_mut(|(_, on)| {
-            let met_on = on.0.len();
-            on.remap(remap);
-            on.0.len() == met_on
-        });
-    }
-
-    pub fn group_changed(&mut self, i: usize) {
-        self.0.retain(|(_, on)| !on.holds(i));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn sources_follow_their_groups() {
-        let mut s = Sources::new([0, 2, 3]);
-        s.remap(GroupRemap::Removed(2));
-        assert_eq!(s, Sources::new([0, 2]));
-        s.remap(GroupRemap::Swapped(0, 1));
-        assert!(s.holds(1) && s.holds(2) && !s.holds(0));
-        s.remap(GroupRemap::Cleared);
-        assert_eq!(s, Sources::default());
-    }
-
-    #[test]
-    fn a_failure_goes_with_any_of_its_groups_and_no_other() {
-        let mut f = Failures::default();
-        assert_eq!(f.text(), None);
-        f.add("a".to_owned(), Sources::new([0, 1]));
-        f.add("b".to_owned(), Sources::new([0, 3]));
-        f.remap(GroupRemap::Removed(2));
-        f.group_changed(3);
-        assert_eq!(f.text().as_deref(), Some("a\nb"));
-        f.remap(GroupRemap::Swapped(1, 2));
-        f.group_changed(1);
-        assert_eq!(f.text().as_deref(), Some("a"));
-        f.remap(GroupRemap::Removed(0));
-        assert_eq!(f.text(), None);
-    }
 
     #[test]
     fn indices_and_flags_follow_each_change() {

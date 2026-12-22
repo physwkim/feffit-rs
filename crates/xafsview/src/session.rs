@@ -75,6 +75,19 @@ impl Groups {
         }
     }
 
+    /// The stamps of the groups at `places`; a place outside the list has none.
+    pub fn stamps(&self, places: impl IntoIterator<Item = usize>) -> Vec<Stamp> {
+        places
+            .into_iter()
+            .filter_map(|i| self.stamps.get(i).copied())
+            .collect()
+    }
+
+    /// Whether the list was written since `seen`, which is then up to date.
+    pub fn written_since(&self, seen: &mut u64) -> bool {
+        std::mem::replace(seen, self.rev) != self.rev
+    }
+
     fn push(&mut self, g: XasGroup) -> usize {
         self.list.push(g);
         self.stamps.push(Stamp {
@@ -103,6 +116,46 @@ impl From<Vec<XasGroup>> for Groups {
         }
         groups
     }
+}
+
+/// A value computed from groups, readable only while each of them is in the
+/// list as it was then: a change or a removal needs to tell no holder.
+#[derive(Debug)]
+pub struct Held<T>(Option<(T, Vec<Stamp>)>);
+
+impl<T> Default for Held<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<T> Held<T> {
+    pub fn new(value: T, of: Vec<Stamp>) -> Self {
+        Self(Some((value, of)))
+    }
+
+    pub fn get(&self, groups: &Groups) -> Option<&T> {
+        let (value, of) = self.0.as_ref()?;
+        holds(groups, of).then_some(value)
+    }
+
+    pub fn get_mut(&mut self, groups: &Groups) -> Option<&mut T> {
+        let (value, of) = self.0.as_mut()?;
+        holds(groups, of).then_some(value)
+    }
+
+    /// The groups the value was computed from; none when nothing is held.
+    pub fn of(&self) -> &[Stamp] {
+        self.0.as_ref().map_or(&[], |(_, of)| of)
+    }
+
+    pub fn clear(&mut self) {
+        self.0 = None;
+    }
+}
+
+fn holds(groups: &Groups, of: &[Stamp]) -> bool {
+    of.iter().all(|s| groups.stamps.contains(s))
 }
 
 /// The data half of the application state: loaded groups, current selection,
@@ -366,6 +419,43 @@ mod tests {
         let _ = s.remove_group(0);
         s.add_group(XasGroup::from_mu("A", vec![1.0, 2.0], vec![0.1, 0.2]));
         assert_eq!(s.groups.find(a), Found::Removed);
+    }
+
+    #[test]
+    fn a_held_value_goes_with_any_of_its_groups_and_no_other() {
+        let mut s = session(&["A", "B", "C", "D"]);
+        let mut held = Held::new(7, s.groups.stamps([0, 2]));
+        let none_of = Held::new(8, s.groups.stamps([9]));
+        s.change(1, |g| g.mu[0] = 0.5);
+        let _ = s.remove_group(1);
+        let _ = s.move_group(0, false);
+        assert_eq!(held.get(&s.groups), Some(&7), "C, A, D");
+        s.change(1, |g| g.label = "renamed".to_owned());
+        assert_eq!(held.get(&s.groups), None);
+        assert_eq!(held.get_mut(&s.groups), None);
+
+        let mut held = Held::new(7, s.groups.stamps([0]));
+        let _ = s.remove_group(0);
+        assert_eq!(held.get(&s.groups), None);
+        held.clear();
+        assert!(held.of().is_empty());
+        assert_eq!(none_of.get(&s.groups), Some(&8));
+    }
+
+    #[test]
+    fn a_reader_sees_each_write_once() {
+        let mut s = session(&["A", "B"]);
+        let mut seen = 0;
+        let mut written = |s: &Session| s.groups.written_since(&mut seen);
+        assert_eq!((written(&s), written(&s)), (true, false));
+        s.change(0, |g| g.mu[0] = 0.5);
+        assert_eq!((written(&s), written(&s)), (true, false));
+        let _ = s.move_group(0, false);
+        assert_eq!((written(&s), written(&s)), (true, false));
+        let _ = s.remove_group(0);
+        assert_eq!((written(&s), written(&s)), (true, false));
+        let _ = s.clear_groups();
+        assert_eq!((written(&s), written(&s)), (true, false));
     }
 
     #[test]

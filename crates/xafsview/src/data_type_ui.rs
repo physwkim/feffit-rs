@@ -7,9 +7,10 @@ use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::change_data_type;
 use feffit::xasdata::{DataType, XasGroup};
 
-use crate::group_remap::{Failures, GroupRemap, Sources};
+use crate::group_remap::Failures;
 use crate::group_tools::{GroupChange, Scope, has_mu};
 use crate::plot::RED;
+use crate::session::Groups;
 
 const NOT_CHANGED: &str = "not changed, as they failed to compute";
 
@@ -91,21 +92,13 @@ impl Default for DataTypeWindow {
 }
 
 impl DataTypeWindow {
-    pub fn remap_groups(&mut self, remap: GroupRemap) {
-        self.failures.remap(remap);
-    }
-
-    pub fn group_changed(&mut self, i: usize) {
-        self.failures.group_changed(i);
-    }
-
     /// Give `targets` the data type picked, each computed again with its
     /// settings (else `fallback`'s); a group that fails to compute keeps its
     /// old type, and one of that type already is left as it is. Returns the
     /// changes and what happened, an error when every group to change failed.
     fn change(
         &mut self,
-        groups: &[XasGroup],
+        groups: &Groups,
         targets: &[usize],
         fallback: &ReduceParams,
     ) -> Result<(Vec<GroupChange>, String), String> {
@@ -123,7 +116,7 @@ impl DataTypeWindow {
                 Ok(()) => out.push(GroupChange::Replace(i, g)),
                 Err(e) => self
                     .failures
-                    .add(format!("{}: {e}", groups[i].label), Sources::new([i])),
+                    .add(format!("{}: {e}", groups[i].label), groups.stamps([i])),
             }
         }
         let to = self.to.label();
@@ -132,7 +125,7 @@ impl DataTypeWindow {
             msg.push_str(&format!("; already {to}: {}", already.join(", ")));
         }
         self.note = Some(msg.clone());
-        if let Some(e) = self.failures.joined("; ") {
+        if let Some(e) = self.failures.joined(groups, "; ") {
             msg.push_str(&format!("; {NOT_CHANGED}: {e}"));
             if out.is_empty() {
                 return Err(msg);
@@ -144,7 +137,7 @@ impl DataTypeWindow {
     pub fn show(
         &mut self,
         ctx: &egui::Context,
-        groups: &[XasGroup],
+        groups: &Groups,
         current: Option<usize>,
         checked: &[usize],
         fallback: &ReduceParams,
@@ -156,7 +149,7 @@ impl DataTypeWindow {
         let picked = self.scope.targets(groups, current, checked, has_mu);
         let mut clicked = false;
         let note = self.note.clone();
-        let not_changed = self.failures.joined("; ");
+        let not_changed = self.failures.joined(groups, "; ");
         crate::window::detached_with_action(
             ctx,
             "data_type",
@@ -210,7 +203,7 @@ impl DataTypeWindow {
     /// data type `to`.
     pub fn apply_mcp(
         &mut self,
-        groups: &[XasGroup],
+        groups: &Groups,
         current: Option<usize>,
         checked: &[usize],
         fallback: &ReduceParams,

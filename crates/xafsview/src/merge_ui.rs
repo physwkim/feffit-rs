@@ -10,9 +10,10 @@ use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
 use feffit::xasdata::process::{How, compute_like};
 use rsplot::YAxis;
 
-use crate::group_remap::{Failures, GroupRemap, Sources};
+use crate::group_remap::{Failures, GroupRemap};
 use crate::group_tools::{GroupChange, checked, group_checkboxes, has_chi, has_mu, has_norm};
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
+use crate::session::{Groups, Held};
 
 const PALETTE: [egui::Color32; 6] = [ORANGE, GREEN, PURPLE, CYAN, BROWN, PINK];
 
@@ -59,9 +60,12 @@ pub struct MergeWindow {
     weight: MergeWeight,
     picked: Vec<bool>,
     standard: Option<usize>,
-    made: Option<Made>,
+    /// Of the groups merged.
+    made: Held<Made>,
     failures: Failures,
     dirty: bool,
+    /// The list's write the plot was drawn after.
+    drawn: u64,
 }
 
 impl MergeWindow {
@@ -77,24 +81,16 @@ impl MergeWindow {
             weight: MergeWeight::Importance,
             picked: Vec::new(),
             standard: None,
-            made: None,
+            made: Held::default(),
             failures: Failures::default(),
             dirty: true,
+            drawn: 0,
         }
     }
 
     pub fn remap_groups(&mut self, remap: GroupRemap) {
         remap.flags(&mut self.picked);
         self.standard = self.standard.and_then(|i| remap.index(i));
-        self.failures.remap(remap);
-        self.dirty = true;
-    }
-
-    /// The group at `i` changed: the plot of a merge holding it is redrawn,
-    /// and why it could not be merged no longer holds.
-    pub fn group_changed(&mut self, i: usize) {
-        self.failures.group_changed(i);
-        self.dirty |= self.standard == Some(i) || self.picked.get(i).copied().unwrap_or(false);
     }
 
     pub fn plot_mut(&mut self) -> &mut crate::plot::Plot {
@@ -117,13 +113,14 @@ impl MergeWindow {
     pub fn show(
         &mut self,
         ctx: &egui::Context,
-        groups: &[XasGroup],
+        groups: &Groups,
         fallback: &ReduceParams,
     ) -> Vec<GroupChange> {
         let mut out = Vec::new();
         if !self.open {
             return out;
         }
+        self.dirty |= groups.written_since(&mut self.drawn);
         let mut open = self.open;
         crate::window::detached_panels(ctx, "merge", "Merge", &mut open, [860.0, 560.0], |ui| {
             egui::Panel::left("merge_controls")
@@ -140,7 +137,7 @@ impl MergeWindow {
                 ui,
                 "merge",
                 self,
-                |s, ui| s.report(ui),
+                |s, ui| s.report(ui, groups),
                 |s, ui| {
                     if s.dirty {
                         s.rebuild_plot(groups);
@@ -155,7 +152,7 @@ impl MergeWindow {
     }
 
     /// The controls; returns whether Merge was pressed.
-    fn controls(&mut self, ui: &mut egui::Ui, groups: &[XasGroup]) -> bool {
+    fn controls(&mut self, ui: &mut egui::Ui, groups: &Groups) -> bool {
         ui.heading("Merge");
         ui.label("Average scans on the standard's grid, with their spread.");
         ui.separator();
@@ -198,26 +195,26 @@ impl MergeWindow {
         let pressed = ui
             .add_enabled(order.len() >= 2, egui::Button::new("Merge"))
             .clicked();
-        if let Some(e) = self.failures.text() {
+        if let Some(e) = self.failures.text(groups) {
             ui.colored_label(RED, e);
         }
         pressed
     }
 
-    fn merge(&mut self, groups: &[XasGroup], fallback: &ReduceParams) -> Option<GroupChange> {
+    fn merge(&mut self, groups: &Groups, fallback: &ReduceParams) -> Option<GroupChange> {
         self.run(groups, fallback).ok().map(GroupChange::Add)
     }
 
     /// Merge the checked groups as [`merged`](Self::merged) does; the window
     /// shows this merge's report or its error, never the one before.
-    fn run(&mut self, groups: &[XasGroup], fallback: &ReduceParams) -> Result<XasGroup, String> {
+    fn run(&mut self, groups: &Groups, fallback: &ReduceParams) -> Result<XasGroup, String> {
         self.dirty = true;
-        self.made = None;
+        self.made.clear();
         let r = self.merged(groups, fallback);
         self.failures.clear();
         if let Err(e) = &r {
             self.failures
-                .add(e.clone(), Sources::new(self.order(groups)));
+                .add(e.clone(), groups.stamps(self.order(groups)));
         }
         r
     }
@@ -226,7 +223,7 @@ impl MergeWindow {
     /// computed: from χ(k) its transforms, else as μ(E) of the standard's data
     /// type, normalized already when it is, with the standard's E0, as
     /// Demeter's merge starts from a clone of the standard.
-    fn merged(&mut self, groups: &[XasGroup], fallback: &ReduceParams) -> Result<XasGroup, String> {
+    fn merged(&mut self, groups: &Groups, fallback: &ReduceParams) -> Result<XasGroup, String> {
         let order = self.order(groups);
         let refs: Vec<&XasGroup> = order.iter().map(|&i| &groups[i]).collect();
         let m = merge_groups(&refs, self.space, self.weight).map_err(|e| e.to_string())?;
@@ -237,7 +234,7 @@ impl MergeWindow {
         let (x, mean) = curve(&g, self.space)
             .map_or((Vec::new(), Vec::new()), |(x, y)| (x.to_vec(), y.to_vec()));
         let names = |idx: &[usize]| idx.iter().map(|&i| refs[i].label.clone()).collect();
-        self.made = Some(Made {
+        let made = Made {
             space: self.space,
             x,
             mean,
@@ -245,11 +242,12 @@ impl MergeWindow {
             used: names(&m.used),
             excluded: names(&m.excluded),
             label: g.label.clone(),
-        });
+        };
+        self.made = Held::new(made, groups.stamps(order));
         Ok(g)
     }
 
-    fn rebuild_plot(&mut self, groups: &[XasGroup]) {
+    fn rebuild_plot(&mut self, groups: &Groups) {
         self.plot.clear();
         let (xl, yl) = match self.space {
             MergeSpace::Mu => ("Energy (eV)", "μ(E)"),
@@ -265,7 +263,7 @@ impl MergeWindow {
                     .add_curve_with_legend(x, y, color, groups[i].label.clone());
             }
         }
-        if let Some(m) = self.made.as_ref().filter(|m| m.space == self.space)
+        if let Some(m) = self.made.get(groups).filter(|m| m.space == self.space)
             && m.stddev.len() == m.mean.len()
         {
             let band = |sign: f64| -> Vec<f64> {
@@ -283,9 +281,9 @@ impl MergeWindow {
         }
     }
 
-    fn report(&mut self, ui: &mut egui::Ui) {
+    fn report(&mut self, ui: &mut egui::Ui, groups: &Groups) {
         ui.strong("Merge");
-        let Some(m) = &self.made else {
+        let Some(m) = self.made.get(groups) else {
             ui.weak("Merge adds the average as a new group.");
             return;
         };
@@ -302,7 +300,7 @@ impl MergeWindow {
     /// MCP `merge`: the controls in their on-screen order, then Merge.
     pub fn apply_mcp(
         &mut self,
-        groups: &[XasGroup],
+        groups: &Groups,
         fallback: &ReduceParams,
         a: &crate::mcp::MergeArgs,
     ) -> Result<(String, Vec<GroupChange>), String> {
@@ -314,7 +312,7 @@ impl MergeWindow {
         self.picked = picked;
         self.standard = standard;
         let g = self.run(groups, fallback)?;
-        let msg = self.made.as_ref().map(Made::summary).unwrap_or_default();
+        let msg = self.made.get(groups).map(Made::summary).unwrap_or_default();
         Ok((msg, vec![GroupChange::Add(g)]))
     }
 

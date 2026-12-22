@@ -254,6 +254,9 @@ versioned independently.
   χ(k); it blamed the variables.
 - A very wide convolution or smoothing no longer holds the window for
   minutes: it is computed through a transform, or refused.
+- Results of the LCF, PCA, MBACK and XANES windows go once a group they
+  were computed from changes or is removed; they stayed on the window as
+  if they were of the new data.
 
 ## [0.4.1] - 2026-12-17
 

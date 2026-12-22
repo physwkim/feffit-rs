@@ -13,10 +13,11 @@ use rsplot::YAxis;
 use xraydb::XrayDb;
 
 use crate::chi_io::one_line;
-use crate::group_remap::{Failures, GroupRemap, Sources, reason};
+use crate::group_remap::{Failures, GroupRemap, reason};
 use crate::group_tools::{group_combo, has_norm, pick, pick_each};
 use crate::limit::free;
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
+use crate::session::{Groups, Held, Stamp};
 
 const COMPONENT_COLORS: [egui::Color32; 5] = [GREEN, PURPLE, CYAN, BROWN, PINK];
 
@@ -27,40 +28,32 @@ struct Row {
     exclude: bool,
 }
 
-/// The group a fit is of, by place, and what the fit depends on in it, to
-/// see it changed under the window.
-#[derive(PartialEq)]
-struct Source {
-    index: usize,
-    label: String,
-    n: usize,
-    e0: Option<u64>,
-}
-
-impl Source {
-    fn of(index: usize, g: &XasGroup) -> Self {
-        Self {
-            index,
-            label: g.label.clone(),
-            n: g.energy.len(),
-            e0: g.e0.map(f64::to_bits),
-        }
-    }
-}
-
 /// The last fit (or sum) shown, and of which spectrum and range of its group.
 struct Shown {
-    source: Source,
+    group: Stamp,
+    label: String,
     space: PeakSpace,
     range: (f64, f64),
     fit: PeakFit,
     fitted: bool,
 }
 
+impl Shown {
+    fn note(&self) -> String {
+        let n = self.fit.lineshapes.len();
+        if self.fitted {
+            format!(
+                "Performed peak fitting on {} using {n} lineshapes and {} variables",
+                self.label, self.fit.nvarys
+            )
+        } else {
+            format!("Summed {n} lineshapes on {}", self.label)
+        }
+    }
+}
+
 /// One group of a fit of the checked groups.
 struct SeqRow {
-    /// The group's place; `None` once it was removed.
-    group: Option<usize>,
     label: String,
     fit: Result<PeakFit, String>,
 }
@@ -79,14 +72,16 @@ pub struct PeakFitWindow {
     peak: Shape,
     components: bool,
     residual: bool,
-    shown: Option<Shown>,
-    sequence: Vec<SeqRow>,
-    note: Option<String>,
-    warnings: Vec<String>,
+    shown: Held<Shown>,
+    /// Of every group fitted, as each fit starts from the one before.
+    sequence: Held<Vec<SeqRow>>,
+    warnings: Held<Vec<String>>,
     failures: Failures,
     /// What the last Save… wrote, or why it did not.
     saved: Option<Result<String, String>>,
     dirty: bool,
+    /// The list's write the plot was drawn after.
+    drawn: u64,
 }
 
 /// Athena's start of a lineshape's 4th parameter; Pearson7's is lmfit's,
@@ -125,37 +120,30 @@ impl PeakFitWindow {
             peak: Shape::Gaussian,
             components: false,
             residual: false,
-            shown: None,
-            sequence: Vec::new(),
-            note: None,
-            warnings: Vec::new(),
+            shown: Held::default(),
+            sequence: Held::default(),
+            warnings: Held::default(),
             failures: Failures::default(),
             saved: None,
             dirty: true,
+            drawn: 0,
         }
     }
 
     pub fn remap_groups(&mut self, remap: GroupRemap) {
         self.target = self.target.and_then(|i| remap.index(i));
-        self.shown = None;
-        for r in &mut self.sequence {
-            r.group = r.group.and_then(|i| remap.index(i));
-        }
-        self.failures.remap(remap);
-        self.dirty = true;
     }
 
-    /// The group at `i` changed: a fit of it, or a sequence through it (each
-    /// fit starts from the one before), no longer holds.
-    pub fn group_changed(&mut self, i: usize) {
-        if self.shown.as_ref().is_some_and(|s| s.source.index == i) {
-            self.shown = None;
-            self.dirty = true;
+    /// What the fits shown are of.
+    fn note(&self, groups: &Groups) -> Option<String> {
+        match self.sequence.get(groups) {
+            Some(rows) => Some(format!(
+                "Fit {} of {} group(s) in turn",
+                rows.iter().filter(|r| r.fit.is_ok()).count(),
+                rows.len()
+            )),
+            None => self.shown.get(groups).map(Shown::note),
         }
-        if self.sequence.iter().any(|r| r.group == Some(i)) {
-            self.sequence.clear();
-        }
-        self.failures.group_changed(i);
     }
 
     pub fn plot_mut(&mut self) -> &mut crate::plot::Plot {
@@ -197,23 +185,21 @@ impl PeakFitWindow {
         }
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, groups: &[XasGroup], checked: &[usize]) {
+    pub fn show(&mut self, ctx: &egui::Context, groups: &Groups, checked: &[usize]) {
         if !self.open {
             return;
         }
         if self.target.is_none() {
             self.target = groups.iter().position(has_norm);
         }
-        let current = self
-            .target
-            .and_then(|i| Some(Source::of(i, groups.get(i)?)));
         let range = (self.emin, self.emax);
-        if self.shown.as_ref().is_some_and(|s| {
-            current.as_ref() != Some(&s.source) || s.space != self.space || s.range != range
+        if self.shown.get(groups).is_some_and(|s| {
+            self.target != groups.place(s.group) || s.space != self.space || s.range != range
         }) {
-            self.shown = None;
+            self.shown.clear();
             self.dirty = true;
         }
+        self.dirty |= groups.written_since(&mut self.drawn);
         let mut open = self.open;
         crate::window::detached_panels(
             ctx,
@@ -234,7 +220,7 @@ impl PeakFitWindow {
                     ui,
                     "peak_fit",
                     self,
-                    |s, ui| s.report(ui),
+                    |s, ui| s.report(ui, groups),
                     |s, ui| {
                         if s.dirty {
                             s.rebuild_plot(groups);
@@ -248,9 +234,9 @@ impl PeakFitWindow {
         self.open = open;
     }
 
-    fn controls(&mut self, ui: &mut egui::Ui, groups: &[XasGroup], checked: &[usize]) {
+    fn controls(&mut self, ui: &mut egui::Ui, groups: &Groups, checked: &[usize]) {
         if group_combo(ui, "Group", groups, &mut self.target, has_norm) {
-            self.shown = None;
+            self.shown.clear();
             self.dirty = true;
         }
         let e0 = self.target.and_then(|i| groups.get(i)).and_then(|g| g.e0);
@@ -321,21 +307,21 @@ impl PeakFitWindow {
         {
             self.fit_sequence(groups, &marked);
         }
-        let fitted = self.shown.as_ref().is_some_and(|s| s.fitted);
+        let fitted = self.shown.get(groups).is_some_and(|s| s.fitted);
         if ui
             .add_enabled(fitted, egui::Button::new("Save fit…"))
             .on_hover_text("Write the report and the data, fit, residual and each lineshape")
             .clicked()
         {
-            self.save_dialog();
+            self.save_dialog(groups);
         }
-        if let Some(n) = &self.note {
+        if let Some(n) = self.note(groups) {
             ui.label(n);
         }
-        for w in &self.warnings {
+        for w in self.warnings.get(groups).into_iter().flatten() {
             ui.colored_label(ORANGE, w);
         }
-        if let Some(e) = self.failures.text() {
+        if let Some(e) = self.failures.text(groups) {
             ui.colored_label(RED, e);
         }
         match &self.saved {
@@ -477,62 +463,52 @@ impl PeakFitWindow {
 
     /// The same checks of the values a fit of `g` ended at, which Athena makes
     /// when Fit is pressed again.
-    fn check_fitted(&mut self, g: &XasGroup, out: &PeakFit) {
-        let Some(e0) = g.e0 else { return };
-        for w in self.sanity(e0, &out.lineshapes, true) {
-            self.warnings
-                .push(format!("After the fit of {}: {w}", g.label));
-        }
+    fn check_fitted(&self, g: &XasGroup, out: &PeakFit) -> Vec<String> {
+        let wrong =
+            g.e0.map_or_else(Vec::new, |e0| self.sanity(e0, &out.lineshapes, true));
+        let after = |w| format!("After the fit of {}: {w}", g.label);
+        wrong.into_iter().map(after).collect()
     }
 
     /// Fit the picked group, or with `fit` false only sum the lineshapes.
-    fn run(&mut self, groups: &[XasGroup], fit: bool) {
+    fn run(&mut self, groups: &Groups, fit: bool) {
         self.dirty = true;
         self.failures.clear();
-        self.note = None;
         self.saved = None;
         self.warnings.clear();
         self.sequence.clear();
         let Some((i, g)) = self.target.and_then(|i| Some((i, groups.get(i)?))) else {
             self.failures
-                .add("pick a normalized group".to_owned(), Sources::default());
+                .add("pick a normalized group".to_owned(), Vec::new());
             return;
         };
+        let of = groups.stamps([i]);
         let (at, lineshapes) = self.included();
-        self.warnings =
+        let mut warnings =
             g.e0.map_or_else(Vec::new, |e0| self.sanity(e0, &lineshapes, false));
         match peak_fit(g, self.space, self.emin, self.emax, &lineshapes, fit) {
             Ok(out) => {
-                self.note = Some(if fit {
-                    format!(
-                        "Performed peak fitting on {} using {} lineshapes and {} variables",
-                        g.label,
-                        lineshapes.len(),
-                        out.nvarys
-                    )
-                } else {
-                    format!("Summed {} lineshapes on {}", lineshapes.len(), g.label)
-                });
                 if fit {
-                    self.check_fitted(g, &out);
+                    warnings.extend(self.check_fitted(g, &out));
                     self.take_values(&at, &out);
                 }
-                self.shown = Some(Shown {
-                    source: Source::of(i, g),
+                let shown = Shown {
+                    group: groups.stamp(i),
+                    label: g.label.clone(),
                     space: self.space,
                     range: (self.emin, self.emax),
                     fit: out,
                     fitted: fit,
-                });
+                };
+                self.shown = Held::new(shown, of.clone());
             }
             Err(e) => {
-                self.shown = None;
-                self.failures.add(
-                    format!("{}: {}", g.label, reason(&g.label, &e)),
-                    Sources::new([i]),
-                );
+                self.shown.clear();
+                self.failures
+                    .add(format!("{}: {}", g.label, reason(&g.label, &e)), of.clone());
             }
         }
+        self.warnings = Held::new(warnings, of);
     }
 
     /// A fit's values back into the rows it came from, as Athena shows them.
@@ -544,53 +520,53 @@ impl PeakFitWindow {
 
     /// Athena's "Fit marked": the groups in turn, each fit starting from the
     /// last good one; the rows and the plot keep the last.
-    fn fit_sequence(&mut self, groups: &[XasGroup], which: &[usize]) {
+    fn fit_sequence(&mut self, groups: &Groups, which: &[usize]) {
         self.dirty = true;
         self.failures.clear();
         self.saved = None;
         self.sequence.clear();
-        self.shown = None;
+        self.shown.clear();
         let (at, mut start) = self.included();
         let first = which.first().and_then(|&i| groups.get(i)?.e0);
-        self.warnings = first.map_or_else(Vec::new, |e0| self.sanity(e0, &start, false));
+        let mut warnings = first.map_or_else(Vec::new, |e0| self.sanity(e0, &start, false));
+        let of = groups.stamps(which.iter().copied());
         let mut last = None;
+        let mut rows = Vec::new();
         for (n, &i) in which.iter().enumerate() {
             let Some(g) = groups.get(i) else { continue };
             let fit = peak_fit(g, self.space, self.emin, self.emax, &start, true)
                 .map_err(|e| reason(&g.label, &e));
             match &fit {
                 Ok(out) => {
-                    self.check_fitted(g, out);
+                    warnings.extend(self.check_fitted(g, out));
                     start.clone_from(&out.lineshapes);
                     last = Some((i, out.clone()));
                 }
                 // Met on the groups before it too, whose fits it started from.
                 Err(e) => self.failures.add(
                     format!("{}: {e}", g.label),
-                    Sources::new(which[..=n].iter().copied()),
+                    groups.stamps(which[..=n].iter().copied()),
                 ),
             }
-            self.sequence.push(SeqRow {
-                group: Some(i),
+            rows.push(SeqRow {
                 label: g.label.clone(),
                 fit,
             });
         }
-        let good = self.sequence.iter().filter(|r| r.fit.is_ok()).count();
-        self.note = Some(format!(
-            "Fit {good} of {} group(s) in turn",
-            self.sequence.len()
-        ));
+        self.warnings = Held::new(warnings, of.clone());
+        self.sequence = Held::new(rows, of);
         if let Some((i, out)) = last {
             self.take_values(&at, &out);
             self.target = Some(i);
-            self.shown = Some(Shown {
-                source: Source::of(i, &groups[i]),
+            let shown = Shown {
+                group: groups.stamp(i),
+                label: groups[i].label.clone(),
                 space: self.space,
                 range: (self.emin, self.emax),
                 fit: out,
                 fitted: true,
-            });
+            };
+            self.shown = Held::new(shown, groups.stamps([i]));
         }
     }
 
@@ -598,7 +574,7 @@ impl PeakFitWindow {
     /// the core hole, a peak 0.5 eV, the 4th parameter at its start, and the
     /// centre alone fixed.
     fn reset(&mut self, groups: &[XasGroup]) {
-        self.shown = None;
+        self.shown.clear();
         self.dirty = true;
         let g = self.target.and_then(|i| groups.get(i));
         let y = g.and_then(|g| match self.space {
@@ -617,48 +593,41 @@ impl PeakFitWindow {
         }
     }
 
-    fn save_dialog(&mut self) {
-        let Some(s) = &self.shown else { return };
-        let name = s
-            .source
-            .label
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join("_");
+    fn save_dialog(&mut self, groups: &Groups) {
+        let Some(s) = self.shown.get(groups) else {
+            return;
+        };
+        let name = s.label.split_whitespace().collect::<Vec<_>>().join("_");
         if let Some(path) = rfd::FileDialog::new()
             .add_filter("peak fit", &["peak"])
             .set_file_name(crate::outputs::plain_name(&format!("{name}.peak")))
             .save_file()
         {
-            self.saved = Some(self.save_to(&path));
+            self.saved = Some(self.save_to(groups, &path));
         }
     }
 
     /// The report as comments, then the columns.
-    fn save_to(&self, path: &Path) -> Result<String, String> {
-        let Some(s) = self.shown.as_ref().filter(|s| s.fitted) else {
+    fn save_to(&self, groups: &Groups, path: &Path) -> Result<String, String> {
+        let Some(s) = self.shown.get(groups).filter(|s| s.fitted) else {
             return Err("fit first".to_owned());
         };
-        let mut text = format!("# peak fit of {}\n", one_line(&s.source.label));
+        let mut text = format!("# peak fit of {}\n", one_line(&s.label));
         for line in s.fit.report().lines() {
             text.push_str(&format!("# {line}\n"));
         }
         text.push_str(&s.fit.columns());
         crate::outputs::write_named(path, &text)
-            .map(|()| {
-                format!(
-                    "Saved the peak fit of {} to {}",
-                    s.source.label,
-                    path.display()
-                )
-            })
+            .map(|()| format!("Saved the peak fit of {} to {}", s.label, path.display()))
             .map_err(|e| format!("cannot write {}: {e}", path.display()))
     }
 
-    fn rebuild_plot(&mut self, groups: &[XasGroup]) {
+    fn rebuild_plot(&mut self, groups: &Groups) {
         self.plot.clear();
-        let Some(s) = &self.shown else { return };
-        let Some(g) = groups.get(s.source.index) else {
+        let Some(s) = self.shown.get(groups) else {
+            return;
+        };
+        let Some(g) = groups.place(s.group).map(|i| &groups[i]) else {
             return;
         };
         let y = match self.space {
@@ -708,9 +677,9 @@ impl PeakFitWindow {
         }
     }
 
-    fn report(&mut self, ui: &mut egui::Ui) {
+    fn report(&mut self, ui: &mut egui::Ui, groups: &Groups) {
         ui.strong("Peak fit");
-        match &self.shown {
+        match self.shown.get(groups) {
             Some(s) => {
                 ui.monospace(s.fit.report());
             }
@@ -718,12 +687,12 @@ impl PeakFitWindow {
                 ui.weak("Add a step or a peak, then Fit.");
             }
         }
-        if self.sequence.is_empty() {
+        let Some(sequence) = self.sequence.get(groups) else {
             return;
-        }
+        };
         ui.separator();
         ui.strong("Checked groups");
-        let (head, rows) = self.sequence_cells();
+        let (head, rows) = sequence_cells(sequence);
         egui::ScrollArea::horizontal()
             .id_salt("peak_fit_sequence")
             .show(ui, |ui| {
@@ -744,68 +713,11 @@ impl PeakFitWindow {
             });
     }
 
-    /// The fits of the checked groups: R-factor, reduced χ² and each varied
-    /// value, a group a row.
-    fn sequence_cells(&self) -> (Vec<String>, Vec<Vec<String>>) {
-        let mut head: Vec<String> = ["group", "R-factor", "reduced chi-square"]
-            .map(String::from)
-            .into();
-        let first = self.sequence.iter().find_map(|r| r.fit.as_ref().ok());
-        let varied: Vec<(usize, usize)> = first.map_or_else(Vec::new, |f| {
-            f.lineshapes
-                .iter()
-                .enumerate()
-                .flat_map(|(l, ls)| {
-                    (0..ls.shape.nparams())
-                        .filter(|&i| !ls.fixed[i])
-                        .map(move |i| (l, i))
-                })
-                .collect()
-        });
-        if let Some(f) = first {
-            for &(l, i) in &varied {
-                let ls = &f.lineshapes[l];
-                head.push(format!("{} {}", ls.name, ls.shape.param_name(i)));
-            }
-        }
-        let rows = self
-            .sequence
-            .iter()
-            .map(|r| {
-                let mut row = vec![r.label.clone()];
-                match &r.fit {
-                    Ok(f) => {
-                        row.push(format!("{:.6}", f.rfactor));
-                        row.push(format!("{:.6}", f.chi_reduced));
-                        row.extend(
-                            varied
-                                .iter()
-                                .map(|&(l, i)| format!("{:.4}", f.lineshapes[l].values[i])),
-                        );
-                    }
-                    Err(e) => row.push(e.clone()),
-                }
-                row
-            })
-            .collect();
-        (head, rows)
-    }
-
-    /// [`sequence_cells`](Self::sequence_cells) tab-separated, a group a line.
-    fn sequence_table(&self) -> String {
-        let (head, rows) = self.sequence_cells();
-        std::iter::once(head)
-            .chain(rows)
-            .map(|r| r.join("\t"))
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-
     /// MCP `peak_fit`: the range, space and lineshapes, then the fit (or sum)
     /// of the group, or of `groups` in turn.
     pub fn apply_mcp(
         &mut self,
-        groups: &[XasGroup],
+        groups: &Groups,
         a: &crate::mcp::PeakFitArgs,
     ) -> Result<String, String> {
         let PeakCall {
@@ -830,28 +742,27 @@ impl PeakFitWindow {
         }
         let mut msg = if a.groups.is_some() {
             self.fit_sequence(groups, &which);
-            let mut note = self.note.clone().unwrap_or_default();
-            if let Some(e) = self.failures.joined("; ") {
+            let mut note = self.note(groups).unwrap_or_default();
+            if let Some(e) = self.failures.joined(groups, "; ") {
                 note.push_str(&format!("; not fitted: {e}"));
             }
-            format!("{note}\n{}", self.sequence_table())
+            let sequence = self.sequence.get(groups).map_or(&[][..], Vec::as_slice);
+            format!("{note}\n{}", sequence_table(sequence))
         } else {
             self.run(groups, fit);
-            if let Some(e) = self.failures.text() {
+            if let Some(e) = self.failures.text(groups) {
                 return Err(e);
             }
-            let report = self
-                .shown
-                .as_ref()
-                .map(|s| s.fit.report())
-                .unwrap_or_default();
-            format!("{}\n{report}", self.note.clone().unwrap_or_default())
+            self.shown
+                .get(groups)
+                .map(|s| format!("{}\n{}", s.note(), s.fit.report()))
+                .unwrap_or_default()
         };
-        for w in &self.warnings {
+        for w in self.warnings.get(groups).into_iter().flatten() {
             msg.push_str(&format!("\nwarning: {w}"));
         }
         if let Some(p) = &a.save {
-            let saved = self.save_to(p);
+            let saved = self.save_to(groups, p);
             self.saved = Some(saved.clone());
             msg.push('\n');
             msg.push_str(&saved?);
@@ -958,6 +869,62 @@ impl PeakFitWindow {
         row.exclude = l.exclude.unwrap_or(false);
         Ok(row)
     }
+}
+
+/// The fits of the checked groups: R-factor, reduced χ² and each varied
+/// value, a group a row.
+fn sequence_cells(sequence: &[SeqRow]) -> (Vec<String>, Vec<Vec<String>>) {
+    let mut head: Vec<String> = ["group", "R-factor", "reduced chi-square"]
+        .map(String::from)
+        .into();
+    let first = sequence.iter().find_map(|r| r.fit.as_ref().ok());
+    let varied: Vec<(usize, usize)> = first.map_or_else(Vec::new, |f| {
+        f.lineshapes
+            .iter()
+            .enumerate()
+            .flat_map(|(l, ls)| {
+                (0..ls.shape.nparams())
+                    .filter(|&i| !ls.fixed[i])
+                    .map(move |i| (l, i))
+            })
+            .collect()
+    });
+    if let Some(f) = first {
+        for &(l, i) in &varied {
+            let ls = &f.lineshapes[l];
+            head.push(format!("{} {}", ls.name, ls.shape.param_name(i)));
+        }
+    }
+    let rows = sequence
+        .iter()
+        .map(|r| {
+            let mut row = vec![r.label.clone()];
+            match &r.fit {
+                Ok(f) => {
+                    row.push(format!("{:.6}", f.rfactor));
+                    row.push(format!("{:.6}", f.chi_reduced));
+                    row.extend(
+                        varied
+                            .iter()
+                            .map(|&(l, i)| format!("{:.4}", f.lineshapes[l].values[i])),
+                    );
+                }
+                Err(e) => row.push(e.clone()),
+            }
+            row
+        })
+        .collect();
+    (head, rows)
+}
+
+/// [`sequence_cells`] tab-separated, a group a line.
+fn sequence_table(sequence: &[SeqRow]) -> String {
+    let (head, rows) = sequence_cells(sequence);
+    std::iter::once(head)
+        .chain(rows)
+        .map(|r| r.join("\t"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// A `peak_fit` call checked by [`PeakFitWindow::check_mcp`]: the space, the

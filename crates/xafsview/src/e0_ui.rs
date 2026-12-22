@@ -8,10 +8,11 @@ use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::e0::{E0Method, recorded_edge, set_e0};
 use xraydb::XrayDb;
 
-use crate::group_remap::{Failures, GroupRemap, Sources, reason};
+use crate::group_remap::{Failures, reason};
 use crate::group_tools::{GroupChange, Scope, has_mu};
 use crate::limit::Limit;
 use crate::plot::RED;
+use crate::session::Groups;
 
 pub(crate) const FRACTION: Limit<f64> = Limit::new("fraction", 0.01..=1.0);
 
@@ -115,14 +116,6 @@ fn tabulated(db: &XrayDb, g: &XasGroup) -> Result<(String, f64), String> {
 }
 
 impl SetE0Window {
-    pub fn remap_groups(&mut self, remap: GroupRemap) {
-        self.failures.remap(remap);
-    }
-
-    pub fn group_changed(&mut self, i: usize) {
-        self.failures.group_changed(i);
-    }
-
     fn method_of(&self, g: &XasGroup) -> Result<E0Method, String> {
         Ok(match self.method {
             Method::Default => E0Method::Default,
@@ -138,7 +131,7 @@ impl SetE0Window {
     /// its own. Returns the changes and what happened.
     pub fn set(
         &mut self,
-        groups: &[XasGroup],
+        groups: &Groups,
         targets: &[usize],
         fallback: &ReduceParams,
     ) -> (Vec<GroupChange>, String) {
@@ -157,7 +150,7 @@ impl SetE0Window {
                 }
                 Err(e) => self
                     .failures
-                    .add(format!("{}: {e}", groups[i].label), Sources::new([i])),
+                    .add(format!("{}: {e}", groups[i].label), groups.stamps([i])),
             }
         }
         let mut msg = format!(
@@ -169,7 +162,7 @@ impl SetE0Window {
             msg.push_str(&format!(": {}", done.join(", ")));
         }
         self.note = Some(msg.clone());
-        if let Some(e) = self.failures.joined("; ") {
+        if let Some(e) = self.failures.joined(groups, "; ") {
             msg.push_str(&format!("; not set: {e}"));
         }
         (out, msg)
@@ -178,7 +171,7 @@ impl SetE0Window {
     pub fn show(
         &mut self,
         ctx: &egui::Context,
-        groups: &[XasGroup],
+        groups: &Groups,
         current: Option<usize>,
         checked: &[usize],
         fallback: &ReduceParams,
@@ -190,7 +183,7 @@ impl SetE0Window {
         let picked = self.scope.targets(groups, current, checked, has_mu);
         let mut clicked = false;
         let note = self.note.clone();
-        let not_set = self.failures.joined("; ");
+        let not_set = self.failures.joined(groups, "; ");
         crate::window::detached_with_action(
             ctx,
             "set_e0",
@@ -256,7 +249,7 @@ impl SetE0Window {
     /// The Autobk tab's E0 menu: set the current group's E0 by `method`.
     pub fn set_current(
         &mut self,
-        groups: &[XasGroup],
+        groups: &Groups,
         current: Option<usize>,
         method: Method,
         fallback: &ReduceParams,
@@ -270,7 +263,7 @@ impl SetE0Window {
     /// by `method`.
     pub fn apply_mcp(
         &mut self,
-        groups: &[XasGroup],
+        groups: &Groups,
         current: Option<usize>,
         checked: &[usize],
         fallback: &ReduceParams,

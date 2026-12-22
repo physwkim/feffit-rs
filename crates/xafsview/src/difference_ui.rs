@@ -16,6 +16,7 @@ use crate::group_remap::GroupRemap;
 use crate::group_tools::{GroupChange, group_combo, has_chi, has_mu, pick};
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, GREEN, ORANGE, RED};
+use crate::session::{Groups, Held, Stamp};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -55,15 +56,17 @@ pub struct DifferenceWindow {
     invert: bool,
     xmin: f64,
     xmax: f64,
-    diff: Option<Diff>,
+    diff: Held<Diff>,
     qmin: f64,
     qmax: f64,
     twopi: i32,
     view: LrView,
-    lr: Option<LogRatio>,
+    lr: Held<LogRatio>,
     note: Option<String>,
-    error: Option<String>,
+    error: Held<String>,
     dirty: bool,
+    /// The list's write the plot was drawn after.
+    drawn: u64,
 }
 
 impl DifferenceWindow {
@@ -85,29 +88,22 @@ impl DifferenceWindow {
             invert: false,
             xmin: AREA_RANGE.0,
             xmax: AREA_RANGE.1,
-            diff: None,
+            diff: Held::default(),
             qmin: Q_RANGE.0,
             qmax: Q_RANGE.1,
             twopi: 0,
             view: LrView::Ratio,
-            lr: None,
+            lr: Held::default(),
             note: None,
-            error: None,
+            error: Held::default(),
             dirty: true,
+            drawn: 0,
         }
     }
 
     pub fn remap_groups(&mut self, remap: GroupRemap) {
         self.standard = self.standard.and_then(|i| remap.index(i));
         self.data = self.data.and_then(|i| remap.index(i));
-        self.stale();
-    }
-
-    /// The group at `i` changed: what was computed from it no longer holds.
-    pub fn group_changed(&mut self, i: usize) {
-        if self.standard == Some(i) || self.data == Some(i) {
-            self.stale();
-        }
     }
 
     pub fn plot_mut(&mut self) -> &mut crate::plot::Plot {
@@ -116,19 +112,27 @@ impl DifferenceWindow {
 
     /// A pick or a setting changed: what was computed no longer holds.
     fn stale(&mut self) {
-        self.diff = None;
-        self.lr = None;
+        self.diff.clear();
+        self.lr.clear();
         self.note = None;
-        self.error = None;
+        self.error.clear();
         self.dirty = true;
     }
 
     /// The difference shown is of the picks, settings and groups as they
-    /// are: made again whenever something cleared it.
-    fn ensure_difference(&mut self, groups: &[XasGroup]) {
-        if self.diff.is_none() && self.error.is_none() && self.pair(groups).is_some() {
+    /// are: made again whenever it no longer is.
+    fn ensure_difference(&mut self, groups: &Groups) {
+        if self.diff.get(groups).is_none()
+            && self.error.get(groups).is_none()
+            && self.pair(groups).is_some()
+        {
             self.compute_difference(groups);
         }
+    }
+
+    /// The groups picked, as they are now.
+    fn picked(&self, groups: &Groups) -> Vec<Stamp> {
+        groups.stamps(self.standard.into_iter().chain(self.data))
     }
 
     fn usable(&self) -> fn(&XasGroup) -> bool {
@@ -141,13 +145,14 @@ impl DifferenceWindow {
     pub fn show(
         &mut self,
         ctx: &egui::Context,
-        groups: &[XasGroup],
+        groups: &Groups,
         fallback: &ReduceParams,
     ) -> Vec<GroupChange> {
         let mut out = Vec::new();
         if !self.open {
             return out;
         }
+        self.dirty |= groups.written_since(&mut self.drawn);
         let mut open = self.open;
         crate::window::detached_panels(
             ctx,
@@ -167,7 +172,7 @@ impl DifferenceWindow {
                     ui,
                     "difference",
                     self,
-                    |s, ui| s.report(ui),
+                    |s, ui| s.report(ui, groups),
                     |s, ui| {
                         if s.dirty {
                             s.rebuild_plot(groups);
@@ -185,7 +190,7 @@ impl DifferenceWindow {
     fn controls(
         &mut self,
         ui: &mut egui::Ui,
-        groups: &[XasGroup],
+        groups: &Groups,
         fallback: &ReduceParams,
     ) -> Option<GroupChange> {
         let mut changed = false;
@@ -247,7 +252,10 @@ impl DifferenceWindow {
                 self.ensure_difference(groups);
                 ui.separator();
                 if ui
-                    .add_enabled(self.diff.is_some(), egui::Button::new("Make group"))
+                    .add_enabled(
+                        self.diff.get(groups).is_some(),
+                        egui::Button::new("Make group"),
+                    )
                     .on_hover_text(
                         "Add the difference as a group with the data's settings: \
                          from μ(E), μ(E) normalized again; else XANES normalized already",
@@ -300,7 +308,7 @@ impl DifferenceWindow {
                 });
             }
         }
-        if let Some(e) = &self.error {
+        if let Some(e) = self.error.get(groups) {
             ui.colored_label(RED, e);
         }
         if let Some(n) = &self.note {
@@ -315,7 +323,7 @@ impl DifferenceWindow {
         Some((s, d))
     }
 
-    fn compute_difference(&mut self, groups: &[XasGroup]) {
+    fn compute_difference(&mut self, groups: &Groups) {
         self.stale();
         let Some((s, d)) = self.pair(groups) else {
             return;
@@ -336,14 +344,15 @@ impl DifferenceWindow {
                     spline_area(&energy, &diff, e0 + self.xmin, e0 + self.xmax)
                         .map_err(|e| e.to_string())
                 });
-                self.diff = Some(Diff {
+                let diff = Diff {
                     energy,
                     diff,
                     e0: e0.ok(),
                     area,
-                });
+                };
+                self.diff = Held::new(diff, self.picked(groups));
             }
-            Err(e) => self.error = Some(e.to_string()),
+            Err(e) => self.error = Held::new(e.to_string(), self.picked(groups)),
         }
     }
 
@@ -352,25 +361,25 @@ impl DifferenceWindow {
     /// XANES normalized already. Why it was not made shows in the window.
     fn make_group(
         &mut self,
-        groups: &[XasGroup],
+        groups: &Groups,
         fallback: &ReduceParams,
     ) -> Result<GroupChange, String> {
         let made = self.made_group(groups, fallback);
         if let Err(e) = &made {
-            self.error = Some(e.clone());
+            self.error = Held::new(e.clone(), self.picked(groups));
         }
         made
     }
 
     fn made_group(
         &mut self,
-        groups: &[XasGroup],
+        groups: &Groups,
         fallback: &ReduceParams,
     ) -> Result<GroupChange, String> {
         let (s, d) = self.pair(groups).ok_or("pick a standard and data")?;
         let diff = self
             .diff
-            .as_ref()
+            .get(groups)
             .ok_or("no difference to make a group of")?;
         // Diff.pm names an inverted difference standard first.
         let (first, second) = if self.invert { (s, d) } else { (d, s) };
@@ -385,19 +394,19 @@ impl DifferenceWindow {
         Ok(GroupChange::Add(g))
     }
 
-    fn fit_log_ratio(&mut self, groups: &[XasGroup], fallback: &ReduceParams) {
+    fn fit_log_ratio(&mut self, groups: &Groups, fallback: &ReduceParams) {
         self.stale();
         let Some((s, d)) = self.pair(groups) else {
             return;
         };
         let p = s.settings(fallback);
         match log_ratio_groups(s, d, &p.ft, &p.xftr, self.qmin, self.qmax, self.twopi) {
-            Ok(lr) => self.lr = Some(lr),
-            Err(e) => self.error = Some(e.to_string()),
+            Ok(lr) => self.lr = Held::new(lr, self.picked(groups)),
+            Err(e) => self.error = Held::new(e.to_string(), self.picked(groups)),
         }
     }
 
-    fn rebuild_plot(&mut self, groups: &[XasGroup]) {
+    fn rebuild_plot(&mut self, groups: &Groups) {
         self.plot.clear();
         self.plot.set_x_markers(&[], RED);
         match self.mode {
@@ -414,7 +423,7 @@ impl DifferenceWindow {
                             .add_curve_with_legend(&g.energy, &y, color, g.label.clone());
                     }
                 }
-                if let Some(diff) = &self.diff {
+                if let Some(diff) = self.diff.get(groups) {
                     self.plot
                         .add_emphasized_curve(&diff.energy, &diff.diff, GREEN, "difference");
                     if let Some(e0) = diff.e0 {
@@ -426,7 +435,7 @@ impl DifferenceWindow {
             Mode::LogRatio => {
                 self.plot.set_graph_title("Log-ratio");
                 self.plot.set_graph_x_label("q (Å⁻¹)");
-                let Some(lr) = &self.lr else {
+                let Some(lr) = self.lr.get(groups) else {
                     return;
                 };
                 let (y, fit, name) = match self.view {
@@ -446,11 +455,11 @@ impl DifferenceWindow {
         }
     }
 
-    fn report(&mut self, ui: &mut egui::Ui) {
+    fn report(&mut self, ui: &mut egui::Ui, groups: &Groups) {
         match self.mode {
             Mode::Difference => {
                 ui.strong("Area");
-                match self.diff.as_ref().map(|d| &d.area) {
+                match self.diff.get(groups).map(|d| &d.area) {
                     Some(Ok(a)) => {
                         ui.monospace(format!("{a:.6}"));
                     }
@@ -464,7 +473,7 @@ impl DifferenceWindow {
             }
             Mode::LogRatio => {
                 ui.strong("Cumulant differences");
-                let Some(lr) = &self.lr else {
+                let Some(lr) = self.lr.get(groups) else {
                     ui.weak("Fit reports Δ of the cumulants, data less standard.");
                     return;
                 };
@@ -489,7 +498,7 @@ impl DifferenceWindow {
     /// "log_ratio", the picks and the q range, then the fit.
     pub fn apply_mcp(
         &mut self,
-        groups: &[XasGroup],
+        groups: &Groups,
         fallback: &ReduceParams,
         a: &crate::mcp::DifferenceArgs,
     ) -> Result<(String, Vec<GroupChange>), String> {
@@ -514,10 +523,10 @@ impl DifferenceWindow {
                     self.xmax = v;
                 }
                 self.compute_difference(groups);
-                if let Some(e) = &self.error {
+                if let Some(e) = self.error.get(groups) {
                     return Err(e.clone());
                 }
-                let area = match self.diff.as_ref().map(|d| &d.area) {
+                let area = match self.diff.get(groups).map(|d| &d.area) {
                     Some(Ok(a)) => format!("area {a:.6}"),
                     Some(Err(e)) => format!("no area: {e}"),
                     None => "no difference".to_owned(),
@@ -548,10 +557,10 @@ impl DifferenceWindow {
                     self.twopi = v;
                 }
                 self.fit_log_ratio(groups, fallback);
-                if let Some(e) = &self.error {
+                if let Some(e) = self.error.get(groups) {
                     return Err(e.clone());
                 }
-                let Some(lr) = &self.lr else {
+                let Some(lr) = self.lr.get(groups) else {
                     return Err("no fit".to_owned());
                 };
                 let table: Vec<String> = CUMULANTS

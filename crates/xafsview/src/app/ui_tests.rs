@@ -1493,11 +1493,14 @@ fn the_xanes_cursors_go_with_their_spectrum() {
     app.remove_group(0);
     let r = app
         .xanes
-        .apply_mcp(&[], &args(serde_json::json!({})))
+        .apply_mcp(&app.session.groups, &args(serde_json::json!({})))
         .unwrap();
     assert!(r.contains("cursors: 0"), "{r}");
     app.xanes
-        .apply_mcp(&[], &args(serde_json::json!({"cursor": "clear"})))
+        .apply_mcp(
+            &app.session.groups,
+            &args(serde_json::json!({"cursor": "clear"})),
+        )
         .unwrap();
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -4420,7 +4423,8 @@ fn a_wavelet_map_goes_with_its_group() {
     assert!(h.query_by_label("2D map").is_some(), "cu changed");
     touch(&mut h, 1);
     assert!(h.query_by_label("2D map").is_none(), "low changed");
-    assert_eq!(h.state().wavelet.result_csv(), None);
+    let app = h.state();
+    assert_eq!(app.wavelet.result_csv(&app.session.groups), None);
 
     compute(&mut h);
     h.state_mut().remove_group(0);
@@ -4830,7 +4834,7 @@ fn a_wavelet_call_without_chi_changes_nothing() {
     assert!(e.starts_with("No χ(k)"), "{e}");
     assert!(!app.wavelet.open);
     assert_ne!(app.wavelet.params().rmax, 7.5);
-    assert!(app.wavelet.result_csv().is_some());
+    assert!(app.wavelet.result_csv(&app.session.groups).is_some());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -5776,7 +5780,10 @@ fn fluo_corrects_the_flattened_spectrum() {
     app.apply_group_tool(r).unwrap();
     let cu = &app.session.groups[0];
     assert_ne!(cu.flat, cu.norm);
-    assert_eq!(app.selfabs.corrected_before(), cu.flat.as_deref());
+    assert_eq!(
+        app.selfabs.corrected_before(&app.session.groups),
+        cu.flat.as_deref()
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 

@@ -22,9 +22,10 @@ use feffit::xasproc::energy_rows;
 use rsplot::YAxis;
 
 use crate::chi_io::one_line;
-use crate::group_remap::{Failures, GroupRemap, Sources};
+use crate::group_remap::{Failures, GroupRemap};
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, CYAN, GREEN, ORANGE, PURPLE, RED};
+use crate::session::{Groups, Held};
 
 /// Tab10-order palette (brightened, shared) cycled across the fit components.
 const ANY_ENERGY: &str = "the E range fields take any energy";
@@ -120,8 +121,6 @@ fn array_toggle(ui: &mut egui::Ui, use_flat: &mut bool) -> bool {
 
 /// One LCF result: the fit on the common grid plus the labelled weights.
 struct LcfResult {
-    /// The target and the standards fitted.
-    from: Sources,
     /// The settings it was run with ([`LcfWindow::settings`]).
     settings: String,
     use_flat: bool,
@@ -139,8 +138,6 @@ struct LcfResult {
 /// Each checked group fit in turn with the same standards (Athena's LCF
 /// sequence), in list order.
 struct LcfSeries {
-    /// The standards and the groups fitted with them.
-    from: Sources,
     /// The settings it was run with ([`LcfWindow::fit_settings`]).
     settings: String,
     standards: Vec<String>,
@@ -175,13 +172,17 @@ pub struct LcfWindow {
     seeded_for: Option<usize>,
     /// Every weight kept between 0 and 1, Athena's default.
     bounded: bool,
-    result: Option<LcfResult>,
-    series: Option<LcfSeries>,
+    /// Of the target and the standards fitted.
+    result: Held<LcfResult>,
+    /// Of the standards and the groups fitted with them.
+    series: Held<LcfSeries>,
     view: LcfView,
     /// What the last Save series… wrote, or why it did not.
     saved: Option<Result<String, String>>,
     failures: Failures,
     dirty: bool,
+    /// The list's write the plot was drawn after.
+    drawn: u64,
 }
 
 impl LcfWindow {
@@ -191,27 +192,6 @@ impl LcfWindow {
         self.target = self.target.and_then(|i| remap.index(i));
         self.seeded_for = self.seeded_for.and_then(|i| remap.index(i));
         remap.flags(&mut self.components);
-        if let Some(r) = &mut self.result {
-            r.from.remap(remap);
-        }
-        if let Some(s) = &mut self.series {
-            s.from.remap(remap);
-        }
-        self.failures.remap(remap);
-        self.dirty = true;
-    }
-
-    /// The group at `i` changed: a fit or series that used it no longer
-    /// holds, and the spectra drawn are drawn again.
-    pub fn group_changed(&mut self, i: usize) {
-        if self.result.as_ref().is_some_and(|r| r.from.holds(i)) {
-            self.result = None;
-        }
-        if self.series.as_ref().is_some_and(|s| s.from.holds(i)) {
-            self.series = None;
-        }
-        self.failures.group_changed(i);
-        self.dirty = true;
     }
 
     /// The window's plot, for gestures made without the pointer (MCP `graph`).
@@ -234,23 +214,25 @@ impl LcfWindow {
             emax: 0.0,
             seeded_for: None,
             bounded: true,
-            result: None,
-            series: None,
+            result: Held::default(),
+            series: Held::default(),
             view: LcfView::Fit,
             saved: None,
             failures: Failures::default(),
             dirty: true,
+            drawn: 0,
         }
     }
 
     /// Render the window over `groups`; the series fits the `checked` ones.
-    pub fn show(&mut self, ctx: &egui::Context, groups: &[XasGroup], checked: &[usize]) {
+    pub fn show(&mut self, ctx: &egui::Context, groups: &Groups, checked: &[usize]) {
         if self.components.len() != groups.len() {
             self.components.resize(groups.len(), false);
         }
         if !self.open {
             return;
         }
+        self.dirty |= groups.written_since(&mut self.drawn);
         let mut open = self.open;
         crate::window::detached_panels(
             ctx,
@@ -270,7 +252,7 @@ impl LcfWindow {
                     ui,
                     "lcf",
                     self,
-                    |s, ui| s.results(ui),
+                    |s, ui| s.results(ui, groups),
                     |s, ui| {
                         if s.dirty {
                             s.rebuild_plot(groups);
@@ -284,7 +266,7 @@ impl LcfWindow {
         self.open = open;
     }
 
-    fn controls(&mut self, ui: &mut egui::Ui, groups: &[XasGroup], checked: &[usize]) {
+    fn controls(&mut self, ui: &mut egui::Ui, groups: &Groups, checked: &[usize]) {
         ui.heading("LCF");
         ui.label("Fit one spectrum as a weighted sum of standards.");
 
@@ -362,7 +344,7 @@ impl LcfWindow {
         if !can_series {
             ui.weak("For a series, check groups in the list, pick ≥2 standards and set the E range (picking a target sets it).");
         }
-        if self.series.is_some() {
+        if self.series.get(groups).is_some() {
             ui.horizontal(|ui| {
                 ui.label("Show:");
                 let mut changed = ui
@@ -382,7 +364,7 @@ impl LcfWindow {
                     .set_file_name("lcf_series.txt")
                     .save_file()
             {
-                self.saved = Some(self.save_series(&path));
+                self.saved = Some(self.save_series(groups, &path));
             }
         }
         match &self.saved {
@@ -394,7 +376,7 @@ impl LcfWindow {
             }
             None => {}
         }
-        if let Some(e) = self.failures.text() {
+        if let Some(e) = self.failures.text(groups) {
             ui.colored_label(RED, e);
         }
     }
@@ -410,7 +392,7 @@ impl LcfWindow {
         }
         (self.emin, self.emax) = self.seeded_range(groups, self.target, named);
         self.seeded_for = self.target;
-        self.result = None;
+        self.result.clear();
         self.failures.clear();
         self.dirty = true;
     }
@@ -462,7 +444,7 @@ impl LcfWindow {
     /// the Weights table or the series table.
     pub fn apply_mcp(
         &mut self,
-        groups: &[XasGroup],
+        groups: &Groups,
         checked: &[usize],
         a: &crate::mcp::LcfArgs,
     ) -> Result<String, String> {
@@ -499,9 +481,9 @@ impl LcfWindow {
         }
         if a.series == Some(true) {
             self.run_series(groups, checked);
-            let mut text = self.series_text();
+            let mut text = self.series_text(groups);
             if let Some(path) = &a.save {
-                let saved = self.save_series(path);
+                let saved = self.save_series(groups, path);
                 self.saved = Some(saved.clone());
                 text.push_str(&saved?);
             }
@@ -509,13 +491,13 @@ impl LcfWindow {
         }
         if a.run.unwrap_or(true) {
             self.run(groups);
-            if let Some(e) = self.failures.text() {
+            if let Some(e) = self.failures.text(groups) {
                 return Err(e);
             }
         }
         let settings = self.settings(groups, self.target, &self.selected_components(groups));
         let mut out = vec![settings];
-        if let Some(r) = &self.result {
+        if let Some(r) = self.result.get(groups) {
             if r.settings != out[0] {
                 out.push(format!("not run; the last fit, with {}:", r.settings));
             }
@@ -623,7 +605,6 @@ impl LcfWindow {
         };
         let lc = lincombo_fit(&rows[0], &rows[1..], &params).map_err(|e| e.to_string())?;
         Ok(LcfResult {
-            from: Sources::new(std::iter::once(ti).chain(comps.iter().copied())),
             settings: self.settings(groups, Some(ti), comps),
             use_flat: self.use_flat,
             grid,
@@ -637,28 +618,29 @@ impl LcfWindow {
         })
     }
 
-    fn run(&mut self, groups: &[XasGroup]) {
+    fn run(&mut self, groups: &Groups) {
         self.failures.clear();
-        self.result = None;
+        self.result.clear();
         self.dirty = true;
         let Some(ti) = self.target else { return };
         let comps = self.selected_components(groups);
+        let of = groups.stamps(std::iter::once(ti).chain(comps.iter().copied()));
         match self.fit(groups, ti, &comps) {
             Ok(r) => {
-                self.result = Some(r);
+                self.result = Held::new(r, of);
                 self.view = LcfView::Fit;
             }
-            Err(e) => self.failures.add(e, Sources::new(comps).with(ti)),
+            Err(e) => self.failures.add(e, of),
         }
     }
 
     /// Fit each of the `checked` groups with every checked standard, as
     /// Athena's sequence does: a standard checked for the series is fit too.
-    fn run_series(&mut self, groups: &[XasGroup], checked: &[usize]) {
+    fn run_series(&mut self, groups: &Groups, checked: &[usize]) {
         self.failures.clear();
         self.saved = None;
         let comps = self.standards(groups, None);
-        let from = Sources::new(comps.iter().chain(checked).copied());
+        let of = groups.stamps(comps.iter().chain(checked).copied());
         let rows = checked
             .iter()
             .filter_map(|&i| {
@@ -667,12 +649,12 @@ impl LcfWindow {
                     .map(|g| (g.label.clone(), self.fit(groups, i, &comps)))
             })
             .collect();
-        self.series = Some(LcfSeries {
-            from,
+        let series = LcfSeries {
             settings: self.fit_settings(),
             standards: comps.iter().map(|&i| groups[i].label.clone()).collect(),
             rows,
-        });
+        };
+        self.series = Held::new(series, of);
         self.view = LcfView::Series;
         self.dirty = true;
     }
@@ -680,8 +662,8 @@ impl LcfWindow {
     /// The series as tab-separated columns: each standard's weight and
     /// uncertainty (`nan` where there is none), the sum, the R-factor and
     /// reduced χ²; a group that could not be fit is a comment.
-    fn series_text(&self) -> String {
-        let Some(s) = &self.series else {
+    fn series_text(&self, groups: &Groups) -> String {
+        let Some(s) = self.series.get(groups) else {
             return String::new();
         };
         let mut t = format!(
@@ -711,22 +693,22 @@ impl LcfWindow {
         t
     }
 
-    fn save_series(&self, path: &Path) -> Result<String, String> {
-        let rows = self.series.as_ref().map_or(&[][..], |s| &s.rows);
+    fn save_series(&self, groups: &Groups, path: &Path) -> Result<String, String> {
+        let rows = self.series.get(groups).map_or(&[][..], |s| &s.rows);
         let n = rows.iter().filter(|(_, r)| r.is_ok()).count();
         let failed = match rows.len() - n {
             0 => String::new(),
             k => format!(", {k} group(s) could not be fit"),
         };
-        crate::outputs::write_named(path, &self.series_text())
+        crate::outputs::write_named(path, &self.series_text(groups))
             .map(|()| format!("Saved {n} fit(s) to {}{failed}", path.display()))
             .map_err(|e| format!("{}: {e}", path.display()))
     }
 
-    fn rebuild_plot(&mut self, groups: &[XasGroup]) {
+    fn rebuild_plot(&mut self, groups: &Groups) {
         self.plot.clear();
         if self.view == LcfView::Series
-            && let Some(s) = &self.series
+            && let Some(s) = self.series.get(groups)
         {
             self.plot.set_graph_x_label("group, in list order");
             self.plot.set_graph_y_label("weight", YAxis::Left);
@@ -747,13 +729,16 @@ impl LcfWindow {
             return;
         }
         self.plot.set_graph_x_label("Energy (eV)");
-        let flat = self.result.as_ref().map_or(self.use_flat, |r| r.use_flat);
+        let flat = self
+            .result
+            .get(groups)
+            .map_or(self.use_flat, |r| r.use_flat);
         self.plot
             .set_graph_y_label(if flat { "flat" } else { "norm" }, YAxis::Left);
 
         // After a fit: the data on the common grid, the fitted combination, and
         // the residual.
-        if let Some(r) = &self.result {
+        if let Some(r) = self.result.get(groups) {
             self.plot
                 .add_curve_with_legend(&r.grid, &r.target, BLUE, "data");
             self.plot
@@ -783,15 +768,15 @@ impl LcfWindow {
         }
     }
 
-    fn results(&mut self, ui: &mut egui::Ui) {
+    fn results(&mut self, ui: &mut egui::Ui, groups: &Groups) {
         if self.view == LcfView::Series
-            && let Some(s) = &self.series
+            && let Some(s) = self.series.get(groups)
         {
             series_table(ui, s);
             return;
         }
         ui.strong("Weights");
-        let Some(r) = &self.result else {
+        let Some(r) = self.result.get(groups) else {
             ui.weak("Run a fit to see weights.");
             return;
         };
@@ -859,8 +844,6 @@ fn series_table(ui: &mut egui::Ui, s: &LcfSeries) {
 
 /// A trained PCA model with the grid it was trained on.
 struct PcaTrained {
-    /// The training spectra.
-    from: Sources,
     /// The settings it was trained with ([`PcaWindow::settings`]).
     settings: String,
     /// The array and E range it was trained on, which an unknown is cut to.
@@ -873,8 +856,6 @@ struct PcaTrained {
 
 /// A PCA reconstruction of one unknown.
 struct PcaReco {
-    /// The unknown.
-    from: Sources,
     label: String,
     /// The components it is built of.
     ncomps: usize,
@@ -896,10 +877,14 @@ pub struct PcaWindow {
     seeded_for: Option<usize>,
     ncomps: usize,
     target: Option<usize>,
-    trained: Option<PcaTrained>,
-    reco: Option<PcaReco>,
+    /// Of the training spectra.
+    trained: Held<PcaTrained>,
+    /// Of the training spectra and the unknown.
+    reco: Held<PcaReco>,
     failures: Failures,
     dirty: bool,
+    /// The list's write the plot was drawn after.
+    drawn: u64,
 }
 
 /// Components [`pca_fit`] can take. Every standardized spectrum has zero mean
@@ -916,28 +901,6 @@ impl PcaWindow {
         self.target = self.target.and_then(|i| remap.index(i));
         self.seeded_for = self.seeded_for.and_then(|i| remap.index(i));
         remap.flags(&mut self.training);
-        if let Some(t) = &mut self.trained {
-            t.from.remap(remap);
-        }
-        if let Some(r) = &mut self.reco {
-            r.from.remap(remap);
-        }
-        self.failures.remap(remap);
-        self.dirty = true;
-    }
-
-    /// The group at `i` changed: a model trained on it, and so every
-    /// reconstruction, or a reconstruction of it, no longer holds.
-    pub fn group_changed(&mut self, i: usize) {
-        if self.trained.as_ref().is_some_and(|t| t.from.holds(i)) {
-            self.trained = None;
-            self.reco = None;
-        }
-        if self.reco.as_ref().is_some_and(|r| r.from.holds(i)) {
-            self.reco = None;
-        }
-        self.failures.group_changed(i);
-        self.dirty = true;
     }
 
     /// The window's plot, for gestures made without the pointer (MCP `graph`).
@@ -960,21 +923,23 @@ impl PcaWindow {
             seeded_for: None,
             ncomps: 2,
             target: None,
-            trained: None,
-            reco: None,
+            trained: Held::default(),
+            reco: Held::default(),
             failures: Failures::default(),
             dirty: true,
+            drawn: 0,
         }
     }
 
     /// Render the window over `groups`.
-    pub fn show(&mut self, ctx: &egui::Context, groups: &[XasGroup]) {
+    pub fn show(&mut self, ctx: &egui::Context, groups: &Groups) {
         if self.training.len() != groups.len() {
             self.training.resize(groups.len(), false);
         }
         if !self.open {
             return;
         }
+        self.dirty |= groups.written_since(&mut self.drawn);
         let mut open = self.open;
         crate::window::detached_panels(
             ctx,
@@ -993,7 +958,7 @@ impl PcaWindow {
                     ui,
                     "pca",
                     self,
-                    |s, ui| s.results(ui),
+                    |s, ui| s.results(ui, groups),
                     |s, ui| {
                         if s.dirty {
                             s.rebuild_plot(groups);
@@ -1007,7 +972,7 @@ impl PcaWindow {
         self.open = open;
     }
 
-    fn controls(&mut self, ui: &mut egui::Ui, groups: &[XasGroup]) {
+    fn controls(&mut self, ui: &mut egui::Ui, groups: &Groups) {
         ui.heading("PCA");
         ui.label("Decompose a training set; reconstruct an unknown.");
 
@@ -1042,7 +1007,7 @@ impl PcaWindow {
             ui.weak("Select ≥2 training spectra.");
         }
 
-        if let Some(t) = &self.trained {
+        if let Some(t) = self.trained.get(groups) {
             ui.add(egui::Slider::new(&mut self.ncomps, 1..=fittable(&t.model)).text("components"));
             let target_label = self
                 .target
@@ -1065,7 +1030,7 @@ impl PcaWindow {
                 self.fit_unknown(groups);
             }
         }
-        if let Some(e) = self.failures.text() {
+        if let Some(e) = self.failures.text(groups) {
             ui.colored_label(RED, e);
         }
     }
@@ -1097,7 +1062,7 @@ impl PcaWindow {
     /// Every argument of a `pca` call checked, and what its action needs,
     /// the window left as it is: the training set, the array, the unknown
     /// and the action.
-    fn check_mcp(&self, groups: &[XasGroup], a: &crate::mcp::PcaArgs) -> Result<PcaCall, String> {
+    fn check_mcp(&self, groups: &Groups, a: &crate::mcp::PcaArgs) -> Result<PcaCall, String> {
         let training = a
             .training
             .as_ref()
@@ -1117,7 +1082,7 @@ impl PcaWindow {
         // The slider offers the components of the model trained, which a
         // training sets afresh.
         let ncomps = if let Some(n) = &a.ncomps {
-            let Some(t) = &self.trained else {
+            let Some(t) = self.trained.get(groups) else {
                 return Err("Train first: ncomps picks among the trained components.".to_owned());
             };
             if matches!(action, Some(PcaAction::Train)) {
@@ -1145,7 +1110,7 @@ impl PcaWindow {
             Some(PcaAction::Train) if ntrain < 2 => {
                 return Err("Select ≥2 training spectra.".to_owned());
             }
-            Some(PcaAction::Fit) if self.trained.is_none() => {
+            Some(PcaAction::Fit) if self.trained.get(groups).is_none() => {
                 return Err("Train first.".to_owned());
             }
             Some(PcaAction::Fit) if target.is_none() => {
@@ -1167,7 +1132,7 @@ impl PcaWindow {
     /// unknown), then the scree table or the reconstruction.
     pub fn apply_mcp(
         &mut self,
-        groups: &[XasGroup],
+        groups: &Groups,
         a: &crate::mcp::PcaArgs,
     ) -> Result<String, String> {
         let PcaCall {
@@ -1206,12 +1171,12 @@ impl PcaWindow {
                 PcaAction::Train => self.train(groups),
                 PcaAction::Fit => self.fit_unknown(groups),
             }
-            if let Some(e) = self.failures.text() {
+            if let Some(e) = self.failures.text(groups) {
                 return Err(e);
             }
         }
         let mut out = vec![self.settings(groups)];
-        match &self.trained {
+        match self.trained.get(groups) {
             None => out.push("not trained".to_owned()),
             Some(t) => {
                 if t.settings != out[0] {
@@ -1233,7 +1198,7 @@ impl PcaWindow {
                 }
             }
         }
-        if let Some(r) = &self.reco {
+        if let Some(r) = self.reco.get(groups) {
             let n = r.ydat.len();
             let rms = (r
                 .ydat
@@ -1277,14 +1242,14 @@ impl PcaWindow {
         )
     }
 
-    fn train(&mut self, groups: &[XasGroup]) {
+    fn train(&mut self, groups: &Groups) {
         self.failures.clear();
-        self.trained = None;
-        self.reco = None;
+        self.trained.clear();
+        self.reco.clear();
         self.dirty = true;
         let used = self.training_set(groups);
         // A group checked but without the array is why a training fails too.
-        let checked = Sources::new((0..self.training.len()).filter(|&i| self.training[i]));
+        let checked = groups.stamps((0..self.training.len()).filter(|&i| self.training[i]));
         let spectra: Vec<(Vec<f64>, Vec<f64>)> = used
             .iter()
             .filter_map(|&i| array_xy(&groups[i], self.use_flat))
@@ -1305,26 +1270,28 @@ impl PcaWindow {
             }
         };
         self.ncomps = model.nsig.max(1).min(fittable(&model));
-        self.trained = Some(PcaTrained {
-            from: Sources::new(used),
+        let trained = PcaTrained {
             settings: self.settings(groups),
             use_flat: self.use_flat,
             emin: self.emin,
             emax: self.emax,
             grid,
             model,
-        });
+        };
+        self.trained = Held::new(trained, groups.stamps(used));
     }
 
-    fn fit_unknown(&mut self, groups: &[XasGroup]) {
+    fn fit_unknown(&mut self, groups: &Groups) {
         self.failures.clear();
-        self.reco = None;
+        self.reco.clear();
         self.dirty = true;
-        let Some(t) = &self.trained else { return };
+        let Some(t) = self.trained.get(groups) else {
+            return;
+        };
         let Some(ti) = self.target else { return };
-        let on = t.from.clone().with(ti);
+        let of = [self.trained.of(), &groups.stamps([ti])].concat();
         let Some((e, a)) = groups.get(ti).and_then(|g| array_xy(g, t.use_flat)) else {
-            self.failures.add("unknown not normalized".to_owned(), on);
+            self.failures.add("unknown not normalized".to_owned(), of);
             return;
         };
         // larch `pca_fit`: slice the unknown to the model's fit range on its own
@@ -1334,30 +1301,30 @@ impl PcaWindow {
         {
             Ok(y) => y,
             Err(e) => {
-                self.failures.add(e.to_string(), on);
+                self.failures.add(e.to_string(), of);
                 return;
             }
         };
         let fit = match pca_fit(&on_grid, &t.model, self.ncomps, true) {
             Ok(fit) => fit,
             Err(e) => {
-                self.failures.add(e.to_string(), on);
+                self.failures.add(e.to_string(), of);
                 return;
             }
         };
-        self.reco = Some(PcaReco {
-            from: Sources::new([ti]),
+        let reco = PcaReco {
             label: groups[ti].label.clone(),
             ncomps: self.ncomps,
             ydat: fit.ydat,
             yfit: fit.yfit,
-        });
+        };
+        self.reco = Held::new(reco, of);
     }
 
-    fn rebuild_plot(&mut self, groups: &[XasGroup]) {
+    fn rebuild_plot(&mut self, groups: &Groups) {
         self.plot.clear();
         self.plot.set_graph_x_label("Energy (eV)");
-        let Some(t) = &self.trained else {
+        let Some(t) = self.trained.get(groups) else {
             // Not trained yet: show the selected training spectra on their native
             // grids so the input set is visible (there is no decomposition to draw
             // until Train is pressed).
@@ -1379,7 +1346,7 @@ impl PcaWindow {
             }
             return;
         };
-        if let Some(r) = &self.reco {
+        if let Some(r) = self.reco.get(groups) {
             // Unknown vs reconstruction.
             self.plot.set_graph_y_label("PCA fit", YAxis::Left);
             self.plot
@@ -1404,9 +1371,9 @@ impl PcaWindow {
         }
     }
 
-    fn results(&mut self, ui: &mut egui::Ui) {
+    fn results(&mut self, ui: &mut egui::Ui, groups: &Groups) {
         ui.strong("Variances / IND");
-        let Some(t) = &self.trained else {
+        let Some(t) = self.trained.get(groups) else {
             ui.weak("Train to see the scree statistics.");
             return;
         };
@@ -1462,10 +1429,11 @@ enum PcaAction {
 #[cfg(test)]
 mod tests {
     use super::{LcfWindow, PcaWindow, array_xy};
+    use crate::session::Groups;
     use feffit::xasdata::{XasGroup, normalize};
     use feffit::xasproc::{PreEdgeParams, pre_edge};
 
-    struct Shown(LcfWindow, Vec<XasGroup>);
+    struct Shown(LcfWindow, Groups);
 
     impl eframe::App for Shown {
         fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
@@ -1473,7 +1441,7 @@ mod tests {
         }
     }
 
-    struct ShownPca(PcaWindow, Vec<XasGroup>);
+    struct ShownPca(PcaWindow, Groups);
 
     impl eframe::App for ShownPca {
         fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
@@ -1500,6 +1468,7 @@ mod tests {
         let groups: Vec<XasGroup> = (0..7)
             .map(|i| edge(&format!("g{i}"), i as f64 - 3.0, 2.0 + 0.4 * i as f64))
             .collect();
+        let groups = Groups::from(groups);
         let mut h = egui_kittest::Harness::builder().wgpu().build_eframe(|cc| {
             ShownPca(
                 PcaWindow::new(cc.wgpu_render_state.as_ref().unwrap()),
@@ -1514,15 +1483,15 @@ mod tests {
             w.training = (0..7).map(|i| i < ntrain).collect();
             (w.emin, w.emax) = (emin, emax);
             w.train(groups);
-            assert_eq!(w.failures.text(), None);
+            assert_eq!(w.failures.text(groups), None);
             w.ncomps = ntrain;
             w.target = Some(6);
             h.run();
             let ShownPca(w, groups) = h.state_mut();
             assert_eq!(w.ncomps, fittable, "{ntrain} spectra");
             w.fit_unknown(groups);
-            assert_eq!(w.failures.text(), None, "{ntrain} spectra");
-            assert!(w.reco.is_some());
+            assert_eq!(w.failures.text(groups), None, "{ntrain} spectra");
+            assert!(w.reco.get(groups).is_some());
         }
     }
 
@@ -1540,7 +1509,7 @@ mod tests {
             normalize(&mut g, &PreEdgeParams::default()).expect("normalize");
             g
         };
-        let groups = vec![group("u", 1.0), group("a", 0.0), group("b", 2.0)];
+        let groups = Groups::from(vec![group("u", 1.0), group("a", 0.0), group("b", 2.0)]);
         let mut h = egui_kittest::Harness::builder().wgpu().build_eframe(|cc| {
             Shown(
                 LcfWindow::new(cc.wgpu_render_state.as_ref().unwrap()),
@@ -1559,9 +1528,9 @@ mod tests {
             (w.open, w.seeded_for, w.target) = (true, Some(0), Some(0));
             w.components = vec![false, true, true];
             (w.emin, w.emax) = (emin, emax);
-            w.result = None;
+            w.result.clear();
             w.run(groups);
-            let got = match (&w.result, w.failures.text()) {
+            let got = match (w.result.get(groups), w.failures.text(groups)) {
                 (Some(r), None) => Ok(r.grid.len()),
                 (_, e) => Err(e.unwrap_or_default()),
             };

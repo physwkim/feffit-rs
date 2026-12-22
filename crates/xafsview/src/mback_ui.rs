@@ -14,9 +14,10 @@ use feffit::xasdata::{Edge, MbackNorm, MbackNormParams, XasGroup, mback_norm};
 use rsplot::YAxis;
 use xraydb::XrayDb;
 
-use crate::group_remap::{Failures, GroupRemap, Sources};
+use crate::group_remap::{Failures, GroupRemap};
 use crate::limit::Limit;
 use crate::plot::{BLUE, ORANGE, RED};
+use crate::session::{Groups, Held};
 
 /// Selectable absorption edges (those MBACK handles).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -118,31 +119,20 @@ pub struct MbackWindow {
     /// The spectrum (`target` index) the element / edge were last seeded for;
     /// a different pick reseeds them from the new spectrum's e0.
     seeded_for: Option<usize>,
-    result: Option<MbackResult>,
+    /// Of the target.
+    result: Held<MbackResult>,
     failures: Failures,
     dirty: bool,
+    /// The list's write the plot was drawn after.
+    drawn: u64,
 }
 
 impl MbackWindow {
     /// Follow a change to the session's group list: the target stays on its
-    /// group, or is cleared with it and its result.
+    /// group, or is cleared with it.
     pub fn remap_groups(&mut self, remap: GroupRemap) {
         self.target = self.target.and_then(|i| remap.index(i));
-        if self.target.is_none() {
-            self.result = None;
-        }
-        self.failures.remap(remap);
         self.seeded_for = self.seeded_for.and_then(|i| remap.index(i));
-        self.dirty = true;
-    }
-
-    /// The group at `i` changed: a result computed from it no longer holds.
-    pub fn group_changed(&mut self, i: usize) {
-        self.failures.group_changed(i);
-        if self.target == Some(i) {
-            self.result = None;
-            self.dirty = true;
-        }
     }
 
     /// The window's plot, for gestures made without the pointer (MCP `graph`).
@@ -163,17 +153,19 @@ impl MbackWindow {
             z: 26,
             edge: EdgeSel::K,
             seeded_for: None,
-            result: None,
+            result: Held::default(),
             failures: Failures::default(),
             dirty: true,
+            drawn: 0,
         }
     }
 
     /// Render the window over `groups`.
-    pub fn show(&mut self, ctx: &egui::Context, groups: &[XasGroup]) {
+    pub fn show(&mut self, ctx: &egui::Context, groups: &Groups) {
         if !self.open {
             return;
         }
+        self.dirty |= groups.written_since(&mut self.drawn);
         let mut open = self.open;
         crate::window::detached_panels(
             ctx,
@@ -192,7 +184,7 @@ impl MbackWindow {
                     ui,
                     "mback",
                     self,
-                    |s, ui| s.stats(ui),
+                    |s, ui| s.stats(ui, groups),
                     |s, ui| {
                         if s.dirty {
                             s.rebuild_plot(groups);
@@ -206,7 +198,7 @@ impl MbackWindow {
         self.open = open;
     }
 
-    fn controls(&mut self, ui: &mut egui::Ui, groups: &[XasGroup]) {
+    fn controls(&mut self, ui: &mut egui::Ui, groups: &Groups) {
         ui.heading("MBACK");
         ui.label("Match μ(E) to tabulated f″(E) for an atomic-data edge step.");
 
@@ -257,7 +249,7 @@ impl MbackWindow {
         if !can_run {
             ui.weak("Pick a spectrum with μ(E).");
         }
-        if let Some(e) = self.failures.text() {
+        if let Some(e) = self.failures.text(groups) {
             ui.colored_label(RED, e);
         }
     }
@@ -271,7 +263,7 @@ impl MbackWindow {
             return;
         }
         self.seeded_for = self.target;
-        self.result = None;
+        self.result.clear();
         self.failures.clear();
         self.dirty = true;
         if let Some(e0) = self.target.and_then(|i| groups.get(i)).and_then(|g| g.e0)
@@ -299,7 +291,7 @@ impl MbackWindow {
     /// reseed → Z / edge → Run MBACK), then the Edge step table.
     pub fn apply_mcp(
         &mut self,
-        groups: &[XasGroup],
+        groups: &Groups,
         a: &crate::mcp::MbackArgs,
     ) -> Result<String, String> {
         let (target, z, edge) = self.check_mcp(groups, a)?;
@@ -318,12 +310,12 @@ impl MbackWindow {
         }
         if a.run.unwrap_or(true) {
             self.run(groups);
-            if let Some(e) = self.failures.text() {
+            if let Some(e) = self.failures.text(groups) {
                 return Err(e);
             }
         }
         let settings = self.settings(groups);
-        let steps = match &self.result {
+        let steps = match self.result.get(groups) {
             Some(r) => {
                 let steps = format!(
                     "MBACK edge step {:.5}, polynomial edge step {:.5}",
@@ -371,9 +363,9 @@ impl MbackWindow {
         Ok((target, z, edge))
     }
 
-    fn run(&mut self, groups: &[XasGroup]) {
+    fn run(&mut self, groups: &Groups) {
         self.failures.clear();
-        self.result = None;
+        self.result.clear();
         self.dirty = true;
         let Some(g) = self.target.and_then(|i| groups.get(i)) else {
             return;
@@ -387,7 +379,7 @@ impl MbackWindow {
             Ok(v) => v,
             Err(e) => {
                 self.failures
-                    .add(format!("f2_chantler: {e}"), Sources::new(self.target));
+                    .add(format!("f2_chantler: {e}"), groups.stamps(self.target));
                 return;
             }
         };
@@ -408,24 +400,27 @@ impl MbackWindow {
             Ok(mb) => mb,
             Err(e) => {
                 self.failures
-                    .add(format!("MBACK: {e}"), Sources::new(self.target));
+                    .add(format!("MBACK: {e}"), groups.stamps(self.target));
                 return;
             }
         };
-        self.result = Some(MbackResult {
+        let result = MbackResult {
             settings: self.settings(groups),
             norm: mb.norm,
             edge_step: mb.edge_step,
             edge_step_poly: mb.edge_step_poly,
-        });
+        };
+        self.result = Held::new(result, groups.stamps(self.target));
     }
 
-    fn rebuild_plot(&mut self, groups: &[XasGroup]) {
+    fn rebuild_plot(&mut self, groups: &Groups) {
         self.plot.clear();
         let Some(g) = self.target.and_then(|i| groups.get(i)) else {
             return;
         };
-        let Some(r) = &self.result else { return };
+        let Some(r) = self.result.get(groups) else {
+            return;
+        };
         self.plot.set_graph_x_label("Energy (eV)");
         self.plot.set_graph_y_label("normalized μ(E)", YAxis::Left);
         // mback_norm dedups the energy grid; plot only when lengths line up.
@@ -441,9 +436,9 @@ impl MbackWindow {
         }
     }
 
-    fn stats(&mut self, ui: &mut egui::Ui) {
+    fn stats(&mut self, ui: &mut egui::Ui, groups: &Groups) {
         ui.strong("Edge step");
-        let Some(r) = &self.result else {
+        let Some(r) = self.result.get(groups) else {
             ui.weak("Run MBACK to compare the atomic-data and polynomial steps.");
             return;
         };
