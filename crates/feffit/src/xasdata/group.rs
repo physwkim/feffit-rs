@@ -48,7 +48,8 @@ pub struct XasGroup {
     #[serde(default)]
     pub energy_shift: f64,
     /// The uncertainty of `energy_shift` from the alignment that set it, as
-    /// Athena keeps `bkg_delta_eshift`; `None` once the shift is set by hand.
+    /// Athena keeps `bkg_delta_eshift`; `None` once a shift by hand or a
+    /// calibration moves the group, where Athena keeps it over a calibration.
     #[serde(default)]
     pub energy_shift_error: Option<f64>,
     /// Absorption coefficient `mu(E)` (the working spectrum).

@@ -235,6 +235,8 @@ fn move_by(
         *e += delta;
     }
     group.energy_shift += delta;
+    // An alignment's, which gives its own once the group is moved.
+    group.energy_shift_error = None;
     group.clear_derived();
     stages.run(group, &params)
 }

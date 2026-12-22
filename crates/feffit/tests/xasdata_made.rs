@@ -508,7 +508,7 @@ fn edits() -> Vec<Edit> {
         edit(
             "shift_group",
             |g| shift_group(g, 0.25, None, &ReduceParams::default()).unwrap(),
-            "energy energy_shift",
+            "energy energy_shift energy_shift_error",
             Again,
         ),
         edit(
@@ -522,7 +522,7 @@ fn edits() -> Vec<Edit> {
             |g| {
                 calibrate_group(g, 8980.0, 8979.0, AlignWith::Mu, &ReduceParams::default()).unwrap()
             },
-            "energy energy_shift reduced_with.pre.e0 reduced_with.autobk.ek0",
+            "energy energy_shift energy_shift_error reduced_with.pre.e0 reduced_with.autobk.ek0",
             Again,
         ),
         edit(
@@ -537,7 +537,7 @@ fn edits() -> Vec<Edit> {
                 )
                 .unwrap()
             },
-            "energy energy_shift reference.e0",
+            "energy energy_shift energy_shift_error reference.e0",
             Again,
         ),
         edit(
