@@ -7,11 +7,15 @@ use eframe::egui;
 use eframe::egui_wgpu::RenderState;
 use feffit::xasdata::XasGroup;
 use feffit::xasdata::batch::ReduceParams;
+use feffit::xasdata::process::align::AlignWith;
 use feffit::xasdata::process::rebin::{RebinGrid, rebin_and_compute, rebin_group};
 use rsplot::YAxis;
 
 use crate::failures::{Failures, reason};
-use crate::group_tools::{GroupChange, Pick, Report, Said, has_mu, pick, pick_each, without};
+use crate::group_tools::{
+    E0Note, GroupChange, Pick, Report, Said, e0_count_note, e0_tail, has_mu, pick, pick_each,
+    without,
+};
 use crate::limit::Limit;
 use crate::plot::{BLUE, ORANGE, RED};
 use crate::session::{Groups, Held};
@@ -40,6 +44,7 @@ pub struct RebinWindow {
     pub open: bool,
     plot: crate::plot::Plot,
     settings: Settings,
+    e0_note: E0Note,
     /// The last rebinning of the target, made or refused.
     preview: Said<Settings, Held<Result<Shown, String>>>,
     made: Said<Settings, Report>,
@@ -66,6 +71,7 @@ impl RebinWindow {
                 target: Pick::default(),
                 grid: RebinGrid::default(),
             },
+            e0_note: E0Note::default(),
             preview: Said::default(),
             made: Said::default(),
             dirty: true,
@@ -130,6 +136,8 @@ impl RebinWindow {
         self.settings.target.combo(ui, "Group", groups, has_mu);
         let e0 = self.settings.target.get(groups).and_then(edge);
         when_some(ui, e0, |ui, e0| ui.label(format!("Edge energy {e0:.2} eV")));
+        let at = self.settings.target.at(groups);
+        self.e0_note.show(ui, groups, at, AlignWith::Mu);
         ui.separator();
         let g = &mut self.settings.grid;
         egui::Grid::new("rebin_grid")
@@ -219,7 +227,8 @@ impl RebinWindow {
     }
 
     /// Rebinned groups of those of `which` with μ(E), each computed as Athena
-    /// computes one, and what happened, the others named.
+    /// computes one, and what happened, the others named, with what is wrong
+    /// with the E0 each was rebinned about.
     fn make(
         &mut self,
         groups: &Groups,
@@ -229,6 +238,7 @@ impl RebinWindow {
         let (which, left_out): (Vec<_>, Vec<_>) =
             which.into_iter().partition(|&i| has_mu(&groups[i]));
         let mut out = Vec::new();
+        let mut from = Vec::new();
         let mut failures = Failures::default();
         let mut taken: Vec<String> = groups.iter().map(|g| g.label.clone()).collect();
         for i in which {
@@ -238,6 +248,7 @@ impl RebinWindow {
                     g.label = crate::plot::unique_label(g.label, |l| taken.iter().any(|t| t == l));
                     taken.push(g.label.clone());
                     out.push(GroupChange::Add(g));
+                    from.push(src);
                 }
                 Err(e) => failures.add(
                     format!("{}: {}", src.label, reason(&src.label, &e)),
@@ -247,14 +258,18 @@ impl RebinWindow {
         }
         let done = match &out[..] {
             [GroupChange::Add(g)] => format!("made {:?}", g.label),
-            _ => format!("made {} rebinned group(s)", out.len()),
+            _ => {
+                let note = e0_count_note(from.iter().copied());
+                format!("made {} rebinned group(s){note}", out.len())
+            }
         };
         let report = Report {
             done: Some(done + &without(groups, &left_out, "μ(E)")),
             undone: "not rebinned",
             failures,
         };
-        let msg = report.text(groups);
+        let mut msg = report.text(groups);
+        msg.extend(from.into_iter().map(e0_tail));
         self.made = Said::new(self.settings, report);
         (out, msg)
     }
@@ -318,7 +333,7 @@ impl RebinWindow {
             None => Err("nothing rebinned".to_owned()),
         };
         if !a.make_group.unwrap_or(false) {
-            return shown.map(|msg| (msg, Vec::new()));
+            return shown.map(|msg| (msg + &e0_tail(&groups[first]), Vec::new()));
         }
         // As "Rebin N checked": each group that can be is made, the rest named.
         let (out, note) = self.make(groups, which, fallback);

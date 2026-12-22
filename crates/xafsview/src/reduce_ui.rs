@@ -12,13 +12,13 @@
 use eframe::egui;
 use feffit::xasdata::{
     AutobkParams, FtParams, PreEdgeParams, ReduceError, ReduceParams, Stages, Window, XasGroup,
-    XftrParams,
+    XftrParams, process::align::AlignWith,
 };
 
-use crate::group_tools::Pick;
+use crate::group_tools::{E0Note, Pick};
 use crate::limit::Limit;
 use crate::outputs::{CHI, Stem};
-use crate::session::Stamp;
+use crate::session::{Groups, Stamp};
 
 /// Reduce `g` with `p` from the data it has: a group of χ(k) alone gets its
 /// Fourier transforms, any other every stage.
@@ -187,6 +187,7 @@ pub struct ReductionUi {
     /// The group [`follow_group`](Self::follow_group) last saw, and its own
     /// settings.
     followed: Option<(Pick, Option<ReduceParams>)>,
+    e0_note: E0Note,
     /// The fields' settings when they last took a group's record, or their
     /// starting ones. Fields unlike it hold settings no group was reduced
     /// with yet.
@@ -267,6 +268,7 @@ impl Default for ReductionUi {
             theory: None,
             typed_output: None,
             followed: None,
+            e0_note: E0Note::default(),
             edit: None,
             // Set below to what the fields above make.
             loaded: ReduceParams {
@@ -589,15 +591,17 @@ impl ReductionUi {
     }
 
     /// Render the "Autobk parameters" grid plus the graph-type selector,
-    /// mirroring the original 3-column layout. `found` is the current group as
-    /// the reduction left it: its E0, pre/norm ranges and Nnorm are shown in the
+    /// mirroring the original 3-column layout. The `current` group is as the
+    /// reduction left it: its E0, pre/norm ranges and Nnorm are shown in the
     /// disabled fields while the matching "auto" is on, and copied into the
     /// manual fields when that "auto" is unchecked.
     pub fn controls(
         &mut self,
         ui: &mut egui::Ui,
-        found: Option<&feffit::xasdata::XasGroup>,
+        groups: &Groups,
+        current: Option<usize>,
     ) -> ControlsChange {
+        let found = current.and_then(|i| groups.get(i));
         let mut change = ControlsChange::default();
         let detected_e0 = found.and_then(|g| g.e0);
         let chi_only = found.is_some_and(|g| Stages::of(g) == Stages::Transform);
@@ -617,10 +621,7 @@ impl ReductionUi {
                 ),
             };
             crate::widgets::when_some(ui, skips, |ui, skips| ui.weak(skips));
-            let e0_note = found.and_then(feffit::xasdata::XasGroup::e0_note);
-            crate::widgets::when_some(ui, e0_note, |ui, note| {
-                ui.colored_label(ui.visuals().warn_fg_color, note)
-            });
+            self.e0_note.show(ui, groups, current, AlignWith::Mu);
             ui.horizontal_top(|ui| {
                 if chi_only {
                     ui.disable();
@@ -1039,7 +1040,7 @@ mod tests {
         fields.load(&p);
         let mut h = egui_kittest::Harness::new_ui_state(
             |ui, r: &mut ReductionUi| {
-                r.controls(ui, None);
+                r.controls(ui, &Groups::default(), None);
             },
             fields,
         );

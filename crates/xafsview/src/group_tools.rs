@@ -5,14 +5,15 @@ use std::collections::HashSet;
 
 use eframe::egui;
 use feffit::xasdata::XasGroup;
+use feffit::xasdata::process::align::AlignWith;
 use rmcp::schemars;
 
 use crate::limit::Given;
 
 use crate::failures::Failures;
 use crate::plot::RED;
-use crate::session::Groups;
-use crate::widgets::{keyed_row, keyed_rows};
+use crate::session::{Groups, Stamp};
+use crate::widgets::{keyed_row, keyed_rows, when_some};
 
 /// A change a tool window asks of the session's group list.
 #[derive(Debug)]
@@ -93,7 +94,7 @@ impl Marks {
 /// What a run of a tool window came to, or the user set by hand, readable only
 /// while the window's settings are those it was for: a change of one needs to
 /// tell no holder, as with [`Held`](crate::session::Held) and the groups.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Said<S, T>(Option<(S, T)>);
 
 impl<S, T> Default for Said<S, T> {
@@ -124,6 +125,45 @@ impl<S: PartialEq, T> Said<S, T> {
     {
         self.0 = self.0.take().filter(|(with, _)| *with == now);
         &mut self.0.get_or_insert_with(|| (now, T::default())).1
+    }
+}
+
+/// What is wrong with the E0 a shown group is worked about, found again only
+/// once the group changed: finding it normalizes the group, too slow for each
+/// frame.
+#[derive(Clone, Default)]
+pub struct E0Note(Said<(Stamp, AlignWith), Option<String>>);
+
+impl E0Note {
+    pub fn show(&mut self, ui: &mut egui::Ui, groups: &Groups, at: Option<usize>, with: AlignWith) {
+        let note = at.and_then(|i| {
+            let now = (groups.stamp(i), with);
+            if self.0.get(&now).is_none() {
+                self.0 = Said::new(now, with.e0_note(&groups[i]));
+            }
+            self.0.get(&now)?.as_deref()
+        });
+        when_some(ui, note, |ui, note| {
+            ui.colored_label(ui.visuals().warn_fg_color, note)
+        });
+    }
+}
+
+/// A report's tail on the E0 set for `g` where something is wrong with it.
+pub fn e0_tail(g: &XasGroup) -> String {
+    note_tail(g, g.e0_note())
+}
+
+pub fn note_tail(g: &XasGroup, note: Option<String>) -> String {
+    note.map_or_else(String::new, |note| format!("; {}: {note}", g.label))
+}
+
+/// A report's tail counting those of `groups` with something wrong with
+/// the E0 set for them.
+pub fn e0_count_note<'a>(groups: impl Iterator<Item = &'a XasGroup>) -> String {
+    match groups.filter(|g| g.e0_note().is_some()).count() {
+        0 => String::new(),
+        n => format!(", {n} with an E₀ set outside the data or before a shift"),
     }
 }
 

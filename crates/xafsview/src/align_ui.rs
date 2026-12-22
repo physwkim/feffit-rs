@@ -18,8 +18,8 @@ use xraydb::XrayDb;
 use crate::edge;
 use crate::failures::{Failures, reason};
 use crate::group_tools::{
-    GroupChange, Marks, Pick, Report, Said, checked, group_checkboxes, group_row, pick, pick_each,
-    without,
+    E0Note, GroupChange, Marks, Pick, Report, Said, checked, group_checkboxes, group_row,
+    note_tail, pick, pick_each, without,
 };
 use crate::limit::free;
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
@@ -96,6 +96,7 @@ pub struct AlignWindow {
     shifts: Said<Fitting, Shifts>,
     target: Pick,
     given: Said<(AlignWith, Pick), Given>,
+    e0_note: E0Note,
     /// With the settings as the calibration left them.
     calibrated: Said<Calibration, Result<String, Held<String>>>,
     dirty: bool,
@@ -142,6 +143,7 @@ impl AlignWindow {
             shifts: Said::default(),
             target: Pick::default(),
             given: Said::default(),
+            e0_note: E0Note::default(),
             calibrated: Said::default(),
             dirty: true,
             drawn: 0,
@@ -370,6 +372,8 @@ impl AlignWindow {
                         self.dirty = true;
                     }
                 });
+                let at = self.target.at(groups).filter(|_| given.from.is_none());
+                self.e0_note.show(ui, groups, at, self.with);
                 when_some(ui, edge, |ui, (g, Calibration { mut to, .. })| {
                     ui.horizontal(|ui| {
                         let l = ui.label("to (eV)");
@@ -731,8 +735,10 @@ impl AlignWindow {
                 if let Some(v) = free(&a.to, "the to field takes any energy") {
                     given.to = Some(v);
                 }
+                let from_e0 = target.get(groups).filter(|_| given.from.is_none());
+                let e0_tail = from_e0.map_or(String::new(), |g| note_tail(g, with.e0_note(g)));
                 let (note, g) = self.calibrate(groups, fallback)?;
-                Ok((note, vec![g]))
+                Ok((note + &e0_tail, vec![g]))
             }
         }
     }

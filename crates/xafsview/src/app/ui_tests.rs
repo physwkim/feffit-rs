@@ -14767,6 +14767,161 @@ fn a_group_aligned_twice_over_mcp_is_moved_once() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The energies of a scan move and the E0 set for it does not. Whatever moves
+/// them says so, and so does each window that then works about that E0.
+#[test]
+fn an_e0_from_before_a_shift_is_told_where_it_is_used() {
+    use crate::mcp::McpRequest as Ask;
+    use output_files::ask;
+    use serde_json::{Value, from_value, json};
+    type App = Harness<'static, XafsViewApp>;
+
+    const BEFORE: &str = " eV is from before its energy shift of ";
+    fn told(text: &str) -> Vec<&str> {
+        text.lines()
+            .flat_map(|line| line.split("; "))
+            .filter(|part| part.contains(BEFORE) && part.contains("eV: the edge is now found at"))
+            .map(|part| {
+                part.trim_start_matches("INFO: ")
+                    .split(": ")
+                    .next()
+                    .unwrap()
+            })
+            .collect()
+    }
+    fn align(h: &mut App, args: Value) -> String {
+        h.state_mut().status.clear();
+        let args = from_value(args).unwrap();
+        ask(h, |reply| Ask::Align { args, reply }).unwrap()
+    }
+    fn align_to(h: &mut App, standard: &str) -> String {
+        align(
+            h,
+            json!({ "compare": "mu", "standard": standard, "data": ["high"] }),
+        )
+    }
+    fn calibrate(h: &mut App, from: Value) -> String {
+        let args = json!({ "mode": "calibrate", "group": "high", "from": from, "to": 8979 });
+        align(h, args)
+    }
+    fn rebin(h: &mut App, make: bool) -> String {
+        let args = from_value(json!({ "groups": ["cu", "high"], "make_group": make })).unwrap();
+        ask(h, |reply| Ask::Rebin { args, reply }).unwrap()
+    }
+    fn set_e0(h: &mut App) {
+        let args = from_value(json!({ "method": "default", "groups": ["high"] })).unwrap();
+        ask(h, |reply| Ask::SetE0 { args, reply }).unwrap();
+        h.run();
+    }
+    let shown = |h: &App| h.query_all_by_label_contains(BEFORE).count();
+
+    let dir = folder(
+        "beforeshift",
+        &[
+            ("cu.dat", CU_XMU),
+            ("high.dat", &shifted(15.0)),
+            ("low.dat", &shifted(-3.0)),
+        ],
+    );
+    let mut h = harness();
+    load(
+        &mut h,
+        &["cu.dat", "high.dat", "low.dat"].map(|f| dir.join(f)),
+    );
+    h.state_mut().tab = Tab::Autobk;
+    h.state_mut().session.current = Some(1);
+    set_e0(&mut h);
+    let high = h.state().session.groups[1].e0.unwrap();
+    assert_eq!(shown(&h), 0);
+
+    let reply = align_to(&mut h, "cu");
+    assert_eq!(told(&reply), ["high"], "{reply}");
+    assert_eq!(told(&h.state().status.text(None)), ["high"]);
+    let reply = align_to(&mut h, "cu");
+    assert_eq!(told(&reply), [""; 0], "not moved again: {reply}");
+    let reply = align_to(&mut h, "low");
+    assert_eq!(told(&reply), ["high"], "moved further: {reply}");
+    h.state_mut().align.open = false;
+    h.run();
+    assert_eq!(shown(&h), 1, "the Autobk tab");
+
+    let reply = ask(&mut h, |reply| Ask::RunMultiAutobk { reply }).unwrap();
+    assert_eq!(told(&reply), ["high"], "{reply}");
+    let line = h.state().status.line();
+    assert!(line.contains(", 1 with an E₀ set "), "{line}");
+
+    let reply = rebin(&mut h, true);
+    assert_eq!(told(&reply), ["high"], "{reply}");
+    let args = from_value(json!({ "group": "high" })).unwrap();
+    let reply = ask(&mut h, |reply| Ask::Rebin { args, reply }).unwrap();
+    assert_eq!(told(&reply), ["high"], "{reply}");
+    h.state_mut().tab = Tab::Atoms;
+    h.run();
+    assert_eq!(shown(&h), 1, "the Rebin window");
+    h.state_mut().rebin.open = false;
+
+    let state = h.state().session.groups[1].clone();
+    let reply = calibrate(&mut h, json!(high - 18.0));
+    assert_eq!(told(&reply), [""; 0], "from another point: {reply}");
+    h.state_mut()
+        .apply_group_changes(vec![GroupChange::Replace(1, state.clone())]);
+    h.run();
+    assert_eq!(shown(&h), 1, "Calibrate, from the E0");
+    let reply = calibrate(&mut h, Value::Null);
+    assert_eq!(told(&reply), ["high"], "{reply}");
+    h.run();
+    assert_eq!(shown(&h), 0, "the edge is where the calibration put it");
+
+    h.state_mut()
+        .apply_group_changes(vec![GroupChange::Replace(1, state)]);
+    h.run();
+    assert_eq!(shown(&h), 1);
+    set_e0(&mut h);
+    assert_eq!(shown(&h), 0, "E0 set again");
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// As an alignment asked for: the E0 the Autobk tab sets for a watched scan is
+/// from before the watcher aligns it.
+#[test]
+fn a_watched_scans_e0_from_before_its_alignment_is_told() {
+    use crate::mcp::McpRequest as Ask;
+    use output_files::ask;
+    use serde_json::{from_value, json};
+    type App = Harness<'static, XafsViewApp>;
+
+    let high = shifted(15.0);
+    let dir = folder("watchshift", &[("cu.dat", CU_XMU), ("high.dat", &high)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("high.dat")]);
+    let e0 = h.state().session.groups[1].e0.unwrap();
+    let args = from_value(json!({ "autobk": { "e0": e0 } })).unwrap();
+    ask(&mut h, |reply| Ask::SetParams { args, reply }).unwrap();
+
+    let watcher = |h: &mut App, action: &str| {
+        let args = json!({ "action": action, "dir": dir, "pattern": "w", "interval": 3600,
+                           "align": true, "standard": "cu" });
+        let args = from_value(args).unwrap();
+        ask(h, |reply| Ask::Watcher { args, reply }).unwrap()
+    };
+    watcher(&mut h, "start");
+    for name in ["w.001", "w.002"] {
+        std::fs::write(dir.join(name), &high).unwrap();
+        watcher(&mut h, "check");
+    }
+    let mut status = watcher(&mut h, "status");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while !status.contains(": 1 scan(s) imported") {
+        assert!(std::time::Instant::now() < deadline, "{status}");
+        status = watcher(&mut h, "status");
+    }
+    let note = format!("w_001: E0 {e0:.2} eV is from before its energy shift of -15.00 eV");
+    assert_eq!(status.matches(&note).count(), 1, "{status}");
+    assert!(h.state().status.text(None).contains(&note));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A merge that fails shows its error, not the report of the merge before.
 #[test]
 fn a_failed_merge_leaves_no_old_report() {

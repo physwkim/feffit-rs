@@ -20,7 +20,7 @@ use crate::difference_ui::DifferenceWindow;
 use crate::e0_ui::SetE0Window;
 use crate::feffit_batch::{BatchAction, FeffitBatch};
 use crate::feffit_ui::{FeffitAction, FeffitPlot, FeffitUi, FitMode};
-use crate::group_tools::{GroupChange, Pick, group_rows};
+use crate::group_tools::{GroupChange, Pick, e0_count_note, e0_tail, group_rows};
 use crate::group_values_ui::GroupValuesWindow;
 use crate::import::{BatchSetup, ImportState, ReadingFormat, file_left_out, read_columns};
 use crate::insitu_ui::{InsituAction, InsituWindow};
@@ -2674,9 +2674,10 @@ impl XafsViewApp {
     }
 
     /// End the job that reduced the groups at `reduced`: report `outcome` with
-    /// `items` and a line on each group whose E0 or χ(k) standard was not taken
-    /// as set, and answer the MCP request that started the job. An import that
-    /// is `watched` answers no request: the Watcher keeps the items.
+    /// `items` and a line on each group with something wrong with the E0 or the
+    /// χ(k) standard set for it, and answer the MCP request that started the
+    /// job. An import that is `watched` answers no request: the Watcher keeps
+    /// the items.
     fn end_reductions(
         &mut self,
         outcome: Result<String, String>,
@@ -3547,7 +3548,9 @@ impl XafsViewApp {
         if !self.jobs.busy() {
             let fallback = self.reduction.reduce_params();
             let changes = self.watcher.after_import(&self.session.groups, &fallback);
-            self.apply_group_changes(changes);
+            let notes = self.put_group_changes(changes);
+            self.watcher.import_told(&notes);
+            let _ = self.status.tell(Ok(String::new()), notes);
             if let Some((paths, setup)) = self.watcher.take_queue(&self.session.groups) {
                 self.build_xmu_with(paths, setup, Vec::new(), true);
             }
@@ -3825,24 +3828,23 @@ impl XafsViewApp {
 
     /// Put a group tool's changes into the session: a group made is added
     /// (and becomes current), a group changed goes back at its index. Returns
-    /// a line on each group whose E0 they leave outside its data.
+    /// a line on each group with something wrong with its E0 that was not
+    /// before.
     fn put_group_changes(&mut self, changes: Vec<GroupChange>) -> Vec<LogEntry> {
         let mut notes = Vec::new();
-        let line = |g: &XasGroup| {
-            let note = g.e0_note()?;
+        let line = |g: &XasGroup, before: Option<String>| {
+            let note = g.e0_note().filter(|note| before.as_ref() != Some(note))?;
             Some(LogEntry::info(format!("{}: {note}", g.label)))
         };
         for c in changes {
             match c {
                 GroupChange::Add(g) => {
-                    notes.extend(line(&g));
+                    notes.extend(line(&g, None));
                     self.status.info(format!("Added {}.", g.label));
                     self.session.add_group(g);
                 }
                 GroupChange::Replace(i, g) => {
-                    if self.session.groups[i].e0_note().is_none() {
-                        notes.extend(line(&g));
-                    }
+                    notes.extend(line(&g, self.session.groups[i].e0_note()));
                     self.session.change(i, |slot| *slot = g);
                 }
             }
@@ -5334,7 +5336,8 @@ impl XafsViewApp {
                         // instead of an OS dialog + inline panel.
 
                         // --- Autobk parameters (already wrapped in its own group) -
-                        let panel = self.reduction.controls(ui, self.session.current_group());
+                        let (groups, current) = (&self.session.groups, self.session.current);
+                        let panel = self.reduction.controls(ui, groups, current);
                         change = ControlsChange {
                             replot: change.replot || panel.replot,
                             ..panel
@@ -6349,26 +6352,11 @@ fn reduced_line(how: &str, g: &XasGroup) -> String {
     }
 }
 
-/// The status-line tail on the E0 set for `g` where that is outside its data.
-fn e0_tail(g: &XasGroup) -> String {
-    g.e0_note()
-        .map_or_else(String::new, |note| format!("; {}: {note}", g.label))
-}
-
-/// The status-line tail counting those of the reduced `groups` whose E0 is set
-/// outside their data.
-fn e0_count_note<'a>(groups: impl Iterator<Item = &'a XasGroup>) -> String {
-    match groups.filter(|g| g.e0_note().is_some()).count() {
-        0 => String::new(),
-        n => format!(", {n} with an E₀ set outside the data"),
-    }
-}
-
 /// The status-line tail counting those of the reduced `groups` that went
-/// through a part of the stages only, whose E0 is set outside their data, or
-/// whose χ(k) standard covers a part of their background only.
+/// through a part of the stages only, with something wrong with the E0 set for
+/// them, or whose χ(k) standard covers a part of their background only.
 fn part_note<'a>(groups: impl Iterator<Item = &'a XasGroup> + Clone) -> String {
-    let outside = e0_count_note(groups.clone());
+    let e0 = e0_count_note(groups.clone());
     let (mut xanes, mut chi_only, mut short) = (0, 0, 0);
     for g in groups {
         short += usize::from(g.standard_note().is_some());
@@ -6384,7 +6372,7 @@ fn part_note<'a>(groups: impl Iterator<Item = &'a XasGroup> + Clone) -> String {
     };
     note(xanes, "XANES normalized only")
         + &note(chi_only, "χ(k) transformed only")
-        + &outside
+        + &e0
         + &note(short, "with a short χ(k) standard")
 }
 
