@@ -151,6 +151,9 @@ pub fn reduce_group(
     if !xanes {
         xftf_group(group, ft);
         xftr_group(group, xr);
+        if let Some(record) = &mut group.athena {
+            record.clear_standard();
+        }
     }
     group.reduced_with = Some(ReduceParams {
         pre: pre.clone(),

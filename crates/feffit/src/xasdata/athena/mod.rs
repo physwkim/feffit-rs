@@ -154,6 +154,21 @@ impl AthenaArgs {
             set_arg(&mut self.args, "bkg_e0", e0.into());
         }
     }
+
+    /// The key its `bkg_stan` gives, of the record whose χ(k) is its
+    /// background standard.
+    pub(crate) fn standard(&self) -> Option<&str> {
+        let (_, v) = self.args.iter().find(|(k, _)| k == "bkg_stan")?;
+        v.as_str().map(str::trim)
+    }
+
+    /// Name no background standard: the settings a background was computed
+    /// with hold it, or that there was none.
+    pub(crate) fn clear_standard(&mut self) {
+        if self.standard().is_some() {
+            set_arg(&mut self.args, "bkg_stan", "None".into());
+        }
+    }
 }
 
 /// A whole project file.

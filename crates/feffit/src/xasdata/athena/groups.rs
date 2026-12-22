@@ -738,7 +738,7 @@ fn athena_window(w: Window, note: &mut impl FnMut(String)) -> &'static str {
     }
 }
 
-/// Where a group's saved settings, kind and background standard come from.
+/// Where a group's saved settings and kind come from.
 enum Source<'a> {
     /// What it was reduced with here.
     Reduced(&'a ReduceParams),
@@ -827,14 +827,8 @@ fn export(
     let mut note = |what: String| notes.push(format!("'{}': {what}", g.label));
     let source = Source::of(g);
     let p = source.params(fallback);
-    let standard = match (&source, &p.autobk.k_std, &p.autobk.chi_std) {
-        (Source::Record(a), ..) => a
-            .args
-            .iter()
-            .find(|(k, _)| k == "bkg_stan")
-            .and_then(|(_, v)| renamed.get(&(a.project, v.as_str()?.trim().to_owned())))
-            .cloned(),
-        (.., Some(k_std), Some(chi_std)) => {
+    let standard = match (&p.autobk.k_std, &p.autobk.chi_std) {
+        (Some(k_std), Some(chi_std)) => {
             // A twin from another reading of the project has the same χ.
             let mine = g.athena.as_ref().map_or(0, |a| a.project);
             let found = chis
@@ -850,7 +844,11 @@ fn export(
             }
             found.map(|c| c.key.to_owned())
         }
-        _ => None,
+        _ => g
+            .athena
+            .as_ref()
+            .and_then(|a| renamed.get(&(a.project, a.standard()?.to_owned())))
+            .cloned(),
     };
     let mut r = AthenaRecord {
         args: g

@@ -476,3 +476,62 @@ fn a_saved_project_reads_back_with_its_settings_and_unknown_args() {
         assert_eq!(h.reduced_with, g.reduced_with);
     }
 }
+
+/// A record with no background computed here keeps its link to its standard
+/// when a tool computes it again; one computed without a standard names none.
+#[test]
+fn a_record_keeps_its_standard_until_a_background_is_computed() {
+    use feffit::xasdata::Stages;
+    use feffit::xasdata::process::align::{AlignWith, calibrate_group};
+    use feffit::xasdata::process::change_data_type;
+    let mut project = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+    project.records.truncate(1);
+    let key = project.records[0].key.clone();
+    let k: Vec<f64> = (0..300).map(|i| 0.05 * f64::from(i)).collect();
+    for (name, flag) in [("xanes", "is_xanes"), ("chi", "is_chi"), ("mu", "is_xmu")] {
+        let mut r = project.records[0].clone();
+        r.key = name.to_owned();
+        r.set_arg("label", name);
+        for f in ["is_xanes", "is_chi", "is_xmu"] {
+            r.set_arg(f, if f == flag { "1" } else { "0" });
+        }
+        r.set_arg("bkg_stan", key.as_str());
+        if name == "chi" {
+            r.y = k.iter().map(|k| (4.0 * k).sin()).collect();
+            r.x = k.clone();
+            (r.i0, r.signal, r.stddev) = (None, None, None);
+        }
+        project.records.push(r);
+    }
+    let mut groups: Vec<XasGroup> = project
+        .to_groups(&base())
+        .reduce(|| {})
+        .groups
+        .into_iter()
+        .map(|(g, r)| r.map(|()| g).unwrap())
+        .collect();
+    let saved = |groups: &[XasGroup]| -> Vec<String> {
+        let out = AthenaProject::from_groups(groups, &base(), "test");
+        assert!(out.notes.is_empty(), "{:?}", out.notes);
+        let links = out.project.records.iter().skip(1);
+        links
+            .map(|r| r.arg_str("bkg_stan").unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(saved(&groups), [key.as_str(); 3]);
+
+    let (_, edge) = AlignWith::Mu.edge(&groups[1]).unwrap();
+    calibrate_group(&mut groups[1], edge, edge - 1.5, AlignWith::Mu, &base()).unwrap();
+    let p = groups[2].settings(&base()).into_owned();
+    Stages::Transform.run(&mut groups[2], &p).unwrap();
+    assert!(groups[1].reduced_with.is_some() && groups[2].reduced_with.is_some());
+    assert_eq!(saved(&groups), [key.as_str(); 3]);
+
+    let mut p = groups[3].reduced_with.clone().unwrap();
+    (p.autobk.k_std, p.autobk.chi_std) = (None, None);
+    Stages::Background.run(&mut groups[3], &p).unwrap();
+    assert_eq!(saved(&groups)[2], "None");
+    let xanes = feffit::xasdata::DataType::Xanes;
+    change_data_type(&mut groups[3], xanes, false, &base()).unwrap();
+    assert_eq!(saved(&groups)[2], "None");
+}
