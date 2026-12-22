@@ -35,12 +35,14 @@ pub(crate) fn provenance_identity(g: &XasGroup) -> String {
     format!("# data  : {label}\r\n# chi: from {}\r\n", source_of(g))
 }
 
-/// The source a header names for `g`: the file it was read from.
+/// The source a header names for `g`: the file it was read from, or what a tool
+/// made it from.
 pub(crate) fn source_of(g: &XasGroup) -> String {
-    g.filename
-        .as_ref()
-        .map(|p| one_line(&p.display().to_string()))
-        .unwrap_or_else(|| "(in-memory)".to_owned())
+    match (&g.filename, &g.made_from) {
+        (Some(path), _) => one_line(&path.display().to_string()),
+        (None, Some(made_from)) => one_line(made_from),
+        (None, None) => "(in-memory)".to_owned(),
+    }
 }
 
 /// Build the provenance header block the original XAFSView writes above every

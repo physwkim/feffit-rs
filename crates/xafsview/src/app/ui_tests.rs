@@ -3349,6 +3349,91 @@ mod output_files {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Ask a tool for a new group and return its label.
+    fn make(h: &mut Harness<'static, XafsViewApp>, tool: &str, args: serde_json::Value) -> String {
+        use crate::mcp::McpRequest as Ask;
+        use serde_json::from_value;
+        let before = h.state().session.groups.len();
+        let made = match tool {
+            "merge" => {
+                let args = from_value(args).unwrap();
+                ask(h, |reply| Ask::Merge { args, reply })
+            }
+            "rebin" => {
+                let args = from_value(args).unwrap();
+                ask(h, |reply| Ask::Rebin { args, reply })
+            }
+            "difference" => {
+                let args = from_value(args).unwrap();
+                ask(h, |reply| Ask::Difference { args, reply })
+            }
+            "self_absorption" => {
+                let args = from_value(args).unwrap();
+                ask(h, |reply| Ask::SelfAbs { args, reply })
+            }
+            other => panic!("{other} makes no group"),
+        };
+        made.expect(tool);
+        settle(h);
+        let groups = &h.state().session.groups;
+        assert_eq!(groups.len(), before + 1, "{tool}");
+        groups[before].label.clone()
+    }
+
+    /// The files of a group a tool made name the tool and the groups it was made
+    /// of, as they were called then.
+    #[test]
+    fn a_made_groups_files_say_what_it_was_made_of() {
+        use serde_json::json;
+        let dir = sweep_folder("madeof");
+        let mut h = app_on(&dir, "project", |h, dir| {
+            load(h, &[dir.join("cu.dat"), dir.join("low.dat")]);
+            let foil = "low\tfoil".to_owned();
+            h.state_mut().session.change(1, |g| g.label = foil);
+        });
+        let made = [
+            ("merge", json!({ "groups": ["cu", "low\tfoil"] })),
+            ("rebin", json!({ "group": "cu", "make_group": true })),
+            (
+                "self_absorption",
+                json!({ "algorithm": "fluo", "group": "cu", "formula": "CuO", "make_group": true }),
+            ),
+            (
+                "difference",
+                json!({ "standard": "cu", "data": "low\tfoil", "make_group": true }),
+            ),
+        ]
+        .map(|(tool, args)| make(&mut h, tool, args));
+        let app = h.state_mut();
+        app.session.change(0, |g| g.label = "renamed".to_owned());
+        app.session.selected = (2..6).collect();
+        ask(&mut h, |reply| crate::mcp::McpRequest::RunMultiAutobk {
+            reply,
+        })
+        .unwrap();
+        let mut told: Vec<_> = made[..3]
+            .iter()
+            .map(|label| {
+                let file = dir.join(format!("project/Autobk/{label}k.chi"));
+                let text = std::fs::read_to_string(file).unwrap();
+                text.lines().nth(1).unwrap().to_owned()
+            })
+            .collect();
+        // It has no χ(k) to write.
+        let difference = crate::chi_io::source_of(&h.state().session.groups[5]);
+        told.push(format!("# chi: from {difference}"));
+        assert_eq!(
+            told,
+            [
+                r"# chi: from merge of cu, low\tfoil",
+                "# chi: from rebin of cu",
+                "# chi: from self-absorption correction of cu",
+                r"# chi: from difference spectrum of low\tfoil, cu",
+            ]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// Line breaks and tabs of a label, a group's source or a scan's name break no
     /// line and no column of what is written for it, and a second run knows its files.
     #[test]
