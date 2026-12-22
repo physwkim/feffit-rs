@@ -9,6 +9,8 @@ use crate::number::BadNumber;
 pub enum Region {
     /// The whole spectrum: its finite points, repeats merged.
     Spectrum,
+    /// The range the pre-edge line is fitted over.
+    PreEdge,
     /// The post-edge normalization range.
     PostEdge,
     /// The points from E0 up to the AUTOBK `kmax`.
@@ -67,6 +69,7 @@ impl fmt::Display for Region {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Region::Spectrum => "the spectrum",
+            Region::PreEdge => "the pre-edge range (pre1 to pre2)",
             Region::PostEdge => "the normalization range (norm1 to norm2)",
             Region::AboveE0 => "the k range above E0 (kmin to kmax in steps of kstep)",
             Region::Knots => {

@@ -13,7 +13,7 @@ use crate::number::{self, BadNumber};
 use crate::xasproc::mathutils::index_of;
 
 /// `(energy, value)` of the **maximum** of `y` over the inclusive energy window
-/// `[lo, hi]`, or `None` if the inputs are empty or a bound is not a number.
+/// `[lo, hi]`, or `None` if it holds no number or a bound is not a number.
 /// Bounds may be given in either order. The window endpoints are resolved with [`index_of`] (larch
 /// convention): `index_of(energy, lo)` and `index_of(energy, hi)`.
 pub fn peak(energy: &[f64], y: &[f64], lo: f64, hi: f64) -> Option<(f64, f64)> {
@@ -26,6 +26,12 @@ pub fn valley(energy: &[f64], y: &[f64], lo: f64, hi: f64) -> Option<(f64, f64)>
     extremum(energy, y, lo, hi, false)
 }
 
+/// The points of a curve that are numbers.
+fn points(energy: &[f64], y: &[f64]) -> impl Iterator<Item = (f64, f64)> {
+    let points = energy.iter().copied().zip(y.iter().copied());
+    points.filter(|(e, y)| e.is_finite() && y.is_finite())
+}
+
 fn extremum(energy: &[f64], y: &[f64], lo: f64, hi: f64, want_max: bool) -> Option<(f64, f64)> {
     let n = energy.len().min(y.len());
     if n == 0 || lo.is_nan() || hi.is_nan() {
@@ -36,43 +42,34 @@ fn extremum(energy: &[f64], y: &[f64], lo: f64, hi: f64, want_max: bool) -> Opti
     if a > b {
         std::mem::swap(&mut a, &mut b);
     }
-    let mut best = a;
-    for i in a..=b {
-        let better = if want_max {
-            y[i] > y[best]
-        } else {
-            y[i] < y[best]
-        };
-        if better {
-            best = i;
-        }
-    }
-    Some((energy[best], y[best]))
+    let better = |new: f64, old: f64| if want_max { new > old } else { new < old };
+    points(&energy[a..=b], &y[a..=b]).reduce(|best, p| if better(p.1, best.1) { p } else { best })
 }
 
 /// The first energy at which `y` crosses `target`, scanning low → high index,
-/// linearly interpolated between the two bracketing samples. Returns `None` if
-/// no segment of `y` reaches `target`.
+/// linearly interpolated between the two bracketing samples that are numbers.
+/// Returns `None` if no segment of `y` reaches `target`.
 ///
 /// This is XAFSView's "x@y" cursor. With `target` set to half the edge step (on
 /// normalized μ this is `0.5`) it gives the **half-step** energy; applied to a
 /// sub-slice of the rising edge with `target` at half a peak's height it gives
 /// the **half-max** energy. Needs at least one segment (`len >= 2`).
 pub fn x_at_y(energy: &[f64], y: &[f64], target: f64) -> Option<f64> {
-    let n = energy.len().min(y.len());
-    for i in 1..n {
-        let (y0, y1) = (y[i - 1], y[i]);
+    let mut points = points(energy, y);
+    let (mut e0, mut y0) = points.next()?;
+    for (e1, y1) in points {
         // [y0, y1] brackets target (rising or falling) when the shifted endpoints
         // have opposite signs (or one is exactly on target).
         if (y0 - target) * (y1 - target) <= 0.0 {
             let denom = y1 - y0;
             if denom.abs() < 1.0e-300 {
                 // flat segment sitting on target: report its low edge.
-                return Some(energy[i - 1]);
+                return Some(e0);
             }
             let frac = (target - y0) / denom;
-            return Some(energy[i - 1] + frac * (energy[i] - energy[i - 1]));
+            return Some(e0 + frac * (e1 - e0));
         }
+        (e0, y0) = (e1, y1);
     }
     None
 }
@@ -111,7 +108,8 @@ pub fn arctan_step(
 
 /// Intensity-weighted centroid `Σ(energy·weights) / Σ(weights)`, matching larch's
 /// `pre_edge_baseline` centroid (`(edat*peaks).sum()/peaks.sum()`). Returns
-/// `None` if the arrays are empty/mismatched or the weights sum to zero.
+/// `None` if the arrays are empty, the weights sum to zero or a point is no
+/// number.
 pub fn centroid(energy: &[f64], weights: &[f64]) -> Option<f64> {
     let n = energy.len().min(weights.len());
     if n == 0 {
@@ -126,7 +124,7 @@ pub fn centroid(energy: &[f64], weights: &[f64]) -> Option<f64> {
     if den.abs() < 1.0e-300 {
         return None;
     }
-    Some(num / den)
+    Some(num / den).filter(|c| c.is_finite())
 }
 
 #[cfg(test)]

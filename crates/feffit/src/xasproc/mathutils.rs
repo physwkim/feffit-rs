@@ -262,6 +262,7 @@ pub(crate) fn solve_linear(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Vec<f64> {
 /// Fails on a `deg` above 20 or that the distinct `x` do not determine, for
 /// which numpy warns of a poorly conditioned fit.
 pub fn polyfit(x: &[f64], y: &[f64], deg: usize) -> Result<Vec<f64>, BadNumber> {
+    number::curve(("x", x), ("y", y))?;
     let mut distinct = x.to_vec();
     distinct.sort_by(f64::total_cmp);
     distinct.dedup();
@@ -389,7 +390,8 @@ pub(crate) fn lstsq(a: &DMatrix<f64>, b: &DVector<f64>, rcond: Option<f64>) -> L
 ///
 /// Argument order matches larch's `interp`: `(x, y, xnew)`. Fails where scipy's
 /// `interp1d` does: `x` and `y` of different lengths, fewer than four points, or
-/// a repeated `x`; and on a non-finite `x`, for which larch returns NaN.
+/// a repeated `x`; and on a point that is no number, for which larch returns
+/// NaN everywhere.
 pub fn interp_cubic(x: &[f64], y: &[f64], xnew: &[f64]) -> Result<Vec<f64>, ReduceError> {
     let order = 3;
     if x.len() != y.len() {
@@ -413,6 +415,8 @@ pub fn interp_cubic(x: &[f64], y: &[f64], xnew: &[f64]) -> Result<Vec<f64>, Redu
     if xs.iter().any(|v| !v.is_finite()) {
         return Err(ReduceError::NonFinite);
     }
+    number::curve(("x", x), ("y", y))?;
+    number::whole("xnew", xnew)?;
     if xs.windows(2).any(|w| w[0] >= w[1]) {
         return Err(ReduceError::NotIncreasing);
     }
@@ -573,6 +577,7 @@ pub fn smooth(
             got: 0,
         });
     }
+    number::curve(("x", x), ("y", y))?;
     number::step("xstep", xstep)?;
     require(sigma > 0.0, "sigma", SMOOTHS)?;
     let xmin0 = x.iter().cloned().fold(f64::INFINITY, f64::min);

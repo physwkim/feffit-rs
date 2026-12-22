@@ -250,8 +250,14 @@ pub(crate) fn preedge_core(
         if p2 == p1 {
             p2 += 1;
         }
-        // An empty range gives a NaN mean, as numpy's does.
         let mu_pre = &mu[py_slice(n, p1, p2)];
+        if mu_pre.is_empty() {
+            return Err(ReduceError::TooFewPoints {
+                region: Region::PreEdge,
+                need: 1,
+                got: 0,
+            });
+        }
         let mu_mean = mu_pre.iter().sum::<f64>() / mu_pre.len() as f64;
         precoefs = [mu_mean, 0.0];
         vec![mu_mean; n]

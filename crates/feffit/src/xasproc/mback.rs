@@ -123,7 +123,7 @@ pub struct Mback {
 /// `xraydb.f2_chantler(z, energy)`); `f1` is the optional `f'(E)`, echoed back
 /// untouched. `energy`/`mu`/`f2` must share the same length.
 ///
-/// Fails on non-finite `energy`/`mu`, which larch cannot align either, on the
+/// Fails on non-finite `energy`/`mu`/`f2`, which larch cannot align either, on the
 /// [`pre_edge`] failures, and, as lmfit does, on a fit residual that turns
 /// non-finite.
 pub fn mback(
@@ -144,9 +144,8 @@ pub fn mback(
         }
     }
     let mu = mu_in;
-    if energy.iter().chain(mu).any(|v| !v.is_finite()) {
-        return Err(ReduceError::NonFinite);
-    }
+    number::curve(("energy", &energy), ("mu", mu))?;
+    number::curve(("energy", &energy), ("f2", f2))?;
 
     let emin = energy.iter().cloned().fold(f64::INFINITY, f64::min);
     let emax = energy.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
@@ -382,9 +381,8 @@ pub fn mback_norm(
         }
     }
     let mu = mu_in;
-    if energy.iter().chain(mu).any(|v| !v.is_finite()) {
-        return Err(ReduceError::NonFinite);
-    }
+    number::curve(("energy", energy), ("mu", mu))?;
+    number::curve(("energy", energy), ("f2", f2))?;
 
     // pre_edge for the polynomial normalization (larch passes nvict through,
     // everything else auto).

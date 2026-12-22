@@ -85,14 +85,15 @@ pub struct Rebinned {
 }
 
 /// `larch.xafs.rebin_xafs.sort_xafs`: sort `(energy, mu)` by increasing energy,
-/// optionally de-duplicating repeats and removing non-finite points.
+/// optionally de-duplicating repeats and removing non-finite points. Of arrays
+/// of unequal length the points both have are used.
 pub fn sort_xafs(
     energy: &[f64],
     mu: &[f64],
     fix_repeats: bool,
     remove_nans: bool,
 ) -> (Vec<f64>, Vec<f64>) {
-    let mut order: Vec<usize> = (0..energy.len()).collect();
+    let mut order: Vec<usize> = (0..energy.len().min(mu.len())).collect();
     order.sort_by(|&i, &j| energy[i].total_cmp(&energy[j]));
     let mut new_e: Vec<f64> = order.iter().map(|&i| energy[i]).collect();
     let mut new_mu: Vec<f64> = order.iter().map(|&i| mu[i]).collect();
@@ -229,7 +230,8 @@ fn std_pop(s: &[f64]) -> f64 {
 
 /// `larch.xafs.rebin_xafs.rebin_xafs`: rebin `mu(E)` onto a standard 3-region
 /// (pre-edge / XANES / EXAFS) grid relative to `e0`. Fails, as larch does, on an
-/// empty spectrum; a single point rebins to an empty grid, as in larch.
+/// empty spectrum; a single point rebins to an empty grid, as in larch. A `mu`
+/// that is no number leaves its own bin one.
 pub fn rebin_xafs(energy: &[f64], mu: &[f64], p: &RebinParams) -> Result<Rebinned, ReduceError> {
     if energy.len() != mu.len() {
         return Err(ReduceError::LengthMismatch {
@@ -245,6 +247,7 @@ pub fn rebin_xafs(energy: &[f64], mu: &[f64], p: &RebinParams) -> Result<Rebinne
             got: 0,
         });
     }
+    number::whole("energy", energy)?;
     let e0 = p.e0;
     number::size("e0", e0)?;
     let ends = [

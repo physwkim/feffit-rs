@@ -8,7 +8,9 @@ use feffit::xasdata::{
     ColumnFile, FtParams, MonitorPolicy, MuSpec, ReduceParams, SmoothForm, XasGroup, XftrParams,
     build_mu, read_chi_dat, reduce_group, smooth_mu, xftf_group, xftr_group,
 };
-use feffit::xasproc::mathutils::{interp_linear, smooth};
+use feffit::xasproc::mathutils::{interp_cubic, interp_linear, polyfit, smooth};
+use feffit::xasproc::rebin::sort_xafs;
+use feffit::xasproc::xanes::{centroid, peak, valley, x_at_y};
 use feffit::xasproc::{
     Autobk, AutobkParams, ConvParams, DeconvParams, MbackNormParams, PreEdgeParams, RebinParams,
     ReduceError, Region, autobk, autobk_delta_chi, diffkk, find_e0, find_energy_step, mback_norm,
@@ -977,16 +979,22 @@ fn mback_norm_fits_the_energies_as_given() {
 }
 
 #[test]
-fn mback_norm_refuses_a_nan_residual_as_lmfit_does() {
-    // Repeats 0.0005 eV apart leave pre_edge an empty pre-edge range, whose
-    // NaN line makes every residual NaN.
+fn a_spectrum_without_a_pre_edge_is_refused_as_such() {
+    // Repeats 0.0005 eV apart leave pre_edge an empty pre-edge range.
     let (_, mu) = edge(20, 0.0005);
     let e: Vec<f64> = (0..20).map(|i| 8900.0 + (i / 2) as f64 * 0.0005).collect();
     let f2: Vec<f64> = e.iter().map(|&x| 1.0e4 / x).collect();
-    assert_eq!(
+    for refused in [
+        pre_edge(&e, &mu, &PreEdgeParams::default()).err(),
         mback_norm(&e, &mu, &f2, &MbackNormParams::defaults()).err(),
-        Some(ReduceError::NonFinite)
-    );
+    ] {
+        assert_eq!(
+            refused
+                .expect("a line fitted to no points is NaN")
+                .to_string(),
+            "the pre-edge range (pre1 to pre2) has 0 usable point(s); 1 needed"
+        );
+    }
 }
 
 #[test]
@@ -1038,6 +1046,77 @@ fn a_spectrum_with_a_point_missing_is_not_convolved() {
             );
         }
     }
+}
+
+/// Where one point is in all of the answer, the refusal names it.
+#[test]
+fn a_point_that_is_no_number_is_named_by_what_it_would_spoil() {
+    let (e, mu) = edge(200, 1.0);
+    let f: Vec<f64> = e.iter().map(|&x| 1.0e4 / x).collect();
+    let with = |y: &[f64], bad: f64| {
+        let mut y = y.to_vec();
+        y[150] = bad;
+        y
+    };
+    let p = MbackNormParams::defaults();
+    for bad in [f64::NAN, f64::INFINITY] {
+        let (e_bad, mu_bad, f_bad) = (with(&e, bad), with(&mu, bad), with(&f, bad));
+        let lorentzian = SmoothForm::Lorentzian;
+        let cases = [
+            (
+                "y at x 9050",
+                polyfit(&e, &mu_bad, 2)
+                    .map_err(ReduceError::from)
+                    .map(|_| ()),
+            ),
+            (
+                "y at x 9050",
+                smooth(&e, &mu_bad, 1.0, 1.0, 5, lorentzian).map(|_| ()),
+            ),
+            ("y at x 9050", interp_cubic(&e, &mu_bad, &e).map(|_| ())),
+            ("xnew[150]", interp_cubic(&e, &mu, &e_bad).map(|_| ())),
+            (
+                "mu at energy 9050",
+                mback_norm(&e, &mu_bad, &f, &p).map(|_| ()),
+            ),
+            (
+                "f2 at energy 9050",
+                mback_norm(&e, &mu, &f_bad, &p).map(|_| ()),
+            ),
+            (
+                "f1 at energy 9050",
+                diffkk(&e, &mu, &f_bad, &f, &Default::default()).map(|_| ()),
+            ),
+            (
+                "energy[150]",
+                rebin_xafs(&e_bad, &mu, &RebinParams::new(9000.0)).map(|_| ()),
+            ),
+        ];
+        for (at, got) in cases {
+            let why = got.expect_err(at).to_string();
+            assert_eq!(why, format!("{at} must be a finite number"));
+        }
+    }
+}
+
+/// The cursors read the points that are numbers.
+#[test]
+fn a_cursor_passes_over_a_point_that_is_no_number() {
+    let e: Vec<f64> = (0..7).map(f64::from).collect();
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let y = [bad, 1.0, 2.0, bad, 4.0, 1.0, bad];
+        assert_eq!(peak(&e, &y, 0.0, 6.0), Some((4.0, 4.0)));
+        assert_eq!(valley(&e, &y, 0.0, 6.0), Some((1.0, 1.0)));
+        assert_eq!(peak(&e, &y, 3.0, 3.0), None);
+        assert_eq!(x_at_y(&e, &y, 3.0), Some(3.0));
+        assert_eq!(centroid(&e, &y), None);
+    }
+}
+
+#[test]
+fn sorting_unequal_arrays_keeps_the_points_both_have() {
+    let sorted = sort_xafs(&[3.0, 1.0, 2.0], &[30.0, 10.0], true, true);
+    assert_eq!(sorted, (vec![1.0, 3.0], vec![10.0, 30.0]));
 }
 
 /// numpy raises for both; arrays of unequal length have the points both have.

@@ -17,6 +17,7 @@
 
 use std::f64::consts::PI;
 
+use crate::number;
 use crate::xasproc::error::{ReduceError, Region};
 use crate::xasproc::mathutils::{grid_len, remove_dups};
 use crate::xasproc::mback::{MbackParams, mback};
@@ -139,6 +140,7 @@ pub fn diffkk(
             return Err(ReduceError::LengthMismatch { x: n, y: len });
         }
     }
+    number::curve(("energy", &energy), ("f1", f1))?;
 
     let matched = mback(&energy, mu_in, f2, Some(f1), mb)?;
     let fpp = matched.fpp;
