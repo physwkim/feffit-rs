@@ -248,6 +248,9 @@ Bottom / Right / Left / Side 방향으로 바로 돌립니다.
 - **Send to Plot Data**: data·fit 곡선을 Plot Data 창으로 보냅니다.
 - **Batch…**: 같은 모델을 체크한 여러 group에 한꺼번에 적용하고 결과를 표로
   모읍니다.
+- 피팅한 뒤 group을 다시 처리하면 결과에 **stale** 표시가 붙습니다. 결과는 남아
+  있고, 저장한 파일의 머리글에는 피팅할 때의 처리 조건이 적힙니다. 새 데이터로
+  보려면 다시 피팅하세요.
 
 ## 9. FEFF 경로 만들기 (Atoms → Feff 탭)
 

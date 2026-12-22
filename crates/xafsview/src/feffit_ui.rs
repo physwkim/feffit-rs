@@ -6,12 +6,12 @@
 //! user's intent into a [`FeffitAction`] for the actions that need app-owned
 //! resources (a file dialog, the current group's data); list/table edits it
 //! applies to itself directly. The actual fit assembly lives in
-//! [`FeffitUi::run`], which the app calls with the group's `k`/`chi`.
+//! [`FeffitUi::run_group`], which the app calls with the group.
 
 use eframe::egui;
 use feffit::feffdat::{FeffPath, KGrid, ff2chi};
 use feffit::params::Parameters;
-use feffit::xasdata::Window;
+use feffit::xasdata::{Window, XasGroup};
 use feffit::{
     BadNumber, DataSet, FeffitResult, FitDataSet, FitSpace, PathSpec, Spec, Transform, XafsOutput,
     feffit, feffit_eval, xafsft,
@@ -703,24 +703,30 @@ pub struct FeffitPlot {
     pub model_chi: Vec<f64>,
     pub data: XafsOutput,
     pub model: XafsOutput,
-    /// The forward-FT window the transforms were made with: `kmin`, `kmax`,
-    /// the k-weight (also for the `kʷ·χ(k)` plot) and the taper `dk`.
-    pub kmin: f64,
-    pub kmax: f64,
+    /// The k-weight of the transforms, also for the `kʷ·χ(k)` plot.
     pub kweight: i32,
-    pub dk: f64,
     /// Whether `model`/`model_chi` are meaningful. `false` in "Only FT" mode
     /// (data transformed alone) so consumers skip the model curve and `.fit`
     /// output files.
     pub has_model: bool,
+    /// The [`crate::chi_io::provenance_reduction`] of its `.dat`/`.fit` files:
+    /// the group as it was fitted, whatever became of it since.
+    pub reduction: String,
 }
 
 impl FeffitPlot {
-    /// The forward-FT window `(kmin, kmax, kweight, dk)` these transforms were
-    /// made with, for the `.dat`/`.fit` provenance header (see
-    /// [`crate::chi_io::provenance_header`]).
-    pub fn header_ft(&self) -> (f64, f64, i32, f64) {
-        (self.kmin, self.kmax, self.kweight, self.dk)
+    /// Whether `g`'s χ(k) is still the one fitted.
+    pub fn is_of(&self, g: &XasGroup) -> bool {
+        g.k.as_ref() == Some(&self.data_k) && g.chi.as_ref() == Some(&self.data_chi)
+    }
+
+    /// `g`'s label for these curves, marked once its χ(k) is another.
+    pub fn legend(&self, g: &XasGroup) -> String {
+        if self.is_of(g) {
+            g.label.clone()
+        } else {
+            format!("{} (stale)", g.label)
+        }
     }
 
     /// Build the `(x, data_y, model_y, x-label, y-label)` series for a given
@@ -777,15 +783,15 @@ impl FeffitPlot {
     }
 
     /// The transforms the original's Plot Data reads, as
-    /// [`crate::outputs::FEFFIT`] orders them. The three k/r/q-space data files
-    /// are always produced; the three model files only when a model was fit
-    /// (`has_model`) — "Only FT" has no model, so it persists data alone.
-    /// `header` is the shared provenance block (built by the caller from the
-    /// group + FT params), emitted byte-identically into all six files.
-    pub fn output_files(&self, header: &str) -> [Option<String>; 6] {
+    /// [`crate::outputs::FEFFIT`] orders them, each under the provenance header
+    /// of `g`, the group fitted. The three k/r/q-space data files are always
+    /// produced; the three model files only when a model was fit (`has_model`)
+    /// — "Only FT" has no model, so it persists data alone.
+    pub fn output_files(&self, g: &XasGroup) -> [Option<String>; 6] {
         use crate::chi_io::{chik_string, complex5_string};
         // R-space files name their axis `r`; q-space files name it `k` (the q
         // transform lives on a k-grid) — matching the reference UWXAFS files.
+        let header = &(crate::chi_io::provenance_identity(g) + &self.reduction);
         let files = |chi: &[f64], t: &XafsOutput| {
             [
                 chik_string(header, &self.data_k, chi),
@@ -928,7 +934,7 @@ struct PathInputs {
     locals: [PathLocal; 4],
 }
 
-/// A comparable snapshot of everything that feeds [`FeffitUi::run`]: the paths'
+/// A comparable snapshot of everything that feeds [`FeffitUi::run_group`]: the paths'
 /// wiring, the global variables, the transform, the user functions, and the fit
 /// mode — but not the plot selection (changing the view does not invalidate a
 /// fit). Captured when a run completes; staleness of the shown result is
@@ -1082,6 +1088,11 @@ impl FeffitUi {
                 .is_some_and(|snap| *snap != self.fit_inputs())
     }
 
+    /// Whether `other` would fit a group the same way.
+    pub fn same_setup(&self, other: &FeffitUi) -> bool {
+        self.fit_inputs() == other.fit_inputs()
+    }
+
     /// The FT-window bounds `(min, max)` to draw as a draggable band for the
     /// current graph: the forward k-window (kmin/kmax) on the k / q / K+Q graphs,
     /// the reverse R-window (rmin/rmax) on the R graph. Paired with
@@ -1173,7 +1184,7 @@ impl FeffitUi {
     /// Per-path fitted data for the batch "Save Items", in the order the paths
     /// were fitted (the enabled rows). Empty until a fit has been run. The
     /// `path` index of each [`PathParam`](feffit::PathParam) matches the enabled
-    /// path position, since [`run`](Self::run) builds the fit's path list from
+    /// path position, since [`run_group`](Self::run_group) builds the fit's path list from
     /// exactly those rows in order.
     pub fn saved_paths(&self) -> Vec<SavedPath> {
         let Some(res) = &self.result else {
@@ -1798,6 +1809,7 @@ impl FeffitUi {
         data_k: &[f64],
         data_chi: &[f64],
         rmax_out: f64,
+        reduction: String,
     ) -> Result<FeffitPlot, String> {
         let model_chi = model_chi_at(dataset, data_k).map_err(|e| e.to_string())?;
         let out = dataset
@@ -1809,15 +1821,13 @@ impl FeffitUi {
             model_chi,
             data: out.data,
             model: out.model,
-            kmin: self.ft.kmin,
-            kmax: self.ft.kmax,
             kweight: self.ft.kweight,
-            dk: self.ft.dk,
             has_model: true,
+            reduction,
         })
     }
 
-    /// Run the active [`FitMode`] against `data_k`/`data_chi`, storing the result
+    /// Run the active [`FitMode`] against `g`'s χ(k), storing the result
     /// (when fitting) and the data-vs-model plot arrays. Returns a one-line status
     /// on success or an error message.
     ///
@@ -1825,9 +1835,12 @@ impl FeffitUi {
     /// - [`FitMode::NoFit`]: forward-evaluate the model at the current guess
     ///   values and overlay it — no optimisation, no statistics.
     /// - [`FitMode::Fit`]: full least-squares fit, then overlay the best-fit model.
-    pub fn run(&mut self, data_k: &[f64], data_chi: &[f64]) -> Result<String, String> {
+    pub fn run_group(&mut self, g: &XasGroup) -> Result<String, String> {
         // The result and plot always describe this run: a failure leaves none.
         self.clear_outcome();
+        let (Some(data_k), Some(data_chi)) = (&g.k, &g.chi) else {
+            return Err("no chi(k) — run AUTOBK on this group first".to_owned());
+        };
         if data_k.is_empty() || data_chi.len() != data_k.len() {
             return Err("Current group has no chi(k) — run AUTOBK first.".to_owned());
         }
@@ -1835,7 +1848,8 @@ impl FeffitUi {
             return Err("chi(k): k must be finite and ascending.".to_owned());
         }
         let rmax_out = self.ft.rmax + 2.0;
-        let transform = self.ft.to_transform()?;
+        let (ft, transform) = (&self.ft, self.ft.to_transform()?);
+        let reduction = crate::chi_io::provenance_reduction(g, ft.kmin, ft.kmax, ft.kweight, ft.dk);
         // Every transform below reads χ as sampled on the transform's own grid.
         let (grid_k, grid_chi) = on_transform_grid(&transform, data_k, data_chi);
 
@@ -1850,11 +1864,9 @@ impl FeffitUi {
                 // array stays length-consistent without an empty-`XafsOutput`.
                 model: data.clone(),
                 data,
-                kmin: self.ft.kmin,
-                kmax: self.ft.kmax,
                 kweight: self.ft.kweight,
-                dk: self.ft.dk,
                 has_model: false,
+                reduction,
             });
             return Ok("Only FT: transformed data χ(k) → χ(R)/χ(q).".to_owned());
         }
@@ -1881,13 +1893,15 @@ impl FeffitUi {
         // No fit: forward-evaluate the model at the guess values, no optimisation.
         if self.fit_mode == FitMode::NoFit {
             feffit_eval(&mut params, &mut fds).map_err(|e| format!("model eval failed: {e}"))?;
-            self.plot = Some(self.model_plot(&mut fds[0].dataset, data_k, data_chi, rmax_out)?);
+            let dataset = &mut fds[0].dataset;
+            self.plot = Some(self.model_plot(dataset, data_k, data_chi, rmax_out, reduction)?);
             return Ok("No fit: forward model at the current guess values.".to_owned());
         }
 
         // Fit: full least-squares optimisation.
         let res = feffit(&mut params, &mut fds).map_err(|e| format!("fit failed: {e}"))?;
-        self.plot = Some(self.model_plot(&mut fds[0].dataset, data_k, data_chi, rmax_out)?);
+        let dataset = &mut fds[0].dataset;
+        self.plot = Some(self.model_plot(dataset, data_k, data_chi, rmax_out, reduction)?);
 
         let summary = format!(
             "Fit: χ²ᵣ = {:.4}, R = {:.5}, n_idp = {:.1}, nvarys = {}, info = {}",
@@ -1897,6 +1911,11 @@ impl FeffitUi {
         // Freshness snapshot: the badge compares the live inputs against this.
         self.fitted_inputs = Some(self.fit_inputs());
         Ok(summary)
+    }
+
+    #[cfg(test)]
+    pub fn run(&mut self, k: &[f64], chi: &[f64]) -> Result<String, String> {
+        self.run_group(&XasGroup::from_chi("g", k.to_vec(), chi.to_vec()))
     }
 
     /// Render the control column. Returns a [`FeffitAction`] for app-owned work.
@@ -1909,8 +1928,8 @@ impl FeffitUi {
         ui: &mut egui::Ui,
         show_all_fits: &mut bool,
         show_all_enabled: bool,
-        fitted_group: Option<(usize, &str)>,
-        current_group: Option<(usize, &str)>,
+        fitted_group: Option<(usize, &XasGroup)>,
+        current_group: Option<(usize, &XasGroup)>,
     ) -> Option<FeffitAction> {
         let mut action = None;
 
@@ -2334,7 +2353,7 @@ impl FeffitUi {
             ui.horizontal(|ui| {
                 ui.strong("Results");
                 if let (Some(_), Some((_, g))) = (&self.result, fitted_group) {
-                    ui.weak(format!("— {g}"));
+                    ui.weak(format!("— {}", g.label));
                 }
             });
             if self.result.is_some()
@@ -2344,8 +2363,20 @@ impl FeffitUi {
                 ui.colored_label(
                     ui.visuals().warn_fg_color,
                     format!(
-                        "⚠ Fitted on {g}; the current group is {} — Run to fit it.",
-                        current_group.map_or("none", |(_, l)| l)
+                        "⚠ Fitted on {}; the current group is {} — Run to fit it.",
+                        g.label,
+                        current_group.map_or("none", |(_, g)| g.label.as_str())
+                    ),
+                );
+            }
+            if let (Some(p), Some((_, g))) = (&self.plot, fitted_group)
+                && !p.is_of(g)
+            {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    format!(
+                        "⚠ χ(k) of {} changed since this run — Run to refresh.",
+                        g.label
                     ),
                 );
             }
@@ -3200,7 +3231,8 @@ mod tests {
             ..FeffitUi::default()
         };
         ft.run(&k, &chi).expect("only-FT runs");
-        let files = ft.plot().unwrap().output_files("# g\r\n");
+        let g = XasGroup::from_chi("g", k.clone(), chi.clone());
+        let files = ft.plot().unwrap().output_files(&g);
         assert_eq!(
             files.map(|f| f.is_some()),
             [true, true, true, false, false, false],
@@ -3211,7 +3243,7 @@ mod tests {
         let mut fit = feffit_ui_with_paths();
         fit.fit_mode = FitMode::NoFit;
         fit.run(&k, &chi).expect("no-fit eval runs");
-        let files = fit.plot().unwrap().output_files("# g\r\n");
+        let files = fit.plot().unwrap().output_files(&g);
         assert!(
             files.iter().all(Option::is_some),
             "a fitted model adds the three .fit files"

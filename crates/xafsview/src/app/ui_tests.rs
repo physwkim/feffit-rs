@@ -3844,6 +3844,106 @@ fn a_fit_over_mcp_names_its_groups() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A fit whose group was reduced again since is marked, in the tab, in the
+/// batch and over MCP, and what is saved from it describes the reduction it
+/// was made on.
+#[test]
+fn a_fit_describes_the_reduction_it_was_made_on() {
+    use crate::mcp::McpRequest;
+    let dir = folder("fitstale", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let ctx = h.ctx.clone();
+    let feff = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../feffit/tests/data/feff0001.dat"
+    );
+    let app = h.state_mut();
+    app.session.folders.feffit_dir = Some(dir.clone());
+    app.mcp_add_path(serde_json::from_value(serde_json::json!({ "path": feff })).unwrap())
+        .unwrap();
+    app.feffit_batch_open = true;
+    app.tab = Tab::Feffit;
+    let call = |h: &mut Harness<'static, XafsViewApp>, to: &str| {
+        let (reply, mut rx) = tokio::sync::oneshot::channel();
+        let batch = |action: Option<&str>| {
+            serde_json::from_value(serde_json::json!({ "action": action })).unwrap()
+        };
+        let request = match to {
+            "autobk" => McpRequest::RunAutobk { reply },
+            "fit" => McpRequest::RunFit {
+                mode: Some("fit".into()),
+                reply,
+            },
+            "results" => McpRequest::GetResults { reply },
+            "batch" => McpRequest::FeffitBatch {
+                args: batch(None),
+                reply,
+            },
+            action => McpRequest::FeffitBatch {
+                args: batch(Some(action)),
+                reply,
+            },
+        };
+        h.state_mut().handle_mcp_request(request, &ctx);
+        settle(h);
+        rx.try_recv().unwrap().unwrap()
+    };
+    let rbkg = |h: &mut Harness<'static, XafsViewApp>, rbkg: f64| {
+        let args =
+            serde_json::from_value(serde_json::json!({ "autobk": { "rbkg": rbkg } })).unwrap();
+        h.state_mut().apply_mcp_params(args).unwrap();
+    };
+    rbkg(&mut h, 1.0);
+    call(&mut h, "autobk");
+    call(&mut h, "fit");
+    call(&mut h, "run_all");
+    h.state_mut()
+        .session
+        .change(0, |g| g.label = "foil".to_owned());
+    h.run();
+    assert!(!call(&mut h, "results").contains("changed since"));
+    let rows = call(&mut h, "batch");
+    assert!(rows.contains("\n  foil: ok; "), "{rows}");
+
+    rbkg(&mut h, 1.4);
+    call(&mut h, "autobk");
+    h.run();
+    let r = call(&mut h, "results");
+    assert!(r.contains("the group's χ(k) changed since this fit"), "{r}");
+    h.get_by_label("⚠ χ(k) of foil changed since this run — Run to refresh.");
+    let rows = call(&mut h, "batch");
+    assert!(rows.contains("\n  foil: ok (stale: "), "{rows}");
+    assert!(
+        h.state()
+            .plot
+            .graph_title()
+            .unwrap_or("")
+            .ends_with("(stale)"),
+    );
+    // Under the group's present name, and again to the same file.
+    for _ in 0..2 {
+        call(&mut h, "save_chi");
+    }
+    let saved = std::fs::read_to_string(dir.join("foilk.dat")).unwrap();
+    assert!(saved.starts_with("# data  : foil\r\n"), "{saved:.600}");
+    assert!(saved.contains("# bkg r =[0.00 1.00]"), "{saved:.600}");
+    assert!(!dir.join("foil_2k.dat").exists());
+
+    call(&mut h, "fit");
+    call(&mut h, "run_all");
+    assert!(!call(&mut h, "results").contains("changed since"));
+    assert!(!call(&mut h, "batch").contains("stale"));
+    // Every row was fitted with the tab's setup, which is edited now.
+    h.state_mut()
+        .apply_mcp_params(
+            serde_json::from_value(serde_json::json!({ "feffit": { "kmax": 11.0 } })).unwrap(),
+        )
+        .unwrap();
+    assert!(call(&mut h, "batch").contains("\n  foil: ok (stale: "));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The Athena tool's reply lists what was not carried over, also when a
 /// record could not be reduced, and for a save as for an open.
 #[test]

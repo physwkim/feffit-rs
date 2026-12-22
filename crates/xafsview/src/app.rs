@@ -301,10 +301,10 @@ const DEFAULT_UI_SCALE: f32 = 1.2;
 /// `runs` without the `focused` group's, identified by group index.
 fn unfocused_runs<'a>(
     focused: Option<usize>,
-    runs: impl Iterator<Item = (usize, &'a str, &'a FeffitPlot)>,
-) -> impl Iterator<Item = (&'a str, &'a FeffitPlot)> {
+    runs: impl Iterator<Item = (usize, &'a XasGroup, &'a FeffitPlot)>,
+) -> impl Iterator<Item = (&'a XasGroup, &'a FeffitPlot)> {
     runs.filter(move |(idx, ..)| Some(*idx) != focused)
-        .map(|(_, label, p)| (label, p))
+        .map(|(_, g, p)| (g, p))
 }
 
 /// The fits of the last Feffit tab "Run", each tied to its group by the stamp
@@ -314,8 +314,8 @@ struct TabRunFits {
     /// The group whose fit [`FeffitUi`] holds in detail; its base curves are
     /// drawn prominently and it is skipped in the overlay.
     focused: Option<Stamp>,
-    /// Every fitted group: `(stamp, label, plot)`.
-    fits: Vec<(Stamp, String, FeffitPlot)>,
+    /// Every fitted group: `(stamp, plot)`.
+    fits: Vec<(Stamp, FeffitPlot)>,
 }
 
 impl TabRunFits {
@@ -324,14 +324,15 @@ impl TabRunFits {
         groups.place(self.focused?)
     }
 
-    /// The fits whose groups are loaded, as `(group index, label, plot)`.
+    /// The fits whose groups are loaded, as `(group index, group, plot)`.
     fn placed<'a>(
         &'a self,
         groups: &'a Groups,
-    ) -> impl Iterator<Item = (usize, &'a str, &'a FeffitPlot)> {
-        self.fits
-            .iter()
-            .filter_map(|(of, l, p)| Some((groups.place(*of)?, l.as_str(), p)))
+    ) -> impl Iterator<Item = (usize, &'a XasGroup, &'a FeffitPlot)> {
+        self.fits.iter().filter_map(|(of, p)| {
+            let i = groups.place(*of)?;
+            Some((i, &groups[i], p))
+        })
     }
 }
 
@@ -459,12 +460,12 @@ struct DataCall {
 }
 
 /// A Feffit run's groups: the one the editor adopts, how many were asked
-/// for, the labels of those with no χ(k), and each fitted group's χ(k).
+/// for, the labels of those with no χ(k), and each fitted group.
 struct FeffitRun {
     focused: Stamp,
     targets_len: usize,
     no_chi: Vec<String>,
-    items: Vec<(Stamp, String, Vec<f64>, Vec<f64>)>,
+    items: Vec<(Stamp, XasGroup)>,
 }
 
 /// A Feffit fit on its way to Plot Data.
@@ -1757,9 +1758,12 @@ impl XafsViewApp {
             }
         };
         self.feffit_batch_open = true;
-        let (action, text) =
-            self.feffit_batch
-                .apply_mcp(&self.session.groups, &self.session.selected, call);
+        let (action, text) = self.feffit_batch.apply_mcp(
+            &self.session.groups,
+            &self.session.selected,
+            &self.feffit,
+            call,
+        );
         let outcome = match action {
             None => Ok(text),
             Some(BatchAction::RunAll) => {
@@ -2282,6 +2286,13 @@ impl XafsViewApp {
                 out.push_str(&self.feffit.report_text());
                 if self.feffit.result_is_stale() {
                     out.push_str("\n(parameters changed since this fit — run_fit again)\n");
+                }
+                if let (Some(p), Some(i)) = (
+                    self.feffit.plot(),
+                    self.feffit_tab_run.focused_place(&self.session.groups),
+                ) && !p.is_of(&self.session.groups[i])
+                {
+                    out.push_str("\n(the group's χ(k) changed since this fit — run_fit again)\n");
                 }
             }
             None => out.push_str("\nNo Feffit result yet.\n"),
@@ -3072,19 +3083,17 @@ impl XafsViewApp {
 
     /// Write the FEFFIT transforms the original's Plot Data reads, the data and
     /// (once fitted) the model in k/r/q space, to its place among `places`. The
-    /// provenance header is built from the group at `group_idx` — the group this
-    /// `plot` was fitted from — so a multi-group Feffit Run writes each group's
-    /// own provenance, not the current selection's.
+    /// files name the group at `group_idx`, the one this `plot` was fitted from,
+    /// so a multi-group Feffit Run writes each group's own provenance, not the
+    /// current selection's.
     fn write_feffit_outputs(
         &self,
         plot: &FeffitPlot,
         places: &mut Places<6>,
         group_idx: usize,
     ) -> Result<Written, String> {
-        let (kmin, kmax, kweight, dk) = plot.header_ft();
-        let g = &self.session.groups[group_idx];
-        let header = crate::chi_io::provenance_header(g, kmin, kmax, kweight, dk);
-        places.write(group_idx, plot.output_files(&header)).whole()
+        let files = plot.output_files(&self.session.groups[group_idx]);
+        places.write(group_idx, files).whole()
     }
 
     /// Where the FEFFIT files of the groups at `idxs` go, whichever button writes
@@ -4266,10 +4275,10 @@ impl XafsViewApp {
                                 n_groups > 1,
                                 self.feffit_tab_run
                                     .focused_place(&self.session.groups)
-                                    .map(|i| (i, self.session.groups[i].label.as_str())),
-                                self.session.current.and_then(|i| {
-                                    self.session.groups.get(i).map(|g| (i, g.label.as_str()))
-                                }),
+                                    .map(|i| (i, &self.session.groups[i])),
+                                self.session
+                                    .current
+                                    .and_then(|i| Some((i, self.session.groups.get(i)?))),
                             )
                             .or(feffit_action.take());
                         // Exit sits directly below the controls (그림 1-2-2-2), no gap.
@@ -4364,9 +4373,12 @@ impl XafsViewApp {
             &mut keep_open,
             [360.0, 520.0],
             |ui| {
-                action =
-                    self.feffit_batch
-                        .panel(ui, &self.session.groups, &mut self.session.selected);
+                action = self.feffit_batch.panel(
+                    ui,
+                    &self.session.groups,
+                    &mut self.session.selected,
+                    &self.feffit,
+                );
             },
         );
         self.feffit_batch_open = keep_open;
@@ -4495,20 +4507,16 @@ impl XafsViewApp {
             Some(c) if targets.contains(&c) => c,
             _ => targets[0],
         };
-        // Snapshot each target's χ(k) for the worker; the ones without stay
-        // behind for the summary.
-        let mut items: Vec<(Stamp, String, Vec<f64>, Vec<f64>)> = Vec::new();
+        // Snapshot each target for the worker; the ones without χ(k) stay behind
+        // for the summary.
+        let mut items: Vec<(Stamp, XasGroup)> = Vec::new();
         let mut no_chi: Vec<String> = Vec::new();
         for &idx in &targets {
             let g = &self.session.groups[idx];
-            match (&g.k, &g.chi) {
-                (Some(k), Some(chi)) => items.push((
-                    self.session.groups.stamp(idx),
-                    g.label.clone(),
-                    k.clone(),
-                    chi.clone(),
-                )),
-                _ => no_chi.push(g.label.clone()),
+            if g.k.is_some() && g.chi.is_some() {
+                items.push((self.session.groups.stamp(idx), g.clone()));
+            } else {
+                no_chi.push(g.label.clone());
             }
         }
         if items.is_empty() {
@@ -4545,10 +4553,10 @@ impl XafsViewApp {
             // guarantee the batch panel relies on) — including the focused one,
             // whose fitted clone the apply adopts into the editor.
             let mut fits: Vec<FeffitJobFit> = Vec::with_capacity(items.len());
-            for (done, (of, label, k, chi)) in items.into_iter().enumerate() {
+            for (done, (of, g)) in items.into_iter().enumerate() {
                 let mut cfg = template.config_clone();
-                let outcome = cfg.run(&k, &chi).map(|msg| (msg, cfg));
-                fits.push((of, label, outcome));
+                let outcome = cfg.run_group(&g).map(|msg| (msg, cfg));
+                fits.push((of, g.label, outcome));
                 job.progress(done + 1);
             }
             Box::new(move |app: &mut Self| app.finish_feffit(focused, targets_len, no_chi, fits))
@@ -4636,7 +4644,7 @@ impl XafsViewApp {
                                 first_err.get_or_insert(m);
                             }
                         }
-                        self.feffit_tab_run.fits.push((of, label.clone(), plot));
+                        self.feffit_tab_run.fits.push((of, plot));
                     }
                     told.push(if report.is_empty() {
                         format!("{label}: {msg}")
@@ -4753,9 +4761,11 @@ impl XafsViewApp {
                 // Answer a parked MCP feffit_batch run_all with the summary, the
                 // dropped groups and the results table.
                 if let Some(reply) = app.mcp_job_reply.take() {
-                    let table = app
-                        .feffit_batch
-                        .state_text(&app.session.groups, &app.session.selected);
+                    let table = app.feffit_batch.state_text(
+                        &app.session.groups,
+                        &app.session.selected,
+                        &app.feffit,
+                    );
                     let _ = reply.send(match told {
                         Ok(m) => Ok(format!("{m}\n{table}")),
                         Err(e) => Err(format!("{e}\n{table}")),
@@ -4819,7 +4829,7 @@ impl XafsViewApp {
         );
     }
 
-    /// Overlay a set of fits `(group index, label, plot)` onto the shared Feffit
+    /// Overlay a set of fits `(group index, group, plot)` onto the shared Feffit
     /// graph in the selected `space`/`part`, each in a palette colour and
     /// legended by label. The `focused` group is skipped — its base curves are
     /// already drawn. Shared
@@ -4830,10 +4840,11 @@ impl XafsViewApp {
         space: crate::feffit_ui::PlotSpace,
         part: crate::feffit_ui::PlotPart,
         focused: Option<usize>,
-        runs: impl Iterator<Item = (usize, &'a str, &'a FeffitPlot)>,
+        runs: impl Iterator<Item = (usize, &'a XasGroup, &'a FeffitPlot)>,
     ) {
         let mut j = 0usize;
-        for (label, p) in unfocused_runs(focused, runs) {
+        for (g, p) in unfocused_runs(focused, runs) {
+            let label = p.legend(g);
             let (x, data_y, model_y, _xl, _yl) = p.series(space, part);
             if x.is_empty() {
                 continue;
@@ -4866,8 +4877,12 @@ impl XafsViewApp {
             return;
         };
         // Same orientation rule as the Autobk graph: name the focused fit.
-        let title = self.feffit_fit_label().unwrap_or("Feffit").to_owned();
-        self.plot.set_graph_title(title);
+        let label = self
+            .feffit_tab_run
+            .focused_place(&self.session.groups)
+            .map(|i| p.legend(&self.session.groups[i]));
+        self.plot
+            .set_graph_title(label.as_deref().unwrap_or("Feffit"));
         let has_model = p.has_model;
 
         // K+Q: kʷ·χ(k) and χ(q) overlaid on the shared Å⁻¹ axis (four curves).
@@ -4878,7 +4893,7 @@ impl XafsViewApp {
             self.plot.set_graph_y_label(yl, rsplot::YAxis::Left);
             // Legend each focused curve with the group name (like the overlaid
             // fits), keeping the k/q + data/fit qualifier to tell the four apart.
-            let (dk, mk, dq, mq) = match self.feffit_fit_label() {
+            let (dk, mk, dq, mq) = match &label {
                 Some(n) => (
                     format!("{n} data k"),
                     format!("{n} fit k"),
@@ -4912,7 +4927,7 @@ impl XafsViewApp {
         self.plot.set_graph_y_label(ylabel, rsplot::YAxis::Left);
         // Legend the focused fit with its group name (like the overlaid fits), so
         // every trace is identified by file name — not a bare "data"/"model".
-        let (data_legend, model_legend) = match self.feffit_fit_label() {
+        let (data_legend, model_legend) = match &label {
             Some(n) => (format!("{n} data"), format!("{n} fit")),
             None => ("data".to_owned(), "model".to_owned()),
         };
@@ -6714,11 +6729,9 @@ mod tests {
             model_chi: Vec::new(),
             data: out.clone(),
             model: out,
-            kmin: 2.0,
-            kmax: 12.0,
             kweight: 2,
-            dk: 1.0,
             has_model: true,
+            reduction: String::new(),
         }
     }
 
@@ -6731,13 +6744,11 @@ mod tests {
         let stamp = |i| session.groups.stamp(i);
         let t = TabRunFits {
             focused: Some(stamp(1)),
-            fits: (0..3)
-                .map(|i| (stamp(i), format!("g{i}"), empty_fit_plot()))
-                .collect(),
+            fits: (0..3).map(|i| (stamp(i), empty_fit_plot())).collect(),
         };
         let places = |s: &Session| {
             t.placed(&s.groups)
-                .map(|(i, l, _)| (i, l.to_owned()))
+                .map(|(i, g, _)| (i, g.label.clone()))
                 .collect::<Vec<_>>()
         };
 
@@ -6753,9 +6764,10 @@ mod tests {
     #[test]
     fn a_fit_sharing_the_focused_label_is_still_overlaid() {
         let plot = empty_fit_plot();
-        let runs = [(0, "sample", &plot), (1, "sample", &plot)];
+        let g = XasGroup::from_chi("sample", vec![0.0], vec![0.0]);
+        let runs = [(0, &g, &plot), (1, &g, &plot)];
         let shown: Vec<&str> = unfocused_runs(Some(0), runs.into_iter())
-            .map(|(label, _)| label)
+            .map(|(g, _)| g.label.as_str())
             .collect();
         assert_eq!(shown, vec!["sample"]);
     }

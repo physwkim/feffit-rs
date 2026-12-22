@@ -263,6 +263,9 @@ versioned independently.
   groups have the same name, and after a trim.
 - An in-situ map built from loaded groups goes once one of them changes
   or is removed.
+- The Feffit tab, its graph and the batch table mark a fit as stale once
+  its group was reduced again, and the files saved from it describe the
+  reduction it was fitted on; they were written as fits of the new one.
 
 ## [0.4.1] - 2026-12-17
 

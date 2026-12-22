@@ -44,18 +44,29 @@ pub(crate) fn source_of(g: &XasGroup) -> String {
 }
 
 /// Build the provenance header block the original XAFSView writes above every
-/// `.chi`/`.dat`/`.fit`/`.bkg` file: the data title, χ source, reduction
-/// parameters (e0 / pre-edge range / edge step, the FT k-range / k-weight / dk,
-/// and rbkg), then the raw source-file header echoed verbatim, and a separator.
-/// Returns a CRLF-terminated block (each line `#`-prefixed) ready to hand to the
-/// serializers.
+/// `.chi`/`.dat`/`.fit`/`.bkg` file: [`provenance_identity`], then
+/// [`provenance_reduction`]. Returns a CRLF-terminated block (each line
+/// `#`-prefixed) ready to hand to the serializers.
+pub(crate) fn provenance_header(
+    g: &XasGroup,
+    kmin: f64,
+    kmax: f64,
+    kweight: i32,
+    dk: f64,
+) -> String {
+    provenance_identity(g) + &provenance_reduction(g, kmin, kmax, kweight, dk)
+}
+
+/// The lines of [`provenance_header`] a new reduction changes: its parameters
+/// (e0 / pre-edge range / edge step, the FT k-range / k-weight / dk, and rbkg),
+/// then the raw source-file header echoed verbatim, and a separator.
 ///
 /// Byte-parity with the reference is intentionally partial: the numeric values
 /// are ours (our FT engine differs), and the original's beamline block is a
 /// buggy fixed-width reflow we do not reproduce — we pass the source header
 /// through verbatim instead. Lines whose inputs are absent (e.g. e0 before
 /// normalize) are omitted rather than written with placeholder values.
-pub(crate) fn provenance_header(
+pub(crate) fn provenance_reduction(
     g: &XasGroup,
     kmin: f64,
     kmax: f64,
@@ -64,7 +75,6 @@ pub(crate) fn provenance_header(
 ) -> String {
     let mut s =
         String::with_capacity(256 + g.source_header.iter().map(|h| h.len() + 4).sum::<usize>());
-    s.push_str(&provenance_identity(g));
     push_crlf(&mut s, "# using simple minimization");
     if let (Some(e0), Some(step)) = (g.e0, g.edge_step) {
         let (p1, p2) = (g.pre1.unwrap_or(0.0), g.pre2.unwrap_or(0.0));
