@@ -77,6 +77,8 @@ struct Made {
     stddev: Vec<f64>,
     used: Vec<String>,
     excluded: Vec<String>,
+    points_left_out: Vec<f64>,
+    scans_with_gaps: Vec<String>,
     foils_left_out: Vec<String>,
     label: String,
 }
@@ -301,7 +303,7 @@ impl MergeWindow {
             m.used.len()
         ));
         ui.monospace(m.used.join(", "));
-        for line in m.left_out() {
+        for line in m.left_out(self.space) {
             ui.colored_label(ORANGE, line);
         }
     }
@@ -404,6 +406,8 @@ impl Settings {
             stddev: g.stddev.clone().unwrap_or_default(),
             used: names(&m.used),
             excluded: names(&m.excluded),
+            points_left_out: m.points_left_out,
+            scans_with_gaps: names(&m.scans_with_gaps),
             foils_left_out: names(&m.foils_left_out),
             label: g.label.clone(),
         };
@@ -421,7 +425,7 @@ impl Made {
             space_name(space),
             self.used.first().map_or("", String::as_str),
         );
-        for line in self.left_out() {
+        for line in self.left_out(space) {
             msg.push_str("; ");
             msg.push_str(&line);
         }
@@ -429,10 +433,25 @@ impl Made {
     }
 
     /// What of the scans picked is not in the merge, a line each.
-    fn left_out(&self) -> impl Iterator<Item = String> {
+    fn left_out(&self, space: MergeSpace) -> impl Iterator<Item = String> {
+        let at = |x: f64| match space {
+            MergeSpace::Chi => format!("{x:.2} Å⁻¹"),
+            MergeSpace::Mu | MergeSpace::Norm => format!("{x:.1} eV"),
+        };
+        let points = match self.points_left_out[..] {
+            [] => String::new(),
+            [x] => format!("1 point left out, at {}, with no number in", at(x)),
+            [from, .., to] => format!(
+                "{} points left out, between {} and {}, with no number in",
+                self.points_left_out.len(),
+                at(from),
+                at(to)
+            ),
+        };
         [
-            ("left out as too short", &self.excluded),
-            ("without the foil of", &self.foils_left_out),
+            ("left out as too short".to_owned(), &self.excluded),
+            (points, &self.scans_with_gaps),
+            ("without the foil of".to_owned(), &self.foils_left_out),
         ]
         .into_iter()
         .filter(|(_, names)| !names.is_empty())

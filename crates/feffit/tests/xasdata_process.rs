@@ -15,6 +15,7 @@ use feffit::xasdata::process::peakfit::{Lineshape, PeakFit, PeakSpace, Shape, pe
 use feffit::xasdata::process::rebin::{RebinGrid, rebin_group};
 use feffit::xasdata::process::selfabs::{Sample, XrayTables, atoms, booth, fluo, troger};
 use feffit::xasdata::process::whiteline::white_line;
+use feffit::xasdata::process::{How, compute_like};
 use feffit::xasdata::{
     AthenaArgs, AthenaProject, FtParams, PreEdgeParams, ReduceParams, Reference, XasGroup,
     XftrParams, normalize,
@@ -253,11 +254,70 @@ fn a_merge_names_the_foils_it_leaves_out() {
     assert_eq!((m.group.reference, m.foils_left_out), (None, Vec::new()));
 }
 
-/// A value that is no number is a gap in a merge, of the scans or of their
-/// foils; a scan of nothing else, or with no number for an energy, is refused
+/// Where one scan was not measured the merge has no point, and it is computed
+/// as any scan without those points, whichever is the standard.
+#[test]
+fn a_merge_has_no_point_where_a_scan_was_not_measured() {
+    let (e, mu) = cu();
+    let taller: Vec<f64> = mu.iter().map(|m| 1.1 * m + 0.05).collect();
+    let params = ReduceParams::default();
+    let edge = e.iter().position(|e| *e > 8979.0).unwrap();
+    let last = e.len();
+    for (what, dead) in [
+        ("a point", 300..301),
+        ("a stretch", 250..290),
+        ("the edge", edge - 3..edge + 3),
+        ("the start", 0..4),
+        ("the end", last - 30..last),
+    ] {
+        // A merge ends a point before its scans do, as Athena's.
+        let ends = dead.end.min(last - 1);
+        let measured = |v: &[f64]| [&v[..dead.start], &v[ends..last - 1]].concat();
+        let mut gap = taller.clone();
+        gap[dead.clone()].fill(f64::INFINITY);
+        let whole = normalized(e.clone(), mu.clone());
+        let gap = normalized(e.clone(), gap);
+        for (space, pair) in [
+            (MergeSpace::Mu, [&whole, &gap]),
+            (MergeSpace::Mu, [&gap, &whole]),
+            (MergeSpace::Norm, [&whole, &gap]),
+            (MergeSpace::Norm, [&gap, &whole]),
+        ] {
+            let read = |g: &XasGroup| match space {
+                MergeSpace::Norm => measured(g.norm.as_deref().unwrap()),
+                _ => measured(&g.mu),
+            };
+            let sum = add(&read(&whole), &read(&gap));
+            let mean: Vec<f64> = sum.iter().map(|v| 0.5 * v).collect();
+            let mut m = merge_groups(&pair, space, MergeWeight::Importance)
+                .unwrap()
+                .group;
+            compute_like(&mut m, pair[0], How::Merge(space), &params)
+                .unwrap_or_else(|e| panic!("{what}, {space:?}: {e}"));
+            assert_close(what, &m.energy, &measured(&e), 0.0);
+            assert_close(what, &m.mu, &mean, 1e-12);
+            assert_eq!(m.stddev.unwrap().len(), m.energy.len());
+            assert!(m.chi.unwrap().iter().all(|v| v.is_finite()), "{what}");
+        }
+    }
+
+    let k: Vec<f64> = (0..240).map(|i| 0.05 * f64::from(i)).collect();
+    let mut chi: Vec<f64> = k.iter().map(|k| (4.4 * k).sin()).collect();
+    let whole = XasGroup::from_chi("whole", k.clone(), chi.clone());
+    chi[100] = f64::NAN;
+    let gap = XasGroup::from_chi("gap", k.clone(), chi);
+    let mut m = merge_groups(&[&whole, &gap], MergeSpace::Chi, MergeWeight::Importance)
+        .unwrap()
+        .group;
+    compute_like(&mut m, &whole, How::Merge(MergeSpace::Chi), &params).unwrap();
+    assert_eq!(m.k.unwrap(), [&k[..100], &k[101..239]].concat());
+}
+
+/// A foil's own gap stays one in the merge's foil, and costs the merge no
+/// point; a scan with no number at all, or with none for an energy, is refused
 /// by name.
 #[test]
-fn a_merge_keeps_a_gap_and_refuses_a_scan_without_a_number() {
+fn a_merge_keeps_a_foils_gap_and_refuses_a_scan_without_a_number() {
     let (e, mu) = cu();
     let scan = |label: &str, mu: &[f64], foil: &[f64]| {
         let mut g = XasGroup::from_mu(label, e.clone(), mu.to_vec());
@@ -276,10 +336,14 @@ fn a_merge_keeps_a_gap_and_refuses_a_scan_without_a_number() {
         let mut gap = mu.clone();
         gap[300] = bad;
         let gaps = |y: &[f64]| y.iter().filter(|v| !v.is_finite()).count();
-        for (own, foil, want) in [(&gap, &mu, (1, 0)), (&mu, &gap, (0, 1))] {
+        for (own, foil, points, want) in [
+            (&gap, &mu, e.len() - 2, (0, 0)),
+            (&mu, &gap, e.len() - 1, (0, 1)),
+        ] {
             let m = merge(&scan("gap", own, foil)).unwrap();
             assert!(m.foils_left_out.is_empty());
             let foil = m.group.reference.unwrap().mu;
+            assert_eq!((m.group.mu.len(), foil.len()), (points, points));
             assert_eq!((gaps(&m.group.mu), gaps(&foil)), want);
         }
         let dead = vec![bad; e.len()];

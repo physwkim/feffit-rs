@@ -15258,6 +15258,50 @@ fn a_call_names_the_checked_groups_it_leaves_out() {
     std::fs::remove_dir_all(&bench.dir).unwrap();
 }
 
+/// A merge of scans of which one has a dead point is made, without that point,
+/// and says so in the tool's answer and in the window.
+#[test]
+fn a_merge_names_the_points_it_leaves_out() {
+    let mut bench = ToolBench::new("deadpoint");
+    let dead = |bench: &ToolBench, name: &str, from: f64, to: f64| {
+        let kill = |l: &str| match l.split_whitespace().next().map(str::parse::<f64>) {
+            Some(Ok(e)) if (from..to).contains(&e) => format!("{e} inf\n"),
+            _ => format!("{l}\n"),
+        };
+        let scan = std::fs::read_to_string(bench.dir.join("cu.001")).unwrap();
+        let path = bench.dir.join(name);
+        std::fs::write(&path, scan.lines().map(kill).collect::<String>()).unwrap();
+        path
+    };
+    let files = [
+        dead(&bench, "one.000", 9100.0, 9101.9),
+        dead(&bench, "many.000", 9100.0, 9140.0),
+    ];
+    let said = bench.call("load_data", &json!({"paths": files}));
+    assert!(said.unwrap_err().contains("must be a finite number"));
+    let one = "1 point left out, at 9101.8 eV, with no number in: one_000";
+    let many = "17 points left out, between 9101.8 eV and 9138.8 eV, with no number in: many_000";
+    for (groups, line) in [
+        (["cu_000", "one_000"], one),
+        (["one_000", "cu_000"], one),
+        (["cu_000", "many_000"], many),
+    ] {
+        for space in ["mu", "norm"] {
+            let merge = json!({"space": space, "groups": groups, "standard": groups[0]});
+            let said = bench.call("merge", &merge).unwrap();
+            assert!(said.contains(line), "{said}");
+            bench.h.run();
+            bench.h.get_by_label(line);
+            let made = bench.h.state().session.groups.last().unwrap();
+            assert!(made.chi.is_some(), "{said}");
+        }
+    }
+    let merge = json!({"space": "mu", "groups": ["cu_000", "cu_001"], "standard": "cu_000"});
+    let said = bench.call("merge", &merge).unwrap();
+    assert!(!said.contains("left out"), "{said}");
+    std::fs::remove_dir_all(&bench.dir).unwrap();
+}
+
 /// A foil whose detector read nothing cannot be normalized: the merge says
 /// whose it is without, in the tool's answer and in the window.
 #[test]

@@ -68,6 +68,11 @@ pub struct Merge {
     pub used: Vec<usize>,
     /// The indices of the scans left out for being too short.
     pub excluded: Vec<usize>,
+    /// The energies or k of the points left out, of the first scan's in the
+    /// range every scan covers: a scan merged has no number there.
+    pub points_left_out: Vec<f64>,
+    /// The indices of the scans merged without a number at some of them.
+    pub scans_with_gaps: Vec<usize>,
     /// The indices of the scans merged whose foil is not in the merge's: one
     /// with no finite value, no edge to normalize it by or no weight, or each
     /// when the first scan has none. A merge of χ(k) has no foil, and names none here.
@@ -96,10 +101,12 @@ impl MergeSpace {
 
 /// Merge `groups` in `space`: the first group's grid, trimmed to the range
 /// every merged scan covers, carries the weighted mean of the scans and their
-/// spread, √(Σwᵢ(yᵢ − ȳ)² · n/(n − 1)) for weights summing to one. A NaN or
-/// infinite value of a scan is a gap in the merge there; a scan of nothing
-/// else, or with no number for an energy or k, is refused. The scans' foils are merged as they are when the first has one, the
-/// [`reference`](XasGroup::reference) of the merge.
+/// spread, √(Σwᵢ(yᵢ − ȳ)² · n/(n − 1)) for weights summing to one. The merge has
+/// no point where a scan is NaN or infinite: a mean of the others would step
+/// there. A scan of nothing else, or with no number for an energy or k, is
+/// refused. The scans' foils are merged on the same points when the first has
+/// one, the [`reference`](XasGroup::reference) of the merge, a NaN where a foil
+/// alone has no number.
 pub fn merge_groups(
     groups: &[&XasGroup],
     space: MergeSpace,
@@ -151,13 +158,34 @@ pub fn merge_groups(
         .map(|&i| scans[i].0[scans[i].0.len() - 1])
         .fold(f64::INFINITY, f64::min);
     let x0 = scans[0].0;
-    let grid = &x0[index_of(x0, lo)..index_of(x0, hi).max(index_of(x0, lo))];
-    if grid.len() < 2 {
+    let covered = &x0[index_of(x0, lo)..index_of(x0, hi).max(index_of(x0, lo))];
+    if covered.len() < 2 {
         return Err(ProcessError::NoOverlap { what: space.what() });
     }
 
     let merged: Vec<_> = used.iter().map(|&i| scans[i]).collect();
-    let on_grid = on(grid, &merged);
+    let mut on_grid = on(covered, &merged);
+    let measured: Vec<bool> = (0..covered.len())
+        .map(|p| on_grid.iter().all(|y| y[p].is_finite()))
+        .collect();
+    let scans_with_gaps = (used.iter().zip(&on_grid))
+        .filter(|(_, y)| y.iter().any(|v| !v.is_finite()))
+        .map(|(&i, _)| i)
+        .collect();
+    let at = |v: &[f64], kept: bool| -> Vec<f64> {
+        let points = v.iter().zip(&measured).filter(|(_, m)| **m == kept);
+        points.map(|(v, _)| *v).collect()
+    };
+    let (grid, points_left_out) = (at(covered, true), at(covered, false));
+    if grid.len() < 2 {
+        return Err(ProcessError::TooFewPoints {
+            what: "the part of the range where every scan has a number",
+            need: 2,
+        });
+    }
+    for y in &mut on_grid {
+        *y = at(y, true);
+    }
     let mean = mean(&on_grid, &shares);
     let mut spread = vec![0.0; grid.len()];
     for (w, y) in shares.iter().zip(&on_grid) {
@@ -171,9 +199,9 @@ pub fn merge_groups(
     let label = format!("data merged as {}", space.what());
     let merged: Vec<_> = used.iter().map(|&i| groups[i]).collect();
     let how = How::Merge(space);
-    let mut group = XasGroup::made(merged[0], &merged[1..], how, label, grid.to_vec(), mean);
+    let (foil, in_foil) = merge_foils(&merged, space, weight, &grid).unzip();
+    let mut group = XasGroup::made(merged[0], &merged[1..], how, label, grid, mean);
     group.stddev = Some(stddev);
-    let (foil, in_foil) = merge_foils(&merged, space, weight, grid).unzip();
     group.reference = foil;
     let in_foil = in_foil.unwrap_or_default();
     let has_foil = |n: &usize| space != MergeSpace::Chi && merged[*n].reference.is_some();
@@ -185,6 +213,8 @@ pub fn merge_groups(
         group,
         used,
         excluded,
+        points_left_out,
+        scans_with_gaps,
         foils_left_out,
     })
 }
@@ -294,6 +324,32 @@ mod tests {
         assert_eq!(
             merge_groups(&[&a, &c], MergeSpace::Mu, MergeWeight::Importance).unwrap_err(),
             ProcessError::TooFewGroups { need: 2, got: 1 }
+        );
+    }
+
+    #[test]
+    fn it_tells_the_points_left_out_and_whose_they_are() {
+        let x: Vec<f64> = (0..40).map(f64::from).collect();
+        let dead = |label: &str, points: &[usize]| {
+            let mut y = vec![1.0; 40];
+            points.iter().for_each(|&i| y[i] = f64::NAN);
+            scan(label, &x, &y)
+        };
+        let (a, b, c) = (dead("a", &[]), dead("b", &[7, 8]), dead("c", &[8, 30]));
+        let merge = |of: &[&XasGroup]| merge_groups(of, MergeSpace::Mu, MergeWeight::Importance);
+        let m = merge(&[&a, &b, &c]).unwrap();
+        assert_eq!(m.points_left_out, [7.0, 8.0, 30.0]);
+        assert_eq!(m.scans_with_gaps, [1, 2]);
+        assert_eq!(
+            (m.group.energy.len(), m.group.stddev.unwrap().len()),
+            (36, 36)
+        );
+
+        let all_but_two: Vec<usize> = (0..38).collect();
+        let refused = merge(&[&a, &dead("d", &all_but_two)]).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "the part of the range where every scan has a number holds fewer than 2 points"
         );
     }
 
