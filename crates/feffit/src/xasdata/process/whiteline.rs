@@ -12,7 +12,8 @@
 
 use super::ProcessError;
 use crate::xasdata::XasGroup;
-use crate::xasproc::mathutils::interp_linear;
+use crate::xasproc::mathutils::{MAX_GRID, grid_len, interp_linear};
+use crate::xasproc::{ReduceError, Region};
 
 /// Demeter's `whiteline.margin` (points) and `whiteline.grid` (eV).
 const MARGIN: usize = 6;
@@ -20,13 +21,23 @@ const GRID: f64 = 0.02;
 
 /// The white-line energy of `mu` on `energy`, refined on `flat` (its
 /// flattened normalization): `None` when μ(E) does not turn down above `e0`
-/// at least 6 points (Demeter's margin) inside the data.
-pub fn white_line(energy: &[f64], mu: &[f64], flat: &[f64], e0: f64) -> Option<f64> {
-    let first = energy.iter().position(|&e| e > e0)?;
-    let peak = (first + 1..mu.len()).find(|&j| mu[j] < mu[j - 1])? - 1;
-    let (lo, hi) = (peak.checked_sub(MARGIN)?, peak + MARGIN);
-    let (en, ex) = (*energy.get(lo)?, *energy.get(hi)?);
-    let n = 1 + ((ex - en) / GRID) as usize;
+/// at least 6 points (Demeter's margin) inside the data. Points too far apart
+/// for the grid are refused.
+pub fn white_line(
+    energy: &[f64],
+    mu: &[f64],
+    flat: &[f64],
+    e0: f64,
+) -> Result<Option<f64>, ReduceError> {
+    let Some((en, ex)) = about_the_peak(energy, mu, e0) else {
+        return Ok(None);
+    };
+    let n = grid_len(
+        1.0 + ((ex - en) / GRID).trunc(),
+        Region::WhiteLine,
+        MAX_GRID,
+    )?
+    .max(1);
     let step = if n > 1 {
         (ex - en) / (n - 1) as f64
     } else {
@@ -35,8 +46,16 @@ pub fn white_line(energy: &[f64], mu: &[f64], flat: &[f64], e0: f64) -> Option<f
     let grid: Vec<f64> = (0..n).map(|i| en + step * i as f64).collect();
     let on_grid = interp_linear(&grid, energy, flat);
     let top = on_grid.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let at = on_grid.iter().position(|&v| v == top)?;
-    Some(grid[at])
+    Ok(on_grid.iter().position(|&v| v == top).map(|at| grid[at]))
+}
+
+/// The energies [`MARGIN`] points either side of the first maximum of `mu`
+/// above `e0`.
+fn about_the_peak(energy: &[f64], mu: &[f64], e0: f64) -> Option<(f64, f64)> {
+    let first = energy.iter().position(|&e| e > e0)?;
+    let peak = (first + 1..mu.len()).find(|&j| mu[j] < mu[j - 1])? - 1;
+    let below = energy.get(peak.checked_sub(MARGIN)?)?;
+    Some((*below, *energy.get(peak + MARGIN)?))
 }
 
 /// [`white_line`] of a normalized group of μ(E).
@@ -50,7 +69,12 @@ pub fn white_line_of(g: &XasGroup) -> Result<f64, ProcessError> {
     if g.mu.len() != g.energy.len() || flat.len() != g.energy.len() {
         return Err(missing("μ(E)"));
     }
-    white_line(&g.energy, &g.mu, flat, e0).ok_or_else(|| missing("white line above E0"))
+    white_line(&g.energy, &g.mu, flat, e0)
+        .map_err(|error| ProcessError::Reduce {
+            label: g.label.clone(),
+            error,
+        })?
+        .ok_or_else(|| missing("white line above E0"))
 }
 
 #[cfg(test)]
@@ -79,7 +103,7 @@ mod tests {
             .zip(&energy)
             .map(|(m, e)| m - 0.03 * (e - 8980.0).max(0.0))
             .collect();
-        let wl = white_line(&energy, &mu, &flat, 8980.0).unwrap();
+        let wl = white_line(&energy, &mu, &flat, 8980.0).unwrap().unwrap();
         let top = (0..energy.len())
             .max_by(|&a, &b| flat[a].total_cmp(&flat[b]))
             .unwrap();
@@ -90,6 +114,6 @@ mod tests {
     fn a_spectrum_rising_to_its_end_has_none() {
         let energy: Vec<f64> = (0..50).map(|i| 8950.0 + i as f64).collect();
         let mu: Vec<f64> = energy.iter().map(|e| e - 8950.0).collect();
-        assert_eq!(white_line(&energy, &mu, &mu, 8960.0), None);
+        assert_eq!(white_line(&energy, &mu, &mu, 8960.0), Ok(None));
     }
 }

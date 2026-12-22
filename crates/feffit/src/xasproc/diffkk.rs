@@ -18,7 +18,7 @@
 use std::f64::consts::PI;
 
 use crate::xasproc::error::{ReduceError, Region};
-use crate::xasproc::mathutils::remove_dups;
+use crate::xasproc::mathutils::{grid_len, remove_dups};
 use crate::xasproc::mback::{MbackParams, mback};
 
 /// smallest tolerated energy step, in eV (`larch` `TINY_ENERGY`).
@@ -27,6 +27,10 @@ const TINY_ENERGY: f64 = 0.00050;
 const FOPI: f64 = 4.0 / PI;
 /// `larch` `diffkk` `TINY` denominator floor.
 const TINY: f64 = 1e-20;
+
+/// The longest grid [`kkmclr_sca`] runs over, in a time that grows as the
+/// square of it: seconds.
+const MAX_KK: usize = 1 << 16;
 
 /// `numpy.linspace(start, stop, num)` with `endpoint=True`.
 fn linspace(start: f64, stop: f64, num: usize) -> Vec<f64> {
@@ -140,8 +144,8 @@ pub fn diffkk(
     let fpp = matched.fpp;
 
     // even grid with an even number of points, ~1 eV spacing
-    let span = (energy[n - 1] - energy[0]).trunc() as i64;
-    let npts = (span + span % 2) as usize;
+    let span = (energy[n - 1] - energy[0]).trunc();
+    let npts = grid_len(span + span % 2.0, Region::KkGrid, MAX_KK)?;
     if npts < 2 {
         return Err(ReduceError::TooFewPoints {
             region: Region::KkGrid,

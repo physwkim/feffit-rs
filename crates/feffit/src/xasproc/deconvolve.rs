@@ -11,8 +11,8 @@
 use crate::number::{require, size};
 use crate::xasproc::error::{ReduceError, Region};
 use crate::xasproc::mathutils::{
-    MAX_GRID, convolve_full, convolve_valid, gaussian, interp_cubic, lorentzian, remove_dups,
-    solve_linear,
+    MAX_GRID, convolve_full, convolve_valid, gaussian, grid_len, interp_cubic, lorentzian,
+    remove_dups, solve_linear,
 };
 
 const TINY_ENERGY: f64 = 0.00050;
@@ -308,13 +308,8 @@ pub fn xas_convolve(energy: &[f64], norm: &[f64], p: &ConvParams) -> Result<Vec<
     let npad = 1usize.saturating_add(((estep * 2.01).max(50.0 * esigma) / estep) as usize);
     require(npad <= MAX_GRID, "esigma", CONVOLVES)?;
     let enmax = en.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-    let npts = npad.saturating_add((enmax / estep) as usize);
-    if npts > MAX_GRID {
-        return Err(ReduceError::TooManyPoints {
-            region: Region::Spectrum,
-            most: MAX_GRID,
-        });
-    }
+    let points = npad as f64 + (enmax / estep).trunc();
+    let npts = grid_len(points, Region::Spectrum, MAX_GRID)?;
 
     let x: Vec<f64> = (0..npts).map(|i| i as f64 * estep).collect();
     let y = interp_cubic(&en, norm, &x)?;

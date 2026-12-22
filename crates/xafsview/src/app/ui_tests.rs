@@ -10767,6 +10767,85 @@ fn mcp_sets_e0_of_groups() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A scan whose energies are a clock's nanoseconds has no white line, which
+/// Set E0 and Group values say of that group alone.
+#[test]
+fn a_scan_against_the_clock_is_refused_its_white_line_alone() {
+    use crate::mcp::{DataTypeArgs, GroupValuesArgs, SetE0Args};
+    let row = |i: usize, energy: f64| {
+        let e = 8779.0 + 2.0 * i as f64;
+        let mu = 0.5 + 1.0 / (1.0 + (-(e - 8979.0)).exp());
+        let line = 0.6 * (-((e - 8985.0) / 3.0).powi(2)).exp();
+        format!("{energy} {}\n", mu + line)
+    };
+    let energies = |of: fn(usize) -> f64| -> String {
+        let rows = (0..400).map(|i| row(i, of(i)));
+        std::iter::once("# energy mu\n".to_owned())
+            .chain(rows)
+            .collect()
+    };
+    let clock = energies(|i| 1.76e18 + 1e9 * i as f64);
+    let good = energies(|i| 8779.0 + 2.0 * i as f64);
+    let dir = folder("clock", &[("clock.dat", &clock), ("good.dat", &good)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("clock.dat"), dir.join("good.dat")]);
+    let fallback = h.state().reduction.reduce_params();
+    let app = h.state_mut();
+    let xanes = DataTypeArgs {
+        to: "xanes".into(),
+        groups: Some(vec!["clock".into()]),
+        scope: None,
+    };
+    let r = app
+        .data_type
+        .apply_mcp(&app.session.groups, None, &[], &fallback, &xanes);
+    app.apply_group_tool(r).unwrap();
+    app.session.current = Some(0);
+    app.recompute_reduction(0);
+    let why = "more than 2097152 points in the 0.02 eV grid about the white line: \
+               the energies lie too far apart or the step is too small";
+
+    let checked = app.session.checked();
+    let a = GroupValuesArgs {
+        groups: Some("all".into()),
+        plot: None,
+        save: None,
+    };
+    let text = app
+        .group_values
+        .apply_mcp(&app.session.groups, &checked, &a)
+        .unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(lines[2].ends_with("\tnan"), "{}", lines[2]);
+    assert!(lines[3].ends_with("\t8985.000"), "{}", lines[3]);
+    assert_eq!(
+        lines[6..],
+        [format!("# no white line for 0: 'clock': {why}")]
+    );
+
+    let r = app.set_e0.apply_mcp(
+        &app.session.groups,
+        app.session.current,
+        &[],
+        &fallback,
+        &SetE0Args {
+            method: "white_line".into(),
+            fraction: None,
+            groups: None,
+            scope: Some("all".into()),
+        },
+    );
+    let said = app.apply_group_tool(r).unwrap();
+    assert!(
+        said.starts_with(
+            "E0 of 1 group(s) set to the peak of the white line: good 8985.00 eV; not set: clock: "
+        ),
+        "{said}"
+    );
+    assert!(said.contains(why), "{said}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A preview refused is made again once its group changes.
 #[test]
 fn a_rebin_refused_is_tried_again_on_a_change() {

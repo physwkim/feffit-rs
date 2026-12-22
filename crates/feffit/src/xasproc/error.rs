@@ -22,6 +22,8 @@ pub enum Region {
     Smoothing,
     /// The 1 eV grid diffKK transforms on.
     KkGrid,
+    /// The 0.02 eV grid the white line is looked for on.
+    WhiteLine,
     /// The LCF or PCA fit range, on the reference spectrum's grid.
     FitRange,
 }
@@ -56,8 +58,8 @@ pub enum ReduceError {
     DependentComponents { rank: usize, ncomps: usize },
     /// A parameter is a number the step cannot compute with.
     BadNumber(BadNumber),
-    /// The width, step or range given asks for more than `most` points in
-    /// `region`.
+    /// The energies, or the width, step or range given, ask for more than
+    /// `most` points in `region`.
     TooManyPoints { region: Region, most: usize },
 }
 
@@ -75,6 +77,7 @@ impl fmt::Display for Region {
                 "the grid under the smoothing window (sgwindow, or esigma by default)"
             }
             Region::KkGrid => "the 1 eV Kramers-Kronig grid",
+            Region::WhiteLine => "the 0.02 eV grid about the white line",
             Region::FitRange => "the fit range",
         })
     }
@@ -108,7 +111,8 @@ impl fmt::Display for ReduceError {
             ReduceError::TooManyPoints { region, most } => {
                 write!(
                     f,
-                    "the settings ask for more than {most} points in {region}"
+                    "more than {most} points in {region}: the energies lie too far apart or the \
+                     step is too small"
                 )
             }
         }

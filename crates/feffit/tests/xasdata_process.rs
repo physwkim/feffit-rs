@@ -335,7 +335,9 @@ fn finds_white_lines_as_athena_does() {
     let r = reference("ref_whiteline.txt");
     for case in ["cu", "peak"] {
         let get = |k: &str| &r[&format!("{case}.{k}")];
-        let wl = white_line(get("energy"), get("mu"), get("flat"), get("e0")[0]).unwrap();
+        let wl = white_line(get("energy"), get("mu"), get("flat"), get("e0")[0])
+            .unwrap()
+            .unwrap();
         assert!((wl - get("wl")[0]).abs() < 1e-9, "{case}: {wl}");
     }
 }

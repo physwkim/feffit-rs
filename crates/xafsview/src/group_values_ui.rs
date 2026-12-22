@@ -324,8 +324,9 @@ impl GroupValuesWindow {
         stats(&values)
     }
 
-    /// The table as tab-separated columns, its averages and standard
-    /// deviations as comments; a missing value is `nan`.
+    /// The table as tab-separated columns, its averages, its standard
+    /// deviations and why a group has no white line as comments; a missing
+    /// value is `nan`.
     fn text(&self) -> String {
         let num = |v: Option<f64>, q: Quantity| {
             v.map_or("nan".to_owned(), |v| format!("{v:.*}", decimals(q)))
@@ -356,6 +357,11 @@ impl GroupValuesWindow {
                 s(Quantity::Shift),
                 s(Quantity::WhiteLine),
             );
+        }
+        for (i, r) in self.rows.iter().enumerate() {
+            if let Err(why) = &r.white_line {
+                let _ = writeln!(t, "# no white line for {i}: {}", one_line(why));
+            }
         }
         t
     }

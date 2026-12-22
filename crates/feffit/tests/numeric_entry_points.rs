@@ -112,6 +112,8 @@ enum Value {
     Int(i32),
     /// The length of the data, spread over them or in a row.
     Points(usize),
+    /// How much energy or k as many points lie over.
+    Span(f64),
 }
 
 impl Value {
@@ -136,6 +138,7 @@ impl Value {
             Value::Count(_) => [0, 1, 1 << 40, usize::MAX].map(Value::Count).to_vec(),
             Value::Int(_) => [0, -1, i32::MIN, i32::MAX].map(Value::Int).to_vec(),
             Value::Points(_) => [0, 1, 2, 3, 4, 5, 12, 20].map(Value::Points).to_vec(),
+            Value::Span(_) => [1e6, 1e9, 1e12, 1e18].map(Value::Span).to_vec(),
         }
     }
 
@@ -148,6 +151,11 @@ impl Value {
 /// another.
 const SPREAD: &str = "points spread";
 const IN_A_ROW: &str = "points in a row";
+
+/// The spans of the energies or k swept, as of a scan whose first column is a
+/// time: the first point left where it is, or the edge.
+const FROM_THE_FIRST: &str = "span of the points from the first";
+const ABOUT_THE_EDGE: &str = "span of the points about the edge";
 
 /// The parameters of one call: each its case's own value but the one swept.
 #[derive(Default)]
@@ -221,6 +229,24 @@ impl At {
             }
             _ => all,
         }
+    }
+
+    /// The energies or k of the data, as many as `cut` and over their own span
+    /// or one swept.
+    fn along(&self, all: Vec<f64>, edge: f64) -> Vec<f64> {
+        let (first, last) = (all[0], all[all.len() - 1]);
+        let own = Value::Span(last - first);
+        let asked = [(FROM_THE_FIRST, first), (ABOUT_THE_EDGE, edge)];
+        let asked = asked.map(|(name, at)| (self.ask(name, own), at));
+        let wide = asked.into_iter().find(|(v, _)| *v != own);
+        let all = match wide {
+            Some((Value::Span(span), at)) => {
+                let by = span / (last - first);
+                all.iter().map(|x| at + by * (x - at)).collect()
+            }
+            _ => all,
+        };
+        self.cut(all)
     }
 
     fn int(&self, name: &str, own: i32) -> i32 {
@@ -330,7 +356,7 @@ fn wrong(text: &str, param: &str, value: Value) -> Option<String> {
     let param = param.split(" (").next().unwrap();
     let own = param.rsplit(['.', ':']).next().unwrap();
     match kind(text) {
-        Kind::Refused if matches!(value, Value::Points(_)) => None,
+        Kind::Refused if matches!(value, Value::Points(_) | Value::Span(_)) => None,
         Kind::Refused if !spoken(text).contains(&spoken(own)) => {
             Some(format!("does not name it: {start}"))
         }
@@ -403,7 +429,7 @@ fn chi_of_k(at: &At) -> (Vec<f64>, Vec<f64>) {
     let k: Vec<f64> = (0..200).map(|i| 0.05 * f64::from(i)).collect();
     let chi = k.iter().map(|k| (4.0 * k).sin() * (-0.1 * k).exp());
     let chi = chi.collect();
-    (at.cut(k), at.cut(chi))
+    (at.along(k, 0.0), at.cut(chi))
 }
 
 fn complex(at: &At) -> Vec<Complex64> {
@@ -891,7 +917,7 @@ fn spectrum(at: &At) -> (Vec<f64>, Vec<f64>) {
         0.2 - 1e-5 * (e - 8900.0) + edge * (1.0 + fine)
     });
     let mu = mu.collect();
-    (at.cut(energy), at.cut(mu))
+    (at.along(energy, 8979.0), at.cut(mu))
 }
 
 fn autobk_params(at: &At) -> AutobkParams {

@@ -18,7 +18,9 @@ use num_complex::Complex64;
 use rusty_fitpack::{splev, splrep};
 
 use crate::xasproc::error::{ReduceError, Region};
-use crate::xasproc::mathutils::{ETOK, index_nearest, index_of, interp_linear, remove_dups};
+use crate::xasproc::mathutils::{
+    ETOK, grid_len, index_nearest, index_of, interp_linear, remove_dups,
+};
 use crate::xasproc::preedge::{PreEdgeParams, pre_edge};
 use crate::xasproc::special::{erf, t_ppf};
 
@@ -436,13 +438,7 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
     };
 
     // gridded output k
-    let nkout = (1.01 + kmax / kstep) as usize;
-    if nkout > nfft {
-        return Err(ReduceError::TooManyPoints {
-            region: Region::AboveE0,
-            most: nfft,
-        });
-    }
+    let nkout = grid_len(1.01 + kmax / kstep, Region::AboveE0, nfft)?;
     let kout: Vec<f64> = (0..nkout).map(|i| kstep * i as f64).collect();
 
     let iemax = n.min(2 + index_of(&energy, ek0 + kmax * kmax / ETOK)) - 1;

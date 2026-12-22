@@ -26,8 +26,19 @@ pub const KTOE: f64 = 3.809_982_116_154_859_7;
 /// `ETOK = 1/KTOE`, the eV→k^2 conversion factor.
 pub const ETOK: f64 = 1.0 / KTOE;
 
-/// The longest grid laid out from a caller's width or step: seconds of work.
+/// The longest grid laid out over a caller's data, or from a width or step:
+/// seconds of work.
 pub(crate) const MAX_GRID: usize = 1 << 21;
+
+/// The length of the grid that has `points` in `region`, a number the span of
+/// the data or a step decides: past `most` it is refused.
+pub(crate) fn grid_len(points: f64, region: Region, most: usize) -> Result<usize, ReduceError> {
+    let n = points as usize;
+    if n > most {
+        return Err(ReduceError::TooManyPoints { region, most });
+    }
+    Ok(n)
+}
 
 /// `larch.xafs.xafsutils.etok`: photo-electron energy (eV) → wavenumber
 /// (`sqrt(E·ETOK)`); returns 0 for negative energy, matching larch's guard.
