@@ -5846,6 +5846,73 @@ fn a_peak_fit_warns_of_a_width_of_0() {
     std::fs::remove_dir_all(&bench.dir).unwrap();
 }
 
+/// A fit warns of the values it ended at, group by group as its table tells
+/// them, though every starting value was sound.
+#[test]
+fn a_peak_fit_warns_of_the_values_it_ended_at() {
+    let mut bench = ToolBench::new("fittedodd");
+    let mut wrong = Vec::new();
+    let mut warned = [0; 2];
+    for shape in feffit::xasdata::process::peakfit::Shape::ALL {
+        let args = json!({
+            "groups": ["cu_000", "cu_001"], "emin": -20, "emax": 30, "lineshapes": [
+                {"shape": "atan", "name": "edge"},
+                {"shape": shape.name(), "name": "odd", "center": 9150, "width": 30, "fix": []},
+            ],
+        });
+        let told = bench.call("peak_fit", &args).unwrap();
+        for g in bench.h.state().session.groups.iter().take(2) {
+            let (e0, label) = (g.e0.unwrap(), &g.label);
+            let row = |start: &str| {
+                let line = told.lines().find(|l| l.starts_with(&format!("{start}\t")));
+                line.unwrap()
+                    .split('\t')
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            };
+            let odd = row("group").iter().position(|h| h.starts_with("odd"));
+            // The row of a group not fitted has the reason alone.
+            let (far, negative) = match &row(label)[1..] {
+                [_] => (false, false),
+                cells => {
+                    let odd = odd.unwrap();
+                    let center: f64 = cells[odd].parse().unwrap();
+                    let far = !(e0 - 30.0..=e0 + 200.0).contains(&center);
+                    (far, cells[odd + 1].starts_with('-'))
+                }
+            };
+            for (n, (is, what)) in [
+                (far, "The centroid of odd appears to be well "),
+                (negative, "The width of odd is negative."),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let told_it = told.contains(&format!("warning: After the fit of {label}: {what}"));
+                warned[n] += usize::from(told_it);
+                if told_it != is {
+                    wrong.push(format!("{what:?} of {label}:\n{told}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+    assert!(warned.iter().all(|&n| n > 0), "{warned:?}");
+
+    // The window shows it, and only of a value the fit was free to change.
+    for (fix, n) in [(json!([]), 1), (json!(["center", "width"]), 0)] {
+        let args = json!({"group": "cu_000", "emin": -20, "emax": 30, "lineshapes": [
+            {"shape": "atan", "name": "edge"},
+            {"shape": "atan", "name": "odd", "center": 9150, "width": 30, "fix": fix},
+        ]});
+        bench.call("peak_fit", &args).unwrap();
+        bench.h.run();
+        let shown = "After the fit of cu_000: The width of odd is negative.";
+        assert_eq!(bench.h.query_all_by_label(shown).count(), n, "{args}");
+    }
+    std::fs::remove_dir_all(&bench.dir).unwrap();
+}
+
 /// The merge tool's word on the foils: a merge of μ(E) or norm(E) is aligned
 /// by reference when its standard is, and a merge of χ(k) is not.
 #[test]

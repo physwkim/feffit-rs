@@ -433,30 +433,32 @@ impl PeakFitWindow {
             .unzip()
     }
 
-    /// Athena's checks before a fit, shown with its outcome.
-    fn sanity(&self, e0: f64, lineshapes: &[Lineshape]) -> Vec<String> {
+    /// Athena's checks before a fit, shown with its outcome; of `fitted`
+    /// lineshapes only the values the fit was free to change.
+    fn sanity(&self, e0: f64, lineshapes: &[Lineshape], fitted: bool) -> Vec<String> {
         let mut w = Vec::new();
-        if self.emin.abs() > 200.0 {
+        if !fitted && self.emin.abs() > 200.0 {
             w.push("The lower bound of the fit is very far from E0".to_owned());
         }
-        if self.emax.abs() > 200.0 {
+        if !fitted && self.emax.abs() > 200.0 {
             w.push("The upper bound of the fit is very far from E0".to_owned());
         }
         for ls in lineshapes {
             let n = &ls.name;
-            if ls.values[1] < e0 - 30.0 {
+            let asked = |i: usize| !(fitted && ls.fixed[i]);
+            if asked(1) && ls.values[1] < e0 - 30.0 {
                 w.push(format!(
                     "The centroid of {n} appears to be well below the XANES data range."
                 ));
             }
-            if ls.values[1] > e0 + 200.0 {
+            if asked(1) && ls.values[1] > e0 + 200.0 {
                 w.push(format!(
                     "The centroid of {n} appears to be well above the XANES data range."
                 ));
             }
-            if ls.values[2] < 0.0 {
+            if asked(2) && ls.values[2] < 0.0 {
                 w.push(format!("The width of {n} is negative."));
-            } else if ls.values[2] == 0.0 && !ls.shape.is_step() {
+            } else if asked(2) && ls.values[2] == 0.0 && !ls.shape.is_step() {
                 w.push(format!(
                     "The width of {n} is 0: a peak needs a width above 0."
                 ));
@@ -466,11 +468,21 @@ impl PeakFitWindow {
                      from a width above 0."
                 ));
             }
-            if ls.shape.nparams() == 4 && ls.values[3] < 0.0 {
+            if asked(3) && ls.shape.nparams() == 4 && ls.values[3] < 0.0 {
                 w.push(format!("The 4th parameter of {n} is negative."));
             }
         }
         w
+    }
+
+    /// The same checks of the values a fit of `g` ended at, which Athena makes
+    /// when Fit is pressed again.
+    fn check_fitted(&mut self, g: &XasGroup, out: &PeakFit) {
+        let Some(e0) = g.e0 else { return };
+        for w in self.sanity(e0, &out.lineshapes, true) {
+            self.warnings
+                .push(format!("After the fit of {}: {w}", g.label));
+        }
     }
 
     /// Fit the picked group, or with `fit` false only sum the lineshapes.
@@ -488,7 +500,7 @@ impl PeakFitWindow {
         };
         let (at, lineshapes) = self.included();
         self.warnings =
-            g.e0.map_or_else(Vec::new, |e0| self.sanity(e0, &lineshapes));
+            g.e0.map_or_else(Vec::new, |e0| self.sanity(e0, &lineshapes, false));
         match peak_fit(g, self.space, self.emin, self.emax, &lineshapes, fit) {
             Ok(out) => {
                 self.note = Some(if fit {
@@ -502,6 +514,7 @@ impl PeakFitWindow {
                     format!("Summed {} lineshapes on {}", lineshapes.len(), g.label)
                 });
                 if fit {
+                    self.check_fitted(g, &out);
                     self.take_values(&at, &out);
                 }
                 self.shown = Some(Shown {
@@ -539,7 +552,7 @@ impl PeakFitWindow {
         self.shown = None;
         let (at, mut start) = self.included();
         let first = which.first().and_then(|&i| groups.get(i)?.e0);
-        self.warnings = first.map_or_else(Vec::new, |e0| self.sanity(e0, &start));
+        self.warnings = first.map_or_else(Vec::new, |e0| self.sanity(e0, &start, false));
         let mut last = None;
         for (n, &i) in which.iter().enumerate() {
             let Some(g) = groups.get(i) else { continue };
@@ -547,6 +560,7 @@ impl PeakFitWindow {
                 .map_err(|e| reason(&g.label, &e));
             match &fit {
                 Ok(out) => {
+                    self.check_fitted(g, out);
                     start.clone_from(&out.lineshapes);
                     last = Some((i, out.clone()));
                 }
