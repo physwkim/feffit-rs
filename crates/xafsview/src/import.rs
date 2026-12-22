@@ -49,7 +49,7 @@ pub struct BatchSetup {
 pub enum ReadingFormat {
     #[default]
     NoFile,
-    Read(ImportState),
+    Read(Box<ImportState>),
     /// The first staged file could not be read, so there are no columns to
     /// read the others with.
     Unreadable {
@@ -84,7 +84,7 @@ impl ReadingFormat {
         };
         match ColumnFile::from_path(path) {
             Ok(cf) => {
-                *self = Self::Read(ImportState::new(cf));
+                *self = Self::Read(Box::new(ImportState::new(cf)));
                 Ok(())
             }
             Err(e) => {

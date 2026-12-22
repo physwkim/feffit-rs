@@ -404,6 +404,9 @@ versioned independently.
 - A theory χ(k) standard that does not rise in k is refused by name. The
   background was fitted to it as if its points were in order, which bent
   it.
+- A number printed as ***** (or --- or ?) in a data file no longer ends
+  the scan there, dropping every row below it without a word; the point
+  is kept without a value.
 
 ## [0.4.1] - 2026-12-17
 

@@ -6,7 +6,9 @@
 //! (`larch/io/columnfile.py`):
 //!
 //! - A line is **data** when every token parses as a float; everything else is a
-//!   header (or trailing footer) line.
+//!   header (or trailing footer) line. Beside data, a row of as many columns
+//!   may have marks where its writer had no number to print (`*****`, `---`):
+//!   those are NaN.
 //! - Column **labels** come from `# Column.N: <name> …` tags when present,
 //!   otherwise from the last header line before the data block, split on
 //!   whitespace; failing that, `col1, col2, …`.
@@ -32,6 +34,8 @@ pub struct ColumnFile {
     pub labels: Vec<String>,
     /// Column-major data: `columns[c][r]` is row `r` of column `c`.
     pub columns: Vec<Vec<f64>>,
+    /// Which of the file's numbers are not in the columns, a line each.
+    pub notes: Vec<String>,
 }
 
 /// What went wrong reading a column file.
@@ -101,46 +105,59 @@ impl ColumnFile {
         let lines: Vec<&str> = text.lines().collect();
         let start = skip.map_or(0, |n| n.min(lines.len()));
 
-        // First pass: find the contiguous data block. A line is "data" when it
-        // is non-empty and every token parses as a float. The block runs from
-        // the first such line (at or after the forced `start`) to the last
-        // consecutive such line (a non-float line afterwards is a footer and
-        // ends the block).
-        let mut first_data: Option<usize> = None;
-        let mut rows: Vec<Vec<f64>> = Vec::new();
-        for (i, line) in lines.iter().enumerate().skip(start) {
-            match parse_floats(line) {
-                Some(vals) if !vals.is_empty() => {
-                    if first_data.is_none() {
-                        first_data = Some(i);
-                    }
-                    rows.push(vals);
-                }
-                _ => {
-                    if first_data.is_some() {
-                        break; // footer: data block has ended
-                    }
-                }
-            }
-        }
-        let first_data =
-            first_data.ok_or_else(|| skip.map_or(ReadError::NoData, ReadError::NoDataAfter))?;
+        // The data block is the run of rows around the first line (at or after
+        // the forced `start`) that is all numbers, whose width is the column
+        // count; a line that is no row ends it, as a footer does.
+        let (numbers, ncols) = lines[start..]
+            .iter()
+            .enumerate()
+            .find_map(|(i, line)| Some((start + i, parse_floats(line)?.len())))
+            .ok_or_else(|| skip.map_or(ReadError::NoData, ReadError::NoDataAfter))?;
+        let is_row = |line: &&&str| parse_row(line, ncols).is_some();
+        let above = lines[start..numbers].iter().rev().take_while(is_row);
+        let first_data = numbers - above.count();
+        let end = first_data + lines[first_data..].iter().take_while(is_row).count();
 
         // Header lines are everything before the data block.
         let header: Vec<String> = lines[..first_data].iter().map(|s| s.to_string()).collect();
 
-        // Column count is the width of the first data row; ragged rows are
-        // truncated to it so a stray short/long trailing row can't corrupt the
-        // column shape.
-        let ncols = rows[0].len();
-        let mut columns: Vec<Vec<f64>> = vec![Vec::with_capacity(rows.len()); ncols];
-        for row in &rows {
+        // A longer row is cut to the column count, and a shorter one left out:
+        // which of its columns it lacks is not known.
+        let mut columns: Vec<Vec<f64>> = vec![Vec::with_capacity(end - first_data); ncols];
+        let mut short = Vec::new();
+        for (i, row) in (first_data..end).filter_map(|i| Some((i, parse_row(lines[i], ncols)?))) {
             if row.len() < ncols {
-                continue; // skip a short row rather than pad with garbage
+                short.push(i + 1);
+                continue;
             }
-            for (c, col) in columns.iter_mut().enumerate() {
-                col.push(row[c]);
+            for (col, v) in columns.iter_mut().zip(row) {
+                col.push(v);
             }
+        }
+
+        let mut notes = Vec::new();
+        // The last row of a scan still being written is short.
+        short.pop_if(|line| *line == lines.len());
+        if let Some(line) = short.first() {
+            notes.push(format!(
+                "left out {} with fewer numbers than the {ncols} columns, first line {line}",
+                rows_of(short.len()),
+            ));
+        }
+        let unread = lines[end..]
+            .iter()
+            .filter(|line| parse_floats(line).is_some_and(|row| row.len() >= ncols))
+            .count();
+        if unread > 0 {
+            let what = match lines[end].trim() {
+                "" => "blank".to_owned(),
+                text => format!("{:?}", text.chars().take(40).collect::<String>()),
+            };
+            notes.push(format!(
+                "the data end at line {} ({what}): {} after it not read",
+                end + 1,
+                rows_of(unread),
+            ));
         }
 
         let labels = guess_labels(&header, ncols);
@@ -150,6 +167,7 @@ impl ColumnFile {
             header,
             labels,
             columns,
+            notes,
         })
     }
 
@@ -291,26 +309,41 @@ fn match_forms(label: &str) -> Vec<String> {
     forms
 }
 
+/// The words of a line, none for one that has none or is a comment.
+fn words_of(line: &str) -> Option<Vec<&str>> {
+    let line = line.trim();
+    let words: Vec<&str> = line
+        .split([' ', '\t', ',', '\r'])
+        .filter(|t| !t.is_empty())
+        .collect();
+    (!words.is_empty() && !line.starts_with(|c| COMMENT_CHARS.contains(c))).then_some(words)
+}
+
 /// Split a line into floats. Returns `None` if the line is empty, begins with a
 /// comment character, or any token fails to parse — i.e. it is *not* a data row.
 fn parse_floats(line: &str) -> Option<Vec<f64>> {
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
+    words_of(line)?.iter().map(|w| w.parse().ok()).collect()
+}
+
+/// A row of the block of data of `ncols` columns: numbers, or as many words as
+/// columns, NaN for a mark where the writer had no number to print.
+fn parse_row(line: &str, ncols: usize) -> Option<Vec<f64>> {
+    if let Some(numbers) = parse_floats(line) {
+        return Some(numbers);
+    }
+    let words = words_of(line)?;
+    let mark = |w: &str| w.bytes().all(|b| b.is_ascii_punctuation());
+    if words.len() != ncols || words.iter().all(|w| mark(w)) {
         return None;
     }
-    if let Some(c) = trimmed.chars().next()
-        && COMMENT_CHARS.contains(c)
-    {
-        return None;
-    }
-    let mut out = Vec::new();
-    for tok in trimmed
-        .split([' ', '\t', ',', '\r'])
-        .filter(|t| !t.is_empty())
-    {
-        out.push(tok.parse::<f64>().ok()?);
-    }
-    if out.is_empty() { None } else { Some(out) }
+    words
+        .iter()
+        .map(|w| w.parse().ok().or_else(|| mark(w).then_some(f64::NAN)))
+        .collect()
+}
+
+fn rows_of(n: usize) -> String {
+    format!("{n} row{}", if n == 1 { "" } else { "s" })
 }
 
 /// Whether `line` reads as a numeric data row under the same tokenization the
@@ -432,6 +465,42 @@ mod tests {
             ColumnFile::from_text_skip(text, Some(999)),
             Err(ReadError::NoDataAfter(999))
         ));
+    }
+
+    /// The rows of numbers in no column are told, but for the last one of a
+    /// scan still being written.
+    #[test]
+    fn the_rows_left_out_are_told() {
+        let read = |middle: &str, last: &str| {
+            let text = format!("# e i0 it\n1 2 3\n2 3 4\n{middle}\n4 5 6\n5 6 7\n{last}");
+            let file = ColumnFile::from_text(&text).unwrap();
+            (file.nrows(), file.notes)
+        };
+        let told = |note: &str| vec![note.to_owned()];
+        assert_eq!(read("3 4 5", ""), (5, vec![]));
+        assert_eq!(read("3 4 5", "6 7"), (5, vec![]));
+        assert_eq!(read("3 4 5", "\n# end\n3 rows\n"), (5, vec![]));
+        assert_eq!(
+            read("3 4", "6 7"),
+            (
+                4,
+                told("left out 1 row with fewer numbers than the 3 columns, first line 4")
+            )
+        );
+        assert_eq!(
+            read("", ""),
+            (
+                2,
+                told("the data end at line 4 (blank): 2 rows after it not read")
+            )
+        );
+        assert_eq!(
+            read("#S 2  ascan", ""),
+            (
+                2,
+                told("the data end at line 4 (\"#S 2  ascan\"): 2 rows after it not read")
+            )
+        );
     }
 
     #[test]

@@ -70,3 +70,49 @@ fn raw_mode_returns_mutrans_unchanged() {
     .expect("raw mu");
     assert_eq!(mu, cf.column(3).unwrap().to_vec());
 }
+
+/// A scan of 20 points whose row 8 (and row 0, when `also_first`) is `bad`.
+fn scan(bad: &str, also_first: bool) -> String {
+    let row = |i: usize| match i {
+        8 => bad.to_owned(),
+        0 if also_first => bad.to_owned(),
+        _ => format!("{} 1000 {}", 8900 + i, 500 - i),
+    };
+    let rows: Vec<String> = (0..20).map(row).collect();
+    format!("# energy i0 itrans\n{}\n# end of scan\n", rows.join("\n"))
+}
+
+/// A counter wider than its column is printed as `*****`: the rest of its row
+/// and of the scan is data, and μ has no value there alone.
+#[test]
+fn a_number_that_was_not_printed_leaves_the_rest_of_the_scan() {
+    for bad in ["8908 1000 ******", "8908,1000,---", "8908\t1000\t?"] {
+        for also_first in [false, true] {
+            let file = ColumnFile::from_text(&scan(bad, also_first)).unwrap();
+            assert_eq!(file.labels, ["energy", "i0", "itrans"], "{bad}");
+            assert_eq!(file.nrows(), 20, "{bad}");
+            assert_eq!(file.column(1).unwrap(), [1000.0; 20], "{bad}");
+            let lost: Vec<usize> = (0..20).filter(|&i| file.columns[2][i].is_nan()).collect();
+            let want: &[usize] = if also_first { &[0, 8] } else { &[8] };
+            assert_eq!(lost, want, "{bad}");
+            let spec = MuSpec::Transmission {
+                energy: 0,
+                i0: 1,
+                it: 2,
+            };
+            let (_, mu) = build_mu(&file, &spec, MonitorPolicy::ClampNonPositive).unwrap();
+            let lost: Vec<usize> = (0..20).filter(|&i| !mu[i].is_finite()).collect();
+            assert_eq!(lost, want, "{bad}");
+        }
+    }
+    // A footer is no row, whatever it is made of.
+    for footer in [
+        "--- --- ---",
+        "20 points measured",
+        "8908 ******",
+        "* 8908 1000",
+    ] {
+        let text = format!("# e i0 it\n1 2 3\n2 3 4\n{footer}\n");
+        assert_eq!(ColumnFile::from_text(&text).unwrap().nrows(), 2, "{footer}");
+    }
+}
