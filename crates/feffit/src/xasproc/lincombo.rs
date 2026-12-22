@@ -27,6 +27,7 @@
 //! ported.
 
 use crate::lm::{LmfitConfig, lmfit_leastsq};
+use crate::number;
 use crate::params::parameters::Bounds;
 use nalgebra::{DMatrix, DVector};
 
@@ -45,8 +46,9 @@ use crate::xasproc::mathutils::{index_of, interp_cubic, lstsq};
 /// Returns `(xdat, rows)` where `rows[0]` is the reference y on `xdat` and
 /// `rows[i]` is curve `i` interpolated onto `xdat`. The slice may hold one
 /// point or none, as numpy's does; the fits that read it set their own
-/// minimum. Fails if `curves` is empty, the reference has no point, a curve
-/// pairs arrays of different lengths, or [`interp_cubic`] refuses a curve.
+/// minimum. Fails if `xmin` or `xmax` is NaN, `curves` is empty, the reference
+/// has no point, a curve pairs arrays of different lengths, or
+/// [`interp_cubic`] refuses a curve.
 ///
 /// This is the regridding step shared by LCF ([`lincombo_fit`], reference =
 /// the unknown) and PCA ([`pca_train`](crate::xasproc::pca::pca_train), reference = the
@@ -57,6 +59,8 @@ pub fn groups2matrix(
     xmin: f64,
     xmax: f64,
 ) -> Result<(Vec<f64>, Vec<Vec<f64>>), ReduceError> {
+    number::end("xmin", xmin)?;
+    number::end("xmax", xmax)?;
     let &(x0, y0) = curves
         .first()
         .ok_or(ReduceError::TooFewComponents { need: 1, got: 0 })?;

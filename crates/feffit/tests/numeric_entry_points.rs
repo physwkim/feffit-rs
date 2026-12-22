@@ -21,7 +21,7 @@ use feffit::params::Parameters;
 use feffit::xafsft::{
     Window, fft_padded, ftwindow, ifft_padded, xftf, xftf_fast, xftf_prep, xftr, xftr_fast,
 };
-use feffit::xasdata::batch::ReduceParams;
+use feffit::xasdata::batch::{ReduceParams, average_curves};
 use feffit::xasdata::process::align::{
     AlignFit, AlignWith, Spectrum, align_groups, align_spectra, apply_alignment, calibrate_group,
     shift_group,
@@ -40,6 +40,7 @@ use feffit::xasdata::{
     reduce_group, smooth_mu, trim, xftf_group, xftr_group,
 };
 use feffit::xasproc::clean::{deglitch_point_mask, deglitch_range_mask, glitch_indices, trim_mask};
+use feffit::xasproc::lincombo::groups2matrix;
 use feffit::xasproc::mathutils::{convolve_full, convolve_valid, dmude, gradient, polyfit, smooth};
 use feffit::xasproc::{
     AutobkParams, ConvParams, DeconvForm, DeconvParams, Edge, MbackNormParams, MbackParams,
@@ -1603,6 +1604,38 @@ fn moved() -> Vec<Case> {
     ]
 }
 
+/// Three spectra, the last two on energies of their own.
+fn mixture(at: &At) -> Vec<(Vec<f64>, Vec<f64>)> {
+    let (energy, mu) = spectrum(at);
+    let bent = |by: f64| -> Vec<f64> {
+        let bend = |(e, m): (&f64, &f64)| m + by * ((e - 8979.0) / 40.0).sin();
+        energy.iter().zip(&mu).map(bend).collect()
+    };
+    let moved = |by: f64| energy.iter().map(|e| e + by).collect();
+    vec![
+        (energy.clone(), mu.clone()),
+        (moved(0.2), bent(0.1)),
+        (moved(-0.2), bent(-0.2)),
+    ]
+}
+
+/// The tools that read several spectra as one matrix.
+fn mixtures() -> Vec<Case> {
+    vec![
+        ("groups2matrix", |at| {
+            let all = mixture(at);
+            let curves: Vec<(&[f64], &[f64])> = all.iter().map(|(x, y)| (&x[..], &y[..])).collect();
+            let (xmin, xmax) = (at.num("xmin", 8960.0), at.num("xmax", 9010.0));
+            says!(groups2matrix(&curves, xmin, xmax))
+        }),
+        ("average_curves", |at| {
+            let all = mixture(at);
+            let curves: Vec<(&[f64], &[f64])> = all.iter().map(|(x, y)| (&x[..], &y[..])).collect();
+            says!(average_curves(&curves))
+        }),
+    ]
+}
+
 /// Every energy is as far from one that large: none is the nearest.
 #[test]
 fn no_point_is_nearest_to_an_energy_without_bounds() {
@@ -1632,6 +1665,7 @@ fn every_number_is_computed_with_or_refused_by_name() {
         process_tools(),
         self_absorption(),
         moved(),
+        mixtures(),
     ]
     .concat()
     .par_iter()
