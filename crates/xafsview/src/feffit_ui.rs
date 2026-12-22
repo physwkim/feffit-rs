@@ -723,6 +723,14 @@ impl ReportKind {
     }
 }
 
+/// What the text pop-up of the action rows shows.
+enum TextView {
+    /// The last run's log, as it is now.
+    Log,
+    /// A loaded result file.
+    File { name: String, text: String },
+}
+
 /// Data and model arrays from the last fit, ready to plot in any space.
 #[derive(Clone)]
 pub struct FeffitPlot {
@@ -1185,8 +1193,8 @@ pub struct FeffitUi {
     fit_mode: FitMode,
     /// Which "View …" result report pop-up is open (transient UI state).
     report_view: Option<ReportKind>,
-    /// An ad-hoc `(title, body)` text pop-up — a loaded result file or the log.
-    text_view: Option<(String, String)>,
+    /// What the ad-hoc text pop-up shows, while it is open.
+    text_view: Option<TextView>,
     /// The `(variable, previous value)` pairs the last "Use fit as guess"
     /// overwrote, so "Undo" can put them back.
     param_undo: Option<Vec<(FreeVar, f64)>>,
@@ -1585,10 +1593,20 @@ impl FeffitUi {
         }
     }
 
-    /// Open the ad-hoc text pop-up (a loaded result file, or the log) with the
-    /// given title and body.
-    pub fn show_text(&mut self, title: impl Into<String>, body: String) {
-        self.text_view = Some((title.into(), body));
+    /// Open the ad-hoc text pop-up on `text`, read from the file `name`.
+    pub fn show_file(&mut self, name: String, text: String) {
+        self.text_view = Some(TextView::File { name, text });
+    }
+
+    /// What "Open log" shows: the last run's fit report, or what the run did
+    /// when it fitted nothing.
+    fn log_text(&self) -> String {
+        let report = self.report_text();
+        if report.is_empty() {
+            self.last_summary().unwrap_or("No fit result.").to_owned()
+        } else {
+            report
+        }
     }
 
     /// Apply a parsed [`FeffitInp`]'s non-path settings — FT windows, fit mode,
@@ -2558,15 +2576,7 @@ impl FeffitUi {
                 .clicked()
             {
                 // Our equivalent of feffit.log is the full fit report.
-                let body = self.report_text();
-                self.text_view = Some((
-                    "Feffit log".to_owned(),
-                    if body.is_empty() {
-                        "No fit has been run yet.".to_owned()
-                    } else {
-                        body
-                    },
-                ));
+                self.text_view = Some(TextView::Log);
             }
             if widgets::action(ui, "Load inp", ROW_BTN)
                 .on_hover_text("import a UWXAFS feffit.inp (windows, variables, paths)")
@@ -2585,9 +2595,14 @@ impl FeffitUi {
         });
 
         // The ad-hoc text pop-up (loaded result file / log).
-        if let Some((title, body)) = self.text_view.clone()
-            && !text_window(ui, "feffit_text", &title, &body)
-        {
+        let still_open = match &self.text_view {
+            Some(TextView::Log) => text_window(ui, "feffit_text", "Feffit log", &self.log_text()),
+            Some(TextView::File { name, text }) => {
+                text_window(ui, "feffit_text", &format!("Loaded: {name}"), text)
+            }
+            None => false,
+        };
+        if !still_open {
             self.text_view = None;
         }
 

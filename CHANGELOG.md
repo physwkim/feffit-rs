@@ -342,6 +342,7 @@ versioned independently.
   setting they were made with changes.
 - A Feffit run over several groups names each group it could not fit,
   and why.
+- An open Feffit log shows the last run, not the one it was opened on.
 
 ## [0.4.1] - 2026-12-17
 

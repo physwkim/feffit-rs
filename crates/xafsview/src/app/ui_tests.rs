@@ -7942,6 +7942,53 @@ mod held_results {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// The open log is the last run's, whatever ran; a loaded file stays what
+    /// it was.
+    #[test]
+    fn the_open_log_follows_the_runs() {
+        fn run(h: &mut App, mode: &str) {
+            let mode = Some(mode.to_owned());
+            ask!(h, RunFit { mode: mode }).unwrap();
+            h.run();
+        }
+        fn texts(h: &App, holding: &str) -> Vec<String> {
+            h.query_all_by_label_contains(holding)
+                .map(|n| n.accesskit_node().value().unwrap_or_default())
+                .collect()
+        }
+        let dir = folder("openlog", &[("cu.dat", CU_XMU), ("old.txt", "an old fit")]);
+        let mut h = harness();
+        load(&mut h, &[dir.join("cu.dat")]);
+        h.state_mut().session.folders.feffit_dir = Some(dir.clone());
+        fit_model(&mut h);
+        run(&mut h, "fit");
+        click(&mut h, "Open log");
+        let first = h.state().feffit.report_text();
+        assert_eq!(texts(&h, "=== Fit"), [first.as_str()]);
+
+        let kmin = serde_json::json!({ "feffit": { "kmin": 4.5 } });
+        let args = Box::new(serde_json::from_value(kmin).unwrap());
+        ask!(&mut h, SetParams { args: args }).unwrap();
+        run(&mut h, "fit");
+        let second = h.state().feffit.report_text();
+        assert_ne!(first, second);
+        assert_eq!(texts(&h, "=== Fit"), [second.as_str()]);
+
+        run(&mut h, "only_ft");
+        assert!(texts(&h, "=== Fit").is_empty());
+        let log = h.get_by_role_and_label(egui::accesskit::Role::Window, "Feffit log");
+        log.get_by_label_contains("Only FT: ");
+
+        let old = dir.join("old.txt");
+        let old = serde_json::json!({"action": "load_result", "path": old});
+        let args = serde_json::from_value(old).unwrap();
+        ask!(&mut h, FeffitFile { args: args }).unwrap();
+        run(&mut h, "fit");
+        assert_eq!(texts(&h, "an old fit"), ["an old fit"]);
+        assert!(texts(&h, "=== Fit").is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// A path added under the number of a removed one keeps its own starting
     /// values from "Use fit as guess" and its "Undo".
     #[test]

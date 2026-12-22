@@ -5127,7 +5127,7 @@ impl XafsViewApp {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| "result".to_owned());
-                self.feffit.show_text(format!("Loaded: {name}"), content);
+                self.feffit.show_file(name, content);
                 Ok(format!("Loaded result from {}", path.display()))
             }
             Err(e) => Err(format!("Could not load result: {e}")),
