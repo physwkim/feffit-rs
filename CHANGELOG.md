@@ -528,6 +528,8 @@ versioned independently.
 - A fit that finishes, or an MCP run_fit / feffit_graph, no longer draws
   its curves on the graph of the Autobk tab while that tab is in front.
   The MCP replies say when the graph they set is not on screen.
+- A glitch search that finds nothing over MCP takes the marks of the
+  search before it off the graph.
 
 ## [0.4.1] - 2026-12-17
 

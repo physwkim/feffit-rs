@@ -2098,10 +2098,6 @@ impl XafsViewApp {
                 shown.join(", "),
             ));
         }
-        if total == 0 {
-            let msg = format!("no candidates at {nsig}σ in {} group(s)", targets.len());
-            return self.status.tell(Ok(msg), skipped);
-        }
         // A dry run is the MCP counterpart of the GUI "Find": when the current
         // group is targeted, preview its candidates as markers on the graph
         // (the per-group lines above already carry its report).
@@ -2109,6 +2105,10 @@ impl XafsViewApp {
             && targets.contains(&cur)
         {
             let _ = self.auto_deglitch_find(nsig);
+        }
+        if total == 0 {
+            let msg = format!("no candidates at {nsig}σ in {} group(s)", targets.len());
+            return self.status.tell(Ok(msg), skipped);
         }
         let msg = format!(
             "{total} candidate(s) at {nsig}σ in {}/{} group(s) (dry run — apply=true removes):\n{}",
@@ -3708,6 +3708,7 @@ impl XafsViewApp {
                 if n > 0 {
                     (true, format!("Auto deglitch: removed {n} point(s)"))
                 } else {
+                    self.hold_glitches(Vec::new());
                     (false, format!("Auto deglitch: no candidates at {nsig}σ"))
                 }
             }
@@ -3789,6 +3790,13 @@ impl XafsViewApp {
         }
     }
 
+    /// Take what the last search of the current group found, and mark that alone.
+    fn hold_glitches(&mut self, energies: Vec<f64>) {
+        let of = self.session.groups.stamps(self.session.current);
+        self.glitches = Held::new(energies, of);
+        self.mark_glitches();
+    }
+
     /// Preview automatic glitch candidates on the current group: switch the
     /// graph to the E-space view, mark each candidate energy, and report the
     /// count. Removes nothing — "Remove" (or the batch button) does that.
@@ -3800,10 +3808,8 @@ impl XafsViewApp {
             return Err("Load a spectrum to edit.".to_owned());
         }
         let energies = feffit::xasdata::find_glitches(g, nsig).map_err(|e| e.to_string())?;
-        let of = self.session.groups.stamps(self.session.current);
-        self.glitches = Held::new(energies.clone(), of);
+        self.hold_glitches(energies.clone());
         if energies.is_empty() {
-            self.mark_glitches();
             return Ok(format!("Auto deglitch: no candidates at {nsig}σ."));
         }
         // The markers are energies — show them on the E-space graph, which is
@@ -3844,6 +3850,8 @@ impl XafsViewApp {
                 total += n;
                 groups += 1;
                 self.session.change(idx, |slot| *slot = g);
+            } else if self.session.current == Some(idx) {
+                self.hold_glitches(Vec::new());
             }
         }
         Ok((total, groups, targets.len(), skipped))

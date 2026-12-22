@@ -19042,3 +19042,52 @@ fn a_tab_keeps_its_graph_while_the_other_one_changes() {
     assert_ne!(main_graph(&h), autobk);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_search_that_finds_nothing_leaves_no_glitch_marked() {
+    let dir = folder("nomarks", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let app = h.state_mut();
+    app.session.change(0, |g| g.mu[5] += 0.03);
+    app.session.selected = [0].into();
+    app.tab = Tab::Autobk;
+    h.run();
+    let deglitch = |h: &mut Harness<'static, XafsViewApp>, nsig: f64, apply: bool| {
+        let nsig = Some(serde_json::from_value(serde_json::json!(nsig)).unwrap());
+        output_files::ask(h, |reply| crate::mcp::McpRequest::Deglitch {
+            nsig,
+            apply,
+            reply,
+        })
+        .unwrap()
+    };
+    type Search = fn(&mut XafsViewApp) -> String;
+    let searches: [(&str, Search); 2] = [
+        ("Remove", |app| {
+            app.apply_clean_action(CleanAction::AutoDeglitch(100.0))
+                .unwrap_err()
+        }),
+        ("Find", |app| app.auto_deglitch_find(100.0).unwrap()),
+    ];
+    let marks = |h: &mut Harness<'static, XafsViewApp>| {
+        h.run();
+        h.state().plot.get_all_markers().len()
+    };
+    let mark = |h: &mut Harness<'static, XafsViewApp>| {
+        deglitch(h, 3.0, false);
+        assert_eq!(marks(h), 1);
+    };
+    for apply in [false, true] {
+        mark(&mut h);
+        let told = deglitch(&mut h, 100.0, apply);
+        assert_eq!(marks(&mut h), 0, "{told}");
+    }
+    for (what, search) in searches {
+        mark(&mut h);
+        let told = search(h.state_mut());
+        assert!(told.contains("no candidates"), "{told}");
+        assert_eq!(marks(&mut h), 0, "{what}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
