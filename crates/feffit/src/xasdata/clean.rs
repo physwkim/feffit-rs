@@ -8,6 +8,7 @@
 //! keeps every raw array the same length and resets derived results
 //! ([`XasGroup::clear_derived`]).
 
+use crate::number::BadNumber;
 use crate::xasproc::ReduceError;
 use crate::xasproc::clean::{
     deglitch_point_mask, deglitch_range_mask, drop_indices_mask, glitch_indices, removed_count,
@@ -39,17 +40,22 @@ fn apply_keep_mask(group: &mut XasGroup, mask: &[bool]) -> usize {
 
 /// Remove the single point whose energy is nearest `e` (larch deglitch "Remove
 /// point"). Returns the number of points removed (0 or 1).
-pub fn deglitch_point(group: &mut XasGroup, e: f64) -> usize {
-    let mask = deglitch_point_mask(&group.energy, e);
-    apply_keep_mask(group, &mask)
+pub fn deglitch_point(group: &mut XasGroup, e: f64) -> Result<usize, BadNumber> {
+    let mask = deglitch_point_mask(&group.energy, e)?;
+    Ok(apply_keep_mask(group, &mask))
 }
 
 /// Remove a range of points relative to `e1` (and `e2` for
 /// [`RangeSide::Between`]), matching larch deglitch "Remove range". Returns the
 /// number of points removed.
-pub fn deglitch_range(group: &mut XasGroup, side: RangeSide, e1: f64, e2: f64) -> usize {
-    let mask = deglitch_range_mask(&group.energy, side, e1, e2);
-    apply_keep_mask(group, &mask)
+pub fn deglitch_range(
+    group: &mut XasGroup,
+    side: RangeSide,
+    e1: f64,
+    e2: f64,
+) -> Result<usize, BadNumber> {
+    let mask = deglitch_range_mask(&group.energy, side, e1, e2)?;
+    Ok(apply_keep_mask(group, &mask))
 }
 
 /// The rolling-median window [`find_glitches`] / [`auto_deglitch`] detect with:
@@ -61,30 +67,27 @@ const GLITCH_WINDOW: usize = 7;
 /// their rolling median by more than `nsig` robust σ (see
 /// [`crate::xasproc::clean::glitch_indices`]). A dry run for [`auto_deglitch`]:
 /// callers preview these (plot markers, a count) before removing anything.
-pub fn find_glitches(group: &XasGroup, nsig: f64) -> Vec<f64> {
-    glitch_indices(&group.mu, nsig, GLITCH_WINDOW)
+pub fn find_glitches(group: &XasGroup, nsig: f64) -> Result<Vec<f64>, BadNumber> {
+    Ok(glitch_indices(&group.mu, nsig, GLITCH_WINDOW)?
         .into_iter()
         .map(|i| group.energy[i])
-        .collect()
+        .collect())
 }
 
 /// Remove every automatic glitch candidate (the points [`find_glitches`]
 /// reports at the same `nsig`) from `group`. Returns the number of points
 /// removed; 0 leaves the group untouched.
-pub fn auto_deglitch(group: &mut XasGroup, nsig: f64) -> usize {
-    let drop = glitch_indices(&group.mu, nsig, GLITCH_WINDOW);
-    if drop.is_empty() {
-        return 0;
-    }
-    let mask = drop_indices_mask(group.energy.len(), &drop);
-    apply_keep_mask(group, &mask)
+pub fn auto_deglitch(group: &mut XasGroup, nsig: f64) -> Result<usize, BadNumber> {
+    let drop = glitch_indices(&group.mu, nsig, GLITCH_WINDOW)?;
+    let mask = drop_indices_mask(&group.energy, &drop);
+    Ok(apply_keep_mask(group, &mask))
 }
 
 /// Trim the spectrum to the inclusive energy window `[lo, hi]` (XAFSView "Edit
 /// XMU" trim). Returns the number of points removed.
-pub fn trim(group: &mut XasGroup, lo: f64, hi: f64) -> usize {
-    let mask = trim_mask(&group.energy, lo, hi);
-    apply_keep_mask(group, &mask)
+pub fn trim(group: &mut XasGroup, lo: f64, hi: f64) -> Result<usize, BadNumber> {
+    let mask = trim_mask(&group.energy, lo, hi)?;
+    Ok(apply_keep_mask(group, &mask))
 }
 
 /// Smooth `mu(E)` in place with larch's convolution smoother
@@ -136,7 +139,7 @@ mod tests {
     #[test]
     fn deglitch_point_filters_all_columns_and_clears_derived() {
         let mut g = group();
-        let removed = deglitch_point(&mut g, 4.2);
+        let removed = deglitch_point(&mut g, 4.2).unwrap();
         assert_eq!(removed, 1);
         assert_eq!(g.energy.len(), 9);
         assert_eq!(g.mu.len(), 9);
@@ -160,7 +163,7 @@ mod tests {
     #[test]
     fn trim_keeps_only_the_window() {
         let mut g = group();
-        let removed = trim(&mut g, 3.0, 6.0);
+        let removed = trim(&mut g, 3.0, 6.0).unwrap();
         assert_eq!(removed, 6); // indices 0,1,2,7,8,9 dropped
         assert_eq!(g.energy, vec![3.0, 4.0, 5.0, 6.0]);
         assert_eq!(g.i0.as_ref().unwrap(), &vec![103.0, 104.0, 105.0, 106.0]);
@@ -169,7 +172,7 @@ mod tests {
     #[test]
     fn noop_mask_leaves_group_and_derived_untouched() {
         let mut g = group();
-        let removed = trim(&mut g, -5.0, 100.0); // window covers everything
+        let removed = trim(&mut g, -5.0, 100.0).unwrap(); // window covers everything
         assert_eq!(removed, 0);
         assert_eq!(g.energy.len(), 10);
         assert_eq!(g.e0, Some(5.0), "no-op must not wipe derived results");
@@ -225,7 +228,7 @@ mod tests {
     #[test]
     fn find_glitches_reports_energies_without_mutating() {
         let g = spiked_group();
-        assert_eq!(find_glitches(&g, 10.0), vec![7020.0]);
+        assert_eq!(find_glitches(&g, 10.0).unwrap(), vec![7020.0]);
         assert_eq!(g.energy.len(), 60, "find must not mutate");
         assert_eq!(g.e0, Some(7010.0));
     }
@@ -233,20 +236,20 @@ mod tests {
     #[test]
     fn auto_deglitch_removes_candidates_and_clears_derived() {
         let mut g = spiked_group();
-        assert_eq!(auto_deglitch(&mut g, 10.0), 1);
+        assert_eq!(auto_deglitch(&mut g, 10.0).unwrap(), 1);
         assert_eq!(g.energy.len(), 59);
         assert!(!g.energy.contains(&7020.0));
         assert_eq!(g.i0.as_ref().unwrap().len(), 59);
         assert_eq!(g.e0, None, "derived e0 must be cleared");
         // The spike is gone: a second pass finds nothing.
-        assert_eq!(auto_deglitch(&mut g, 10.0), 0);
+        assert_eq!(auto_deglitch(&mut g, 10.0).unwrap(), 0);
     }
 
     #[test]
     fn auto_deglitch_clean_spectrum_is_noop() {
         let mut g = spiked_group();
         g.mu[20] -= 5.0; // un-spike
-        assert_eq!(auto_deglitch(&mut g, 10.0), 0);
+        assert_eq!(auto_deglitch(&mut g, 10.0).unwrap(), 0);
         assert_eq!(g.e0, Some(7010.0), "no-op must not wipe derived results");
     }
 }

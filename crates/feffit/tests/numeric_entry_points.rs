@@ -23,9 +23,11 @@ use feffit::xafsft::{
 };
 use feffit::xasdata::process::align::AlignFit;
 use feffit::xasdata::{
-    FtParams, SmoothForm, XasGroup, XftrParams, autobk_group, normalize, smooth_mu, xftf_group,
+    FtParams, RangeSide, SmoothForm, XasGroup, XftrParams, auto_deglitch, autobk_group,
+    deglitch_point, deglitch_range, find_glitches, normalize, smooth_mu, trim, xftf_group,
     xftr_group,
 };
+use feffit::xasproc::clean::{deglitch_point_mask, deglitch_range_mask, glitch_indices, trim_mask};
 use feffit::xasproc::mathutils::{convolve_full, convolve_valid, dmude, gradient, polyfit, smooth};
 use feffit::xasproc::{
     AutobkParams, ConvParams, DeconvParams, Edge, MbackNormParams, MbackParams, PreEdgeParams,
@@ -222,13 +224,13 @@ trait Values {
     fn values(&self) -> Option<usize>;
 }
 
-impl Values for Vec<f64> {
+impl<T> Values for Vec<T> {
     fn values(&self) -> Option<usize> {
         Some(self.len())
     }
 }
 
-impl<E> Values for Result<Vec<f64>, E> {
+impl<T, E> Values for Result<Vec<T>, E> {
     fn values(&self) -> Option<usize> {
         self.as_ref().ok().map(Vec::len)
     }
@@ -946,6 +948,92 @@ fn smoothed() -> Vec<Case> {
     ]
 }
 
+const SIDES: [RangeSide; 2] = [RangeSide::Above, RangeSide::Below];
+
+/// Functions that take points out of a spectrum.
+fn cleaned() -> Vec<Case> {
+    vec![
+        ("deglitch_point_mask", |at| {
+            let (energy, _) = spectrum(at);
+            let e = at.num("e", 9000.0);
+            each!(energy.len(), deglitch_point_mask(&energy, e))
+        }),
+        ("deglitch_range_mask", |at| {
+            let (energy, _) = spectrum(at);
+            let (e1, e2) = (at.num("e1", 9000.0), at.num("e2", 9020.0));
+            let mask = deglitch_range_mask(&energy, RangeSide::Between, e1, e2);
+            each!(energy.len(), mask)
+        }),
+        ("deglitch_range_mask", |at| {
+            let (energy, _) = spectrum(at);
+            let mask = |side| {
+                let mask = deglitch_range_mask(&energy, side, at.num("e1", 9000.0), 0.0);
+                each!(energy.len(), mask)
+            };
+            SIDES.into_iter().flat_map(mask).collect()
+        }),
+        ("trim_mask", |at| {
+            let (energy, _) = spectrum(at);
+            let mask = trim_mask(&energy, at.num("lo", 9000.0), at.num("hi", 9200.0));
+            each!(energy.len(), mask)
+        }),
+        ("glitch_indices", |at| {
+            let (_, mu) = spectrum(at);
+            says!(glitch_indices(
+                &mu,
+                at.num("nsig", 3.0),
+                at.count("window", 7),
+            ))
+        }),
+        ("deglitch_point", |at| {
+            let mut group = XasGroup::from_mu("one", spectrum(at).0, spectrum(at).1);
+            let done = deglitch_point(&mut group, at.num("e", 9000.0));
+            fills!(done, group)
+        }),
+        ("deglitch_range", |at| {
+            let mut group = XasGroup::from_mu("one", spectrum(at).0, spectrum(at).1);
+            let (e1, e2) = (at.num("e1", 9000.0), at.num("e2", 9020.0));
+            let done = deglitch_range(&mut group, RangeSide::Between, e1, e2);
+            fills!(done, group)
+        }),
+        ("deglitch_range", |at| {
+            let left = |side| {
+                let mut group = XasGroup::from_mu("one", spectrum(at).0, spectrum(at).1);
+                let done = deglitch_range(&mut group, side, at.num("e1", 9000.0), 0.0);
+                fills!(done, group)
+            };
+            SIDES.into_iter().flat_map(left).collect()
+        }),
+        ("trim", |at| {
+            let mut group = XasGroup::from_mu("one", spectrum(at).0, spectrum(at).1);
+            let done = trim(&mut group, at.num("lo", 9000.0), at.num("hi", 9200.0));
+            fills!(done, group)
+        }),
+        ("find_glitches", |at| {
+            let group = XasGroup::from_mu("one", spectrum(at).0, spectrum(at).1);
+            says!(find_glitches(&group, at.num("nsig", 3.0)))
+        }),
+        ("auto_deglitch", |at| {
+            let mut group = XasGroup::from_mu("one", spectrum(at).0, spectrum(at).1);
+            let done = auto_deglitch(&mut group, at.num("nsig", 0.5));
+            fills!(done, group)
+        }),
+    ]
+}
+
+/// Every energy is as far from one that large: none is the nearest.
+#[test]
+fn no_point_is_nearest_to_an_energy_without_bounds() {
+    let (energy, _) = spectrum(&At::default());
+    for e in [f64::INFINITY, 1e300] {
+        let point = says!(deglitch_point_mask(&energy, e));
+        let above = says!(deglitch_range_mask(&energy, RangeSide::Above, e, 0.0));
+        for text in [point, above].concat() {
+            assert_eq!(kind(&text), Kind::Refused, "{e}: {text}");
+        }
+    }
+}
+
 #[test]
 fn every_number_is_computed_with_or_refused_by_name() {
     std::panic::set_hook(Box::new(|_| ()));
@@ -956,6 +1044,7 @@ fn every_number_is_computed_with_or_refused_by_name() {
         backgrounds(),
         edges(),
         smoothed(),
+        cleaned(),
     ]
     .concat()
     .par_iter()

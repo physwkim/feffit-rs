@@ -2002,7 +2002,7 @@ impl XafsViewApp {
     ) -> Result<String, String> {
         let nsig = self.nsig(nsig)?;
         if apply {
-            let (total, groups, targeted, skipped) = self.deglitch_targets(nsig);
+            let (total, groups, targeted, skipped) = self.deglitch_targets(nsig)?;
             if targeted == 0 {
                 return Err("no data to deglitch".to_owned());
             }
@@ -2021,7 +2021,7 @@ impl XafsViewApp {
         let (with_mu, skipped) = self.with_mu(targets.iter().copied());
         for idx in with_mu {
             let g = &self.session.groups[idx];
-            let energies = feffit::xasdata::find_glitches(g, nsig);
+            let energies = feffit::xasdata::find_glitches(g, nsig).map_err(|e| e.to_string())?;
             if energies.is_empty() {
                 continue;
             }
@@ -3714,7 +3714,7 @@ impl XafsViewApp {
         let snapshot = g.clone();
         let (changed, mut msg) = match action {
             CleanAction::AutoDeglitch(nsig) => {
-                let n = feffit::xasdata::auto_deglitch(g, nsig);
+                let n = feffit::xasdata::auto_deglitch(g, nsig).map_err(|e| e.to_string())?;
                 if n > 0 {
                     (true, format!("Auto deglitch: removed {n} point(s)"))
                 } else {
@@ -3722,15 +3722,16 @@ impl XafsViewApp {
                 }
             }
             CleanAction::DeglitchPoint(e) => {
-                let n = feffit::xasdata::deglitch_point(g, e);
+                let n = feffit::xasdata::deglitch_point(g, e).map_err(|e| e.to_string())?;
                 (n > 0, format!("Deglitch: removed {n} point(s)"))
             }
             CleanAction::DeglitchRange(side, e1, e2) => {
-                let n = feffit::xasdata::deglitch_range(g, side, e1, e2);
+                let n =
+                    feffit::xasdata::deglitch_range(g, side, e1, e2).map_err(|e| e.to_string())?;
                 (n > 0, format!("Deglitch range: removed {n} point(s)"))
             }
             CleanAction::Trim(lo, hi) => {
-                let n = feffit::xasdata::trim(g, lo, hi);
+                let n = feffit::xasdata::trim(g, lo, hi).map_err(|e| e.to_string())?;
                 (n > 0, format!("Trim: removed {n} point(s)"))
             }
             CleanAction::Smooth(sigma, form) => match feffit::xasdata::smooth_mu(g, sigma, form) {
@@ -3822,7 +3823,7 @@ impl XafsViewApp {
         if g.mu.is_empty() {
             return Err("Load a spectrum to edit.".to_owned());
         }
-        let energies = feffit::xasdata::find_glitches(g, nsig);
+        let energies = feffit::xasdata::find_glitches(g, nsig).map_err(|e| e.to_string())?;
         if energies.is_empty() {
             self.plot.set_x_markers(&[], GLITCH_MARKER);
             return Ok(format!("Auto deglitch: no candidates at {nsig:.0}σ."));
@@ -3852,13 +3853,17 @@ impl XafsViewApp {
     /// targeted, an entry for each without μ(E))`. It drops the undo snapshots
     /// of each group it changed (they no longer describe one edit) and, on any
     /// removal, stale candidate markers, and replots.
-    fn deglitch_targets(&mut self, nsig: f64) -> (usize, usize, usize, Vec<LogEntry>) {
+    fn deglitch_targets(
+        &mut self,
+        nsig: f64,
+    ) -> Result<(usize, usize, usize, Vec<LogEntry>), String> {
         let targets = self.session.run_targets();
         let mut total = 0usize;
         let mut groups = 0usize;
         let (with_mu, skipped) = self.with_mu(targets.iter().copied());
         for idx in with_mu {
-            let n = feffit::xasdata::auto_deglitch(&mut self.session.groups[idx], nsig);
+            let n = feffit::xasdata::auto_deglitch(&mut self.session.groups[idx], nsig)
+                .map_err(|e| e.to_string())?;
             if n > 0 {
                 total += n;
                 groups += 1;
@@ -3870,13 +3875,16 @@ impl XafsViewApp {
             self.plot_data.mark_dirty();
             self.replot_active_tab();
         }
-        (total, groups, targets.len(), skipped)
+        Ok((total, groups, targets.len(), skipped))
     }
 
     /// Auto-deglitch every group checked for Run (the batch counterpart of
     /// [`CleanAction::AutoDeglitch`], for a whole scan series in one pass).
     fn auto_deglitch_checked(&mut self, nsig: f64) -> (Result<String, String>, Vec<LogEntry>) {
-        let (total, groups, targeted, skipped) = self.deglitch_targets(nsig);
+        let (total, groups, targeted, skipped) = match self.deglitch_targets(nsig) {
+            Ok(done) => done,
+            Err(e) => return (Err(e), Vec::new()),
+        };
         let outcome = if targeted == 0 {
             Err("No data to deglitch.".to_owned())
         } else if total == 0 {

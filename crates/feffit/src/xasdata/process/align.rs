@@ -461,7 +461,7 @@ mod tests {
         g.reduced_with = Some(params());
         let found = g.e0.unwrap();
         calibrate_group(&mut g, found, 8979.0, AlignWith::Mu, &params()).unwrap();
-        assert_eq!(crate::xasdata::deglitch_point(&mut g, 8900.0), 1);
+        assert_eq!(crate::xasdata::deglitch_point(&mut g, 8900.0).unwrap(), 1);
         assert!(g.norm.is_none());
         assert_eq!(g.settings(&params()).pre.e0, Some(8979.0));
         assert_eq!(g.e0_or_find().unwrap(), 8979.0);
