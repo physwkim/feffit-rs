@@ -8124,7 +8124,8 @@ fn an_insitu_map_leaves_out_and_names_a_group_that_is_not_normalized() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// Text that is no energy, typed as an end of the in-situ grid, builds no map.
+/// Text that is no finite number leaves an end of the in-situ grid, and of the
+/// colours, as it was.
 #[test]
 fn an_insitu_map_has_only_energies_whatever_is_typed_for_its_ends() {
     let dir = folder("insitunan", &[("cu.dat", CU_XMU)]);
@@ -8137,26 +8138,39 @@ fn an_insitu_map_has_only_energies_whatever_is_typed_for_its_ends() {
     };
     let first = call(&mut h, json!({"channel": "xanes"}));
     h.run();
-    let ends = [
+    click(&mut h, "Autoscale");
+    for (end, typed) in [
         ("Start [eV]", "nan"),
         ("Start [eV]", "-inf"),
-        ("Stop [eV]", "nan"),
+        ("Stop [eV]", "1e999"),
         ("Stop [eV]", "inf"),
-    ];
-    for (end, typed) in ends {
-        h.get_by_role_and_label(egui::accesskit::Role::SpinButton, end)
-            .click();
+        ("min ", "nan"),
+        ("max ", "inf"),
+    ] {
+        let field = h
+            .query_all_by(|n| n.role() == egui::accesskit::Role::SpinButton)
+            .find(|n| {
+                let n = n.accesskit_node();
+                n.label().as_deref() == Some(end) || n.value().is_some_and(|v| v.starts_with(end))
+            })
+            .unwrap();
+        let id = field.accesskit_node().id();
+        field.click();
         h.run();
-        h.get_by_role_and_label(egui::accesskit::Role::SpinButton, end)
-            .type_text(typed);
+        let number = |h: &Harness<'static, XafsViewApp>| {
+            let field = h.get_by(|n| n.id() == id);
+            field.accesskit_node().numeric_value().unwrap()
+        };
+        let before = number(&h);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text(typed.to_owned()));
         h.run();
         h.key_press(egui::Key::Enter);
         h.run();
+        assert_eq!(number(&h), before, "{end} {typed}");
         click(&mut h, "Build map");
         let shown = call(&mut h, json!({}));
         assert!(first.starts_with(&shown), "{end} {typed}: {shown}");
-        h.get_by_label("energy grid needs stop > start and at least 2 steps");
-        click(&mut h, "From data");
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -13114,13 +13128,17 @@ fn a_bound_field_takes_a_number_and_clearing_it_removes_the_bound() {
         h.get_by_label(AMP_MAX).click();
         h.run();
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-        h.key_press(egui::Key::Backspace);
-        h.get_by_label(AMP_MAX).type_text(text);
+        match text {
+            "" => h.key_press(egui::Key::Backspace),
+            _ => h.event(egui::Event::Text(text.to_owned())),
+        }
         h.key_press(egui::Key::Enter);
         h.run();
         h.get_by_label(AMP_MAX).accesskit_node().numeric_value()
     };
+    assert_eq!(enter("inf"), Some(f64::INFINITY));
     assert_eq!(enter("1.2"), Some(1.2));
+    assert_eq!(enter("nan"), Some(1.2));
     assert_eq!(enter(""), Some(f64::INFINITY));
 }
 

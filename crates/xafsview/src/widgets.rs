@@ -142,7 +142,8 @@ impl<'a> NumberField<'a> {
         self
     }
 
-    /// Take a text typed for what `read` makes of it, `None` being no number.
+    /// Take a text typed for what `read` makes of it, `None` and NaN being no
+    /// number.
     pub fn custom_parser(mut self, read: impl Fn(&str) -> Option<f64> + 'a) -> Self {
         self.text.read = Some(Box::new(read));
         self
@@ -224,7 +225,7 @@ impl<'a> NumberText<'a> {
                 return None;
             }
             match &read {
-                Some(read) => read(text),
+                Some(read) => read(text).filter(|v| !v.is_nan()),
                 None => read_number(text),
             }
         };
@@ -233,10 +234,11 @@ impl<'a> NumberText<'a> {
 }
 
 /// egui's own reading of a number: spaces group digits, and a typographic
-/// minus is one.
+/// minus is one. "inf" and "nan" are none here.
 fn read_number(text: &str) -> Option<f64> {
     let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-    text.replace('\u{2212}', "-").parse().ok()
+    let number: f64 = text.replace('\u{2212}', "-").parse().ok()?;
+    number.is_finite().then_some(number)
 }
 
 /// A fixed-minimum-size plain button, so a row of action buttons is uniform.

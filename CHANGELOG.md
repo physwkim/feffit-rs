@@ -424,6 +424,10 @@ versioned independently.
   named, in the log and the MCP reply for each group reduced with it and
   under the Theory row for the current group. Outside its range it
   counts as its end value, as in Larch and Athena, and nothing said so.
+- A field takes no infinite or NaN number ("inf", "nan", 1e999) typed in
+  it and keeps the value it had; an E range, an energy grid or colour
+  limits set so left an empty result. The bound fields of Feffit still
+  take inf, which stands for no bound.
 
 ## [0.4.1] - 2026-12-17
 
