@@ -14,7 +14,6 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use eframe::egui;
-use feffit::xasdata::XasGroup;
 use rayon::prelude::*;
 
 use crate::chi_io::one_line;
@@ -22,6 +21,7 @@ use crate::feffit_ui::{FeffitPlot, FeffitUi, SavedPath};
 use crate::group_remap::GroupRemap;
 use crate::limit::Limit;
 use crate::plot::RED;
+use crate::session::{Groups, Stamp};
 
 /// The path indices the save-items files can hold.
 const PATHS: std::ops::RangeInclusive<usize> = 1..=99;
@@ -54,25 +54,12 @@ pub(crate) fn items_row_label(label: &str) -> String {
 /// One group's batch run: a clone of the Feffit tab's config (the shared
 /// template) carrying that group's fit result/plot, plus the run status.
 pub(crate) struct GroupRun {
-    /// Index of the group in the session's group list.
-    group_idx: usize,
+    /// The group as it was fitted.
+    of: Stamp,
     label: String,
     ui: FeffitUi,
     /// Outcome of the run (`Ok(summary)` / `Err(message)`).
     status: Result<String, String>,
-}
-
-/// Fit one run's config against its group's `chi(k)`, recording the status.
-/// Free of `&self` so "Run all" can fan the slow fits across cores — each call
-/// mutates only its own `run` and reads the shared `groups`.
-fn run_one(run: &mut GroupRun, groups: &[XasGroup]) {
-    run.status = match groups.get(run.group_idx) {
-        Some(g) => match (&g.k, &g.chi) {
-            (Some(k), Some(chi)) => run.ui.run(k, chi),
-            _ => Err("no chi(k) — run AUTOBK on this group first".to_owned()),
-        },
-        None => Err("group no longer exists".to_owned()),
-    };
 }
 
 /// What the panel asks the app to do this frame (disk writes and the batch
@@ -119,27 +106,28 @@ pub enum BatchAction {
 /// "Run all" — the app applies the returned runs with [`FeffitBatch::set_runs`].
 pub(crate) fn compute_runs(
     idxs: Vec<usize>,
-    groups: &[XasGroup],
+    groups: &Groups,
     template: &FeffitUi,
     tick: &(dyn Fn(usize) + Sync),
 ) -> Vec<GroupRun> {
-    let mut runs: Vec<GroupRun> = idxs
-        .into_iter()
+    let done = std::sync::atomic::AtomicUsize::new(0);
+    idxs.into_par_iter()
         .filter_map(|idx| {
-            groups.get(idx).map(|g| GroupRun {
-                group_idx: idx,
+            let g = groups.get(idx)?;
+            let mut ui = template.config_clone();
+            let status = match (&g.k, &g.chi) {
+                (Some(k), Some(chi)) => ui.run(k, chi),
+                _ => Err("no chi(k) — run AUTOBK on this group first".to_owned()),
+            };
+            tick(done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
+            Some(GroupRun {
+                of: groups.stamp(idx),
                 label: g.label.clone(),
-                ui: template.config_clone(),
-                status: Ok(String::new()),
+                ui,
+                status,
             })
         })
-        .collect();
-    let done = std::sync::atomic::AtomicUsize::new(0);
-    runs.par_iter_mut().for_each(|run| {
-        run_one(run, groups);
-        tick(done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
-    });
-    runs
+        .collect()
 }
 
 /// The Feffit batch panel: the session's checked-for-Run groups as a toggle
@@ -154,7 +142,7 @@ pub struct FeffitBatch {
     /// list changes.
     anchor: Option<usize>,
     /// Results of the last "Run all" (one per member that existed at run time),
-    /// in ascending group order.
+    /// in ascending group order; read through [`placed`](Self::placed).
     runs: Vec<GroupRun>,
     /// "Save Items": which of the eight items to write (in [`SAVE_ITEMS`] order).
     save_sel: [bool; 8],
@@ -186,13 +174,20 @@ impl Default for FeffitBatch {
 }
 
 impl FeffitBatch {
+    /// The runs whose groups are loaded, each with its group's place.
+    fn placed<'a>(&'a self, groups: &'a Groups) -> impl Iterator<Item = (usize, &'a GroupRun)> {
+        self.runs
+            .iter()
+            .filter_map(|run| Some((groups.place(run.of)?, run)))
+    }
+
     /// Render the panel over `groups`, whose checked-for-Run set is `checked`
     /// (toggled here as well as in the Data window). Returns a [`BatchAction`]
     /// for the app-owned run and disk writes.
     pub fn panel(
         &mut self,
         ui: &mut egui::Ui,
-        groups: &[XasGroup],
+        groups: &Groups,
         checked: &mut HashSet<usize>,
     ) -> Option<BatchAction> {
         let mut bubble = None;
@@ -242,7 +237,10 @@ impl FeffitBatch {
                 bubble = Some(BatchAction::RunAll);
             }
             if ui
-                .add_enabled(!self.runs.is_empty(), egui::Button::new("Clear results"))
+                .add_enabled(
+                    self.placed(groups).next().is_some(),
+                    egui::Button::new("Clear results"),
+                )
                 .clicked()
             {
                 self.runs.clear();
@@ -261,7 +259,7 @@ impl FeffitBatch {
         }
 
         ui.separator();
-        let any_fit = self.runs.iter().any(|r| r.ui.plot().is_some());
+        let any_fit = self.runs_with_plots(groups).next().is_some();
         if ui
             .add_enabled(any_fit, egui::Button::new("Save χ data+fit (all groups)"))
             .on_hover_text(
@@ -297,7 +295,7 @@ impl FeffitBatch {
                         .labelled_by(name.id);
                 });
                 let any_item = self.save_sel.iter().any(|s| *s);
-                let any_result = self.runs.iter().any(|r| r.ui.result().is_some());
+                let any_result = self.any_result(groups);
                 if ui
                     .add_enabled(
                         any_item && any_result,
@@ -314,7 +312,7 @@ impl FeffitBatch {
             });
 
         ui.separator();
-        self.results_table(ui);
+        self.results_table(ui, groups);
 
         bubble
     }
@@ -327,7 +325,7 @@ impl FeffitBatch {
     /// the batch fits.
     pub fn apply_mcp(
         &mut self,
-        groups: &[XasGroup],
+        groups: &Groups,
         checked: &HashSet<usize>,
         call: BatchCall,
     ) -> (Option<BatchAction>, String) {
@@ -364,6 +362,7 @@ impl FeffitBatch {
     /// needs, the window left as it is.
     pub fn check_mcp(
         &self,
+        groups: &Groups,
         checked: &HashSet<usize>,
         a: &crate::mcp::FeffitBatchArgs,
     ) -> Result<BatchCall, String> {
@@ -402,7 +401,7 @@ impl FeffitBatch {
             }
             Some("clear") => Some(Button::Clear),
             Some("save_chi") => {
-                if self.runs_with_plots().next().is_none() {
+                if self.runs_with_plots(groups).next().is_none() {
                     return Err("no fitted run to save — Run all first".to_owned());
                 }
                 Some(Button::SaveChi)
@@ -413,7 +412,7 @@ impl FeffitBatch {
                 if !items.unwrap_or(self.save_sel).iter().any(|s| *s) {
                     return Err("no save item selected".to_owned());
                 }
-                if !self.runs.iter().any(|r| r.ui.result().is_some()) {
+                if !self.any_result(groups) {
                     return Err("no run with a fit result — Run all first".to_owned());
                 }
                 Some(Button::SaveItems)
@@ -435,7 +434,7 @@ impl FeffitBatch {
 
     /// The window's state as text: the batch membership, the toggles and the
     /// Save-items settings, then the results table.
-    pub fn state_text(&self, groups: &[XasGroup], checked: &HashSet<usize>) -> String {
+    pub fn state_text(&self, groups: &Groups, checked: &HashSet<usize>) -> String {
         let items: Vec<&str> = SAVE_ITEMS
             .iter()
             .zip(self.save_sel)
@@ -451,11 +450,11 @@ impl FeffitBatch {
             self.save_from,
             self.save_to
         );
-        if self.runs.is_empty() {
+        if self.placed(groups).next().is_none() {
             s.push_str(" (none — check groups and Run all)");
             return s;
         }
-        for run in &self.runs {
+        for (_, run) in self.placed(groups) {
             let status = match &run.status {
                 Ok(_) => "ok".to_owned(),
                 Err(e) => format!("error: {e}"),
@@ -488,56 +487,42 @@ impl FeffitBatch {
         std::mem::take(&mut self.graph_dirty)
     }
 
-    /// Follow a change to the session's group list: runs stay on the groups
-    /// they named, and those of removed groups are dropped.
     pub fn remap_groups(&mut self, remap: GroupRemap) {
         self.anchor = self.anchor.and_then(|i| remap.index(i));
-        let before = self.runs.len();
-        self.runs
-            .retain_mut(|run| match remap.index(run.group_idx) {
-                Some(i) => {
-                    run.group_idx = i;
-                    true
-                }
-                None => false,
-            });
-        self.graph_dirty |= self.runs.len() != before;
+    }
+
+    fn any_result(&self, groups: &Groups) -> bool {
+        self.placed(groups).any(|(_, r)| r.ui.result().is_some())
     }
 
     /// Each successful run's `(group index, group label, its fit plot)`, for
     /// overlaying the whole batch onto the shared Feffit graph.
-    pub fn runs_with_plots(&self) -> impl Iterator<Item = (usize, &str, &FeffitPlot)> + '_ {
-        self.runs
-            .iter()
-            .filter_map(|r| r.ui.plot().map(|p| (r.group_idx, r.label.as_str(), p)))
+    pub fn runs_with_plots<'a>(
+        &'a self,
+        groups: &'a Groups,
+    ) -> impl Iterator<Item = (usize, &'a str, &'a FeffitPlot)> {
+        self.placed(groups)
+            .filter_map(|(i, r)| r.ui.plot().map(|p| (i, r.label.as_str(), p)))
     }
 
-    /// Adopt a finished "Run all" job's runs, each moved to its group's index
-    /// now: `now` maps an index from the job's start, `None` for a group
-    /// removed while the job ran, whose run is dropped. Returns `(total,
-    /// errors, labels of the dropped)` for the app to report.
+    /// Adopt a finished "Run all" job's runs, but those of groups removed while
+    /// it ran. Returns `(total, errors, labels of the dropped)` for the app to
+    /// report.
     pub(crate) fn set_runs(
         &mut self,
+        groups: &Groups,
         runs: Vec<GroupRun>,
-        now: impl Fn(usize) -> Option<usize>,
     ) -> (usize, usize, Vec<String>) {
-        let mut kept = Vec::with_capacity(runs.len());
-        let mut dropped = Vec::new();
-        for mut run in runs {
-            match now(run.group_idx) {
-                Some(i) => {
-                    run.group_idx = i;
-                    kept.push(run);
-                }
-                None => dropped.push(run.label),
-            }
-        }
+        let (kept, dropped): (Vec<_>, Vec<_>) = runs
+            .into_iter()
+            .partition(|run| groups.place(run.of).is_some());
         let errors = kept.iter().filter(|r| r.status.is_err()).count();
         let total = kept.len();
         self.runs = kept;
         // The run list changed, so the shared Feffit graph's batch overlay is
         // stale — the app replots when it next reads `take_graph_dirty`.
         self.graph_dirty = true;
+        let dropped = dropped.into_iter().map(|run| run.label).collect();
         (total, errors, dropped)
     }
 
@@ -546,18 +531,14 @@ impl FeffitBatch {
     /// Each file carries the provenance header built from its source group (for
     /// the reduction params + raw source header) and the FT params of its run —
     /// the same header the single-fit writer produces.
-    pub(crate) fn feffit_output_files(
-        &self,
-        groups: &[XasGroup],
-    ) -> Vec<(usize, [Option<String>; 6])> {
-        self.runs
-            .iter()
-            .filter_map(|run| {
+    pub(crate) fn feffit_output_files(&self, groups: &Groups) -> Vec<(usize, [Option<String>; 6])> {
+        self.placed(groups)
+            .filter_map(|(i, run)| {
                 let plot = run.ui.plot()?;
-                let g = groups.get(run.group_idx)?;
+                let g = groups.get(i)?;
                 let (kmin, kmax, kweight, dk) = plot.header_ft();
                 let header = crate::chi_io::provenance_header(g, kmin, kmax, kweight, dk);
-                Some((run.group_idx, plot.output_files(&header)))
+                Some((i, plot.output_files(&header)))
             })
             .collect()
     }
@@ -569,7 +550,7 @@ impl FeffitBatch {
     /// of each row and the line that names its group.
     pub(crate) fn saved_items(
         &self,
-        groups: &[XasGroup],
+        groups: &Groups,
     ) -> (Vec<(String, String)>, [Option<String>; 8]) {
         let (from, to) = if self.save_from <= self.save_to {
             (self.save_from, self.save_to)
@@ -578,11 +559,10 @@ impl FeffitBatch {
         };
         // Only groups whose last run produced a result contribute rows.
         let (rows, fitted): (Vec<(String, String)>, Vec<Vec<SavedPath>>) = self
-            .runs
-            .iter()
-            .filter_map(|run| {
+            .placed(groups)
+            .filter_map(|(i, run)| {
                 let sp = run.ui.saved_paths();
-                let source = crate::chi_io::source_of(groups.get(run.group_idx)?);
+                let source = crate::chi_io::source_of(groups.get(i)?);
                 let named = format!("{ITEMS_GROUP}{}, from {source}", one_line(&run.label));
                 (!sp.is_empty()).then(|| ((run.label.clone(), named), sp))
             })
@@ -630,9 +610,9 @@ impl FeffitBatch {
     }
 
     /// The results grid: one row per run with its status and key stats.
-    fn results_table(&mut self, ui: &mut egui::Ui) {
+    fn results_table(&self, ui: &mut egui::Ui, groups: &Groups) {
         ui.strong("Results");
-        if self.runs.is_empty() {
+        if self.placed(groups).next().is_none() {
             ui.weak("Check groups and Run all.");
             return;
         }
@@ -646,7 +626,7 @@ impl FeffitBatch {
                 ui.strong("R-factor");
                 ui.strong("nvarys");
                 ui.end_row();
-                for run in &self.runs {
+                for (_, run) in self.placed(groups) {
                     ui.label(&run.label);
                     match &run.status {
                         Ok(_) => {
@@ -677,6 +657,7 @@ impl FeffitBatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use feffit::xasdata::XasGroup;
 
     #[test]
     fn save_items_covers_all_eight_dialog_items() {
@@ -691,49 +672,42 @@ mod tests {
         assert_eq!(computed, vec!["reff+delr"]);
     }
 
-    #[test]
-    fn removing_or_clearing_groups_keeps_runs_on_the_same_groups() {
-        use crate::group_remap::GroupRemap;
-        use feffit::xasdata::XasGroup;
+    /// One loaded group per label, each with the same synthetic χ(k): enough
+    /// for the default "Only FT" transform, which needs no Feff paths.
+    fn loaded(labels: &[&str]) -> crate::session::Session {
         let k: Vec<f64> = (0..400).map(|i| i as f64 * 0.05).collect();
         let chi: Vec<f64> = k.iter().map(|&k| 0.1 * (2.0 * k).sin()).collect();
-        let mut groups: Vec<XasGroup> = ["A", "B", "C"]
-            .iter()
-            .map(|l| XasGroup::from_chi(*l, k.clone(), chi.clone()))
-            .collect();
-        let mut b = FeffitBatch::default();
-        b.set_runs(
-            compute_runs(vec![0, 2], &groups, &FeffitUi::default(), &|_| {}),
-            Some,
-        );
+        let mut s = crate::session::Session::new();
+        for l in labels {
+            s.add_group(XasGroup::from_chi(*l, k.clone(), chi.clone()));
+        }
+        s
+    }
 
-        groups.remove(0);
-        b.remap_groups(GroupRemap::Removed(0));
+    #[test]
+    fn removing_or_clearing_groups_keeps_runs_on_the_same_groups() {
+        let mut s = loaded(&["A", "B", "C"]);
+        let mut b = FeffitBatch::default();
+        let runs = compute_runs(vec![0, 2], &s.groups, &FeffitUi::default(), &|_| {});
+        b.set_runs(&s.groups, runs);
+
+        let _ = s.remove_group(0);
         let runs: Vec<(usize, &str)> = b
-            .runs
-            .iter()
-            .map(|r| (r.group_idx, r.label.as_str()))
+            .runs_with_plots(&s.groups)
+            .map(|(i, label, _)| (i, label))
             .collect();
         assert_eq!(runs, vec![(1, "C")], "A's run is gone, C's run follows C");
 
-        b.remap_groups(GroupRemap::Cleared);
-        assert!(b.runs.is_empty() && b.anchor.is_none());
+        let _ = s.clear_groups();
+        assert!(b.placed(&s.groups).next().is_none());
     }
 
     #[test]
     fn each_run_saves_for_its_group() {
-        use feffit::xasdata::XasGroup;
-        let k: Vec<f64> = (0..400).map(|i| i as f64 * 0.05).collect();
-        let chi: Vec<f64> = k.iter().map(|&k| 0.1 * (2.0 * k).sin()).collect();
-        let groups = vec![
-            XasGroup::from_chi("sample", k.clone(), chi.clone()),
-            XasGroup::from_chi("sample", k.clone(), chi.clone()),
-        ];
+        let groups = loaded(&["sample", "sample"]).groups;
         let mut b = FeffitBatch::default();
-        b.set_runs(
-            compute_runs(vec![1], &groups, &FeffitUi::default(), &|_| {}),
-            Some,
-        );
+        let runs = compute_runs(vec![1], &groups, &FeffitUi::default(), &|_| {});
+        b.set_runs(&groups, runs);
         let files = b.feffit_output_files(&groups);
         let of: Vec<usize> = files.iter().map(|(idx, _)| *idx).collect();
         assert_eq!(of, [1]);
@@ -741,15 +715,8 @@ mod tests {
 
     #[test]
     fn run_all_fits_each_checked_group_with_the_template() {
-        use feffit::xasdata::XasGroup;
-        // A synthetic χ(k) — enough for the default "Only FT" transform, which
-        // needs no Feff paths. Two groups, both checked; one shared template.
-        let k: Vec<f64> = (0..400).map(|i| i as f64 * 0.05).collect();
-        let chi: Vec<f64> = k.iter().map(|&k| 0.1 * (2.0 * k).sin()).collect();
-        let groups = vec![
-            XasGroup::from_chi("A", k.clone(), chi.clone()),
-            XasGroup::from_chi("B", k.clone(), chi.clone()),
-        ];
+        // Two groups, both checked; one shared template.
+        let groups = loaded(&["A", "B"]).groups;
         let mut b = FeffitBatch::default();
         // The app's "Run all" flow: worker half (compute_runs over the session's
         // checked groups, with a progress tick per fit) then the apply half
@@ -759,7 +726,7 @@ mod tests {
             ticks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         });
         assert_eq!(ticks.into_inner(), 2, "one progress tick per fitted group");
-        let (total, errors, dropped) = b.set_runs(runs, Some);
+        let (total, errors, dropped) = b.set_runs(&groups, runs);
         assert_eq!((total, errors, dropped), (2, 0, Vec::new()));
 
         assert_eq!(b.runs.len(), 2, "one run per checked group");
@@ -773,7 +740,10 @@ mod tests {
         );
         // The graph overlay reads every fitted run through `runs_with_plots`,
         // labelled by group — the two checked groups, in order.
-        let overlaid: Vec<&str> = b.runs_with_plots().map(|(_, label, _)| label).collect();
+        let overlaid: Vec<&str> = b
+            .runs_with_plots(&groups)
+            .map(|(_, label, _)| label)
+            .collect();
         assert_eq!(overlaid, vec!["A", "B"]);
         // Run all flagged the graph for a rebuild; the app consumes it once.
         assert!(b.take_graph_dirty(), "a finished run marks the graph dirty");
@@ -785,10 +755,7 @@ mod tests {
 
     #[test]
     fn a_saved_header_names_the_k_range_its_run_used() {
-        use feffit::xasdata::XasGroup;
-        let k: Vec<f64> = (0..400).map(|i| i as f64 * 0.05).collect();
-        let chi: Vec<f64> = k.iter().map(|&k| 0.1 * (2.0 * k).sin()).collect();
-        let groups = vec![XasGroup::from_chi("A", k, chi)];
+        let groups = loaded(&["A"]).groups;
         let mut template = FeffitUi::default();
         template
             .apply_inp(&crate::feffit_ui::parse_feffit_inp(
@@ -796,7 +763,7 @@ mod tests {
             ))
             .expect("a feffit.inp");
         let mut b = FeffitBatch::default();
-        b.set_runs(compute_runs(vec![0], &groups, &template, &|_| {}), Some);
+        b.set_runs(&groups, compute_runs(vec![0], &groups, &template, &|_| {}));
         let files = b.feffit_output_files(&groups);
         assert!(!files.is_empty());
         for content in files.iter().flat_map(|(_, f)| f).flatten() {
@@ -806,7 +773,7 @@ mod tests {
 
     #[test]
     fn mcp_sets_items_and_refuses_saves_before_a_run() {
-        let groups = vec![XasGroup::from_chi("A", vec![0.0, 0.05], vec![0.0, 0.0])];
+        let groups = loaded(&["A"]).groups;
         let checked: HashSet<usize> = [0].into_iter().collect();
         let mut b = FeffitBatch::default();
         let a = crate::mcp::FeffitBatchArgs {
@@ -816,7 +783,7 @@ mod tests {
             path_from: Some(2.into()),
             path_to: Some(3.into()),
         };
-        let call = b.check_mcp(&checked, &a).unwrap();
+        let call = b.check_mcp(&groups, &checked, &a).unwrap();
         let (action, text) = b.apply_mcp(&groups, &checked, call);
         assert!(action.is_none());
         assert!(text.contains("show all fits = false"), "{text}");
@@ -837,7 +804,7 @@ mod tests {
                 path_to: None,
             };
             let err = b
-                .check_mcp(&checked, &a)
+                .check_mcp(&groups, &checked, &a)
                 .err()
                 .expect("refused before a run");
             assert!(err.contains("Run all first"), "{action}: {err}");
@@ -849,7 +816,7 @@ mod tests {
             path_from: None,
             path_to: None,
         };
-        let call = b.check_mcp(&checked, &a).unwrap();
+        let call = b.check_mcp(&groups, &checked, &a).unwrap();
         let (action, _) = b.apply_mcp(&groups, &checked, call);
         assert!(matches!(action, Some(BatchAction::RunAll)));
         // A refused call changes nothing, the settings it names too.
@@ -859,7 +826,7 @@ mod tests {
             ..a
         };
         assert!(
-            b.check_mcp(&HashSet::new(), &refused)
+            b.check_mcp(&groups, &HashSet::new(), &refused)
                 .err()
                 .expect("refused with nothing checked")
                 .contains("no groups checked")
@@ -874,6 +841,6 @@ mod tests {
         // No runs yet → no fitted transforms to save (mirrors the disabled Save
         // buttons; the builder defends the same invariant).
         let b = FeffitBatch::default();
-        assert!(b.feffit_output_files(&[]).is_empty());
+        assert!(b.feffit_output_files(&Groups::default()).is_empty());
     }
 }

@@ -40,6 +40,7 @@ mod rebin_ui;
 mod reduce_ui;
 mod scene3d;
 mod selfabs_ui;
+mod session;
 mod status_log;
 mod timeres_ui;
 mod watcher_ui;

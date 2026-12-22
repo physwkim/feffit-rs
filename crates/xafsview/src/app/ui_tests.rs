@@ -1511,16 +1511,18 @@ fn a_difference_area_is_about_the_e0_found() {
     load(&mut h, &[dir.join("cu.dat"), dir.join("low.dat")]);
     let fallback = h.state().reduction.reduce_params();
     let app = h.state_mut();
-    let mut groups = app.session.groups.clone();
     let args: crate::mcp::DifferenceArgs =
         serde_json::from_value(serde_json::json!({"standard": "cu", "data": "low", "form": "mu"}))
             .unwrap();
-    let low = &mut groups[1];
-    low.reduced_with = None;
-    low.e0 = Some(feffit::xasproc::find_e0(&low.energy, &low.mu).unwrap());
-    let (with, _) = app.difference.apply_mcp(&groups, &fallback, &args).unwrap();
-    groups[1].e0 = None;
-    let (without, _) = app.difference.apply_mcp(&groups, &fallback, &args).unwrap();
+    app.session.change(1, |low| {
+        low.reduced_with = None;
+        low.e0 = Some(feffit::xasproc::find_e0(&low.energy, &low.mu).unwrap());
+    });
+    let groups = &app.session.groups;
+    let (with, _) = app.difference.apply_mcp(groups, &fallback, &args).unwrap();
+    app.session.change(1, |low| low.e0 = None);
+    let groups = &app.session.groups;
+    let (without, _) = app.difference.apply_mcp(groups, &fallback, &args).unwrap();
     assert!(with.contains("area"), "{with}");
     assert_eq!(with, without);
     std::fs::remove_dir_all(dir).unwrap();
@@ -1801,8 +1803,8 @@ fn a_saved_series_counts_the_fits_it_holds() {
     let paths = ["cu.dat", "low.dat", "mix.dat", "raw.dat"].map(|n| dir.join(n));
     load(&mut h, &paths);
     let app = h.state_mut();
-    let mut groups = app.session.groups.clone();
-    groups[3].clear_derived();
+    app.session.change(3, |raw| raw.clear_derived());
+    let groups = app.session.groups.clone();
     let path = dir.join("series.txt");
     let args = serde_json::from_value(serde_json::json!({
         "target": "mix", "standards": ["cu", "low"], "series": true, "save": path,
@@ -1978,7 +1980,7 @@ fn a_point_that_is_not_finite_is_deglitched() {
     let n = app.session.groups[0].mu.len();
     for bad in [f64::NAN, f64::INFINITY] {
         let clean = app.session.groups[0].clone();
-        app.session.groups[0].mu[5] = bad;
+        app.session.change(0, |g| g.mu[5] = bad);
         let at = clean.energy[5];
         let mut edit = |action: &str| {
             let v = serde_json::json!({ "action": action });
@@ -1991,7 +1993,7 @@ fn a_point_that_is_not_finite_is_deglitched() {
         edit("remove_auto").unwrap();
         let g = &app.session.groups[0];
         assert!(g.mu.iter().all(|v| v.is_finite()) && g.mu.len() < n);
-        app.session.groups[0] = clean;
+        app.session.change(0, |g| *g = clean);
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -2244,11 +2246,16 @@ fn groups_of_the_same_name_keep_files_of_their_own() {
     settle(&mut h);
     assert_eq!(written(), both, "every group");
 
-    h.state_mut().session.groups[1].label = "low".to_owned();
+    let rename = |h: &mut Harness<'_, XafsViewApp>, label: &str| {
+        h.state_mut()
+            .session
+            .change(1, |g| g.label = label.to_owned());
+    };
+    rename(&mut h, "low");
     start(&mut h, &[1]);
     assert_eq!(field(&h), "low.chi");
     assert_eq!(written(), [second("lowk.chi")], "a renamed group");
-    h.state_mut().session.groups[1].label = "cu".to_owned();
+    rename(&mut h, "cu");
 
     h.get_by_label("Output file").click();
     h.run();
@@ -2812,7 +2819,8 @@ mod output_files {
     /// a fit of both by one path.
     fn fitted(h: &mut Harness<'static, XafsViewApp>, dir: &std::path::Path) {
         load(h, &[dir.join("cu.dat"), dir.join("low.dat")]);
-        h.state_mut().session.groups[1].label = "../low: 1/2".to_owned();
+        let odd = "../low: 1/2".to_owned();
+        h.state_mut().session.change(1, |g| g.label = odd);
         h.state_mut().session.selected = [0, 1].into();
         let feff = concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -3075,7 +3083,8 @@ mod output_files {
         assert!(loaded.contains_key(&dir.join("10_30.xmu")));
         let app = h.state_mut();
         app.session.folders.autobk_dir = Some(out.clone());
-        let cu = app.session.groups.remove(0);
+        let cu = app.session.groups[0].clone();
+        app.remove_group(0);
         let names = [
             ("a/b", "a_b"),
             ("A:B", "A_B_2"),
@@ -3215,7 +3224,8 @@ mod output_files {
         load(&mut h, &[dir.join("cu.dat")]);
         let app = h.state_mut();
         app.session.folders.autobk_dir = Some(dir.join("out"));
-        let cu = app.session.groups.remove(0);
+        let cu = app.session.groups[0].clone();
+        app.remove_group(0);
         for i in 0..60 {
             let mut g = cu.clone();
             g.label = if i < 30 {
@@ -3274,11 +3284,11 @@ mod output_files {
             std::fs::write(&scan, CU_XMU).unwrap();
             let ready = |project: &str, ready: Ready| {
                 let mut h = app_on(&dir, project, ready);
-                if let Some(g) = h.state_mut().session.groups.first_mut() {
+                h.state_mut().session.change(0, |g| {
                     g.label = label.to_owned();
                     g.filename = Some(scan.clone());
                     g.source_header = vec![format!("key\t{}", label.replace('\t', r"\t"))];
-                }
+                });
                 h
             };
             let mut fitted = ready("project", fitted);
@@ -3722,7 +3732,7 @@ fn a_fit_over_mcp_names_its_groups() {
         app.session.selected = checked.iter().copied().collect();
         app.session.current = Some(current);
         for &i in no_chi {
-            app.session.groups[i].clear_derived();
+            app.session.change(i, |g| g.clear_derived());
         }
         let (tx, mut rx) = tokio::sync::oneshot::channel();
         app.handle_mcp_request(
@@ -3789,8 +3799,9 @@ fn the_athena_reply_lists_what_was_not_carried_over() {
 
     let app = h.state_mut();
     app.session.selected = [0].into_iter().collect();
-    let with = app.session.groups[0].reduced_with.as_mut().unwrap();
-    with.autobk.clamp_lo = 2.5;
+    app.session.change(0, |g| {
+        g.reduced_with.as_mut().unwrap().autobk.clamp_lo = 2.5;
+    });
     let m = ask(&mut h, "save", &dir.join("saved.prj")).unwrap();
     assert!(m.starts_with("Saved 1 group(s) to saved.prj"), "{m}");
     assert!(m.contains("\nsaved.prj: 'cu_foil': bkg_clamp1 2.5"), "{m}");
@@ -4617,8 +4628,9 @@ set s02 = 0.9
     );
     let mut h = harness();
     load(&mut h, &[dir.join("cu.dat")]);
-    let rec = &mut h.state_mut().session.groups[0].reduced_with;
-    rec.as_mut().unwrap().autobk.kmax = Some(35.0);
+    h.state_mut().session.change(0, |g| {
+        g.reduced_with.as_mut().unwrap().autobk.kmax = Some(35.0);
+    });
     h.run();
     let app = h.state_mut();
     app.load_feffit_inp_from(&dir.join("fit.inp")).unwrap();
@@ -5927,11 +5939,12 @@ fn a_peak_fit_warns_of_the_values_it_ended_at() {
 #[test]
 fn a_merge_is_aligned_by_reference_when_its_standard_is() {
     let mut bench = ToolBench::new("foilmerge");
-    let foil = &mut bench.h.state_mut().session.groups[0];
-    foil.reference = Some(feffit::xasdata::Reference {
-        mu: foil.mu.clone(),
-        e0: None,
-        athena: None,
+    bench.h.state_mut().session.change(0, |foil| {
+        foil.reference = Some(feffit::xasdata::Reference {
+            mu: foil.mu.clone(),
+            e0: None,
+            athena: None,
+        });
     });
     for (standard, space, aligned) in [
         ("cu_000", "mu", true),
@@ -8383,8 +8396,10 @@ fn with_bad_items(test: &str) -> ToolBench {
     bench.call("load_data", &json!({"path": short})).unwrap();
 
     let session = &mut bench.h.state_mut().session;
-    let cu = &mut session.groups[0];
-    cu.reduced_with.as_mut().unwrap().autobk.clamp_lo = 2.5;
+    session.change(0, |cu| {
+        cu.reduced_with.as_mut().unwrap().autobk.clamp_lo = 2.5;
+    });
+    let cu = &session.groups[0];
     let chi_only = XasGroup::from_chi("chi_only", cu.k.clone().unwrap(), cu.chi.clone().unwrap());
     let e0 = cu.e0.unwrap();
     let off_edge = |v: &[f64]| -> Vec<f64> {

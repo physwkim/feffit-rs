@@ -5,14 +5,14 @@
 use std::collections::HashMap;
 
 use eframe::egui;
-use feffit::xasdata::{ColumnFile, Folders, ReduceError, Session, XasGroup};
+use feffit::xasdata::{ColumnFile, Folders, ReduceError, XasGroup};
 use rsplot::widget::form;
 
 use crate::align_ui::AlignWindow;
 use crate::analysis_ui::{LcfWindow, PcaWindow};
 use crate::atoms_ui::{AtomsAction, AtomsTab, FeffAction, FeffTab, PlotSitesWindow};
 use crate::calc_ui::{IonChamberWindow, KeConvertWindow, PeriodicTableWindow, PowderWindow};
-use crate::clean_ui::{CleanAction, CleanUndo, EditXmuState, NSIG, SIGMA};
+use crate::clean_ui::{CleanAction, EditXmuState, NSIG, SIGMA};
 use crate::data_type_ui::DataTypeWindow;
 use crate::difference_ui::DifferenceWindow;
 use crate::e0_ui::SetE0Window;
@@ -34,6 +34,7 @@ use crate::plot_data::PlotDataWindow;
 use crate::rebin_ui::RebinWindow;
 use crate::reduce_ui::{ControlsChange, GraphType, ReductionUi, TheoryStd};
 use crate::selfabs_ui::SelfAbsWindow;
+use crate::session::{Found, Groups, Session, Stamp};
 use crate::status_log::LogEntry;
 use crate::timeres_ui::TimeResolvedWindow;
 use crate::watcher_ui::WatcherWindow;
@@ -43,25 +44,6 @@ use crate::{feffit_ui, reduce_ui};
 
 /// The top-level tabs, mirroring XAFSView's tab strip. Most are placeholders in
 /// Phase 0 and are filled in by their respective phases.
-/// Where a group of the list a running job started from is now.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum JobSlot {
-    /// At this place, as the job started with it.
-    At(usize),
-    /// At this place, changed since the job started.
-    Changed(usize),
-    Removed,
-}
-
-impl JobSlot {
-    fn place(self) -> Option<usize> {
-        match self {
-            JobSlot::At(i) | JobSlot::Changed(i) => Some(i),
-            JobSlot::Removed => None,
-        }
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     /// Working-directory configuration — the entry point of the analysis flow.
@@ -256,12 +238,10 @@ pub struct XafsViewApp {
     /// The Sub base path being typed, until the field loses focus; `None`
     /// shows the committed `folders.sub_base`.
     sub_base_draft: Option<String>,
-    /// Pre-edit group snapshots for undoing cleanup edits.
-    clean_undo: CleanUndo,
-    /// The `(current group, parameters)` the last committed-edit refit ran
-    /// with, so a commit that changed nothing (field entered and left) skips
-    /// the recompute. `None` until the first such refit.
-    last_refit_key: Option<(Option<usize>, feffit::xasdata::ReduceParams)>,
+    /// The current group as the last committed-edit refit left it and the
+    /// parameters it ran with, so a commit that changed nothing (field entered
+    /// and left) skips the recompute. `None` until the first such refit.
+    last_refit_key: Option<RefitKey>,
     /// The tab shown on the previous frame, to detect tab switches for replot.
     last_tab: Tab,
     /// Whether the About window (Help menu) is open.
@@ -272,9 +252,6 @@ pub struct XafsViewApp {
     /// The single background-job slot for the batch operations (Multiple
     /// AUTOBK, batch μ(E), Feffit runs) — see [`crate::jobs`].
     jobs: crate::jobs::JobRunner<Self>,
-    /// Where each group of the list the running job started from is now (see
-    /// [`job_group`](Self::job_group)).
-    job_groups: Vec<JobSlot>,
     /// Working value for the Settings "Font size" slider (the egui zoom factor).
     /// The slider edits this freely; the live zoom is applied only when the drag
     /// ends, so the UI doesn't reflow under the cursor on every drag tick.
@@ -325,34 +302,31 @@ fn unfocused_runs<'a>(
         .map(|(_, label, p)| (label, p))
 }
 
-/// The fits of the last Feffit tab "Run", each tied to its group by index:
-/// labels can repeat.
+/// The fits of the last Feffit tab "Run", each tied to its group by the stamp
+/// it was fitted under: labels can repeat, and places change.
 #[derive(Default)]
 struct TabRunFits {
     /// The group whose fit [`FeffitUi`] holds in detail; its base curves are
     /// drawn prominently and it is skipped in the overlay.
-    focused: Option<usize>,
-    /// Every fitted group: `(group index, label, plot)`.
-    fits: Vec<(usize, String, FeffitPlot)>,
+    focused: Option<Stamp>,
+    /// Every fitted group: `(stamp, label, plot)`.
+    fits: Vec<(Stamp, String, FeffitPlot)>,
 }
 
 impl TabRunFits {
-    /// Follow a change to the group list, dropping the fits of removed groups.
-    /// Returns whether the focused group was removed, so its detailed fit must
-    /// go too.
-    fn remap(&mut self, remap: GroupRemap) -> bool {
-        self.fits.retain_mut(|(idx, ..)| match remap.index(*idx) {
-            Some(i) => {
-                *idx = i;
-                true
-            }
-            None => false,
-        });
-        let Some(focused) = self.focused else {
-            return false;
-        };
-        self.focused = remap.index(focused);
-        self.focused.is_none()
+    /// Where the focused fit's group is now.
+    fn focused_place(&self, groups: &Groups) -> Option<usize> {
+        groups.place(self.focused?)
+    }
+
+    /// The fits whose groups are loaded, as `(group index, label, plot)`.
+    fn placed<'a>(
+        &'a self,
+        groups: &'a Groups,
+    ) -> impl Iterator<Item = (usize, &'a str, &'a FeffitPlot)> {
+        self.fits
+            .iter()
+            .filter_map(|(of, l, p)| Some((groups.place(*of)?, l.as_str(), p)))
     }
 }
 
@@ -439,11 +413,14 @@ const GLITCH_MARKER: egui::Color32 = egui::Color32::from_rgb(0xff, 0x8c, 0x00);
 
 /// One Feffit-job target's outcome, from worker to apply: the group's index and
 /// label, with `Ok((run summary, the fitted config clone))` or `Err(message)`.
-type FeffitJobFit = (usize, String, Result<(String, FeffitUi), String>);
+type FeffitJobFit = (Stamp, String, Result<(String, FeffitUi), String>);
 
-/// One AUTOBK-job target's outcome: the group's index when the job started,
+/// One AUTOBK-job target's outcome: the group's stamp when the job started,
 /// the group as the reduction left it, and the reduction's result.
-type Reduced = (usize, XasGroup, Result<(), ReduceError>);
+type Reduced = (Stamp, XasGroup, Result<(), ReduceError>);
+
+/// What a refit of the current group depends on.
+type RefitKey = (Option<Stamp>, feffit::xasdata::ReduceParams);
 
 /// The setup a batch built with `import` reads its files with, or why it
 /// cannot start.
@@ -479,10 +456,10 @@ struct DataCall {
 /// A Feffit run's groups: the one the editor adopts, how many were asked
 /// for, the labels of those with no χ(k), and each fitted group's χ(k).
 struct FeffitRun {
-    focused: usize,
+    focused: Stamp,
     targets_len: usize,
     no_chi: Vec<String>,
-    items: Vec<(usize, String, Vec<f64>, Vec<f64>)>,
+    items: Vec<(Stamp, String, Vec<f64>, Vec<f64>)>,
 }
 
 /// A Feffit fit on its way to Plot Data.
@@ -610,13 +587,11 @@ impl XafsViewApp {
             plot_sites,
             feff_inp: String::new(),
             sub_base_draft: None,
-            clean_undo: CleanUndo::default(),
             last_refit_key: None,
             last_tab: Tab::Atoms,
             about_open: false,
             status: Default::default(),
             jobs: Default::default(),
-            job_groups: Vec::new(),
             ui_scale,
             dark_mode,
             mcp: None,
@@ -1758,7 +1733,7 @@ impl XafsViewApp {
     fn apply_mcp_feffit_batch(&mut self, a: mcp::FeffitBatchArgs, reply: mcp::TextReply) {
         let call = self
             .feffit_batch
-            .check_mcp(&self.session.selected, &a)
+            .check_mcp(&self.session.groups, &self.session.selected, &a)
             .and_then(|call| {
                 if call.runs_all() && self.jobs.busy() {
                     Err(JOB_BUSY.to_owned())
@@ -2496,7 +2471,7 @@ impl XafsViewApp {
             }
         };
         let total = imported.groups.len();
-        let started = self.start_job("Athena project", total, move |job| {
+        let started = self.jobs.start("Athena project", total, move |job| {
             let done = std::sync::atomic::AtomicUsize::new(0);
             let mut reduced = imported.reduce(|| {
                 job.progress(done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
@@ -2750,11 +2725,11 @@ impl XafsViewApp {
         let bk = self.reduction.autobk_params();
         let ft = self.reduction.ft_params();
         let xr = self.reduction.xftr_params();
-        let info = {
-            let g = self.session.current_group_mut()?;
-            if g.mu.is_empty() {
-                return None;
-            }
+        let current = self.session.current?;
+        if self.session.groups.get(current)?.mu.is_empty() {
+            return None;
+        }
+        let info = self.session.reduce(current, |g| {
             // The reduction also records the pre-edge range and rbkg it used onto
             // the group (for the output provenance header).
             let xanes = g.data_type == feffit::xasdata::DataType::Xanes;
@@ -2766,10 +2741,8 @@ impl XafsViewApp {
                 )),
                 Err(e) => Err(format!("AUTOBK failed for {}: {e}", g.label)),
             }
-        };
-        if let Some(i) = self.session.current {
-            self.group_changed(i);
-        }
+        })?;
+        self.group_changed(current);
         self.plot_data.mark_dirty();
         self.replot_active_tab();
         match &info {
@@ -2782,6 +2755,10 @@ impl XafsViewApp {
             Err(msg) => self.status.error(msg.clone()),
         }
         info.ok().map(|(e0, npts, _)| (e0, npts))
+    }
+
+    fn refit_key(&self) -> RefitKey {
+        (self.session.current_stamp(), self.reduction.reduce_params())
     }
 
     /// Run AUTOBK on every group in the run set ([`Session::run_targets`]: the
@@ -2808,9 +2785,12 @@ impl XafsViewApp {
         let xr = self.reduction.xftr_params();
         // Snapshot the targets with a μ(E) for the worker.
         let (with_mu, skipped) = self.with_mu(targets.iter().copied());
-        let items: Vec<(usize, XasGroup)> = with_mu
+        let items: Vec<(Stamp, XasGroup)> = with_mu
             .into_iter()
-            .map(|idx| (idx, self.session.groups[idx].clone()))
+            .map(|idx| {
+                let groups = &self.session.groups;
+                (groups.stamp(idx), groups[idx].clone())
+            })
             .collect();
         if items.is_empty() {
             self.status
@@ -2828,18 +2808,18 @@ impl XafsViewApp {
                 return false;
             }
         };
-        let current = self.session.current;
+        let current = self.session.current_stamp();
         let targets_len = targets.len();
         let total = items.len();
-        let started = self.start_job("AUTOBK", total, move |job| {
+        let started = self.jobs.start("AUTOBK", total, move |job| {
             use rayon::prelude::*;
             let done = std::sync::atomic::AtomicUsize::new(0);
             let outcomes: Vec<Reduced> = items
                 .into_par_iter()
-                .map(|(idx, mut g)| {
+                .map(|(of, mut g)| {
                     let r = feffit::xasdata::reduce_group(&mut g, &pre, &bk, &ft, &xr, 1.0);
                     job.progress(done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
-                    (idx, g, r)
+                    (of, g, r)
                 })
                 .collect();
             Box::new(move |app: &mut Self| {
@@ -2871,8 +2851,8 @@ impl XafsViewApp {
     }
 
     /// Apply a finished AUTOBK job: write each reduced group's χ outputs, put
-    /// the groups back into the session (found by [`job_group`](Self::job_group)
-    /// — the session may have changed while the job ran; removed groups are
+    /// the groups back into the session (found by their stamps — the session
+    /// may have changed while the job ran; groups removed or changed are
     /// dropped with a log entry), refresh the plots, answer a parked MCP
     /// `run_autobk` reply, and rebuild the In-situ map when its Re-reduce &
     /// build asked for this run. A group whose reduction failed goes back
@@ -2883,7 +2863,7 @@ impl XafsViewApp {
         skipped: Vec<LogEntry>,
         targets_len: usize,
         typed: Option<Stem>,
-        current: Option<usize>,
+        current: Option<Stamp>,
     ) {
         let single = targets_len == 1;
         let mut reduced: Vec<usize> = Vec::new();
@@ -2892,8 +2872,8 @@ impl XafsViewApp {
         let mut dropped: Vec<String> = Vec::new();
         let mut xanes = 0usize;
         let mut xanes_e0 = None;
-        for (idx, g, outcome) in outcomes {
-            let now = match self.job_write_back(idx) {
+        for (of, g, outcome) in outcomes {
+            let now = match self.write_back(of) {
                 Ok(now) => now,
                 Err(why) => {
                     dropped.push(format!(
@@ -2905,7 +2885,7 @@ impl XafsViewApp {
             };
             if let Err(e) = outcome {
                 failed.push(format!("{}: {e}", g.label));
-                self.session.groups[now] = g;
+                self.session.reduce(now, |slot| *slot = g);
                 self.group_changed(now);
                 continue;
             }
@@ -2914,10 +2894,10 @@ impl XafsViewApp {
                 xanes += 1;
                 xanes_e0 = g.e0;
             }
-            if current == Some(idx) {
+            if current == Some(of) {
                 current_info = Some((g.e0.unwrap_or(0.0), g.k.as_ref().map_or(0, |k| k.len())));
             }
-            self.session.groups[now] = g;
+            self.session.reduce(now, |slot| *slot = g);
             self.group_changed(now);
         }
         let (saved, write_failed) = self.save_chi_outputs(reduced.iter().copied(), typed.as_ref());
@@ -3037,7 +3017,7 @@ impl XafsViewApp {
         use std::hash::{Hash as _, Hasher as _};
         let current = self.session.current?;
         let mut hasher = std::hash::DefaultHasher::new();
-        for g in &self.session.groups {
+        for g in self.session.groups.iter() {
             (
                 &g.label,
                 &g.filename,
@@ -3194,21 +3174,24 @@ impl XafsViewApp {
         let total = self.session.groups.len();
         // A group without μ(E) is left as it is.
         let (with_mu, skipped) = self.with_mu(0..total);
-        let groups: Vec<(usize, XasGroup)> = with_mu
+        let groups: Vec<(Stamp, XasGroup)> = with_mu
             .into_iter()
-            .map(|idx| (idx, self.session.groups[idx].clone()))
+            .map(|idx| {
+                let groups = &self.session.groups;
+                (groups.stamp(idx), groups[idx].clone())
+            })
             .collect();
-        let started = self.start_job("Multiple AUTOBK", total, move |job| {
+        let started = self.jobs.start("Multiple AUTOBK", total, move |job| {
             use rayon::prelude::*;
             // Each group reduces independently, so the per-group calls keep the
             // core fan-out while giving a progress tick per finished group.
             let done = std::sync::atomic::AtomicUsize::new(0);
             let outcomes: Vec<Reduced> = groups
                 .into_par_iter()
-                .map(|(idx, mut g)| {
+                .map(|(of, mut g)| {
                     let r = feffit::xasdata::reduce_group(&mut g, &pre, &bk, &ft, &xr, 1.0);
                     job.progress(done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
-                    (idx, g, r)
+                    (of, g, r)
                 })
                 .collect();
             Box::new(move |app: &mut Self| app.finish_multi_autobk(outcomes, skipped))
@@ -3220,17 +3203,17 @@ impl XafsViewApp {
     }
 
     /// Apply a finished Multiple-AUTOBK job: put the reduced groups back into
-    /// the session (found by [`job_group`](Self::job_group) — the session may
-    /// have changed while the job ran; removed groups are dropped with a log
-    /// entry), write each group's χ outputs, and refresh the plots.
+    /// the session (found by their stamps — the session may have changed while
+    /// the job ran; groups removed or changed are dropped with a log entry),
+    /// write each group's χ outputs, and refresh the plots.
     fn finish_multi_autobk(&mut self, outcomes: Vec<Reduced>, skipped: Vec<LogEntry>) {
         let mut dropped: Vec<String> = Vec::new();
         let mut n = 0usize;
         let mut xanes = 0usize;
         let mut failed: Vec<String> = Vec::new();
         let mut written = Vec::new();
-        for (idx, g, outcome) in outcomes {
-            let now = match self.job_write_back(idx) {
+        for (of, g, outcome) in outcomes {
+            let now = match self.write_back(of) {
                 Ok(now) => now,
                 Err(why) => {
                     dropped.push(format!(
@@ -3247,7 +3230,7 @@ impl XafsViewApp {
                 }
                 Err(e) => failed.push(format!("{}: {e}", g.label)),
             }
-            self.session.groups[now] = g;
+            self.session.reduce(now, |slot| *slot = g);
             self.group_changed(now);
             written.push(now);
         }
@@ -3313,7 +3296,7 @@ impl XafsViewApp {
         let ft = self.reduction.ft_params();
         let xr = self.reduction.xftr_params();
         let total = paths.len();
-        let started = self.start_job("Batch μ(E)", total, move |job| {
+        let started = self.jobs.start("Batch μ(E)", total, move |job| {
             // Read + build + auto-reduce on the worker; the built groups are
             // owned here (nothing shared), so the main-thread apply only writes
             // the .xmu files and appends them to the session. Failures carry
@@ -3556,27 +3539,24 @@ impl XafsViewApp {
     /// [`move_group`](Self::move_group) are the only ways the group list shrinks
     /// or reorders; each moves every stored group index with it.
     fn remove_group(&mut self, idx: usize) {
-        if self.session.remove_group(idx).is_some() {
-            self.remap_groups(GroupRemap::Removed(idx));
+        if let Some(remap) = self.session.remove_group(idx) {
+            self.remap_groups(remap);
         }
     }
 
     /// Remove every group (the Data window's "Clear all").
     fn clear_groups(&mut self) {
-        self.session.groups.clear();
-        self.session.current = None;
-        self.session.clear_selected();
-        self.remap_groups(GroupRemap::Cleared);
+        let remap = self.session.clear_groups();
+        self.remap_groups(remap);
     }
 
     /// Swap the group at `idx` with its neighbour (`up` = towards index 0);
     /// `false`, changing nothing, at that end of the list.
     fn move_group(&mut self, idx: usize, up: bool) -> bool {
-        if !self.session.move_group(idx, up) {
+        let Some(remap) = self.session.move_group(idx, up) else {
             return false;
-        }
-        let other = if up { idx - 1 } else { idx + 1 };
-        self.remap_groups(GroupRemap::Swapped(idx, other));
+        };
+        self.remap_groups(remap);
         true
     }
 
@@ -3596,73 +3576,33 @@ impl XafsViewApp {
         self.wavelet.remap_groups(remap);
         self.peak_fit.remap_groups(remap);
         self.watcher.remap_groups(remap);
-        self.clean_undo.remap_groups(remap);
         self.reduction.remap_groups(remap);
-        if self.feffit_tab_run.remap(remap) {
+        // The Feffit form shows the focused fit in full, so that goes with the
+        // group fitted.
+        if let Some(of) = self.feffit_tab_run.focused
+            && self.session.groups.place(of).is_none()
+        {
+            self.feffit_tab_run.focused = None;
             self.feffit.clear_outcome();
         }
-        for slot in &mut self.job_groups {
-            *slot = match *slot {
-                JobSlot::At(i) => remap.index(i).map_or(JobSlot::Removed, JobSlot::At),
-                JobSlot::Changed(i) => remap.index(i).map_or(JobSlot::Removed, JobSlot::Changed),
-                JobSlot::Removed => JobSlot::Removed,
-            };
-        }
-        self.last_refit_key = self.last_refit_key.take().and_then(|(g, key)| match g {
-            Some(i) => remap.index(i).map(|i| (Some(i), key)),
-            None => Some((None, key)),
-        });
         self.data_check_anchor = None;
         self.plot_data.mark_dirty();
     }
 
-    /// Start `work` on the job slot (see [`crate::jobs::JobRunner::start`]),
-    /// recording the group list it starts from so its results find their
-    /// groups by [`job_group`](Self::job_group) when it ends.
-    fn start_job<F>(&mut self, label: &str, total: usize, work: F) -> bool
-    where
-        F: FnOnce(&crate::jobs::JobHandle<Self>) -> crate::jobs::Apply<Self> + Send + 'static,
-    {
-        let started = self.jobs.start(label, total, work);
-        if started {
-            self.job_groups = (0..self.session.groups.len()).map(JobSlot::At).collect();
-        }
-        started
-    }
-
-    /// Where the group at `idx` when the running job started is now; `None`
-    /// once it was removed. Labels can repeat, so a result is matched by this.
-    fn job_group(&self, idx: usize) -> Option<usize> {
-        self.job_groups.get(idx)?.place()
-    }
-
-    /// Where a job's result for the group at `idx` when it started goes: the
+    /// Where a job's result for the group it started from as `of` goes: the
     /// group's place, unless it was removed or changed since, when the result
     /// is dropped and the change stands.
-    fn job_write_back(&self, idx: usize) -> Result<usize, &'static str> {
-        match self.job_groups.get(idx) {
-            Some(JobSlot::At(i)) => Ok(*i),
-            Some(JobSlot::Changed(_)) => Err("changed"),
-            Some(JobSlot::Removed) | None => Err("removed"),
+    fn write_back(&self, of: Stamp) -> Result<usize, &'static str> {
+        match self.session.groups.find(of) {
+            Found::Same(i) => Ok(i),
+            Found::Changed(_) => Err("changed"),
+            Found::Removed => Err("removed"),
         }
     }
 
-    /// Every change to the group at `i` goes through here, so a running job
-    /// does not put back the group it started from over the change, and no
-    /// window keeps a result computed from the group before.
+    /// Every change to the group at `i` ends here, so no window keeps a result
+    /// computed from the group before.
     fn group_changed(&mut self, i: usize) {
-        for slot in &mut self.job_groups {
-            if *slot == JobSlot::At(i) {
-                *slot = JobSlot::Changed(i);
-            }
-        }
-        if self
-            .last_refit_key
-            .as_ref()
-            .is_some_and(|(g, _)| *g == Some(i))
-        {
-            self.last_refit_key = None;
-        }
         self.lcf.group_changed(i);
         self.pca.group_changed(i);
         self.xanes.group_changed(i);
@@ -3678,14 +3618,6 @@ impl XafsViewApp {
         self.peak_fit.group_changed(i);
     }
 
-    /// A change to group `i` that is not an edit of μ(E) nor its reduction,
-    /// both of which the Edit μ(E) undo takes back with the edit: its
-    /// snapshots would undo this change too, so they go.
-    fn group_set_aside_edits(&mut self, i: usize) {
-        self.group_changed(i);
-        self.clean_undo.forget(i);
-    }
-
     /// Apply a cleanup edit (or undo) to the current group, recording an undo
     /// snapshot for edits that actually changed the spectrum. Returns the
     /// status message; an edit that did not apply (e.g. grid too short) reads
@@ -3699,20 +3631,19 @@ impl XafsViewApp {
             return Err("Load a spectrum to edit.".to_owned());
         };
         if let CleanAction::Undo = action {
-            let Some(prev) = self.clean_undo.pop(idx) else {
+            if !self.session.undo_edit(idx) {
                 return Err("Nothing to undo.".to_owned());
-            };
-            let mut msg = format!("Undid last edit on {}.", prev.label);
-            self.session.groups[idx] = prev;
+            }
+            let mut msg = format!("Undid last edit on {}.", self.session.groups[idx].label);
             self.after_mu_edit(idx, &mut msg);
             return Ok(msg);
         }
 
-        let g = &mut self.session.groups[idx];
+        let mut edited = self.session.groups[idx].clone();
+        let g = &mut edited;
         if g.mu.is_empty() {
             return Err("Load a spectrum to edit.".to_owned());
         }
-        let snapshot = g.clone();
         let (changed, mut msg) = match action {
             CleanAction::AutoDeglitch(nsig) => {
                 let n = feffit::xasdata::auto_deglitch(g, nsig).map_err(|e| e.to_string())?;
@@ -3748,15 +3679,13 @@ impl XafsViewApp {
         if !changed {
             return Err(msg);
         }
-        self.clean_undo.push(idx, snapshot);
+        self.session.edit(idx, edited);
         self.after_mu_edit(idx, &mut msg);
         Ok(msg)
     }
 
     /// Put a group tool's changes into the session: a group made is added
-    /// (and becomes current), a group changed goes back at its index. The
-    /// Edit μ(E) undo snapshots of a group changed no longer describe it, so
-    /// they go.
+    /// (and becomes current), a group changed goes back at its index.
     fn apply_group_changes(&mut self, changes: Vec<GroupChange>) {
         if changes.is_empty() {
             return;
@@ -3768,9 +3697,8 @@ impl XafsViewApp {
                     self.session.add_group(g);
                 }
                 GroupChange::Replace(i, g) => {
-                    if let Some(slot) = self.session.groups.get_mut(i) {
-                        *slot = g;
-                        self.group_set_aside_edits(i);
+                    if self.session.change(i, |slot| *slot = g).is_some() {
+                        self.group_changed(i);
                     }
                 }
             }
@@ -3863,12 +3791,13 @@ impl XafsViewApp {
         let mut groups = 0usize;
         let (with_mu, skipped) = self.with_mu(targets.iter().copied());
         for idx in with_mu {
-            let n = feffit::xasdata::auto_deglitch(&mut self.session.groups[idx], nsig)
-                .map_err(|e| e.to_string())?;
+            let mut g = self.session.groups[idx].clone();
+            let n = feffit::xasdata::auto_deglitch(&mut g, nsig).map_err(|e| e.to_string())?;
             if n > 0 {
                 total += n;
                 groups += 1;
-                self.group_set_aside_edits(idx);
+                self.session.change(idx, |slot| *slot = g);
+                self.group_changed(idx);
             }
         }
         if total > 0 {
@@ -4291,9 +4220,9 @@ impl XafsViewApp {
                                 ui,
                                 &mut self.feffit_show_all_fits,
                                 n_groups > 1,
-                                self.feffit_tab_run.focused.and_then(|i| {
-                                    self.session.groups.get(i).map(|g| (i, g.label.as_str()))
-                                }),
+                                self.feffit_tab_run
+                                    .focused_place(&self.session.groups)
+                                    .map(|i| (i, self.session.groups[i].label.as_str())),
                                 self.session.current.and_then(|i| {
                                     self.session.groups.get(i).map(|g| (i, g.label.as_str()))
                                 }),
@@ -4524,12 +4453,17 @@ impl XafsViewApp {
         };
         // Snapshot each target's χ(k) for the worker; the ones without stay
         // behind for the summary.
-        let mut items: Vec<(usize, String, Vec<f64>, Vec<f64>)> = Vec::new();
+        let mut items: Vec<(Stamp, String, Vec<f64>, Vec<f64>)> = Vec::new();
         let mut no_chi: Vec<String> = Vec::new();
         for &idx in &targets {
             let g = &self.session.groups[idx];
             match (&g.k, &g.chi) {
-                (Some(k), Some(chi)) => items.push((idx, g.label.clone(), k.clone(), chi.clone())),
+                (Some(k), Some(chi)) => items.push((
+                    self.session.groups.stamp(idx),
+                    g.label.clone(),
+                    k.clone(),
+                    chi.clone(),
+                )),
                 _ => no_chi.push(g.label.clone()),
             }
         }
@@ -4546,7 +4480,7 @@ impl XafsViewApp {
             });
         }
         Ok(FeffitRun {
-            focused,
+            focused: self.session.groups.stamp(focused),
             targets_len: targets.len(),
             no_chi,
             items,
@@ -4562,15 +4496,15 @@ impl XafsViewApp {
         } = run;
         let template = self.feffit.config_clone();
         let total = items.len();
-        let started = self.start_job("Feffit", total, move |job| {
+        let started = self.jobs.start("Feffit", total, move |job| {
             // Each target fits an independent clone of the config (same
             // guarantee the batch panel relies on) — including the focused one,
             // whose fitted clone the apply adopts into the editor.
             let mut fits: Vec<FeffitJobFit> = Vec::with_capacity(items.len());
-            for (done, (idx, label, k, chi)) in items.into_iter().enumerate() {
+            for (done, (of, label, k, chi)) in items.into_iter().enumerate() {
                 let mut cfg = template.config_clone();
                 let outcome = cfg.run(&k, &chi).map(|msg| (msg, cfg));
-                fits.push((idx, label, outcome));
+                fits.push((of, label, outcome));
                 job.progress(done + 1);
             }
             Box::new(move |app: &mut Self| app.finish_feffit(focused, targets_len, no_chi, fits))
@@ -4585,7 +4519,7 @@ impl XafsViewApp {
     /// list, and report the summary.
     fn finish_feffit(
         &mut self,
-        focused: usize,
+        focused: Stamp,
         targets_len: usize,
         no_chi: Vec<String>,
         fits: Vec<FeffitJobFit>,
@@ -4609,12 +4543,12 @@ impl XafsViewApp {
         }
         let mut dropped = 0usize;
         let fitted: Vec<usize> = (fits.iter())
-            .filter_map(|(idx, ..)| self.job_group(*idx))
+            .filter_map(|(of, ..)| self.session.groups.place(*of))
             .collect();
         let mut places = self.feffit_places(&fitted);
         let mut beside = 0usize;
-        for (idx, label, outcome) in fits {
-            let Some(idx_now) = self.job_group(idx) else {
+        for (of, label, outcome) in fits {
+            let Some(idx_now) = self.session.groups.place(of) else {
                 dropped += 1;
                 let m = format!("{label}: group removed while Feffit ran — its fit was dropped");
                 self.status.detail_error(m.clone());
@@ -4629,8 +4563,8 @@ impl XafsViewApp {
                     // so output_files omits the .fit files. Keep a plot snapshot
                     // for the overlay (owned, so the write + push don't clash).
                     let plot = cfg.plot().cloned();
-                    if idx == focused {
-                        self.feffit_tab_run.focused = Some(idx_now);
+                    if of == focused {
+                        self.feffit_tab_run.focused = Some(of);
                         // The fit ran on a clone; adopt its result (and its
                         // freshness snapshot — the stale badge stays correct
                         // even if the config was edited while the fit ran).
@@ -4658,16 +4592,14 @@ impl XafsViewApp {
                                 first_err.get_or_insert(m);
                             }
                         }
-                        self.feffit_tab_run
-                            .fits
-                            .push((idx_now, label.clone(), plot));
+                        self.feffit_tab_run.fits.push((of, label.clone(), plot));
                     }
                     told.push(if report.is_empty() {
                         format!("{label}: {msg}")
                     } else {
                         format!("{label}: {msg}\n\n{}", report.trim_end())
                     });
-                    if idx == focused {
+                    if of == focused {
                         focused_msg = msg;
                     }
                 }
@@ -4753,15 +4685,12 @@ impl XafsViewApp {
         let groups = self.session.groups.clone();
         let template = self.feffit.config_clone();
         let total = idxs.len();
-        let started = self.start_job("Feffit batch", total, move |job| {
+        let started = self.jobs.start("Feffit batch", total, move |job| {
             let runs = crate::feffit_batch::compute_runs(idxs, &groups, &template, &|done| {
                 job.progress(done)
             });
             Box::new(move |app: &mut Self| {
-                let job_groups = &app.job_groups;
-                let (total, errors, dropped) = app
-                    .feffit_batch
-                    .set_runs(runs, |idx| job_groups.get(idx)?.place());
+                let (total, errors, dropped) = app.feffit_batch.set_runs(&app.session.groups, runs);
                 let failed = errors > 0 || !dropped.is_empty();
                 let mut msg = format!("Feffit batch: fit {}/{total} group(s).", total - errors);
                 if !dropped.is_empty() {
@@ -4826,8 +4755,8 @@ impl XafsViewApp {
             &mut self.plot,
             space,
             part,
-            self.feffit_tab_run.focused,
-            self.feffit_batch.runs_with_plots(),
+            self.feffit_tab_run.focused_place(&self.session.groups),
+            self.feffit_batch.runs_with_plots(&self.session.groups),
         );
     }
 
@@ -4840,11 +4769,8 @@ impl XafsViewApp {
             &mut self.plot,
             space,
             part,
-            self.feffit_tab_run.focused,
-            self.feffit_tab_run
-                .fits
-                .iter()
-                .map(|(i, l, p)| (*i, l.as_str(), p)),
+            self.feffit_tab_run.focused_place(&self.session.groups),
+            self.feffit_tab_run.placed(&self.session.groups),
         );
     }
 
@@ -4958,8 +4884,8 @@ impl XafsViewApp {
 
     /// Label of the group the Feffit tab's detailed fit belongs to.
     fn feffit_fit_label(&self) -> Option<&str> {
-        let idx = self.feffit_tab_run.focused?;
-        self.session.groups.get(idx).map(|g| g.label.as_str())
+        let idx = self.feffit_tab_run.focused_place(&self.session.groups)?;
+        Some(self.session.groups[idx].label.as_str())
     }
 
     /// Hand the last Feffit fit's data + model curves to the Plot Data panel
@@ -5601,27 +5527,28 @@ impl XafsViewApp {
                             ui.strong("Data");
                             group_switched = self.current_group_selector(ui);
 
-                            let mut renamed = false;
+                            let mut renamed = None;
                             // info rows: Title (group label) / Data File / Theory —
                             // form rows with a fixed label column (QFormLayout
                             // look): the field grows with the panel.
                             ui.horizontal(|ui| {
                                 let name = form::label(ui, INFO_LABEL_W, "Title");
-                                match self.session.current_group_mut() {
+                                match self.session.current_group() {
                                     Some(g) => {
                                         // The label is the graph title and the
                                         // group's legend entry; redraw as it is
                                         // typed so the plot never shows the old name.
+                                        let mut label = g.label.clone();
                                         if ui
                                             .add(
-                                                egui::TextEdit::singleline(&mut g.label)
+                                                egui::TextEdit::singleline(&mut label)
                                                     .desired_width(ui.available_width()),
                                             )
                                             .labelled_by(name.id)
                                             .changed()
                                         {
                                             change.replot = true;
-                                            renamed = true;
+                                            renamed = Some(label);
                                         }
                                     }
                                     None => {
@@ -5629,8 +5556,11 @@ impl XafsViewApp {
                                     }
                                 }
                             });
-                            if renamed && let Some(i) = self.session.current {
-                                self.group_set_aside_edits(i);
+                            if let Some(label) = renamed
+                                && let Some(i) = self.session.current
+                            {
+                                self.session.change(i, |g| g.label = label);
+                                self.group_changed(i);
                             }
                             ui.horizontal(|ui| {
                                 form::label(ui, INFO_LABEL_W, "Data File");
@@ -5873,17 +5803,16 @@ impl XafsViewApp {
         // preview — recompute + replot only, no file write — so the graph tracks
         // the new value the moment the drag/edit ends. A bare graph-type switch is
         // the cheap replot. Start wins when it and an edit land on the same frame.
-        let refit_key = (self.session.current, self.reduction.reduce_params());
         if start_clicked {
             self.run_reduction();
-            self.last_refit_key = Some(refit_key);
+            self.last_refit_key = Some(self.refit_key());
         } else if has_mu && change.refit {
             // Skip the recompute when the committed edit changed nothing —
             // entering a field and leaving fires the same commit events as a
             // real edit. The explicit Start above always runs.
-            if self.last_refit_key.as_ref() != Some(&refit_key) {
+            if self.last_refit_key != Some(self.refit_key()) {
                 self.recompute_reduction();
-                self.last_refit_key = Some(refit_key);
+                self.last_refit_key = Some(self.refit_key());
             }
         } else if change.replot {
             self.replot_graph();
@@ -6414,7 +6343,10 @@ impl eframe::App for XafsViewApp {
             .current_group()
             .is_some_and(|g| !g.mu.is_empty());
         let npts = self.session.current_group().map_or(0, |g| g.len());
-        let can_undo = self.session.current.is_some_and(|c| self.clean_undo.has(c));
+        let can_undo = self
+            .session
+            .current
+            .is_some_and(|c| self.session.can_undo(c));
         let n_checked = self.session.selected.len();
         let picked = self.picked_energy();
         if let Some(action) =
@@ -6755,33 +6687,31 @@ mod tests {
     }
 
     #[test]
-    fn removing_a_group_drops_its_tab_run_fit() {
-        let fits = || TabRunFits {
-            focused: Some(1),
+    fn a_tab_run_fit_stays_with_its_group_and_goes_with_it() {
+        let mut session = Session::new();
+        for l in ["g0", "g1", "g2"] {
+            session.add_group(XasGroup::from_chi(l, vec![0.0], vec![0.0]));
+        }
+        let stamp = |i| session.groups.stamp(i);
+        let t = TabRunFits {
+            focused: Some(stamp(1)),
             fits: (0..3)
-                .map(|i| (i, format!("g{i}"), empty_fit_plot()))
+                .map(|i| (stamp(i), format!("g{i}"), empty_fit_plot()))
                 .collect(),
         };
-        let indices = |t: &TabRunFits| {
-            t.fits
-                .iter()
-                .map(|(i, l, _)| (*i, l.clone()))
+        let places = |s: &Session| {
+            t.placed(&s.groups)
+                .map(|(i, l, _)| (i, l.to_owned()))
                 .collect::<Vec<_>>()
         };
 
-        let mut t = fits();
-        assert!(!t.remap(GroupRemap::Removed(0)), "the focused group stays");
-        assert_eq!(t.focused, Some(0));
-        assert_eq!(indices(&t), vec![(0, "g1".into()), (1, "g2".into())]);
+        let _ = session.remove_group(0);
+        assert_eq!(t.focused_place(&session.groups), Some(0));
+        assert_eq!(places(&session), vec![(0, "g1".into()), (1, "g2".into())]);
 
-        let mut t = fits();
-        assert!(t.remap(GroupRemap::Removed(1)), "the focused group is gone");
-        assert_eq!(t.focused, None);
-        assert_eq!(indices(&t), vec![(0, "g0".into()), (1, "g2".into())]);
-
-        let mut t = fits();
-        assert!(t.remap(GroupRemap::Cleared));
-        assert!(t.focused.is_none() && t.fits.is_empty());
+        let _ = session.remove_group(0);
+        assert_eq!(t.focused_place(&session.groups), None);
+        assert_eq!(places(&session), vec![(0, "g2".into())]);
     }
 
     #[test]

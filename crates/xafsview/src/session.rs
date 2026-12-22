@@ -1,0 +1,419 @@
+//! The loaded groups, their selection and the working folders, with every
+//! write to a group stamped: what was computed from a group can tell by the
+//! stamp whether the group is still as it was.
+
+use std::collections::HashSet;
+use std::ops::Deref;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use feffit::xasdata::{Folders, XasGroup};
+
+use crate::group_remap::GroupRemap;
+
+/// One state of one group: `id` is the group's for its life in the list, `rev`
+/// is new after each change to it. No two states share a stamp.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    id: u64,
+    rev: u64,
+}
+
+/// A number never given before.
+fn fresh() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Where the group of a [`Stamp`] is now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Found {
+    /// At this place, as it was.
+    Same(usize),
+    /// At this place, changed since.
+    Changed(usize),
+    Removed,
+}
+
+/// The loaded spectra, in load order, each with its [`Stamp`]. Reads as a slice
+/// of groups; only [`Session`] writes it, so no group changes under its stamp.
+#[derive(Clone, Default)]
+pub struct Groups {
+    list: Vec<XasGroup>,
+    /// One per group of `list`.
+    stamps: Vec<Stamp>,
+    /// New after each write.
+    rev: u64,
+}
+
+impl Deref for Groups {
+    type Target = [XasGroup];
+
+    fn deref(&self) -> &[XasGroup] {
+        &self.list
+    }
+}
+
+impl Groups {
+    /// The stamp of the group at `i`, which must be in the list.
+    pub fn stamp(&self, i: usize) -> Stamp {
+        self.stamps[i]
+    }
+
+    pub fn find(&self, of: Stamp) -> Found {
+        match self.stamps.iter().position(|s| s.id == of.id) {
+            Some(i) if self.stamps[i] == of => Found::Same(i),
+            Some(i) => Found::Changed(i),
+            None => Found::Removed,
+        }
+    }
+
+    /// Where the group of `of` is, changed since or not; `None` once removed.
+    pub fn place(&self, of: Stamp) -> Option<usize> {
+        match self.find(of) {
+            Found::Same(i) | Found::Changed(i) => Some(i),
+            Found::Removed => None,
+        }
+    }
+
+    fn push(&mut self, g: XasGroup) -> usize {
+        self.list.push(g);
+        self.stamps.push(Stamp {
+            id: fresh(),
+            rev: fresh(),
+        });
+        self.rev = fresh();
+        self.list.len() - 1
+    }
+
+    fn change<R>(&mut self, i: usize, f: impl FnOnce(&mut XasGroup) -> R) -> Option<R> {
+        let g = self.list.get_mut(i)?;
+        self.stamps[i].rev = fresh();
+        self.rev = fresh();
+        Some(f(g))
+    }
+}
+
+/// The groups as a unit test of a window makes them.
+#[cfg(test)]
+impl From<Vec<XasGroup>> for Groups {
+    fn from(list: Vec<XasGroup>) -> Self {
+        let mut groups = Groups::default();
+        for g in list {
+            groups.push(g);
+        }
+        groups
+    }
+}
+
+/// The data half of the application state: loaded groups, current selection,
+/// and configured folders.
+#[derive(Clone, Default)]
+pub struct Session {
+    pub groups: Groups,
+    /// Index of the active group in `groups`, if any.
+    pub current: Option<usize>,
+    /// Indices of the groups checked for a "Run" (Autobk reduce / Feffit fit).
+    /// Shared by both stages — the single "selected file list" — so checking a
+    /// group once scopes every tab's Run to it. Empty means "no explicit
+    /// selection": [`run_targets`](Self::run_targets) then falls back to the
+    /// current group.
+    pub selected: HashSet<usize>,
+    pub folders: Folders,
+    /// Groups as they were before an Edit μ(E) edit, most recent last, each
+    /// under the [`Stamp::id`] of the group it was taken from.
+    undo: Vec<(u64, XasGroup)>,
+}
+
+impl Session {
+    /// The most Edit μ(E) edits kept for undo.
+    const UNDO_CAP: usize = 32;
+
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Append a group and make it the current selection; returns its index.
+    /// The new group is also checked for Run, so a freshly loaded set defaults
+    /// to "Run all of them".
+    pub fn add_group(&mut self, group: XasGroup) -> usize {
+        let idx = self.groups.push(group);
+        self.current = Some(idx);
+        self.selected.insert(idx);
+        idx
+    }
+
+    /// Change the group at `i`; `None` when it is not in the list. An edit of
+    /// μ(E) and a reduction have their own ways in ([`edit`](Self::edit),
+    /// [`reduce`](Self::reduce)): any other change is not one the undo of an
+    /// earlier edit may take back, so the group's snapshots go.
+    pub fn change<R>(&mut self, i: usize, f: impl FnOnce(&mut XasGroup) -> R) -> Option<R> {
+        let r = self.groups.change(i, f)?;
+        let id = self.groups.stamps[i].id;
+        self.undo.retain(|(of, _)| *of != id);
+        Some(r)
+    }
+
+    /// Reduce the group at `i`, which the undo of an earlier edit takes back
+    /// with the edit.
+    pub fn reduce<R>(&mut self, i: usize, f: impl FnOnce(&mut XasGroup) -> R) -> Option<R> {
+        self.groups.change(i, f)
+    }
+
+    /// Put `edited` in the place of the group at `i`, which must be in the
+    /// list, to be taken back by [`undo_edit`](Self::undo_edit).
+    pub fn edit(&mut self, i: usize, edited: XasGroup) {
+        let id = self.groups.stamps[i].id;
+        if let Some(before) = self.groups.change(i, |g| std::mem::replace(g, edited)) {
+            self.undo.push((id, before));
+            if self.undo.len() > Self::UNDO_CAP {
+                self.undo.remove(0);
+            }
+        }
+    }
+
+    /// The place of the last edit of the group at `i` in the undo list.
+    fn last_edit(&self, i: usize) -> Option<usize> {
+        let id = self.groups.stamps.get(i)?.id;
+        self.undo.iter().rposition(|(of, _)| *of == id)
+    }
+
+    pub fn can_undo(&self, i: usize) -> bool {
+        self.last_edit(i).is_some()
+    }
+
+    /// Put the group at `i` back as it was before its last edit; `false` when
+    /// there is none to take back.
+    pub fn undo_edit(&mut self, i: usize) -> bool {
+        let Some(n) = self.last_edit(i) else {
+            return false;
+        };
+        let (_, before) = self.undo.remove(n);
+        self.groups.change(i, |g| *g = before).is_some()
+    }
+
+    /// Remove the group at `idx` (no-op, returning `None`, when out of range),
+    /// keeping `current` valid by construction:
+    /// - a selection *after* the removed slot shifts down by one,
+    /// - a selection *before* it is unchanged,
+    /// - removing the selected group falls to the group that slid into its slot
+    ///   (or the new last group when it was last),
+    /// - emptying the session clears the selection.
+    #[must_use = "every stored group index must follow"]
+    pub fn remove_group(&mut self, idx: usize) -> Option<GroupRemap> {
+        if idx >= self.groups.len() {
+            return None;
+        }
+        self.groups.list.remove(idx);
+        let gone = self.groups.stamps.remove(idx);
+        self.groups.rev = fresh();
+        self.undo.retain(|(of, _)| *of != gone.id);
+        self.current = match self.current {
+            None => None,
+            Some(_) if self.groups.is_empty() => None,
+            Some(c) if c > idx => Some(c - 1),
+            Some(c) => Some(c.min(self.groups.len() - 1)),
+        };
+        let remap = GroupRemap::Removed(idx);
+        self.selected = self
+            .selected
+            .iter()
+            .filter_map(|&s| remap.index(s))
+            .collect();
+        Some(remap)
+    }
+
+    /// Remove every group.
+    #[must_use = "every stored group index must follow"]
+    pub fn clear_groups(&mut self) -> GroupRemap {
+        self.groups = Groups {
+            rev: fresh(),
+            ..Groups::default()
+        };
+        self.current = None;
+        self.selected.clear();
+        self.undo.clear();
+        GroupRemap::Cleared
+    }
+
+    /// Swap the group at `idx` with its neighbour (`up` = towards index 0),
+    /// carrying `current` and the Run check along with each group, so the
+    /// series order — the in-situ map's row order, the order batches run in —
+    /// can be rearranged after loading (the BL10C file list's Up / Down).
+    /// `None`, changing nothing, when `idx` is out of range or already at that
+    /// end.
+    #[must_use = "every stored group index must follow"]
+    pub fn move_group(&mut self, idx: usize, up: bool) -> Option<GroupRemap> {
+        let n = self.groups.len();
+        let dst = if up {
+            idx.checked_sub(1)
+        } else {
+            Some(idx + 1)
+        }
+        .filter(|&d| idx < n && d < n)?;
+        self.groups.list.swap(idx, dst);
+        self.groups.stamps.swap(idx, dst);
+        self.groups.rev = fresh();
+        let remap = GroupRemap::Swapped(idx, dst);
+        self.current = self.current.and_then(|c| remap.index(c));
+        self.selected = self
+            .selected
+            .iter()
+            .filter_map(|&s| remap.index(s))
+            .collect();
+        Some(remap)
+    }
+
+    /// Whether the group at `idx` is checked for Run.
+    pub fn is_selected(&self, idx: usize) -> bool {
+        self.selected.contains(&idx)
+    }
+
+    /// Check (`on = true`) or uncheck the group at `idx` for Run. Out-of-range
+    /// indices are ignored so the set stays a subset of `0..groups.len()`.
+    pub fn set_selected(&mut self, idx: usize, on: bool) {
+        if idx >= self.groups.len() {
+            return;
+        }
+        if on {
+            self.selected.insert(idx);
+        } else {
+            self.selected.remove(&idx);
+        }
+    }
+
+    /// Check every loaded group for Run.
+    pub fn select_all(&mut self) {
+        self.selected = (0..self.groups.len()).collect();
+    }
+
+    /// Uncheck every group (Run then falls back to the current group).
+    pub fn clear_selected(&mut self) {
+        self.selected.clear();
+    }
+
+    /// The groups a "Run" acts on, in ascending index order: the checked set, or
+    /// — when nothing is checked — the current group alone (empty only when no
+    /// group is loaded/current). The single scope both Autobk Run and Feffit Run
+    /// resolve their working set through.
+    pub fn run_targets(&self) -> Vec<usize> {
+        if self.selected.is_empty() {
+            return self.current.into_iter().collect();
+        }
+        self.checked()
+    }
+
+    /// The checked groups, in ascending index order.
+    pub fn checked(&self) -> Vec<usize> {
+        let mut v: Vec<usize> = self.selected.iter().copied().collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// The currently selected group, if any.
+    pub fn current_group(&self) -> Option<&XasGroup> {
+        self.current.and_then(|i| self.groups.get(i))
+    }
+
+    /// The stamp of the currently selected group, if any.
+    pub fn current_stamp(&self) -> Option<Stamp> {
+        self.current
+            .filter(|&i| i < self.groups.len())
+            .map(|i| self.groups.stamp(i))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(labels: &[&str]) -> Session {
+        let mut s = Session::new();
+        for l in labels {
+            s.add_group(XasGroup::from_mu(*l, vec![1.0, 2.0], vec![0.1, 0.2]));
+        }
+        s
+    }
+
+    fn labels(s: &Session) -> Vec<&str> {
+        s.groups.iter().map(|g| g.label.as_str()).collect()
+    }
+
+    #[test]
+    fn a_stamp_follows_its_group_and_tells_a_change_from_a_removal() {
+        let mut s = session(&["A", "B", "C"]);
+        let (a, c) = (s.groups.stamp(0), s.groups.stamp(2));
+
+        let _ = s.remove_group(1);
+        assert_eq!(s.groups.find(c), Found::Same(1));
+        let _ = s.move_group(1, true);
+        assert_eq!(s.groups.find(c), Found::Same(0));
+        assert_eq!(s.groups.find(a), Found::Same(1));
+
+        s.change(0, |g| g.mu[0] = 0.5);
+        assert_eq!(s.groups.find(c), Found::Changed(0));
+        assert_eq!(s.groups.find(a), Found::Same(1));
+
+        let _ = s.remove_group(0);
+        assert_eq!(s.groups.find(c), Found::Removed);
+        let _ = s.clear_groups();
+        assert_eq!(s.groups.find(a), Found::Removed);
+    }
+
+    #[test]
+    fn a_group_loaded_again_is_another_group() {
+        let mut s = session(&["A"]);
+        let a = s.groups.stamp(0);
+        let _ = s.remove_group(0);
+        s.add_group(XasGroup::from_mu("A", vec![1.0, 2.0], vec![0.1, 0.2]));
+        assert_eq!(s.groups.find(a), Found::Removed);
+    }
+
+    #[test]
+    fn current_and_checks_stay_on_their_groups() {
+        let mut s = session(&["A", "B", "C"]);
+        s.set_selected(1, false);
+        let _ = s.move_group(2, true);
+        assert_eq!(labels(&s), ["A", "C", "B"]);
+        assert_eq!((s.current, s.checked()), (Some(1), vec![0, 1]));
+        let _ = s.remove_group(0);
+        assert_eq!((s.current, s.checked()), (Some(0), vec![0]));
+        assert!(s.move_group(0, true).is_none(), "already at the top");
+        let _ = s.remove_group(0);
+        assert_eq!((s.current, s.checked()), (Some(0), vec![]));
+        let _ = s.remove_group(0);
+        assert_eq!(s.current, None);
+    }
+
+    fn edit(s: &mut Session, i: usize, mu: f64) {
+        let mut g = s.groups[i].clone();
+        g.mu[0] = mu;
+        s.edit(i, g);
+    }
+
+    #[test]
+    fn undo_restores_only_the_group_a_snapshot_was_taken_from() {
+        let mut s = session(&["A", "B", "C"]);
+        edit(&mut s, 0, 5.0);
+        edit(&mut s, 2, 6.0);
+        assert!(!s.undo_edit(1), "B has no history");
+        let _ = s.remove_group(0);
+        assert!(!s.can_undo(0) && s.can_undo(1), "C's edit followed C");
+        assert!(s.undo_edit(1));
+        assert_eq!(s.groups[1].mu[0], 0.1);
+        assert!(!s.can_undo(1));
+    }
+
+    #[test]
+    fn an_undo_takes_back_a_reduction_and_no_other_change() {
+        let mut s = session(&["A"]);
+        edit(&mut s, 0, 5.0);
+        s.reduce(0, |g| g.e0 = Some(1.5));
+        assert!(s.undo_edit(0));
+        assert_eq!((s.groups[0].mu[0], s.groups[0].e0), (0.1, None));
+
+        edit(&mut s, 0, 5.0);
+        s.change(0, |g| g.label = "renamed".to_owned());
+        assert!(!s.undo_edit(0), "the undo would take the name back too");
+        assert_eq!(labels(&s), ["renamed"]);
+    }
+}
