@@ -15,6 +15,7 @@
 use crate::feffinp::element::{symbol_to_z, z_to_symbol};
 use crate::feffinp::lattice::{Lattice, cartesian};
 use crate::feffinp::{Edge, Error};
+use crate::number::{self, BadNumber};
 
 /// One atom of the input cell, by fractional coordinate.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,6 +33,13 @@ impl Site {
             element: element.into(),
             frac: [x, y, z],
         }
+    }
+
+    /// The position is one a cell's contents can be told from: further out,
+    /// too few digits are left of the place within the cell.
+    pub(super) fn check(&self) -> Result<(), BadNumber> {
+        let near = self.frac.iter().all(|f| f.abs() <= 1000.0);
+        number::require(near, "frac", "3 numbers between -1000 and 1000")
     }
 }
 
@@ -93,8 +101,9 @@ impl Crystal {
     /// (Å) of site `absorber_index`, for the given `edge`.
     ///
     /// Returns an error for an out-of-range absorber index, a cluster size not
-    /// above 0, an unrecognised element symbol, edges or angles that make no
-    /// cell, or a cell too small for the cluster.
+    /// above 0, an unrecognised element symbol, a position more than 1000 cells
+    /// out, edges or angles that make no cell, or a cell too small for the
+    /// cluster.
     pub fn cluster(
         &self,
         absorber_index: usize,
@@ -113,11 +122,23 @@ impl Crystal {
             if symbol_to_z(&s.element).is_none() {
                 return Err(Error::UnknownElement(s.element.clone()));
             }
+            s.check()?;
         }
 
         let vectors = self.lattice.vectors()?;
         let p0 = cartesian(&vectors, abs_site.frac);
         let [na, nb, nc] = self.repl_counts(cluster_size)?;
+
+        // Each site by its image within a cell of the absorber, which the
+        // counts are for.
+        let near = |s: &Site| {
+            let mut frac = s.frac;
+            for (f, a) in frac.iter_mut().zip(abs_site.frac) {
+                *f -= (*f - a).trunc();
+            }
+            frac
+        };
+        let sites: Vec<[f64; 3]> = self.sites.iter().map(near).collect();
 
         let mut atoms: Vec<ClusterAtom> = Vec::new();
         for i in -na..=na {
@@ -129,7 +150,7 @@ impl Crystal {
                         if sidx == absorber_index && i == 0 && j == 0 && k == 0 {
                             continue;
                         }
-                        let [x, y, z] = s.frac;
+                        let [x, y, z] = sites[sidx];
                         let frac = [x + i as f64, y + j as f64, z + k as f64];
                         let cart = cartesian(&vectors, frac);
                         let rel = [cart[0] - p0[0], cart[1] - p0[1], cart[2] - p0[2]];

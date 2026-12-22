@@ -1745,12 +1745,12 @@ fn crystals() -> Vec<Case> {
         ("Lattice::volume", |at| says!(cell(at).volume())),
         ("Crystal::cluster", |at| {
             let (site, size) = (at.count("absorber_index", 0), at.num("cluster_size", 6.0));
-            let crystal = crystal(at, 0.25);
+            let crystal = crystal(at, at.num("Site.frac", 0.25));
             let done = crystal.cluster(site, size, feffinp::Edge::K);
             says!(done.map(|c| c.to_feff_inp()))
         }),
         ("Crystal::cluster", |at| {
-            let absorber = crystal(at, 0.25);
+            let absorber = crystal(at, at.num("Site.frac", 0.25));
             says!(absorber.cluster(1, 6.0, feffinp::Edge::K))
         }),
         ("z_to_symbol", |at| {
@@ -1768,11 +1768,11 @@ fn expanded() -> Vec<Case> {
 fn expanded() -> Vec<Case> {
     vec![
         ("Crystal::expand", |at| {
-            let crystal = crystal(&At::default(), 0.25);
+            let crystal = crystal(&At::default(), at.num("Site.frac", 0.25));
             says!(crystal.expand(at.count("space_group", 225) as u32))
         }),
         ("expand_sites", |at| {
-            let site = Site::new("Cu", 0.0, 0.25, 0.0);
+            let site = Site::new("Cu", 0.0, at.num("Site.frac", 0.25), 0.0);
             says!(expand_sites(at.count("space_group", 225) as u32, &[site]))
         }),
     ]
