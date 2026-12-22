@@ -622,6 +622,7 @@ impl AlignWindow {
             return;
         };
         let mut edited = false;
+        let mut cuts = Vec::new();
         egui::Grid::new("align_rows").striped(true).show(ui, |ui| {
             ui.label("group");
             ui.label("shift (eV)");
@@ -655,9 +656,15 @@ impl AlignWindow {
                         .map_or("—".to_owned(), |d| format!("{d:.4}")),
                 );
                 ui.monospace(fit.map_or("—".to_owned(), |f| statistic(f.scale, 4)));
+                if let Some(cut) = fit.and_then(|f| f.cut.as_ref()) {
+                    cuts.push(format!("{}: {cut}", groups[i].label));
+                }
                 ui.end_row();
             }
         });
+        for cut in cuts {
+            ui.colored_label(ORANGE, cut);
+        }
         self.dirty |= edited;
     }
 
@@ -695,13 +702,15 @@ impl AlignWindow {
                     .into_iter()
                     .map(|(i, r)| {
                         let f = r.fit.as_ref();
+                        let cut = f.and_then(|f| f.cut.as_ref());
                         format!(
-                            "{}: shift {:+.4} ± {} eV, scale {}",
+                            "{}: shift {:+.4} ± {} eV, scale {}{}",
                             groups[i].label,
                             r.shift,
                             f.and_then(|f| f.delta_shift)
                                 .map_or("—".to_owned(), |d| format!("{d:.4}")),
                             f.map_or("—".to_owned(), |f| statistic(f.scale, 4)),
+                            cut.map_or(String::new(), |c| format!("; {c}")),
                         )
                     })
                     .collect();

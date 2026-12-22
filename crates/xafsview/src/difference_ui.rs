@@ -64,6 +64,8 @@ struct Diff {
     /// The data's E0 the area is measured about.
     e0: Option<f64>,
     area: Result<f64, String>,
+    /// The range used, when it is less than the standard's.
+    cut: Option<String>,
 }
 
 pub struct DifferenceWindow {
@@ -104,6 +106,7 @@ impl Settings {
             diff,
             e0: e0.ok(),
             area,
+            cut: made.cut,
         })
     }
 
@@ -463,7 +466,8 @@ impl DifferenceWindow {
         match self.settings.mode {
             Mode::Difference => {
                 ui.strong("Area");
-                match self.difference(groups).map(|d| &d.area) {
+                let made = self.difference(groups);
+                match made.map(|d| &d.area) {
                     Some(Ok(a)) => {
                         ui.monospace(format!("{a:.6}"));
                     }
@@ -473,6 +477,9 @@ impl DifferenceWindow {
                     None => {
                         ui.weak("The area under the difference between the red lines.");
                     }
+                }
+                if let Some(cut) = made.and_then(|d| d.cut.as_ref()) {
+                    ui.colored_label(ORANGE, cut);
                 }
             }
             Mode::LogRatio => {
@@ -548,6 +555,9 @@ impl DifferenceWindow {
                     Err(e) => format!("no area: {e}"),
                 };
                 let mut msg = format!("{} difference: {area}", form.label());
+                if let Some(cut) = &diff.cut {
+                    msg.push_str(&format!("; {cut}"));
+                }
                 let mut out = Vec::new();
                 if a.make_group.unwrap_or(false) {
                     let g = self.make_group(groups, fallback)?;

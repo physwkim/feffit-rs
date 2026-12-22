@@ -3202,6 +3202,72 @@ fn a_difference_ends_where_its_data_ends() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A difference or a shift from less than the range asked for is told with
+/// the range used, in the window and to the client; one over the whole range,
+/// or a shift typed over the one found, is not.
+#[test]
+fn a_difference_or_a_shift_from_a_shorter_range_is_told_with_it() {
+    use crate::mcp::McpRequest as Ask;
+    use output_files::ask;
+    const USED: &str = "E range used [";
+    let files = [
+        ("cu.dat", CU_XMU),
+        ("short.dat", &*up_to(CU_XMU, 9000.0)),
+        ("low.dat", &*shifted(-2.0)),
+    ];
+    let dir = folder("cuttold", &files);
+    let mut h = harness();
+    load(&mut h, &files.map(|(name, _)| dir.join(name)));
+    let shown = |h: &Harness<'static, XafsViewApp>| h.query_all_by_label_contains(USED).count();
+
+    let differ = |h: &mut Harness<'static, XafsViewApp>, data: &str| {
+        let args = json!({"standard": "cu", "data": data, "form": "mu", "xmin": -10, "xmax": 10});
+        let args = serde_json::from_value(args).unwrap();
+        let told = ask(h, |reply| Ask::Difference { args, reply }).unwrap();
+        h.run();
+        told
+    };
+    let told = differ(&mut h, "short");
+    let e = &h.state().session.groups[1].energy;
+    let (first, last) = (e[0], e[e.len() - 1]);
+    let cut = format!(
+        "{USED}{first:?}, {last:?}] eV: 'short' was measured from {first:?} to {last:?} eV"
+    );
+    assert!(
+        told.contains("difference: area ") && told.ends_with(&format!("; {cut}")),
+        "{told}"
+    );
+    h.get_by_label(&cut);
+    let told = differ(&mut h, "cu");
+    assert!(!told.contains(USED) && shown(&h) == 0, "{told}");
+    h.state_mut().difference.open = false;
+
+    let args = json!({"standard": "cu", "data": ["short", "low"], "emax": 60, "apply": false});
+    let args = serde_json::from_value(args).unwrap();
+    let told = ask(&mut h, |reply| Ask::Align { args, reply }).unwrap();
+    h.run();
+    let (short, low) = told.split_once("; low: shift ").unwrap();
+    let (shift, cut) = short.split_once("; ").unwrap();
+    assert!(shift.starts_with("short: shift "), "{told}");
+    assert!(cut.starts_with(USED), "{told}");
+    assert!(
+        cut.ends_with(" eV about the standard's E0: the data end there"),
+        "{told}"
+    );
+    assert!(!low.contains(USED), "{told}");
+    assert_eq!(shown(&h), 1, "{told}");
+    h.get_by_label(&format!("short: {cut}"));
+    let role = egui::accesskit::Role::SpinButton;
+    h.get_by_role_and_label(role, "short").click();
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_role_and_label(role, "short").type_text("1.5");
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert_eq!(shown(&h), 0, "the shift is now the user's");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The arctangent centroid of a region outside the spectrum is none, not
 /// the whole spectrum's.
 #[test]
