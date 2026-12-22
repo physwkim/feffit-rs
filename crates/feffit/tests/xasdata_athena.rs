@@ -417,6 +417,56 @@ fn a_foil_loses_no_point_beside_a_missing_one() {
     assert_eq!(missing, [0, 50]);
 }
 
+/// Athena cannot process a record with a point that has no value: each group,
+/// foil and χ(k) with one is named, and the points come back missing.
+#[test]
+fn a_group_with_missing_points_is_named_in_a_save() {
+    let project = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+    let mut scan = project.to_groups(&base()).groups.remove(0).group;
+    let n = scan.energy.len();
+    scan.label = "scan".to_owned();
+    scan.reference = Some(Foil {
+        mu: scan.mu.iter().map(|m| 2.0 * m).collect(),
+        e0: None,
+        athena: None,
+    });
+    let whole = AthenaProject::from_groups([&scan], &base(), "test");
+    assert_eq!(whole.notes, [""; 0]);
+
+    let gaps = [0, 40, n / 2];
+    let foil = &mut scan.reference.as_mut().unwrap().mu;
+    // Those before a foil's first value are not saved.
+    (foil[0], foil[50]) = (f64::NAN, f64::NAN);
+    for i in gaps {
+        scan.mu[i] = f64::NAN;
+    }
+    let wave = XasGroup::from_chi("wave", vec![0.0, 0.05, 0.1], vec![0.1, f64::NAN, 0.2]);
+    let saved = AthenaProject::from_groups([&scan, &wave], &base(), "test");
+    let note = |label: &str, missing: usize, of: usize| {
+        format!(
+            "'{label}': no value at {missing} of its {of} points, saved as NaN; Athena cannot \
+             process the group"
+        )
+    };
+    assert_eq!(
+        saved.notes,
+        [
+            note("scan", 3, n),
+            note("  Ref scan", 1, n - 1),
+            note("wave", 1, 3)
+        ]
+    );
+
+    let read = AthenaProject::parse(&saved.project.to_text()).unwrap();
+    let groups = read.to_groups(&base()).groups;
+    let missing = |v: &[f64]| -> Vec<usize> { (0..v.len()).filter(|&i| v[i].is_nan()).collect() };
+    let [back, chi] = &groups[..] else {
+        panic!("{} groups", groups.len());
+    };
+    assert_eq!(missing(&back.group.mu), gaps);
+    assert_eq!(missing(chi.group.chi.as_ref().unwrap()), [1]);
+}
+
 /// Two readings of one project, both reduced, have twin standards of the
 /// same χ(k): each saved group names the standard of its own reading.
 #[test]

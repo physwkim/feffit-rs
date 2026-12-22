@@ -7833,6 +7833,42 @@ fn the_athena_reply_lists_what_was_not_carried_over() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A scan with a point that has no μ is saved whole, and the reply and the
+/// log both tell that Athena cannot process it.
+#[test]
+fn a_save_tells_which_group_athena_cannot_process() {
+    let scan = foil_scan(0.0, 0.0);
+    let dead: Vec<String> = scan
+        .lines()
+        .map(|l| match l.split_whitespace().collect::<Vec<_>>()[..] {
+            [e @ "9278.8", i0, _, iref] => format!("{e} {i0} 0 {iref}"),
+            _ => l.to_owned(),
+        })
+        .collect();
+    let dir = folder("deadsave", &[("dead.dat", &dead.join("\n"))]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("dead.dat")]);
+    let n = h.state().session.groups[0].energy.len();
+    let ctx = h.ctx.clone();
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    let args = serde_json::json!({"action": "save", "path": dir.join("saved.prj")});
+    h.state_mut().handle_mcp_request(
+        crate::mcp::McpRequest::Athena {
+            args: serde_json::from_value(args).unwrap(),
+            reply: tx,
+        },
+        &ctx,
+    );
+    settle(&mut h);
+    let told = rx.try_recv().unwrap().unwrap();
+    let note = format!("saved.prj: 'dead': no value at 1 of its {n} points, saved as NaN");
+    assert!(told.starts_with("Saved 1 group(s)"), "{told}");
+    assert!(told.lines().any(|l| l.starts_with(&note)), "{told}");
+    let log = h.state().status.text(None);
+    assert!(log.contains(&note), "{log}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The XANES cursors are readings of one array: the other array drops them.
 #[test]
 fn xanes_cursors_go_with_a_change_of_array() {

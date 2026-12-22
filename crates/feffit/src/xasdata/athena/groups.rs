@@ -1162,6 +1162,13 @@ fn export(
         r.signal = signal.clone();
     }
     r.stddev = stddev.clone();
+    let missing = r.y.iter().filter(|v| !v.is_finite()).count();
+    if missing > 0 {
+        note(format!(
+            "no value at {missing} of its {} points, saved as NaN; Athena cannot process the group",
+            r.y.len()
+        ));
+    }
     if !matches!(source, Source::Record(_)) || *data_type == DataType::Xanes {
         r.set_arg("is_xmu", if chi_only { "0" } else { "1" });
         r.set_arg("is_chi", if chi_only { "1" } else { "0" });
