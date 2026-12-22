@@ -1646,6 +1646,55 @@ fn the_absorber_stays_on_its_atom_when_a_site_above_goes() {
     assert_eq!(absorber(&mut h, serde_json::json!({})), "26");
 }
 
+/// A failed MBACK, LCF or PCA run leaves no result of the run before it.
+#[test]
+fn a_failed_run_leaves_no_older_result() {
+    let dir = folder(
+        "failedrun",
+        &[
+            ("cu.dat", CU_XMU),
+            ("low.dat", &shifted(-2.0)),
+            ("mix.dat", &cu_mixture(0.3)),
+            ("far.dat", &shifted(5000.0)),
+        ],
+    );
+    let mut h = harness();
+    let paths = ["cu.dat", "low.dat", "mix.dat", "far.dat"].map(|n| dir.join(n));
+    load(&mut h, &paths);
+    let app = h.state_mut();
+    let groups = app.session.groups.clone();
+    fn args<T: serde::de::DeserializeOwned>(v: serde_json::Value) -> T {
+        serde_json::from_value(v).unwrap()
+    }
+
+    let mut mback = |v| app.mback.apply_mcp(&groups, &args(v));
+    let read = mback(serde_json::json!({"spectrum": "cu"})).unwrap();
+    assert!(read.contains("MBACK edge step"), "{read}");
+    mback(serde_json::json!({"z": 95})).unwrap_err();
+    let read = mback(serde_json::json!({"run": false})).unwrap();
+    assert!(read.ends_with("no result"), "{read}");
+
+    let mut lcf = |v| app.lcf.apply_mcp(&groups, &[], &args(v));
+    let read = lcf(serde_json::json!({"target": "mix", "standards": ["cu", "low"]})).unwrap();
+    assert!(read.contains("R-factor"), "{read}");
+    lcf(serde_json::json!({"emin": 9100.0, "emax": 9000.0})).unwrap_err();
+    let read = lcf(serde_json::json!({"run": false})).unwrap();
+    assert!(read.ends_with("no fit"), "{read}");
+
+    let mut pca = |v| app.pca.apply_mcp(&groups, &args(v));
+    let training = ["cu", "low", "mix"];
+    pca(serde_json::json!({"training": training, "action": "train"})).unwrap();
+    let read = pca(serde_json::json!({"unknown": "mix", "action": "fit"})).unwrap();
+    assert!(read.contains("reconstruction of mix"), "{read}");
+    pca(serde_json::json!({"unknown": "far", "action": "fit"})).unwrap_err();
+    let read = pca(serde_json::json!({})).unwrap();
+    assert!(!read.contains("reconstruction"), "{read}");
+    pca(serde_json::json!({"emin": 20000.0, "emax": 20100.0, "action": "train"})).unwrap_err();
+    let read = pca(serde_json::json!({})).unwrap();
+    assert!(read.ends_with("not trained"), "{read}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// An LCF target picked over MCP seeds the E range from its energies, and a
 /// target named again seeds it again, before the series checks the range.
 #[test]

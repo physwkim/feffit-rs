@@ -586,12 +586,13 @@ impl LcfWindow {
 
     fn run(&mut self, groups: &[XasGroup]) {
         self.error = None;
+        self.result = None;
+        self.dirty = true;
         let Some(ti) = self.target else { return };
         match self.fit(groups, ti, &self.selected_components(groups)) {
             Ok(r) => {
                 self.result = Some(r);
                 self.view = LcfView::Fit;
-                self.dirty = true;
             }
             Err(e) => self.error = Some(e),
         }
@@ -1179,7 +1180,9 @@ impl PcaWindow {
 
     fn train(&mut self, groups: &[XasGroup]) {
         self.error = None;
+        self.trained = None;
         self.reco = None;
+        self.dirty = true;
         let used: Vec<usize> = self
             .training
             .iter()
@@ -1220,11 +1223,12 @@ impl PcaWindow {
             grid,
             model,
         });
-        self.dirty = true;
     }
 
     fn fit_unknown(&mut self, groups: &[XasGroup]) {
         self.error = None;
+        self.reco = None;
+        self.dirty = true;
         let Some(t) = &self.trained else { return };
         let Some(ti) = self.target else { return };
         let Some((e, a)) = groups.get(ti).and_then(|g| array_xy(g, t.use_flat)) else {
@@ -1255,7 +1259,6 @@ impl PcaWindow {
             ydat: fit.ydat,
             yfit: fit.yfit,
         });
-        self.dirty = true;
     }
 
     fn rebuild_plot(&mut self, groups: &[XasGroup]) {

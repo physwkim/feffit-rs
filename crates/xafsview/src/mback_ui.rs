@@ -358,6 +358,8 @@ impl MbackWindow {
 
     fn run(&mut self, groups: &[XasGroup]) {
         self.error = None;
+        self.result = None;
+        self.dirty = true;
         let Some(g) = self.target.and_then(|i| groups.get(i)) else {
             return;
         };
@@ -390,8 +392,6 @@ impl MbackWindow {
             Ok(mb) => mb,
             Err(e) => {
                 self.error = Some(format!("MBACK: {e}"));
-                self.result = None;
-                self.dirty = true;
                 return;
             }
         };
@@ -400,7 +400,6 @@ impl MbackWindow {
             edge_step: mb.edge_step,
             edge_step_poly: mb.edge_step_poly,
         });
-        self.dirty = true;
     }
 
     fn rebuild_plot(&mut self, groups: &[XasGroup]) {
