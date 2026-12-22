@@ -356,6 +356,17 @@ impl DataSet {
         Ok(model_chi)
     }
 
+    /// Whether there is an uncertainty for the residual to be weighted by: the
+    /// noise estimated from data that are 0 is 0.
+    pub(crate) fn check_epsilon(&self) -> Result<(), BadNumber> {
+        require(
+            self.epsilon_r.iter().all(|e| *e > 0.0),
+            "epsilon_k",
+            "given for data whose χ(k) is 0 all through the k window, \
+             which hold no noise to estimate it from",
+        )
+    }
+
     /// Compute the fit residual (port of `_residual`).
     ///
     /// `data_only = true` skips subtracting the model (used to extract the
@@ -369,6 +380,7 @@ impl DataSet {
                 self.chi_interp = chi;
             }
         }
+        self.check_epsilon()?;
 
         // model chi = ff2chi(paths) on the model k-grid
         let model_chi = self.model_chi_sum()?;

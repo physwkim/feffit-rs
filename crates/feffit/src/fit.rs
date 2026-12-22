@@ -593,6 +593,9 @@ fn fit_with(
                 t.rmax()
             )));
         }
+        fds.dataset
+            .check_epsilon()
+            .map_err(|e| FitError::Shape(format!("dataset {di}: {e}")))?;
     }
 
     // Reject varied parameters no path references before touching the fit
@@ -689,6 +692,11 @@ fn fit_with(
         for v in data.map_err(|_| FitError::NonFinite)? {
             dat_ss += v * v;
         }
+    }
+    if dat_ss == 0.0 {
+        return Err(FitError::Shape(
+            "the data χ(k) are 0 all through the fit range, which leaves no R factor".to_owned(),
+        ));
     }
     let rfactor = chisqr / dat_ss;
 

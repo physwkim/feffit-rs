@@ -247,6 +247,8 @@ versioned independently.
 - Normalization lowers Nnorm to what the points of the post-edge range
   determine also when they are just too few; the edge step came out in
   the thousands, or not a number.
+- A fit of χ(k) data that are 0 through the k range says so instead of
+  blaming the model's parameters.
 
 ## [0.4.1] - 2026-12-17
 

@@ -169,6 +169,31 @@ fn fit_range_without_data_is_an_error_in_every_space() {
     }
 }
 
+/// Data that are 0 have no noise to weight a fit by, nor, with one given, a
+/// size for the R factor.
+#[test]
+fn data_of_zeros_are_named_as_what_a_fit_cannot_use() {
+    for epsilon_k in [None, Some(0.01)] {
+        for space in [FitSpace::K, FitSpace::R, FitSpace::Q, FitSpace::W] {
+            let (data_k, _, degen) = short_data(10.0);
+            let zeros = vec![0.0; data_k.len()];
+            let trans = transform(3.0, 10.0, space);
+            let mut fds = vec![fit_dataset(data_k, zeros, degen, trans, false)];
+            fds[0].epsilon_k = epsilon_k;
+            let mut p = Parameters::new();
+            p.add_var("amp", 1.0);
+            p.add_var("sig2", 0.003);
+
+            let said = feffit(&mut p, &mut fds).map(|done| done.rfactor);
+            let said = said.map_err(|e| e.to_string());
+            assert!(
+                matches!(&said, Err(e) if e.contains("χ(k)")),
+                "{space:?} {epsilon_k:?}: {said:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn an_r_range_without_a_point_is_an_error() {
     for space in [FitSpace::R, FitSpace::Q, FitSpace::W] {

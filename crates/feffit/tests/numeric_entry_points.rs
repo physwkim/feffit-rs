@@ -66,6 +66,8 @@ enum Value {
     Num(f64),
     Count(usize),
     Int(i32),
+    /// The length of the data, spread over them or in a row.
+    Points(usize),
 }
 
 impl Value {
@@ -86,6 +88,7 @@ impl Value {
             .to_vec(),
             Value::Count(_) => [0, 1, 1 << 40, usize::MAX].map(Value::Count).to_vec(),
             Value::Int(_) => [0, -1, i32::MIN, i32::MAX].map(Value::Int).to_vec(),
+            Value::Points(_) => [0, 1, 2, 3, 4, 5, 12, 20].map(Value::Points).to_vec(),
         }
     }
 
@@ -93,6 +96,11 @@ impl Value {
         matches!(self, Value::Num(v) if v.is_nan())
     }
 }
+
+/// The lengths of the data swept: points spread over them, and next to one
+/// another.
+const SPREAD: &str = "points spread";
+const IN_A_ROW: &str = "points in a row";
 
 /// The parameters of one call: each its case's own value but the one swept.
 #[derive(Default)]
@@ -132,6 +140,21 @@ impl At {
         match self.ask(name, Value::Count(own)) {
             Value::Count(v) => v,
             _ => own,
+        }
+    }
+
+    /// `all` the points of the data, or as many of them as are swept.
+    fn cut(&self, all: Vec<f64>) -> Vec<f64> {
+        let own = Value::Points(all.len());
+        match (self.ask(SPREAD, own), self.ask(IN_A_ROW, own)) {
+            (Value::Points(n), _) if n < all.len() => (0..n)
+                .map(|i| all[i * (all.len() - 1) / (n - 1).max(1)])
+                .collect(),
+            (_, Value::Points(n)) if n < all.len() => {
+                let from = all.len() / 4;
+                all[from..from + n].to_vec()
+            }
+            _ => all,
         }
     }
 
@@ -212,6 +235,7 @@ fn wrong(text: &str, param: &str, value: Value) -> Option<String> {
     let start: String = text.chars().take(160).collect();
     let own = param.rsplit('.').next().unwrap().to_lowercase();
     match kind(text) {
+        Kind::Refused if matches!(value, Value::Points(_)) => None,
         Kind::Refused if !text.to_lowercase().contains(&own) => {
             Some(format!("does not name it: {start}"))
         }
@@ -273,15 +297,15 @@ const WINDOWS: [Window; 8] = [
 
 const NFFT: usize = 256;
 
-fn chi_of_k() -> (Vec<f64>, Vec<f64>) {
+fn chi_of_k(at: &At) -> (Vec<f64>, Vec<f64>) {
     let k: Vec<f64> = (0..200).map(|i| 0.05 * f64::from(i)).collect();
     let chi = k.iter().map(|k| (4.0 * k).sin() * (-0.1 * k).exp());
     let chi = chi.collect();
-    (k, chi)
+    (at.cut(k), at.cut(chi))
 }
 
-fn complex() -> Vec<Complex64> {
-    let (_, chi) = chi_of_k();
+fn complex(at: &At) -> Vec<Complex64> {
+    let (_, chi) = chi_of_k(at);
     chi.iter().map(|&c| Complex64::new(c, -0.5 * c)).collect()
 }
 
@@ -421,7 +445,7 @@ fn at_transform(
 fn at_data_sets(at: &At, run: impl Fn(&mut DataSet) -> Vec<String>) -> Vec<String> {
     let of = |space| {
         at_transform(at, space, |transform| {
-            let (k, chi) = chi_of_k();
+            let (k, chi) = chi_of_k(at);
             let paths = vec![feff_path("feff0001.dat", &At::default())];
             run(&mut DataSet::new(k, chi, paths, transform))
         })
@@ -468,17 +492,17 @@ fn data_sets() -> Vec<Case> {
     vec![
         ("Transform::fftf", |at| {
             at_transform(at, FitSpace::R, |t| {
-                says!(t.fftf(&chi_of_k().1, at.int("kweight", 2)))
+                says!(t.fftf(&chi_of_k(at).1, at.int("kweight", 2)))
             })
         }),
         ("Transform::cwt", |at| {
             at_transform(at, FitSpace::R, |t| {
-                says!(t.cwt(&chi_of_k().1, at.int("kweight", 2)))
+                says!(t.cwt(&chi_of_k(at).1, at.int("kweight", 2)))
             })
         }),
         ("xafsft", |at| {
             at_transform(at, FitSpace::R, |t| {
-                says!(xafsft(&t, &chi_of_k().1, at.num("rmax_out", 6.0)))
+                says!(xafsft(&t, &chi_of_k(at).1, at.num("rmax_out", 6.0)))
             })
         }),
         ("DataSet::prepare_fit", |at| {
@@ -508,7 +532,7 @@ fn data_sets() -> Vec<Case> {
         }),
         ("DataSet::estimate_noise", |at| {
             at_data_sets(at, |ds| {
-                let chi = chi_of_k().1;
+                let chi = chi_of_k(at).1;
                 let done = ds.estimate_noise(&chi, at.num("rmin", 15.0), at.num("rmax", 30.0));
                 fills!(done, (ds.epsilon_k(), ds.epsilon_r()))
             })
@@ -531,6 +555,12 @@ fn data_sets() -> Vec<Case> {
         ("feffit", |at| {
             at_fits(at, |params, fds| {
                 fds[0].dataset.enable_refine_bkg();
+                fit(params, fds)
+            })
+        }),
+        ("feffit", |at| {
+            at_fits(at, |params, fds| {
+                fds[0].epsilon_k = fds[0].epsilon_k.or(Some(0.01));
                 fit(params, fds)
             })
         }),
@@ -557,7 +587,7 @@ fn data_sets() -> Vec<Case> {
         ("splev", |at| {
             let t = [2.0, 2.0, 2.0, 2.0, 5.0, 9.0, 9.0, 9.0, 9.0];
             let c = [0.1, 0.2, 0.3, 0.2, 0.1];
-            says!(splev(&t, &c, at.count("k", 3), &chi_of_k().0))
+            says!(splev(&t, &c, at.count("k", 3), &chi_of_k(at).0))
         }),
     ]
 }
@@ -566,26 +596,26 @@ fn transforms() -> Vec<Case> {
     vec![
         ("xftf_fast", |at| {
             says!(xftf_fast(
-                &complex(),
+                &complex(at),
                 at.count("nfft", NFFT),
                 at.num("kstep", 0.05),
             ))
         }),
         ("xftr_fast", |at| {
             says!(xftr_fast(
-                &complex(),
+                &complex(at),
                 at.count("nfft", NFFT),
                 at.num("kstep", 0.05),
             ))
         }),
         ("fft_padded", |at| {
-            says!(fft_padded(&complex(), at.count("n", NFFT)))
+            says!(fft_padded(&complex(at), at.count("n", NFFT)))
         }),
         ("ifft_padded", |at| {
-            says!(ifft_padded(&complex(), at.count("n", NFFT)))
+            says!(ifft_padded(&complex(at), at.count("n", NFFT)))
         }),
         ("ftwindow", |at| {
-            let (k, _) = chi_of_k();
+            let (k, _) = chi_of_k(at);
             let window = |w| {
                 ftwindow(
                     &k,
@@ -599,7 +629,7 @@ fn transforms() -> Vec<Case> {
             WINDOWS.iter().flat_map(|&w| says!(window(w))).collect()
         }),
         ("xftf_prep", |at| {
-            let (k, chi) = chi_of_k();
+            let (k, chi) = chi_of_k(at);
             says!(xftf_prep(
                 &k,
                 &chi,
@@ -614,7 +644,7 @@ fn transforms() -> Vec<Case> {
             ))
         }),
         ("xftf", |at| {
-            let (k, chi) = chi_of_k();
+            let (k, chi) = chi_of_k(at);
             let chir = |w| {
                 xftf(
                     &k,
@@ -633,11 +663,11 @@ fn transforms() -> Vec<Case> {
             WINDOWS.iter().flat_map(|&w| says!(chir(w))).collect()
         }),
         ("xftr", |at| {
-            let r: Vec<f64> = (0..200).map(|i| 0.05 * f64::from(i)).collect();
+            let (r, _) = chi_of_k(at);
             let chiq = |w| {
                 xftr(
                     &r,
-                    &complex(),
+                    &complex(at),
                     at.num("rmin", 1.0),
                     at.num("rmax", 3.0),
                     at.num("dr", 0.2),
@@ -651,12 +681,12 @@ fn transforms() -> Vec<Case> {
             WINDOWS.iter().flat_map(|&w| says!(chiq(w))).collect()
         }),
         ("xftf_group", |at| {
-            let (k, chi) = chi_of_k();
+            let (k, chi) = chi_of_k(at);
             let mut g = XasGroup::from_chi("c", k, chi);
             fills!(xftf_group(&mut g, &ft(at, Window::Hanning)), &g)
         }),
         ("xftr_group", |at| {
-            let (k, chi) = chi_of_k();
+            let (k, chi) = chi_of_k(at);
             let mut g = XasGroup::from_chi("c", k, chi);
             let _ = xftf_group(&mut g, &ft(&At::default(), Window::Hanning));
             fills!(xftr_group(&mut g, &xr(at, Window::Hanning)), &g)
@@ -684,7 +714,7 @@ fn transforms() -> Vec<Case> {
 }
 
 /// A Cu K edge with fine structure, on 1 eV and then wider steps.
-fn spectrum() -> (Vec<f64>, Vec<f64>) {
+fn spectrum(at: &At) -> (Vec<f64>, Vec<f64>) {
     let mut energy: Vec<f64> = (0..180).map(|i| 8900.0 + f64::from(i)).collect();
     energy.extend((1..120).map(|i| 9079.0 + 4.0 * f64::from(i)));
     let mu = energy.iter().map(|&e| {
@@ -694,7 +724,7 @@ fn spectrum() -> (Vec<f64>, Vec<f64>) {
         0.2 - 1e-5 * (e - 8900.0) + edge * (1.0 + fine)
     });
     let mu = mu.collect();
-    (energy, mu)
+    (at.cut(energy), at.cut(mu))
 }
 
 fn autobk_params(at: &At) -> AutobkParams {
@@ -756,11 +786,11 @@ fn factors(energy: &[f64]) -> (Vec<f64>, Vec<f64>) {
 fn edges() -> Vec<Case> {
     vec![
         ("pre_edge", |at| {
-            let (energy, mu) = spectrum();
+            let (energy, mu) = spectrum(at);
             says!(pre_edge(&energy, &mu, &pre_edge_params(at)))
         }),
         ("normalize", |at| {
-            let mut group = XasGroup::from_mu("one", spectrum().0, spectrum().1);
+            let mut group = XasGroup::from_mu("one", spectrum(at).0, spectrum(at).1);
             let done = normalize(&mut group, &pre_edge_params(at));
             fills!(done, group)
         }),
@@ -772,16 +802,16 @@ fn edges() -> Vec<Case> {
             ))
         }),
         ("polyfit", |at| {
-            let (energy, mu) = spectrum();
+            let (energy, mu) = spectrum(at);
             says!(polyfit(&energy, &mu, at.count("deg", 2)))
         }),
         ("mback", |at| {
-            let (energy, mu) = spectrum();
+            let (energy, mu) = spectrum(at);
             let (_, f2) = factors(&energy);
             says!(mback(&energy, &mu, &f2, None, &mback_params(at)))
         }),
         ("mback_norm", |at| {
-            let (energy, mu) = spectrum();
+            let (energy, mu) = spectrum(at);
             let (_, f2) = factors(&energy);
             let p = MbackNormParams {
                 e0: at.unset("MbackNormParams.e0"),
@@ -797,7 +827,7 @@ fn edges() -> Vec<Case> {
             says!(mback_norm(&energy, &mu, &f2, &p))
         }),
         ("diffkk", |at| {
-            let (energy, mu) = spectrum();
+            let (energy, mu) = spectrum(at);
             let (f1, f2) = factors(&energy);
             says!(diffkk(&energy, &mu, &f1, &f2, &mback_params(at)))
         }),
@@ -807,16 +837,16 @@ fn edges() -> Vec<Case> {
 fn backgrounds() -> Vec<Case> {
     vec![
         ("autobk", |at| {
-            let (energy, mu) = spectrum();
+            let (energy, mu) = spectrum(at);
             says!(autobk(&energy, &mu, &autobk_params(at)))
         }),
         ("autobk_delta_chi", |at| {
-            let (energy, mu) = spectrum();
+            let (energy, mu) = spectrum(&At::default());
             let done = autobk(&energy, &mu, &autobk_params(&At::default())).unwrap();
             says!(autobk_delta_chi(&done, at.num("err_sigma", 1.0)))
         }),
         ("autobk_group", |at| {
-            let mut group = XasGroup::from_mu("one", spectrum().0, spectrum().1);
+            let mut group = XasGroup::from_mu("one", spectrum(at).0, spectrum(at).1);
             let done = autobk_group(&mut group, &autobk_params(at), at.num("err_sigma", 1.0));
             fills!(done, group)
         }),
