@@ -24,10 +24,6 @@ pub enum ImportMode {
     Raw,
 }
 
-/// What a Calc XMU build reads: the μ(E) mapping, the reference foil's
-/// columns and the header count.
-type BuildKey = (Option<MuSpec>, Option<ReferenceColumns>, Option<usize>);
-
 /// How a batch of files is read into groups: the chooser's setup, taken
 /// once so the batch reads every file alike.
 #[derive(Clone, Debug)]
@@ -80,8 +76,6 @@ pub struct ImportState {
     /// The header count shown while its field is dragged or typed; the file
     /// is re-read with it once, when the edit ends.
     skip_edit: Option<usize>,
-    /// What Calc XMU last built a group from.
-    built: Option<BuildKey>,
 }
 
 impl ImportState {
@@ -117,23 +111,8 @@ impl ImportState {
             header_skip: None,
             skip_error: None,
             skip_edit: None,
-            built: None,
             file,
         }
-    }
-
-    fn build_key(&self) -> BuildKey {
-        (self.to_spec().ok(), self.reference(), self.header_skip)
-    }
-
-    /// Record that Calc XMU built a group from the current mapping.
-    pub fn mark_built(&mut self) {
-        self.built = Some(self.build_key());
-    }
-
-    /// Whether Calc XMU already built a group from the current mapping.
-    pub fn is_built(&self) -> bool {
-        self.built == Some(self.build_key())
     }
 
     pub fn header_skip(&self) -> Option<usize> {
@@ -750,20 +729,5 @@ mod tests {
         assert!(st.set_header_skip(Some(3)).is_err(), "no data rows left");
         std::fs::remove_file(&p).ok();
         assert_eq!((st.header_skip(), st.file.nrows()), (Some(2), 1));
-    }
-
-    #[test]
-    fn a_built_mapping_stays_built_until_the_mapping_changes() {
-        let p = temp_file("built.dat", "# a b c\n10 1 0.5\n20 2 0.9\n");
-        let mut st = ImportState::new(ColumnFile::from_path(&p).unwrap());
-        assert!(!st.is_built());
-        st.mark_built();
-        assert!(st.is_built());
-        st.it = 1;
-        assert!(!st.is_built(), "another column is another spectrum");
-        st.it = 2;
-        st.set_header_skip(Some(1)).expect("header count 1");
-        std::fs::remove_file(&p).ok();
-        assert!(!st.is_built(), "another header count is another spectrum");
     }
 }

@@ -2635,20 +2635,6 @@ impl XafsViewApp {
         outcome
     }
 
-    /// Build `mu(E)` from the Open-data import selection and add it as a group:
-    /// the Autobk tab's "Autobk Start" auto-calc fallback (a single
-    /// representative import). The Open-data loader builds staged files directly
-    /// through [`build_xmu_with`](Self::build_xmu_with).
-    fn calc_xmu(&mut self) {
-        let Some(mut import) = self.import.take() else {
-            return;
-        };
-        if self.build_xmu(&import) {
-            import.mark_built();
-        }
-        self.import = Some(import);
-    }
-
     /// Build `mu(E)` from `import`'s file and selection and add it as a group,
     /// made current. Returns whether it was built; the status line has the
     /// outcome.
@@ -5500,12 +5486,6 @@ impl XafsViewApp {
             .session
             .current_group()
             .is_some_and(|g| !g.mu.is_empty());
-        // "Autobk Start" can run even before Calc XMU: with a file open but no
-        // μ(E) yet, it builds μ(E) first (auto Calc XMU) so one click does the
-        // whole reduction. Edit μ(E) keeps the stricter `has_mu` gate — it edits
-        // an existing spectrum, so there is nothing to auto-build.
-        let start_autocalc = !has_mu && self.import.as_ref().is_some_and(|i| !i.is_built());
-        let can_start = has_mu || start_autocalc;
         let current = self.session.current;
         self.reduction
             .follow_current(current.zip(self.session.current_group().map(|g| g.label.as_str())));
@@ -5541,13 +5521,7 @@ impl XafsViewApp {
                         {
                             open_clicked = true;
                         }
-                        let start = widgets::primary(ui, "Autobk Start", ROW_BTN, can_start);
-                        let start = if start_autocalc {
-                            start.on_hover_text("No μ(E) yet — builds it, then AUTOBK")
-                        } else {
-                            start
-                        };
-                        if start.clicked() {
+                        if widgets::primary(ui, "Autobk Start", ROW_BTN, has_mu).clicked() {
                             start_clicked = true;
                         }
                         if widgets::action_enabled(ui, "Edit μ(E)", ROW_BTN, has_mu).clicked() {
@@ -5860,12 +5834,6 @@ impl XafsViewApp {
         // the cheap replot. Start wins when it and an edit land on the same frame.
         let refit_key = (self.session.current, self.reduction.reduce_params());
         if start_clicked {
-            // No μ(E) for the current group but a file is open → build it first
-            // (the original requires a separate Calc XMU click), then run the
-            // full reduction + χ-file write on the freshly-built spectrum.
-            if start_autocalc {
-                self.calc_xmu();
-            }
             self.run_reduction();
             self.last_refit_key = Some(refit_key);
         } else if has_mu && change.refit {

@@ -2061,6 +2061,24 @@ fn a_smoothing_width_must_be_positive() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The Autobk tab's Autobk Start reduces the current group only: on one that
+/// holds only χ(k) it does not build the scan last opened in Open data again.
+#[test]
+fn autobk_start_on_a_group_without_mu_adds_no_group() {
+    let dir = folder("chionly", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let app = h.state_mut();
+    let g = &app.session.groups[0];
+    let (k, chi) = (g.k.clone().unwrap(), g.chi.clone().unwrap());
+    app.session.add_group(XasGroup::from_chi("model", k, chi));
+    click(&mut h, "Autobk");
+    h.get_by_label("Autobk Start").click();
+    h.run_steps(2);
+    assert_eq!(labels(&h), ["cu", "model"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A fit over MCP names each group it ran on, the checked ones rather than
 /// the current one, and reports those it fitted also when another has no χ(k).
 #[test]

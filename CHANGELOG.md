@@ -172,6 +172,8 @@ versioned independently.
 - Plot Data drops the caught peaks when G_kweight changes the curve of
   an added group or "Average (5 points)" is switched; it went on listing
   and marking the peaks of the earlier curves.
+- Autobk Start on a group that holds only χ(k) no longer builds the scan
+  last opened in Open data a second time.
 
 ## [0.4.1] - 2026-12-17
 
