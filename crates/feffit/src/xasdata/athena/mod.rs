@@ -12,7 +12,7 @@ mod groups;
 mod perl;
 
 pub use groups::{Exported, Imported, ImportedGroup, Reduced, Stages};
-pub(crate) use groups::{group_settings, settings_e0};
+pub(crate) use groups::{for_any_group, group_settings, settings_e0};
 use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
 use std::path::Path;

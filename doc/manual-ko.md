@@ -434,6 +434,8 @@ E₀ + Edge region from ~ to(기본 −30 ~ 50 eV, 빨간 선)는 XANES grid(0.5
 매개변수 위에도 표시됩니다. XANES 그룹은 Autobk를 돌려도 정규화만 하고 χ 파일을
 쓰지 않습니다. 종류는 Athena 프로젝트의 is_xanes, is_nor로 저장되고 읽힙니다.
 병합과 자기흡수 보정으로 만든 그룹은 원래 그룹(병합에서는 표준)의 종류를 따릅니다.
+원래 그룹의 edge step을 고정했더라도 그 값은 μ(E)의 병합에만 쓰이고, 정규화한
+스펙트럼의 병합과 차이, 자기흡수 보정으로 만든 그룹은 자기 edge step을 새로 구합니다.
 
 ![Data type 창](images/xv-data-type.png)
 

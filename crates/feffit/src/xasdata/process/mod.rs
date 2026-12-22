@@ -17,10 +17,11 @@ pub mod whiteline;
 
 use std::fmt;
 
-use crate::xasdata::athena::Stages;
+use crate::xasdata::athena::{Stages, for_any_group};
 use crate::xasdata::batch::ReduceParams;
 use crate::xasdata::{DataType, XasGroup};
 use crate::xasproc::ReduceError;
+use merge::MergeSpace;
 
 /// Why a processing tool could not run on the groups it was given.
 #[derive(Clone, Debug, PartialEq)]
@@ -65,7 +66,10 @@ impl std::error::Error for ProcessError {}
 /// `like` is computed with (else `fallback`'s) and, for a μ(E), its E0
 /// ([`XasGroup::e0_or_find`]), as Athena gives a merge, a difference or a
 /// corrected spectrum the parameters, `bkg_e0` among them, of the group it
-/// came from.
+/// came from. Only a [merge](XasGroup::merged) has `like`'s background
+/// standard, and only one of μ(E) a step fixed for it: the other spectra are
+/// not on the scale of `like`'s μ(E). Athena fixes a merge of normalized
+/// μ(E) at that step too, which divides it by the step twice.
 pub fn compute_like(
     group: &mut XasGroup,
     like: &XasGroup,
@@ -76,7 +80,18 @@ pub fn compute_like(
         Stages::Transform => None,
         Stages::Background | Stages::Normalize | Stages::Raw => Some(like.e0_or_find()?),
     };
-    stages.run(group, &with_e0(like.settings(fallback).into_owned(), e0))
+    let settings = like.settings(fallback);
+    let params = match group.merged {
+        Some(MergeSpace::Mu | MergeSpace::Chi) => settings.into_owned(),
+        Some(MergeSpace::Norm) => {
+            let mut p = settings.into_owned();
+            p.pre.step = None;
+            p.autobk.edge_step = None;
+            p
+        }
+        None => for_any_group(&settings),
+    };
+    stages.run(group, &with_e0(params, e0))
 }
 
 /// Give a μ(E) group Athena's data type `data_type`, normalized already or
@@ -178,6 +193,34 @@ mod tests {
         made.label = "made".to_owned();
         compute_like(&mut made, &like, Stages::Normalize, &params()).unwrap();
         assert_eq!(made.e0, Some(found));
+    }
+
+    /// A step fixed for a group's μ(E) fixes only a merge of μ(E) made from
+    /// it, and its background standard serves only a merge.
+    #[test]
+    fn a_group_made_from_another_has_its_own_step_unless_it_merges_mu() {
+        let mut like = cu();
+        let mut p = params();
+        p.pre.step = Some(7.0);
+        p.autobk.k_std = Some(vec![0.0, 20.0]);
+        p.autobk.chi_std = Some(vec![0.0, 0.0]);
+        Stages::Background.run(&mut like, &p).unwrap();
+        let of = |merged| {
+            let mut made = cu();
+            made.merged = merged;
+            compute_like(&mut made, &like, Stages::Background, &params()).unwrap();
+            let bk = &made.reduced_with.as_ref().unwrap().autobk;
+            (made.edge_step.unwrap(), bk.k_std.is_some())
+        };
+        let mut fitted = cu();
+        Stages::Background.run(&mut fitted, &params()).unwrap();
+        let own = fitted.edge_step.unwrap();
+        assert!((own - 7.0).abs() > 1.0);
+        assert_eq!(of(Some(MergeSpace::Mu)), (7.0, true));
+        let (step, standard) = of(Some(MergeSpace::Norm));
+        assert!((step - own).abs() < 1e-3 * own && standard, "{step} {own}");
+        let (step, standard) = of(None);
+        assert!((step - own).abs() < 1e-3 * own && !standard, "{step} {own}");
     }
 
     /// A XANES group is normalized only; a group normalized already is its

@@ -774,7 +774,7 @@ impl<'a> Source<'a> {
 
 /// `p` without what belongs to the one group it was set for: its E0, edge
 /// step and background standard.
-fn for_any_group(p: &ReduceParams) -> ReduceParams {
+pub(crate) fn for_any_group(p: &ReduceParams) -> ReduceParams {
     let mut p = p.clone();
     p.pre.e0 = None;
     p.pre.step = None;

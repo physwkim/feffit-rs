@@ -59,6 +59,8 @@ versioned independently.
   - **Self-absorption** corrections by Fluo, Booth (thick and thin), Tröger
     and Atoms, on xraydb's Elam cross sections; Atoms sums its self, McMaster
     and I0 σ² as Atoms does.
+  - A group made by these tools fits its own edge step; a step fixed for its
+    source fixes only a merge of μ(E), the one still on that scale.
   - **Rebin** (MCP `rebin`) of μ(E) onto Athena's three-region grid
     (pre-edge, XANES and even-k steps about E0), each point first smoothed
     over 3, for quick and fly scans; the rebinned group keeps its source's
