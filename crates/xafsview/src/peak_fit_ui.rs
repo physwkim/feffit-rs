@@ -455,6 +455,15 @@ impl PeakFitWindow {
             }
             if ls.values[2] < 0.0 {
                 w.push(format!("The width of {n} is negative."));
+            } else if ls.values[2] == 0.0 && !ls.shape.is_step() {
+                w.push(format!(
+                    "The width of {n} is 0: a peak needs a width above 0."
+                ));
+            } else if ls.values[2] == 0.0 && !ls.fixed[2] {
+                w.push(format!(
+                    "The width of {n} is 0, a sharp step a fit may not widen: fix it, or start \
+                     from a width above 0."
+                ));
             }
             if ls.shape.nparams() == 4 && ls.values[3] < 0.0 {
                 w.push(format!("The 4th parameter of {n} is negative."));
@@ -525,10 +534,11 @@ impl PeakFitWindow {
         self.dirty = true;
         self.failures.clear();
         self.saved = None;
-        self.warnings.clear();
         self.sequence.clear();
         self.shown = None;
         let (at, mut start) = self.included();
+        let first = which.first().and_then(|&i| groups.get(i)?.e0);
+        self.warnings = first.map_or_else(Vec::new, |e0| self.sanity(e0, &start));
         let mut last = None;
         for (n, &i) in which.iter().enumerate() {
             let Some(g) = groups.get(i) else { continue };

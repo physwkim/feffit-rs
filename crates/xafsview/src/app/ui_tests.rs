@@ -5207,6 +5207,51 @@ fn a_merge_of_normalized_groups_is_normalized() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A peak of width 0 is warned of; a step of width 0 is a sharp step, warned
+/// of only when a fit is to vary it, which may leave it there without errors.
+/// So also in a fit of groups in turn.
+#[test]
+fn a_peak_fit_warns_of_a_width_of_0() {
+    let mut bench = ToolBench::new("widthzero");
+    let warned = |told: &str| told.contains("warning: The width of odd is 0");
+    let mut wrong = Vec::new();
+    for shape in feffit::xasdata::process::peakfit::Shape::ALL {
+        for (width, fixed) in [(0.0, true), (0.0, false), (1.5, false)] {
+            let fix = if fixed {
+                vec!["center", "width"]
+            } else {
+                vec!["center"]
+            };
+            let odd = json!({
+                "shape": shape.name(), "name": "odd", "width": width, "fix": fix,
+            });
+            let want = width == 0.0 && !(shape.is_step() && fixed);
+            for of in [
+                json!({"group": "cu_000", "fit": false}),
+                json!({"groups": ["cu_000", "cu_001"], "emin": -5, "emax": 10}),
+            ] {
+                let mut args = of;
+                args["lineshapes"] = json!([{"shape": "atan", "name": "edge"}, odd]);
+                let told = bench.call("peak_fit", &args).unwrap();
+                if warned(&told) != want {
+                    wrong.push(format!("{args}\n{told}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+    // The window shows what the tool answers.
+    let peak = json!({"group": "cu_000", "fit": false, "lineshapes": [
+        {"shape": "gaussian", "name": "odd", "width": 0},
+    ]});
+    bench.call("peak_fit", &peak).unwrap();
+    bench.h.run();
+    bench
+        .h
+        .get_by_label("The width of odd is 0: a peak needs a width above 0.");
+    std::fs::remove_dir_all(&bench.dir).unwrap();
+}
+
 /// The merge tool's word on the foils: a merge of μ(E) or norm(E) is aligned
 /// by reference when its standard is, and a merge of χ(k) is not.
 #[test]
