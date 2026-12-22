@@ -11705,7 +11705,12 @@ mod held_results {
         let in_its_row = |c: &Control| {
             let y = c.at.center().y;
             let others = || all.iter().filter(|o| o.window == c.window);
-            let on_line = || others().filter(|o| o.at.y_range().contains(y));
+            let on_line = || {
+                let beside = |o: &&Control| !o.called.starts_with("Resize ");
+                others()
+                    .filter(|o| o.at.y_range().contains(y))
+                    .filter(beside)
+            };
             let left = on_line().filter(|o| o.at.right() <= c.at.left());
             let left = left.max_by(|a, b| a.at.right().total_cmp(&b.at.right()));
             let right = on_line().filter(|o| o.at.left() >= c.at.right());
@@ -11792,9 +11797,10 @@ mod held_results {
         for w in crate::mcp::WINDOW_NAMES {
             *h.state_mut().mcp_window_slot(w).unwrap().0 = true;
         }
+        sum_peaks(h, 0).unwrap();
         h.run();
 
-        let changes: [(&str, &str, Change); 11] = [
+        let changes: [(&str, &str, Change); 12] = [
             (
                 "Open data",
                 "a file staged",
@@ -11849,6 +11855,7 @@ mod held_results {
                 "nothing plotted",
                 &|h| ask!(h, PlotData, {"action": "clear"}),
             ),
+            ("Peak fit", "a lineshape gone", &|h| sum_peaks(h, 1)),
         ];
         let in_tabs: [(Tab, &str, Change); 5] = [
             (
@@ -11914,6 +11921,18 @@ mod held_results {
     /// opens the Feff tab.
     fn take_first_site(h: &mut App) -> String {
         ask!(h, BuildFeffInp, {"sites": sites(1), "a": 0.1, "b": 0.1, "c": 0.1}).unwrap_err()
+    }
+
+    /// The lineshapes edge, first and second without the first `n`, summed.
+    fn sum_peaks(h: &mut App, n: usize) -> Result<String, String> {
+        let all = [
+            ("edge", "atan"),
+            ("first", "gaussian"),
+            ("second", "gaussian"),
+        ];
+        let shape = |(name, shape): &(&str, &str)| json!({"name": name, "shape": shape});
+        let shapes: Vec<_> = all[n..].iter().map(shape).collect();
+        ask!(h, PeakFit, {"fit": false, "lineshapes": shapes})
     }
 
     /// The keyboard on `row` while a request makes a `change`, then `typed`,
@@ -12046,7 +12065,7 @@ mod held_results {
             &|h| ask!(h, FeffitFile, {"action": "load_inp", "path": dir.join("fit.inp")});
         let removes = |of: &str| {
             let max = format!("{of} max; clear it for no bound");
-            format!(": Button Remove | {max} | Resize panel | {of}")
+            format!(": Button Remove | {max} |  | {of}")
         };
         for (row, typed, left) in [
             (
@@ -12118,6 +12137,37 @@ mod held_results {
             let told = told.map(|(e, x)| format!("{} {}", value(e), value(x)));
             assert_eq!(told.collect::<Vec<_>>().join(", "), left, "{row}");
         }
+    }
+
+    /// A key pressed on the row of a lineshape, or a value typed in it, is that
+    /// lineshape's, also when a request took the one above it out since.
+    #[test]
+    fn a_key_on_the_row_of_a_lineshape_acts_on_that_lineshape() {
+        let dir = folder("rowoflineshape", &[("a.dat", CU_XMU)]);
+        let remove = |of: &str, by: &str| format!("Peak fit: Button Remove | {by} |  | {of}");
+        let height = |of: &str| format!("Peak fit: SpinButton height |  | fix | {of}");
+        let both = "first 1.00, second 1.00";
+        for (row, typed, left) in [
+            (remove("first", "Function"), None, "second 1.00"),
+            (remove("edge", "Function"), None, both),
+            (height("first"), Some("7"), "first 7.00, second 1.00"),
+            (height("edge"), Some("7"), both),
+        ] {
+            let mut h = harness();
+            load(&mut h, &[dir.join("a.dat")]);
+            sum_peaks(&mut h, 0).unwrap();
+            h.run();
+            type_on(&mut h, &row, &|h| sum_peaks(h, 1), typed);
+            h.key_press(egui::Key::Tab);
+            h.run();
+            let value = |n: egui_kittest::Node| n.accesskit_node().value().unwrap();
+            let names = h.query_all_by_role_and_label(Role::TextInput, "Name");
+            let heights = h.query_all_by_role_and_label(Role::SpinButton, "height");
+            let told = names.zip(heights);
+            let told = told.map(|(n, v)| format!("{} {}", value(n), value(v)));
+            assert_eq!(told.collect::<Vec<_>>().join(", "), left, "{row}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Two curves of one saved graph can have one name: each has its own row.

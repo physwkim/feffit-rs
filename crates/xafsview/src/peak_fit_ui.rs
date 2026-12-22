@@ -19,11 +19,11 @@ use crate::group_tools::{Pick, Said, has_norm, pick, pick_each};
 use crate::limit::free;
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
 use crate::session::{Groups, Held, Stamp};
+use crate::widgets::Numbered;
 
 const COMPONENT_COLORS: [egui::Color32; 5] = [GREEN, PURPLE, CYAN, BROWN, PINK];
 
 /// A lineshape of the window, and whether it is left out of the fit.
-#[derive(Clone)]
 struct Row {
     ls: Lineshape,
     exclude: bool,
@@ -122,7 +122,7 @@ pub struct PeakFitWindow {
     db: XrayDb,
     target: Pick,
     region: Region,
-    rows: Vec<Row>,
+    rows: Vec<Numbered<Row>>,
     added: usize,
     step: Shape,
     peak: Shape,
@@ -426,10 +426,10 @@ impl PeakFitWindow {
         }
         if let Some(shape) = add {
             let row = self.new_row(shape, e0);
-            self.rows.push(row);
+            self.rows.push(Numbered::new(row));
         }
         let mut remove = None;
-        for (n, row) in self.rows.iter_mut().enumerate() {
+        Numbered::rows(&mut self.rows, ui, |ui, n, row| {
             ui.group(|ui| {
                 ui.horizontal(|ui| {
                     let l = ui.label("Name");
@@ -440,7 +440,7 @@ impl PeakFitWindow {
                 ui.horizontal(|ui| {
                     let l = ui.label("Function");
                     let was = row.ls.shape;
-                    egui::ComboBox::from_id_salt(("peak_fit_shape", n))
+                    egui::ComboBox::from_id_salt("peak_fit_shape")
                         .selected_text(row.ls.shape.label())
                         .show_ui(ui, |ui| {
                             for s in Shape::ALL {
@@ -457,7 +457,7 @@ impl PeakFitWindow {
                         remove = Some(n);
                     }
                 });
-                egui::Grid::new(("peak_fit_row", n))
+                egui::Grid::new("peak_fit_row")
                     .num_columns(3)
                     .spacing([6.0, 2.0])
                     .show(ui, |ui| {
@@ -470,7 +470,7 @@ impl PeakFitWindow {
                         }
                     });
             });
-        }
+        });
         if let Some(n) = remove {
             self.rows.remove(n);
         }
@@ -820,7 +820,7 @@ impl PeakFitWindow {
         }
         self.target = Pick::of(groups, Some(which[0]));
         if let Some((rows, added)) = rows {
-            self.rows = rows;
+            Numbered::replace(&mut self.rows, rows, |a, b| a.ls.name == b.ls.name);
             self.added = added;
         }
         let mut msg = String::new();
@@ -902,12 +902,11 @@ impl PeakFitWindow {
             }
             None => None,
         };
-        if rows
-            .as_ref()
-            .map_or(&self.rows, |(r, _)| r)
-            .iter()
-            .all(|r| r.exclude)
-        {
+        let none = match &rows {
+            Some((rows, _)) => rows.iter().all(|r| r.exclude),
+            None => self.rows.iter().all(|r| r.exclude),
+        };
+        if none {
             return Err("add a lineshape to fit".to_owned());
         }
         Ok(PeakCall {
