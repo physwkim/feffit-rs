@@ -6481,11 +6481,6 @@ const FREE: &[(&str, &[&str], &str)] = {
             EXPRESSION,
         ),
         ("align", &["emin", "emax", "from", "to"], ENERGY),
-        (
-            "build_feff_inp",
-            &["sites[].x", "sites[].y", "sites[].z"],
-            TODO,
-        ),
         ("build_feff_inp", &["title"], "the user's title"),
         ("difference", &["multiplier"], "its field takes any factor"),
         ("difference", &["xmin", "xmax"], ENERGY),

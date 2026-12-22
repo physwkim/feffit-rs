@@ -1076,11 +1076,14 @@ pub struct SiteArg {
     /// Element symbol.
     pub element: String,
     /// Fractional x.
-    pub x: f64,
+    #[schemars(transform = crate::atoms_ui::X.schema())]
+    pub x: Given<f64>,
     /// Fractional y.
-    pub y: f64,
+    #[schemars(transform = crate::atoms_ui::Y.schema())]
+    pub y: Given<f64>,
     /// Fractional z.
-    pub z: f64,
+    #[schemars(transform = crate::atoms_ui::Z.schema())]
+    pub z: Given<f64>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]

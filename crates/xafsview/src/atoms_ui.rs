@@ -34,6 +34,11 @@ pub(crate) const C: Limit<f64> = Limit::new("c", LENGTH);
 pub(crate) const ALPHA: Limit<f64> = Limit::new("alpha", ANGLE);
 pub(crate) const BETA: Limit<f64> = Limit::new("beta", ANGLE);
 pub(crate) const GAMMA: Limit<f64> = Limit::new("gamma", ANGLE);
+/// The fractional coordinates a site's fields take.
+const FRACTIONAL: std::ops::RangeInclusive<f64> = -1.0..=2.0;
+pub(crate) const X: Limit<f64> = Limit::new("x", FRACTIONAL);
+pub(crate) const Y: Limit<f64> = Limit::new("y", FRACTIONAL);
+pub(crate) const Z: Limit<f64> = Limit::new("z", FRACTIONAL);
 pub(crate) const SPACE_GROUP: Limit<u32> = Limit::new("space_group", 1..=230);
 pub(crate) const CLUSTER_SIZE: Limit<f64> = Limit::new("cluster_size", 1.0..=12.0);
 pub(crate) const POINT_SIZE: Limit<f32> = Limit::new("point_size", 2.0..=30.0);
@@ -204,11 +209,11 @@ impl AtomsTab {
                 ui.radio_value(&mut self.absorber, i, "").labelled_by(abs);
                 ui.add(egui::TextEdit::singleline(&mut row.element).desired_width(44.0))
                     .labelled_by(element);
-                ui.add(crate::widgets::bounded(&mut row.x, -1.0..=2.0).speed(0.001))
+                ui.add(crate::widgets::bounded(&mut row.x, X.range).speed(0.001))
                     .labelled_by(x);
-                ui.add(crate::widgets::bounded(&mut row.y, -1.0..=2.0).speed(0.001))
+                ui.add(crate::widgets::bounded(&mut row.y, Y.range).speed(0.001))
                     .labelled_by(y);
-                ui.add(crate::widgets::bounded(&mut row.z, -1.0..=2.0).speed(0.001))
+                ui.add(crate::widgets::bounded(&mut row.z, Z.range).speed(0.001))
                     .labelled_by(z);
                 if crate::widgets::delete_box(ui).clicked() {
                     remove = Some(i);
@@ -356,6 +361,7 @@ impl AtomsTab {
             edge,
             space_group,
             cluster_size,
+            sites,
             absorber,
         } = self.check_mcp(a)?;
         if let Some(t) = &a.title {
@@ -367,16 +373,8 @@ impl AtomsTab {
         }
         self.space_group = space_group;
         self.cluster_size = cluster_size;
-        if let Some(sites) = &a.sites {
-            self.sites = sites
-                .iter()
-                .map(|s| SiteRow {
-                    element: s.element.clone(),
-                    x: s.x,
-                    y: s.y,
-                    z: s.z,
-                })
-                .collect();
+        if let Some(sites) = sites {
+            self.sites = sites;
         }
         if let Some(i) = absorber {
             self.absorber = i;
@@ -438,19 +436,26 @@ impl AtomsTab {
             return Err("Add at least one site.".to_owned());
         }
         let absorber = Limit::new("absorber", 0..=nsites - 1).check_opt(&a.absorber)?;
-        if let Some(s) = a
-            .sites
-            .iter()
-            .flatten()
-            .find(|s| feffit::feffinp::symbol_to_z(s.element.trim()).is_none())
-        {
-            return Err(format!("unknown element symbol `{}`", s.element));
-        }
+        let site = |s: &crate::mcp::SiteArg| {
+            if feffit::feffinp::symbol_to_z(s.element.trim()).is_none() {
+                return Err(format!("unknown element symbol `{}`", s.element));
+            }
+            let at = |e| format!("site {}: {e}", s.element);
+            Ok(SiteRow {
+                element: s.element.clone(),
+                x: X.check(&s.x).map_err(at)?,
+                y: Y.check(&s.y).map_err(at)?,
+                z: Z.check(&s.z).map_err(at)?,
+            })
+        };
+        let sites = a.sites.as_ref().map(|v| v.iter().map(site).collect());
+        let sites = sites.transpose()?;
         Ok(AtomsCall {
             cell,
             edge,
             space_group,
             cluster_size,
+            sites,
             absorber,
         })
     }
@@ -522,6 +527,7 @@ struct AtomsCall {
     edge: Option<Edge>,
     space_group: u32,
     cluster_size: f64,
+    sites: Option<Vec<SiteRow>>,
     absorber: Option<usize>,
 }
 

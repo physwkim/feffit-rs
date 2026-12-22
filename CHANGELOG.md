@@ -214,6 +214,8 @@ versioned independently.
   computed or refused with a reason.
 - An in-situ map with more points than the graphics card's largest
   texture is drawn instead of ending the app.
+- Over MCP, `build_feff_inp` refuses a site coordinate outside -1 to 2,
+  as the Atoms tab's fields do.
 
 ## [0.4.1] - 2026-12-17
 
