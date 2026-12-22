@@ -598,6 +598,9 @@ versioned independently.
 - The PCA window names the spectra checked for training that it leaves
   out, as they have no normalized or flattened μ(E); they were dropped
   with no word.
+- `diffkk` added its correction to f1 with the wrong sign; f′(E) now
+  agrees with larch 2026.3.1 and with the real part of a known
+  resonance.
 
 ## [0.4.1] - 2026-12-17
 

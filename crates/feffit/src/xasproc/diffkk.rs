@@ -2,7 +2,7 @@
 //! group's `kk` method, default `how='scalar'`).
 //!
 //! Steps: match `mu(E)` to the tabulated `f''(E)` with MBACK ([`mback`]),
-//! interpolate the *difference* `f2 - fpp` onto an even ~1 eV grid with an even
+//! interpolate the *difference* `fpp - f2` onto an even ~1 eV grid with an even
 //! number of points, run the reverse (`f'' -> f'`) Maclaurin-series KK transform
 //! on it, interpolate the result back to the input grid, and add it to the
 //! tabulated `f1` to form `fp`.
@@ -92,7 +92,7 @@ pub struct DiffKK {
     pub f2: Vec<f64>,
     /// MBACK-matched `f''(E)` (`mback`'s `fpp`).
     pub fpp: Vec<f64>,
-    /// KK-transformed `f'(E)`: `f1 + diffKK(f2 - fpp)`.
+    /// KK-transformed `f'(E)`: `f1 + diffKK(fpp - f2)`.
     pub fp: Vec<f64>,
     /// the even KK grid.
     pub grid: Vec<f64>,
@@ -137,8 +137,8 @@ pub fn diffkk(
     }
     let grid = linspace(energy[0], energy[n - 1], npts);
 
-    // diffKK on (f2 - fpp): forward interp, reverse KK, back interp
-    let diff: Vec<f64> = (0..n).map(|j| f2[j] - fpp[j]).collect();
+    // diffKK on (fpp - f2): forward interp, reverse KK, back interp
+    let diff: Vec<f64> = (0..n).map(|j| fpp[j] - f2[j]).collect();
     let resampled = |x: &[f64], y: &[f64], xnew: &[f64]| -> Vec<f64> {
         xnew.iter()
             .map(|&e| interp(e, x, y, Outside::Fill(0.0)))
