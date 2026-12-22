@@ -6,27 +6,23 @@
 //! Given a target spectrum `ydat` and `ncomps` component spectra `ycomps[i]`
 //! (all already on the target's energy grid — `groups2matrix`'s cubic
 //! interpolation onto a common grid is the caller's job), find weights `c_i`
-//! minimizing `|| sum_i c_i*ycomps[i] - ydat ||`. larch seeds the weights with
-//! an unconstrained `np.linalg.lstsq`, then refines with `lmfit.minimize`
-//! imposing the `sum_to_one` constraint (`c_{n-1} = 1 - sum(c_0..c_{n-2})`, a
-//! derived parameter — so only `n-1` weights actually vary).
+//! minimizing `|| sum_i c_i*ycomps[i] - ydat ||`. Under `sum_to_one` the last
+//! weight is derived, `c_{n-1} = 1 - sum(c_0..c_{n-2})`, so only `n-1` vary.
 //!
-//! Parity is *not* bit-exact: the lstsq seed uses Jacobi rotations rather than
-//! LAPACK `gelsd`, so it differs at ~1e-11. The refined weights converge to the
-//! same constrained optimum and agree to ~1e-9 (lmfit's default `ftol`/`xtol`
-//! are `1.5e-8`).
+//! larch searches with `lmfit.minimize` from an unconstrained least-squares
+//! seed. The model is linear, so the weights of least misfit are solved for
+//! here instead: lmfit's search agrees to ~1e-9 where it gets there, but with
+//! bounds it can stop at a weight on 0 that the least misfit has not.
 //!
-//! Bounded weights are fit through lmfit's MINUIT transform, from Athena's
-//! equal weights 1/n: from the least-squares seed a weight outside 0..1 would
-//! start on its bound, where the transform's gradient vanishes and lmfit's
-//! path, and so its result, turns on rounding. Under
-//! `sum_to_one` the last weight, `1 - sum(others)`, is clipped to the bounds
-//! as lmfit clips a constrained parameter, so a bounded fit's weights may sum
-//! to more than 1; Athena's own template leaves that weight unbounded.
+//! Under `sum_to_one` the last weight of a bounded fit is clipped to the bounds
+//! as lmfit clips a constrained parameter, so the weights may sum to more than
+//! 1; Athena's own template leaves that weight unbounded. The least misfit is
+//! then the lesser of two: of weights that sum to 1, and of others that sum to
+//! more while the last is 0.
 //! `vary_e0` would need an energy-shift cubic re-interpolation and is not
 //! ported.
 
-use crate::lm::{Bounds, LmfitConfig, Spread, bounded_leastsq};
+use crate::lm::{Bounds, Spread};
 use crate::number;
 use nalgebra::{DMatrix, DVector};
 
@@ -182,48 +178,14 @@ pub fn lincombo_fit(
             max: f64::INFINITY,
         }
     };
-    // the full weight vector from the minimiser's internal coordinates
-    let full_weights = |v: &[f64]| -> Vec<f64> {
-        let mut c: Vec<f64> = v[..nvary].iter().map(|&x| bounds.to_external(x)).collect();
-        if p.sum_to_one {
-            c.push((1.0 - c.iter().sum::<f64>()).clamp(bounds.min, bounds.max));
-        }
-        c
-    };
-
-    let model = |c: &[f64]| -> Vec<f64> {
-        (0..npts)
-            .map(|j| {
-                let mut y = 0.0;
-                for (i, comp) in ycomps.iter().enumerate() {
-                    y += c[i] * comp[j];
-                }
-                y
-            })
-            .collect()
-    };
-
-    let resid = |v: &[f64]| -> Vec<f64> {
-        let c = full_weights(v);
-        let yfit = model(&c);
-        (0..npts).map(|j| yfit[j] - ydat[j]).collect()
-    };
-
-    let seed: Vec<f64> = if p.bounded {
-        vec![bounds.to_internal(1.0 / ncomps as f64); nvary]
+    let (weights, clipped) = if p.bounded || p.sum_to_one {
+        least_misfit(&a, ydat, p.sum_to_one, bounds)
     } else {
-        ls_vals[..nvary].to_vec()
+        (ls_vals.clone(), false)
     };
-    let fitted = bounded_leastsq(
-        |v| Ok(resid(v)),
-        &seed,
-        &vec![bounds; nvary],
-        &LmfitConfig::default(),
-        || ReduceError::NonFinite,
-    )?;
-
-    let weights = full_weights(&fitted.search.x);
-    let yfit = model(&weights);
+    let yfit: Vec<f64> = (0..npts)
+        .map(|j| weights.iter().zip(ycomps).map(|(w, y)| w * y[j]).sum())
+        .collect();
     let total: f64 = weights.iter().sum();
 
     let chisqr: f64 = (0..npts).map(|j| (yfit[j] - ydat[j]).powi(2)).sum();
@@ -231,7 +193,22 @@ pub fn lincombo_fit(
     let redchi = chisqr / (npts - nvary).max(1) as f64;
     let rfactor = (0..npts).map(|j| (ydat[j] - yfit[j]).powi(2)).sum::<f64>() / denom;
 
-    let spread = fitted.spread(redchi, rfactor).ok();
+    if !chisqr.is_finite() {
+        return Err(ReduceError::NonFinite);
+    }
+
+    let mut rates = a.columns(0, nvary).into_owned();
+    if p.sum_to_one && !clipped {
+        (rates.column_iter_mut()).for_each(|mut rate| rate -= a.column(nvary));
+    }
+    let spread = Spread::linear(
+        &rates,
+        &weights[..nvary],
+        bounds,
+        ROUNDING * a.norm(),
+        redchi,
+        rfactor,
+    );
     let mut on_bound = spread.as_ref().map_or_else(Vec::new, Spread::held);
     let mut stderr = (spread.as_ref()).map_or_else(|| vec![None; nvary], Spread::each);
     if p.sum_to_one {
@@ -256,6 +233,139 @@ pub fn lincombo_fit(
         rfactor,
         yfit,
     })
+}
+
+/// The part of the standards that is only their rounding.
+const ROUNDING: f64 = 1e-12;
+
+/// The weights of the columns of `a` with the least misfit to `y`, and whether
+/// the last is 0 because the others sum to more than 1. Where several have it,
+/// as with two standards alike, those near equal weights are taken.
+fn least_misfit(a: &DMatrix<f64>, y: &[f64], sum_to_one: bool, bounds: Bounds) -> (Vec<f64>, bool) {
+    let n = a.ncols();
+    let mut with_y = a.clone().insert_column(n, 0.0);
+    with_y.column_mut(n).copy_from_slice(y);
+    let unit = with_y.amax();
+    with_y.unscale_mut(unit);
+    let r = with_y.qr().r();
+    let of = |k: usize, bounds: Bounds, whole: bool| Linear {
+        a: r.columns(0, k).into_owned(),
+        y: r.column(n).into_owned(),
+        bounds,
+        whole,
+    };
+    let equal = DVector::from_element(n, 1.0 / n as f64);
+    if !sum_to_one {
+        let (each, _) = of(n, bounds, false).solve(equal);
+        return (each.iter().copied().collect(), false);
+    }
+    // The sum keeps each to 1; one of them is always off 0.
+    let max = f64::INFINITY;
+    let (whole, misfit) = of(n, Bounds { max, ..bounds }, true).solve(equal.clone());
+    if bounds.max.is_finite() {
+        let (others, less) = of(n - 1, bounds, false).solve(equal.rows(0, n - 1).into_owned());
+        if others.sum() > 1.0 && less < misfit {
+            return (others.iter().copied().chain([0.0]).collect(), true);
+        }
+    }
+    (whole.iter().map(|w| w.min(bounds.max)).collect(), false)
+}
+
+/// The least misfit of `a w` to `y` with every weight in `bounds` and, for
+/// `whole`, their sum 1.
+struct Linear {
+    a: DMatrix<f64>,
+    y: DVector<f64>,
+    bounds: Bounds,
+    whole: bool,
+}
+
+impl Linear {
+    /// The weights, from `w` by the active-set method, and their misfit.
+    ///
+    /// The problem is convex: where no weight on a bound lowers the misfit by
+    /// leaving it, the misfit is the least there is. Each round lowers it, so
+    /// no set of weights on bounds comes twice.
+    fn solve(&self, mut w: DVector<f64>) -> (DVector<f64>, f64) {
+        let mut free: Vec<usize> = (0..w.len()).collect();
+        self.settle(&mut w, &mut free);
+        let mut misfit = self.misfit(&w);
+        while let Some(next) = self.released(&w, &free, misfit) {
+            (w, free, misfit) = next;
+        }
+        (w, misfit)
+    }
+
+    fn misfit(&self, w: &DVector<f64>) -> f64 {
+        (&self.a * w - &self.y).norm()
+    }
+
+    /// Take the `free` weights to their least misfit, leaving on its bound, and
+    /// out of `free`, each that meets one on the way.
+    fn settle(&self, w: &mut DVector<f64>, free: &mut Vec<usize>) {
+        loop {
+            let mut a = self.a.select_columns(&*free);
+            if self.whole {
+                let mean = a.column_mean();
+                a.column_iter_mut().for_each(|mut c| c -= &mean);
+            }
+            let rounding = ROUNDING * self.a.norm() / a.norm();
+            let step = lstsq(&a, &(&self.y - &self.a * &*w), Some(rounding)).x;
+            let part = |k: usize| {
+                let end = match step[k] {
+                    s if s < 0.0 => self.bounds.min,
+                    s if s > 0.0 => self.bounds.max,
+                    _ => return f64::INFINITY,
+                };
+                (end - w[free[k]]) / step[k]
+            };
+            let first = (0..free.len()).min_by(|&i, &j| part(i).total_cmp(&part(j)));
+            let first = first.map(|k| (k, part(k))).filter(|f| f.1 < 1.0);
+            let by = first.map_or(1.0, |f| f.1);
+            for (&i, s) in free.iter().zip(&step) {
+                w[i] = (w[i] + by * s).clamp(self.bounds.min, self.bounds.max);
+            }
+            let Some((k, _)) = first else { return };
+            let i = free.remove(k);
+            w[i] = if step[k] < 0.0 {
+                self.bounds.min
+            } else {
+                self.bounds.max
+            };
+        }
+    }
+
+    /// The weights, those free and their misfit after one now on its bound was
+    /// let go, if that lowers the `misfit`.
+    fn released(
+        &self,
+        w: &DVector<f64>,
+        free: &[usize],
+        misfit: f64,
+    ) -> Option<(DVector<f64>, Vec<usize>, f64)> {
+        let slopes = self.a.tr_mul(&(&self.a * w - &self.y));
+        let level = if self.whole {
+            free.iter().map(|&i| slopes[i]).sum::<f64>() / free.len() as f64
+        } else {
+            0.0
+        };
+        let mut inward: Vec<(f64, usize)> = (0..w.len())
+            .filter(|i| !free.contains(i))
+            .map(|i| match slopes[i] - level {
+                s if w[i] == self.bounds.min => (-s, i),
+                s => (s, i),
+            })
+            .filter(|&(gain, _)| gain > 0.0)
+            .collect();
+        inward.sort_by(|a, b| b.0.total_cmp(&a.0));
+        inward.into_iter().find_map(|(_, i)| {
+            let (mut w, mut free) = (w.clone(), free.to_vec());
+            free.push(i);
+            self.settle(&mut w, &mut free);
+            let less = self.misfit(&w);
+            (less < misfit).then_some((w, free, less))
+        })
+    }
 }
 
 #[cfg(test)]

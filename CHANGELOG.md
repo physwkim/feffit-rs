@@ -123,10 +123,9 @@ versioned independently.
 
 ### Changed
 
-- LCF keeps every weight between 0 and 1 by default, as Athena does, fit
-  from Athena's equal starting weights (from larch's least-squares seed a
-  weight outside 0..1 starts on its bound, where the bound transform's
-  slope vanishes); the last weight, 1 minus the others, is clipped to 0..1
+- LCF keeps every weight between 0 and 1 by default, as Athena does, and
+  solves for the weights of least misfit, where larch's search can stop
+  short of them; the last weight, 1 minus the others, is clipped to 0..1
   as larch clips it. "Weights between 0 and 1" turns it off.
 - Every fit that follows lmfit stops after lmfit's 2000·(variables + 1)
   evaluations: the EXAFS fit ran to 4000·(n + 1), and LCF, MBACK, Align,

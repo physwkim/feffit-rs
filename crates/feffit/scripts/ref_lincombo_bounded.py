@@ -11,13 +11,22 @@ propagated from lmfit's covariance directly, sqrt(sum(covar)): lmfit gets it
 from the uncertainties package, whose numerical derivative steps 1.5e-8 times
 each weight, below rounding for a weight near 0, where its value is noise.
 
+lmfit is told to search on to 1e-15: at its own 1.5e-8 a weight whose best is
+on its bound ends up to 2e-6 short of it, and the others as far off.
+
 Writes crates/feffit/tests/data/ref_lincombo_bounded.txt.
 """
 import os
+from functools import partial
+
 import numpy as np
 from larch import Group
 from larch.xafs.pre_edge import pre_edge
+from larch.math import lincombo_fitting
 from larch.math.lincombo_fitting import lincombo_fit
+
+lmfit = lincombo_fitting.lmfit
+lmfit.minimize = partial(lmfit.minimize, ftol=1e-15, xtol=1e-15, gtol=1e-15)
 
 here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 data = os.path.join(here, "tests", "data")

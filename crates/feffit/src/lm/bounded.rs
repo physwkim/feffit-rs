@@ -2,6 +2,8 @@
 
 use std::f64::consts::{FRAC_PI_2, PI};
 
+use nalgebra::DMatrix;
+
 use super::lmdif::{LmResult, LmfitConfig, enorm, lmfit_leastsq};
 use super::{exact_fit, uncertainty};
 
@@ -247,6 +249,40 @@ impl BoundedFit {
 }
 
 impl Spread {
+    /// The spread of the `values` of a linear fit, each in `bounds`, with which
+    /// the residual changes by the columns of `rates`; `noise` and `misfit` as
+    /// for [`BoundedFit::spread`]. `None` where the noise tells none of them:
+    /// without misfit, without values, or with a mix of them that changes the
+    /// residual by no more than its `rounding`.
+    pub(crate) fn linear(
+        rates: &DMatrix<f64>,
+        values: &[f64],
+        bounds: Bounds,
+        rounding: f64,
+        noise: f64,
+        misfit: f64,
+    ) -> Option<Spread> {
+        let n = values.len();
+        if exact_fit(misfit) || n == 0 || rates.nrows() < n {
+            return None;
+        }
+        let r = rates.clone().qr().r();
+        if r.diagonal().iter().any(|d| d.abs() <= rounding) {
+            return None;
+        }
+        let back = r.solve_upper_triangular(&DMatrix::identity(n, n))?;
+        let between = |i: usize, j: usize| back.row(i).dot(&back.row(j)) * noise;
+        let covar: Vec<Vec<f64>> = (0..n)
+            .map(|i| (0..n).map(|j| between(i, j)).collect())
+            .collect();
+        let on = |(i, &v): (usize, &f64)| bounds.on(v, covar[i][i].sqrt());
+        Some(Spread {
+            misfit,
+            held: values.iter().enumerate().map(on).collect(),
+            covar,
+        })
+    }
+
     /// The uncertainty of what changes by `slopes` with the values, `None` when
     /// it changes with none but those on their bounds.
     pub(crate) fn of(&self, slopes: &[f64]) -> Option<f64> {
