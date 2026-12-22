@@ -345,6 +345,7 @@ versioned independently.
 - An open Feffit log shows the last run, not the one it was opened on.
 - Messages repeat a setting as it was given; a 2.5σ deglitch no longer
   reports 2σ.
+- Plot Sites shows the paths of the last FEFF run.
 
 ## [0.4.1] - 2026-12-17
 

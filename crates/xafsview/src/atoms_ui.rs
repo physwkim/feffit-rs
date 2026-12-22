@@ -15,6 +15,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 
 use eframe::egui;
@@ -629,9 +630,19 @@ fn bundled_feff8l_bindir() -> Option<PathBuf> {
 }
 
 /// A finished run's summary (the bits we display).
-struct RunSummary {
+pub struct RunSummary {
     workdir: PathBuf,
     dat_names: Vec<String>,
+}
+
+impl RunSummary {
+    /// Full paths to the `feffNNNN.dat` files the run made.
+    fn path_files(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        self.dat_names
+            .iter()
+            .filter(|n| n.starts_with("feff") && n.ends_with(".dat"))
+            .map(|n| self.workdir.join(n))
+    }
 }
 
 /// Signals the app should act after the Feff tab renders (the original Feff
@@ -649,7 +660,7 @@ pub struct FeffTab {
     backend: BackendSel,
     running: bool,
     rx: Option<Receiver<Result<RunSummary, FailedRun>>>,
-    last: Option<Result<RunSummary, FailedRun>>,
+    last: Option<Result<Arc<RunSummary>, FailedRun>>,
 }
 
 impl Default for FeffTab {
@@ -809,18 +820,9 @@ impl FeffTab {
         last.into_iter().chain(made).collect()
     }
 
-    /// Full paths to the `feffNNNN.dat` files produced by the last successful
-    /// run, for the Plot Sites "View Path" overlay. Empty if no run succeeded.
-    pub fn last_path_files(&self) -> Vec<PathBuf> {
-        match &self.last {
-            Some(Ok(s)) => s
-                .dat_names
-                .iter()
-                .filter(|n| n.starts_with("feff") && n.ends_with(".dat"))
-                .map(|n| s.workdir.join(n))
-                .collect(),
-            _ => Vec::new(),
-        }
+    /// The last run, if it succeeded, for the Plot Sites "View Path" overlay.
+    pub fn last_run(&self) -> Option<&Arc<RunSummary>> {
+        self.last.as_ref()?.as_ref().ok()
     }
 
     /// MCP `run_feff`: the backend selector, then Run FEFF — refused like the
@@ -873,7 +875,7 @@ impl FeffTab {
         if let Some(rx) = &self.rx
             && let Ok(result) = rx.try_recv()
         {
-            self.last = Some(result);
+            self.last = Some(result.map(Arc::new));
             self.running = false;
             self.rx = None;
         }
@@ -989,8 +991,8 @@ pub struct PlotSitesWindow {
     point_size: f32,
     /// Parsed `feffNNNN.dat` path geometries from the last FEFF run (View Path).
     paths: Vec<FeffDatFile>,
-    /// The path-file list `paths` was parsed from (re-parse on change).
-    paths_source: Vec<PathBuf>,
+    /// The run `paths` was parsed from (re-parse on change).
+    paths_of: Option<Arc<RunSummary>>,
     /// Overlay the selected scattering path as a red dotted route.
     view_path: bool,
     /// Selected path index into `paths`.
@@ -1016,7 +1018,7 @@ impl PlotSitesWindow {
             all_shells: true,
             point_size: 10.0,
             paths: Vec::new(),
-            paths_source: Vec::new(),
+            paths_of: None,
             view_path: false,
             path_idx: 0,
             dirty: false,
@@ -1031,12 +1033,12 @@ impl PlotSitesWindow {
         ctx: &egui::Context,
         render_state: &RenderState,
         feff_inp: &str,
-        path_files: &[PathBuf],
+        run: Option<&Arc<RunSummary>>,
     ) {
         if !self.open {
             return;
         }
-        self.sync_sources(feff_inp, path_files);
+        self.sync_sources(feff_inp, run);
 
         let mut open = self.open;
         // Own panel layout: the 3D scene fills the window, so the controls go
@@ -1068,16 +1070,16 @@ impl PlotSitesWindow {
     }
 
     /// Re-parse the cluster / the path files when the shared `feff.inp` or the
-    /// last FEFF run's file list changed, marking the scene for a rebuild.
-    fn sync_sources(&mut self, feff_inp: &str, path_files: &[PathBuf]) {
+    /// last FEFF run changed, marking the scene for a rebuild.
+    fn sync_sources(&mut self, feff_inp: &str, run: Option<&Arc<RunSummary>>) {
         if self.source != feff_inp {
             self.parse_cluster(feff_inp);
             self.source = feff_inp.to_owned();
             self.dirty = true;
         }
-        if self.paths_source.as_slice() != path_files {
-            self.parse_paths(path_files);
-            self.paths_source = path_files.to_vec();
+        if self.paths_of.as_ref().map(Arc::as_ptr) != run.map(Arc::as_ptr) {
+            self.parse_paths(run);
+            self.paths_of = run.cloned();
             self.dirty = true;
         }
     }
@@ -1089,10 +1091,10 @@ impl PlotSitesWindow {
     pub fn apply_mcp(
         &mut self,
         feff_inp: &str,
-        path_files: &[PathBuf],
+        run: Option<&Arc<RunSummary>>,
         a: &crate::mcp::PlotSitesArgs,
     ) -> Result<String, String> {
-        self.sync_sources(feff_inp, path_files);
+        self.sync_sources(feff_inp, run);
         let PlotSitesCall {
             face,
             point_size,
@@ -1391,9 +1393,9 @@ impl PlotSitesWindow {
 
     /// Parse the last run's `feffNNNN.dat` files into path geometries; skips any
     /// that fail to read. Keeps `path_idx` in range.
-    fn parse_paths(&mut self, path_files: &[PathBuf]) {
+    fn parse_paths(&mut self, run: Option<&Arc<RunSummary>>) {
         self.paths.clear();
-        for pf in path_files {
+        for pf in run.into_iter().flat_map(|run| run.path_files()) {
             if let Ok(f) = FeffDatFile::from_path(pf) {
                 self.paths.push(f);
             }

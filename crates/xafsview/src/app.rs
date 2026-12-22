@@ -887,8 +887,8 @@ impl XafsViewApp {
                 let _ = reply.send(self.time_resolved.apply_mcp(&args));
             }
             mcp::McpRequest::PlotSites { args, reply } => {
-                let files = self.feff_tab.last_path_files();
-                let _ = reply.send(self.plot_sites.apply_mcp(&self.feff_inp, &files, &args));
+                let run = self.feff_tab.last_run();
+                let _ = reply.send(self.plot_sites.apply_mcp(&self.feff_inp, run, &args));
             }
             mcp::McpRequest::FeffitBatch { args, reply } => {
                 self.apply_mcp_feffit_batch(args, reply)
@@ -6599,9 +6599,8 @@ impl eframe::App for XafsViewApp {
         // It needs the wgpu render state each frame (unlike the 2D Plot1D, which
         // caches it), so it is fed from the eframe Frame here.
         if let Some(rs) = frame.wgpu_render_state() {
-            let path_files = self.feff_tab.last_path_files();
-            self.plot_sites
-                .show(ui.ctx(), rs, &self.feff_inp, &path_files);
+            let run = self.feff_tab.last_run();
+            self.plot_sites.show(ui.ctx(), rs, &self.feff_inp, run);
         }
     }
 }

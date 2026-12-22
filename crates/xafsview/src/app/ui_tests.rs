@@ -3803,18 +3803,16 @@ mod output_files {
         let mut run = |inp: String| {
             h.state_mut().feff_inp = inp;
             let backend = Some("feff8l".to_owned());
-            let ran = ask(&mut h, |reply| crate::mcp::McpRequest::RunFeff {
+            ask(&mut h, |reply| crate::mcp::McpRequest::RunFeff {
                 backend,
                 reply,
-            });
-            (ran, h.state().feff_tab.last_path_files())
+            })
         };
         let ran_in = |folder: &std::path::Path| {
-            let said = format!(
+            Ok(format!(
                 "Ran OK in {} — 1 feffNNNN.dat: feff0001.dat",
                 folder.display()
-            );
-            (Ok(said), vec![folder.join("feff0001.dat")])
+            ))
         };
         let at = |scale: &str| CU_FEFF_INP.replace("S02       1.0", &format!("S02       {scale}"));
         assert_eq!(run(at("1.0")), ran_in(&dir));
@@ -3827,16 +3825,54 @@ mod output_files {
             assert!(now[path] == *text, "replaced {}", path.display());
         }
 
-        let (ran, paths) = run("TITLE no atoms\nEND\n".to_owned());
+        let e = run("TITLE no atoms\nEND\n".to_owned()).unwrap_err();
         assert!(files_under(&dir) == now, "a failed run");
-        assert!(paths.is_empty(), "{paths:?}");
-        let e = ran.unwrap_err();
+        let none = view_path(&mut h).unwrap_err();
+        assert!(none.starts_with("no path files"), "{none}");
         let kept = e
             .split_once("(its files are in ")
             .and_then(|(_, kept)| kept.strip_suffix(')'));
         let kept = std::path::Path::new(kept.expect(&e));
         assert!(kept.join("feff.inp").is_file(), "{e}");
         std::fs::remove_dir_all(kept).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn view_path(h: &mut Harness<'static, XafsViewApp>) -> Result<String, String> {
+        let args = serde_json::from_value(serde_json::json!({"view_path": true})).unwrap();
+        ask(h, |reply| crate::mcp::McpRequest::PlotSites { args, reply })
+    }
+
+    /// Plot Sites shows the paths of the run made last, also where that run's files
+    /// took the place of files of the same names that were removed.
+    #[test]
+    fn view_path_shows_the_run_made_last() {
+        let dir = folder("viewpath", &[]);
+        let mut h = harness();
+        h.state_mut().session.folders.atoms_dir = Some(dir.clone());
+        let near = CU_FEFF_INP.to_owned();
+        let far = near.replace("1.80500", "1.90500");
+        for (inp, reff) in [(near, "reff = 2.553 Å"), (far, "reff = 2.694 Å")] {
+            for file in files_under(&dir).into_keys() {
+                std::fs::remove_file(file).unwrap();
+            }
+            h.state_mut().feff_inp = inp;
+            let backend = Some("feff8l".to_owned());
+            let ran = ask(&mut h, |reply| crate::mcp::McpRequest::RunFeff {
+                backend,
+                reply,
+            });
+            let ran_in_place = format!("Ran OK in {} — 1 ", dir.display());
+            assert!(ran.as_ref().unwrap().starts_with(&ran_in_place), "{ran:?}");
+            let sites = view_path(&mut h).unwrap();
+            assert!(sites.contains(reff), "{reff}: {sites}");
+            let name = "plot_sites".to_owned();
+            ask(&mut h, |reply| crate::mcp::McpRequest::CloseWindow {
+                name,
+                reply,
+            })
+            .unwrap();
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
