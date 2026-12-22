@@ -907,6 +907,172 @@ fn the_lcf_series_fits_each_checked_group_with_the_standards() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// `text`'s header and its points up to `hi` eV.
+fn up_to(text: &str, hi: f64) -> String {
+    text.lines()
+        .filter(|l| {
+            let e = l.split_whitespace().next().map(str::parse::<f64>);
+            !matches!(e, Some(Ok(e)) if e > hi)
+        })
+        .map(|l| format!("{l}\n"))
+        .collect()
+}
+
+/// A fit uses only the energies every spectrum in it was measured at: the
+/// answer, the window and the saved series give the range used and the spectrum
+/// that ends there, and a range with too little shared is refused with it.
+#[test]
+fn lcf_fits_only_energies_every_spectrum_was_measured_at() {
+    let dir = folder(
+        "lcfshared",
+        &[
+            ("cu.dat", CU_XMU),
+            ("short.dat", &up_to(CU_XMU, 11000.0)),
+            ("low.dat", &shifted(-3.0)),
+            ("lower.dat", &shifted(-6.0)),
+            ("fe.dat", &shifted(-1867.0)),
+        ],
+    );
+    let mut h = harness();
+    let paths = ["cu.dat", "short.dat", "low.dat", "lower.dat", "fe.dat"].map(|n| dir.join(n));
+    load(&mut h, &paths);
+    let span = |h: &Harness<'static, XafsViewApp>, i: usize| {
+        let e = &h.state().session.groups[i].energy;
+        (e[0], e[e.len() - 1])
+    };
+    let lcf = |h: &mut Harness<'static, XafsViewApp>, args: serde_json::Value| {
+        let app = h.state_mut();
+        let args = serde_json::from_value(args).unwrap();
+        let told = app.lcf.apply_mcp(&app.session.groups, &[0, 1], &args);
+        h.run();
+        told
+    };
+
+    let read = lcf(
+        &mut h,
+        json!({"target": "cu", "standards": ["short", "low"], "array": "norm"}),
+    )
+    .unwrap();
+    let (start, end) = span(&h, 1);
+    let used = format!(
+        "E range used [{start:?}, {end:?}] eV: 'short' was measured from {start:?} to {end:?} eV"
+    );
+    assert!(read.lines().any(|l| l == used), "{used} in {read}");
+    let weight = read.lines().find_map(|l| l.strip_prefix("  short "));
+    let weight = weight.unwrap().split(' ').next().unwrap();
+    assert!(weight.parse::<f64>().unwrap() > 0.99, "{read}");
+    h.get_by_label(&used);
+
+    let path = dir.join("series.txt");
+    let told = lcf(&mut h, json!({"series": true, "save": path})).unwrap();
+    assert!(told.contains(&used), "{told}");
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.contains(&format!("\n# 0\tcu: {used}\n")), "{saved}");
+    let (header, row) = (saved.lines().nth(2), saved.lines().nth(3));
+    assert!(header.unwrap().ends_with("\temin\temax"), "{saved}");
+    let ends = format!("\t{start:?}\t{end:?}");
+    assert!(row.unwrap().ends_with(&ends), "{ends} in {saved}");
+    assert!(
+        h.query_all_by_label_contains("'short' was measured")
+            .count()
+            > 0
+    );
+
+    let within = lcf(&mut h, json!({"emin": 8960.0, "emax": 9060.0})).unwrap();
+    assert!(!within.contains("E range used"), "{within}");
+
+    let short = format!("'short' was measured from {start:?} to {end:?} eV");
+    let none = lcf(&mut h, json!({"emin": 11100.0, "emax": 11200.0})).unwrap_err();
+    let want =
+        format!("no energy from 11100.0 to 11200.0 eV was measured in every spectrum: {short}");
+    assert_eq!(none, want);
+    let few = lcf(
+        &mut h,
+        json!({"standards": ["short", "low", "lower"], "emin": end, "emax": 11200.0}),
+    )
+    .unwrap_err();
+    assert!(few.contains("1 usable point(s); 2 needed"), "{few}");
+    assert!(few.ends_with(&short), "{few}");
+    let far = lcf(
+        &mut h,
+        json!({"standards": ["fe", "low"], "emin": 9600.0, "emax": 9700.0}),
+    )
+    .unwrap_err();
+    assert!(far.contains("'fe' was measured from"), "{far}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// PCA trains on the energies its spectra share, and reconstructs an unknown
+/// on those of them it was measured at, saying where each stops.
+#[test]
+fn pca_uses_only_energies_every_spectrum_was_measured_at() {
+    let dir = folder(
+        "pcashared",
+        &[
+            ("cu.dat", CU_XMU),
+            ("low.dat", &shifted(-3.0)),
+            ("short.dat", &up_to(CU_XMU, 11000.0)),
+            ("unknown.dat", &up_to(&cu_mixture(0.4), 10500.0)),
+            ("far.dat", &shifted(5000.0)),
+        ],
+    );
+    let mut h = harness();
+    let paths = ["cu.dat", "low.dat", "short.dat", "unknown.dat", "far.dat"].map(|n| dir.join(n));
+    load(&mut h, &paths);
+    let groups = &h.state().session.groups;
+    let ends: Vec<(f64, f64)> = groups
+        .iter()
+        .map(|g| (g.energy[0], g.energy[g.energy.len() - 1]))
+        .collect();
+    let points = |hi: f64| groups[0].energy.iter().filter(|&&e| e <= hi).count();
+    let (trained_on, fitted_on) = (points(ends[2].1), points(ends[3].1));
+    assert!(fitted_on < trained_on);
+    let measured = |i: usize, name: &str| {
+        let (lo, hi) = ends[i];
+        format!("'{name}' was measured from {lo:?} to {hi:?} eV")
+    };
+    let used = |i: usize, name: &str| {
+        let (lo, hi) = ends[i];
+        format!("E range used [{lo:?}, {hi:?}] eV: {}", measured(i, name))
+    };
+    let pca = |h: &mut Harness<'static, XafsViewApp>, args: serde_json::Value| {
+        let app = h.state_mut();
+        let args = serde_json::from_value(args).unwrap();
+        let told = app.pca.apply_mcp(&app.session.groups, &args);
+        h.run();
+        told
+    };
+
+    let training = ["cu", "low", "short"];
+    let read = pca(
+        &mut h,
+        json!({"training": training, "array": "norm", "action": "train"}),
+    )
+    .unwrap();
+    assert!(read.contains(&used(2, "short")), "{read}");
+    h.get_by_label(&used(2, "short"));
+
+    let read = pca(&mut h, json!({"unknown": "cu", "action": "fit"})).unwrap();
+    let all = format!("reconstruction of cu from 2 component(s): {trained_on} points");
+    assert!(read.contains(&all), "{all} in {read}");
+    let read = pca(&mut h, json!({"unknown": "unknown", "action": "fit"})).unwrap();
+    let some = format!(" component(s): {fitted_on} points");
+    assert!(read.contains(&some), "{some} in {read}");
+    assert!(read.ends_with(&used(3, "unknown")), "{read}");
+    h.get_by_label(&format!(
+        "reconstruction of unknown: {}",
+        used(3, "unknown")
+    ));
+
+    let far = pca(&mut h, json!({"unknown": "far", "action": "fit"})).unwrap_err();
+    assert!(far.ends_with(&measured(4, "far")), "{far}");
+    let training = ["cu", "low", "far"];
+    let none = pca(&mut h, json!({"training": training, "action": "train"})).unwrap_err();
+    assert!(none.contains("'far' was measured from"), "{none}");
+    assert!(none.contains("'low' was measured from"), "{none}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// An LCF series spans weights 0..1, so its points fill every corner: the plot
 /// keeps them below the legend on its first build and when the legend grows,
 /// but leaves a view the user has zoomed alone.

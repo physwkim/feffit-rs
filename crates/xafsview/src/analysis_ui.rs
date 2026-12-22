@@ -2,8 +2,8 @@
 //! analysis** (PCA) windows.
 //!
 //! Both reduce to: pick spectra from the session, build the analysis matrix on
-//! the reference spectrum's native energy grid over a fit range
-//! ([`feffit::xasdata::groups2matrix`], cubic interpolation — matching larch), and call
+//! the reference spectrum's native energy grid over the part of a fit range that
+//! all of them were measured at ([`shared::Shared`]), and call
 //! the headless engine ([`feffit::xasdata::lincombo_fit`] / [`feffit::xasdata::pca_train`] +
 //! [`feffit::xasdata::pca_fit`]). Each window owns its own plot. Spectra are taken
 //! as normalized or flattened μ(E); a group must have been normalized first.
@@ -14,9 +14,7 @@ use std::path::Path;
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
 use egui::Color32;
-use feffit::xasdata::{
-    PcaModel, XasGroup, groups2matrix, interp_cubic, lincombo_fit, pca_fit, pca_train,
-};
+use feffit::xasdata::{PcaModel, XasGroup, lincombo_fit, pca_fit, pca_train};
 use feffit::xasproc::LincomboParams;
 use feffit::xasproc::energy_rows;
 use rsplot::YAxis;
@@ -27,6 +25,7 @@ use crate::group_tools::{GroupRef, pick, pick_each};
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, CYAN, GREEN, ORANGE, PURPLE, RED};
 use crate::session::{Groups, Held};
+use shared::{Shared, Spectrum};
 
 /// Tab10-order palette (brightened, shared) cycled across the fit components.
 const ANY_ENERGY: &str = "the E range fields take any energy";
@@ -104,6 +103,134 @@ fn array_toggle(ui: &mut egui::Ui, use_flat: &mut bool) -> bool {
     changed
 }
 
+/// What a fit here is made on: a [`Shared`] is made only by cutting the
+/// spectra to the energies they share.
+mod shared {
+    use std::fmt;
+    use std::ops::Range;
+
+    use feffit::xasdata::groups2matrix;
+    use feffit::xasproc::mathutils::index_of;
+
+    /// A named spectrum, its energies rising.
+    pub(super) struct Spectrum<'a> {
+        pub name: &'a str,
+        pub e: &'a [f64],
+        pub y: &'a [f64],
+    }
+
+    /// Spectra on one energy grid, over only the energies every one of them
+    /// was measured at.
+    pub(super) struct Shared {
+        lo: f64,
+        hi: f64,
+        /// The spectra that make the range narrower than asked, with their spans.
+        cut_by: Vec<String>,
+        grid: Vec<f64>,
+        rows: Vec<Vec<f64>>,
+        /// Where the grid is among the first spectrum's points.
+        of_first: Range<usize>,
+    }
+
+    impl Shared {
+        /// `spectra` over the E range asked for, on the first one's points as
+        /// larch takes them ([`groups2matrix`]), less those that another was
+        /// not measured at.
+        pub fn new(spectra: &[Spectrum], (emin, emax): (f64, f64)) -> Result<Self, String> {
+            let curves: Vec<_> = spectra.iter().map(|s| (s.e, s.y)).collect();
+            let (mut grid, mut rows) =
+                groups2matrix(&curves, emin, emax).map_err(|e| e.to_string())?;
+            let end = |s: &Spectrum| s.e[s.e.len() - 1];
+            let (mut last_start, mut first_end) = (&spectra[0], &spectra[0]);
+            for s in &spectra[1..] {
+                if s.e[0] > last_start.e[0] {
+                    last_start = s;
+                }
+                if end(s) < end(first_end) {
+                    first_end = s;
+                }
+            }
+            let (start, stop) = (last_start.e[0], end(first_end));
+            let mut cut_by = Vec::new();
+            for (cuts, s) in [(start > emin, last_start), (stop < emax, first_end)] {
+                let span = format!(
+                    "'{}' was measured from {:?} to {:?} eV",
+                    s.name,
+                    s.e[0],
+                    end(s)
+                );
+                if cuts && !cut_by.contains(&span) {
+                    cut_by.push(span);
+                }
+            }
+            let (lo, hi) = (emin.max(start), emax.min(stop));
+            if emin <= emax && lo > hi {
+                return Err(format!(
+                    "no energy from {emin:?} to {emax:?} eV was measured in every spectrum: {}",
+                    cut_by.join(", ")
+                ));
+            }
+            let from = grid.partition_point(|&e| e < start);
+            let to = grid.partition_point(|&e| e <= stop).max(from);
+            for column in rows.iter_mut().chain([&mut grid]) {
+                column.truncate(to);
+                column.drain(..from);
+            }
+            let at = index_of(spectra[0].e, emin);
+            Ok(Self {
+                lo,
+                hi,
+                cut_by,
+                grid,
+                rows,
+                of_first: at + from..at + to,
+            })
+        }
+
+        pub fn range(&self) -> (f64, f64) {
+            (self.lo, self.hi)
+        }
+
+        pub fn grid(&self) -> &[f64] {
+            &self.grid
+        }
+
+        /// The spectra on the grid, in the order given.
+        pub fn rows(&self) -> &[Vec<f64>] {
+            &self.rows
+        }
+
+        /// `y`, given on the first spectrum's points, on the grid.
+        pub fn trim_first(&self, y: &[f64]) -> Vec<f64> {
+            y[self.of_first.clone()].to_vec()
+        }
+
+        /// The range used and the spectra it stops at, when it is narrower than
+        /// the one asked for.
+        pub fn cut(&self) -> Option<String> {
+            (!self.cut_by.is_empty()).then(|| format!("E range used {self}"))
+        }
+
+        /// `error`, met fitting these, with the range it was met over.
+        pub fn failed(&self, error: impl fmt::Display) -> String {
+            match self.cut() {
+                Some(cut) => format!("{error}; {cut}"),
+                None => error.to_string(),
+            }
+        }
+    }
+
+    impl fmt::Display for Shared {
+        fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            write!(f, "[{:?}, {:?}] eV", self.lo, self.hi)?;
+            if self.cut_by.is_empty() {
+                return Ok(());
+            }
+            write!(f, ": {}", self.cut_by.join(", "))
+        }
+    }
+}
+
 // ===========================================================================
 // LCF
 // ===========================================================================
@@ -113,8 +240,8 @@ struct LcfResult {
     /// The settings it was run with ([`LcfWindow::settings`]).
     settings: String,
     use_flat: bool,
-    grid: Vec<f64>,
-    target: Vec<f64>,
+    /// The target and the standards it was fitted on.
+    shared: Shared,
     yfit: Vec<f64>,
     weights: Vec<(String, f64)>,
     /// Each weight's uncertainty, where the fit gives one.
@@ -490,6 +617,7 @@ impl LcfWindow {
             if r.settings != out[0] {
                 out.push(format!("not run; the last fit, with {}:", r.settings));
             }
+            out.extend(r.shared.cut());
             for (k, (name, w)) in r.weights.iter().enumerate() {
                 let err = r.stderr.as_ref().map(|e| e[k]);
                 out.push(format!("  {name} {}", weight_text(*w, err)));
@@ -572,34 +700,31 @@ impl LcfWindow {
 
     /// Fit group `ti` with the standards `comps` over the E range.
     fn fit(&self, groups: &[XasGroup], ti: usize, comps: &[usize]) -> Result<LcfResult, String> {
-        let target = groups
-            .get(ti)
-            .and_then(|g| array_xy(g, self.use_flat))
-            .ok_or("target not normalized")?;
-        let mut labels = Vec::new();
-        let mut spectra = vec![target];
+        let of = |g: &XasGroup| array_xy(g, self.use_flat).map(|xy| (g.label.clone(), xy));
+        let target = groups.get(ti).and_then(of).ok_or("target not normalized")?;
+        let mut fitted = vec![target];
         for &ci in comps {
             let g = &groups[ci];
-            let xy = array_xy(g, self.use_flat)
-                .ok_or_else(|| format!("standard '{}' not normalized", g.label))?;
-            spectra.push(xy);
-            labels.push(g.label.clone());
+            fitted.push(of(g).ok_or_else(|| format!("standard '{}' not normalized", g.label))?);
         }
-        let curves: Vec<(&[f64], &[f64])> = spectra.iter().map(|(e, a)| (&e[..], &a[..])).collect();
-        let (grid, rows) =
-            groups2matrix(&curves, self.emin, self.emax).map_err(|e| e.to_string())?;
+        let spectra: Vec<Spectrum> = fitted
+            .iter()
+            .map(|(name, (e, y))| Spectrum { name, e, y })
+            .collect();
+        let shared = Shared::new(&spectra, (self.emin, self.emax))?;
+        let labels = fitted.into_iter().skip(1).map(|(name, _)| name);
         let params = LincomboParams {
             sum_to_one: true,
             bounded: self.bounded,
         };
-        let lc = lincombo_fit(&rows[0], &rows[1..], &params).map_err(|e| e.to_string())?;
+        let rows = shared.rows();
+        let lc = lincombo_fit(&rows[0], &rows[1..], &params).map_err(|e| shared.failed(e))?;
         Ok(LcfResult {
             settings: self.settings(groups, Some(ti), comps),
             use_flat: self.use_flat,
-            grid,
-            target: rows[0].clone(),
+            shared,
             yfit: lc.yfit,
-            weights: labels.into_iter().zip(lc.weights).collect(),
+            weights: labels.zip(lc.weights).collect(),
             stderr: lc.stderr,
             total: lc.total,
             rfactor: lc.rfactor,
@@ -649,8 +774,9 @@ impl LcfWindow {
     }
 
     /// The series as tab-separated columns: each standard's weight and
-    /// uncertainty (`nan` where there is none), the sum, the R-factor and
-    /// reduced χ²; a group that could not be fit is a comment.
+    /// uncertainty (`nan` where there is none), the sum, the R-factor,
+    /// reduced χ² and the E range used; a group that could not be fit is a
+    /// comment, and so is what made a fit's range narrower than asked.
     fn series_text(&self, groups: &Groups) -> String {
         let Some(s) = self.series.get(groups) else {
             return String::new();
@@ -663,7 +789,7 @@ impl LcfWindow {
             let name = one_line(name);
             let _ = write!(t, "\t{name}\t{name}_error");
         }
-        t.push_str("\tsum\trfactor\tredchi\n");
+        t.push_str("\tsum\trfactor\tredchi\temin\temax\n");
         for (i, (label, r)) in s.rows.iter().enumerate() {
             match r {
                 Ok(r) => {
@@ -672,7 +798,15 @@ impl LcfWindow {
                         let err = r.stderr.as_ref().map_or(f64::NAN, |e| e[k]);
                         let _ = write!(t, "\t{w:.6}\t{err:.6}");
                     }
-                    let _ = writeln!(t, "\t{:.6}\t{:.6e}\t{:.6e}", r.total, r.rfactor, r.redchi);
+                    let (lo, hi) = r.shared.range();
+                    let _ = writeln!(
+                        t,
+                        "\t{:.6}\t{:.6e}\t{:.6e}\t{lo:?}\t{hi:?}",
+                        r.total, r.rfactor, r.redchi
+                    );
+                    if let Some(cut) = r.shared.cut() {
+                        let _ = writeln!(t, "# {i}\t{}", one_line(&format!("{label}: {cut}")));
+                    }
                 }
                 Err(e) => {
                     let _ = writeln!(t, "# {i}\t{}", one_line(&format!("{label}: {e}")));
@@ -728,13 +862,12 @@ impl LcfWindow {
         // After a fit: the data on the common grid, the fitted combination, and
         // the residual.
         if let Some(r) = self.result.get(groups) {
+            let (grid, target) = (r.shared.grid(), &r.shared.rows()[0]);
+            self.plot.add_curve_with_legend(grid, target, BLUE, "data");
+            self.plot.add_curve_with_legend(grid, &r.yfit, RED, "fit");
+            let resid: Vec<f64> = target.iter().zip(&r.yfit).map(|(d, f)| d - f).collect();
             self.plot
-                .add_curve_with_legend(&r.grid, &r.target, BLUE, "data");
-            self.plot
-                .add_curve_with_legend(&r.grid, &r.yfit, RED, "fit");
-            let resid: Vec<f64> = r.target.iter().zip(&r.yfit).map(|(d, f)| d - f).collect();
-            self.plot
-                .add_curve_with_legend(&r.grid, &resid, GREEN, "residual");
+                .add_curve_with_legend(grid, &resid, GREEN, "residual");
             return;
         }
 
@@ -770,6 +903,9 @@ impl LcfWindow {
             return;
         };
         ui.weak(&r.settings);
+        if let Some(cut) = r.shared.cut() {
+            ui.colored_label(ORANGE, cut);
+        }
         egui::Grid::new("lcf_weights").striped(true).show(ui, |ui| {
             for (k, (name, w)) in r.weights.iter().enumerate() {
                 ui.label(name);
@@ -789,7 +925,8 @@ impl LcfWindow {
     }
 }
 
-/// The series' weights ± their uncertainties, one row per group.
+/// The series' weights ± their uncertainties and the E range each fit used,
+/// one row per group.
 fn series_table(ui: &mut egui::Ui, s: &LcfSeries) {
     egui::ScrollArea::both()
         .id_salt("lcf_series_table")
@@ -801,7 +938,7 @@ fn series_table(ui: &mut egui::Ui, s: &LcfSeries) {
                 for name in &s.standards {
                     ui.strong(name);
                 }
-                for h in ["sum", "R-factor", "reduced χ²"] {
+                for h in ["sum", "R-factor", "reduced χ²", "E range used"] {
                     ui.strong(h);
                 }
                 ui.end_row();
@@ -816,6 +953,11 @@ fn series_table(ui: &mut egui::Ui, s: &LcfSeries) {
                             ui.monospace(format!("{:.4}", r.total));
                             ui.monospace(format!("{:.6}", r.rfactor));
                             ui.monospace(format!("{:.6}", r.redchi));
+                            let range = r.shared.to_string();
+                            match r.shared.cut() {
+                                Some(_) => ui.colored_label(ORANGE, range),
+                                None => ui.label(range),
+                            };
                         }
                         Err(e) => {
                             ui.colored_label(RED, e);
@@ -831,15 +973,14 @@ fn series_table(ui: &mut egui::Ui, s: &LcfSeries) {
 // PCA
 // ===========================================================================
 
-/// A trained PCA model with the grid it was trained on.
+/// A trained PCA model with the spectra it was trained on.
 struct PcaTrained {
     /// The settings it was trained with ([`PcaWindow::settings`]).
     settings: String,
-    /// The array and E range it was trained on, which an unknown is cut to.
+    /// The array and the spectra it was trained on, whose grid an unknown is
+    /// put on.
     use_flat: bool,
-    emin: f64,
-    emax: f64,
-    grid: Vec<f64>,
+    shared: Shared,
     model: PcaModel,
 }
 
@@ -848,6 +989,8 @@ struct PcaReco {
     label: String,
     /// The components it is built of.
     ncomps: usize,
+    /// The model's mean and the unknown.
+    shared: Shared,
     ydat: Vec<f64>,
     yfit: Vec<f64>,
 }
@@ -1167,6 +1310,7 @@ impl PcaWindow {
                         t.settings
                     ));
                 }
+                out.extend(t.shared.cut());
                 out.push(format!(
                     "suggested significant components: {}; components {}",
                     t.model.nsig, self.ncomps
@@ -1194,6 +1338,7 @@ impl PcaWindow {
                 "reconstruction of {} from {} component(s): {n} points, rms residual {rms:.5}",
                 r.label, r.ncomps
             ));
+            out.extend(r.shared.cut());
         }
         Ok(out.join("\n"))
     }
@@ -1231,23 +1376,20 @@ impl PcaWindow {
         let used = self.training_set(groups);
         // A group checked but without the array is why a training fails too.
         let checked = groups.stamps((0..self.training.len()).filter(|&i| self.training[i]));
-        let spectra: Vec<(Vec<f64>, Vec<f64>)> = used
+        let curves: Vec<_> = used
             .iter()
-            .filter_map(|&i| array_xy(&groups[i], self.use_flat))
+            .filter_map(|&i| Some((&*groups[i].label, array_xy(&groups[i], self.use_flat)?)))
             .collect();
-        let curves: Vec<(&[f64], &[f64])> = spectra.iter().map(|(e, a)| (&e[..], &a[..])).collect();
-        let (emin, emax) = self.range(groups);
-        let (grid, rows) = match groups2matrix(&curves, emin, emax) {
+        let spectra: Vec<Spectrum> = curves
+            .iter()
+            .map(|(name, (e, y))| Spectrum { name, e, y })
+            .collect();
+        let trained = Shared::new(&spectra, self.range(groups))
+            .and_then(|s| Ok((pca_train(s.rows()).map_err(|e| s.failed(e))?, s)));
+        let (model, shared) = match trained {
             Ok(m) => m,
             Err(e) => {
-                self.failures.add(e.to_string(), checked);
-                return;
-            }
-        };
-        let model = match pca_train(&rows) {
-            Ok(m) => m,
-            Err(e) => {
-                self.failures.add(e.to_string(), checked);
+                self.failures.add(e, checked);
                 return;
             }
         };
@@ -1255,9 +1397,7 @@ impl PcaWindow {
         let trained = PcaTrained {
             settings: self.settings(groups),
             use_flat: self.use_flat,
-            emin,
-            emax,
-            grid,
+            shared,
             model,
         };
         self.trained = Held::new(trained, groups.stamps(used));
@@ -1276,27 +1416,41 @@ impl PcaWindow {
             self.failures.add("unknown not normalized".to_owned(), of);
             return;
         };
-        // larch `pca_fit`: slice the unknown to the model's fit range on its own
-        // native grid, then cubic-interpolate onto the model's grid.
-        let on_grid = match groups2matrix(&[(&e, &a)], t.emin, t.emax)
-            .and_then(|(xdat, rows)| interp_cubic(&xdat, &rows[0], &t.grid))
-        {
-            Ok(y) => y,
+        let grid = t.shared.grid();
+        let spectra = [
+            Spectrum {
+                name: "the training set",
+                e: grid,
+                y: &t.model.mean,
+            },
+            Spectrum {
+                name: &groups[ti].label,
+                e: &e,
+                y: &a,
+            },
+        ];
+        // larch cuts the unknown to the training's range before its cubic, so
+        // that its points at the ends are extrapolated from inside the range.
+        let fitted = Shared::new(&spectra, (grid[0], grid[grid.len() - 1])).and_then(|s| {
+            let model = PcaModel {
+                mean: s.trim_first(&t.model.mean),
+                components: t.model.components.iter().map(|c| s.trim_first(c)).collect(),
+                ..t.model.clone()
+            };
+            let fit = pca_fit(&s.rows()[1], &model, self.ncomps, true);
+            Ok((fit.map_err(|e| s.failed(e))?, s))
+        });
+        let (fit, shared) = match fitted {
+            Ok(f) => f,
             Err(e) => {
-                self.failures.add(e.to_string(), of);
-                return;
-            }
-        };
-        let fit = match pca_fit(&on_grid, &t.model, self.ncomps, true) {
-            Ok(fit) => fit,
-            Err(e) => {
-                self.failures.add(e.to_string(), of);
+                self.failures.add(e, of);
                 return;
             }
         };
         let reco = PcaReco {
             label: groups[ti].label.clone(),
             ncomps: self.ncomps,
+            shared,
             ydat: fit.ydat,
             yfit: fit.yfit,
         };
@@ -1332,9 +1486,9 @@ impl PcaWindow {
             // Unknown vs reconstruction.
             self.plot.set_graph_y_label("PCA fit", YAxis::Left);
             self.plot
-                .add_curve_with_legend(&t.grid, &r.ydat, BLUE, r.label.as_str());
+                .add_curve_with_legend(r.shared.grid(), &r.ydat, BLUE, r.label.as_str());
             self.plot.add_curve_with_legend(
-                &t.grid,
+                r.shared.grid(),
                 &r.yfit,
                 RED,
                 format!("reconstruction, {} component(s)", r.ncomps),
@@ -1342,13 +1496,14 @@ impl PcaWindow {
         } else {
             // The mean and leading components.
             self.plot.set_graph_y_label("component", YAxis::Left);
+            let grid = t.shared.grid();
             self.plot
-                .add_curve_with_legend(&t.grid, &t.model.mean, Color32::GRAY, "mean");
+                .add_curve_with_legend(grid, &t.model.mean, Color32::GRAY, "mean");
             let show = t.model.nsig.max(1).min(t.model.components.len());
             for (i, comp) in t.model.components.iter().take(show).enumerate() {
                 let c = PALETTE[i % PALETTE.len()];
                 self.plot
-                    .add_curve_with_legend(&t.grid, comp, c, format!("PC{}", i + 1));
+                    .add_curve_with_legend(grid, comp, c, format!("PC{}", i + 1));
             }
         }
     }
@@ -1360,6 +1515,16 @@ impl PcaWindow {
             return;
         };
         ui.weak(&t.settings);
+        if let Some(cut) = t.shared.cut() {
+            ui.colored_label(ORANGE, cut);
+        }
+        if let Some((label, cut)) = self
+            .reco
+            .get(groups)
+            .and_then(|r| Some((&r.label, r.shared.cut()?)))
+        {
+            ui.colored_label(ORANGE, format!("reconstruction of {label}: {cut}"));
+        }
         ui.monospace(format!(
             "suggested significant components: {}",
             t.model.nsig
@@ -1514,7 +1679,7 @@ mod tests {
             w.result.clear();
             w.run(groups);
             let got = match (w.result.get(groups), w.failures.text(groups)) {
-                (Some(r), None) => Ok(r.grid.len()),
+                (Some(r), None) => Ok(r.shared.grid().len()),
                 (_, e) => Err(e.unwrap_or_default()),
             };
             assert_eq!(got, want.map_err(str::to_owned), "{emin} to {emax}");

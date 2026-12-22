@@ -50,6 +50,10 @@ use crate::xasproc::mathutils::{index_of, interp_cubic, lstsq};
 /// has no point, a curve pairs arrays of different lengths, or
 /// [`interp_cubic`] refuses a curve.
 ///
+/// A curve that ends inside the slice is carried on past its end by
+/// [`interp_cubic`], as larch does, and nothing says so: a caller that fits the
+/// rows has to keep to the energies every curve has.
+///
 /// This is the regridding step shared by LCF ([`lincombo_fit`], reference =
 /// the unknown) and PCA ([`pca_train`](crate::xasproc::pca::pca_train), reference = the
 /// first training standard). It replaces a uniform-grid + linear resample, which

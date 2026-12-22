@@ -363,6 +363,9 @@ versioned independently.
   such as a third or fourth cumulant, is written with its digits
   (`1.2e-6`) instead of as 0.000000, in the report, the View windows,
   the batch table, the Save items files and the parameter fields.
+- LCF and PCA use only energies at which every spectrum was measured,
+  and name the spectrum that limits the range; a spectrum that ended
+  sooner was extrapolated by a cubic, as larch does.
 
 ## [0.4.1] - 2026-12-17
 
