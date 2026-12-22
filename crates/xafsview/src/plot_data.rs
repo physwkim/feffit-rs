@@ -27,6 +27,7 @@ use feffit::xasdata::{
 };
 use rsplot::{Colormap, ColormapName};
 
+use crate::chi_io::one_line;
 use crate::file_browser::FileBrowser;
 use crate::limit::Limit;
 use crate::outputs::write_named;
@@ -1592,7 +1593,7 @@ fn write_composite(
         if i > 0 {
             s.push('\n');
         }
-        let _ = writeln!(s, "# curve {}: {label}", i + 1);
+        let _ = writeln!(s, "# curve {}: {}", i + 1, one_line(label));
         for (xx, yy) in x.iter().zip(y) {
             let _ = writeln!(s, "{xx:14.6}  {yy:18.10}");
         }
@@ -1647,7 +1648,7 @@ fn write_composite_table(
     if shared_x_grid(traces) {
         // Header: x-label then one curve label each, with the trailing tab.
         let mut hdr = vec![xlabel.to_owned()];
-        hdr.extend(traces.iter().map(|(label, ..)| label.clone()));
+        hdr.extend(traces.iter().map(|(label, ..)| one_line(label)));
         push_row(&hdr, true);
 
         // Rows: the shared x value then each curve's y at that index.
@@ -1662,7 +1663,7 @@ fn write_composite_table(
         let mut hdr = Vec::with_capacity(traces.len() * 2);
         for (label, ..) in traces {
             hdr.push(xlabel.to_owned());
-            hdr.push(label.clone());
+            hdr.push(one_line(label));
         }
         push_row(&hdr, true);
 
@@ -2357,13 +2358,18 @@ mod tests {
         use feffit::xasdata::ColumnFile;
         let p = std::env::temp_dir().join(format!("xafsview_composite_{}.dat", std::process::id()));
         let traces = vec![
-            ("a".to_owned(), vec![0.0, 1.0, 2.0], vec![1.0, 2.0, 3.0]),
+            (
+                "a\n\n1".to_owned(),
+                vec![0.0, 1.0, 2.0],
+                vec![1.0, 2.0, 3.0],
+            ),
             ("b".to_owned(), vec![0.0, 0.5], vec![9.0, 8.0]),
         ];
         write_composite(&p, &traces, "x", "y").expect("write composite");
 
         let text = std::fs::read_to_string(&p).expect("read back");
         assert!(text.contains("2 curve(s)"), "header: {text}");
+        assert!(text.contains("# curve 1: a\\n\\n1\n"), "header: {text}");
         // The blank line separates the two curves into independently parseable
         // two-column blocks (different lengths and grids).
         let blocks: Vec<&str> = text.split("\n\n").collect();
@@ -2400,7 +2406,7 @@ mod tests {
         let p =
             std::env::temp_dir().join(format!("xafsview_tbl_shared_{}.dat", std::process::id()));
         let traces = vec![
-            ("s0".to_owned(), vec![0.05, 0.10], vec![1.0, 2.0]),
+            ("s\t0".to_owned(), vec![0.05, 0.10], vec![1.0, 2.0]),
             ("s1".to_owned(), vec![0.05, 0.10], vec![3.0, 4.0]),
         ];
         write_composite_table(&p, &traces, "k (Å⁻¹)").expect("write table");
@@ -2410,7 +2416,7 @@ mod tests {
         // CRLF endings with a trailing empty element after the last "\r\n".
         assert_eq!(*lines.last().unwrap(), "", "file ends with CRLF");
         // Header: x-label then one label per curve, with a trailing tab.
-        assert_eq!(lines[0], "k (Å⁻¹)\ts0\ts1\t");
+        assert_eq!(lines[0], "k (Å⁻¹)\ts\\t0\ts1\t");
         // Rows: shared x column + one y per curve, {:.6}, no trailing tab.
         assert_eq!(lines[1], "0.050000\t1.000000\t3.000000");
         assert_eq!(lines[2], "0.100000\t2.000000\t4.000000");
@@ -2424,7 +2430,7 @@ mod tests {
         // the shorter curve padded with blank cells so the table stays rectangular.
         let traces = vec![
             (
-                "e0".to_owned(),
+                "e\r\n0".to_owned(),
                 vec![6339.0, 6340.0, 6341.0],
                 vec![-0.0015, 0.0, 1.0],
             ),
@@ -2435,7 +2441,7 @@ mod tests {
         let text = std::fs::read_to_string(&p).expect("read back");
         let lines: Vec<&str> = text.split("\r\n").collect();
         // Header: an (x-label, curve-label) pair per curve, trailing tab.
-        assert_eq!(lines[0], "Energy (eV)\te0\tEnergy (eV)\te1\t");
+        assert_eq!(lines[0], "Energy (eV)\te\\r\\n0\tEnergy (eV)\te1\t");
         assert_eq!(lines[1], "6339.000000\t-0.001500\t6339.100000\t0.500000");
         assert_eq!(lines[2], "6340.000000\t0.000000\t6340.100000\t0.600000");
         // Third row: second curve exhausted ⇒ its two cells are blank.

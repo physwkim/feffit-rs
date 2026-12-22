@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use feffit::xasdata::XasGroup;
 
-use crate::chi_io::{XMU_COLUMNS, XMU_SOURCE, provenance_identity};
+use crate::chi_io::{XMU_COLUMNS, XMU_SOURCE, one_line, provenance_identity};
 use crate::feffit_batch::{ITEMS_GROUP, ITEMS_TITLE, items_row_label};
 
 /// The files one kind of result goes to, `<stem><suffix>` each. They share one
@@ -142,6 +142,7 @@ impl Owner {
                     // theirs is replaced, as they did.
                     [columns, ..] if columns == XMU_COLUMNS => true,
                     [from, columns] if columns == XMU_COLUMNS => {
+                        let scan = scan.as_deref().map(one_line);
                         scan.is_some() && from.strip_prefix(XMU_SOURCE) == scan.as_deref()
                     }
                     _ => false,

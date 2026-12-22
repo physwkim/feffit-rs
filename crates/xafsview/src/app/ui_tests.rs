@@ -2720,7 +2720,9 @@ mod output_files {
                 ask(h, |reply| Ask::InsituMap { args, reply })
             }),
             "lcf" => Writes::Named(|h, path| {
-                let args = json!({ "target": "cu", "standards": ["cu", "../low: 1/2"], "series": true, "save": path });
+                let labels = h.state().session.groups.iter().map(|g| &g.label);
+                let labels: Vec<_> = labels.collect();
+                let args = json!({ "target": labels[0], "standards": labels, "series": true, "save": path });
                 let args = from_value(args).unwrap();
                 ask(h, |reply| Ask::Lcf { args, reply })
             }),
@@ -2729,8 +2731,9 @@ mod output_files {
                 ask(h, |reply| Ask::GroupValues { args, reply })
             }),
             "peak_fit" => Writes::Named(|h, path| {
+                let label = &h.state().session.groups[0].label;
                 let args =
-                    json!({ "group": "cu", "save": path, "lineshapes": [{ "shape": "atan" }] });
+                    json!({ "group": label, "save": path, "lineshapes": [{ "shape": "atan" }] });
                 let args = from_value(args).unwrap();
                 ask(h, |reply| Ask::PeakFit { args, reply })
             }),
@@ -3251,6 +3254,93 @@ mod output_files {
             assert!(shown < 40, "{shown} reads to show {name}");
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Line breaks and tabs of a label, a group's source or a scan's name break no
+    /// line and no column of what is written for it, and a second run knows its files.
+    #[test]
+    fn a_label_stays_in_its_line_of_every_file() {
+        let rough = "a\nb\tc\r1\u{2028}2";
+        let plain = rough.escape_default().to_string().replace('\\', "-");
+        let written = |label: &str| {
+            let dir = sweep_folder(&format!("oneline{}", label.len()));
+            let results = dir.join("project/named");
+            std::fs::create_dir_all(&results).unwrap();
+            // Windows has no such names.
+            let name = if cfg!(unix) { label } else { "cu" };
+            let scan = dir.join(format!("project/{name}.dat"));
+            std::fs::write(&scan, CU_XMU).unwrap();
+            let ready = |project: &str, ready: Ready| {
+                let mut h = app_on(&dir, project, ready);
+                if let Some(g) = h.state_mut().session.groups.first_mut() {
+                    g.label = label.to_owned();
+                    g.filename = Some(scan.clone());
+                    g.source_header = vec![format!("key\t{}", label.replace('\t', r"\t"))];
+                }
+                h
+            };
+            let mut fitted = ready("project", fitted);
+            for tool in crate::mcp::XafsMcp::tool_router().list_all() {
+                match writes(&tool.name) {
+                    Writes::Nothing(_) => {}
+                    Writes::Named(run) => {
+                        let path = results.join(&*tool.name);
+                        run(&mut fitted, path.to_str().unwrap()).unwrap();
+                    }
+                    Writes::Chosen {
+                        ready: prepare,
+                        run,
+                        ..
+                    } => {
+                        let project = format!("project/{}", tool.name);
+                        let mut h = ready(&project, prepare);
+                        if h.state().session.groups.is_empty() {
+                            continue;
+                        }
+                        for _ in ["first", "again"] {
+                            run(&mut h, &dir).unwrap();
+                            settle(&mut h);
+                        }
+                    }
+                }
+            }
+            for _ in ["first", "again"] {
+                load(&mut harness(), std::slice::from_ref(&scan));
+            }
+            // An Athena project quotes its strings as Perl does.
+            std::fs::remove_file(results.join("athena")).unwrap();
+            let files = files_under(&dir.join("project"));
+            std::fs::remove_dir_all(&dir).unwrap();
+            let text = |bytes: Vec<u8>| {
+                let text = String::from_utf8(bytes).unwrap();
+                let text = text.replace(dir.to_str().unwrap(), "");
+                text.replace('\\', "-")
+            };
+            let files = files.into_iter().map(|(path, file)| (path, text(file)));
+            files.collect::<Vec<_>>()
+        };
+        let (of_plain, of_rough) = std::thread::scope(|scope| {
+            let of_plain = scope.spawn(|| written(&plain));
+            let of_rough = written(rough);
+            (of_plain.join().unwrap(), of_rough)
+        });
+        let names = |files: &[(std::path::PathBuf, String)]| -> Vec<_> {
+            files.iter().map(|(path, _)| path.clone()).collect()
+        };
+        let (names, plain_names) = (names(&of_rough), names(&of_plain));
+        assert_eq!(
+            names.len(),
+            plain_names.len(),
+            "{names:#?} {plain_names:#?}"
+        );
+        for ((path, rough), (_, plain)) in of_rough.iter().zip(&of_plain) {
+            for (rough, plain) in rough.lines().zip(plain.lines()) {
+                assert_eq!(rough, plain, "{}", path.display());
+            }
+            assert!(rough == plain, "{}", path.display());
+        }
+        let tell = of_plain.iter().filter(|(_, text)| text.contains(&plain));
+        assert!(tell.count() > 20, "few files tell the label");
     }
 
     /// A path file that is there but is none, or cannot be read, is not one that is

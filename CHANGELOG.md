@@ -235,6 +235,9 @@ versioned independently.
   and "scan.002" no longer both write "scank.chi"; only .chi and .bkg
   are dropped.
 - Adding a .dat file that holds no FEFF path no longer ends the program.
+- A line break or tab in a group's label or a file's name is written as
+  `\n` or `\t` in output files, where it broke the header or the
+  columns.
 
 ## [0.4.1] - 2026-12-17
 

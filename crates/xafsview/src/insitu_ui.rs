@@ -28,6 +28,7 @@ use feffit::xasdata::XasGroup;
 use feffit::xasproc::mathutils::interp_linear;
 use rsplot::{Colormap, ColormapMesh3D, YAxis};
 
+use crate::chi_io::one_line;
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, RED};
 use crate::scene3d::{Axes3d, Axis, Scene3d, finite_span, grid_surface};
@@ -99,7 +100,7 @@ impl SeriesMap {
         let mut s = String::from(self.kind.x_label());
         for l in &self.labels {
             s.push('\t');
-            s.push_str(l);
+            s.push_str(&one_line(l));
         }
         s.push('\n');
         for j in 0..self.x.len() {

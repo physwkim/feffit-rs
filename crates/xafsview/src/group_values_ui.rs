@@ -13,6 +13,7 @@ use feffit::xasdata::XasGroup;
 use feffit::xasdata::process::whiteline::white_line_of;
 use rsplot::YAxis;
 
+use crate::chi_io::one_line;
 use crate::plot::{BLUE, RED};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -337,7 +338,7 @@ impl GroupValuesWindow {
             let _ = writeln!(
                 t,
                 "{i}\t{}\t{}\t{}\t{}\t{}\t{}",
-                r.label,
+                one_line(&r.label),
                 num(r.e0, Quantity::E0),
                 num(r.step, Quantity::EdgeStep),
                 num(Some(r.shift), Quantity::Shift),

@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 
+use crate::chi_io::one_line;
+
 /// One time-resolved file's table row.
 struct TimeRow {
     /// The file's display name (its file name).
@@ -257,6 +259,7 @@ impl TimeResolvedWindow {
         s.push_str("# Extract XAS measured time — hours from the first scan\n");
         let _ = writeln!(s, "# {:<24}{:>18}{:>18}", "file", "start_hr", "finish_hr");
         for (name, t) in self.displayed() {
+            let name = one_line(&name);
             match t {
                 Some((start, finish)) => {
                     let _ = writeln!(s, "  {name:<24}{start:>18.6}{finish:>18.6}");

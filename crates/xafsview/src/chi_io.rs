@@ -14,17 +14,32 @@
 
 use feffit::xasdata::XasGroup;
 
+/// `text`, such as a group's label or a file's name, for a line of a file: its
+/// line breaks and other control characters as escapes.
+pub(crate) fn one_line(text: &str) -> String {
+    let mut line = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+            line.extend(c.escape_default());
+        } else {
+            line.push(c);
+        }
+    }
+    line
+}
+
 /// The first lines of [`provenance_header`]: the group and its source, by which
 /// a file is known as this group's ([`crate::outputs::Owner::Group`]).
 pub(crate) fn provenance_identity(g: &XasGroup) -> String {
-    format!("# data  : {}\r\n# chi: from {}\r\n", g.label, source_of(g))
+    let label = one_line(&g.label);
+    format!("# data  : {label}\r\n# chi: from {}\r\n", source_of(g))
 }
 
 /// The source a header names for `g`: the file it was read from.
 pub(crate) fn source_of(g: &XasGroup) -> String {
     g.filename
         .as_ref()
-        .map(|p| p.display().to_string())
+        .map(|p| one_line(&p.display().to_string()))
         .unwrap_or_else(|| "(in-memory)".to_owned())
 }
 
@@ -71,7 +86,8 @@ pub(crate) fn provenance_header(
     // The beamline block: the raw source header echoed verbatim as comments
     // (the original reflows it with fixed-width quirks we do not reproduce).
     for line in &g.source_header {
-        push_crlf(&mut s, &format!("# {}", line.trim_end()));
+        let fields: Vec<String> = line.trim_end().split('\t').map(one_line).collect();
+        push_crlf(&mut s, &format!("# {}", fields.join("\t")));
     }
     push_crlf(&mut s, &format!("# {}", "-".repeat(70)));
     s
@@ -137,9 +153,9 @@ pub(crate) const XMU_COLUMNS: &str = "#  energy            xmu";
 pub(crate) fn xmu_string(label: &str, source: Option<&str>, energy: &[f64], mu: &[f64]) -> String {
     use std::fmt::Write as _;
     let mut s = String::with_capacity(energy.len() * 32 + 96);
-    let _ = writeln!(s, "# {label}");
+    let _ = writeln!(s, "# {}", one_line(label));
     if let Some(source) = source {
-        let _ = writeln!(s, "{XMU_SOURCE}{source}");
+        let _ = writeln!(s, "{XMU_SOURCE}{}", one_line(source));
     }
     let _ = writeln!(s, "{XMU_COLUMNS}");
     for (&e, &m) in energy.iter().zip(mu) {

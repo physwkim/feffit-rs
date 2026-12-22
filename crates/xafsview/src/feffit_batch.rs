@@ -17,6 +17,7 @@ use eframe::egui;
 use feffit::xasdata::XasGroup;
 use rayon::prelude::*;
 
+use crate::chi_io::one_line;
 use crate::feffit_ui::{FeffitPlot, FeffitUi, SavedPath};
 use crate::group_remap::GroupRemap;
 use crate::limit::Limit;
@@ -47,7 +48,7 @@ const SAVE_ITEMS: [(&str, &str); 8] = [
 pub(crate) const ITEMS_TITLE: &str = "# Save items — ";
 pub(crate) const ITEMS_GROUP: &str = "# group: ";
 pub(crate) fn items_row_label(label: &str) -> String {
-    format!("  {label:<18}")
+    format!("  {:<18}", one_line(label))
 }
 
 /// One group's batch run: a clone of the Feffit tab's config (the shared
@@ -582,7 +583,7 @@ impl FeffitBatch {
             .filter_map(|run| {
                 let sp = run.ui.saved_paths();
                 let source = crate::chi_io::source_of(groups.get(run.group_idx)?);
-                let named = format!("{ITEMS_GROUP}{}, from {source}", run.label);
+                let named = format!("{ITEMS_GROUP}{}, from {source}", one_line(&run.label));
                 (!sp.is_empty()).then(|| ((run.label.clone(), named), sp))
             })
             .unzip();

@@ -21,6 +21,7 @@ use feffit::xasproc::LincomboParams;
 use feffit::xasproc::energy_rows;
 use rsplot::YAxis;
 
+use crate::chi_io::one_line;
 use crate::group_remap::{Failures, GroupRemap, Sources};
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, CYAN, GREEN, ORANGE, PURPLE, RED};
@@ -688,13 +689,14 @@ impl LcfWindow {
             s.settings
         );
         for name in &s.standards {
+            let name = one_line(name);
             let _ = write!(t, "\t{name}\t{name}_error");
         }
         t.push_str("\tsum\trfactor\tredchi\n");
         for (i, (label, r)) in s.rows.iter().enumerate() {
             match r {
                 Ok(r) => {
-                    let _ = write!(t, "{i}\t{label}");
+                    let _ = write!(t, "{i}\t{}", one_line(label));
                     for (k, (_, w)) in r.weights.iter().enumerate() {
                         let err = r.stderr.as_ref().map_or(f64::NAN, |e| e[k]);
                         let _ = write!(t, "\t{w:.6}\t{err:.6}");
@@ -702,7 +704,7 @@ impl LcfWindow {
                     let _ = writeln!(t, "\t{:.6}\t{:.6e}\t{:.6e}", r.total, r.rfactor, r.redchi);
                 }
                 Err(e) => {
-                    let _ = writeln!(t, "# {i}\t{label}: {e}");
+                    let _ = writeln!(t, "# {i}\t{}", one_line(&format!("{label}: {e}")));
                 }
             }
         }

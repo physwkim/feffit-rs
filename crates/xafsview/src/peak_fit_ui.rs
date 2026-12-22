@@ -12,6 +12,7 @@ use feffit::xasproc::mathutils::interp_linear;
 use rsplot::YAxis;
 use xraydb::XrayDb;
 
+use crate::chi_io::one_line;
 use crate::group_remap::{Failures, GroupRemap, Sources, reason};
 use crate::group_tools::{group_combo, has_norm, pick, pick_each};
 use crate::limit::free;
@@ -624,7 +625,7 @@ impl PeakFitWindow {
         let Some(s) = self.shown.as_ref().filter(|s| s.fitted) else {
             return Err("fit first".to_owned());
         };
-        let mut text = format!("# peak fit of {}\n", s.source.label);
+        let mut text = format!("# peak fit of {}\n", one_line(&s.source.label));
         for line in s.fit.report().lines() {
             text.push_str(&format!("# {line}\n"));
         }
