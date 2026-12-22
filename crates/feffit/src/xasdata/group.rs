@@ -260,6 +260,23 @@ impl XasGroup {
         }
     }
 
+    /// The k its background's χ(k) standard covers, when the background goes
+    /// more than a step of its k grid beyond that: AUTOBK then takes the
+    /// standard at its end value, as larch and Athena do.
+    pub fn standard_note(&self) -> Option<String> {
+        let autobk = &self.reduced_with.as_ref()?.autobk;
+        let ends = |k: &[f64]| Some((*k.first()?, *k.last()?));
+        let (from, to) = ends(autobk.k_std.as_ref()?)?;
+        let (start, end) = ends(self.bkg.as_ref().and(self.k.as_ref())?)?;
+        let step = autobk.kstep;
+        (from - start > step || end - to > step).then(|| {
+            format!(
+                "the χ(k) standard of the background covers k {from:.2} to {to:.2} Å⁻¹ \
+                 of {start:.2} to {end:.2}: outside it, it counts as its end value"
+            )
+        })
+    }
+
     /// Number of points in the raw spectrum.
     pub fn len(&self) -> usize {
         self.energy.len()

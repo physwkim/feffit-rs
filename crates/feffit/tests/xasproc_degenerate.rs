@@ -236,6 +236,39 @@ fn a_point_without_a_number_in_the_standard_is_refused_by_its_k() {
     std::fs::remove_file(&path).unwrap();
 }
 
+/// AUTOBK carries a standard on at its end value, as larch does; the group
+/// tells which k that is.
+#[test]
+fn a_standard_shorter_than_the_background_is_told() {
+    let (energy, mu) = edge(400, 1.0);
+    let reduced = |k: Option<[f64; 2]>| {
+        let mut p = ReduceParams::default();
+        p.autobk.k_std = k.map(|k| k.to_vec());
+        p.autobk.chi_std = k.map(|_| vec![0.0, 0.0]);
+        let mut g = XasGroup::from_mu("cu", energy.clone(), mu.clone());
+        reduce_group(&mut g, &p.pre, &p.autobk, &p.ft, &p.xftr, 1.0).unwrap();
+        g
+    };
+    let g = reduced(None);
+    assert_eq!(g.standard_note(), None);
+    let end = *g.k.as_ref().unwrap().last().unwrap();
+    let step = AutobkParams::default().kstep;
+    for whole in [[0.0, end], [0.9 * step, end - 0.9 * step], [-1.0, 40.0]] {
+        assert_eq!(reduced(Some(whole)).standard_note(), None, "{whole:?}");
+    }
+    for short in [[0.0, end - 1.1 * step], [1.1 * step, end]] {
+        assert!(reduced(Some(short)).standard_note().is_some(), "{short:?}");
+    }
+    let mut g = reduced(Some([0.0, 5.0]));
+    let want = format!(
+        "the χ(k) standard of the background covers k 0.00 to 5.00 Å⁻¹ of 0.00 to {end:.2}: \
+         outside it, it counts as its end value"
+    );
+    assert_eq!(g.standard_note(), Some(want));
+    g.clear_derived();
+    assert_eq!(g.standard_note(), None, "no background");
+}
+
 #[test]
 fn autobk_refuses_three_points_above_e0() {
     let (e, mu) = edge(31, 1.0);

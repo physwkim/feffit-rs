@@ -2646,6 +2646,7 @@ const WITHOUT_A_CASE: [(&str, &[&str]); 4] = [
             "XasGroup::len",
             "XasGroup::made",
             "XasGroup::settings",
+            "XasGroup::standard_note",
             "recorded_edge",
         ],
     ),
