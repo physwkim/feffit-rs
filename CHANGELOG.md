@@ -557,6 +557,9 @@ versioned independently.
   ranges the spectrum was normalized with, as larch does; it used the
   default ranges, which changed the edge step for a spectrum with its
   own.
+- MBACK / NEXAFS normalization says when the chosen edge is tabulated
+  more than 50 eV from the spectrum's E₀; a wrong element showed only as
+  an odd edge step.
 
 ## [0.4.1] - 2026-12-17
 

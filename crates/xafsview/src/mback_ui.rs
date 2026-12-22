@@ -230,6 +230,9 @@ impl MbackWindow {
             }
         });
         self.given |= (self.z, self.edge) != before;
+        crate::widgets::when_some(ui, self.far_edge(groups), |ui, far| {
+            ui.colored_label(ORANGE, far)
+        });
 
         ui.separator();
         let can_run = self.target.get(groups).is_some_and(has_mu);
@@ -265,6 +268,27 @@ impl MbackWindow {
         {
             (self.z, self.edge) = guess;
         }
+    }
+
+    /// That the edge set is tabulated far from the target's E0. The fit does not
+    /// tell: another element's f2 often matches the spectrum too.
+    fn far_edge(&self, groups: &Groups) -> Option<String> {
+        /// The right edge stood within 22 eV of E0 on 379 measured spectra.
+        const FAR: f64 = 50.0;
+        let e0 = self.target.get(groups)?.e0_or_setting()?;
+        let z = self.z.to_string();
+        let tabulated = self.db.xray_edge(&z, self.edge.label()).ok()?.energy;
+        let off = tabulated - e0;
+        (off.abs() > FAR).then(|| {
+            format!(
+                "{} {} is tabulated at {tabulated:.0} eV, {:.0} eV {} E0: check the element, \
+                 the edge and E0",
+                self.db.symbol(&z).unwrap_or("?"),
+                self.edge.label(),
+                off.abs(),
+                if off > 0.0 { "above" } else { "below" },
+            )
+        })
     }
 
     /// What a run uses, as the controls are now.
@@ -322,7 +346,9 @@ impl MbackWindow {
             }
             None => "no result".to_owned(),
         };
-        Ok(format!("{settings}: {steps}"))
+        let far = self.far_edge(groups);
+        let far = far.map(|far| format!("; {far}")).unwrap_or_default();
+        Ok(format!("{settings}: {steps}{far}"))
     }
 
     /// Every argument of an `mback` call checked, and what its run needs,

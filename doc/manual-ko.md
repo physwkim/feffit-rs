@@ -373,7 +373,7 @@ FWHM 공유, 최대 개수는 peaks max). 피크 위치·FWHM·면적과 오차�
 | Ion chamber / gas absorption | 이온 챔버 가스·압력에 따른 흡수율과 플럭스 |
 | Powder weight | 목표 흡광도에 필요한 분말 시료 무게 |
 | XANES tools | 피크·골·반높이 커서, arctangent 단계 빼기 |
-| MBACK / NEXAFS normalization | 원자 산란 인자 표에 맞춘 정규화. E₀에서 μ(E)나 f2가 올라가지 않으면 이유를 알려 주고 맞추지 않습니다 |
+| MBACK / NEXAFS normalization | 원자 산란 인자 표에 맞춘 정규화. Pre-edge와 정규화 범위는 그 스펙트럼을 Autobk 탭에서 정규화할 때 쓴 값을 그대로 씁니다. 고른 원소의 흡수단이 E₀에서 50 eV 넘게 떨어져 있으면 주황색으로 알려 줍니다. E₀에서 μ(E)나 f2가 올라가지 않으면 이유를 알려 주고 맞추지 않습니다 |
 | Merge | 여러 스캔의 평균과 퍼짐 (Athena의 merge) |
 | Align / Calibrate | 표준에 맞춘 에너지 정렬, 흡수단 에너지 보정 |
 | Difference / Log-ratio | 차이 스펙트럼과 넓이, 로그비·위상차 cumulant |

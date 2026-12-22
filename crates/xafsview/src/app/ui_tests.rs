@@ -2502,6 +2502,32 @@ fn mback_fits_over_its_groups_own_ranges() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// MBACK says when the edge chosen is tabulated far from the spectrum's E0, where
+/// it can still fit f2, to the step of another element.
+#[test]
+fn mback_says_when_its_edge_is_far_from_e0() {
+    use serde_json::json;
+    let dir = folder("mbackfar", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let run = |h: &mut Harness<'static, XafsViewApp>, z: u16| {
+        let app = h.state_mut();
+        let args = serde_json::from_value(json!({"spectrum": "cu", "z": z, "edge": "K"}));
+        let said = app.mback.apply_mcp(&app.session.groups, &args.unwrap());
+        h.run();
+        said.unwrap()
+    };
+    let far = "Ge K is tabulated at 11103 eV, 2125 eV above E0: check the element, the edge and E0";
+    let said = run(&mut h, 32);
+    assert!(said.contains("MBACK edge step"), "{said}");
+    assert!(said.ends_with(far), "{said}");
+    h.get_by_label(far);
+    let said = run(&mut h, 29);
+    assert!(!said.contains("tabulated"), "{said}");
+    assert!(h.query_by_label_contains("is tabulated at").is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// What a calculator computed, or why it could not, leaves the screen when a
 /// number it was computed from changes.
 #[test]
@@ -3692,7 +3718,7 @@ fn a_failed_run_leaves_no_older_result() {
     assert!(read.contains("MBACK edge step"), "{read}");
     mback(serde_json::json!({"z": 95})).unwrap_err();
     let read = mback(serde_json::json!({"run": false})).unwrap();
-    assert!(read.ends_with("no result"), "{read}");
+    assert!(read.contains("K edge: no result"), "{read}");
 
     let mut lcf = |v| app.lcf.apply_mcp(&groups, &[], &args(v));
     let read = lcf(serde_json::json!({"target": "mix", "standards": ["cu", "low"]})).unwrap();
