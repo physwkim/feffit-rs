@@ -18,7 +18,7 @@ use feffit::{
 };
 use rsplot::widget::form;
 
-use crate::calc_ui::check_change;
+use crate::limit::{Limit, free};
 
 /// What the FEFFIT controls need the app to do this frame.
 pub enum FeffitAction {
@@ -105,15 +105,15 @@ const LOC_SIG: usize = 1;
 const LOC_THIRD: usize = 2;
 const LOC_FOURTH: usize = 3;
 
-/// The ranges of the Transform fields, which an MCP call is held to as well;
-/// those of the k- and R-window also bound a band drag on the graph.
-const KMIN_RANGE: std::ops::RangeInclusive<f64> = 0.0..=8.0;
-const KMAX_RANGE: std::ops::RangeInclusive<f64> = 6.0..=20.0;
-const RMIN_RANGE: std::ops::RangeInclusive<f64> = 0.0..=4.0;
-const RMAX_RANGE: std::ops::RangeInclusive<f64> = 1.0..=8.0;
-const DK_RANGE: std::ops::RangeInclusive<f64> = 0.0..=4.0;
-const DR_RANGE: std::ops::RangeInclusive<f64> = 0.0..=2.0;
-const KWEIGHT_RANGE: std::ops::RangeInclusive<i32> = 0..=4;
+/// The Transform fields' limits; those of the k- and R-window also bound a
+/// band drag on the graph.
+pub(crate) const KMIN: Limit<f64> = Limit::new("fit kmin", 0.0..=8.0);
+pub(crate) const KMAX: Limit<f64> = Limit::new("fit kmax", 6.0..=20.0);
+pub(crate) const RMIN: Limit<f64> = Limit::new("fit rmin", 0.0..=4.0);
+pub(crate) const RMAX: Limit<f64> = Limit::new("fit rmax", 1.0..=8.0);
+pub(crate) const DK: Limit<f64> = Limit::new("fit dk", 0.0..=4.0);
+pub(crate) const DR: Limit<f64> = Limit::new("fit dr", 0.0..=2.0);
+pub(crate) const KWEIGHT: Limit<i32> = Limit::new("fit kweight", 0..=4);
 
 /// One per-path fit parameter: a refined (`Vary` = "guess") or held
 /// (`Fixed` = "set") value, an `Expr` override (an expression over other
@@ -1099,8 +1099,8 @@ impl FeffitUi {
     /// [`crate::plot::dragged_window`]). Returns whether the window changed.
     pub fn set_range_window(&mut self, a: f64, b: f64) -> bool {
         let (lo, hi, lo_range, hi_range) = match self.space {
-            PlotSpace::R => (&mut self.ft.rmin, &mut self.ft.rmax, RMIN_RANGE, RMAX_RANGE),
-            _ => (&mut self.ft.kmin, &mut self.ft.kmax, KMIN_RANGE, KMAX_RANGE),
+            PlotSpace::R => (&mut self.ft.rmin, &mut self.ft.rmax, RMIN.range, RMAX.range),
+            _ => (&mut self.ft.kmin, &mut self.ft.kmax, KMIN.range, KMAX.range),
         };
         match crate::plot::dragged_window(a, b, lo_range, hi_range) {
             Some((l, h)) => {
@@ -1156,23 +1156,6 @@ impl FeffitUi {
             }
             None => self.params.push(p),
         }
-    }
-
-    /// The transform values an MCP `set_params` call gives, held to their
-    /// fields' ranges; the fields stay as they are.
-    pub fn check_mcp(&self, f: &crate::mcp::FeffitPatch) -> Result<(), String> {
-        let ft = &self.ft;
-        for (name, v, now, range) in [
-            ("fit kmin", f.kmin, ft.kmin, KMIN_RANGE),
-            ("fit kmax", f.kmax, ft.kmax, KMAX_RANGE),
-            ("fit dk", f.dk, ft.dk, DK_RANGE),
-            ("fit rmin", f.rmin, ft.rmin, RMIN_RANGE),
-            ("fit rmax", f.rmax, ft.rmax, RMAX_RANGE),
-            ("fit dr", f.dr, ft.dr, DR_RANGE),
-        ] {
-            check_change(v, now, range, name)?;
-        }
-        check_change(f.kweight, ft.kweight, KWEIGHT_RANGE, "fit kweight")
     }
 
     /// MCP `set_params`: the fit-transform settings, mutable — the Transform
@@ -1652,12 +1635,7 @@ impl FeffitUi {
     /// the tab's widgets do.
     pub fn apply_mcp_path(&mut self, a: &crate::mcp::SetPathArgs) -> Result<String, String> {
         let n = self.paths.len();
-        let idx = a.index;
-        if idx >= n {
-            return Err(format!(
-                "path index {idx} out of range ({n} path(s) loaded)"
-            ));
-        }
+        let idx = a.index.index("path", n)?;
         for (slot, arg) in [
             (LOC_N, &a.n),
             (LOC_SIG, &a.sigma2),
@@ -1692,7 +1670,7 @@ impl FeffitUi {
             if let Some(k) = &l.kind {
                 loc.kind = parse_kind(k)?;
             }
-            if let Some(v) = l.value {
+            if let Some(v) = free(&l.value, "a path's value fields take any number") {
                 loc.value = v;
             }
             if let Some(e) = &l.expr {
@@ -1947,28 +1925,28 @@ impl FeffitUi {
                 .show(ui, |ui| {
                     crate::widgets::uniform_num_fields(ui);
                     let name = ui.label("kmin");
-                    ui.add(crate::widgets::bounded(&mut self.ft.kmin, KMIN_RANGE).speed(0.1))
+                    ui.add(crate::widgets::bounded(&mut self.ft.kmin, KMIN.range).speed(0.1))
                         .labelled_by(name.id);
                     let name = ui.label("rmin");
-                    ui.add(crate::widgets::bounded(&mut self.ft.rmin, RMIN_RANGE).speed(0.05))
+                    ui.add(crate::widgets::bounded(&mut self.ft.rmin, RMIN.range).speed(0.05))
                         .labelled_by(name.id);
                     ui.end_row();
                     let name = ui.label("kmax");
-                    ui.add(crate::widgets::bounded(&mut self.ft.kmax, KMAX_RANGE).speed(0.1))
+                    ui.add(crate::widgets::bounded(&mut self.ft.kmax, KMAX.range).speed(0.1))
                         .labelled_by(name.id);
                     let name = ui.label("rmax");
-                    ui.add(crate::widgets::bounded(&mut self.ft.rmax, RMAX_RANGE).speed(0.05))
+                    ui.add(crate::widgets::bounded(&mut self.ft.rmax, RMAX.range).speed(0.05))
                         .labelled_by(name.id);
                     ui.end_row();
                     let name = ui.label("dk");
-                    ui.add(crate::widgets::bounded(&mut self.ft.dk, DK_RANGE).speed(0.1))
+                    ui.add(crate::widgets::bounded(&mut self.ft.dk, DK.range).speed(0.1))
                         .labelled_by(name.id);
                     let name = ui.label("dr");
-                    ui.add(crate::widgets::bounded(&mut self.ft.dr, DR_RANGE).speed(0.05))
+                    ui.add(crate::widgets::bounded(&mut self.ft.dr, DR.range).speed(0.05))
                         .labelled_by(name.id);
                     ui.end_row();
                     let name = ui.label("kweight");
-                    ui.add(crate::widgets::bounded(&mut self.ft.kweight, KWEIGHT_RANGE))
+                    ui.add(crate::widgets::bounded(&mut self.ft.kweight, KWEIGHT.range))
                         .labelled_by(name.id);
                     ui.label("fit space");
                     ui.horizontal(|ui| {
@@ -3545,11 +3523,11 @@ mod tests {
         let local = |kind: &str, value: Option<f64>, expr: Option<&str>| crate::mcp::PathLocalArg {
             enabled: Some(true),
             kind: Some(kind.into()),
-            value,
+            value: value.map(Into::into),
             expr: expr.map(String::from),
         };
         let mut a = crate::mcp::SetPathArgs {
-            index: 1,
+            index: 1.into(),
             init: None,
             enabled: Some(false),
             select: Some(true),
@@ -3607,7 +3585,7 @@ mod tests {
                 .unwrap_err()
                 .contains("needs an expression")
         );
-        a.index = 7;
+        a.index = 7.into();
         assert!(ui.apply_mcp_path(&a).unwrap_err().contains("out of range"));
     }
 
@@ -3652,7 +3630,7 @@ mod tests {
         assert_eq!((ui.ft.rmin, ui.ft.rmax), (1.1, 3.3));
         // A drag past a field's range stops at it, as typing does.
         assert!(ui.set_range_window(1.0, 30.0));
-        assert_eq!((ui.ft.kmin, ui.ft.kmax), (1.0, *KMAX_RANGE.end()));
+        assert_eq!((ui.ft.kmin, ui.ft.kmax), (1.0, *KMAX.range.end()));
         assert!(!ui.set_range_window(7.0, 7.0), "a window without width");
     }
 

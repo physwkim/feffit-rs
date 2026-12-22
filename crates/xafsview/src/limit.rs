@@ -45,17 +45,29 @@ impl<T: Copy + PartialOrd + serde::Serialize> Limit<T> {
         given.as_ref().map(|g| self.check(g)).transpose()
     }
 
+    /// [`check_opt`](Self::check_opt) for a field a file or a project can set
+    /// outside its range: the value it holds now is taken, being no change.
+    pub fn check_change(&self, given: &Option<Given<T>>, now: T) -> Result<Option<T>, String> {
+        match given {
+            Some(g) if g.value == Some(now) => Ok(g.value),
+            _ => self.check_opt(given),
+        }
+    }
+
     /// The limits in the schema of a tool's argument, where a client sees them:
     /// `#[schemars(transform = LIMIT.schema())]`.
     pub fn schema(self) -> impl FnMut(&mut Schema) {
         move |schema| {
-            for (key, end) in [
-                ("minimum", self.range.start()),
-                ("maximum", self.range.end()),
-            ] {
-                schema.insert(key.to_owned(), serde_json::json!(end));
+            schema.insert("minimum".to_owned(), serde_json::json!(self.range.start()));
+            if !self.open_ended() {
+                schema.insert("maximum".to_owned(), serde_json::json!(self.range.end()));
             }
         }
+    }
+
+    /// Whether any number from the range's start on is taken.
+    fn open_ended(&self) -> bool {
+        text(self.range.end()) == text(&f64::MAX)
     }
 
     fn refusal(&self, given: &Given<T>) -> String {
@@ -63,7 +75,7 @@ impl<T: Copy + PartialOrd + serde::Serialize> Limit<T> {
         let (name, sent) = (self.name, text(&given.sent));
         if given.value.is_none() {
             format!("{name} {} is not a whole number in {lo}..={hi}", given.sent)
-        } else if hi == text(&f64::MAX) {
+        } else if self.open_ended() {
             format!("{name} {sent} must be at least {lo}")
         } else {
             format!("{name} {sent} outside {lo}..={hi}")
@@ -81,6 +93,16 @@ impl Given<f64> {
     /// The number as it came, for a field that takes any; `_why` it does.
     pub fn free(&self, _why: &'static str) -> f64 {
         self.value.expect("an f64 holds any JSON number")
+    }
+}
+
+impl Given<usize> {
+    /// The index of one of the `n` loaded `what`s.
+    pub fn index(&self, what: &str, n: usize) -> Result<usize, String> {
+        self.value.filter(|&i| i < n).ok_or_else(|| {
+            let i = text(&self.sent);
+            format!("{what} index {i} out of range ({n} {what}(s) loaded)")
+        })
     }
 }
 

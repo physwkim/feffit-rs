@@ -14,8 +14,8 @@ use feffit::xasdata::{
     AutobkParams, FtParams, PreEdgeParams, ReduceParams, Window, XasGroup, XftrParams,
 };
 
-use crate::calc_ui::check_change;
 use crate::group_remap::GroupRemap;
+use crate::limit::Limit;
 
 /// Which reduction stage to display on the plot.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -87,6 +87,7 @@ impl GraphType {
 /// A χ(k) standard (a FEFF `chi.dat`, or the one a group was reduced with)
 /// constraining the background fit via autobk's `k_std`/`chi_std` — the
 /// original "Theory" field.
+#[derive(Clone)]
 pub struct TheoryStd {
     /// What the Theory row shows: the file's name.
     pub name: String,
@@ -98,6 +99,7 @@ pub struct TheoryStd {
 
 /// Editable reduction parameters plus the active graph type and the optional
 /// theory standard.
+#[derive(Clone)]
 pub struct ReductionUi {
     /// Let `pre_edge`/`autobk` find E0 automatically.
     pub e0_auto: bool,
@@ -178,21 +180,25 @@ pub struct ReductionUi {
     loaded: ReduceParams,
 }
 
-/// The ranges of the fields, which an MCP call is held to as well; those of the
-/// k- and R-window also bound a band drag on the graph.
-const STEP_RANGE: std::ops::RangeInclusive<f64> = 1e-6..=f64::MAX;
-const RBKG_RANGE: std::ops::RangeInclusive<f64> = 0.2..=2.5;
-const NNORM_RANGE: std::ops::RangeInclusive<usize> = 0..=3;
-const NCLAMP_RANGE: std::ops::RangeInclusive<usize> = 0..=20;
-const KWEIGHT_RANGE: std::ops::RangeInclusive<i32> = 0..=3;
-const DK_RANGE: std::ops::RangeInclusive<f64> = 0.0..=3.0;
-const DR_RANGE: std::ops::RangeInclusive<f64> = 0.0..=2.0;
-const KMIN_RANGE: std::ops::RangeInclusive<f64> = 0.0..=6.0;
-const KMAX_RANGE: std::ops::RangeInclusive<f64> = 5.0..=20.0;
+/// The fields' limits; those of the k- and R-window also bound a band drag on
+/// the graph.
+pub(crate) const EDGE_STEP: Limit<f64> = Limit::new("edge_step", 1e-6..=f64::MAX);
+pub(crate) const RBKG: Limit<f64> = Limit::new("rbkg", 0.2..=2.5);
+pub(crate) const NNORM: Limit<usize> = Limit::new("nnorm", 0..=3);
+pub(crate) const NCLAMP: Limit<usize> = Limit::new("nclamp", 0..=20);
+pub(crate) const KWEIGHT: Limit<i32> = Limit::new("kweight", 0..=3);
+pub(crate) const KMIN: Limit<f64> = Limit::new("kmin", 0.0..=6.0);
+pub(crate) const KMAX: Limit<f64> = Limit::new("kmax", 5.0..=20.0);
+pub(crate) const DK: Limit<f64> = Limit::new("dk", 0.0..=3.0);
+pub(crate) const RMIN: Limit<f64> = Limit::new("rmin", 0.0..=8.0);
+pub(crate) const RMAX: Limit<f64> = Limit::new("rmax", 0.0..=8.0);
+pub(crate) const DR: Limit<f64> = Limit::new("dr", 0.0..=2.0);
+pub(crate) const SPLINE_KWEIGHT: Limit<i32> = Limit::new("spline_kweight", 0..=3);
+pub(crate) const SPLINE_KMIN: Limit<f64> = Limit::new("spline_kmin", 0.0..=6.0);
 /// The spline runs to the end of the data, which an Athena project often
 /// puts past the FT's 20 Å⁻¹.
-const SPLINE_KMAX_RANGE: std::ops::RangeInclusive<f64> = 5.0..=30.0;
-const R_RANGE: std::ops::RangeInclusive<f64> = 0.0..=8.0;
+pub(crate) const SPLINE_KMAX: Limit<f64> = Limit::new("spline_kmax", 5.0..=30.0);
+pub(crate) const SPLINE_DK: Limit<f64> = Limit::new("spline_dk", 0.0..=3.0);
 
 impl Default for ReductionUi {
     fn default() -> Self {
@@ -249,55 +255,13 @@ impl Default for ReductionUi {
 }
 
 impl ReductionUi {
-    /// The values an MCP `set_params` call gives, held to their fields' ranges;
-    /// the fields stay as they are.
-    pub fn check_mcp(&self, a: &crate::mcp::AutobkPatch) -> Result<(), String> {
-        if let Some(v) = a.edge_step
-            && v != self.step
-            && !STEP_RANGE.contains(&v)
-        {
-            return Err(format!(
-                "edge_step {v} must be at least {}",
-                STEP_RANGE.start()
-            ));
-        }
-        for (name, v, now, range) in [
-            ("rbkg", a.rbkg, self.rbkg, RBKG_RANGE),
-            ("kmin", a.kmin, self.kmin, KMIN_RANGE),
-            ("kmax", a.kmax, self.kmax, KMAX_RANGE),
-            ("dk", a.dk, self.dk, DK_RANGE),
-            ("rmin", a.rmin, self.rmin, R_RANGE),
-            ("rmax", a.rmax, self.rmax, R_RANGE),
-            ("dr", a.dr, self.dr, DR_RANGE),
-            ("spline_kmin", a.spline_kmin, self.spl_kmin, KMIN_RANGE),
-            (
-                "spline_kmax",
-                a.spline_kmax,
-                self.spl_kmax,
-                SPLINE_KMAX_RANGE,
-            ),
-            ("spline_dk", a.spline_dk, self.spl_dk, DK_RANGE),
-        ] {
-            check_change(v, now, range, name)?;
-        }
-        check_change(a.kweight, self.kweight, KWEIGHT_RANGE, "kweight")?;
-        check_change(
-            a.spline_kweight,
-            self.spl_kweight,
-            KWEIGHT_RANGE,
-            "spline_kweight",
-        )?;
-        check_change(a.nclamp, self.nclamp, NCLAMP_RANGE, "nclamp")?;
-        check_change(a.nnorm, self.nnorm, NNORM_RANGE, "nnorm")
-    }
-
     /// Apply a band drag on the k (kmin/kmax) or R (rmin/rmax) graph, held to the
     /// ranges of those fields (see [`crate::plot::dragged_window`]). Returns
     /// whether the window changed.
     pub fn set_range_window(&mut self, a: f64, b: f64) -> bool {
         let (lo, hi, lo_range, hi_range) = match self.graph {
-            GraphType::KChi => (&mut self.kmin, &mut self.kmax, KMIN_RANGE, KMAX_RANGE),
-            GraphType::ChiR => (&mut self.rmin, &mut self.rmax, R_RANGE, R_RANGE),
+            GraphType::KChi => (&mut self.kmin, &mut self.kmax, KMIN.range, KMAX.range),
+            GraphType::ChiR => (&mut self.rmin, &mut self.rmax, RMIN.range, RMAX.range),
             _ => return false,
         };
         match crate::plot::dragged_window(a, b, lo_range, hi_range) {
@@ -660,7 +624,7 @@ impl ReductionUi {
                             } else {
                                 let r = ui
                                     .add(
-                                        crate::widgets::bounded(&mut self.step, STEP_RANGE)
+                                        crate::widgets::bounded(&mut self.step, EDGE_STEP.range)
                                             .speed(0.001),
                                     )
                                     .labelled_by(name.id);
@@ -672,7 +636,7 @@ impl ReductionUi {
                         let name = ui.label("Rbkg");
                         let r = ui
                             .add(
-                                crate::widgets::bounded(&mut self.rbkg, RBKG_RANGE)
+                                crate::widgets::bounded(&mut self.rbkg, RBKG.range)
                                     .speed(0.01)
                                     .suffix(" Å"),
                             )
@@ -723,13 +687,13 @@ impl ReductionUi {
                                      XAFSView uses 2";
                         if manual {
                             let r = ui
-                                .add(crate::widgets::bounded(&mut self.nnorm, NNORM_RANGE))
+                                .add(crate::widgets::bounded(&mut self.nnorm, NNORM.range))
                                 .labelled_by(name.id)
                                 .on_hover_text(hover);
                             change.refit |= r.drag_stopped() || r.lost_focus();
                         } else {
                             let mut shown = found.and_then(|g| g.nnorm).unwrap_or(self.nnorm);
-                            ui.add_enabled(false, crate::widgets::bounded(&mut shown, NNORM_RANGE))
+                            ui.add_enabled(false, crate::widgets::bounded(&mut shown, NNORM.range))
                                 .labelled_by(name.id)
                                 .on_hover_text(hover);
                         }
@@ -755,9 +719,9 @@ impl ReductionUi {
                         ui.strong("Spline");
                         ui.end_row();
                         for (label, value, speed, range) in [
-                            ("spline kmin", &mut self.spl_kmin, 0.1, KMIN_RANGE),
-                            ("spline kmax", &mut self.spl_kmax, 0.1, SPLINE_KMAX_RANGE),
-                            ("spline dk", &mut self.spl_dk, 0.1, DK_RANGE),
+                            ("spline kmin", &mut self.spl_kmin, 0.1, SPLINE_KMIN.range),
+                            ("spline kmax", &mut self.spl_kmax, 0.1, SPLINE_KMAX.range),
+                            ("spline dk", &mut self.spl_dk, 0.1, SPLINE_DK.range),
                         ] {
                             let name = ui.label(label);
                             let r = ui
@@ -770,7 +734,7 @@ impl ReductionUi {
                         let r = ui
                             .add(crate::widgets::bounded(
                                 &mut self.spl_kweight,
-                                KWEIGHT_RANGE,
+                                SPLINE_KWEIGHT.range,
                             ))
                             .labelled_by(name.id);
                         change.refit |= r.drag_stopped() || r.lost_focus();
@@ -792,7 +756,7 @@ impl ReductionUi {
                         }
                         let name = ui.label("nclamp");
                         let r = ui
-                            .add(crate::widgets::bounded(&mut self.nclamp, NCLAMP_RANGE))
+                            .add(crate::widgets::bounded(&mut self.nclamp, NCLAMP.range))
                             .labelled_by(name.id)
                             .on_hover_text("data points each clamp holds; Athena uses 5");
                         change.refit |= r.drag_stopped() || r.lost_focus();
@@ -814,9 +778,9 @@ impl ReductionUi {
                         ui.strong("FT");
                         ui.end_row();
                         for (label, value, speed, range) in [
-                            ("kmin", &mut self.kmin, 0.1, KMIN_RANGE),
-                            ("kmax", &mut self.kmax, 0.1, KMAX_RANGE),
-                            ("dk", &mut self.dk, 0.1, DK_RANGE),
+                            ("kmin", &mut self.kmin, 0.1, KMIN.range),
+                            ("kmax", &mut self.kmax, 0.1, KMAX.range),
+                            ("dk", &mut self.dk, 0.1, DK.range),
                         ] {
                             let name = ui.label(label);
                             let r = ui
@@ -827,7 +791,7 @@ impl ReductionUi {
                         }
                         let name = ui.label("kweight");
                         let r = ui
-                            .add(crate::widgets::bounded(&mut self.kweight, KWEIGHT_RANGE))
+                            .add(crate::widgets::bounded(&mut self.kweight, KWEIGHT.range))
                             .labelled_by(name.id);
                         change.refit |= r.drag_stopped() || r.lost_focus();
                         ui.end_row();
@@ -852,9 +816,9 @@ impl ReductionUi {
                         ui.strong("Back FT");
                         ui.end_row();
                         for (label, value, speed, range) in [
-                            ("rmin", &mut self.rmin, 0.05, R_RANGE),
-                            ("rmax", &mut self.rmax, 0.05, R_RANGE),
-                            ("dr", &mut self.dr, 0.05, DR_RANGE),
+                            ("rmin", &mut self.rmin, 0.05, RMIN.range),
+                            ("rmax", &mut self.rmax, 0.05, RMAX.range),
+                            ("dr", &mut self.dr, 0.05, DR.range),
                         ] {
                             let name = ui.label(label);
                             let r = ui
@@ -942,12 +906,12 @@ mod tests {
         };
         let kmin = r.kmin;
         assert!(r.set_range_window(kmin, 3.5));
-        assert_eq!((r.kmin, r.kmax), (kmin, *KMAX_RANGE.start()));
+        assert_eq!((r.kmin, r.kmax), (kmin, *KMAX.range.start()));
         assert!(!r.set_range_window(5.5, 5.5), "a window without width");
-        assert_eq!((r.kmin, r.kmax), (kmin, *KMAX_RANGE.start()));
+        assert_eq!((r.kmin, r.kmax), (kmin, *KMAX.range.start()));
         r.graph = GraphType::ChiR;
         assert!(r.set_range_window(9.0, 1.0));
-        assert_eq!((r.rmin, r.rmax), (1.0, *R_RANGE.end()));
+        assert_eq!((r.rmin, r.rmax), (1.0, *RMAX.range.end()));
     }
 
     /// Fields unlike the defaults everywhere, the spline apart from the FT.

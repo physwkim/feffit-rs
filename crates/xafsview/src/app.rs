@@ -21,6 +21,7 @@ use crate::group_tools::GroupChange;
 use crate::group_values_ui::GroupValuesWindow;
 use crate::import::{BatchSetup, ImportState, ReadingFormat};
 use crate::insitu_ui::{InsituAction, InsituWindow};
+use crate::limit::free;
 use crate::mback_ui::MbackWindow;
 use crate::mcp;
 use crate::merge_ui::MergeWindow;
@@ -35,6 +36,7 @@ use crate::timeres_ui::TimeResolvedWindow;
 use crate::watcher_ui::WatcherWindow;
 use crate::wavelet::{WaveletAction, WaveletWindow, morlet_cwt};
 use crate::xanes_ui::XanesWindow;
+use crate::{feffit_ui, reduce_ui};
 
 /// The top-level tabs, mirroring XAFSView's tab strip. Most are placeholders in
 /// Phase 0 and are filled in by their respective phases.
@@ -2026,38 +2028,13 @@ impl XafsViewApp {
     /// Returns a summary naming every field set; on a bad field the error names
     /// it, and nothing is set.
     fn apply_mcp_params(&mut self, args: mcp::SetParamsArgs) -> Result<String, String> {
-        if let Some(a) = &args.autobk {
-            self.reduction.check_mcp(a)?;
-        }
-        let mut params = Vec::new();
-        let mut fitspace = None;
-        let mut fit_mode = None;
-        if let Some(f) = &args.feffit {
-            self.feffit.check_mcp(f)?;
-            for p in f.params.iter().flatten() {
-                params.push(FeffitUi::global_param(
-                    &p.name,
-                    &p.kind,
-                    p.value.unwrap_or(0.0),
-                    p.expr.as_deref().unwrap_or(""),
-                )?);
-            }
-            if let Some(s) = &f.fitspace {
-                fitspace = Some(match s.as_str() {
-                    "R" | "r" => feffit::FitSpace::R,
-                    "k" | "K" => feffit::FitSpace::K,
-                    "q" | "Q" => feffit::FitSpace::Q,
-                    other => return Err(format!("unknown fitspace \"{other}\" (R, k, or q)")),
-                });
-            }
-            if let Some(s) = &f.fit_mode {
-                fit_mode = Some(Self::parse_fit_mode(s)?);
-            }
-        }
         let mut set: Vec<String> = Vec::new();
-        if let Some(a) = args.autobk {
-            let r = &mut self.reduction;
-            if let Some(v) = a.e0 {
+        // The fields as the call leaves them, put in place once all of it is
+        // checked.
+        let mut reduction = self.reduction.clone();
+        if let Some(a) = &args.autobk {
+            let r = &mut reduction;
+            if let Some(v) = free(&a.e0, "the E₀ field takes any energy") {
                 r.e0 = v;
                 r.e0_auto = false;
                 set.push(format!("e0={v}"));
@@ -2066,7 +2043,7 @@ impl XafsViewApp {
                 r.e0_auto = v;
                 set.push(format!("e0_auto={v}"));
             }
-            if let Some(v) = a.edge_step {
+            if let Some(v) = reduce_ui::EDGE_STEP.check_change(&a.edge_step, r.step)? {
                 r.step = v;
                 r.step_auto = false;
                 set.push(format!("edge_step={v}"));
@@ -2075,53 +2052,55 @@ impl XafsViewApp {
                 r.step_auto = v;
                 set.push(format!("edge_step_auto={v}"));
             }
-            if let Some(v) = a.rbkg {
+            if let Some(v) = reduce_ui::RBKG.check_change(&a.rbkg, r.rbkg)? {
                 r.rbkg = v;
                 set.push(format!("rbkg={v}"));
             }
-            if let Some(v) = a.kweight {
+            if let Some(v) = reduce_ui::KWEIGHT.check_change(&a.kweight, r.kweight)? {
                 r.kweight = v;
                 set.push(format!("kweight={v}"));
             }
-            if let Some(v) = a.kmin {
+            if let Some(v) = reduce_ui::KMIN.check_change(&a.kmin, r.kmin)? {
                 r.kmin = v;
                 set.push(format!("kmin={v}"));
             }
-            if let Some(v) = a.kmax {
+            if let Some(v) = reduce_ui::KMAX.check_change(&a.kmax, r.kmax)? {
                 r.kmax = v;
                 set.push(format!("kmax={v}"));
             }
-            if let Some(v) = a.dk {
+            if let Some(v) = reduce_ui::DK.check_change(&a.dk, r.dk)? {
                 r.dk = v;
                 set.push(format!("dk={v}"));
             }
-            if let Some(v) = a.rmin {
+            if let Some(v) = reduce_ui::RMIN.check_change(&a.rmin, r.rmin)? {
                 r.rmin = v;
                 set.push(format!("rmin={v}"));
             }
-            if let Some(v) = a.rmax {
+            if let Some(v) = reduce_ui::RMAX.check_change(&a.rmax, r.rmax)? {
                 r.rmax = v;
                 set.push(format!("rmax={v}"));
             }
-            if let Some(v) = a.dr {
+            if let Some(v) = reduce_ui::DR.check_change(&a.dr, r.dr)? {
                 r.dr = v;
                 set.push(format!("dr={v}"));
             }
-            for (name, value, field) in [
-                ("spline_kmin", a.spline_kmin, &mut r.spl_kmin),
-                ("spline_kmax", a.spline_kmax, &mut r.spl_kmax),
-                ("spline_dk", a.spline_dk, &mut r.spl_dk),
+            for (limit, value, field) in [
+                (reduce_ui::SPLINE_KMIN, &a.spline_kmin, &mut r.spl_kmin),
+                (reduce_ui::SPLINE_KMAX, &a.spline_kmax, &mut r.spl_kmax),
+                (reduce_ui::SPLINE_DK, &a.spline_dk, &mut r.spl_dk),
             ] {
-                if let Some(v) = value {
+                if let Some(v) = limit.check_change(value, *field)? {
                     *field = v;
-                    set.push(format!("{name}={v}"));
+                    set.push(format!("{}={v}", limit.name));
                 }
             }
-            if let Some(v) = a.spline_kweight {
+            if let Some(v) =
+                reduce_ui::SPLINE_KWEIGHT.check_change(&a.spline_kweight, r.spl_kweight)?
+            {
                 r.spl_kweight = v;
                 set.push(format!("spline_kweight={v}"));
             }
-            if let Some(v) = a.nclamp {
+            if let Some(v) = reduce_ui::NCLAMP.check_change(&a.nclamp, r.nclamp)? {
                 r.nclamp = v;
                 set.push(format!("nclamp={v}"));
             }
@@ -2129,23 +2108,23 @@ impl XafsViewApp {
             // in the GUI fields would take effect only with Auto unchecked.
             let manual_prenorm =
                 a.pre1.is_some() || a.pre2.is_some() || a.norm1.is_some() || a.norm2.is_some();
-            if let Some(v) = a.pre1 {
+            if let Some(v) = free(&a.pre1, "the range fields take any energy") {
                 r.pre1 = v;
                 set.push(format!("pre1={v}"));
             }
-            if let Some(v) = a.pre2 {
+            if let Some(v) = free(&a.pre2, "the range fields take any energy") {
                 r.pre2 = v;
                 set.push(format!("pre2={v}"));
             }
-            if let Some(v) = a.norm1 {
+            if let Some(v) = free(&a.norm1, "the range fields take any energy") {
                 r.norm1 = v;
                 set.push(format!("norm1={v}"));
             }
-            if let Some(v) = a.norm2 {
+            if let Some(v) = free(&a.norm2, "the range fields take any energy") {
                 r.norm2 = v;
                 set.push(format!("norm2={v}"));
             }
-            if let Some(v) = a.nnorm {
+            if let Some(v) = reduce_ui::NNORM.check_change(&a.nnorm, r.nnorm)? {
                 r.nnorm = v;
                 set.push(format!("nnorm={v}"));
             }
@@ -2157,50 +2136,68 @@ impl XafsViewApp {
                 set.push(format!("pre_norm_auto={v}"));
             }
         }
-        if let Some(f) = args.feffit {
-            for (p, checked) in f.params.iter().flatten().zip(params) {
-                self.feffit.set_global_param(checked);
+        let mut params = Vec::new();
+        let mut ft = self.feffit.ft_mut().clone();
+        let mut fit_mode = None;
+        if let Some(f) = &args.feffit {
+            for p in f.params.iter().flatten() {
+                params.push(FeffitUi::global_param(
+                    &p.name,
+                    &p.kind,
+                    free(&p.value, "a parameter's value field takes any number").unwrap_or(0.0),
+                    p.expr.as_deref().unwrap_or(""),
+                )?);
                 set.push(format!("param {}={}", p.name, p.kind));
             }
-            {
-                let ft = self.feffit.ft_mut();
-                if let Some(v) = f.kmin {
-                    ft.kmin = v;
-                    set.push(format!("fit kmin={v}"));
-                }
-                if let Some(v) = f.kmax {
-                    ft.kmax = v;
-                    set.push(format!("fit kmax={v}"));
-                }
-                if let Some(v) = f.kweight {
-                    ft.kweight = v;
-                    set.push(format!("fit kweight={v}"));
-                }
-                if let Some(v) = f.dk {
-                    ft.dk = v;
-                    set.push(format!("fit dk={v}"));
-                }
-                if let Some(v) = f.rmin {
-                    ft.rmin = v;
-                    set.push(format!("fit rmin={v}"));
-                }
-                if let Some(v) = f.rmax {
-                    ft.rmax = v;
-                    set.push(format!("fit rmax={v}"));
-                }
-                if let Some(v) = f.dr {
-                    ft.dr = v;
-                    set.push(format!("fit dr={v}"));
-                }
-                if let (Some(s), Some(space)) = (&f.fitspace, fitspace) {
-                    ft.fitspace = space;
-                    set.push(format!("fitspace={s}"));
-                }
+            if let Some(v) = feffit_ui::KMIN.check_change(&f.kmin, ft.kmin)? {
+                ft.kmin = v;
+                set.push(format!("fit kmin={v}"));
             }
-            if let (Some(s), Some(mode)) = (&f.fit_mode, fit_mode) {
-                self.feffit.set_fit_mode(mode);
+            if let Some(v) = feffit_ui::KMAX.check_change(&f.kmax, ft.kmax)? {
+                ft.kmax = v;
+                set.push(format!("fit kmax={v}"));
+            }
+            if let Some(v) = feffit_ui::KWEIGHT.check_change(&f.kweight, ft.kweight)? {
+                ft.kweight = v;
+                set.push(format!("fit kweight={v}"));
+            }
+            if let Some(v) = feffit_ui::DK.check_change(&f.dk, ft.dk)? {
+                ft.dk = v;
+                set.push(format!("fit dk={v}"));
+            }
+            if let Some(v) = feffit_ui::RMIN.check_change(&f.rmin, ft.rmin)? {
+                ft.rmin = v;
+                set.push(format!("fit rmin={v}"));
+            }
+            if let Some(v) = feffit_ui::RMAX.check_change(&f.rmax, ft.rmax)? {
+                ft.rmax = v;
+                set.push(format!("fit rmax={v}"));
+            }
+            if let Some(v) = feffit_ui::DR.check_change(&f.dr, ft.dr)? {
+                ft.dr = v;
+                set.push(format!("fit dr={v}"));
+            }
+            if let Some(s) = &f.fitspace {
+                ft.fitspace = match s.as_str() {
+                    "R" | "r" => feffit::FitSpace::R,
+                    "k" | "K" => feffit::FitSpace::K,
+                    "q" | "Q" => feffit::FitSpace::Q,
+                    other => return Err(format!("unknown fitspace \"{other}\" (R, k, or q)")),
+                };
+                set.push(format!("fitspace={s}"));
+            }
+            if let Some(s) = &f.fit_mode {
+                fit_mode = Some(Self::parse_fit_mode(s)?);
                 set.push(format!("fit_mode={s}"));
             }
+        }
+        self.reduction = reduction;
+        *self.feffit.ft_mut() = ft;
+        for p in params {
+            self.feffit.set_global_param(p);
+        }
+        if let Some(mode) = fit_mode {
+            self.feffit.set_fit_mode(mode);
         }
         if set.is_empty() {
             return Ok("nothing to set (empty patch)".to_owned());

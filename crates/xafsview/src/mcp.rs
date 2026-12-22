@@ -463,50 +463,65 @@ pub struct SetParamsArgs {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct AutobkPatch {
     /// Manual E₀ (eV). Setting it turns E₀ auto-detection off.
-    pub e0: Option<f64>,
+    pub e0: Option<Given<f64>>,
     /// Re-enable automatic E₀ detection.
     pub e0_auto: Option<bool>,
     /// Fixed edge step. Setting it stops the normalization fitting the step.
-    pub edge_step: Option<f64>,
+    #[schemars(transform = crate::reduce_ui::EDGE_STEP.schema())]
+    pub edge_step: Option<Given<f64>>,
     /// Re-enable the fitted edge step.
     pub edge_step_auto: Option<bool>,
     /// AUTOBK Rbkg (Å).
-    pub rbkg: Option<f64>,
+    #[schemars(transform = crate::reduce_ui::RBKG.schema())]
+    pub rbkg: Option<Given<f64>>,
     /// k-weight for the forward FT and the kʷ·χ(k) plot.
-    pub kweight: Option<i32>,
+    #[schemars(transform = crate::reduce_ui::KWEIGHT.schema())]
+    pub kweight: Option<Given<i32>>,
     /// Forward-FT window lower bound (Å⁻¹).
-    pub kmin: Option<f64>,
+    #[schemars(transform = crate::reduce_ui::KMIN.schema())]
+    pub kmin: Option<Given<f64>>,
     /// Forward-FT window upper bound (Å⁻¹).
-    pub kmax: Option<f64>,
+    #[schemars(transform = crate::reduce_ui::KMAX.schema())]
+    pub kmax: Option<Given<f64>>,
     /// Forward-FT window taper width (Å⁻¹).
-    pub dk: Option<f64>,
+    #[schemars(transform = crate::reduce_ui::DK.schema())]
+    pub dk: Option<Given<f64>>,
     /// Reverse-FT R-window lower bound (Å).
-    pub rmin: Option<f64>,
+    #[schemars(transform = crate::reduce_ui::RMIN.schema())]
+    pub rmin: Option<Given<f64>>,
     /// Reverse-FT R-window upper bound (Å).
-    pub rmax: Option<f64>,
+    #[schemars(transform = crate::reduce_ui::RMAX.schema())]
+    pub rmax: Option<Given<f64>>,
     /// Reverse-FT R-window taper width (Å).
-    pub dr: Option<f64>,
+    #[schemars(transform = crate::reduce_ui::DR.schema())]
+    pub dr: Option<Given<f64>>,
     /// Lower end of the k range AUTOBK fits its spline over (Å⁻¹).
-    pub spline_kmin: Option<f64>,
+    #[schemars(transform = crate::reduce_ui::SPLINE_KMIN.schema())]
+    pub spline_kmin: Option<Given<f64>>,
     /// Upper end of the spline's k range (Å⁻¹).
-    pub spline_kmax: Option<f64>,
+    #[schemars(transform = crate::reduce_ui::SPLINE_KMAX.schema())]
+    pub spline_kmax: Option<Given<f64>>,
     /// Taper width of the spline fit's k-window (Å⁻¹).
-    pub spline_dk: Option<f64>,
+    #[schemars(transform = crate::reduce_ui::SPLINE_DK.schema())]
+    pub spline_dk: Option<Given<f64>>,
     /// k-weight of the spline fit.
-    pub spline_kweight: Option<i32>,
+    #[schemars(transform = crate::reduce_ui::SPLINE_KWEIGHT.schema())]
+    pub spline_kweight: Option<Given<i32>>,
     /// Data points each spline clamp holds (Athena uses 5).
-    pub nclamp: Option<usize>,
+    #[schemars(transform = crate::reduce_ui::NCLAMP.schema())]
+    pub nclamp: Option<Given<usize>>,
     /// Pre-edge fit lower bound (eV, relative to E₀). Setting any of
     /// pre1/pre2/norm1/norm2/nnorm turns pre/norm auto-ranging off.
-    pub pre1: Option<f64>,
+    pub pre1: Option<Given<f64>>,
     /// Pre-edge fit upper bound (eV, relative to E₀).
-    pub pre2: Option<f64>,
+    pub pre2: Option<Given<f64>>,
     /// Normalization fit lower bound (eV, relative to E₀).
-    pub norm1: Option<f64>,
+    pub norm1: Option<Given<f64>>,
     /// Normalization fit upper bound (eV, relative to E₀).
-    pub norm2: Option<f64>,
-    /// Post-edge normalization polynomial order (0–3).
-    pub nnorm: Option<usize>,
+    pub norm2: Option<Given<f64>>,
+    /// Post-edge normalization polynomial order.
+    #[schemars(transform = crate::reduce_ui::NNORM.schema())]
+    pub nnorm: Option<Given<usize>>,
     /// Re-enable automatic pre-edge / normalization ranges.
     pub pre_norm_auto: Option<bool>,
 }
@@ -516,19 +531,26 @@ pub struct FeffitPatch {
     /// Global fit parameters to add or update by name.
     pub params: Option<Vec<ParamSpec>>,
     /// Fit-FT window lower bound (Å⁻¹).
-    pub kmin: Option<f64>,
+    #[schemars(transform = crate::feffit_ui::KMIN.schema())]
+    pub kmin: Option<Given<f64>>,
     /// Fit-FT window upper bound (Å⁻¹).
-    pub kmax: Option<f64>,
+    #[schemars(transform = crate::feffit_ui::KMAX.schema())]
+    pub kmax: Option<Given<f64>>,
     /// Fit k-weight.
-    pub kweight: Option<i32>,
+    #[schemars(transform = crate::feffit_ui::KWEIGHT.schema())]
+    pub kweight: Option<Given<i32>>,
     /// Fit-FT window taper width (Å⁻¹).
-    pub dk: Option<f64>,
+    #[schemars(transform = crate::feffit_ui::DK.schema())]
+    pub dk: Option<Given<f64>>,
     /// Fit R-range lower bound (Å).
-    pub rmin: Option<f64>,
+    #[schemars(transform = crate::feffit_ui::RMIN.schema())]
+    pub rmin: Option<Given<f64>>,
     /// Fit R-range upper bound (Å).
-    pub rmax: Option<f64>,
+    #[schemars(transform = crate::feffit_ui::RMAX.schema())]
+    pub rmax: Option<Given<f64>>,
     /// Fit R-window taper width (Å).
-    pub dr: Option<f64>,
+    #[schemars(transform = crate::feffit_ui::DR.schema())]
+    pub dr: Option<Given<f64>>,
     /// Fit space: "R", "k", or "q".
     pub fitspace: Option<String>,
     /// What "Run" does: "fit" (least squares), "nofit" (evaluate the model at
@@ -544,7 +566,7 @@ pub struct ParamSpec {
     /// "expr" (constraint expression over the other parameters).
     pub kind: String,
     /// Starting / fixed value, for "vary" and "fixed".
-    pub value: Option<f64>,
+    pub value: Option<Given<f64>>,
     /// Constraint expression, for "expr".
     pub expr: Option<String>,
 }
@@ -1332,7 +1354,7 @@ pub struct PathLocalArg {
     /// "guess" (refined), "set" (held fixed) or "expr".
     pub kind: Option<String>,
     /// Starting / fixed value.
-    pub value: Option<f64>,
+    pub value: Option<Given<f64>>,
     /// Expression over the other variables (kind "expr").
     pub expr: Option<String>,
 }
@@ -1340,7 +1362,7 @@ pub struct PathLocalArg {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct SetPathArgs {
     /// Path-list index (0-based, in add order).
-    pub index: usize,
+    pub index: Given<usize>,
     /// "Init" first: reset the path's parameters to the starter wiring.
     pub init: Option<bool>,
     /// Include the path in the fit (its checkbox).
