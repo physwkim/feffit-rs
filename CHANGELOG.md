@@ -481,6 +481,8 @@ versioned independently.
   labelled |χ(R)| or |χ(q)|, over the magnitudes of files. The button
   and the reply name the quantity sent, and the reply no longer tells of
   a model after "Only FT".
+- A key pressed or a value typed on a Feffit variable acts on that
+  variable, also when an MCP client loaded or added others meanwhile.
 
 ## [0.4.1] - 2026-12-17
 

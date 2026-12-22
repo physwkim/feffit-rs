@@ -11629,7 +11629,7 @@ mod held_results {
     /// The enabled controls by window, kind and name: those of a transfer list
     /// also by the pane they are in, those named "Remove" by the text beside
     /// them, and those of one name by what is beside them on their line and the
-    /// text field of their row.
+    /// text field they share a row or a box with.
     fn controls(h: &App) -> std::collections::BTreeMap<String, egui::accesskit::NodeId> {
         let window = |n: &egui_kittest::Node| {
             let mut up = n.accesskit_node().parent();
@@ -11654,6 +11654,8 @@ mod held_results {
             window: String,
             at: egui::Rect,
             field: bool,
+            /// What it is in, from the inside out.
+            within: Vec<egui::accesskit::NodeId>,
             id: egui::accesskit::NodeId,
         }
         let mut all: Vec<Control> = Vec::new();
@@ -11688,6 +11690,9 @@ mod held_results {
                 window: of,
                 at: r,
                 field,
+                within: std::iter::successors(node.parent(), |up| up.parent())
+                    .map(|up| up.locate().0)
+                    .collect(),
                 id: node.locate().0,
             });
         }
@@ -11703,9 +11708,10 @@ mod held_results {
             let left = left.max_by(|a, b| a.at.right().total_cmp(&b.at.right()));
             let right = on_line().filter(|o| o.at.left() >= c.at.right());
             let right = right.min_by(|a, b| a.at.left().total_cmp(&b.at.left()));
-            let field = others().filter(|o| o.field && o.at.top() <= y);
-            let order = |o: &Control| (o.at.top(), -o.at.left());
-            let field = field.max_by(|a, b| order(a).partial_cmp(&order(b)).unwrap());
+            let fields_in = |up| all.iter().filter(move |o| o.field && o.within.contains(up));
+            let up = c.within.iter().find(|up| fields_in(up).next().is_some());
+            let mut fields = up.into_iter().flat_map(fields_in);
+            let field = fields.next().filter(|_| fields.next().is_none());
             let near = [left, right, field].map(|o| o.map_or("", |o| &o.called));
             format!("{}| {}", c.name, near.join(" | "))
         };
@@ -11768,6 +11774,8 @@ mod held_results {
         for file in ["p0", "p1", "p2", "p3"] {
             std::fs::write(dir.join(file), FEFF).unwrap();
         }
+        let inp = "guess del_e0 = 1\nguess amp = 0.8\nguess c4 = 0\n%set c5 = 2*amp\n";
+        std::fs::write(dir.join("fit.inp"), inp).unwrap();
         for file in ["p0", "p1", "p2"] {
             add_path(h, &dir.join(file));
         }
@@ -11833,7 +11841,7 @@ mod held_results {
                 &|h| ask!(h, PlotData, {"action": "clear"}),
             ),
         ];
-        let in_tabs: [(Tab, &str, Change); 2] = [
+        let in_tabs: [(Tab, &str, Change); 4] = [
             (
                 Tab::Feffit,
                 "a path added",
@@ -11842,6 +11850,15 @@ mod held_results {
             (Tab::Feffit, "a path removed", &|h| {
                 let indices = vec![0.into()];
                 ask!(h, RemovePaths { indices: indices })
+            }),
+            (
+                Tab::Feffit,
+                "other variables loaded",
+                &|h| ask!(h, FeffitFile, {"action": "load_inp", "path": dir.join("fit.inp")}),
+            ),
+            (Tab::Feffit, "a variable added", &|h| {
+                let c3 = json!({"name": "c3", "kind": "vary", "value": 0});
+                ask!(h, SetParams, {"feffit": {"params": [c3]}})
             }),
         ];
         let changes = changes.map(|(window, when, change)| (None, window, when, change));
@@ -11992,6 +12009,59 @@ mod held_results {
             let told = &paths(h, 2)[1];
             let kept = told.contains("e0 = del_e0;") && told.contains("ei = 7;");
             assert!(kept, "{row}: {told}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A key pressed on the row of a variable, or a value typed in it, is that
+    /// variable's, also when a feffit.inp with others was loaded since.
+    #[test]
+    fn a_key_on_the_row_of_a_variable_acts_on_that_variable() {
+        let inp = "guess del_e0 = 1\nguess alpha = 0\nguess c4 = 0\n";
+        let dir = folder("rowofvariable", &[("fit.inp", inp)]);
+        let loaded: Change =
+            &|h| ask!(h, FeffitFile, {"action": "load_inp", "path": dir.join("fit.inp")});
+        let removes = |of: &str| {
+            let max = format!("{of} max; clear it for no bound");
+            format!(": Button Remove | {max} | Resize panel | {of}")
+        };
+        for (row, typed, left) in [
+            (
+                removes("amp"),
+                None,
+                "del_e0 = 1.00, alpha = 0.00, c4 = 0.00",
+            ),
+            (removes("del_e0"), None, "alpha = 0.00, c4 = 0.00"),
+            (removes("alpha"), None, "del_e0 = 1.00, c4 = 0.00"),
+            (
+                ": SpinButton amp value ".to_owned(),
+                Some("7"),
+                "del_e0 = 1.00, alpha = 0.00, c4 = 0.00",
+            ),
+            (
+                ": SpinButton del_e0 value ".to_owned(),
+                Some("7"),
+                "del_e0 = 7.00, alpha = 0.00, c4 = 0.00",
+            ),
+        ] {
+            let mut h = harness();
+            h.state_mut().tab = Tab::Feffit;
+            h.run();
+            type_on(&mut h, &row, loaded, typed);
+            h.key_press(egui::Key::Tab);
+            h.run();
+            let values = h.query_all_by(|n| n.label().is_some_and(|l| l.ends_with(" value")));
+            let mut told = Vec::new();
+            for n in values {
+                let n = n.accesskit_node();
+                let of = n.label().unwrap();
+                told.push(format!(
+                    "{} = {}",
+                    of.trim_end_matches(" value"),
+                    n.value().unwrap()
+                ));
+            }
+            assert_eq!(told.join(", "), left, "{row}");
         }
         std::fs::remove_dir_all(dir).unwrap();
     }

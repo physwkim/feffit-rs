@@ -29,7 +29,7 @@ impl Stamp {
 }
 
 /// A number never given before.
-fn fresh() -> u64 {
+pub(crate) fn fresh() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
 }

@@ -5,7 +5,7 @@
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::ops::RangeInclusive;
+use std::ops::{Deref, DerefMut, RangeInclusive};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 #[cfg(test)]
@@ -14,7 +14,7 @@ use std::{collections::BTreeSet, panic::Location, sync::Mutex};
 use eframe::egui::{self, Response, Vec2, emath::Numeric};
 
 use crate::group_tools::group_rows;
-use crate::session::Groups;
+use crate::session::{Groups, fresh};
 
 /// Uniform button size for a form's action row (Autobk / Feffit / Feff / Atoms).
 pub const ROW_BTN: Vec2 = Vec2::new(112.0, 28.0);
@@ -299,6 +299,67 @@ pub fn keyed_rows<T, K: egui::AsIdSalt>(
             *nth += 1;
         }
     });
+}
+
+/// A row of a table the user edits, known by a number given when it is added,
+/// as any of its fields can be typed over. The number is never copied: a clone
+/// of the table is of its values.
+pub struct Numbered<T> {
+    number: u64,
+    row: T,
+}
+
+impl<T> Numbered<T> {
+    pub fn new(row: T) -> Self {
+        Self {
+            number: fresh(),
+            row,
+        }
+    }
+
+    /// The rows of `table`, each a [`keyed_row`] with its place.
+    pub fn rows(
+        table: &mut [Self],
+        ui: &mut egui::Ui,
+        mut row: impl FnMut(&mut egui::Ui, usize, &mut T),
+    ) {
+        let rows = table.iter_mut().enumerate();
+        keyed_rows(
+            ui,
+            rows,
+            |(_, r)| r.number,
+            |ui, (i, r)| row(ui, i, &mut r.row),
+        );
+    }
+
+    /// `rows` in place of those of `table`: one that is the `same` as one of
+    /// the table keeps its number, those the same as each other in order.
+    pub fn replace(table: &mut Vec<Self>, rows: Vec<T>, same: impl Fn(&T, &T) -> bool) {
+        let mut old = std::mem::take(table);
+        table.extend(rows.into_iter().map(
+            |row| match old.iter().position(|was| same(was, &row)) {
+                Some(i) => Self {
+                    row,
+                    ..old.remove(i)
+                },
+                None => Self::new(row),
+            },
+        ));
+    }
+}
+
+impl<T> Deref for Numbered<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.row
+    }
+}
+
+impl<T> DerefMut for Numbered<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.row
+    }
 }
 
 /// Render `list` as a multi-select column of file-name rows: a plain click

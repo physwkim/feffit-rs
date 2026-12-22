@@ -23,6 +23,7 @@ use rsplot::widget::form;
 
 use crate::limit::{Limit, free};
 use crate::plot_files::GraphItem;
+use crate::widgets::Numbered;
 
 /// What the FEFFIT controls need the app to do this frame.
 pub enum FeffitAction {
@@ -1265,7 +1266,7 @@ impl FitInputs {
 /// selection, and the last fit result.
 pub struct FeffitUi {
     paths: Vec<PathRow>,
-    params: Vec<ParamRow>,
+    params: Vec<Numbered<ParamRow>>,
     ft: FtSettings,
     space: PlotSpace,
     part: PlotPart,
@@ -1301,9 +1302,9 @@ impl Default for FeffitUi {
             // S₀² amplitude, ΔE₀, and the lattice expansion. (σ² and N are
             // per-path locals on each path, not globals.)
             params: vec![
-                ParamRow::var("amp", 0.9),
-                ParamRow::var("del_e0", 0.0),
-                ParamRow::var("alpha", 0.0),
+                Numbered::new(ParamRow::var("amp", 0.9)),
+                Numbered::new(ParamRow::var("del_e0", 0.0)),
+                Numbered::new(ParamRow::var("alpha", 0.0)),
             ],
             ft: FtSettings::default(),
             space: PlotSpace::R,
@@ -1328,7 +1329,7 @@ impl FeffitUi {
     pub fn config_clone(&self) -> FeffitUi {
         FeffitUi {
             paths: self.paths.clone(),
-            params: self.params.clone(),
+            params: self.param_values().into_iter().map(Numbered::new).collect(),
             ft: self.ft.clone(),
             space: self.space,
             part: self.part,
@@ -1367,10 +1368,14 @@ impl FeffitUi {
         }
     }
 
+    fn param_values(&self) -> Vec<ParamRow> {
+        self.params.iter().map(|row| (**row).clone()).collect()
+    }
+
     fn model_inputs(&self, fit: bool) -> ModelInputs {
         ModelInputs {
             paths: self.paths.clone(),
-            params: self.params.clone(),
+            params: self.param_values(),
             user_funcs: self.user_funcs.clone(),
             fit,
         }
@@ -1432,11 +1437,12 @@ impl FeffitUi {
     }
 
     pub fn global_params(&self) -> GlobalParams {
-        GlobalParams(self.params.clone())
+        GlobalParams(self.param_values())
     }
 
+    /// A variable the table has already keeps its row.
     pub fn set_global_params(&mut self, GlobalParams(params): GlobalParams) {
-        self.params = params;
+        Numbered::replace(&mut self.params, params, |a, b| a.name == b.name);
     }
 
     /// MCP `set_params`: the fit-transform settings, mutable — the Transform
@@ -1728,7 +1734,7 @@ impl FeffitUi {
             .filter_map(|v| Some((v.name.clone(), v.value.parse().ok()?)))
             .collect();
         let mut unresolved = Vec::new();
-        self.params = inp
+        let params = inp
             .vars
             .iter()
             .map(|v| {
@@ -1758,6 +1764,7 @@ impl FeffitUi {
                 }
             })
             .collect();
+        self.set_global_params(GlobalParams(params));
         self.paths.clear();
         self.selected_path = 0;
         self.param_undo = None;
@@ -2322,7 +2329,7 @@ impl FeffitUi {
                             .on_hover_text(hint)
                             .clicked()
                         {
-                            self.params.push(ParamRow::var(name, val));
+                            self.params.push(Numbered::new(ParamRow::var(name, val)));
                             ui.close();
                         }
                     }
@@ -2332,7 +2339,7 @@ impl FeffitUi {
                         .on_hover_text("add a blank row to name yourself")
                         .clicked()
                     {
-                        self.params.push(ParamRow::var("new", 0.0));
+                        self.params.push(Numbered::new(ParamRow::var("new", 0.0)));
                         ui.close();
                     }
                 });
@@ -2363,7 +2370,7 @@ impl FeffitUi {
                 self.undo_guess();
             }
             let mut remove_param = None;
-            for (i, row) in self.params.iter_mut().enumerate() {
+            Numbered::rows(&mut self.params, ui, |ui, i, row| {
                 // value/expr fills up to the trailing delete box, so every
                 // row's delete box sits at the right edge in one aligned column.
                 ui.horizontal(|ui| {
@@ -2372,7 +2379,7 @@ impl FeffitUi {
                             .desired_width(72.0)
                             .hint_text("name"),
                     );
-                    egui::ComboBox::from_id_salt(("pkind", i))
+                    egui::ComboBox::from_id_salt("pkind")
                         .selected_text(kind_name(row.kind))
                         .width(64.0)
                         .show_ui(ui, |ui| {
@@ -2415,7 +2422,7 @@ impl FeffitUi {
                         },
                     );
                 });
-            }
+            });
             if let Some(i) = remove_param {
                 self.params.remove(i);
             }
@@ -2916,7 +2923,7 @@ mod tests {
         );
         let mut ui = FeffitUi::default();
         let unresolved = ui.apply_inp(&inp).expect("a feffit.inp");
-        let row = |n: &str| ui.params.iter().find(|p| p.name == n).expect(n).clone();
+        let row = |n: &str| ui.params.iter().find(|p| p.name == n).expect(n);
         assert!(matches!(row("a").kind, ParamKind::Fixed) && row("a").value == 0.5);
         assert!(matches!(row("drcorr").kind, ParamKind::Expr));
         assert_eq!(row("drcorr").expr, "0.01 * reff");
@@ -3000,7 +3007,7 @@ mod tests {
     #[test]
     fn a_variable_name_defined_twice_is_rejected() {
         let mut ui = feffit_ui_with_paths();
-        ui.params.push(ParamRow::var("sig1", 0.0047));
+        ui.params.push(Numbered::new(ParamRow::var("sig1", 0.0047)));
         let err = ui
             .model_inputs(true)
             .fit_params()
@@ -3707,7 +3714,8 @@ mod tests {
             .value;
         assert!(ui.adopt_fit_as_guess() > 0);
         assert_eq!(ui.paths[0].locals[LOC_SIG].value, best);
-        ui.params.push(ParamRow::var("added_after", 1.0));
+        ui.params
+            .push(Numbered::new(ParamRow::var("added_after", 1.0)));
         assert!(ui.undo_guess());
         assert_eq!(ui.paths[0].locals[LOC_SIG].value, start);
         assert!(
