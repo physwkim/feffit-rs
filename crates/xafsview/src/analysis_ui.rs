@@ -20,6 +20,7 @@ use feffit::xasproc::energy_rows;
 use rsplot::YAxis;
 
 use crate::chi_io::one_line;
+use crate::feffit_ui::{statistic, value_and_error};
 use crate::group_tools::{GroupRef, Marks, Pick, Said, pick, pick_each};
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, CYAN, GREEN, ORANGE, PURPLE, RED};
@@ -296,8 +297,11 @@ enum LcfView {
 
 fn weight_text(w: f64, err: Option<f64>) -> String {
     match err {
-        Some(e) => format!("{w:.4} ± {e:.4}"),
-        None => format!("{w:.4}"),
+        Some(e) => {
+            let (w, e) = value_and_error(w, e, 4);
+            format!("{w} ± {e}")
+        }
+        None => statistic(w, 4),
     }
 }
 
@@ -626,8 +630,10 @@ impl LcfWindow {
                 out.push(format!("  {name} {}", weight_text(*w, err)));
             }
             out.push(format!(
-                "sum {:.4}, R-factor {:.6}, reduced χ² {:.6}",
-                r.total, r.rfactor, r.redchi
+                "sum {}, R-factor {}, reduced χ² {}",
+                statistic(r.total, 4),
+                statistic(r.rfactor, 6),
+                statistic(r.redchi, 6)
             ));
         } else {
             out.push("no fit".to_owned());
@@ -817,13 +823,16 @@ impl LcfWindow {
                     let _ = write!(t, "{i}\t{}", one_line(label));
                     for (k, (_, w)) in r.weights.iter().enumerate() {
                         let err = r.stderr.as_ref().map_or(f64::NAN, |e| e[k]);
-                        let _ = write!(t, "\t{w:.6}\t{err:.6}");
+                        let (w, err) = value_and_error(*w, err, 6);
+                        let _ = write!(t, "\t{w}\t{err}");
                     }
                     let (lo, hi) = r.shared.range();
                     let _ = writeln!(
                         t,
-                        "\t{:.6}\t{:.6e}\t{:.6e}\t{lo:?}\t{hi:?}",
-                        r.total, r.rfactor, r.redchi
+                        "\t{}\t{:.6e}\t{:.6e}\t{lo:?}\t{hi:?}",
+                        statistic(r.total, 6),
+                        r.rfactor,
+                        r.redchi
                     );
                     if let Some(cut) = r.shared.cut() {
                         let _ = writeln!(t, "# {i}\t{}", one_line(&format!("{label}: {cut}")));
@@ -934,13 +943,13 @@ impl LcfWindow {
                 ui.end_row();
             }
             ui.strong("sum");
-            ui.monospace(format!("{:.4}", r.total));
+            ui.monospace(statistic(r.total, 4));
             ui.end_row();
             ui.label("R-factor");
-            ui.monospace(format!("{:.6}", r.rfactor));
+            ui.monospace(statistic(r.rfactor, 6));
             ui.end_row();
             ui.label("reduced χ²");
-            ui.monospace(format!("{:.6}", r.redchi));
+            ui.monospace(statistic(r.redchi, 6));
             ui.end_row();
         });
     }
@@ -971,9 +980,9 @@ fn series_table(ui: &mut egui::Ui, s: &LcfSeries) {
                             for (k, (_, w)) in r.weights.iter().enumerate() {
                                 ui.monospace(weight_text(*w, r.stderr.as_ref().map(|e| e[k])));
                             }
-                            ui.monospace(format!("{:.4}", r.total));
-                            ui.monospace(format!("{:.6}", r.rfactor));
-                            ui.monospace(format!("{:.6}", r.redchi));
+                            ui.monospace(statistic(r.total, 4));
+                            ui.monospace(statistic(r.rfactor, 6));
+                            ui.monospace(statistic(r.redchi, 6));
                             let range = r.shared.to_string();
                             match r.shared.cut() {
                                 Some(_) => ui.colored_label(ORANGE, range),
@@ -1318,8 +1327,9 @@ impl PcaWindow {
                 ));
                 for (i, v) in t.model.variances.iter().take(8).enumerate() {
                     out.push(format!(
-                        "  PC{} variance {v:.5} IND {:.4e}",
+                        "  PC{} variance {} IND {:.4e}",
                         i + 1,
+                        statistic(*v, 5),
                         t.model.ind.get(i).copied().unwrap_or(0.0)
                     ));
                 }
@@ -1336,8 +1346,10 @@ impl PcaWindow {
                 / n.max(1) as f64)
                 .sqrt();
             out.push(format!(
-                "reconstruction of {} from {} component(s): {n} points, rms residual {rms:.5}",
-                r.label, r.ncomps
+                "reconstruction of {} from {} component(s): {n} points, rms residual {}",
+                r.label,
+                r.ncomps,
+                statistic(rms, 5)
             ));
             out.extend(r.shared.cut());
         }
@@ -1542,7 +1554,7 @@ impl PcaWindow {
             let n = t.model.variances.len().min(8);
             for i in 0..n {
                 ui.monospace(format!("{}", i + 1));
-                ui.monospace(format!("{:.5}", t.model.variances[i]));
+                ui.monospace(statistic(t.model.variances[i], 5));
                 ui.monospace(format!(
                     "{:.4e}",
                     t.model.ind.get(i).copied().unwrap_or(0.0)

@@ -30,6 +30,7 @@ use feffit::xasproc::mathutils::interp_linear;
 use rsplot::{Colormap, ColormapMesh3D, YAxis};
 
 use crate::chi_io::one_line;
+use crate::feffit_ui::{statistic, value_and_error};
 use crate::group_tools::Said;
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, ORANGE, RED};
@@ -91,7 +92,7 @@ impl SeriesMap {
     fn value_text(&self, reference: Option<usize>, row: usize, col: usize) -> String {
         match self.display(reference, row, col) {
             v if v.is_nan() => "no value".to_owned(),
-            v => format!("value = {v:.5}"),
+            v => format!("value = {}", statistic(v, 5)),
         }
     }
 
@@ -138,7 +139,7 @@ impl SeriesMap {
         for j in 0..self.x.len() {
             let _ = write!(s, "{:.6}", self.x[j]);
             for i in 0..self.rows.len() {
-                let _ = write!(s, "\t{:.6}", self.display(reference, i, j));
+                let _ = write!(s, "\t{}", statistic(self.display(reference, i, j), 6));
             }
             s.push('\n');
         }
@@ -738,7 +739,8 @@ impl InsituWindow {
             map.x.last().copied().unwrap_or(0.0),
         );
         if let Some((lo, hi)) = map.display_range(view.reference) {
-            let _ = write!(report, ", value {lo:.4}–{hi:.4}");
+            let (lo, hi) = (statistic(lo, 4), statistic(hi, 4));
+            let _ = write!(report, ", value {lo}–{hi}");
         }
         if let Some(short) = map.cut_short() {
             let _ = write!(report, ", {short}");
@@ -1137,22 +1139,25 @@ impl InsituWindow {
             ));
             let mut text = String::new();
             for (i, p) in f.fit.peaks.iter().enumerate() {
+                let told = |v, err| {
+                    let (v, err) = value_and_error(v, err, 4);
+                    format!("{v} ± {err}")
+                };
                 let _ = writeln!(
                     text,
-                    "{}: x = {:.4} ± {:.4}\n   FWHM = {:.4} ± {:.4}\n   area = {:.4} ± {:.4}",
+                    "{}: x = {}\n   FWHM = {}\n   area = {}",
                     i + 1,
-                    p.center,
-                    p.center_err,
-                    p.fwhm,
-                    p.fwhm_err,
-                    p.area,
-                    p.area_err
+                    told(p.center, p.center_err),
+                    told(p.fwhm, p.fwhm_err),
+                    told(p.area, p.area_err)
                 );
             }
             let _ = write!(
                 text,
-                "background = {:.4} + {:.4}·x\nred. χ² = {:.3e}",
-                f.fit.offset, f.fit.slope, f.fit.chi2_reduced
+                "background = {} + {}·x\nred. χ² = {:.3e}",
+                statistic(f.fit.offset, 4),
+                statistic(f.fit.slope, 4),
+                f.fit.chi2_reduced
             );
             ui.monospace(text);
         }

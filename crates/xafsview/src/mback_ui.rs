@@ -14,6 +14,7 @@ use feffit::xasdata::{Edge, MbackNorm, MbackNormParams, XasGroup, mback_norm};
 use rsplot::YAxis;
 use xraydb::XrayDb;
 
+use crate::feffit_ui::statistic;
 use crate::group_tools::{Pick, Said, pick};
 use crate::limit::Limit;
 use crate::plot::{BLUE, ORANGE, RED};
@@ -307,8 +308,9 @@ impl MbackWindow {
         let steps = match self.result.get(groups) {
             Some(r) => {
                 let steps = format!(
-                    "MBACK edge step {:.5}, polynomial edge step {:.5}",
-                    r.edge_step, r.edge_step_poly
+                    "MBACK edge step {}, polynomial edge step {}",
+                    statistic(r.edge_step, 5),
+                    statistic(r.edge_step_poly, 5)
                 );
                 if r.settings == settings {
                     steps
@@ -440,10 +442,10 @@ impl MbackWindow {
         ui.weak(&r.settings);
         egui::Grid::new("mback_stats").striped(true).show(ui, |ui| {
             ui.label("MBACK edge step");
-            ui.monospace(format!("{:.5}", r.edge_step));
+            ui.monospace(statistic(r.edge_step, 5));
             ui.end_row();
             ui.label("polynomial edge step");
-            ui.monospace(format!("{:.5}", r.edge_step_poly));
+            ui.monospace(statistic(r.edge_step_poly, 5));
             ui.end_row();
         });
     }

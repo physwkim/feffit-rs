@@ -432,6 +432,10 @@ versioned independently.
   in the windows and MCP replies that show it: the rows below a blank or
   text line, rows with too few numbers, and points without a number in
   the columns used. Such a scan came in shorter without a word.
+- The LCF, PCA, MBACK and In-situ map windows, the periodic table and
+  the powder calculator show small numbers by their digits (3.822e-8
+  where 0.0000 was shown), in the MCP replies and the saved LCF series
+  and in-situ map files too.
 
 ## [0.4.1] - 2026-12-17
 

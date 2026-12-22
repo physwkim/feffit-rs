@@ -14,6 +14,7 @@
 use eframe::egui;
 use xraydb::{CrossSectionKind, XrayDb};
 
+use crate::feffit_ui::statistic;
 use crate::group_tools::Said;
 use crate::limit::{Limit, free};
 use crate::plot::RED;
@@ -153,7 +154,7 @@ impl PeriodicTableWindow {
         let d = self.atom_data_of(z);
         ui.heading(format!("{} — {}  (Z = {z})", d.symbol, d.name));
         ui.monospace(format!("molar mass : {:.4} g/mol", d.mass));
-        ui.monospace(format!("density    : {:.4} g/cm³", d.density));
+        ui.monospace(format!("density    : {} g/cm³", statistic(d.density, 4)));
 
         ui.separator();
         ui.strong("Absorption edges");
@@ -168,7 +169,7 @@ impl PeriodicTableWindow {
                     for (label, e) in edges {
                         ui.monospace(label);
                         ui.monospace(format!("{:.2}", e.energy));
-                        ui.monospace(format!("{:.4}", e.fluorescence_yield));
+                        ui.monospace(statistic(e.fluorescence_yield, 4));
                         ui.monospace(format!("{:.3}", e.jump_ratio));
                         ui.end_row();
                     }
@@ -240,16 +241,21 @@ impl PeriodicTableWindow {
         };
         let d = self.atom_data_of(z);
         let mut s = format!(
-            "{} — {}  (Z = {z})\nmolar mass : {:.4} g/mol\ndensity    : {:.4} g/cm³\n",
-            d.symbol, d.name, d.mass, d.density
+            "{} — {}  (Z = {z})\nmolar mass : {:.4} g/mol\ndensity    : {} g/cm³\n",
+            d.symbol,
+            d.name,
+            d.mass,
+            statistic(d.density, 4)
         );
         s.push_str("absorption edges (edge, energy eV, fluorescence yield, jump):\n");
         match &d.edges {
             Ok(edges) => {
                 for (label, e) in edges {
                     s.push_str(&format!(
-                        "  {label:<4} {:>10.2} {:>8.4} {:>7.3}\n",
-                        e.energy, e.fluorescence_yield, e.jump_ratio
+                        "  {label:<4} {:>10.2} {:>8} {:>7.3}\n",
+                        e.energy,
+                        statistic(e.fluorescence_yield, 4),
+                        e.jump_ratio
                     ));
                 }
             }
@@ -662,13 +668,13 @@ impl PowderWindow {
             Some(Ok(w)) => {
                 egui::Grid::new("pw_out").striped(true).show(ui, |ui| {
                     ui.label("μ/ρ at energy");
-                    ui.monospace(format!("{:.3} cm²/g", w.mu_mass));
+                    ui.monospace(format!("{} cm²/g", statistic(w.mu_mass, 3)));
                     ui.end_row();
                     ui.label("sample mass");
-                    ui.monospace(format!("{:.3} mg", w.mass_mg));
+                    ui.monospace(format!("{} mg", statistic(w.mass_mg, 3)));
                     ui.end_row();
                     ui.label("areal density");
-                    ui.monospace(format!("{:.4} mg/cm²", w.areal_density));
+                    ui.monospace(format!("{} mg/cm²", statistic(w.areal_density, 4)));
                     ui.end_row();
                 });
             }
@@ -725,8 +731,10 @@ impl PowderWindow {
         );
         match self.result.get(&self.now()) {
             Some(Ok(w)) => Ok(format!(
-                "{setup}\nμ/ρ at energy  {:.3} cm²/g\nsample mass    {:.3} mg\nareal density  {:.4} mg/cm²",
-                w.mu_mass, w.mass_mg, w.areal_density
+                "{setup}\nμ/ρ at energy  {} cm²/g\nsample mass    {} mg\nareal density  {} mg/cm²",
+                statistic(w.mu_mass, 3),
+                statistic(w.mass_mg, 3),
+                statistic(w.areal_density, 4)
             )),
             Some(Err(e)) => Err(format!("{setup}\n{e}")),
             None => Err(setup),

@@ -1892,6 +1892,192 @@ fn a_group_tools_small_numbers_are_told_by_their_digits() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// What an analysis or a calculator finds too small for the decimals of its
+/// text is told by its digits, over MCP, in its window and in the file it saves.
+#[test]
+fn an_analysiss_small_numbers_are_told_by_their_digits() {
+    use feffit::xasproc::{LincomboParams, groups2matrix, lincombo_fit, pca_train};
+    use serde_json::json;
+    type App = Harness<'static, XafsViewApp>;
+
+    const FAINT: f64 = 1e-7;
+    let (a, b, trace) = (cu_mixture(1.0), cu_mixture(0.0), cu_mixture(2e-5));
+    let faint = a.lines().skip(1).map(|l| {
+        let (e, mu) = l.split_once(' ').unwrap();
+        format!("{e} {}\n", mu.parse::<f64>().unwrap() * FAINT)
+    });
+    let faint = format!("# energy mu\n{}", faint.collect::<String>());
+    let peak = |r: f64| FAINT * (1.0 + (-(r - 2.0).powi(2) / 0.1).exp());
+    let rows = (0..=60).map(|i| f64::from(i) * 0.1);
+    let rows = rows.map(|r| format!("{r}\t{0:e}\t{0:e}\n", peak(r)));
+    let map = format!("R\tone\ttwo\n{}", rows.collect::<String>());
+    let files = [
+        ("a.dat", &*a),
+        ("b.dat", &*b),
+        ("trace.dat", &*trace),
+        ("faint.dat", &*faint),
+        ("map.txt", &*map),
+    ];
+    let dir = folder("smallanalysis", &files);
+    let mut h = harness();
+    load(
+        &mut h,
+        &["a", "b", "trace", "faint"].map(|n| dir.join(format!("{n}.dat"))),
+    );
+
+    fn args<T: serde::de::DeserializeOwned>(v: serde_json::Value) -> T {
+        serde_json::from_value(v).unwrap()
+    }
+    /// The number behind `key`.
+    fn told<'a>(text: &'a str, key: &str) -> &'a str {
+        let (_, rest) = text
+            .split_once(key)
+            .unwrap_or_else(|| panic!("{key}: {text}"));
+        rest.split([' ', ',', ';', '\n', '–']).next().unwrap()
+    }
+    let mut wrong = Vec::new();
+    let mut check = |h: Option<&mut App>, at: &str, text: &str, x: f64| {
+        let read: f64 = text.parse().unwrap_or_else(|_| panic!("{at}: {text}"));
+        if (read - x).abs() > 0.05 * x.abs() {
+            wrong.push(format!("{at}: {text} for {x:e}"));
+        }
+        let Some(h) = h else { return };
+        h.run();
+        let shown = h
+            .query_all_by(|n| n.role() == egui::accesskit::Role::Label)
+            .filter_map(|n| n.accesskit_node().value())
+            .any(|v| v.contains(text));
+        if !shown {
+            wrong.push(format!("{at}: {text} is not in the window"));
+        }
+    };
+
+    let (emin, emax) = (8960.0, 9060.0);
+    let matrix = |h: &App| {
+        let g = &h.state().session.groups;
+        let xy = [2, 0, 1].map(|i| (&*g[i].energy, g[i].flat.as_deref().unwrap()));
+        groups2matrix(&xy, emin, emax).unwrap().1
+    };
+    let rows = matrix(&h);
+    let free = LincomboParams {
+        sum_to_one: true,
+        bounded: true,
+    };
+    let lib = lincombo_fit(&rows[0], &rows[1..], &free).unwrap();
+    let app = h.state_mut();
+    let fit = json!({"target": "trace", "standards": ["a", "b"], "emin": emin, "emax": emax});
+    let groups = &app.session.groups;
+    let said = app.lcf.apply_mcp(groups, &[], &args(fit)).unwrap();
+    let err = lib.stderr.as_ref().unwrap()[0];
+    check(
+        Some(&mut h),
+        "weight",
+        told(&said, "\n  a "),
+        lib.weights[0],
+    );
+    check(Some(&mut h), "its error", told(&said, "± "), err);
+    check(
+        Some(&mut h),
+        "R-factor",
+        told(&said, "R-factor "),
+        lib.rfactor,
+    );
+    check(Some(&mut h), "χ²", told(&said, "reduced χ² "), lib.redchi);
+    let app = h.state_mut();
+    let out = dir.join("series.txt");
+    let series = args(json!({"series": true, "save": out}));
+    app.lcf
+        .apply_mcp(&app.session.groups, &[2], &series)
+        .unwrap();
+    let saved = std::fs::read_to_string(&out).unwrap();
+    let row = saved.lines().find(|l| !l.starts_with('#')).unwrap();
+    let mut cells = row.split('\t').skip(2);
+    check(None, "saved weight", cells.next().unwrap(), lib.weights[0]);
+    check(None, "its saved error", cells.next().unwrap(), err);
+    h.state_mut().lcf.open = false;
+
+    let model = pca_train(&[rows[1].clone(), rows[2].clone(), rows[0].clone()]).unwrap();
+    let app = h.state_mut();
+    let train = json!({"training": ["a", "b", "trace"], "emin": emin, "emax": emax,
+                       "action": "train"});
+    let said = app
+        .pca
+        .apply_mcp(&app.session.groups, &args(train))
+        .unwrap();
+    let variance = model.variances[1];
+    check(
+        Some(&mut h),
+        "variance",
+        told(&said, "PC2 variance "),
+        variance,
+    );
+    h.state_mut().pca.open = false;
+
+    let mback = |h: &mut App, of: &str| {
+        let app = h.state_mut();
+        let of = args(json!({"spectrum": of}));
+        app.mback.apply_mcp(&app.session.groups, &of).unwrap()
+    };
+    let whole = mback(&mut h, "a");
+    let said = mback(&mut h, "faint");
+    for step in ["MBACK edge step ", "polynomial edge step "] {
+        let x: f64 = told(&whole, step).parse().unwrap();
+        check(Some(&mut h), step, told(&said, step), x * FAINT);
+    }
+    h.state_mut().mback.open = false;
+
+    let out = dir.join("map.dat");
+    let app = h.state_mut();
+    let open = json!({"file": dir.join("map.txt"), "scan": 1, "x": 2.0, "save": out});
+    let said = app
+        .insitu
+        .apply_mcp(&app.session.groups, &args(open))
+        .unwrap();
+    check(None, "lowest value", told(&said, "value "), FAINT);
+    check(None, "selected value", told(&said, "value = "), 2.0 * FAINT);
+    let saved = std::fs::read_to_string(&out).unwrap();
+    let cell = saved.lines().nth(21).unwrap().split('\t').nth(1).unwrap();
+    check(None, "saved value", cell, 2.0 * FAINT);
+    h.run();
+    click(&mut h, "Fit peaks");
+    let area = {
+        let label = h.get_by_label_contains("area = ");
+        let node = label.accesskit_node();
+        let text = node.label().or_else(|| node.value()).unwrap();
+        told(&text, "area = ").to_owned()
+    };
+    let want = FAINT * (0.1 * std::f64::consts::PI).sqrt();
+    check(Some(&mut h), "area", &area, want);
+    h.state_mut().insitu.open = false;
+
+    let app = h.state_mut();
+    let said = app.periodic.apply_mcp(Some("H")).unwrap();
+    let density = xraydb::XrayDb::new().density("H").unwrap();
+    check(
+        Some(&mut h),
+        "density",
+        told(&said, "density    : "),
+        density,
+    );
+    h.state_mut().periodic.open = false;
+    let weigh = |h: &mut App, area: f64| {
+        let pellet = args(json!({"area_cm2": area, "absorbance": 0.01}));
+        h.state_mut().powder.apply_mcp(&pellet).unwrap()
+    };
+    let one = weigh(&mut h, 100.0);
+    let said = weigh(&mut h, 0.001);
+    let mass: f64 = told(&one, "sample mass    ").parse().unwrap();
+    check(
+        Some(&mut h),
+        "mass",
+        told(&said, "sample mass    "),
+        mass * 1e-5,
+    );
+
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Calibrate moves a group's edge as it is when it runs: after its E0
 /// moved, with the group picked again or left picked.
 #[test]
