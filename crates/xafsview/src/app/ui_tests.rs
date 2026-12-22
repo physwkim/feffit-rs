@@ -19563,3 +19563,43 @@ fn saving_items_names_the_fitted_paths_outside_the_range() {
     assert!(status.text(None).contains(&outside(3, "1 to 1")));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_fit_refused_for_its_data_counts_no_data_sets() {
+    use crate::mcp::McpRequest;
+    use serde_json::{from_value, json};
+    let dir = folder("refuseddata", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let data = concat!(env!("CARGO_MANIFEST_DIR"), "/../feffit/tests/data");
+    let args = from_value(json!({ "path": format!("{data}/feff0001.dat") })).unwrap();
+    h.state_mut().mcp_add_path(args).unwrap();
+    h.state_mut().feffit.set_fit_mode(FitMode::Fit);
+    let ranges = json!({ "feffit": { "kmin": 5.0, "rmin": 1.0, "rmax": 1.005 } });
+    let args = from_value(ranges).unwrap();
+    output_files::ask(&mut h, |reply| McpRequest::SetParams { args, reply }).unwrap();
+    for (k_end, why) in [
+        (12.0, "no point of χ(R) in the fit R-range, rmin 1.00"),
+        (4.0, "no data in the fit k-range 5.00"),
+    ] {
+        h.state_mut().session.change(0, |g| {
+            let k = g.k.as_mut().unwrap();
+            k.retain(|k| *k <= k_end);
+            g.chi.as_mut().unwrap().truncate(k.len());
+        });
+        h.state_mut().run_feffit();
+        settle(&mut h);
+        let line = h.state().status.line().to_owned();
+        assert!(line.contains(&format!("fit failed: {why}")), "{line}");
+        let fit = output_files::ask(&mut h, |reply| McpRequest::RunFit { mode: None, reply });
+        let fit = fit.unwrap_err();
+        assert!(fit.contains(&format!("fit failed: {why}")), "{fit}");
+        for args in [json!({ "action": "run_all" }), json!({})] {
+            let args = from_value(args).unwrap();
+            let batch = output_files::ask(&mut h, |reply| McpRequest::FeffitBatch { args, reply });
+            let batch = batch.unwrap_or_else(|e| e);
+            assert!(batch.contains(why) && !batch.contains("dataset"), "{batch}");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

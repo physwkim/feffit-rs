@@ -183,6 +183,8 @@ pub enum FitError {
     Expr(ExprError),
     /// Mismatched path/spec counts or other structural problem.
     Shape(String),
+    /// A data set cannot be fitted. `dataset` is its place, from 0, in the fit.
+    DataSet { dataset: usize, reason: String },
     /// A path cannot be computed. `dataset` is the place, from 0, of its data
     /// set in the fit, and `path` its own in [`DataSet::paths`].
     Path {
@@ -206,6 +208,7 @@ impl std::fmt::Display for FitError {
             FitError::Param(e) => write!(f, "{e}"),
             FitError::Expr(e) => write!(f, "path parameter expression: {e}"),
             FitError::Shape(s) => write!(f, "{s}"),
+            FitError::DataSet { dataset, reason } => write!(f, "dataset {dataset}: {reason}"),
             FitError::Path {
                 dataset,
                 path,
@@ -236,6 +239,15 @@ impl std::fmt::Display for FitError {
 }
 
 impl std::error::Error for FitError {}
+
+impl FitError {
+    fn of_data_set(dataset: usize, reason: impl ToString) -> Self {
+        FitError::DataSet {
+            dataset,
+            reason: reason.to_string(),
+        }
+    }
+}
 
 impl From<ParamError> for FitError {
     fn from(e: ParamError) -> Self {
@@ -318,7 +330,7 @@ fn prepared(di: usize, fds: &mut FitDataSet) -> Result<Vec<CompiledPathSpec>, Fi
     }
     fds.dataset
         .prepare_fit(fds.epsilon_k)
-        .map_err(|e| FitError::Shape(format!("dataset {di}: {e}")))?;
+        .map_err(|e| FitError::of_data_set(di, e))?;
     let specs = fds.specs.iter().enumerate();
     specs
         .map(|(pi, spec)| CompiledPathSpec::new(di, pi, spec))
@@ -658,7 +670,7 @@ fn fit_with(
     for (di, fds) in datasets.iter_mut().enumerate() {
         fds.dataset
             .check_data()
-            .map_err(|e| FitError::Shape(format!("dataset {di}: {e}")))?;
+            .map_err(|e| FitError::of_data_set(di, e))?;
         compiled.push(prepared(di, fds)?);
         // Data ending below `kmin` leave nothing to fit in any space: the
         // k residual is empty (lmdif then rejects the problem) and the R/q
@@ -671,11 +683,12 @@ fn fit_with(
                 .iter()
                 .copied()
                 .fold(f64::NEG_INFINITY, f64::max);
-            return Err(FitError::Shape(format!(
-                "dataset {di}: no data in the fit k-range {:.2}–{:.2} Å⁻¹ (the data end at k = {data_kmax:.2})",
+            let reason = format!(
+                "no data in the fit k-range {:.2}–{:.2} Å⁻¹ (the data end at k = {data_kmax:.2})",
                 t.kmin(),
                 t.kmax()
-            )));
+            );
+            return Err(FitError::of_data_set(di, reason));
         }
         let t = fds.dataset.transform();
         let none_in_r = match t.fitspace() {
@@ -684,15 +697,16 @@ fn fit_with(
             FitSpace::Q => t.rwin()[..t.nfft() / 2].iter().all(|w| *w == 0.0),
         };
         if none_in_r {
-            return Err(FitError::Shape(format!(
-                "dataset {di}: no point of χ(R) in the fit R-range, rmin {:.2} to rmax {:.2} Å",
+            let reason = format!(
+                "no point of χ(R) in the fit R-range, rmin {:.2} to rmax {:.2} Å",
                 t.rmin(),
                 t.rmax()
-            )));
+            );
+            return Err(FitError::of_data_set(di, reason));
         }
         fds.dataset
             .check_epsilon()
-            .map_err(|e| FitError::Shape(format!("dataset {di}: {e}")))?;
+            .map_err(|e| FitError::of_data_set(di, e))?;
     }
 
     // Reject varied parameters no path references before touching the fit

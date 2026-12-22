@@ -1099,7 +1099,8 @@ impl ModelInputs {
         self.paths.iter().filter(|p| p.enabled).collect()
     }
 
-    /// Why the fit was refused, a path told by its number and file.
+    /// Why the fit was refused, a path told by its number and file. The data
+    /// set is the group's own, the only one there is.
     fn refusal(&self, e: FitError) -> String {
         match e {
             FitError::Path { path, reason, .. } => {
@@ -1107,6 +1108,7 @@ impl ModelInputs {
                 let row = rows[path];
                 format!("path {}, {}: {reason}", row.number, row.told_from(&rows))
             }
+            FitError::DataSet { reason, .. } => reason,
             e => e.to_string(),
         }
     }

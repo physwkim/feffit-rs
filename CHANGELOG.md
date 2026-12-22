@@ -560,6 +560,7 @@ versioned independently.
 - MBACK / NEXAFS normalization says when the chosen edge is tabulated
   more than 50 eV from the spectrum's E₀; a wrong element showed only as
   an odd edge step.
+- A fit refused for its data gives the reason without "dataset 0:".
 
 ## [0.4.1] - 2026-12-17
 
