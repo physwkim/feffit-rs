@@ -88,17 +88,17 @@ pub(crate) fn provenance_reduction(
         String::with_capacity(256 + g.source_header.iter().map(|h| h.len() + 4).sum::<usize>());
     push_crlf(&mut s, "# using simple minimization");
     if let (Some(e0), Some(step)) = (g.e0, g.edge_step) {
-        let [p1, p2] = [g.pre1, g.pre2].map(|p| stated(p.unwrap_or(0.0), 1));
+        let range = g.pre1.zip(g.pre2).map_or_else(String::new, |(p1, p2)| {
+            let [p1, p2] = [p1, p2].map(|p| stated(p, 1));
+            format!("pre-edge range =[{p1} {p2}]; ")
+        });
         let e0 = stated(e0, 2);
         // A fitted step is a result, a fixed one a setting.
         let step = match &g.reduced_with {
             Some(p) if p.pre.step.is_some() => stated(step, 3),
             _ => format!("{step:.3}"),
         };
-        push_crlf(
-            &mut s,
-            &format!("# e0 = {e0}; pre-edge range =[{p1} {p2}]; edge step = {step}"),
-        );
+        push_crlf(&mut s, &format!("# e0 = {e0}; {range}edge step = {step}"));
     }
     let kw = kweight as f64;
     let [kmin, kmax, dk] = [kmin, kmax, dk].map(|v| stated(v, 2));
@@ -123,11 +123,13 @@ pub(crate) fn provenance_reduction(
 /// in `[0.1, 1.0)` with 7 digits and a 2-digit signed exponent, exactly 13 chars
 /// wide. Negative values drop the leading zero (`-.dddddddE±ee`) so the field
 /// stays 13 wide, which is what Fortran's `E13.7` edit descriptor does and what
-/// the reference UWXAFS files contain. Non-finite / zero render as the canonical
-/// `0.0000000E+00` (our column data is always finite, so this only fixes the
-/// shape rather than emitting `inf`/`NaN`).
+/// the reference UWXAFS files contain. A value that is not a number is spelled
+/// `NaN`, `inf` or `-inf`, as our column reader and larch read it back.
 fn fortran_e13_7(v: f64) -> String {
-    if v == 0.0 || !v.is_finite() {
+    if !v.is_finite() {
+        return format!("{v:>13}");
+    }
+    if v == 0.0 {
         return "0.0000000E+00".to_string();
     }
     let neg = v < 0.0;
@@ -152,10 +154,37 @@ fn push_crlf(s: &mut String, line: &str) {
     s.push_str("\r\n");
 }
 
+/// That each of a result's `values` along `x` is there and a number, or which
+/// is the first that is not. A result without one is not used or written.
+pub(crate) fn numbers(
+    name: &str,
+    values: &[f64],
+    (x_name, x): (&str, &[f64]),
+) -> Result<(), String> {
+    if values.len() != x.len() {
+        return Err(format!(
+            "{name} has {} value(s) for {} of {x_name}",
+            values.len(),
+            x.len()
+        ));
+    }
+    for (i, (x, v)) in x.iter().zip(values).enumerate() {
+        if !x.is_finite() {
+            return Err(format!("{x_name} is {x} at point {}", i + 1));
+        }
+        if !v.is_finite() {
+            return Err(format!("{name} is {v} at {x_name} = {x}"));
+        }
+    }
+    Ok(())
+}
+
 /// Two-column k-space body — `k`, `χ(k)` — in the UWXAFS `.chi`/`.dat`/`.fit`
 /// layout: a `2x,E13.7,3x,E13.7` row (column widths 15 then 16) under the fixed
-/// `#     k              chi(k)` header, CRLF throughout.
-pub(crate) fn chik_string(header: &str, k: &[f64], chi: &[f64]) -> String {
+/// `#     k              chi(k)` header, CRLF throughout. χ(k) must be
+/// [`numbers`].
+pub(crate) fn chik_string(header: &str, k: &[f64], chi: &[f64]) -> Result<String, String> {
+    numbers("chi(k)", chi, ("k", k))?;
     let mut s = String::with_capacity(header.len() + k.len() * 34 + 96);
     s.push_str(header);
     push_crlf(&mut s, "#     k              chi(k)          ");
@@ -165,7 +194,7 @@ pub(crate) fn chik_string(header: &str, k: &[f64], chi: &[f64]) -> String {
             &format!("{:>15}{:>16}", fortran_e13_7(kk), fortran_e13_7(cc)),
         );
     }
-    s
+    Ok(s)
 }
 
 /// The header lines a `.xmu` tells the scan it was built from by
@@ -193,7 +222,8 @@ pub(crate) fn xmu_string(label: &str, source: Option<&str>, energy: &[f64], mu: 
 /// Two-column `x`, `y` body with a caller-supplied column header. Used for the
 /// AUTOBK background files the original XAFSView writes: `e.bkg` (energy, μ₀) and
 /// `k.bkg` (k, μ₀−μ). Same Fortran `E13.7` / CRLF numeric layout as the
-/// `.chi`/`.dat`/`.fit` k-space files (`2x,E13.7,3x,E13.7`).
+/// `.chi`/`.dat`/`.fit` k-space files (`2x,E13.7,3x,E13.7`). A point without a
+/// number, as μ₀ has where μ(E) has none, is written so.
 pub(crate) fn xy_string(header: &str, columns: &str, x: &[f64], y: &[f64]) -> String {
     let mut s = String::with_capacity(header.len() + x.len() * 34 + 96);
     s.push_str(header);
@@ -214,7 +244,7 @@ pub(crate) fn xy_string(header: &str, columns: &str, x: &[f64], y: &[f64]) -> St
 /// titles) — in both the column name and the bracketed symbol are the same
 /// letter, matching the reference. `ampl` is the supplied magnitude (≡ |re+i·im|)
 /// and `phase` is the continuous phase the graphs show
-/// ([`feffit::outputs::complex_phase`]).
+/// ([`feffit::outputs::complex_phase`]). Each column must be [`numbers`].
 pub(crate) fn complex5_string(
     header: &str,
     sym: &str,
@@ -222,7 +252,10 @@ pub(crate) fn complex5_string(
     mag: &[f64],
     re: &[f64],
     im: &[f64],
-) -> String {
+) -> Result<String, String> {
+    for (part, values) in [("real", re), ("imag", im), ("ampl", mag)] {
+        numbers(&format!("{part}[chi({sym})]"), values, (sym, x))?;
+    }
     let mut s = String::with_capacity(header.len() + x.len() * 80 + 128);
     s.push_str(header);
     push_crlf(
@@ -232,24 +265,14 @@ pub(crate) fn complex5_string(
         ),
     );
     let phase = feffit::outputs::complex_phase(re, im);
-    for (i, &xx) in x.iter().enumerate() {
-        let m = mag.get(i).copied().unwrap_or(0.0);
-        let re_i = re.get(i).copied().unwrap_or(0.0);
-        let im_i = im.get(i).copied().unwrap_or(0.0);
-        let ph = phase.get(i).copied().unwrap_or(0.0);
+    for i in 0..x.len() {
+        let row = [x[i], re[i], im[i], mag[i], phase[i]];
         push_crlf(
             &mut s,
-            &format!(
-                "{:>15}{:>15}{:>15}{:>15}{:>15}",
-                fortran_e13_7(xx),
-                fortran_e13_7(re_i),
-                fortran_e13_7(im_i),
-                fortran_e13_7(m),
-                fortran_e13_7(ph),
-            ),
+            &row.map(|v| format!("{:>15}", fortran_e13_7(v))).concat(),
         );
     }
-    s
+    Ok(s)
 }
 
 #[cfg(test)]
@@ -295,6 +318,12 @@ mod tests {
         assert!(!h.contains("# e0 ="), "no e0 line before normalize: {h}");
         assert!(!h.contains("# bkg r ="), "no rbkg line before autobk: {h}");
         assert!(h.contains("# k range=[3.00 14.00]"));
+
+        // An E0 and edge step read from a project have no pre-edge range.
+        let mut g = g;
+        (g.e0, g.edge_step) = (Some(8979.0), Some(1.5));
+        let h = provenance_header(&g, 3.0, 14.0, 2, 1.0);
+        assert!(h.contains("# e0 = 8979.00; edge step = 1.500\r\n"), "{h}");
     }
 
     #[test]
@@ -313,7 +342,7 @@ mod tests {
 
     #[test]
     fn chik_string_has_two_columns_crlf_and_31_char_rows() {
-        let s = chik_string("# t\r\n", &[0.05, 2.0], &[4.961208, 0.2]);
+        let s = chik_string("# t\r\n", &[0.05, 2.0], &[4.961208, 0.2]).unwrap();
         assert_eq!(first_data_row(&s).split_whitespace().count(), 2);
         // Every line is CRLF-terminated.
         assert!(s.lines().count() >= 3 && s.ends_with("\r\n"));
@@ -339,7 +368,7 @@ mod tests {
     #[test]
     fn complex5_string_has_five_columns_names_the_axis_and_derives_phase() {
         // q-space: axis column named `k`, titles `chi(k)`; phase = atan2(im, re).
-        let s = complex5_string("# t\r\n", "k", &[1.0], &[0.5], &[0.3], &[0.4]);
+        let s = complex5_string("# t\r\n", "k", &[1.0], &[0.5], &[0.3], &[0.4]).unwrap();
         assert!(s.contains("ampl[chi(k)]"), "q-axis header expected: {s}");
         let row = first_data_row(&s);
         assert_eq!(row.split_whitespace().count(), 5);
@@ -355,13 +384,65 @@ mod tests {
         assert!((phase - 0.4_f64.atan2(0.3)).abs() < 1e-6, "phase={phase}");
     }
 
+    /// A column file says of a missing number that it is missing, and a result
+    /// that has one is no file.
+    #[test]
+    fn a_missing_number_is_never_written_as_a_number() {
+        let x = [1.0, 2.0, 3.0];
+        for (missing, spelled) in [
+            (f64::NAN, "NaN"),
+            (f64::INFINITY, "inf"),
+            (f64::NEG_INFINITY, "-inf"),
+        ] {
+            let y = [0.5, missing, 0.5];
+            let xmu = xmu_string("g", None, &x, &y);
+            let bkg = xy_string("# t\r\n", "energy bkg", &x, &y);
+            for text in [xmu, bkg] {
+                let row = text.lines().nth_back(1).unwrap();
+                let cell = row.split_whitespace().nth(1).unwrap();
+                assert_eq!(cell, spelled, "{text}");
+                let read = feffit::xasdata::ColumnFile::from_text(&text).unwrap();
+                let read = read.column(1).unwrap()[1];
+                assert!(read == missing || (read.is_nan() && missing.is_nan()));
+            }
+
+            let ok = [0.5; 3];
+            let refused = |file: Result<String, String>, says: &str| {
+                assert_eq!(file.unwrap_err(), says);
+            };
+            refused(
+                chik_string("", &x, &y),
+                &format!("chi(k) is {spelled} at k = 2"),
+            );
+            refused(
+                chik_string("", &y, &ok),
+                &format!("k is {spelled} at point 2"),
+            );
+            for (part, [mag, re, im]) in [
+                ("ampl", [&y, &ok, &ok]),
+                ("real", [&ok, &y, &ok]),
+                ("imag", [&ok, &ok, &y]),
+            ] {
+                refused(
+                    complex5_string("", "r", &x, mag, re, im),
+                    &format!("{part}[chi(r)] is {spelled} at r = 2"),
+                );
+            }
+        }
+        let ok = [0.5; 3];
+        assert_eq!(
+            complex5_string("", "r", &x, &ok, &ok, &ok[..2]).unwrap_err(),
+            "imag[chi(r)] has 2 value(s) for 3 of r"
+        );
+    }
+
     #[test]
     fn the_saved_phase_does_not_jump_at_pi() {
         let angle: Vec<f64> = (0..20).map(|i| 0.5 * i as f64).collect();
         let re: Vec<f64> = angle.iter().map(|a| a.cos()).collect();
         let im: Vec<f64> = angle.iter().map(|a| a.sin()).collect();
         let mag = vec![1.0; angle.len()];
-        let s = complex5_string("# t\r\n", "r", &angle, &mag, &re, &im);
+        let s = complex5_string("# t\r\n", "r", &angle, &mag, &re, &im).unwrap();
         let saved: Vec<f64> = s
             .split("\r\n")
             .filter(|l| l.starts_with("  "))

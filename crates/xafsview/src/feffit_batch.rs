@@ -18,7 +18,7 @@ use feffit::xasdata::XasGroup;
 use rayon::prelude::*;
 
 use crate::chi_io::one_line;
-use crate::feffit_ui::{FeffitPlot, FeffitUi, SavedPath, statistic, value_and_error};
+use crate::feffit_ui::{FeffitPlot, FeffitUi, OutputFiles, SavedPath, statistic, value_and_error};
 use crate::group_tools::Pick;
 use crate::limit::Limit;
 use crate::outputs::{Row, made_id};
@@ -552,7 +552,7 @@ impl FeffitBatch {
 
     /// The FEFFIT k/r/q `.dat`/`.fit` files of every run that has a fit result,
     /// with the index of the group it was fitted from.
-    pub(crate) fn feffit_output_files(&self, groups: &Groups) -> Vec<(usize, [Option<String>; 6])> {
+    pub(crate) fn feffit_output_files(&self, groups: &Groups) -> Vec<(usize, OutputFiles)> {
         self.placed(groups)
             .filter_map(|(i, run)| {
                 let plot = run.ui.plot()?;
@@ -775,7 +775,8 @@ mod tests {
         assert!(!b.take_graph_dirty(), "the flag is cleared after one read");
         // The data .dat transforms are now saveable across the run groups.
         let files = b.feffit_output_files(&groups);
-        assert_eq!(files.iter().flat_map(|(_, f)| f).flatten().count(), 6);
+        let files = files.iter().flat_map(|(_, f)| f.as_ref().unwrap());
+        assert_eq!(files.flatten().count(), 6);
     }
 
     #[test]
@@ -791,7 +792,8 @@ mod tests {
         b.set_runs(&groups, compute_runs(vec![0], &groups, &template, &|_| {}));
         let files = b.feffit_output_files(&groups);
         assert!(!files.is_empty());
-        for content in files.iter().flat_map(|(_, f)| f).flatten() {
+        let files = files.iter().flat_map(|(_, f)| f.as_ref().unwrap());
+        for content in files.flatten() {
             assert!(content.contains("k range=[3.00 11.00]"), "{content}");
         }
     }

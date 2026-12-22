@@ -5478,6 +5478,267 @@ mod output_files {
         assert_eq!(import(&mut h), told("2.6870", &theirs, &[&atoms]), "FEFF_2");
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    /// The columns of a group, each `ones` in a group without it.
+    fn columns(g: &mut XasGroup) -> Vec<(&'static str, &mut Vec<f64>)> {
+        let ones = vec![1.0; g.energy.len()];
+        macro_rules! columns {
+            ($($name:ident),*) => {
+                vec![$((stringify!($name), g.$name.get_or_insert_with(|| ones.clone()))),*]
+            };
+        }
+        let mut all = columns![
+            i0, it, iflu, iref, signal, stddev, pre_edge, post_edge, norm, flat, dmude, bkg,
+            delta_bkg, k, chi, delta_chi, r, chir_mag, chir_re, chir_im, q, chiq_mag, chiq_re,
+            chiq_im
+        ];
+        all.extend([("energy", &mut g.energy), ("mu", &mut g.mu)]);
+        all
+    }
+
+    /// The functions that write a file, by the source file and the function's name.
+    fn writers() -> std::collections::BTreeSet<String> {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut writers = std::collections::BTreeSet::new();
+        for path in files_under(&src).into_keys() {
+            if ["outputs.rs", "ui_tests.rs"]
+                .iter()
+                .any(|f| path.ends_with(f))
+            {
+                continue;
+            }
+            let mut within = String::new();
+            for line in outputs::code_of(&path).lines() {
+                let mut words = line.split_whitespace().skip_while(|w| *w != "fn");
+                if let Some(name) = words.nth(1).and_then(|w| w.split(['(', '<']).next()) {
+                    within = name.to_owned();
+                }
+                let writes = ["write_named(", "write_typed(", ".write("];
+                if writes.iter().any(|w| line.contains(w)) && !line.trim().starts_with("//") {
+                    let file = path.file_name().unwrap().to_string_lossy();
+                    writers.insert(format!("{file} {within}"));
+                }
+            }
+        }
+        writers
+    }
+
+    /// A number a group does not have is no number in a file: with one point of any
+    /// of its columns missing, each file made says so, or is not made.
+    #[test]
+    fn no_file_holds_a_zero_for_a_missing_number() {
+        /// Which files of the test each writer makes, or why it makes none.
+        const WRITERS: [(&str, &str); 17] = [
+            ("analysis_ui.rs save_series", "lcf.txt"),
+            ("app.rs save_chi_outputs", "k.chi r.chi e.bkg k.bkg"),
+            ("app.rs save_feffit_result_to", "fit.txt"),
+            ("app.rs write_athena", "saved.prj"),
+            (
+                "app.rs write_feffit_output_files",
+                "k.dat r.dat q.dat k.fit r.fit q.fit",
+            ),
+            (
+                "app.rs write_feffit_outputs",
+                "as write_feffit_output_files",
+            ),
+            ("app.rs write_saved_items", "save_items_e0.txt"),
+            ("app.rs write_xmu_output", "cu_000.xmu"),
+            (
+                "app.rs export_wavelet_csv",
+                "wavelet.csv, by its text: a dialog names it",
+            ),
+            ("atoms_ui.rs save_feff_inp", "a crystal's, of no group"),
+            ("group_values_ui.rs save_to", "values.txt"),
+            ("insitu_ui.rs apply_mcp", "map.dat"),
+            ("insitu_ui.rs controls", "as apply_mcp"),
+            ("peak_fit_ui.rs save_to", "peaks.txt"),
+            (
+                "plot_data.rs write_composite",
+                "a dialog names it: its module's tests",
+            ),
+            (
+                "plot_data.rs write_composite_table",
+                "a dialog names it: its module's tests",
+            ),
+            (
+                "timeres_ui.rs save_to",
+                "of the files it opens, of no group",
+            ),
+        ];
+        /// The columns a file holds as they are.
+        const HELD: [(&str, &[&str]); 6] = [
+            ("cu_000.xmu", &["energy", "mu"]),
+            ("k.chi", &["k", "chi"]),
+            ("r.chi", &["r", "chir_mag", "chir_re", "chir_im"]),
+            ("e.bkg", &["energy", "bkg"]),
+            ("saved.prj", &["energy", "mu", "i0", "signal", "stddev"]),
+            ("map.dat", &["norm"]),
+        ];
+        let named: std::collections::BTreeSet<String> =
+            WRITERS.iter().map(|(w, _)| (*w).to_owned()).collect();
+        let found = writers();
+        let differ: Vec<&String> = found.symmetric_difference(&named).collect();
+        assert!(
+            differ.is_empty(),
+            "a writer without a case, or gone: {differ:#?}"
+        );
+
+        let mut bench = ToolBench::new("missingnumber");
+        let whole = bench.h.state().session.groups[0].clone();
+        let struct_of = include_str!("../../../feffit/src/xasdata/group.rs");
+        let struct_of = struct_of.split("pub struct XasGroup {").nth(1).unwrap();
+        let fields = struct_of.split("\n}").next().unwrap().lines();
+        let mut fields: Vec<&str> = fields
+            .filter(|l| l.ends_with("Vec<f64>,") || l.ends_with("Vec<f64>>,"))
+            .map(|l| {
+                l.trim()
+                    .trim_start_matches("pub ")
+                    .split(':')
+                    .next()
+                    .unwrap()
+            })
+            .collect();
+        let mut names: Vec<&str> = columns(&mut whole.clone()).iter().map(|c| c.0).collect();
+        fields.sort_unstable();
+        names.sort_unstable();
+        assert_eq!(names, fields, "a column without a case");
+
+        // Each file of a group, by what its name ends in.
+        let mut written = |missing: Option<&str>| {
+            let out = bench.dir.join(missing.unwrap_or("whole"));
+            std::fs::create_dir(&out).unwrap();
+            let app = bench.h.state_mut();
+            let folders = &mut app.session.folders;
+            for dir in [
+                &mut folders.autobk_dir,
+                &mut folders.feffit_dir,
+                &mut folders.results_dir,
+            ] {
+                *dir = Some(out.clone());
+            }
+            let mut g = whole.clone();
+            g.filename = Some(out.join("cu.000"));
+            for (name, values) in columns(&mut g) {
+                if missing == Some(name) {
+                    let middle = values.len() / 2;
+                    values[middle] = f64::NAN;
+                }
+            }
+            app.session.change(0, |of| *of = g);
+            app.save_chi_outputs([0], None);
+            let sources = Sources::of(&app.session.groups);
+            app.write_xmu_output(&sources, 0, None).unwrap();
+            bench
+                .call("select_groups", &json!({"indices": [0]}))
+                .unwrap();
+            // The batch below makes the same files from the same fit, but quicker.
+            if missing.is_none_or(|column| ["k", "chi"].contains(&column)) {
+                let _ = bench.call("run_fit", &json!({"mode": "fit"}));
+            }
+            for (tool, args) in [
+                (
+                    "feffit_file",
+                    json!({"action": "save_result", "path": out.join("fit.txt")}),
+                ),
+                ("feffit_batch", json!({"action": "clear"})),
+                ("feffit_batch", json!({"action": "run_all"})),
+                ("feffit_batch", json!({"action": "save_chi"})),
+                (
+                    "feffit_batch",
+                    json!({"action": "save_items", "items": ["e0"]}),
+                ),
+                (
+                    "athena",
+                    json!({"action": "save", "path": out.join("saved.prj")}),
+                ),
+                (
+                    "lcf",
+                    json!({
+                        "target": "cu_000", "standards": ["cu_001", "cu_002"], "array": "norm",
+                        "series": true, "save": out.join("lcf.txt"),
+                    }),
+                ),
+                (
+                    "peak_fit",
+                    json!({
+                        "groups": ["cu_000"], "save": out.join("peaks.txt"),
+                        "lineshapes": [{"shape": "atan"}],
+                    }),
+                ),
+                (
+                    "group_values",
+                    json!({"groups": "all", "save": out.join("values.txt")}),
+                ),
+                (
+                    "insitu_map",
+                    json!({"channel": "xanes", "save": out.join("map.dat")}),
+                ),
+                ("wavelet", json!({})),
+            ] {
+                // A refusal makes no file.
+                let _ = bench.call(tool, &args);
+            }
+            let app = bench.h.state_mut();
+            if let Some(csv) = app.wavelet.result_csv(&app.session.groups) {
+                std::fs::write(out.join("wavelet.csv"), csv).unwrap();
+            }
+            files_under(&out)
+                .into_iter()
+                .map(|(path, bytes)| {
+                    let text = if path.ends_with("saved.prj") {
+                        let project = feffit::xasdata::AthenaProject::read(&path).unwrap();
+                        format!("{:?}", project.records)
+                    } else {
+                        String::from_utf8(bytes).unwrap()
+                    };
+                    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                    (name, text)
+                })
+                .collect::<std::collections::BTreeMap<String, String>>()
+        };
+        let numbers = |text: &str| -> Vec<f64> {
+            text.split(|c: char| c.is_whitespace() || ",;=()[]{}\"'".contains(c))
+                .filter_map(|word| word.parse().ok())
+                .collect()
+        };
+        let zeros = |text: &str| numbers(text).iter().filter(|v| **v == 0.0).count();
+
+        let whole = written(None);
+        for (writer, files) in WRITERS {
+            let mut files = files
+                .split(' ')
+                .filter(|f| f.contains('.'))
+                .map(|f| f.trim_matches(','));
+            let missing = files.find(|f| !whole.keys().any(|name| name.ends_with(f)));
+            assert!(
+                missing.is_none(),
+                "{writer}: {missing:?} of {:?}",
+                whole.keys()
+            );
+        }
+        let mut wrong = Vec::new();
+        for column in names {
+            let files = written(Some(column));
+            for (name, text) in &files {
+                let (had, has) = (zeros(&whole[name]), zeros(text));
+                if has > had {
+                    wrong.push(format!("{column}: {name} holds {} zero(s) more", has - had));
+                }
+            }
+            for (file, held) in HELD {
+                let made = files.iter().filter(|(name, _)| name.ends_with(file));
+                for (name, text) in made {
+                    if held.contains(&column) && !numbers(text).iter().any(|v| v.is_nan()) {
+                        wrong.push(format!(
+                            "{column}: {name} does not say that a number is missing"
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        std::fs::remove_dir_all(&bench.dir).unwrap();
+    }
 }
 
 /// A fit over MCP names each group it ran on, the checked ones rather than

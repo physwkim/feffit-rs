@@ -381,6 +381,8 @@ versioned independently.
 - A spectrum with a point that is no number (no counts at one energy)
   keeps its normalization, and its background is refused with the energy
   to remove, instead of an empty χ(k).
+- A χ(k) that could not be computed is no longer saved as a column of
+  zeros; the file is not written and the reason is shown.
 
 ## [0.4.1] - 2026-12-17
 

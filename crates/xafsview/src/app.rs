@@ -3041,7 +3041,13 @@ impl XafsViewApp {
             if g.k.as_deref().is_none_or(<[f64]>::is_empty) || g.r.is_none() {
                 continue;
             }
-            let files = self.chi_files(g);
+            let files = match self.chi_files(g) {
+                Ok(files) => files,
+                Err(e) => {
+                    failed.push(format!("{}: χ not written: {e}", g.label));
+                    continue;
+                }
+            };
             let written = match typed {
                 Some(stem) => {
                     let dir = chi_output_dir(&self.session.folders, g);
@@ -3095,8 +3101,9 @@ impl XafsViewApp {
 
     /// The contents of the AUTOBK outputs the original's "Output file" produces,
     /// as [`outputs::CHI`] orders them: χ(k) (k, χ), χ(R) (R, |χ|, Re, Im), and
-    /// the background pair μ0(E) and μ0−μ in k.
-    fn chi_files(&self, g: &XasGroup) -> [Option<String>; 4] {
+    /// the background pair μ0(E) and μ0−μ in k. A χ without a number is an error
+    /// that names it.
+    fn chi_files(&self, g: &XasGroup) -> Result<[Option<String>; 4], String> {
         use crate::chi_io::{chik_string, complex5_string, xy_string};
         // The same provenance header as the FEFFIT outputs, with the FT this
         // χ(R) came from: the group's, which the Autobk tab may no longer show.
@@ -3112,7 +3119,7 @@ impl XafsViewApp {
             g.chir_mag.as_deref().unwrap_or(&[]),
             g.chir_re.as_deref().unwrap_or(&[]),
             g.chir_im.as_deref().unwrap_or(&[]),
-        );
+        )?;
         let bkg_e = g
             .bkg
             .as_deref()
@@ -3124,12 +3131,12 @@ impl XafsViewApp {
             let bkg_k: Vec<f64> = chi.iter().map(|&c| -step * c).collect();
             xy_string(&header, " k                 bkg", k, &bkg_k)
         });
-        [
-            Some(chik_string(&header, k, chi)),
+        Ok([
+            Some(chik_string(&header, k, chi)?),
             Some(chi_r),
             bkg_e,
             bkg_k,
-        ]
+        ])
     }
 
     /// Write the FEFFIT transforms the original's Plot Data reads, the data and
@@ -3143,7 +3150,7 @@ impl XafsViewApp {
         places: &mut Places<6>,
         group_idx: usize,
     ) -> Result<Written, String> {
-        let files = plot.output_files(&self.session.groups[group_idx]);
+        let files = plot.output_files(&self.session.groups[group_idx])?;
         places.write(group_idx, files).whole()
     }
 
@@ -3177,7 +3184,13 @@ impl XafsViewApp {
         let mut places = self.feffit_places(&fitted);
         let mut written = Written::default();
         for (idx, files) in files {
-            written.add(places.write(idx, files));
+            match files {
+                Ok(files) => written.add(places.write(idx, files)),
+                Err(e) => {
+                    let label = &self.session.groups[idx].label;
+                    written.failed.push(format!("{label}: not written: {e}"));
+                }
+            }
         }
         let dir = self.feffit_output_dir();
         self.report_written(written, "χ data+fit", &dir)
@@ -3541,11 +3554,7 @@ impl XafsViewApp {
                 Err("Wavelet transform failed (R range exceeds Nyquist?).".to_owned())
             }
             Err(e) => {
-                self.wavelet.set_result(
-                    of,
-                    None,
-                    "No χ(k) — run AUTOBK on the current group first.".to_owned(),
-                );
+                self.wavelet.set_result(of, None, format!("{label}: {e}"));
                 Err(e)
             }
         }
@@ -3555,7 +3564,10 @@ impl XafsViewApp {
     /// none.
     fn wavelet_chi(&self) -> Result<(&[f64], &[f64]), String> {
         match self.session.current_group().map(|g| (&g.k, &g.chi)) {
-            Some((Some(k), Some(chi))) if k.len() >= 2 => Ok((k, chi)),
+            Some((Some(k), Some(chi))) if k.len() >= 2 => {
+                crate::chi_io::numbers("χ(k)", chi, ("k", k))?;
+                Ok((k, chi))
+            }
             _ => Err("No χ(k) for the wavelet transform — run AUTOBK first.".to_owned()),
         }
     }
@@ -6873,14 +6885,15 @@ mod tests {
 
         let k = [2.0, 2.05, 2.10];
         let chi = [0.012, -0.008, 0.003];
-        let content = crate::chi_io::chik_string("# demo\r\n", &k, &chi);
+        let content = crate::chi_io::chik_string("# demo\r\n", &k, &chi).unwrap();
         std::fs::write(&kp, content).expect("write k.chi");
 
         let r = [0.0, 0.05, 0.10, 0.15];
         let mag = [1.0e-2, 2.0e-2, 1.5e-2, 5.0e-3];
         let re = [1.0e-2, 0.0, -1.5e-2, 5.0e-3];
         let im = [0.0, 2.0e-2, 0.0, 0.0];
-        let content = crate::chi_io::complex5_string("# demo\r\n", "r", &r, &mag, &re, &im);
+        let content =
+            crate::chi_io::complex5_string("# demo\r\n", "r", &r, &mag, &re, &im).unwrap();
         std::fs::write(&rp, content).expect("write r.chi");
 
         let ck = ColumnFile::from_path(&kp).expect("read k.chi");

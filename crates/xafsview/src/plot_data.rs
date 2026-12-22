@@ -2366,6 +2366,29 @@ mod tests {
         let _ = std::fs::remove_file(&p);
     }
 
+    /// Neither format puts a number where a curve has none.
+    #[test]
+    fn a_saved_curve_says_which_point_is_missing() {
+        use feffit::xasdata::ColumnFile;
+        let p = std::env::temp_dir().join(format!("xafsview_missing_{}.dat", std::process::id()));
+        let traces = [("a".to_owned(), vec![1.0, 2.0], vec![3.0, f64::NAN])];
+        let table = |p: &std::path::Path| write_composite_table(p, &traces, "x");
+        let blocks = |p: &std::path::Path| write_composite(p, &traces, "x", "y");
+        for write in [
+            &table as &dyn Fn(&std::path::Path) -> std::io::Result<()>,
+            &blocks,
+        ] {
+            write(&p).unwrap();
+            let y = ColumnFile::from_path(&p)
+                .unwrap()
+                .column(1)
+                .unwrap()
+                .to_vec();
+            assert!(y[0] == 3.0 && y[1].is_nan(), "{y:?}");
+        }
+        std::fs::remove_file(&p).unwrap();
+    }
+
     #[test]
     fn shared_x_grid_is_bit_equality_across_curves() {
         // Same grid ⇒ shared (k3-EXAFS / RDF); a single differing sample ⇒ pairs

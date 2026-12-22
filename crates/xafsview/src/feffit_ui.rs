@@ -853,6 +853,10 @@ pub struct FeffitPlot {
     pub reduction: String,
 }
 
+/// The contents of a fit's files ([`crate::outputs::FEFFIT`]), or why it is not
+/// written.
+pub type OutputFiles = Result<[Option<String>; 6], String>;
+
 impl FeffitPlot {
     /// Whether `g`'s χ(k) is still the one fitted.
     pub fn is_of(&self, g: &XasGroup) -> bool {
@@ -925,27 +929,42 @@ impl FeffitPlot {
     /// [`crate::outputs::FEFFIT`] orders them, each under the provenance header
     /// of `g`, the group fitted. The three k/r/q-space data files are always
     /// produced; the three model files only when a model was fit (`has_model`)
-    /// — "Only FT" has no model, so it persists data alone.
-    pub fn output_files(&self, g: &XasGroup) -> [Option<String>; 6] {
+    /// — "Only FT" has no model, so it persists data alone. A transform without
+    /// a number is an error that names it.
+    pub fn output_files(&self, g: &XasGroup) -> OutputFiles {
         use crate::chi_io::{chik_string, complex5_string};
         // R-space files name their axis `r`; q-space files name it `k` (the q
         // transform lives on a k-grid) — matching the reference UWXAFS files.
         let header = &(crate::chi_io::provenance_identity(g) + &self.reduction);
         let files = |chi: &[f64], t: &XafsOutput| {
-            [
-                chik_string(header, &self.data_k, chi),
-                complex5_string(header, "r", &t.r, &t.chir_mag, &t.chir_re, &t.chir_im),
-                complex5_string(header, "k", &t.q, &t.chiq_mag, &t.chiq_re, &t.chiq_im),
-            ]
-            .map(Some)
+            Ok::<_, String>([
+                Some(chik_string(header, &self.data_k, chi)?),
+                Some(complex5_string(
+                    header,
+                    "r",
+                    &t.r,
+                    &t.chir_mag,
+                    &t.chir_re,
+                    &t.chir_im,
+                )?),
+                Some(complex5_string(
+                    header,
+                    "k",
+                    &t.q,
+                    &t.chiq_mag,
+                    &t.chiq_re,
+                    &t.chiq_im,
+                )?),
+            ])
         };
-        let [k_dat, r_dat, q_dat] = files(&self.data_chi, &self.data);
+        let of = |which: &str, e: String| format!("the {which}'s {e}");
+        let [k_dat, r_dat, q_dat] = files(&self.data_chi, &self.data).map_err(|e| of("data", e))?;
         let [k_fit, r_fit, q_fit] = if self.has_model {
-            files(&self.model_chi, &self.model)
+            files(&self.model_chi, &self.model).map_err(|e| of("model", e))?
         } else {
             [None, None, None]
         };
-        [k_dat, r_dat, q_dat, k_fit, r_fit, q_fit]
+        Ok([k_dat, r_dat, q_dat, k_fit, r_fit, q_fit])
     }
 }
 
@@ -3418,7 +3437,7 @@ mod tests {
         };
         ft.run(&k, &chi).expect("only-FT runs");
         let g = XasGroup::from_chi("g", k.clone(), chi.clone());
-        let files = ft.plot().unwrap().output_files(&g);
+        let files = ft.plot().unwrap().output_files(&g).unwrap();
         assert_eq!(
             files.map(|f| f.is_some()),
             [true, true, true, false, false, false],
@@ -3429,7 +3448,7 @@ mod tests {
         let mut fit = feffit_ui_with_paths();
         fit.fit_mode = FitMode::NoFit;
         fit.run(&k, &chi).expect("no-fit eval runs");
-        let files = fit.plot().unwrap().output_files(&g);
+        let files = fit.plot().unwrap().output_files(&g).unwrap();
         assert!(
             files.iter().all(Option::is_some),
             "a fitted model adds the three .fit files"

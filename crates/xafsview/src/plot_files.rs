@@ -879,8 +879,11 @@ mod tests {
         let re = [1.0, 0.0, -3.0];
         let im = [0.0, 2.0, 0.0];
         let mag = [1.0, 2.0, 3.0];
-        std::fs::write(&p, complex5_string("# t\r\n", "r", &r, &mag, &re, &im))
-            .expect("write r.dat");
+        std::fs::write(
+            &p,
+            complex5_string("# t\r\n", "r", &r, &mag, &re, &im).unwrap(),
+        )
+        .expect("write r.dat");
 
         let t = load_trace(&p, GraphItem::DatR, 2, MonitorPolicy::AsRecorded).expect("load r.dat");
         assert_eq!(t.x, r);
@@ -937,8 +940,11 @@ mod tests {
         assert!(header.lines().count() > 5, "multi-line header: {header}");
         assert!(header.contains('\t'), "verbatim tab line present");
 
-        std::fs::write(&p, complex5_string(&header, "r", &r, &mag, &re, &im))
-            .expect("write prov_r.dat");
+        std::fs::write(
+            &p,
+            complex5_string(&header, "r", &r, &mag, &re, &im).unwrap(),
+        )
+        .expect("write prov_r.dat");
 
         let t =
             load_trace(&p, GraphItem::DatR, 2, MonitorPolicy::AsRecorded).expect("load prov_r.dat");
@@ -952,7 +958,7 @@ mod tests {
         let p = tmp("k.chi");
         let k = [1.0, 2.0, 4.0];
         let chi = [1.0, 1.0, 1.0];
-        std::fs::write(&p, chik_string("# t\r\n", &k, &chi)).expect("write k.chi");
+        std::fs::write(&p, chik_string("# t\r\n", &k, &chi).unwrap()).expect("write k.chi");
 
         let t = load_trace(&p, GraphItem::ChiK, 2, MonitorPolicy::AsRecorded).expect("load k.chi");
         // k²·χ with χ ≡ 1 ⇒ y = k².
@@ -974,7 +980,7 @@ mod tests {
         let p = tmp("k.bkg");
         let k = [1.0, 2.0, 4.0];
         let bkg = [0.5, 0.4, 0.3];
-        std::fs::write(&p, chik_string("# t\r\n", &k, &bkg)).expect("write k.bkg");
+        std::fs::write(&p, chik_string("# t\r\n", &k, &bkg).unwrap()).expect("write k.bkg");
         let t = load_trace(&p, GraphItem::BkgK, 3, MonitorPolicy::AsRecorded).expect("load k.bkg");
         assert_eq!(t.x, k);
         assert_eq!(t.y, bkg, "k.bkg plots μ₀−μ as written, ignoring G_kweight");
@@ -992,7 +998,7 @@ mod tests {
             .iter()
             .map(|&x| 0.1 + 1.0 / (1.0 + (-(x - 6539.0) / 3.0).exp()))
             .collect();
-        std::fs::write(&p, chik_string("# t\r\n", &e, &mu)).expect("write xmu");
+        std::fs::write(&p, chik_string("# t\r\n", &e, &mu).unwrap()).expect("write xmu");
 
         let t = load_trace(&p, GraphItem::XmuNorm, 0, MonitorPolicy::AsRecorded)
             .expect("load xmu norm");
@@ -1010,7 +1016,7 @@ mod tests {
         // y = 3x ⇒ dy/dx ≡ 3 everywhere (incl. the one-sided ends).
         let e = [0.0, 1.0, 2.0, 3.0];
         let mu = [0.0, 3.0, 6.0, 9.0];
-        std::fs::write(&p, chik_string("# t\r\n", &e, &mu)).expect("write xmu");
+        std::fs::write(&p, chik_string("# t\r\n", &e, &mu).unwrap()).expect("write xmu");
 
         let t =
             load_trace(&p, GraphItem::XmuD1, 0, MonitorPolicy::AsRecorded).expect("load xmu f'");
