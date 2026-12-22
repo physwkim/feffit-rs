@@ -2,6 +2,8 @@
 //! shared `rsplot` plot. Individual tabs fill in their panels in later phases;
 //! Phase 0 wires the skeleton and makes the **Folders** tab functional.
 
+use std::collections::HashMap;
+
 use eframe::egui;
 use feffit::xasdata::{ColumnFile, Folders, ReduceError, Session, XasGroup};
 use rsplot::widget::form;
@@ -140,9 +142,9 @@ pub struct XafsViewApp {
     import: ReadingFormat,
     /// Reduction (normalize/autobk/FT) parameters and the active graph type.
     reduction: ReductionUi,
-    /// The current group's own stem for the "Output file" field, with what it was
-    /// looked up for ([`Self::own_chi_stem`]).
-    own_chi_stem: Option<(u64, String)>,
+    /// The groups' own stems for the "Output file" field, by index, with what they
+    /// were looked up for ([`Self::own_chi_stem`]).
+    own_chi_stems: (u64, HashMap<usize, String>),
     /// Autobk-graph view mode: when `true`, overlay every loaded group's
     /// principal curve for the selected graph type (the current group in full,
     /// the others for comparison) instead of only the current group. Turned on by
@@ -567,7 +569,7 @@ impl XafsViewApp {
             plot,
             import: ReadingFormat::default(),
             reduction: ReductionUi::default(),
-            own_chi_stem: None,
+            own_chi_stems: Default::default(),
             show_all_groups: false,
             show_bkg: true,
             stack: 0.0,
@@ -2673,7 +2675,8 @@ impl XafsViewApp {
                 let idx = self.session.add_group(g);
                 // Persist μ(E) as a .xmu next to the source (the original's
                 // "Output file"); a single Calc XMU is never numbered.
-                let xmu = match self.write_xmu_output(idx, None) {
+                let sources = Sources::of(&self.session.groups);
+                let xmu = match self.write_xmu_output(&sources, idx, None) {
                     Ok(name) => format!(" · wrote {name}"),
                     Err(e) => format!(" · .xmu not written: {e}"),
                 };
@@ -2697,7 +2700,12 @@ impl XafsViewApp {
     /// source's name. `number`, when set, is appended to the stem zero-padded
     /// ("Output file numbering"). Returns the written file name, or a reason on
     /// failure.
-    fn write_xmu_output(&self, idx: usize, number: Option<usize>) -> Result<String, String> {
+    fn write_xmu_output(
+        &self,
+        sources: &Sources,
+        idx: usize,
+        number: Option<usize>,
+    ) -> Result<String, String> {
         let g = &self.session.groups[idx];
         let input = g
             .filename
@@ -2722,12 +2730,7 @@ impl XafsViewApp {
         }
         let content = crate::chi_io::xmu_string(&g.label, source.as_deref(), &g.energy, &g.mu);
         let paths = outputs::XMU
-            .place(
-                &Sources::of(&self.session.groups),
-                &stem,
-                dir.to_path_buf(),
-                Owner::Scan(source),
-            )
+            .place(sources, &stem, dir.to_path_buf(), Owner::Scan(source))
             .write([Some(content)])
             .whole()?;
         Ok(file_name_of(&paths[0]))
@@ -2993,7 +2996,11 @@ impl XafsViewApp {
         idxs: impl IntoIterator<Item = usize>,
         typed: Option<&Stem>,
     ) -> (Vec<Vec<std::path::PathBuf>>, Vec<String>) {
-        let places = self.chi_places();
+        let idxs: Vec<usize> = idxs.into_iter().collect();
+        let places = match typed {
+            Some(_) => HashMap::new(),
+            None => self.chi_places(&idxs),
+        };
         let mut saved = Vec::new();
         let mut failed = Vec::new();
         for i in idxs {
@@ -3007,21 +3014,21 @@ impl XafsViewApp {
                     let dir = chi_output_dir(&self.session.folders, g);
                     outputs::CHI.write_typed(&dir, stem, files)
                 }
-                None => places[i].write(files),
+                None => places[&i].write(files),
             };
             match written.whole() {
                 Ok(paths) => saved.push(paths),
                 Err(e) => failed.push(format!("{}: χ write failed: {e}", g.label)),
             }
         }
-        self.own_chi_stem = None;
+        self.own_chi_stems.1.clear();
         (saved, failed)
     }
 
-    /// Where each group's χ files go.
-    fn chi_places(&self) -> Vec<Place<4>> {
+    /// Where the χ files of the groups at `idxs` go.
+    fn chi_places(&self, idxs: &[usize]) -> HashMap<usize, Place<4>> {
         let folders = &self.session.folders;
-        outputs::CHI.session_places(&self.session.groups, |g| chi_output_dir(folders, g))
+        outputs::CHI.session_places(&self.session.groups, idxs, |g| chi_output_dir(folders, g))
     }
 
     /// The current group and the stem its χ files would take. The disk is asked
@@ -3031,7 +3038,6 @@ impl XafsViewApp {
         use std::hash::{Hash as _, Hasher as _};
         let current = self.session.current?;
         let mut hasher = std::hash::DefaultHasher::new();
-        current.hash(&mut hasher);
         for g in &self.session.groups {
             (
                 &g.label,
@@ -3041,12 +3047,17 @@ impl XafsViewApp {
                 .hash(&mut hasher);
         }
         let key = hasher.finish();
-        if self.own_chi_stem.as_ref().is_none_or(|(of, _)| *of != key) {
-            let stem = self.chi_places().get(current)?.stem().to_owned();
-            self.own_chi_stem = Some((key, stem));
+        if self.own_chi_stems.0 != key {
+            self.own_chi_stems = (key, HashMap::new());
         }
-        let (_, stem) = self.own_chi_stem.as_ref()?;
-        Some((current, stem.clone()))
+        if !self.own_chi_stems.1.contains_key(&current) {
+            let places = self.chi_places(&[current]);
+            let stems = places
+                .iter()
+                .map(|(&i, place)| (i, place.stem().to_owned()));
+            self.own_chi_stems.1.extend(stems);
+        }
+        Some((current, self.own_chi_stems.1.get(&current)?.clone()))
     }
 
     /// The contents of the AUTOBK outputs the original's "Output file" produces,
@@ -3106,9 +3117,11 @@ impl XafsViewApp {
         Ok(place.write(plot.output_files(&header)).whole()?.len())
     }
 
-    /// Where each group's FEFFIT files go, whichever button writes them.
-    fn feffit_places(&self) -> Vec<Place<6>> {
-        outputs::FEFFIT.session_places(&self.session.groups, |_| self.feffit_output_dir())
+    /// Where the FEFFIT files of the groups at `idxs` go, whichever button writes
+    /// them.
+    fn feffit_places(&self, idxs: &[usize]) -> HashMap<usize, Place<6>> {
+        let dir = |_: &XasGroup| self.feffit_output_dir();
+        outputs::FEFFIT.session_places(&self.session.groups, idxs, dir)
     }
 
     /// The folder the FEFFIT `.dat`/`.fit` transforms are written to: the Feffit
@@ -3129,10 +3142,12 @@ impl XafsViewApp {
     /// fitted group) to the Feffit folder — the same destination the single-fit
     /// `write_feffit_outputs` uses — reporting the outcome.
     fn write_feffit_output_files(&mut self) -> Result<String, String> {
-        let places = self.feffit_places();
+        let files = self.feffit_batch.feffit_output_files(&self.session.groups);
+        let fitted: Vec<usize> = files.iter().map(|(idx, _)| *idx).collect();
+        let places = self.feffit_places(&fitted);
         let mut written = Written::default();
-        for (idx, files) in self.feffit_batch.feffit_output_files(&self.session.groups) {
-            written.add(places[idx].write(files));
+        for (idx, files) in files {
+            written.add(places[&idx].write(files));
         }
         let dir = self.feffit_output_dir();
         self.report_written(written, "χ data+fit", &dir)
@@ -3400,12 +3415,13 @@ impl XafsViewApp {
             .into_iter()
             .map(|(group, number)| (self.session.add_group(group), number))
             .collect();
+        let sources = Sources::of(&self.session.groups);
         for ((idx, number), outcome) in added.into_iter().zip(outcomes) {
             let label = &self.session.groups[idx].label;
             if let Err(e) = outcome {
                 failed.push(format!("{label}: {e}"));
             }
-            if let Err(e) = self.write_xmu_output(idx, number) {
+            if let Err(e) = self.write_xmu_output(&sources, idx, number) {
                 xmu_failed.push(format!("{label}: .xmu not written: {e}"));
             }
         }
@@ -4581,7 +4597,10 @@ impl XafsViewApp {
             told.push(m);
         }
         let mut dropped = 0usize;
-        let places = self.feffit_places();
+        let fitted: Vec<usize> = (fits.iter())
+            .filter_map(|(idx, ..)| self.job_group(*idx))
+            .collect();
+        let places = self.feffit_places(&fitted);
         for (idx, label, outcome) in fits {
             let Some(idx_now) = self.job_group(idx) else {
                 dropped += 1;
@@ -4606,7 +4625,7 @@ impl XafsViewApp {
                         self.feffit.adopt_run(cfg);
                     }
                     if let Some(plot) = plot {
-                        match self.write_feffit_outputs(&plot, &places[idx_now], idx_now) {
+                        match self.write_feffit_outputs(&plot, &places[&idx_now], idx_now) {
                             Ok(n) => {
                                 saved += 1;
                                 msg.push_str(&format!(" · saved {n} .dat/.fit files"));

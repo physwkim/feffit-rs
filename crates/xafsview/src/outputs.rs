@@ -5,7 +5,7 @@
 //! takes the first free `_2`, `_3`, …. A program that names its files itself
 //! runs in a folder of its own first ([`run_into`]).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
@@ -111,6 +111,11 @@ impl Stem {
 
     fn numbered(&self, n: u32) -> Self {
         Self(numbered(&self.0, n))
+    }
+
+    /// The same for two stems that Windows or macOS takes for one.
+    fn folded(&self) -> String {
+        self.0.to_lowercase()
     }
 }
 
@@ -220,28 +225,37 @@ impl Written {
 }
 
 impl<const N: usize> Outputs<N> {
-    /// Where the files of each of the session's `groups` go, in order, each
-    /// under its label in its folder `dir`. No two share a name, compared
-    /// without case as Windows and macOS compare file names. A writer of some of
-    /// the groups still places them among all, or it takes the name of one it
-    /// left out.
+    /// Where the files of the `wanted` of the session's `groups` go, by index,
+    /// each under its label in its folder `dir`. No two of the session share a
+    /// name, compared without case as Windows and macOS compare file names. So
+    /// the groups whose names can meet a wanted one's are placed with it, in the
+    /// session's order; the disk is asked about no others.
     pub(crate) fn session_places(
         &self,
         groups: &[XasGroup],
+        wanted: &[usize],
         dir: impl Fn(&XasGroup) -> PathBuf,
-    ) -> Vec<Place<N>> {
+    ) -> HashMap<usize, Place<N>> {
+        let base = |g: &XasGroup| self.base(&g.label).folded();
+        let bases: Vec<String> = groups.iter().map(base).collect();
+        let taken: HashSet<&str> = bases.iter().map(String::as_str).collect();
+        // Two bases meet if one is the other numbered.
+        let first = |i: usize| {
+            let mut first = bases[i].as_str();
+            while let Some(base) = unnumbered(first).filter(|base| taken.contains(base)) {
+                first = base;
+            }
+            first
+        };
+        let families: HashSet<&str> = wanted.iter().map(|&i| first(i)).collect();
         let sources = Sources::of(groups);
         let mut used = HashSet::new();
-        groups
-            .iter()
-            .map(|g| {
-                self.first_free(
-                    &sources,
-                    &g.label,
-                    dir(g),
-                    Owner::Group(provenance_identity(g)),
-                    |stem| used.insert(stem.0.to_lowercase()),
-                )
+        (groups.iter().enumerate())
+            .filter(|&(i, _)| families.contains(first(i)))
+            .map(|(i, g)| {
+                let owner = Owner::Group(provenance_identity(g));
+                let place = self.first_free(&sources, &mut used, &g.label, dir(g), owner);
+                (i, place)
             })
             .collect()
     }
@@ -255,32 +269,42 @@ impl<const N: usize> Outputs<N> {
         dir: PathBuf,
         owner: Owner,
     ) -> Place<N> {
-        self.first_free(sources, label, dir, owner, |_| true)
+        self.first_free(sources, &mut HashSet::new(), label, dir, owner)
     }
 
-    /// `take` claims a stem that is free on disk, and says whether it could.
+    fn base(&self, label: &str) -> Stem {
+        Stem::of(label).unwrap_or_else(|| Stem(self.blank.to_owned()))
+    }
+
+    /// The place at the first stem not among the [`Stem::folded`] `used`, which
+    /// it joins.
     fn first_free(
         &self,
         sources: &Sources,
+        used: &mut HashSet<String>,
         label: &str,
         dir: PathBuf,
         owner: Owner,
-        mut take: impl FnMut(&Stem) -> bool,
     ) -> Place<N> {
         // A path that cannot be looked at is left to the write, which says why.
         let free = |path: &Path| {
             path.symlink_metadata().is_err() || (owner.wrote(path) && !sources.hold(path))
         };
-        let base = Stem::of(label).unwrap_or_else(|| Stem(self.blank.to_owned()));
+        let base = self.base(label);
         let mut n = 1;
-        loop {
+        let (stem, paths) = loop {
             let stem = base.numbered(n);
-            let paths = self.paths(&dir, &stem);
-            if paths.iter().all(|path| free(path)) && take(&stem) {
-                return Place { stem, paths, owner };
+            let folded = stem.folded();
+            if !used.contains(&folded) {
+                let paths = self.paths(&dir, &stem);
+                if paths.iter().all(|path| free(path)) {
+                    used.insert(folded);
+                    break (stem, paths);
+                }
             }
             n += 1;
-        }
+        };
+        Place { stem, paths, owner }
     }
 
     fn paths(&self, dir: &Path, Stem(stem): &Stem) -> [PathBuf; N] {
@@ -325,6 +349,13 @@ fn numbered(base: &str, n: u32) -> String {
     } else {
         format!("{base}_{n}")
     }
+}
+
+/// The base that [`numbered`] makes `name` of with a number.
+fn unnumbered(name: &str) -> Option<&str> {
+    let (base, n) = name.rsplit_once('_')?;
+    let n = n.parse().ok()?;
+    (n > 1 && numbered(base, n) == name).then_some(base)
 }
 
 /// Run `work` in an empty folder, then put every file it left there in `dir` or,
@@ -520,8 +551,14 @@ fn write_set<const N: usize>(
 mod tests {
     use super::*;
 
-    fn stems<const N: usize>(places: &[Place<N>]) -> Vec<&str> {
-        places.iter().map(Place::stem).collect()
+    fn stems<const N: usize>(
+        of: &Outputs<N>,
+        groups: &[XasGroup],
+        dir: impl Fn(&XasGroup) -> PathBuf,
+    ) -> Vec<String> {
+        let all: Vec<usize> = (0..groups.len()).collect();
+        let places = of.session_places(groups, &all, dir);
+        all.iter().map(|i| places[i].stem().to_owned()).collect()
     }
 
     #[test]
@@ -529,9 +566,46 @@ mod tests {
         let groups = ["a", "a", "A", "a_2", "", " ", "chi"]
             .map(|label| XasGroup::from_chi(label, Vec::new(), Vec::new()));
         assert_eq!(
-            stems(&CHI.session_places(&groups, |_| "absent".into())),
+            stems(&CHI, &groups, |_| "absent".into()),
             ["a", "a_2", "A_3", "a_2_2", "chi", "chi_2", "chi_3"]
         );
+    }
+
+    /// Whichever groups a writer asks for, they go where they go among all, past
+    /// the files that other groups have on disk.
+    #[test]
+    fn session_places_of_some_are_those_of_all() {
+        let dir = std::env::temp_dir().join(format!("xafsview_some_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["ak.chi", "a_2_2r.chi", "b_3e.bkg", "chi_2k.chi"] {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        let labels = [
+            "a", "A", "a_2", "a_3", "a_02", "a_2_2", "a_2_2_2", "a_1", "a_+2", "b", "b_2", "b_3",
+            "", "chi_2", "_2", "_",
+        ];
+        let mut state = 1u64;
+        for _ in 0..300 {
+            let mut below = |n: u64| {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                ((state >> 33) % n) as usize
+            };
+            let label = |_| labels[below(labels.len() as u64)];
+            let groups: Vec<XasGroup> = (0..12)
+                .map(label)
+                .map(|label| XasGroup::from_chi(label, Vec::new(), Vec::new()))
+                .collect();
+            let of_all = stems(&CHI, &groups, |_| dir.clone());
+            let some = [below(12), below(12)];
+            for wanted in [&some[..1], &some] {
+                let places = CHI.session_places(&groups, wanted, |_| dir.clone());
+                for i in wanted {
+                    let labels: Vec<&str> = groups.iter().map(|g| g.label.as_str()).collect();
+                    assert_eq!(places[i].stem(), of_all[*i], "{i} of {labels:?}");
+                }
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -553,14 +627,8 @@ mod tests {
             read("c", "out/ck.dat"),
         ];
         let out = |_: &XasGroup| dir.join("in/../out");
-        assert_eq!(
-            stems(&CHI.session_places(&groups, out)),
-            ["a_2", "ak", "b", "c", "c_3"]
-        );
-        assert_eq!(
-            stems(&FEFFIT.session_places(&groups, out)),
-            ["a", "ak", "b", "c_2", "c_3"]
-        );
+        assert_eq!(stems(&CHI, &groups, out), ["a_2", "ak", "b", "c", "c_3"]);
+        assert_eq!(stems(&FEFFIT, &groups, out), ["a", "ak", "b", "c_2", "c_3"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -3198,6 +3198,59 @@ mod output_files {
         assert!(dropped.is_empty(), "{dropped:#?}");
     }
 
+    /// Naming a group's files reads the ones in its way, not those of every group
+    /// in the session.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn naming_one_groups_files_reads_no_others() {
+        let dir = folder("manygroups", &[("cu.dat", CU_XMU)]);
+        let mut h = harness();
+        load(&mut h, &[dir.join("cu.dat")]);
+        let app = h.state_mut();
+        app.session.folders.autobk_dir = Some(dir.join("out"));
+        let cu = app.session.groups.remove(0);
+        for i in 0..60 {
+            let mut g = cu.clone();
+            g.label = if i < 30 {
+                format!("cu_{i}")
+            } else {
+                "same".to_owned()
+            };
+            g.filename = Some(dir.join(format!("{i}.dat")));
+            app.session.add_group(g);
+        }
+        // Of this thread, the only one that names files.
+        let reads = || -> u64 {
+            let io = std::fs::read_to_string("/proc/thread-self/io").unwrap();
+            let reads = io.lines().find_map(|line| line.strip_prefix("syscr: "));
+            reads.unwrap().parse().unwrap()
+        };
+        let mut reads_to_save = || {
+            let before = reads();
+            let ran = ask(&mut h, |reply| crate::mcp::McpRequest::RunMultiAutobk {
+                reply,
+            });
+            ran.unwrap();
+            reads() - before
+        };
+        reads_to_save();
+        let files = 60 * 4;
+        let again = reads_to_save();
+        assert!(again < 8 * files, "{again} reads to save {files} files");
+
+        click(&mut h, "Autobk");
+        for (current, name) in [(3, "cu_3"), (17, "cu_17"), (45, "same_16"), (59, "same_30")] {
+            h.state_mut().session.current = Some(current);
+            let before = reads();
+            h.run();
+            let shown = reads() - before;
+            let field = h.get_by_label("Output file").accesskit_node().value();
+            assert_eq!(field, Some(format!("{name}.chi")));
+            assert!(shown < 40, "{shown} reads to show {name}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// The folder of a failed FEFF run stays for as long as the tab names it, and
     /// longer if there is anything in it that the run did not leave.
     #[test]
