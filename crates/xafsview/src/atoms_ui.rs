@@ -638,6 +638,8 @@ struct RunSummary {
 pub enum FeffAction {
     /// Open the Plot Sites 3D cluster viewer (original "View Structure").
     ViewStructure,
+    /// Tell what came of a feff.inp loaded or saved.
+    Report(Result<String, String>),
 }
 
 /// The **Feff** tab state: the backend choice and the in-flight/last run.
@@ -661,7 +663,7 @@ impl Default for FeffTab {
 
 impl FeffTab {
     /// Render the Feff tab; edits `feff_inp` in place and can run FEFF. Returns a
-    /// [`FeffAction`] for the buttons the app must service (View Structure).
+    /// [`FeffAction`] for what the app must service.
     pub fn ui(
         &mut self,
         ui: &mut egui::Ui,
@@ -683,12 +685,16 @@ impl FeffTab {
         // buttons live in the bottom row below, as in the original form.
         ui.horizontal(|ui| {
             if ui.button("Load…").clicked()
-                && let Some(text) = load_feff_inp(work_dir)
+                && let Some(path) = feff_inp_dialog(work_dir).pick_file()
             {
-                *feff_inp = text;
+                action = Some(FeffAction::Report(load_feff_inp(&path, feff_inp)));
             }
-            if ui.button("Save…").clicked() {
-                save_feff_inp(feff_inp, work_dir);
+            if ui.button("Save…").clicked()
+                && let Some(path) = feff_inp_dialog(work_dir)
+                    .set_file_name("feff.inp")
+                    .save_file()
+            {
+                action = Some(FeffAction::Report(save_feff_inp(&path, feff_inp)));
             }
             ui.separator();
             ui.label("Select Feff Version");
@@ -906,28 +912,32 @@ impl FeffTab {
     }
 }
 
-/// Open a `feff.inp` via a native dialog and return its text.
-fn load_feff_inp(work_dir: Option<&Path>) -> Option<String> {
-    let mut dlg = rfd::FileDialog::new().add_filter("feff input", &["inp"]);
-    if let Some(d) = work_dir {
-        dlg = dlg.set_directory(d);
+fn feff_inp_dialog(work_dir: Option<&Path>) -> rfd::FileDialog {
+    let dialog = rfd::FileDialog::new().add_filter("feff input", &["inp"]);
+    match work_dir {
+        Some(dir) => dialog.set_directory(dir),
+        None => dialog,
     }
-    let path = dlg.pick_file()?;
-    // Lenient decode (shared with the data readers): a Korean-typed feff.inp
-    // TITLE is CP949/EUC-KR, which a strict UTF-8 read would silently reject.
-    feffit::textio::read_to_string_lenient(&path).ok()
 }
 
-/// Save the current `feff.inp` text via a native dialog.
-fn save_feff_inp(text: &str, work_dir: Option<&Path>) {
-    let mut dlg = rfd::FileDialog::new()
-        .add_filter("feff input", &["inp"])
-        .set_file_name("feff.inp");
-    if let Some(d) = work_dir {
-        dlg = dlg.set_directory(d);
+/// Put the text of the file at `path` in `feff_inp`, which is kept if the file
+/// does not read.
+fn load_feff_inp(path: &Path, feff_inp: &mut String) -> Result<String, String> {
+    // Lenient decode (shared with the data readers): a Korean-typed feff.inp
+    // TITLE is CP949/EUC-KR, which a strict UTF-8 read would refuse.
+    match feffit::textio::read_to_string_lenient(path) {
+        Ok(text) => {
+            *feff_inp = text;
+            Ok(format!("Loaded {}.", path.display()))
+        }
+        Err(e) => Err(format!("Did not load {}: {e}", path.display())),
     }
-    if let Some(path) = dlg.save_file() {
-        let _ = crate::outputs::write_named(&path, text);
+}
+
+fn save_feff_inp(path: &Path, text: &str) -> Result<String, String> {
+    match crate::outputs::write_named(path, text) {
+        Ok(()) => Ok(format!("Saved {}.", path.display())),
+        Err(e) => Err(format!("Did not save {}: {e}", path.display())),
     }
 }
 
@@ -1644,6 +1654,27 @@ mod tests {
         let e = tab.mcp_start(Some("feff8l"), "  ", None).unwrap_err();
         assert!(e.starts_with("feff.inp is empty"), "{e}");
         assert!(tab.backend == BackendSel::Feff10);
+    }
+
+    #[test]
+    fn a_feff_inp_that_is_not_read_or_saved_is_told() {
+        let dir = std::env::temp_dir().join(format!("xafsview_feffinp_{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("feff.inp");
+        assert_eq!(
+            save_feff_inp(&path, "TITLE Cu\n"),
+            Ok(format!("Saved {}.", path.display()))
+        );
+        let mut text = String::new();
+        load_feff_inp(&path, &mut text).unwrap();
+        let absent = dir.join("absent/feff.inp");
+        let e = save_feff_inp(&absent, "TITLE Ag\n").unwrap_err();
+        let not = |what: &str| format!("Did not {what} {}: ", absent.display());
+        assert!(e.starts_with(&not("save")), "{e}");
+        let e = load_feff_inp(&absent, &mut text).unwrap_err();
+        assert!(e.starts_with(&not("load")), "{e}");
+        assert_eq!(text, "TITLE Cu\n");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -6350,6 +6350,7 @@ impl eframe::App for XafsViewApp {
                     self.session.folders.atoms_dir.as_deref(),
                 ) {
                     Some(FeffAction::ViewStructure) => self.plot_sites.open = true,
+                    Some(FeffAction::Report(outcome)) => self.report_outcome(&outcome),
                     None => {}
                 }
             }

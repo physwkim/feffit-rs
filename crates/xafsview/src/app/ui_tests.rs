@@ -3176,6 +3176,28 @@ mod output_files {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// What became of a file is told: nothing drops the error of its read or write.
+    #[test]
+    fn no_file_error_is_dropped() {
+        let src = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
+        let mut dropped = Vec::new();
+        for (path, text) in files_under(src.as_ref()) {
+            if path.ends_with("app/ui_tests.rs") {
+                continue;
+            }
+            let text = String::from_utf8(text).unwrap();
+            let code = text.split("#[cfg(test)]\nmod ").next().unwrap();
+            for (i, line) in code.lines().enumerate() {
+                let of_a_file = ["write_named(", "read_to_string"];
+                let of_a_file = of_a_file.iter().any(|call| line.contains(call));
+                if of_a_file && (line.contains("let _ = ") || line.contains(".ok()")) {
+                    dropped.push(format!("{}:{}: {line}", path.display(), i + 1));
+                }
+            }
+        }
+        assert!(dropped.is_empty(), "{dropped:#?}");
+    }
+
     /// A feffit.inp apart from its path files takes them from the last FEFF run,
     /// whichever folder that went to, and says so when another run's differ.
     #[test]

@@ -227,6 +227,7 @@ versioned independently.
 - A group label or typed name with `/`, `\`, `..` or characters Windows
   refuses can no longer put output files outside the output folder or
   make names Windows cannot open.
+- The Feff tab says when feff.inp could not be saved or loaded.
 
 ## [0.4.1] - 2026-12-17
 
