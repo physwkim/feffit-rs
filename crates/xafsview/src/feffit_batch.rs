@@ -36,6 +36,14 @@ const SAVE_ITEMS: [(&str, &str); 8] = [
     ("reff+delr", ""),
 ];
 
+/// What a Save Items file starts with, the lines that name the group of each of
+/// its rows, and what such a row starts with ([`crate::outputs::Owner::Table`]).
+pub(crate) const ITEMS_TITLE: &str = "# Save items — ";
+pub(crate) const ITEMS_GROUP: &str = "# group: ";
+pub(crate) fn items_row_label(label: &str) -> String {
+    format!("  {label:<18}")
+}
+
 /// One group's batch run: a clone of the Feffit tab's config (the shared
 /// template) carrying that group's fit result/plot, plus the run status.
 pub(crate) struct GroupRun {
@@ -553,34 +561,43 @@ impl FeffitBatch {
     /// Build one output file per selected Save-Items item: rows are the fitted
     /// groups, columns are path indices `from..=to`. Each cell is the item's
     /// value and propagated stderr for that path, or `0` when a group's fit has
-    /// no such path (the original's `n = 0` filler).
-    pub(crate) fn saved_items(&self) -> [Option<String>; 8] {
+    /// no such path (the original's `n = 0` filler). With the files, the label
+    /// of each row and the line that names its group.
+    pub(crate) fn saved_items(
+        &self,
+        groups: &[XasGroup],
+    ) -> (Vec<(String, String)>, [Option<String>; 8]) {
         let (from, to) = if self.save_from <= self.save_to {
             (self.save_from, self.save_to)
         } else {
             (self.save_to, self.save_from)
         };
         // Only groups whose last run produced a result contribute rows.
-        let groups: Vec<(&str, Vec<SavedPath>)> = self
+        let (rows, fitted): (Vec<(String, String)>, Vec<Vec<SavedPath>>) = self
             .runs
             .iter()
             .filter_map(|run| {
                 let sp = run.ui.saved_paths();
-                (!sp.is_empty()).then_some((run.label.as_str(), sp))
+                let source = crate::chi_io::source_of(groups.get(run.group_idx)?);
+                let named = format!("{ITEMS_GROUP}{}, from {source}", run.label);
+                (!sp.is_empty()).then(|| ((run.label.clone(), named), sp))
             })
-            .collect();
+            .unzip();
 
-        std::array::from_fn(|i| {
+        let files = std::array::from_fn(|i| {
             if !self.save_sel[i] {
                 return None;
             }
             let (name, key) = SAVE_ITEMS[i];
             let mut s = String::new();
-            let _ = writeln!(s, "# Save items — {name}");
+            let _ = writeln!(s, "{ITEMS_TITLE}{name}");
             let _ = writeln!(
                 s,
                 "# value and propagated stderr per path index; unused paths are 0"
             );
+            for (_, named) in &rows {
+                let _ = writeln!(s, "{named}");
+            }
             let _ = write!(s, "# {:<18}", "group");
             for p in from..=to {
                 let _ = write!(
@@ -591,8 +608,8 @@ impl FeffitBatch {
                 );
             }
             let _ = writeln!(s);
-            for (label, paths) in &groups {
-                let _ = write!(s, "  {label:<18}");
+            for ((label, _), paths) in rows.iter().zip(&fitted) {
+                s.push_str(&items_row_label(label));
                 for p in from..=to {
                     let (v, e) = paths
                         .iter()
@@ -604,7 +621,8 @@ impl FeffitBatch {
                 let _ = writeln!(s);
             }
             Some(s)
-        })
+        });
+        (rows, files)
     }
 
     /// The results grid: one row per run with its status and key stats.

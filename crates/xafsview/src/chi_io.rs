@@ -17,12 +17,15 @@ use feffit::xasdata::XasGroup;
 /// The first lines of [`provenance_header`]: the group and its source, by which
 /// a file is known as this group's ([`crate::outputs::Owner::Group`]).
 pub(crate) fn provenance_identity(g: &XasGroup) -> String {
-    let src = g
-        .filename
+    format!("# data  : {}\r\n# chi: from {}\r\n", g.label, source_of(g))
+}
+
+/// The source a header names for `g`: the file it was read from.
+pub(crate) fn source_of(g: &XasGroup) -> String {
+    g.filename
         .as_ref()
         .map(|p| p.display().to_string())
-        .unwrap_or_else(|| "(in-memory)".to_owned());
-    format!("# data  : {}\r\n# chi: from {src}\r\n", g.label)
+        .unwrap_or_else(|| "(in-memory)".to_owned())
 }
 
 /// Build the provenance header block the original XAFSView writes above every

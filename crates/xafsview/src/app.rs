@@ -4414,10 +4414,11 @@ impl XafsViewApp {
             self.report_outcome(&outcome);
             return outcome;
         };
-        let sources = Sources::of(&self.session.groups);
+        let groups = &self.session.groups;
+        let (rows, files) = self.feffit_batch.saved_items(groups);
         let written = outputs::SAVE_ITEMS
-            .place(&sources, "", dir.clone(), Owner::Unnamed)
-            .write(self.feffit_batch.saved_items());
+            .place(&Sources::of(groups), "", dir.clone(), Owner::Table(rows))
+            .write(files);
         self.report_written(written, "item", &dir)
     }
 

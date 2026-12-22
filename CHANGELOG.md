@@ -201,6 +201,8 @@ versioned independently.
 - AUTOBK and FEFFIT outputs no longer replace a `.chi`, `.bkg`, `.dat`
   or `.fit` file that was not written for the same group and source;
   they take `_2`, `_3`, … instead.
+- Save Items no longer replaces a table that holds groups not in the
+  current run; it writes `save_items_2_*.txt` instead.
 
 ## [0.4.1] - 2026-12-17
 

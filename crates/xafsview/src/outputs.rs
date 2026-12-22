@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use feffit::xasdata::XasGroup;
 
 use crate::chi_io::{XMU_COLUMNS, XMU_SOURCE, provenance_identity};
+use crate::feffit_batch::{ITEMS_GROUP, ITEMS_TITLE, items_row_label};
 
 /// The files one kind of result goes to, `<stem><suffix>` each. They share one
 /// stem, so a name taken by a file of one suffix is taken for all.
@@ -54,26 +55,23 @@ pub(crate) const SAVE_ITEMS: Outputs<8> = Outputs {
 
 /// What a set of files is written for, as the files themselves tell it.
 pub(crate) enum Owner {
-    /// The files do not tell it.
-    Unnamed,
     /// The group's [`provenance_identity`], which its files start with.
     Group(String),
     /// The name of the scan a `.xmu` was built from.
     Scan(Option<String>),
+    /// The groups of a Save Items table: the label of each one's row and the
+    /// header line that names it.
+    Table(Vec<(String, String)>),
 }
 
 impl Owner {
     /// Whether the file at `path` was written for this owner. One that cannot be
     /// read was not.
     fn wrote(&self, path: &Path) -> bool {
-        if matches!(self, Self::Unnamed) {
-            return true;
-        }
         let Ok(file) = File::open(path) else {
             return false;
         };
         match self {
-            Self::Unnamed => true,
             Self::Group(identity) => {
                 let mut head = Vec::new();
                 file.take(identity.len() as u64)
@@ -92,6 +90,29 @@ impl Owner {
                     }
                     _ => false,
                 }
+            }
+            // Every row of it is written anew, so no other group's is lost.
+            Self::Table(groups) => {
+                let Ok(text) = io::read_to_string(file) else {
+                    return false;
+                };
+                let named = |start| text.lines().filter(move |line| line.starts_with(start));
+                let mut told = named(ITEMS_GROUP).peekable();
+                let mut rows = named("  ").peekable();
+                text.starts_with(ITEMS_TITLE)
+                    && if told.peek().is_some() {
+                        told.all(|line| groups.iter().any(|(_, own)| own == line))
+                    } else {
+                        // XAFSView 0.4.1 and older named the groups by their
+                        // rows alone.
+                        rows.peek().is_some()
+                            && rows.all(|row| {
+                                let of = |(label, _): &(String, String)| {
+                                    row.starts_with(&items_row_label(label))
+                                };
+                                groups.iter().any(of)
+                            })
+                    }
             }
         }
     }
@@ -365,7 +386,7 @@ mod tests {
                 XMU.write_typed(&dir, "out", content)
             } else {
                 let sources = Sources::of(&[]);
-                XMU.place(&sources, "out", dir.clone(), Owner::Unnamed)
+                XMU.place(&sources, "out", dir.clone(), Owner::Scan(None))
                     .write(content)
             };
             assert_eq!(written.whole(), Ok(vec![dir.join("out.xmu")]));

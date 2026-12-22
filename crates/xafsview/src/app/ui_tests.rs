@@ -2519,6 +2519,95 @@ fn a_groups_files_go_only_over_its_own() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A Save Items table goes over one of the same groups, or of some of them, that
+/// this release or 0.4.1 wrote; a table with a row of another group and a file
+/// of the user's keep their names.
+#[test]
+fn saved_items_go_only_over_a_table_of_their_groups() {
+    let dir = folder(
+        "spareitems",
+        &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))],
+    );
+    let out = dir.join("out");
+    let mut h = harness();
+    h.state_mut().session.folders.results_dir = Some(out.clone());
+    load(&mut h, &[dir.join("cu.dat"), dir.join("low.dat")]);
+    let feff = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../feffit/tests/data/feff0001.dat"
+    );
+    let path = serde_json::json!({ "path": feff });
+    h.state_mut()
+        .mcp_add_path(serde_json::from_value(path).unwrap())
+        .unwrap();
+    let ctx = h.ctx.clone();
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    let mode = Some("fit".to_owned());
+    h.state_mut()
+        .handle_mcp_request(crate::mcp::McpRequest::RunFit { mode, reply: tx }, &ctx);
+    settle(&mut h);
+    rx.try_recv().unwrap().unwrap();
+    let mut batch = |checked: &[usize], args: serde_json::Value| {
+        h.state_mut().session.selected = checked.iter().copied().collect();
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let args = serde_json::from_value(args).unwrap();
+        h.state_mut().handle_mcp_request(
+            crate::mcp::McpRequest::FeffitBatch { args, reply: tx },
+            &ctx,
+        );
+        settle(&mut h);
+        rx.try_recv().unwrap().unwrap();
+    };
+    let mut save = |checked: &[usize]| {
+        batch(checked, serde_json::json!({ "action": "run_all" }));
+        let items = serde_json::json!({ "action": "save_items", "items": ["n"] });
+        batch(checked, items);
+        let mut names: Vec<String> = std::fs::read_dir(&out)
+            .unwrap()
+            .map(|f| f.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    // The rows of a file, less the numbers.
+    let rows = |name: &str| -> Vec<String> {
+        let text = std::fs::read_to_string(out.join(name)).unwrap();
+        let rows = text.lines().filter(|line| line.starts_with("  "));
+        rows.map(|row| row.split_whitespace().next().unwrap().to_owned())
+            .collect()
+    };
+    let (n, n_2, n_3) = (
+        "save_items_n.txt",
+        "save_items_2_n.txt",
+        "save_items_3_n.txt",
+    );
+    assert_eq!(save(&[0]), [n]);
+    assert_eq!(save(&[0, 1]), [n], "a group more");
+    assert_eq!(rows(n), ["cu", "low"]);
+    assert_eq!(save(&[1]), [n_2, n], "a group less");
+    assert_eq!(
+        (rows(n), rows(n_2)),
+        (vec!["cu".into(), "low".into()], vec!["low".into()])
+    );
+
+    // 0.4.1 wrote no line that names the groups.
+    let text = std::fs::read_to_string(out.join(n)).unwrap();
+    let old: String = text
+        .lines()
+        .filter(|line| !line.starts_with("# group: "))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    std::fs::write(out.join(n), &old).unwrap();
+    assert_eq!(save(&[0, 1]), [n_2, n], "a table of 0.4.1");
+    assert_eq!(std::fs::read_to_string(out.join(n)).unwrap(), text);
+    std::fs::write(out.join(n), old.replace("  cu ", "  ag ")).unwrap();
+    std::fs::write(out.join(n_2), "notes\n").unwrap();
+    assert_eq!(save(&[0, 1]), [n_2, n_3, n], "another table, and notes");
+    assert_eq!(rows(n), ["ag", "low"]);
+    assert_eq!(std::fs::read_to_string(out.join(n_2)).unwrap(), "notes\n");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A fit over MCP names each group it ran on, the checked ones rather than
 /// the current one, and reports those it fitted also when another has no χ(k).
 #[test]
