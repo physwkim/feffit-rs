@@ -327,7 +327,7 @@ fn resid(
 
     let nch = chi.len();
     let nc = nclamp.min(nch);
-    let mut out = Vec::with_capacity(2 * irbkg + 2 * nc);
+    let mut out = Vec::with_capacity(2 * irbkg.min(ft.len()) + 2 * nc);
     for c in ft.iter().take(irbkg) {
         out.push(c.re);
         out.push(c.im);
@@ -459,7 +459,7 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
         .collect();
 
     // number of spline knots and FT cutoff (irbkg uses the un-clamped nspl)
-    let mut nspl = 1 + (2.0 * rbkg * (kmax - kmin) / PI) as usize;
+    let mut nspl = 1usize.saturating_add((2.0 * rbkg * (kmax - kmin) / PI) as usize);
     let irbkg = (1.0 + (nspl as f64 - 1.0) * PI / (2.0 * rgrid * (kmax - kmin))) as usize;
     if let Some(nk) = p.nknots {
         nspl = nk;

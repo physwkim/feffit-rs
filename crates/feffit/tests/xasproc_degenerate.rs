@@ -257,6 +257,26 @@ fn autobk_refuses_a_k_grid_longer_than_its_transform() {
     assert_eq!(points(0.05, n - 1), refused(n - 1));
 }
 
+/// From some Rbkg on, the background has the most knots there are and is
+/// fitted over the whole transform, so a larger one changes nothing.
+#[test]
+fn autobk_takes_an_rbkg_beyond_its_transform_as_all_of_it() {
+    let (e, mu) = edge(1000, 0.5);
+    let chi = |rbkg: f64| {
+        let p = AutobkParams {
+            rbkg,
+            kmin: 2.0,
+            nfft: 512,
+            ..AutobkParams::default()
+        };
+        autobk(&e, &mu, &p).expect("autobk").chi
+    };
+    let all = chi(1e3);
+    for rbkg in [1e17, 1e300] {
+        assert_eq!(chi(rbkg), all, "{rbkg:e}");
+    }
+}
+
 #[test]
 fn diffkk_needs_two_points_on_its_kk_grid() {
     let (e, mu) = edge(14, 0.0005);
