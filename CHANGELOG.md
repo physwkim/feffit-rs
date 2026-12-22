@@ -208,6 +208,10 @@ versioned independently.
   results goes to a `feff_2`, `feff_3`, … folder inside it.
 - A spectrum reaching past the transform's k range is refused by AUTOBK
   instead of being cut.
+- Extreme settings no longer panic: a kmax of 50 Å⁻¹ or more, an Rbkg or
+  taper beyond the transform, a fit with rmin above rmax, and a
+  convolution or deconvolution width needing too long a grid are
+  computed or refused with a reason.
 
 ## [0.4.1] - 2026-12-17
 

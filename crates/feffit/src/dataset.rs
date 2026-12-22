@@ -150,6 +150,17 @@ impl DataSet {
         let iqmin = itrunc(0.0f64.max(0.01 + trans.kmin / trans.kstep)).min(iqmax);
         iqmin..iqmax
     }
+
+    /// Indices of the R-grid inside the fit's `[rmin, rmax]`, larch's
+    /// `[irmin:irmax]` of χ(R); empty when no grid point lies in the range.
+    pub fn fit_r_range(&self) -> std::ops::Range<usize> {
+        let trans = &self.transform;
+        let nfft_half = trans.nfft as f64 / 2.0;
+        let irmax = itrunc(nfft_half.min(0.01 + trans.rmax / trans.rstep()));
+        let irmin = itrunc(0.0f64.max(0.01 + trans.rmin / trans.rstep())).min(irmax);
+        irmin..irmax
+    }
+
     /// The data chi interpolated onto the model k-grid (`_chi`).
     pub fn chi_interp(&self) -> &[f64] {
         &self.chi_interp
@@ -342,7 +353,6 @@ impl DataSet {
         }
 
         let trans = &self.transform;
-        let rstep = trans.rstep();
         let nfft_half = trans.nfft as f64 / 2.0;
 
         // For >1 k-weight the residual is the per-k-weight blocks concatenated,
@@ -360,12 +370,11 @@ impl DataSet {
                 }
             }
             FitSpace::R => {
-                let irmin = itrunc(0.0f64.max(0.01 + trans.rmin / rstep));
-                let irmax = itrunc(nfft_half.min(0.01 + trans.rmax / rstep));
+                let range = self.fit_r_range();
                 for (i, &kw) in trans.kweight.iter().enumerate() {
                     let chir = trans.fftf(&diff, kw);
                     let eps = self.epsilon_r[i];
-                    for c in &chir[irmin..irmax] {
+                    for c in &chir[range.clone()] {
                         out.push(c.re / eps);
                         out.push(c.im / eps);
                     }

@@ -586,6 +586,13 @@ fn fit_with(
                 t.kmin, t.kmax
             )));
         }
+        let t = &fds.dataset.transform;
+        if t.fitspace == crate::transform::FitSpace::R && fds.dataset.fit_r_range().is_empty() {
+            return Err(FitError::Shape(format!(
+                "dataset {di}: no point of χ(R) in the fit R-range {:.2}–{:.2} Å",
+                t.rmin, t.rmax
+            )));
+        }
         let cspecs = fds
             .specs
             .iter()
