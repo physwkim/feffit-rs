@@ -3968,6 +3968,69 @@ fn an_insitu_reply_is_of_its_own_call() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// An in-situ map is of the groups as they are: once one changed or was
+/// removed it is off the screen, and a call asking for the map builds it again
+/// on the same channel. A map from a file stays.
+#[test]
+fn an_insitu_map_goes_with_the_groups_it_was_built_from() {
+    let dir = folder(
+        "insitugone",
+        &[
+            ("cu.dat", CU_XMU),
+            ("low.dat", &shifted(-2.0)),
+            ("up.dat", &shifted(2.0)),
+        ],
+    );
+    let mut h = harness();
+    load(
+        &mut h,
+        &["cu.dat", "low.dat", "up.dat"].map(|name| dir.join(name)),
+    );
+    let call = |h: &mut Harness<'static, XafsViewApp>, v: serde_json::Value| {
+        let args = serde_json::from_value(v).unwrap();
+        let app = h.state_mut();
+        let r = app.insitu.apply_mcp(&app.session.groups, &args);
+        h.run();
+        r.unwrap()
+    };
+    let hint = "Build a map from the loaded groups, or open a series .dat file.";
+    let file = dir.join("map.dat");
+    let r = call(
+        &mut h,
+        serde_json::json!({"channel": "xanes", "scan": 2, "save": file}),
+    );
+    assert!(r.contains("3 scan(s)"), "{r}");
+    assert!(h.query_by_label(hint).is_none());
+    let text = std::fs::read_to_string(&file).unwrap();
+
+    h.state_mut().session.change(0, |g| {
+        g.label = "copper".into();
+    });
+    h.run();
+    h.get_by_label(hint);
+    let r = call(&mut h, serde_json::json!({"save": file}));
+    assert!(r.starts_with("XANES map") && r.contains("3 scan(s)"), "{r}");
+    assert!(!r.contains("selected scan"), "{r}");
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        text.replacen("\tcu\t", "\tcopper\t", 1)
+    );
+
+    h.state_mut().remove_group(1);
+    h.run();
+    h.get_by_label(hint);
+    let r = call(&mut h, serde_json::json!({}));
+    assert!(r.contains("2 scan(s)"), "{r}");
+
+    call(&mut h, serde_json::json!({"file": file}));
+    h.state_mut().remove_group(0);
+    h.run();
+    assert!(h.query_by_label(hint).is_none());
+    let r = call(&mut h, serde_json::json!({}));
+    assert!(r.contains("3 scan(s)"), "{r}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A tool window's MCP call takes the values its fields take: one outside a
 /// field's range is refused with the range, the ends of the range are not.
 #[test]

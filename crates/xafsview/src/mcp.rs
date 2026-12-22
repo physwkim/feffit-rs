@@ -578,7 +578,8 @@ pub struct InsituMapArgs {
     /// "rdf" (each group's |χ(R)| from the forward FT) or "xanes" (normalized
     /// μ(E) interpolated onto a common energy grid). Omitted while a map is
     /// shown, that map is kept (so `reference`, `scan`, `x` and `save` act on
-    /// it); with no map yet, "rdf" is built.
+    /// it); with none shown, before the first and once a group of the last one
+    /// changed or was removed, the window's channel ("rdf" at first) is built.
     pub channel: Option<String>,
     /// Instead of the loaded groups, open a BL10C series .dat file: RDF
     /// (x + one column per scan) or XANES ((E, μ) column pairs).

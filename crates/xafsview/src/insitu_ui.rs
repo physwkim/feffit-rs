@@ -32,6 +32,7 @@ use crate::chi_io::one_line;
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, RED};
 use crate::scene3d::{Axes3d, Axis, Scene3d, finite_span, grid_surface};
+use crate::session::{Groups, Held, Stamp};
 use crate::wavelet::plasma;
 
 /// The XANES grid's point count.
@@ -246,22 +247,22 @@ pub fn parse_series_dat(text: &str) -> Result<SeriesMap, String> {
 /// (with `use_flat`, the flattened spectrum when available, else normalized;
 /// without it the plain normalized spectrum; raw μ when neither exists)
 /// interpolated onto `steps` points over `[start, stop]` eV. Returns the map
-/// and the labels of groups skipped for having no spectrum.
+/// and the place of each row's group: one without a spectrum has no row.
 pub fn map_from_groups_xanes(
     groups: &[XasGroup],
     start: f64,
     stop: f64,
     steps: usize,
     use_flat: bool,
-) -> Result<(SeriesMap, Vec<String>), String> {
+) -> Result<(SeriesMap, Vec<usize>), String> {
     if stop <= start || steps < 2 {
         return Err("energy grid needs stop > start and at least 2 steps".into());
     }
     let x = linspace(start, stop, steps);
     let mut labels = Vec::new();
     let mut rows = Vec::new();
-    let mut skipped = Vec::new();
-    for g in groups {
+    let mut places = Vec::new();
+    for (i, g) in groups.iter().enumerate() {
         let normed = if use_flat {
             g.flat.as_ref().or(g.norm.as_ref())
         } else {
@@ -269,9 +270,9 @@ pub fn map_from_groups_xanes(
         };
         let y = normed.unwrap_or(&g.mu);
         if g.energy.len() < 2 || y.len() != g.energy.len() {
-            skipped.push(g.label.clone());
             continue;
         }
+        places.push(i);
         labels.push(g.label.clone());
         rows.push(interp_linear(&x, &g.energy, y));
     }
@@ -285,28 +286,28 @@ pub fn map_from_groups_xanes(
             labels,
             rows,
         },
-        skipped,
+        places,
     ))
 }
 
 /// Build the RDF map from the loaded groups: each group's `|χ(R)|` on the
 /// first reduced group's R grid (other grids are interpolated onto it).
-/// Returns the map and the labels of groups skipped for having no FT yet.
-pub fn map_from_groups_rdf(groups: &[XasGroup]) -> Result<(SeriesMap, Vec<String>), String> {
+/// Returns the map and the place of each row's group: one with no FT yet has
+/// no row.
+pub fn map_from_groups_rdf(groups: &[XasGroup]) -> Result<(SeriesMap, Vec<usize>), String> {
     let mut x: Option<Vec<f64>> = None;
     let mut labels = Vec::new();
     let mut rows = Vec::new();
-    let mut skipped = Vec::new();
-    for g in groups {
+    let mut places = Vec::new();
+    for (i, g) in groups.iter().enumerate() {
         let (Some(r), Some(mag)) = (g.r.as_ref(), g.chir_mag.as_ref()) else {
-            skipped.push(g.label.clone());
             continue;
         };
         if r.len() < 2 || mag.len() != r.len() {
-            skipped.push(g.label.clone());
             continue;
         }
         let grid = x.get_or_insert_with(|| r.clone());
+        places.push(i);
         labels.push(g.label.clone());
         if grid == r {
             rows.push(mag.clone());
@@ -324,7 +325,7 @@ pub fn map_from_groups_rdf(groups: &[XasGroup]) -> Result<(SeriesMap, Vec<String
             labels,
             rows,
         },
-        skipped,
+        places,
     ))
 }
 
@@ -402,6 +403,108 @@ struct ProfileFit {
     fit: crate::peakfit::PeakFit,
 }
 
+/// A map on screen, with what was picked on it and drawn from it.
+struct MapView {
+    map: SeriesMap,
+    /// The array a XANES map built from groups was made of.
+    array: Option<&'static str>,
+    /// Reference scan (row index) subtracted from every row, if any.
+    reference: Option<usize>,
+    /// The clicked map cell `(row, col)` the profile follows.
+    sel: Option<(usize, usize)>,
+    /// The last "Fit peaks" result, see [`ProfileFit`].
+    fit: Option<ProfileFit>,
+    /// `None` when the map's rendering is stale: the next frame rebuilds this
+    /// texture and the 3D surface together.
+    texture: Option<egui::TextureHandle>,
+}
+
+impl MapView {
+    fn new(map: SeriesMap, array: Option<&'static str>) -> Self {
+        Self {
+            map,
+            array,
+            reference: None,
+            sel: None,
+            fit: None,
+            texture: None,
+        }
+    }
+
+    /// What the map is of.
+    fn title(&self) -> String {
+        let kind = match self.map.kind {
+            SeriesKind::Xanes => "XANES",
+            SeriesKind::Rdf => "RDF",
+        };
+        match self.array {
+            Some(array) => format!("{kind} map ({array})"),
+            None => format!("{kind} map"),
+        }
+    }
+
+    /// Select map cell `c = (scan row, x column)` — what a click or drag on
+    /// the map lands on. Returns whether the selection moved.
+    fn select(&mut self, c: (usize, usize)) -> bool {
+        self.sel.replace(c) != Some(c)
+    }
+
+    /// The displayed profile — `(x, y, legend)` — for the current selection
+    /// and reference; `None` without a clicked cell. The axis labels are not
+    /// part of it: they come from [`profile_axis_labels`], which needs no
+    /// selection.
+    fn profile_xy(&self, mode: ProfileMode) -> Option<(Vec<f64>, Vec<f64>, String)> {
+        let map = &self.map;
+        let (i, j) = self.sel?;
+        Some(match mode {
+            ProfileMode::Scan => {
+                let y = (0..map.x.len())
+                    .map(|c| map.display(self.reference, i, c))
+                    .collect();
+                (map.x.clone(), y, map.labels[i].clone())
+            }
+            ProfileMode::Trace => {
+                let xs = (1..=map.rows.len()).map(|n| n as f64).collect();
+                let y = (0..map.rows.len())
+                    .map(|r| map.display(self.reference, r, j))
+                    .collect();
+                (xs, y, format!("x = {:.4}", map.x[j]))
+            }
+        })
+    }
+
+    /// The peak fit made for exactly the profile now shown, if any.
+    fn current_fit(&self, mode: ProfileMode) -> Option<&ProfileFit> {
+        self.fit
+            .as_ref()
+            .filter(|f| f.mode == mode && Some(f.sel) == self.sel && f.reference == self.reference)
+    }
+
+    /// "Fit peaks": fit the shown profile (up to `max_peaks` Gaussians on a
+    /// linear background) and key the result on it. Returns the line saying
+    /// how it went; `None` without a clicked cell.
+    fn fit_profile(&mut self, mode: ProfileMode, max_peaks: usize) -> Option<String> {
+        let sel = self.sel?;
+        let (x, y, _) = self.profile_xy(mode)?;
+        let fit = crate::peakfit::fit_area_gaussians(&x, &y, max_peaks);
+        let line = match &fit {
+            Ok(fit) => format!(
+                "Fitted {} Gaussian(s) on a linear background.",
+                fit.peaks.len()
+            ),
+            Err(e) => format!("Fit failed: {e}"),
+        };
+        self.fit = fit.ok().map(|fit| ProfileFit {
+            mode,
+            sel,
+            reference: self.reference,
+            x,
+            fit,
+        });
+        Some(line)
+    }
+}
+
 /// What the In-situ window needs the app to do this frame.
 pub enum InsituAction {
     /// Re-run AUTOBK with the current Autobk-tab parameters (the same run
@@ -413,7 +516,9 @@ pub enum InsituAction {
 /// The In-situ map window.
 pub struct InsituWindow {
     pub open: bool,
-    map: Option<SeriesMap>,
+    /// The map on screen, held on the groups its rows are of; one from a
+    /// series file is of none.
+    view: Held<MapView>,
     /// Channel for "Build from loaded groups".
     channel: SeriesKind,
     /// XANES rows from the flattened spectrum (`flat`, falling back to `norm`)
@@ -425,29 +530,24 @@ pub struct InsituWindow {
     e_start: f64,
     e_stop: f64,
     e_steps: usize,
-    /// Reference scan (row index) subtracted from every row, if any.
-    reference: Option<usize>,
     autoscale: bool,
     vmin: f64,
     vmax: f64,
     profile: ProfileMode,
     /// Draw the white selection line on the map.
     show_marker: bool,
-    /// The clicked map cell `(row, col)` the profile follows.
-    sel: Option<(usize, usize)>,
-    /// The last "Fit peaks" result, see [`ProfileFit`].
-    fit: Option<ProfileFit>,
     /// Upper bound on the Gaussians "Fit peaks" estimates.
     fit_max_peaks: usize,
     plot: crate::plot::Plot,
     plot_dirty: bool,
-    /// `None` when the map's rendering is stale: the next frame rebuilds this
-    /// texture and the 3D surface together.
-    texture: Option<egui::TextureHandle>,
+    /// The list's write the plot was last seen without a map after.
+    drawn: u64,
     /// Show the map as a 3D surface instead of the image.
     view3d: bool,
     scene: Scene3d,
-    status: String,
+    /// How the last build, opening, fit or save went, held on the groups it
+    /// speaks of.
+    status: Held<String>,
 }
 
 impl InsituWindow {
@@ -455,15 +555,6 @@ impl InsituWindow {
     /// (MCP `graph`).
     pub fn plot_mut(&mut self) -> &mut crate::plot::Plot {
         &mut self.plot
-    }
-
-    /// Select map cell `c = (scan row, x column)` — what a click or drag on
-    /// the map lands on — and re-profile the plot under the map when it moved.
-    fn select_cell(&mut self, c: (usize, usize)) {
-        if self.sel != Some(c) {
-            self.sel = Some(c);
-            self.plot_dirty = true;
-        }
     }
 
     /// Build the window with its own profile plot (`PlotId` 8) and 3D scene
@@ -474,39 +565,36 @@ impl InsituWindow {
         plot.set_empty_hint("Click or drag the map to extract a profile.");
         Self {
             open: false,
-            map: None,
+            view: Held::default(),
             channel: SeriesKind::Rdf,
             xanes_flat: false,
             e_start: 0.0,
             e_stop: 0.0,
             e_steps: 0,
-            reference: None,
             autoscale: true,
             vmin: 0.0,
             vmax: 1.0,
             profile: ProfileMode::Scan,
             show_marker: true,
-            sel: None,
-            fit: None,
             fit_max_peaks: 5,
             plot,
             plot_dirty: false,
-            texture: None,
+            drawn: 0,
             view3d: false,
             scene: Scene3d::new(render_state, 3),
-            status: String::new(),
+            status: Held::default(),
         }
     }
 
-    /// Install a freshly built series, resetting the per-series view state.
-    fn set_map(&mut self, map: SeriesMap, status: String) {
-        self.map = Some(map);
-        self.reference = None;
-        self.sel = None;
-        self.fit = None;
-        self.texture = None;
+    /// Put a map built or opened on screen.
+    fn set_map(&mut self, b: Built) {
+        if let Some((channel, grid)) = b.settings {
+            self.channel = channel;
+            (self.xanes_flat, self.e_start, self.e_stop, self.e_steps) = grid;
+        }
+        self.view = b.view;
+        self.status = b.status;
         self.plot_dirty = true;
-        self.status = status;
     }
 
     /// Apply one `insitu_map` MCP call against the loaded groups: build the map
@@ -514,56 +602,55 @@ impl InsituWindow {
     /// save the displayed map, and open the window. Returns the report line.
     pub fn apply_mcp(
         &mut self,
-        groups: &[XasGroup],
+        groups: &Groups,
         args: &crate::mcp::InsituMapArgs,
     ) -> Result<String, String> {
         let call = self.check_mcp(groups, args)?;
-        let built = call.built.as_ref().map(|b| b.status.clone());
+        let built = call
+            .built
+            .as_ref()
+            .and_then(|b| b.status.get(groups).cloned());
         if let Some(b) = call.built {
-            if let Some((channel, grid)) = b.settings {
-                self.channel = channel;
-                (self.xanes_flat, self.e_start, self.e_stop, self.e_steps) = grid;
-            }
-            self.set_map(b.map, b.status);
+            self.set_map(b);
         }
+        let Some(view) = self.view.get_mut(groups) else {
+            return Err("no map".to_owned());
+        };
         if let Some(r) = call.reference {
-            self.reference = Some(r);
-            self.texture = None;
+            view.reference = Some(r);
+            view.texture = None;
             self.plot_dirty = true;
         }
         if let Some(c) = call.cell {
-            self.select_cell(c);
+            self.plot_dirty |= view.select(c);
         }
-        let map = self.map.as_ref().expect("map was just set");
+        let map = &view.map;
         let mut report = format!(
-            "{} map: {} scan(s) × {} point(s), x {:.4}–{:.4}",
-            match map.kind {
-                SeriesKind::Xanes => "XANES",
-                SeriesKind::Rdf => "RDF",
-            },
+            "{}: {} scan(s) × {} point(s), x {:.4}–{:.4}",
+            view.title(),
             map.labels.len(),
             map.x.len(),
             map.x.first().copied().unwrap_or(0.0),
             map.x.last().copied().unwrap_or(0.0),
         );
-        let (lo, hi) = map.display_range(self.reference);
+        let (lo, hi) = map.display_range(view.reference);
         let _ = write!(report, ", value {lo:.4}–{hi:.4}");
-        if let Some(r) = self.reference {
+        if let Some(r) = view.reference {
             let _ = write!(report, ", reference scan {} ({})", r + 1, map.labels[r]);
         }
-        if let Some((i, j)) = self.sel {
+        if let Some((i, j)) = view.sel {
             let _ = write!(
                 report,
                 "; selected scan {} ({}), x = {:.4}, value = {:.5}",
                 i + 1,
                 map.labels[i],
                 map.x[j],
-                map.display(self.reference, i, j)
+                map.display(view.reference, i, j)
             );
         }
         let saved = args.save.as_ref().map(|path| {
             let shown = path.display();
-            crate::outputs::write_named(path, &map.to_dat(self.reference))
+            crate::outputs::write_named(path, &map.to_dat(view.reference))
                 .map(|()| shown.to_string())
                 .map_err(|e| format!("save {shown}: {e}"))
         });
@@ -576,10 +663,11 @@ impl InsituWindow {
         self.open = true;
         // Shown as the window's own Save shows its outcome.
         if let Some(saved) = saved {
-            self.status = match &saved {
+            let line = match &saved {
                 Ok(shown) => format!("Saved {shown}."),
                 Err(e) => e.clone(),
             };
+            self.status = Held::new(line, Vec::new());
             saved?;
         }
         Ok(report)
@@ -590,7 +678,7 @@ impl InsituWindow {
     /// then shown.
     fn check_mcp(
         &self,
-        groups: &[XasGroup],
+        groups: &Groups,
         args: &crate::mcp::InsituMapArgs,
     ) -> Result<InsituCall, String> {
         let channel = match args
@@ -622,17 +710,11 @@ impl InsituWindow {
         let built = if let Some(file) = &args.file {
             let text =
                 std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
-            let map = parse_series_dat(&text)?;
-            let n = map.labels.len();
-            Some(Built {
-                map,
-                status: format!("Opened {}: {n} scan(s).", file.display()),
-                settings: None,
-            })
-        } else if channel.is_some() || self.map.is_none() {
+            Some(Built::opened(parse_series_dat(&text)?, file))
+        } else if channel.is_some() || self.view.get(groups).is_none() {
             // A call that names no map (no `channel` / `file`) acts on the shown
             // one — rebuilding would drop its reference and selection.
-            let channel = channel.unwrap_or(SeriesKind::Rdf);
+            let channel = channel.unwrap_or(self.channel);
             let mut grid = (self.xanes_flat, self.e_start, self.e_stop, self.e_steps);
             if channel == SeriesKind::Xanes {
                 let (flat, start, stop, steps) = &mut grid;
@@ -647,16 +729,12 @@ impl InsituWindow {
                 *stop = e_stop.unwrap_or(*stop);
                 *steps = e_steps.unwrap_or(*steps);
             }
-            let (map, status) = build_map(groups, channel, grid)?;
-            Some(Built {
-                map,
-                status,
-                settings: Some((channel, grid)),
-            })
+            Some(build_map(groups, channel, grid)?)
         } else {
             None
         };
-        let Some(map) = built.as_ref().map(|b| &b.map).or(self.map.as_ref()) else {
+        let shown = built.as_ref().map_or(&self.view, |b| &b.view);
+        let Some(MapView { map, sel, .. }) = shown.get(groups) else {
             return Err("no map".to_owned());
         };
         let (n, m) = (map.labels.len(), map.x.len());
@@ -667,11 +745,7 @@ impl InsituWindow {
             if n == 0 || m == 0 {
                 return Err("the map is empty".to_owned());
             }
-            // A new map has no selection yet.
-            let (ci, cj) = match built {
-                Some(_) => (0, 0),
-                None => self.sel.unwrap_or((0, 0)),
-            };
+            let (ci, cj) = sel.unwrap_or((0, 0));
             let i = match Limit::new("scan", 1..=n).check_opt(&args.scan)? {
                 Some(s) => s - 1,
                 None => ci.min(n - 1),
@@ -706,17 +780,11 @@ impl InsituWindow {
 
     /// Build the map from the loaded groups with the current channel settings.
     /// A failure keeps the map shown and says why in the status line.
-    pub(crate) fn build_from_groups(&mut self, groups: &[XasGroup]) -> Result<(), String> {
+    pub(crate) fn build_from_groups(&mut self, groups: &Groups) {
         let grid = (self.xanes_flat, self.e_start, self.e_stop, self.e_steps);
         match build_map(groups, self.channel, grid) {
-            Ok((map, status)) => {
-                self.set_map(map, status);
-                Ok(())
-            }
-            Err(e) => {
-                self.status = e.clone();
-                Err(e)
-            }
+            Ok(b) => self.set_map(b),
+            Err(e) => self.status = Held::new(e, all_of(groups)),
         }
     }
 
@@ -724,7 +792,7 @@ impl InsituWindow {
     /// [`InsituAction::ReduceAndBuild`] when the user asks for a re-reduce:
     /// the reduction parameters live on the app's Autobk tab, so the app runs
     /// the reduction and calls [`Self::build_from_groups`] back.
-    pub fn show(&mut self, ctx: &egui::Context, groups: &[XasGroup]) -> Option<InsituAction> {
+    pub fn show(&mut self, ctx: &egui::Context, groups: &Groups) -> Option<InsituAction> {
         if !self.open {
             return None;
         }
@@ -744,14 +812,14 @@ impl InsituWindow {
                         crate::window::panel_scroll()
                             .show(ui, |ui| action = self.controls(ui, groups));
                     });
-                egui::CentralPanel::default().show(ui, |ui| self.map_pane(ui));
+                egui::CentralPanel::default().show(ui, |ui| self.map_pane(ui, groups));
             },
         );
         self.open = open;
         action
     }
 
-    fn controls(&mut self, ui: &mut egui::Ui, groups: &[XasGroup]) -> Option<InsituAction> {
+    fn controls(&mut self, ui: &mut egui::Ui, groups: &Groups) -> Option<InsituAction> {
         let mut action = None;
         ui.heading("In-situ map");
         ui.label("One row per scan in series order (first scan at the top).");
@@ -805,7 +873,7 @@ impl InsituWindow {
                 .add_enabled(!groups.is_empty(), egui::Button::new("Build map"))
                 .clicked()
             {
-                let _ = self.build_from_groups(groups);
+                self.build_from_groups(groups);
             }
             // Parameter changes on the Autobk tab need a re-reduce before the
             // map reflects them; this closes that round-trip in one click.
@@ -837,38 +905,40 @@ impl InsituWindow {
                 .add_filter("series data", &["dat", "txt"])
                 .pick_file()
         {
-            match std::fs::read_to_string(&path).map_err(|e| e.to_string()) {
-                Ok(text) => match parse_series_dat(&text) {
-                    Ok(map) => {
-                        let n = map.labels.len();
-                        self.set_map(map, format!("Opened {}: {n} scan(s).", path.display()));
-                    }
-                    Err(e) => self.status = format!("{}: {e}", path.display()),
-                },
-                Err(e) => self.status = format!("{}: {e}", path.display()),
+            match std::fs::read_to_string(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|text| parse_series_dat(&text))
+            {
+                Ok(map) => self.set_map(Built::opened(map, &path)),
+                Err(e) => {
+                    self.status = Held::new(format!("{}: {e}", path.display()), Vec::new());
+                }
             }
         }
 
-        let Some(map) = &self.map else {
-            if !self.status.is_empty() {
+        let of = self.view.of().to_vec();
+        let Some(view) = self.view.get_mut(groups) else {
+            if let Some(status) = self.status.get(groups) {
                 ui.separator();
-                ui.weak(&self.status);
+                ui.weak(status);
             }
             return action;
         };
+        let map = &view.map;
 
         ui.separator();
         ui.label(format!(
-            "{} scan(s) × {} point(s)",
+            "{}: {} scan(s) × {} point(s)",
+            view.title(),
             map.labels.len(),
             map.x.len()
         ));
 
-        let ref_label = match self.reference {
+        let ref_label = match view.reference {
             Some(r) => format!("{}: {}", r + 1, map.labels[r]),
             None => "None".to_owned(),
         };
-        let before = self.reference;
+        let before = view.reference;
         // The label goes first and the combo truncates its text to the width
         // that is left: a combo that fills the row and then a label after it
         // overflows the panel, and a resizable panel grows to its content —
@@ -879,10 +949,10 @@ impl InsituWindow {
                 .selected_text(ref_label)
                 .truncate()
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.reference, None, "None");
+                    ui.selectable_value(&mut view.reference, None, "None");
                     for (i, l) in map.labels.iter().enumerate() {
                         ui.selectable_value(
-                            &mut self.reference,
+                            &mut view.reference,
                             Some(i),
                             format!("{}: {l}", i + 1),
                         );
@@ -891,14 +961,14 @@ impl InsituWindow {
                 .response
                 .labelled_by(name.id);
         });
-        if self.reference != before {
-            self.texture = None;
+        if view.reference != before {
+            view.texture = None;
             self.plot_dirty = true;
         }
 
         ui.horizontal(|ui| {
             if ui.checkbox(&mut self.autoscale, "Autoscale").changed() {
-                self.texture = None;
+                view.texture = None;
             }
             let step = ((self.vmax - self.vmin).abs() / 200.0).max(1e-6);
             let lo = ui.add_enabled(
@@ -914,7 +984,7 @@ impl InsituWindow {
                     .prefix("max "),
             );
             if lo.changed() || hi.changed() {
-                self.texture = None;
+                view.texture = None;
             }
         });
 
@@ -933,20 +1003,22 @@ impl InsituWindow {
         // form) on a linear background, peaks estimated from the curve.
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(self.sel.is_some(), egui::Button::new("Fit peaks"))
+                .add_enabled(view.sel.is_some(), egui::Button::new("Fit peaks"))
                 .on_hover_text(
                     "Fit the profile with up to this many Gaussians on a linear \
                      background (PyMca Simple Fit: Area Gaussians + Linear)",
                 )
                 .clicked()
+                && let Some(line) = view.fit_profile(self.profile, self.fit_max_peaks)
             {
-                self.fit_profile();
+                self.status = Held::new(line, of);
+                self.plot_dirty = true;
             }
             let field = ui.add(crate::widgets::bounded(&mut self.fit_max_peaks, 1..=10));
             let name = ui.label("peaks max");
             field.labelled_by(name.id);
         });
-        if let Some(f) = self.current_fit() {
+        if let Some(f) = view.current_fit(self.profile) {
             let mut text = String::new();
             for (i, p) in f.fit.peaks.iter().enumerate() {
                 let _ = writeln!(
@@ -981,35 +1053,39 @@ impl InsituWindow {
             && let Some(path) = rfd::FileDialog::new()
                 .set_file_name("insitu_map.dat")
                 .save_file()
-            && let Some(map) = &self.map
         {
-            let dat = map.to_dat(self.reference);
-            self.status = match crate::outputs::write_named(&path, &dat) {
+            let dat = view.map.to_dat(view.reference);
+            let line = match crate::outputs::write_named(&path, &dat) {
                 Ok(()) => format!("Saved {}.", path.display()),
                 Err(e) => format!("save {}: {e}", path.display()),
             };
+            self.status = Held::new(line, Vec::new());
         }
-        if !self.status.is_empty() {
-            ui.weak(&self.status);
+        if let Some(status) = self.status.get(groups) {
+            ui.weak(status);
         }
         action
     }
 
     /// The central pane: the map, as a clickable image or a 3D surface, above
     /// the profile plot.
-    fn map_pane(&mut self, ui: &mut egui::Ui) {
-        let Some(map) = &self.map else {
+    fn map_pane(&mut self, ui: &mut egui::Ui, groups: &Groups) {
+        let Some(view) = self.view.get_mut(groups) else {
             ui.weak("Build a map from the loaded groups, or open a series .dat file.");
+            if groups.written_since(&mut self.drawn) {
+                self.plot.clear();
+            }
             return;
         };
+        let map = &view.map;
 
         // (Re)build the heatmap texture and the 3D surface when the data,
         // reference, or scale changed. Autoscale writes the realized range
         // back into vmin/vmax so the manual fields start from it.
-        if self.texture.is_none() {
+        if view.texture.is_none() {
             if self.autoscale {
-                let (lo, hi) = map.display_range(self.reference);
-                if self.reference.is_some() {
+                let (lo, hi) = map.display_range(view.reference);
+                if view.reference.is_some() {
                     // Signed Δ map: symmetric range so zero sits on white.
                     let m = lo.abs().max(hi.abs()).max(f64::MIN_POSITIVE);
                     self.vmin = -m;
@@ -1025,21 +1101,21 @@ impl InsituWindow {
             // are read back for the pointer and the profiles.
             let side = ui.input(|i| i.max_texture_side);
             let (w, h) = (cols.min(side), rows.min(side));
-            let signed = self.reference.is_some();
+            let signed = view.reference.is_some();
             let mut pixels = Vec::with_capacity(w * h);
             for i in (0..h).map(|i| i * rows / h) {
                 for j in (0..w).map(|j| j * cols / w) {
-                    let t = (map.display(self.reference, i, j) - self.vmin) / span;
+                    let t = (map.display(view.reference, i, j) - self.vmin) / span;
                     pixels.push(map_color(signed, t));
                 }
             }
             let image = egui::ColorImage::new([w, h], pixels);
-            self.texture = Some(ui.ctx().load_texture(
+            view.texture = Some(ui.ctx().load_texture(
                 "insitu_map",
                 image,
                 egui::TextureOptions::LINEAR,
             ));
-            match map_surface(map, self.reference, (self.vmin, self.vmax)) {
+            match map_surface(map, view.reference, (self.vmin, self.vmax)) {
                 Some((axes, mesh)) => self.scene.set_content(&axes, |s| {
                     s.add_item(mesh);
                 }),
@@ -1064,7 +1140,7 @@ impl InsituWindow {
                 map.rows.len(),
             );
 
-            let tex = self.texture.as_ref().expect("texture was just built");
+            let tex = view.texture.as_ref().expect("texture was just built");
             let resp = ui.add(
                 egui::Image::new(tex)
                     .fit_to_exact_size(egui::vec2(w, img_h))
@@ -1089,7 +1165,7 @@ impl InsituWindow {
                     i + 1,
                     map.labels[i],
                     map.x[j],
-                    map.display(self.reference, i, j),
+                    map.display(view.reference, i, j),
                 )),
                 None => ui.weak(axis),
             };
@@ -1098,14 +1174,14 @@ impl InsituWindow {
             if (resp.clicked() || resp.dragged() || resp.drag_stopped())
                 && let Some(pos) = resp.interact_pointer_pos()
             {
-                self.select_cell(cell_at(pos));
+                self.plot_dirty |= view.select(cell_at(pos));
             }
 
             // Mark the profiled line on the map (on a dark underlay so it reads on
             // bright cells), so the plot below is tied to a visible, draggable
             // position: the selected scan row, or the selected x column in Trace.
             if self.show_marker
-                && let Some((i, j)) = self.sel
+                && let Some((i, j)) = view.sel
             {
                 let p = ui.painter_at(rect);
                 let under = egui::Stroke::new(3.0, egui::Color32::from_black_alpha(140));
@@ -1127,70 +1203,10 @@ impl InsituWindow {
 
         ui.separator();
         if self.plot_dirty {
-            self.rebuild_profile();
+            self.rebuild_profile(groups);
             self.plot_dirty = false;
         }
         crate::plot::show(&mut self.plot, ui);
-    }
-
-    /// The displayed profile — `(x, y, legend)` — for the current selection,
-    /// mode and reference; `None` without a map or a clicked cell. The axis
-    /// labels are not part of it: they come from [`profile_axis_labels`], which
-    /// needs no selection.
-    fn profile_xy(&self) -> Option<(Vec<f64>, Vec<f64>, String)> {
-        let map = self.map.as_ref()?;
-        let (i, j) = self.sel?;
-        Some(match self.profile {
-            ProfileMode::Scan => {
-                let y = (0..map.x.len())
-                    .map(|c| map.display(self.reference, i, c))
-                    .collect();
-                (map.x.clone(), y, map.labels[i].clone())
-            }
-            ProfileMode::Trace => {
-                let xs = (1..=map.rows.len()).map(|n| n as f64).collect();
-                let y = (0..map.rows.len())
-                    .map(|r| map.display(self.reference, r, j))
-                    .collect();
-                (xs, y, format!("x = {:.4}", map.x[j]))
-            }
-        })
-    }
-
-    /// The peak fit made for exactly the profile now shown, if any.
-    fn current_fit(&self) -> Option<&ProfileFit> {
-        self.fit.as_ref().filter(|f| {
-            f.mode == self.profile && Some(f.sel) == self.sel && f.reference == self.reference
-        })
-    }
-
-    /// "Fit peaks": fit the shown profile (Gaussians + linear background) and
-    /// key the result on it.
-    fn fit_profile(&mut self) {
-        let Some(sel) = self.sel else { return };
-        let Some((x, y, _)) = self.profile_xy() else {
-            return;
-        };
-        match crate::peakfit::fit_area_gaussians(&x, &y, self.fit_max_peaks) {
-            Ok(fit) => {
-                self.status = format!(
-                    "Fitted {} Gaussian(s) on a linear background.",
-                    fit.peaks.len()
-                );
-                self.fit = Some(ProfileFit {
-                    mode: self.profile,
-                    sel,
-                    reference: self.reference,
-                    x,
-                    fit,
-                });
-            }
-            Err(e) => {
-                self.fit = None;
-                self.status = format!("Fit failed: {e}");
-            }
-        }
-        self.plot_dirty = true;
     }
 
     /// Rebuild the profile plot from the current selection. The axis labels are
@@ -1198,24 +1214,22 @@ impl InsituWindow {
     /// map and mode even when nothing is selected: `set_map` clears the
     /// selection, and `Plot::clear` keeps the graph labels, so a map switch used
     /// to leave the previous map's x label ("R (angstrom)") on an empty plot.
-    fn rebuild_profile(&mut self) {
+    fn rebuild_profile(&mut self, groups: &Groups) {
         self.plot.clear();
-        let Some(map) = &self.map else {
+        let Some(view) = self.view.get(groups) else {
             return;
         };
-        let (x_label, y_label) = profile_axis_labels(map.kind, self.profile, self.reference);
+        let (x_label, y_label) = profile_axis_labels(view.map.kind, self.profile, view.reference);
         self.plot.set_graph_x_label(x_label);
         self.plot.set_graph_y_label(y_label, YAxis::Left);
-        let Some((x, y, legend)) = self.profile_xy() else {
+        let Some((x, y, legend)) = view.profile_xy(self.profile) else {
             return;
         };
         self.plot.add_curve_with_legend(&x, &y, BLUE, legend);
-        let fit_curve = self
-            .current_fit()
-            .map(|f| (f.x.clone(), f.fit.model.clone(), f.fit.peaks.len()));
-        if let Some((fx, fy, n)) = fit_curve {
-            let legend = format!("fit: {n} Gaussian(s) + linear");
-            self.plot.add_curve_with_legend(&fx, &fy, RED, legend);
+        if let Some(f) = view.current_fit(self.profile) {
+            let legend = format!("fit: {} Gaussian(s) + linear", f.fit.peaks.len());
+            self.plot
+                .add_curve_with_legend(&f.x, &f.fit.model, RED, legend);
         }
     }
 }
@@ -1273,22 +1287,37 @@ fn seeded_grid(groups: &[XasGroup]) -> Option<(f64, f64, usize)> {
     Some((start, stop, steps.clamp(50, 2000)))
 }
 
-/// The map built from `groups` on `channel`, the XANES grid
-/// (flat, start, stop, steps), and the status line saying so.
+/// Every loaded group, for a line about all of them.
+fn all_of(groups: &Groups) -> Vec<Stamp> {
+    groups.stamps(0..groups.len())
+}
+
+/// The map built from `groups` on `channel` and the XANES grid
+/// (flat, start, stop, steps).
 fn build_map(
-    groups: &[XasGroup],
+    groups: &Groups,
     channel: SeriesKind,
-    (flat, start, stop, steps): (bool, f64, f64, usize),
-) -> Result<(SeriesMap, String), String> {
-    let (map, skipped) = match channel {
+    grid: (bool, f64, f64, usize),
+) -> Result<Built, String> {
+    let (flat, start, stop, steps) = grid;
+    let (map, places) = match channel {
         SeriesKind::Xanes => map_from_groups_xanes(groups, start, stop, steps, flat),
         SeriesKind::Rdf => map_from_groups_rdf(groups),
     }?;
-    let mut status = format!("Built from {} group(s).", map.labels.len());
+    let array = (channel == SeriesKind::Xanes).then_some(if flat { "flat" } else { "norm" });
+    let mut status = format!("Built from {} group(s).", places.len());
+    let skipped: Vec<&str> = (0..groups.len())
+        .filter(|i| !places.contains(i))
+        .map(|i| groups[i].label.as_str())
+        .collect();
     if !skipped.is_empty() {
         let _ = write!(status, " Skipped (no data): {}.", skipped.join(", "));
     }
-    Ok((map, status))
+    Ok(Built {
+        view: Held::new(MapView::new(map, array), groups.stamps(places)),
+        status: Held::new(status, all_of(groups)),
+        settings: Some((channel, grid)),
+    })
 }
 
 /// An `insitu_map` call checked by [`InsituWindow::check_mcp`].
@@ -1298,12 +1327,24 @@ struct InsituCall {
     cell: Option<(usize, usize)>,
 }
 
-/// A map a call builds, and the channel and XANES grid it was built on when
-/// built from the groups.
+/// A map to put on screen, the line saying what was done, and the channel and
+/// XANES grid it was built on when built from the groups.
 struct Built {
-    map: SeriesMap,
-    status: String,
+    view: Held<MapView>,
+    status: Held<String>,
     settings: Option<(SeriesKind, (bool, f64, f64, usize))>,
+}
+
+impl Built {
+    /// The series of the file at `path`, which is of no group.
+    fn opened(map: SeriesMap, path: &std::path::Path) -> Self {
+        let line = format!("Opened {}: {} scan(s).", path.display(), map.labels.len());
+        Self {
+            view: Held::new(MapView::new(map, None), Vec::new()),
+            status: Held::new(line, Vec::new()),
+            settings: None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1428,10 +1469,10 @@ mod tests {
         let mut g1 = XasGroup::from_mu("g1", vec![0.0, 2.0], vec![4.0, 0.0]);
         g1.norm = Some(vec![1.0, 3.0]);
         let empty = XasGroup::from_mu("none", vec![], vec![]);
-        let (m, skipped) =
+        let (m, places) =
             map_from_groups_xanes(&[g0, g1, empty], 0.0, 2.0, 3, true).expect("xanes map");
         assert_eq!(m.labels, vec!["g0", "g1"]);
-        assert_eq!(skipped, vec!["none"]);
+        assert_eq!(places, vec![0, 1]);
         // g0 uses μ directly; g1 prefers its normalized spectrum.
         assert_eq!(m.rows[0], vec![0.0, 1.0, 2.0]);
         assert_eq!(m.rows[1], vec![1.0, 2.0, 3.0]);
@@ -1457,9 +1498,9 @@ mod tests {
         g0.r = Some(vec![0.0, 0.5, 1.0]);
         g0.chir_mag = Some(vec![0.1, 0.2, 0.3]);
         let raw = XasGroup::from_mu("raw", vec![0.0, 1.0], vec![0.0, 0.0]);
-        let (m, skipped) = map_from_groups_rdf(&[g0, raw]).expect("rdf map");
+        let (m, places) = map_from_groups_rdf(&[raw, g0]).expect("rdf map");
         assert_eq!(m.labels, vec!["g0"]);
-        assert_eq!(skipped, vec!["raw"]);
+        assert_eq!(places, vec![1]);
         assert_eq!(m.x, vec![0.0, 0.5, 1.0]);
         assert_eq!(m.rows[0], vec![0.1, 0.2, 0.3]);
     }
@@ -1512,7 +1553,7 @@ mod tests {
         struct Shown(InsituWindow);
         impl eframe::App for Shown {
             fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-                self.0.show(ui.ctx(), &[]);
+                self.0.show(ui.ctx(), &Groups::default());
             }
         }
         let mut h = egui_kittest::Harness::builder()
@@ -1522,7 +1563,7 @@ mod tests {
             "channel": "xanes", "e_steps": 1_000_000_000_000u64
         }))
         .unwrap();
-        let groups = [XasGroup::from_mu("g", vec![0.0, 2.0], vec![4.0, 0.0])];
+        let groups = vec![XasGroup::from_mu("g", vec![0.0, 2.0], vec![4.0, 0.0])].into();
         let err = h.state_mut().0.apply_mcp(&groups, &args).unwrap_err();
         assert!(err.starts_with("e_steps "), "{err}");
     }
@@ -1534,7 +1575,7 @@ mod tests {
         struct Shown(InsituWindow);
         impl eframe::App for Shown {
             fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-                self.0.show(ui.ctx(), &[]);
+                self.0.show(ui.ctx(), &Groups::default());
             }
         }
         let mut h = egui_kittest::Harness::builder()
@@ -1552,7 +1593,11 @@ mod tests {
             "file": rdf, "save": format!(" {}/./out.dat ", dir.display())
         }))
         .unwrap();
-        let report = h.state_mut().0.apply_mcp(&[], &args).unwrap();
+        let report = h
+            .state_mut()
+            .0
+            .apply_mcp(&Groups::default(), &args)
+            .unwrap();
         let out = dir.join("out.dat");
         assert!(
             report.contains(&format!("; wrote {}", out.display())),
@@ -1565,9 +1610,10 @@ mod tests {
         h.state_mut().0.open = false;
         let mut save = |path: std::path::PathBuf| {
             let args = serde_json::from_value(serde_json::json!({"save": path})).unwrap();
-            let err = h.state_mut().0.apply_mcp(&[], &args).unwrap_err();
+            let none = Groups::default();
+            let err = h.state_mut().0.apply_mcp(&none, &args).unwrap_err();
             let window = &h.state().0;
-            (window.open, window.status == err, err)
+            (window.open, window.status.get(&none) == Some(&err), err)
         };
         let err = format!("save {}: this is a folder", dir.display());
         assert_eq!(save(dir.clone()), (false, false, err));
@@ -1581,7 +1627,11 @@ mod tests {
             "save": out
         }))
         .unwrap();
-        let err = h.state_mut().0.apply_mcp(&[], &args).unwrap_err();
+        let err = h
+            .state_mut()
+            .0
+            .apply_mcp(&Groups::default(), &args)
+            .unwrap_err();
         assert_eq!(err, "no loaded group has a μ(E) spectrum");
         assert!(!out.exists());
         std::fs::remove_dir_all(dir).unwrap();
@@ -1593,7 +1643,7 @@ mod tests {
         struct Shown(InsituWindow);
         impl eframe::App for Shown {
             fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-                self.0.show(ui.ctx(), &[]);
+                self.0.show(ui.ctx(), &Groups::default());
             }
         }
         // Plasma's purples, and the pale-to-strong blue of the diverging
@@ -1621,15 +1671,15 @@ mod tests {
             .collect();
         let labels = (1..=20).map(|i| format!("s{i}")).collect();
         let w = &mut h.state_mut().0;
-        w.set_map(
+        w.set_map(Built::opened(
             SeriesMap {
                 kind: SeriesKind::Rdf,
                 x,
                 labels,
                 rows,
             },
-            String::new(),
-        );
+            std::path::Path::new("series.dat"),
+        ));
         w.open = true;
         h.run();
         assert!(h.query_by_label("Reset view").is_none());
@@ -1641,7 +1691,10 @@ mod tests {
         let plain = h.render().unwrap().into_raw();
 
         let args = serde_json::from_value(serde_json::json!({ "reference": 1 })).unwrap();
-        h.state_mut().0.apply_mcp(&[], &args).unwrap();
+        h.state_mut()
+            .0
+            .apply_mcp(&Groups::default(), &args)
+            .unwrap();
         h.run();
         h.run();
         let signed = h.render().unwrap().into_raw();

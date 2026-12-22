@@ -261,6 +261,8 @@ versioned independently.
   stayed on the graph of the next group.
 - Edit μ(E) takes the energy range of the group on screen also when two
   groups have the same name, and after a trim.
+- An in-situ map built from loaded groups goes once one of them changes
+  or is removed.
 
 ## [0.4.1] - 2026-12-17
 

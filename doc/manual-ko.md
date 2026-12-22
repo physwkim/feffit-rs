@@ -276,7 +276,9 @@ Tools › **In-situ map (scan series)…** 또는 Autobk 탭의 Analysis 묶음�
 - **Build from loaded groups**: `RDF |χ(R)|`은 group마다의 |χ(R)|을, `XANES μ(E)`는
   정규화 μ(E)(norm 또는 flat)를 공통 에너지 격자에 올려 한 줄씩 쌓습니다. 첫
   스캔이 맨 위입니다. **Build map**으로 그리고, Autobk 파라미터를 바꾼 뒤에는
-  **Re-reduce & build**로 재처리와 맵 생성을 한 번에 합니다.
+  **Re-reduce & build**로 재처리와 맵 생성을 한 번에 합니다. 맵을 만든 group이
+  바뀌거나 지워지면 맵도 사라지므로 **Build map**을 다시 누르세요. 파일에서 연 맵은
+  그대로 남습니다.
 - **Open series file (.dat)…**: 예전 BL10C 프로그램이 내보낸 시리즈 파일
   (`RDF.dat`, `XANES.dat`, `*_Sub_*.dat`)과 이 창의 Save map 결과를 그대로 엽니다.
 - **Reference (subtract)**: 기준 스캔을 골라 모든 줄에서 빼면 변화량만 보입니다.
