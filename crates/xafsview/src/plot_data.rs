@@ -36,7 +36,7 @@ use crate::plot_files::{FileType, GraphItem, LoadedTrace, derivative, load_resul
 use crate::scene3d::{Axes3d, Axis, Scene3d, finite_span, grid_surface, polyline};
 use crate::session::Groups;
 use crate::status_log::{LogEntry, StatusLog, with_items};
-use crate::widgets::{delete_box, file_name_of, keyed_row, keyed_rows};
+use crate::widgets::{delete_box, file_name_of, keyed_row, keyed_rows, when_some};
 
 /// The "Items" of the Multiple peaks catching window: which feature to locate
 /// in the search range. (The original's derivative-based "Peak @ x" needs the
@@ -515,24 +515,22 @@ impl PlotDataWindow {
     /// with the loaded files while shown. Renders nothing when no fit has been
     /// sent.
     fn fit_overlay_controls(&mut self, ui: &mut egui::Ui) {
-        let Some(ov) = &self.overlay else {
-            return;
-        };
-        let label = ov.label.clone();
-        ui.strong("Feffit fit");
-        if ui
-            .checkbox(&mut self.show_overlay, "Show Feffit fit (data + model)")
-            .changed()
-        {
-            self.dirty = true;
-        }
-        ui.weak(label);
-        if let Some(why) = self.shown_overlay().and_then(|ov| self.fit_hidden(ov)) {
-            ui.weak(why);
-        }
-        if ui.button("Clear fit").clicked() {
-            self.clear_fit();
-        }
+        let sent = self.overlay.as_ref().map(|ov| ov.label.clone());
+        when_some(ui, sent, |ui, label| {
+            ui.strong("Feffit fit");
+            if ui
+                .checkbox(&mut self.show_overlay, "Show Feffit fit (data + model)")
+                .changed()
+            {
+                self.dirty = true;
+            }
+            ui.weak(label);
+            let hidden = self.shown_overlay().and_then(|ov| self.fit_hidden(ov));
+            when_some(ui, hidden, |ui, why| ui.weak(why));
+            if ui.button("Clear fit").clicked() {
+                self.clear_fit();
+            }
+        });
     }
 
     /// The "Display" group: G_kweight, Stacking, Same height, averaging,
@@ -577,18 +575,16 @@ impl PlotDataWindow {
         {
             self.dirty = true;
         }
-        if let Some(unscaled) = &self.unscaled {
+        when_some(ui, self.unscaled.as_ref(), |ui, unscaled| {
             ui.colored_label(ui.visuals().warn_fg_color, unscaled);
-        }
+        });
         if ui
             .checkbox(&mut self.show_average, "Average of loaded")
             .changed()
         {
             self.dirty = true;
         }
-        if let Some(why) = self.average_hidden {
-            ui.weak(why);
-        }
+        when_some(ui, self.average_hidden, |ui, why| ui.weak(why));
         let mut smooth = self.loaded.smooth5();
         if ui
             .checkbox(&mut smooth, "Average (5 points)")

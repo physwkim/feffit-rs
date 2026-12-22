@@ -485,6 +485,9 @@ versioned independently.
   variable, also when an MCP client loaded or added others meanwhile.
 - A key pressed or a value typed on a site in the Atoms tab acts on that
   site, also when an MCP client gave other sites meanwhile.
+- In Plot Data, a Feffit fit sent or cleared by a request no longer
+  takes the keyboard from the controls below it or gives it to another
+  one.
 
 ## [0.4.1] - 2026-12-17
 

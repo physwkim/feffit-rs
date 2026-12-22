@@ -11896,15 +11896,89 @@ mod held_results {
                 names
             };
             assert_ne!(listed(&before), listed(&after), "{window}: {when}");
-            for (name, id) in &before {
-                if after.get(name).is_some_and(|now| now != id) {
-                    found.push(format!("{when}: {name} loses the keyboard"));
-                }
-                let now = after.iter().find(|(_, now)| *now == id);
-                if let Some((now, _)) = now.filter(|(now, _)| *now != name) {
-                    found.push(format!("{when}: the keyboard goes from {name} to {now}"));
-                }
-            }
+            found.extend(keyboard_moved(&before, &after).map(|moved| format!("{when}: {moved}")));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(found.is_empty(), "{}", found.join("\n"));
+    }
+
+    /// Where a control of `before` has lost the keyboard, or passed it on.
+    fn keyboard_moved(
+        before: &std::collections::BTreeMap<String, egui::accesskit::NodeId>,
+        after: &std::collections::BTreeMap<String, egui::accesskit::NodeId>,
+    ) -> impl Iterator<Item = String> {
+        before.iter().flat_map(|(name, id)| {
+            let lost = after.get(name).is_some_and(|now| now != id);
+            let lost = lost.then(|| format!("{name} loses the keyboard"));
+            let to = after.iter().find(|(now, at)| *at == id && *now != name);
+            let to = to.map(|(now, _)| format!("the keyboard goes from {name} to {now}"));
+            lost.into_iter().chain(to)
+        })
+    }
+
+    /// A line that a request adds or takes away leaves the keyboard on the
+    /// control below it.
+    #[test]
+    fn a_control_keeps_the_keyboard_through_a_line_that_comes_or_goes() {
+        let (mut h, dir) = files_listed("lines");
+        let h = &mut h;
+        click(h, "Average of loaded");
+        let flat = "# k chi\n1.0 0.1\n2.0 0.1\n3.0 0.1\n";
+        std::fs::write(dir.join("p_k.chi"), flat).unwrap();
+        let send = |h: &mut App| {
+            let x = vec![1.0, 2.0, 3.0];
+            let item = crate::plot_files::GraphItem::FitK;
+            let sent = &mut h.state_mut().plot_data;
+            sent.set_fit_overlay("sent".to_owned(), item, x.clone(), x.clone(), x, 0);
+            ask!(h, PlotData, {})
+        };
+        let (left, only_2d) = ("Left unscaled", "hidden: drawn in 2D only");
+        let changes: [(&str, &str, Change); 8] = [
+            (
+                left,
+                "Same height",
+                &|h| ask!(h, PlotData, {"kweight": 0, "same_height": true}),
+            ),
+            (
+                left,
+                "each to its own",
+                &|h| ask!(h, PlotData, {"same_height": false}),
+            ),
+            (
+                only_2d,
+                "an average in 3D",
+                &|h| ask!(h, PlotData, {"view": "3D lines"}),
+            ),
+            (
+                only_2d,
+                "an average in 2D",
+                &|h| ask!(h, PlotData, {"view": "2D"}),
+            ),
+            ("Feffit fit", "a fit sent", &send),
+            (
+                only_2d,
+                "a fit in 3D",
+                &|h| ask!(h, PlotData, {"view": "3D surface"}),
+            ),
+            (
+                only_2d,
+                "a fit in 2D",
+                &|h| ask!(h, PlotData, {"view": "2D"}),
+            ),
+            (
+                "Feffit fit",
+                "no fit",
+                &|h| ask!(h, PlotData, {"action": "clear_fit"}),
+            ),
+        ];
+        let mut found = Vec::new();
+        for (line, when, change) in changes {
+            let lines = |h: &App| h.query_all_by_label_contains(line).count();
+            let (before, had) = (controls(h), lines(h));
+            change(h).unwrap();
+            h.run();
+            assert_ne!(had, lines(h), "{when}: {line}");
+            found.extend(keyboard_moved(&before, &controls(h)).map(|m| format!("{when}: {m}")));
         }
         std::fs::remove_dir_all(dir).unwrap();
         assert!(found.is_empty(), "{}", found.join("\n"));

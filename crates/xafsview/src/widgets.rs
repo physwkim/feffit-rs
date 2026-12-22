@@ -301,6 +301,20 @@ pub fn keyed_rows<T, K: egui::AsIdSalt>(
     });
 }
 
+/// What there is to show of `shown`, or nothing. It counts as one widget there
+/// or not, so its coming and going leaves the keyboard on the controls after it.
+pub fn when_some<T, R>(
+    ui: &mut egui::Ui,
+    shown: Option<T>,
+    show: impl FnOnce(&mut egui::Ui, T) -> R,
+) -> Option<R> {
+    let Some(shown) = shown else {
+        ui.skip_ahead_auto_ids(1);
+        return None;
+    };
+    Some(ui.scope(|ui| show(ui, shown)).inner)
+}
+
 /// A row of a table the user edits, known by a number given when it is added,
 /// as any of its fields can be typed over. The number is never copied: a clone
 /// of the table is of its values.
