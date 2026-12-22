@@ -3360,6 +3360,64 @@ set s02 = 0.9
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A tool's line about a group it could not do names the group once.
+#[test]
+fn a_tools_error_names_its_group_once() {
+    let dir = folder("nameonce", &[("cu.dat", CU_XMU), ("short5.dat", SHORT)]);
+    let mut h = harness();
+    load(&mut h, &["cu.dat", "short5.dat"].map(|n| dir.join(n)));
+    let app = h.state_mut();
+    let mut g = app.session.groups[0].clone();
+    g.label = "noflat".to_owned();
+    g.flat = None;
+    app.apply_group_changes(vec![GroupChange::Add(g)]);
+    let fallback = app.reduction.reduce_params();
+    let groups = app.session.groups.clone();
+    let once = |r: Result<String, String>, line: &str| {
+        let (Ok(msg) | Err(msg)) = r;
+        assert!(msg.contains(line), "{line}: {msg}");
+        assert!(!msg.contains("'short5'"), "{msg}");
+        assert!(!msg.contains("'noflat'"), "{msg}");
+    };
+    let args = serde_json::json!({"method": "default", "groups": ["short5"]});
+    let args = serde_json::from_value(args).unwrap();
+    let r = app.set_e0.apply_mcp(&groups, None, &[], &fallback, &args);
+    once(r.map(|r| r.0), "not set: short5: ");
+
+    for (args, line) in [
+        (serde_json::json!({"group": "short5"}), "short5: "),
+        (
+            serde_json::json!({"groups": ["cu", "short5"], "make_group": true}),
+            "not rebinned: short5: ",
+        ),
+    ] {
+        let args = serde_json::from_value(args).unwrap();
+        let r = app.rebin.apply_mcp(&groups, &fallback, &args);
+        once(r.map(|r| r.0), line);
+    }
+
+    let args = serde_json::json!({"standard": "cu", "data": ["short5"]});
+    let args = serde_json::from_value(args).unwrap();
+    let r = app.align.apply_mcp(&groups, &fallback, &args);
+    once(r.map(|r| r.0), "not aligned: short5: ");
+
+    let peak = serde_json::json!([{"shape": "gaussian", "center": 8990.0}]);
+    for (args, line) in [
+        (
+            serde_json::json!({"group": "noflat", "lineshapes": peak}),
+            "noflat: no flattened μ(E)",
+        ),
+        (
+            serde_json::json!({"groups": ["cu", "noflat"], "lineshapes": peak}),
+            "not fitted: noflat: no flattened μ(E)",
+        ),
+    ] {
+        let args = serde_json::from_value(args).unwrap();
+        once(app.peak_fit.apply_mcp(&groups, &args), line);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// An LCF target picked over MCP seeds the E range from its energies, and a
 /// target named again seeds it again, before the series checks the range.
 #[test]

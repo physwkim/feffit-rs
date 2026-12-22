@@ -14,7 +14,7 @@ use feffit::xasproc::mathutils::dmude;
 use rsplot::YAxis;
 use xraydb::XrayDb;
 
-use crate::group_remap::{Failures, GroupRemap, Sources};
+use crate::group_remap::{Failures, GroupRemap, Sources, reason};
 use crate::group_tools::{GroupChange, checked, group_checkboxes, group_combo, pick};
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
 
@@ -363,15 +363,17 @@ impl AlignWindow {
             return;
         };
         for i in self.data_groups(groups) {
-            match align_groups(s, &groups[i], self.with, &self.fit) {
+            let g = &groups[i];
+            match align_groups(s, g, self.with, &self.fit) {
                 Ok(fit) => self.rows.push(Row {
                     group: i,
                     shift: fit.shift,
                     fit: Some(fit),
                 }),
-                Err(e) => self
-                    .failures
-                    .add(format!("{}: {e}", groups[i].label), Sources::new([si, i])),
+                Err(e) => self.failures.add(
+                    format!("{}: {}", g.label, reason(&g.label, &e)),
+                    Sources::new([si, i]),
+                ),
             }
         }
     }

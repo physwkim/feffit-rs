@@ -1,5 +1,7 @@
 //! How the session's group list changed, for state that stores group indices.
 
+use feffit::xasdata::process::ProcessError;
+
 /// A change to the session's group list that shifts or invalidates stored group
 /// indices. The app's `remove_group`, `clear_groups` and `move_group`, the only
 /// places the list shrinks or reorders, hand it to every holder of a group
@@ -68,6 +70,16 @@ impl Sources {
 
     pub fn holds(&self, i: usize) -> bool {
         self.0.contains(&i)
+    }
+}
+
+/// Why a tool failed on the group `label`, for a line that names the group
+/// itself: `e` names one only when it is another, such as a standard.
+pub fn reason(label: &str, e: &ProcessError) -> String {
+    match e {
+        ProcessError::Missing { label: at, what } if at == label => format!("no {what}"),
+        ProcessError::Reduce { label: at, error } if at == label => error.to_string(),
+        _ => e.to_string(),
     }
 }
 

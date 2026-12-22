@@ -12,7 +12,7 @@ use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::rebin::{RebinGrid, rebin_and_compute, rebin_group};
 use rsplot::YAxis;
 
-use crate::group_remap::{Failures, GroupRemap, Sources};
+use crate::group_remap::{Failures, GroupRemap, Sources, reason};
 use crate::group_tools::{GroupChange, group_combo, has_mu, pick, pick_each};
 use crate::plot::{BLUE, ORANGE, RED};
 
@@ -241,7 +241,7 @@ impl RebinWindow {
                     mu: r.mu,
                     from: g.energy.len(),
                 })
-                .map_err(|e| format!("{}: {e}", g.label)),
+                .map_err(|e| format!("{}: {}", g.label, reason(&g.label, &e))),
         });
     }
 
@@ -263,9 +263,10 @@ impl RebinWindow {
                     taken.push(g.label.clone());
                     out.push(GroupChange::Add(g));
                 }
-                Err(e) => self
-                    .failures
-                    .add(format!("{}: {e}", src.label), Sources::new([i])),
+                Err(e) => self.failures.add(
+                    format!("{}: {}", src.label, reason(&src.label, &e)),
+                    Sources::new([i]),
+                ),
             }
         }
         self.note = Some(match &out[..] {

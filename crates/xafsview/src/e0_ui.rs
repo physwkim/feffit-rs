@@ -8,7 +8,7 @@ use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::e0::{E0Method, recorded_edge, set_e0};
 use xraydb::XrayDb;
 
-use crate::group_remap::{Failures, GroupRemap, Sources};
+use crate::group_remap::{Failures, GroupRemap, Sources, reason};
 use crate::group_tools::{GroupChange, Scope, has_mu};
 use crate::plot::RED;
 
@@ -146,7 +146,7 @@ impl SetE0Window {
             let mut g = groups[i].clone();
             let set = self
                 .method_of(&g)
-                .and_then(|m| set_e0(&mut g, m, fallback).map_err(|e| e.to_string()));
+                .and_then(|m| set_e0(&mut g, m, fallback).map_err(|e| reason(&g.label, &e)));
             match set {
                 Ok(e0) => {
                     done.push(format!("{} {e0:.2} eV", g.label));

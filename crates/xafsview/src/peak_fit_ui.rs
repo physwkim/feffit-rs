@@ -12,7 +12,7 @@ use feffit::xasproc::mathutils::interp_linear;
 use rsplot::YAxis;
 use xraydb::XrayDb;
 
-use crate::group_remap::{Failures, GroupRemap, Sources};
+use crate::group_remap::{Failures, GroupRemap, Sources, reason};
 use crate::group_tools::{group_combo, has_norm, pick, pick_each};
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
 
@@ -503,8 +503,10 @@ impl PeakFitWindow {
             }
             Err(e) => {
                 self.shown = None;
-                self.failures
-                    .add(format!("{}: {e}", g.label), Sources::new([i]));
+                self.failures.add(
+                    format!("{}: {}", g.label, reason(&g.label, &e)),
+                    Sources::new([i]),
+                );
             }
         }
     }
@@ -529,7 +531,8 @@ impl PeakFitWindow {
         let mut last = None;
         for (n, &i) in which.iter().enumerate() {
             let Some(g) = groups.get(i) else { continue };
-            let fit = peak_fit(g, self.space, self.emin, self.emax, &start, true);
+            let fit = peak_fit(g, self.space, self.emin, self.emax, &start, true)
+                .map_err(|e| reason(&g.label, &e));
             match &fit {
                 Ok(out) => {
                     start.clone_from(&out.lineshapes);
@@ -544,7 +547,7 @@ impl PeakFitWindow {
             self.sequence.push(SeqRow {
                 group: Some(i),
                 label: g.label.clone(),
-                fit: fit.map_err(|e| e.to_string()),
+                fit,
             });
         }
         let good = self.sequence.iter().filter(|r| r.fit.is_ok()).count();
