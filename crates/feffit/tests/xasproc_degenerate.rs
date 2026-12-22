@@ -275,6 +275,27 @@ fn autobk_takes_an_rbkg_beyond_its_transform_as_all_of_it() {
     }
 }
 
+/// Boundary on the degrees of freedom: a knot for every residual leaves none.
+#[test]
+fn a_background_with_a_knot_a_residual_keeps_a_finite_redchi() {
+    let (e, mu) = edge(4000, 0.2);
+    let with = |nknots| {
+        let p = AutobkParams {
+            rbkg: 0.5,
+            nknots,
+            nclamp: 0,
+            ..AutobkParams::default()
+        };
+        autobk(&e, &mu, &p).expect("autobk")
+    };
+    let residuals = 2 * with(None).irbkg;
+    for nknots in [residuals - 1, residuals] {
+        let done = with(Some(nknots));
+        assert_eq!(done.nspl, nknots);
+        assert!(done.redchi.is_finite(), "{nknots}: {}", done.redchi);
+    }
+}
+
 #[test]
 fn diffkk_needs_two_points_on_its_kk_grid() {
     let (e, mu) = edge(14, 0.0005);

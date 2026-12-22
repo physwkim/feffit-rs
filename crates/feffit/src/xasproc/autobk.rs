@@ -160,7 +160,7 @@ pub struct Autobk {
     pub mu_fit: Vec<f64>,
     /// `sum(resid^2)` at the solution.
     pub chisqr: f64,
-    /// reduced chi-square `chisqr / (2*irbkg + 2*nclamp - nspl)`.
+    /// reduced chi-square `chisqr / max(1, 2*irbkg + 2*nclamp - nspl)`.
     pub redchi: f64,
     /// unscaled covariance `(JᵀJ)⁻¹` of the `nspl` knot coefficients
     /// (`scipy.optimize.leastsq`'s `cov_x`); `None` if the fit was singular.
@@ -578,13 +578,14 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
     let best = result.x;
 
     // chisqr / redchi exactly as larch: chisqr = sum(resid(best)^2),
-    // redchi = chisqr / (2*irbkg + 2*nclamp - nspl)
+    // redchi = chisqr / (2*irbkg + 2*nclamp - nspl), but, as lmfit, by 1 where
+    // larch divides by 0
     let final_resid = resid(
         &best, ncoefs, &kraw_fit, &mu_fit, chi_std_r, &knots, order, &kout, &ftwin, ft_grid, irbkg,
         p.nclamp, p.clamp_lo, p.clamp_hi,
     );
     let chisqr: f64 = final_resid.iter().map(|r| r * r).sum();
-    let redchi = chisqr / (2.0 * irbkg as f64 + 2.0 * p.nclamp as f64 - nspl as f64);
+    let redchi = chisqr / (2.0 * irbkg as f64 + 2.0 * p.nclamp as f64 - nspl as f64).max(1.0);
     let coefs_std: Vec<f64> = (0..nspl)
         .map(|i| match &covar {
             Some(c) => (redchi * c[i][i]).sqrt(),
