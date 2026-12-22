@@ -278,6 +278,8 @@ versioned independently.
 - PCA suggests a number of components also when the training spectra
   depend on each other, as three mixtures of two species do; its IND was
   NaN there and the suggestion none.
+- A fit names the parameter whose value is infinite or not a number, as
+  1/0 is; it blamed the model.
 
 ## [0.4.1] - 2026-12-17
 

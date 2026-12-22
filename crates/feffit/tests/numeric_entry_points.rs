@@ -533,7 +533,7 @@ fn at_fits(
     };
     at_data_sets(at, |ds| {
         let mut params = Parameters::new();
-        params.add_var("amp", 0.9);
+        params.add_var("amp", at.num("Parameters.value", 0.9));
         let fds = FitDataSet {
             dataset: ds.clone(),
             specs: vec![specs.clone()],
@@ -546,8 +546,18 @@ fn at_fits(
 /// A path of no amplitude leaves the uncertainties undefined, which `Best`
 /// says with NaN.
 fn fit(params: &mut Parameters, fds: &mut [FitDataSet]) -> Vec<String> {
-    let done = format!("{:?}", feffit(params, fds));
+    let done = format!("{:?}", feffit(params, fds).map_err(|e| e.to_string()));
     vec![done.replace("stderr: NaN", "stderr: undefined")]
+}
+
+fn bounded(at: &At, min: f64, max: f64) -> Vec<String> {
+    let mut p = Parameters::new();
+    let done = p
+        .add_var_bounded("sig", at.num("value", 0.003), min, max)
+        .and_then(|()| p.update_constraints());
+    let x = p.internal_x0();
+    p.set_var_internal(&x);
+    fills!(done, (p.symbols(), p.var_scale_gradients(&x), x))
 }
 
 fn data_sets() -> Vec<Case> {
@@ -631,6 +641,24 @@ fn data_sets() -> Vec<Case> {
                 let done = feffit_eval(params, fds);
                 fills!(done, fds[0].dataset.paths[0].params)
             })
+        }),
+        ("Parameters::update_constraints", |at| {
+            let mut p = Parameters::new();
+            p.add_var("amp", at.num("value (var)", 0.9));
+            p.add_fixed("alpha", at.num("value (fixed)", 0.01));
+            p.set_const("reff", at.num("value (const)", 2.5));
+            p.add_expr("dr", "alpha * reff");
+            let done = p.update_constraints();
+            fills!(done, p.symbols())
+        }),
+        ("Parameters::add_var_bounded", |at| {
+            bounded(at, at.num("min", 0.0), at.num("max", 0.1))
+        }),
+        ("Parameters::add_var_bounded", |at| {
+            bounded(at, at.num("min", 0.0), f64::INFINITY)
+        }),
+        ("Parameters::add_var_bounded", |at| {
+            bounded(at, f64::NEG_INFINITY, at.num("max", 0.1))
         }),
         ("nspline", |at| {
             says!(nspline(

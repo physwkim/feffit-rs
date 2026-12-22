@@ -664,7 +664,10 @@ fn fit_with(
         let bkg_names = &bkg_names;
         let fcn = |vars: &[f64]| -> Result<Vec<f64>, FitError> {
             params.set_var_internal(vars);
-            apply_params(params, datasets, compiled, defs, bkg_names)?;
+            apply_params(params, datasets, compiled, defs, bkg_names).map_err(|e| match e {
+                FitError::Param(ParamError::Number { .. }) => FitError::NonFinite,
+                e => e,
+            })?;
             let mut out = Vec::new();
             for fds in datasets.iter_mut() {
                 let residual = fds.dataset.residual(false);
