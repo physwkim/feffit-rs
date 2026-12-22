@@ -547,6 +547,10 @@ versioned independently.
 - The reply of the MCP tool `set_path` gives the path's index, which the
   tools take, and its number, which its variables end in; it called the
   index "path 1".
+- An MCP call that brings another tab or Autobk graph to the front says
+  so at the end of its reply; a `deglitch` dry run, `edit_mu` find,
+  `load_data`, `open_data`, `build_feff_inp` and `run_feff` did it
+  silently.
 
 ## [0.4.1] - 2026-12-17
 

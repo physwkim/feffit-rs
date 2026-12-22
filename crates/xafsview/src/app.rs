@@ -98,6 +98,13 @@ struct ShotWindow {
     name: String,
 }
 
+/// An MCP call not answered yet, and what the main window showed when it came.
+struct McpCall {
+    reply: mcp::TextReply,
+    tab: Tab,
+    graph: GraphType,
+}
+
 /// An MCP `screenshot` awaiting its [`egui::ViewportCommand::Screenshot`]: the viewport
 /// asked for and, for a pop-up, the window, so one closed before the capture
 /// fails the call instead of parking it.
@@ -276,10 +283,10 @@ pub struct XafsViewApp {
     /// batch `load_data` — the single job slot holds at most one); answered by
     /// the job's finisher ([`finish_feffit`](Self::finish_feffit) /
     /// [`finish_build_xmu`](Self::finish_build_xmu)) or the job-failure path.
-    mcp_job_reply: Option<mcp::TextReply>,
+    mcp_job_reply: Option<McpCall>,
     /// A parked MCP `run_feff` reply: the Feff tab's run finishes on its own
     /// thread and is drained each frame while this is set.
-    mcp_feff_reply: Option<mcp::TextReply>,
+    mcp_feff_reply: Option<McpCall>,
     /// MCP `screenshot` replies awaiting their capture.
     mcp_shot_replies: Vec<PendingShot>,
     /// The captures' way back from the painter's screenshot callbacks.
@@ -786,7 +793,9 @@ impl XafsViewApp {
                 let _ = reply.send(self.apply_mcp_zoom(args, ctx));
             }
             mcp::McpRequest::Deglitch { nsig, apply, reply } => {
-                let _ = reply.send(self.apply_mcp_deglitch(&nsig, apply));
+                let call = self.mcp_call(reply);
+                let told = self.apply_mcp_deglitch(&nsig, apply);
+                self.answer(call, told);
             }
             mcp::McpRequest::SetTab { tab, reply } => {
                 // "Feffit_txt" stays accepted: the tab's label until the Fit
@@ -810,15 +819,16 @@ impl XafsViewApp {
                 });
             }
             mcp::McpRequest::RunAutobk { reply } => {
+                let call = self.mcp_call(reply);
                 if self.jobs.busy() {
-                    let _ = reply.send(Err(JOB_BUSY.to_owned()));
+                    self.answer(call, Err(JOB_BUSY.to_owned()));
                 } else if self.run_reduction() {
                     // Started: park the reply for finish_reduction (or the
                     // job-failure path in the frame hook).
-                    self.mcp_job_reply = Some(reply);
+                    self.mcp_job_reply = Some(call);
                 } else {
                     // Refused synchronously; the status line carries the reason.
-                    let _ = reply.send(Err(self.status.line().to_owned()));
+                    self.answer(call, Err(self.status.line().to_owned()));
                 }
             }
             mcp::McpRequest::RunFit { mode, reply } => {
@@ -842,7 +852,7 @@ impl XafsViewApp {
                             if self.jobs.busy() {
                                 // Started: park the reply for finish_feffit (or
                                 // the job-failure path in the frame hook).
-                                self.mcp_job_reply = Some(reply);
+                                self.mcp_job_reply = Some(self.mcp_call(reply));
                             } else {
                                 // The job did not start; the status line
                                 // carries why.
@@ -917,7 +927,7 @@ impl XafsViewApp {
                     }
                     "open" => {
                         if self.load_athena(path) {
-                            self.mcp_job_reply = Some(reply);
+                            self.mcp_job_reply = Some(self.mcp_call(reply));
                         } else {
                             let _ = reply.send(Err(self.status.line().to_owned()));
                         }
@@ -936,7 +946,7 @@ impl XafsViewApp {
                     let _ = reply.send(Err(JOB_BUSY.to_owned()));
                 } else if self.run_multi_autobk() {
                     // Started: finish_multi_autobk answers with the summary.
-                    self.mcp_job_reply = Some(reply);
+                    self.mcp_job_reply = Some(self.mcp_call(reply));
                 } else {
                     let _ = reply.send(Err(self.status.line().to_owned()));
                 }
@@ -1057,19 +1067,23 @@ impl XafsViewApp {
                 let _ = reply.send(r);
             }
             mcp::McpRequest::EditMu { args, reply } => {
-                let _ = reply.send(self.apply_mcp_edit_mu(&args));
+                let call = self.mcp_call(reply);
+                let told = self.apply_mcp_edit_mu(&args);
+                self.answer(call, told);
             }
             mcp::McpRequest::BuildFeffInp { args, reply } => {
+                let call = self.mcp_call(reply);
                 let built = self.atoms_tab.apply_mcp(&args, &mut self.feff_inp);
                 if built.is_ok() {
                     // The Atoms tab hands off to the Feff tab on a build.
                     self.tab = Tab::Feff;
                 }
-                let _ = reply.send(built);
+                self.answer(call, built);
             }
             mcp::McpRequest::RunFeff { backend, reply } => {
+                let call = self.mcp_call(reply);
                 if self.mcp_feff_reply.is_some() {
-                    let _ = reply.send(Err("FEFF is already running.".to_owned()));
+                    self.answer(call, Err("FEFF is already running.".to_owned()));
                 } else {
                     match self.feff_tab.mcp_start(
                         backend.as_deref(),
@@ -1078,11 +1092,9 @@ impl XafsViewApp {
                     ) {
                         Ok(()) => {
                             self.tab = Tab::Feff;
-                            self.mcp_feff_reply = Some(reply);
+                            self.mcp_feff_reply = Some(call);
                         }
-                        Err(e) => {
-                            let _ = reply.send(Err(e));
-                        }
+                        Err(e) => self.answer(call, Err(e)),
                     }
                 }
             }
@@ -1126,6 +1138,7 @@ impl XafsViewApp {
     /// [`build_xmu_with`]: Self::build_xmu_with
     /// [`finish_build_xmu`]: Self::finish_build_xmu
     fn mcp_load_data(&mut self, paths: Vec<std::path::PathBuf>, reply: mcp::TextReply) {
+        let call = self.mcp_call(reply);
         let loaded = self.loaded_files();
         let total = paths.len();
         let mut seen = std::collections::HashSet::new();
@@ -1141,7 +1154,7 @@ impl XafsViewApp {
             }
         }
         if to_build.is_empty() {
-            let _ = reply.send(Ok(format!("all {total} file(s) already loaded")));
+            self.answer(call, Ok(format!("all {total} file(s) already loaded")));
             return;
         }
         if let [path] = to_build.as_slice() {
@@ -1156,11 +1169,12 @@ impl XafsViewApp {
                 }
                 Err(e) => Err(format!("Open failed: {}: {e}", path.display())),
             };
-            let _ = reply.send(self.status.tell(outcome, skipped));
+            let told = self.status.tell(outcome, skipped);
+            self.answer(call, told);
             return;
         }
         if self.jobs.busy() {
-            let _ = reply.send(Err(JOB_BUSY.to_owned()));
+            self.answer(call, Err(JOB_BUSY.to_owned()));
             return;
         }
         match ImportState::open(&to_build[0]) {
@@ -1171,16 +1185,14 @@ impl XafsViewApp {
                     Err(e) => self.status.error(e),
                 }
                 if self.jobs.busy() {
-                    self.mcp_job_reply = Some(reply);
+                    self.mcp_job_reply = Some(call);
                 } else {
-                    let _ = reply.send(Err(self.status.line().to_owned()));
+                    self.answer(call, Err(self.status.line().to_owned()));
                 }
             }
             Err(e) => {
-                let _ = reply.send(Err(format!(
-                    "Open failed (first file): {}: {e}",
-                    to_build[0].display()
-                )));
+                let e = format!("Open failed (first file): {}: {e}", to_build[0].display());
+                self.answer(call, Err(e));
             }
         }
     }
@@ -1702,6 +1714,7 @@ impl XafsViewApp {
     /// representative ([`ImportState::apply_mcp`]), then Autobk Start — the
     /// batch μ(E) job, whose summary answers the parked reply.
     fn apply_mcp_open_data(&mut self, a: mcp::OpenDataArgs, reply: mcp::TextReply) {
+        let call = self.mcp_call(reply);
         let checked = self.check_open_data(&a).and_then(|(loader, import)| {
             if a.start == Some(true) {
                 if !loader.has_staged() {
@@ -1720,7 +1733,7 @@ impl XafsViewApp {
         let (loader, import) = match checked {
             Ok(c) => c,
             Err(e) => {
-                let _ = reply.send(Err(e));
+                self.answer(call, Err(e));
                 return;
             }
         };
@@ -1728,20 +1741,14 @@ impl XafsViewApp {
         self.import = import;
         let state = open_data_text(&self.open_data, &self.import);
         if a.start != Some(true) {
-            let _ = reply.send(Ok(state));
+            self.answer(call, Ok(state));
             return;
         }
         match self.open_data_start() {
-            Ok(Some(told)) => {
-                let _ = reply.send(Ok(format!("{told}\n{state}")));
-            }
-            Ok(None) if self.jobs.busy() => self.mcp_job_reply = Some(reply),
-            Ok(None) => {
-                let _ = reply.send(Err(self.status.line().to_owned()));
-            }
-            Err(e) => {
-                let _ = reply.send(Err(e));
-            }
+            Ok(Some(told)) => self.answer(call, Ok(format!("{told}\n{state}"))),
+            Ok(None) if self.jobs.busy() => self.mcp_job_reply = Some(call),
+            Ok(None) => self.answer(call, Err(self.status.line().to_owned())),
+            Err(e) => self.answer(call, Err(e)),
         }
     }
 
@@ -1796,6 +1803,7 @@ impl XafsViewApp {
     /// Run all on the job slot (the reply is parked for its summary) or the
     /// disk writes, whose outcome prefixes the results table.
     fn apply_mcp_feffit_batch(&mut self, a: mcp::FeffitBatchArgs, reply: mcp::TextReply) {
+        let asked = self.mcp_call(reply);
         let call = self
             .feffit_batch
             .check_mcp(&self.session.groups, &self.session.selected, &a)
@@ -1809,7 +1817,7 @@ impl XafsViewApp {
         let call = match call {
             Ok(call) => call,
             Err(e) => {
-                let _ = reply.send(Err(e));
+                self.answer(asked, Err(e));
                 return;
             }
         };
@@ -1824,7 +1832,7 @@ impl XafsViewApp {
             None => Ok(text),
             Some(BatchAction::RunAll) => {
                 if self.start_feffit_batch() {
-                    self.mcp_job_reply = Some(reply);
+                    self.mcp_job_reply = Some(asked);
                     return;
                 } else {
                     Err(self.status.line().to_owned())
@@ -1833,7 +1841,7 @@ impl XafsViewApp {
             Some(BatchAction::SaveItems) => above(self.write_saved_items(), &text),
             Some(BatchAction::SaveFeffitOutputs) => above(self.write_feffit_output_files(), &text),
         };
-        let _ = reply.send(outcome);
+        self.answer(asked, outcome);
     }
 
     /// MCP `theory`: the Autobk Data box's Theory row — the ✕ (clear), then
@@ -1988,6 +1996,37 @@ impl XafsViewApp {
             self.reduction.show_range,
             self.behind_note(Tab::Autobk)
         ))
+    }
+
+    fn mcp_call(&self, reply: mcp::TextReply) -> McpCall {
+        McpCall {
+            reply,
+            tab: self.tab,
+            graph: self.reduction.graph,
+        }
+    }
+
+    /// Answer `call`, telling which tab and Autobk graph the main window has
+    /// switched to since it came.
+    fn answer(&self, call: McpCall, told: Result<String, String>) {
+        let mut to = Vec::new();
+        if self.tab != call.tab {
+            to.push(format!("tab = {:?}", self.tab.label()));
+        }
+        if self.reduction.graph != call.graph {
+            let graph = self.reduction.graph.label();
+            to.push(format!(
+                "graph = {graph:?}{}",
+                self.behind_note(Tab::Autobk)
+            ));
+        }
+        let told = if to.is_empty() {
+            told
+        } else {
+            let note = format!("\nswitched: {}", to.join("; "));
+            told.map(|t| t + &note).map_err(|e| e + &note)
+        };
+        let _ = call.reply.send(told);
     }
 
     /// What an MCP reply on the graph of `tab` ends with while another tab is
@@ -2631,8 +2670,8 @@ impl XafsViewApp {
             self.watcher.import_told(&items);
         }
         let told = self.status.report(outcome, items);
-        if let Some(reply) = self.mcp_job_reply.take() {
-            let _ = reply.send(told);
+        if let Some(call) = self.mcp_job_reply.take() {
+            self.answer(call, told);
         }
     }
 
@@ -4406,16 +4445,17 @@ impl XafsViewApp {
         };
         // Answer a parked MCP run_fit with every group by name, after the
         // summary line when there were several.
-        if let Some(reply) = self.mcp_job_reply.take() {
+        if let Some(call) = self.mcp_job_reply.take() {
             if targets_len > 1 {
                 told.insert(0, msg.clone());
             }
             let text = told.join("\n\n");
-            let _ = reply.send(if failed || fit_ok == 0 {
+            let told = if failed || fit_ok == 0 {
                 Err(text)
             } else {
                 Ok(text)
-            });
+            };
+            self.answer(call, told);
         }
         if failed || fit_ok == 0 {
             self.status.error(msg);
@@ -4474,13 +4514,13 @@ impl XafsViewApp {
                 let told = app.status.report(outcome, items.collect());
                 // Answer a parked MCP feffit_batch run_all with the summary, the
                 // failed and dropped groups and the results table.
-                if let Some(reply) = app.mcp_job_reply.take() {
+                if let Some(call) = app.mcp_job_reply.take() {
                     let table = app.feffit_batch.state_text(
                         &app.session.groups,
                         &app.session.selected,
                         &app.feffit,
                     );
-                    let _ = reply.send(above(told, &table));
+                    app.answer(call, above(told, &table));
                 }
             })
         });
@@ -5803,8 +5843,8 @@ impl eframe::App for XafsViewApp {
                 // The single job slot means a parked MCP reply belongs to this
                 // job — answer it so the client is not left hanging. Same for
                 // the In-situ rebuild armed on a reduction job: disarm it.
-                if let Some(reply) = self.mcp_job_reply.take() {
-                    let _ = reply.send(Err(msg.clone()));
+                if let Some(call) = self.mcp_job_reply.take() {
+                    self.answer(call, Err(msg.clone()));
                 }
                 self.insitu_rebuild_after_reduce = false;
                 self.status.error(msg);
@@ -5830,8 +5870,8 @@ impl eframe::App for XafsViewApp {
         // while it is shown, so drain it here until the run reports.
         if self.mcp_feff_reply.is_some() {
             if let Some(result) = self.feff_tab.mcp_poll() {
-                if let Some(reply) = self.mcp_feff_reply.take() {
-                    let _ = reply.send(result);
+                if let Some(call) = self.mcp_feff_reply.take() {
+                    self.answer(call, result);
                 }
             } else {
                 ui.ctx()

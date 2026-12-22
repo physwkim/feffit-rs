@@ -5604,6 +5604,7 @@ mod output_files {
         let dir = folder("feffrun", &[("feff0009.dat", "a path of the user's\n")]);
         let mut h = harness();
         h.state_mut().session.folders.atoms_dir = Some(dir.clone());
+        h.state_mut().tab = Tab::Feff;
         let mut run = |inp: String| {
             h.state_mut().feff_inp = inp;
             let backend = Some("feff8l".to_owned());
@@ -6772,6 +6773,7 @@ mod output_files {
         let dir = folder("feffailed", &[]);
         let mut h = harness();
         h.state_mut().session.folders.atoms_dir = Some(dir.clone());
+        h.state_mut().tab = Tab::Feff;
         let mut run = |inp: &str| {
             h.state_mut().feff_inp = inp.to_owned();
             let backend = Some("feff8l".to_owned());
@@ -19337,5 +19339,77 @@ fn a_fit_refused_for_a_path_names_it_as_the_tab_does() {
         told.starts_with("index 1: path 2 \"feff0002.dat\""),
         "{told}"
     );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_call_that_switches_the_tab_or_graph_says_so() {
+    use crate::mcp::McpRequest;
+    use serde_json::{from_value, json};
+    let files = [("cu.dat", CU_XMU), ("a.dat", CU_XMU), ("b.dat", CU_XMU)];
+    let dir = folder("switched", &files);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    h.state_mut().session.folders.atoms_dir = Some(dir.join("feff"));
+    h.state_mut().session.change(0, |g| g.mu[5] += 0.03);
+    let on = |h: &mut Harness<'static, XafsViewApp>, tab: Tab| {
+        h.state_mut().tab = tab;
+        h.state_mut().reduction.graph = GraphType::ChiR;
+        h.run();
+    };
+    let last = |told: &str| told.lines().last().unwrap().to_owned();
+    let both = "switched: tab = \"Autobk\"; graph = \"XMU + BKG\"";
+
+    let deglitch = |h: &mut Harness<'static, XafsViewApp>| {
+        let nsig = Some(from_value(json!(3.0)).unwrap());
+        output_files::ask(h, |reply| McpRequest::Deglitch {
+            nsig,
+            apply: false,
+            reply,
+        })
+        .unwrap()
+    };
+    on(&mut h, Tab::Feffit);
+    let told = deglitch(&mut h);
+    assert!(told.starts_with("1 candidate(s)"), "{told}");
+    assert_eq!(last(&told), both, "{told}");
+    assert!(!deglitch(&mut h).contains("switched"));
+
+    on(&mut h, Tab::Feffit);
+    let args = from_value(json!({ "action": "find", "nsig": 3.0 })).unwrap();
+    let told = output_files::ask(&mut h, |reply| McpRequest::EditMu { args, reply }).unwrap();
+    assert_eq!(last(&told), both, "{told}");
+
+    let loaded = |h: &mut Harness<'static, XafsViewApp>, files: &[&str]| {
+        let paths = files.iter().map(|f| dir.join(f)).collect();
+        output_files::ask(h, |reply| McpRequest::LoadData { paths, reply }).unwrap()
+    };
+    on(&mut h, Tab::Autobk);
+    std::fs::write(dir.join("one.dat"), CU_XMU).unwrap();
+    let told = loaded(&mut h, &["one.dat"]);
+    assert_eq!(last(&told), "switched: graph = \"XMU + BKG\"", "{told}");
+    on(&mut h, Tab::Feffit);
+    let told = loaded(&mut h, &["a.dat", "b.dat"]);
+    assert_eq!(
+        last(&told),
+        "switched: graph = \"XMU + BKG\"; not on screen: the Feffit tab is in front, \
+         set_tab \"Autobk\" shows this graph",
+        "{told}"
+    );
+
+    let feff = "switched: tab = \"Feff\"";
+    on(&mut h, Tab::Atoms);
+    let args = from_value(json!({})).unwrap();
+    let told = output_files::ask(&mut h, |reply| McpRequest::BuildFeffInp { args, reply });
+    let told = told.unwrap();
+    assert_eq!(last(&told), feff, "{told}");
+    on(&mut h, Tab::Feffit);
+    h.state_mut().feff_inp = "TITLE no atoms\n".to_owned();
+    let told = output_files::ask(&mut h, |reply| McpRequest::RunFeff {
+        backend: None,
+        reply,
+    });
+    let told = told.unwrap_err();
+    assert_eq!(last(&told), feff, "{told}");
     std::fs::remove_dir_all(dir).unwrap();
 }
