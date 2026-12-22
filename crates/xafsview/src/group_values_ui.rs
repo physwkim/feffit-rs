@@ -9,12 +9,12 @@ use std::path::Path;
 
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
+use feffit::digits::statistic;
 use feffit::xasdata::XasGroup;
 use feffit::xasdata::process::whiteline::white_line_of;
 use rsplot::YAxis;
 
 use crate::chi_io::one_line;
-use crate::feffit_ui::statistic;
 use crate::plot::{BLUE, RED};
 
 #[derive(Clone, Copy, PartialEq, Eq)]

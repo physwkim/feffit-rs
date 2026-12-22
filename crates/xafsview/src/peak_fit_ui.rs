@@ -6,6 +6,7 @@ use std::path::Path;
 
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
+use feffit::digits::{statistic, value_and_error};
 use feffit::xasdata::XasGroup;
 use feffit::xasdata::process::peakfit::{Lineshape, PeakFit, PeakSpace, Shape, peak_fit};
 use feffit::xasproc::mathutils::interp_linear;
@@ -13,7 +14,6 @@ use rsplot::YAxis;
 use xraydb::XrayDb;
 
 use crate::chi_io::one_line;
-use crate::feffit_ui::{statistic, value_and_error};
 use crate::group_remap::{Failures, reason};
 use crate::group_tools::{Pick, Said, has_norm, pick, pick_each};
 use crate::limit::free;

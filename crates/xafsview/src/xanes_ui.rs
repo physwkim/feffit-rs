@@ -12,11 +12,11 @@
 
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
+use feffit::digits::statistic;
 use feffit::xasdata::{arctan_step, centroid, peak, valley, x_at_y};
 use rsplot::YAxis;
 
 use crate::analysis_ui::array_xy;
-use crate::feffit_ui::statistic;
 use crate::group_tools::{Pick, Said, pick};
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, GREEN, ORANGE, PURPLE};

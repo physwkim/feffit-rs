@@ -5,6 +5,7 @@
 
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
+use feffit::digits::{statistic, value_and_error};
 use feffit::xasdata::XasGroup;
 use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::difference::{DiffForm, difference, spline_area};
@@ -12,7 +13,6 @@ use feffit::xasdata::process::logratio::{LogRatio, log_ratio_groups};
 use feffit::xasdata::process::{How, compute_like};
 use rsplot::YAxis;
 
-use crate::feffit_ui::{statistic, value_and_error};
 use crate::group_tools::{GroupChange, GroupRef, Outcome, Pick, Said, has_chi, has_mu, pick};
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, GREEN, ORANGE, RED};

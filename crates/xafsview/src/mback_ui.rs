@@ -10,11 +10,11 @@
 
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
+use feffit::digits::statistic;
 use feffit::xasdata::{Edge, MbackNorm, MbackNormParams, XasGroup, mback_norm};
 use rsplot::YAxis;
 use xraydb::XrayDb;
 
-use crate::feffit_ui::statistic;
 use crate::group_tools::{Pick, Said, pick};
 use crate::limit::Limit;
 use crate::plot::{BLUE, ORANGE, RED};

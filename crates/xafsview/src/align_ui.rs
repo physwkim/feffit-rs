@@ -5,6 +5,7 @@
 
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
+use feffit::digits::statistic;
 use feffit::xasdata::XasGroup;
 use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::align::{
@@ -14,7 +15,6 @@ use feffit::xasproc::mathutils::dmude;
 use rsplot::YAxis;
 use xraydb::XrayDb;
 
-use crate::feffit_ui::statistic;
 use crate::group_remap::{Failures, reason};
 use crate::group_tools::{
     GroupChange, Marks, Pick, Report, Said, checked, group_checkboxes, group_row, pick, pick_each,

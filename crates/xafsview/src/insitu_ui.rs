@@ -25,12 +25,12 @@ use std::fmt::Write as _;
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
 use egui::Color32;
+use feffit::digits::{statistic, value_and_error};
 use feffit::xasdata::XasGroup;
 use feffit::xasproc::mathutils::interp_linear;
 use rsplot::{Colormap, ColormapMesh3D, YAxis};
 
 use crate::chi_io::one_line;
-use crate::feffit_ui::{statistic, value_and_error};
 use crate::group_tools::Said;
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, ORANGE, RED};

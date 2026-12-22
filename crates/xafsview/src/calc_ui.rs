@@ -12,9 +12,9 @@
 //! no [`rsplot`] handle.
 
 use eframe::egui;
+use feffit::digits::statistic;
 use xraydb::{CrossSectionKind, XrayDb};
 
-use crate::feffit_ui::statistic;
 use crate::group_tools::Said;
 use crate::limit::{Limit, free};
 use crate::plot::RED;

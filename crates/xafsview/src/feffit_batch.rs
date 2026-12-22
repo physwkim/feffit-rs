@@ -14,11 +14,12 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use eframe::egui;
+use feffit::digits::{statistic, value_and_error};
 use feffit::xasdata::XasGroup;
 use rayon::prelude::*;
 
 use crate::chi_io::one_line;
-use crate::feffit_ui::{FeffitPlot, FeffitUi, OutputFiles, SavedPath, statistic, value_and_error};
+use crate::feffit_ui::{FeffitPlot, FeffitUi, OutputFiles, SavedPath};
 use crate::group_tools::Pick;
 use crate::limit::Limit;
 use crate::outputs::{Row, made_id};

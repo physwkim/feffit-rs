@@ -11,6 +11,7 @@
 use std::sync::Arc;
 
 use eframe::egui;
+use feffit::digits::{found, given, statistic, value_and_error};
 use feffit::feffdat::{FeffDatFile, FeffPath, KGrid, ff2chi};
 use feffit::params::Parameters;
 use feffit::xasdata::{Window, XasGroup};
@@ -766,64 +767,6 @@ impl ReportKind {
             ReportKind::ResultsSumm => "Results summary",
         }
     }
-}
-
-/// The power of ten of the first digit of `v`.
-fn magnitude(v: f64) -> i32 {
-    let text = format!("{v:e}");
-    let power = text.split_once('e').and_then(|(_, p)| p.parse().ok());
-    power.unwrap_or(0)
-}
-
-/// `v`, which the fit was given, as `layout` has it, or to its last digit, the
-/// tenth at most, where the layout cuts it off.
-fn given(v: f64, layout: String) -> String {
-    let holds = |x: f64| (x - v).abs() <= v.abs() * 1e-10;
-    if !v.is_finite() || layout.parse().is_ok_and(holds) {
-        return layout;
-    }
-    let v: f64 = format!("{v:.9e}").parse().unwrap_or(v);
-    if v.abs() < 1e-4 {
-        format!("{v:e}")
-    } else {
-        v.to_string()
-    }
-}
-
-/// `v`, which the fit found to `err`, as `layout` has it while two digits show
-/// of the smaller of the two, else to its fourth.
-fn found(v: f64, err: f64, layout: String) -> String {
-    let decimals = layout.split_once('.').map_or(0, |(_, d)| d.len()) as i32;
-    let told = [v, err].into_iter().filter(|x| x.is_finite() && *x != 0.0);
-    let Some(first) = told.map(magnitude).min() else {
-        return layout;
-    };
-    if !v.is_finite() || decimals > -first || layout.parse() == Ok(v) {
-        return layout;
-    }
-    let decimals = (3 - first).min(9 - magnitude(v)).max(decimals);
-    if v.abs() < 1e-4 {
-        format!("{v:.*e}", (decimals + magnitude(v)) as usize)
-    } else {
-        format!("{v:.*}", decimals as usize)
-    }
-}
-
-/// A fit's value and its error, laid out with `decimals`. A value without an
-/// error follows from what the fit was given.
-pub(crate) fn value_and_error(v: f64, err: f64, decimals: usize) -> (String, String) {
-    let layout = format!("{v:.decimals$}");
-    let value = if err == 0.0 {
-        given(v, layout)
-    } else {
-        found(v, err, layout)
-    };
-    (value, statistic(err, decimals))
-}
-
-/// A number of the fit that has no error, laid out with `decimals`.
-pub(crate) fn statistic(v: f64, decimals: usize) -> String {
-    found(v, v, format!("{v:.decimals$}"))
 }
 
 /// What the text pop-up of the action rows shows.
@@ -3490,33 +3433,6 @@ mod tests {
                 "{} should require a fit",
                 kind.title()
             );
-        }
-    }
-
-    #[test]
-    fn a_fits_number_leaves_its_layout_where_that_loses_digits() {
-        for (v, err, told) in [
-            // Given: to its last digit, the tenth at most.
-            (12.0, 0.0, "12.000000 ± 0.000000"),
-            (1e-6, 0.0, "0.000001 ± 0.000000"),
-            (-1.2e-6, 0.0, "-1.2e-6 ± 0.000000"),
-            (0.00123456789, 0.0, "0.00123456789 ± 0.000000"),
-            (0.1 + 0.2, 0.0, "0.300000 ± 0.000000"),
-            (2.0 / 3.0, 0.0, "0.6666666667 ± 0.000000"),
-            (12345.678901234, 0.0, "12345.678901 ± 0.000000"),
-            // Found: two digits of it and of its error show, or four do.
-            (1.04e-5, 1.04e-5, "0.000010 ± 0.000010"),
-            (9.4e-6, 0.5, "9.400e-6 ± 0.500000"),
-            (0.934521876, 9.4e-6, "0.934521876 ± 9.400e-6"),
-            (3.4219e-5, 1.234e-7, "3.42190e-5 ± 1.234e-7"),
-            (12345.678901234, 1e-9, "12345.678901 ± 1.000e-9"),
-            (0.0, 1e-9, "0.000000 ± 1.000e-9"),
-            (3.4219e-7, f64::NAN, "3.422e-7 ± NaN"),
-            (f64::NAN, f64::NAN, "NaN ± NaN"),
-            (1e-310, 1e-9, "1.000e-310 ± 1.000e-9"),
-        ] {
-            let (v, err) = value_and_error(v, err, 6);
-            assert_eq!(format!("{v} ± {err}"), told);
         }
     }
 

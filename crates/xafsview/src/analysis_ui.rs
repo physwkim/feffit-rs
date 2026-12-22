@@ -14,13 +14,13 @@ use std::path::Path;
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
 use egui::Color32;
+use feffit::digits::{statistic, value_and_error};
 use feffit::xasdata::{PcaModel, XasGroup, lincombo_fit, pca_fit, pca_train};
 use feffit::xasproc::LincomboParams;
 use feffit::xasproc::energy_rows;
 use rsplot::YAxis;
 
 use crate::chi_io::one_line;
-use crate::feffit_ui::{statistic, value_and_error};
 use crate::group_tools::{GroupRef, Marks, Pick, Said, group_checkboxes, pick, pick_each};
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, CYAN, GREEN, ORANGE, PURPLE, RED};
