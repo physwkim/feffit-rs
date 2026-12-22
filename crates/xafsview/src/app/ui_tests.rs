@@ -4759,8 +4759,6 @@ fn mcp_sets_e0_of_groups() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// Rebin makes a group on Athena's grid, computed with its source's settings;
-/// several groups are rebinned each.
 /// A preview refused is made again once its group changes.
 #[test]
 fn a_rebin_refused_is_tried_again_on_a_change() {
@@ -4785,6 +4783,8 @@ fn a_rebin_refused_is_tried_again_on_a_change() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Rebin makes a group on Athena's grid, computed with its source's settings;
+/// several groups are rebinned each.
 #[test]
 fn rebin_makes_groups_on_athenas_grid() {
     use crate::mcp::RebinArgs;
