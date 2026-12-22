@@ -543,6 +543,45 @@ fn the_align_fit_takes_its_range_and_smoothing() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A shift typed over the fitted one has neither the fit's uncertainty nor
+/// its scale beside it.
+#[test]
+fn a_shift_edited_by_hand_is_not_shown_with_the_fits_error() {
+    use feffit::xasdata::process::align::{AlignFit, AlignWith, align_groups};
+    let dir = folder(
+        "alignedit",
+        &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))],
+    );
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("low.dat")]);
+    let app = h.state_mut();
+    let fallback = app.reduction.reduce_params();
+    let args = serde_json::json!({"standard": "cu", "data": ["low"], "apply": false});
+    app.align
+        .apply_mcp(
+            &app.session.groups,
+            &fallback,
+            &serde_json::from_value(args).unwrap(),
+        )
+        .unwrap();
+    let g = &app.session.groups;
+    let a = align_groups(&g[0], &g[1], AlignWith::Mu, &AlignFit::default()).unwrap();
+    let scale = format!("{:.4}", a.scale);
+    h.run();
+    h.get_by_label(&scale);
+    h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "low")
+        .click();
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.key_press(egui::Key::Backspace);
+    h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "low")
+        .type_text("1.5");
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert!(h.query_by_label(&scale).is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Cu μ(E) mixed with itself moved up 3 eV, `x` of the first, on Cu's points.
 fn cu_mixture(x: f64) -> String {
     let (e, mu): (Vec<f64>, Vec<f64>) = CU_XMU

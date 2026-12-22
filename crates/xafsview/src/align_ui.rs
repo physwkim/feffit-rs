@@ -33,6 +33,13 @@ struct Row {
     fit: Option<Alignment>,
 }
 
+impl Row {
+    /// The fit, while the shift is still the one it found.
+    fn fit_kept(&self) -> Option<&Alignment> {
+        self.fit.as_ref().filter(|f| f.shift == self.shift)
+    }
+}
+
 pub struct AlignWindow {
     pub open: bool,
     plot: crate::plot::Plot,
@@ -383,10 +390,7 @@ impl AlignWindow {
                 continue;
             };
             let mut g = g.clone();
-            let error = r
-                .fit
-                .filter(|f| f.shift == r.shift)
-                .and_then(|f| f.delta_shift);
+            let error = r.fit_kept().and_then(|f| f.delta_shift);
             match apply_alignment(&mut g, r.shift, error, fallback) {
                 Ok(()) => {
                     done.push(format!("{} {:+.3} eV", g.label, r.shift));
@@ -562,7 +566,7 @@ impl AlignWindow {
                     )
                     .labelled_by(l.id)
                     .changed();
-                let fit = r.fit.as_ref();
+                let fit = r.fit_kept();
                 ui.monospace(
                     fit.and_then(|f| f.delta_shift)
                         .map_or("—".to_owned(), |d| format!("{d:.4}")),
