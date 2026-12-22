@@ -1490,7 +1490,7 @@ $xdi = bless( {'comments' => 'a;b', 'npts' => 0}, 'Xray::XDI' );
         assert_eq!(r[3].arg_str("reference"), Some("zzzzz"));
         assert!(
             out.notes
-                .contains(&"It not saved: an Athena record keeps μ(E) and I0 only".to_owned())
+                .contains(&"It not saved: the project holds only μ(E), χ(k)".to_owned())
         );
         assert!(out.notes.contains(
             &"'chi': the flat-top Hanning window is saved as Athena's hanning".to_owned()

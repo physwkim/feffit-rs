@@ -582,6 +582,211 @@ fn an_e0_outside_the_energies_is_named_in_a_save() {
     assert_eq!((foils(1), foils(3)), (Some(8979.0), Some(8977.58)));
 }
 
+/// The Cu foil's first `points` from each place a save takes settings from:
+/// its record, settings it was reduced with, or none; `set` is their E0 and
+/// `step` their fixed edge step.
+fn saved_sources(points: usize, set: f64, step: f64) -> Vec<(&'static str, XasGroup)> {
+    let mut project = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+    project.records.truncate(1);
+    let r = &mut project.records[0];
+    r.x.truncate(points);
+    r.y.truncate(points);
+    (r.i0, r.signal, r.stddev) = (None, None, None);
+    let read = |args: &[(&str, &str)]| {
+        let mut project = project.clone();
+        for &(k, v) in args {
+            project.records[0].set_arg(k, v);
+        }
+        project.to_groups(&base()).groups.remove(0).group
+    };
+    let record = read(&[]);
+    let plain = XasGroup::from_mu("plain", record.energy.clone(), record.mu.clone());
+    let with = |g: &XasGroup, e0: Option<f64>, step: Option<f64>| {
+        let mut p = base();
+        p.autobk.nclamp = 5;
+        (p.pre.e0, p.pre.step) = (e0, step);
+        let mut g = g.clone();
+        g.reduced_with = Some(p);
+        g
+    };
+    let step = Some(step);
+    vec![
+        ("record", record.clone()),
+        ("record, no E0", read(&[("bkg_e0", "0")])),
+        ("record, fixed step", read(&[("bkg_fixstep", "1")])),
+        ("none", plain.clone()),
+        ("reduced, E0", with(&plain, Some(set), None)),
+        ("reduced, auto", with(&plain, None, None)),
+        ("reduced, E0 and step", with(&plain, Some(set), step)),
+        ("record reduced, E0", with(&record, Some(set), None)),
+        ("record reduced, auto", with(&record, None, None)),
+        ("record reduced, step", with(&record, None, step)),
+    ]
+}
+
+/// A group whose edge is not found is saved with its own E0 and step, not
+/// those of the record it was read from, and the note tells which.
+#[test]
+fn a_save_note_tells_the_e0_and_step_held_without_an_edge() {
+    let old = 2.2987522766566517;
+    let expected = [
+        ("record", Some(8977.58), Some(old)),
+        ("record, no E0", None, Some(old)),
+        ("record, fixed step", Some(8977.58), Some(old)),
+        ("none", None, None),
+        ("reduced, E0", Some(8790.0), None),
+        ("reduced, auto", None, None),
+        ("reduced, E0 and step", Some(8790.0), Some(2.0)),
+        ("record reduced, E0", Some(8790.0), None),
+        ("record reduced, auto", None, None),
+        ("record reduced, step", None, Some(2.0)),
+    ];
+    let mut cases: Vec<_> = saved_sources(3, 8790.0, 2.0)
+        .into_iter()
+        .zip(expected)
+        .map(|((what, g), (of, e0, step))| {
+            assert_eq!(what, of);
+            (what, g, 0, e0, step)
+        })
+        .collect();
+    let (_, record, ..) = cases[0].clone();
+    for (what, e0, step) in [
+        ("foil", Some(8977.58), Some(old)),
+        ("foil, another E0", Some(8790.0), None),
+        ("foil, no E0", None, None),
+    ] {
+        let mut g = record.clone();
+        g.reference = Some(Foil {
+            mu: g.mu.clone(),
+            e0,
+            athena: g.athena.clone(),
+        });
+        cases.push((what, g, 1, e0, step));
+    }
+
+    let mut fallback = base();
+    (fallback.pre.e0, fallback.pre.step) = (Some(8788.0), Some(3.0));
+    fallback.autobk.nclamp = 5;
+    for (what, g, at, e0, step) in cases {
+        let saved = AthenaProject::from_groups([&g], &fallback, "test");
+        let r = &saved.project.records[at];
+        let held = r.arg_f64("bkg_e0").filter(|&e0| e0 != 0.0);
+        assert_eq!((held, r.arg_f64("bkg_step")), (e0, step), "{what}");
+        let note = format!(
+            "'{}': its edge was not found; it is saved with {} and {}",
+            r.arg_str("label").unwrap(),
+            e0.map_or("no E0".to_owned(), |v| format!("E0 {v:.2} eV")),
+            match step {
+                None => "no edge step",
+                Some(2.0) => "edge step 2.0000",
+                _ => "edge step 2.298752277",
+            }
+        );
+        assert_eq!(saved.notes[at], note, "{what}");
+        assert_eq!(saved.notes.len(), at + 1, "{what}");
+
+        if at == 0 {
+            let back = AthenaProject::parse(&saved.project.to_text()).unwrap();
+            let pre = back.to_groups(&base()).groups.remove(0).params.pre;
+            let fixed = match (&g.reduced_with, what) {
+                (Some(p), _) => p.pre.step,
+                (None, "record, fixed step") => step,
+                _ => None,
+            };
+            assert_eq!((pre.e0, pre.step), (e0, fixed), "{what}");
+        }
+    }
+}
+
+/// What a save names as left out is not in the file, and what it names as
+/// held is all the file holds.
+#[test]
+fn a_save_note_names_the_columns_its_records_hold() {
+    let columns = [
+        (false, false, false, "μ(E)"),
+        (true, false, false, "μ(E), I0"),
+        (true, true, false, "μ(E), I0, signal"),
+        (false, false, true, "μ(E), spread"),
+        (true, true, true, "μ(E), I0, signal, spread"),
+    ];
+    for (what, g) in saved_sources(usize::MAX, 8980.0, 2.0) {
+        for (i0, signal, stddev, held) in columns {
+            let mut g = g.clone();
+            let column = |has: bool| has.then(|| vec![1.5; g.mu.len()]);
+            let (i0, signal, stddev) = (column(i0), column(signal), column(stddev));
+            let none = AthenaProject::from_groups([&g], &base(), "test").notes;
+            (g.it, g.iflu, g.iref) = (column(true), column(true), column(true));
+            (g.i0, g.signal, g.stddev) = (i0.clone(), signal.clone(), stddev.clone());
+            let saved = AthenaProject::from_groups([&g], &base(), "test");
+            let note = format!("It, If, Iref not saved: the project holds only {held}");
+            assert_eq!(saved.notes, [none, vec![note]].concat(), "{what}");
+
+            let back = AthenaProject::parse(&saved.project.to_text()).unwrap();
+            let back = back.to_groups(&base()).groups.remove(0).group;
+            assert_eq!((back.i0, back.signal, back.stddev), (i0, signal, stddev));
+            assert_eq!((back.it, back.iflu, back.iref), (None, None, None));
+        }
+    }
+}
+
+/// Each note of a value saved as another, or kept, names what the record
+/// holds, wherever the settings are from.
+#[test]
+fn a_save_note_of_another_value_names_the_one_held() {
+    for (what, mut g) in saved_sources(usize::MAX, 8980.0, 2.0) {
+        let mut p = g.reduced_with.clone().unwrap_or_else(base);
+        (p.pre.nnorm, p.autobk.nclamp) = (Some(3), 2);
+        (p.autobk.clamp_hi, p.autobk.rbkg) = (2.5, f64::NAN);
+        (p.autobk.win, p.ft.window) = (Window::Fha, Window::Bes);
+        (p.ft.kmin, p.xftr.dr) = (f64::INFINITY, f64::NAN);
+        if g.reduced_with.is_some() {
+            g.reduced_with = Some(p.clone());
+        }
+        g.importance = Some(f64::NAN);
+        g.energy_shift_error = Some(f64::NAN);
+        g.mu[7] = f64::NAN;
+        g.reference = Some(Foil {
+            mu: vec![f64::NAN; g.mu.len()],
+            e0: None,
+            athena: None,
+        });
+        let saved = AthenaProject::from_groups([&g], &p, "test");
+        let [r] = &saved.project.records[..] else {
+            panic!("{what}: the foil is saved");
+        };
+        let told = |text: &str| saved.notes.iter().any(|n| n.contains(text));
+        let held = |key: &str| r.arg_str(key).unwrap_or("not set").to_owned();
+        assert!(r.y[7].is_nan() && told("1 of its 612 points, saved as NaN"));
+        assert!(told(
+            "reference foil has no value at its energies and is not saved"
+        ));
+        assert_eq!(held("reference"), "", "{what}");
+
+        let of_a_record = g.reduced_with.is_none() && g.athena.is_some();
+        for key in ["importance", "bkg_delta_eshift"] {
+            assert!(told(&format!("{key} stays {}", held(key))), "{what}: {key}");
+        }
+        for key in ["bkg_rbkg", "fft_kmin", "bft_dr"] {
+            let kept = told(&format!("{key} stays {}", held(key)));
+            assert_eq!(kept, !of_a_record, "{what}: {key}");
+        }
+        for (text, key, value) in [
+            ("order 3 is saved as 2", "bkg_nnorm", "3"),
+            ("is saved as Athena's hanning", "bkg_kwindow", "hanning"),
+            (
+                "is saved as Athena's kaiser-bessel",
+                "fft_kwindow",
+                "kaiser-bessel",
+            ),
+            ("Athena reads it as 2", "bkg_clamp2", "2.5"),
+            ("other than 5, which Athena always uses", "bkg_nclamp", "5"),
+        ] {
+            assert_eq!(told(text), !of_a_record, "{what}: {text}");
+            assert!(of_a_record || held(key) == value, "{what}: {key}");
+        }
+    }
+}
+
 /// Two readings of one project, both reduced, have twin standards of the
 /// same χ(k): each saved group names the standard of its own reading.
 #[test]

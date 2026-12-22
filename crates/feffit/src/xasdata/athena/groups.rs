@@ -640,18 +640,25 @@ impl AthenaProject {
                  which Athena always uses"
             ));
         }
-        let dropped: Vec<&str> = [
+        let named = |list: &[(&'static str, bool)]| {
+            let names: Vec<&str> = list.iter().filter(|(_, has)| *has).map(|l| l.0).collect();
+            names.join(", ")
+        };
+        let dropped = named(&[
             ("It", groups.iter().any(|g| g.it.is_some())),
             ("If", groups.iter().any(|g| g.iflu.is_some())),
             ("Iref", groups.iter().any(|g| g.iref.is_some())),
-        ]
-        .into_iter()
-        .filter_map(|(name, has)| has.then_some(name))
-        .collect();
+        ]);
         if !dropped.is_empty() {
+            let held = named(&[
+                ("μ(E)", groups.iter().any(|g| !g.energy.is_empty())),
+                ("χ(k)", groups.iter().any(|g| g.energy.is_empty())),
+                ("I0", records.iter().any(|r| r.i0.is_some())),
+                ("signal", records.iter().any(|r| r.signal.is_some())),
+                ("spread", records.iter().any(|r| r.stddev.is_some())),
+            ]);
             notes.push(format!(
-                "{} not saved: an Athena record keeps μ(E) and I0 only",
-                dropped.join(", ")
+                "{dropped} not saved: the project holds only {held}"
             ));
         }
         let mut journals: Vec<&[String]> = Vec::new();
@@ -1246,6 +1253,7 @@ fn export(
         // group never normalized has them found here; one normalized already
         // has no ranges fitted, so its settings' are saved.
         let found;
+        let mut no_edge = false;
         let n: &XasGroup = if e0.is_none() {
             let mut c = XasGroup::from_mu("", energy.clone(), mu.clone());
             c.normalized = *normalized;
@@ -1254,7 +1262,14 @@ fn export(
                 ..pre.clone()
             };
             if normalize(&mut c, &pre).is_err() {
-                note("its edge was not found, so no E0 is saved".to_owned());
+                // Athena normalizes at the E0 and the fixed step it is given,
+                // so an older record's must not stand for the group's own.
+                (c.e0, c.edge_step) = (set_e0.filter(|v| v.is_finite()), *step);
+                if !matches!(source, Source::Record(a) if a.e0() == set_e0) {
+                    let of_the_edge = ["bkg_e0", "bkg_step", "bkg_fitted_step"];
+                    r.args.retain(|(k, _)| !of_the_edge.contains(&k.as_str()));
+                }
+                no_edge = true;
             }
             found = c;
             &found
@@ -1295,6 +1310,19 @@ fn export(
             if let Some(v) = v {
                 set_number(&mut r, &mut note, k, what, v);
             }
+        }
+        if no_edge {
+            let e0 = r.e0().map_or("no E0".to_owned(), |v| {
+                format!("E0 {} eV", given(v, format!("{v:.2}")))
+            });
+            let step = r
+                .arg_f64("bkg_step")
+                .map_or("no edge step".to_owned(), |v| {
+                    format!("edge step {}", given(v, format!("{v:.4}")))
+                });
+            note(format!(
+                "its edge was not found; it is saved with {e0} and {step}"
+            ));
         }
         let flag = |on: bool| if on { "1" } else { "0" };
         r.set_arg("is_xanes", flag(*data_type == DataType::Xanes));
