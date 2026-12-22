@@ -6,30 +6,17 @@ The deglitch masks resolve their cut points through larch's
 a pure inclusive-window comparison. This dumps larch's index_of/index_nearest for
 a set of probe energies on a realistic grid, so the Rust parity test asserts both
 the resolver parity and that the deglitch masks drop exactly the larch-resolved
-indices. larch is imported from its source tree with stubbed package __init__
-(see scripts/ref_groups2matrix.py). Run:
+indices.
 
-    XRAYLARCH=/Users/stevek/codes/xraylarch PYTHONPATH=$XRAYLARCH python scripts/ref_clean.py
+Run from the repo root with the project venv (xraylarch installed):
+    .venv/bin/python scripts/ref_clean.py
 """
 
 import os
-import sys
-import types
 
 import numpy as np
 
-LARCH_SRC = os.environ.get("XRAYLARCH", "/Users/stevek/codes/xraylarch")
-
-_larch = types.ModuleType("larch")
-_larch.__path__ = [os.path.join(LARCH_SRC, "larch")]
-_larch.Group = type("Group", (), {})
-_larch.isgroup = lambda *a, **k: False
-sys.modules["larch"] = _larch
-_lmath = types.ModuleType("larch.math")
-_lmath.__path__ = [os.path.join(LARCH_SRC, "larch", "math")]
-sys.modules["larch.math"] = _lmath
-
-from larch.math.utils import index_nearest, index_of  # noqa: E402
+from larch.math.utils import index_nearest, index_of
 
 
 def fmt(a):

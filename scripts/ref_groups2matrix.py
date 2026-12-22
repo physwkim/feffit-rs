@@ -7,35 +7,15 @@ energy grids, so the cubic interpolation of the non-reference curves is actually
 exercised. Emits inputs (so the Rust test feeds bit-identical arrays) and the
 expected (xdat, matrix) to `crates/feffit/tests/data/ref_groups2matrix.txt`.
 
-larch is imported from its source tree (`$XRAYLARCH` or the default path) with a
-stubbed `larch` / `larch.math` package so the heavy package `__init__` chain
-(pyshortcuts, wx, …) is bypassed — `groups2matrix` only needs
-`larch.math.utils.{interp, index_of}`. Run with an env that has numpy/scipy/lmfit:
-
-    XRAYLARCH=/Users/stevek/codes/xraylarch \
-    PYTHONPATH=$XRAYLARCH python scripts/ref_groups2matrix.py
+Run from the repo root with the project venv (xraylarch installed):
+    .venv/bin/python scripts/ref_groups2matrix.py
 """
 
 import os
-import sys
-import types
 
 import numpy as np
 
-LARCH_SRC = os.environ.get("XRAYLARCH", "/Users/stevek/codes/xraylarch")
-
-# Bypass larch's heavy package __init__: register synthetic namespace packages
-# for `larch` and `larch.math`, then import the lincombo_fitting module directly.
-_larch = types.ModuleType("larch")
-_larch.__path__ = [os.path.join(LARCH_SRC, "larch")]
-_larch.Group = type("Group", (), {})          # used only by an unrelated import
-_larch.isgroup = lambda *a, **k: False
-sys.modules["larch"] = _larch
-_lmath = types.ModuleType("larch.math")
-_lmath.__path__ = [os.path.join(LARCH_SRC, "larch", "math")]
-sys.modules["larch.math"] = _lmath
-
-from larch.math.lincombo_fitting import groups2matrix  # noqa: E402
+from larch.math.lincombo_fitting import groups2matrix
 
 
 class G:

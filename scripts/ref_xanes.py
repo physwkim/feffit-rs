@@ -9,31 +9,18 @@ Covers the larch/lmfit-comparable XANES primitives:
   * centroid       — larch `pre_edge_baseline`'s `(edat*peaks).sum()/peaks.sum()`.
 
 (`x_at_y` is XAFSView's own level-crossing cursor with no larch counterpart, so it
-is covered by unit tests only.) larch is imported from source with stubbed package
-__init__ (see scripts/ref_groups2matrix.py); lmfit is imported directly. Run:
+is covered by unit tests only.)
 
-    XRAYLARCH=/Users/stevek/codes/xraylarch PYTHONPATH=$XRAYLARCH python scripts/ref_xanes.py
+Run from the repo root with the project venv (xraylarch installed):
+    .venv/bin/python scripts/ref_xanes.py
 """
 
 import os
-import sys
-import types
 
 import numpy as np
 
-LARCH_SRC = os.environ.get("XRAYLARCH", "/Users/stevek/codes/xraylarch")
-
-_larch = types.ModuleType("larch")
-_larch.__path__ = [os.path.join(LARCH_SRC, "larch")]
-_larch.Group = type("Group", (), {})
-_larch.isgroup = lambda *a, **k: False
-sys.modules["larch"] = _larch
-_lmath = types.ModuleType("larch.math")
-_lmath.__path__ = [os.path.join(LARCH_SRC, "larch", "math")]
-sys.modules["larch.math"] = _lmath
-
-from larch.math.utils import index_of  # noqa: E402
-from lmfit.models import StepModel  # noqa: E402
+from larch.math.utils import index_of
+from lmfit.models import StepModel
 
 
 def fmt(a):
