@@ -517,6 +517,7 @@ impl InsituWindow {
         args: &crate::mcp::InsituMapArgs,
     ) -> Result<String, String> {
         let call = self.check_mcp(groups, args)?;
+        let built = call.built.as_ref().map(|b| b.status.clone());
         if let Some(b) = call.built {
             if let Some((channel, grid)) = b.settings {
                 self.channel = channel;
@@ -568,8 +569,8 @@ impl InsituWindow {
         if let Some(Ok(shown)) = &saved {
             let _ = write!(report, "; wrote {shown}");
         }
-        if !self.status.is_empty() {
-            let _ = write!(report, " [{}]", self.status);
+        if let Some(built) = built {
+            let _ = write!(report, " [{built}]");
         }
         self.open = true;
         // Shown as the window's own Save shows its outcome.

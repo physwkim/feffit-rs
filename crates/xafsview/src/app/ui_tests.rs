@@ -1363,10 +1363,10 @@ fn a_refused_call_leaves_every_window_as_it_was() {
     assert!(r.is_err() && app.session.current == Some(1), "data {r:?}");
 
     // A map shown keeps its reference when a new one is refused.
-    let report = app
-        .insitu
-        .apply_mcp(&groups, &args(serde_json::json!({"reference": 1})));
-    let report = report.unwrap();
+    app.insitu
+        .apply_mcp(&groups, &args(serde_json::json!({"reference": 1})))
+        .unwrap();
+    let report = app.insitu.apply_mcp(&groups, &args(serde_json::json!({})));
     let r = app.insitu.apply_mcp(
         &groups,
         &args(serde_json::json!({"channel": "rdf", "reference": 50})),
@@ -1374,7 +1374,7 @@ fn a_refused_call_leaves_every_window_as_it_was() {
     assert!(r.is_err(), "insitu {r:?}");
     assert_eq!(
         app.insitu.apply_mcp(&groups, &args(serde_json::json!({}))),
-        Ok(report)
+        report
     );
 
     app.session.selected.clear();
@@ -2108,6 +2108,33 @@ fn a_powder_areal_density_keeps_to_the_mass_computed() {
     let field = h.get_by_role_and_label(spin, area);
     assert_ne!(field.accesskit_node().numeric_value(), Some(1.327));
     assert_eq!(density(&h), computed);
+}
+
+/// An in-situ map call reports what it did, not what an earlier one did.
+#[test]
+fn an_insitu_reply_is_of_its_own_call() {
+    let dir = folder(
+        "insitureply",
+        &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))],
+    );
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("low.dat")]);
+    let app = h.state_mut();
+    let groups = app.session.groups.clone();
+    let mut call = |v: serde_json::Value| {
+        let args: crate::mcp::InsituMapArgs = serde_json::from_value(v).unwrap();
+        app.insitu.apply_mcp(&groups, &args)
+    };
+    let r = call(serde_json::json!({"channel": "xanes"})).unwrap();
+    assert!(r.ends_with(" [Built from 2 group(s).]"), "{r}");
+    let nowhere = dir.join("no/such/m.dat");
+    call(serde_json::json!({"save": nowhere})).unwrap_err();
+    let file = dir.join("m.dat");
+    let r = call(serde_json::json!({"save": file})).unwrap();
+    assert!(r.ends_with(&format!("; wrote {}", file.display())), "{r}");
+    let r = call(serde_json::json!({"reference": 1})).unwrap();
+    assert!(!r.contains('['), "{r}");
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// An LCF target picked over MCP seeds the E range from its energies, and a
