@@ -205,8 +205,8 @@ pub struct WatcherWindow {
     importing: Vec<PathBuf>,
     /// Scans of this watch that became groups.
     count: usize,
-    /// What the imports of this watch skipped, failed or did not read whole,
-    /// newest first; the log has each too.
+    /// What the imports of this watch skipped, failed or did not read whole or
+    /// align over the whole range, newest first; the log has each too.
     left_out: Vec<LogEntry>,
     messages: Vec<String>,
     error: Option<String>,
@@ -480,10 +480,14 @@ impl WatcherWindow {
                         AlignWith::Mu => "μ(E)",
                         AlignWith::Reference => "their foils",
                     };
-                    self.messages.push(format!(
+                    let aligned = format!(
                         "Aligned {} to {} by {shift:+.3} eV, by {by}",
                         g.label, s.label
-                    ));
+                    );
+                    match fit.cut {
+                        Some(cut) => self.leave_out(format!("{aligned}; {cut}")),
+                        None => self.say(aligned),
+                    }
                     out.push(GroupChange::Replace(i, g));
                 }
                 Err(e) => self.leave_out(format!("{}: not aligned: {e}", g.label)),

@@ -7164,6 +7164,53 @@ fn same_height_names_the_curves_it_leaves_as_they_are() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A scan that ends inside the alignment range, 50 eV past the edge, is told
+/// with its shift, in the log and to `status`; one that ends past it is not.
+#[test]
+fn a_scan_watched_and_aligned_over_less_than_the_range_is_told() {
+    let dir = folder("watchrange", &[("cu.000", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.000")]);
+    let e0 = h.state().session.groups[0].e0.unwrap();
+    let up_to = |past: f64| -> String {
+        let energy = |l: &str| l.split_whitespace().next()?.parse::<f64>().ok();
+        let kept = CU_XMU.lines();
+        let kept = kept.filter(|l| energy(l).is_none_or(|e| e <= e0 + past));
+        kept.collect::<Vec<_>>().join("\n")
+    };
+    let call = |h: &mut Harness<'static, XafsViewApp>, action: &str| {
+        let app = h.state_mut();
+        let args = json!({"action": action, "dir": dir, "pattern": "cu", "interval": 3600});
+        let args = serde_json::from_value(args).unwrap();
+        let reply = app
+            .watcher
+            .apply_mcp(&app.session.groups, app.import.as_ref(), &args)
+            .unwrap();
+        settle(h);
+        reply
+    };
+    for (scan, past, cut) in [("cu.001", 60.0, false), ("cu.002", 30.0, true)] {
+        call(&mut h, "start");
+        std::fs::write(dir.join(scan), up_to(past)).unwrap();
+        call(&mut h, "check");
+        call(&mut h, "stop");
+        let aligned = format!("Aligned {} to cu_000 by ", scan.replace('.', "_"));
+        let of = |text: &str| -> Vec<String> {
+            let lines = text.lines().filter(|l| l.contains(&aligned));
+            lines.map(str::to_owned).collect()
+        };
+        let log = of(&h.state().status.text(None));
+        let status = of(&call(&mut h, "status"));
+        assert_eq!((log.len(), status.len()), (1, usize::from(cut)), "{log:?}");
+        for line in log.iter().chain(&status) {
+            let told = line.contains(" eV, by μ(E); E range used [-20.")
+                && line.ends_with(" eV about the standard's E0: the data end there");
+            assert_eq!(told, cut, "{line}");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A fit over MCP names each group it ran on, the checked ones rather than
 /// the current one, and reports those it fitted also when another has no χ(k).
 #[test]
