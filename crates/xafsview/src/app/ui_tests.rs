@@ -7104,6 +7104,66 @@ fn column_files_are_read_in_one_place() {
     assert!(elsewhere.is_empty(), "{elsewhere:#?}");
 }
 
+/// A curve with no height cannot be brought to the others' height, and is named.
+#[test]
+fn same_height_names_the_curves_it_leaves_as_they_are() {
+    use crate::plot_files::GraphItem;
+    let text = "# curve 1: edge\n0 1\n1 2\n\n# curve 2: flat\n0 3\n1 3\n";
+    let dir = folder("flatcurve", &[("two.result", text)]);
+    let mut h = harness();
+    h.state_mut().session.folders.data_dir = Some(dir.clone());
+    plot_data(&mut h, json!({"graph_item": "result"}));
+    click(&mut h, "ADD or DEL Data Files…");
+    for name in ["two.result", "=>", "OK"] {
+        click(&mut h, name);
+    }
+    let check = |h: &mut Harness<'static, XafsViewApp>, args: serde_json::Value, left: &str| {
+        let ctx = h.ctx.clone();
+        let call = serde_json::from_value(args.clone()).unwrap();
+        let reply = h.state_mut().apply_mcp_plot_data(&ctx, call).unwrap();
+        h.run();
+        let all = h.query_all_by_label_contains("no height to scale by");
+        let shown: Vec<String> = all
+            .map(|n| n.accesskit_node().value().unwrap_or_default())
+            .collect();
+        let told = format!("Left unscaled, with no height to scale by: {left}");
+        let told: Vec<String> = (!left.is_empty()).then_some(told).into_iter().collect();
+        assert_eq!(shown, told, "{args}");
+        let said: Vec<&str> = reply
+            .split("; ")
+            .filter(|s| s.contains("height to scale by"))
+            .collect();
+        assert_eq!(said, told, "{args}: {reply}");
+    };
+    check(&mut h, json!({}), "");
+    check(&mut h, json!({"same_height": true}), "flat");
+    click(&mut h, "3D lines");
+    check(&mut h, json!({}), "flat");
+    check(&mut h, json!({"same_height": false}), "");
+    click(&mut h, "Same height");
+    check(&mut h, json!({}), "flat");
+    click(&mut h, "2D");
+
+    check(&mut h, json!({"action": "clear"}), "");
+    let (x, flat, rising) = (vec![0.0, 1.0], vec![2.0, 2.0], vec![1.0, 3.0]);
+    for (data, left) in [(&flat, "fit data, fit model"), (&rising, "")] {
+        h.state_mut().plot_data.set_fit_overlay(
+            "fit".to_owned(),
+            GraphItem::FitR,
+            x.clone(),
+            data.clone(),
+            rising.clone(),
+            2,
+        );
+        check(&mut h, json!({}), left);
+        click(&mut h, "3D lines");
+        check(&mut h, json!({}), "");
+        click(&mut h, "2D");
+        check(&mut h, json!({"show_fit": false}), "");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A fit over MCP names each group it ran on, the checked ones rather than
 /// the current one, and reports those it fitted also when another has no χ(k).
 #[test]

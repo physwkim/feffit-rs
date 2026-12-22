@@ -213,6 +213,8 @@ pub struct PlotDataWindow {
     /// "Same height": scale each curve to a common peak amplitude before
     /// stacking (the original's waterfall "Same height").
     same_height: bool,
+    /// The drawn curves "Same height" left as they are, told below its box.
+    unscaled: Option<String>,
     show_average: bool,
     /// "Change BG color": swap the canvas against the UI theme — a white canvas
     /// under the dark theme, a dark one under the light theme (the original's
@@ -293,6 +295,7 @@ impl PlotDataWindow {
             open: false,
             stack: 0.0,
             same_height: false,
+            unscaled: None,
             show_average: false,
             swap_bg: false,
             // Corrected from the context on the first paint (dirty anyway).
@@ -411,6 +414,8 @@ impl PlotDataWindow {
                 // before drawing, both inside the window body.
                 if self.take_dirty() {
                     self.rebuild();
+                    // The controls tell of what was drawn.
+                    ui.ctx().request_repaint();
                 }
                 egui::CentralPanel::default().show(ui, |ui| {
                     if self.view == View::Flat {
@@ -532,6 +537,9 @@ impl PlotDataWindow {
             .changed()
         {
             self.dirty = true;
+        }
+        if let Some(unscaled) = &self.unscaled {
+            ui.colored_label(ui.visuals().warn_fg_color, unscaled);
         }
         if ui
             .checkbox(&mut self.show_average, "Average of loaded")
@@ -1091,6 +1099,7 @@ impl PlotDataWindow {
         ));
         let left_out = self.loaded.files().iter().filter_map(LoadedTrace::told);
         done.extend(left_out.map(|e| e.message));
+        done.extend(self.left_unscaled());
         Ok(done.join("; "))
     }
 
@@ -1296,6 +1305,41 @@ impl PlotDataWindow {
         self.overlay.as_ref().filter(|_| self.show_overlay)
     }
 
+    /// The sent fit when it is drawn: only in 2D, and on a graph whose x axis is
+    /// its own.
+    fn drawn_overlay(&self) -> Option<&FitOverlay> {
+        self.shown_overlay()
+            .filter(|ov| overlay_shares_axis(ov, self.displayed_item()))
+            .filter(|ov| self.view == View::Flat && !ov.x.is_empty())
+    }
+
+    /// The drawn curves that "Same height" leaves as they are, when it is on.
+    fn left_unscaled(&self) -> Option<String> {
+        if !self.same_height {
+            return None;
+        }
+        let mut left: Vec<&str> = self
+            .loaded
+            .curves()
+            .filter(|(_, _, y)| same_height_span(y).is_none())
+            .map(|(label, ..)| label)
+            .collect();
+        if let Some(ov) = self.drawn_overlay() {
+            let k_graph = self.displayed_item().applies_kweight();
+            let (data, model) = overlay_curves(ov, self.loaded.kweight(), k_graph, false);
+            if same_height_span(&data).is_none() {
+                left.push("fit data");
+                left.extend((!model.is_empty()).then_some("fit model"));
+            }
+        }
+        (!left.is_empty()).then(|| {
+            format!(
+                "Left unscaled, with no height to scale by: {}",
+                left.join(", ")
+            )
+        })
+    }
+
     /// Build the displayed traces from the loaded curves — palette colours and
     /// "same height" applied, before any stacking offset.
     /// One source of truth for both drawing and saving.
@@ -1384,6 +1428,7 @@ impl PlotDataWindow {
     }
 
     fn rebuild(&mut self) {
+        self.unscaled = self.left_unscaled();
         match self.view {
             View::Flat => self.rebuild_2d(),
             View::Lines | View::Surface => self.rebuild_3d(),
@@ -1477,10 +1522,7 @@ impl PlotDataWindow {
         };
         let (xlabel, ylabel) = self.axis_labels();
         let stack = self.stack;
-        // The sent fit is drawn only on a graph whose x axis is its own.
-        let draw_overlay = self
-            .shown_overlay()
-            .is_some_and(|ov| overlay_shares_axis(ov, self.displayed_item()));
+        let draw_overlay = self.drawn_overlay().is_some();
         let (g_kweight, k_graph, same_height) = (
             self.loaded.kweight(),
             self.displayed_item().applies_kweight(),
@@ -1525,10 +1567,7 @@ impl PlotDataWindow {
 
         // A sent Feffit fit, drawn under the files (disjoint-field borrow: reads
         // `self.overlay`, writes `self.plot`).
-        if draw_overlay
-            && let Some(ov) = &self.overlay
-            && !ov.x.is_empty()
-        {
+        if draw_overlay && let Some(ov) = &self.overlay {
             let (data_c, model_c) = if dimming {
                 (dim(FIT_DATA), dim(FIT_MODEL))
             } else {

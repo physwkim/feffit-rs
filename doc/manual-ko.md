@@ -206,7 +206,8 @@ Autobk 탭의 **Edit μ(E)** 버튼(또는 Tools 메뉴)으로 엽니다.
   그대로 그려 스캔 상태를 확인하는 용도입니다.
 - **Add loaded groups**: 지금 메모리에 있는 group을 전부 추가합니다.
 - **Display**: k-weight, Stacking, Same height(높이 맞춤), 평균, 5점 스무딩,
-  배경색.
+  배경색. 높이가 없는(값이 일정한) 곡선은 Same height로 맞출 수 없어 그대로
+  그리고, 그 이름을 Same height 아래에 알려 줍니다.
 - **2D / 3D lines / 3D surface**(Display 맨 위): `3D lines`는 불러온 파일과
   group을 곡선마다 한 줄씩 깊이 방향(curve 번호)으로 늘어놓고, `3D surface`는
   곡선들의 x 범위가 겹치는 구간을 하나의 면으로 이어 그립니다. 면은 높이(y)에

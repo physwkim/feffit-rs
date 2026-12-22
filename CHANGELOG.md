@@ -440,6 +440,8 @@ versioned independently.
   of times, after the reason.
 - Plot Data counts a saved result of several curves as one file, and
   says apart how many files could not be read and how many only in part.
+- Plot Data's Same height names the curves it leaves unscaled, those
+  with no height, below its box and in the MCP reply.
 
 ## [0.4.1] - 2026-12-17
 
