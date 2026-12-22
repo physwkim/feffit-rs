@@ -300,6 +300,8 @@ versioned independently.
   keeps its columns apart.
 - The 3D cluster window no longer freezes on a feff.inp whose potential
   index is very large.
+- The columns of a saved batch-fit or time-resolved table stay apart
+  when a value is very large.
 
 ## [0.4.1] - 2026-12-17
 

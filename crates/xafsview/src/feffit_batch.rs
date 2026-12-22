@@ -607,7 +607,7 @@ impl FeffitBatch {
             for p in from..=to {
                 let _ = write!(
                     s,
-                    "{:>16}{:>16}",
+                    " {:>15} {:>15}",
                     format!("path{p}"),
                     format!("path{p}_err")
                 );
@@ -621,7 +621,7 @@ impl FeffitBatch {
                         .find(|sp| sp.number == p)
                         .map(|sp| sp.item(key))
                         .unwrap_or((0.0, 0.0));
-                    let _ = write!(s, "{v:>16.6}{e:>16.6}");
+                    let _ = write!(s, " {v:>15.6} {e:>15.6}");
                 }
                 let _ = writeln!(s);
             }

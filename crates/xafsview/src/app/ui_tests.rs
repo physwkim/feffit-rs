@@ -3624,6 +3624,69 @@ mod output_files {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A row of a saved table has the columns its header names, whatever the
+    /// size of the numbers in it.
+    #[test]
+    fn a_saved_tables_columns_stay_apart() {
+        use crate::mcp::McpRequest as Ask;
+        use serde_json::{from_value, json};
+        let dir = sweep_folder("columns");
+        let mut h = app_on(&dir, "project", |h, dir| {
+            load(h, &[dir.join("cu.dat")]);
+            let label = "cu_foil_300K_scan_1".to_owned();
+            h.state_mut().session.change(0, |g| g.label = label);
+            h.state_mut().session.selected = [0].into();
+            let feff = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../feffit/tests/data/feff0001.dat"
+            );
+            let path = json!({ "path": feff, "degen": "2.5e10" });
+            h.state_mut()
+                .mcp_add_path(from_value(path).unwrap())
+                .unwrap();
+            let mode = Some("fit".to_owned());
+            ask(h, |reply| Ask::RunFit { mode, reply }).unwrap();
+        });
+        for args in [
+            json!({ "action": "run_all" }),
+            json!({ "action": "save_items", "items": ["n"] }),
+        ] {
+            let args = from_value(args).unwrap();
+            ask(&mut h, |reply| Ask::FeffitBatch { args, reply }).unwrap();
+        }
+
+        let taken = |year: &str| format!("Date and Time : {year}-03-11 10:00:00 ~ 11:00:00\t\n");
+        let scans = [("a.000", "2026"), ("b.000", "20260311")].map(|(name, year)| {
+            let path = dir.join(name);
+            std::fs::write(&path, taken(year)).unwrap();
+            path
+        });
+        let args = json!({ "files": scans, "save": dir.join("times.txt") });
+        let args = from_value(args).unwrap();
+        ask(&mut h, |reply| Ask::TimeResolved { args, reply }).unwrap();
+
+        for (table, value) in [("save_items_n.txt", 2.5e10), ("times.txt", 1.0)] {
+            let files = files_under(&dir);
+            let (_, text) = files
+                .iter()
+                .find(|(path, _)| path.ends_with(table))
+                .unwrap();
+            let text = String::from_utf8(text.clone()).unwrap();
+            let lines = text
+                .lines()
+                .map(|l| l.split_whitespace().collect::<Vec<_>>());
+            let (comments, rows): (Vec<_>, Vec<_>) = lines.partition(|l| l[0] == "#");
+            let columns = comments.last().unwrap().len() - 1;
+            assert!(!rows.is_empty(), "{text}");
+            for row in &rows {
+                assert_eq!(row.len(), columns, "{text}");
+            }
+            let numbers = rows.iter().flatten().filter_map(|v| v.parse::<f64>().ok());
+            assert!(numbers.into_iter().any(|v| v == value), "{text}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// Line breaks and tabs of a label, a group's source or a scan's name break no
     /// line and no column of what is written for it, and a second run knows its files.
     #[test]

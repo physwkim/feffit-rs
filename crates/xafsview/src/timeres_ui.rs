@@ -257,15 +257,15 @@ impl TimeResolvedWindow {
     fn table_text(&self) -> String {
         let mut s = String::new();
         s.push_str("# Extract XAS measured time — hours from the first scan\n");
-        let _ = writeln!(s, "# {:<24}{:>18}{:>18}", "file", "start_hr", "finish_hr");
+        let _ = writeln!(s, "# {:<24} {:>17} {:>17}", "file", "start_hr", "finish_hr");
         for (name, t) in self.displayed() {
             let name = one_line(&name);
             match t {
                 Some((start, finish)) => {
-                    let _ = writeln!(s, "  {name:<24}{start:>18.6}{finish:>18.6}");
+                    let _ = writeln!(s, "  {name:<24} {start:>17.6} {finish:>17.6}");
                 }
                 None => {
-                    let _ = writeln!(s, "  {name:<24}{:>18}{:>18}", "n/a", "n/a");
+                    let _ = writeln!(s, "  {name:<24} {:>17} {:>17}", "n/a", "n/a");
                 }
             }
         }
