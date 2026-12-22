@@ -559,17 +559,19 @@ pub struct InsituMapArgs {
     /// Reference scan (1-based, series order): the map shows value − reference
     /// (the Sub map, diverging colors). Omit for the plain map.
     pub reference: Option<usize>,
-    /// XANES grid start (eV); left out, the window's, which a window with no
-    /// grid yet seeds from the groups' common energy range.
+    /// XANES grid start (eV), with channel "xanes" only; left out, the
+    /// window's, which a window with no grid yet seeds from the groups'
+    /// common energy range.
     pub e_start: Option<f64>,
-    /// XANES grid stop (eV), above e_start; left out, the window's, seeded
-    /// as e_start is.
+    /// XANES grid stop (eV), above e_start, with channel "xanes" only; left
+    /// out, the window's, seeded as e_start is.
     pub e_stop: Option<f64>,
-    /// XANES grid point count (2–20000); left out, the window's, seeded as
-    /// e_start is.
+    /// XANES grid point count (2–20000), with channel "xanes" only; left
+    /// out, the window's, seeded as e_start is.
     pub e_steps: Option<usize>,
     /// XANES rows from the flattened spectrum (true) or the plain normalized
-    /// one (false, the window's default — what the legacy BL10C XANES.dat holds).
+    /// one (false, the window's default — what the legacy BL10C XANES.dat
+    /// holds), with channel "xanes" only.
     pub flat: Option<bool>,
     /// Write the displayed map to this path as a tab-separated matrix
     /// (x first column, one named column per scan) — OriginPro-importable and

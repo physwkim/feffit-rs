@@ -1518,6 +1518,14 @@ fn an_insitu_map_takes_the_grid_given() {
         )
         .unwrap();
     assert!(report.contains("x 8960.0000–9020.0000"), "{report}");
+    // A grid is only ever one a XANES map is built on.
+    for v in [
+        serde_json::json!({"e_start": 8970.0}),
+        serde_json::json!({"channel": "rdf", "e_steps": 50}),
+    ] {
+        let e = app.insitu.apply_mcp(&groups, &args(v.clone())).unwrap_err();
+        assert!(e.contains("give channel \"xanes\""), "{v}: {e}");
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 

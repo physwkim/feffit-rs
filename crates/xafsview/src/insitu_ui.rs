@@ -611,6 +611,17 @@ impl InsituWindow {
         if args.x.is_some_and(|x| !x.is_finite()) {
             return Err("`x` must be finite".to_owned());
         }
+        let grid_given = args.e_start.is_some()
+            || args.e_stop.is_some()
+            || args.e_steps.is_some()
+            || args.flat.is_some();
+        if grid_given && (channel != Some(SeriesKind::Xanes) || args.file.is_some()) {
+            return Err(
+                "e_start, e_stop, e_steps and flat set the grid a XANES map is built on: \
+                 give channel \"xanes\" and no file"
+                    .to_owned(),
+            );
+        }
         let built = if let Some(file) = &args.file {
             let text =
                 std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
