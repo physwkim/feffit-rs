@@ -658,9 +658,12 @@ pub struct InsituWindow {
 
 impl InsituWindow {
     /// The profile plot under the map, for gestures made without the pointer
-    /// (MCP `graph`).
-    pub fn plot_mut(&mut self) -> &mut crate::plot::Plot {
-        &mut self.plot
+    /// (MCP `graph`); without a map there is none.
+    pub fn plot_mut(&mut self, groups: &Groups) -> Result<&mut crate::plot::Plot, String> {
+        match self.view.get(groups) {
+            Some(_) => Ok(&mut self.plot),
+            None => Err("insitu_map shows no map, and so no profile — `insitu_map` builds one or opens a `file`".to_owned()),
+        }
     }
 
     /// Build the window with its own profile plot (`PlotId` 8) and 3D scene

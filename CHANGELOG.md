@@ -459,13 +459,14 @@ versioned independently.
 - Plot Data draws a sent Feffit fit on a saved `.result` graph whose
   header names the fit's x axis; it was hidden there, the axis taken as
   "x".
-- The MCP tool `graph` refuses Plot Data while it shows a 3D view and
-  names the button back to 2D; it zoomed and reported the hidden 2D
-  graph.
 - A key pressed on a file or a curve in Open data or Plot Data acts on
   that one, also after a request changed the list.
 - Plot Data's average and 3D surface no longer lose the point before a
   missing one: one unreadable μ in a scan left two gaps.
+- The MCP tools `graph` and `set_zoom` refuse a graph that is not on the
+  screen, its window closed or another tab or view shown, and name the
+  call that shows it; they moved the hidden graph and reported its
+  range.
 
 ## [0.4.1] - 2026-12-17
 

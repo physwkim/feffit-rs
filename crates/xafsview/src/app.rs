@@ -780,7 +780,7 @@ impl XafsViewApp {
                 let _ = reply.send(self.apply_mcp_graph(args));
             }
             mcp::McpRequest::SetZoom { args, reply } => {
-                let _ = reply.send(self.apply_mcp_zoom(args));
+                let _ = reply.send(self.apply_mcp_zoom(args, ctx));
             }
             mcp::McpRequest::Deglitch { nsig, apply, reply } => {
                 let _ = reply.send(self.apply_mcp_deglitch(&nsig, apply));
@@ -856,7 +856,7 @@ impl XafsViewApp {
                 let _ = reply.send(self.insitu.apply_mcp(&self.session.groups, &args));
             }
             mcp::McpRequest::Graph { args, reply } => {
-                let r = self.apply_mcp_gesture(&args);
+                let r = self.apply_mcp_gesture(&args, ctx);
                 // The owner consumes the gesture's effect on its next frame.
                 ctx.request_repaint();
                 let _ = reply.send(r);
@@ -1228,16 +1228,25 @@ impl XafsViewApp {
         let Some(name) = name else {
             return Ok((egui::ViewportId::ROOT, None));
         };
-        let (flag, id) = self.mcp_window_slot(&name)?;
+        let (viewport, id) = self.mcp_window_shown(&name, "screenshot", ctx)?;
+        Ok((viewport, Some(ShotWindow { id, name })))
+    }
+
+    /// The viewport and detached-window id of a pop-up that is on screen: open,
+    /// and drawn since it was opened. `tool` is the call that needs it.
+    fn mcp_window_shown(
+        &mut self,
+        name: &str,
+        tool: &str,
+        ctx: &egui::Context,
+    ) -> Result<(egui::ViewportId, &'static str), String> {
+        let (flag, id) = self.mcp_window_slot(name)?;
         if !*flag {
             return Err(format!("{name} is closed — open_window first"));
         }
-        match crate::window::open_viewport_id(ctx, id) {
-            Some(viewport) => Ok((viewport, Some(ShotWindow { id, name }))),
-            None => Err(format!(
-                "{name} has not been drawn yet — call screenshot again"
-            )),
-        }
+        let viewport = crate::window::open_viewport_id(ctx, id)
+            .ok_or_else(|| format!("{name} has not been drawn yet — call {tool} again"))?;
+        Ok((viewport, id))
     }
 
     /// The open flag and detached-window id behind an MCP window name
@@ -1402,7 +1411,11 @@ impl XafsViewApp {
     /// the code the pointer path runs ([`crate::plot::gesture`]); the owner
     /// consumes its effect (pick, band, legend click) on its next frame exactly
     /// as after a real gesture.
-    fn apply_mcp_gesture(&mut self, a: &mcp::GraphArgs) -> Result<String, String> {
+    fn apply_mcp_gesture(
+        &mut self,
+        a: &mcp::GraphArgs,
+        ctx: &egui::Context,
+    ) -> Result<String, String> {
         use crate::plot::Gesture;
         const ANY: &str = "a pointer reaches any point of the axes";
         let need = |v: &Option<Given<f64>>, name: &str| {
@@ -1449,7 +1462,29 @@ impl XafsViewApp {
                 ));
             }
         };
-        crate::plot::gesture(self.graph_of(a.window.as_deref().unwrap_or("main"))?, g)
+        let window = a.window.as_deref().unwrap_or("main");
+        crate::plot::gesture(self.graph_shown(window, "graph", ctx)?, g)
+    }
+
+    /// The graph an MCP call moves or reads the view of, which must be on
+    /// screen; otherwise what puts it there. `tool` is the call that needs it.
+    fn graph_shown(
+        &mut self,
+        window: &str,
+        tool: &str,
+        ctx: &egui::Context,
+    ) -> Result<&mut crate::plot::Plot, String> {
+        if window == "main" {
+            if !matches!(self.tab, Tab::Autobk | Tab::Feffit) {
+                return Err(format!(
+                    "the {} tab has no graph; the main graph is in the Autobk and Feffit tabs — set_tab first",
+                    self.tab.label()
+                ));
+            }
+        } else if mcp::GRAPH_WINDOWS.contains(&window) {
+            self.mcp_window_shown(window, tool, ctx)?;
+        }
+        self.graph_of(window)
     }
 
     /// The 1-D graph of the window an MCP call names, or the main one.
@@ -1471,10 +1506,11 @@ impl XafsViewApp {
             "rebin" => self.rebin.plot_mut(),
             "peak_fit" => self.peak_fit.plot_mut(),
             "group_values" => self.group_values.plot_mut(),
-            "insitu_map" => self.insitu.plot_mut(),
+            "insitu_map" => self.insitu.plot_mut(&self.session.groups)?,
             other => {
                 return Err(format!(
-                    "no 1-D graph in window {other:?}; graphs: main, plot_data, xanes, mback, lcf, pca, merge, align, difference, self_absorption, rebin, peak_fit, group_values, insitu_map (wavelet shows a map or a 3-D surface, plot_sites a 3-D scene; edit_mu, time_resolved and the calculators are forms)"
+                    "no 1-D graph in window {other:?}; graphs: main, {} (wavelet shows a map or a 3-D surface, plot_sites a 3-D scene; edit_mu, time_resolved and the calculators are forms)",
+                    mcp::GRAPH_WINDOWS.join(", ")
                 ));
             }
         })
@@ -1952,7 +1988,11 @@ impl XafsViewApp {
     /// MCP `set_zoom`: explicit display limits on the main graph (each axis
     /// pair independently), or a reset to the data bounds. Reports the
     /// resulting limits either way.
-    fn apply_mcp_zoom(&mut self, args: mcp::SetZoomArgs) -> Result<String, String> {
+    fn apply_mcp_zoom(
+        &mut self,
+        args: mcp::SetZoomArgs,
+        ctx: &egui::Context,
+    ) -> Result<String, String> {
         const ANY: &str = "the view goes to any part of the axis";
         let pair = |name: &str, min: &Option<Given<f64>>, max: &Option<Given<f64>>| match (
             free(min, ANY),
@@ -1969,24 +2009,23 @@ impl XafsViewApp {
         };
         let x = pair("x", &args.xmin, &args.xmax)?;
         let y = pair("y", &args.ymin, &args.ymax)?;
-        self.redraw_graph();
+        let plot = self.graph_shown("main", "set_zoom", ctx)?;
         if args.reset == Some(true) {
             if x.is_some() || y.is_some() {
                 return Err("reset takes no limits alongside it".to_owned());
             }
-            self.plot.reset_zoom();
+            plot.reset_zoom();
         } else if x.is_none() && y.is_none() {
             return Err("nothing to do: give x/y limits or reset:true".to_owned());
         }
         if let Some((lo, hi)) = x {
-            self.plot.set_graph_x_limits(lo, hi);
+            plot.set_graph_x_limits(lo, hi);
         }
         if let Some((lo, hi)) = y {
-            self.plot.set_graph_y_limits(lo, hi, rsplot::YAxis::Left);
+            plot.set_graph_y_limits(lo, hi, rsplot::YAxis::Left);
         }
-        let (xmin, xmax) = self.plot.x_limits();
-        let (ymin, ymax) = self
-            .plot
+        let (xmin, xmax) = plot.x_limits();
+        let (ymin, ymax) = plot
             .y_limits(rsplot::YAxis::Left)
             .unwrap_or((f64::NAN, f64::NAN));
         Ok(format!(

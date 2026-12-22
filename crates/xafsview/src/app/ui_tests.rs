@@ -7629,6 +7629,80 @@ fn a_graph_off_the_screen_takes_no_gesture() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// `graph` acts on what is on the screen: not on the graph of a window that is
+/// closed, was closed again or shows nothing yet, nor on that of a tab that is
+/// not in front. What it says of such a graph names the way to it.
+#[test]
+fn a_graph_takes_a_gesture_only_while_it_is_shown() {
+    use crate::mcp::{McpRequest, SetZoomArgs, WINDOW_NAMES};
+    let dir = folder("shutgraph", &[("a.dat", CU_XMU), ("b.dat", &shifted(-2.0))]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("a.dat"), dir.join("b.dat")]);
+    let turn = |h: &mut Harness<'static, XafsViewApp>, name: &str, open: bool| {
+        let name = name.to_owned();
+        output_files::ask(h, |reply| match open {
+            true => McpRequest::OpenWindow { name, reply },
+            false => McpRequest::CloseWindow { name, reply },
+        })
+        .unwrap();
+        h.run();
+    };
+    let on = |window: &str, action: &str| json!({"window": window, "action": action});
+
+    turn(&mut h, "insitu_map", true);
+    let empty = graph(&mut h, on("insitu_map", "view")).unwrap_err();
+    assert!(empty.contains("`insitu_map` builds one"), "{empty}");
+    let app = h.state_mut();
+    let args = serde_json::from_value(json!({"channel": "xanes"})).unwrap();
+    app.insitu.apply_mcp(&app.session.groups, &args).unwrap();
+    turn(&mut h, "insitu_map", false);
+
+    let mut with_graph = Vec::new();
+    for name in WINDOW_NAMES {
+        let never = graph(&mut h, on(name, "view")).unwrap_err();
+        turn(&mut h, name, true);
+        let view = graph(&mut h, on(name, "view"));
+        turn(&mut h, name, false);
+        let Ok(view) = view else {
+            assert!(never.contains("no 1-D graph"), "{name}: {never}");
+            continue;
+        };
+        with_graph.push(name);
+        for action in ["view", "zoom_in", "reset"] {
+            let shut = graph(&mut h, on(name, action));
+            let shut = shut.expect_err(&format!("{name}: {action} on a closed window"));
+            assert_eq!(shut, format!("{name} is closed — open_window first"));
+            assert_eq!(shut, never);
+        }
+        turn(&mut h, name, true);
+        assert_eq!(graph(&mut h, on(name, "view")).unwrap(), view, "{name}");
+        turn(&mut h, name, false);
+    }
+    assert_eq!(with_graph.len(), 13, "{with_graph:?}");
+
+    let zoom = |h: &mut Harness<'static, XafsViewApp>| {
+        let args: SetZoomArgs = serde_json::from_value(json!({"xmin": 1, "xmax": 2})).unwrap();
+        let shown = output_files::ask(h, |reply| McpRequest::SetZoom { args, reply });
+        h.run();
+        shown
+    };
+    for tab in Tab::ALL {
+        h.state_mut().tab = tab;
+        h.run();
+        let shown = [graph(&mut h, on("main", "zoom_in")), zoom(&mut h)];
+        for shown in shown {
+            match tab {
+                Tab::Autobk | Tab::Feffit => assert!(shown.is_ok(), "{shown:?}"),
+                _ => {
+                    let refused = shown.expect_err(tab.label());
+                    assert!(refused.contains("set_tab first"), "{refused}");
+                }
+            }
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A fit over MCP names each group it ran on, the checked ones rather than
 /// the current one, and reports those it fitted also when another has no χ(k).
 #[test]

@@ -909,7 +909,7 @@ pub enum Gesture {
 pub fn gesture(plot: &mut Plot, g: Gesture) -> Result<String, String> {
     let t = plot
         .last_transform
-        .ok_or("the plot has not been drawn yet; open its window first")?;
+        .ok_or("the graph has not been drawn yet — call graph again")?;
     let finite = |v: f64, name: &str| {
         v.is_finite()
             .then_some(v)

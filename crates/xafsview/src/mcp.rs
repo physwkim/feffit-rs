@@ -299,6 +299,23 @@ pub const WINDOW_NAMES: [&str; 29] = [
     "about",
 ];
 
+/// Those of [`WINDOW_NAMES`] whose graph `graph` addresses, beside "main".
+pub const GRAPH_WINDOWS: [&str; 13] = [
+    "plot_data",
+    "xanes",
+    "mback",
+    "lcf",
+    "pca",
+    "merge",
+    "align",
+    "difference",
+    "self_absorption",
+    "rebin",
+    "peak_fit",
+    "group_values",
+    "insitu_map",
+];
+
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct LoadDataArgs {
     /// Path to one XAS data file (beamline column file or .xmu). Columns are
@@ -402,7 +419,8 @@ pub struct GraphArgs {
     /// plot), "plot_data" (in its 2D view; refused in 3D), "xanes", "mback",
     /// "lcf", "pca", "merge", "align", "difference", "self_absorption",
     /// "rebin", "peak_fit", "group_values" or "insitu_map" (the profile plot
-    /// under the map).
+    /// under the map). It must be on screen: the pop-up open, and for "main" the
+    /// Autobk or Feffit tab in front.
     pub window: Option<String>,
     /// The gesture: "view" (report only); "zoom_in" / "zoom_out" (the toolbar
     /// buttons, about the view centre); "zoom_box" (a Zoom-mode drag from
@@ -1541,7 +1559,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Zoom the main graph: set explicit x and/or y display limits, or reset:true to refit the view to the data. Reports the resulting limits."
+        description = "Zoom the main graph: set explicit x and/or y display limits, or reset:true to refit the view to the data. Reports the resulting limits. The Autobk or Feffit tab must be in front (set_tab)."
     )]
     async fn set_zoom(
         &self,
@@ -1636,7 +1654,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Make a pointer gesture on a graph without the mouse — zoom in / out, box zoom, pan (drag), zoom back / reset, a click on the data (pins the nearest-point readout), an FT-window band drag, or a legend click — on the main plot or a pop-up window's plot, through the same code the mouse runs; reports the view (axis limits, pinned pick, band). `action` \"view\" only reports."
+        description = "Make a pointer gesture on a graph without the mouse — zoom in / out, box zoom, pan (drag), zoom back / reset, a click on the data (pins the nearest-point readout), an FT-window band drag, or a legend click — on the main plot or a pop-up window's plot, through the same code the mouse runs; reports the view (axis limits, pinned pick, band). `action` \"view\" only reports. A graph that is not on screen is refused: open_window or set_tab first."
     )]
     async fn graph(
         &self,
