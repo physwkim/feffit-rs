@@ -1553,7 +1553,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Switch the plotted graph type (XMU + BKG, *K.CHI, *R.CHI, *Q.CHI, derivatives, Normalize), toggle the all-groups overlay, and/or `show_range` (the draggable k/R FT-window band) — what screenshot then shows."
+        description = "Switch the Autobk tab's graph type (XMU + BKG, *K.CHI, *R.CHI, *Q.CHI, derivatives, Normalize), toggle the all-groups overlay, and/or `show_range` (the draggable k/R FT-window band) — what screenshot shows while the Autobk tab is in front (set_tab)."
     )]
     async fn set_graph(
         &self,
@@ -1727,7 +1727,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Select the Feffit tab's graph: space k / r / q / kq and, for r / q, the component re / im / mag / pha; `show_range` toggles the draggable fit-range band. The Feffit graph replots (and send_fit uses this space, not the component)."
+        description = "Select the Feffit tab's graph: space k / r / q / kq and, for r / q, the component re / im / mag / pha; `show_range` toggles the draggable fit-range band. It is on screen while the Feffit tab is in front (set_tab); send_fit uses this space, not the component."
     )]
     async fn feffit_graph(
         &self,

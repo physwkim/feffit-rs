@@ -525,6 +525,9 @@ versioned independently.
   "singular normal matrix".
 - Fit peaks of the In-situ windows shows — for an uncertainty the fit
   does not define; it showed ± 0.0000.
+- A fit that finishes, or an MCP run_fit / feffit_graph, no longer draws
+  its curves on the graph of the Autobk tab while that tab is in front.
+  The MCP replies say when the graph they set is not on screen.
 
 ## [0.4.1] - 2026-12-17
 

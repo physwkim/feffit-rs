@@ -16435,7 +16435,7 @@ fn a_clicked_curve_is_of_the_group_it_was_drawn_of() {
         let app = h.state_mut();
         app.session.current = Some(current);
         app.show_all_groups = all;
-        app.replot_graph();
+        app.replot_active_tab();
         h.run();
         let mut want = energies(&h);
         let g = &h.state().session.groups[clicked];
@@ -18941,4 +18941,104 @@ fn press_all_that_wants_the_desktop() {
         h.key_press_modifiers(egui::Modifiers::COMMAND, key);
         h.run();
     }
+}
+
+/// What the graph of the Autobk and Feffit tabs shows: its title, its x axis,
+/// and each curve's name and points.
+fn main_graph(h: &Harness<'static, XafsViewApp>) -> Vec<String> {
+    let plot = &h.state().plot;
+    let mut shown = vec![format!(
+        "{:?} {:?}",
+        plot.graph_title(),
+        plot.graph_x_label()
+    )];
+    for c in plot.get_all_curves() {
+        let data = plot.curve_data(c).unwrap();
+        shown.push(format!(
+            "{:?} {:?} {:?}",
+            plot.item_legend(c),
+            data.x,
+            data.y
+        ));
+    }
+    shown
+}
+
+fn show_tab(h: &mut Harness<'static, XafsViewApp>, tab: Tab) -> Vec<String> {
+    h.state_mut().tab = tab;
+    h.run();
+    main_graph(h)
+}
+
+#[test]
+fn a_tab_keeps_its_graph_while_the_other_one_changes() {
+    let dir = folder("tabgraphs", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let feff = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../feffit/tests/data/feff0001.dat"
+    );
+    h.state_mut()
+        .mcp_add_path(serde_json::from_value(serde_json::json!({ "path": feff })).unwrap())
+        .unwrap();
+    let feffit_graph = |h: &mut Harness<'static, XafsViewApp>, space: &str| {
+        let args = serde_json::from_value(serde_json::json!({ "space": space })).unwrap();
+        let told = output_files::ask(h, |reply| crate::mcp::McpRequest::FeffitGraph {
+            args,
+            reply,
+        });
+        h.run();
+        told.unwrap()
+    };
+    let set_graph = |h: &mut Harness<'static, XafsViewApp>, graph: &str| {
+        let args = serde_json::from_value(serde_json::json!({ "graph": graph })).unwrap();
+        let told = output_files::ask(h, |reply| crate::mcp::McpRequest::SetGraph { args, reply });
+        h.run();
+        told.unwrap()
+    };
+    let job = |h: &mut Harness<'static, XafsViewApp>, start: fn(&mut XafsViewApp)| {
+        start(h.state_mut());
+        assert!(h.state().jobs.busy());
+        settle(h);
+        h.run();
+    };
+
+    let autobk = show_tab(&mut h, Tab::Autobk);
+    job(&mut h, |app| app.run_feffit());
+    assert!(h.state().feffit.plot().is_some());
+    assert_eq!(main_graph(&h), autobk, "a fit finished");
+    job(&mut h, |app| assert!(app.start_feffit_batch()));
+    assert_eq!(main_graph(&h), autobk, "a batch of fits finished");
+    let told = feffit_graph(&mut h, "k");
+    assert_eq!(main_graph(&h), autobk, "{told}");
+    assert!(
+        told.contains("not on screen: the Autobk tab is in front"),
+        "{told}"
+    );
+
+    let fit = show_tab(&mut h, Tab::Feffit);
+    assert!(fit[0].contains("k (Å⁻¹)"), "{}", fit[0]);
+    job(&mut h, |app| assert!(app.run_reduction()));
+    assert_eq!(main_graph(&h), fit, "AUTOBK finished");
+    let told = set_graph(&mut h, "*R.CHI");
+    assert_eq!(main_graph(&h), fit, "{told}");
+    assert!(
+        told.contains("not on screen: the Feffit tab is in front"),
+        "{told}"
+    );
+    let told = feffit_graph(&mut h, "q");
+    assert!(!told.contains("not on screen"), "{told}");
+    assert!(
+        main_graph(&h)[0].contains("q (Å⁻¹)"),
+        "{}",
+        main_graph(&h)[0]
+    );
+
+    let autobk = show_tab(&mut h, Tab::Autobk);
+    assert!(autobk[0].contains("R (Å)"), "{}", autobk[0]);
+    let told = set_graph(&mut h, "*K.CHI");
+    assert!(!told.contains("not on screen"), "{told}");
+    assert_ne!(main_graph(&h), autobk);
+    std::fs::remove_dir_all(dir).unwrap();
 }
