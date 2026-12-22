@@ -9501,6 +9501,30 @@ fn a_scan_watched_and_not_aligned_is_named_once() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn a_path_typed_for_the_sub_base_is_taken_when_its_tab_is_left() {
+    type Leave = fn(&mut Harness<'static, XafsViewApp>);
+    let leave: [Leave; 2] = [|h| h.key_press(egui::Key::Enter), |h| click(h, "Autobk")];
+    let mut found = Vec::new();
+    for (i, leave) in leave.into_iter().enumerate() {
+        let dir = folder(&format!("subbase{i}"), &[]);
+        let mut h = harness();
+        h.run();
+        h.get_by_label("Sub base folder").click();
+        h.run();
+        h.event(egui::Event::Text(dir.display().to_string()));
+        h.run();
+        let early = dir.join("Autobk").exists();
+        leave(&mut h);
+        h.run();
+        let folders = &h.state().session.folders;
+        let taken = folders.autobk_dir == Some(dir.join("Autobk"));
+        found.push((early, taken, dir.join("Autobk").exists()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    assert_eq!(found, [(false, true, true); 2]);
+}
+
 /// The harness checks after every run that each input has an accessible name.
 #[test]
 fn every_tab_and_window_names_its_inputs() {

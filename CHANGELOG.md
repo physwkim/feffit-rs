@@ -323,6 +323,8 @@ versioned independently.
   font size untouched keeps a zoom set by keyboard, and a header line
   count or font size typed without Enter counts when its window or menu
   closes.
+- A Sub base path typed in the Folders tab is taken when another tab is
+  opened before Enter.
 
 ## [0.4.1] - 2026-12-17
 

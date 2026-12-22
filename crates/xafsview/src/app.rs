@@ -6147,6 +6147,26 @@ impl XafsViewApp {
         outcome
     }
 
+    /// Take the path typed for the sub base, once its field is left.
+    fn end_sub_base_draft(&mut self) {
+        let Some(draft) = self.sub_base_draft.take() else {
+            return;
+        };
+        if draft.trim().is_empty() {
+            return;
+        }
+        let root = std::path::PathBuf::from(draft.trim());
+        if !root.is_dir() {
+            self.status.error(format!(
+                "Sub base not changed: {} is not an existing folder.",
+                root.display()
+            ));
+        } else if self.session.folders.sub_base.as_ref() != Some(&root) {
+            // The outcome is on the status line.
+            let _ = self.apply_sub_base(root);
+        }
+    }
+
     /// The Folders tab: pick a project Sub base folder to create and fill the five
     /// working folders (Data / Autobk / Feffit / Atoms / Results); each is also
     /// editable individually.
@@ -6214,23 +6234,8 @@ impl XafsViewApp {
                             if resp.changed() {
                                 self.sub_base_draft = Some(text);
                             }
-                            if resp.lost_focus()
-                                && let Some(draft) = self.sub_base_draft.take()
-                                && !draft.trim().is_empty()
-                            {
-                                let p = std::path::PathBuf::from(draft.trim());
-                                let unchanged =
-                                    self.session.folders.sub_base.as_deref() == Some(p.as_path());
-                                if p.is_dir() {
-                                    if !unchanged {
-                                        sub_base_pick = Some(p);
-                                    }
-                                } else {
-                                    self.status.error(format!(
-                                        "Sub base not changed: {} is not an existing folder.",
-                                        p.display()
-                                    ));
-                                }
+                            if !resp.has_focus() {
+                                self.end_sub_base_draft();
                             }
                         });
 
@@ -6381,6 +6386,9 @@ impl eframe::App for XafsViewApp {
             self.session.folders.data_dir.as_deref(),
         );
 
+        if self.tab != Tab::Folders {
+            self.end_sub_base_draft();
+        }
         egui::CentralPanel::default().show(ui, |ui| match self.tab {
             Tab::Folders => self.folders_panel(ui),
             Tab::Autobk => self.autobk_tab(ui),
