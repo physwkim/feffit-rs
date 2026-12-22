@@ -4421,9 +4421,7 @@ impl XafsViewApp {
     fn add_feff_path(&mut self) {
         let mut dlg = rfd::FileDialog::new().add_filter("FEFF path (feffNNNN.dat)", &["dat"]);
         let atoms = self.session.folders.atoms_dir.as_deref();
-        let last_run = self.feff_tab.last_folder();
-        let last_run = last_run.filter(|dir| atoms.is_none_or(|atoms| dir.starts_with(atoms)));
-        if let Some(dir) = last_run.or(atoms) {
+        if let Some(dir) = self.feff_tab.last_folder(atoms).or(atoms) {
             dlg = dlg.set_directory(dir);
         }
         let Some(paths) = dlg.pick_files() else {
@@ -5122,23 +5120,8 @@ impl XafsViewApp {
 
         let mut loaded = 0usize;
         let mut missing = Vec::new();
-        for ip in &inp.paths {
-            let candidate = base.join(ip.file.replace('\\', "/"));
-            let resolved = if candidate.exists() {
-                Some(candidate)
-            } else {
-                // Fall back to the Atoms folder, matched by file name.
-                candidate
-                    .file_name()
-                    .and_then(|name| {
-                        self.session
-                            .folders
-                            .atoms_dir
-                            .as_ref()
-                            .map(|d| d.join(name))
-                    })
-                    .filter(|p| p.exists())
-            };
+        let (files, differing) = self.find_path_files(&base, &inp.paths);
+        for (ip, resolved) in inp.paths.iter().zip(files) {
             let read = match resolved {
                 Some(p) => match feffit::feffdat::FeffPath::from_path(&p) {
                     Ok(fp) => Ok((p, fp)),
@@ -5170,15 +5153,64 @@ impl XafsViewApp {
         };
         let outcome = if missing.is_empty() {
             Ok(format!(
-                "Loaded inp: {nvars} variable(s), {loaded}/{npaths} path(s).{unresolved}"
+                "Loaded inp: {nvars} variable(s), {loaded}/{npaths} path(s).{differing}{unresolved}"
             ))
         } else {
             Err(format!(
-                "Loaded inp: {nvars} variable(s), {loaded}/{npaths} path(s) ({} file(s) not loaded).{unresolved}",
+                "Loaded inp: {nvars} variable(s), {loaded}/{npaths} path(s) ({} file(s) not loaded).{differing}{unresolved}",
                 missing.len()
             ))
         };
         self.status.report(outcome, missing)
+    }
+
+    /// The files of a `feffit.inp`'s `paths`: where it names them from its own
+    /// folder `base`, else the ones of those names a FEFF run made. With them, a
+    /// sentence for each folder one was taken from while another folder holds
+    /// a different file of its name.
+    fn find_path_files(
+        &self,
+        base: &std::path::Path,
+        paths: &[crate::feffit_ui::InpPath],
+    ) -> (Vec<Option<std::path::PathBuf>>, String) {
+        use std::collections::{BTreeMap, BTreeSet};
+        let named = |ip: &crate::feffit_ui::InpPath| base.join(ip.file.replace('\\', "/"));
+        let named: Vec<_> = paths.iter().map(named).collect();
+        let in_folder = |dir: &std::path::Path, named: &std::path::Path| {
+            let path = dir.join(named.file_name()?);
+            path.exists().then_some(path)
+        };
+        let mut folders = self
+            .feff_tab
+            .folders(self.session.folders.atoms_dir.as_deref());
+        // The paths of one fit come from one run, so the run that has them all
+        // goes before one that has the first few.
+        folders.sort_by_key(|dir| {
+            std::cmp::Reverse(named.iter().filter_map(|p| in_folder(dir, p)).count())
+        });
+        let mut passed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let find = |named: &std::path::PathBuf| {
+            let made = folders.iter().filter_map(|dir| in_folder(dir, named));
+            let beside = named.exists().then(|| named.clone());
+            let mut found = beside.into_iter().chain(made);
+            let taken = found.next()?;
+            let content = std::fs::read(&taken).ok();
+            let folder = |p: &std::path::Path| p.parent().unwrap_or(p).display().to_string();
+            for other in found.filter(|p| std::fs::read(p).ok() != content) {
+                passed
+                    .entry(folder(&taken))
+                    .or_default()
+                    .insert(folder(&other));
+            }
+            Some(taken)
+        };
+        let files = named.iter().map(find).collect();
+        let told = passed.iter().map(|(taken, others)| {
+            let others: Vec<&str> = others.iter().map(String::as_str).collect();
+            let others = others.join(", ");
+            format!(" Path files taken from {taken}; those of the same names in {others} differ.")
+        });
+        (files, told.collect())
     }
 
     /// The compact current-group selector in the Autobk sidebar: a combo to

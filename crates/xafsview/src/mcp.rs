@@ -1349,7 +1349,9 @@ pub struct FeffitFileArgs {
     /// Feffit tab file button: "save_result" (write the fit report to `path`),
     /// "load_result" (show a saved text file in the pop-up viewer) or
     /// "load_inp" (import a UWXAFS feffit.inp: FT windows, fit mode, variables
-    /// and its paths, resolved next to the file or in the Atoms folder).
+    /// and its paths, resolved next to the file, else in the last FEFF run's
+    /// folder or another run's in the Atoms folder; the reply names the folder
+    /// taken when files of the same names differ).
     pub action: String,
     /// The file.
     pub path: McpPath,

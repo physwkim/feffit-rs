@@ -3175,6 +3175,79 @@ mod output_files {
         std::fs::remove_dir_all(kept).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    /// A feffit.inp apart from its path files takes them from the last FEFF run,
+    /// whichever folder that went to, and says so when another run's differ.
+    #[test]
+    fn a_feffit_inp_takes_the_last_runs_path_files() {
+        let one = "path 1 feff0001.dat\n";
+        let dir = folder("inppaths", &[("fit.inp", one)]);
+        let atoms = dir.join("Atoms");
+        let own = atoms.join("feff_2");
+        let app = || {
+            let mut h = harness();
+            h.state_mut().session.folders.atoms_dir = Some(atoms.clone());
+            h
+        };
+        let run = |h: &mut Harness<'static, XafsViewApp>, x: &str| {
+            h.state_mut().feff_inp = CU_FEFF_INP.replace("1.80500", x);
+            let backend = Some("feff8l".to_owned());
+            ask(h, |reply| crate::mcp::McpRequest::RunFeff {
+                backend,
+                reply,
+            })
+            .unwrap();
+        };
+        let import = |h: &mut Harness<'static, XafsViewApp>| {
+            let args = serde_json::json!({ "action": "load_inp", "path": dir.join("fit.inp") });
+            let args = serde_json::from_value(args).unwrap();
+            let said = ask(h, |reply| crate::mcp::McpRequest::FeffitFile {
+                args,
+                reply,
+            })
+            .unwrap();
+            let paths = h.state().feffit.path_count();
+            let reff = |index: usize| {
+                let args = serde_json::json!({ "index": index });
+                let args = serde_json::from_value(args).unwrap();
+                let text = h.state_mut().feffit.apply_mcp_path(&args).unwrap();
+                let reff = text.split("reff = ").nth(1).unwrap();
+                reff.split(' ').next().unwrap().to_owned()
+            };
+            (said, (0..paths).map(reff).collect::<Vec<_>>().join(" "))
+        };
+        let told = |reffs: &str, from: &std::path::Path, others: &[&std::path::Path]| {
+            let n = reffs.split(' ').count();
+            let others: Vec<_> = others.iter().map(|p| p.display().to_string()).collect();
+            let said = format!(
+                "Loaded inp: 0 variable(s), {n}/{n} path(s). Path files taken from {}; \
+                 those of the same names in {} differ.",
+                from.display(),
+                others.join(", ")
+            );
+            (said, reffs.to_owned())
+        };
+
+        let mut h = app();
+        run(&mut h, "1.80500");
+        let said = "Loaded inp: 0 variable(s), 1/1 path(s).";
+        assert_eq!(import(&mut h), (said.to_owned(), "2.5527".to_owned()));
+        run(&mut h, "1.90000");
+        assert_eq!(import(&mut h), told("2.6870", &own, &[&atoms]));
+        run(&mut h, "1.80500");
+        assert_eq!(import(&mut h), told("2.5527", &atoms, &[&own]), "again");
+
+        let mut h = app();
+        assert_eq!(import(&mut h), told("2.6870", &own, &[&atoms]), "restarted");
+        std::fs::copy(atoms.join("feff0001.dat"), atoms.join("feff0002.dat")).unwrap();
+        std::fs::write(dir.join("fit.inp"), format!("{one}path 2 feff0002.dat\n")).unwrap();
+        let of_both = told("2.5527 2.5527", &atoms, &[&own]);
+        assert_eq!(import(&mut h), of_both, "the run that made both");
+        std::fs::copy(own.join("feff0001.dat"), dir.join("feff0001.dat")).unwrap();
+        std::fs::write(dir.join("fit.inp"), one).unwrap();
+        assert_eq!(import(&mut h), told("2.6870", &dir, &[&atoms]), "beside it");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 /// A fit over MCP names each group it ran on, the checked ones rather than

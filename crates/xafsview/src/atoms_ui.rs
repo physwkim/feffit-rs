@@ -43,6 +43,10 @@ pub(crate) const SPACE_GROUP: Limit<u32> = Limit::new("space_group", 1..=230);
 pub(crate) const CLUSTER_SIZE: Limit<f64> = Limit::new("cluster_size", 1.0..=12.0);
 pub(crate) const POINT_SIZE: Limit<f32> = Limit::new("point_size", 2.0..=30.0);
 
+/// What a FEFF run's own folder in the Atoms folder is called, before its
+/// number.
+const RUN_NAME: &str = "feff";
+
 /// The four selectable edges, paired with their labels.
 const EDGES: [(Edge, &str); 4] = [
     (Edge::K, "K"),
@@ -780,10 +784,21 @@ impl FeffTab {
         }
     }
 
-    /// The folder of the last run's files, if it succeeded.
-    pub fn last_folder(&self) -> Option<&Path> {
+    /// The folder of the last run's files, if it succeeded and is not one from
+    /// before the Atoms folder was set to `atoms`.
+    pub fn last_folder(&self, atoms: Option<&Path>) -> Option<&Path> {
         let run = self.last.as_ref()?.as_ref().ok()?;
-        Some(&run.workdir)
+        let inside = atoms.is_none_or(|atoms| run.workdir.starts_with(atoms));
+        inside.then_some(&run.workdir)
+    }
+
+    /// Where path files made by FEFF may be, the likeliest first: the last run's
+    /// folder, then the runs in the Atoms folder, the one made last first.
+    pub fn folders(&self, atoms: Option<&Path>) -> Vec<PathBuf> {
+        let last = self.last_folder(atoms).map(Path::to_path_buf);
+        let made = atoms.map(|dir| crate::outputs::run_folders(dir, RUN_NAME));
+        let made = made.unwrap_or_default().into_iter().rev();
+        last.into_iter().chain(made).collect()
     }
 
     /// Full paths to the `feffNNNN.dat` files produced by the last successful
@@ -872,7 +887,7 @@ impl FeffTab {
                 }
                 Runner::Feff8lPath => feffit::feffrun::Backend::Feff8l.run(&text, workdir),
             };
-            let ran = crate::outputs::run_into(&dir, "feff", |workdir| {
+            let ran = crate::outputs::run_into(&dir, RUN_NAME, |workdir| {
                 run(workdir).map_err(|e| e.to_string())
             });
             let result = ran.map(|(workdir, out)| RunSummary {

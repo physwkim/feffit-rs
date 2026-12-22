@@ -346,6 +346,30 @@ pub(crate) fn run_into<T>(
     Ok((folder, did))
 }
 
+/// The folders in which [`run_into`] may have put a run, in the order it tries
+/// them.
+pub(crate) fn run_folders(dir: &Path, name: &str) -> Vec<PathBuf> {
+    let number = |entry: std::fs::DirEntry| {
+        let entry = entry.file_name();
+        let number = entry.to_str()?.strip_prefix(name)?.strip_prefix('_')?;
+        number.parse().ok().filter(|&n| n > 1)
+    };
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let mut numbers: Vec<u32> = entries.filter_map(number).collect();
+    numbers.push(1);
+    numbers.sort_unstable();
+    let folder = |n| run_folder(dir, name, n);
+    numbers.into_iter().map(folder).collect()
+}
+
+fn run_folder(dir: &Path, name: &str, n: u32) -> PathBuf {
+    if n == 1 {
+        dir.to_path_buf()
+    } else {
+        dir.join(numbered(name, n))
+    }
+}
+
 fn empty_folder(name: &str) -> io::Result<PathBuf> {
     let base = format!("xafsview_{name}_{}", std::process::id());
     let mut n = 1;
@@ -373,11 +397,7 @@ fn deliver(made: &Path, dir: &Path, name: &str) -> Result<PathBuf, String> {
     };
     let mut n = 1;
     let folder = loop {
-        let folder = if n == 1 {
-            dir.to_path_buf()
-        } else {
-            dir.join(numbered(name, n))
-        };
+        let folder = run_folder(dir, name, n);
         let free = |path: &Path| path.symlink_metadata().is_err();
         if (free(&folder) || folder.is_dir())
             && files.iter().all(|(file, content)| {
