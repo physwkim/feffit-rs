@@ -11627,7 +11627,7 @@ mod held_results {
     }
 
     /// The enabled controls by window, kind and name: those of a transfer list
-    /// also by the pane they are in, those named "Remove" by the text beside
+    /// also by the pane they are in, those named "Remove" by the text next to
     /// them, and those of one name by what is beside them on their line and the
     /// text field they share a row or a box with.
     fn controls(h: &App) -> std::collections::BTreeMap<String, egui::accesskit::NodeId> {
@@ -11670,11 +11670,13 @@ mod held_results {
             let label = label.replace("xmu data type", "graph item");
             let (of, r) = (window(&n), n.rect());
             let beside = if label == "Remove" {
-                let on_line =
-                    |t: egui::Rect| t.left() >= r.right() && t.y_range().contains(r.center().y);
+                let next_to = |t: egui::Rect| {
+                    (0.0..20.0).contains(&(t.left() - r.right()))
+                        && t.y_range().contains(r.center().y)
+                };
                 let next = texts
                     .iter()
-                    .filter(|t| on_line(t.rect()) && window(t) == of);
+                    .filter(|t| next_to(t.rect()) && window(t) == of);
                 let next = next.min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()));
                 next.and_then(|n| n.accesskit_node().value())
                     .unwrap_or_default()
@@ -11710,8 +11712,14 @@ mod held_results {
             let right = right.min_by(|a, b| a.at.left().total_cmp(&b.at.left()));
             let fields_in = |up| all.iter().filter(move |o| o.field && o.within.contains(up));
             let up = c.within.iter().find(|up| fields_in(up).next().is_some());
-            let mut fields = up.into_iter().flat_map(fields_in);
-            let field = fields.next().filter(|_| fields.next().is_none());
+            let mut fields: Vec<_> = up.into_iter().flat_map(fields_in).collect();
+            if fields.len() > 1 {
+                fields.retain(|o| o.at.y_range().contains(y));
+            }
+            let field = match fields[..] {
+                [field] => Some(field),
+                _ => None,
+            };
             let near = [left, right, field].map(|o| o.map_or("", |o| &o.called));
             format!("{}| {}", c.name, near.join(" | "))
         };
@@ -11780,6 +11788,7 @@ mod held_results {
             add_path(h, &dir.join(file));
         }
         ask!(h, SetPath, {"index": 1, "select": true}).unwrap();
+        ask!(h, BuildFeffInp, {"sites": sites(0)}).unwrap();
         for w in crate::mcp::WINDOW_NAMES {
             *h.state_mut().mcp_window_slot(w).unwrap().0 = true;
         }
@@ -11841,7 +11850,7 @@ mod held_results {
                 &|h| ask!(h, PlotData, {"action": "clear"}),
             ),
         ];
-        let in_tabs: [(Tab, &str, Change); 4] = [
+        let in_tabs: [(Tab, &str, Change); 5] = [
             (
                 Tab::Feffit,
                 "a path added",
@@ -11860,6 +11869,7 @@ mod held_results {
                 let c3 = json!({"name": "c3", "kind": "vary", "value": 0});
                 ask!(h, SetParams, {"feffit": {"params": [c3]}})
             }),
+            (Tab::Atoms, "a site gone", &|h| Ok(take_first_site(h))),
         ];
         let changes = changes.map(|(window, when, change)| (None, window, when, change));
         let in_tabs = in_tabs.map(|(tab, when, change)| (Some(tab), ":", when, change));
@@ -11891,6 +11901,19 @@ mod held_results {
         }
         std::fs::remove_dir_all(dir).unwrap();
         assert!(found.is_empty(), "{}", found.join("\n"));
+    }
+
+    /// The sites Cu, O and Fe without the first `n`.
+    fn sites(n: usize) -> Vec<serde_json::Value> {
+        let all = [("Cu", 0.0), ("O", 0.5), ("Fe", 0.25)];
+        let site = |(e, x): &(&str, f64)| json!({"element": e, "x": x, "y": 0, "z": 0});
+        all[n..].iter().map(site).collect()
+    }
+
+    /// The sites O and Fe asked for, in too small a cell to build: a build
+    /// opens the Feff tab.
+    fn take_first_site(h: &mut App) -> String {
+        ask!(h, BuildFeffInp, {"sites": sites(1), "a": 0.1, "b": 0.1, "c": 0.1}).unwrap_err()
     }
 
     /// The keyboard on `row` while a request makes a `change`, then `typed`,
@@ -12064,6 +12087,37 @@ mod held_results {
             assert_eq!(told.join(", "), left, "{row}");
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A key pressed on the row of a site, or a value typed in it, is that
+    /// site's, also when a request took the one above it out since.
+    #[test]
+    fn a_key_on_the_row_of_a_site_acts_on_that_site() {
+        let gone: Change = &|h| Ok(take_first_site(h));
+        for (row, typed, left) in [
+            (": Button Remove | z |  | O", None, "Fe 0.250"),
+            (": Button Remove | z |  | Cu", None, "O 0.500, Fe 0.250"),
+            (": SpinButton x | O | y | O", Some("1"), "O 1.000, Fe 0.250"),
+            (
+                ": SpinButton x | Cu | y | Cu",
+                Some("1"),
+                "O 0.500, Fe 0.250",
+            ),
+        ] {
+            let mut h = harness();
+            ask!(&mut h, BuildFeffInp, {"sites": sites(0)}).unwrap();
+            h.state_mut().tab = Tab::Atoms;
+            h.run();
+            type_on(&mut h, row, gone, typed);
+            h.key_press(egui::Key::Tab);
+            h.run();
+            let value = |n: egui_kittest::Node| n.accesskit_node().value().unwrap();
+            let elements = h.query_all_by_role_and_label(Role::TextInput, "element");
+            let xs = h.query_all_by_role_and_label(Role::SpinButton, "x");
+            let told = elements.zip(xs);
+            let told = told.map(|(e, x)| format!("{} {}", value(e), value(x)));
+            assert_eq!(told.collect::<Vec<_>>().join(", "), left, "{row}");
+        }
     }
 
     /// Two curves of one saved graph can have one name: each has its own row.

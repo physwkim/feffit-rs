@@ -332,6 +332,16 @@ impl<T> Numbered<T> {
         );
     }
 
+    /// The cell of the row under `column` in a grid, which has no `Ui` a row.
+    pub fn cell<R>(
+        &mut self,
+        ui: &mut egui::Ui,
+        column: &str,
+        cell: impl FnOnce(&mut egui::Ui, &mut T) -> R,
+    ) -> R {
+        keyed_row(ui, (self.number, column), |ui| cell(ui, &mut self.row))
+    }
+
     /// `rows` in place of those of `table`: one that is the `same` as one of
     /// the table keeps its number, those the same as each other in order.
     pub fn replace(table: &mut Vec<Self>, rows: Vec<T>, same: impl Fn(&T, &T) -> bool) {

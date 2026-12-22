@@ -483,6 +483,8 @@ versioned independently.
   a model after "Only FT".
 - A key pressed or a value typed on a Feffit variable acts on that
   variable, also when an MCP client loaded or added others meanwhile.
+- A key pressed or a value typed on a site in the Atoms tab acts on that
+  site, also when an MCP client gave other sites meanwhile.
 
 ## [0.4.1] - 2026-12-17
 

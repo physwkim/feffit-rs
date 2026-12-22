@@ -28,6 +28,7 @@ use crate::group_tools::Said;
 use crate::limit::Limit;
 use crate::outputs::FailedRun;
 use crate::plot::{GREEN, ORANGE, RED};
+use crate::widgets::Numbered;
 
 /// The lattice lengths (Å) and angles (°) the cell fields take.
 const LENGTH: std::ops::RangeInclusive<f64> = 0.1..=100.0;
@@ -64,6 +65,7 @@ const EDGES: [(Edge, &str); 4] = [
 // ---------------------------------------------------------------------------
 
 /// One editable cell-site row (element + fractional coordinates).
+#[derive(PartialEq)]
 struct SiteRow {
     element: String,
     x: f64,
@@ -91,7 +93,7 @@ pub struct AtomsTab {
     space_group: u32,
     cluster_size: f64,
     absorber: usize,
-    sites: Vec<SiteRow>,
+    sites: Vec<Numbered<SiteRow>>,
     /// How the build of the cell with this [`input_key`](Self::input_key) went.
     built: Said<String, Result<String, String>>,
     /// Cache behind the right-column preview: the [`input_key`](Self::input_key)
@@ -119,12 +121,12 @@ impl Default for AtomsTab {
             space_group: 225,
             cluster_size: 6.0,
             absorber: 0,
-            sites: vec![SiteRow {
+            sites: vec![Numbered::new(SiteRow {
                 element: "Cu".into(),
                 x: 0.0,
                 y: 0.0,
                 z: 0.0,
-            }],
+            })],
             built: Said::default(),
             // Never matches a real key, so the first frame computes the preview.
             preview_key: String::new(),
@@ -215,16 +217,27 @@ impl AtomsTab {
             ui.label("");
             ui.end_row();
             for (i, row) in self.sites.iter_mut().enumerate() {
-                ui.radio_value(&mut self.absorber, i, "").labelled_by(abs);
-                ui.add(egui::TextEdit::singleline(&mut row.element).desired_width(44.0))
-                    .labelled_by(element);
-                ui.add(crate::widgets::bounded(&mut row.x, X.range).speed(0.001))
-                    .labelled_by(x);
-                ui.add(crate::widgets::bounded(&mut row.y, Y.range).speed(0.001))
-                    .labelled_by(y);
-                ui.add(crate::widgets::bounded(&mut row.z, Z.range).speed(0.001))
-                    .labelled_by(z);
-                if crate::widgets::delete_box(ui).clicked() {
+                row.cell(ui, "abs", |ui, _| {
+                    ui.radio_value(&mut self.absorber, i, "").labelled_by(abs)
+                });
+                row.cell(ui, "element", |ui, row| {
+                    ui.add(egui::TextEdit::singleline(&mut row.element).desired_width(44.0))
+                        .labelled_by(element)
+                });
+                row.cell(ui, "x", |ui, row| {
+                    ui.add(crate::widgets::bounded(&mut row.x, X.range).speed(0.001))
+                        .labelled_by(x)
+                });
+                row.cell(ui, "y", |ui, row| {
+                    ui.add(crate::widgets::bounded(&mut row.y, Y.range).speed(0.001))
+                        .labelled_by(y)
+                });
+                row.cell(ui, "z", |ui, row| {
+                    ui.add(crate::widgets::bounded(&mut row.z, Z.range).speed(0.001))
+                        .labelled_by(z)
+                });
+                let remove_box = row.cell(ui, "remove", |ui, _| crate::widgets::delete_box(ui));
+                if remove_box.clicked() {
                     remove = Some(i);
                 }
                 ui.end_row();
@@ -234,12 +247,12 @@ impl AtomsTab {
             self.remove_site(i);
         }
         if ui.button("➕ Add site").clicked() {
-            self.sites.push(SiteRow {
+            self.sites.push(Numbered::new(SiteRow {
                 element: "O".into(),
                 x: 0.0,
                 y: 0.0,
                 z: 0.0,
-            });
+            }));
         }
     }
 
@@ -379,7 +392,7 @@ impl AtomsTab {
         self.space_group = space_group;
         self.cluster_size = cluster_size;
         if let Some(sites) = sites {
-            self.sites = sites;
+            Numbered::replace(&mut self.sites, sites, |a, b| a == b);
         }
         if let Some(i) = absorber {
             self.absorber = i;
