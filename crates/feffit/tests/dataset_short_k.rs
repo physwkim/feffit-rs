@@ -91,6 +91,21 @@ fn k_space_residual_stops_at_the_data_kmax() {
     assert!(r.iter().all(|v| v.is_finite()));
 }
 
+/// χ(q) has nfft/2 = 1024 points, to q = 51.15, however far kmax + 2 lies.
+#[test]
+fn chi_of_q_ends_with_its_transform_at_any_kmax() {
+    let (data_k, data_chi, _) = short_data(10.0);
+    for (kmax, points) in [(17.0, 381), (49.0, 1021), (50.0, 1024), (1e300, 1024)] {
+        let path = FeffPath::from_path(PATH).unwrap();
+        let trans = k_transform(2.0, kmax);
+        let mut ds = DataSet::new(data_k.clone(), data_chi.clone(), vec![path], trans);
+        ds.prepare_fit(None);
+        let out = ds.save_outputs(6.0, false).data;
+        assert_eq!(out.q.len(), points, "kmax {kmax:e}");
+        assert_eq!(out.chiq_re.len(), points, "kmax {kmax:e}");
+    }
+}
+
 #[test]
 fn k_space_fit_runs_with_data_below_kmax() {
     let (data_k, data_chi, degen) = short_data(10.0);

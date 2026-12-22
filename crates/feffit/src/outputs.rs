@@ -77,17 +77,15 @@ pub fn complex_phase(re: &[f64], im: &[f64]) -> Vec<f64> {
 
 /// `numpy.linspace(start, stop, num)`: `num` evenly spaced points including both
 /// endpoints (the last is set to `stop` exactly, as numpy does).
-fn linspace(start: f64, stop: f64, num: usize) -> Vec<f64> {
-    if num == 0 {
-        return Vec::new();
-    }
-    if num == 1 {
-        return vec![start];
-    }
-    let step = (stop - start) / (num - 1) as f64;
-    let mut v: Vec<f64> = (0..num).map(|i| start + i as f64 * step).collect();
-    v[num - 1] = stop;
-    v
+fn linspace(start: f64, stop: f64, num: usize) -> impl Iterator<Item = f64> {
+    let step = (stop - start) / (num.max(2) - 1) as f64;
+    (0..num).map(move |i| {
+        if i > 0 && i == num - 1 {
+            stop
+        } else {
+            start + i as f64 * step
+        }
+    })
 }
 
 /// Forward/back FT of one χ(k) into output arrays (larch `_xafsft`).
@@ -110,14 +108,16 @@ pub fn xafsft(trans: &Transform, chi: &[f64], rmax_out: f64) -> XafsOutput {
     let chir_pha = complex_phase(&chir_re, &chir_im);
 
     // χ(q): back-transform the *full* outr (larch passes the un-sliced outr to
-    // fftr), then take the first nq points on the q-grid.
+    // fftr), then take the first nq points on the q-grid, which has more than
+    // the nfft/2 of χ(q) once kmax nears the end of the k-grid.
     let outq = trans.fftr(&outr);
     let qmax_out = trans.kmax + 2.0;
     let nq = (1.05 + qmax_out / trans.kstep) as usize;
-    let q = linspace(0.0, qmax_out, nq);
-    let chiq_re: Vec<f64> = outq[..nq].iter().map(|c| c.re).collect();
-    let chiq_im: Vec<f64> = outq[..nq].iter().map(|c| c.im).collect();
-    let chiq_mag: Vec<f64> = outq[..nq].iter().map(|c| c.norm()).collect();
+    let q: Vec<f64> = linspace(0.0, qmax_out, nq).take(outq.len()).collect();
+    let outq = &outq[..q.len()];
+    let chiq_re: Vec<f64> = outq.iter().map(|c| c.re).collect();
+    let chiq_im: Vec<f64> = outq.iter().map(|c| c.im).collect();
+    let chiq_mag: Vec<f64> = outq.iter().map(|c| c.norm()).collect();
     let chiq_pha = complex_phase(&chiq_re, &chiq_im);
 
     XafsOutput {
