@@ -366,6 +366,9 @@ versioned independently.
 - LCF and PCA use only energies at which every spectrum was measured,
   and name the spectrum that limits the range; a spectrum that ended
   sooner was extrapolated by a cubic, as larch does.
+- The in-situ XANES map's energy grid follows the loaded groups unless
+  typed, and a scan has no value where it was not measured; its end
+  value was repeated.
 
 ## [0.4.1] - 2026-12-17
 

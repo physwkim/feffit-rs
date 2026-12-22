@@ -590,15 +590,15 @@ pub struct InsituMapArgs {
     /// (the Sub map, diverging colors). Left out, the shown map keeps its
     /// reference and a map built by this call has none.
     pub reference: Option<Given<usize>>,
-    /// XANES grid start (eV), with channel "xanes" only; left out, the
-    /// window's, which a window with no grid yet seeds from the groups'
-    /// common energy range.
+    /// XANES grid start (eV), with channel "xanes" only; left out, the one
+    /// last typed or given, else the start of the loaded groups' common
+    /// energy range. A scan is NaN where it was not measured.
     pub e_start: Option<Given<f64>>,
     /// XANES grid stop (eV), above e_start, with channel "xanes" only; left
-    /// out, the window's, seeded as e_start is.
+    /// out, as e_start is.
     pub e_stop: Option<Given<f64>>,
-    /// XANES grid point count, with channel "xanes" only; left
-    /// out, the window's, seeded as e_start is.
+    /// XANES grid point count, with channel "xanes" only; left out, the one
+    /// last typed or given, else that of the group with the most points.
     #[schemars(transform = crate::insitu_ui::E_STEPS.schema())]
     pub e_steps: Option<Given<usize>>,
     /// XANES rows from the flattened spectrum (true) or the plain normalized

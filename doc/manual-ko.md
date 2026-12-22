@@ -278,7 +278,10 @@ Tools › **In-situ map (scan series)…** 또는 Autobk 탭의 Analysis 묶음�
 
 - **Build from loaded groups**: `RDF |χ(R)|`은 group마다의 |χ(R)|을, `XANES μ(E)`는
   정규화 μ(E)(norm 또는 flat)를 공통 에너지 격자에 올려 한 줄씩 쌓습니다. 첫
-  스캔이 맨 위입니다. **Build map**으로 그리고, Autobk 파라미터를 바꾼 뒤에는
+  스캔이 맨 위입니다. 격자(Start / Stop / Steps)는 불러온 group들이 공통으로
+  측정된 범위를 따라가고, 직접 입력한 값은 그대로 남습니다. **From data**를 누르면
+  입력한 값을 버리고 다시 group을 따라갑니다. 스캔이 측정되지 않은 에너지는 값 없이
+  회색으로 그리고(저장 파일에는 NaN) 그 스캔의 이름을 알려 줍니다. **Build map**으로 그리고, Autobk 파라미터를 바꾼 뒤에는
   **Re-reduce & build**로 재처리와 맵 생성을 한 번에 합니다. 맵을 만든 group이
   바뀌거나 지워지면 맵도 사라지므로 **Build map**을 다시 누르세요. 파일에서 연 맵은
   그대로 남습니다.

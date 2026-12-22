@@ -19,6 +19,7 @@
 //! exports — which OriginPro imports directly (first row = column long names;
 //! worksheet → matrix for a contour plot) and [`parse_series_dat`] re-opens.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use eframe::egui;
@@ -30,7 +31,7 @@ use rsplot::{Colormap, ColormapMesh3D, YAxis};
 
 use crate::chi_io::one_line;
 use crate::limit::{Limit, free};
-use crate::plot::{BLUE, RED};
+use crate::plot::{BLUE, ORANGE, RED};
 use crate::scene3d::{Axes3d, Axis, Scene3d, finite_span, grid_surface};
 use crate::session::{Groups, Held, Stamp};
 use crate::wavelet::plasma;
@@ -59,7 +60,8 @@ impl SeriesKind {
 }
 
 /// A scan series on a common x grid: `rows[i][j]` is scan `i` (series order) at
-/// `x[j]`; `labels[i]` names scan `i`. Every row has `x.len()` values.
+/// `x[j]`, NaN where the scan was not measured; `labels[i]` names scan `i`.
+/// Every row has `x.len()` values.
 pub struct SeriesMap {
     pub kind: SeriesKind,
     pub x: Vec<f64>,
@@ -78,18 +80,46 @@ impl SeriesMap {
         }
     }
 
-    /// `(min, max)` over all displayed values.
-    fn display_range(&self, reference: Option<usize>) -> (f64, f64) {
-        let mut min = f64::INFINITY;
-        let mut max = f64::NEG_INFINITY;
-        for i in 0..self.rows.len() {
-            for j in 0..self.x.len() {
-                let v = self.display(reference, i, j);
-                min = min.min(v);
-                max = max.max(v);
-            }
+    /// `(min, max)` over all displayed values, if there are any.
+    fn display_range(&self, reference: Option<usize>) -> Option<(f64, f64)> {
+        let cells = (0..self.rows.len()).flat_map(|i| (0..self.x.len()).map(move |j| (i, j)));
+        finite_span(cells.map(|(i, j)| self.display(reference, i, j)))
+    }
+
+    /// The displayed value at `(row, col)` in words.
+    fn value_text(&self, reference: Option<usize>, row: usize, col: usize) -> String {
+        match self.display(reference, row, col) {
+            v if v.is_nan() => "no value".to_owned(),
+            v => format!("value = {v:.5}"),
         }
-        (min, max)
+    }
+
+    /// The scans that have no value at an end of the x range, each with the x
+    /// it has values over.
+    fn cut_short(&self) -> Option<String> {
+        let measured = |v: &f64| !v.is_nan();
+        let short: Vec<String> = self
+            .labels
+            .iter()
+            .zip(&self.rows)
+            .filter_map(|(label, row)| {
+                let first = row.iter().position(measured);
+                let last = row.iter().rposition(measured);
+                match (first, last) {
+                    (Some(0), Some(j)) if j + 1 == row.len() => None,
+                    (Some(a), Some(b)) => {
+                        Some(format!("{label} ({:.4}–{:.4})", self.x[a], self.x[b]))
+                    }
+                    _ => Some(format!("{label} (nowhere)")),
+                }
+            })
+            .collect();
+        (!short.is_empty()).then(|| {
+            format!(
+                "no value where a scan was not measured: {}",
+                short.join(", ")
+            )
+        })
     }
 
     /// Serialize the displayed map as the tab-separated series layout: header
@@ -115,10 +145,21 @@ impl SeriesMap {
     }
 }
 
-/// `n` evenly spaced values over `[a, b]` (`n ≥ 2`).
+/// `n` evenly spaced values over `[a, b]` (`n ≥ 2`), the last one `b` itself.
 fn linspace(a: f64, b: f64, n: usize) -> Vec<f64> {
     let step = (b - a) / (n - 1) as f64;
-    (0..n).map(|i| a + step * i as f64).collect()
+    let mut x: Vec<f64> = (0..n).map(|i| a + step * i as f64).collect();
+    x[n - 1] = b;
+    x
+}
+
+/// The scan `(x, y)` on the points of `grid`, NaN at those outside its x.
+fn on_grid(grid: &[f64], x: &[f64], y: &[f64]) -> Vec<f64> {
+    let measured = x[0]..=x[x.len() - 1];
+    grid.iter()
+        .zip(interp_linear(grid, x, y))
+        .map(|(at, v)| if measured.contains(at) { v } else { f64::NAN })
+        .collect()
 }
 
 /// Parse a BL10C series `.dat` file. Tab-separated header, whitespace-separated
@@ -129,7 +170,8 @@ fn linspace(a: f64, b: f64, n: usize) -> Vec<f64> {
 ///   column pairs, one pair per scan, interpolated onto a common grid spanning
 ///   the first pair's energies (what the original's `_processData` did —
 ///   except its hard-coded Δμ-vs-first-scan, which the reference control
-///   replaces here);
+///   replaces here, and its repeating a scan's end value where the scan has
+///   none, which is NaN here);
 /// - first cell starts with `E` otherwise → XANES already on one grid
 ///   (`x` + one column per scan) — the layout [`SeriesMap::to_dat`] writes.
 ///
@@ -232,7 +274,7 @@ pub fn parse_series_dat(text: &str) -> Result<SeriesMap, String> {
         .map(|i| {
             let e: Vec<f64> = data.iter().map(|r| r[2 * i]).collect();
             let y: Vec<f64> = data.iter().map(|r| r[2 * i + 1]).collect();
-            interp_linear(&x, &e, &y)
+            on_grid(&x, &e, &y)
         })
         .collect();
     Ok(SeriesMap {
@@ -243,18 +285,44 @@ pub fn parse_series_dat(text: &str) -> Result<SeriesMap, String> {
     })
 }
 
+/// A map made of groups.
+struct FromGroups {
+    map: SeriesMap,
+    /// The place of each row's group.
+    places: Vec<usize>,
+    skipped: Skipped,
+}
+
+/// The groups that have no row in a map, under the reason.
+#[derive(Default)]
+struct Skipped(BTreeMap<&'static str, Vec<String>>);
+
+impl Skipped {
+    fn add(&mut self, why: &'static str, group: String) {
+        self.0.entry(why).or_default().push(group);
+    }
+}
+
+impl std::fmt::Display for Skipped {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        for (why, groups) in &self.0 {
+            write!(f, " Skipped ({why}): {}.", groups.join(", "))?;
+        }
+        Ok(())
+    }
+}
+
 /// Build the XANES map from the loaded groups: each group's normalized μ(E)
 /// (with `use_flat`, the flattened spectrum when available, else normalized;
 /// without it the plain normalized spectrum; raw μ when neither exists)
-/// interpolated onto `steps` points over `[start, stop]` eV. Returns the map
-/// and the place of each row's group: one without a spectrum has no row.
-pub fn map_from_groups_xanes(
+/// interpolated onto `steps` points over `[start, stop]` eV.
+fn map_from_groups_xanes(
     groups: &[XasGroup],
     start: f64,
     stop: f64,
     steps: usize,
     use_flat: bool,
-) -> Result<(SeriesMap, Vec<usize>), String> {
+) -> Result<FromGroups, String> {
     if stop <= start || steps < 2 {
         return Err("energy grid needs stop > start and at least 2 steps".into());
     }
@@ -262,6 +330,7 @@ pub fn map_from_groups_xanes(
     let mut labels = Vec::new();
     let mut rows = Vec::new();
     let mut places = Vec::new();
+    let mut skipped = Skipped::default();
     for (i, g) in groups.iter().enumerate() {
         let normed = if use_flat {
             g.flat.as_ref().or(g.norm.as_ref())
@@ -270,63 +339,79 @@ pub fn map_from_groups_xanes(
         };
         let y = normed.unwrap_or(&g.mu);
         if g.energy.len() < 2 || y.len() != g.energy.len() {
+            skipped.add("no data", g.label.clone());
+            continue;
+        }
+        let row = on_grid(&x, &g.energy, y);
+        if row.iter().all(|v| v.is_nan()) {
+            let (first, last) = (g.energy[0], g.energy[g.energy.len() - 1]);
+            skipped.add(
+                "no value on the grid",
+                format!("{} ({first:.4}–{last:.4} eV)", g.label),
+            );
             continue;
         }
         places.push(i);
         labels.push(g.label.clone());
-        rows.push(interp_linear(&x, &g.energy, y));
+        rows.push(row);
     }
     if rows.is_empty() {
-        return Err("no loaded group has a μ(E) spectrum".into());
+        return Err(if skipped.0.is_empty() {
+            "no loaded group has a μ(E) spectrum".to_owned()
+        } else {
+            format!("no map from {start} to {stop} eV.{skipped}")
+        });
     }
-    Ok((
-        SeriesMap {
+    Ok(FromGroups {
+        map: SeriesMap {
             kind: SeriesKind::Xanes,
             x,
             labels,
             rows,
         },
         places,
-    ))
+        skipped,
+    })
 }
 
 /// Build the RDF map from the loaded groups: each group's `|χ(R)|` on the
 /// first reduced group's R grid (other grids are interpolated onto it).
-/// Returns the map and the place of each row's group: one with no FT yet has
-/// no row.
-pub fn map_from_groups_rdf(groups: &[XasGroup]) -> Result<(SeriesMap, Vec<usize>), String> {
+fn map_from_groups_rdf(groups: &[XasGroup]) -> Result<FromGroups, String> {
     let mut x: Option<Vec<f64>> = None;
     let mut labels = Vec::new();
     let mut rows = Vec::new();
     let mut places = Vec::new();
+    let mut skipped = Skipped::default();
     for (i, g) in groups.iter().enumerate() {
-        let (Some(r), Some(mag)) = (g.r.as_ref(), g.chir_mag.as_ref()) else {
-            continue;
+        let (r, mag) = match (g.r.as_ref(), g.chir_mag.as_ref()) {
+            (Some(r), Some(mag)) if r.len() >= 2 && mag.len() == r.len() => (r, mag),
+            _ => {
+                skipped.add("no data", g.label.clone());
+                continue;
+            }
         };
-        if r.len() < 2 || mag.len() != r.len() {
-            continue;
-        }
         let grid = x.get_or_insert_with(|| r.clone());
         places.push(i);
         labels.push(g.label.clone());
         if grid == r {
             rows.push(mag.clone());
         } else {
-            rows.push(interp_linear(grid, r, mag));
+            rows.push(on_grid(grid, r, mag));
         }
     }
     let Some(x) = x else {
         return Err("no loaded group has |χ(R)| — run AUTOBK / reduce first".into());
     };
-    Ok((
-        SeriesMap {
+    Ok(FromGroups {
+        map: SeriesMap {
             kind: SeriesKind::Rdf,
             x,
             labels,
             rows,
         },
         places,
-    ))
+        skipped,
+    })
 }
 
 /// A diverging blue–white–red map for signed (reference-subtracted) values,
@@ -347,9 +432,16 @@ fn diverging(t: f64) -> Color32 {
 }
 
 /// The map's colour at `t ∈ [0, 1]` of its range: diverging once a reference
-/// is subtracted, plasma otherwise.
+/// is subtracted, plasma otherwise, and a grey neither has where there is no
+/// value.
 fn map_color(signed: bool, t: f64) -> Color32 {
-    if signed { diverging(t) } else { plasma(t) }
+    if t.is_nan() {
+        Color32::from_gray(128)
+    } else if signed {
+        diverging(t)
+    } else {
+        plasma(t)
+    }
 }
 
 /// The displayed map as a surface: x across, the value up and the scans in
@@ -486,6 +578,8 @@ impl MapView {
     fn fit_profile(&mut self, mode: ProfileMode, max_peaks: usize) -> Option<String> {
         let sel = self.sel?;
         let (x, y, _) = self.profile_xy(mode)?;
+        let measured = x.into_iter().zip(y).filter(|(_, y)| !y.is_nan());
+        let (x, y): (Vec<f64>, Vec<f64>) = measured.unzip();
         let fit = crate::peakfit::fit_area_gaussians(&x, &y, max_peaks);
         let line = match &fit {
             Ok(fit) => format!(
@@ -513,6 +607,28 @@ pub enum InsituAction {
     ReduceAndBuild,
 }
 
+/// The energies a XANES map is built on. An end or a point count typed, or
+/// given over MCP, stays; one that is `None` is the loaded groups' own, by
+/// [`seeded_grid`].
+#[derive(Clone, Copy, Default)]
+struct Grid {
+    start: Option<f64>,
+    stop: Option<f64>,
+    steps: Option<usize>,
+}
+
+impl Grid {
+    /// `(start, stop, steps)` for a map of `groups`.
+    fn of(&self, groups: &[XasGroup]) -> (f64, f64, usize) {
+        let (start, stop, steps) = seeded_grid(groups).unwrap_or_default();
+        (
+            self.start.unwrap_or(start),
+            self.stop.unwrap_or(stop),
+            self.steps.unwrap_or(steps),
+        )
+    }
+}
+
 /// The In-situ map window.
 pub struct InsituWindow {
     pub open: bool,
@@ -526,10 +642,7 @@ pub struct InsituWindow {
     /// XANES.dat export is plain `norm`, and the XANES tool's own norm/flat
     /// choice starts on norm too.
     xanes_flat: bool,
-    /// XANES common-grid fields; `e_steps == 0` means "seed from the data".
-    e_start: f64,
-    e_stop: f64,
-    e_steps: usize,
+    grid: Grid,
     autoscale: bool,
     vmin: f64,
     vmax: f64,
@@ -568,9 +681,7 @@ impl InsituWindow {
             view: Held::default(),
             channel: SeriesKind::Rdf,
             xanes_flat: false,
-            e_start: 0.0,
-            e_stop: 0.0,
-            e_steps: 0,
+            grid: Grid::default(),
             autoscale: true,
             vmin: 0.0,
             vmax: 1.0,
@@ -588,9 +699,8 @@ impl InsituWindow {
 
     /// Put a map built or opened on screen.
     fn set_map(&mut self, b: Built) {
-        if let Some((channel, grid)) = b.settings {
-            self.channel = channel;
-            (self.xanes_flat, self.e_start, self.e_stop, self.e_steps) = grid;
+        if let Some(settings) = b.settings {
+            (self.channel, self.xanes_flat, self.grid) = settings;
         }
         self.view = b.view;
         self.status = b.status;
@@ -633,19 +743,23 @@ impl InsituWindow {
             map.x.first().copied().unwrap_or(0.0),
             map.x.last().copied().unwrap_or(0.0),
         );
-        let (lo, hi) = map.display_range(view.reference);
-        let _ = write!(report, ", value {lo:.4}–{hi:.4}");
+        if let Some((lo, hi)) = map.display_range(view.reference) {
+            let _ = write!(report, ", value {lo:.4}–{hi:.4}");
+        }
+        if let Some(short) = map.cut_short() {
+            let _ = write!(report, ", {short}");
+        }
         if let Some(r) = view.reference {
             let _ = write!(report, ", reference scan {} ({})", r + 1, map.labels[r]);
         }
         if let Some((i, j)) = view.sel {
             let _ = write!(
                 report,
-                "; selected scan {} ({}), x = {:.4}, value = {:.5}",
+                "; selected scan {} ({}), x = {:.4}, {}",
                 i + 1,
                 map.labels[i],
                 map.x[j],
-                map.display(view.reference, i, j)
+                map.value_text(view.reference, i, j)
             );
         }
         let saved = args.save.as_ref().map(|path| {
@@ -715,21 +829,13 @@ impl InsituWindow {
             // A call that names no map (no `channel` / `file`) acts on the shown
             // one — rebuilding would drop its reference and selection.
             let channel = channel.unwrap_or(self.channel);
-            let mut grid = (self.xanes_flat, self.e_start, self.e_stop, self.e_steps);
-            if channel == SeriesKind::Xanes {
-                let (flat, start, stop, steps) = &mut grid;
-                // A window with no grid seeds it, as showing the XANES fields
-                // does; what the call gives then goes on top.
-                if *steps == 0 {
-                    (*start, *stop, *steps) =
-                        seeded_grid(groups).unwrap_or((*start, *stop, *steps));
-                }
-                *flat = args.flat.unwrap_or(*flat);
-                *start = e_start.unwrap_or(*start);
-                *stop = e_stop.unwrap_or(*stop);
-                *steps = e_steps.unwrap_or(*steps);
-            }
-            Some(build_map(groups, channel, grid)?)
+            let grid = Grid {
+                start: e_start.or(self.grid.start),
+                stop: e_stop.or(self.grid.stop),
+                steps: e_steps.or(self.grid.steps),
+            };
+            let flat = args.flat.unwrap_or(self.xanes_flat);
+            Some(build_map(groups, (channel, flat, grid))?)
         } else {
             None
         };
@@ -770,19 +876,10 @@ impl InsituWindow {
         })
     }
 
-    /// Seed the XANES grid from the loaded groups: the intersection of their
-    /// energy ranges, sampled at the largest group's point count.
-    fn seed_grid(&mut self, groups: &[XasGroup]) {
-        if let Some((start, stop, steps)) = seeded_grid(groups) {
-            (self.e_start, self.e_stop, self.e_steps) = (start, stop, steps);
-        }
-    }
-
     /// Build the map from the loaded groups with the current channel settings.
     /// A failure keeps the map shown and says why in the status line.
     pub(crate) fn build_from_groups(&mut self, groups: &Groups) {
-        let grid = (self.xanes_flat, self.e_start, self.e_stop, self.e_steps);
-        match build_map(groups, self.channel, grid) {
+        match build_map(groups, (self.channel, self.xanes_flat, self.grid)) {
             Ok(b) => self.set_map(b),
             Err(e) => self.status = Held::new(e, all_of(groups)),
         }
@@ -831,9 +928,6 @@ impl InsituWindow {
             ui.selectable_value(&mut self.channel, SeriesKind::Xanes, "XANES μ(E)");
         });
         if self.channel == SeriesKind::Xanes {
-            if self.e_steps == 0 && !groups.is_empty() {
-                self.seed_grid(groups);
-            }
             // The same norm/flat choice as the XANES tool's "Array"; the legacy
             // BL10C XANES.dat was plain norm, so a comparison against it wants
             // "norm".
@@ -847,24 +941,34 @@ impl InsituWindow {
                 "norm: edge-step normalized μ(E); flat: the flattened spectrum \
                  (post-edge curvature removed), falling back to norm",
             );
+            let (mut start, mut stop, mut steps) = self.grid.of(groups);
             ui.horizontal(|ui| {
                 let name = ui.label("Start [eV]");
-                ui.add(crate::widgets::number(&mut self.e_start).speed(1.0))
-                    .labelled_by(name.id);
+                let field = ui.add(crate::widgets::number(&mut start).speed(1.0));
+                if field.labelled_by(name.id).changed() {
+                    self.grid.start = Some(start);
+                }
                 let name = ui.label("Stop [eV]");
-                ui.add(crate::widgets::number(&mut self.e_stop).speed(1.0))
-                    .labelled_by(name.id);
+                let field = ui.add(crate::widgets::number(&mut stop).speed(1.0));
+                if field.labelled_by(name.id).changed() {
+                    self.grid.stop = Some(stop);
+                }
             });
             ui.horizontal(|ui| {
                 let name = ui.label("Steps");
-                ui.add(crate::widgets::bounded(&mut self.e_steps, E_STEPS.range))
-                    .labelled_by(name.id);
+                let field = ui.add(crate::widgets::bounded(&mut steps, E_STEPS.range));
+                if field.labelled_by(name.id).changed() {
+                    self.grid.steps = Some(steps);
+                }
                 if ui
                     .button("From data")
-                    .on_hover_text("Reset the grid to the loaded groups' common energy range")
+                    .on_hover_text(
+                        "Drop what was typed here: the grid is the loaded groups' common \
+                         energy range and follows them",
+                    )
                     .clicked()
                 {
-                    self.seed_grid(groups);
+                    self.grid = Grid::default();
                 }
             });
         }
@@ -933,6 +1037,9 @@ impl InsituWindow {
             map.labels.len(),
             map.x.len()
         ));
+        if let Some(short) = map.cut_short() {
+            ui.colored_label(ORANGE, format!("Grey: {short}"));
+        }
 
         let ref_label = match view.reference {
             Some(r) => format!("{}: {}", r + 1, map.labels[r]),
@@ -1084,7 +1191,7 @@ impl InsituWindow {
         // back into vmin/vmax so the manual fields start from it.
         if view.texture.is_none() {
             if self.autoscale {
-                let (lo, hi) = map.display_range(view.reference);
+                let (lo, hi) = map.display_range(view.reference).unwrap_or((0.0, 1.0));
                 if view.reference.is_some() {
                     // Signed Δ map: symmetric range so zero sits on white.
                     let m = lo.abs().max(hi.abs()).max(f64::MIN_POSITIVE);
@@ -1161,11 +1268,11 @@ impl InsituWindow {
             let cell = resp.hover_pos().map(cell_at);
             match cell {
                 Some((i, j)) => ui.weak(format!(
-                    "{axis}   |   scan {} ({}), x = {:.4}, value = {:.5}",
+                    "{axis}   |   scan {} ({}), x = {:.4}, {}",
                     i + 1,
                     map.labels[i],
                     map.x[j],
-                    map.display(view.reference, i, j),
+                    map.value_text(view.reference, i, j),
                 )),
                 None => ui.weak(axis),
             };
@@ -1292,31 +1399,29 @@ fn all_of(groups: &Groups) -> Vec<Stamp> {
     groups.stamps(0..groups.len())
 }
 
-/// The map built from `groups` on `channel` and the XANES grid
-/// (flat, start, stop, steps).
-fn build_map(
-    groups: &Groups,
-    channel: SeriesKind,
-    grid: (bool, f64, f64, usize),
-) -> Result<Built, String> {
-    let (flat, start, stop, steps) = grid;
-    let (map, places) = match channel {
-        SeriesKind::Xanes => map_from_groups_xanes(groups, start, stop, steps, flat),
+/// What a map of groups is built on: the channel and, for XANES, whether of the
+/// flattened spectra and the grid.
+type Settings = (SeriesKind, bool, Grid);
+
+fn build_map(groups: &Groups, settings: Settings) -> Result<Built, String> {
+    let (channel, flat, grid) = settings;
+    let FromGroups {
+        map,
+        places,
+        skipped,
+    } = match channel {
+        SeriesKind::Xanes => {
+            let (start, stop, steps) = grid.of(groups);
+            map_from_groups_xanes(groups, start, stop, steps, flat)
+        }
         SeriesKind::Rdf => map_from_groups_rdf(groups),
     }?;
     let array = (channel == SeriesKind::Xanes).then_some(if flat { "flat" } else { "norm" });
-    let mut status = format!("Built from {} group(s).", places.len());
-    let skipped: Vec<&str> = (0..groups.len())
-        .filter(|i| !places.contains(i))
-        .map(|i| groups[i].label.as_str())
-        .collect();
-    if !skipped.is_empty() {
-        let _ = write!(status, " Skipped (no data): {}.", skipped.join(", "));
-    }
+    let status = format!("Built from {} group(s).{skipped}", places.len());
     Ok(Built {
         view: Held::new(MapView::new(map, array), groups.stamps(places)),
         status: Held::new(status, all_of(groups)),
-        settings: Some((channel, grid)),
+        settings: Some(settings),
     })
 }
 
@@ -1327,12 +1432,12 @@ struct InsituCall {
     cell: Option<(usize, usize)>,
 }
 
-/// A map to put on screen, the line saying what was done, and the channel and
-/// XANES grid it was built on when built from the groups.
+/// A map to put on screen, the line saying what was done, and what it was built
+/// on when built from the groups.
 struct Built {
     view: Held<MapView>,
     status: Held<String>,
-    settings: Option<(SeriesKind, (bool, f64, f64, usize))>,
+    settings: Option<Settings>,
 }
 
 impl Built {
@@ -1414,9 +1519,10 @@ mod tests {
         assert_eq!(m.x, vec![6339.0, 6341.0, 6343.0]);
         // Scan 0 lands exactly on its own grid.
         assert_eq!(m.rows[0], vec![1.0, 2.0, 3.0]);
-        // Scan 1 is linear in E, so interpolation reproduces the line
-        // (clamped at the left edge below its first point).
-        assert_eq!(m.rows[1], vec![2.0, 2.75, 3.75]);
+        // Scan 1 is linear in E, so interpolation reproduces the line, and
+        // begins above the grid's first point.
+        assert!(m.rows[1][0].is_nan());
+        assert_eq!(m.rows[1][1..], [2.75, 3.75]);
     }
 
     #[test]
@@ -1469,8 +1575,8 @@ mod tests {
         let mut g1 = XasGroup::from_mu("g1", vec![0.0, 2.0], vec![4.0, 0.0]);
         g1.norm = Some(vec![1.0, 3.0]);
         let empty = XasGroup::from_mu("none", vec![], vec![]);
-        let (m, places) =
-            map_from_groups_xanes(&[g0, g1, empty], 0.0, 2.0, 3, true).expect("xanes map");
+        let built = map_from_groups_xanes(&[g0, g1, empty], 0.0, 2.0, 3, true);
+        let FromGroups { map: m, places, .. } = built.expect("xanes map");
         assert_eq!(m.labels, vec!["g0", "g1"]);
         assert_eq!(places, vec![0, 1]);
         // g0 uses μ directly; g1 prefers its normalized spectrum.
@@ -1485,11 +1591,13 @@ mod tests {
         g.flat = Some(vec![5.0, 7.0]);
         let groups = [g];
         // "flat": the flattened spectrum when the group has one …
-        let (m, _) = map_from_groups_xanes(&groups, 0.0, 2.0, 2, true).expect("flat");
-        assert_eq!(m.rows[0], vec![5.0, 7.0]);
+        let row = |flat| {
+            let built = map_from_groups_xanes(&groups, 0.0, 2.0, 2, flat);
+            built.expect("a map").map.rows.remove(0)
+        };
+        assert_eq!(row(true), vec![5.0, 7.0]);
         // … "norm": the plain normalized one even though flat exists.
-        let (m, _) = map_from_groups_xanes(&groups, 0.0, 2.0, 2, false).expect("norm");
-        assert_eq!(m.rows[0], vec![1.0, 3.0]);
+        assert_eq!(row(false), vec![1.0, 3.0]);
     }
 
     #[test]
@@ -1498,7 +1606,8 @@ mod tests {
         g0.r = Some(vec![0.0, 0.5, 1.0]);
         g0.chir_mag = Some(vec![0.1, 0.2, 0.3]);
         let raw = XasGroup::from_mu("raw", vec![0.0, 1.0], vec![0.0, 0.0]);
-        let (m, places) = map_from_groups_rdf(&[raw, g0]).expect("rdf map");
+        let built = map_from_groups_rdf(&[raw, g0]);
+        let FromGroups { map: m, places, .. } = built.expect("rdf map");
         assert_eq!(m.labels, vec!["g0"]);
         assert_eq!(places, vec![1]);
         assert_eq!(m.x, vec![0.0, 0.5, 1.0]);
@@ -1513,9 +1622,9 @@ mod tests {
             labels: vec!["a".into(), "b".into()],
             rows: vec![vec![1.0, 2.0], vec![0.5, 3.0]],
         };
-        assert_eq!(m.display_range(None), (0.5, 3.0));
+        assert_eq!(m.display_range(None), Some((0.5, 3.0)));
         // vs reference a: a → 0, b → (-0.5, 1.0).
-        assert_eq!(m.display_range(Some(0)), (-0.5, 1.0));
+        assert_eq!(m.display_range(Some(0)), Some((-0.5, 1.0)));
         assert_eq!(m.display(Some(0), 1, 1), 1.0);
     }
 

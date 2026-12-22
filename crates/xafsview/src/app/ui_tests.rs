@@ -6531,6 +6531,149 @@ fn an_insitu_map_takes_the_grid_given() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The grid of an in-situ XANES map is the loaded groups' own, not that of
+/// groups that are gone, but for what the user typed.
+#[test]
+fn an_insitu_grid_follows_the_groups_except_where_it_was_typed() {
+    let files = [
+        ("cu.dat", CU_XMU.to_owned()),
+        ("cu2.dat", shifted(-2.0)),
+        ("fe.dat", shifted(-1867.0)),
+        ("fe2.dat", shifted(-1869.0)),
+    ];
+    let texts: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, &**t)).collect();
+    let dir = folder("insitufollow", &texts);
+    let mut h = harness();
+    let only = |h: &mut Harness<'static, XafsViewApp>, names: [&str; 2]| {
+        while !h.state().session.groups.is_empty() {
+            h.state_mut().remove_group(0);
+        }
+        load(h, &names.map(|n| dir.join(n)));
+    };
+    let xanes = |h: &mut Harness<'static, XafsViewApp>| {
+        let args = serde_json::from_value(json!({"channel": "xanes"})).unwrap();
+        let app = h.state_mut();
+        let r = app.insitu.apply_mcp(&app.session.groups, &args).unwrap();
+        h.run();
+        r
+    };
+    // The energies every loaded scan has.
+    let common = |h: &Harness<'static, XafsViewApp>| {
+        let groups = &h.state().session.groups;
+        let ends = groups
+            .iter()
+            .map(|g| (g.energy[0], *g.energy.last().unwrap()));
+        ends.reduce(|a, b| (a.0.max(b.0), a.1.min(b.1))).unwrap()
+    };
+
+    only(&mut h, ["cu.dat", "cu2.dat"]);
+    let (lo, hi) = common(&h);
+    let r = xanes(&mut h);
+    assert!(r.contains(&format!("x {lo:.4}–{hi:.4}")), "{r}");
+    only(&mut h, ["fe.dat", "fe2.dat"]);
+    let (lo, hi) = common(&h);
+    let r = xanes(&mut h);
+    assert!(r.contains(&format!("x {lo:.4}–{hi:.4}")), "{r}");
+    assert!(!r.contains("no value"), "{r}");
+
+    h.state_mut().insitu.open = true;
+    h.run();
+    h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Start [eV]")
+        .click();
+    h.run();
+    h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Start [eV]")
+        .type_text("9200");
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    only(&mut h, ["cu.dat", "cu2.dat"]);
+    let (first, hi) = common(&h);
+    click(&mut h, "Build map");
+    let r = xanes(&mut h);
+    assert!(r.contains(&format!("x 9200.0000–{hi:.4}")), "{r}");
+    click(&mut h, "From data");
+    let r = xanes(&mut h);
+    assert!(r.contains(&format!("x {first:.4}–{hi:.4}")), "{r}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A scan has no value in an in-situ map at an energy it was not measured at,
+/// and is named; so is one measured nowhere on the grid, which has no row.
+#[test]
+fn an_insitu_map_has_no_value_where_a_scan_was_not_measured() {
+    let dir = folder(
+        "insitublank",
+        &[
+            ("cu.dat", CU_XMU),
+            ("short.dat", &up_to(CU_XMU, 9500.0)),
+            ("ti.dat", &shifted(-4000.0)),
+        ],
+    );
+    let mut h = harness();
+    load(
+        &mut h,
+        &["cu.dat", "short.dat", "ti.dat"].map(|n| dir.join(n)),
+    );
+    let call = |h: &mut Harness<'static, XafsViewApp>, v: serde_json::Value| {
+        let args = serde_json::from_value(v).unwrap();
+        let app = h.state_mut();
+        let r = app.insitu.apply_mcp(&app.session.groups, &args);
+        h.run();
+        r
+    };
+    let file = dir.join("map.dat");
+    let r = call(
+        &mut h,
+        json!({
+            "channel": "xanes", "e_start": 8800, "e_stop": 10000, "e_steps": 121,
+            "scan": 2, "x": 9900, "save": file,
+        }),
+    )
+    .unwrap();
+    let short = "no value where a scan was not measured: short (8800.0000–9490.0000)";
+    assert!(r.contains("2 scan(s)") && r.contains(short), "{r}");
+    assert!(
+        r.contains("selected scan 2 (short), x = 9900.0000, no value"),
+        "{r}"
+    );
+    assert!(
+        r.contains("Skipped (no value on the grid): ti (4786"),
+        "{r}"
+    );
+    h.get_by_label(&format!("Grey: {short}"));
+    let text = std::fs::read_to_string(&file).unwrap();
+    for line in text.lines().skip(1) {
+        let v: Vec<f64> = line.split('\t').map(|v| v.parse().unwrap()).collect();
+        assert_eq!(
+            (v[1].is_nan(), v[2].is_nan()),
+            (false, v[0] > 9490.0),
+            "{line}"
+        );
+    }
+    let r = call(&mut h, json!({"file": file})).unwrap();
+    assert!(r.contains(short), "{r}");
+    // Two scans side by side in one file, the second ending sooner.
+    let pairs = dir.join("pairs.dat");
+    std::fs::write(
+        &pairs,
+        "Energy (eV)\ta\tEnergy (eV)\tb\n1\t1\t1\t5\n2\t1\t1.5\t6\n3\t1\t2\t7\n",
+    )
+    .unwrap();
+    let r = call(&mut h, json!({"file": pairs})).unwrap();
+    assert!(r.contains("not measured: b (1.0000–2.0000)"), "{r}");
+
+    let e = call(
+        &mut h,
+        json!({"channel": "xanes", "e_start": 100.00005, "e_stop": 200}),
+    )
+    .unwrap_err();
+    assert!(e.starts_with("no map from 100.00005 to 200 eV."), "{e}");
+    for name in ["cu (8786", "short (8786", "ti (4786"] {
+        assert!(e.contains(name), "{e}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A wavelet map names its group and the settings it was computed with, which
 /// neither another group's selection nor the controls change after it.
 #[test]
