@@ -78,33 +78,42 @@ pub fn trim_mask(energy: &[f64], lo: f64, hi: f64) -> Vec<bool> {
 /// to `window/2` outliers, so short spike bursts (the usual monochromator
 /// glitch, 1–3 points) are caught without the spike dragging its own baseline.
 /// The floor (10⁻⁹ of the spectrum's absolute scale) keeps a noiseless region
-/// (MAD = 0) from flagging every point. Inputs shorter than the window return
-/// no indices.
+/// (MAD = 0) from flagging every point. A NaN or infinite point is always a
+/// glitch and takes no part in the others' medians. Inputs shorter than the
+/// window return no indices.
 pub fn glitch_indices(mu: &[f64], nsig: f64, window: usize) -> Vec<usize> {
     let n = mu.len();
     let w = (window.max(3)) | 1;
     if n < w {
         return Vec::new();
     }
-    let scale = mu.iter().fold(0.0f64, |a, &v| a.max(v.abs()));
+    let scale = mu
+        .iter()
+        .filter(|v| v.is_finite())
+        .fold(0.0f64, |a, &v| a.max(v.abs()));
     let floor = 1e-9 * scale + f64::MIN_POSITIVE;
     let half = w / 2;
     let median = |buf: &mut Vec<f64>| -> f64 {
-        buf.sort_by(|a, b| a.partial_cmp(b).expect("non-NaN mu"));
+        buf.sort_by(f64::total_cmp);
         buf[buf.len() / 2]
     };
     let mut out = Vec::new();
     let mut buf: Vec<f64> = Vec::with_capacity(w);
     for i in 0..n {
+        if !mu[i].is_finite() {
+            out.push(i);
+            continue;
+        }
         // Clamp the window inside the array: edge points use the first/last
         // full window rather than a shrunken one.
         let lo = i.saturating_sub(half).min(n - w);
         let s = &mu[lo..lo + w];
         buf.clear();
-        buf.extend_from_slice(s);
+        buf.extend(s.iter().filter(|v| v.is_finite()));
         let med = median(&mut buf);
-        buf.clear();
-        buf.extend(s.iter().map(|v| (v - med).abs()));
+        for v in &mut buf {
+            *v = (*v - med).abs();
+        }
         let mad = median(&mut buf);
         if (mu[i] - med).abs() > nsig * (1.4826 * mad).max(floor) {
             out.push(i);
@@ -267,6 +276,18 @@ mod tests {
         mu[25] += 0.2; // a mild bump: caught at a tight threshold, not a loose one
         assert!(glitch_indices(&mu, 30.0, 7).is_empty());
         assert!(glitch_indices(&mu, 3.0, 7).contains(&25));
+    }
+
+    #[test]
+    fn a_point_that_is_not_finite_is_a_glitch_and_hides_no_other() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut mu = wiggle(60);
+            mu[10] = bad;
+            mu[23] = bad;
+            mu[25] += 5.0;
+            assert_eq!(glitch_indices(&mu, 10.0, 7), vec![10, 23, 25], "{bad}");
+        }
+        assert_eq!(glitch_indices(&[f64::NAN; 9], 10.0, 7).len(), 9);
     }
 
     #[test]

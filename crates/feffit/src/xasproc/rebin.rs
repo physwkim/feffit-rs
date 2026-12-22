@@ -92,11 +92,7 @@ pub fn sort_xafs(
     remove_nans: bool,
 ) -> (Vec<f64>, Vec<f64>) {
     let mut order: Vec<usize> = (0..energy.len()).collect();
-    order.sort_by(|&i, &j| {
-        energy[i]
-            .partial_cmp(&energy[j])
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    order.sort_by(|&i, &j| energy[i].total_cmp(&energy[j]));
     let mut new_e: Vec<f64> = order.iter().map(|&i| energy[i]).collect();
     let mut new_mu: Vec<f64> = order.iter().map(|&i| mu[i]).collect();
 

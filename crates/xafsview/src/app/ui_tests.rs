@@ -1964,6 +1964,35 @@ fn a_glitch_threshold_must_be_positive() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A point that is not a number is found and removed as a glitch, and a
+/// smoothing that would spread it over the spectrum is refused.
+#[test]
+fn a_point_that_is_not_finite_is_deglitched() {
+    let dir = folder("nanmu", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let app = h.state_mut();
+    let n = app.session.groups[0].mu.len();
+    for bad in [f64::NAN, f64::INFINITY] {
+        let clean = app.session.groups[0].clone();
+        app.session.groups[0].mu[5] = bad;
+        let at = clean.energy[5];
+        let mut edit = |action: &str| {
+            let v = serde_json::json!({ "action": action });
+            app.apply_mcp_edit_mu(&serde_json::from_value(v).unwrap())
+        };
+        let refused = edit("smooth").unwrap_err();
+        assert!(refused.contains("NaN or infinite"), "{refused}");
+        let found = edit("find").unwrap();
+        assert!(found.contains(&format!("{at:.1}")), "{found}");
+        edit("remove_auto").unwrap();
+        let g = &app.session.groups[0];
+        assert!(g.mu.iter().all(|v| v.is_finite()) && g.mu.len() < n);
+        app.session.groups[0] = clean;
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A fit over MCP names each group it ran on, the checked ones rather than
 /// the current one, and reports those it fitted also when another has no χ(k).
 #[test]

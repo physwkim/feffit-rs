@@ -156,7 +156,7 @@ pub fn remove_nans2(a: &[f64], b: &[f64]) -> (Vec<f64>, Vec<f64>) {
 /// identity, matching numpy's `argsort` on distinct values.
 fn argsort(a: &[f64]) -> Vec<usize> {
     let mut idx: Vec<usize> = (0..a.len()).collect();
-    idx.sort_by(|&i, &j| a[i].partial_cmp(&a[j]).unwrap_or(std::cmp::Ordering::Equal));
+    idx.sort_by(|&i, &j| a[i].total_cmp(&a[j]));
     idx
 }
 
@@ -177,7 +177,7 @@ pub fn find_energy_step(energy: &[f64], frac_ignore: f64, nave: usize) -> f64 {
         .map(|i| trimmed[i] - trimmed[i - 1])
         .collect();
     // mean of ediff sorted-ascending over [nskip : nskip+nave]
-    ediff.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    ediff.sort_by(f64::total_cmp);
     let s = nskip.min(ediff.len());
     let e = (nskip + nave).min(ediff.len());
     let win = &ediff[s..e];

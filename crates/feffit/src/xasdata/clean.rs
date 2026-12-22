@@ -9,6 +9,7 @@
 //! keeps every raw array the same length, then resets derived results via
 //! [`XasGroup::clear_derived`].
 
+use crate::xasproc::ReduceError;
 use crate::xasproc::clean::{
     deglitch_point_mask, deglitch_range_mask, drop_indices_mask, glitch_indices, removed_count,
     select, trim_mask,
@@ -102,24 +103,23 @@ pub fn trim(group: &mut XasGroup, lo: f64, hi: f64) -> usize {
 /// Smooth `mu(E)` in place with larch's convolution smoother
 /// ([`crate::xasproc::mathutils::smooth`]), then clear the derived stages so reduction
 /// re-runs on the smoothed spectrum. `xstep` defaults to the minimum successive
-/// energy step and `npad` to 5, matching `larch.math.smooth`. Returns `false`
-/// (leaving `group` untouched) when the grid has fewer than two points or is not
-/// strictly increasing.
-pub fn smooth_mu(group: &mut XasGroup, sigma: f64, form: SmoothForm) -> bool {
+/// energy step and `npad` to 5, matching `larch.math.smooth`. Fails, leaving
+/// `group` untouched, when the grid has fewer than two points or is not
+/// strictly increasing, and on a NaN or infinite value, which the convolution
+/// would spread over every point.
+pub fn smooth_mu(group: &mut XasGroup, sigma: f64, form: SmoothForm) -> Result<(), ReduceError> {
+    if group.energy.iter().chain(&group.mu).any(|v| !v.is_finite()) {
+        return Err(ReduceError::NonFinite);
+    }
     let min_step = group
         .energy
         .windows(2)
         .map(|w| w[1] - w[0])
         .reduce(f64::min)
         .unwrap_or(f64::NAN);
-    match smooth(&group.energy, &group.mu, sigma, min_step, 5, form) {
-        Ok(mu) => {
-            group.mu = mu;
-            group.clear_derived();
-            true
-        }
-        Err(_) => false,
-    }
+    group.mu = smooth(&group.energy, &group.mu, sigma, min_step, 5, form)?;
+    group.clear_derived();
+    Ok(())
 }
 
 #[cfg(test)]
@@ -189,8 +189,7 @@ mod tests {
     #[test]
     fn smooth_preserves_length_and_clears_derived() {
         let mut g = group();
-        let ran = smooth_mu(&mut g, 0.5, SmoothForm::Gaussian);
-        assert!(ran);
+        smooth_mu(&mut g, 0.5, SmoothForm::Gaussian).unwrap();
         assert_eq!(g.mu.len(), 10, "smooth interpolates back onto energy");
         assert_eq!(g.e0, None);
         assert_eq!(g.norm, None);
@@ -199,7 +198,25 @@ mod tests {
     #[test]
     fn smooth_bails_on_too_short_grid() {
         let mut g = XasGroup::from_mu("s", vec![1.0], vec![0.5]);
-        assert!(!smooth_mu(&mut g, 1.0, SmoothForm::Lorentzian));
+        assert_eq!(
+            smooth_mu(&mut g, 1.0, SmoothForm::Lorentzian),
+            Err(ReduceError::NotIncreasing)
+        );
+    }
+
+    #[test]
+    fn smooth_refuses_a_point_that_is_not_finite() {
+        for bad in [f64::NAN, f64::INFINITY] {
+            let mut g = group();
+            g.mu[4] = bad;
+            let before = g.mu.clone();
+            assert_eq!(
+                smooth_mu(&mut g, 0.5, SmoothForm::Gaussian),
+                Err(ReduceError::NonFinite)
+            );
+            assert_eq!(g.mu[..4], before[..4]);
+            assert_eq!(g.e0, Some(5.0), "a refused edit wipes nothing");
+        }
     }
 
     // A smooth spectrum with pseudo-noise and a spike at index 20.

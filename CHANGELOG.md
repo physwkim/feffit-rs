@@ -153,6 +153,9 @@ versioned independently.
 - A file scanned down in energy is read with its points in ascending
   energy, as Athena reads it, and its `.xmu` is written that way;
   normalization and the group tools assumed rising energies.
+- Finding glitches on a spectrum with a point that is not a number no longer
+  ends the program: such a point is a glitch itself. Smoothing one is
+  refused; it turned the whole spectrum into NaN.
 - MCP `run_fit` names each group it fitted and returns each one's report,
   also when another group's fit failed; it returned one report, without
   saying whose.

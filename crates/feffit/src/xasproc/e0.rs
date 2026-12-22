@@ -26,11 +26,7 @@ pub fn find_energy_step(energy: &[f64]) -> f64 {
 /// this returns `0..n-1` (dropping the final point).
 fn ordered_indices(en: &[f64]) -> Vec<usize> {
     let mut idx: Vec<usize> = (0..en.len()).collect();
-    idx.sort_by(|&i, &j| {
-        en[i]
-            .partial_cmp(&en[j])
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    idx.sort_by(|&i, &j| en[i].total_cmp(&en[j]));
     (0..idx.len().saturating_sub(1))
         .filter(|&i| idx[i + 1] as i64 - idx[i] as i64 == 1)
         .collect()

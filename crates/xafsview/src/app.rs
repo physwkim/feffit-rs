@@ -3734,15 +3734,10 @@ impl XafsViewApp {
                 let n = feffit::xasdata::trim(g, lo, hi);
                 (n > 0, format!("Trim: removed {n} point(s)"))
             }
-            CleanAction::Smooth(sigma, form) => {
-                let ok = feffit::xasdata::smooth_mu(g, sigma, form);
-                let m = if ok {
-                    format!("Smoothed μ(E) (σ = {sigma:.2} eV)")
-                } else {
-                    "Smoothing skipped (grid too short or not increasing).".to_owned()
-                };
-                (ok, m)
-            }
+            CleanAction::Smooth(sigma, form) => match feffit::xasdata::smooth_mu(g, sigma, form) {
+                Ok(()) => (true, format!("Smoothed μ(E) (σ = {sigma:.2} eV)")),
+                Err(e) => (false, format!("Smoothing skipped ({e}).")),
+            },
             CleanAction::Undo => unreachable!("handled above"),
             CleanAction::AutoFind(_) | CleanAction::AutoDeglitchChecked(_) => {
                 unreachable!("handled by the caller")
