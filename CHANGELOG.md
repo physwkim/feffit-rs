@@ -212,6 +212,8 @@ versioned independently.
   taper beyond the transform, a fit with rmin above rmax, and a
   convolution or deconvolution width needing too long a grid are
   computed or refused with a reason.
+- An in-situ map with more points than the graphics card's largest
+  texture is drawn instead of ending the app.
 
 ## [0.4.1] - 2026-12-17
 

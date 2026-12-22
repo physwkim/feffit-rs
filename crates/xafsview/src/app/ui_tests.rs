@@ -7105,6 +7105,33 @@ impl ToolBench {
         })
     }
 
+    /// Calls the tool, draws what it made of it, and puts the groups, the
+    /// settings and the path list back.
+    fn call_and_undo(&mut self, tool: &str, args: &serde_json::Value) -> Result<String, String> {
+        let app = self.h.state();
+        let (session, reduction) = (app.session.clone(), app.reduction.clone());
+        if tool == "pca" {
+            let train = json!({
+                "action": "train", "training": ["cu_000", "cu_001", "cu_002"], "emin": 8950,
+                "emax": 9100,
+            });
+            self.call("pca", &train).unwrap();
+        }
+        let answer = self.call(tool, args);
+        self.h.step();
+        let app = self.h.state_mut();
+        (app.session, app.reduction) = (session, reduction);
+        if app.feffit.path_count() == 0 {
+            self.call(
+                "add_path",
+                &json!({"path": self.dir.join("feff/feff0001.dat")}),
+            )
+            .unwrap();
+        }
+        self.set_windows(false);
+        answer
+    }
+
     /// The windows that are open, and the settings, groups and results as the
     /// tools tell them.
     fn settings(&mut self) -> Vec<String> {
@@ -7269,6 +7296,47 @@ fn sweep_refuses_numbers_outside_their_fields_range() {
         }
     }
     assert_refused(&mut bench, calls);
+    std::fs::remove_dir_all(&bench.dir).unwrap();
+}
+
+/// Every number of every tool: both ends of its field's range are taken. One
+/// that any number is right for takes a number of any size, and the app draws
+/// what it makes of it.
+#[test]
+fn sweep_takes_numbers_their_fields_take() {
+    let mut bench = ToolBench::new("sweeptake");
+    let mut wrong = Vec::new();
+    for arg in number_args() {
+        let NumberArg { tool, path, .. } = &arg;
+        let values = match arg.range {
+            Some((lo, hi)) if arg.whole => vec![json!(lo as i64), json!(hi as u64)],
+            Some((lo, hi)) => vec![json!(lo), json!(hi.min(1e300))],
+            None => vec![json!(-1e300), json!(1e300)],
+        };
+        for v in values {
+            let calls: Vec<_> = bench
+                .examples()
+                .iter()
+                .filter(|(t, _)| t == tool)
+                .filter_map(|(_, args)| call_with(args, path, &v))
+                .collect();
+            let mut refusals = Vec::new();
+            for args in calls {
+                match bench.call_and_undo(tool, &args) {
+                    Ok(_) if arg.range.is_some() => {
+                        refusals.clear();
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(e) => refusals.push(e),
+                }
+            }
+            if arg.range.is_some() && !refusals.is_empty() {
+                wrong.push(format!("{tool} {path} {v} is refused: {refusals:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     std::fs::remove_dir_all(&bench.dir).unwrap();
 }
 

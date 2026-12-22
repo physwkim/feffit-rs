@@ -1016,12 +1016,15 @@ impl InsituWindow {
                 }
             }
             let span = (self.vmax - self.vmin).max(f64::MIN_POSITIVE);
-            let w = map.x.len();
-            let h = map.rows.len();
+            let (cols, rows) = (map.x.len(), map.rows.len());
+            // The GPU takes no wider or taller picture; the map's own points
+            // are read back for the pointer and the profiles.
+            let side = ui.input(|i| i.max_texture_side);
+            let (w, h) = (cols.min(side), rows.min(side));
             let signed = self.reference.is_some();
             let mut pixels = Vec::with_capacity(w * h);
-            for i in 0..h {
-                for j in 0..w {
+            for i in (0..h).map(|i| i * rows / h) {
+                for j in (0..w).map(|j| j * cols / w) {
                     let t = (map.display(self.reference, i, j) - self.vmin) / span;
                     pixels.push(map_color(signed, t));
                 }
