@@ -4910,7 +4910,7 @@ impl XafsViewApp {
             fit.model,
             fit.kweight,
         );
-        // Pop the Plot Data window so the sent fit is visible right away.
+        // Plot Data draws a sent fit in 2D only, on a graph of its own x axis.
         self.plot_data.open();
         "Sent the Feffit fit (data + model) to Plot Data.".to_owned()
     }
