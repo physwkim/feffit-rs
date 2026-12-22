@@ -717,8 +717,9 @@ pub struct MergeArgs {
     /// What is averaged: "mu", "norm" (normalized μ(E), merged as a μ(E)) or
     /// "chi".
     pub space: Option<String>,
-    /// "importance" (Athena's default: each group's importance in its Athena
-    /// project, else 1) or "edge_step".
+    /// "importance" (Athena's default: each group's importance, which a
+    /// group read from an Athena project has from it and a rebinned or
+    /// merged one from its source, else 1) or "edge_step".
     pub weight: Option<String>,
     /// The groups to merge, by label — exactly this set.
     pub groups: Option<Vec<String>>,
