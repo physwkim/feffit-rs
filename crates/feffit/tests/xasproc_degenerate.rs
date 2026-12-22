@@ -162,6 +162,26 @@ fn autobk_refuses_a_kmin_beyond_the_data() {
 }
 
 #[test]
+fn autobk_needs_as_many_residuals_as_spline_knots() {
+    let (e, mu) = edge(400, 1.0);
+    let params = |rbkg: f64, nclamp: usize| AutobkParams {
+        ek0: Some(e[199]),
+        edge_step: Some(1.0),
+        rbkg,
+        nclamp,
+        ..AutobkParams::default()
+    };
+    for (nclamp, got) in [(0, 2), (1, 4)] {
+        assert_eq!(
+            autobk(&e, &mu, &params(0.2, nclamp)).err(),
+            Some(too_few(Region::BelowRbkg, 5, got))
+        );
+    }
+    let fitted = autobk(&e, &mu, &params(0.2, 2)).expect("autobk");
+    assert_ne!(fitted.bkg, fitted.init_bkg);
+}
+
+#[test]
 fn autobk_drops_the_band_without_degrees_of_freedom() {
     let (e, mu) = edge(9, 1.0);
     let p = AutobkParams {

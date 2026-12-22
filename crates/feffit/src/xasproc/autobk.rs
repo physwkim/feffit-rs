@@ -519,6 +519,15 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
         epsfcn: 1.0e-6,
         factor: 100.0,
     };
+    // With fewer residuals than knots MINPACK returns the start unfitted.
+    let got = fcn(&vcoefs).len();
+    if got < nspl {
+        return Err(ReduceError::TooFewPoints {
+            region: Region::BelowRbkg,
+            need: nspl,
+            got,
+        });
+    }
     let result = lmdif(fcn, &vcoefs, &cfg);
     // unscaled covariance (scipy leastsq `cov_x`) before consuming `result`
     let covar = result.covar();

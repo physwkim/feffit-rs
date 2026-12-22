@@ -11,6 +11,9 @@ pub enum Region {
     PostEdge,
     /// The points from E0 up to the AUTOBK `kmax`.
     AboveE0,
+    /// What AUTOBK fits: the real and imaginary χ(R) below `rbkg`, and the
+    /// clamps.
+    BelowRbkg,
     /// The 1 eV grid diffKK transforms on.
     KkGrid,
     /// The LCF or PCA fit range, on the reference spectrum's grid.
@@ -51,6 +54,7 @@ impl fmt::Display for Region {
             Region::Spectrum => "the spectrum",
             Region::PostEdge => "the normalization range",
             Region::AboveE0 => "the k range above E0",
+            Region::BelowRbkg => "the background fit below Rbkg",
             Region::KkGrid => "the 1 eV Kramers-Kronig grid",
             Region::FitRange => "the fit range",
         })
