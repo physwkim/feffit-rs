@@ -502,7 +502,9 @@ fn apply_params(
         // into the dataset so its residual subtracts the refined background.
         if !bkg_names[di].is_empty() {
             let coefs: Vec<f64> = bkg_names[di].iter().map(|n| base[n]).collect();
-            fds.dataset.set_bkg_coefs(&coefs);
+            fds.dataset
+                .set_bkg_coefs(&coefs)
+                .map_err(|_| FitError::NonFinite)?;
         }
     }
     Ok(())

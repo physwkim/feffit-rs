@@ -118,9 +118,15 @@ impl DataSet {
 
     /// Set the current background spline coefficients (the `bkg00..bkgNN` fit
     /// variables) before a residual evaluation.
-    pub fn set_bkg_coefs(&mut self, coefs: &[f64]) {
+    pub fn set_bkg_coefs(&mut self, coefs: &[f64]) -> Result<(), BadNumber> {
+        require(
+            coefs.iter().all(|c| c.is_finite()),
+            "coefs",
+            "finite numbers",
+        )?;
         self.bkg_coefs.clear();
         self.bkg_coefs.extend_from_slice(coefs);
+        Ok(())
     }
 
     /// Number of independent points: `1 + 2*(rmax-rmin)*(kmax-kmin)/pi`.

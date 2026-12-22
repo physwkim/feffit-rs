@@ -1940,6 +1940,20 @@ fn solvers() -> Vec<Case> {
                 refused => says!(refused),
             })
         }),
+        ("DataSet::set_bkg_coefs", |at| {
+            at_data_sets(at, |ds| {
+                ds.enable_refine_bkg();
+                let done = ds.prepare_fit(None);
+                let mut coefs = vec![0.0; ds.bkg_nspline()];
+                if let Some(c) = coefs.first_mut() {
+                    *c = at.num("coefs", 0.01);
+                }
+                match done {
+                    Ok(()) => fills!(ds.set_bkg_coefs(&coefs), ds.residual(false)),
+                    refused => says!(refused),
+                }
+            })
+        }),
     ]
 }
 
