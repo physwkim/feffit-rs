@@ -75,6 +75,15 @@ pub struct FluoCorrection {
 struct Tables<'a, T: XrayTables + ?Sized> {
     t: &'a T,
     sample: Sample<'a>,
+    /// The energy of the absorber's edge, eV.
+    edge: f64,
+}
+
+fn edge_energy<T: XrayTables + ?Sized>(t: &T, el: &str, edge: &str) -> Option<f64> {
+    let mut edges = t.edges(el).into_iter();
+    edges
+        .find(|(l, _)| l.eq_ignore_ascii_case(edge))
+        .map(|(_, e)| e)
 }
 
 fn sprintf6(v: f64) -> f64 {
@@ -82,6 +91,18 @@ fn sprintf6(v: f64) -> f64 {
 }
 
 impl<'a, T: XrayTables + ?Sized> Tables<'a, T> {
+    fn of(t: &'a T, sample: Sample<'a>) -> Result<Self, ProcessError> {
+        check(&sample)?;
+        let (abs, edge) = (sample.absorber, sample.edge);
+        let energy = edge_energy(t, abs, edge)
+            .ok_or_else(|| ProcessError::Invalid(format!("{abs} has no edge '{edge}'")))?;
+        Ok(Tables {
+            t,
+            sample,
+            edge: energy,
+        })
+    }
+
     /// Xray::Absorption's `cross_section`, barns/atom.
     fn barns(&self, el: &str, energies: &[f64]) -> Vec<f64> {
         let edges = self.t.edges(el);
@@ -101,13 +122,10 @@ impl<'a, T: XrayTables + ?Sized> Tables<'a, T> {
         self.barns(el, &[e])[0]
     }
 
-    /// Xray::Absorption's `get_energy` of an edge: 0 for one it lacks.
-    fn edge_energy(&self, el: &str, edge: &str) -> f64 {
-        self.t
-            .edges(el)
-            .into_iter()
-            .find(|(l, _)| l.eq_ignore_ascii_case(edge))
-            .map_or(0.0, |(_, e)| e)
+    /// Xray::Absorption's `get_energy` of another edge of the absorber: 0 for
+    /// one it lacks.
+    fn other_edge(&self, edge: &str) -> f64 {
+        edge_energy(self.t, self.sample.absorber, edge).unwrap_or(0.0)
     }
 
     fn line(&self, el: &str, line: &str) -> Option<(f64, f64)> {
@@ -185,9 +203,8 @@ impl<'a, T: XrayTables + ?Sized> Tables<'a, T> {
     /// The sample's total μ and the absorber's part above its edge, cm²/g ×
     /// `density`, at each k above the tabulated edge (Booth and Tröger).
     fn mut_mua(&self, k: &[f64], density: f64) -> Result<(Vec<f64>, Vec<f64>), ProcessError> {
-        let (abs, edge) = (self.sample.absorber, self.sample.edge);
+        let (abs, e_edge) = (self.sample.absorber, self.edge);
         let amu = self.amu()?;
-        let e_edge = self.edge_energy(abs, edge);
         let below = self.barn(abs, e_edge - 200.0);
         let count = self.absorber_count();
         Ok(k.iter()
@@ -277,18 +294,16 @@ pub fn fluo<T: XrayTables + ?Sized>(
     nor1: f64,
     eshift: f64,
 ) -> Result<FluoCorrection, ProcessError> {
-    check(&sample)?;
+    let t = Tables::of(tables, sample)?;
     check_len(energy, "the energy", norm, "normalized μ(E)")?;
     number::size("e0", e0)?;
     number::size("nor1", nor1)?;
     number::size("eshift", eshift)?;
-    let t = Tables { t: tables, sample };
     let (efluo, _) = t.efluo()?;
     let abs = sample.absorber;
-    let nominal = t.edge_energy(abs, sample.edge);
     let mut eplus = e0 + nor1 + eshift;
-    if eplus < nominal {
-        eplus = nominal + 10.0;
+    if eplus < t.edge {
+        eplus = t.edge + 10.0;
     }
     let (mut fluo_barns, mut plus_barns, mut absorber_plus) = (0.0, 0.0, 0.0);
     for (el, n) in sample.formula {
@@ -345,11 +360,10 @@ pub fn booth<T: XrayTables + ?Sized>(
     density: f64,
     thickness: f64,
 ) -> Result<(Vec<f64>, bool), ProcessError> {
-    check(&sample)?;
+    let t = Tables::of(tables, sample)?;
     check_len(k, "k", chi, "χ(k)")?;
     number::step("density", density)?;
     number::step("thickness", thickness)?;
-    let t = Tables { t: tables, sample };
     let (efluo, _) = t.efluo()?;
     let amu = t.amu()?;
     let muf = sprintf6(density * t.mass_mu(efluo, amu));
@@ -403,9 +417,8 @@ pub fn troger<T: XrayTables + ?Sized>(
     k: &[f64],
     chi: &[f64],
 ) -> Result<Vec<f64>, ProcessError> {
-    check(&sample)?;
+    let t = Tables::of(tables, sample)?;
     check_len(k, "k", chi, "χ(k)")?;
-    let t = Tables { t: tables, sample };
     let (efluo, _) = t.efluo()?;
     let amu = t.amu()?;
     let muf = sprintf6(t.mass_mu(efluo, amu));
@@ -451,16 +464,16 @@ impl<'a, T: XrayTables + ?Sized> Tables<'a, T> {
     /// Xray::Absorption's `next_energy`: the lowest edge above the absorber's
     /// of any of `elements`.
     fn next_energy(&self, elements: &[&str]) -> Option<f64> {
-        let at = self.edge_energy(self.sample.absorber, self.sample.edge);
         elements
             .iter()
             .flat_map(|el| self.t.edges(el))
             .map(|(_, e)| e)
-            .filter(|&e| e > at)
+            .filter(|&e| e > self.edge)
             .min_by(f64::total_cmp)
     }
 
-    fn post_range(&self, emin: f64, span_ev: f64, elements: &[&str]) -> (f64, f64) {
+    fn post_range(&self, span_ev: f64, elements: &[&str]) -> (f64, f64) {
+        let emin = self.edge;
         let emax = match self.next_energy(elements) {
             Some(en) => (en - 10.0).min(emin + span_ev),
             None => emin + span_ev,
@@ -472,7 +485,7 @@ impl<'a, T: XrayTables + ?Sized> Tables<'a, T> {
     /// below its edge.
     fn mcmaster_pre_edge(&self) -> (f64, f64) {
         let (el, edge) = (self.sample.absorber, self.sample.edge.to_ascii_lowercase());
-        let emin = self.edge_energy(el, &edge) - 10.0;
+        let emin = self.edge - 10.0;
         let next = match edge.as_str() {
             "k" => Some("l1"),
             "l1" => Some("l2"),
@@ -482,7 +495,7 @@ impl<'a, T: XrayTables + ?Sized> Tables<'a, T> {
         };
         let ebelow = match next {
             Some(n) => {
-                let b = self.edge_energy(el, n) + 10.0;
+                let b = self.other_edge(n) + 10.0;
                 if emin - b > 100.0 { emin - 100.0 } else { b }
             }
             None => emin - 100.0,
@@ -494,7 +507,7 @@ impl<'a, T: XrayTables + ?Sized> Tables<'a, T> {
     /// `mcmaster`: the σ² of normalizing to one edge step.
     fn mcmaster(&self) -> f64 {
         let (el, edge) = (self.sample.absorber, self.sample.edge.to_ascii_lowercase());
-        let mut emin = self.edge_energy(el, &edge) + 10.0;
+        let mut emin = self.edge + 10.0;
         let next = match edge.as_str() {
             "l1" => Some("k"),
             "l2" => Some("l1"),
@@ -504,7 +517,7 @@ impl<'a, T: XrayTables + ?Sized> Tables<'a, T> {
         };
         let emax = match next {
             Some(n) => {
-                let e = self.edge_energy(el, n) - 10.0;
+                let e = self.other_edge(n) - 10.0;
                 if e - emin > 300.0 { emin + 300.0 } else { e }
             }
             None => emin + 300.0,
@@ -532,8 +545,7 @@ impl<'a, T: XrayTables + ?Sized> Tables<'a, T> {
 
     /// `i_zero` for an I0 chamber of nitrogen, as Athena asks.
     fn i_zero(&self) -> f64 {
-        let emin = self.edge_energy(self.sample.absorber, self.sample.edge);
-        let (emin, emax) = self.post_range(emin, 500.0, &["Ar", "N", "Kr"]);
+        let (emin, emax) = self.post_range(500.0, &["Ar", "N", "Kr"]);
         let energies = span(emin, emax, 20);
         let (_, a1) = k2_fit(&energies, &self.barns("N", &energies), emin);
         -a1 / 2.0
@@ -548,8 +560,7 @@ impl<'a, T: XrayTables + ?Sized> Tables<'a, T> {
             .iter()
             .map(|(e, _)| e.as_str())
             .collect();
-        let emin = self.edge_energy(abs, edge);
-        let (emin, emax) = self.post_range(emin, 800.0, &elements);
+        let (emin, emax) = self.post_range(800.0, &elements);
         let shell = edge.chars().next().map_or('K', |c| c.to_ascii_uppercase());
         let e_fluor = match shell {
             'M' => self.line(abs, "Ma").map(|(e, _)| e),
@@ -595,9 +606,8 @@ pub fn atoms<T: XrayTables + ?Sized>(
     k: &[f64],
     chi: &[f64],
 ) -> Result<AtomsCorrection, ProcessError> {
-    check(&sample)?;
+    let t = Tables::of(tables, sample)?;
     check_len(k, "k", chi, "χ(k)")?;
-    let t = Tables { t: tables, sample };
     let sigma2_norm = t.mcmaster();
     let sigma2_i0 = t.i_zero();
     let (amplitude, sigma2_self) = t.self_absorption()?;

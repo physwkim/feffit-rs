@@ -420,6 +420,44 @@ impl XrayTables for Elam {
     }
 }
 
+/// An edge the absorber has not has no energy to compute at.
+#[test]
+fn an_edge_the_absorber_lacks_is_refused_by_name() {
+    let t = Elam(xraydb::XrayDb::new());
+    let oxide = [("Al".to_owned(), 2.0), ("O".to_owned(), 3.0)];
+    let (k, chi) = ([2.0, 3.0, 4.0], [0.1, -0.1, 0.1]);
+    let (energy, norm) = ([1500.0, 1600.0, 1700.0], [0.0, 1.0, 1.0]);
+    for edge in ["K", "k", "M5", "Q", ""] {
+        let s = Sample {
+            formula: &oxide,
+            absorber: "Al",
+            edge,
+            angle_in: 45.0,
+            angle_out: 45.0,
+        };
+        for (name, done) in [
+            (
+                "fluo",
+                fluo(&t, s, &energy, &norm, 1560.0, 100.0, 0.0).err(),
+            ),
+            ("booth", booth(&t, s, &k, &chi, 4.0, 1e5).err()),
+            ("troger", troger(&t, s, &k, &chi).err()),
+            ("atoms", atoms(&t, s, &k, &chi).err()),
+        ] {
+            let lacks = (!edge.eq_ignore_ascii_case("k")).then(|| format!("'{edge}'"));
+            let said = done.map(|e| e.to_string());
+            assert_eq!(
+                said.is_some(),
+                lacks.is_some(),
+                "{name} at {edge:?}: {said:?}"
+            );
+            if let (Some(said), Some(edge)) = (said, lacks) {
+                assert!(said.contains(&edge), "{name}: {said}");
+            }
+        }
+    }
+}
+
 #[test]
 fn corrects_self_absorption_as_athena_does() {
     let r = reference("ref_selfabs.txt");
