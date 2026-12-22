@@ -594,6 +594,8 @@ versioned independently.
 - The In-situ map opens a series file whose rows run down in energy:
   pairs of columns came out as an empty map, columns on one energy as a
   map from right to left.
+- A linear combination fit that is given the same standard twice no
+  longer starts from weights of up to 1e15; the two share the weight.
 
 ## [0.4.1] - 2026-12-17
 

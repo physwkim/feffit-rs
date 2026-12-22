@@ -11,7 +11,7 @@
 //! imposing the `sum_to_one` constraint (`c_{n-1} = 1 - sum(c_0..c_{n-2})`, a
 //! derived parameter — so only `n-1` weights actually vary).
 //!
-//! Parity is *not* bit-exact: the lstsq seed uses `nalgebra`'s SVD rather than
+//! Parity is *not* bit-exact: the lstsq seed uses Jacobi rotations rather than
 //! LAPACK `gelsd`, so it differs at ~1e-11. The refined weights converge to the
 //! same constrained optimum and agree to ~1e-9 (lmfit's default `ftol`/`xtol`
 //! are `1.5e-8`).

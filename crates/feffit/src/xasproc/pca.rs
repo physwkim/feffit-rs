@@ -9,9 +9,9 @@
 //! significant-component count `nsig`. [`pca_fit`] fits one unknown spectrum
 //! against a trained model, optionally re-scaling the unknown.
 //!
-//! Parity is *not* bit-exact: the eigendecomposition (`np.linalg.eigh`) and the
-//! least-squares solves (`np.linalg.lstsq`) use `nalgebra` (`SymmetricEigen` /
-//! SVD) in place of LAPACK, so results agree to ~1e-11 rather than round-off.
+//! Parity is *not* bit-exact: the eigendecomposition (`np.linalg.eigh`) uses
+//! `nalgebra`'s `SymmetricEigen` and the least-squares solves (`np.linalg.lstsq`)
+//! Jacobi rotations in place of LAPACK, so results agree to ~1e-11 rather than round-off.
 //! Two structural points the test must respect:
 //!   * eigenvector **signs** are arbitrary (LAPACK vs nalgebra may differ), so
 //!     `components` matches larch only up to a per-component sign. Everything

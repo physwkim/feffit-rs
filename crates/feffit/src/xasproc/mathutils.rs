@@ -27,6 +27,9 @@ pub const KTOE: f64 = 3.809_982_116_154_859_7;
 /// `ETOK = 1/KTOE`, the eV→k^2 conversion factor.
 pub const ETOK: f64 = 1.0 / KTOE;
 
+/// The most rounds of rotations over all pairs of columns; some 10 are enough.
+const MAX_SWEEPS: usize = 60;
+
 /// The longest grid laid out over a caller's data, or from a width or step:
 /// seconds of work.
 pub(crate) const MAX_GRID: usize = 1 << 21;
@@ -335,8 +338,8 @@ pub(crate) struct Lstsq {
     pub residuals: Option<f64>,
 }
 
-/// `np.linalg.lstsq(a, b, rcond)`, with an `nalgebra` SVD in place of LAPACK
-/// `gelsd`: singular values at or below `rcond` times the largest count as
+/// `np.linalg.lstsq(a, b, rcond)`, with one-sided Jacobi rotations in place of
+/// LAPACK `gelsd`: singular values at or below `rcond` times the largest count as
 /// zero. `None` is numpy's default `eps * max(m, n)`; a negative `rcond` is
 /// machine precision, as `gelsd` takes it.
 pub(crate) fn lstsq(a: &DMatrix<f64>, b: &DVector<f64>, rcond: Option<f64>) -> Lstsq {
@@ -349,16 +352,53 @@ pub(crate) fn lstsq(a: &DMatrix<f64>, b: &DVector<f64>, rcond: Option<f64>) -> L
     let (x, rank) = if m == 0 || n == 0 {
         (DVector::zeros(n), 0)
     } else {
-        let svd = a.clone().svd(true, true);
-        let cutoff = rcond * svd.singular_values.max();
-        let rank = svd.singular_values.iter().filter(|&&s| s > cutoff).count();
-        let x = svd
-            .solve(b, cutoff)
-            .expect("svd(true, true) computed u and v, and the cutoff is not negative");
-        (x, rank)
+        let (us, v) = turned(a);
+        let sizes: Vec<f64> = us.column_iter().map(|c| c.norm()).collect();
+        let cutoff = rcond * sizes.iter().copied().fold(0.0, f64::max);
+        let seen: Vec<usize> = (0..n).filter(|&k| sizes[k] > cutoff).collect();
+        let mut x = DVector::zeros(n);
+        for &k in &seen {
+            let part = us.column(k).dot(b) / sizes[k] / sizes[k];
+            x.axpy(part, &v.column(k), 1.0);
+        }
+        (x, seen.len())
     };
     let residuals = (rank == n && m > n).then(|| (a * &x - b).norm_squared());
     Lstsq { x, rank, residuals }
+}
+
+/// `a v` with columns at right angles, and the rotation `v`: the singular value
+/// decomposition of `a`, by one-sided Jacobi rotations. `nalgebra`'s own is
+/// wrong where columns depend on each other.
+fn turned(a: &DMatrix<f64>) -> (DMatrix<f64>, DMatrix<f64>) {
+    let (m, n) = a.shape();
+    let (mut us, mut v) = (a.clone(), DMatrix::identity(n, n));
+    let square = f64::EPSILON * m as f64;
+    for _ in 0..MAX_SWEEPS {
+        let mut still = true;
+        for p in 0..n {
+            for q in p + 1..n {
+                let (pp, qq) = (us.column(p).norm(), us.column(q).norm());
+                let along = us.column(p).dot(&us.column(q));
+                if along.abs() <= square * pp * qq {
+                    continue;
+                }
+                still = false;
+                let half = (qq - pp) * (qq + pp) / (2.0 * along);
+                let tan = 1f64.copysign(half) / (half.abs() + half.hypot(1.0));
+                let cos = 1.0 / tan.hypot(1.0);
+                for of in [&mut us, &mut v] {
+                    let (mut x, mut y) = of.columns_range_pair_mut(p, q);
+                    x.zip_apply(&y.clone_owned(), |x, y| *x = cos * (*x - tan * y));
+                    y.zip_apply(&x, |y, x| *y = *y / cos + tan * x);
+                }
+            }
+        }
+        if still {
+            break;
+        }
+    }
+    (us, v)
 }
 
 /// `larch.math.utils.interp(x, y, xnew, kind='cubic')`: a FITPACK `splrep(s=0)`
