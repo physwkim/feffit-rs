@@ -9464,6 +9464,82 @@ fn an_end_of_the_pca_range_set_stays_with_another_training_set() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A training names the spectra checked for it that it leaves out, as they no
+/// longer have the array.
+#[test]
+fn a_training_names_the_spectra_it_leaves_out() {
+    let dir = folder(
+        "pcaleft",
+        &[
+            ("cu.dat", CU_XMU),
+            ("low.dat", &shifted(-2.0)),
+            ("high.dat", &shifted(1.0)),
+        ],
+    );
+    let mut h = harness();
+    load(
+        &mut h,
+        &["cu.dat", "low.dat", "high.dat"].map(|n| dir.join(n)),
+    );
+    let train = |h: &mut Harness<'static, XafsViewApp>, args: serde_json::Value| {
+        let app = h.state_mut();
+        let args = serde_json::from_value(args).unwrap();
+        let told = app.pca.apply_mcp(&app.session.groups, &args);
+        h.run();
+        told
+    };
+    let all = json!({"training": ["cu", "low", "high"], "array": "flat", "action": "train"});
+    let told = train(&mut h, all).unwrap();
+    assert!(
+        told.starts_with("training cu, low, high, array flat"),
+        "{told}"
+    );
+    assert!(!told.contains("without"), "{told}");
+
+    let good = h.state().session.groups[2].clone();
+    h.state_mut().session.change(2, |g| g.flat = None);
+    let again = |array: &str| json!({"array": array, "action": "train"});
+    let told = train(&mut h, again("flat")).unwrap();
+    let of_two = told.lines().next().unwrap().to_owned();
+    assert!(of_two.starts_with("training cu, low, array flat"), "{told}");
+    assert!(
+        of_two.ends_with(" eV; without flattened μ(E): high"),
+        "{told}"
+    );
+    h.get_by_label(&of_two);
+    let told = train(&mut h, again("norm")).unwrap();
+    assert!(
+        told.starts_with("training cu, low, high, array norm"),
+        "{told}"
+    );
+
+    h.state_mut().session.change(2, |g| g.norm = None);
+    let told = train(&mut h, again("norm")).unwrap();
+    let first = told.lines().next().unwrap();
+    assert!(
+        first.ends_with(" eV; without normalized μ(E): high"),
+        "{told}"
+    );
+
+    h.state_mut().session.change(1, |g| g.norm = None);
+    let refused = train(&mut h, again("norm")).unwrap_err();
+    let why = "1 component(s) given; 2 needed; without normalized μ(E): low, high";
+    assert!(refused.contains(why), "{refused}");
+    h.get_by_label_contains(why);
+
+    h.state_mut()
+        .session
+        .change(1, |g| g.norm = good.norm.clone());
+    h.state_mut().session.change(2, |g| *g = good.clone());
+    let told = train(&mut h, again("norm")).unwrap();
+    assert!(
+        told.starts_with("training cu, low, high, array norm"),
+        "{told}"
+    );
+    assert!(!told.contains("without"), "{told}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Why a training failed goes too when the group at fault, checked but not
 /// normalized, is normalized.
 #[test]

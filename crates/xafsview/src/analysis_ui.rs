@@ -21,7 +21,7 @@ use feffit::xasproc::energy_rows;
 use rsplot::YAxis;
 
 use crate::chi_io::one_line;
-use crate::group_tools::{GroupRef, Marks, Pick, Said, group_checkboxes, pick, pick_each};
+use crate::group_tools::{GroupRef, Marks, Pick, Said, group_checkboxes, pick, pick_each, without};
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, CYAN, GREEN, ORANGE, PURPLE, RED};
 use crate::session::{Groups, Held};
@@ -1363,19 +1363,29 @@ impl PcaWindow {
         Ok(out.join("\n"))
     }
 
-    /// The checked spectra that have the array: what a training uses.
-    fn training_set(&self, groups: &Groups) -> Vec<usize> {
-        let mut set = self.training.places(groups);
-        set.retain(|&i| array_xy(&groups[i], self.use_flat).is_some());
-        set
+    /// The checked spectra that have the array, which a training uses, and
+    /// what is said of the others.
+    fn training_set(&self, groups: &Groups) -> (Vec<usize>, String) {
+        let (used, left_out): (Vec<_>, Vec<_>) = self
+            .training
+            .places(groups)
+            .into_iter()
+            .partition(|&i| array_xy(&groups[i], self.use_flat).is_some());
+        let what = if self.use_flat {
+            "flattened μ(E)"
+        } else {
+            "normalized μ(E)"
+        };
+        (used, without(groups, &left_out, what))
     }
 
     /// What a training uses, as the controls are now.
     fn settings(&self, groups: &Groups) -> String {
         let (emin, emax) = self.range(groups);
+        let (used, left_out) = self.training_set(groups);
         format!(
-            "training {}, array {}, E range [{emin:?}, {emax:?}] eV",
-            names(groups, &self.training_set(groups)),
+            "training {}, array {}, E range [{emin:?}, {emax:?}] eV{left_out}",
+            names(groups, &used),
             if self.use_flat { "flat" } else { "norm" },
         )
     }
@@ -1401,7 +1411,7 @@ impl PcaWindow {
         self.trained.clear();
         self.reco.clear();
         self.dirty = true;
-        let used = self.training_set(groups);
+        let (used, left_out) = self.training_set(groups);
         // A group checked but without the array is why a training fails too.
         let checked = groups.stamps(self.training.places(groups));
         let curves: Vec<_> = used
@@ -1417,7 +1427,8 @@ impl PcaWindow {
         let (model, shared) = match trained {
             Ok(m) => m,
             Err(e) => {
-                self.failed = Said::new(self.now(groups), Held::new(e, checked));
+                let why = Held::new(e + &left_out, checked);
+                self.failed = Said::new(self.now(groups), why);
                 return;
             }
         };

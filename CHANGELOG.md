@@ -596,6 +596,9 @@ versioned independently.
   map from right to left.
 - A linear combination fit that is given the same standard twice no
   longer starts from weights of up to 1e15; the two share the weight.
+- The PCA window names the spectra checked for training that it leaves
+  out, as they have no normalized or flattened μ(E); they were dropped
+  with no word.
 
 ## [0.4.1] - 2026-12-17
 
