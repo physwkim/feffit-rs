@@ -21,7 +21,7 @@ use feffit::feffdat::{
 #[cfg(feature = "spacegroup")]
 use feffit::feffinp::expand_sites;
 use feffit::feffinp::{self, Crystal, FeffInp, Lattice, Site, z_to_symbol};
-use feffit::lm::enorm;
+use feffit::lm::{LmConfig, LmResult, LmfitConfig, enorm, lmdif, lmfit_leastsq, try_lmdif};
 use feffit::outputs::complex_phase;
 use feffit::params::Parameters;
 use feffit::xafsft::{
@@ -1922,8 +1922,53 @@ fn sessions() -> Vec<Case> {
     ]
 }
 
+/// What the peak of height and centre `p` lacks of the one to be found.
+fn off_a_peak(p: &[f64]) -> Vec<f64> {
+    let at = (0..40).map(|i| 0.1 * f64::from(i));
+    at.map(|x| p[0] * (-(x - p[1]).powi(2)).exp() - 2.0 * (-(x - 1.5).powi(2)).exp())
+        .collect()
+}
+
+/// What a least-squares fit says, a fit it does not start being nothing.
+fn solved(fit: LmResult) -> Vec<String> {
+    says!((fit.info != 0).then(|| (fit.x.clone(), fit.fnorm, fit.covar())))
+}
+
+fn lm_config(at: &At) -> LmConfig {
+    LmConfig {
+        ftol: at.num("LmConfig.ftol", 1e-8),
+        xtol: at.num("LmConfig.xtol", 1e-8),
+        gtol: at.num("LmConfig.gtol", 0.0),
+        maxfev: at.int("LmConfig.maxfev", 200),
+        epsfcn: at.num("LmConfig.epsfcn", 1e-10),
+        factor: at.num("LmConfig.factor", 100.0),
+    }
+}
+
 fn solvers() -> Vec<Case> {
     vec![
+        ("lmdif", |at| {
+            let x0 = [at.num("x0 (height)", 1.0), at.num("x0 (centre)", 1.2)];
+            solved(lmdif(off_a_peak, &x0, &lm_config(at)))
+        }),
+        ("try_lmdif", |at| {
+            let x0 = [at.num("x0 (height)", 1.0), at.num("x0 (centre)", 1.2)];
+            let fit = try_lmdif(|p| Ok::<_, ()>(off_a_peak(p)), &x0, &lm_config(at));
+            solved(fit.unwrap())
+        }),
+        ("lmfit_leastsq", |at| {
+            let x0 = [at.num("x0 (height)", 1.0), at.num("x0 (centre)", 1.2)];
+            let cfg = LmfitConfig {
+                ftol: at.num("LmfitConfig.ftol", 1e-8),
+                xtol: at.num("LmfitConfig.xtol", 1e-8),
+                gtol: at.num("LmfitConfig.gtol", 0.0),
+                epsfcn: at.num("LmfitConfig.epsfcn", 1e-10),
+            };
+            match lmfit_leastsq(|p| Ok(off_a_peak(p)), &x0, &cfg, || ()) {
+                Ok(fit) => solved(fit),
+                Err(()) => vec!["None".to_owned()],
+            }
+        }),
         ("enorm", |at| says!(enorm(&chi_of_k(at).1))),
         ("Parameters::set_var_values", |at| {
             bounded_at(at, |p, v| p.set_var_values(v))

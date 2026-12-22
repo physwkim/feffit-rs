@@ -411,6 +411,7 @@ pub struct LmConfig {
     pub gtol: f64,
     /// Maximum `fcn` evaluations; if `<= 0`, defaults to `200*(n+1)`.
     pub maxfev: i32,
+    /// The relative error of `fcn`'s values, 1 at most.
     pub epsfcn: f64,
     pub factor: f64,
 }
@@ -440,7 +441,9 @@ pub struct LmResult {
     pub fnorm: f64,
     /// number of `fcn` evaluations.
     pub nfev: i32,
-    /// MINPACK `info` termination code (1–4 are success).
+    /// MINPACK `info` termination code (1–4 are success). 0 is a setting or
+    /// start value no fit can use, a NaN one or an infinite start among them,
+    /// and leaves `x` at the start.
     pub info: i32,
     /// permutation: `ipvt[j]` is the original column in pivot position `j`.
     pub ipvt: Vec<usize>,
@@ -558,11 +561,13 @@ where
     'main: {
         // input checks (mode is always 1 here)
         if !(n > 0
+            && x0.iter().all(|v| v.is_finite())
             && m >= n
             && cfg.ftol >= 0.0
             && cfg.xtol >= 0.0
             && cfg.gtol >= 0.0
             && maxfev > 0
+            && cfg.epsfcn <= 1.0
             && cfg.factor > 0.0)
         {
             break 'main;
