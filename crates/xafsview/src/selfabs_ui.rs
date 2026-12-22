@@ -14,6 +14,7 @@ use feffit::xasproc::preedge::norm_range;
 use rsplot::YAxis;
 use xraydb::XrayDb;
 
+use crate::edge::EDGES;
 use crate::group_tools::{GroupChange, Outcome, Pick, Said, has_chi, has_norm, pick};
 use crate::limit::Limit;
 use crate::plot::{BLUE, ORANGE};
@@ -102,8 +103,6 @@ impl Algorithm {
         }
     }
 }
-
-const EDGES: [&str; 5] = ["K", "L1", "L2", "L3", "M5"];
 
 #[derive(Clone, PartialEq)]
 struct Settings {
@@ -483,7 +482,8 @@ impl SelfAbsWindow {
         let target = self.settings.target;
         let guess = target
             .get(groups)
-            .and_then(|g| crate::mback_ui::guess_edge(&self.db, g.e0?));
+            .and_then(|g| crate::edge::nearest(&self.db, g.e0?))
+            .map(|edge| (edge.element, edge.label.to_owned()));
         if self.given.of != target {
             self.given.of = target;
             if let Some((absorber, _)) = &guess {

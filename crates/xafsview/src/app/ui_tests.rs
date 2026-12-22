@@ -2738,6 +2738,65 @@ fn an_e0_at_a_tabulated_energy_names_that_edge() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// That every window that starts from an edge takes `group` for `edge`,
+/// tabulated at `energy`: MBACK, Self-absorption, Calibrate and Set E0.
+fn assert_taken_for(h: &mut Harness<'static, XafsViewApp>, group: &str, edge: &str, energy: f64) {
+    let app = h.state_mut();
+    let groups = &app.session.groups;
+    let fallback = app.reduction.reduce_params();
+    let args = serde_json::from_value(json!({"spectrum": group, "run": false}));
+    let said = app.mback.apply_mcp(groups, &args.unwrap()).unwrap();
+    let (element, label) = edge.split_once(' ').unwrap();
+    assert!(
+        said.contains(&format!("({element}) {label} edge")),
+        "{group}: {said}"
+    );
+    let args = serde_json::from_value(json!({"group": group, "algorithm": "atoms"}));
+    let r = app.selfabs.apply_mcp(groups, &fallback, &args.unwrap());
+    let said = r.unwrap().0;
+    let on = format!("Atoms on {edge} of {element}:");
+    assert!(said.starts_with(&on), "{group}: {said}");
+    let args = serde_json::from_value(json!({"mode": "calibrate", "group": group}));
+    let r = app.align.apply_mcp(groups, &fallback, &args.unwrap());
+    let said = r.unwrap().0;
+    assert!(
+        said.contains(&format!("→ {energy} eV, shift")),
+        "{group}: {said}"
+    );
+    app.session.current = groups.iter().position(|g| g.label == group);
+    app.set_e0.open = true;
+    h.run();
+    click(h, "the tabulated value");
+    h.get_by_label_contains(&format!("→ {edge} {energy:.2} eV"));
+    h.state_mut().set_e0.open = false;
+    h.run();
+}
+
+/// A scan known by its E0 alone is of the edge nearest it, on either side of
+/// the middle between a K and an L3 edge that lie close.
+#[test]
+fn a_scan_known_by_its_e0_alone_is_of_the_nearest_edge() {
+    let scans = [
+        ("pr", 5964.58, "Pr L3", 5964.0),
+        ("cr", 5980.0, "Cr K", 5989.0),
+        ("la", 5487.6, "La L3", 5483.0),
+        ("v", 5468.0, "V K", 5465.0),
+    ];
+    let texts = scans.map(|(name, e0, ..)| (format!("{name}.dat"), shifted(e0 - 8979.0)));
+    let files: Vec<(&str, &str)> = texts.iter().map(|(n, t)| (&**n, &**t)).collect();
+    let dir = folder("nearestedge", &files);
+    let mut h = harness();
+    load(&mut h, &texts.each_ref().map(|(name, _)| dir.join(name)));
+    for (i, (name, e0, edge, energy)) in scans.into_iter().enumerate() {
+        let app = h.state_mut();
+        let mut g = app.session.groups[i].clone();
+        g.e0 = Some(e0);
+        app.apply_group_changes(vec![GroupChange::Replace(i, g)]);
+        assert_taken_for(&mut h, name, edge, energy);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The point calibrated on a foil's edge is where it was moved: a second
 /// Calibrate of the group still picked moves it no further.
 #[test]

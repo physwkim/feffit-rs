@@ -15,6 +15,7 @@ use feffit::xasproc::mathutils::dmude;
 use rsplot::YAxis;
 use xraydb::XrayDb;
 
+use crate::edge;
 use crate::failures::{Failures, reason};
 use crate::group_tools::{
     GroupChange, Marks, Pick, Report, Said, checked, group_checkboxes, group_row, pick, pick_each,
@@ -101,24 +102,6 @@ pub struct AlignWindow {
     drawn: u64,
 }
 
-/// The edge tabulated at `energy` itself, where edges of several elements
-/// lie the one [`guess_edge`](crate::mback_ui::guess_edge) prefers.
-fn edge_at(db: &XrayDb, energy: f64) -> Option<(String, String)> {
-    let kinds: [Option<&[&str]>; 3] = [Some(&["K"]), Some(&["L3"]), None];
-    kinds.into_iter().find_map(|kind| {
-        let (sym, label) = db.guess_edge(energy, kind)?;
-        let there = db.xray_edge(&sym, &label).ok()?.energy == energy;
-        there.then_some((sym, label))
-    })
-}
-
-/// The tabulated energy of the edge guessed for a spectrum's edge at `e0`.
-fn nearest_edge(db: &XrayDb, e0: f64) -> f64 {
-    crate::mback_ui::guess_edge(db, e0)
-        .and_then(|(sym, label)| db.xray_edge(&sym, &label).ok())
-        .map_or(e0, |x| x.energy)
-}
-
 impl Calibration {
     /// What was done, and `g` calibrated.
     fn run(&self, g: &XasGroup, fallback: &ReduceParams) -> Result<(String, XasGroup), String> {
@@ -185,7 +168,8 @@ impl AlignWindow {
                 .map_or(e0, |from| from + g.energy_shift),
             to: given
                 .and_then(|v| v.to)
-                .unwrap_or_else(|| nearest_edge(&self.db, e0)),
+                .or_else(|| Some(edge::nearest(&self.db, e0)?.energy))
+                .unwrap_or(e0),
         })
     }
 
@@ -396,8 +380,8 @@ impl AlignWindow {
                             given.to = Some(to);
                             self.dirty = true;
                         }
-                        if let Some((sym, label)) = edge_at(&self.db, to) {
-                            ui.weak(format!("{sym} {label}"));
+                        if let Some(edge) = edge::tabulated_at(&self.db, to) {
+                            ui.weak(edge.to_string());
                         }
                     });
                 });

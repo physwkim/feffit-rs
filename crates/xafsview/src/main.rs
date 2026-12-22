@@ -16,6 +16,7 @@ mod data_type_ui;
 mod desktop;
 mod difference_ui;
 mod e0_ui;
+mod edge;
 mod failures;
 mod feffit_batch;
 mod feffit_ui;

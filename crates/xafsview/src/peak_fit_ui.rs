@@ -219,8 +219,8 @@ impl PeakFitWindow {
     /// The core-hole width at the group's edge, Athena's start for a step's
     /// width; else Athena's peak width.
     fn step_width(&self, e0: Option<f64>) -> f64 {
-        e0.and_then(|e0| crate::mback_ui::guess_edge(&self.db, e0))
-            .and_then(|(sym, edge)| self.db.core_width(&sym, Some(&edge)).ok())
+        e0.and_then(|e0| crate::edge::nearest(&self.db, e0))
+            .and_then(|edge| self.db.core_width(&edge.element, Some(edge.label)).ok())
             .and_then(|m| m.into_values().next())
             .filter(|w| *w > 0.0)
             .unwrap_or(1.0)

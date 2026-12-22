@@ -105,13 +105,11 @@ impl Default for SetE0Window {
 /// its Athena record's, else the edge nearest its E0 (larch's, if it has
 /// none).
 fn tabulated(db: &XrayDb, g: &XasGroup) -> Result<(String, f64), String> {
-    let (sym, edge) = match recorded_edge(g) {
-        Some(e) => e,
-        None => {
-            let e0 = g.e0_or_find().map_err(|e| e.to_string())?;
-            crate::mback_ui::guess_edge(db, e0)
-                .ok_or_else(|| format!("no tabulated edge near {e0:.2} eV"))?
-        }
+    let Some((sym, edge)) = recorded_edge(g) else {
+        let e0 = g.e0_or_find().map_err(|e| e.to_string())?;
+        let edge = crate::edge::nearest(db, e0)
+            .ok_or_else(|| format!("no tabulated edge near {e0:.2} eV"))?;
+        return Ok((edge.to_string(), edge.energy));
     };
     let x = db
         .xray_edge(&sym, &edge)

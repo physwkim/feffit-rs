@@ -57,52 +57,6 @@ impl EdgeSel {
             EdgeSel::K | EdgeSel::L1 => None,
         }
     }
-    /// From xraydb's IUPAC edge label; anything MBACK does not handle (M5)
-    /// falls back to K.
-    fn from_label(label: &str) -> Self {
-        match label {
-            "L1" => EdgeSel::L1,
-            "L2" => EdgeSel::L2,
-            "L3" => EdgeSel::L3,
-            _ => EdgeSel::K,
-        }
-    }
-}
-
-/// Element symbol / edge label guess for an absorption-edge energy `e0`: the
-/// K or L3 edge tabulated at `e0` itself, as an e0 calibrated or set to the
-/// tabulated value has, else the nearest K edge within `EDGE_TOL` eV, else the
-/// nearest L3 edge within it, else xraydb's nearest edge of any kind. An L1 or
-/// L2 edge at `e0` itself does not count: Ce L1 lies among the energies of
-/// Mn K's rise. A measured e0 (the derivative
-/// maximum) sits a few eV *above* its tabulated edge, so the plain
-/// nearest-of-any rule picked whichever other element's edge happened to lie
-/// there: Mn K data at 6551 eV came back as Ce L1 (6549 eV) over Mn K
-/// (6539 eV). K then L3 is the order in which those edges are measured.
-pub(crate) fn guess_edge(db: &XrayDb, e0: f64) -> Option<(String, String)> {
-    /// Chemical shift + calibration offset of a measured e0 from its tabulated
-    /// edge stays well inside this; the nearest K edge of another element is
-    /// hundreds of eV away, and the one close K/L3 pair (Ni K 8333 / Er L3
-    /// 8358 eV) still resolves for an Er e0 above its edge.
-    const EDGE_TOL: f64 = 25.0;
-    for tol in [0.0, EDGE_TOL] {
-        for edge in ["K", "L3"] {
-            if let Some((sym, label)) = db.guess_edge(e0, Some(&[edge]))
-                && let Ok(x) = db.xray_edge(&sym, &label)
-                && (x.energy - e0).abs() <= tol
-            {
-                return Some((sym, label));
-            }
-        }
-    }
-    db.guess_edge(e0, None)
-}
-
-/// [`guess_edge`] as the window's Z / edge default.
-fn guess_element_edge(db: &XrayDb, e0: f64) -> Option<(u16, EdgeSel)> {
-    let (sym, label) = guess_edge(db, e0)?;
-    let z = db.atomic_number(&sym).ok()?;
-    Some((z, EdgeSel::from_label(&label)))
 }
 
 /// One MBACK result on the (deduplicated) energy grid, ready to plot.
@@ -264,9 +218,11 @@ impl MbackWindow {
     fn guess(&mut self, groups: &Groups) {
         if !self.given
             && let Some(e0) = self.target.get(groups).and_then(|g| g.e0)
-            && let Some(guess) = guess_element_edge(&self.db, e0)
+            && let Some(guess) = crate::edge::nearest(&self.db, e0)
+            && let Ok(z) = self.db.atomic_number(&guess.element)
+            && let Some(edge) = EdgeSel::ALL.into_iter().find(|e| e.label() == guess.label)
         {
-            (self.z, self.edge) = guess;
+            (self.z, self.edge) = (z, edge);
         }
     }
 
@@ -508,22 +464,3 @@ impl MbackWindow {
 
 /// A checked `mback` call's spectrum, Z and edge.
 type MbackCall = (Pick, Option<u16>, Option<EdgeSel>);
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// K wins within tolerance even when another element's L edge is nearer
-    /// (Mn K 6539 vs Ce L1 6549 for an e0 of 6551); an L3 e0 with no K edge in
-    /// range resolves to L3, including the close Ni K / Er L3 pair.
-    #[test]
-    fn edge_guess_prefers_k_then_l3() {
-        let db = XrayDb::new();
-        assert_eq!(guess_element_edge(&db, 6551.0), Some((25, EdgeSel::K)));
-        assert_eq!(guess_element_edge(&db, 11566.0), Some((78, EdgeSel::L3)));
-        assert_eq!(guess_element_edge(&db, 8362.0), Some((68, EdgeSel::L3)));
-        assert_eq!(guess_element_edge(&db, 8340.0), Some((28, EdgeSel::K)));
-        assert_eq!(guess_element_edge(&db, 8358.0), Some((68, EdgeSel::L3)));
-        assert_eq!(guess_element_edge(&db, 6548.0), Some((25, EdgeSel::K)));
-    }
-}

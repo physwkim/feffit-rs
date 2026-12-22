@@ -395,9 +395,6 @@ versioned independently.
   `enable_refine_bkg`.
 - A feffNNNN.dat with an unreadable row is refused with its line number,
   instead of being read without that row.
-- MBACK took a spectrum whose E₀ is the tabulated Er L3 energy (8358 eV)
-  for Ni K, 25 eV below; Ru, La, Pr and Cm L3 likewise. An E₀ at a
-  tabulated K or L3 energy now names that edge.
 - A theory χ(k) standard that does not rise in k is refused by name. The
   background was fitted to it as if its points were in order, which bent
   it.
@@ -573,6 +570,10 @@ versioned independently.
 - The `remove_paths` reply, the status line after `add_path`, and Load
   inp's lines on missing path files give each path's number; paths of
   different FEFF runs share file names.
+- MBACK takes a spectrum for the K or L edge nearest its E₀, with
+  Athena's exceptions for edges rarely measured. Any K edge within 25 eV
+  was taken over a nearer L3 edge: Er L3 at 8358 eV for Ni K, Pr L3 for
+  Cr K, La L3 for V K.
 
 ## [0.4.1] - 2026-12-17
 
