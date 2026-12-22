@@ -1868,6 +1868,57 @@ fn a_chi_files_header_names_its_groups_settings() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A load over MCP reads with its own columns: those chosen in Open data for
+/// the files staged there stay.
+#[test]
+fn a_load_keeps_the_columns_chosen_in_open_data() {
+    let dir = folder(
+        "loadcolumns",
+        &[
+            ("s.dat", &foil_scan(5.0, 0.0)),
+            ("cu.dat", CU_XMU),
+            ("low.dat", &shifted(-2.0)),
+            ("lower.dat", &shifted(-3.0)),
+        ],
+    );
+    let start = |loads: &[&[&str]]| {
+        let mut h = harness();
+        h.run();
+        let ctx = h.ctx.clone();
+        let open = |h: &mut Harness<'static, XafsViewApp>, v: serde_json::Value| {
+            let (tx, mut rx) = tokio::sync::oneshot::channel();
+            h.state_mut()
+                .apply_mcp_open_data(serde_json::from_value(v).unwrap(), tx);
+            settle(h);
+            rx.try_recv().unwrap().unwrap()
+        };
+        let staged = serde_json::json!({"stage": [dir.join("s.dat")], "mode": "reference"});
+        open(&mut h, staged);
+        for names in loads {
+            let (tx, mut rx) = tokio::sync::oneshot::channel();
+            h.state_mut().handle_mcp_request(
+                crate::mcp::McpRequest::LoadData {
+                    paths: names.iter().map(|n| dir.join(n)).collect(),
+                    reply: tx,
+                },
+                &ctx,
+            );
+            settle(&mut h);
+            rx.try_recv().unwrap().unwrap();
+        }
+        open(&mut h, serde_json::json!({"start": true}));
+        let app = h.state();
+        let read_with = app.import.as_ref().and_then(|i| i.file.path.clone());
+        assert_eq!(read_with, Some(dir.join("s.dat")));
+        let s = app.session.groups.iter().find(|g| g.label == "s").unwrap();
+        s.mu.clone()
+    };
+    let chosen = start(&[]);
+    assert_eq!(start(&[&["cu.dat"]]), chosen);
+    assert_eq!(start(&[&["cu.dat"], &["low.dat", "lower.dat"]]), chosen);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// An LCF target picked over MCP seeds the E range from its energies, and a
 /// target named again seeds it again, before the series checks the range.
 #[test]

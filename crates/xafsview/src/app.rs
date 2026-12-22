@@ -1113,11 +1113,14 @@ impl XafsViewApp {
 
     /// MCP `load_data`: already-loaded files are skipped, like the Open-data
     /// window skips them; one file left goes through the single-file open
-    /// (import seeded from its header, `calc_xmu` builds + adds the group),
-    /// several through the GUI's staged batch ([`build_xmu_from_paths`]) on
-    /// the job slot, with the reply parked for [`finish_build_xmu`].
+    /// (columns taken from its header, [`build_xmu`] builds + adds the group),
+    /// several through the GUI's staged batch ([`build_xmu_with`]) on the job
+    /// slot, with the reply parked for [`finish_build_xmu`]. The columns are
+    /// this load's: those chosen in Open data, which the watcher reads with,
+    /// stay.
     ///
-    /// [`build_xmu_from_paths`]: Self::build_xmu_from_paths
+    /// [`build_xmu`]: Self::build_xmu
+    /// [`build_xmu_with`]: Self::build_xmu_with
     /// [`finish_build_xmu`]: Self::finish_build_xmu
     fn mcp_load_data(&mut self, paths: Vec<std::path::PathBuf>, reply: mcp::TextReply) {
         let mut seen = self.loaded_files();
@@ -1131,22 +1134,12 @@ impl XafsViewApp {
             return;
         }
         if let [path] = to_build.as_slice() {
-            let before = self.session.groups.len();
             match ColumnFile::from_path(path) {
                 Ok(cf) => {
-                    // The Open-data flow with this file as representative: the
-                    // import seeds the column mapping from the header, calc_xmu
-                    // builds μ(E), adds the group (making it current), and
-                    // writes the .xmu.
-                    self.import = Some(ImportState::new(cf));
                     self.set_data_dir_from(path);
-                    self.calc_xmu();
+                    let built = self.build_xmu(&ImportState::new(cf));
                     let line = self.status.line().to_owned();
-                    let _ = reply.send(if self.session.groups.len() > before {
-                        Ok(line)
-                    } else {
-                        Err(line)
-                    });
+                    let _ = reply.send(if built { Ok(line) } else { Err(line) });
                 }
                 Err(e) => {
                     let _ = reply.send(Err(format!("Open failed: {e}")));
@@ -1160,9 +1153,11 @@ impl XafsViewApp {
         }
         match ColumnFile::from_path(&to_build[0]) {
             Ok(cf) => {
-                self.import = Some(ImportState::new(cf));
                 self.set_data_dir_from(&to_build[0]);
-                self.build_xmu_from_paths(to_build);
+                match batch_start(&ImportState::new(cf)) {
+                    Ok(setup) => self.build_xmu_with(to_build, setup),
+                    Err(e) => self.status.error(e),
+                }
                 if self.jobs.busy() {
                     self.mcp_job_reply = Some(reply);
                 } else {
@@ -2337,14 +2332,14 @@ impl XafsViewApp {
     /// staging ([`open_data`](Self::open_data)), the reading-format chooser
     /// ([`import`](Self::import), previewing the first staged file), and an
     /// **Autobk Start** button that builds μ(E) for every staged file and reduces
-    /// them ([`build_xmu_from_paths`](Self::build_xmu_from_paths)).
+    /// them ([`build_xmu_with`](Self::build_xmu_with)).
     fn open_data_window(&mut self, ctx: &egui::Context) {
         if !self.open_data.open {
             return;
         }
         let mut keep_open = true;
         // Deferred out of the render closure (which reads disjoint `self` fields):
-        // the representative re-read and `build_xmu_from_paths` borrow all of self.
+        // the representative re-read and `open_data_start` borrow all of self.
         let mut do_start = false;
         // Read before the closures: the pinned action row renders first (one
         // frame stale on the stage-first-file frame) and cannot borrow
@@ -2621,19 +2616,29 @@ impl XafsViewApp {
         outcome
     }
 
-    /// Build `mu(E)` from the current import selection and add it as a group.
-    /// Used by the Autobk tab's "Autobk Start" auto-calc fallback (a single
+    /// Build `mu(E)` from the Open-data import selection and add it as a group:
+    /// the Autobk tab's "Autobk Start" auto-calc fallback (a single
     /// representative import). The Open-data loader builds staged files directly
-    /// through [`build_xmu_from_paths`](Self::build_xmu_from_paths).
+    /// through [`build_xmu_with`](Self::build_xmu_with).
     fn calc_xmu(&mut self) {
-        let Some(import) = self.import.as_ref() else {
+        let Some(mut import) = self.import.take() else {
             return;
         };
+        if self.build_xmu(&import) {
+            import.mark_built();
+        }
+        self.import = Some(import);
+    }
+
+    /// Build `mu(E)` from `import`'s file and selection and add it as a group,
+    /// made current. Returns whether it was built; the status line has the
+    /// outcome.
+    fn build_xmu(&mut self, import: &ImportState) -> bool {
         let spec = match import.to_spec() {
             Ok(spec) => spec,
             Err(e) => {
                 self.status.error(format!("Calc XMU failed: {e}"));
-                return;
+                return false;
             }
         };
         let built = feffit::xasdata::build_group(
@@ -2665,17 +2670,18 @@ impl XafsViewApp {
                     Err(e) => format!(" · .xmu not written: {e}"),
                 };
                 self.session.add_group(g);
-                if let Some(import) = self.import.as_mut() {
-                    import.mark_built();
-                }
                 self.status.info(format!("Built μ(E): {n} points{xmu}"));
                 self.reduction.graph = GraphType::MuBkg;
                 // New spectrum: re-seed the editor.
                 self.edit_xmu.reset_seed();
                 self.plot_data.mark_dirty();
                 self.replot_active_tab();
+                true
             }
-            Err(e) => self.status.error(format!("Calc XMU failed: {e}")),
+            Err(e) => {
+                self.status.error(format!("Calc XMU failed: {e}"));
+                false
+            }
         }
     }
 
@@ -3262,21 +3268,6 @@ impl XafsViewApp {
         self.show_all_groups = true;
         self.plot_data.mark_dirty();
         self.replot_active_tab();
-    }
-
-    /// Build a μ(E) group from each path using the active import's column
-    /// mapping and header-skip, add them to the session, and write each `.xmu`.
-    /// The staging picker's OK routes here.
-    fn build_xmu_from_paths(&mut self, paths: Vec<std::path::PathBuf>) {
-        let Some(import) = self.import.as_ref() else {
-            self.status
-                .error("Open one file and choose its columns first, then batch the rest.");
-            return;
-        };
-        match batch_start(import) {
-            Ok(setup) => self.build_xmu_with(paths, setup),
-            Err(e) => self.status.error(e),
-        }
     }
 
     /// Build `paths` into groups as `setup` reads them, on the job slot. The
