@@ -2696,7 +2696,7 @@ fn mback_fits_over_its_groups_own_ranges() {
     assert!(why.contains(above) && why.ends_with(tab), "{why}");
     let why = mback(&mut h, json!({"spectrum": "cu", "z": 26, "edge": "K"})).unwrap_err();
     assert!(
-        why.contains("does not step up") && why.ends_with(tab),
+        why.contains("does not step up") && why.contains(tab),
         "{why}"
     );
     std::fs::remove_dir_all(dir).unwrap();
@@ -2741,9 +2741,15 @@ fn mback_says_when_its_edge_is_far_from_e0() {
     assert!(h.query_by_label_contains("is tabulated at").is_none());
 
     let why = run(&mut h, 32, "K").unwrap_err();
+    assert!(
+        why.starts_with("spectrum cu, Z 32 (Ge) K edge: MBACK: f2 matches the spectrum"),
+        "{why}"
+    );
     assert!(why.contains("only at a scale of -0.071"), "{why}");
-    assert!(why.contains("check the element, the edge, "), "{why}");
-    h.get_by_label(&why);
+    let far = "Ge K is tabulated at 11103 eV, 2125 eV above E0: check the element, the edge and E0";
+    assert!(why.ends_with(far), "{why}");
+    h.get_by_label(far);
+    h.get_by_label_contains("only at a scale of -0.071");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -2844,6 +2850,14 @@ fn an_insitu_failure_goes_with_what_it_was_of() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The reason in a refused mback call, which its window shows apart from the
+/// element, the edge and how far that is from E0.
+fn mbacks_reason(said: String) -> String {
+    let (_, why) = said.split_once(" edge: ").unwrap();
+    let (why, _) = why.rsplit_once("; ").unwrap();
+    why.to_owned()
+}
+
 /// Why a run failed is said while the settings it failed with are set, and not
 /// beside others.
 #[test]
@@ -2871,6 +2885,7 @@ fn a_reason_goes_with_the_settings_a_run_failed_with() {
             &app.session.groups,
             &args(json!({"spectrum": "cu", "edge": "L3"})),
         )
+        .map_err(mbacks_reason)
         .unwrap_err();
     h.run();
     h.get_by_label(&e);
@@ -9271,6 +9286,7 @@ fn a_failure_is_shown_until_one_of_its_groups_changes() {
                 app.mback
                     .apply_mcp(&app.session.groups, &args(a))
                     .map(|_| ())
+                    .map_err(mbacks_reason)
             },
             |app| &mut app.mback.open,
         ),

@@ -280,13 +280,15 @@ impl MbackWindow {
         if let Some(e) = edge {
             self.edge = e;
         }
+        let settings = self.settings(groups);
+        let far = self.far_edge(groups);
+        let far = far.map(|far| format!("; {far}")).unwrap_or_default();
         if a.run.unwrap_or(true) {
             self.run(groups);
             if let Some(e) = self.failure(groups) {
-                return Err(e.clone());
+                return Err(format!("{settings}: {e}{far}"));
             }
         }
-        let settings = self.settings(groups);
         let steps = match self.result.get(groups) {
             Some(r) => {
                 let steps = format!(
@@ -302,8 +304,6 @@ impl MbackWindow {
             }
             None => "no result".to_owned(),
         };
-        let far = self.far_edge(groups);
-        let far = far.map(|far| format!("; {far}")).unwrap_or_default();
         Ok(format!("{settings}: {steps}{far}"))
     }
 

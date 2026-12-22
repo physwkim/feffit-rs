@@ -605,6 +605,8 @@ versioned independently.
 - MBACK solves its fit directly instead of searching for it. For an
   element whose tabulated f″ slopes over the scan, the search could stop
   at a wrong edge step.
+- A refused MCP `mback` call names the spectrum, the element and the
+  edge it was run for: without `z` they are guessed.
 
 ## [0.4.1] - 2026-12-17
 
