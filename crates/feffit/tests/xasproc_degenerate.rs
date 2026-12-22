@@ -231,7 +231,9 @@ fn a_point_without_a_number_in_the_standard_is_refused_by_its_k() {
             let mut k = k;
             k[i] = bad;
             let told = reduced(k, ["0", "0.1", "0"]).1.unwrap_err();
-            assert!(told.starts_with(&format!("k_std[{i}] must be")), "{told}");
+            // Its place in the k read, which is sorted.
+            let at = if bad == "-inf" { 0 } else { 2 };
+            assert!(told.starts_with(&format!("k_std[{at}] must be")), "{told}");
         }
     }
     std::fs::remove_file(&path).unwrap();

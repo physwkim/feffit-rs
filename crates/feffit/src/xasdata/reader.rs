@@ -257,12 +257,14 @@ impl ColumnFile {
 }
 
 /// Read a FEFF `chi.dat` (or any ≥2-column k/χ text file): the first numeric
-/// column is `k`, the second is `χ`. Header / comment lines (`#`-prefixed FEFF
+/// column is `k`, the second is `χ`, in ascending `k` whatever the file's order
+/// ([`ColumnFile::sorted_by`]). Header / comment lines (`#`-prefixed FEFF
 /// headers, including the `# k chi mag phase` column header) are skipped by the
 /// same data-block detection [`ColumnFile`] uses. Errors with [`ReadError::NoData`]
 /// when fewer than two numeric columns are present.
 pub fn read_chi_dat(path: impl AsRef<Path>) -> Result<(Vec<f64>, Vec<f64>), ReadError> {
     let cf = ColumnFile::from_path(path)?;
+    let cf = cf.sorted_by(0);
     let k = cf.column(0).ok_or(ReadError::NoData)?.to_vec();
     let chi = cf.column(1).ok_or(ReadError::NoData)?.to_vec();
     Ok((k, chi))
@@ -637,6 +639,22 @@ mod tests {
         std::fs::remove_file(&path).ok();
         assert_eq!(k, vec![0.05, 0.10]);
         assert_eq!(chi, vec![0.2705808, -0.2710386]);
+    }
+
+    #[test]
+    fn read_chi_dat_gives_a_rising_k_and_keeps_a_repeated_one() {
+        let path = std::env::temp_dir().join("xasdata_read_chi_dat_order_test.dat");
+        for (order, rows) in [
+            ("falling", "3 0.3\n2 0.25\n2 0.2\n1 0.1\n"),
+            ("mixed", "2 0.25\n1 0.1\n3 0.3\n2 0.2\n"),
+            ("rising", "1 0.1\n2 0.25\n2 0.2\n3 0.3\n"),
+        ] {
+            std::fs::write(&path, format!("# k chi\n{rows}")).unwrap();
+            let (k, chi) = read_chi_dat(&path).unwrap();
+            assert_eq!(k, [1.0, 2.0, 2.0, 3.0], "{order}");
+            assert_eq!(chi, [0.1, 0.25, 0.2, 0.3], "{order}");
+        }
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]
