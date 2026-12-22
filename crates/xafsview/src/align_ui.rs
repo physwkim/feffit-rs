@@ -644,10 +644,7 @@ impl AlignWindow {
                     edited = true;
                 }
                 let fit = r.fit_kept();
-                ui.monospace(
-                    fit.and_then(|f| f.delta_shift)
-                        .map_or("—".to_owned(), |d| format!("{d:.4}")),
-                );
+                ui.monospace(statistic(fit.and_then(|f| f.delta_shift), 4));
                 ui.monospace(fit.map_or("—".to_owned(), |f| statistic(f.scale, 4)));
                 if let Some(cut) = fit.and_then(|f| f.cut.as_ref()) {
                     cuts.push(format!("{}: {cut}", groups[i].label));
@@ -700,8 +697,7 @@ impl AlignWindow {
                             "{}: shift {:+.4} ± {} eV, scale {}{}",
                             groups[i].label,
                             r.shift,
-                            f.and_then(|f| f.delta_shift)
-                                .map_or("—".to_owned(), |d| format!("{d:.4}")),
+                            statistic(f.and_then(|f| f.delta_shift), 4),
                             f.map_or("—".to_owned(), |f| statistic(f.scale, 4)),
                             cut.map_or(String::new(), |c| format!("; {c}")),
                         )

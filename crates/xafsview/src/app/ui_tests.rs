@@ -14413,49 +14413,63 @@ fn xanes_cursors_go_with_a_change_of_their_group() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// A shift the Align window applies is kept to 0.001 eV, with its
-/// uncertainty, as Athena writes them.
+/// A shift the Align window applies is kept to 0.001 eV, as Athena writes it,
+/// its uncertainty as the fit gives it: rounded alike, one below 0.0005 eV
+/// was ± 0, a shift known exactly.
 #[test]
 fn an_applied_shift_is_kept_as_athena_writes_it() {
-    use crate::mcp::AlignArgs;
-    let dir = folder(
-        "align3",
-        &[("cu.dat", CU_XMU), ("low.dat", &thinned(&shifted(-1.2345)))],
-    );
+    use crate::mcp::McpRequest as Ask;
+    use feffit::xasdata::AthenaProject;
+    use feffit::xasdata::process::align::{AlignFit, AlignWith, align_groups};
+    use output_files::ask;
+    use serde_json::{from_value, json};
+
+    let rows = shifted(-1.2342);
+    let rows = rows.lines().filter(|l| !l.starts_with('#')).enumerate();
+    let low: String = rows
+        .map(|(n, l)| {
+            let (e, rest) = l.split_once(' ').unwrap();
+            let mu: f64 = rest.split_whitespace().next().unwrap().parse().unwrap();
+            format!("{e} {}\n", mu + 3e-5 * ((n * n) as f64).sin())
+        })
+        .collect();
+    let dir = folder("align3", &[("cu.dat", CU_XMU), ("low.dat", &low)]);
     let mut h = harness();
     load(&mut h, &[dir.join("cu.dat"), dir.join("low.dat")]);
-    let fallback = h.state().reduction.reduce_params();
-    let app = h.state_mut();
-    let r = app.align.apply_mcp(
-        &app.session.groups,
-        &fallback,
-        &AlignArgs {
-            mode: None,
-            compare: None,
-            standard: Some("cu".into()),
-            data: Some(vec!["low".into()]),
-            apply: Some(true),
-            emin: None,
-            emax: None,
-            smooth: None,
-            group: None,
-            from: None,
-            to: None,
-        },
-    );
-    app.apply_group_tool(r).unwrap();
-    let low = &app.session.groups[1];
-    let athena = |v: f64| format!("{v:.3}").parse::<f64>().unwrap();
-    assert_eq!(athena(low.energy_shift), low.energy_shift);
-    assert!(
-        (low.energy_shift - 1.2345).abs() < 0.05,
-        "{}",
-        low.energy_shift
-    );
-    let error = low
-        .energy_shift_error
-        .expect("a fitted shift's uncertainty");
-    assert_eq!(athena(error), error);
+    let g = &h.state().session.groups;
+    let fit = align_groups(&g[0], &g[1], AlignWith::Mu, &AlignFit::default()).unwrap();
+    let error = fit.delta_shift.unwrap();
+    assert!(error > 0.0 && error < 5e-5, "{error}");
+
+    let told = |h: &mut Harness<'static, XafsViewApp>, text: &str| {
+        let read: f64 = text.parse().unwrap();
+        assert!((read - error).abs() < 0.01 * error, "{text} for {error:e}");
+        h.run();
+        h.get_by_label(text);
+    };
+    for apply in [false, true] {
+        let args = json!({ "compare": "mu", "standard": "cu", "data": ["low"], "apply": apply });
+        let args = from_value(args).unwrap();
+        let said = ask(&mut h, |reply| Ask::Align { args, reply }).unwrap();
+        if !apply {
+            let (_, rest) = said.split_once("± ").unwrap();
+            told(&mut h, rest.split(' ').next().unwrap());
+        }
+    }
+    let low = &h.state().session.groups[1];
+    assert_eq!(low.energy_shift, 1.234);
+    assert_eq!(low.energy_shift_error, Some(error));
+    let args = from_value(json!({ "groups": "all" })).unwrap();
+    let table = ask(&mut h, |reply| Ask::GroupValues { args, reply }).unwrap();
+    let row = table.lines().find(|l| l.contains("\tlow\t")).unwrap();
+    told(&mut h, row.split('\t').nth(6).unwrap());
+
+    let saved = dir.join("saved.prj");
+    h.state_mut().save_athena(&saved).unwrap();
+    let project = AthenaProject::read(&saved).unwrap();
+    let kept = |key: &str| project.records[1].arg_f64(key);
+    assert_eq!(kept("bkg_eshift"), Some(1.234));
+    assert_eq!(kept("bkg_delta_eshift"), Some(error));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

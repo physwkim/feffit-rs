@@ -302,7 +302,7 @@ impl GroupValuesWindow {
                             ui.monospace(fmt(r.e0, Quantity::E0));
                             ui.monospace(fmt(r.step, Quantity::EdgeStep));
                             ui.monospace(fmt(Some(r.shift), Quantity::Shift));
-                            ui.monospace(fmt(r.shift_error, Quantity::Shift));
+                            ui.monospace(statistic(r.shift_error, 5));
                             match &r.white_line {
                                 Ok(v) => ui.monospace(fmt(Some(*v), Quantity::WhiteLine)),
                                 Err(e) => ui.weak("—").on_hover_text(e),
@@ -348,7 +348,7 @@ impl GroupValuesWindow {
                 num(r.e0, Quantity::E0),
                 num(r.step, Quantity::EdgeStep),
                 num(Some(r.shift), Quantity::Shift),
-                num(r.shift_error, Quantity::Shift),
+                r.shift_error.map_or("nan".to_owned(), |v| statistic(v, 5)),
                 num(r.value(Quantity::WhiteLine), Quantity::WhiteLine),
             );
         }

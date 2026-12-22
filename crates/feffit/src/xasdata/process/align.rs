@@ -365,10 +365,10 @@ fn shift_to(
     Ok(())
 }
 
-/// Shift `group` by an alignment's `shift`, with `error` its uncertainty, as
-/// Athena applies one: the energy shift it ends with and the uncertainty are
-/// kept to 0.001 eV, as Athena writes them. On failure `group` is left as it
-/// was.
+/// Shift `group` by an alignment's `shift`, as Athena applies one: the energy
+/// shift it ends with is kept to 0.001 eV. `error`, its uncertainty, is kept
+/// as it is, where Athena writes one below 0.0005 eV as 0. On failure `group`
+/// is left as it was.
 pub fn apply_alignment(
     group: &mut XasGroup,
     shift: f64,
@@ -379,7 +379,7 @@ pub fn apply_alignment(
     error.map_or(Ok(()), |error| number::size("error", error))?;
     change_whole(group, |group| {
         shift_to(group, group.energy_shift + shift, None, fallback)?;
-        group.energy_shift_error = error.map(athena_ev);
+        group.energy_shift_error = error;
         Ok(())
     })
 }
@@ -674,15 +674,18 @@ mod tests {
         assert_eq!(g.e0_or_find().unwrap(), 8979.0);
     }
 
-    /// An alignment or a calibration leaves the shift, and its uncertainty,
-    /// to 0.001 eV, as Athena writes them.
+    /// An alignment or a calibration leaves the shift to 0.001 eV, as Athena
+    /// writes it, and the shift's uncertainty as it was found.
     #[test]
     fn a_shift_is_kept_as_athena_writes_it() {
         let mut g = edge();
         g.energy_shift = 0.5;
         let before = g.energy[0];
         apply_alignment(&mut g, 1.23456, Some(0.0123456), &params()).unwrap();
-        assert_eq!((g.energy_shift, g.energy_shift_error), (1.735, Some(0.012)));
+        assert_eq!(
+            (g.energy_shift, g.energy_shift_error),
+            (1.735, Some(0.0123456))
+        );
         assert!((g.energy[0] - before - 1.235).abs() < 1e-9);
         calibrate_group(&mut g, 8980.0, 8979.1234, AlignWith::Mu, &params()).unwrap();
         assert_eq!(g.energy_shift, 0.858);
