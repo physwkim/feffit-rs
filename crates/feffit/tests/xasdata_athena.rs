@@ -575,7 +575,8 @@ fn each_record_is_computed_as_athena_does_for_its_kind() {
     assert_eq!(bk.k_std, standard.k);
     assert_eq!(bk.chi_std, standard.chi);
     assert!(xanes.norm.is_some() && xanes.chi.is_none());
-    assert!(xanes.reduced_with.is_none());
+    let named = &xanes.reduced_with.as_ref().unwrap().autobk;
+    assert_eq!((&named.k_std, &named.chi_std), (&bk.k_std, &bk.chi_std));
 
     // The standard is saved as a link only to a group saved with it.
     let both = AthenaProject::from_groups([standard, served], &base(), "test");
@@ -627,6 +628,55 @@ fn each_record_is_computed_as_athena_does_for_its_kind() {
     let mut made = raw.clone();
     change_data_type(&mut made, DataType::Xanes, false, &p).unwrap();
     assert_eq!(flags(&made), (Some(1.0), Some(1.0)));
+}
+
+/// A group names the settings its import computed it with, whatever its kind
+/// and also where only its normalization succeeded, not those of the caller
+/// that asks later.
+#[test]
+fn an_imported_group_names_the_settings_it_was_computed_with() {
+    use feffit::xasdata::Stages;
+    let mut project = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+    let spectrum = project.records[0].clone();
+    let of = |name: &str, args: &[(&str, &str)]| {
+        let mut r = spectrum.clone();
+        r.key = name.to_owned();
+        for (k, v) in [("label", name)].iter().chain(args) {
+            r.set_arg(k, *v);
+        }
+        r
+    };
+    let mut chi = of("chi", &[("is_xmu", "0"), ("is_chi", "1")]);
+    chi.x = (0..320).map(|i| 0.05 * f64::from(i)).collect();
+    chi.y = chi.x.iter().map(|k| (4.4 * k).sin() / (1.0 + k)).collect();
+    (chi.i0, chi.signal, chi.stddev) = (None, None, None);
+    project.records = vec![
+        of("whole", &[]),
+        chi,
+        of("xanes", &[("is_xanes", "1")]),
+        of("failed", &[("bkg_spl1", "6"), ("bkg_spl2", "5")]),
+    ];
+    // Neither is in a record.
+    let with = |kweight: i32, nvict: i32| {
+        let mut p = base();
+        (p.ft.kweight, p.pre.nvict) = (kweight, nvict);
+        p
+    };
+    for (asked, later) in [(with(2, 0), with(3, 1)), (with(3, 1), with(2, 0))] {
+        for (g, done) in project.to_groups(&asked).reduce(|| {}).groups {
+            assert_eq!(done.is_err(), g.label == "failed", "{done:?}");
+            let own = g.settings(&later).into_owned();
+            let set = (own.ft.kweight, own.pre.nvict);
+            assert_eq!(set, (asked.ft.kweight, asked.pre.nvict), "{}", g.label);
+            let mut again = g.clone();
+            Stages::of(&g).run(&mut again, &own).unwrap();
+            assert_eq!(again.norm, g.norm, "{}", g.label);
+            assert_eq!(again.chir_mag, g.chir_mag, "{}", g.label);
+            let saved = AthenaProject::from_groups([&g], &later, "test").project;
+            let kweight = saved.records[0].arg_f64("fft_kw");
+            assert_eq!(kweight, Some(f64::from(asked.ft.kweight)), "{}", g.label);
+        }
+    }
 }
 
 /// A XANES record's link to its standard is saved while the group's settings

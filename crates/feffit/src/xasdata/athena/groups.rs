@@ -92,18 +92,6 @@ pub struct Reduced {
     pub notes: Vec<String>,
 }
 
-impl ImportedGroup {
-    /// A group with no background of its own keeps its record as its
-    /// settings, so it is saved as the record says.
-    fn run(&mut self) -> Result<(), ReduceError> {
-        let ran = self.stages.run(&mut self.group, &self.params);
-        if ran.is_err() || self.stages != Stages::Background {
-            self.group.reduced_with = None;
-        }
-        ran
-    }
-}
-
 impl Imported {
     /// Compute each group's results as Athena does for its kind, a background
     /// standard before the groups it serves; `progress` hears of each group
@@ -120,7 +108,7 @@ impl Imported {
         let mut items: Vec<(ImportedGroup, Option<Result<(), ReduceError>>)> =
             groups.into_iter().map(|g| (g, None)).collect();
         let run = |(item, done): &mut (ImportedGroup, Option<Result<(), ReduceError>>)| {
-            *done = Some(item.run());
+            *done = Some(item.stages.run(&mut item.group, &item.params));
             progress();
         };
         let mut hand_standards = |items: &mut [(ImportedGroup, _)], computed_with_it: bool| {
@@ -149,8 +137,10 @@ impl Imported {
                     if let Some(record) = &mut item.group.athena {
                         record.standard = Some((k.clone(), chi.clone()));
                     }
-                    item.params.autobk.k_std = Some(k);
-                    item.params.autobk.chi_std = Some(chi);
+                    let made_with = item.group.reduced_with.as_mut();
+                    let autobk = &mut made_with.unwrap_or(&mut item.params).autobk;
+                    autobk.k_std = Some(k);
+                    autobk.chi_std = Some(chi);
                 } else {
                     notes.push(format!(
                         "'{}': its background standard '{label}' has no χ(k), so it is not used",
