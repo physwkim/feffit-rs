@@ -12,7 +12,7 @@ mod groups;
 mod perl;
 
 pub use groups::{Exported, Imported, ImportedGroup, Reduced, Stages};
-pub(crate) use groups::{for_any_group, group_settings, settings_e0};
+pub(crate) use groups::{foil_group, for_any_group, group_settings, settings_e0};
 use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
 use std::path::Path;
@@ -165,6 +165,13 @@ impl AthenaArgs {
     pub(crate) fn hold_e0(&mut self, e0: f64) {
         if self.e0() != Some(e0) {
             set_arg(&mut self.args, "bkg_e0", e0.into());
+        }
+    }
+
+    /// Fix no edge step, for a spectrum on another scale than the record's.
+    pub(crate) fn free_step(&mut self) {
+        if self.args.iter().any(|(k, _)| k == "bkg_fixstep") {
+            set_arg(&mut self.args, "bkg_fixstep", "0".into());
         }
     }
 

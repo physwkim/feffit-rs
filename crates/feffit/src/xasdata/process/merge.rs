@@ -7,7 +7,10 @@
 //! to it; with no shift the two are the same.
 
 use super::{How, ProcessError, interp_extrapolated};
-use crate::xasdata::XasGroup;
+use crate::xasdata::athena::foil_group;
+use crate::xasdata::batch::ReduceParams;
+use crate::xasdata::reduce::normalize;
+use crate::xasdata::{Reference, XasGroup};
 use crate::xasproc::mathutils::index_of;
 
 /// The spectrum a merge averages.
@@ -29,6 +32,15 @@ pub enum MergeWeight {
     Importance,
     /// By each scan's edge step.
     EdgeStep,
+}
+
+impl MergeWeight {
+    fn of(self, g: &XasGroup) -> Result<f64, ProcessError> {
+        match self {
+            MergeWeight::Importance => Ok(g.importance()),
+            MergeWeight::EdgeStep => g.edge_step.ok_or_else(|| missing(g, "edge step")),
+        }
+    }
 }
 
 /// Athena's `merge,short_data_margin`: a scan more points shorter than the
@@ -67,7 +79,9 @@ impl MergeSpace {
 
 /// Merge `groups` in `space`: the first group's grid, trimmed to the range
 /// every merged scan covers, carries the weighted mean of the scans and their
-/// spread, √(Σwᵢ(yᵢ − ȳ)² · n/(n − 1)) for weights summing to one.
+/// spread, √(Σwᵢ(yᵢ − ȳ)² · n/(n − 1)) for weights summing to one. The scans'
+/// foils are merged as they are when the first has one, the
+/// [`reference`](XasGroup::reference) of the merge.
 pub fn merge_groups(
     groups: &[&XasGroup],
     space: MergeSpace,
@@ -79,10 +93,6 @@ pub fn merge_groups(
             got: groups.len(),
         });
     }
-    let missing = |g: &XasGroup, what| ProcessError::Missing {
-        label: g.label.clone(),
-        what,
-    };
     let scans = groups
         .iter()
         .map(|g| space.read(g).ok_or_else(|| missing(g, space.what())))
@@ -99,19 +109,9 @@ pub fn merge_groups(
     }
     let weights = used
         .iter()
-        .map(|&i| match weight {
-            MergeWeight::Importance => Ok(groups[i].importance()),
-            MergeWeight::EdgeStep => groups[i]
-                .edge_step
-                .ok_or_else(|| missing(groups[i], "edge step")),
-        })
+        .map(|&i| weight.of(groups[i]))
         .collect::<Result<Vec<f64>, _>>()?;
-    let total: f64 = weights.iter().sum();
-    if !total.is_finite() || total <= 0.0 {
-        return Err(ProcessError::Invalid(format!(
-            "the scans' weights sum to {total}; a merge needs a finite sum above 0"
-        )));
-    }
+    let shares = shares(&weights)?;
 
     let lo = used
         .iter()
@@ -127,20 +127,13 @@ pub fn merge_groups(
         return Err(ProcessError::NoOverlap { what: space.what() });
     }
 
-    let on_grid: Vec<Vec<f64>> = used
-        .iter()
-        .map(|&i| interp_extrapolated(scans[i].0, scans[i].1, grid, 0.0))
-        .collect();
-    let mut mean = vec![0.0; grid.len()];
-    for (w, y) in weights.iter().zip(&on_grid) {
-        for (m, v) in mean.iter_mut().zip(y) {
-            *m += w / total * v;
-        }
-    }
+    let merged: Vec<_> = used.iter().map(|&i| scans[i]).collect();
+    let on_grid = on(grid, &merged);
+    let mean = mean(&on_grid, &shares);
     let mut spread = vec![0.0; grid.len()];
-    for (w, y) in weights.iter().zip(&on_grid) {
+    for (w, y) in shares.iter().zip(&on_grid) {
         for ((s, v), m) in spread.iter_mut().zip(y).zip(&mean) {
-            *s += w / total * (v - m).powi(2);
+            *s += w * (v - m).powi(2);
         }
     }
     let n = used.len() as f64;
@@ -149,11 +142,94 @@ pub fn merge_groups(
     let label = format!("data merged as {}", space.what());
     let mut group = XasGroup::made(groups[0], How::Merge(space), label, grid.to_vec(), mean);
     group.stddev = Some(stddev);
+    let merged: Vec<_> = used.iter().map(|&i| groups[i]).collect();
+    group.reference = merge_foils(&merged, space, weight, grid);
     Ok(Merge {
         group,
         used,
         excluded,
     })
+}
+
+fn missing(g: &XasGroup, what: &'static str) -> ProcessError {
+    ProcessError::Missing {
+        label: g.label.clone(),
+        what,
+    }
+}
+
+/// `weights` as shares of their sum.
+fn shares(weights: &[f64]) -> Result<Vec<f64>, ProcessError> {
+    let total: f64 = weights.iter().sum();
+    if !total.is_finite() || total <= 0.0 {
+        return Err(ProcessError::Invalid(format!(
+            "the scans' weights sum to {total}; a merge needs a finite sum above 0"
+        )));
+    }
+    Ok(weights.iter().map(|w| w / total).collect())
+}
+
+fn on(grid: &[f64], scans: &[(&[f64], &[f64])]) -> Vec<Vec<f64>> {
+    scans
+        .iter()
+        .map(|(x, y)| interp_extrapolated(x, y, grid, 0.0))
+        .collect()
+}
+
+fn mean(on_grid: &[Vec<f64>], shares: &[f64]) -> Vec<f64> {
+    let mut mean = vec![0.0; on_grid.first().map_or(0, Vec::len)];
+    for (w, y) in shares.iter().zip(on_grid) {
+        for (m, v) in mean.iter_mut().zip(y) {
+            *m += w * v;
+        }
+    }
+    mean
+}
+
+/// The foils of the scans merged, merged the same way on their grid, as
+/// Athena merges the references of the groups it merges (`UI/Athena.pm`
+/// `merge`): when the first scan has one, the foils of those that do, weighed
+/// by their own importance or edge step. One with no edge to normalize or
+/// weigh it by is left out, and a merge of χ(k) has none: Athena's is the
+/// foils' χ(k), which has no μ(E) to align by.
+fn merge_foils(
+    scans: &[&XasGroup],
+    space: MergeSpace,
+    weight: MergeWeight,
+    grid: &[f64],
+) -> Option<Reference> {
+    if space == MergeSpace::Chi {
+        return None;
+    }
+    scans[0].reference.as_ref()?;
+    let defaults = ReduceParams::default();
+    let foils: Vec<(&Reference, XasGroup, f64)> = scans
+        .iter()
+        .filter_map(|g| {
+            let foil = g.reference.as_ref()?;
+            let mut own = foil_group(g, foil, g.label.clone());
+            if space == MergeSpace::Norm || weight == MergeWeight::EdgeStep {
+                let mut pre = own.settings(&g.settings(&defaults)).pre.clone();
+                pre.e0 = foil.e0;
+                normalize(&mut own, &pre).ok()?;
+            }
+            let w = weight.of(&own).ok()?;
+            space.read(&own)?;
+            Some((foil, own, w))
+        })
+        .collect();
+    let weights: Vec<f64> = foils.iter().map(|(_, _, w)| *w).collect();
+    let shares = shares(&weights).ok()?;
+    let spectra: Vec<_> = foils
+        .iter()
+        .filter_map(|(_, own, _)| space.read(own))
+        .collect();
+    let mut foil = foils.first()?.0.clone();
+    foil.mu = mean(&on(grid, &spectra), &shares);
+    if let (MergeSpace::Norm, Some(record)) = (space, &mut foil.athena) {
+        record.free_step();
+    }
+    Some(foil)
 }
 
 #[cfg(test)]

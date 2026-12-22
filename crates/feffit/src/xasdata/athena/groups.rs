@@ -327,7 +327,7 @@ fn fold_references(read: &mut Vec<(&AthenaRecord, ImportedGroup)>, notes: &mut V
 /// `foil`, measured with `g`, as the group Athena has it as: as its record
 /// says, else of its data's type, as Athena types a foil read from columns.
 /// Its E0 is the caller's to normalize it at.
-fn foil_group(g: &XasGroup, foil: &Reference, label: String) -> XasGroup {
+pub(crate) fn foil_group(g: &XasGroup, foil: &Reference, label: String) -> XasGroup {
     let Reference { mu, e0: _, athena } = foil;
     let says = |flag: &str| {
         let a = athena.as_ref()?;

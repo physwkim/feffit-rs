@@ -109,7 +109,7 @@ pub fn make_xmu_batch(
 }
 
 /// The parameters of one [`reduce_group`] run.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ReduceParams {
     pub pre: PreEdgeParams,
     pub autobk: AutobkParams,

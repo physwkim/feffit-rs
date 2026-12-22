@@ -203,7 +203,7 @@ fn a_record_takes_no_other_groups_edge() {
 }
 
 /// A record's absorber and edge are those of the groups made from its group,
-/// here and once saved, as Athena's tabulated E0 needs; a rebinned foil's too.
+/// here and once saved, as Athena's tabulated E0 needs; their foils' too.
 #[test]
 fn a_made_group_keeps_the_absorber_and_edge() {
     use feffit::xasdata::process::e0::recorded_edge;
@@ -236,11 +236,8 @@ fn a_made_group_keeps_the_absorber_and_edge() {
         assert_eq!(recorded_edge(g), edge, "{}", g.label);
     }
     let out = AthenaProject::from_groups(&groups, &base(), "test").project;
-    assert_eq!(
-        out.records.len(),
-        6,
-        "the scan and its rebinned have a foil"
-    );
+    let all = out.records.len();
+    assert_eq!(all, 7, "the scan, its merge and its rebinned have a foil");
     for r in &out.records {
         let saved = (r.arg_str("bkg_z"), r.arg_str("fft_edge"));
         assert_eq!(saved, (Some("La"), Some("l3")), "{:?}", r.arg_str("label"));

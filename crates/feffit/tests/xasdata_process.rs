@@ -4,8 +4,9 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use feffit::xasdata::XasGroup;
-use feffit::xasdata::process::align::{ALIGN_RANGE, AlignFit, Spectrum, align_spectra};
+use feffit::xasdata::process::align::{
+    ALIGN_RANGE, AlignFit, AlignWith, Spectrum, align_groups, align_spectra,
+};
 use feffit::xasdata::process::difference::{DiffForm, difference, spline_area};
 use feffit::xasdata::process::e0::{E0Method, e0_by};
 use feffit::xasdata::process::logratio::{ChiQ, log_ratio};
@@ -14,6 +15,7 @@ use feffit::xasdata::process::peakfit::{Lineshape, PeakSpace, Shape, peak_fit};
 use feffit::xasdata::process::rebin::{RebinGrid, rebin_group};
 use feffit::xasdata::process::selfabs::{Sample, XrayTables, atoms, booth, fluo, troger};
 use feffit::xasdata::process::whiteline::white_line;
+use feffit::xasdata::{AthenaArgs, PreEdgeParams, Reference, XasGroup, normalize};
 
 fn data(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -129,6 +131,73 @@ fn merges_as_athena_does() {
         &r["chi_step.stddev"],
         1e-10,
     );
+}
+
+/// A merge has the foils of its scans, merged as they are: a scan aligned to
+/// it by reference is put where the first scan's foil has it.
+#[test]
+fn a_merge_merges_the_reference_foils() {
+    let (e, mu) = cu();
+    let scan = |label: &str, foil: Option<(f64, f64, &str)>| {
+        let mut g = XasGroup::from_mu(label, e.clone(), mu.clone());
+        g.reference = foil.map(|(scale, e0, importance)| Reference {
+            mu: mu.iter().map(|m| scale * m).collect(),
+            e0: Some(e0),
+            athena: Some(AthenaArgs {
+                key: label.to_owned(),
+                args: vec![
+                    ("importance".to_owned(), importance.into()),
+                    ("bkg_fixstep".to_owned(), "1".into()),
+                    ("bkg_step".to_owned(), scale.into()),
+                ],
+                ..AthenaArgs::default()
+            }),
+        });
+        normalize(&mut g, &PreEdgeParams::default()).unwrap();
+        g
+    };
+    let a = scan("a", Some((1.0, 8979.0, "1")));
+    let b = scan("b", None);
+    let c = scan("c", Some((3.0, 8985.0, "3")));
+    let merge = |scans: &[&XasGroup], space, weight| {
+        let merged = merge_groups(scans, space, weight).unwrap().group;
+        if let Some(foil) = &merged.reference {
+            assert_eq!(
+                foil.mu.len(),
+                merged.energy.len(),
+                "one foil point a scan point"
+            );
+        }
+        merged
+    };
+    let foil = |g: &XasGroup| g.reference.clone().expect("a foil");
+    let times = |f: f64| mu[..e.len() - 1].iter().map(|m| f * m).collect::<Vec<_>>();
+
+    let m = merge(&[&a, &b, &c], MergeSpace::Mu, MergeWeight::Importance);
+    assert_close("foil", &foil(&m).mu, &times(2.5), 1e-12);
+    assert_eq!(foil(&m).e0, Some(8979.0), "the first one's");
+    assert_eq!(foil(&m).athena, foil(&a).athena, "the first one's");
+    let fit = align_groups(&m, &a, AlignWith::Reference, &AlignFit::default()).unwrap();
+    assert!(fit.shift.abs() < 1e-6, "{fit:?}");
+
+    let alone = merge(&[&a, &b], MergeSpace::Mu, MergeWeight::EdgeStep);
+    assert_close("one foil", &foil(&alone).mu, &times(1.0), 1e-12);
+
+    let norm = foil(&merge(&[&a, &c], MergeSpace::Norm, MergeWeight::Importance));
+    let pre = PreEdgeParams {
+        e0: norm.e0,
+        ..PreEdgeParams::default()
+    };
+    let mut again = XasGroup::from_mu("foil", e[..e.len() - 1].to_vec(), norm.mu);
+    normalize(&mut again, &pre).unwrap();
+    let step = again.edge_step.unwrap();
+    let one = a.edge_step.unwrap();
+    assert!((step - one).abs() < 0.02, "each at its own step: {step}");
+    let fixed = norm.athena.unwrap().args;
+    assert_eq!(fixed[1], ("bkg_fixstep".to_owned(), "0".into()));
+
+    let bare = merge(&[&b, &a], MergeSpace::Mu, MergeWeight::Importance);
+    assert_eq!(bare.reference, None, "the first scan has none");
 }
 
 #[test]
