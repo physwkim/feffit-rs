@@ -3180,7 +3180,10 @@ fn the_athena_reply_lists_what_was_not_carried_over() {
     };
     let e = ask(&mut h, "open", &path).unwrap_err();
     assert!(e.contains("1 failed"), "{e}");
-    assert!(e.contains("\n'구리 호일': its i0 has 2 points"), "{e}");
+    assert!(
+        e.contains("\nshort.prj: '구리 호일': its i0 has 2 points"),
+        "{e}"
+    );
 
     let app = h.state_mut();
     app.session.selected = [0].into_iter().collect();
@@ -3188,7 +3191,7 @@ fn the_athena_reply_lists_what_was_not_carried_over() {
     with.autobk.clamp_lo = 2.5;
     let m = ask(&mut h, "save", &dir.join("saved.prj")).unwrap();
     assert!(m.starts_with("Saved 1 group(s) to saved.prj"), "{m}");
-    assert!(m.contains("\n'cu_foil': bkg_clamp1 2.5"), "{m}");
+    assert!(m.contains("\nsaved.prj: 'cu_foil': bkg_clamp1 2.5"), "{m}");
     let line = h.state().status.line();
     assert_eq!(Some(line), m.lines().next());
     std::fs::remove_dir_all(dir).unwrap();
@@ -7076,11 +7079,14 @@ impl ToolBench {
             .unwrap_or_else(|| panic!("no example call gives {tool} {path}"))
     }
 
-    /// Calls the tool, frames running until it answers.
+    /// Calls the tool, frames running until it answers. Its answer tells each
+    /// error it logs, the reason on a line of the item's, or says how many more
+    /// there are.
     fn call(&mut self, tool: &str, args: &serde_json::Value) -> Result<String, String> {
         let ctx = self.h.ctx.clone();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        self.client.call(tool, args, |req| match req {
+        self.h.state_mut().status.clear();
+        let answer = self.client.call(tool, args, |req| match req {
             Some(req) => self.h.state_mut().handle_mcp_request(req, &ctx),
             None => {
                 assert!(
@@ -7089,7 +7095,22 @@ impl ToolBench {
                 );
                 self.h.step();
             }
-        })
+        });
+        let (Ok(told) | Err(told)) = &answer;
+        let log = self.h.state().status.text(None);
+        let errors = log.lines().filter_map(|l| l.strip_prefix("ERROR: "));
+        let tells = |error: &str| {
+            told.contains(error)
+                || error.split_once(": ").is_some_and(|(item, why)| {
+                    told.lines().any(|l| l.starts_with(item) && l.contains(why))
+                })
+        };
+        let untold: Vec<&str> = errors.filter(|e| !tells(e)).collect();
+        assert!(
+            untold.is_empty() || told.contains(&format!("… and {} more, each in", untold.len())),
+            "{tool} {args}\nlogs {untold:?}\nand does not tell it: {told}"
+        );
+        answer
     }
 
     /// Calls the tool, draws what it made of it, and puts the groups, the
@@ -7347,5 +7368,263 @@ fn sweep_refuses_strings_that_name_nothing() {
         })
         .collect();
     assert_refused(&mut bench, calls);
+    std::fs::remove_dir_all(&bench.dir).unwrap();
+}
+
+/// What a tool's reply has to tell of the items it leaves out, for
+/// [`sweep_every_reply_names_what_it_leaves_out`].
+enum LeavesOut {
+    Nothing(&'static str),
+    /// Calls with bad items among the good, each with the names and the
+    /// reasons its reply holds.
+    Items(Vec<(serde_json::Value, Vec<&'static str>)>),
+}
+
+/// Every MCP tool, on the bench of [`with_bad_items`]. A tool left out fails
+/// the sweep by its name.
+fn leaves_out(tool: &str, dir: &std::path::Path) -> LeavesOut {
+    use LeavesOut::{Items, Nothing};
+    const ONE: LeavesOut = Nothing("works on one thing, or refuses");
+    const WHOLE: LeavesOut = Nothing("refuses the whole call over one wrong item, naming it");
+    const SHOWS: LeavesOut = Nothing("sets or shows what its arguments name");
+    const TOO_SHORT: &str = "short5: the spectrum has 5 usable point(s); 14 needed";
+    let at = |name: &str| dir.join(name);
+    let all = |names: &[&str]| -> Vec<_> { names.iter().map(|n| at(n)).collect() };
+    match tool {
+        "load_data" => Items(vec![
+            (
+                json!({"paths": all(&["scan.dat", "words.dat", "one.dat", "cu.000", "scan.dat"])}),
+                vec![
+                    "words.dat: unreadable: no numeric data rows found",
+                    "one.dat: μ(E) build failed: column index 1 is out of range",
+                    "cu.000: already loaded",
+                    "scan.dat: given twice",
+                    "scan: χ write failed: scank.chi: ",
+                ],
+            ),
+            (
+                json!({"paths": all(&["cu.000", "words.dat"])}),
+                vec![
+                    "words.dat: no numeric data rows found",
+                    "cu.000: already loaded",
+                ],
+            ),
+        ]),
+        "open_data" => Items(vec![(
+            json!({
+                "dir": dir, "clear": true, "stage": ["scan.dat", "one.dat"], "start": true,
+            }),
+            vec![
+                "one.dat: μ(E) build failed: column index 1 is out of range",
+                "scan: χ write failed: scank.chi: ",
+            ],
+        )]),
+        "run_autobk" | "run_multi_autobk" => Items(vec![(
+            json!({}),
+            vec![
+                TOO_SHORT,
+                "chi_only: no μ(E) — left as it is",
+                "cu_001: χ write failed: cu_001k.chi: ",
+            ],
+        )]),
+        "run_fit" => Items(vec![(
+            json!({"mode": "fit"}),
+            vec![
+                "short5: no χ(k) — run AUTOBK on this group first",
+                "cu_001: Fit: ",
+                ".dat/.fit not written: cu_001k.dat: ",
+            ],
+        )]),
+        "feffit_batch" => Items(vec![
+            (
+                json!({"action": "run_all"}),
+                vec!["short5: error: no chi(k) — run AUTOBK on this group first"],
+            ),
+            // Six files of each of the four groups with a fit.
+            (
+                json!({"action": "save_chi"}),
+                vec![
+                    "cu_000k.dat: ",
+                    "cu_002q.fit: ",
+                    "… and 4 more, each in the log (the log tool)",
+                ],
+            ),
+            (
+                json!({"action": "save_items", "items": ["e0"]}),
+                vec!["save_items_e0.txt: "],
+            ),
+        ]),
+        "athena" => Items(vec![
+            (
+                json!({"action": "open", "path": at("short.prj")}),
+                vec![
+                    "구리 호일: the spectrum has 3 usable point(s); 14 needed",
+                    "'구리 호일': its i0 has 2 points",
+                ],
+            ),
+            (
+                json!({"action": "save", "path": at("saved.prj")}),
+                vec!["'cu_000': bkg_clamp1 2.5"],
+            ),
+        ]),
+        "feffit_file" => Items(vec![(
+            json!({"action": "load_inp", "path": at("fit.inp")}),
+            vec![
+                "feff0002.dat: feff path file not read: ",
+                "feff0003.dat: feff path file not found",
+            ],
+        )]),
+        "deglitch" => Items(vec![
+            (json!({"nsig": 5}), vec!["chi_only: no μ(E)"]),
+            (json!({"nsig": 5, "apply": true}), vec!["chi_only: no μ(E)"]),
+        ]),
+        "plot_data" => Items(vec![(
+            json!({"graph_item": "norm", "action": "add_groups"}),
+            vec!["without data for this item: short5, chi_only"],
+        )]),
+        "set_e0" => Items(vec![(
+            json!({"method": "default", "scope": "all"}),
+            vec![TOO_SHORT, "without μ(E): chi_only"],
+        )]),
+        "data_type" => Items(vec![(
+            json!({"to": "xanes", "scope": "all"}),
+            vec!["without μ(E): chi_only"],
+        )]),
+        "align" => Items(vec![(
+            json!({"standard": "cu_000", "data": ["cu_001", "short5"]}),
+            vec![TOO_SHORT],
+        )]),
+        "merge" => Items(vec![(
+            json!({"groups": ["cu_000", "cu_001", "short5"], "space": "mu"}),
+            vec!["left out as too short: short5"],
+        )]),
+        "rebin" => Items(vec![(
+            json!({"groups": ["cu_000", "short5"], "make_group": true}),
+            vec![TOO_SHORT],
+        )]),
+        "peak_fit" => Items(vec![(
+            json!({"groups": ["cu_000", "gap"], "lineshapes": [{"shape": "atan"}]}),
+            vec!["gap: "],
+        )]),
+        "insitu_map" => Items(vec![(
+            json!({"channel": "rdf"}),
+            vec!["Skipped (no data): short5, chi_only"],
+        )]),
+        "lcf" => Items(vec![(
+            json!({
+                "target": "cu_000", "standards": ["cu_001", "cu_002"], "array": "norm",
+                "series": true,
+            }),
+            vec![
+                "short5: target not normalized",
+                "chi_only: target not normalized",
+            ],
+        )]),
+        "group_values" => Nothing("has a line for every group, nan for what one has not"),
+        "time_resolved" => Nothing("has a line for every file, n/a for one without the time"),
+        "watcher" => Nothing("names every file; each is read after the reply, and logged"),
+        "select_groups" | "remove_groups" | "remove_paths" | "set_params" | "folders" | "pca" => {
+            WHOLE
+        }
+        "add_path" | "set_path" | "build_feff_inp" | "run_feff" | "theory" | "edit_mu"
+        | "difference" | "self_absorption" | "mback" | "wavelet" | "xanes" | "powder"
+        | "ion_chamber" | "ke_convert" => ONE,
+        "get_results" | "graph" | "screenshot" | "log" | "about" | "periodic_table"
+        | "plot_sites" | "open_window" | "close_window" | "set_theme" | "set_tab" | "set_graph"
+        | "set_zoom" | "feffit_graph" | "data" => SHOWS,
+        other => panic!("{other}: what does its reply leave out? Add it to `leaves_out`"),
+    }
+}
+
+/// A bench with groups that some tool cannot use, files it cannot read, and
+/// output folders it cannot write to.
+fn with_bad_items(test: &str) -> ToolBench {
+    let mut bench = ToolBench::new(test);
+    let at = |name: &str| bench.dir.join(name);
+    std::fs::copy(at("raw.dat"), at("scan.dat")).unwrap();
+    std::fs::write(at("words.dat"), "only words\n").unwrap();
+    std::fs::write(at("one.dat"), "# energy\n8900\n8910\n8920\n").unwrap();
+    std::fs::write(at("short5.dat"), SHORT).unwrap();
+    std::fs::create_dir(at("feff0002.dat")).unwrap();
+    std::fs::write(
+        at("fit.inp"),
+        "guess amp = 0.9\n\
+         path 1 feff/feff0001.dat\ns02 1 amp\n\
+         path 2 feff0002.dat\npath 3 feff0003.dat\n",
+    )
+    .unwrap();
+    let mut project = feffit::xasdata::AthenaProject::read(ATHENA_PRJ.as_ref()).unwrap();
+    let r = &mut project.records[1];
+    r.x.truncate(3);
+    r.y.truncate(3);
+    r.i0 = Some(vec![1.0; 2]);
+    project.write(&at("short.prj")).unwrap();
+    let (short, blocked) = (at("short5.dat"), at("raw.dat/blocked"));
+    bench.call("load_data", &json!({"path": short})).unwrap();
+
+    let session = &mut bench.h.state_mut().session;
+    let cu = &mut session.groups[0];
+    cu.reduced_with.as_mut().unwrap().autobk.clamp_lo = 2.5;
+    let chi_only = XasGroup::from_chi("chi_only", cu.k.clone().unwrap(), cu.chi.clone().unwrap());
+    let e0 = cu.e0.unwrap();
+    let off_edge = |v: &[f64]| -> Vec<f64> {
+        let far = cu.energy.iter().map(|e| (e - e0).abs() > 100.0);
+        v.iter()
+            .zip(far)
+            .filter_map(|(v, far)| far.then_some(*v))
+            .collect()
+    };
+    let gap = XasGroup {
+        label: "gap".into(),
+        energy: off_edge(&cu.energy),
+        mu: off_edge(&cu.mu),
+        norm: cu.norm.as_deref().map(off_edge),
+        flat: cu.flat.as_deref().map(off_edge),
+        e0: Some(e0),
+        ..Default::default()
+    };
+    session.add_group(chi_only);
+    let gap = session.add_group(gap);
+    session.selected = (0..gap).collect();
+    let folders = &mut session.folders;
+    for folder in [
+        &mut folders.autobk_dir,
+        &mut folders.feffit_dir,
+        &mut folders.results_dir,
+    ] {
+        *folder = Some(blocked.clone());
+    }
+    bench
+}
+
+/// The reply of every tool that goes on without some of its groups or files
+/// names each of them with the reason, and up to 20 of many;
+/// [`ToolBench::call`] holds every other call to what it logs.
+#[test]
+fn sweep_every_reply_names_what_it_leaves_out() {
+    let mut bench = with_bad_items("sweepleft");
+    let mut wrong = Vec::new();
+    for tool in crate::mcp::TestClient::tools() {
+        let calls = match leaves_out(&tool.name, &bench.dir) {
+            LeavesOut::Items(calls) => calls,
+            LeavesOut::Nothing(why) => {
+                assert!(!why.is_empty(), "{}", tool.name);
+                continue;
+            }
+        };
+        let session = bench.h.state().session.clone();
+        for (args, told) in calls {
+            let (Ok(reply) | Err(reply)) = bench.call(&tool.name, &args);
+            for item in told.iter().filter(|item| !reply.contains(**item)) {
+                wrong.push(format!(
+                    "{} {args}\ndoes not tell {item:?}: {reply}",
+                    tool.name
+                ));
+            }
+        }
+        bench.h.state_mut().session = session;
+        bench.set_windows(false);
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
     std::fs::remove_dir_all(&bench.dir).unwrap();
 }

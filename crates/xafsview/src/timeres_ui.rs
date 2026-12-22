@@ -165,7 +165,7 @@ impl TimeResolvedWindow {
             format!("{n} file(s) listed.")
         } else {
             format!(
-                "{n} file(s) listed; {} without a readable \"Date and Time\" header (shown as —).",
+                "{n} file(s) listed; {} without a readable \"Date and Time\" header, so without hours.",
                 n - parsed
             )
         };

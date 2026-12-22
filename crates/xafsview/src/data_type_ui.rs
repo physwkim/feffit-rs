@@ -214,8 +214,14 @@ impl DataTypeWindow {
         self.open = true;
         self.to = to;
         self.scope = scope;
-        let (changes, msg) = self.change(groups, &picked, fallback)?;
-        Ok((msg, changes))
+        let without = match a.groups {
+            Some(_) => String::new(),
+            None => scope.without_mu(groups, current, checked),
+        };
+        match self.change(groups, &picked, fallback) {
+            Ok((changes, msg)) => Ok((msg + &without, changes)),
+            Err(e) => Err(e + &without),
+        }
     }
 
     /// Every argument of a `data_type` call checked, the window left as it

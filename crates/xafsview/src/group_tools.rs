@@ -130,6 +130,22 @@ impl Scope {
             .filter(|&i| groups.get(i).is_some_and(&ok))
             .collect()
     }
+
+    /// What a reply about the μ(E) of this scope's groups adds on those that
+    /// have none.
+    pub fn without_mu(
+        self,
+        groups: &[XasGroup],
+        current: Option<usize>,
+        checked: &[usize],
+    ) -> String {
+        let without = self.targets(groups, current, checked, |g| !has_mu(g));
+        if without.is_empty() {
+            return String::new();
+        }
+        let labels: Vec<&str> = without.iter().map(|&i| &*groups[i].label).collect();
+        format!("; without μ(E): {}", labels.join(", "))
+    }
 }
 
 pub fn has_mu(g: &XasGroup) -> bool {

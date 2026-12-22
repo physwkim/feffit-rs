@@ -992,22 +992,27 @@ impl PlotDataWindow {
                 self.graph_item.label()
             ));
         }
-        let added: Vec<GroupTrace> = groups
-            .iter()
-            .filter_map(|g| group_trace(g, self.graph_item))
-            .collect();
-        let skipped = groups.len() - added.len();
+        let mut added: Vec<GroupTrace> = Vec::new();
+        let mut without: Vec<&str> = Vec::new();
+        for g in groups {
+            match group_trace(g, self.graph_item) {
+                Some(t) => added.push(t),
+                None => without.push(&g.label),
+            }
+        }
         self.loaded.set_groups(added);
         self.traces_changed();
-        self.pick_status = if skipped > 0 {
-            format!(
-                "Added {} group(s); {skipped} without data for this item.",
-                self.loaded.groups().len()
-            )
-        } else {
-            format!("Added {} group(s).", self.loaded.groups().len())
-        };
-        Ok(self.pick_status.clone())
+        let n = self.loaded.groups().len();
+        if without.is_empty() {
+            self.pick_status = format!("Added {n} group(s).");
+            return Ok(self.pick_status.clone());
+        }
+        let skipped = without.len();
+        self.pick_status = format!("Added {n} group(s); {skipped} without data for this item.");
+        Ok(format!(
+            "Added {n} group(s); without data for this item: {}.",
+            without.join(", ")
+        ))
     }
 
     /// "Clear All": the loaded files, the added groups and any sent fit.

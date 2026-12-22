@@ -32,6 +32,7 @@ use crate::plot_data::PlotDataWindow;
 use crate::rebin_ui::RebinWindow;
 use crate::reduce_ui::{ControlsChange, GraphType, ReductionUi, TheoryStd};
 use crate::selfabs_ui::SelfAbsWindow;
+use crate::status_log::LogEntry;
 use crate::timeres_ui::TimeResolvedWindow;
 use crate::watcher_ui::WatcherWindow;
 use crate::wavelet::{WaveletAction, WaveletWindow, morlet_cwt};
@@ -1135,28 +1136,38 @@ impl XafsViewApp {
     /// [`build_xmu_with`]: Self::build_xmu_with
     /// [`finish_build_xmu`]: Self::finish_build_xmu
     fn mcp_load_data(&mut self, paths: Vec<std::path::PathBuf>, reply: mcp::TextReply) {
-        let mut seen = self.loaded_files();
-        let to_build: Vec<std::path::PathBuf> = paths
-            .iter()
-            .filter(|p| seen.insert((*p).clone()))
-            .cloned()
-            .collect();
+        let loaded = self.loaded_files();
+        let total = paths.len();
+        let mut seen = std::collections::HashSet::new();
+        let mut to_build = Vec::new();
+        let mut skipped = Vec::new();
+        for path in paths {
+            if loaded.contains(&path) {
+                skipped.push(LogEntry::info(format!(
+                    "{}: already loaded",
+                    path.display()
+                )));
+            } else if seen.insert(path.clone()) {
+                to_build.push(path);
+            } else {
+                skipped.push(LogEntry::info(format!("{}: given twice", path.display())));
+            }
+        }
         if to_build.is_empty() {
-            let _ = reply.send(Ok(format!("all {} file(s) already loaded", paths.len())));
+            let _ = reply.send(Ok(format!("all {total} file(s) already loaded")));
             return;
         }
         if let [path] = to_build.as_slice() {
-            match ColumnFile::from_path(path) {
+            let outcome = match ColumnFile::from_path(path) {
                 Ok(cf) => {
                     self.set_data_dir_from(path);
                     let built = self.build_xmu(&ImportState::new(cf));
                     let line = self.status.line().to_owned();
-                    let _ = reply.send(if built { Ok(line) } else { Err(line) });
+                    if built { Ok(line) } else { Err(line) }
                 }
-                Err(e) => {
-                    let _ = reply.send(Err(format!("Open failed: {e}")));
-                }
-            }
+                Err(e) => Err(format!("Open failed: {}: {e}", path.display())),
+            };
+            let _ = reply.send(self.status.tell(outcome, skipped));
             return;
         }
         if self.jobs.busy() {
@@ -1167,7 +1178,7 @@ impl XafsViewApp {
             Ok(cf) => {
                 self.set_data_dir_from(&to_build[0]);
                 match batch_start(&ImportState::new(cf)) {
-                    Ok(setup) => self.build_xmu_with(to_build, setup),
+                    Ok(setup) => self.build_xmu_with(to_build, setup, skipped),
                     Err(e) => self.status.error(e),
                 }
                 if self.jobs.busy() {
@@ -1177,7 +1188,10 @@ impl XafsViewApp {
                 }
             }
             Err(e) => {
-                let _ = reply.send(Err(format!("Open failed (first file): {e}")));
+                let _ = reply.send(Err(format!(
+                    "Open failed (first file): {}: {e}",
+                    to_build[0].display()
+                )));
             }
         }
     }
@@ -1987,14 +2001,15 @@ impl XafsViewApp {
     ) -> Result<String, String> {
         let nsig = self.nsig(nsig)?;
         if apply {
-            let (total, groups, targeted) = self.deglitch_targets(nsig);
+            let (total, groups, targeted, skipped) = self.deglitch_targets(nsig);
             if targeted == 0 {
                 return Err("no data to deglitch".to_owned());
             }
-            return Ok(format!(
+            let msg = format!(
                 "removed {total} point(s) across {groups}/{targeted} group(s) at {nsig}σ — \
                  run_autobk to recompute χ"
-            ));
+            );
+            return self.status.tell(Ok(msg), skipped);
         }
         let targets = self.session.run_targets();
         if targets.is_empty() {
@@ -2002,10 +2017,9 @@ impl XafsViewApp {
         }
         let mut lines = Vec::new();
         let mut total = 0usize;
-        for &idx in &targets {
-            let Some(g) = self.session.groups.get(idx) else {
-                continue;
-            };
+        let (with_mu, skipped) = self.with_mu(targets.iter().copied());
+        for idx in with_mu {
+            let g = &self.session.groups[idx];
             let energies = feffit::xasdata::find_glitches(g, nsig);
             if energies.is_empty() {
                 continue;
@@ -2025,10 +2039,8 @@ impl XafsViewApp {
             ));
         }
         if total == 0 {
-            return Ok(format!(
-                "no candidates at {nsig}σ in {} group(s)",
-                targets.len()
-            ));
+            let msg = format!("no candidates at {nsig}σ in {} group(s)", targets.len());
+            return self.status.tell(Ok(msg), skipped);
         }
         // A dry run is the MCP counterpart of the GUI "Find": when the current
         // group is targeted, preview its candidates as markers on the graph
@@ -2038,12 +2050,13 @@ impl XafsViewApp {
         {
             let _ = self.auto_deglitch_find(nsig);
         }
-        Ok(format!(
+        let msg = format!(
             "{total} candidate(s) at {nsig}σ in {}/{} group(s) (dry run — apply=true removes):\n{}",
             lines.len(),
             targets.len(),
             lines.join("\n"),
-        ))
+        );
+        self.status.tell(Ok(msg), skipped)
     }
 
     /// Apply an MCP `set_params` patch to the Autobk and Feffit configuration.
@@ -2431,7 +2444,7 @@ impl XafsViewApp {
         self.open_data.open = false;
         let n = to_build.len();
         if n > 0 {
-            self.build_xmu_with(to_build, setup);
+            self.build_xmu_with(to_build, setup, Vec::new());
         }
         Ok(n)
     }
@@ -2502,18 +2515,13 @@ impl XafsViewApp {
             groups: reduced,
             notes,
         } = reduced;
-        let start = self.session.groups.len();
         let mut failed = Vec::new();
         let n = reduced.len();
-        for (i, (g, r)) in reduced.into_iter().enumerate() {
+        for (g, r) in reduced {
+            let i = self.session.add_group(g);
             if let Err(e) = r {
-                failed.push((start + i, e));
+                failed.push(format!("{}: {e}", self.session.groups[i].label));
             }
-            self.session.add_group(g);
-        }
-        for note in &notes {
-            self.status
-                .detail_error(format!("{}: {note}", file_name_of(path)));
         }
         if n > 0 {
             self.edit_xmu.reset_seed();
@@ -2521,7 +2529,7 @@ impl XafsViewApp {
             self.plot_data.mark_dirty();
             self.replot_active_tab();
         }
-        let failed_note = failed_note(&self.session.groups, &failed);
+        let failed_note = failed_note(&failed);
         let notes_note = match notes.len() {
             0 => String::new(),
             k => format!("; {k} item(s) not read as written (see the log)"),
@@ -2531,9 +2539,13 @@ impl XafsViewApp {
             file_name_of(path)
         );
         let outcome = if failed.is_empty() { Ok(msg) } else { Err(msg) };
-        self.report_outcome(&outcome);
+        let notes = notes
+            .iter()
+            .map(|note| format!("{}: {note}", file_name_of(path)));
+        let items = failed.into_iter().chain(notes).map(LogEntry::error);
+        let told = self.status.report(outcome, items.collect());
         if let Some(reply) = self.mcp_job_reply.take() {
-            let _ = reply.send(with_notes(outcome, notes));
+            let _ = reply.send(told);
         }
     }
 
@@ -2544,14 +2556,13 @@ impl XafsViewApp {
     fn save_athena(&mut self, path: &std::path::Path) -> Result<String, String> {
         let mut notes = Vec::new();
         let outcome = self.write_athena(path, &mut notes);
-        self.report_outcome(&outcome);
-        with_notes(outcome, notes)
+        self.status.report(outcome, notes)
     }
 
     fn write_athena(
-        &mut self,
+        &self,
         path: &std::path::Path,
-        notes: &mut Vec<String>,
+        notes: &mut Vec<LogEntry>,
     ) -> Result<String, String> {
         let targets = self.session.run_targets();
         if targets.is_empty() {
@@ -2571,10 +2582,6 @@ impl XafsViewApp {
             .project
             .write(path)
             .map_err(|e| format!("{}: not saved: {e}", file_name_of(path)))?;
-        for note in &exported.notes {
-            self.status
-                .detail_error(format!("{}: {note}", file_name_of(path)));
-        }
         let with = if foils > 0 {
             format!(" with {foils} reference foil(s)")
         } else {
@@ -2588,7 +2595,12 @@ impl XafsViewApp {
         if !exported.notes.is_empty() {
             msg += &format!("; {} item(s) not saved (see the log)", exported.notes.len());
         }
-        *notes = exported.notes;
+        notes.extend(
+            exported
+                .notes
+                .iter()
+                .map(|note| LogEntry::error(format!("{}: {note}", file_name_of(path)))),
+        );
         Ok(msg + ".")
     }
 
@@ -2630,10 +2642,15 @@ impl XafsViewApp {
     /// made current. Returns whether it was built; the status line has the
     /// outcome.
     fn build_xmu(&mut self, import: &ImportState) -> bool {
+        let of = import
+            .file
+            .path
+            .as_deref()
+            .map_or_else(String::new, |p| format!("{}: ", p.display()));
         let spec = match import.to_spec() {
             Ok(spec) => spec,
             Err(e) => {
-                self.status.error(format!("Calc XMU failed: {e}"));
+                self.status.error(format!("Calc XMU failed: {of}{e}"));
                 return false;
             }
         };
@@ -2669,7 +2686,7 @@ impl XafsViewApp {
                 true
             }
             Err(e) => {
-                self.status.error(format!("Calc XMU failed: {e}"));
+                self.status.error(format!("Calc XMU failed: {of}{e}"));
                 false
             }
         }
@@ -2784,14 +2801,11 @@ impl XafsViewApp {
         let bk = self.reduction.autobk_params();
         let ft = self.reduction.ft_params();
         let xr = self.reduction.xftr_params();
-        // Snapshot the targets with a μ(E) for the worker; skip any without
-        // (e.g. a directly-loaded χ(k) group), as the inline version did.
-        let items: Vec<(usize, XasGroup)> = targets
-            .iter()
-            .filter_map(|&idx| {
-                let g = self.session.groups.get(idx)?;
-                (!g.mu.is_empty()).then(|| (idx, g.clone()))
-            })
+        // Snapshot the targets with a μ(E) for the worker.
+        let (with_mu, skipped) = self.with_mu(targets.iter().copied());
+        let items: Vec<(usize, XasGroup)> = with_mu
+            .into_iter()
+            .map(|idx| (idx, self.session.groups[idx].clone()))
             .collect();
         if items.is_empty() {
             self.status
@@ -2812,12 +2826,32 @@ impl XafsViewApp {
                     (idx, g, r)
                 })
                 .collect();
-            Box::new(move |app: &mut Self| app.finish_reduction(outcomes, targets_len, current))
+            Box::new(move |app: &mut Self| {
+                app.finish_reduction(outcomes, skipped, targets_len, current)
+            })
         });
         if !started {
             self.status.error(JOB_BUSY);
         }
         started
+    }
+
+    /// Those of `idxs` whose group has a μ(E) to work on, and a log entry for
+    /// each of the others, such as one read from a χ(k) file.
+    fn with_mu(&self, idxs: impl IntoIterator<Item = usize>) -> (Vec<usize>, Vec<LogEntry>) {
+        let mut with = Vec::new();
+        let mut without = Vec::new();
+        for idx in idxs {
+            match self.session.groups.get(idx) {
+                Some(g) if g.mu.is_empty() => without.push(LogEntry::info(format!(
+                    "{}: no μ(E) — left as it is",
+                    g.label
+                ))),
+                Some(_) => with.push(idx),
+                None => {}
+            }
+        }
+        (with, without)
     }
 
     /// Apply a finished AUTOBK job: write each reduced group's χ outputs, put
@@ -2830,6 +2864,7 @@ impl XafsViewApp {
     fn finish_reduction(
         &mut self,
         outcomes: Vec<Reduced>,
+        skipped: Vec<LogEntry>,
         targets_len: usize,
         current: Option<usize>,
     ) {
@@ -2844,19 +2879,15 @@ impl XafsViewApp {
             let now = match self.job_write_back(idx) {
                 Ok(now) => now,
                 Err(why) => {
-                    let m = format!(
+                    dropped.push(format!(
                         "{}: group {why} while AUTOBK ran — its result was dropped",
                         g.label
-                    );
-                    self.status.detail_error(m.clone());
-                    dropped.push(m);
+                    ));
                     continue;
                 }
             };
             if let Err(e) = outcome {
-                let f = format!("{}: {e}", g.label);
-                self.status.detail_error(format!("AUTOBK skipped {f}"));
-                failed.push(f);
+                failed.push(format!("{}: {e}", g.label));
                 self.session.groups[now] = g;
                 self.group_changed(now);
                 continue;
@@ -2873,10 +2904,10 @@ impl XafsViewApp {
             self.group_changed(now);
         }
         let (saved, write_failed) = self.save_chi_outputs(reduced.iter().copied(), single);
-        let fail = if write_failed > 0 {
-            format!(", {write_failed} write error(s)")
-        } else {
+        let fail = if write_failed.is_empty() {
             String::new()
+        } else {
+            format!(", {} write error(s)", write_failed.len())
         };
         let drop_note = if dropped.is_empty() {
             String::new()
@@ -2916,12 +2947,12 @@ impl XafsViewApp {
                 }
             }
         };
-        let ok = write_failed + dropped.len() + failed.len() == 0;
-        if ok {
-            self.status.info(msg);
-        } else {
-            self.status.error(msg);
-        }
+        let wrong = [dropped, failed, write_failed].concat();
+        let outcome = if wrong.is_empty() { Ok(msg) } else { Err(msg) };
+        let items = skipped
+            .into_iter()
+            .chain(wrong.into_iter().map(LogEntry::error));
+        let told = self.status.report(outcome, items.collect());
         // Show the whole batch at once when several were reduced.
         if targets_len > 1 {
             self.show_all_groups = true;
@@ -2930,8 +2961,7 @@ impl XafsViewApp {
         self.replot_active_tab();
         // A parked MCP run_autobk reply belongs to this job (single job slot).
         if let Some(reply) = self.mcp_job_reply.take() {
-            let line = self.status.line().to_owned();
-            let _ = reply.send(with_notes(if ok { Ok(line) } else { Err(line) }, dropped));
+            let _ = reply.send(told);
         }
         // The In-situ window's Re-reduce & build: the groups now carry the
         // fresh reduction, so rebuild its map. A write failure doesn't block
@@ -2944,16 +2974,15 @@ impl XafsViewApp {
     /// Write the χ files of each group at `idxs` that has them, at its place
     /// among all the session's groups, or, with `typed`, under the name typed
     /// into "Output file" for it. Returns the paths each group's went to, χ(k)
-    /// and χ(R) first, and how many groups failed, each with its reason in the
-    /// log.
+    /// and χ(R) first, and each group whose were not written, with the reason.
     fn save_chi_outputs(
         &mut self,
         idxs: impl IntoIterator<Item = usize>,
         typed: bool,
-    ) -> (Vec<Vec<std::path::PathBuf>>, usize) {
+    ) -> (Vec<Vec<std::path::PathBuf>>, Vec<String>) {
         let places = self.chi_places();
         let mut saved = Vec::new();
-        let mut failed = 0usize;
+        let mut failed = Vec::new();
         for i in idxs {
             let g = &self.session.groups[i];
             if g.k.as_deref().is_none_or(<[f64]>::is_empty) || g.r.is_none() {
@@ -2969,11 +2998,7 @@ impl XafsViewApp {
             };
             match written.whole() {
                 Ok(paths) => saved.push(paths),
-                Err(e) => {
-                    failed += 1;
-                    self.status
-                        .detail_error(format!("{}: χ write failed: {e}", g.label));
-                }
+                Err(e) => failed.push(format!("{}: χ write failed: {e}", g.label)),
             }
         }
         self.own_chi_stem = None;
@@ -3117,13 +3142,13 @@ impl XafsViewApp {
             written.paths.len(),
             dir.display()
         );
-        let failed = !written.failed.is_empty();
-        for reason in written.failed {
-            self.status.detail_error(reason);
-        }
-        let outcome = if failed { Err(msg) } else { Ok(msg) };
-        self.report_outcome(&outcome);
-        outcome
+        let outcome = if written.failed.is_empty() {
+            Ok(msg)
+        } else {
+            Err(msg)
+        };
+        let failed = written.failed.into_iter().map(LogEntry::error);
+        self.status.report(outcome, failed.collect())
     }
 
     /// Run normalize → AUTOBK → FT on every loaded group with one shared set of
@@ -3142,25 +3167,27 @@ impl XafsViewApp {
         let bk = self.reduction.autobk_params();
         let ft = self.reduction.ft_params();
         let xr = self.reduction.xftr_params();
-        let groups = self.session.groups.clone();
-        let total = groups.len();
+        let total = self.session.groups.len();
+        // A group without μ(E) is left as it is.
+        let (with_mu, skipped) = self.with_mu(0..total);
+        let groups: Vec<(usize, XasGroup)> = with_mu
+            .into_iter()
+            .map(|idx| (idx, self.session.groups[idx].clone()))
+            .collect();
         let started = self.start_job("Multiple AUTOBK", total, move |job| {
             use rayon::prelude::*;
             // Each group reduces independently, so the per-group calls keep the
-            // core fan-out while giving a progress tick per finished group. A
-            // group without μ(E) is left as it is.
+            // core fan-out while giving a progress tick per finished group.
             let done = std::sync::atomic::AtomicUsize::new(0);
             let outcomes: Vec<Reduced> = groups
                 .into_par_iter()
-                .enumerate()
-                .filter(|(_, g)| !g.mu.is_empty())
                 .map(|(idx, mut g)| {
                     let r = feffit::xasdata::reduce_group(&mut g, &pre, &bk, &ft, &xr, 1.0);
                     job.progress(done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
                     (idx, g, r)
                 })
                 .collect();
-            Box::new(move |app: &mut Self| app.finish_multi_autobk(outcomes))
+            Box::new(move |app: &mut Self| app.finish_multi_autobk(outcomes, skipped))
         });
         if !started {
             self.status.error(JOB_BUSY);
@@ -3172,22 +3199,20 @@ impl XafsViewApp {
     /// the session (found by [`job_group`](Self::job_group) — the session may
     /// have changed while the job ran; removed groups are dropped with a log
     /// entry), write each group's χ outputs, and refresh the plots.
-    fn finish_multi_autobk(&mut self, outcomes: Vec<Reduced>) {
+    fn finish_multi_autobk(&mut self, outcomes: Vec<Reduced>, skipped: Vec<LogEntry>) {
         let mut dropped: Vec<String> = Vec::new();
         let mut n = 0usize;
         let mut xanes = 0usize;
-        let mut failed: Vec<(usize, ReduceError)> = Vec::new();
+        let mut failed: Vec<String> = Vec::new();
         let mut written = Vec::new();
         for (idx, g, outcome) in outcomes {
             let now = match self.job_write_back(idx) {
                 Ok(now) => now,
                 Err(why) => {
-                    let m = format!(
+                    dropped.push(format!(
                         "{}: group {why} while Multiple AUTOBK ran — its result was dropped",
                         g.label
-                    );
-                    self.status.detail_error(m.clone());
-                    dropped.push(m);
+                    ));
                     continue;
                 }
             };
@@ -3196,7 +3221,7 @@ impl XafsViewApp {
                     n += 1;
                     xanes += usize::from(g.data_type == feffit::xasdata::DataType::Xanes);
                 }
-                Err(e) => failed.push((now, e)),
+                Err(e) => failed.push(format!("{}: {e}", g.label)),
             }
             self.session.groups[now] = g;
             self.group_changed(now);
@@ -3204,11 +3229,11 @@ impl XafsViewApp {
         }
         let (saved, write_failed) = self.save_chi_outputs(written, false);
         let saved = saved.len();
-        let failed_note = failed_note(&self.session.groups, &failed);
-        let fail = if write_failed > 0 {
-            format!(", {write_failed} write error(s)")
-        } else {
+        let failed_note = failed_note(&failed);
+        let fail = if write_failed.is_empty() {
             String::new()
+        } else {
+            format!(", {} write error(s)", write_failed.len())
         };
         let drop_note = if dropped.is_empty() {
             String::new()
@@ -3223,20 +3248,15 @@ impl XafsViewApp {
         let msg = format!(
             "Multiple AUTOBK: reduced {n} group(s); saved {saved} χ pair(s){xanes_note}{fail}{drop_note}{failed_note}."
         );
-        let failed = write_failed + dropped.len() + failed.len() > 0;
+        let wrong = [dropped, failed, write_failed].concat();
+        let outcome = if wrong.is_empty() { Ok(msg) } else { Err(msg) };
+        let items = skipped
+            .into_iter()
+            .chain(wrong.into_iter().map(LogEntry::error));
+        let told = self.status.report(outcome, items.collect());
         // Answer a parked MCP run_multi_autobk with the same summary.
         if let Some(reply) = self.mcp_job_reply.take() {
-            let outcome = if failed {
-                Err(msg.clone())
-            } else {
-                Ok(msg.clone())
-            };
-            let _ = reply.send(with_notes(outcome, dropped));
-        }
-        if failed {
-            self.status.error(msg);
-        } else {
-            self.status.info(msg);
+            let _ = reply.send(told);
         }
         // Show the whole batch at once, not just the current group.
         self.show_all_groups = true;
@@ -3246,8 +3266,14 @@ impl XafsViewApp {
 
     /// Build `paths` into groups as `setup` reads them, on the job slot. The
     /// header-skip override applies to every file (`None`: each detects its
-    /// own); numbering appends a sequence number to each `.xmu`.
-    fn build_xmu_with(&mut self, paths: Vec<std::path::PathBuf>, setup: BatchSetup) {
+    /// own); numbering appends a sequence number to each `.xmu`. `skipped` are
+    /// the files the caller left out, to report with the outcome.
+    fn build_xmu_with(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        setup: BatchSetup,
+        skipped: Vec<LogEntry>,
+    ) {
         let BatchSetup {
             spec,
             reference,
@@ -3312,7 +3338,7 @@ impl XafsViewApp {
                 })
                 .collect();
             Box::new(move |app: &mut Self| {
-                app.finish_build_xmu(built, outcomes, read_fail, build_fail)
+                app.finish_build_xmu(built, outcomes, skipped, read_fail, build_fail)
             })
         });
         if !started {
@@ -3330,7 +3356,7 @@ impl XafsViewApp {
             let changes = self.watcher.after_import(&self.session.groups, &fallback);
             self.apply_group_changes(changes);
             if let Some((paths, setup)) = self.watcher.take_queue(&self.session.groups) {
-                self.build_xmu_with(paths, setup);
+                self.build_xmu_with(paths, setup, Vec::new());
             }
         }
         for m in self.watcher.take_messages() {
@@ -3338,7 +3364,7 @@ impl XafsViewApp {
         }
     }
 
-    /// Apply a finished batch-μ(E) job: log the per-file failures, write each
+    /// Apply a finished batch-μ(E) job: report the per-file failures, write each
     /// built group's `.xmu`, append the groups to the session, write the χ
     /// files of those the job also reduced, as the Autobk tab's Start would —
     /// the manual promises them from this button too — and refresh the plots.
@@ -3346,39 +3372,31 @@ impl XafsViewApp {
         &mut self,
         groups: Vec<(XasGroup, Option<usize>)>,
         outcomes: Vec<Result<(), ReduceError>>,
+        skipped: Vec<LogEntry>,
         read_fail: Vec<String>,
         build_fail: Vec<String>,
     ) {
         let (read_errors, build_errors) = (read_fail.len(), build_fail.len());
-        for m in read_fail.into_iter().chain(build_fail) {
-            self.status.detail_error(m);
-        }
         let built = groups.len();
         let start = self.session.groups.len();
         let reduced = outcomes.iter().filter(|r| r.is_ok()).count();
-        let failed: Vec<(usize, ReduceError)> = outcomes
-            .into_iter()
-            .enumerate()
-            .filter_map(|(i, r)| r.err().map(|e| (start + i, e)))
-            .collect();
-        let mut written = 0usize;
-        let mut write_failed = 0usize;
+        let mut failed: Vec<String> = Vec::new();
+        let mut xmu_failed: Vec<String> = Vec::new();
         // All added first: no `.xmu` lands on a file another of them was read from.
         let added: Vec<(usize, Option<usize>)> = groups
             .into_iter()
             .map(|(group, number)| (self.session.add_group(group), number))
             .collect();
-        for (idx, number) in added {
-            match self.write_xmu_output(idx, number) {
-                Ok(_) => written += 1,
-                Err(e) => {
-                    write_failed += 1;
-                    let label = &self.session.groups[idx].label;
-                    self.status
-                        .detail_error(format!("{label}: .xmu not written: {e}"));
-                }
+        for ((idx, number), outcome) in added.into_iter().zip(outcomes) {
+            let label = &self.session.groups[idx].label;
+            if let Err(e) = outcome {
+                failed.push(format!("{label}: {e}"));
+            }
+            if let Err(e) = self.write_xmu_output(idx, number) {
+                xmu_failed.push(format!("{label}: .xmu not written: {e}"));
             }
         }
+        let written = built - xmu_failed.len();
         let (chi_saved, chi_failed) = self.save_chi_outputs(start..start + built, false);
         if built > 0 {
             self.reduction.graph = GraphType::MuBkg;
@@ -3390,31 +3408,29 @@ impl XafsViewApp {
         }
         let chi_note = if reduced > 0 {
             format!(
-                ", saved {} χ pair(s) ({chi_failed} not written)",
-                chi_saved.len()
+                ", saved {} χ pair(s) ({} not written)",
+                chi_saved.len(),
+                chi_failed.len()
             )
         } else {
             String::new()
         };
-        let failed_note = failed_note(&self.session.groups, &failed);
+        let failed_note = failed_note(&failed);
         let msg = format!(
             "Batch μ(E): built {built}, wrote {written} .xmu \
-             ({write_failed} not written), build errors {build_errors}, \
-             unreadable {read_errors}, AUTOBK reduced {reduced}{chi_note}{failed_note}."
+             ({} not written), build errors {build_errors}, \
+             unreadable {read_errors}, AUTOBK reduced {reduced}{chi_note}{failed_note}.",
+            xmu_failed.len()
         );
-        let failed = write_failed + chi_failed + build_errors + read_errors + failed.len() > 0;
+        let wrong = [read_fail, build_fail, failed, xmu_failed, chi_failed].concat();
+        let outcome = if wrong.is_empty() { Ok(msg) } else { Err(msg) };
+        let items = skipped
+            .into_iter()
+            .chain(wrong.into_iter().map(LogEntry::error));
+        let told = self.status.report(outcome, items.collect());
         // Answer a parked MCP batch load_data with the same summary.
         if let Some(reply) = self.mcp_job_reply.take() {
-            let _ = reply.send(if failed {
-                Err(msg.clone())
-            } else {
-                Ok(msg.clone())
-            });
-        }
-        if failed {
-            self.status.error(msg);
-        } else {
-            self.status.info(msg);
+            let _ = reply.send(told);
         }
     }
 
@@ -3750,14 +3766,16 @@ impl XafsViewApp {
     /// fields at "0.0 eV" and the k/R graphs blank until the next AUTOBK run;
     /// so the current group gets the same live-preview reduction a finished
     /// Autobk parameter edit gets ([`recompute_reduction`](Self::recompute_reduction): no χ file is
-    /// written), with the result's E₀ and k-point count appended to `msg`.
+    /// written), with the result's E₀ and k-point count, or why it failed,
+    /// appended to `msg`.
     fn after_mu_edit(&mut self, edited: usize, msg: &mut String) {
         self.group_changed(edited);
         self.plot.set_x_markers(&[], GLITCH_MARKER);
-        if self.session.current == Some(edited)
-            && let Some((e0, n)) = self.recompute_reduction()
-        {
-            msg.push_str(&format!(" E₀ = {e0:.2} eV, {n} k-points."));
+        if self.session.current == Some(edited) && !self.session.groups[edited].mu.is_empty() {
+            match self.recompute_reduction() {
+                Some((e0, n)) => msg.push_str(&format!(" E₀ = {e0:.2} eV, {n} k-points.")),
+                None => msg.push_str(&format!("; {}", self.status.line())),
+            }
             return;
         }
         self.plot_data.mark_dirty();
@@ -3801,21 +3819,16 @@ impl XafsViewApp {
     /// Auto-deglitch every Run-target group at `nsig`; the single owner of the
     /// batch edit (the Edit-μ(E) button and the MCP `deglitch` tool both come
     /// through here). Returns `(points removed, groups changed, groups
-    /// targeted)`. It drops the undo snapshots of each group it changed (they
-    /// no longer describe one edit) and, on any removal, stale candidate
-    /// markers, and replots.
-    fn deglitch_targets(&mut self, nsig: f64) -> (usize, usize, usize) {
+    /// targeted, an entry for each without μ(E))`. It drops the undo snapshots
+    /// of each group it changed (they no longer describe one edit) and, on any
+    /// removal, stale candidate markers, and replots.
+    fn deglitch_targets(&mut self, nsig: f64) -> (usize, usize, usize, Vec<LogEntry>) {
         let targets = self.session.run_targets();
         let mut total = 0usize;
         let mut groups = 0usize;
-        for &idx in &targets {
-            let Some(g) = self.session.groups.get_mut(idx) else {
-                continue;
-            };
-            if g.mu.is_empty() {
-                continue;
-            }
-            let n = feffit::xasdata::auto_deglitch(g, nsig);
+        let (with_mu, skipped) = self.with_mu(targets.iter().copied());
+        for idx in with_mu {
+            let n = feffit::xasdata::auto_deglitch(&mut self.session.groups[idx], nsig);
             if n > 0 {
                 total += n;
                 groups += 1;
@@ -3827,13 +3840,13 @@ impl XafsViewApp {
             self.plot_data.mark_dirty();
             self.replot_active_tab();
         }
-        (total, groups, targets.len())
+        (total, groups, targets.len(), skipped)
     }
 
     /// Auto-deglitch every group checked for Run (the batch counterpart of
     /// [`CleanAction::AutoDeglitch`], for a whole scan series in one pass).
     fn auto_deglitch_checked(&mut self, nsig: f64) -> Result<String, String> {
-        let (total, groups, targeted) = self.deglitch_targets(nsig);
+        let (total, groups, targeted, _) = self.deglitch_targets(nsig);
         if targeted == 0 {
             Err("No data to deglitch.".to_owned())
         } else if total == 0 {
@@ -4707,32 +4720,23 @@ impl XafsViewApp {
                         dropped.len()
                     ));
                 }
-                let mut told = Vec::new();
-                for label in dropped {
-                    let m = format!(
+                let dropped = dropped.into_iter().map(|label| {
+                    LogEntry::error(format!(
                         "{label}: group removed while the Feffit batch ran — its fit was dropped"
-                    );
-                    app.status.detail_error(m.clone());
-                    told.push(m);
-                }
+                    ))
+                });
+                let outcome = if failed { Err(msg) } else { Ok(msg) };
+                let told = app.status.report(outcome, dropped.collect());
                 // Answer a parked MCP feffit_batch run_all with the summary, the
                 // dropped groups and the results table.
                 if let Some(reply) = app.mcp_job_reply.take() {
-                    told.push(
-                        app.feffit_batch
-                            .state_text(&app.session.groups, &app.session.selected),
-                    );
-                    let outcome = if failed {
-                        Err(msg.clone())
-                    } else {
-                        Ok(msg.clone())
-                    };
-                    let _ = reply.send(with_notes(outcome, told));
-                }
-                if failed {
-                    app.status.error(msg);
-                } else {
-                    app.status.info(msg);
+                    let table = app
+                        .feffit_batch
+                        .state_text(&app.session.groups, &app.session.selected);
+                    let _ = reply.send(match told {
+                        Ok(m) => Ok(format!("{m}\n{table}")),
+                        Err(e) => Err(format!("{e}\n{table}")),
+                    });
                 }
             })
         });
@@ -5104,7 +5108,7 @@ impl XafsViewApp {
         };
 
         let mut loaded = 0usize;
-        let mut missing = 0usize;
+        let mut missing = Vec::new();
         for ip in &inp.paths {
             let candidate = base.join(ip.file.replace('\\', "/"));
             let resolved = if candidate.exists() {
@@ -5122,12 +5126,15 @@ impl XafsViewApp {
                     })
                     .filter(|p| p.exists())
             };
-            match resolved.and_then(|p| {
-                feffit::feffdat::FeffPath::from_path(&p)
-                    .ok()
-                    .map(|fp| (p, fp))
-            }) {
-                Some((p, fp)) => {
+            let read = match resolved {
+                Some(p) => match feffit::feffdat::FeffPath::from_path(&p) {
+                    Ok(fp) => Ok((p, fp)),
+                    Err(e) => Err(format!("feff path file not read: {e}")),
+                },
+                None => Err("feff path file not found".to_owned()),
+            };
+            match read {
+                Ok((p, fp)) => {
                     let label = p
                         .file_name()
                         .map(|s| s.to_string_lossy().into_owned())
@@ -5135,13 +5142,7 @@ impl XafsViewApp {
                     self.feffit.add_inp_path(label, fp, ip);
                     loaded += 1;
                 }
-                None => {
-                    missing += 1;
-                    // Per-path reason into the log; the summary line below only
-                    // carries the count.
-                    self.status
-                        .detail_error(format!("{}: feff path file not found", ip.file));
-                }
+                Err(e) => missing.push(LogEntry::error(format!("{}: {e}", ip.file))),
             }
         }
 
@@ -5154,17 +5155,17 @@ impl XafsViewApp {
                 unresolved.join(", ")
             )
         };
-        let outcome = if missing == 0 {
+        let outcome = if missing.is_empty() {
             Ok(format!(
                 "Loaded inp: {nvars} variable(s), {loaded}/{npaths} path(s).{unresolved}"
             ))
         } else {
             Err(format!(
-                "Loaded inp: {nvars} variable(s), {loaded}/{npaths} path(s) ({missing} file(s) not found).{unresolved}"
+                "Loaded inp: {nvars} variable(s), {loaded}/{npaths} path(s) ({} file(s) not loaded).{unresolved}",
+                missing.len()
             ))
         };
-        self.report_outcome(&outcome);
-        outcome
+        self.status.report(outcome, missing)
     }
 
     /// The compact current-group selector in the Autobk sidebar: a combo to
@@ -6609,25 +6610,10 @@ fn chi_output_dir(folders: &Folders, g: &XasGroup) -> std::path::PathBuf {
 
 /// The status-line tail naming a batch's failed reductions: their count and the
 /// first one's group and reason, or nothing when none failed.
-fn failed_note(groups: &[XasGroup], failed: &[(usize, ReduceError)]) -> String {
-    let Some((i, e)) = failed.first() else {
-        return String::new();
-    };
-    let label = groups.get(*i).map_or("?", |g| g.label.as_str());
-    format!("; {} failed (first: {label}: {e})", failed.len())
-}
-
-/// `outcome`'s message with `notes` on the lines below it.
-fn with_notes(outcome: Result<String, String>, notes: Vec<String>) -> Result<String, String> {
-    let add = |m: String| {
-        let mut lines = vec![m];
-        lines.extend(notes);
-        lines.join("\n")
-    };
-    match outcome {
-        Ok(m) => Ok(add(m)),
-        Err(e) => Err(add(e)),
-    }
+fn failed_note(failed: &[String]) -> String {
+    failed.first().map_or_else(String::new, |first| {
+        format!("; {} failed (first: {first})", failed.len())
+    })
 }
 
 /// The file-name portion of a path as an owned string (for status messages).

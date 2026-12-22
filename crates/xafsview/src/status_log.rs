@@ -6,10 +6,10 @@
 //! aggregated into bare counters ("build errors 2") with the per-file reasons
 //! discarded. This module is the single owner of both surfaces: every
 //! user-visible outcome goes through [`StatusLog::info`] / [`StatusLog::error`]
-//! (which set the strip line *and* append to the log), and batch loops add the
-//! per-file reasons with [`StatusLog::detail_error`] (append-only, so the
-//! summary line stays readable). The "Log…" button on the strip opens the
-//! detached window with the whole session's messages.
+//! (which set the strip line *and* append to the log), and a batch reports each
+//! item it skipped or failed with its summary through [`StatusLog::report`],
+//! which keeps the strip line to the summary. The "Log…" button on the strip
+//! opens the detached window with the whole session's messages.
 
 use eframe::egui;
 
@@ -27,6 +27,25 @@ pub struct LogEntry {
     pub level: LogLevel,
     pub message: String,
 }
+
+impl LogEntry {
+    pub fn info(message: impl Into<String>) -> Self {
+        Self {
+            level: LogLevel::Info,
+            message: message.into(),
+        }
+    }
+
+    pub fn error(message: impl Into<String>) -> Self {
+        Self {
+            level: LogLevel::Error,
+            message: message.into(),
+        }
+    }
+}
+
+/// How many items a batch's MCP reply names; the log has the others.
+const TOLD: usize = 20;
 
 /// Keep the log bounded: a beamline session can emit thousands of per-file
 /// messages; the oldest fall off past this many entries.
@@ -71,6 +90,54 @@ impl StatusLog {
     /// loops call this once per failed file and then set one summary line.
     pub fn detail_error(&mut self, message: impl Into<String>) {
         self.push(LogLevel::Error, message.into());
+    }
+
+    /// Report a batch: `outcome`, its summary, on the strip line, and each of
+    /// `items` — what it skipped or failed, with the reason — in the log before
+    /// it. Returns `outcome` with the items below, for an MCP reply.
+    pub fn report(
+        &mut self,
+        outcome: Result<String, String>,
+        items: Vec<LogEntry>,
+    ) -> Result<String, String> {
+        let told = self.tell(outcome.clone(), items);
+        match outcome {
+            Ok(m) => self.info(m),
+            Err(e) => self.error(e),
+        }
+        told
+    }
+
+    /// Log `items`, and return `outcome` with them below it: the first
+    /// [`TOLD`], and how many more the log has. A single one that the outcome
+    /// already names is not told twice.
+    pub fn tell(
+        &mut self,
+        outcome: Result<String, String>,
+        items: Vec<LogEntry>,
+    ) -> Result<String, String> {
+        let add = |text: String| {
+            if matches!(&items[..], [one] if text.contains(&one.message)) {
+                return text;
+            }
+            let mut lines = vec![text];
+            lines.extend(items.iter().take(TOLD).map(|e| e.message.clone()));
+            if items.len() > TOLD {
+                lines.push(format!(
+                    "… and {} more, each in the log (the log tool)",
+                    items.len() - TOLD
+                ));
+            }
+            lines.join("\n")
+        };
+        let told = match outcome {
+            Ok(m) => Ok(add(m)),
+            Err(e) => Err(add(e)),
+        };
+        for LogEntry { level, message } in items {
+            self.push(level, message);
+        }
+        told
     }
 
     /// The text the status strip shows.

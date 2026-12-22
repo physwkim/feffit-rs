@@ -221,6 +221,9 @@ versioned independently.
 - Over MCP, `open_data` refuses to unstage a file that is not staged.
 - Over MCP, `time_resolved` refuses a file that does not exist instead
   of listing it without a time.
+- MCP replies of `run_autobk`, `run_multi_autobk`, `load_data` and the
+  other tools that work on several items name each item skipped or
+  failed, with its reason, instead of only counting them.
 
 ## [0.4.1] - 2026-12-17
 

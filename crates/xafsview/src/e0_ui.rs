@@ -281,7 +281,10 @@ impl SetE0Window {
         self.method = method;
         self.scope = scope;
         self.fraction = fraction;
-        let (changes, msg) = self.set(groups, &picked, fallback);
+        let (changes, mut msg) = self.set(groups, &picked, fallback);
+        if a.groups.is_none() {
+            msg += &scope.without_mu(groups, current, checked);
+        }
         if changes.is_empty() {
             return Err(msg);
         }
