@@ -80,6 +80,8 @@ struct Made {
     points_left_out: Vec<f64>,
     scans_with_gaps: Vec<String>,
     foils_left_out: Vec<String>,
+    /// A line on each foil whose E0 is not the one set for it.
+    foil_notes: Vec<String>,
     label: String,
 }
 
@@ -303,7 +305,7 @@ impl MergeWindow {
             m.used.len()
         ));
         ui.monospace(m.used.join(", "));
-        for line in m.left_out(self.space) {
+        for line in m.notes(self.space) {
             ui.colored_label(ORANGE, line);
         }
     }
@@ -400,6 +402,9 @@ impl Settings {
         let (x, mean) = curve(&g, self.space)
             .map_or((Vec::new(), Vec::new()), |(x, y)| (x.to_vec(), y.to_vec()));
         let names = |idx: &[usize]| idx.iter().map(|&i| refs[i].label.clone()).collect();
+        let foil_notes = (m.foil_notes.iter())
+            .map(|(i, note)| format!("the foil of {}: {note}", refs[*i].label))
+            .collect();
         let made = Made {
             x,
             mean,
@@ -409,6 +414,7 @@ impl Settings {
             points_left_out: m.points_left_out,
             scans_with_gaps: names(&m.scans_with_gaps),
             foils_left_out: names(&m.foils_left_out),
+            foil_notes,
             label: g.label.clone(),
         };
         Ok((g, made))
@@ -425,15 +431,16 @@ impl Made {
             space_name(space),
             self.used.first().map_or("", String::as_str),
         );
-        for line in self.left_out(space) {
+        for line in self.notes(space) {
             msg.push_str("; ");
             msg.push_str(&line);
         }
         msg
     }
 
-    /// What of the scans picked is not in the merge, a line each.
-    fn left_out(&self, space: MergeSpace) -> impl Iterator<Item = String> {
+    /// What of the scans picked is not in the merge, and the foils it took at
+    /// another E0 than theirs, a line each.
+    fn notes(&self, space: MergeSpace) -> impl Iterator<Item = String> {
         let at = |x: f64| match space {
             MergeSpace::Chi => format!("{x:.2} Å⁻¹"),
             MergeSpace::Mu | MergeSpace::Norm => format!("{x:.1} eV"),
@@ -456,5 +463,6 @@ impl Made {
         .into_iter()
         .filter(|(_, names)| !names.is_empty())
         .map(|(what, names)| format!("{what}: {}", names.join(", ")))
+        .chain(self.foil_notes.iter().cloned())
     }
 }

@@ -1783,7 +1783,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Drive the Merge window (opens it): pick the groups, the space (mu, norm, chi), the weight and the standard, and merge them, as Athena does, into a new group on the standard's grid with the spread of the scans. When the standard has a reference foil, a merge of mu or norm carries the foils of the scans that have one, merged the same way, so it can be aligned by reference; a merge of chi has none. Returns the new group's label, the scans used or left out, the points left out because a scan has no number there, and the scans merged without their foil."
+        description = "Drive the Merge window (opens it): pick the groups, the space (mu, norm, chi), the weight and the standard, and merge them, as Athena does, into a new group on the standard's grid with the spread of the scans. When the standard has a reference foil, a merge of mu or norm carries the foils of the scans that have one, merged the same way, so it can be aligned by reference; a merge of chi has none. Returns the new group's label, the scans used or left out, the points left out because a scan has no number there, the scans merged without their foil, and the foils whose E0 is set outside their data, with the E0 used."
     )]
     async fn merge(
         &self,

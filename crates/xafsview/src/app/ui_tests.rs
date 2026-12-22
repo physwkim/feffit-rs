@@ -15637,6 +15637,47 @@ fn a_merge_names_the_foils_it_leaves_out() {
     std::fs::remove_dir_all(&bench.dir).unwrap();
 }
 
+/// A foil whose E0 is set outside its data is normalized at the one found on it:
+/// the merge says whose and where, in the tool's answer and in the window.
+#[test]
+fn a_merge_tells_the_e0_a_foil_was_not_normalized_at() {
+    let mut bench = ToolBench::new("foile0");
+    let mut found = 0.0;
+    for (i, e0) in [None, Some(100.0)].into_iter().enumerate() {
+        bench.h.state_mut().session.change(i, |g| {
+            found = feffit::xasproc::find_e0(&g.energy, &g.mu).unwrap();
+            g.reference = Some(feffit::xasdata::Reference {
+                mu: g.mu.clone(),
+                e0,
+                athena: None,
+            });
+        });
+    }
+    for (space, weight, told) in [
+        ("norm", "importance", true),
+        ("mu", "edge_step", true),
+        ("mu", "importance", false),
+    ] {
+        let merge = json!({
+            "space": space, "weight": weight,
+            "groups": ["cu_000", "cu_001"], "standard": "cu_000",
+        });
+        let said = bench.call("merge", &merge).unwrap();
+        bench.h.run();
+        assert_eq!(said.contains("the foil of"), told, "{said}");
+        let shown = bench.h.query_by_label_contains("the foil of");
+        assert_eq!(shown.is_some(), told, "{space} by {weight}");
+        if let Some(line) = shown {
+            let line = line.accesskit_node().value().unwrap();
+            assert!(line.starts_with("the foil of cu_001: E0 100"), "{line}");
+            let used = format!("computed at {found:.2} eV");
+            assert!(line.contains(&used), "{line}");
+            assert!(said.contains(&line), "{said}");
+        }
+    }
+    std::fs::remove_dir_all(&bench.dir).unwrap();
+}
+
 /// The cluster window takes no longer over a potential that is numbered high.
 #[test]
 fn a_cluster_is_shown_whatever_its_potentials_are_numbered() {
