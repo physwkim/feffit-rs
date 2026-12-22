@@ -2504,6 +2504,50 @@ fn a_value_outside_its_fields_range_is_refused_over_mcp() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A shift's field entered and left leaves the fit's scale beside it; the
+/// least change the field shows does not.
+#[test]
+fn a_shift_field_entered_and_left_keeps_the_fit() {
+    use feffit::xasdata::process::align::{AlignFit, AlignWith, align_groups};
+    let dir = folder(
+        "alignenter",
+        &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.01234))],
+    );
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("low.dat")]);
+    let app = h.state_mut();
+    let fallback = app.reduction.reduce_params();
+    let args = serde_json::json!({"standard": "cu", "data": ["low"], "apply": false});
+    app.align
+        .apply_mcp(
+            &app.session.groups,
+            &fallback,
+            &serde_json::from_value(args).unwrap(),
+        )
+        .unwrap();
+    let g = &app.session.groups;
+    let a = align_groups(&g[0], &g[1], AlignWith::Mu, &AlignFit::default()).unwrap();
+    assert_ne!(format!("{:.4}", a.shift).parse(), Ok(a.shift));
+    let scale = format!("{:.4}", a.scale);
+    let field = |h: &mut Harness<'static, XafsViewApp>, typed: Option<&str>| {
+        let role = egui::accesskit::Role::SpinButton;
+        h.run();
+        h.get_by_role_and_label(role, "low").click();
+        h.run();
+        if let Some(text) = typed {
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            h.get_by_role_and_label(role, "low").type_text(text);
+        }
+        h.key_press(egui::Key::Enter);
+        h.run();
+    };
+    field(&mut h, None);
+    h.get_by_label(&scale);
+    field(&mut h, Some(&format!("{:.4}", a.shift + 1e-4)));
+    assert!(h.query_by_label(&scale).is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// An LCF target picked over MCP seeds the E range from its energies, and a
 /// target named again seeds it again, before the series checks the range.
 #[test]

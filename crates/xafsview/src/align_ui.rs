@@ -558,14 +558,18 @@ impl AlignWindow {
             ui.end_row();
             for r in &mut self.rows {
                 let l = ui.label(groups.get(r.group).map_or("?", |g| g.label.as_str()));
-                edited |= ui
-                    .add(
-                        egui::DragValue::new(&mut r.shift)
-                            .speed(0.01)
-                            .max_decimals(4),
-                    )
-                    .labelled_by(l.id)
-                    .changed();
+                let mut shift = r.shift;
+                ui.add(
+                    egui::DragValue::new(&mut shift)
+                        .speed(0.01)
+                        .fixed_decimals(4),
+                )
+                .labelled_by(l.id);
+                // A field left unedited writes back the decimals it shows.
+                if format!("{shift:.4}") != format!("{:.4}", r.shift) {
+                    r.shift = shift;
+                    edited = true;
+                }
                 let fit = r.fit_kept();
                 ui.monospace(
                     fit.and_then(|f| f.delta_shift)
