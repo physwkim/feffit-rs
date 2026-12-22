@@ -803,7 +803,7 @@ impl LcfWindow {
     }
 
     /// The series as tab-separated columns: each standard's weight and
-    /// uncertainty (`nan` where there is none), the sum, the R-factor,
+    /// uncertainty (`NaN` where there is none), the sum, the R-factor,
     /// reduced χ² and the E range used; a group that could not be fit is a
     /// comment, and so is what made a fit's range narrower than asked. `row`
     /// is the graph's x, `index` the group's in the session now.
@@ -812,7 +812,8 @@ impl LcfWindow {
             return String::new();
         };
         let mut t = format!(
-            "# LCF series: each group fit alone with the same standards\n# {}\n# row\tindex\tgroup",
+            "# LCF series: each group fit alone with the same standards; an error is NaN \
+             where the weight is on 0 or 1, or the fit gives none\n# {}\n# row\tindex\tgroup",
             s.settings
         );
         for name in &s.standards {

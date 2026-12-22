@@ -337,7 +337,8 @@ impl GroupValuesWindow {
     fn text(&self) -> String {
         let num = |v: Option<f64>, q: Quantity| v.map_or("nan".to_owned(), |v| text_of(v, q));
         let mut t = String::from(
-            "# group values: E0, edge step, energy shift (± from the alignment that set it), white line\n\
+            "# group values: E0, edge step, energy shift (± from the alignment that set it), \
+             white line; nan where a group has none\n\
              # row\tindex\tgroup\te0\tedge_step\tenergy_shift\tenergy_shift_error\twhite_line\n",
         );
         for (row, (i, r)) in self.rows.iter().enumerate() {

@@ -257,7 +257,9 @@ impl TimeResolvedWindow {
     /// file with its rebased start / finish hours (`n/a` without a timestamp).
     fn table_text(&self) -> String {
         let mut s = String::new();
-        s.push_str("# Extract XAS measured time — hours from the first scan\n");
+        s.push_str(
+            "# Extract XAS measured time — hours from the first scan; n/a where a file has no time\n",
+        );
         let _ = writeln!(s, "# {:<24} {:>17} {:>17}", "file", "start_hr", "finish_hr");
         for (name, t) in self.displayed() {
             let name = one_line(&name);

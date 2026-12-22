@@ -7485,7 +7485,8 @@ mod output_files {
     }
 
     /// A number a group does not have is no number in a file: with one point of any
-    /// of its columns missing, each file made says so, or is not made.
+    /// of its columns missing, each file made says so, or is not made. A table
+    /// also says what its mark for a missing number means.
     #[test]
     fn no_file_holds_a_zero_for_a_missing_number() {
         /// Which files of the test each writer makes, or why it makes none.
@@ -7521,10 +7522,7 @@ mod output_files {
                 "plot_data.rs write_composite_table",
                 "a dialog names it: its module's tests",
             ),
-            (
-                "timeres_ui.rs save_to",
-                "of the files it opens, of no group",
-            ),
+            ("timeres_ui.rs save_to", "measured_time.txt"),
         ];
         /// The columns a file holds as they are.
         const HELD: [(&str, &[&str]); 6] = [
@@ -7565,6 +7563,7 @@ mod output_files {
         assert_eq!(names, fields, "a column without a case");
 
         // Each file of a group, by what its name ends in.
+        let timeless = bench.dir.join("raw.dat");
         let mut written = |missing: Option<&str>| {
             let out = bench.dir.join(missing.unwrap_or("whole"));
             std::fs::create_dir(&out).unwrap();
@@ -7634,6 +7633,10 @@ mod output_files {
                     "insitu_map",
                     json!({"channel": "xanes", "save": out.join("map.dat")}),
                 ),
+                (
+                    "time_resolved",
+                    json!({"files": [timeless], "save": out.join("measured_time.txt")}),
+                ),
                 ("wavelet", json!({})),
             ] {
                 // A refusal makes no file.
@@ -7677,7 +7680,20 @@ mod output_files {
                 whole.keys()
             );
         }
+        /// A mark for a missing number that no comment of the file explains.
+        fn unexplained(text: &str) -> Option<&str> {
+            let (comments, rows): (Vec<_>, Vec<_>) = text.lines().partition(|l| l.starts_with('#'));
+            let told = comments.into_iter().filter(|l| !l.contains('\t'));
+            let told: Vec<&str> = told.flat_map(str::split_whitespace).collect();
+            let mut words = rows.into_iter().flat_map(str::split_whitespace);
+            words.find(|w| ["nan", "NaN", "n/a", "—"].contains(w) && !told.contains(w))
+        }
         let mut wrong = Vec::new();
+        for (name, text) in &whole {
+            if let Some(mark) = unexplained(text) {
+                wrong.push(format!("{name} does not say what {mark} means"));
+            }
+        }
         for column in names {
             let files = written(Some(column));
             for (name, text) in &files {

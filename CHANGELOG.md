@@ -601,6 +601,7 @@ versioned independently.
 - `diffkk` added its correction to f1 with the wrong sign; f′(E) now
   agrees with larch 2026.3.1 and with the real part of a known
   resonance.
+- The saved measured times say in their header what n/a means.
 
 ## [0.4.1] - 2026-12-17
 
