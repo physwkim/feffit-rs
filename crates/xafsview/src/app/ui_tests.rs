@@ -13953,7 +13953,8 @@ fn a_curve_of_a_result_that_does_not_read_is_named() {
     for name in ["saved.result", "=>", "OK"] {
         click(&mut h, name);
     }
-    let told = h.get_by_label_contains("Showing 2 file(s); 2 could not be read.\n");
+    let line = "Showing 1 file(s) (2 curves); 1 with curves that could not be read.\n";
+    let told = h.get_by_label_contains(line);
     let told = told.accesskit_node().value().unwrap();
     let path = dir.join("saved.result");
     for why in [
@@ -13965,6 +13966,56 @@ fn a_curve_of_a_result_that_does_not_read_is_named() {
     }
     for shown in ["a", "d"] {
         assert!(h.query_all_by_label(shown).next().is_some(), "{shown}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A saved result is one file, however many curves it has.
+#[test]
+fn a_result_of_several_curves_counts_as_one_file() {
+    let curve = |i: usize, rows: &str| format!("# curve {i}: c{i}\n{rows}\n");
+    let two = curve(1, "0 1\n1 2\n") + &curve(2, "0 2\n1 3\n");
+    let part = curve(3, "0 1\n1 2\n") + &curve(4, "0\n1\n") + &curve(5, "0\n1\n");
+    let none = curve(6, "0\n1\n") + &curve(7, "0\n1\n");
+    let files = [
+        ("a.result", &*two),
+        ("b.result", &part),
+        ("c.result", &none),
+    ];
+    let dir = folder("resultcount", &files);
+    let mut h = harness();
+    h.state_mut().session.folders.data_dir = Some(dir.clone());
+    for (file, showing, loaded) in [
+        (
+            "a.result",
+            "Showing 1 file(s) (2 curves).",
+            "1 file(s) (2 curves)",
+        ),
+        (
+            "b.result",
+            "Showing 2 file(s) (3 curves); 1 with curves that could not be read.",
+            "2 file(s) (3 curves)",
+        ),
+        (
+            "c.result",
+            "Showing 2 file(s) (3 curves); 1 could not be read.",
+            "2 file(s) (3 curves)",
+        ),
+    ] {
+        plot_data(&mut h, json!({"graph_item": "result"}));
+        click(&mut h, "ADD or DEL Data Files…");
+        for name in [file, "=>", "OK"] {
+            click(&mut h, name);
+        }
+        assert_eq!(h.state().status.line(), showing);
+        h.get_by_label(&format!("{loaded} loaded:"));
+        let ctx = h.ctx.clone();
+        let args = serde_json::from_value(json!({})).unwrap();
+        let reply = h.state_mut().apply_mcp_plot_data(&ctx, args).unwrap();
+        assert!(
+            reply.contains(&format!(": {loaded}, 0 group(s)")),
+            "{reply}"
+        );
     }
     std::fs::remove_dir_all(dir).unwrap();
 }

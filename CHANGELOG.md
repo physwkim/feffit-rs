@@ -438,6 +438,8 @@ versioned independently.
   and in-situ map files too.
 - A `time_resolved` call over MCP whose save fails still gives the table
   of times, after the reason.
+- Plot Data counts a saved result of several curves as one file, and
+  says apart how many files could not be read and how many only in part.
 
 ## [0.4.1] - 2026-12-17
 

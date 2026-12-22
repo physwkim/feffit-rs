@@ -770,7 +770,7 @@ impl PlotDataWindow {
         }
         if !self.loaded.files().is_empty() {
             ui.add_space(2.0);
-            ui.label(format!("{} file(s) loaded:", self.loaded.files().len()));
+            ui.label(format!("{} loaded:", self.loaded.file_count()));
             let mut remove = None;
             egui::ScrollArea::vertical()
                 .id_salt("loaded_list")
@@ -1081,10 +1081,10 @@ impl PlotDataWindow {
             (Some(ov), true) => format!("{} (hidden: off-axis)", ov.label),
         };
         done.push(format!(
-            "displayed {} vs {}: {} file(s), {} group(s), fit {fit}, kweight {}, canvas {}",
+            "displayed {} vs {}: {}, {} group(s), fit {fit}, kweight {}, canvas {}",
             self.displayed_item().label(),
             self.displayed_item().x_label(),
-            self.loaded.files().len(),
+            self.loaded.file_count(),
             self.loaded.groups().len(),
             self.loaded.kweight(),
             if self.canvas_dark() { "dark" } else { "light" },
@@ -1195,14 +1195,22 @@ impl PlotDataWindow {
         });
         self.loaded.set_files(traces);
         self.traces_changed();
-        let n = self.loaded.files().len();
-        let outcome = if failures.is_empty() {
-            Ok(format!("Showing {n} file(s)."))
+        let count = self.loaded.file_count();
+        let shown = |path: &&PathBuf| self.loaded.files().iter().any(|t| t.path == **path);
+        let wrong: HashSet<&PathBuf> = failures.iter().map(|(path, _)| path).collect();
+        let (in_part, unread): (Vec<_>, Vec<_>) = wrong.into_iter().partition(shown);
+        let wrong: Vec<String> = [
+            (unread.len(), "could not be read"),
+            (in_part.len(), "with curves that could not be read"),
+        ]
+        .iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, what)| format!("{n} {what}"))
+        .collect();
+        let outcome = if wrong.is_empty() {
+            Ok(format!("Showing {count}."))
         } else {
-            Err(format!(
-                "Showing {n} file(s); {} could not be read.",
-                failures.len()
-            ))
+            Err(format!("Showing {count}; {}.", wrong.join(", ")))
         };
         let failed: Vec<LogEntry> = failures
             .iter()
@@ -1853,7 +1861,7 @@ fn reconcile(
 /// label distinct, since a label names one curve (its legend entry, highlight
 /// and peak row).
 mod loaded {
-    use super::{GroupTrace, smooth5};
+    use super::{GroupTrace, smooth5, staged_files};
     use crate::plot::unique_label;
     use crate::plot_files::LoadedTrace;
 
@@ -1926,6 +1934,17 @@ mod loaded {
 
         pub(super) fn files(&self) -> &[LoadedTrace] {
             &self.files
+        }
+
+        /// How many files are plotted, and in how many curves when a file has
+        /// more than one.
+        pub(super) fn file_count(&self) -> String {
+            let (files, curves) = (staged_files(&self.files).len(), self.files.len());
+            if files == curves {
+                format!("{files} file(s)")
+            } else {
+                format!("{files} file(s) ({curves} curves)")
+            }
         }
 
         pub(super) fn groups(&self) -> &[GroupTrace] {
