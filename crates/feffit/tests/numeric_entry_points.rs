@@ -37,7 +37,7 @@ use feffit::xasdata::process::align::{
 use feffit::xasdata::process::difference::{DiffForm, difference, spline_area};
 use feffit::xasdata::process::e0::{E0Method, e0_by, set_e0};
 use feffit::xasdata::process::logratio::{ChiQ, log_ratio, log_ratio_groups};
-use feffit::xasdata::process::merge::MergeSpace;
+use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
 use feffit::xasdata::process::peakfit::{Lineshape, PeakSpace, Shape, peak_fit};
 use feffit::xasdata::process::rebin::{RebinGrid, rebin_and_compute, rebin_group};
 use feffit::xasdata::process::selfabs::{Sample, XrayTables, atoms, booth, fluo, troger};
@@ -2048,9 +2048,24 @@ fn lookups() -> Vec<Case> {
     ]
 }
 
+fn merged(a: &XasGroup, b: &XasGroup, by: MergeWeight) -> Vec<String> {
+    let done = merge_groups(&[a, b], MergeSpace::Mu, by);
+    says!(done.map(|m| (numbers(&m.group), m.group.mu, m.group.stddev)))
+}
+
 /// Spectra as projects hold them, and the steps that compute them.
 fn projects() -> Vec<Case> {
     vec![
+        ("merge_groups", |at| {
+            let mut a = normalized("a", at);
+            a.importance = Some(at.num("importance", 2.0));
+            merged(&a, &normalized("b", at), MergeWeight::Importance)
+        }),
+        ("merge_groups", |at| {
+            let mut a = normalized("a", at);
+            a.edge_step = Some(at.num("edge_step", 1.0));
+            merged(&a, &normalized("b", at), MergeWeight::EdgeStep)
+        }),
         ("Stages::run", |at| {
             let mut g = normalized("a", at);
             let done = Stages::Background.run(&mut g, &reduce_params(at));

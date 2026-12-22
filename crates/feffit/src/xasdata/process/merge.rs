@@ -36,9 +36,20 @@ pub enum MergeWeight {
 
 impl MergeWeight {
     fn of(self, g: &XasGroup) -> Result<f64, ProcessError> {
-        match self {
-            MergeWeight::Importance => Ok(g.importance()),
-            MergeWeight::EdgeStep => g.edge_step.ok_or_else(|| missing(g, "edge step")),
+        let (what, w) = match self {
+            MergeWeight::Importance => ("importance", g.importance()),
+            MergeWeight::EdgeStep => (
+                "edge step",
+                g.edge_step.ok_or_else(|| missing(g, "edge step"))?,
+            ),
+        };
+        if w.is_finite() && w >= 0.0 {
+            Ok(w)
+        } else {
+            Err(ProcessError::Invalid(format!(
+                "'{}' has an {what} of {w}; a merge weighs a scan by a number of 0 or more",
+                g.label
+            )))
         }
     }
 }

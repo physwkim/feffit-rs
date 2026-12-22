@@ -722,7 +722,7 @@ fn a_merge_refuses_weights_with_no_finite_sum() {
             .map(|m| m.group.mu)
             .map_err(|e| e.to_string())
     };
-    for (importance, sum) in [(f64::INFINITY, "inf"), (f64::MAX, "inf"), (0.0, "0")] {
+    for (importance, sum) in [(f64::MAX, "inf"), (0.0, "0")] {
         assert_eq!(
             merged(importance),
             Err(format!(
@@ -731,6 +731,35 @@ fn a_merge_refuses_weights_with_no_finite_sum() {
         );
     }
     assert!(merged(1e300).is_ok_and(|m| m.iter().zip(&mu).all(|(a, b)| (a - b).abs() < 1e-12)));
+}
+
+/// A scan of a negative weight would take the spread's root of a negative
+/// number, though the weights sum to more than 0.
+#[test]
+fn a_merge_refuses_a_scan_whose_weight_is_no_weight() {
+    let (e, mu) = edge(60, 0.5);
+    let scan = |label: &str, share: f64, importance: f64| {
+        let mu = mu.iter().map(|m| share * m).collect();
+        let mut g = XasGroup::from_mu(label, e.clone(), mu);
+        g.importance = Some(importance);
+        g.edge_step = Some(importance);
+        g
+    };
+    for (by, what) in [
+        (MergeWeight::Importance, "importance"),
+        (MergeWeight::EdgeStep, "edge step"),
+    ] {
+        for w in [-1.0, f64::NAN, f64::INFINITY] {
+            let (a, b) = (scan("a", 1.0, w), scan("b", 1.1, 3.0));
+            let got = merge_groups(&[&a, &b], MergeSpace::Mu, by).map(|m| m.group.stddev);
+            assert_eq!(
+                got.map_err(|e| e.to_string()),
+                Err(format!(
+                    "'a' has an {what} of {w}; a merge weighs a scan by a number of 0 or more"
+                ))
+            );
+        }
+    }
 }
 
 #[test]
