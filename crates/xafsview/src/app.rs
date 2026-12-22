@@ -3583,15 +3583,15 @@ impl XafsViewApp {
 
     /// Every field that keeps a group by its place. The app is taken apart in
     /// full, so a new field does not compile before it is put on either side.
-    fn picks(&mut self) -> [&mut dyn Picks; 5] {
+    fn picks(&mut self) -> [&mut dyn Picks; 3] {
         let Self {
             reduction,
-            lcf,
-            pca,
             xanes,
             peak_fit,
             // The session moves its own; the others keep no group's place.
             session: _,
+            lcf: _,
+            pca: _,
             feffit_batch: _,
             data_check_anchor: _,
             merge: _,
@@ -3650,7 +3650,7 @@ impl XafsViewApp {
             mcp_shot_rx: _,
             insitu_rebuild_after_reduce: _,
         } = self;
-        [reduction, lcf, pca, xanes, peak_fit]
+        [reduction, xanes, peak_fit]
     }
 
     fn remap_groups(&mut self, remap: GroupRemap) {

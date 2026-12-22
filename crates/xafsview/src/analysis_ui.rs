@@ -20,8 +20,8 @@ use feffit::xasproc::energy_rows;
 use rsplot::YAxis;
 
 use crate::chi_io::one_line;
-use crate::group_remap::{Failures, GroupRemap, Picks};
-use crate::group_tools::{GroupRef, Marks, pick, pick_each};
+use crate::group_remap::Failures;
+use crate::group_tools::{GroupRef, Marks, Pick, pick, pick_each};
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, CYAN, GREEN, ORANGE, PURPLE, RED};
 use crate::session::{Groups, Held};
@@ -306,13 +306,10 @@ fn weight_text(w: f64, err: Option<f64>) -> String {
 pub struct LcfWindow {
     pub open: bool,
     plot: crate::plot::Plot,
-    target: Option<usize>,
+    target: Pick,
     components: Marks,
     use_flat: bool,
     range: ERange,
-    /// The target index the fit range was last seeded for; a different pick
-    /// drops the ends set.
-    seeded_for: Option<usize>,
     /// Every weight kept between 0 and 1, Athena's default.
     bounded: bool,
     /// Of the target and the standards fitted.
@@ -326,13 +323,6 @@ pub struct LcfWindow {
     dirty: bool,
     /// The list's write the plot was drawn after.
     drawn: u64,
-}
-
-impl Picks for LcfWindow {
-    fn remap_groups(&mut self, remap: GroupRemap) {
-        self.target = self.target.and_then(|i| remap.index(i));
-        self.seeded_for = self.seeded_for.and_then(|i| remap.index(i));
-    }
 }
 
 impl LcfWindow {
@@ -349,11 +339,10 @@ impl LcfWindow {
         Self {
             open: false,
             plot,
-            target: None,
+            target: Pick::default(),
             components: Marks::default(),
             use_flat: true,
             range: ERange::default(),
-            seeded_for: None,
             bounded: true,
             result: Held::default(),
             series: Held::default(),
@@ -409,21 +398,10 @@ impl LcfWindow {
         ui.label("Fit one spectrum as a weighted sum of standards.");
 
         ui.separator();
-        let target_label = self
+        let picked = self
             .target
-            .and_then(|i| groups.get(i))
-            .map(|g| g.label.clone())
-            .unwrap_or_else(|| "— pick target —".to_owned());
-        egui::ComboBox::from_label("Target")
-            .selected_text(target_label)
-            .show_ui(ui, |ui| {
-                for (i, g) in groups.iter().enumerate() {
-                    if g.norm.is_some() {
-                        ui.selectable_value(&mut self.target, Some(i), &g.label);
-                    }
-                }
-            });
-        self.reseed(groups, false);
+            .combo(ui, "Target", groups, |g| g.norm.is_some());
+        self.reseed(groups, picked);
 
         if array_toggle(ui, &mut self.use_flat) {
             self.dirty = true;
@@ -452,7 +430,7 @@ impl LcfWindow {
 
         ui.separator();
         let ncomp = self.selected_components(groups).len();
-        let can_run = self.target.is_some() && ncomp >= 2;
+        let can_run = self.target.at(groups).is_some() && ncomp >= 2;
         if ui
             .add_enabled(can_run, egui::Button::new("Run LCF"))
             .clicked()
@@ -519,32 +497,27 @@ impl LcfWindow {
         }
     }
 
-    /// A newly picked target: the previous target's fit no longer describes
-    /// what is shown, and the fit range is the new target's (keyed
-    /// to the picked index, not a one-shot flag — a Pt-seeded range kept
-    /// across a switch to a Mn target has no overlap with it).
-    /// `named`: picked by name over MCP, which reseeds the same group too.
-    fn reseed(&mut self, groups: &[XasGroup], named: bool) {
-        self.range = self.seeded_range(groups, self.target, named);
-        if !named && self.seeded_for == self.target {
-            return;
+    /// The fit range of the target as it is now. When it was just `picked`,
+    /// what was fitted before does not describe what is shown.
+    fn reseed(&mut self, groups: &Groups, picked: bool) {
+        self.range = self.seeded_range(groups, self.target, picked);
+        if picked {
+            self.result.clear();
+            self.failures.clear();
+            self.dirty = true;
         }
-        self.seeded_for = self.target;
-        self.result.clear();
-        self.failures.clear();
-        self.dirty = true;
     }
 
     /// The E range [`reseed`](Self::reseed) leaves for `target`: its default,
-    /// without the ends set when it is a new target or one `named`. A target
-    /// with no array leaves the range as it is.
-    fn seeded_range(&self, groups: &[XasGroup], target: Option<usize>, named: bool) -> ERange {
+    /// without the ends set when it was just `picked`. A target with no array
+    /// leaves the range as it is.
+    fn seeded_range(&self, groups: &Groups, target: Pick, picked: bool) -> ERange {
         let default = target
-            .and_then(|i| groups.get(i))
+            .get(groups)
             .and_then(|g| default_range(g, self.use_flat, LCF_RANGE));
         match default {
             None => self.range,
-            Some(default) if named || self.seeded_for != target => ERange {
+            Some(default) if picked => ERange {
                 default,
                 ..ERange::default()
             },
@@ -630,7 +603,8 @@ impl LcfWindow {
                 return Err(e);
             }
         }
-        let settings = self.settings(groups, self.target, &self.selected_components(groups));
+        let comps = self.selected_components(groups);
+        let settings = self.settings(groups, self.target.at(groups), &comps);
         let mut out = vec![settings];
         if let Some(r) = self.result.get(groups) {
             if r.settings != out[0] {
@@ -660,7 +634,7 @@ impl LcfWindow {
         a: &crate::mcp::LcfArgs,
     ) -> Result<LcfCall, String> {
         let target = match &a.target {
-            Some(label) => Some(normalized_index(groups, label)?),
+            Some(label) => Pick::of(groups, Some(normalized_index(groups, label)?)),
             None => self.target,
         };
         let use_flat = a.array.as_deref().map(parse_array).transpose()?;
@@ -690,8 +664,11 @@ impl LcfWindow {
             if emin.unwrap_or(lo) >= emax.unwrap_or(hi) {
                 return Err("Set the E range, emin below emax.".to_owned());
             }
-        } else if a.run.unwrap_or(true) && (target.is_none() || counted(target) < 2) {
-            return Err("Pick a target and ≥2 standards.".to_owned());
+        } else if a.run.unwrap_or(true) {
+            let at = target.at(groups);
+            if at.is_none() || counted(at) < 2 {
+                return Err("Pick a target and ≥2 standards.".to_owned());
+            }
         }
         Ok(LcfCall {
             target,
@@ -704,7 +681,7 @@ impl LcfWindow {
 
     /// Component group indices that are checked and not the target.
     fn selected_components(&self, groups: &Groups) -> Vec<usize> {
-        self.standards(groups, self.target)
+        self.standards(groups, self.target.at(groups))
     }
 
     /// The checked standards, but `except`.
@@ -752,7 +729,9 @@ impl LcfWindow {
         self.failures.clear();
         self.result.clear();
         self.dirty = true;
-        let Some(ti) = self.target else { return };
+        let Some(ti) = self.target.at(groups) else {
+            return;
+        };
         let comps = self.selected_components(groups);
         let of = groups.stamps(std::iter::once(ti).chain(comps.iter().copied()));
         match self.fit(groups, ti, &comps) {
@@ -893,11 +872,8 @@ impl LcfWindow {
         // No fit yet: show the picked target and the selected standards on their
         // native grids so the data is visible while the fit is being set up (the
         // plot is never blank, even with a single loaded group).
-        if let Some((e, a)) = self
-            .target
-            .and_then(|i| groups.get(i))
-            .and_then(|g| array_xy(g, self.use_flat))
-        {
+        let target = self.target.get(groups);
+        if let Some((e, a)) = target.and_then(|g| array_xy(g, self.use_flat)) {
             self.plot.add_curve_with_legend(&e, &a, BLUE, "target");
         }
         for (n, ci) in self.selected_components(groups).into_iter().enumerate() {
@@ -1025,7 +1001,7 @@ pub struct PcaWindow {
     emin: Option<f64>,
     emax: Option<f64>,
     ncomps: usize,
-    target: Option<usize>,
+    target: Pick,
     /// Of the training spectra.
     trained: Held<PcaTrained>,
     /// Of the training spectra and the unknown.
@@ -1057,12 +1033,6 @@ fn end_field(ui: &mut egui::Ui, end: &mut Option<f64>, value: f64) -> egui::Resp
     r
 }
 
-impl Picks for PcaWindow {
-    fn remap_groups(&mut self, remap: GroupRemap) {
-        self.target = self.target.and_then(|i| remap.index(i));
-    }
-}
-
 impl PcaWindow {
     /// The window's plot, for gestures made without the pointer (MCP `graph`).
     pub fn plot_mut(&mut self) -> &mut crate::plot::Plot {
@@ -1082,7 +1052,7 @@ impl PcaWindow {
             emin: None,
             emax: None,
             ncomps: 2,
-            target: None,
+            target: Pick::default(),
             trained: Held::default(),
             reco: Held::default(),
             failures: Failures::default(),
@@ -1165,22 +1135,11 @@ impl PcaWindow {
             ui.add(
                 crate::widgets::slider(&mut self.ncomps, 1..=fittable(&t.model)).text("components"),
             );
-            let target_label = self
-                .target
-                .and_then(|i| groups.get(i))
-                .map(|g| g.label.clone())
-                .unwrap_or_else(|| "— pick unknown —".to_owned());
-            egui::ComboBox::from_label("Unknown")
-                .selected_text(target_label)
-                .show_ui(ui, |ui| {
-                    for (i, g) in groups.iter().enumerate() {
-                        if g.norm.is_some() {
-                            ui.selectable_value(&mut self.target, Some(i), &g.label);
-                        }
-                    }
-                });
+            self.target
+                .combo(ui, "Unknown", groups, |g| g.norm.is_some());
+            let picked = self.target.at(groups).is_some();
             if ui
-                .add_enabled(self.target.is_some(), egui::Button::new("Fit unknown"))
+                .add_enabled(picked, egui::Button::new("Fit unknown"))
                 .clicked()
             {
                 self.fit_unknown(groups);
@@ -1216,7 +1175,7 @@ impl PcaWindow {
             .transpose()?;
         let use_flat = a.array.as_deref().map(parse_array).transpose()?;
         let target = match &a.unknown {
-            Some(label) => Some(normalized_index(groups, label)?),
+            Some(label) => Pick::of(groups, Some(normalized_index(groups, label)?)),
             None => self.target,
         };
         let action = match a.action.as_deref().map(str::to_ascii_lowercase).as_deref() {
@@ -1252,7 +1211,7 @@ impl PcaWindow {
             Some(PcaAction::Fit) if self.trained.get(groups).is_none() => {
                 return Err("Train first.".to_owned());
             }
-            Some(PcaAction::Fit) if target.is_none() => {
+            Some(PcaAction::Fit) if target.at(groups).is_none() => {
                 return Err("Pick an unknown.".to_owned());
             }
             _ => {}
@@ -1407,7 +1366,9 @@ impl PcaWindow {
         let Some(t) = self.trained.get(groups) else {
             return;
         };
-        let Some(ti) = self.target else { return };
+        let Some(ti) = self.target.at(groups) else {
+            return;
+        };
         let of = [self.trained.of(), &groups.stamps([ti])].concat();
         let Some((e, a)) = groups.get(ti).and_then(|g| array_xy(g, t.use_flat)) else {
             self.failures.add("unknown not normalized".to_owned(), of);
@@ -1541,7 +1502,7 @@ impl PcaWindow {
 /// An `lcf` call checked by [`LcfWindow::check_mcp`]; a field left `None`
 /// keeps the window's.
 struct LcfCall {
-    target: Option<usize>,
+    target: Pick,
     use_flat: Option<bool>,
     standards: Option<Vec<usize>>,
     emin: Option<f64>,
@@ -1553,7 +1514,7 @@ struct LcfCall {
 struct PcaCall {
     training: Option<Vec<usize>>,
     use_flat: Option<bool>,
-    target: Option<usize>,
+    target: Pick,
     action: Option<PcaAction>,
     ncomps: Option<usize>,
 }
@@ -1565,7 +1526,7 @@ enum PcaAction {
 
 #[cfg(test)]
 mod tests {
-    use super::{LcfWindow, Marks, PcaWindow, array_xy};
+    use super::{LcfWindow, Marks, PcaWindow, Pick, array_xy};
     use crate::session::Groups;
     use feffit::xasdata::{XasGroup, normalize};
     use feffit::xasproc::{PreEdgeParams, pre_edge};
@@ -1623,7 +1584,7 @@ mod tests {
             w.train(groups);
             assert_eq!(w.failures.text(groups), None);
             w.ncomps = ntrain;
-            w.target = Some(6);
+            w.target = Pick::of(groups, Some(6));
             h.run();
             let ShownPca(w, groups) = h.state_mut();
             assert_eq!(w.ncomps, fittable, "{ntrain} spectra");
@@ -1663,7 +1624,7 @@ mod tests {
             ),
         ] {
             let Shown(w, groups) = h.state_mut();
-            (w.open, w.seeded_for, w.target) = (true, Some(0), Some(0));
+            (w.open, w.target) = (true, Pick::of(groups, Some(0)));
             w.components = Marks::of(groups, [1, 2]);
             (w.range.emin, w.range.emax) = (Some(emin), Some(emax));
             w.result.clear();
