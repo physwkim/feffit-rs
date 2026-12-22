@@ -294,12 +294,13 @@ pub fn resample_matrix(
 /// The maximum `(x, y)` of a curve within the inclusive window `[lo, hi]`.
 ///
 /// `lo`/`hi` may be given in either order. On ties the first (lowest-index)
-/// maximum wins. Returns `None` when no sample falls inside the window.
+/// maximum wins. Returns `None` when no sample falls inside the window, as
+/// none does inside one with a NaN end.
 pub fn peak_in_range(x: &[f64], y: &[f64], lo: f64, hi: f64) -> Option<(f64, f64)> {
     let (lo, hi) = if lo <= hi { (lo, hi) } else { (hi, lo) };
     let mut best: Option<(f64, f64)> = None;
     for (&xi, &yi) in x.iter().zip(y) {
-        if xi < lo || xi > hi {
+        if !(lo..=hi).contains(&xi) {
             continue;
         }
         match best {
