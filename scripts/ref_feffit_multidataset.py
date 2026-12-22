@@ -25,6 +25,7 @@ Run from the repo root with the project venv (xraylarch installed):
 import numpy as np
 from lmfit import Parameters
 from larch import Group
+from larch.fitting import guess, param, param_group
 from larch.xafs import feffpath, feffit_transform, feffit_dataset, feffit
 from larch.xafs.feffdat import ff2chi
 
@@ -84,11 +85,10 @@ def run_fit():
         synths.append(synth)
         datasets.append(ds)
 
-    params = Parameters()
-    for name, val in VAR_INIT.items():
-        params.add(name, value=val, vary=True)
-    for name, expr in DERIVED.items():
-        params.add(name, expr=expr)
+    params = param_group(
+        **{name: guess(val) for name, val in VAR_INIT.items()},
+        **{name: param(expr) for name, expr in DERIVED.items()},
+    )
 
     result = feffit(params, datasets)
     return synths, result
@@ -129,8 +129,8 @@ def write_ref(synths, result):
     for di, dsi in enumerate(result.datasets):
         for pi, (label, path) in enumerate(dsi.paths.items()):
             path.store_feffdat()
-            for pname in ("degen", "s02", "e0", "ei",
-                          "deltar", "sigma2", "third", "fourth"):
+            lines.append(f"#pathparam {di} {pi} degen {fmt(path.degen)} nan")
+            for pname in ("s02", "e0", "ei", "deltar", "sigma2", "third", "fourth"):
                 obj = path.params[path.pathpar_name(pname)]
                 std = obj.stderr if obj.stderr is not None else float("nan")
                 lines.append(f"#pathparam {di} {pi} {pname} {fmt(obj.value)} {fmt(std)}")
