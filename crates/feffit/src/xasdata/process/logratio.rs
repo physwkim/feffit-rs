@@ -7,6 +7,7 @@
 
 use super::ProcessError;
 use crate::lm::{LmfitConfig, lmfit_leastsq};
+use crate::number;
 use crate::outputs::complex_phase;
 use crate::xasdata::XasGroup;
 use crate::xasdata::reduce::{FtParams, XftrParams, xftf_group, xftr_group};
@@ -50,6 +51,8 @@ pub fn log_ratio(
     qmax: f64,
     twopi: i32,
 ) -> Result<LogRatio, ProcessError> {
+    number::end("qmin", qmin)?;
+    number::end("qmax", qmax)?;
     let n = q.len();
     if [standard.re, standard.im, data.re, data.im]
         .iter()
@@ -71,7 +74,7 @@ pub fn log_ratio(
     let (i1, i2) = (index_of(q, qmin), index_of(q, qmax));
     if i2 < i1 + 3 {
         return Err(ProcessError::TooFewPoints {
-            what: "the q range",
+            what: "the range qmin to qmax of χ(q)",
             need: 3,
         });
     }
@@ -131,10 +134,14 @@ pub fn log_ratio_groups(
         xftf_group(&mut t, ft)?;
         xftr_group(&mut t, xftr)?;
         match (t.q, t.chiq_re, t.chiq_im) {
-            (Some(q), Some(re), Some(im)) => Ok((q, re, im)),
-            _ => Err(ProcessError::Missing {
-                label: g.label.clone(),
-                what: "χ(q)",
+            (Some(q), Some(re), Some(im)) if q.len() > 2 => Ok((q, re, im)),
+            (Some(_), ..) => Err(ProcessError::TooFewPoints {
+                what: "χ(q) up to qmax_out, at a q step set by kstep,",
+                need: 3,
+            }),
+            _ => Err(ProcessError::TooFewPoints {
+                what: "χ(R) up to rmax_out, at an R step set by kstep,",
+                need: 2,
             }),
         }
     };

@@ -25,6 +25,7 @@ use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::align::AlignFit;
 use feffit::xasdata::process::change_data_type;
 use feffit::xasdata::process::difference::{DiffForm, difference, spline_area};
+use feffit::xasdata::process::logratio::{ChiQ, log_ratio, log_ratio_groups};
 use feffit::xasdata::process::rebin::{RebinGrid, rebin_and_compute, rebin_group};
 use feffit::xasdata::{
     DataType, FtParams, RangeSide, SmoothForm, XasGroup, XftrParams, auto_deglitch, autobk_group,
@@ -1268,6 +1269,42 @@ fn process_tools() -> Vec<Case> {
             let (energy, mu) = spectrum(at);
             let (lo, hi) = (at.num("lo", 8960.0), at.num("hi", 9000.0));
             says!(spline_area(&energy, &mu, lo, hi))
+        }),
+        ("log_ratio", |at| {
+            let (q, re) = chi_of_k(at);
+            let im: Vec<f64> = q
+                .iter()
+                .map(|q| (4.0 * q).cos() * (-0.1 * q).exp())
+                .collect();
+            let halved = |c: &[f64]| c.iter().map(|c| 0.5 * c).collect::<Vec<_>>();
+            let (data_re, data_im) = (halved(&re), halved(&im));
+            says!(log_ratio(
+                &q,
+                ChiQ { re: &re, im: &im },
+                ChiQ {
+                    re: &data_re,
+                    im: &data_im,
+                },
+                at.num("qmin", 3.0),
+                at.num("qmax", 8.0),
+                at.int("twopi", 0),
+            ))
+        }),
+        ("log_ratio_groups", |at| {
+            let of = |at: &At, scale: f64| {
+                let (k, chi) = chi_of_k(at);
+                let chi = chi.into_iter().map(|c| scale * c).collect();
+                XasGroup::from_chi("scan", k, chi)
+            };
+            says!(log_ratio_groups(
+                &of(&At::default(), 1.0),
+                &of(at, 0.5),
+                &ft(at, Window::Hanning),
+                &xr(at, Window::Hanning),
+                at.num("qmin", 3.0),
+                at.num("qmax", 8.0),
+                at.int("twopi", 0),
+            ))
         }),
         ("RebinGrid::check", |at| says!(rebin_grid(at).check())),
         ("RebinGrid::energies", |at| {
