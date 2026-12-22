@@ -1964,6 +1964,59 @@ fn a_glitch_threshold_must_be_positive() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A fit over MCP names each group it ran on, the checked ones rather than
+/// the current one, and reports those it fitted also when another has no χ(k).
+#[test]
+fn a_fit_over_mcp_names_its_groups() {
+    let dir = folder(
+        "fitnames",
+        &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))],
+    );
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("low.dat")]);
+    assert!(h.state_mut().run_multi_autobk());
+    settle(&mut h);
+    let feff = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../feffit/tests/data/feff0001.dat"
+    );
+    let path = serde_json::json!({ "path": feff });
+    h.state_mut()
+        .mcp_add_path(serde_json::from_value(path).unwrap())
+        .unwrap();
+    let ctx = h.ctx.clone();
+    let mut fit = |mode: &str, checked: &[usize], current: usize, reduced: bool| {
+        let app = h.state_mut();
+        app.session.selected = checked.iter().copied().collect();
+        app.session.current = Some(current);
+        if !reduced {
+            app.session.groups[1].clear_derived();
+        }
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        app.handle_mcp_request(
+            crate::mcp::McpRequest::RunFit {
+                mode: Some(mode.to_owned()),
+                reply: tx,
+            },
+            &ctx,
+        );
+        settle(&mut h);
+        rx.try_recv().unwrap()
+    };
+    let one = fit("only_ft", &[0], 1, true).unwrap();
+    assert!(one.starts_with("cu: Only FT"), "{one}");
+    let both = fit("fit", &[0, 1], 1, true).unwrap();
+    let blocks: Vec<&str> = both.split("=== Fit statistics ===").collect();
+    assert_eq!(blocks.len(), 3, "{both}");
+    assert!(blocks[0].starts_with("Feffit: fit 2/2 group(s)"), "{both}");
+    assert!(blocks[0].contains("\n\ncu: "), "{both}");
+    assert!(blocks[1].contains("\n\nlow: "), "{both}");
+    let half = fit("fit", &[0, 1], 1, false).unwrap_err();
+    assert!(half.contains("1 without χ(k)\n\ncu: "), "{half}");
+    assert!(half.contains("=== Fit statistics ==="), "{half}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// An LCF target picked over MCP seeds the E range from its energies, and a
 /// target named again seeds it again, before the series checks the range.
 #[test]

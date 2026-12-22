@@ -1511,7 +1511,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Run a Feffit fit against the current group's χ(k) and return the fit report. Requires χ(k) (run_autobk first) and, for mode \"fit\"/\"nofit\" (left out, the Feffit tab's), at least one loaded Feff path; mode \"only_ft\" transforms without a model."
+        description = "Run a Feffit fit against the χ(k) of each checked group (or the current one, with none checked) and return each group's fit report. Requires χ(k) (run_autobk first) and, for mode \"fit\"/\"nofit\" (left out, the Feffit tab's), at least one loaded Feff path; mode \"only_ft\" transforms without a model."
     )]
     async fn run_fit(
         &self,

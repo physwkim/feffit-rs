@@ -153,6 +153,9 @@ versioned independently.
 - A file scanned down in energy is read with its points in ascending
   energy, as Athena reads it, and its `.xmu` is written that way;
   normalization and the group tools assumed rising energies.
+- MCP `run_fit` names each group it fitted and returns each one's report,
+  also when another group's fit failed; it returned one report, without
+  saying whose.
 
 ## [0.4.1] - 2026-12-17
 

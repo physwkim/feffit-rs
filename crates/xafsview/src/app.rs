@@ -4611,7 +4611,8 @@ impl XafsViewApp {
         // For a single-target run, keep the original detailed status (fit summary
         // plus the write outcome); a multi-target run summarises counts.
         let mut focused_msg = String::new();
-        let mut focused_note = String::new();
+        // For an MCP reply: what each group's fit came to, with its report.
+        let mut told: Vec<String> = Vec::new();
         let mut dropped = 0usize;
         let stems = crate::chi_io::distinct_stems(
             fits.iter().map(|(_, label, _)| label.as_str()),
@@ -4620,20 +4621,20 @@ impl XafsViewApp {
         for ((idx, label, outcome), stem) in fits.into_iter().zip(stems) {
             let Some(idx_now) = self.job_group(idx) else {
                 dropped += 1;
-                self.status.detail_error(format!(
-                    "{label}: group removed while Feffit ran — its fit was dropped"
-                ));
+                let m = format!("{label}: group removed while Feffit ran — its fit was dropped");
+                self.status.detail_error(m.clone());
+                told.push(m);
                 continue;
             };
             match outcome {
-                Ok((msg, cfg)) => {
+                Ok((mut msg, cfg)) => {
                     fit_ok += 1;
+                    let report = cfg.report_text();
                     // The data .dat files always write; "Only FT" has no model,
                     // so output_pairs omits the .fit files. Keep a plot snapshot
                     // for the overlay (owned, so the write + push don't clash).
                     let plot = cfg.plot().cloned();
                     if idx == focused {
-                        focused_msg = msg;
                         self.feffit_tab_run.focused = Some(idx_now);
                         // The fit ran on a clone; adopt its result (and its
                         // freshness snapshot — the stale badge stays correct
@@ -4644,18 +4645,14 @@ impl XafsViewApp {
                         match self.write_feffit_outputs(&plot, &stem, idx_now) {
                             Ok(n) => {
                                 saved += 1;
-                                if idx == focused {
-                                    focused_note = format!(" · saved {n} .dat/.fit files");
-                                }
+                                msg.push_str(&format!(" · saved {n} .dat/.fit files"));
                             }
                             Err(e) => {
                                 // The fit succeeded but its files did not land —
                                 // classify the run as failed.
                                 let m = format!(".dat/.fit not written: {e}");
                                 self.status.detail_error(format!("{label}: {m}"));
-                                if idx == focused {
-                                    focused_note = format!(" · {m}");
-                                }
+                                msg.push_str(&format!(" · {m}"));
                                 first_err.get_or_insert(m);
                             }
                         }
@@ -4663,14 +4660,21 @@ impl XafsViewApp {
                             .fits
                             .push((idx_now, label.clone(), plot));
                     }
+                    told.push(if report.is_empty() {
+                        format!("{label}: {msg}")
+                    } else {
+                        format!("{label}: {msg}\n\n{}", report.trim_end())
+                    });
+                    if idx == focused {
+                        focused_msg = msg;
+                    }
                 }
                 Err(e) => {
-                    if idx == focused {
-                        focused_msg = e.clone();
-                    }
                     // Per-group reason into the log; the summary line below
                     // only carries the first error.
-                    self.status.detail_error(format!("{label}: {e}"));
+                    let m = format!("{label}: {e}");
+                    self.status.detail_error(m.clone());
+                    told.push(m);
                     first_err.get_or_insert(e);
                 }
             }
@@ -4678,7 +4682,7 @@ impl XafsViewApp {
         let failed = first_err.is_some() || (targets_len > 1 && no_chi > 0) || dropped > 0;
         let msg = if targets_len == 1 {
             if fit_ok == 1 {
-                format!("{focused_msg}{focused_note}")
+                focused_msg
             } else {
                 first_err.clone().unwrap_or_else(|| {
                     if dropped > 0 {
@@ -4704,18 +4708,17 @@ impl XafsViewApp {
             }
             m
         };
-        // Answer a parked MCP run_fit with the summary line plus, when a fit
-        // produced one, the full report.
+        // Answer a parked MCP run_fit with every group by name, after the
+        // summary line when there were several.
         if let Some(reply) = self.mcp_job_reply.take() {
+            if targets_len > 1 {
+                told.insert(0, msg.clone());
+            }
+            let text = told.join("\n\n");
             let _ = reply.send(if failed || fit_ok == 0 {
-                Err(msg.clone())
+                Err(text)
             } else {
-                let report = self.feffit.report_text();
-                Ok(if report.is_empty() {
-                    msg.clone()
-                } else {
-                    format!("{msg}\n\n{report}")
-                })
+                Ok(text)
             });
         }
         if failed || fit_ok == 0 {
