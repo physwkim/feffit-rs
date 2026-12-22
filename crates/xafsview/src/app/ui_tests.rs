@@ -13683,8 +13683,10 @@ fn a_test_reaches_no_desktop() {
             .for_each(|_| on_bus.send("bus").unwrap())
     });
     // A display given as a socket's path would be taken for the one numbered 0.
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let display = format!("127.0.0.1:{}", listener.local_addr().unwrap().port() - 6000);
+    let (number, listener) = (100..1000)
+        .find_map(|n| Some((n, TcpListener::bind(("127.0.0.1", 6000 + n)).ok()?)))
+        .unwrap();
+    let display = format!("127.0.0.1:{number}");
     std::thread::spawn(move || {
         listener
             .incoming()
