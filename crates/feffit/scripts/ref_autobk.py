@@ -48,7 +48,7 @@ with open(out, "w") as f:
     f.write(f"irbkg {d.irbkg!r}\n")
     f.write(f"iek0 {d.iek0!r}\n")
     f.write(f"iemax {d.iemax!r}\n")
-    f.write(f"kmax {d.kmax!r}\n")
+    f.write(f"kmax {float(d.kmax)!r}\n")
     f.write(f"nk {len(g.k)!r}\n")
     f.write(f"nbkg {len(g.bkg)!r}\n")
     # sampled arrays: name index value
@@ -56,6 +56,6 @@ with open(out, "w") as f:
                       ("chie", g.chie), ("initbkg", d.init_bkg),
                       ("initchi", d.init_chi)):
         for i in range(0, len(arr), 20):
-            f.write(f"{name} {i} {arr[i]!r}\n")
+            f.write(f"{name} {i} {float(arr[i])!r}\n")
 print(f"wrote {out}: ek0={g.ek0}, edge_step={g.edge_step}, "
       f"nspl={d.nspl}, irbkg={d.irbkg}, nk={len(g.k)}")

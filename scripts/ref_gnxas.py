@@ -43,5 +43,5 @@ with open(out, "w") as f:
     f.write("# r0 sigma beta reff gnxas  (larch module-level gnxas)\n")
     for r0, sigma, beta, reff in CASES:
         v = gnxas(r0, sigma, beta, _Path(reff))
-        f.write(f"{r0!r} {sigma!r} {beta!r} {reff!r} {v!r}\n")
+        f.write(f"{r0!r} {sigma!r} {beta!r} {reff!r} {float(v)!r}\n")
 print(f"wrote {len(CASES)} rows to {out}")

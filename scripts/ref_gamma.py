@@ -26,5 +26,5 @@ out = os.path.join(here, "crates", "feffit", "tests", "data", "ref_gamma.txt")
 with open(out, "w") as f:
     f.write("# x gamma(x)  (scipy.special.gamma)\n")
     for x in XS:
-        f.write(f"{x!r} {gamma(x)!r}\n")
+        f.write(f"{x!r} {float(gamma(x))!r}\n")
 print(f"wrote {len(XS)} rows to {out}")

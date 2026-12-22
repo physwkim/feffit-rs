@@ -53,9 +53,9 @@ with open(out, "w") as f:
     f.write(f"npts {len(energy)!r}\n")
     f.write(f"find_energy_step {estep!r}\n")
     f.write(f"find_e0 {e0!r}\n")
-    f.write(f"polyfit2 {pcoef[0]!r} {pcoef[1]!r} {pcoef[2]!r}\n")
+    f.write(f"polyfit2 {float(pcoef[0])!r} {float(pcoef[1])!r} {float(pcoef[2])!r}\n")
     # smooth: dump a handful of sampled points (index value) to keep file small
     f.write("# smooth samples: index value\n")
     for i in range(0, len(sm), 60):
-        f.write(f"smooth {i} {sm[i]!r}\n")
+        f.write(f"smooth {i} {float(sm[i])!r}\n")
 print(f"wrote {out}: estep={estep}, e0={e0}")

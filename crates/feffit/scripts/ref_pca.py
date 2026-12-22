@@ -96,30 +96,30 @@ with open(out, "w") as f:
     # exact training matrix the algorithm consumed (narr x nfreq), row-major
     for i in range(narr):
         for j in range(nfreq):
-            f.write(f"ydat {i} {j} {model.ydat[i, j]!r}\n")
+            f.write(f"ydat {i} {j} {float(model.ydat[i, j])!r}\n")
 
     # mean (nfreq), eigenvalues / variances / ind (narr)
     for j in range(nfreq):
-        f.write(f"mean {j} {model.mean[j]!r}\n")
+        f.write(f"mean {j} {float(model.mean[j])!r}\n")
     for i in range(narr):
-        f.write(f"eigval {i} {model.eigenvalues[i]!r}\n")
-        f.write(f"variance {i} {model.variances[i]!r}\n")
-        f.write(f"ind {i} {model.ind[i]!r}\n")
+        f.write(f"eigval {i} {float(model.eigenvalues[i])!r}\n")
+        f.write(f"variance {i} {float(model.variances[i])!r}\n")
+        f.write(f"ind {i} {float(model.ind[i])!r}\n")
 
     # components (narr x nfreq) — compared up to per-row sign
     for i in range(narr):
         for j in range(nfreq):
-            f.write(f"comp {i} {j} {model.components[i, j]!r}\n")
+            f.write(f"comp {i} {j} {float(model.components[i, j])!r}\n")
 
     # pca_fit results
     f.write(f"fit_scale {res.data_scale!r}\n")
-    f.write(f"fit_chisq {res.chi_square!r}\n")
+    f.write(f"fit_chisq {float(res.chi_square)!r}\n")
     for i in range(ncomps):
-        f.write(f"fit_weight {i} {res.weights[i]!r}\n")
+        f.write(f"fit_weight {i} {float(res.weights[i])!r}\n")
     for j in range(nfreq):
-        f.write(f"unknown {j} {unknown[j]!r}\n")
+        f.write(f"unknown {j} {float(unknown[j])!r}\n")
     for j in range(0, nfreq, 10):
-        f.write(f"fit_yfit {j} {res.yfit[j]!r}\n")
+        f.write(f"fit_yfit {j} {float(res.yfit[j])!r}\n")
 
     # also record an unbounded-scale fit value, to confirm the bounded
     # transform actually changes the answer (or not) at our tolerance
@@ -137,7 +137,7 @@ with open(out, "w") as f:
         sol, _ = leastsq(resid, [1.0], ftol=1e-5, xtol=1e-5, gtol=1e-5, epsfcn=1e-5)
         return sol[0]
 
-    f.write(f"fit_scale_unbounded {unbounded_scale()!r}\n")
+    f.write(f"fit_scale_unbounded {float(unbounded_scale())!r}\n")
 
 print(f"wrote {out}")
 print(f"narr={narr} nfreq={nfreq} nsig={model.nsig}")

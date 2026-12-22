@@ -53,12 +53,12 @@ with open(out, "w") as f:
 
     # full-resolution f2 / f1 — fed identically into the Rust port
     for i in range(len(energy)):
-        f.write(f"f2 {i} {g.f2[i]!r}\n")
+        f.write(f"f2 {i} {float(g.f2[i])!r}\n")
     for i in range(len(energy)):
-        f.write(f"f1 {i} {g.f1[i]!r}\n")
+        f.write(f"f1 {i} {float(g.f1[i])!r}\n")
 
     # mback scalars + fit params
-    f.write(f"mb_e0 {g.e0!r}\n")
+    f.write(f"mb_e0 {float(g.e0)!r}\n")
     f.write(f"mb_edge_step {g.edge_step!r}\n")
     f.write(f"mb_s {mb['s']!r}\n")
     for i in range(0, 4):
@@ -69,7 +69,7 @@ with open(out, "w") as f:
                      ("mb_norm", g.norm),
                      ("mb_normfunc", g.mback_details.norm_function)):
         for i in range(0, len(arr), 10):
-            f.write(f"{tag} {i} {arr[i]!r}\n")
+            f.write(f"{tag} {i} {float(arr[i])!r}\n")
 
     # mback_norm scalars + fit params
     f.write(f"mn_edge_step {g2.edge_step!r}\n")
@@ -84,6 +84,6 @@ with open(out, "w") as f:
                      ("mn_model", mn.model),
                      ("mn_weights", mn.fit_weights)):
         for i in range(0, len(arr), 10):
-            f.write(f"{tag} {i} {arr[i]!r}\n")
+            f.write(f"{tag} {i} {float(arr[i])!r}\n")
 
 print(f"wrote {out}")

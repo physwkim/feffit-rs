@@ -47,7 +47,7 @@ with open(out, "w") as f:
         f.write(f"{method}_n {len(rb.energy)!r}\n")
         for i in range(len(rb.energy)):
             dm = rb.delta_mu[i]
-            f.write(f"{method} {i} {rb.energy[i]!r} {rb.mu[i]!r} {dm!r}\n")
+            f.write(f"{method} {i} {float(rb.energy[i])!r} {float(rb.mu[i])!r} {float(dm)!r}\n")
     # sort_xafs round-trip on a shuffled copy
     rng = np.random.default_rng(0)
     idx = rng.permutation(len(energy))
@@ -56,6 +56,6 @@ with open(out, "w") as f:
     f.write(f"sort_n {len(g2.energy)!r}\n")
     f.write(f"sort_e_sum {float(np.sum(g2.energy))!r}\n")
     f.write(f"sort_mu_sum {float(np.sum(g2.mu))!r}\n")
-    f.write(f"sort_e0 {g2.energy[0]!r}\n")
-    f.write(f"sort_elast {g2.energy[-1]!r}\n")
+    f.write(f"sort_e0 {float(g2.energy[0])!r}\n")
+    f.write(f"sort_elast {float(g2.energy[-1])!r}\n")
 print(f"wrote {out}")
