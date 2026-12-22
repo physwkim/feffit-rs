@@ -109,8 +109,8 @@ impl StatusLog {
     }
 
     /// Log `items`, and return `outcome` with them below it: the first
-    /// [`TOLD`], and how many more the log has. A single one that the outcome
-    /// already names is not told twice.
+    /// [`TOLD`], errors before the rest, and how many more the log has. A
+    /// single one that the outcome already names is not told twice.
     pub fn tell(
         &mut self,
         outcome: Result<String, String>,
@@ -121,7 +121,9 @@ impl StatusLog {
                 return text;
             }
             let mut lines = vec![text];
-            lines.extend(items.iter().take(TOLD).map(|e| e.message.clone()));
+            let of = |level| items.iter().filter(move |e| e.level == level);
+            let first = of(LogLevel::Error).chain(of(LogLevel::Info)).take(TOLD);
+            lines.extend(first.map(|e| e.message.clone()));
             if items.len() > TOLD {
                 lines.push(format!(
                     "… and {} more, each in the log (the log tool)",

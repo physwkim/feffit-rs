@@ -8296,3 +8296,23 @@ fn sweep_every_reply_names_what_it_leaves_out() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
     std::fs::remove_dir_all(&bench.dir).unwrap();
 }
+
+/// A group that failed is told by name however many others were only skipped.
+#[test]
+fn a_reply_tells_the_failures_before_what_it_skipped() {
+    let mut bench = with_bad_items("failsfirst");
+    let session = &mut bench.h.state_mut().session;
+    let chi_only = session.groups.iter().find(|g| g.label == "chi_only");
+    let chi_only = chi_only.unwrap().clone();
+    for i in 0..30 {
+        let mut group = chi_only.clone();
+        group.label = format!("chi_{i}");
+        let added = session.add_group(group);
+        session.selected.insert(added);
+    }
+    let (Ok(reply) | Err(reply)) = bench.call("run_multi_autobk", &json!({}));
+    let failed = "short5: the spectrum has 5 usable point(s); 14 needed";
+    assert!(reply.contains(failed), "{reply}");
+    assert!(reply.contains("more, each in the log"), "{reply}");
+    std::fs::remove_dir_all(&bench.dir).unwrap();
+}
