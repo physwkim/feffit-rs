@@ -41,6 +41,9 @@ pub enum ReadError {
     Io(std::io::Error),
     /// No numeric data rows were found.
     NoData,
+    /// No numeric data rows were found after the header lines the caller
+    /// skipped.
+    NoDataAfter(usize),
 }
 
 impl std::fmt::Display for ReadError {
@@ -48,6 +51,9 @@ impl std::fmt::Display for ReadError {
         match self {
             ReadError::Io(e) => write!(f, "I/O error: {e}"),
             ReadError::NoData => write!(f, "no numeric data rows found"),
+            ReadError::NoDataAfter(skip) => {
+                write!(f, "no numeric data rows found after skipping {skip} lines")
+            }
         }
     }
 }
@@ -117,7 +123,8 @@ impl ColumnFile {
                 }
             }
         }
-        let first_data = first_data.ok_or(ReadError::NoData)?;
+        let first_data =
+            first_data.ok_or_else(|| skip.map_or(ReadError::NoData, ReadError::NoDataAfter))?;
 
         // Header lines are everything before the data block.
         let header: Vec<String> = lines[..first_data].iter().map(|s| s.to_string()).collect();
@@ -423,7 +430,7 @@ mod tests {
         // A skip past the end clamps and finds no data rather than panicking.
         assert!(matches!(
             ColumnFile::from_text_skip(text, Some(999)),
-            Err(ReadError::NoData)
+            Err(ReadError::NoDataAfter(999))
         ));
     }
 

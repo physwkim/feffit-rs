@@ -1844,6 +1844,11 @@ fn columns() -> Vec<Case> {
         ("ColumnFile::sorted_by", |at| {
             says!(&columns_of(at).sorted_by(at.count("key", 2)).columns)
         }),
+        ("ColumnFile::from_text_skip", |at| {
+            let text = "1 1 1\ntitle\n1 2 3\n4 5 6\n";
+            let read = ColumnFile::from_text_skip(text, Some(at.count("skip", 1)));
+            says!(read.map(|f| f.columns))
+        }),
         ("build_mu", |at| {
             let of = |spec| POLICIES.map(|p| build_mu(&columns_of(at), &spec, p));
             let all = mu_specs(at).into_iter().flat_map(of);
