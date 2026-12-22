@@ -228,6 +228,43 @@ fn ff2chi_sum_linear() {
     assert!(diff < 1e-9, "ff2chi sum diff {diff:.3e} exceeds 1e-9");
 }
 
+/// Paths whose tables end at different k are summed up to the end of the
+/// shortest, whichever comes first.
+#[test]
+fn paths_of_different_ranges_are_summed_where_all_reach() {
+    let whole = FeffDatFile::from_path(data_dir().join("feff0001.dat")).unwrap();
+    let mut short = whole.clone();
+    short.k.pop();
+    for column in [
+        &mut short.pha,
+        &mut short.amp,
+        &mut short.rep,
+        &mut short.lam,
+    ] {
+        column.pop();
+    }
+    let end = short.k_max();
+    assert!(end < whole.k_max());
+
+    let chi = |files: &[&FeffDatFile], grid: &KGrid| {
+        let mut paths: Vec<FeffPath> = files
+            .iter()
+            .map(|&f| FeffPath::new(f.clone()).unwrap())
+            .collect();
+        ff2chi(&mut paths, grid, Interp::Linear).unwrap()
+    };
+    let step = KGrid::default_step();
+    let (k, one) = chi(&[&short], &step);
+    assert!(k.last().is_some_and(|&last| (end - last).abs() < 0.05));
+    for files in [[&short, &whole], [&whole, &short]] {
+        let (summed_k, sum) = chi(&files, &step);
+        assert_eq!(summed_k, k);
+        let (_, other) = chi(&[&whole], &KGrid::Explicit(k.clone()));
+        let want: Vec<f64> = one.iter().zip(&other).map(|(a, b)| a + b).collect();
+        assert!(max_abs_diff(&sum, &want) < 1e-12);
+    }
+}
+
 /// A path too short to compute says so, alone and in a sum, and one switched
 /// off adds nothing whatever its length.
 #[test]

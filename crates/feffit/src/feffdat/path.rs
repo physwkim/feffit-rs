@@ -260,35 +260,29 @@ pub fn path2chi(path: &mut FeffPath, grid: &KGrid, interp: Interp) -> Result<(),
     path.calc_chi(grid, interp)
 }
 
-/// Sum chi(k) over a list of paths on a common grid (port of `ff2chi`).
-/// Returns `(k, chi)`.
+/// Sum chi(k) over a list of paths on a common grid (port of `ff2chi`), a
+/// [`KGrid::Step`] one ending where the shortest table of the paths does;
+/// larch sums only paths whose tables end alike. Returns `(k, chi)`.
 pub fn ff2chi(
     paths: &mut [FeffPath],
     grid: &KGrid,
     interp: Interp,
 ) -> Result<(Vec<f64>, Vec<f64>), BadNumber> {
-    if paths.is_empty() {
+    let Some(end) = paths.iter().map(|p| p.feffdat.k_max()).reduce(f64::min) else {
         grid.points(20.0)?;
         // larch returns a default 0..20 / 401-point zero array
         let k: Vec<f64> = (0..401).map(|i| 20.0 * i as f64 / 400.0).collect();
         let chi = vec![0.0; 401];
         return Ok((k, chi));
-    }
-    for path in paths.iter_mut() {
-        path.calc_chi(grid, interp)?;
-    }
-    let k = paths[0].k.clone();
-    let len = k.len();
-    let mut out = vec![0.0; len];
-    for path in paths.iter() {
-        assert_eq!(
-            path.chi.len(),
-            len,
-            "paths produced different-length k grids; cannot sum (matches larch broadcasting failure)"
-        );
-        for (o, c) in out.iter_mut().zip(&path.chi) {
-            *o += c;
+    };
+    let k = grid.points(end)?;
+    let mut chi = vec![0.0; k.len()];
+    let common = KGrid::Explicit(k.clone());
+    for path in paths {
+        path.calc_chi(&common, interp)?;
+        for (sum, c) in chi.iter_mut().zip(&path.chi) {
+            *sum += c;
         }
     }
-    Ok((k, out))
+    Ok((k, chi))
 }

@@ -288,6 +288,8 @@ versioned independently.
   the first training spectrum.
 - A FEFF path with a half length below 0.05 Å is refused; the χ(k) it
   gave was not its own.
+- FEFF paths whose tables end at different k are summed up to the
+  shortest; the sum could end the program.
 
 ## [0.4.1] - 2026-12-17
 
