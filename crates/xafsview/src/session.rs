@@ -19,6 +19,11 @@ pub struct Stamp {
 }
 
 impl Stamp {
+    /// Of the group, whatever changes it: no group of the process had it before.
+    pub fn id(self) -> u64 {
+        self.id
+    }
+
     /// Whether both are states of one group.
     pub fn same_group(self, other: Self) -> bool {
         self.id == other.id

@@ -1,21 +1,22 @@
 //! The name and the write of every file XAFSView puts on disk. A path the user
 //! named is written as it is ([`write_named`], [`Outputs::write_typed`]). Under
 //! a name of XAFSView's own choosing ([`Outputs::place`]) a file is replaced
-//! only when it is ours to replace; anything else keeps its name and the output
-//! takes the first free `_2`, `_3`, …. The files of a group that share a name
-//! are those of one run ([`Places::write`]). A program that names its files
-//! itself runs in a folder of its own first ([`run_into`]).
+//! only when it is ours to replace ([`Owner`]); anything else keeps its name and
+//! the output takes the first free `_2`, `_3`, …. The files of a group that share
+//! a name are those of one run ([`Places::write`]). A program that names its
+//! files itself runs in a folder of its own first ([`run_into`]).
 
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
+use std::io::{self, BufRead as _, BufReader, Read as _};
 use std::path::{Path, PathBuf};
 
 use feffit::xasdata::XasGroup;
 
 use crate::chi_io::{XMU_COLUMNS, XMU_SOURCE, one_line, provenance_identity};
 use crate::feffit_batch::{ITEMS_GROUP, ITEMS_TITLE, items_row_label};
+use crate::session::Groups;
 
 /// The files one kind of result goes to, `<stem><suffix>` each. They share one
 /// stem, so a name taken by a file of one suffix is taken for all.
@@ -108,19 +109,99 @@ impl Stem {
     }
 }
 
-/// What a set of files is written for, as the files themselves tell it.
+/// What a set of files is written for.
 #[derive(Clone)]
 pub(crate) enum Owner {
-    /// The group's [`provenance_identity`], which its files start with.
+    /// The [`provenance_identity`] of a group read from a file, which its files
+    /// start with and so tell in a later session too.
     Group(String),
+    /// The [`made_id`] and the [`provenance_identity`] of a group without one.
+    Made(u64, String),
     /// The name of the scan a `.xmu` was built from.
     Scan(Option<String>),
-    /// The groups of a Save Items table: the label of each one's row and the
-    /// header line that names it.
-    Table(Vec<(String, String)>),
+    /// The groups of a Save Items table.
+    Table(Vec<Row>),
+}
+
+/// A group's row in a Save Items table.
+#[derive(Clone)]
+pub(crate) struct Row {
+    pub(crate) label: String,
+    /// The header line that names the group.
+    pub(crate) named: String,
+    pub(crate) made: Option<u64>,
+}
+
+/// The id of the group at `i` if it was read from no file. A group made alike,
+/// in this session or another, has the same name in its files, so theirs are
+/// told apart by [`record`] alone.
+pub(crate) fn made_id(groups: &Groups, i: usize) -> Option<u64> {
+    let made = groups[i].filename.is_none();
+    made.then(|| groups.stamp(i).id())
+}
+
+/// Which files this process wrote for groups without a source file.
+mod record {
+    use std::collections::BTreeMap;
+    use std::fs::File;
+    use std::io::{self, Write as _};
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    /// The [`made_id`](super::made_id) of each group that a file is for.
+    static MADE: Mutex<BTreeMap<PathBuf, Vec<u64>>> = Mutex::new(BTreeMap::new());
+
+    fn key(path: &Path) -> PathBuf {
+        path.canonicalize().unwrap_or_else(|_| path.to_owned())
+    }
+
+    /// The made groups that the file at `path` was last written for.
+    pub(super) fn made(path: &Path) -> Vec<u64> {
+        let of = MADE.lock().unwrap();
+        of.get(&key(path)).cloned().unwrap_or_default()
+    }
+
+    /// Write `content`, which is for the groups `made`, to the `file` at `path`,
+    /// just opened and empty. Every write ends here: whom the file was for ends
+    /// with it, and whom it is for is known once it is whole.
+    pub(super) fn fill(
+        path: &Path,
+        mut file: File,
+        content: &[u8],
+        made: Vec<u64>,
+    ) -> io::Result<()> {
+        let key = key(path);
+        MADE.lock().unwrap().remove(&key);
+        file.write_all(content)?;
+        if !made.is_empty() {
+            MADE.lock().unwrap().insert(key, made);
+        }
+        Ok(())
+    }
+}
+
+fn starts_with(file: File, start: &str) -> bool {
+    let mut head = Vec::new();
+    (file.take(start.len() as u64).read_to_end(&mut head)).is_ok_and(|_| head == start.as_bytes())
 }
 
 impl Owner {
+    pub(crate) fn of_group(groups: &Groups, i: usize) -> Self {
+        let identity = provenance_identity(&groups[i]);
+        match made_id(groups, i) {
+            Some(id) => Self::Made(id, identity),
+            None => Self::Group(identity),
+        }
+    }
+
+    fn made(&self) -> Vec<u64> {
+        match self {
+            Self::Group(_) | Self::Scan(_) => Vec::new(),
+            Self::Made(id, _) => vec![*id],
+            Self::Table(rows) => rows.iter().filter_map(|row| row.made).collect(),
+        }
+    }
+
     /// Whether the file at `path` was written for this owner. One that cannot be
     /// read was not.
     fn wrote(&self, path: &Path) -> bool {
@@ -128,12 +209,9 @@ impl Owner {
             return false;
         };
         match self {
-            Self::Group(identity) => {
-                let mut head = Vec::new();
-                file.take(identity.len() as u64)
-                    .read_to_end(&mut head)
-                    .is_ok_and(|_| head == identity.as_bytes())
-            }
+            Self::Group(identity) => starts_with(file, identity),
+            // Somebody may have put another file there since.
+            Self::Made(id, identity) => record::made(path) == [*id] && starts_with(file, identity),
             Self::Scan(scan) => {
                 let head: Result<Vec<String>, _> =
                     BufReader::new(file).lines().skip(1).take(2).collect();
@@ -149,26 +227,26 @@ impl Owner {
                 }
             }
             // Every row of it is written anew, so no other group's is lost.
-            Self::Table(groups) => {
+            Self::Table(own) => {
                 let Ok(text) = io::read_to_string(file) else {
                     return false;
                 };
                 let named = |start| text.lines().filter(move |line| line.starts_with(start));
                 let mut told = named(ITEMS_GROUP).peekable();
                 let mut rows = named("  ").peekable();
+                let made = record::made(path);
+                let known = |row: &&Row| row.made.is_none_or(|id| made.contains(&id));
                 text.starts_with(ITEMS_TITLE)
+                    && (made.iter()).all(|&id| own.iter().any(|row| row.made == Some(id)))
                     && if told.peek().is_some() {
-                        told.all(|line| groups.iter().any(|(_, own)| own == line))
+                        told.all(|line| own.iter().filter(known).any(|row| row.named == line))
                     } else {
                         // XAFSView 0.4.1 and older named the groups by their
-                        // rows alone.
-                        rows.peek().is_some()
-                            && rows.all(|row| {
-                                let of = |(label, _): &(String, String)| {
-                                    row.starts_with(&items_row_label(label))
-                                };
-                                groups.iter().any(of)
-                            })
+                        // rows alone, and made none without a file.
+                        let read = || own.iter().filter(|row| row.made.is_none());
+                        let of =
+                            |row: &Row, line: &str| line.starts_with(&items_row_label(&row.label));
+                        rows.peek().is_some() && rows.all(|line| read().any(|row| of(row, line)))
                     }
             }
         }
@@ -248,7 +326,7 @@ impl<const N: usize> Outputs<N> {
     /// session's order; the disk is asked about no others.
     pub(crate) fn session_places(
         &self,
-        groups: &[XasGroup],
+        groups: &Groups,
         wanted: &[usize],
         dir: impl Fn(&XasGroup) -> PathBuf,
     ) -> Places<N> {
@@ -269,7 +347,7 @@ impl<const N: usize> Outputs<N> {
         let first = (groups.iter().enumerate())
             .filter(|&(i, _)| families.contains(first(i)))
             .map(|(i, g)| {
-                let owner = Owner::Group(provenance_identity(g));
+                let owner = Owner::of_group(groups, i);
                 let place = self.under(&g.label, dir(g), owner).free(&sources, &used);
                 used.insert(place.stem().folded());
                 (i, place)
@@ -341,9 +419,12 @@ impl<const N: usize> Outputs<N> {
         &self,
         dir: &Path,
         stem: &Stem,
+        owner: &Owner,
         contents: [Option<String>; N],
     ) -> Written {
-        write_set(&self.paths(dir, stem), contents, write_named)
+        write_set(&self.paths(dir, stem), owner, contents, |path| {
+            File::create(path)
+        })
     }
 }
 
@@ -435,15 +516,17 @@ impl<const N: usize> Place<N> {
     /// Write the files of the set that have contents, in the order of its
     /// suffixes.
     pub(crate) fn write(&self, contents: [Option<String>; N]) -> Written {
-        write_set(&self.paths(), contents, |path, content| {
-            let mut file = match File::create_new(path) {
+        write_set(
+            &self.paths(),
+            &self.owner,
+            contents,
+            |path| match File::create_new(path) {
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists && self.owner.wrote(path) => {
                     File::create(path)
                 }
                 file => file,
-            }?;
-            file.write_all(content.as_bytes())
-        })
+            },
+        )
     }
 }
 
@@ -606,7 +689,7 @@ fn deliver(made: &Path, dir: &Path, name: &str) -> Result<PathBuf, String> {
         let path = folder.join(file);
         if !holds(&path, &content) {
             File::create_new(&path)
-                .and_then(|mut file| file.write_all(&content))
+                .and_then(|file| record::fill(&path, file, &content, Vec::new()))
                 .map_err(|e| format!("write {}: {e}", path.display()))?;
         }
     }
@@ -616,7 +699,7 @@ fn deliver(made: &Path, dir: &Path, name: &str) -> Result<PathBuf, String> {
 /// Write to a path the user named, in a folder that exists: a Save dialog's or
 /// an MCP argument's.
 pub(crate) fn write_named(path: &Path, content: &str) -> io::Result<()> {
-    std::fs::write(path, content)
+    record::fill(path, File::create(path)?, content.as_bytes(), Vec::new())
 }
 
 /// An error where [`write_named`] can write no file: in a folder that does not
@@ -633,17 +716,20 @@ pub(crate) fn check_named(path: &Path) -> Result<(), String> {
     }
 }
 
-/// A configured output folder that is missing is made on demand.
+/// A configured output folder that is missing is made on demand. `open` says what
+/// a file may replace.
 fn write_set<const N: usize>(
     paths: &[PathBuf; N],
+    owner: &Owner,
     contents: [Option<String>; N],
-    write: impl Fn(&Path, &str) -> io::Result<()>,
+    open: impl Fn(&Path) -> io::Result<File>,
 ) -> Written {
     let mut written = Written::default();
     for (path, content) in paths.iter().zip(contents) {
         let Some(content) = content else { continue };
         let folder = path.parent().map_or(Ok(()), std::fs::create_dir_all);
-        match folder.and_then(|()| write(path, &content)) {
+        let write = |file| record::fill(path, file, content.as_bytes(), owner.made());
+        match folder.and_then(|()| open(path)).and_then(write) {
             Ok(()) => written.paths.push(path.clone()),
             Err(e) => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -662,7 +748,7 @@ mod tests {
 
     fn stems<const N: usize>(
         of: &Outputs<N>,
-        groups: &[XasGroup],
+        groups: &Groups,
         dir: impl Fn(&XasGroup) -> PathBuf,
     ) -> Vec<String> {
         let all: Vec<usize> = (0..groups.len()).collect();
@@ -670,10 +756,19 @@ mod tests {
         places.stems().map(|(_, stem)| stem).collect()
     }
 
+    /// Groups of these labels, read from the file `of` names for each, or made.
+    fn groups_of(labels: &[&str], of: impl Fn(usize) -> Option<PathBuf>) -> Groups {
+        let group = |(i, label): (usize, &&str)| {
+            let mut g = XasGroup::from_chi(*label, Vec::new(), Vec::new());
+            g.filename = of(i);
+            g
+        };
+        Groups::from(labels.iter().enumerate().map(group).collect::<Vec<_>>())
+    }
+
     #[test]
     fn session_places_never_repeat_a_file_name() {
-        let groups = ["a", "a", "A", "a_2", "", " ", "chi"]
-            .map(|label| XasGroup::from_chi(label, Vec::new(), Vec::new()));
+        let groups = groups_of(&["a", "a", "A", "a_2", "", " ", "chi"], |_| None);
         assert_eq!(
             stems(&CHI, &groups, |_| "absent".into()),
             ["a", "a_2", "A_3", "a_2_2", "chi", "chi_2", "chi_3"]
@@ -700,10 +795,7 @@ mod tests {
                 ((state >> 33) % n) as usize
             };
             let label = |_| labels[below(labels.len() as u64)];
-            let groups: Vec<XasGroup> = (0..12)
-                .map(label)
-                .map(|label| XasGroup::from_chi(label, Vec::new(), Vec::new()))
-                .collect();
+            let groups = groups_of(&(0..12).map(label).collect::<Vec<_>>(), |_| None);
             let of_all = stems(&CHI, &groups, |_| dir.clone());
             let some = [below(12), below(12)];
             for wanted in [&some[..1], &some] {
@@ -729,13 +821,13 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("xafsview_runs_{}", std::process::id()));
         let labels = ["a", "a", "A", "a_2", "a_3", "b", "b"];
         let theirs = ["ak.fit", "a_3r.dat", "b_2q.fit", "b_5k.dat", "a_4"];
-        let groups = labels.map(|label| XasGroup::from_chi(label, Vec::new(), Vec::new()));
         let mut state = 1u64;
         let mut below = |n: usize| {
             state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
             (state >> 33) as usize % n
         };
-        for _ in 0..40 {
+        for round in 0..40 {
+            let groups = groups_of(&labels, |_| (round % 2 == 0).then(|| "scan.dat".into()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             for name in theirs.iter().filter(|_| below(4) == 0) {
@@ -815,24 +907,105 @@ mod tests {
     #[test]
     fn session_places_never_name_a_file_a_group_was_read_from() {
         let dir = std::env::temp_dir().join(format!("xafsview_places_{}", std::process::id()));
-        let read = |label: &str, path: &str| {
-            let path = dir.join(path);
+        let read = [
+            "in/a.dat",
+            "out/ak.chi",
+            "in/bk.chi",
+            "out/c_2e.bkg",
+            "out/ck.dat",
+        ];
+        let groups = groups_of(&["a", "ak", "b", "c", "c"], |i| {
+            let path = dir.join(read[i]);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, "").unwrap();
-            let mut g = XasGroup::from_chi(label, Vec::new(), Vec::new());
-            g.filename = Some(path);
-            g
-        };
-        let groups = [
-            read("a", "in/a.dat"),
-            read("ak", "out/ak.chi"),
-            read("b", "in/bk.chi"),
-            read("c", "out/c_2e.bkg"),
-            read("c", "out/ck.dat"),
-        ];
+            Some(path)
+        });
         let out = |_: &XasGroup| dir.join("in/../out");
         assert_eq!(stems(&CHI, &groups, out), ["a_2", "ak", "b", "c", "c_3"]);
         assert_eq!(stems(&FEFFIT, &groups, out), ["a", "ak", "b", "c_2", "c_3"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Write every file of the set for the group at `i`.
+    fn write(places: &mut Places<4>, groups: &Groups, i: usize) -> Written {
+        let identity = provenance_identity(&groups[i]);
+        places.write(i, std::array::from_fn(|_| Some(identity.clone())))
+    }
+
+    /// A file that was not written does not become the group's, and those beside
+    /// it stay so.
+    #[test]
+    fn a_made_groups_files_are_those_written_whole() {
+        let dir = std::env::temp_dir().join(format!("xafsview_whole_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let groups = groups_of(&["a"], |_| None);
+        let of_group = || CHI.session_places(&groups, &[0], |_| dir.clone());
+        let stem = || of_group().stems().next().unwrap().1;
+        let mut places = of_group();
+        let theirs = dir.join("ar.chi");
+        std::fs::write(&theirs, provenance_identity(&groups[0])).unwrap();
+        let written = write(&mut places, &groups, 0);
+        assert_eq!((written.paths.len(), written.failed.len()), (3, 1));
+        assert_eq!(stem(), "a_2");
+        std::fs::remove_file(&theirs).unwrap();
+        assert_eq!(stem(), "a");
+        assert_eq!(write(&mut of_group(), &groups, 0).failed, [""; 0]);
+        assert_eq!(stem(), "a");
+
+        // A disk that fills up.
+        #[cfg(target_os = "linux")]
+        {
+            let full = File::options().write(true).open("/dev/full").unwrap();
+            let owner = Owner::of_group(&groups, 0);
+            assert!(owner.wrote(&theirs));
+            record::fill(&theirs, full, b"a", owner.made()).unwrap_err();
+            assert_eq!(stem(), "a_2");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A Save Items table with rows of made groups is replaced only by one that
+    /// has a row of each of them, whatever they are called.
+    #[test]
+    fn a_table_of_made_groups_goes_over_one_of_the_same() {
+        let dir = std::env::temp_dir().join(format!("xafsview_made_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // The first is read from a file, the others have one line between them.
+        let groups = groups_of(&["cu", "m", "m", "m"], |i| {
+            (i == 0).then(|| "cu.dat".into())
+        });
+        let save = |dir: &Path, of: &[usize]| {
+            let row = |&i: &usize| Row {
+                label: groups[i].label.clone(),
+                named: format!("{ITEMS_GROUP}{}, from there", groups[i].label),
+                made: made_id(&groups, i),
+            };
+            let rows: Vec<Row> = of.iter().map(row).collect();
+            let row = |row: &Row| format!("{}\n{}1\n", row.named, items_row_label(&row.label));
+            let text = format!(
+                "{ITEMS_TITLE}n\n{}",
+                rows.iter().map(row).collect::<String>()
+            );
+            let place = SAVE_ITEMS.place(&Sources::of(&[]), "", dir.to_owned(), Owner::Table(rows));
+            let number = place.number;
+            let written = place.write([(); 8].map(|()| Some(text.clone())));
+            assert_eq!(written.failed, [""; 0]);
+            number
+        };
+        assert_eq!(save(&dir, &[0]), 1);
+        assert_eq!(save(&dir, &[0, 1]), 1, "a made group more");
+        assert_eq!(save(&dir, &[0, 1]), 1, "again");
+        assert_eq!(save(&dir, &[0, 2]), 2, "another in its place");
+        assert_eq!(save(&dir, &[0, 1, 2]), 1, "both");
+        assert_eq!(save(&dir, &[0, 1]), 3, "one of the two");
+        assert_eq!(save(&dir, &[0]), 4, "none of them");
+        assert_eq!(save(&dir, &[3, 2, 0, 1]), 1, "one more");
+        // The same text, of another session.
+        let earlier = dir.join("earlier");
+        std::fs::create_dir(&earlier).unwrap();
+        let table = "save_items_n.txt";
+        std::fs::copy(dir.join(table), earlier.join(table)).unwrap();
+        assert_eq!(save(&earlier, &[3, 2, 0, 1]), 2);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -873,6 +1046,11 @@ mod tests {
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         scan(&src, &mut found);
         assert!(found.is_empty(), "{found:#?}");
+        // Here each goes through the record of whom a file is for.
+        let own = std::fs::read_to_string(src.join("outputs.rs")).unwrap();
+        let own = own.split("#[cfg(test)]\nmod ").next().unwrap();
+        let writes = ["fs::write(", "write_all("].map(|write| own.matches(write).count());
+        assert_eq!(writes, [0, 1]);
     }
 
     #[test]
@@ -883,7 +1061,8 @@ mod tests {
             let dir = root.join(dir);
             let content = [Some("e mu\n".to_owned())];
             let written = if typed {
-                XMU.write_typed(&dir, &XMU.typed_stem("out.xmu").unwrap(), content)
+                let stem = XMU.typed_stem("out.xmu").unwrap();
+                XMU.write_typed(&dir, &stem, &Owner::Scan(None), content)
             } else {
                 let sources = Sources::of(&[]);
                 XMU.place(&sources, "out", dir.clone(), Owner::Scan(None))

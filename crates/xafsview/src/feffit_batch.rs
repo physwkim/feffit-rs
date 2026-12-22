@@ -21,6 +21,7 @@ use crate::chi_io::one_line;
 use crate::feffit_ui::{FeffitPlot, FeffitUi, SavedPath};
 use crate::group_remap::{GroupRemap, Picks};
 use crate::limit::Limit;
+use crate::outputs::{Row, made_id};
 use crate::plot::RED;
 use crate::session::{Groups, Stamp};
 
@@ -564,26 +565,27 @@ impl FeffitBatch {
     /// Build one output file per selected Save-Items item: rows are the fitted
     /// groups, columns are path indices `from..=to`. Each cell is the item's
     /// value and propagated stderr for that path, or `0` when a group's fit has
-    /// no such path (the original's `n = 0` filler). With the files, the label
-    /// of each row and the line that names its group.
-    pub(crate) fn saved_items(
-        &self,
-        groups: &Groups,
-    ) -> (Vec<(String, String)>, [Option<String>; 8]) {
+    /// no such path (the original's `n = 0` filler). With the files, whose their
+    /// rows are.
+    pub(crate) fn saved_items(&self, groups: &Groups) -> (Vec<Row>, [Option<String>; 8]) {
         let (from, to) = if self.save_from <= self.save_to {
             (self.save_from, self.save_to)
         } else {
             (self.save_to, self.save_from)
         };
         // Only groups whose last run produced a result contribute rows.
-        let (rows, fitted): (Vec<(String, String)>, Vec<Vec<SavedPath>>) = self
+        let (rows, fitted): (Vec<Row>, Vec<Vec<SavedPath>>) = self
             .placed(groups)
             .filter_map(|(i, run)| {
                 let sp = run.ui.saved_paths();
                 let label = groups[i].label.clone();
                 let source = crate::chi_io::source_of(&groups[i]);
-                let named = format!("{ITEMS_GROUP}{}, from {source}", one_line(&label));
-                (!sp.is_empty()).then_some(((label, named), sp))
+                let row = Row {
+                    named: format!("{ITEMS_GROUP}{}, from {source}", one_line(&label)),
+                    made: made_id(groups, i),
+                    label,
+                };
+                (!sp.is_empty()).then_some((row, sp))
             })
             .unzip();
 
@@ -598,7 +600,7 @@ impl FeffitBatch {
                 s,
                 "# value and propagated stderr per path index; unused paths are 0"
             );
-            for (_, named) in &rows {
+            for Row { named, .. } in &rows {
                 let _ = writeln!(s, "{named}");
             }
             let _ = write!(s, "# {:<18}", "group");
@@ -611,7 +613,7 @@ impl FeffitBatch {
                 );
             }
             let _ = writeln!(s);
-            for ((label, _), paths) in rows.iter().zip(&fitted) {
+            for (Row { label, .. }, paths) in rows.iter().zip(&fitted) {
                 s.push_str(&items_row_label(label));
                 for p in from..=to {
                     let (v, e) = paths

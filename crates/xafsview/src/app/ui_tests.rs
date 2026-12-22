@@ -3434,6 +3434,190 @@ mod output_files {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Within a session the files of a group without a source file are its own,
+    /// whatever was done to it since; those of another, though made alike, in this
+    /// session or an earlier one, and a file put in their place are not.
+    #[test]
+    fn a_made_groups_files_are_replaced_for_that_group_alone() {
+        use serde_json::{from_value, json};
+        type H = Harness<'static, XafsViewApp>;
+        let dir = sweep_folder("madegroup");
+        let session = || {
+            let mut h = app_on(&dir, "project", |h, dir| {
+                load(h, &[dir.join("cu.dat"), dir.join("low.dat")]);
+            });
+            h.state_mut().tab = Tab::Autobk;
+            h
+        };
+        let merge = |h: &mut H| make(h, "merge", json!({ "groups": ["cu", "low"] }));
+        let out = dir.join("project/Autobk");
+        let shown = |h: &mut H, i: usize| {
+            let session = &mut h.state_mut().session;
+            session.current = Some(i);
+            session.selected = [i].into();
+            h.run();
+            let field = h.get_by_label("Output file").accesskit_node().value();
+            field.unwrap().strip_suffix(".chi").unwrap().to_owned()
+        };
+        // The stem its files go to, which the Output file field shows then.
+        let save = |h: &mut H, i: usize| {
+            shown(h, i);
+            let mut old = files_under(&dir);
+            ask(h, |reply| crate::mcp::McpRequest::RunAutobk { reply }).unwrap();
+            let mut now = files_under(&dir);
+            let stem = shown(h, i);
+            for suffix in ["k.chi", "r.chi", "e.bkg", "k.bkg"] {
+                let path = out.join(format!("{stem}{suffix}"));
+                old.remove(&path);
+                assert!(now.remove(&path).is_some(), "{}", path.display());
+            }
+            assert!(now == old, "{stem}: another file changed");
+            stem
+        };
+        let mut h = session();
+        let name = merge(&mut h);
+        let numbered = |n: u32| format!("{name}_{n}");
+        assert_eq!(save(&mut h, 2), name);
+        assert_eq!(save(&mut h, 2), name, "again");
+
+        let edit = |h: &mut H, args| {
+            let args = from_value(args).unwrap();
+            ask(h, |reply| crate::mcp::McpRequest::EditMu { args, reply }).unwrap();
+        };
+        edit(&mut h, json!({ "action": "trim", "lo": 8900, "hi": 9700 }));
+        assert_eq!(save(&mut h, 2), name, "edited");
+        edit(&mut h, json!({ "action": "undo" }));
+        assert_eq!(save(&mut h, 2), name, "undone");
+        let args = json!({ "standard": "cu", "data": [&name] });
+        let args = from_value(args).unwrap();
+        ask(&mut h, |reply| crate::mcp::McpRequest::Align {
+            args,
+            reply,
+        })
+        .unwrap();
+        assert_eq!(save(&mut h, 2), name, "aligned");
+
+        let call = |h: &mut H, i, label: &str| {
+            h.state_mut()
+                .session
+                .change(i, |g| g.label = label.to_owned());
+        };
+        call(&mut h, 2, "other");
+        assert_eq!(save(&mut h, 2), "other");
+        assert_eq!(merge(&mut h), name);
+        assert_eq!(save(&mut h, 3), numbered(2), "made alike");
+        call(&mut h, 2, &name);
+        assert_eq!(save(&mut h, 2), name, "called that again");
+        assert_eq!(save(&mut h, 3), numbered(2));
+
+        h.state_mut().remove_group(2);
+        assert_eq!(save(&mut h, 2), numbered(2), "the first is removed");
+        let app = h.state_mut();
+        let second = app.session.groups[2].clone();
+        app.remove_group(2);
+        app.session.add_group(second);
+        assert_eq!(shown(&mut h, 2), numbered(3), "made again");
+        assert_eq!(save(&mut h, 2), numbered(3), "made again");
+
+        let own = out.join(format!("{}k.chi", numbered(3)));
+        std::fs::copy(out.join(format!("{}k.chi", numbered(2))), &own).unwrap();
+        assert_eq!(save(&mut h, 2), numbered(3), "a file like its own");
+        std::fs::write(&own, THEIRS).unwrap();
+        assert_eq!(save(&mut h, 2), numbered(4), "another file in its place");
+        std::fs::remove_file(&own).unwrap();
+        assert_eq!(save(&mut h, 2), numbered(3), "and gone again");
+
+        let typed = |h: &mut H, i: usize, text: &str| {
+            assert_ne!(shown(h, i), text);
+            h.get_by_label("Output file").focus();
+            h.run();
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            h.get_by_label("Output file").type_text(text);
+            h.run();
+            let field = h.get_by_label("Output file").accesskit_node().value();
+            assert_eq!(field.as_deref(), Some(text));
+            ask(h, |reply| crate::mcp::McpRequest::RunAutobk { reply }).unwrap();
+            // The name goes once another group is on screen.
+            shown(h, 0);
+        };
+        typed(&mut h, 2, &name);
+        assert_eq!(save(&mut h, 2), name, "written over by hand");
+        call(&mut h, 2, "other");
+        assert_eq!(merge(&mut h), name);
+        call(&mut h, 2, &name);
+        typed(&mut h, 3, &name);
+        assert_eq!(save(&mut h, 2), numbered(3), "and for the other");
+        assert_eq!(save(&mut h, 3), name);
+
+        let mut h = session();
+        assert_eq!(merge(&mut h), name);
+        assert_eq!(save(&mut h, 2), numbered(5), "another session");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// So does a Save Items table with a row of such a group.
+    #[test]
+    fn a_table_is_replaced_for_the_made_groups_it_has() {
+        use crate::mcp::McpRequest as Ask;
+        use serde_json::{from_value, json};
+        type H = Harness<'static, XafsViewApp>;
+        let dir = sweep_folder("madetable");
+        let mut h = app_on(&dir, "project", fitted);
+        // The last group, made of the first two.
+        let merge = |h: &mut H| {
+            let labels = h.state().session.groups.iter().take(2);
+            let labels: Vec<_> = labels.map(|g| g.label.clone()).collect();
+            make(h, "merge", json!({ "groups": labels }));
+            let made = h.state().session.groups.len() - 1;
+            h.state_mut().session.selected = [made].into();
+            ask(h, |reply| Ask::RunAutobk { reply }).unwrap();
+        };
+        // The one table that a save of the groups checked wrote.
+        let save = |h: &mut H, checked: &[usize]| {
+            let tables = || {
+                let mut tables = files_under(&dir);
+                tables.retain(|path, _| path.to_str().unwrap().ends_with("_n.txt"));
+                tables
+            };
+            for (path, mut text) in tables() {
+                text.extend(b"# an earlier save\n");
+                std::fs::write(path, text).unwrap();
+            }
+            let before = tables();
+            h.state_mut().session.selected = checked.iter().copied().collect();
+            for args in [
+                json!({ "action": "run_all" }),
+                json!({ "action": "save_items", "items": ["n"] }),
+            ] {
+                let args = from_value(args).unwrap();
+                ask(h, |reply| Ask::FeffitBatch { args, reply }).unwrap();
+            }
+            let mut written = tables();
+            written.retain(|path, text| before.get(path) != Some(text));
+            let names = written.keys().map(|path| path.file_name().unwrap());
+            names.collect::<Vec<_>>().join(" ".as_ref())
+        };
+        merge(&mut h);
+        assert_eq!(save(&mut h, &[0]), "save_items_n.txt");
+        assert_eq!(save(&mut h, &[0, 2]), "save_items_n.txt", "a merge more");
+        assert_eq!(save(&mut h, &[0, 2]), "save_items_n.txt", "again");
+        assert_eq!(save(&mut h, &[0]), "save_items_2_n.txt", "a merge less");
+        h.state_mut().remove_group(2);
+        merge(&mut h);
+        assert_eq!(save(&mut h, &[0, 2]), "save_items_2_n.txt", "made again");
+        assert_eq!(save(&mut h, &[0, 2]), "save_items_2_n.txt", "again");
+        assert_eq!(save(&mut h, &[2]), "save_items_3_n.txt", "alone");
+
+        let mut h = app_on(&dir, "project", fitted);
+        merge(&mut h);
+        assert_eq!(
+            save(&mut h, &[0, 2]),
+            "save_items_4_n.txt",
+            "another session"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// Line breaks and tabs of a label, a group's source or a scan's name break no
     /// line and no column of what is written for it, and a second run knows its files.
     #[test]

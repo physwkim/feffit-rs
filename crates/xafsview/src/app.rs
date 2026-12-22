@@ -3001,7 +3001,8 @@ impl XafsViewApp {
             let written = match typed {
                 Some(stem) => {
                     let dir = chi_output_dir(&self.session.folders, g);
-                    outputs::CHI.write_typed(&dir, stem, files)
+                    let owner = Owner::of_group(&self.session.groups, i);
+                    outputs::CHI.write_typed(&dir, stem, &owner, files)
                 }
                 None => places.write(i, files),
             };
@@ -3027,8 +3028,10 @@ impl XafsViewApp {
         use std::hash::{Hash as _, Hasher as _};
         let current = self.session.current?;
         let mut hasher = std::hash::DefaultHasher::new();
-        for g in self.session.groups.iter() {
+        let groups = &self.session.groups;
+        for (i, g) in groups.iter().enumerate() {
             (
+                groups.stamp(i).id(),
                 &g.label,
                 &g.filename,
                 chi_output_dir(&self.session.folders, g),
