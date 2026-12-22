@@ -658,7 +658,8 @@ pub struct PlotDataArgs {
     /// Stacking offset between curves (data units).
     #[schemars(transform = crate::plot_data::STACK.schema())]
     pub stack: Option<Given<f64>>,
-    /// "Same height": scale every curve to one peak-to-peak height.
+    /// "Same height": scale the curves to one peak-to-peak height; one with
+    /// no height stays as it is.
     pub same_height: Option<bool>,
 }
 
@@ -677,8 +678,9 @@ pub struct FeffitGraphArgs {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct XanesArgs {
     /// The spectrum to work on, by group label (must be normalized).
-    /// Another one sets the region to its span and the arctangent's center to
-    /// its E₀.
+    /// The region is its span and the arctangent's center its E₀, as they are
+    /// now, until given; a given one moves with the group's energy shift and
+    /// is dropped when another spectrum is picked.
     pub spectrum: Option<GroupRef>,
     /// Which array: "norm" or "flat".
     pub array: Option<String>,
@@ -896,8 +898,8 @@ pub struct PeakFitArgs {
 pub struct WatcherArgs {
     /// "start" (from what the folder holds now), "stop" (the scan under way
     /// is imported too), "check" (look at the folder now, as each interval
-    /// does) or "status" (also what the imports since the last start skipped
-    /// or failed, with the reasons).
+    /// does) or "status" (also what of the imports since the last start was
+    /// skipped, failed or done in part, with the reasons).
     pub action: String,
     /// The folder to watch.
     pub dir: Option<McpPath>,
@@ -1450,7 +1452,7 @@ impl XafsMcp {
 #[tool_router(vis = "pub(crate)")]
 impl XafsMcp {
     #[tool(
-        description = "Load XAS data (beamline column files or .xmu): columns are auto-detected, μ(E) is built and each file becomes a group. `path` loads one file (it becomes current); `paths` loads a batch with the first file's column mapping."
+        description = "Load XAS data (beamline column files or .xmu): columns are auto-detected, μ(E) is built and each file becomes a group. `path` loads one file (it becomes current); `paths` loads a batch with the first file's column mapping. Names each file skipped or failed, and what of a file was not read."
     )]
     async fn load_data(
         &self,
@@ -1619,7 +1621,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Build and show the In-situ map (scan-series image, the BL10C IMAGE view): channel \"rdf\" (|χ(R)| rows) or \"xanes\" (normalized μ(E) on a common grid) from the loaded groups, or open a BL10C series .dat via `file`. `reference` (1-based) subtracts that scan (the Sub map); `save` writes the displayed map as an OriginPro-ready tab-separated matrix."
+        description = "Build and show the In-situ map (scan-series image, the BL10C IMAGE view): channel \"rdf\" (|χ(R)| rows) or \"xanes\" (normalized μ(E) on a common grid) from the loaded groups, or open a BL10C series .dat via `file`. `reference` (1-based) subtracts that scan (the Sub map); `save` writes the displayed map as an OriginPro-ready tab-separated matrix. Returns the map's size and value range and each scan not measured over all of it, also with the error of a failed save."
     )]
     async fn insitu_map(
         &self,
@@ -1687,7 +1689,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Drive the Plot Data window (opens it): `action` add_groups / clear / clear_fit / send_fit, `graph_item` by combo label (k.chi, r.chi, norm, …), and the display controls show_fit, swap_bg, kweight, stack, same_height. Only the given fields change."
+        description = "Drive the Plot Data window (opens it): `action` add_groups / clear / clear_fit / send_fit, `graph_item` by combo label (k.chi, r.chi, norm, …), and the display controls show_fit, swap_bg, kweight, stack, same_height. Only the given fields change. Returns what is displayed, why a sent fit is not drawn, what of a loaded file was not read, and each curve same_height leaves as it is."
     )]
     async fn plot_data(
         &self,
@@ -1737,7 +1739,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Drive the LCF window (opens it): pick the target, the standards, the array, the E range and whether weights stay between 0 and 1, and run the linear-combination fit, or with series fit each checked group in turn with the same standards (Athena's LCF sequence). Returns the weights with their uncertainties, their sum, the R-factor and reduced χ², or the series as tab-separated columns."
+        description = "Drive the LCF window (opens it): pick the target, the standards, the array, the E range and whether weights stay between 0 and 1, and run the linear-combination fit, or with series fit each checked group in turn with the same standards (Athena's LCF sequence). Returns the weights with their uncertainties, their sum, the R-factor and reduced χ², or the series as tab-separated columns, also with the error of a failed save; and the E range used when a spectrum ends inside the one asked for."
     )]
     async fn lcf(&self, Parameters(a): Parameters<LcfArgs>) -> Result<CallToolResult, ErrorData> {
         self.roundtrip(|reply| McpRequest::Lcf {
@@ -1759,7 +1761,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Drive the Align / Calibrate window (opens it). mode \"align\": fit each data group's shift onto the standard by the derivatives of their μ(E) or of their reference foils (compare \"reference\"), as Athena does, and shift the groups (apply = false only reports). mode \"calibrate\": move the energy `from` on a group's edge, or on its foil's (compare \"reference\"), to `to` (picking the group sets them to that edge and the tabulated edge nearest it); `to` becomes the E0 of what is calibrated, and by the foil the group keeps its own. Returns the shifts, those of align with their uncertainty and scale; align names each group it could not align or shift, and answers an error only when it could none."
+        description = "Drive the Align / Calibrate window (opens it). mode \"align\": fit each data group's shift onto the standard by the derivatives of their μ(E) or of their reference foils (compare \"reference\"), as Athena does, and shift the groups (apply = false only reports). mode \"calibrate\": move the energy `from` on a group's edge, or on its foil's (compare \"reference\"), to `to` (picking the group sets them to that edge and the tabulated edge nearest it); `to` becomes the E0 of what is calibrated, and by the foil the group keeps its own. Returns the shifts, those of align with their uncertainty, scale and, when the data end inside the range asked for, the range used; align names each group it could not align or shift, and answers an error only when it could none."
     )]
     async fn align(
         &self,
@@ -1773,7 +1775,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Drive the Difference / Log-ratio window (opens it). mode \"difference\": data − m × standard in one form of μ(E) and the area under it (make_group adds it as a group). mode \"log_ratio\": fit the cumulant differences ΔR, Δσ², ΔC3, ΔC4 of one shell from both groups' χ(q), back-transformed with the standard's settings."
+        description = "Drive the Difference / Log-ratio window (opens it). mode \"difference\": data − m × standard in one form of μ(E) and the area under it (make_group adds it as a group). mode \"log_ratio\": fit the cumulant differences ΔR, Δσ², ΔC3, ΔC4 of one shell from both groups' χ(q), back-transformed with the standard's settings. Returns the area, with the range used when the data do not cover the standard's, or the cumulant differences."
     )]
     async fn difference(
         &self,
@@ -1815,7 +1817,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Drive the Group values window (opens it): Athena's tables of each group's E0, edge step, energy shift with the uncertainty of the alignment that set it, and white-line position (the first maximum of μ(E) above E0, refined on the flattened μ(E)), over the checked or all groups, with their average and standard deviation; the graph plots one of them against the groups' order. Returns the table as tab-separated columns; save writes it."
+        description = "Drive the Group values window (opens it): Athena's tables of each group's E0, edge step, energy shift with the uncertainty of the alignment that set it, and white-line position (the first maximum of μ(E) above E0, refined on the flattened μ(E)), over the checked or all groups, with their average and standard deviation; the graph plots one of them against the groups' order. Returns the table as tab-separated columns, also with the error of a failed save; save writes it."
     )]
     async fn group_values(
         &self,
@@ -1829,7 +1831,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Drive the Peak fit window (opens it): fit a normalized group's flattened (or normalized) μ(E) over E0 + emin … E0 + emax with a sum of steps and peaks, each height · shape(E; center, width[, extra]), as Athena does with larch (lmfit's lineshapes, weighted by the group's stddev when it has one). Returns the report: R-factor, chi-square, reduced chi-square, and each lineshape's values with their errors (\"fixed\" where held); a peak's area is its height. groups fits each in turn from the last fit and returns a table; fit false only sums; save writes the fit to a file."
+        description = "Drive the Peak fit window (opens it): fit a normalized group's flattened (or normalized) μ(E) over E0 + emin … E0 + emax with a sum of steps and peaks, each height · shape(E; center, width[, extra]), as Athena does with larch (lmfit's lineshapes, weighted by the group's stddev when it has one). Returns the report: R-factor, chi-square, reduced chi-square, and each lineshape's values with their errors (\"fixed\" where held); a peak's area is its height. groups fits each in turn from the last fit and returns a table; fit false only sums; save writes the fit to a file, and one that fails answers an error with the report."
     )]
     async fn peak_fit(
         &self,
@@ -1843,7 +1845,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Drive the Data watcher (opens it), Athena's watch of a folder while a series is measured: a scan file matching the pattern is imported with the columns chosen in Open data (one scan of the series must be opened there first) once a newer matching file has appeared and it has not changed since the last check; stop imports the scan under way too. Each import is reduced as Open data does, and with align each scan is aligned to the standard. A scan is imported after the reply that names it complete: status tells how many wait, and names each one skipped or failed since the start, with the reason."
+        description = "Drive the Data watcher (opens it), Athena's watch of a folder while a series is measured: a scan file matching the pattern is imported with the columns chosen in Open data (one scan of the series must be opened there first) once a newer matching file has appeared and it has not changed since the last check; stop imports the scan under way too. Each import is reduced as Open data does, and with align each scan is aligned to the standard. A scan is imported after the reply that names it complete: status tells how many wait, and names each one since the start that was skipped or failed, read in part, aligned over less than the range asked for, or given a background beyond its χ(k) standard, with the reason."
     )]
     async fn watcher(
         &self,
@@ -1879,7 +1881,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Drive the PCA window (opens it): pick the training set, the array and the E range, then action \"train\" (returns the suggested component count and the scree table) or \"fit\" (reconstruct `unknown` with `ncomps` components)."
+        description = "Drive the PCA window (opens it): pick the training set, the array and the E range, then action \"train\" (returns the suggested component count and the scree table) or \"fit\" (reconstruct `unknown` with `ncomps` components). Both name the E range used when a spectrum ends inside the one asked for."
     )]
     async fn pca(&self, Parameters(a): Parameters<PcaArgs>) -> Result<CallToolResult, ErrorData> {
         self.roundtrip(|reply| McpRequest::Pca {
@@ -1994,7 +1996,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "The Open data window: browse a folder, stage / unstage raw scan files, set the reading format (mode, columns, header lines, numbering, clamping) on the first staged file, and press Autobk Start; returns the browser and reading-format state."
+        description = "The Open data window: browse a folder, stage / unstage raw scan files, set the reading format (mode, columns, header lines, numbering, clamping) on the first staged file, and press Autobk Start; returns the browser and reading-format state, or with start the job's summary, each file skipped or failed, and what of a file was not read."
     )]
     async fn open_data(
         &self,
@@ -2066,7 +2068,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "The Extract XAS measured time window: give the file series (replaces the table), Clear, and/or Save as a single file; returns the start / finish table in hours from the first scan."
+        description = "The Extract XAS measured time window: give the file series (replaces the table), Clear, and/or Save as a single file; returns the start / finish table in hours from the first scan, also with the error of a failed save."
     )]
     async fn time_resolved(
         &self,
@@ -2104,7 +2106,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "The Autobk tab's Theory standard: load a FEFF chi.dat as the χ(k) standard that constrains the AUTOBK background, or clear it; returns the loaded standard."
+        description = "The Autobk tab's Theory standard: load a FEFF chi.dat as the χ(k) standard that constrains the AUTOBK background, or clear it; returns the loaded standard and what of the file was not read. The calls that run AUTOBK name each group whose background goes beyond the standard's k."
     )]
     async fn theory(
         &self,
@@ -2115,7 +2117,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "File menu's Athena project: open a .prj (each record becomes a group computed as Athena does for its kind, with the settings its record holds, so it shows as it did in Athena) or save the checked groups (else the current one) as a .prj, each with the settings it was reduced with, else its record's; returns the summary and what was not carried over. A record that cannot be computed is opened too, and the answer is then an error that names it."
+        description = "File menu's Athena project: open a .prj (each record becomes a group computed as Athena does for its kind, with the settings its record holds, so it shows as it did in Athena) or save the checked groups (else the current one) as a .prj, each with the settings it was reduced with, else its record's; returns the summary, what was not carried over, and each opened group whose background goes beyond its χ(k) standard. A record that cannot be computed is opened too, and the answer is then an error that names it."
     )]
     async fn athena(
         &self,
