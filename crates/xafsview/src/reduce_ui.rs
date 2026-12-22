@@ -16,7 +16,7 @@ use feffit::xasdata::{
 
 use crate::group_remap::GroupRemap;
 use crate::limit::Limit;
-use crate::outputs::Stem;
+use crate::outputs::{CHI, Stem};
 
 /// Which reduction stage to display on the plot.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -281,7 +281,10 @@ impl ReductionUi {
         let typed = self.typed_output.as_ref();
         typed
             .filter(|(i, name)| *i == idx && !name.trim().is_empty())
-            .map(|(_, name)| Stem::typed(name).map_err(|e| format!("Output file: {e}")))
+            .map(|(_, name)| {
+                CHI.typed_stem(name)
+                    .map_err(|e| format!("Output file: {e}"))
+            })
             .transpose()
     }
 
@@ -1082,7 +1085,7 @@ mod tests {
             typed_output: Some((1, "mine.chi".to_owned())),
             ..Default::default()
         };
-        let mine = Ok(Some(Stem::typed("mine").unwrap()));
+        let mine = Ok(Some(CHI.typed_stem("mine").unwrap()));
         assert_eq!(r.typed_stem(1), mine);
         assert_eq!(r.typed_stem(0), Ok(None), "another target keeps its own");
         r.remap_groups(GroupRemap::Removed(0));

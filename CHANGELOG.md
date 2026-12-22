@@ -231,6 +231,9 @@ versioned independently.
 - An Only FT run whose data differ from an earlier fit's no longer
   replaces that fit's .dat files; its own go to the next number, so a
   set of files on disk always describes one run.
+- A name typed into Output file keeps what follows its dots: "scan.001"
+  and "scan.002" no longer both write "scank.chi"; only .chi and .bkg
+  are dropped.
 
 ## [0.4.1] - 2026-12-17
 

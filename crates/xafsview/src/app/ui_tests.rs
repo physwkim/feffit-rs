@@ -3253,6 +3253,55 @@ mod output_files {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A name typed into Output file loses the ending of the files it is for, and
+    /// nothing else: scans numbered after a dot go to files of their own.
+    #[test]
+    fn a_typed_name_keeps_all_but_the_files_own_ending() {
+        let dir = sweep_folder("typed");
+        let mut h = app_on(&dir, "project", |h, dir| {
+            load(h, &[dir.join("cu.dat")]);
+        });
+        let out = dir.join("project/Autobk");
+        click(&mut h, "Autobk");
+        for (typed, stem) in [
+            ("scan.001", Some("scan.001")),
+            ("scan.002", Some("scan.002")),
+            ("scan.003.chi", Some("scan.003")),
+            ("Cu 1.5 GPa", Some("Cu 1.5 GPa")),
+            ("a.CHI", Some("a")),
+            ("b.bkg", Some("b")),
+            ("c.chi.chi", Some("c.chi")),
+            ("Zink.chi", Some("Zink")),
+            ("d", Some("d")),
+            (".chi", None),
+        ] {
+            let _ = std::fs::remove_dir_all(&out);
+            std::fs::create_dir_all(&out).unwrap();
+            h.get_by_label("Output file").click();
+            h.run();
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            h.get_by_label("Output file").type_text(typed);
+            h.run();
+            let ran = ask(&mut h, |reply| crate::mcp::McpRequest::RunAutobk { reply });
+            let files = files_under(&out).into_keys();
+            let files: Vec<_> = files
+                .map(|p| p.strip_prefix(&out).unwrap().to_owned())
+                .collect();
+            match stem {
+                Some(stem) => {
+                    let of = ["e.bkg", "k.bkg", "k.chi", "r.chi"].map(|s| format!("{stem}{s}"));
+                    assert_eq!(files, of.map(std::path::PathBuf::from), "{typed}");
+                    ran.expect(typed);
+                }
+                None => {
+                    let told = format!("Output file: \"{typed}\" is not a file name");
+                    assert_eq!((ran, files.len()), (Err(told), 0));
+                }
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// "Only FT" makes no .fit files. Those of a fit before it stay, and so do their
     /// .dat files: a run of one group, of several and of the batch window puts data
     /// that differ under the next number, and a full fit takes the first name again.

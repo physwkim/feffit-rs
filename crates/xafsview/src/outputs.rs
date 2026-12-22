@@ -97,20 +97,6 @@ impl Stem {
             .map(Self)
     }
 
-    /// The stem of a file name the user typed, which is taken as it is or
-    /// refused.
-    pub(crate) fn typed(name: &str) -> Result<Self, String> {
-        let plain = plain_name(name);
-        let stem = Path::new(&plain).file_stem();
-        match stem.and_then(|stem| Self::of(&stem.to_string_lossy())) {
-            Some(stem) if plain == name.trim().trim_end_matches(['.', ' ']) => Ok(stem),
-            Some(_) => Err(format!(
-                "\"{name}\" is not a file name; \"{plain}\" would be one"
-            )),
-            None => Err(format!("\"{name}\" is not a file name")),
-        }
-    }
-
     fn numbered(&self, n: u32) -> Self {
         Self(numbered(&self.0, n))
     }
@@ -307,6 +293,27 @@ impl<const N: usize> Outputs<N> {
         owner: Owner,
     ) -> Place<N> {
         self.under(label, dir, owner).free(sources, &HashSet::new())
+    }
+
+    /// The stem of a file name the user typed, which is taken as it is, but for
+    /// an extension the set's files have themselves, or refused.
+    pub(crate) fn typed_stem(&self, name: &str) -> Result<Stem, String> {
+        let plain = plain_name(name);
+        let of_the_set = |ext: &str| {
+            let mut own = self.suffixes.iter().filter_map(|s| s.rsplit_once('.'));
+            own.any(|(_, own)| own.eq_ignore_ascii_case(ext))
+        };
+        let stem = match plain.rsplit_once('.') {
+            Some((stem, ext)) if of_the_set(ext) => stem,
+            _ => &plain,
+        };
+        match Stem::of(stem) {
+            Some(stem) if plain == name.trim().trim_end_matches(['.', ' ']) => Ok(stem),
+            Some(_) => Err(format!(
+                "\"{name}\" is not a file name; \"{plain}\" would be one"
+            )),
+            None => Err(format!("\"{name}\" is not a file name")),
+        }
     }
 
     fn base(&self, label: &str) -> Stem {
@@ -874,7 +881,7 @@ mod tests {
             let dir = root.join(dir);
             let content = [Some("e mu\n".to_owned())];
             let written = if typed {
-                XMU.write_typed(&dir, &Stem::typed("out.xmu").unwrap(), content)
+                XMU.write_typed(&dir, &XMU.typed_stem("out.xmu").unwrap(), content)
             } else {
                 let sources = Sources::of(&[]);
                 XMU.place(&sources, "out", dir.clone(), Owner::Scan(None))
