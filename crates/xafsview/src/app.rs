@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use eframe::egui;
-use feffit::xasdata::{ColumnFile, Folders, ReduceError, ReduceParams, XasGroup};
+use feffit::xasdata::{ColumnFile, Folders, ReduceError, ReduceParams, Stages, XasGroup};
 use rsplot::widget::form;
 
 use crate::align_ui::AlignWindow;
@@ -2485,8 +2485,9 @@ impl XafsViewApp {
     /// [`finish_athena`](Self::finish_athena) adds them. Returns whether the
     /// job started; when not, the status line says why.
     fn load_athena(&mut self, path: std::path::PathBuf) -> bool {
+        let fallback = self.settings();
         let imported = match feffit::xasdata::AthenaProject::read(&path) {
-            Ok(project) => project.to_groups(&self.settings()),
+            Ok(project) => project.to_groups(&fallback),
             Err(e) => {
                 self.status
                     .error(format!("{}: not opened: {e}", file_name_of(&path)));
@@ -2499,8 +2500,12 @@ impl XafsViewApp {
             let mut reduced = imported.reduce(|| {
                 job.progress(done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
             });
-            for (g, _) in &mut reduced.groups {
+            for (g, done) in &mut reduced.groups {
                 g.filename = Some(path.clone());
+                // Its record does not say the k-weight of its transforms.
+                if done.is_ok() && Stages::of(g) == Stages::Transform {
+                    g.reduced_with = Some(g.settings(&fallback).into_owned());
+                }
             }
             Box::new(move |app: &mut Self| app.finish_athena(&path, reduced))
         });

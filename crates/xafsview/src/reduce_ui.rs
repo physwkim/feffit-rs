@@ -173,8 +173,8 @@ pub struct ReductionUi {
     /// file" field) and the group it was typed for: Autobk Start on that group
     /// alone writes χ(k) to `<stem>k.chi` and χ(R) to `<stem>r.chi`.
     typed_output: Option<(usize, String)>,
-    /// The group and parameter record [`follow_group`](Self::follow_group)
-    /// last saw.
+    /// The group [`follow_group`](Self::follow_group) last saw, and its own
+    /// settings.
     followed: Option<(usize, Option<ReduceParams>)>,
     /// The fields' settings when they last took a group's record, or their
     /// starting ones. Fields unlike it hold settings no group was reduced
@@ -446,24 +446,26 @@ impl ReductionUi {
         self.rwindow = p.xftr.window;
     }
 
-    /// Show the settings the current group's graphs were made with, whenever
-    /// the current group or its record changes. A group without a record
-    /// leaves the fields as they are, and so do fields holding settings no
-    /// group was reduced with yet (an edit the live preview did not run, such
-    /// as one over MCP), until a run records them.
+    /// Show the current group's own settings, those it was reduced with or its
+    /// Athena record's, whenever the current group or its settings change. A
+    /// group with neither leaves the fields as they are, and so do fields
+    /// holding settings no group was reduced with yet (an edit the live preview
+    /// did not run, such as one over MCP), until a run records them.
     pub fn follow_group(&mut self, current: Option<(usize, &XasGroup)>) {
         let Some((idx, g)) = current else {
             self.followed = None;
             return;
         };
+        let has_own = g.reduced_with.is_some() || g.athena.is_some();
+        let own = has_own.then(|| g.settings(&self.loaded).into_owned());
         if self
             .followed
             .as_ref()
-            .is_some_and(|(i, rec)| *i == idx && rec.as_ref() == g.reduced_with.as_ref())
+            .is_some_and(|(i, seen)| *i == idx && *seen == own)
         {
             return;
         }
-        if let Some(p) = &g.reduced_with {
+        if let Some(p) = &own {
             let fields = self.reduce_params();
             let unapplied = self.loaded != fields;
             if !unapplied || fields == *p {
@@ -473,7 +475,7 @@ impl ReductionUi {
                 self.loaded = self.reduce_params();
             }
         }
-        self.followed = Some((idx, g.reduced_with.clone()));
+        self.followed = Some((idx, own));
     }
 
     /// A group was reduced with what the fields show.

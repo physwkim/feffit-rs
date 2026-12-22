@@ -196,6 +196,93 @@ fn an_athena_project_opens_with_each_records_settings_and_saves_them_back() {
     assert_eq!(rbkg, [Some(1.0), Some(1.2)]);
 }
 
+/// An Athena project of a spectrum, its χ(k) alone, its XANES and a record of
+/// no kind, each with a kmax, an rmax and an Rbkg of its own.
+fn write_kinds_project(path: &std::path::Path) {
+    let mut project = feffit::xasdata::AthenaProject::read(ATHENA_PRJ.as_ref()).unwrap();
+    let spectrum = project.records.swap_remove(0);
+    let of_kind = |(i, name): (usize, &str)| {
+        let mut r = spectrum.clone();
+        r.key = name.to_owned();
+        r.set_arg("label", name);
+        for kind in ["xmu", "chi", "xanes"] {
+            let flag = if kind == name { "1" } else { "0" };
+            r.set_arg(&format!("is_{kind}"), flag);
+        }
+        let i = i as f64;
+        r.set_arg("fft_kmax", 12.0 - i);
+        r.set_arg("bft_rmax", 3.0 + 0.5 * i);
+        r.set_arg("bkg_rbkg", 1.0 + 0.1 * i);
+        if name == "chi" {
+            r.x = (0..320).map(|i| 0.05 * f64::from(i)).collect();
+            r.y = r.x.iter().map(|k| (4.4 * k).sin() / (1.0 + k)).collect();
+            (r.i0, r.signal, r.stddev) = (None, None, None);
+        }
+        r
+    };
+    project.records = ["xmu", "chi", "xanes", "plain"]
+        .into_iter()
+        .enumerate()
+        .map(of_kind)
+        .collect();
+    project.write(path).unwrap();
+}
+
+/// The number shown in the Autobk tab's field called `name`.
+fn field(h: &Harness<'static, XafsViewApp>, name: &str) -> f64 {
+    let shown = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, name);
+    let shown = shown.value().unwrap();
+    shown.split(' ').next().unwrap().parse().unwrap()
+}
+
+/// A group of an Athena project shows its own settings when it is picked,
+/// whatever its kind and whichever group the fields showed before.
+#[test]
+fn a_picked_group_shows_its_own_settings_whatever_its_kind() {
+    let dir = folder("kinds", &[]);
+    let path = dir.join("kinds.prj");
+    write_kinds_project(&path);
+    let mut h = harness();
+    assert!(h.state_mut().load_athena(path));
+    h.state_mut().tab = Tab::Autobk;
+    settle(&mut h);
+    assert_eq!(labels(&h), ["xmu", "chi", "xanes", "plain"]);
+    let own = [
+        [12.0, 3.0, 1.0],
+        [11.0, 3.5, 1.1],
+        [10.0, 4.0, 1.2],
+        [9.0, 4.5, 1.3],
+    ];
+    for i in [3, 1, 0, 2, 1, 3, 0, 1] {
+        h.state_mut().session.current = Some(i);
+        h.run();
+        let shown = ["kmax", "rmax", "Rbkg"].map(|name| field(&h, name));
+        assert_eq!(shown, own[i], "{}", labels(&h)[i]);
+    }
+
+    // The k-weight is the one its graph was made with, which no record tells.
+    h.state_mut().session.current = Some(0);
+    h.run();
+    type_in(&mut h, "kweight", "3");
+    h.key_press(egui::Key::Enter);
+    h.run();
+    for (i, kweight) in [(1, 2.0), (0, 3.0)] {
+        h.state_mut().session.current = Some(i);
+        h.run();
+        assert_eq!(field(&h, "kweight"), kweight, "{}", labels(&h)[i]);
+    }
+
+    // A k-weight set for a record without one is no setting of the record.
+    h.state_mut().session.current = Some(2);
+    h.run();
+    h.state_mut().reduction.kweight = 1;
+    h.run();
+    h.state_mut().session.current = Some(0);
+    h.run();
+    assert_eq!(field(&h, "kweight"), 1.0, "a value no group has yet stays");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// After a tool replaced the current group, setting a field back to the
 /// value of the last refit runs the reduction again: the group no longer
 /// holds what that refit made.
