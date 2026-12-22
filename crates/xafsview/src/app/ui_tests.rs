@@ -10466,6 +10466,72 @@ fn every_tab_and_window_names_its_inputs() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A parameter keeps the value and the expression a call leaves out, the reply
+/// says what it is now, and a new one without what its kind needs is refused
+/// with the whole call.
+#[test]
+fn a_parameter_call_keeps_what_it_leaves_out() {
+    let mut h = harness();
+    h.state_mut().tab = Tab::Feffit;
+    let mut set = |params: serde_json::Value| {
+        let args = json!({ "feffit": { "params": params } });
+        let reply = h
+            .state_mut()
+            .apply_mcp_params(serde_json::from_value(args).unwrap());
+        h.run();
+        let amp = h.query_by_label("amp value");
+        let amp = amp.and_then(|n| n.accesskit_node().numeric_value());
+        let alpha = h.query_by_label("alpha expression");
+        (reply, amp, alpha.and_then(|n| n.accesskit_node().value()))
+    };
+    let half = Some("amp*0.5".to_owned());
+    let start = set(json!([
+        {"name": "amp", "kind": "vary", "value": 0.85},
+        {"name": "alpha", "kind": "expr", "expr": "amp*0.5"},
+    ]));
+    assert_eq!((start.1, &start.2), (Some(0.85), &half));
+    let said = |text: &str| Ok(format!("set: {text}"));
+    assert_eq!(
+        set(json!([{"name": "amp", "kind": "fixed"}])),
+        (said("param amp = fixed 0.85"), Some(0.85), half.clone())
+    );
+    assert_eq!(
+        set(json!([{"name": "alpha", "kind": "fixed", "value": 0.1}])),
+        (said("param alpha = fixed 0.1"), Some(0.85), None)
+    );
+    assert_eq!(
+        set(json!([{"name": "alpha", "kind": "expr"}])),
+        (
+            said("param alpha = expr \"amp*0.5\""),
+            Some(0.85),
+            half.clone()
+        )
+    );
+    for (kind, needs) in [
+        ("vary", "a value"),
+        ("fixed", "a value"),
+        ("expr", "an expression"),
+    ] {
+        assert_eq!(
+            set(json!([
+                {"name": "amp", "kind": "vary", "value": 2},
+                {"name": "beta", "kind": kind},
+            ])),
+            (
+                Err(format!("parameter \"beta\": kind \"{kind}\" needs {needs}")),
+                Some(0.85),
+                half.clone()
+            )
+        );
+    }
+    let twice = json!([
+        {"name": "beta", "kind": "vary", "value": 2},
+        {"name": "beta", "kind": "fixed"},
+    ]);
+    let wanted = said("param beta = vary 2, param beta = fixed 2");
+    assert_eq!(set(twice).0, wanted);
+}
+
 /// A bound field takes a typed number, and a cleared field is no bound (∞).
 #[test]
 fn a_bound_field_takes_a_number_and_clearing_it_removes_the_bound() {
@@ -10862,8 +10928,7 @@ fn tool_args(
             }
         }
         Some("array") => tool_args(tool, root, &schema["items"], format!("{path}[]"), out),
-        Some("boolean") => {}
-        Some("number" | "integer" | "string") => out.push((path, schema.clone())),
+        Some("boolean" | "number" | "integer" | "string") => out.push((path, schema.clone())),
         _ => panic!("{tool} {path}: a schema the sweep cannot read: {schema}"),
     }
 }
@@ -10997,7 +11062,7 @@ const FREE: &[(&str, &[&str], &str)] = {
 /// The integers held to what a [`ToolBench`] has loaded, and what a refusal
 /// calls them.
 const NOW: &[(&str, &str, i64, i64, &str)] = &[
-    ("build_feff_inp", "absorber", 0, 0, "absorber"),
+    ("build_feff_inp", "absorber", 0, 1, "absorber"),
     ("data", "current", 0, 2, "group index"),
     ("insitu_map", "reference", 1, 3, "reference"),
     ("insitu_map", "scan", 1, 3, "scan"),
@@ -11033,7 +11098,7 @@ fn number_args() -> Vec<NumberArg> {
             .any(|(t, p, s)| (t.as_str(), p.as_str()) == (tool, path) && is_a(s, "string"))
     };
     for (tool, path, schema) in all.clone() {
-        if is_a(&schema, "string") {
+        if is_a(&schema, "string") || is_a(&schema, "boolean") {
             continue;
         }
         let whole = is_a(&schema, "integer");
@@ -11199,7 +11264,10 @@ impl ToolBench {
                 json!({
                     "title": "copper", "a": 3.61, "b": 3.61, "c": 3.61, "alpha": 90, "beta": 90,
                     "gamma": 90, "edge": "K", "space_group": 1, "cluster_size": 3, "absorber": 0,
-                    "sites": [{"element": "Cu", "x": 0, "y": 0, "z": 0}],
+                    "sites": [
+                        {"element": "Cu", "x": 0, "y": 0, "z": 0},
+                        {"element": "O", "x": 0.5, "y": 0.5, "z": 0.5},
+                    ],
                 }),
             ),
             ("close_window", json!({"name": "about"})),
@@ -11402,7 +11470,7 @@ impl ToolBench {
             (
                 "self_absorption",
                 json!({
-                    "algorithm": "booth", "group": "cu_000", "formula": "CuO", "absorber": "Cu",
+                    "algorithm": "booth", "group": "cu_000", "formula": "CuFeO2", "absorber": "Cu",
                     "edge": "K", "angle_in": 45, "angle_out": 45, "density": 6,
                     "thickness": 1000,
                 }),
@@ -11412,7 +11480,7 @@ impl ToolBench {
                 json!({"method": "fraction", "fraction": 0.5, "groups": ["cu_001"]}),
             ),
             ("set_e0", json!({"method": "default", "scope": "current"})),
-            ("set_graph", json!({"graph": "Normalize"})),
+            ("set_graph", json!({"graph": "*K.CHI"})),
             (
                 "set_params",
                 json!({"autobk": {
@@ -11914,6 +11982,557 @@ fn an_index_names_one_of_the_columns_that_share_a_label() {
         "{told}"
     );
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// What [`sweep_a_call_changes_only_the_field_it_gives`] leaves out, the tool
+/// or the arguments named: none is a field of a tab or a window, or giving it
+/// does more than set it.
+const NO_FIELD: &[(&str, &[&str], &str)] = {
+    const ACTS: &str = "works on the groups, the paths or files";
+    const SHOWS: &str = "shows another thing, or shows it otherwise";
+    const TELLS: &str = "tells what there is";
+    const OF_THE_CALL: &str = "takes its values for the call alone";
+    const DOES: &str = "a button, a file or what a button is to work on";
+    const PICKS: &str = "by its text sets more: what is picked has values of its own";
+    const ONE: &str = "one value alone is in its range here";
+    &[
+        ("add_path", &[], ACTS),
+        ("athena", &[], ACTS),
+        ("close_window", &[], SHOWS),
+        ("data", &[], ACTS),
+        ("deglitch", &[], OF_THE_CALL),
+        ("edit_mu", &[], OF_THE_CALL),
+        ("feffit_file", &[], ACTS),
+        ("get_results", &[], TELLS),
+        ("graph", &[], SHOWS),
+        ("load_data", &[], ACTS),
+        ("log", &[], TELLS),
+        ("open_window", &[], SHOWS),
+        ("remove_groups", &[], ACTS),
+        ("remove_paths", &[], ACTS),
+        ("run_autobk", &[], ACTS),
+        ("run_feff", &[], "its other backend is a program to install"),
+        ("run_multi_autobk", &[], ACTS),
+        ("screenshot", &[], TELLS),
+        ("select_groups", &[], ACTS),
+        ("set_tab", &[], SHOWS),
+        ("set_theme", &[], SHOWS),
+        ("set_zoom", &[], SHOWS),
+        ("theory", &[], ACTS),
+        ("time_resolved", &[], ACTS),
+        ("align", &["apply"], DOES),
+        (
+            "align",
+            &["compare"],
+            "no group here has the foil it asks for",
+        ),
+        (
+            "align",
+            &["mode", "group", "from", "to"],
+            "calibrating moves the group, and `from` with it",
+        ),
+        ("data_type", &["groups"], DOES),
+        ("difference", &["make_group"], DOES),
+        ("feffit_batch", &["action"], DOES),
+        ("folders", &["sub_base"], "the other folders are made in it"),
+        ("group_values", &["save"], DOES),
+        ("insitu_map", &["file", "save"], DOES),
+        (
+            "insitu_map",
+            &["channel", "reference"],
+            "by its text a map built has no reference",
+        ),
+        (
+            "insitu_map",
+            &["scan", "x"],
+            "picks a cell of the map, as a click does",
+        ),
+        ("lcf", &["run", "save", "series"], DOES),
+        ("lcf", &["target"], PICKS),
+        ("mback", &["run"], DOES),
+        ("mback", &["spectrum"], PICKS),
+        ("open_data", &["clear", "stage", "start", "unstage"], DOES),
+        ("open_data", &["dir"], "the folder shown, which is no input"),
+        (
+            "open_data",
+            &["header_lines"],
+            "the columns are named by the last of these lines",
+        ),
+        (
+            "open_data",
+            &["number_outputs"],
+            "its window has no input for it",
+        ),
+        ("pca", &["action"], DOES),
+        ("peak_fit", &["fit", "groups", "save"], DOES),
+        ("plot_data", &["action"], DOES),
+        ("plot_sites", &["path_idx", "shell_count"], ONE),
+        (
+            "plot_sites",
+            &["reset_view", "viewpoint"],
+            "turns the view, as a drag does",
+        ),
+        ("rebin", &["groups", "make_group"], DOES),
+        ("self_absorption", &["group"], PICKS),
+        ("self_absorption", &["make_group"], DOES),
+        ("set_e0", &["groups"], DOES),
+        (
+            "set_params",
+            &["feffit.params[].name"],
+            "tells which parameter the others are of",
+        ),
+        ("set_path", &["index"], "tells which path the others are of"),
+        ("set_path", &["init", "select"], DOES),
+        ("set_path", &["s02"], "shown as text, which is no input"),
+        ("watcher", &["action"], DOES),
+        ("watcher", &["dir"], "the folder shown, which is no input"),
+        ("xanes", &["cursor", "y"], DOES),
+        ("xanes", &["spectrum"], PICKS),
+    ]
+};
+
+/// What every call of a tool gives in
+/// [`sweep_a_call_changes_only_the_field_it_gives`]: left out, these say
+/// something else than "as it was", as their texts tell, or run what is slow.
+const GIVEN_ALWAYS: &[(&str, &str)] = &[
+    ("align", r#"{"mode": "align", "apply": false}"#),
+    ("data_type", r#"{"scope": "current", "groups": null}"#),
+    ("difference", r#"{"mode": "difference"}"#),
+    ("insitu_map", r#"{"channel": "xanes", "reference": null}"#),
+    ("lcf", r#"{"run": false}"#),
+    ("mback", r#"{"run": false}"#),
+    ("peak_fit", r#"{"fit": false}"#),
+    ("set_e0", r#"{"scope": "current", "groups": null}"#),
+    ("watcher", r#"{"action": "status"}"#),
+];
+
+/// The calls, of the tool named second, a tool's fields are there after.
+const THERE_AFTER: &[(&str, &str, &str)] = &[
+    (
+        "pca",
+        "pca",
+        r#"{"action": "train", "training": ["cu_000", "cu_001", "cu_002"]}"#,
+    ),
+    ("plot_data", "plot_data", r#"{"action": "send_fit"}"#),
+    (
+        "plot_sites",
+        "build_feff_inp",
+        r#"{"space_group": 225, "cluster_size": 3}"#,
+    ),
+];
+
+/// The number fields of a tool that show what it found, not what was entered.
+const FOUND: &[(&str, &[&str], &str)] = &[
+    (
+        "align",
+        &["cu_001", "cu_002"],
+        "the shifts the alignment found",
+    ),
+    (
+        "insitu_map",
+        &["min", "max"],
+        "the colors' range, set to the map's",
+    ),
+];
+
+/// Another value than `v` for a text or a list, `None` when none is known.
+fn another_text(tool: &str, path: &str, v: &serde_json::Value) -> Option<serde_json::Value> {
+    if is_free(tool, path) {
+        return Some(json!(format!("{}*2", v.as_str()?)));
+    }
+    // What a list or a text takes, by its tool where the text alone does not tell.
+    let list = |text: &str| -> serde_json::Value { serde_json::from_str(text).unwrap() };
+    Some(match (tool, path, v.as_str()) {
+        ("align", "data", _) => list(r#"["cu_001", "cu_002"]"#),
+        ("build_feff_inp", "sites", _) => list(
+            r#"[{"element": "Cu", "x": 0, "y": 0, "z": 0}, {"element": "O", "x": 0.5, "y": 0.5, "z": 0.25}]"#,
+        ),
+        ("feffit_batch", "items", _) => list(r#"["n"]"#),
+        ("ion_chamber", "gases", _) => {
+            list(r#"[{"name": "argon", "frac": 1}, {"name": "helium", "frac": 0.5}]"#)
+        }
+        ("lcf", "standards", _) => list(r#"["cu_000", "cu_001", "cu_002"]"#),
+        ("merge", "groups", _) => list(r#"["cu_000", "cu_001"]"#),
+        ("open_data", "channels", _) => list(r#"["1"]"#),
+        ("pca", "training", _) => list(r#"["cu_000", "cu_001"]"#),
+        ("peak_fit", "lineshapes", _) => {
+            let mut v = v.clone();
+            v[0]["height"] = json!(2);
+            v
+        }
+        ("folders", ..) => json!(format!("{}2", v.as_str()?)),
+        ("merge", "standard", _) => json!("cu_000"),
+        ("merge", "space", _) => json!("norm"),
+        ("difference", "form", _) => json!("norm"),
+        ("data_type", "to", Some("mu")) => json!("xanes"),
+        ("data_type", "to", _) => json!("mu"),
+        ("data_type" | "set_e0", "scope", _) => json!("all"),
+        ("set_e0", "method", Some("default")) => json!("fraction"),
+        ("set_e0", "method", _) => json!("default"),
+        ("open_data", "iref", _) => json!("none"),
+        ("open_data", "energy" | "i0" | "it" | "mu", _) => json!("3"),
+        ("open_data", "mode", Some("transmission")) => json!("raw"),
+        ("open_data", "mode", _) => json!("transmission"),
+        (_, _, Some("cu_000" | "cu_001")) => json!("cu_002"),
+        (_, _, Some("norm")) => json!("flat"),
+        (_, _, Some("K")) => json!("L3"),
+        (_, _, Some("Cu")) => json!("Fe"),
+        (_, _, Some("Fe")) => json!("Cu"),
+        (_, _, Some("R")) => json!("k"),
+        (_, _, Some("r")) => json!("k"),
+        (_, _, Some("mag")) => json!("re"),
+        (_, _, Some("fit")) => json!("nofit"),
+        (_, _, Some("nofit")) => json!("fit"),
+        (_, _, Some("vary" | "expr")) => json!("fixed"),
+        (_, _, Some("set")) => json!("guess"),
+        (_, _, Some("guess")) => json!("set"),
+        (_, _, Some("importance")) => json!("edge_step"),
+        (_, _, Some("difference")) => json!("log_ratio"),
+        (_, _, Some("log_ratio")) => json!("difference"),
+        (_, _, Some("booth")) => json!("troger"),
+        (_, _, Some("CuFeO2")) => json!("CuFeS2"),
+        (_, _, Some("Fe2O3")) => json!("CuO"),
+        (_, _, Some("k.chi")) => json!("r.chi"),
+        (_, _, Some("basename")) => json!("wildcard"),
+        (_, _, Some("e0")) => json!("edge_step"),
+        (_, _, Some("all")) => json!("checked"),
+        (_, _, Some("*K.CHI")) => json!("*R.CHI"),
+        _ => return None,
+    })
+}
+
+/// Another value than `v` in a number's range, `None` when there is none.
+fn another_number(v: f64, whole: bool, range: Option<(f64, f64)>) -> Option<serde_json::Value> {
+    let (lo, hi) = range.unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
+    let to = [v + 1.0, v * 1.25, v - 1.0, v * 0.8]
+        .into_iter()
+        .find(|to| (lo..=hi).contains(to) && *to != v && (!whole || to.fract() == 0.0))?;
+    Some(if whole { json!(to as i64) } else { json!(to) })
+}
+
+/// The place in a call of the argument at `path`, the first of a list's.
+fn pointer(path: &str) -> String {
+    format!("/{}", path.replace("[]", "/0").replace('.', "/"))
+}
+
+/// The arguments a call has to give with the one at `path`: those the schema
+/// requires on the way to it.
+fn required_with(root: &serde_json::Value, path: &str) -> Vec<String> {
+    let read = |s: &serde_json::Value| -> serde_json::Value {
+        let any = s["anyOf"].as_array().into_iter().flatten();
+        let s = any.into_iter().find(|s| s["type"] != "null").unwrap_or(s);
+        match s["$ref"].as_str() {
+            Some(r) => root["$defs"][r.trim_start_matches("#/$defs/")].clone(),
+            None => s.clone(),
+        }
+    };
+    let (mut at, mut way, mut out) = (root.clone(), String::new(), Vec::new());
+    for key in path.split('.') {
+        let required = at["required"].as_array().into_iter().flatten();
+        out.extend(required.map(|r| format!("{way}{}", r.as_str().unwrap())));
+        way += &format!("{key}.");
+        at = read(&at["properties"][key.trim_end_matches("[]")]);
+        if key.ends_with("[]") {
+            at = read(&at["items"]);
+        }
+    }
+    out
+}
+
+/// Gives the call `args` the value `v` at `path`.
+fn give(args: &mut serde_json::Value, path: &str, v: &serde_json::Value) {
+    let mut at = args;
+    for key in path.split('.') {
+        at = &mut at[key.trim_end_matches("[]")];
+        if key.ends_with("[]") {
+            if at.is_null() {
+                *at = json!([{}]);
+            }
+            at = &mut at[0];
+        }
+    }
+    *at = v.clone();
+}
+
+/// A field for [`sweep_a_call_changes_only_the_field_it_gives`].
+struct Field {
+    path: String,
+    /// Its value in the example call, and the other one it is given.
+    is: serde_json::Value,
+    to: serde_json::Value,
+    /// Others may be off the screen, or greyed, while it holds `to`.
+    hides: bool,
+}
+
+/// What a user can enter in a tab and its window: each input by its role,
+/// label and place among its like, with what it holds.
+type Inputs = std::collections::BTreeMap<(&'static str, String, usize), String>;
+
+/// Takes in what is on the screen `now` and tells what of it was otherwise when
+/// last seen, a line for each thing a user would have to do: a slider goes with
+/// its number, and picking one of several unpicks another.
+fn entered(seen: &mut Inputs, now: Inputs) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let (mut off, mut on) = (Vec::new(), Vec::new());
+    let mut slid = Vec::new();
+    for (key, v) in now {
+        let Some(old) = seen.insert(key.clone(), v.clone()) else {
+            continue;
+        };
+        let line = format!("{:?} {old:.60} -> {v:.60}", key.1);
+        match key.0 {
+            _ if old == v => {}
+            "slider" => slid.push(line),
+            "pick" if v == "True" => on.push(line),
+            "pick" => off.push(line),
+            _ => out.push(line),
+        }
+    }
+    slid.retain(|l| !out.contains(l));
+    out.append(&mut slid);
+    if off.len() == 1 && on.len() == 1 {
+        out.push(format!("{}, {}", off.remove(0), on.remove(0)));
+    }
+    out.extend(off.into_iter().chain(on));
+    out
+}
+
+impl ToolBench {
+    /// The inputs of the tab and the window the tool sets.
+    fn inputs(&mut self, tool: &str) -> Inputs {
+        use egui::accesskit::Role;
+        let tabs: &[Tab] = match tool {
+            "set_params" => &[Tab::Autobk, Tab::Feffit],
+            "feffit_batch" | "feffit_graph" | "run_fit" | "set_path" => &[Tab::Feffit],
+            "build_feff_inp" => &[Tab::Atoms],
+            "folders" => &[Tab::Folders],
+            "set_graph" => &[Tab::Autobk],
+            // They change or add groups, whose settings the Autobk tab shows.
+            _ => &[Tab::FeffitTxt],
+        };
+        let found = FOUND.iter().find(|(t, ..)| *t == tool);
+        let found = found.map_or(&[][..], |(_, labels, _)| *labels);
+        let mut out = Inputs::new();
+        for tab in tabs {
+            let app = self.h.state_mut();
+            app.tab = *tab;
+            if let Ok((open, _)) = app.mcp_window_slot(tool) {
+                *open = true;
+            }
+            self.h.step();
+            for node in self.h.query_all_by(|n| !n.is_disabled()) {
+                let n = node.accesskit_node();
+                let label = n.label().unwrap_or_default();
+                let (role, holds) = match n.role() {
+                    Role::Button | Role::CheckBox | Role::RadioButton => {
+                        ("pick", n.toggled().map(|t| format!("{t:?}")))
+                    }
+                    Role::SpinButton if found.contains(&label.as_str()) => continue,
+                    Role::SpinButton => ("number", n.numeric_value().map(|v| v.to_string())),
+                    Role::Slider => ("slider", n.numeric_value().map(|v| v.to_string())),
+                    Role::ComboBox | Role::TextInput | Role::MultilineTextInput => {
+                        ("text", n.value())
+                    }
+                    _ => continue,
+                };
+                let Some(holds) = holds else { continue };
+                let of = |nth| (role, format!("{} {label}", tab.label()), nth);
+                let nth = (0..).find(|nth| !out.contains_key(&of(*nth))).unwrap();
+                out.insert(of(nth), holds);
+            }
+        }
+        out
+    }
+
+    /// Makes the call `example`, then calls the tool with each field alone, and
+    /// tells the calls that did more or less than change the field given.
+    fn sweep_fields(
+        &mut self,
+        tool: &str,
+        mut example: serde_json::Value,
+        fields: &[Field],
+    ) -> Vec<String> {
+        let tools = crate::mcp::TestClient::tools();
+        let root = tools.iter().find(|t| t.name == tool).unwrap();
+        let root = serde_json::Value::Object((*root.input_schema).clone());
+        let mut wrong = Vec::new();
+        let app = self.h.state();
+        let (session, reduction) = (app.session.clone(), app.reduction.clone());
+        self.set_windows(false);
+        for (_, of, call) in THERE_AFTER.iter().filter(|(t, ..)| *t == tool) {
+            self.call(of, &serde_json::from_str(call).unwrap()).unwrap();
+        }
+        let always = GIVEN_ALWAYS.iter().find(|(t, _)| *t == tool);
+        let always: serde_json::Map<String, serde_json::Value> = always
+            .map_or(Default::default(), |(_, args)| {
+                serde_json::from_str(args).unwrap()
+            });
+        for (path, v) in &always {
+            give(&mut example, path, v);
+        }
+        for f in fields {
+            give(&mut example, &f.path, &f.is);
+        }
+        if let Err(e) = self.call(tool, &example) {
+            wrong.push(format!("{tool} {example} is refused: {e:.300}"));
+        }
+        self.h.step();
+        let mut seen = self.inputs(tool);
+        if tool == "feffit_batch" {
+            self.h.get_by_label("Save items").click_accesskit();
+            settle(&mut self.h);
+            seen = self.inputs(tool);
+        }
+        // Each with the ones after it as the example has them, then with these
+        // changed. One that hides others is put back at once.
+        let (hiding, plain): (Vec<_>, Vec<_>) = fields.iter().partition(|f| f.hides);
+        let back = hiding.iter().flat_map(|f| [(*f, &f.to), (*f, &f.is)]);
+        let there = plain.iter().map(|f| (*f, &f.to)).chain(back.clone());
+        let here = plain.iter().map(|f| (*f, &f.is)).chain(back);
+        for (f, v) in there.chain(here) {
+            let mut call = json!({});
+            for path in required_with(&root, &f.path).iter().chain(always.keys()) {
+                give(&mut call, path, example.pointer(&pointer(path)).unwrap());
+            }
+            give(&mut call, &f.path, v);
+            give(&mut example, &f.path, v);
+            if let Err(e) = self.call(tool, &call) {
+                wrong.push(format!("{tool} {call} is refused: {e:.300}"));
+                continue;
+            }
+            let now = self.inputs(tool);
+            let changed = entered(&mut seen, now);
+            if changed.len() != 1 {
+                let what = changed.join("\n    ");
+                wrong.push(format!(
+                    "{tool} {call} changed {}\n    {what}",
+                    changed.len()
+                ));
+            }
+        }
+        let app = self.h.state_mut();
+        (app.session, app.reduction) = (session, reduction);
+        self.set_windows(false);
+        wrong
+    }
+}
+
+/// Every field a tool sets: a call that gives it alone changes it alone. Each
+/// is changed with the others as an example call left them and with the others
+/// changed too, so that one put back to what a new window has is seen.
+#[test]
+fn sweep_a_call_changes_only_the_field_it_gives() {
+    let ranges = number_args();
+    let mut args: Vec<(String, String, serde_json::Value)> = Vec::new();
+    for (tool, path, schema) in all_tool_args() {
+        // A list is one field, but for the parameters: each has its own.
+        let (path, schema) = match path.split_once("[]") {
+            Some((list, _)) if list != "feffit.params" => (list.to_owned(), json!({})),
+            _ => (path, schema),
+        };
+        if !args.iter().any(|(t, p, _)| (t, p) == (&tool, &path)) {
+            args.push((tool, path, schema));
+        }
+    }
+    let names = NO_FIELD
+        .iter()
+        .flat_map(|(t, paths, _)| paths.iter().map(move |p| (*t, *p)));
+    for (tool, path) in names {
+        let known = args
+            .iter()
+            .any(|(t, p, _)| (t.as_str(), p.as_str()) == (tool, path));
+        assert!(known, "no such argument: {tool} {path}");
+    }
+    args.retain(|(tool, path, _)| {
+        let named = |(t, paths, _): &&(&str, &[&str], &str)| {
+            t == tool && (paths.is_empty() || paths.contains(&path.as_str()))
+        };
+        !NO_FIELD.iter().any(|row| named(&row))
+    });
+    // The example calls that give a field not given before, and their fields.
+    let of_examples = |bench: &ToolBench| {
+        let mut given: Vec<(&str, &str)> = Vec::new();
+        let mut unknown = Vec::new();
+        let mut out = Vec::new();
+        for (tool, example) in bench.examples() {
+            let first = !given.iter().any(|(t, _)| *t == tool);
+            let mut fields = Vec::new();
+            let mut new = false;
+            for (_, path, schema) in args.iter().filter(|(t, ..)| t == tool) {
+                let switch = is_a(schema, "boolean");
+                let is = match example.pointer(&pointer(path)) {
+                    Some(v) => v.clone(),
+                    // Its fields are there while it is on.
+                    None if path.ends_with("enabled") || path == "align" => json!(true),
+                    None if switch && first => json!(false),
+                    None => continue,
+                };
+                let to = match is.as_bool() {
+                    Some(on) => Some(json!(!on)),
+                    None if is.is_number() => {
+                        let of = |r: &&NumberArg| (r.tool.as_str(), &r.path) == (tool, path);
+                        let r = ranges.iter().find(of).unwrap();
+                        another_number(is.as_f64().unwrap(), r.whole, r.range)
+                    }
+                    None => another_text(tool, path, &is).filter(|to| *to != is),
+                };
+                new |= !given.contains(&(tool, path.as_str()));
+                given.push((tool, path));
+                let Some(to) = to else {
+                    unknown.push(format!("{tool} {path}: no other value than {is} is known"));
+                    continue;
+                };
+                let name = path.rsplit('.').next().unwrap();
+                let hides =
+                    switch || ["algorithm", "kind", "method", "mode", "space"].contains(&name);
+                fields.push(Field {
+                    path: path.clone(),
+                    is,
+                    to,
+                    hides,
+                });
+            }
+            if new {
+                out.push((tool, example, fields));
+            }
+        }
+        let not_given = args
+            .iter()
+            .filter(|(t, p, _)| !given.contains(&(t.as_str(), p.as_str())));
+        unknown.extend(not_given.map(|(t, p, _)| format!("{t} {p}: no example gives it")));
+        (out, unknown)
+    };
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let wrong: Vec<String> = std::thread::scope(|s| {
+        let runs: Vec<_> = (0..4)
+            .map(|n| {
+                let (next, of_examples) = (&next, &of_examples);
+                s.spawn(move || {
+                    let mut bench = ToolBench::new(&format!("sweepfields{n}"));
+                    let (examples, unknown) = of_examples(&bench);
+                    let mut wrong = if n == 0 { unknown } else { Vec::new() };
+                    let mut examples = examples.into_iter().enumerate();
+                    loop {
+                        let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some((_, (tool, example, fields))) = examples.find(|(i, _)| *i == at)
+                        else {
+                            break;
+                        };
+                        wrong.extend(bench.sweep_fields(tool, example, &fields));
+                    }
+                    std::fs::remove_dir_all(&bench.dir).unwrap();
+                    wrong
+                })
+            })
+            .collect();
+        runs.into_iter().flat_map(|r| r.join().unwrap()).collect()
+    });
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
 }
 
 /// What a tool's reply has to tell of the items it leaves out, for

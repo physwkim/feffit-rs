@@ -357,6 +357,8 @@ versioned independently.
   mode crashed, and transmission could take I0 and It from one column.
 - Open data shows the header line count it found next to a typed one; it
   repeated the typed one.
+- MCP `set_params` keeps the value and the expression of a fit parameter
+  that a call leaves out; the value became 0 and the expression empty.
 
 ## [0.4.1] - 2026-12-17
 

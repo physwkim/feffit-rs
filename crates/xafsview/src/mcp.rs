@@ -567,9 +567,10 @@ pub struct ParamSpec {
     /// "vary" (free, starting at `value`), "fixed" (held at `value`), or
     /// "expr" (constraint expression over the other parameters).
     pub kind: String,
-    /// Starting / fixed value, for "vary" and "fixed".
+    /// Starting / fixed value, for "vary" and "fixed"; left out, the
+    /// parameter keeps its own, and a new one is refused.
     pub value: Option<Given<f64>>,
-    /// Constraint expression, for "expr".
+    /// Constraint expression, for "expr"; left out as `value` is.
     pub expr: Option<String>,
 }
 
@@ -676,6 +677,8 @@ pub struct FeffitGraphArgs {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct XanesArgs {
     /// The spectrum to work on, by group label (must be normalized).
+    /// Another one sets the region to its span and the arctangent's center to
+    /// its E₀.
     pub spectrum: Option<GroupRef>,
     /// Which array: "norm" or "flat".
     pub array: Option<String>,

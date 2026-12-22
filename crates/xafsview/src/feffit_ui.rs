@@ -41,9 +41,6 @@ pub enum FeffitAction {
     LoadInp,
 }
 
-/// A global parameter to set, checked by [`FeffitUi::global_param`].
-pub struct GlobalParam(ParamRow);
-
 /// How a global variable enters the fit.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ParamKind {
@@ -88,6 +85,54 @@ impl ParamRow {
             expr: String::new(),
             bounds: Bounds::NONE,
         }
+    }
+}
+
+/// The global parameters as an MCP `set_params` call changes them, the
+/// table's own once the whole call is checked.
+pub struct GlobalParams(Vec<ParamRow>);
+
+impl GlobalParams {
+    /// Change what is given of the parameter `name`, or add it, and tell what
+    /// it is now. `kind` is "vary" or "fixed" (at its value) or "expr" (its
+    /// expression), the table's three kinds.
+    pub fn set(
+        &mut self,
+        name: &str,
+        kind: &str,
+        value: Option<f64>,
+        expr: Option<&str>,
+    ) -> Result<String, String> {
+        let needs = |what: &str| format!("parameter \"{name}\": kind \"{kind}\" needs {what}");
+        let at = self.0.iter().position(|row| row.name == name);
+        let mut row = match at {
+            Some(i) => self.0[i].clone(),
+            None if value.is_none() && kind != "expr" => return Err(needs("a value")),
+            None => ParamRow::var(name, 0.0),
+        };
+        row.kind = match kind {
+            "vary" => ParamKind::Vary,
+            "fixed" => ParamKind::Fixed,
+            "expr" => ParamKind::Expr,
+            other => return Err(format!("unknown parameter kind \"{other}\" for \"{name}\"")),
+        };
+        row.value = value.unwrap_or(row.value);
+        if let Some(expr) = expr {
+            row.expr = expr.to_owned();
+        }
+        let now = if row.kind == ParamKind::Expr {
+            if row.expr.trim().is_empty() {
+                return Err(needs("an expression"));
+            }
+            format!("param {name} = {kind} \"{}\"", row.expr)
+        } else {
+            format!("param {name} = {kind} {}", row.value)
+        };
+        match at {
+            Some(i) => self.0[i] = row,
+            None => self.0.push(row),
+        }
+        Ok(now)
     }
 }
 
@@ -1344,45 +1389,12 @@ impl FeffitUi {
         self.last_run.as_ref()?.ran.result.as_ref()
     }
 
-    /// MCP `set_params`: the global parameter `name`. `kind` is "vary" or
-    /// "fixed" (using `value`), or "expr" (using `expr`) — the same three
-    /// states as the parameter table's kind selector.
-    pub fn global_param(
-        name: &str,
-        kind: &str,
-        value: f64,
-        expr: &str,
-    ) -> Result<GlobalParam, String> {
-        let kind = match kind {
-            "vary" => ParamKind::Vary,
-            "fixed" => ParamKind::Fixed,
-            "expr" => ParamKind::Expr,
-            other => return Err(format!("unknown parameter kind \"{other}\" for \"{name}\"")),
-        };
-        if kind == ParamKind::Expr && expr.trim().is_empty() {
-            return Err(format!(
-                "parameter \"{name}\": kind \"expr\" needs an expression"
-            ));
-        }
-        Ok(GlobalParam(ParamRow {
-            name: name.to_owned(),
-            kind,
-            value,
-            expr: expr.to_owned(),
-            bounds: Bounds::NONE,
-        }))
+    pub fn global_params(&self) -> GlobalParams {
+        GlobalParams(self.params.clone())
     }
 
-    /// Add `p`, or update the parameter of its name, which keeps its bounds.
-    pub fn set_global_param(&mut self, GlobalParam(p): GlobalParam) {
-        match self.params.iter_mut().find(|row| row.name == p.name) {
-            Some(existing) => {
-                existing.kind = p.kind;
-                existing.value = p.value;
-                existing.expr = p.expr;
-            }
-            None => self.params.push(p),
-        }
+    pub fn set_global_params(&mut self, GlobalParams(params): GlobalParams) {
+        self.params = params;
     }
 
     /// MCP `set_params`: the fit-transform settings, mutable — the Transform

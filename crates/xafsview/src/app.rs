@@ -2163,18 +2163,17 @@ impl XafsViewApp {
                 set.push(format!("pre_norm_auto={v}"));
             }
         }
-        let mut params = Vec::new();
+        let mut params = self.feffit.global_params();
         let mut ft = self.feffit.ft_mut().clone();
         let mut fit_mode = None;
         if let Some(f) = &args.feffit {
             for p in f.params.iter().flatten() {
-                params.push(FeffitUi::global_param(
+                set.push(params.set(
                     &p.name,
                     &p.kind,
-                    free(&p.value, "a parameter's value field takes any number").unwrap_or(0.0),
-                    p.expr.as_deref().unwrap_or(""),
+                    free(&p.value, "a parameter's value field takes any number"),
+                    p.expr.as_deref(),
                 )?);
-                set.push(format!("param {}={}", p.name, p.kind));
             }
             if let Some(v) = feffit_ui::KMIN.check_change(&f.kmin, ft.kmin)? {
                 ft.kmin = v;
@@ -2220,9 +2219,7 @@ impl XafsViewApp {
         }
         self.reduction = reduction;
         *self.feffit.ft_mut() = ft;
-        for p in params {
-            self.feffit.set_global_param(p);
-        }
+        self.feffit.set_global_params(params);
         if let Some(mode) = fit_mode {
             self.feffit.set_fit_mode(mode);
         }
