@@ -11392,15 +11392,18 @@ fn chi_in_plot_data(test: &str) -> (Harness<'static, XafsViewApp>, std::path::Pa
         &mut h,
         serde_json::json!({"graph_item": "k.chi", "action": "add_groups"}),
     );
-    let to = |h: &Harness<'static, XafsViewApp>, act: fn(&egui_kittest::Node<'_>)| {
-        act(&h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "to"));
-    };
-    to(&h, |n| n.click());
+    peaks_up_to(&mut h, "10");
+    (h, dir)
+}
+
+/// Types `end` as the end of the range peaks are caught in.
+fn peaks_up_to(h: &mut Harness<'static, XafsViewApp>, end: &str) {
+    let role = egui::accesskit::Role::SpinButton;
+    h.get_by_role_and_label(role, "to").click_accesskit();
     h.run();
-    to(&h, |n| n.type_text("10"));
+    h.get_by_role_and_label(role, "to").type_text(end);
     h.key_press(egui::Key::Enter);
     h.run();
-    (h, dir)
 }
 
 const CAUGHT: &str = "cu_000:  x = ";
@@ -11410,6 +11413,53 @@ fn catch_peaks(h: &mut Harness<'static, XafsViewApp>) {
     h.get_by_label("Catch peaks (loaded)").click_accesskit();
     h.run();
     h.get_by_label_contains(CAUGHT);
+}
+
+/// A point the detector gave nothing for is no peak, and those before it count.
+#[test]
+fn peaks_are_caught_around_a_missing_point() {
+    // ln(I0/It) is 0.69, 1.61, none, 0.51 and 0.36 at 8900 to 8904 eV.
+    let scan = "scan\nEnergy\tI0\tIt\n8900\t100\t50\n8901\t100\t20\n8902\t-1\t50\n\
+                8903\t100\t60\n8904\t100\t70\n";
+    let last = "scan\nEnergy\tI0\tIt\n8900\t100\t70\n8901\t100\t20\n8902\t100\t50\n\
+                8903\t100\t60\n8904\t-1\t70\n";
+    let dir = folder("peaksgap", &[("scan.000", scan), ("last.000", last)]);
+    let mut h = harness();
+    h.state_mut().session.folders.data_dir = Some(dir.clone());
+    plot_data(&mut h, json!({"graph_item": "Transmission"}));
+    click(&mut h, "ADD or DEL Data Files…");
+    for name in ["scan.000", "last.000", "=>", "OK"] {
+        click(&mut h, name);
+    }
+    peaks_up_to(&mut h, "9000");
+    let catch = |h: &mut Harness<'static, XafsViewApp>, peaks: [&str; 2]| {
+        h.get_by_label("Catch peaks (loaded)").click_accesskit();
+        h.run();
+        for peak in peaks {
+            h.get_by_label(peak);
+        }
+    };
+    catch(
+        &mut h,
+        [
+            "scan.000:  x = 8901.0000, y = 1.60944",
+            "last.000:  x = 8901.0000, y = 1.60944",
+        ],
+    );
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Multiple peak catching")
+        .click_accesskit();
+    h.run();
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Min")
+        .click_accesskit();
+    h.run();
+    catch(
+        &mut h,
+        [
+            "scan.000:  x = 8904.0000, y = 0.35667",
+            "last.000:  x = 8900.0000, y = 0.35667",
+        ],
+    );
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

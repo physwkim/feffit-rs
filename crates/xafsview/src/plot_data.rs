@@ -1775,21 +1775,11 @@ fn stack_offset_y(y: Vec<f64>, idx: usize, stack: f64) -> Vec<f64> {
     }
 }
 
-/// The minimum `(x, y)` of `y` over `x ∈ [lo, hi]` (inclusive); `None` when no
-/// sample falls in the range. Mirrors [`peak_in_range`] for the minimum.
+/// The minimum `(x, y)` of `y` over `x ∈ [lo, hi]`: the [`peak_in_range`] of the
+/// curve upside down.
 fn min_in_range(x: &[f64], y: &[f64], lo: f64, hi: f64) -> Option<(f64, f64)> {
-    let (lo, hi) = if lo <= hi { (lo, hi) } else { (hi, lo) };
-    let mut best: Option<(f64, f64)> = None;
-    for (&xi, &yi) in x.iter().zip(y) {
-        if xi < lo || xi > hi {
-            continue;
-        }
-        match best {
-            Some((_, by)) if yi >= by => {}
-            _ => best = Some((xi, yi)),
-        }
-    }
-    best
+    let turned: Vec<f64> = y.iter().map(|v| -v).collect();
+    peak_in_range(x, &turned, lo, hi).map(|(x, y)| (x, -y))
 }
 
 /// Interpolated x where `y` first crosses `target`, restricted to the samples
@@ -2174,6 +2164,7 @@ mod tests {
         assert_eq!(min_in_range(&x, &y, 0.0, 4.0), Some((3.0, -9.0)));
         // Empty range yields nothing.
         assert_eq!(min_in_range(&x, &y, 10.0, 20.0), None);
+        assert_eq!(min_in_range(&x, &y, f64::NAN, 20.0), None);
     }
 
     #[test]

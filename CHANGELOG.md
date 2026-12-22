@@ -372,6 +372,7 @@ versioned independently.
 - In the in-situ XANES map a group that is not normalized is left out
   and named; its raw μ(E) was drawn as normalized.
 - In the in-situ XANES map an infinite Start or Stop is refused.
+- In Catch peaks a missing point no longer hides the peaks before it.
 
 ## [0.4.1] - 2026-12-17
 

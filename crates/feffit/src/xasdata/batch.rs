@@ -294,21 +294,16 @@ pub fn resample_matrix(
 /// The maximum `(x, y)` of a curve within the inclusive window `[lo, hi]`.
 ///
 /// `lo`/`hi` may be given in either order. On ties the first (lowest-index)
-/// maximum wins. Returns `None` when no sample falls inside the window, as
-/// none does inside one with a NaN end.
+/// maximum wins, and a point whose `y` is not finite is a missing one. Returns
+/// `None` when no sample falls inside the window, as none does inside one with
+/// a NaN end.
 pub fn peak_in_range(x: &[f64], y: &[f64], lo: f64, hi: f64) -> Option<(f64, f64)> {
     let (lo, hi) = if lo <= hi { (lo, hi) } else { (hi, lo) };
-    let mut best: Option<(f64, f64)> = None;
-    for (&xi, &yi) in x.iter().zip(y) {
-        if !(lo..=hi).contains(&xi) {
-            continue;
-        }
-        match best {
-            Some((_, by)) if yi <= by => {}
-            _ => best = Some((xi, yi)),
-        }
-    }
-    best
+    x.iter()
+        .copied()
+        .zip(y.iter().copied())
+        .filter(|(x, y)| (lo..=hi).contains(x) && y.is_finite())
+        .reduce(|best, p| if p.1 > best.1 { p } else { best })
 }
 
 #[cfg(test)]
@@ -592,5 +587,19 @@ mod tests {
         assert_eq!(peak_in_range(&x, &y, 4.0, 0.0), Some((2.0, 9.0)));
         // empty window
         assert_eq!(peak_in_range(&x, &y, 10.0, 11.0), None);
+    }
+
+    #[test]
+    fn peak_in_range_passes_over_missing_points() {
+        let x = [0.0, 1.0, 2.0, 3.0, 4.0];
+        for missing in [f64::NAN, f64::INFINITY] {
+            for at in [0, 2, 4] {
+                let mut y = [0.5, 9.0, 4.0, 3.0, 0.5];
+                y[at] = missing;
+                let caught = peak_in_range(&x, &y, 0.0, 4.0);
+                assert_eq!(caught, Some((1.0, 9.0)), "{missing} at {at}");
+            }
+            assert_eq!(peak_in_range(&x, &[missing; 5], 0.0, 4.0), None);
+        }
     }
 }
