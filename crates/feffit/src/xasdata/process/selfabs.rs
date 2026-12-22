@@ -336,7 +336,14 @@ pub fn booth<T: XrayTables + ?Sized>(
                 let gamma = 1.0 - (-eta).exp();
                 let term1 = gamma * (alpha - mua[i] * (c + 1.0)) + beta;
                 let term2 = 4.0 * alpha * beta * gamma * c;
-                (-term1 + (term1 * term1 + term2).sqrt()) / (2.0 * beta)
+                let root = (term1 * term1 + term2).sqrt();
+                // One root of βx² + term1·x = αγc, in the form that does not
+                // cancel: β is next to 0 for a strongly absorbing sample.
+                if term1 > 0.0 {
+                    2.0 * alpha * gamma * c / (term1 + root)
+                } else {
+                    (root - term1) / (2.0 * beta)
+                }
             }
         })
         .collect();

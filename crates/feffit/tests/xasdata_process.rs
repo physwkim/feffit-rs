@@ -361,6 +361,18 @@ fn corrects_self_absorption_as_athena_does() {
     assert!((a.sigma2_norm - 0.000463).abs() < 1e-5);
     assert!((a.sigma2_i0 - 0.0006166).abs() < 1e-6);
 
+    // Next to nothing of the fluorescence comes from below these depths, so
+    // the χ(k) is the thick sample's; from k = 1, as the background left
+    // near 0 is more than any true χ would give.
+    for (angle_in, angle_out) in [(49.0, 41.0), (80.0, 10.0), (88.0, 2.0)] {
+        let s = || sample(&cu, angle_in, angle_out);
+        let (finite, thick) = booth(&t, s(), k, chi, 8.94, 65.0).unwrap();
+        assert!(!thick);
+        let (infinite, thick) = booth(&t, s(), k, chi, 8.94, 1e5).unwrap();
+        assert!(thick);
+        assert_close("booth at depth", &finite[20..], &infinite[20..], 1e-7);
+    }
+
     // A χ(k) shorter than its k is refused, not read past its end.
     let short = &chi[..chi.len() - 1];
     assert!(booth(&t, sample(&cu, 49.0, 41.0), k, short, 8.94, 4.6).is_err());
