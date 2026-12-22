@@ -46,6 +46,9 @@ pub enum ReduceError {
     /// `ncomps` PCA components were chosen but only `rank` of them are
     /// linearly independent over the fit range.
     DependentComponents { rank: usize, ncomps: usize },
+    /// The width to smooth by is not above 0, or so large that its line shape
+    /// is 0 everywhere.
+    SmoothingWidth,
 }
 
 impl fmt::Display for Region {
@@ -83,6 +86,9 @@ impl fmt::Display for ReduceError {
                     f,
                     "{ncomps} component(s) chosen; only {rank} are independent"
                 )
+            }
+            ReduceError::SmoothingWidth => {
+                f.write_str("the smoothing width is not above 0, or is too large")
             }
         }
     }

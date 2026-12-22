@@ -2,7 +2,9 @@
 //! are refused with a `ReduceError` where larch raises, never panicking.
 
 use feffit::xafsft::{Window, ftwindow};
-use feffit::xasdata::{FtParams, XasGroup, XftrParams, reduce_group, xftf_group, xftr_group};
+use feffit::xasdata::{
+    FtParams, SmoothForm, XasGroup, XftrParams, reduce_group, smooth_mu, xftf_group, xftr_group,
+};
 use feffit::xasproc::{
     AutobkParams, DeconvParams, MbackNormParams, PreEdgeParams, RebinParams, ReduceError, Region,
     autobk, autobk_delta_chi, diffkk, find_e0, find_energy_step, mback_norm, pca_fit, pca_train,
@@ -405,6 +407,53 @@ fn deconvolve_refuses_what_larch_refuses() {
     ));
     let (e, mu) = edge(60, 1.0);
     assert_eq!(xas_deconvolve(&e, &mu, &p).map(|d| d.len()), Ok(60));
+}
+
+/// Every width larch smooths by gives finite numbers here too: the spectrum
+/// itself far below the energy step, a plain mean far above its range. One
+/// that is no width, or that leaves no window, is refused and changes nothing.
+#[test]
+fn smoothing_takes_the_widths_larch_does_and_refuses_no_width() {
+    let (e, mu) = edge(60, 0.5);
+    let mut g = XasGroup::from_mu("scan", e, mu.clone());
+    g.e0 = Some(8915.0);
+    for form in [SmoothForm::Lorentzian, SmoothForm::Gaussian] {
+        let smoothed = |sigma: f64| {
+            let mut g = g.clone();
+            let done = smooth_mu(&mut g, sigma, form).map_err(|e| e.to_string());
+            (done, g.mu, g.e0)
+        };
+        for sigma in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::MAX] {
+            let refused = "the smoothing width is not above 0, or is too large";
+            assert_eq!(
+                smoothed(sigma),
+                (Err(refused.to_owned()), mu.clone(), g.e0),
+                "{form:?} {sigma:e}"
+            );
+        }
+        for sigma in [5e-324, 1e-200, 1e-160, 1e-9] {
+            let (done, same, _) = smoothed(sigma);
+            assert_eq!(done, Ok(()), "{form:?} {sigma:e}");
+            assert!(
+                same.iter().zip(&mu).all(|(a, b)| (a - b).abs() < 1e-12),
+                "{form:?} {sigma:e}: {same:?}"
+            );
+        }
+        for sigma in [1e9, 1e160, 1e307] {
+            let (done, wide, _) = smoothed(sigma);
+            assert_eq!(done, Ok(()), "{form:?} {sigma:e}");
+            let larch = [
+                (0, 0.7935),
+                (29, 0.791_428_571_428_571_5),
+                (30, 0.782_857_142_857_142_8),
+                (59, 0.782_857_142_857_142_8),
+            ];
+            assert!(
+                larch.iter().all(|&(i, v)| (wide[i] - v).abs() < 1e-12),
+                "{form:?} {sigma:e}: {wide:?}"
+            );
+        }
+    }
 }
 
 #[test]

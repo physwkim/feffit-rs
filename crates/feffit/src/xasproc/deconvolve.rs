@@ -10,14 +10,11 @@
 
 use crate::xasproc::error::{ReduceError, Region};
 use crate::xasproc::mathutils::{
-    convolve_full, convolve_valid, interp_cubic, py_slice, remove_dups, solve_linear,
+    convolve_full, convolve_valid, gaussian, interp_cubic, lorentzian, py_slice, remove_dups,
+    solve_linear,
 };
 
 const TINY_ENERGY: f64 = 0.00050;
-/// lmfit `s2pi` = sqrt(2*pi).
-const S2PI: f64 = 2.506_628_274_631_000_2;
-/// lmfit `tiny` floor used in the line-shape denominators.
-const LS_TINY: f64 = 1.0e-15;
 
 /// Peak shape used by the (de)convolution kernel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -27,18 +24,6 @@ pub enum DeconvForm {
     Lorentzian,
     /// `lmfit.lineshapes.gaussian`.
     Gaussian,
-}
-
-/// `lmfit.lineshapes.gaussian(x, amplitude=1, center, sigma)`.
-fn gaussian(x: f64, center: f64, sigma: f64) -> f64 {
-    (1.0 / (LS_TINY).max(S2PI * sigma))
-        * (-(x - center) * (x - center) / (LS_TINY).max(2.0 * sigma * sigma)).exp()
-}
-
-/// `lmfit.lineshapes.lorentzian(x, amplitude=1, center, sigma)`.
-fn lorentzian(x: f64, center: f64, sigma: f64) -> f64 {
-    let t = (x - center) / (LS_TINY).max(sigma);
-    (1.0 / (1.0 + t * t)) / (LS_TINY).max(std::f64::consts::PI * sigma)
 }
 
 fn kernel(form: DeconvForm, x: &[f64], sigma: f64) -> Vec<f64> {

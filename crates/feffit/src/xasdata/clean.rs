@@ -105,8 +105,8 @@ pub fn trim(group: &mut XasGroup, lo: f64, hi: f64) -> usize {
 /// re-runs on the smoothed spectrum. `xstep` defaults to the minimum successive
 /// energy step and `npad` to 5, matching `larch.math.smooth`. Fails, leaving
 /// `group` untouched, when the grid has fewer than two points or is not
-/// strictly increasing, and on a NaN or infinite value, which the convolution
-/// would spread over every point.
+/// strictly increasing, on a `sigma` that [`smooth`] refuses, and on a NaN or
+/// infinite value, which the convolution would spread over every point.
 pub fn smooth_mu(group: &mut XasGroup, sigma: f64, form: SmoothForm) -> Result<(), ReduceError> {
     if group.energy.iter().chain(&group.mu).any(|v| !v.is_finite()) {
         return Err(ReduceError::NonFinite);

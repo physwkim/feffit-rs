@@ -185,6 +185,10 @@ versioned independently.
   one group, wrote over the files of the other.
 - An error in the MBACK, LCF or PCA window goes once a group it was met
   on changes or is removed; it stayed on the window until the next run.
+- Smoothing μ(E) over MCP with a width of 0, or one far below the energy
+  step, replaced the whole spectrum with NaN and reported success. A
+  width of 0 or less is refused, and a very small one leaves μ(E) as it
+  is.
 
 ## [0.4.1] - 2026-12-17
 

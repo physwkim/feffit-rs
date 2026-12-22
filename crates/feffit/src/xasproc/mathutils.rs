@@ -458,6 +458,23 @@ pub fn convolve_valid(a: &[f64], v: &[f64]) -> Vec<f64> {
     full[(minlen - 1)..maxlen].to_vec()
 }
 
+/// lmfit `s2pi` = sqrt(2*pi).
+const S2PI: f64 = 2.506_628_274_631_000_2;
+/// lmfit `tiny` floor used in the line-shape denominators.
+const LS_TINY: f64 = 1.0e-15;
+
+/// `lmfit.lineshapes.gaussian(x, amplitude=1, center, sigma)`.
+pub(crate) fn gaussian(x: f64, center: f64, sigma: f64) -> f64 {
+    (1.0 / (LS_TINY).max(S2PI * sigma))
+        * (-(x - center) * (x - center) / (LS_TINY).max(2.0 * sigma * sigma)).exp()
+}
+
+/// `lmfit.lineshapes.lorentzian(x, amplitude=1, center, sigma)`.
+pub(crate) fn lorentzian(x: f64, center: f64, sigma: f64) -> f64 {
+    let t = (x - center) / (LS_TINY).max(sigma);
+    (1.0 / (1.0 + t * t)) / (LS_TINY).max(std::f64::consts::PI * sigma)
+}
+
 /// Convolution-window form for [`smooth`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SmoothForm {
@@ -468,9 +485,11 @@ pub enum SmoothForm {
 /// `larch.math.smooth`: smooth `y(x)` by convolving with a Lorentzian or
 /// Gaussian of width `sigma` (in x-units), on a uniform grid of step `xstep`
 /// with `npad` padding points, then interpolate back onto the input `x`.
-/// The window is sum-normalized, so the line-shape prefactors cancel.
+/// A `sigma` far below `xstep` gives `y` back.
 ///
-/// Fails, as larch does, on an empty `x` or an `xstep` below `1e-12` or NaN.
+/// Fails, as larch does, on an empty `x` or an `xstep` below `1e-12` or NaN;
+/// and on a `sigma` not above 0, or so large that the window sums to 0, for
+/// which larch returns `y` or NaN.
 pub fn smooth(
     x: &[f64],
     y: &[f64],
@@ -489,6 +508,9 @@ pub fn smooth(
     // larch refuses a step below 1e-12, and a NaN one fails its grid.
     if xstep.is_nan() || xstep < 1.0e-12 {
         return Err(ReduceError::NotIncreasing);
+    }
+    if sigma.is_nan() || sigma <= 0.0 {
+        return Err(ReduceError::SmoothingWidth);
     }
     let xmin0 = x.iter().cloned().fold(f64::INFINITY, f64::min);
     let xmax0 = x.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
@@ -513,15 +535,15 @@ pub fn smooth(
     // window over wx = 0..2*npts, centered at npts
     let nwin = 2 * npts;
     let win: Vec<f64> = (0..nwin)
-        .map(|i| {
-            let d = i as f64 - npts as f64;
-            match form {
-                SmoothForm::Lorentzian => sig / (d * d + sig * sig),
-                SmoothForm::Gaussian => (-(d * d) / (2.0 * sig * sig)).exp(),
-            }
+        .map(|i| match form {
+            SmoothForm::Lorentzian => lorentzian(i as f64, npts as f64, sig),
+            SmoothForm::Gaussian => gaussian(i as f64, npts as f64, sig),
         })
         .collect();
     let wsum: f64 = win.iter().sum();
+    if !wsum.is_finite() || wsum <= 0.0 {
+        return Err(ReduceError::SmoothingWidth);
+    }
     let winn: Vec<f64> = win.iter().map(|w| w / wsum).collect();
 
     // y1 = concat(y0[npts:0:-1], y0, y0[-1:-npts-1:-1])
@@ -596,7 +618,8 @@ mod tests {
         assert!(refused(&[], 1.0));
         assert!(refused(&[1.0, 2.0], 0.0));
         assert!(refused(&[1.0, 2.0], f64::NAN));
-        assert_eq!(smooth(&[1.0], &[3.0], 1.0, 1.0, 5, f), Ok(vec![3.0]));
+        let one = smooth(&[1.0], &[3.0], 1.0, 1.0, 5, f).expect("one point");
+        assert!(one.len() == 1 && (one[0] - 3.0).abs() < 1e-14, "{one:?}");
     }
 
     #[test]
