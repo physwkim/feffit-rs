@@ -1145,10 +1145,7 @@ impl XafsViewApp {
         let mut skipped = Vec::new();
         for path in paths {
             if loaded.contains(&path) {
-                skipped.push(LogEntry::info(format!(
-                    "{}: already loaded",
-                    path.display()
-                )));
+                skipped.push(already_loaded(&path));
             } else if seen.insert(path.clone()) {
                 to_build.push(path);
             } else {
@@ -1694,13 +1691,11 @@ impl XafsViewApp {
             return;
         }
         match self.open_data_start() {
-            Ok(0) => {
-                let _ = reply.send(Ok(format!(
-                    "Autobk Start: every staged file is already loaded, nothing to build.\n{state}"
-                )));
+            Ok(Some(told)) => {
+                let _ = reply.send(Ok(format!("{told}\n{state}")));
             }
-            Ok(_) if self.jobs.busy() => self.mcp_job_reply = Some(reply),
-            Ok(_) => {
+            Ok(None) if self.jobs.busy() => self.mcp_job_reply = Some(reply),
+            Ok(None) => {
                 let _ = reply.send(Err(self.status.line().to_owned()));
             }
             Err(e) => {
@@ -2423,31 +2418,33 @@ impl XafsViewApp {
     /// representative's mapping, on the batch job, and close the loader. Only
     /// the newly-staged files are built — the Selected pane is seeded with the
     /// already-loaded files, and rebuilding an existing group would duplicate
-    /// it (groups are keyed by source path). A representative that cannot be
-    /// read or a reading format that cannot build keeps the staged set.
-    /// Returns how many files went to the job (0 = nothing new or staged).
-    fn open_data_start(&mut self) -> Result<usize, String> {
+    /// it (groups are keyed by source path) — and the report names the others.
+    /// A representative that cannot be read or a reading format that cannot
+    /// build keeps the staged set. Returns the report when nothing is new.
+    fn open_data_start(&mut self) -> Result<Option<String>, String> {
         let Some(setup) = staged_setup(&self.import)? else {
-            return Ok(0);
+            return Ok(None);
         };
         if self.jobs.busy() {
             return Err(JOB_BUSY.to_owned());
         }
         let staged = self.open_data.take_staged();
         let loaded = self.loaded_files();
-        let to_build: Vec<std::path::PathBuf> =
-            staged.into_iter().filter(|p| !loaded.contains(p)).collect();
+        let (skipped, to_build): (Vec<_>, Vec<_>) =
+            staged.into_iter().partition(|p| loaded.contains(p));
+        let skipped = skipped.iter().map(|p| already_loaded(p)).collect();
         // Track the folder the data came from (as the old single-file open
         // did), so outputs and the next open default to it.
         if let Some(first) = to_build.first() {
             self.set_data_dir_from(first);
         }
         self.open_data.open = false;
-        let n = to_build.len();
-        if n > 0 {
-            self.build_xmu_with(to_build, setup, Vec::new());
+        if to_build.is_empty() {
+            let msg = "Autobk Start: every staged file is already loaded, nothing to build.";
+            return self.status.report(Ok(msg.to_owned()), skipped).map(Some);
         }
-        Ok(n)
+        self.build_xmu_with(to_build, setup, skipped);
+        Ok(None)
     }
 
     fn open_athena_dialog(&mut self) {
@@ -6701,6 +6698,11 @@ fn beside_fits_note(sets: usize) -> String {
         0 => String::new(),
         n => format!(" ({n} under the next number, beside an earlier fit)"),
     }
+}
+
+/// Says that a load left out the file at `path`.
+fn already_loaded(path: &std::path::Path) -> LogEntry {
+    LogEntry::info(format!("{}: already loaded", path.display()))
 }
 
 /// The file-name portion of a path as an owned string (for status messages).

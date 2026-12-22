@@ -58,7 +58,8 @@ fn load(h: &mut Harness<'static, XafsViewApp>, files: &[std::path::PathBuf]) {
         .apply_mcp(None, &names, &[], false)
         .expect("raw scans");
     app.sync_import_to_representative();
-    assert_eq!(app.open_data_start(), Ok(files.len()));
+    app.open_data_start().unwrap();
+    assert!(app.jobs.busy());
     settle(h);
 }
 
@@ -2097,7 +2098,8 @@ fn staged_files_are_not_read_with_an_unstaged_files_columns() {
     assert!(app.open_data.has_staged());
     stage(app, &[], &["gone.dat"]);
     app.sync_import_to_representative();
-    assert_eq!(app.open_data_start(), Ok(1));
+    app.open_data_start().unwrap();
+    assert!(app.jobs.busy());
     settle(&mut h);
     assert_eq!(labels(&h), ["new"]);
     std::fs::remove_dir_all(dir).unwrap();
@@ -8078,15 +8080,23 @@ fn leaves_out(tool: &str, dir: &std::path::Path) -> LeavesOut {
                 ],
             ),
         ]),
-        "open_data" => Items(vec![(
-            json!({
-                "dir": dir, "clear": true, "stage": ["scan.dat", "one.dat"], "start": true,
-            }),
-            vec![
-                "one.dat: μ(E) build failed: column index 1 is out of range",
-                "scan: χ write failed: scank.chi: ",
-            ],
-        )]),
+        "open_data" => Items(vec![
+            (
+                json!({
+                    "dir": dir, "clear": true, "stage": ["scan.dat", "one.dat", "cu.000"],
+                    "start": true,
+                }),
+                vec![
+                    "one.dat: μ(E) build failed: column index 1 is out of range",
+                    "scan: χ write failed: scank.chi: ",
+                    "cu.000: already loaded",
+                ],
+            ),
+            (
+                json!({"dir": dir, "clear": true, "stage": ["cu.000"], "start": true}),
+                vec!["cu.000: already loaded"],
+            ),
+        ]),
         "run_autobk" | "run_multi_autobk" => Items(vec![(
             json!({}),
             vec![

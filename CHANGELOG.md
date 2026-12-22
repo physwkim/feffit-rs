@@ -238,6 +238,8 @@ versioned independently.
 - A line break or tab in a group's label or a file's name is written as
   `\n` or `\t` in output files, where it broke the header or the
   columns.
+- Open data's Autobk Start names the staged files that are already
+  loaded; when all were, it closed the window without a word.
 
 ## [0.4.1] - 2026-12-17
 
