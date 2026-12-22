@@ -13,7 +13,9 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use feffit::feffdat::{FeffDatFile, FeffPath, Interp, KGrid, PathParams, ff2chi};
+use feffit::feffdat::{
+    FeffDatFile, FeffPath, GeomAtom, Interp, KGrid, PathParams, ff2chi, sigma2_debye, sigma2_eins,
+};
 
 fn data_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data")
@@ -281,6 +283,50 @@ fn a_path_too_short_to_compute_is_refused() {
     path.calc_chi(&grid, Interp::Cubic).unwrap();
     assert_eq!(path.chi, vec![0.0; path.k.len()]);
     assert!(!path.k.is_empty());
+}
+
+/// A k of the caller's own grid that is no number is told by its place, not
+/// blamed on the parameters of the path.
+#[test]
+fn a_k_that_is_no_number_is_named_by_its_place() {
+    let file = FeffDatFile::from_path(data_dir().join("feff0001.dat")).unwrap();
+    let mut path = FeffPath::new(file).unwrap();
+    for (at, bad) in [(0, f64::NAN), (2, f64::INFINITY), (3, f64::NEG_INFINITY)] {
+        let mut k = vec![0.0, 0.05, 0.1, 0.15];
+        k[at] = bad;
+        let grid = KGrid::Explicit(k);
+        for used in [true, false] {
+            path.use_path = used;
+            let refused = path.calc_chi(&grid, Interp::Cubic).unwrap_err();
+            let named = format!("k[{at}] must be a finite number");
+            assert_eq!(refused.to_string(), named, "{used}");
+        }
+        path.use_path = true;
+        ff2chi(std::slice::from_mut(&mut path), &grid, Interp::Cubic).unwrap_err();
+    }
+}
+
+/// σ² is of atoms that have a place and a mass.
+#[test]
+fn an_atom_with_no_place_or_mass_has_no_sigma2() {
+    let geom = FeffDatFile::from_path(data_dir().join("feff0001.dat"))
+        .unwrap()
+        .geom;
+    let with = |change: fn(&mut GeomAtom)| {
+        let mut geom = geom.clone();
+        change(&mut geom[1]);
+        let debye = sigma2_debye(300.0, 250.0, 1.4, &geom);
+        let einstein = sigma2_eins(300.0, 250.0, &geom);
+        (debye, einstein)
+    };
+    let (debye, einstein) = with(|a| a.y = f64::NAN);
+    let refused = debye.unwrap_err().to_string();
+    assert!(refused.starts_with("y must be"), "{refused}");
+    assert!(einstein.unwrap() > 0.0, "the Einstein model has no places");
+    let (debye, einstein) = with(|a| a.mass = f64::NAN);
+    for refused in [debye, einstein].map(|s| s.unwrap_err().to_string()) {
+        assert!(refused.starts_with("mass must be"), "{refused}");
+    }
 }
 
 fn check_cubic_against_ref(dat: &str, ref_name: &str, tol: f64) {

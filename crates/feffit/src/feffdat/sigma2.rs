@@ -27,6 +27,9 @@ pub const EINS_FACTOR: f64 = 24.254367090467216;
 pub fn sigma2_eins(t: f64, theta: f64, geom: &[GeomAtom]) -> Result<f64, BadNumber> {
     number::size("t", t)?;
     number::size("theta", theta)?;
+    for atom in geom {
+        number::end("mass", atom.mass)?;
+    }
     let theta = theta.max(1.0e-5);
     let t = t.max(1.0e-5);
     let mut rmass: f64 = geom.iter().map(|a| 1.0 / a.mass.max(0.1)).sum();
@@ -51,6 +54,9 @@ pub fn sigma2_debye(t: f64, theta: f64, rnorman: f64, geom: &[GeomAtom]) -> Resu
     )?;
     for atom in geom {
         number::step("mass", atom.mass)?;
+        for (name, v) in [("x", atom.x), ("y", atom.y), ("z", atom.z)] {
+            number::size(name, v)?;
+        }
     }
     let n = geom.len();
     let x: Vec<f64> = geom.iter().map(|a| a.x).collect();

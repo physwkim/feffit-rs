@@ -80,7 +80,10 @@ impl KGrid {
 
     fn points(&self, file_kmax: f64) -> Result<Vec<f64>, BadNumber> {
         match self {
-            KGrid::Explicit(v) => Ok(v.clone()),
+            KGrid::Explicit(k) => {
+                number::whole("k", k)?;
+                Ok(k.clone())
+            }
             KGrid::Step { kstep, kmax_cap } => {
                 number::step("kstep", *kstep)?;
                 let cap = kmax_cap.unwrap_or(30.0);
