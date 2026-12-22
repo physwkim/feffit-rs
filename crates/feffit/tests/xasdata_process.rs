@@ -423,6 +423,36 @@ fn peak_cases() -> Vec<[Start; 2]> {
     ]
 }
 
+/// Of width 0 a step is sharp and half up at its centre, a point of the data.
+#[test]
+fn a_step_of_width_0_is_a_sharp_step() {
+    let energy: Vec<f64> = (0..101).map(|i| 8960.0 + 0.5 * f64::from(i)).collect();
+    let y = energy.iter().map(|&e| f64::from(u8::from(e > 8979.0)));
+    let y: Vec<f64> = y.collect();
+    let mut g = XasGroup::from_mu("made", energy, y.clone());
+    g.e0 = Some(8979.0);
+    g.flat = Some(y);
+    for (shape, top) in [
+        (Shape::Atan, 1.0),
+        (Shape::Erf, 2.0),
+        (Shape::Logistic, 1.0),
+    ] {
+        for (fit, fixed_width) in [(false, true), (true, true), (true, false)] {
+            let step = Lineshape {
+                name: shape.name().into(),
+                shape,
+                values: [1.0 / top, 8979.0, 0.0, 0.0],
+                fixed: [false, true, fixed_width, true],
+            };
+            let out = peak_fit(&g, PeakSpace::Flat, -10.0, 10.0, &[step], fit).unwrap();
+            let height = out.lineshapes[0].values[0] * top;
+            assert!((height - 1.0).abs() < 0.02, "{shape:?}: {height}");
+            assert!(out.rfactor < 0.02, "{shape:?}: {}", out.rfactor);
+            assert!(out.model.iter().all(|v| v.is_finite()), "{shape:?}");
+        }
+    }
+}
+
 /// The last case is the first, weighted by the group's stddev.
 #[test]
 fn peak_fits_as_athena_does() {

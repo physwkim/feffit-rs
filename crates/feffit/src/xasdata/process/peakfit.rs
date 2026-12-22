@@ -115,8 +115,8 @@ impl Shape {
 
     fn unit(self, x: f64, c: f64, w: f64, p: f64) -> f64 {
         match self {
-            Shape::Atan => ((x - c) / w).atan() / PI + 0.5,
-            Shape::Erf => erf((x - c) / w) + 1.0,
+            Shape::Atan => in_widths(x, c, w).atan() / PI + 0.5,
+            Shape::Erf => erf(in_widths(x, c, w)) + 1.0,
             Shape::Logistic => 1.0 - 1.0 / (1.0 + ((x - c) / w.max(TINY)).exp()),
             Shape::Gaussian => gaussian(x, c, w),
             Shape::Lorentzian => lorentzian(x, c, w),
@@ -141,6 +141,11 @@ impl Shape {
             }
         }
     }
+}
+
+/// `x` from `c` in units of `w`, `c` itself lying at 0 also when `w` is 0.
+fn in_widths(x: f64, c: f64, w: f64) -> f64 {
+    if x == c { 0.0 } else { (x - c) / w }
 }
 
 fn gaussian(x: f64, c: f64, s: f64) -> f64 {
