@@ -7849,14 +7849,26 @@ impl ToolBench {
         ]
     }
 
-    /// The first of [`examples`](Self::examples) that gives `path` of `tool`,
-    /// with `v` for it.
+    /// The first of [`examples_with`](Self::examples_with).
     fn example_with(&self, tool: &str, path: &str, v: &serde_json::Value) -> serde_json::Value {
-        self.examples()
-            .iter()
-            .filter(|(t, _)| *t == tool)
-            .find_map(|(_, args)| call_with(args, path, v))
-            .unwrap_or_else(|| panic!("no example call gives {tool} {path}"))
+        self.examples_with(tool, path, v).swap_remove(0)
+    }
+
+    /// The [`examples`](Self::examples) that give `path` of `tool`, with `v`
+    /// for it: at least one.
+    fn examples_with(
+        &self,
+        tool: &str,
+        path: &str,
+        v: &serde_json::Value,
+    ) -> Vec<serde_json::Value> {
+        let examples = self.examples();
+        let of_tool = examples.iter().filter(|(t, _)| *t == tool);
+        let calls: Vec<_> = of_tool
+            .filter_map(|(_, args)| call_with(args, path, v))
+            .collect();
+        assert!(!calls.is_empty(), "no example call gives {tool} {path}");
+        calls
     }
 
     /// Calls the tool, frames running until it answers. Its answer tells each
@@ -8087,44 +8099,50 @@ fn sweep_refuses_numbers_outside_their_fields_range() {
     std::fs::remove_dir_all(&bench.dir).unwrap();
 }
 
-/// Every number of every tool: both ends of its field's range are taken. One
-/// that any number is right for takes a number of any size, and the app draws
-/// what it makes of it.
+/// Every number of every tool that has a range: both ends of it are taken.
 #[test]
-fn sweep_takes_numbers_their_fields_take() {
+fn sweep_takes_both_ends_of_a_fields_range() {
     let mut bench = ToolBench::new("sweeptake");
     let mut wrong = Vec::new();
     for arg in number_args() {
         let NumberArg { tool, path, .. } = &arg;
         let values = match arg.range {
-            Some((lo, hi)) if arg.whole => vec![json!(lo as i64), json!(hi as u64)],
-            Some((lo, hi)) => vec![json!(lo), json!(hi.min(1e300))],
-            None => vec![json!(-1e300), json!(1e300)],
+            Some((lo, hi)) if arg.whole => [json!(lo as i64), json!(hi as u64)],
+            Some((lo, hi)) => [json!(lo), json!(hi.min(1e300))],
+            None => continue,
         };
         for v in values {
-            let calls: Vec<_> = bench
-                .examples()
-                .iter()
-                .filter(|(t, _)| t == tool)
-                .filter_map(|(_, args)| call_with(args, path, &v))
-                .collect();
             let mut refusals = Vec::new();
-            for args in calls {
+            for args in bench.examples_with(tool, path, &v) {
                 match bench.call_and_undo(tool, &args) {
-                    Ok(_) if arg.range.is_some() => {
+                    Ok(_) => {
                         refusals.clear();
                         break;
                     }
-                    Ok(_) => {}
                     Err(e) => refusals.push(e),
                 }
             }
-            if arg.range.is_some() && !refusals.is_empty() {
+            if !refusals.is_empty() {
                 wrong.push(format!("{tool} {path} {v} is refused: {refusals:?}"));
             }
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    std::fs::remove_dir_all(&bench.dir).unwrap();
+}
+
+/// Every number of every tool that any number is right for: one of any size
+/// is answered, and the app draws what it makes of it.
+#[test]
+fn sweep_draws_numbers_of_any_size() {
+    let mut bench = ToolBench::new("sweepsize");
+    for NumberArg { tool, path, .. } in number_args().iter().filter(|a| a.range.is_none()) {
+        for v in [json!(-1e300), json!(1e300)] {
+            for args in bench.examples_with(tool, path, &v) {
+                let _ = bench.call_and_undo(tool, &args);
+            }
+        }
+    }
     std::fs::remove_dir_all(&bench.dir).unwrap();
 }
 
