@@ -2739,46 +2739,38 @@ impl XafsViewApp {
     /// Recompute the reduction (normalize → AUTOBK → FT) of the group at `at`
     /// with the fields' settings. This is the live-preview path used when an Autobk
     /// parameter changes: it does NOT write χ files to disk — that stays the
-    /// explicit "Autobk Start" action. Returns `(E₀, k-point count)`, or `None`
-    /// when there is no μ(E) to reduce or the reduction failed. The status line
-    /// reports either outcome, so a failure's message never outlives it.
-    fn recompute_reduction(&mut self, at: usize) -> Option<(f64, usize)> {
-        let pre = self.reduction.pre_params();
-        let bk = self.reduction.autobk_params();
-        let ft = self.reduction.ft_params();
-        let xr = self.reduction.xftr_params();
-        if self.session.groups.get(at)?.mu.is_empty() {
-            return None;
-        }
-        let info = self.session.reduce(at, |g| {
-            // The reduction also records the pre-edge range and rbkg it used onto
-            // the group (for the output provenance header).
-            let xanes = g.data_type == feffit::xasdata::DataType::Xanes;
-            match feffit::xasdata::reduce_group(g, &pre, &bk, &ft, &xr, 1.0) {
-                Ok(()) => Ok((
-                    g.e0.unwrap_or(0.0),
-                    g.k.as_ref().map_or(0, |k| k.len()),
-                    xanes,
-                )),
-                Err(e) => Err(format!("AUTOBK failed for {}: {e}", g.label)),
-            }
-        })?;
+    /// explicit "Autobk Start" action. Returns whether the reduction succeeded.
+    /// The status line reports either outcome, so a failure's message never
+    /// outlives it.
+    fn recompute_reduction(&mut self, at: usize) -> bool {
+        let p = self.reduction.reduce_params();
+        let Some(outcome) = self.session.reduce(at, |g| reduce_ui::reduce(g, &p)) else {
+            return false;
+        };
         self.reduction.applied();
+        let g = &self.session.groups[at];
         let of = if self.session.current == Some(at) {
             String::new()
         } else {
-            format!("{}: ", self.session.groups[at].label)
+            format!("{}: ", g.label)
         };
-        match &info {
-            Ok((e0, _, true)) => self.status.info(format!(
-                "{of}XANES, normalized only (no background): E₀ = {e0:.2} eV"
+        match (&outcome, Stages::of(g)) {
+            (Ok(()), Stages::Normalize) => self.status.info(format!(
+                "{of}XANES, normalized only (no background): E₀ = {:.2} eV",
+                g.e0.unwrap_or(0.0)
             )),
-            Ok((e0, npts, false)) => self.status.info(format!(
-                "{of}AUTOBK preview: E₀ = {e0:.2} eV, {npts} k-points"
-            )),
-            Err(msg) => self.status.error(msg.clone()),
+            (Ok(()), _) => {
+                let done = reduced_line("AUTOBK preview", g);
+                self.status.info(format!("{of}{done}"));
+            }
+            (Err(e), Stages::Transform) => self
+                .status
+                .error(format!("Fourier transforms failed for {}: {e}", g.label)),
+            (Err(e), _) => self
+                .status
+                .error(format!("AUTOBK failed for {}: {e}", g.label)),
         }
-        info.ok().map(|(e0, npts, _)| (e0, npts))
+        outcome.is_ok()
     }
 
     /// Reduce the group whose settings were edited by hand with the new ones.
@@ -2832,34 +2824,23 @@ impl XafsViewApp {
     /// ran inline); [`finish_reduction`](Self::finish_reduction) applies the
     /// results, writes the files, and answers a parked MCP reply. Returns
     /// whether the job started — `false` means the refusal reason is already on
-    /// the status line (nothing to reduce, no μ(E), or the job slot is busy).
+    /// the status line (nothing to reduce, or the job slot is busy).
     fn run_reduction(&mut self) -> bool {
         // The run may be of other groups than the one edited.
-        let ReduceParams {
-            pre,
-            autobk: bk,
-            ft,
-            xftr: xr,
-        } = self.settings();
+        let p = self.settings();
         let targets = self.session.run_targets();
         if targets.is_empty() {
             self.status.error("No data to reduce.");
             return false;
         }
-        // Snapshot the targets with a μ(E) for the worker.
-        let (with_mu, skipped) = self.with_mu(targets.iter().copied());
-        let items: Vec<(Stamp, XasGroup)> = with_mu
-            .into_iter()
-            .map(|idx| {
+        // Snapshot the targets for the worker.
+        let items: Vec<(Stamp, XasGroup)> = targets
+            .iter()
+            .map(|&idx| {
                 let groups = &self.session.groups;
                 (groups.stamp(idx), groups[idx].clone())
             })
             .collect();
-        if items.is_empty() {
-            self.status
-                .error("No μ(E) in the selected group(s) — Calc XMU first.");
-            return false;
-        }
         let typed = match targets[..] {
             [only] => self.reduction.typed_stem(only),
             _ => Ok(None),
@@ -2880,13 +2861,13 @@ impl XafsViewApp {
             let outcomes: Vec<Reduced> = items
                 .into_par_iter()
                 .map(|(of, mut g)| {
-                    let r = feffit::xasdata::reduce_group(&mut g, &pre, &bk, &ft, &xr, 1.0);
+                    let r = reduce_ui::reduce(&mut g, &p);
                     job.progress(done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
                     (of, g, r)
                 })
                 .collect();
             Box::new(move |app: &mut Self| {
-                app.finish_reduction(outcomes, skipped, targets_len, typed, current)
+                app.finish_reduction(outcomes, targets_len, typed, current)
             })
         });
         if !started {
@@ -2923,7 +2904,6 @@ impl XafsViewApp {
     fn finish_reduction(
         &mut self,
         outcomes: Vec<Reduced>,
-        skipped: Vec<LogEntry>,
         targets_len: usize,
         typed: Option<Stem>,
         current: Option<Stamp>,
@@ -2931,9 +2911,8 @@ impl XafsViewApp {
         let single = targets_len == 1;
         let mut reduced: Vec<usize> = Vec::new();
         let mut failed: Vec<String> = Vec::new();
-        let mut current_info: Option<(f64, usize)> = None;
+        let mut current_info: Option<String> = None;
         let mut dropped: Vec<String> = Vec::new();
-        let mut xanes = 0usize;
         let mut xanes_e0 = None;
         for (of, g, outcome) in outcomes {
             let now = match self.write_back(of) {
@@ -2952,12 +2931,11 @@ impl XafsViewApp {
                 continue;
             }
             reduced.push(now);
-            if g.data_type == feffit::xasdata::DataType::Xanes {
-                xanes += 1;
+            if Stages::of(&g) == Stages::Normalize {
                 xanes_e0 = g.e0;
             }
             if current == Some(of) {
-                current_info = Some((g.e0.unwrap_or(0.0), g.k.as_ref().map_or(0, |k| k.len())));
+                current_info = Some(reduced_line("AUTOBK done", &g));
             }
             self.session.reduce(now, |slot| *slot = g);
         }
@@ -2983,34 +2961,22 @@ impl XafsViewApp {
             format!("XANES, normalized only (no background, no χ written): E₀ = {e0:.2} eV")
         } else {
             match (single, current_info, saved.first().map(Vec::as_slice)) {
-                (true, Some((e0, npts)), Some([kp, rp, ..])) => format!(
-                    "AUTOBK done: E₀ = {e0:.2} eV, {npts} k-points · saved {} + {}",
-                    file_name_of(kp),
-                    file_name_of(rp)
+                (true, Some(done), Some([kp, rp, ..])) => {
+                    format!("{done} · saved {} + {}", file_name_of(kp), file_name_of(rp))
+                }
+                (true, Some(done), _) => format!("{done}{fail}"),
+                _ => format!(
+                    "AUTOBK: reduced {} group(s); saved {} χ pair(s){}{fail}{drop_note}{skip_note}",
+                    reduced.len(),
+                    saved.len(),
+                    part_note(reduced.iter().map(|&i| &self.session.groups[i])),
                 ),
-                (true, Some((e0, npts)), _) => {
-                    format!("AUTOBK done: E₀ = {e0:.2} eV, {npts} k-points{fail}")
-                }
-                _ => {
-                    let xanes_note = if xanes > 0 {
-                        format!(", {xanes} XANES normalized only")
-                    } else {
-                        String::new()
-                    };
-                    format!(
-                        "AUTOBK: reduced {} group(s); saved {} χ pair(s){xanes_note}{fail}{drop_note}{skip_note}",
-                        reduced.len(),
-                        saved.len()
-                    )
-                }
             }
         };
         let wrong = [dropped, failed, write_failed].concat();
         let outcome = if wrong.is_empty() { Ok(msg) } else { Err(msg) };
-        let items = skipped
-            .into_iter()
-            .chain(wrong.into_iter().map(LogEntry::error));
-        let told = self.status.report(outcome, items.collect());
+        let items = wrong.into_iter().map(LogEntry::error).collect();
+        let told = self.status.report(outcome, items);
         // Show the whole batch at once when several were reduced.
         if targets_len > 1 {
             self.show_all_groups = true;
@@ -3240,17 +3206,9 @@ impl XafsViewApp {
             self.status.error("No groups loaded.");
             return false;
         }
-        let ReduceParams {
-            pre,
-            autobk: bk,
-            ft,
-            xftr: xr,
-        } = self.settings();
+        let p = self.settings();
         let total = self.session.groups.len();
-        // A group without μ(E) is left as it is.
-        let (with_mu, skipped) = self.with_mu(0..total);
-        let groups: Vec<(Stamp, XasGroup)> = with_mu
-            .into_iter()
+        let groups: Vec<(Stamp, XasGroup)> = (0..total)
             .map(|idx| {
                 let groups = &self.session.groups;
                 (groups.stamp(idx), groups[idx].clone())
@@ -3264,12 +3222,12 @@ impl XafsViewApp {
             let outcomes: Vec<Reduced> = groups
                 .into_par_iter()
                 .map(|(of, mut g)| {
-                    let r = feffit::xasdata::reduce_group(&mut g, &pre, &bk, &ft, &xr, 1.0);
+                    let r = reduce_ui::reduce(&mut g, &p);
                     job.progress(done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
                     (of, g, r)
                 })
                 .collect();
-            Box::new(move |app: &mut Self| app.finish_multi_autobk(outcomes, skipped))
+            Box::new(move |app: &mut Self| app.finish_multi_autobk(outcomes))
         });
         if !started {
             self.status.error(JOB_BUSY);
@@ -3281,12 +3239,10 @@ impl XafsViewApp {
     /// the session (found by their stamps — the session may have changed while
     /// the job ran; groups removed or changed are dropped with a log entry),
     /// write each group's χ outputs, and refresh the plots.
-    fn finish_multi_autobk(&mut self, outcomes: Vec<Reduced>, skipped: Vec<LogEntry>) {
+    fn finish_multi_autobk(&mut self, outcomes: Vec<Reduced>) {
         let mut dropped: Vec<String> = Vec::new();
-        let mut n = 0usize;
-        let mut xanes = 0usize;
         let mut failed: Vec<String> = Vec::new();
-        let mut written = Vec::new();
+        let mut reduced: Vec<usize> = Vec::new();
         for (of, g, outcome) in outcomes {
             let now = match self.write_back(of) {
                 Ok(now) => now,
@@ -3299,16 +3255,14 @@ impl XafsViewApp {
                 }
             };
             match outcome {
-                Ok(()) => {
-                    n += 1;
-                    xanes += usize::from(g.data_type == feffit::xasdata::DataType::Xanes);
-                }
+                Ok(()) => reduced.push(now),
                 Err(e) => failed.push(format!("{}: {e}", g.label)),
             }
             self.session.reduce(now, |slot| *slot = g);
-            written.push(now);
         }
-        let (saved, write_failed) = self.save_chi_outputs(written, None);
+        let (saved, write_failed) = self.save_chi_outputs(reduced.iter().copied(), None);
+        let n = reduced.len();
+        let part_note = part_note(reduced.iter().map(|&i| &self.session.groups[i]));
         let saved = saved.len();
         let failed_note = failed_note(&failed);
         let fail = if write_failed.is_empty() {
@@ -3321,20 +3275,13 @@ impl XafsViewApp {
         } else {
             format!(", {} dropped (group changed or removed)", dropped.len())
         };
-        let xanes_note = if xanes > 0 {
-            format!(", {xanes} XANES normalized only")
-        } else {
-            String::new()
-        };
         let msg = format!(
-            "Multiple AUTOBK: reduced {n} group(s); saved {saved} χ pair(s){xanes_note}{fail}{drop_note}{failed_note}."
+            "Multiple AUTOBK: reduced {n} group(s); saved {saved} χ pair(s){part_note}{fail}{drop_note}{failed_note}."
         );
         let wrong = [dropped, failed, write_failed].concat();
         let outcome = if wrong.is_empty() { Ok(msg) } else { Err(msg) };
-        let items = skipped
-            .into_iter()
-            .chain(wrong.into_iter().map(LogEntry::error));
-        let told = self.status.report(outcome, items.collect());
+        let items = wrong.into_iter().map(LogEntry::error).collect();
+        let told = self.status.report(outcome, items);
         // Answer a parked MCP run_multi_autobk with the same summary.
         if let Some(reply) = self.mcp_job_reply.take() {
             let _ = reply.send(told);
@@ -3833,9 +3780,13 @@ impl XafsViewApp {
     /// appended to `msg`.
     fn after_mu_edit(&mut self, edited: usize, msg: &mut String) {
         if self.session.current == Some(edited) && !self.session.groups[edited].mu.is_empty() {
-            match self.recompute_reduction(edited) {
-                Some((e0, n)) => msg.push_str(&format!(" E₀ = {e0:.2} eV, {n} k-points.")),
-                None => msg.push_str(&format!("; {}", self.status.line())),
+            if self.recompute_reduction(edited) {
+                let g = &self.session.groups[edited];
+                let e0 = g.e0.unwrap_or(0.0);
+                let n = g.k.as_ref().map_or(0, |k| k.len());
+                msg.push_str(&format!(" E₀ = {e0:.2} eV, {n} k-points."));
+            } else {
+                msg.push_str(&format!("; {}", self.status.line()));
             }
         }
     }
@@ -5558,12 +5509,14 @@ impl XafsViewApp {
         let mut theory_clear = false;
         let mut change = ControlsChange::default();
 
-        // μ(E)-dependent actions (Autobk Start, Edit μ(E)) need a real spectrum,
-        // not a directly-loaded χ(k) group.
         let has_mu = self
             .session
             .current_group()
             .is_some_and(|g| !g.mu.is_empty());
+        let chi_only = self
+            .session
+            .current_group()
+            .is_some_and(|g| Stages::of(g) == Stages::Transform);
         let data_file = self
             .session
             .current_group()
@@ -5571,7 +5524,7 @@ impl XafsViewApp {
             .and_then(|p| p.file_name())
             .map(|s| s.to_string_lossy().into_owned());
         let theory_name = self.reduction.theory.as_ref().map(|t| t.name.clone());
-        let fields_of = self.session.current_stamp().filter(|_| has_mu);
+        let fields_of = self.session.current_stamp();
         let before = self.reduction.reduce_params();
 
         egui::Panel::left("autobk_controls")
@@ -5598,7 +5551,9 @@ impl XafsViewApp {
                         {
                             open_clicked = true;
                         }
-                        if widgets::primary(ui, "Autobk Start", ROW_BTN, has_mu).clicked() {
+                        if widgets::primary(ui, "Autobk Start", ROW_BTN, fields_of.is_some())
+                            .clicked()
+                        {
                             start_clicked = true;
                         }
                         if widgets::action_enabled(ui, "Edit μ(E)", ROW_BTN, has_mu).clicked() {
@@ -5688,6 +5643,9 @@ impl XafsViewApp {
                                     );
                             });
                             ui.horizontal(|ui| {
+                                if chi_only {
+                                    ui.disable();
+                                }
                                 form::label(ui, INFO_LABEL_W, "Theory");
                                 if ui
                                     .button("Load…")
@@ -6729,6 +6687,35 @@ fn chi_output_dir(folders: &Folders, g: &XasGroup) -> std::path::PathBuf {
         .or_else(|| g.filename.as_deref()?.parent())
         .unwrap_or(std::path::Path::new("."))
         .to_path_buf()
+}
+
+/// What reducing `g`, which `how` names, came to.
+fn reduced_line(how: &str, g: &XasGroup) -> String {
+    let npts = g.k.as_ref().map_or(0, |k| k.len());
+    if Stages::of(g) == Stages::Transform {
+        format!("χ(k) only, Fourier transforms (no background): {npts} k-points")
+    } else {
+        let e0 = g.e0.unwrap_or(0.0);
+        format!("{how}: E₀ = {e0:.2} eV, {npts} k-points")
+    }
+}
+
+/// The status-line tail counting those of the reduced `groups` that went
+/// through a part of the stages only.
+fn part_note<'a>(groups: impl Iterator<Item = &'a XasGroup>) -> String {
+    let (mut xanes, mut chi_only) = (0, 0);
+    for g in groups {
+        match Stages::of(g) {
+            Stages::Normalize => xanes += 1,
+            Stages::Transform => chi_only += 1,
+            Stages::Background | Stages::Raw => {}
+        }
+    }
+    let note = |n: usize, what: &str| match n {
+        0 => String::new(),
+        n => format!(", {n} {what}"),
+    };
+    note(xanes, "XANES normalized only") + &note(chi_only, "χ(k) transformed only")
 }
 
 /// The status-line tail naming a batch's failed reductions: their count and the

@@ -283,6 +283,92 @@ fn a_picked_group_shows_its_own_settings_whatever_its_kind() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A group of χ(k) alone is reduced from its χ(k), by an edited field and by
+/// every run: the FT fields act on it, and those of the normalization and the
+/// background say that they do not.
+#[test]
+fn a_group_of_chi_alone_is_reduced_from_its_chi() {
+    use feffit::xasdata::AthenaProject;
+    let dir = folder("chialone", &[]);
+    let path = dir.join("kinds.prj");
+    write_kinds_project(&path);
+    let mut h = harness();
+    assert!(h.state_mut().load_athena(path));
+    h.state_mut().tab = Tab::Autobk;
+    h.state_mut().session.folders.autobk_dir = Some(dir.clone());
+    settle(&mut h);
+    let enabled = |h: &Harness<'static, XafsViewApp>, name: &str| {
+        let node = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, name);
+        !node.accesskit_node().is_disabled()
+    };
+    const NOTE: &str = "χ(k) only: FT and Back FT, no normalization or background";
+    for (i, is_chi) in [(0, false), (1, true)] {
+        h.state_mut().session.current = Some(i);
+        h.run();
+        let shown = ["Rbkg", "spline kmax", "kmax", "rmax"].map(|name| enabled(&h, name));
+        assert_eq!(shown, [!is_chi, !is_chi, true, true], "{}", labels(&h)[i]);
+        assert_eq!(h.query_by_label(NOTE).is_some(), is_chi);
+        let theory = h.get_by_label("Load…").accesskit_node().is_disabled();
+        assert_eq!(theory, is_chi);
+    }
+
+    // What the fields are to make of the group's χ(k).
+    let before = h.state().session.groups[1].clone();
+    let transformed = |h: &Harness<'static, XafsViewApp>, kmax: f64, rmax: f64| {
+        let r = &h.state().reduction;
+        assert_eq!((r.kmax, r.rmax), (kmax, rmax));
+        let mut g = before.clone();
+        let p = r.reduce_params();
+        feffit::xasdata::Stages::Transform.run(&mut g, &p).unwrap();
+        assert_ne!(g.chir_mag, before.chir_mag);
+        let now = &h.state().session.groups[1];
+        assert_eq!((&now.k, &now.chi), (&g.k, &g.chi));
+        assert_eq!(now.chir_mag, g.chir_mag);
+        assert_eq!(now.chiq_re, g.chiq_re);
+        assert_eq!((now.e0, now.norm.is_some()), (g.e0, false));
+    };
+    type_in(&mut h, "kmax", "8");
+    h.key_press(egui::Key::Enter);
+    h.run();
+    transformed(&h, 8.0, 3.5);
+    let line = "χ(k) only, Fourier transforms (no background): 320 k-points";
+    assert_eq!(h.state().status.line(), line);
+    type_in(&mut h, "rmax", "2.5");
+    h.key_press(egui::Key::Enter);
+    h.run();
+    transformed(&h, 8.0, 2.5);
+
+    let saved = dir.join("saved.prj");
+    h.state_mut().save_athena(&saved).unwrap();
+    let project = AthenaProject::read(&saved).unwrap();
+    let of = |key: &str| project.records.iter().map(|r| r.arg_f64(key)).collect();
+    let (kmax, rmax): (Vec<_>, Vec<_>) = (of("fft_kmax"), of("bft_rmax"));
+    assert_eq!(kmax, [12.0, 8.0, 10.0, 9.0].map(Some));
+    assert_eq!(rmax, [3.0, 2.5, 4.0, 4.5].map(Some));
+
+    h.state_mut().session.selected.clear();
+    h.get_by_label("Autobk Start").click_accesskit();
+    settle(&mut h);
+    let line = h.state().status.line().to_owned();
+    assert!(line.starts_with("χ(k) only, "), "{line}");
+    let files = line.split_once("· saved ").unwrap().1;
+    for file in files.split(" + ") {
+        std::fs::remove_file(dir.join(file)).unwrap();
+    }
+
+    h.get_by_label("Multiple AUTOBK").click_accesskit();
+    settle(&mut h);
+    transformed(&h, 8.0, 2.5);
+    let line = h.state().status.line();
+    let told = "Multiple AUTOBK: reduced 4 group(s); saved 3 χ pair(s), \
+                1 XANES normalized only, 1 χ(k) transformed only.";
+    assert_eq!(line, told);
+    for file in files.split(" + ") {
+        assert!(dir.join(file).exists(), "{file}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// After a tool replaced the current group, setting a field back to the
 /// value of the last refit runs the reduction again: the group no longer
 /// holds what that refit made.
@@ -455,7 +541,7 @@ fn requests_in_one_frame_leave_what_they_leave_apart() {
         let app = h.state_mut();
         app.session.current = Some(1);
         app.reduction.rbkg = 1.4;
-        assert!(app.recompute_reduction(1).is_some());
+        assert!(app.recompute_reduction(1));
         h.state_mut().session.current = Some(0);
         h.state_mut().tab = Tab::Autobk;
         h.run();
@@ -507,7 +593,7 @@ fn moving_the_ft_window_leaves_chi_as_it_is() {
     let app = h.state_mut();
     app.reduction.kmin = 3.0;
     app.reduction.kmax = 10.0;
-    assert!(app.recompute_reduction(0).is_some());
+    assert!(app.recompute_reduction(0));
     let after = &h.state().session.groups[0];
     assert_eq!(after.chi, before.chi);
     assert_ne!(after.chir_mag, before.chir_mag);
@@ -628,7 +714,7 @@ fn a_dead_point_above_the_edge_costs_a_scan_its_background_alone() {
     let app = h.state_mut();
     app.session.current = Some(1);
     app.reduction.rbkg += 0.1;
-    assert_eq!(app.recompute_reduction(1), None);
+    assert!(!app.recompute_reduction(1));
     let line = app.status.line().to_owned();
     assert!(
         line.starts_with("AUTOBK failed for dead: mu at energy 9278.8"),
@@ -3440,9 +3526,10 @@ fn autobk_start_on_a_group_without_mu_adds_no_group() {
     let g = &app.session.groups[0];
     let (k, chi) = (g.k.clone().unwrap(), g.chi.clone().unwrap());
     app.session.add_group(XasGroup::from_chi("model", k, chi));
+    app.session.folders.autobk_dir = Some(dir.clone());
     click(&mut h, "Autobk");
     h.get_by_label("Autobk Start").click();
-    h.run_steps(2);
+    settle(&mut h);
     assert_eq!(labels(&h), ["cu", "model"]);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -14635,7 +14722,7 @@ fn leaves_out(tool: &str, dir: &std::path::Path) -> LeavesOut {
             json!({}),
             vec![
                 TOO_SHORT,
-                "chi_only: no μ(E) — left as it is",
+                "chi_only: χ write failed: chi_onlyk.chi: ",
                 "cu_001: χ write failed: cu_001k.chi: ",
             ],
         )]),
@@ -14853,17 +14940,10 @@ fn sweep_every_reply_names_what_it_leaves_out() {
 #[test]
 fn a_reply_tells_the_failures_before_what_it_skipped() {
     let mut bench = with_bad_items("failsfirst");
-    let session = &mut bench.h.state_mut().session;
-    let chi_only = session.groups.iter().find(|g| g.label == "chi_only");
-    let chi_only = chi_only.unwrap().clone();
-    for i in 0..30 {
-        let mut group = chi_only.clone();
-        group.label = format!("chi_{i}");
-        let added = session.add_group(group);
-        session.selected.insert(added);
-    }
-    let (Ok(reply) | Err(reply)) = bench.call("run_multi_autobk", &json!({}));
-    let failed = "short5: the spectrum has 5 usable point(s); 14 needed";
+    let mut paths = vec![bench.dir.join("cu.000"); 30];
+    paths.push(bench.dir.join("words.dat"));
+    let (Ok(reply) | Err(reply)) = bench.call("load_data", &json!({"paths": paths}));
+    let failed = "words.dat: no numeric data rows found";
     assert!(reply.contains(failed), "{reply}");
     assert!(reply.contains("more, each in the log"), "{reply}");
     std::fs::remove_dir_all(&bench.dir).unwrap();

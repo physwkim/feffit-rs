@@ -95,7 +95,8 @@ Autobk 탭에서 **Open New file**을 누르면 아래 창이 뜹니다.
 - **File → Save as Athena project (.prj)…**: Run 체크된 group들(체크가 없으면
   현재 group)을 `.prj` 하나로 저장합니다. group마다 처리에 쓴 설정을 함께
   적습니다. 배경 제거를 하지 않은 group(XANES, χ(k)만 든 것 등)은 가져온
-  레코드의 설정과 종류를 그대로 적고, XAFSView에서 배경 제거를 한 group은
+  레코드의 설정과 종류를 그대로 적고, χ(k)만 든 group은 FT·역변환 창을 그
+  group에 마지막으로 쓴 값으로 적고, XAFSView에서 배경 제거를 한 group은
   μ(E) 레코드로 적습니다. 배경 표준은 그 χ(k)를 가진 group을 함께
   저장할 때만 Athena의 배경 표준으로 남고, 아니면 Log에 적힙니다. Athena에서
   가져온 group은 원래 레코드의 나머지 항목과 그 프로젝트의 journal(메모)도
@@ -137,10 +138,13 @@ Autobk 탭에서 **Open New file**을 누르면 아래 창이 뜹니다.
   레코드)도 레코드에 적힌 설정이 나타납니다. 그 밖에 아직 처리하지 않은 group으로 바꾸거나, 칸의 값이 아직 어느
   group에도 적용되지 않았으면(MCP로 바꾼 값 등) 칸은 그대로 두고 다음 처리에
   씁니다.
+- χ(k)만 든 group은 FT와 Back FT 칸만 쓰입니다. E₀·normalization·Spline·Theory
+  칸은 꺼지고 그 까닭이 위에 적힙니다.
 - **Autobk Start**: 현재 group을 처리해 χ(k), χ(R)을 계산하고 `*k.chi`,
   `*r.chi`, `*.bkg`를 Autobk 폴더에 저장합니다.
 - **Multiple AUTOBK**: 불러온 모든 group을 지금 파라미터로 일괄 처리하고 각각
-  저장합니다.
+  저장합니다. 두 단추 모두 χ(k)만 든 group은 그 χ(k)를 푸리에 변환만 해서
+  `*k.chi`, `*r.chi`를 저장합니다.
 
 그래프는 **Graph type**으로 바꿉니다. `XMU + BKG`(μ(E)와 배경), `*K.CHI`(kʷχ(k)),
 `*R.CHI`(|χ(R)|), `*Q.CHI`, 미분 그래프, `Normalize`(정규화 μ(E)).

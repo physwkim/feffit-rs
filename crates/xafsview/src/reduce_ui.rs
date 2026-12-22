@@ -11,13 +11,24 @@
 
 use eframe::egui;
 use feffit::xasdata::{
-    AutobkParams, FtParams, PreEdgeParams, ReduceParams, Window, XasGroup, XftrParams,
+    AutobkParams, FtParams, PreEdgeParams, ReduceError, ReduceParams, Stages, Window, XasGroup,
+    XftrParams,
 };
 
 use crate::group_remap::{GroupRemap, Picks};
 use crate::limit::Limit;
 use crate::outputs::{CHI, Stem};
 use crate::session::Stamp;
+
+/// Reduce `g` with `p` from the data it has: a group of χ(k) alone gets its
+/// Fourier transforms, any other every stage.
+pub fn reduce(g: &mut XasGroup, p: &ReduceParams) -> Result<(), ReduceError> {
+    let stages = match Stages::of(g) {
+        Stages::Transform => Stages::Transform,
+        _ => Stages::Background,
+    };
+    stages.run(g, p)
+}
 
 /// Which reduction stage to display on the plot.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -599,9 +610,12 @@ impl ReductionUi {
     ) -> ControlsChange {
         let mut change = ControlsChange::default();
         let detected_e0 = found.and_then(|g| g.e0);
+        let chi_only = found.is_some_and(|g| Stages::of(g) == Stages::Transform);
         rsplot::widget::form::group(ui, |ui| {
             ui.strong("Autobk parameters");
-            if let Some(g) = found {
+            if chi_only {
+                ui.weak("χ(k) only: FT and Back FT, no normalization or background");
+            } else if let Some(g) = found {
                 use feffit::xasdata::DataType;
                 match (g.data_type, g.normalized) {
                     (DataType::Mu, false) => {}
@@ -617,6 +631,9 @@ impl ReductionUi {
                 }
             }
             ui.horizontal_top(|ui| {
+                if chi_only {
+                    ui.disable();
+                }
                 // column 1: edge energy + pre-edge / normalization ranges
                 egui::Grid::new("autobk_col1")
                     .num_columns(2)

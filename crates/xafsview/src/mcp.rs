@@ -1589,7 +1589,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Run AUTOBK background removal + Fourier transforms on the current group (or every checked group) with the current parameters, writing the χ output files."
+        description = "Run AUTOBK background removal + Fourier transforms on the current group (or every checked group) with the current parameters, writing the χ output files. A group of χ(k) alone gets the Fourier transforms only."
     )]
     async fn run_autobk(&self) -> Result<CallToolResult, ErrorData> {
         self.roundtrip(|reply| McpRequest::RunAutobk { reply })
@@ -2126,7 +2126,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "The Autobk tab's Multiple AUTOBK: normalize → AUTOBK → FT every loaded group with the tab's current parameters and write each group's χ files; returns the summary when the job finishes."
+        description = "The Autobk tab's Multiple AUTOBK: normalize → AUTOBK → FT every loaded group with the tab's current parameters and write each group's χ files (a group of χ(k) alone gets the FT only); returns the summary when the job finishes."
     )]
     async fn run_multi_autobk(&self) -> Result<CallToolResult, ErrorData> {
         self.roundtrip(|reply| McpRequest::RunMultiAutobk { reply })
