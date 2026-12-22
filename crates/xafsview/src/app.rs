@@ -2276,8 +2276,8 @@ impl XafsViewApp {
                 g.len()
             ));
         }
-        match self.feffit.result() {
-            Some(_) => {
+        match self.feffit.last_summary() {
+            Some(summary) => {
                 out.push('\n');
                 // The report describes the group the fit ran on, which the
                 // current-group marker above no longer identifies once the
@@ -2285,16 +2285,19 @@ impl XafsViewApp {
                 if let Some(g) = self.feffit_fit_label() {
                     out.push_str(&format!("Feffit result for group: {g}\n"));
                 }
-                out.push_str(&self.feffit.report_text());
+                match self.feffit.result() {
+                    Some(_) => out.push_str(&self.feffit.report_text()),
+                    None => out.push_str(&format!("{summary}\n")),
+                }
                 if self.feffit.result_is_stale() {
-                    out.push_str("\n(parameters changed since this fit — run_fit again)\n");
+                    out.push_str("\n(parameters changed since this run — run_fit again)\n");
                 }
                 if let (Some(p), Some(i)) = (
                     self.feffit.plot(),
                     self.feffit_tab_run.focused_place(&self.session.groups),
                 ) && !p.is_of(&self.session.groups[i])
                 {
-                    out.push_str("\n(the group's χ(k) changed since this fit — run_fit again)\n");
+                    out.push_str("\n(the group's χ(k) changed since this run — run_fit again)\n");
                 }
             }
             None => out.push_str("\nNo Feffit result yet.\n"),

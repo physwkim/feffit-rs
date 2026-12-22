@@ -4643,7 +4643,7 @@ fn a_fit_describes_the_reduction_it_was_made_on() {
     call(&mut h, "autobk");
     h.run();
     let r = call(&mut h, "results");
-    assert!(r.contains("the group's χ(k) changed since this fit"), "{r}");
+    assert!(r.contains("the group's χ(k) changed since this run"), "{r}");
     h.get_by_label("⚠ χ(k) of foil changed since this run — Run to refresh.");
     let rows = call(&mut h, "batch");
     assert!(rows.contains("\n  foil: ok (stale: "), "{rows}");
@@ -6492,6 +6492,24 @@ mod held_results {
             ..CASE
         },
         Case {
+            name: "run_fit nofit",
+            press: &["Run"],
+            parts: 4,
+            tools: &["run_fit"],
+            run: |h| {
+                fit_model(h);
+                ask!(
+                    h,
+                    RunFit {
+                        mode: Some("nofit".into())
+                    }
+                )
+            },
+            save: Save::Shown,
+            badge: Some("changed since"),
+            ..CASE
+        },
+        Case {
             name: "feffit_batch",
             press: &["Run all"],
             parts: 2,
@@ -7768,13 +7786,99 @@ mod held_results {
             ask!(&mut h, RemovePaths { indices: first }).unwrap();
             add_path(&mut h, &run.join("feff0001.dat"));
             h.run();
-            let badge = h.query_by_label_contains("Parameters changed since this fit");
+            let badge = h.query_by_label_contains("Parameters changed since this");
             assert_eq!(badge.is_some(), stale, "{name}: tab");
             let told = ask!(&mut h, GetResults {}).unwrap();
-            let changed = told.contains("parameters changed since this fit");
+            let changed = told.contains("parameters changed since this");
             assert_eq!(changed, stale, "{name}: {told}");
             let rows = ask!(&mut h, FeffitBatch, {}).unwrap();
             assert_eq!(rows.contains("cu: ok (stale: "), stale, "{name}: {rows}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The curves of a run go stale with what it read, also without a fit; an
+    /// "Only FT" run read no model.
+    #[test]
+    fn the_curves_of_a_run_are_of_the_settings_it_read() {
+        type Edit = fn(&mut App) -> Result<String, String>;
+        fn set(h: &mut App, to: serde_json::Value) -> Result<String, String> {
+            let args = serde_json::from_value(serde_json::json!({ "feffit": to })).unwrap();
+            let args = Box::new(args);
+            ask!(h, SetParams { args: args })
+        }
+        fn amp(h: &mut App, to: f64) -> Result<String, String> {
+            let amp = serde_json::json!({"name": "amp", "kind": "vary", "value": to});
+            set(h, serde_json::json!({ "params": [amp] }))
+        }
+        fn no_path(h: &mut App) -> Result<String, String> {
+            let indices = vec![0.into()];
+            ask!(h, RemovePaths { indices: indices })
+        }
+        // Whether it changes a transform and a model.
+        let edits: [(&str, bool, bool, Edit); 5] = [
+            (
+                "path setting",
+                false,
+                true,
+                |h| ask!(h, SetPath, {"index": 0, "degen": "3"}),
+            ),
+            ("variable", false, true, |h| amp(h, 0.7)),
+            ("path removed", false, true, no_path),
+            ("window", true, true, |h| {
+                set(h, serde_json::json!({"kmin": 4.5}))
+            }),
+            (
+                "graph",
+                false,
+                false,
+                |h| ask!(h, FeffitGraph, {"space": "k"}),
+            ),
+        ];
+        let data = concat!(env!("CARGO_MANIFEST_DIR"), "/../feffit/tests/data");
+        let path = std::path::Path::new(data).join("feff0001.dat");
+        let dir = folder("runstale", &[("cu.dat", CU_XMU)]);
+        let mut h = harness();
+        load(&mut h, &[dir.join("cu.dat")]);
+        h.state_mut().session.folders.feffit_dir = Some(dir.clone());
+        h.state_mut().tab = Tab::Feffit;
+        let see = |h: &mut App| {
+            h.run();
+            let badge = h.query_by_label_contains("Parameters changed since this");
+            let badge = badge.is_some();
+            let told = ask!(h, GetResults {}).unwrap();
+            assert_eq!(badge, told.contains("parameters changed since"), "{told}");
+            (badge, told)
+        };
+        let none = see(&mut h).1;
+        assert!(none.ends_with("\nNo Feffit result yet.\n"), "{none}");
+        let modes = [
+            ("only_ft", "Only FT: "),
+            ("nofit", "No fit: "),
+            ("fit", "=== Fit"),
+        ];
+        for (mode, says) in modes {
+            for (what, of_a_transform, of_a_model, edit) in edits {
+                let case = format!("{mode}, {what}");
+                let _ = no_path(&mut h);
+                add_path(&mut h, &path);
+                amp(&mut h, 0.9).unwrap();
+                set(&mut h, serde_json::json!({"kmin": 3.0})).unwrap();
+                let run = Some(mode.to_owned());
+                ask!(&mut h, RunFit { mode: run }).unwrap();
+                let (stale, told) = see(&mut h);
+                assert!(!stale, "{case}: {told}");
+                let starts = format!("Feffit result for group: cu\n{says}");
+                assert!(told.contains(&starts), "{case}: {told}");
+                edit(&mut h).unwrap();
+                let (stale, told) = see(&mut h);
+                let changes = if mode == "only_ft" {
+                    of_a_transform
+                } else {
+                    of_a_model
+                };
+                assert_eq!(stale, changes, "{case}: {told}");
+            }
         }
         std::fs::remove_dir_all(dir).unwrap();
     }

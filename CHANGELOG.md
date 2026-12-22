@@ -338,6 +338,8 @@ versioned independently.
   a removed one.
 - A point clicked on another group's curve is no longer removed from the
   current group when the two share a label.
+- The curves of a "No fit" or "Only FT" run are marked as stale after a
+  setting they were made with changes.
 
 ## [0.4.1] - 2026-12-17
 
