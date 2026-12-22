@@ -1,7 +1,8 @@
-//! Every number a caller chooses, at the values that break arithmetic: each
+//! Every number a caller chooses, at the values that break arithmetic, and
+//! every array, of another length or with a point that is no number: each
 //! function computes a finite result, returns its documented nothing, or
-//! refuses the number by its parameter's name. None panics, hangs, or
-//! allocates by a parameter's value.
+//! refuses the number or the array by its parameter's name. None panics,
+//! hangs, or allocates by a parameter's value.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::RefCell;
@@ -114,6 +115,10 @@ enum Value {
     Points(usize),
     /// How much energy or k as many points lie over.
     Span(f64),
+    /// The length of one array, whatever that of the others.
+    Length(usize),
+    /// What one array holds at a point.
+    Holds(usize, f64),
 }
 
 impl Value {
@@ -139,7 +144,19 @@ impl Value {
             Value::Int(_) => [0, -1, i32::MIN, i32::MAX].map(Value::Int).to_vec(),
             Value::Points(_) => [0, 1, 2, 3, 4, 5, 12, 20].map(Value::Points).to_vec(),
             Value::Span(_) => [1e6, 1e9, 1e12, 1e18].map(Value::Span).to_vec(),
+            Value::Length(n) => {
+                let points = [0, n / 2, n - 1];
+                let bad = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
+                let holds = points.iter().flat_map(|&i| bad.map(|v| Value::Holds(i, v)));
+                let lengths = [0, n / 2, n - 1, n + 1].map(Value::Length);
+                lengths.into_iter().chain(holds).collect()
+            }
+            Value::Holds(..) => Vec::new(),
         }
+    }
+
+    fn of_an_array(self) -> bool {
+        matches!(self, Value::Length(_) | Value::Holds(..))
     }
 
     fn is_nan(self) -> bool {
@@ -247,6 +264,19 @@ impl At {
             _ => all,
         };
         self.cut(all)
+    }
+
+    /// An array the function is given, one of its points or its length swept.
+    fn array<T: Clone + From<f64>>(&self, name: &str, mut all: Vec<T>) -> Vec<T> {
+        match self.ask(name, Value::Length(all.len())) {
+            Value::Length(n) => {
+                let last = all.last().cloned();
+                all.resize(n, last.unwrap_or(0.0.into()));
+            }
+            Value::Holds(i, v) => all[i] = v.into(),
+            _ => {}
+        }
+        all
     }
 
     fn int(&self, name: &str, own: i32) -> i32 {
@@ -426,15 +456,26 @@ const WINDOWS: [Window; 8] = [
 const NFFT: usize = 256;
 
 fn chi_of_k(at: &At) -> (Vec<f64>, Vec<f64>) {
+    chi_of_k_as(at, "k", "chi")
+}
+
+/// [`oscillation`], as the arrays a function is given by these names.
+fn chi_of_k_as(at: &At, k: &str, chi: &str) -> (Vec<f64>, Vec<f64>) {
+    let (of_k, of_chi) = oscillation(at);
+    (at.array(k, of_k), at.array(chi, of_chi))
+}
+
+fn oscillation(at: &At) -> (Vec<f64>, Vec<f64>) {
     let k: Vec<f64> = (0..200).map(|i| 0.05 * f64::from(i)).collect();
     let chi = k.iter().map(|k| (4.0 * k).sin() * (-0.1 * k).exp());
     let chi = chi.collect();
     (at.along(k, 0.0), at.cut(chi))
 }
 
-fn complex(at: &At) -> Vec<Complex64> {
-    let (_, chi) = chi_of_k(at);
-    chi.iter().map(|&c| Complex64::new(c, -0.5 * c)).collect()
+fn complex(at: &At, name: &str) -> Vec<Complex64> {
+    let (_, chi) = oscillation(at);
+    let chi = chi.iter().map(|&c| Complex64::new(c, -0.5 * c)).collect();
+    at.array(name, chi)
 }
 
 fn ft(at: &At, window: Window) -> FtParams {
@@ -468,6 +509,10 @@ fn feff_dat(file: &str) -> FeffDatFile {
 }
 
 fn feff_path(file: &str, at: &At) -> FeffPath {
+    at.unswept(
+        "written by calc_chi, and read by no computation before that",
+        &["FeffPath.chi", "FeffPath.chi_imag", "FeffPath.k"],
+    );
     let path = FeffPath::new(feff_dat(file)).unwrap();
     let own = path.params;
     path.with_params(PathParams {
@@ -489,10 +534,18 @@ fn k_grid(at: &At) -> KGrid {
     }
 }
 
+fn explicit(at: &At) -> KGrid {
+    KGrid::Explicit(at.array("KGrid::Explicit", oscillation(at).0))
+}
+
 /// The atoms of a path, or as many of them as are swept.
 fn atoms_of(file: &str, at: &At) -> Vec<GeomAtom> {
     let mut atoms = feff_dat(file).geom;
     atoms.truncate(at.cut(vec![0.0; atoms.len()]).len());
+    if let Some(last) = atoms.last_mut() {
+        last.x = at.num("GeomAtom.x", last.x);
+        last.mass = at.num("GeomAtom.mass", last.mass);
+    }
     atoms
 }
 
@@ -523,8 +576,23 @@ fn feffdat() -> Vec<Case> {
         ("ff2chi", |at| {
             says!(ff2chi(&mut [], &k_grid(at), Interp::Cubic))
         }),
+        ("FeffPath::calc_chi", |at| {
+            let mut p = feff_path("feff0001.dat", at);
+            let done = p.calc_chi(&explicit(at), Interp::Cubic);
+            fills!(done, (&p.k, &p.chi, &p.chi_imag))
+        }),
+        ("path2chi", |at| {
+            let mut p = feff_path("feff0001.dat", at);
+            let done = path2chi(&mut p, &explicit(at), Interp::Cubic);
+            fills!(done, (&p.k, &p.chi, &p.chi_imag))
+        }),
+        ("ff2chi", |at| {
+            let mut paths = [feff_path("feff0001.dat", at)];
+            says!(ff2chi(&mut paths, &explicit(at), Interp::Cubic))
+        }),
         ("sigma2_eins", |at| {
             let geom = atoms_of("feff0001.dat", at);
+            at.unswept("it has no use for places", &["GeomAtom.x"]);
             says!(sigma2_eins(
                 at.num("t", 300.0),
                 at.num("theta", 250.0),
@@ -587,7 +655,7 @@ fn at_transform(
 fn at_data_sets(at: &At, run: impl Fn(&mut DataSet) -> Vec<String>) -> Vec<String> {
     let of = |space| {
         at_transform(at, space, |transform| {
-            let (k, chi) = chi_of_k(at);
+            let (k, chi) = chi_of_k_as(at, "DataSet.data_k", "DataSet.data_chi");
             run(&mut DataSet::new(
                 k,
                 chi,
@@ -659,21 +727,25 @@ fn bounded(at: &At, min: f64, max: f64) -> Vec<String> {
     fills!(done, (p.symbols(), p.var_scale_gradients(&x), x))
 }
 
+fn chi_alone(at: &At) -> Vec<f64> {
+    at.array("chi", oscillation(at).1)
+}
+
 fn data_sets() -> Vec<Case> {
     vec![
         ("Transform::fftf", |at| {
             at_transform(at, FitSpace::R, |t| {
-                says!(t.fftf(&chi_of_k(at).1, at.int("kweight", 2)))
+                says!(t.fftf(&chi_alone(at), at.int("kweight", 2)))
             })
         }),
         ("Transform::cwt", |at| {
             at_transform(at, FitSpace::R, |t| {
-                says!(t.cwt(&chi_of_k(at).1, at.int("kweight", 2)))
+                says!(t.cwt(&chi_alone(at), at.int("kweight", 2)))
             })
         }),
         ("xafsft", |at| {
             at_transform(at, FitSpace::R, |t| {
-                says!(xafsft(&t, &chi_of_k(at).1, at.num("rmax_out", 6.0)))
+                says!(xafsft(&t, &chi_alone(at), at.num("rmax_out", 6.0)))
             })
         }),
         ("DataSet::prepare_fit", |at| {
@@ -707,7 +779,7 @@ fn data_sets() -> Vec<Case> {
         ("DataSet::estimate_noise", |at| {
             at.unswept("of the model, which it does not compute", &["PathParams"]);
             at_data_sets(at, |ds| {
-                let chi = chi_of_k(at).1;
+                let chi = chi_alone(at);
                 let done = ds.estimate_noise(&chi, at.num("rmin", 15.0), at.num("rmax", 30.0));
                 fills!(done, (ds.epsilon_k(), ds.epsilon_r()))
             })
@@ -778,40 +850,47 @@ fn data_sets() -> Vec<Case> {
             ))
         }),
         ("splev", |at| {
-            let t = [2.0, 2.0, 2.0, 2.0, 5.0, 9.0, 9.0, 9.0, 9.0];
-            let c = [0.1, 0.2, 0.3, 0.2, 0.1];
-            says!(splev(&t, &c, at.count("k", 3), &chi_of_k(at).0))
+            let t = at.array("t", vec![2.0, 2.0, 2.0, 2.0, 5.0, 9.0, 9.0, 9.0, 9.0]);
+            let c = at.array("c", vec![0.1, 0.2, 0.3, 0.2, 0.1]);
+            let x = at.array("x", oscillation(at).0);
+            says!(splev(&t, &c, at.count("k", 3), &x))
         }),
     ]
+}
+
+/// A group of [`oscillation`], its arrays swept.
+fn of_chi(label: &str, at: &At) -> XasGroup {
+    let (k, chi) = chi_of_k_as(at, "XasGroup.k", "XasGroup.chi");
+    XasGroup::from_chi(label, k, chi)
 }
 
 fn transforms() -> Vec<Case> {
     vec![
         ("xftf_fast", |at| {
             says!(xftf_fast(
-                &complex(at),
+                &complex(at, "chi"),
                 at.count("nfft", NFFT),
                 at.num("kstep", 0.05),
             ))
         }),
         ("xftr_fast", |at| {
             says!(xftr_fast(
-                &complex(at),
+                &complex(at, "chir"),
                 at.count("nfft", NFFT),
                 at.num("kstep", 0.05),
             ))
         }),
         ("fft_padded", |at| {
-            says!(fft_padded(&complex(at), at.count("n", NFFT)))
+            says!(fft_padded(&complex(at, "input"), at.count("n", NFFT)))
         }),
         ("ifft_padded", |at| {
-            says!(ifft_padded(&complex(at), at.count("n", NFFT)))
+            says!(ifft_padded(&complex(at, "input"), at.count("n", NFFT)))
         }),
         ("ftwindow", |at| {
-            let (k, _) = chi_of_k(at);
+            let x = at.array("x", oscillation(at).0);
             let window = |w| {
                 ftwindow(
-                    &k,
+                    &x,
                     at.unset("xmin"),
                     at.unset("xmax"),
                     at.num("dx", 1.0),
@@ -856,11 +935,11 @@ fn transforms() -> Vec<Case> {
             WINDOWS.iter().flat_map(|&w| says!(chir(w))).collect()
         }),
         ("xftr", |at| {
-            let (r, _) = chi_of_k(at);
+            let r = at.array("r", oscillation(at).0);
             let chiq = |w| {
                 xftr(
                     &r,
-                    &complex(at),
+                    &complex(at, "chir"),
                     at.num("rmin", 1.0),
                     at.num("rmax", 3.0),
                     at.num("dr", 0.2),
@@ -874,14 +953,17 @@ fn transforms() -> Vec<Case> {
             WINDOWS.iter().flat_map(|&w| says!(chiq(w))).collect()
         }),
         ("xftf_group", |at| {
-            let (k, chi) = chi_of_k(at);
-            let mut g = XasGroup::from_chi("c", k, chi);
+            let mut g = of_chi("c", at);
             fills!(xftf_group(&mut g, &ft(at, Window::Hanning)), &g)
         }),
         ("xftr_group", |at| {
-            let (k, chi) = chi_of_k(at);
+            let (k, chi) = oscillation(at);
             let mut g = XasGroup::from_chi("c", k, chi);
             let _ = xftf_group(&mut g, &ft(&At::default(), Window::Hanning));
+            let part = |name: &str, of: Option<Vec<f64>>| of.map(|v| at.array(name, v));
+            g.r = part("XasGroup.r", g.r);
+            g.chir_re = part("XasGroup.chir_re", g.chir_re);
+            g.chir_im = part("XasGroup.chir_im", g.chir_im);
             fills!(xftr_group(&mut g, &xr(at, Window::Hanning)), &g)
         }),
         ("Transform::new", |at| {
@@ -906,8 +988,24 @@ fn transforms() -> Vec<Case> {
     ]
 }
 
-/// A Cu K edge with fine structure, on 1 eV and then wider steps.
 fn spectrum(at: &At) -> (Vec<f64>, Vec<f64>) {
+    spectrum_as(at, "energy", "mu")
+}
+
+/// [`edge`], as the arrays a function is given by these names.
+fn spectrum_as(at: &At, energy: &str, mu: &str) -> (Vec<f64>, Vec<f64>) {
+    let (of_energy, of_mu) = edge(at);
+    (at.array(energy, of_energy), at.array(mu, of_mu))
+}
+
+/// A group of [`edge`], its arrays swept.
+fn scan(label: &str, at: &At) -> XasGroup {
+    let (energy, mu) = spectrum_as(at, "XasGroup.energy", "XasGroup.mu");
+    XasGroup::from_mu(label, energy, mu)
+}
+
+/// A Cu K edge with fine structure, on 1 eV and then wider steps.
+fn edge(at: &At) -> (Vec<f64>, Vec<f64>) {
     let mut energy: Vec<f64> = (0..180).map(|i| 8900.0 + f64::from(i)).collect();
     energy.extend((1..120).map(|i| 9079.0 + 4.0 * f64::from(i)));
     let mu = energy.iter().map(|&e| {
@@ -922,6 +1020,7 @@ fn spectrum(at: &At) -> (Vec<f64>, Vec<f64>) {
 
 fn autobk_params(at: &At) -> AutobkParams {
     let own = AutobkParams::default();
+    let (k_std, chi_std) = oscillation(&At::default());
     AutobkParams {
         rbkg: at.num("AutobkParams.rbkg", own.rbkg),
         nknots: at.unset_count("AutobkParams.nknots"),
@@ -936,6 +1035,8 @@ fn autobk_params(at: &At) -> AutobkParams {
         nclamp: at.count("AutobkParams.nclamp", own.nclamp),
         clamp_lo: at.num("AutobkParams.clamp_lo", own.clamp_lo),
         clamp_hi: at.num("AutobkParams.clamp_hi", own.clamp_hi),
+        k_std: Some(at.array("AutobkParams.k_std", k_std)),
+        chi_std: Some(at.array("AutobkParams.chi_std", chi_std)),
         ..own
     }
 }
@@ -967,13 +1068,15 @@ fn mback_params(at: &At) -> MbackParams {
     }
 }
 
-/// The scattering factors a table would give over [`spectrum`]'s edge.
-fn factors(energy: &[f64]) -> (Vec<f64>, Vec<f64>) {
+/// The scattering factors a table would give over the [`edge`].
+fn factors(at: &At) -> (Vec<f64>, Vec<f64>) {
+    let (energy, _) = edge(at);
     let f2 = energy.iter().map(|&e| if e < 8979.0 { 0.5 } else { 3.9 });
     let f1 = energy
         .iter()
         .map(|&e| (e - 8979.0).abs().max(0.5).ln() - 8.0);
-    (f1.collect(), f2.collect())
+    let (f1, f2) = (f1.collect(), f2.collect());
+    (at.array("f1", f1), at.array("f2", f2))
 }
 
 fn edges() -> Vec<Case> {
@@ -983,7 +1086,7 @@ fn edges() -> Vec<Case> {
             says!(pre_edge(&energy, &mu, &pre_edge_params(at)))
         }),
         ("normalize", |at| {
-            let mut group = XasGroup::from_mu("one", spectrum(at).0, spectrum(at).1);
+            let mut group = scan("one", at);
             let done = normalize(&mut group, &pre_edge_params(at));
             fills!(done, group)
         }),
@@ -995,17 +1098,22 @@ fn edges() -> Vec<Case> {
             ))
         }),
         ("polyfit", |at| {
-            let (energy, mu) = spectrum(at);
-            says!(polyfit(&energy, &mu, at.count("deg", 2)))
+            let (x, y) = spectrum_as(at, "x", "y");
+            says!(polyfit(&x, &y, at.count("deg", 2)))
         }),
         ("mback", |at| {
             let (energy, mu) = spectrum(at);
-            let (_, f2) = factors(&energy);
+            let f2 = at.array("f2", factors(&At::default()).1);
             says!(mback(&energy, &mu, &f2, None, &mback_params(at)))
+        }),
+        ("mback", |at| {
+            let (energy, mu) = spectrum(at);
+            let (f1, f2) = factors(at);
+            says!(mback(&energy, &mu, &f2, Some(&f1), &mback_params(at)))
         }),
         ("mback_norm", |at| {
             let (energy, mu) = spectrum(at);
-            let (_, f2) = factors(&energy);
+            let f2 = at.array("f2", factors(&At::default()).1);
             let p = MbackNormParams {
                 e0: at.unset("MbackNormParams.e0"),
                 pre1: at.unset("MbackNormParams.pre1"),
@@ -1021,7 +1129,7 @@ fn edges() -> Vec<Case> {
         }),
         ("diffkk", |at| {
             let (energy, mu) = spectrum(at);
-            let (f1, f2) = factors(&energy);
+            let (f1, f2) = factors(at);
             says!(diffkk(&energy, &mu, &f1, &f2, &mback_params(at)))
         }),
     ]
@@ -1039,7 +1147,7 @@ fn backgrounds() -> Vec<Case> {
             says!(autobk_delta_chi(&done, at.num("err_sigma", 1.0)))
         }),
         ("autobk_group", |at| {
-            let mut group = XasGroup::from_mu("one", spectrum(at).0, spectrum(at).1);
+            let mut group = scan("one", at);
             let done = autobk_group(&mut group, &autobk_params(at), at.num("err_sigma", 1.0));
             fills!(done, group)
         }),
@@ -1052,8 +1160,8 @@ const FORMS: [DeconvForm; 2] = [DeconvForm::Lorentzian, DeconvForm::Gaussian];
 fn smoothed() -> Vec<Case> {
     vec![
         ("gradient", |at| {
-            let (energy, mu) = spectrum(at);
-            each!(energy.len(), gradient(&mu))
+            let f = at.array("f", edge(at).1);
+            each!(f.len(), gradient(&f))
         }),
         ("dmude", |at| {
             let (energy, mu) = spectrum(at);
@@ -1074,29 +1182,29 @@ fn smoothed() -> Vec<Case> {
                 .collect()
         }),
         ("smooth", |at| {
-            let (energy, mu) = spectrum(at);
+            let (x, y) = spectrum_as(at, "x", "y");
             [SmoothForm::Lorentzian, SmoothForm::Gaussian]
                 .into_iter()
                 .flat_map(|form| {
                     let done = smooth(
-                        &energy,
-                        &mu,
+                        &x,
+                        &y,
                         at.num("sigma", 2.0),
                         at.num("xstep", 1.0),
                         at.count("npad", 5),
                         form,
                     );
-                    each!(energy.len(), done)
+                    each!(x.len(), done)
                 })
                 .collect()
         }),
         ("smooth_mu", |at| {
-            let mut group = XasGroup::from_mu("one", spectrum(at).0, spectrum(at).1);
+            let mut group = scan("one", at);
             let done = smooth_mu(&mut group, at.num("sigma", 2.0), SmoothForm::Gaussian);
             fills!(done, group)
         }),
         ("xas_deconvolve", |at| {
-            let (energy, mu) = spectrum(at);
+            let (energy, norm) = spectrum_as(at, "energy", "norm");
             FORMS
                 .into_iter()
                 .flat_map(|form| {
@@ -1108,22 +1216,22 @@ fn smoothed() -> Vec<Case> {
                         sgwindow: at.unset_count("DeconvParams.sgwindow"),
                         sgorder: at.count("DeconvParams.sgorder", 3),
                     };
-                    each!(energy.len(), xas_deconvolve(&energy, &mu, &p))
+                    each!(energy.len(), xas_deconvolve(&energy, &norm, &p))
                 })
                 .collect()
         }),
         ("xas_deconvolve", |at| {
-            let (energy, mu) = spectrum(at);
+            let (energy, norm) = spectrum_as(at, "energy", "norm");
             let p = DeconvParams {
                 esigma: at.num("DeconvParams.esigma", 1.0),
                 eshift: at.num("DeconvParams.eshift", 0.0),
                 smooth: false,
                 ..DeconvParams::default()
             };
-            each!(energy.len(), xas_deconvolve(&energy, &mu, &p))
+            each!(energy.len(), xas_deconvolve(&energy, &norm, &p))
         }),
         ("xas_convolve", |at| {
-            let (energy, mu) = spectrum(at);
+            let (energy, norm) = spectrum_as(at, "energy", "norm");
             FORMS
                 .into_iter()
                 .flat_map(|form| {
@@ -1132,17 +1240,17 @@ fn smoothed() -> Vec<Case> {
                         esigma: at.num("ConvParams.esigma", 1.0),
                         eshift: at.num("ConvParams.eshift", 0.0),
                     };
-                    each!(energy.len(), xas_convolve(&energy, &mu, &p))
+                    each!(energy.len(), xas_convolve(&energy, &norm, &p))
                 })
                 .collect()
         }),
         ("convolve_full", |at| {
-            let (energy, mu) = spectrum(at);
-            says!(convolve_full(&energy, &mu))
+            let (a, v) = spectrum_as(at, "a", "v");
+            says!(convolve_full(&a, &v))
         }),
         ("convolve_valid", |at| {
-            let (energy, mu) = spectrum(at);
-            says!(convolve_valid(&energy, &mu))
+            let (a, v) = spectrum_as(at, "a", "v");
+            says!(convolve_valid(&a, &v))
         }),
     ]
 }
@@ -1183,20 +1291,22 @@ fn resampled() -> Vec<Case> {
             says!(sort_xafs(&energy, &mu, true, true))
         }),
         ("remove_dups", |at| {
-            let mut energy = spectrum(at).0;
-            energy.extend(energy.last().copied());
-            let done = remove_dups(&energy, at.num("tiny", 0.0005));
-            each!(energy.len(), (done != energy).then_some(done).ok_or("tiny"))
+            let mut arr = edge(at).0;
+            arr.extend(arr.last().copied());
+            let arr = at.array("arr", arr);
+            let done = remove_dups(&arr, at.num("tiny", 0.0005));
+            each!(arr.len(), (done != arr).then_some(done).ok_or("tiny"))
         }),
         ("find_energy_step", |at| {
-            let (energy, _) = spectrum(at);
+            let energy = energies(at);
             let (ignored, averaged) = (at.num("frac_ignore", 0.01), at.count("nave", 10));
             let step = find_energy_step(&energy, ignored, averaged);
             says!((!step.is_nan()).then_some(step))
         }),
         ("interp_cubic", |at| {
-            let (energy, mu) = spectrum(at);
-            each!(3, interp_cubic(&energy, &mu, &[8950.0, 9000.5, 9100.5]))
+            let (x, y) = spectrum_as(at, "x", "y");
+            let xnew = at.array("xnew", vec![8950.0, 9000.5, 9100.5]);
+            each!(xnew.len(), interp_cubic(&x, &y, &xnew))
         }),
     ]
 }
@@ -1206,29 +1316,29 @@ fn cursors() -> Vec<Case> {
     use feffit::xasproc::xanes::{arctan_step, centroid, peak, valley, x_at_y};
     vec![
         ("peak", |at| {
-            let (energy, mu) = spectrum(at);
+            let (energy, y) = spectrum_as(at, "energy", "y");
             says!(peak(
                 &energy,
-                &mu,
+                &y,
                 at.num("lo", 8980.0),
                 at.num("hi", 9050.0),
             ))
         }),
         ("valley", |at| {
-            let (energy, mu) = spectrum(at);
+            let (energy, y) = spectrum_as(at, "energy", "y");
             says!(valley(
                 &energy,
-                &mu,
+                &y,
                 at.num("lo", 8980.0),
                 at.num("hi", 9050.0),
             ))
         }),
         ("x_at_y", |at| {
-            let (energy, mu) = spectrum(at);
-            says!(x_at_y(&energy, &mu, at.num("target", 0.8)))
+            let (energy, y) = spectrum_as(at, "energy", "y");
+            says!(x_at_y(&energy, &y, at.num("target", 0.8)))
         }),
         ("arctan_step", |at| {
-            let (energy, _) = spectrum(at);
+            let energy = energies(at);
             let step = arctan_step(
                 &energy,
                 at.num("amplitude", 1.0),
@@ -1238,10 +1348,14 @@ fn cursors() -> Vec<Case> {
             each!(energy.len(), step)
         }),
         ("centroid", |at| {
-            let (energy, mu) = spectrum(at);
-            says!(centroid(&energy, &mu))
+            let (energy, weights) = spectrum_as(at, "energy", "weights");
+            says!(centroid(&energy, &weights))
         }),
     ]
+}
+
+fn energies(at: &At) -> Vec<f64> {
+    at.array("energy", edge(at).0)
 }
 
 const SIDES: [RangeSide; 2] = [RangeSide::Above, RangeSide::Below];
@@ -1250,18 +1364,18 @@ const SIDES: [RangeSide; 2] = [RangeSide::Above, RangeSide::Below];
 fn cleaned() -> Vec<Case> {
     vec![
         ("deglitch_point_mask", |at| {
-            let (energy, _) = spectrum(at);
+            let energy = energies(at);
             let e = at.num("e", 9000.0);
             each!(energy.len(), deglitch_point_mask(&energy, e))
         }),
         ("deglitch_range_mask", |at| {
-            let (energy, _) = spectrum(at);
+            let energy = energies(at);
             let (e1, e2) = (at.num("e1", 9000.0), at.num("e2", 9020.0));
             let mask = deglitch_range_mask(&energy, RangeSide::Between, e1, e2);
             each!(energy.len(), mask)
         }),
         ("deglitch_range_mask", |at| {
-            let (energy, _) = spectrum(at);
+            let energy = energies(at);
             let mask = |side| {
                 let mask = deglitch_range_mask(&energy, side, at.num("e1", 9000.0), 0.0);
                 each!(energy.len(), mask)
@@ -1269,12 +1383,12 @@ fn cleaned() -> Vec<Case> {
             SIDES.into_iter().flat_map(mask).collect()
         }),
         ("trim_mask", |at| {
-            let (energy, _) = spectrum(at);
+            let energy = energies(at);
             let mask = trim_mask(&energy, at.num("lo", 9000.0), at.num("hi", 9200.0));
             each!(energy.len(), mask)
         }),
         ("glitch_indices", |at| {
-            let (_, mu) = spectrum(at);
+            let mu = at.array("mu", edge(at).1);
             says!(glitch_indices(
                 &mu,
                 at.num("nsig", 3.0),
@@ -1282,35 +1396,35 @@ fn cleaned() -> Vec<Case> {
             ))
         }),
         ("deglitch_point", |at| {
-            let mut group = XasGroup::from_mu("one", spectrum(at).0, spectrum(at).1);
+            let mut group = scan("one", at);
             let done = deglitch_point(&mut group, at.num("e", 9000.0));
             fills!(done, group)
         }),
         ("deglitch_range", |at| {
-            let mut group = XasGroup::from_mu("one", spectrum(at).0, spectrum(at).1);
+            let mut group = scan("one", at);
             let (e1, e2) = (at.num("e1", 9000.0), at.num("e2", 9020.0));
             let done = deglitch_range(&mut group, RangeSide::Between, e1, e2);
             fills!(done, group)
         }),
         ("deglitch_range", |at| {
             let left = |side| {
-                let mut group = XasGroup::from_mu("one", spectrum(at).0, spectrum(at).1);
+                let mut group = scan("one", at);
                 let done = deglitch_range(&mut group, side, at.num("e1", 9000.0), 0.0);
                 fills!(done, group)
             };
             SIDES.into_iter().flat_map(left).collect()
         }),
         ("trim", |at| {
-            let mut group = XasGroup::from_mu("one", spectrum(at).0, spectrum(at).1);
+            let mut group = scan("one", at);
             let done = trim(&mut group, at.num("lo", 9000.0), at.num("hi", 9200.0));
             fills!(done, group)
         }),
         ("find_glitches", |at| {
-            let group = XasGroup::from_mu("one", spectrum(at).0, spectrum(at).1);
+            let group = scan("one", at);
             says!(find_glitches(&group, at.num("nsig", 3.0)))
         }),
         ("auto_deglitch", |at| {
-            let mut group = XasGroup::from_mu("one", spectrum(at).0, spectrum(at).1);
+            let mut group = scan("one", at);
             let done = auto_deglitch(&mut group, at.num("nsig", 0.5));
             fills!(done, group)
         }),
@@ -1335,6 +1449,8 @@ fn fallback(at: &At) -> ReduceParams {
         "PreEdgeParams.step",
         "AutobkParams.ek0",
         "AutobkParams.edge_step",
+        "AutobkParams.k_std",
+        "AutobkParams.chi_std",
     ];
     at.unswept("one group's own, not given to another", &of_one_group);
     params
@@ -1358,10 +1474,9 @@ fn numbers(g: &XasGroup) -> impl Debug + use<> {
     (g.energy.clone(), g.e0, g.edge_step, all.map(Clone::clone))
 }
 
-/// [`spectrum`], normalized as far as its points allow.
+/// A [`scan`], normalized as far as its points allow.
 fn normalized(label: &str, at: &At) -> XasGroup {
-    let (energy, mu) = spectrum(at);
-    let mut g = XasGroup::from_mu(label, energy, mu);
+    let mut g = scan(label, at);
     let _ = normalize(&mut g, &PreEdgeParams::default());
     g
 }
@@ -1423,18 +1538,22 @@ fn process_tools() -> Vec<Case> {
                 .collect()
         }),
         ("spline_area", |at| {
-            let (energy, mu) = spectrum(at);
+            let (x, y) = spectrum_as(at, "x", "y");
             let (lo, hi) = (at.num("lo", 8960.0), at.num("hi", 9000.0));
-            says!(spline_area(&energy, &mu, lo, hi))
+            says!(spline_area(&x, &y, lo, hi))
         }),
         ("log_ratio", |at| {
-            let (q, re) = chi_of_k(at);
+            let (q, re) = oscillation(at);
             let im: Vec<f64> = q
                 .iter()
                 .map(|q| (4.0 * q).cos() * (-0.1 * q).exp())
                 .collect();
             let halved = |c: &[f64]| c.iter().map(|c| 0.5 * c).collect::<Vec<_>>();
-            let (data_re, data_im) = (halved(&re), halved(&im));
+            let data_re = at.array("ChiQ.re (data)", halved(&re));
+            let data_im = at.array("ChiQ.im (data)", halved(&im));
+            let re = at.array("ChiQ.re (standard)", re);
+            let im = at.array("ChiQ.im (standard)", im);
+            let q = at.array("q", q);
             says!(log_ratio(
                 &q,
                 ChiQ { re: &re, im: &im },
@@ -1449,9 +1568,9 @@ fn process_tools() -> Vec<Case> {
         }),
         ("log_ratio_groups", |at| {
             let of = |at: &At, scale: f64| {
-                let (k, chi) = chi_of_k(at);
-                let chi = chi.into_iter().map(|c| scale * c).collect();
-                XasGroup::from_chi("scan", k, chi)
+                let mut g = of_chi("scan", at);
+                g.chi = g.chi.map(|c| c.iter().map(|c| scale * c).collect());
+                g
             };
             says!(log_ratio_groups(
                 &of(&At::default(), 1.0),
@@ -1474,7 +1593,8 @@ fn process_tools() -> Vec<Case> {
         ("peak_fit", peaks::<8>),
         ("white_line", |at| {
             let (energy, mu) = spectrum(at);
-            says!(white_line(&energy, &mu, &mu, at.num("e0", 8979.0)))
+            let flat = at.array("flat", edge(at).1);
+            says!(white_line(&energy, &mu, &flat, at.num("e0", 8979.0)))
         }),
         ("white_line_of", |at| {
             says!(white_line_of(&normalized("scan", at)))
@@ -1574,8 +1694,11 @@ fn peaks<const SHAPE: usize>(at: &At) -> Vec<String> {
     };
     let named = "swept through by the name the shape gives each";
     at.unswept(named, &["Lineshape.values"]);
-    let mut g = normalized("scan", at);
-    g.flat = Some(g.energy.iter().map(|&e| like(shape, e)).collect());
+    let (energy, mu) = edge(at);
+    let flat = energy.iter().map(|&e| like(shape, e)).collect();
+    let mut g = XasGroup::from_mu("scan", at.array("XasGroup.energy", energy), mu);
+    let _ = normalize(&mut g, &PreEdgeParams::default());
+    g.flat = Some(at.array("XasGroup.flat", flat));
     let (emin, emax) = (at.num("emin", -20.0), at.num("emax", 20.0));
     [true, false]
         .into_iter()
@@ -1656,7 +1779,7 @@ fn at_sample(at: &At, run: impl Fn(Sample) -> Vec<String>) -> Vec<String> {
 fn self_absorption() -> Vec<Case> {
     vec![
         ("fluo", |at| {
-            let (energy, norm) = spectrum(at);
+            let (energy, norm) = spectrum_as(at, "energy", "norm");
             let (e0, nor1) = (at.num("e0", 8979.0), at.num("nor1", 150.0));
             let eshift = at.num("eshift", 0.0);
             at_sample(at, |s| {
@@ -1692,7 +1815,7 @@ fn self_absorption() -> Vec<Case> {
 fn with_foil(at: &At) -> XasGroup {
     let mut g = normalized("scan", at);
     g.reference = Some(Reference {
-        mu: g.mu.clone(),
+        mu: at.array("Reference.mu", edge(at).1),
         e0: None,
         athena: None,
     });
@@ -1703,8 +1826,11 @@ fn with_foil(at: &At) -> XasGroup {
 fn moved() -> Vec<Case> {
     vec![
         ("align_spectra", |at| {
-            let (energy, mu) = spectrum(&At::default());
-            let (data_energy, data_mu) = spectrum(at);
+            let (energy, mu) = edge(&At::default());
+            let energy = at.array("Spectrum.energy (standard)", energy);
+            let mu = at.array("Spectrum.mu (standard)", mu);
+            let (data_energy, data_mu) =
+                spectrum_as(at, "Spectrum.energy (data)", "Spectrum.mu (data)");
             let standard = Spectrum {
                 energy: &energy,
                 mu: &mu,
@@ -1772,7 +1898,7 @@ fn moved() -> Vec<Case> {
 
 /// Three spectra, the last two on energies of their own.
 fn mixture(at: &At) -> Vec<(Vec<f64>, Vec<f64>)> {
-    let (energy, mu) = spectrum(at);
+    let (energy, mu) = edge(at);
     let bent = |by: f64| -> Vec<f64> {
         let bend = |(e, m): (&f64, &f64)| m + by * ((e - 8979.0) / 40.0).sin();
         energy.iter().zip(&mu).map(bend).collect()
@@ -1785,18 +1911,42 @@ fn mixture(at: &At) -> Vec<(Vec<f64>, Vec<f64>)> {
     ]
 }
 
+/// [`mixture`], the first and the last of its curves swept.
+fn curves_of(at: &At) -> Vec<(Vec<f64>, Vec<f64>)> {
+    let mut all = mixture(at);
+    let (x, y) = std::mem::take(&mut all[0]);
+    all[0] = (
+        at.array("curves (first x)", x),
+        at.array("curves (first y)", y),
+    );
+    let (x, y) = std::mem::take(&mut all[2]);
+    all[2] = (
+        at.array("curves (last x)", x),
+        at.array("curves (last y)", y),
+    );
+    all
+}
+
+/// The spectra of [`mixture`] as rows on one grid, two of them swept.
+fn rows_of(at: &At, first: &str, last: &str) -> Vec<Vec<f64>> {
+    let mut rows: Vec<Vec<f64>> = mixture(at).into_iter().map(|(_, y)| y).collect();
+    for (row, name) in [(0, first), (2, last)] {
+        rows[row] = at.array(name, std::mem::take(&mut rows[row]));
+    }
+    rows
+}
+
 /// The tools that read several spectra as one matrix.
 fn mixtures() -> Vec<Case> {
     vec![
         ("groups2matrix", |at| {
-            let all = mixture(at);
+            let all = curves_of(at);
             let curves: Vec<(&[f64], &[f64])> = all.iter().map(|(x, y)| (&x[..], &y[..])).collect();
             let (xmin, xmax) = (at.num("xmin", 8960.0), at.num("xmax", 9010.0));
             says!(groups2matrix(&curves, xmin, xmax))
         }),
         ("lincombo_fit", |at| {
-            let rows: Vec<Vec<f64>> = mixture(at).into_iter().map(|(_, y)| y).collect();
-            let rows = &rows;
+            let rows = &rows_of(at, "ydat", "ycomps");
             [(true, false), (true, true), (false, false), (false, true)]
                 .into_iter()
                 .flat_map(|(sum_to_one, bounded)| {
@@ -1804,40 +1954,40 @@ fn mixtures() -> Vec<Case> {
                         sum_to_one,
                         bounded,
                     };
-                    (1..3).flat_map(move |n| says!(lincombo_fit(&rows[0], &rows[1..=n], &p)))
+                    (1..3).flat_map(move |n| says!(lincombo_fit(&rows[0], &rows[3 - n..], &p)))
                 })
                 .collect()
         }),
         ("pca_train", |at| {
-            let rows: Vec<Vec<f64>> = mixture(at).into_iter().map(|(_, y)| y).collect();
-            says!(pca_train(&rows))
+            says!(pca_train(&rows_of(at, "ydat (first)", "ydat (last)")))
         }),
         ("pca_fit", |at| {
             let rows: Vec<Vec<f64>> = mixture(at).into_iter().map(|(_, y)| y).collect();
+            let unknown = at.array("unknown", rows[0].clone());
             let ncomps = at.count("ncomps", 1);
             match pca_train(&rows) {
                 Ok(model) => [false, true]
                     .into_iter()
-                    .flat_map(|rescale| says!(pca_fit(&rows[0], &model, ncomps, rescale)))
+                    .flat_map(|rescale| says!(pca_fit(&unknown, &model, ncomps, rescale)))
                     .collect(),
                 Err(e) => says!(Err::<(), _>(e)),
             }
         }),
         ("average_curves", |at| {
-            let all = mixture(at);
+            let all = curves_of(at);
             let curves: Vec<(&[f64], &[f64])> = all.iter().map(|(x, y)| (&x[..], &y[..])).collect();
             says!(average_curves(&curves))
         }),
         ("resample_matrix", |at| {
-            let all = mixture(at);
+            let all = curves_of(at);
             let curves: Vec<(&[f64], &[f64])> = all.iter().map(|(x, y)| (&x[..], &y[..])).collect();
             let (xmin, xmax) = (at.num("xmin", 8960.0), at.num("xmax", 9010.0));
             says!(resample_matrix(&curves, xmin, xmax, at.count("npts", 50)))
         }),
         ("peak_in_range", |at| {
-            let (energy, mu) = spectrum(at);
+            let (x, y) = spectrum_as(at, "x", "y");
             let (lo, hi) = (at.num("lo", 8980.0), at.num("hi", 9000.0));
-            says!(peak_in_range(&energy, &mu, lo, hi))
+            says!(peak_in_range(&x, &y, lo, hi))
         }),
     ]
 }
@@ -1913,19 +2063,25 @@ fn expanded() -> Vec<Case> {
 const SCAN: [&str; 5] = ["energy", "i0", "it", "iref", "i1"];
 
 fn columns_of(at: &At) -> ColumnFile {
-    let (energy, mu) = spectrum(at);
-    let channel = |f: fn(f64) -> f64| mu.iter().map(|&m| f(m)).collect::<Vec<f64>>();
+    let columns = channels(at).into_iter().zip(SCAN);
+    let columns = columns.map(|(c, name)| at.array(&format!("ColumnFile.columns ({name})"), c));
     ColumnFile {
         labels: SCAN.map(str::to_owned).to_vec(),
-        columns: vec![
-            energy,
-            channel(|_| 1e5),
-            channel(|m| 1e5 * (-m).exp()),
-            channel(|m| 5e4 * (-1.2 * m).exp()),
-            channel(|m| 1e3 * m),
-        ],
+        columns: columns.collect(),
         ..ColumnFile::default()
     }
+}
+
+fn channels(at: &At) -> [Vec<f64>; 5] {
+    let (energy, mu) = edge(at);
+    let channel = |f: fn(f64) -> f64| mu.iter().map(|&m| f(m)).collect::<Vec<f64>>();
+    [
+        energy,
+        channel(|_| 1e5),
+        channel(|m| 1e5 * (-m).exp()),
+        channel(|m| 5e4 * (-1.2 * m).exp()),
+        channel(|m| 1e3 * m),
+    ]
 }
 
 fn mu_specs(at: &At) -> [MuSpec; 4] {
@@ -1984,9 +2140,10 @@ fn columns() -> Vec<Case> {
             says!(read.map(|f| f.columns))
         }),
         ("MonitorPolicy::apply", |at| {
-            let channel = &columns_of(at).columns[1];
+            let [_, i0, ..] = channels(at);
+            let channel = at.array("channel", i0);
             let of =
-                |policy: MonitorPolicy| each!(channel.len(), policy.apply(channel).into_owned());
+                |policy: MonitorPolicy| each!(channel.len(), policy.apply(&channel).into_owned());
             POLICIES.into_iter().flat_map(of).collect()
         }),
         ("build_mu", |at| {
@@ -2006,16 +2163,20 @@ fn columns() -> Vec<Case> {
             all.flat_map(with_its_foil).collect()
         }),
         ("transmission_mu", |at| {
-            let cf = columns_of(at);
-            each!(cf.nrows(), transmission_mu(&cf.columns[1], &cf.columns[2]))
+            let [_, i0, it, ..] = channels(at);
+            let (num, den) = (at.array("num", i0), at.array("den", it));
+            each!(num.len(), transmission_mu(&num, &den))
         }),
         ("fluorescence_mu", |at| {
-            let cf = columns_of(at);
-            each!(cf.nrows(), fluorescence_mu(&cf.columns[4], &cf.columns[1]))
+            let [_, i0, _, _, i1] = channels(at);
+            let (signal, i0) = (at.array("signal", i1), at.array("i0", i0));
+            each!(signal.len(), fluorescence_mu(&signal, &i0))
         }),
         ("sum_channels", |at| {
-            let cf = columns_of(at);
-            each!(cf.nrows(), sum_channels(&[&cf.columns[1], &cf.columns[2]]))
+            let [_, first, second, ..] = channels(at);
+            let first = at.array("channels (first)", first);
+            let second = at.array("channels (second)", second);
+            each!(first.len(), sum_channels(&[&first, &second]))
         }),
     ]
 }
@@ -2134,7 +2295,9 @@ fn solvers() -> Vec<Case> {
                 Err(()) => vec!["None".to_owned()],
             }
         }),
-        ("enorm", |at| says!(enorm(&chi_of_k(at).1))),
+        ("enorm", |at| {
+            says!(enorm(&at.array("x", oscillation(at).1)))
+        }),
         ("Parameters::set_var_values", |at| {
             bounded_at(at, |p, v| p.set_var_values(v))
         }),
@@ -2142,7 +2305,7 @@ fn solvers() -> Vec<Case> {
             bounded_at(at, |p, v| p.set_var_internal(v))
         }),
         ("Transform::fftr", |at| {
-            at_transform(at, FitSpace::R, |t| says!(t.fftr(&complex(at))))
+            at_transform(at, FitSpace::R, |t| says!(t.fftr(&complex(at, "chir"))))
         }),
         ("DataSet::model_chi_sum", |at| {
             at_data_sets(at, |ds| match ds.prepare_fit(None) {
@@ -2171,6 +2334,7 @@ fn bounded_at(at: &At, set: fn(&mut Parameters, &[f64])) -> Vec<String> {
     let mut p = Parameters::new();
     p.add_var_bounded("sig (value)", 0.003, 0.0, 0.1).unwrap();
     p.add_var("amp", 1.0);
+    at.unswept("each of them by its own name", &["internal", "vals"]);
     let own = vec![at.num("sig", 0.004), at.num("amp", 0.9)];
     set(&mut p, &at.cut(own));
     let done = p.update_constraints();
@@ -2185,8 +2349,7 @@ fn lookups() -> Vec<Case> {
             says!(find_e0(&energy, &mu))
         }),
         ("XasGroup::e0_or_find", |at| {
-            let (energy, mu) = spectrum(at);
-            says!(XasGroup::from_mu("scan", energy, mu).e0_or_find())
+            says!(scan("scan", at).e0_or_find())
         }),
         ("AlignWith::edge", |at| {
             let foil = with_foil(at);
@@ -2197,31 +2360,38 @@ fn lookups() -> Vec<Case> {
                 .collect()
         }),
         ("energy_rows", |at| {
-            let (energy, mu) = spectrum(at);
-            each!(energy.len(), energy_rows(&energy, &mu).1)
+            let (energy, y) = spectrum_as(at, "energy", "y");
+            each!(energy.len(), energy_rows(&energy, &y).1)
         }),
         ("remove_nans2", |at| {
-            let (energy, mu) = spectrum(at);
-            each!(energy.len(), remove_nans2(&energy, &mu).0)
+            let (a, b) = spectrum_as(at, "a", "b");
+            each!(a.len(), remove_nans2(&a, &b).0)
         }),
         ("complex_phase", |at| {
-            let (re, im) = chi_of_k(at);
+            let (re, im) = chi_of_k_as(at, "re", "im");
             each!(re.len(), complex_phase(&re, &im))
         }),
         ("drop_indices_mask", |at| {
-            let (energy, _) = spectrum(at);
+            let energy = energies(at);
             let mask = drop_indices_mask(&energy, &[at.count("drop", 3)]);
             each!(energy.len(), mask)
         }),
         ("select", |at| {
-            let (energy, _) = spectrum(at);
-            each!(energy.len(), select(&vec![true; energy.len()], &energy))
+            let points = edge(at).0;
+            let mask = vec![true; points.len()];
+            each!(mask.len(), select(&mask, &at.array("arr", points)))
         }),
         ("index_of", |at| {
-            says!(index_of(&spectrum(at).0, at.num("value", 9000.0)))
+            says!(index_of(
+                &at.array("array", edge(at).0),
+                at.num("value", 9000.0)
+            ))
         }),
         ("index_nearest", |at| {
-            says!(index_nearest(&spectrum(at).0, at.num("value", 9000.0)))
+            says!(index_nearest(
+                &at.array("array", edge(at).0),
+                at.num("value", 9000.0)
+            ))
         }),
     ]
 }
@@ -2261,8 +2431,7 @@ fn projects() -> Vec<Case> {
             fills!(done, numbers(&g))
         }),
         ("Stages::run", |at| {
-            let (k, chi) = chi_of_k(at);
-            let mut g = XasGroup::from_chi("a", k, chi);
+            let mut g = of_chi("a", at);
             let p = ReduceParams {
                 ft: ft(at, Window::Hanning),
                 xftr: xr(at, Window::Hanning),
@@ -2353,16 +2522,21 @@ fn mathematics() -> Vec<Case> {
             says!(feffdat::atomic_mass(at.int("iz", 29).into()))
         }),
         ("interp_linear", |at| {
-            let (k, chi) = chi_of_k(at);
-            let xq = at.num("xq", 2.02);
-            says!((
-                feffdat::interp_linear(xq, &k, &chi),
-                mathutils::interp_linear(&[xq], &k, &chi),
-            ))
+            let (xp, fp) = chi_of_k_as(at, "xp", "fp");
+            says!(feffdat::interp_linear(at.num("xq", 2.02), &xp, &fp))
+        }),
+        ("interp_linear", |at| {
+            let (x, y) = chi_of_k_as(at, "x", "y");
+            let xnew = at.array("xnew", vec![at.num("xq", 2.02)]);
+            says!(mathutils::interp_linear(&xnew, &x, &y))
         }),
         ("CubicSpline::eval", |at| {
-            let (k, chi) = chi_of_k(at);
-            says!(CubicSpline::new(&k, &chi).map(|s| s.eval(at.num("t", 2.02))))
+            let (x, y) = oscillation(at);
+            says!(CubicSpline::new(&x, &y).map(|s| s.eval(at.num("t", 2.02))))
+        }),
+        ("CubicSpline::new", |at| {
+            let (x, y) = chi_of_k_as(at, "x", "y");
+            says!(CubicSpline::new(&x, &y).map(|s| s.eval(2.02)))
         }),
         ("Parameters::var_scale_gradients", |at| {
             let mut p = Parameters::new();
@@ -2477,12 +2651,7 @@ const WITHOUT_A_CASE: [(&str, &[&str]); 4] = [
     ),
     (
         "runs in the case of the function next to it",
-        &[
-            "CubicSpline::new",
-            "Expr::eval_ctx",
-            "Expr::eval_dual_ctx",
-            "Imported::reduce",
-        ],
+        &["Expr::eval_ctx", "Expr::eval_dual_ctx", "Imported::reduce"],
     ),
 ];
 
@@ -2512,7 +2681,9 @@ fn every_number_a_function_is_given_is_swept() {
             None if !known => wrong.push(format!("{function} has no case, for {names:?}")),
             Some(_) if known => wrong.push(format!("{function} has a case")),
             Some((asked, unswept)) => {
-                let left = |n: &&String| !asked.contains(*n) && !is_in(unswept, n);
+                let one_of = |of: &str| asked.iter().any(|a| a.starts_with(of));
+                let asked = |n: &str| asked.contains(n) || n.ends_with('.') && one_of(n);
+                let left = |n: &&String| !asked(n) && !is_in(unswept, n);
                 let left: Vec<_> = names.iter().filter(left).collect();
                 if !left.is_empty() {
                     wrong.push(format!("{function} is not swept through {left:?}"));
@@ -2688,9 +2859,23 @@ fn no_point_is_nearest_to_an_energy_without_bounds() {
     }
 }
 
+/// A function called with one parameter at a value swept through it, and what
+/// it said with that parameter's own.
+struct Call<'a> {
+    function: &'a str,
+    param: &'a str,
+    value: Value,
+    own: &'a str,
+}
+
 /// What each of `cases`, at its own numbers and with each in turn at the values
-/// swept through it, says that `wrong` finds wrong.
-fn sweep(cases: &[Case], wrong: fn(&str, &str, Value) -> Option<String>) -> Vec<String> {
+/// swept through it, says that `wrong` finds wrong; of the arrays the function
+/// is given, or of all the others.
+fn sweep(
+    cases: &[Case],
+    arrays: bool,
+    wrong: impl Fn(&Call, &str) -> Option<String> + Sync,
+) -> Vec<String> {
     cases
         .par_iter()
         .flat_map(|&(function, run)| {
@@ -2707,11 +2892,13 @@ fn sweep(cases: &[Case], wrong: fn(&str, &str, Value) -> Option<String>) -> Vec<
                 })
                 .map(|why| format!("{function} as it is {why}"))
                 .collect();
-            let calls: Vec<(String, Value)> = at
-                .asked
-                .into_inner()
+            let mut asked = at.asked.into_inner();
+            asked.retain(|_, own| own.of_an_array() == arrays);
+            let alone = asked.len() == 1;
+            let calls: Vec<(String, Value)> = asked
                 .into_iter()
                 .flat_map(|(param, own)| own.swept().into_iter().map(move |v| (param.clone(), v)))
+                .filter(|(_, v)| !(alone && matches!(v, Value::Length(_))))
                 .collect();
             found.par_extend(calls.into_par_iter().filter_map(|(param, value)| {
                 let name = format!("{function} with {param} = {value:?}");
@@ -2721,9 +2908,18 @@ fn sweep(cases: &[Case], wrong: fn(&str, &str, Value) -> Option<String>) -> Vec<
                 };
                 match call(name.clone(), run, at) {
                     Err(why) => Some(format!("{name} {why}")),
-                    Ok((said, _)) => said
+                    Ok((now, _)) => now
                         .iter()
-                        .find_map(|text| wrong(text, &param, value))
+                        .enumerate()
+                        .find_map(|(i, text)| {
+                            let call = Call {
+                                function,
+                                param: &param,
+                                value,
+                                own: said.get(i).map_or("", String::as_str),
+                            };
+                            wrong(&call, text)
+                        })
                         .map(|why| format!("{name}: {why}")),
                 }
             }));
@@ -2735,8 +2931,256 @@ fn sweep(cases: &[Case], wrong: fn(&str, &str, Value) -> Option<String>) -> Vec<
 #[test]
 fn every_number_is_computed_with_or_refused_by_name() {
     std::panic::set_hook(Box::new(|_| ()));
-    let mut found = sweep(&cases(), wrong);
-    found.extend(sweep(&mathematics(), |_, _, _| None));
+    let mut found = sweep(&cases(), false, |c, text| wrong(text, c.param, c.value));
+    found.extend(sweep(&mathematics(), false, |_, _| None));
+    let _ = std::panic::take_hook();
+    assert!(found.is_empty(), "\n{}", found.join("\n"));
+}
+
+/// What a user calls an array a caller knows by another name.
+const IN_WORDS: [(&str, &str); 4] = [
+    ("energies", "energy"),
+    ("μ(e)", "mu"),
+    ("χ(k)", "chi"),
+    ("k", "explicit"),
+];
+
+/// Whether `text` speaks of the array `own`.
+fn names(text: &str, own: &str) -> bool {
+    let (text, own) = (spoken(text), spoken(own));
+    text.contains(&own)
+        || IN_WORDS.iter().any(|(word, of)| {
+            let mut said = text.split([' ', '[', ',', ':']);
+            *of == own && said.any(|w| w.trim_start_matches("err(") == *word)
+        })
+}
+
+/// Functions whose answer a point of an array that is no number leaves gaps
+/// in, why they compute all the same, and the most numbers it may spoil.
+const GAPS: [(&str, usize, &[&str]); 7] = [
+    (
+        "has a gap at the point, or next to it",
+        6,
+        &[
+            "AlignWith::edge",
+            "ColumnFile::column",
+            "DiffForm::of",
+            "MonitorPolicy::apply",
+            "arctan_step",
+            "auto_deglitch",
+            "average_curves",
+            "build_mu",
+            "deglitch_point",
+            "deglitch_range",
+            "difference",
+            "dmude",
+            "fluorescence_mu",
+            "gradient",
+            "merge_groups",
+            "rebin_group",
+            "rebin_xafs",
+            "remove_dups",
+            "select",
+            "sum_channels",
+            "transmission_mu",
+            "trim",
+        ],
+    ),
+    (
+        "keeps the point in the group, and a gap there in what it computes",
+        8,
+        &[
+            "AthenaProject::from_groups",
+            "AthenaProject::to_groups",
+            "Stages::run",
+            "apply_alignment",
+            "autobk",
+            "autobk_group",
+            "calibrate_group",
+            "change_data_type",
+            "compute_like",
+            "normalize",
+            "reduce_all",
+            "reduce_group",
+            "set_e0",
+            "shift_group",
+        ],
+    ),
+    (
+        "is, for each point, a sum over many",
+        299,
+        &[
+            "AlignFit::derivative",
+            "convolve_full",
+            "convolve_valid",
+            "enorm",
+        ],
+    ),
+    (
+        "takes the last point at or below a bound, and −∞ is below any",
+        1,
+        &["index_of", "peak", "valley"],
+    ),
+    (
+        "sorts by energy, so that the rows after one without move up",
+        100,
+        &["ColumnFile::sorted_by", "build_group", "make_xmu_batch"],
+    ),
+    (
+        "counts the turns from the start, and −∞ is one",
+        200,
+        &["complex_phase"],
+    ),
+    (
+        "gives the f1 it was given back, and does not compute with it",
+        1,
+        &["mback"],
+    ),
+];
+
+/// Functions given arrays of different lengths that compute, and why.
+const UNPAIRED: [(&str, &[&str]); 5] = [
+    (
+        "takes the points both have, or has a gap at the others",
+        &[
+            "AlignFit::derivative",
+            "XasGroup::e0_or_find",
+            "centroid",
+            "complex_phase",
+            "dmude",
+            "energy_rows",
+            "find_e0",
+            "fluorescence_mu",
+            "normalize",
+            "peak",
+            "peak_in_range",
+            "pre_edge",
+            "remove_nans2",
+            "sort_xafs",
+            "sum_channels",
+            "transmission_mu",
+            "valley",
+            "white_line",
+            "x_at_y",
+        ],
+    ),
+    (
+        "fills or cuts to the length of the transform",
+        &["xftr", "xftr_group"],
+    ),
+    (
+        "the arrays need not have one length",
+        &["convolve_full", "convolve_valid", "interp_cubic", "splev"],
+    ),
+    (
+        "takes the columns as they are: the reader gives all the same rows",
+        &[
+            "ColumnFile::column",
+            "ColumnFile::sorted_by",
+            "build_group",
+            "build_mu",
+            "make_xmu_batch",
+        ],
+    ),
+    (
+        "does not compute with the two together",
+        &[
+            "AlignWith::edge",
+            "AthenaProject::from_groups",
+            "DataSet::estimate_noise",
+            "DataSet::set_epsilon_k",
+            "Stages::run",
+            "align_groups",
+            "apply_alignment",
+            "calibrate_group",
+            "change_data_type",
+            "mback",
+            "shift_group",
+        ],
+    ),
+];
+
+/// Functions that refuse a point without naming its array, and why.
+const UNNAMED: [(&str, &[&str]); 5] = [
+    (
+        "says that the spectrum has such a point",
+        &["interp_cubic", "lincombo_fit", "pca_fit", "pca_train"],
+    ),
+    ("speaks of the x and y of each curve", &["groups2matrix"]),
+    ("speaks of χ(R), which is one array to it", &["xftr_group"]),
+    (
+        "passes over the point, and says what is then missing",
+        &["e0_by", "peak_fit", "remove_dups", "white_line_of"],
+    ),
+    (
+        "speaks of the range the energies have",
+        &[
+            "AthenaProject::from_groups",
+            "rebin_and_compute",
+            "rebin_group",
+        ],
+    ),
+];
+
+fn listed(list: &[(&str, &[&str])], function: &str) -> bool {
+    list.iter()
+        .any(|(_, functions)| functions.contains(&function))
+}
+
+/// How many numbers of `text` are not finite, or not what `own` has in their
+/// place where it has as many.
+fn spoilt(text: &str, own: &str) -> usize {
+    let numbers = |text: &str| -> Vec<f64> {
+        let apart = |c: char| !(c.is_alphanumeric() || "+-._".contains(c));
+        text.split(apart).filter_map(|w| w.parse().ok()).collect()
+    };
+    let (now, own) = (numbers(text), numbers(own));
+    if now.len() != own.len() {
+        return now.iter().filter(|v| !v.is_finite()).count();
+    }
+    let near = |v: f64, own: f64| (v - own).abs() <= 0.02 * own.abs().max(1.0);
+    now.iter()
+        .zip(&own)
+        .filter(|(v, own)| !near(**v, **own))
+        .count()
+}
+
+/// What is wrong with `text`, said with a point or the length of an array
+/// swept.
+fn wrong_of_an_array(c: &Call, text: &str) -> Option<String> {
+    let start: String = text.chars().take(160).collect();
+    let name = c.param.split(" (").next().unwrap();
+    let own = name.rsplit(['.', ':']).next().unwrap();
+    match (kind(text), c.value) {
+        (Kind::Nothing, _) | (Kind::Refused, Value::Length(_)) => None,
+        (Kind::Refused, _) if names(text, own) || listed(&UNNAMED, c.function) => None,
+        (Kind::Refused, _) => Some(format!("does not name it: {start}")),
+        (Kind::Computed, Value::Length(_)) if !listed(&UNPAIRED, c.function) => {
+            Some(format!("computes: {start}"))
+        }
+        (Kind::Computed, Value::Length(_)) => None,
+        (Kind::Computed, _) => {
+            let gaps = GAPS.iter().find(|(_, _, f)| f.contains(&c.function));
+            let (n, most) = (spoilt(text, c.own), gaps.map_or(0, |(_, most, _)| *most));
+            (n > most).then(|| format!("computes with {n} numbers spoilt: {start}"))
+        }
+    }
+}
+
+#[test]
+fn every_point_of_an_array_is_computed_with_or_refused_by_name() {
+    std::panic::set_hook(Box::new(|_| ()));
+    let mut found = sweep(&cases(), true, wrong_of_an_array);
+    found.extend(sweep(&mathematics(), true, |_, _| None));
+    let swept: BTreeSet<&str> = cases().iter().map(|(function, _)| *function).collect();
+    let excused = GAPS.iter().map(|(_, _, functions)| *functions);
+    let excused = excused.chain([&UNPAIRED, &UNNAMED].into_iter().flatten().map(|(_, f)| *f));
+    found.extend(
+        excused
+            .flatten()
+            .filter(|f| !swept.contains(**f))
+            .map(|f| format!("{f} has no case")),
+    );
     let _ = std::panic::take_hook();
     assert!(found.is_empty(), "\n{}", found.join("\n"));
 }

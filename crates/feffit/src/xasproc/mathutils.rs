@@ -480,7 +480,8 @@ pub fn interp_cubic(x: &[f64], y: &[f64], xnew: &[f64]) -> Result<Vec<f64>, Redu
 }
 
 /// Full discrete convolution `a * v` (numpy `np.convolve(a, v)`), length
-/// `a.len() + v.len() - 1`; nothing of an empty array.
+/// `a.len() + v.len() - 1`; nothing of an empty array. A NaN spoils the sums it
+/// is part of; of long arrays, which go through a transform, all of them.
 pub fn convolve_full(a: &[f64], v: &[f64]) -> Vec<f64> {
     if a.is_empty() || v.is_empty() {
         return Vec::new();

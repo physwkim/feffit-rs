@@ -42,9 +42,9 @@ pub fn changing(of: &str) -> BTreeSet<String> {
     changing.map(|(function, _)| function.clone()).collect()
 }
 
-/// Each public function given numbers, with their names: a parameter's, or a
-/// public field's under its type's. The types of `filled` are taken to hold
-/// none, and those of `data` only points.
+/// Each public function given numbers or arrays of them, with their names: a
+/// parameter's, or a public field's under its type's. The types of `filled` are
+/// taken to hold none, and those of `data` only arrays, `Type.` for them all.
 pub fn numbers(filled: &[&str], data: &[&str]) -> BTreeMap<String, BTreeSet<String>> {
     let sources = Sources::read();
     let mut found = BTreeMap::new();
@@ -115,7 +115,9 @@ impl Sources {
             let params = inside(&signature[signature.find('(').unwrap()..]);
             let params = split(params).into_iter().map(|p| match p.split_once(':') {
                 Some((name, of)) => (
-                    name.trim_start_matches("mut ").to_owned(),
+                    name.trim_start_matches("mut ")
+                        .trim_end_matches("_in")
+                        .to_owned(),
                     of.trim().to_owned(),
                 ),
                 None => ("self".to_owned(), owner.clone().unwrap_or_default()),
@@ -188,18 +190,18 @@ impl Sources {
             )
         };
         if words.iter().any(|w| number(&w)) {
-            let named = of.contains("Map<");
             let many = of.contains("Vec<") || of.contains("&[");
             if many {
                 names.insert(POINTS.to_owned());
             }
-            if named || !many {
+            if !many || !of.contains("i32") {
                 names.insert(name.to_owned());
             }
         }
         for word in words {
             if data.contains(&word) {
                 names.insert(POINTS.to_owned());
+                names.insert(format!("{word}."));
             } else if let Some(parts) = self.types.get(word)
                 && !within.contains(&word)
             {
