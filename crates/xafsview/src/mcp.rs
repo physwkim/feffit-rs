@@ -2139,7 +2139,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "File menu's Athena project: open a .prj (each record becomes a group computed as Athena does for its kind, with the settings its record holds, so it shows as it did in Athena) or save the checked groups (else the current one) as a .prj, each with the settings it was reduced with, else its record's; returns the summary, what was not carried over, and each opened group whose background goes beyond its χ(k) standard. A record that cannot be computed is opened too, and the answer is then an error that names it."
+        description = "File menu's Athena project: open a .prj (each record becomes a group computed as Athena does for its kind, with the settings its record holds, so it shows as it did in Athena) or save the checked groups (else the current one) as a .prj, each with the settings it was reduced with, else its record's; returns the summary, the notes on what was not carried over as written or what Athena cannot process, and each opened group whose background goes beyond its χ(k) standard. A record that cannot be computed is opened too, and the answer is then an error that names it."
     )]
     async fn athena(
         &self,

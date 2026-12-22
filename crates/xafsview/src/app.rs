@@ -2585,10 +2585,7 @@ impl XafsViewApp {
             self.show_all_groups = true;
         }
         let failed_note = failed_note(&failed);
-        let notes_note = match notes.len() {
-            0 => String::new(),
-            k => format!("; {k} item(s) not read as written (see the log)"),
-        };
+        let notes_note = notes_note(notes.len(), "import");
         let msg = format!(
             "{}: read {n} record(s){failed_note}{notes_note}.",
             file_name_of(path)
@@ -2629,7 +2626,7 @@ impl XafsViewApp {
     /// Write the run set ([`Session::run_targets`]: the checked groups, or
     /// the current one) to `path` as an Athena project, each group with the
     /// settings it was reduced with. The outcome goes on the status line and
-    /// is returned with what the project does not carry on the lines below.
+    /// is returned with the notes on the save on the lines below.
     fn save_athena(&mut self, path: &std::path::Path) -> Result<String, String> {
         let mut notes = Vec::new();
         let fallback = self.settings();
@@ -2666,21 +2663,19 @@ impl XafsViewApp {
         } else {
             String::new()
         };
-        let mut msg = format!(
-            "Saved {} group(s){with} to {}",
+        let msg = format!(
+            "Saved {} group(s){with} to {}{}.",
             saved.len(),
-            file_name_of(path)
+            file_name_of(path),
+            notes_note(exported.notes.len(), "save")
         );
-        if !exported.notes.is_empty() {
-            msg += &format!("; {} item(s) not saved (see the log)", exported.notes.len());
-        }
         notes.extend(
             exported
                 .notes
                 .iter()
                 .map(|note| LogEntry::error(format!("{}: {note}", file_name_of(path)))),
         );
-        Ok(msg + ".")
+        Ok(msg)
     }
 
     /// Load a FEFF `chi.dat` as the **Theory** standard — the `k_std`/`chi_std`
@@ -6720,6 +6715,15 @@ fn failed_note(failed: &[String]) -> String {
     failed.first().map_or_else(String::new, |first| {
         format!("; {} failed (first: {first})", failed.len())
     })
+}
+
+/// The status-line tail counting the notes on the `what` of a project: one may
+/// tell of a loss, a substitute or a group taken whole.
+fn notes_note(notes: usize, what: &str) -> String {
+    match notes {
+        0 => String::new(),
+        n => format!("; {n} note(s) on the {what} (see the log)"),
+    }
 }
 
 /// The status-line tail for the sets of .dat files that took the next number

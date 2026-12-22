@@ -8016,6 +8016,11 @@ fn the_athena_reply_lists_what_was_not_carried_over() {
         e.contains("\nshort.prj: '구리 호일': its i0 has 2 points"),
         "{e}"
     );
+    let first = e.lines().next().unwrap();
+    let notes = e.lines().skip(1).filter(|l| l.starts_with("short.prj: "));
+    let notes = notes.count();
+    let tail = format!("; {notes} note(s) on the import (see the log).");
+    assert!(first.ends_with(&tail), "{e}");
 
     let app = h.state_mut();
     app.session.selected = [0].into_iter().collect();
@@ -8023,15 +8028,18 @@ fn the_athena_reply_lists_what_was_not_carried_over() {
         g.reduced_with.as_mut().unwrap().autobk.clamp_lo = 2.5;
     });
     let m = ask(&mut h, "save", &dir.join("saved.prj")).unwrap();
-    assert!(m.starts_with("Saved 1 group(s) to saved.prj"), "{m}");
+    let notes = m.lines().filter(|l| l.starts_with("saved.prj: ")).count();
+    let first =
+        format!("Saved 1 group(s) to saved.prj; {notes} note(s) on the save (see the log).");
+    assert_eq!(m.lines().next(), Some(first.as_str()), "{m}");
     assert!(m.contains("\nsaved.prj: 'cu_foil': bkg_clamp1 2.5"), "{m}");
     let line = h.state().status.line();
     assert_eq!(Some(line), m.lines().next());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// A scan with a point that has no μ is saved whole, and the reply and the
-/// log both tell that Athena cannot process it.
+/// A scan with a point that has no μ is saved whole: the reply and the log
+/// both tell that Athena cannot process it, and neither counts it as lost.
 #[test]
 fn a_save_tells_which_group_athena_cannot_process() {
     let scan = foil_scan(0.0, 0.0);
@@ -8059,7 +8067,16 @@ fn a_save_tells_which_group_athena_cannot_process() {
     settle(&mut h);
     let told = rx.try_recv().unwrap().unwrap();
     let note = format!("saved.prj: 'dead': no value at 1 of its {n} points, saved as NaN");
-    assert!(told.starts_with("Saved 1 group(s)"), "{told}");
+    let notes = told
+        .lines()
+        .filter(|l| l.starts_with("saved.prj: "))
+        .count();
+    let first = format!(
+        "Saved 1 group(s) with 1 reference foil(s) to saved.prj; \
+         {notes} note(s) on the save (see the log)."
+    );
+    assert_eq!(told.lines().next(), Some(first.as_str()), "{told}");
+    assert_eq!(h.state().status.line(), first);
     assert!(told.lines().any(|l| l.starts_with(&note)), "{told}");
     let log = h.state().status.text(None);
     assert!(log.contains(&note), "{log}");
