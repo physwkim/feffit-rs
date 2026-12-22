@@ -8,6 +8,8 @@
 //! drives the build. [`to_spec`](ImportState::to_spec) turns the choices into a
 //! [`MuSpec`] for [`feffit::xasdata::build_mu`].
 
+use std::path::{Path, PathBuf};
+
 use eframe::egui;
 use feffit::xasdata::{ColumnFile, MonitorPolicy, MuSpec, ReferenceColumns};
 
@@ -35,6 +37,83 @@ pub struct BatchSetup {
     pub number: bool,
     /// The file the columns were chosen on.
     pub source: Option<std::path::PathBuf>,
+}
+
+/// Open data's reading format: the columns chosen on the first staged file,
+/// which every staged file is read with.
+#[derive(Clone, Default)]
+pub enum ReadingFormat {
+    #[default]
+    NoFile,
+    Read(ImportState),
+    /// The first staged file could not be read, so there are no columns to
+    /// read the others with.
+    Unreadable {
+        path: PathBuf,
+        error: String,
+    },
+}
+
+impl ReadingFormat {
+    pub fn as_ref(&self) -> Option<&ImportState> {
+        match self {
+            Self::Read(import) => Some(import),
+            Self::NoFile | Self::Unreadable { .. } => None,
+        }
+    }
+
+    /// Take the format from `file`, the first staged one. The same file is not
+    /// read again: the columns picked on it stay, and a failure is returned
+    /// once.
+    pub fn follow(&mut self, file: Option<&Path>) -> Result<(), String> {
+        let followed = match self {
+            Self::NoFile => None,
+            Self::Read(import) => import.file.path.as_deref(),
+            Self::Unreadable { path, .. } => Some(path.as_path()),
+        };
+        if followed == file {
+            return Ok(());
+        }
+        let Some(path) = file else {
+            *self = Self::NoFile;
+            return Ok(());
+        };
+        match ColumnFile::from_path(path) {
+            Ok(cf) => {
+                *self = Self::Read(ImportState::new(cf));
+                Ok(())
+            }
+            Err(e) => {
+                let error = format!("Open failed: {}: {e}", path.display());
+                *self = Self::Unreadable {
+                    path: path.to_path_buf(),
+                    error: error.clone(),
+                };
+                Err(error)
+            }
+        }
+    }
+
+    pub fn summary(&self) -> String {
+        match self {
+            Self::NoFile => "(no file staged — no reading format)".to_owned(),
+            Self::Read(import) => import.summary(),
+            Self::Unreadable { error, .. } => format!("({error} — no reading format)"),
+        }
+    }
+
+    pub fn ui(&mut self, ui: &mut egui::Ui) {
+        match self {
+            Self::NoFile => {
+                ui.weak("Stage a raw scan file above to set its columns.");
+            }
+            Self::Read(import) => import.ui(ui),
+            Self::Unreadable { error, .. } => {
+                ui.colored_label(ui.visuals().error_fg_color, error.as_str());
+                ui.weak("Unstage it to set the columns on the next staged file.");
+            }
+        }
+    }
 }
 
 /// The loaded file plus the in-progress column-role selection.

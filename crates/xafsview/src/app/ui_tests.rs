@@ -2079,6 +2079,50 @@ fn autobk_start_on_a_group_without_mu_adds_no_group() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The staged files are read with the first one's columns: when that one
+/// cannot be read, Autobk Start refuses instead of reading the others with the
+/// columns of a file no longer staged, and the failure is reported once.
+#[test]
+fn staged_files_are_not_read_with_an_unstaged_files_columns() {
+    let dir = folder(
+        "unreadable",
+        &[
+            ("old.dat", CU_XMU),
+            ("gone.dat", CU_XMU),
+            ("new.dat", &shifted(-2.0)),
+        ],
+    );
+    let mut h = harness();
+    let app = h.state_mut();
+    app.open_data.open_on(None, Vec::new());
+    let stage = |app: &mut XafsViewApp, add: &[&str], drop: &[&str]| {
+        let paths = |names: &[&str]| -> Vec<crate::mcp::McpPath> {
+            let path = |n| dir.join(n).display().to_string().into();
+            names.iter().map(path).collect()
+        };
+        app.open_data
+            .apply_mcp(None, &paths(add), &paths(drop), false)
+            .unwrap();
+    };
+    stage(app, &["old.dat"], &[]);
+    app.sync_import_to_representative();
+    stage(app, &["gone.dat", "new.dat"], &["old.dat"]);
+    std::fs::remove_file(dir.join("gone.dat")).unwrap();
+    h.run_steps(5);
+    let e = h.state_mut().open_data_start().unwrap_err();
+    assert!(e.contains("gone.dat"), "{e}");
+    h.get_by_label_contains("Unstage it to set the columns");
+    let app = h.state_mut();
+    assert_eq!(app.status.error_count(), 1, "{}", app.status.text(None));
+    assert!(app.open_data.has_staged());
+    stage(app, &[], &["gone.dat"]);
+    app.sync_import_to_representative();
+    assert_eq!(app.open_data_start(), Ok(1));
+    settle(&mut h);
+    assert_eq!(labels(&h), ["new"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A fit over MCP names each group it ran on, the checked ones rather than
 /// the current one, and reports those it fitted also when another has no χ(k).
 #[test]

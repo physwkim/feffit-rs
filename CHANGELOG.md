@@ -174,6 +174,9 @@ versioned independently.
   and marking the peaks of the earlier curves.
 - Autobk Start on a group that holds only χ(k) no longer builds the scan
   last opened in Open data a second time.
+- Open data no longer reads the staged files with the columns of a file
+  that is no longer staged, when the new first file cannot be read; the
+  window says that it cannot, and the log says so once.
 
 ## [0.4.1] - 2026-12-17
 

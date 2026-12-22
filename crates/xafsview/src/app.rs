@@ -19,7 +19,7 @@ use crate::feffit_ui::{FeffitAction, FeffitPlot, FeffitUi, FitMode};
 use crate::group_remap::GroupRemap;
 use crate::group_tools::GroupChange;
 use crate::group_values_ui::GroupValuesWindow;
-use crate::import::{BatchSetup, ImportState};
+use crate::import::{BatchSetup, ImportState, ReadingFormat};
 use crate::insitu_ui::{InsituAction, InsituWindow};
 use crate::mback_ui::MbackWindow;
 use crate::mcp;
@@ -132,8 +132,8 @@ pub struct XafsViewApp {
     session: Session,
     tab: Tab,
     plot: crate::plot::Plot,
-    /// The in-progress data import (column → role mapping), if a raw file is open.
-    import: Option<ImportState>,
+    /// Open data's reading format (column → role mapping).
+    import: ReadingFormat,
     /// Reduction (normalize/autobk/FT) parameters and the active graph type.
     reduction: ReductionUi,
     /// Autobk-graph view mode: when `true`, overlay every loaded group's
@@ -453,16 +453,19 @@ fn batch_start(import: &ImportState) -> Result<BatchSetup, String> {
         .map_err(|e| format!("Batch μ(E) not started: {e}"))
 }
 
+/// The setup Open data's staged files are read with, `None` with no file
+/// staged, or why the batch cannot start.
+fn staged_setup(format: &ReadingFormat) -> Result<Option<BatchSetup>, String> {
+    match format {
+        ReadingFormat::NoFile => Ok(None),
+        ReadingFormat::Read(import) => batch_start(import).map(Some),
+        ReadingFormat::Unreadable { error, .. } => Err(error.clone()),
+    }
+}
+
 /// The Open data window as text: the browser, then the reading format.
-fn open_data_text(
-    loader: &crate::open_data::OpenDataBrowser,
-    import: Option<&ImportState>,
-) -> String {
-    let import = import.map_or_else(
-        || "(no file staged — no reading format)".to_owned(),
-        ImportState::summary,
-    );
-    format!("{}\n{import}", loader.state_text())
+fn open_data_text(loader: &crate::open_data::OpenDataBrowser, format: &ReadingFormat) -> String {
+    format!("{}\n{}", loader.state_text(), format.summary())
 }
 
 /// A `data` call checked by `check_mcp_data`: check all or none, and the
@@ -563,7 +566,7 @@ impl XafsViewApp {
             // directories are set before any data is loaded.
             tab: Tab::Folders,
             plot,
-            import: None,
+            import: ReadingFormat::default(),
             reduction: ReductionUi::default(),
             show_all_groups: false,
             show_bkg: true,
@@ -1639,15 +1642,13 @@ impl XafsViewApp {
                 if !loader.has_staged() {
                     return Err(format!(
                         "nothing staged — stage raw scan files first\n{}",
-                        open_data_text(&loader, import.as_ref())
+                        open_data_text(&loader, &import)
                     ));
                 }
                 if self.jobs.busy() {
                     return Err(JOB_BUSY.to_owned());
                 }
-                if let Some(i) = &import {
-                    batch_start(i)?;
-                }
+                staged_setup(&import)?;
             }
             Ok((loader, import))
         });
@@ -1660,7 +1661,7 @@ impl XafsViewApp {
         };
         self.open_data = loader;
         self.import = import;
-        let state = open_data_text(&self.open_data, self.import.as_ref());
+        let state = open_data_text(&self.open_data, &self.import);
         if a.start != Some(true) {
             let _ = reply.send(Ok(state));
             return;
@@ -1690,11 +1691,11 @@ impl XafsViewApp {
     fn check_open_data(
         &self,
         a: &mcp::OpenDataArgs,
-    ) -> Result<(crate::open_data::OpenDataBrowser, Option<ImportState>), String> {
+    ) -> Result<(crate::open_data::OpenDataBrowser, ReadingFormat), String> {
         let mut loader = self.open_data.clone();
         let mut import = self.import.clone();
         if !loader.open {
-            import = None;
+            import = ReadingFormat::NoFile;
             loader.open_on(self.session.folders.data_dir.clone(), self.loaded_paths());
         }
         let none = Vec::new();
@@ -1704,15 +1705,7 @@ impl XafsViewApp {
             a.unstage.as_ref().unwrap_or(&none),
             a.clear == Some(true),
         )?;
-        let rep = loader.representative().cloned();
-        if rep != import.as_ref().and_then(|i| i.file.path.clone()) {
-            import = match rep {
-                Some(path) => Some(ImportState::new(
-                    ColumnFile::from_path(&path).map_err(|e| format!("Open failed: {e}"))?,
-                )),
-                None => None,
-            };
-        }
+        import.follow(loader.representative())?;
         let wants_columns = a.mode.is_some()
             || a.energy.is_some()
             || a.i0.is_some()
@@ -1723,12 +1716,14 @@ impl XafsViewApp {
             || a.header_lines.is_some()
             || a.number_outputs.is_some()
             || a.clamp_monitors.is_some();
-        match import.as_mut() {
-            Some(imp) if wants_columns => imp.apply_mcp(a)?,
-            None if wants_columns => {
-                return Err("stage a raw scan file first to set its columns".to_owned());
+        if wants_columns {
+            match &mut import {
+                ReadingFormat::Read(imp) => imp.apply_mcp(a)?,
+                ReadingFormat::NoFile => {
+                    return Err("stage a raw scan file first to set its columns".to_owned());
+                }
+                ReadingFormat::Unreadable { error, .. } => return Err(error.clone()),
             }
-            _ => {}
         }
         Ok((loader, import))
     }
@@ -2305,7 +2300,7 @@ impl XafsViewApp {
     ///
     /// [`open_data_window`]: Self::open_data_window
     fn open_new_file(&mut self, ctx: &egui::Context) {
-        self.import = None;
+        self.import = ReadingFormat::NoFile;
         // Already open (behind the main window, say): raise it, since re-opening
         // an open loader changes nothing on screen by itself.
         if self.open_data.open {
@@ -2364,12 +2359,7 @@ impl XafsViewApp {
             |ui| {
                 self.open_data.ui(ui);
                 ui.separator();
-                match self.import.as_mut() {
-                    Some(import) => import.ui(ui),
-                    None => {
-                        ui.weak("Stage a raw scan file above to set its columns.");
-                    }
-                }
+                self.import.ui(ui);
             },
             |ui| {
                 let start = crate::widgets::primary(
@@ -2396,19 +2386,10 @@ impl XafsViewApp {
     }
 
     /// Keep the reading-format chooser pointed at the representative (first
-    /// staged) file: re-read only when it changes, so the user's column picks
-    /// persist while the representative stays put.
+    /// staged) file.
     fn sync_import_to_representative(&mut self) {
-        let rep = self.open_data.representative().cloned();
-        let cur = self.import.as_ref().and_then(|i| i.file.path.clone());
-        if rep != cur {
-            match rep {
-                Some(path) => match ColumnFile::from_path(&path) {
-                    Ok(cf) => self.import = Some(ImportState::new(cf)),
-                    Err(e) => self.status.error(format!("Open failed: {e}")),
-                },
-                None => self.import = None,
-            }
+        if let Err(e) = self.import.follow(self.open_data.representative()) {
+            self.status.error(e);
         }
     }
 
@@ -2416,15 +2397,13 @@ impl XafsViewApp {
     /// representative's mapping, on the batch job, and close the loader. Only
     /// the newly-staged files are built — the Selected pane is seeded with the
     /// already-loaded files, and rebuilding an existing group would duplicate
-    /// it (groups are keyed by source path). Guarded on a seeded import that
-    /// can build, so a failed representative read or reading format never
-    /// drops the staged set. Returns how many files went to the job (0 =
-    /// nothing new, or no import).
+    /// it (groups are keyed by source path). A representative that cannot be
+    /// read or a reading format that cannot build keeps the staged set.
+    /// Returns how many files went to the job (0 = nothing new or staged).
     fn open_data_start(&mut self) -> Result<usize, String> {
-        let Some(import) = self.import.as_ref() else {
+        let Some(setup) = staged_setup(&self.import)? else {
             return Ok(0);
         };
-        let setup = batch_start(import)?;
         if self.jobs.busy() {
             return Err(JOB_BUSY.to_owned());
         }

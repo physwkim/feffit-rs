@@ -67,8 +67,8 @@ impl OpenDataBrowser {
     /// The representative file for the reading-format panel: the first staged
     /// file. All staged files share one column mapping at build time, so the app
     /// previews and seeds columns from this one.
-    pub fn representative(&self) -> Option<&PathBuf> {
-        self.browser.staged().first().map(|(p, _)| p)
+    pub fn representative(&self) -> Option<&Path> {
+        self.browser.staged().first().map(|(p, _)| p.as_path())
     }
 
     /// Whether anything is staged (gates the Autobk Start button).
@@ -308,7 +308,7 @@ mod tests {
         let mut od = OpenDataBrowser::default();
         od.apply_mcp(Some(d.clone()), &["scan.000".into()], &[], false)
             .unwrap();
-        assert_eq!(od.representative(), Some(&d.join("scan.000")));
+        assert_eq!(od.representative(), Some(d.join("scan.000").as_path()));
         let text = od.state_text();
         assert!(text.contains("sub-folders: sub"), "{text}");
         assert!(text.contains("available: (none)"), "{text}");
