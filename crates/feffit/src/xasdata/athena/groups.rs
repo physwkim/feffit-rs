@@ -433,6 +433,7 @@ impl AthenaProject {
                     normalized: says("is_nor").unwrap_or(false),
                     athena: foil.athena.clone(),
                     importance: foil.athena.as_ref().and_then(AthenaArgs::importance),
+                    absorber: foil.athena.as_ref().and_then(AthenaArgs::absorber),
                     ..Default::default()
                 };
                 // Saved with its E0 setting; one not found there is noted by
@@ -607,6 +608,7 @@ fn import(
         journal: journal.to_vec(),
     };
     group.importance = athena.importance();
+    group.absorber = athena.absorber();
     group.merged = match record.arg_str("is_merge").map(str::trim) {
         Some("e") => Some(MergeSpace::Mu),
         Some("n") => Some(MergeSpace::Norm),
@@ -918,6 +920,10 @@ fn export(
     r.key = key.to_owned();
     r.set_arg("label", g.label.as_str());
     r.set_arg("importance", g.importance());
+    if let Some((z, edge)) = &g.absorber {
+        r.set_arg("bkg_z", z.as_str());
+        r.set_arg("fft_edge", edge.as_str());
+    }
     let merged = match g.merged {
         Some(MergeSpace::Mu) => "e",
         Some(MergeSpace::Norm) => "n",

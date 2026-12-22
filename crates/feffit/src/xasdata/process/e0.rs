@@ -17,7 +17,8 @@ pub enum E0Method {
     /// no shift the two are the same.
     Default,
     /// This energy: the absorber's tabulated edge, which the caller looks up
-    /// (for a group read from Athena, that of its [`recorded_edge`]).
+    /// (for a group read from Athena or made of one, that of its
+    /// [`recorded_edge`]).
     Tabulated(f64),
     /// Where μ(E) less its pre-edge line reaches this fraction of the edge
     /// step; Demeter takes 0.5 for a fraction not above 0 and 1 above 1.
@@ -129,12 +130,11 @@ fn zero_crossing(energy: &[f64], mu: &[f64], e0: f64) -> Option<f64> {
     None
 }
 
-/// The absorber and edge `g`'s Athena record names (`bkg_z`, `fft_edge`), as
-/// Athena looks up its tabulated E0.
+/// The [absorber](XasGroup::absorber) and edge Athena looks `g`'s tabulated
+/// E0 up by.
 pub fn recorded_edge(g: &XasGroup) -> Option<(String, String)> {
-    let args = &g.athena.as_ref()?.args;
-    let arg = |key: &str| args.iter().find(|(k, _)| k == key)?.1.as_str();
-    Some((arg("bkg_z")?.to_owned(), arg("fft_edge")?.to_uppercase()))
+    let (z, edge) = g.absorber.as_ref()?;
+    Some((z.clone(), edge.to_uppercase()))
 }
 
 /// Set `g`'s E0 by `method` and compute it again with that E0 and its
@@ -163,7 +163,6 @@ pub fn set_e0(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::xasdata::athena::{AthenaArgs, PerlValue};
     use crate::xasdata::reduce::{FtParams, XftrParams};
     use crate::xasproc::{AutobkParams, PreEdgeParams};
 
@@ -230,21 +229,5 @@ mod tests {
         let mut short = XasGroup::from_mu("short", vec![1.0, 2.0], vec![0.0, 1.0]);
         assert!(set_e0(&mut short, E0Method::Default, &p).is_err());
         assert_eq!(short.e0, None);
-    }
-
-    #[test]
-    fn the_recorded_edge_is_the_records_absorber_and_edge() {
-        let mut g = XasGroup::default();
-        assert_eq!(recorded_edge(&g), None);
-        let s = |v: &str| PerlValue::Str(v.to_owned());
-        g.athena = Some(AthenaArgs {
-            key: "a".to_owned(),
-            args: vec![
-                ("bkg_z".to_owned(), s("Mn")),
-                ("fft_edge".to_owned(), s("l3")),
-            ],
-            ..Default::default()
-        });
-        assert_eq!(recorded_edge(&g), Some(("Mn".to_owned(), "L3".to_owned())));
     }
 }

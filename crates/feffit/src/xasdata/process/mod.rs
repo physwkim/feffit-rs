@@ -65,11 +65,11 @@ impl std::error::Error for ProcessError {}
 /// Compute `stages` of a group a tool made from `like`, with the settings
 /// `like` is computed with (else `fallback`'s) and, for a μ(E), its E0
 /// ([`XasGroup::e0_or_find`]), as Athena gives a merge, a difference or a
-/// corrected spectrum the parameters, `bkg_e0` among them, of the group it
-/// came from. Only a [merge](XasGroup::merged) has `like`'s background
-/// standard, and only one of μ(E) a step fixed for it: the other spectra are
-/// not on the scale of `like`'s μ(E). Athena fixes a merge of normalized
-/// μ(E) at that step too, which divides it by the step twice.
+/// corrected spectrum the parameters, `bkg_e0`, `bkg_z` and `fft_edge` among
+/// them, of the group it came from. Only a [merge](XasGroup::merged) has
+/// `like`'s background standard, and only one of μ(E) a step fixed for it: the
+/// other spectra are not on the scale of `like`'s μ(E). Athena fixes a merge
+/// of normalized μ(E) at that step too, which divides it by the step twice.
 pub fn compute_like(
     group: &mut XasGroup,
     like: &XasGroup,
@@ -80,6 +80,7 @@ pub fn compute_like(
         Stages::Transform => None,
         Stages::Background | Stages::Normalize | Stages::Raw => Some(like.e0_or_find()?),
     };
+    group.absorber = like.absorber.clone();
     let settings = like.settings(fallback);
     let params = match group.merged {
         Some(MergeSpace::Mu | MergeSpace::Chi) => settings.into_owned(),

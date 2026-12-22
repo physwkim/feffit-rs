@@ -450,7 +450,7 @@ E₀와 자기 설정으로 다시 계산되고, 현재 그룹이면 Autobk 탭�
 | 방법 | 계산 |
 | --- | --- |
 | Larch's default | larch의 find_e0 (평활한 미분이 가장 큰 곳) |
-| the tabulated value | 흡수 원소의 표 흡수단 에너지. Athena 프로젝트에서 읽은 그룹은 프로젝트에 적힌 원소·흡수단(bkg_z, fft_edge)을, 아니면 E₀에 가장 가까운 흡수단을 씁니다 |
+| the tabulated value | 흡수 원소의 표 흡수단 에너지. Athena 프로젝트에서 읽은 그룹과 그것으로 만든 그룹은 프로젝트에 적힌 원소·흡수단(bkg_z, fft_edge)을, 아니면 E₀에 가장 가까운 흡수단을 씁니다 |
 | a fraction of the edge step | μ(E)에서 pre-edge 직선을 뺀 값이 edge step의 fraction(기본 0.5)이 되는 곳. E₀를 고정해 다시 정규화하기를 E₀가 1 meV 안으로 움직일 때까지 최대 다섯 번 되풀이합니다 |
 | the zero crossing of the second derivative | 지금 E₀에서 가장 가까운, d²μ/dE²의 부호가 바뀌는 곳 |
 | the peak of the white line | flatten한 μ(E)의 E₀ 위 최댓값 (Group values의 화이트라인과 같음) |

@@ -202,6 +202,51 @@ fn a_record_takes_no_other_groups_edge() {
     assert_eq!((p.autobk.ek0, p.autobk.edge_step), (None, None));
 }
 
+/// A record's absorber and edge are those of the groups made from its group,
+/// here and once saved, as Athena's tabulated E0 needs; a rebinned foil's too.
+#[test]
+fn a_made_group_keeps_the_absorber_and_edge() {
+    use feffit::xasdata::Stages;
+    use feffit::xasdata::process::compute_like;
+    use feffit::xasdata::process::e0::recorded_edge;
+    use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
+    use feffit::xasdata::process::rebin::{RebinGrid, rebin_and_compute};
+    let mut project = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+    project.records.truncate(1);
+    project.records[0].set_arg("bkg_z", "La");
+    project.records[0].set_arg("fft_edge", "l3");
+    let mut foil = project.records[0].clone();
+    foil.key = "foil".to_owned();
+    foil.set_arg("label", "  Ref scan");
+    foil.set_arg("reference", project.records[0].key.as_str());
+    project.records.push(foil);
+    let scan = project.to_groups(&base()).reduce(|| {}).groups.remove(0).0;
+    let edge = Some(("La".to_owned(), "L3".to_owned()));
+    assert_eq!(recorded_edge(&scan), edge);
+    assert_eq!(recorded_edge(&XasGroup::default()), None);
+
+    let (scans, weight) = ([&scan, &scan], MergeWeight::Importance);
+    let mut merge = merge_groups(&scans, MergeSpace::Mu, weight).unwrap().group;
+    compute_like(&mut merge, &scan, Stages::Background, &base()).unwrap();
+    let rebinned = rebin_and_compute(&scan, &RebinGrid::default(), &base()).unwrap();
+    let mut made = XasGroup::from_mu("made", scan.energy.clone(), scan.mu.clone());
+    compute_like(&mut made, &scan, Stages::Background, &base()).unwrap();
+    let groups = [scan, merge, rebinned, made];
+    for g in &groups {
+        assert_eq!(recorded_edge(g), edge, "{}", g.label);
+    }
+    let out = AthenaProject::from_groups(&groups, &base(), "test").project;
+    assert_eq!(
+        out.records.len(),
+        6,
+        "the scan and its rebinned have a foil"
+    );
+    for r in &out.records {
+        let saved = (r.arg_str("bkg_z"), r.arg_str("fft_edge"));
+        assert_eq!(saved, (Some("La"), Some("l3")), "{:?}", r.arg_str("label"));
+    }
+}
+
 /// A record without `bkg_nnorm`, as Athena 0.8 wrote every one, is
 /// normalized as Demeter reads it: with 3 terms, a quadratic, whatever the
 /// settings it is read beside.

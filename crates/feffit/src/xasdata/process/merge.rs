@@ -155,6 +155,7 @@ pub fn merge_groups(
     group.merged = Some(space);
     // Athena's merge is a clone of its first scan.
     group.importance = groups[0].importance;
+    group.absorber = groups[0].absorber.clone();
     Ok(Merge {
         group,
         used,

@@ -179,6 +179,7 @@ pub fn rebin_group(group: &XasGroup, grid: &RebinGrid) -> Result<XasGroup, Proce
     );
     out.source_header = group.source_header.clone();
     out.importance = group.importance;
+    out.absorber = group.absorber.clone();
     out.data_type = group.data_type;
     out.normalized = group.normalized;
     out.i0 = group.i0.as_ref().and_then(along);
@@ -187,7 +188,7 @@ pub fn rebin_group(group: &XasGroup, grid: &RebinGrid) -> Result<XasGroup, Proce
         along(&r.mu).map(|mu| Reference {
             mu,
             e0: r.e0,
-            athena: None,
+            athena: r.athena.clone(),
         })
     });
     Ok(out)

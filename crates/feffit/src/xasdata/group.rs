@@ -170,6 +170,10 @@ pub struct XasGroup {
     /// Athena's default, 1.
     #[serde(default)]
     pub importance: Option<f64>,
+    /// The absorber and edge an Athena record gives it or the group it was
+    /// made from (`bkg_z`, `fft_edge`), as written there.
+    #[serde(default)]
+    pub absorber: Option<(String, String)>,
     /// The spectrum it is a merge of, whose spread `stddev` holds: Athena's
     /// `is_merge`, under which Athena plots that spread.
     #[serde(default)]
@@ -281,6 +285,7 @@ impl XasGroup {
             reduced_with: raw.reduced_with,
             athena: raw.athena,
             importance: raw.importance,
+            absorber: raw.absorber,
             merged: raw.merged,
             ..XasGroup::default()
         };
@@ -527,6 +532,8 @@ mod tests {
         (g.energy_shift, g.energy_shift_error) = (1.5, Some(0.01));
         g.importance = Some(2.0);
         g.merged = Some(MergeSpace::Norm);
+        let absorber = Some(("La".to_owned(), "l3".to_owned()));
+        g.absorber = absorber.clone();
         g.clear_derived();
         assert!(g.k.is_none() && g.q.is_none() && g.chiq_re.is_none());
         assert_eq!((g.label.as_str(), g.mu.len()), ("a", 2));
@@ -538,6 +545,7 @@ mod tests {
             (g.importance, g.merged),
             (Some(2.0), Some(MergeSpace::Norm))
         );
+        assert_eq!(g.absorber, absorber);
     }
 
     #[test]

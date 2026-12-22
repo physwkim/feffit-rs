@@ -72,9 +72,9 @@ versioned independently.
   - **Set E0** (MCP `set_e0`, and a right-click on Autobk's Eo): the
     current, checked or every group's E0 set as Athena sets it, to larch's
     default, the absorber's tabulated edge (the one an Athena project names,
-    else the edge nearest E0), a fraction of the edge step, the zero
-    crossing of the second derivative or the white line's peak, and each
-    group computed again with it.
+    also for a group made of its groups, else the edge nearest E0), a
+    fraction of the edge step, the zero crossing of the second derivative
+    or the white line's peak, and each group computed again with it.
   - **Data type** (MCP `data_type`): the current, checked or every group
     made μ(E), XANES (normalized only) or norm(E) (normalized already: its
     μ(E) is its normalization, edge step 1), and computed again as it; saved

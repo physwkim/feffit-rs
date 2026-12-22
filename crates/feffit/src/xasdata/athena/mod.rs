@@ -154,6 +154,12 @@ impl AthenaArgs {
         v.as_f64().filter(|w| w.is_finite())
     }
 
+    /// The record's absorber and edge, its `bkg_z` and `fft_edge`.
+    pub(crate) fn absorber(&self) -> Option<(String, String)> {
+        let arg = |key: &str| self.args.iter().find(|(k, _)| k == key)?.1.as_str();
+        Some((arg("bkg_z")?.to_owned(), arg("fft_edge")?.to_owned()))
+    }
+
     /// Hold `e0` as the record's E0 setting, as Athena sets its `bkg_e0`; one
     /// it already holds is left as written.
     pub(crate) fn hold_e0(&mut self, e0: f64) {
