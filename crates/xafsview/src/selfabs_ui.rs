@@ -416,11 +416,16 @@ impl SelfAbsWindow {
             let e0 = g.e0.ok_or("the group has no E₀")?;
             // Demeter's bkg_nor1: a group normalized already has no range
             // found here, so its settings', else larch's rule, give it.
-            let nor1 = g.norm1.unwrap_or_else(|| {
-                let pre = &g.settings(fallback).pre;
-                let above = g.energy.iter().copied().fold(f64::NEG_INFINITY, f64::max) - e0;
-                norm_range(above, pre.norm1, pre.norm2).0
-            });
+            let nor1 = match g.norm1 {
+                Some(nor1) => nor1,
+                None => {
+                    let pre = &g.settings(fallback).pre;
+                    let above = g.energy.iter().copied().fold(f64::NEG_INFINITY, f64::max) - e0;
+                    norm_range(above, pre.norm1, pre.norm2)
+                        .map_err(|e| e.to_string())?
+                        .0
+                }
+            };
             let f =
                 fluo(&tables, sample, &g.energy, flat, e0, nor1, g.energy_shift).map_err(err)?;
             if f.largest > 30.0 {

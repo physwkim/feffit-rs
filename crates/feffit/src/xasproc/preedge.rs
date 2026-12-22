@@ -6,6 +6,7 @@
 //! extrapolated jump at `E0` as the edge step, and normalize. The wrapper adds
 //! the flattened spectrum and the first/second derivatives.
 
+use crate::number::{self, BadNumber, require};
 use crate::xasproc::e0::resolve_e0;
 use crate::xasproc::error::{ReduceError, Region};
 use crate::xasproc::mathutils::{
@@ -70,6 +71,45 @@ impl Default for PreEdgeParams {
     }
 }
 
+impl PreEdgeParams {
+    fn check(&self) -> Result<(), BadNumber> {
+        check_edge(self.e0, self.pre1, self.pre2, self.norm1, self.norm2)?;
+        if let Some(step) = self.step {
+            number::size("step", step)?;
+        }
+        require(
+            (-10..=10).contains(&self.nvict),
+            "nvict",
+            "a whole number between -10 and 10",
+        )
+    }
+}
+
+/// The edge energy and fit ranges of any normalization. An E0 past the data
+/// is one it finds itself.
+pub(crate) fn check_edge(
+    e0: Option<f64>,
+    pre1: Option<f64>,
+    pre2: Option<f64>,
+    norm1: Option<f64>,
+    norm2: Option<f64>,
+) -> Result<(), BadNumber> {
+    if let Some(e0) = e0 {
+        number::end("e0", e0)?;
+    }
+    for (name, v) in [
+        ("pre1", pre1),
+        ("pre2", pre2),
+        ("norm1", norm1),
+        ("norm2", norm2),
+    ] {
+        if let Some(v) = v {
+            number::size(name, v)?;
+        }
+    }
+    Ok(())
+}
+
 /// Output of [`pre_edge`], on the cleaned (sorted, deduped) energy grid.
 #[derive(Debug, Clone)]
 pub struct PreEdge {
@@ -128,7 +168,15 @@ pub fn energy_rows(energy: &[f64], y: &[f64]) -> (Vec<usize>, Vec<f64>) {
 
 /// larch's normalization range, relative to E0, for data reaching `above`
 /// eV past E0: `norm1` and `norm2` as given, each on "auto" when `None`.
-pub fn norm_range(above: f64, norm1: Option<f64>, norm2: Option<f64>) -> (f64, f64) {
+///
+/// Fails on a number it cannot compute with, which the error names.
+pub fn norm_range(
+    above: f64,
+    norm1: Option<f64>,
+    norm2: Option<f64>,
+) -> Result<(f64, f64), BadNumber> {
+    number::size("above", above)?;
+    check_edge(None, None, None, norm1, norm2)?;
     let mut norm2 = norm2.unwrap_or_else(|| 5.0 * round_half_even(above / 5.0));
     if norm2 < 0.0 {
         norm2 = above - norm2;
@@ -138,7 +186,7 @@ pub fn norm_range(above: f64, norm1: Option<f64>, norm2: Option<f64>) -> (f64, f
     if norm1 > norm2 {
         std::mem::swap(&mut norm1, &mut norm2);
     }
-    (norm1.min(norm2 - 2.0), norm2)
+    Ok((norm1.min(norm2 - 2.0), norm2))
 }
 
 /// `larch.xafs.pre_edge.preedge`: the pure-numeric pre/post-edge fit.
@@ -147,6 +195,7 @@ pub(crate) fn preedge_core(
     mu_in: &[f64],
     p: &PreEdgeParams,
 ) -> Result<PreedgeCore, ReduceError> {
+    p.check()?;
     let (energy, mu) = remove_nans2(energy_in, mu_in);
     let energy = remove_dups(&energy, TINY_ENERGY);
     let n = energy.len();
@@ -181,7 +230,7 @@ pub(crate) fn preedge_core(
         npre = 0;
     }
 
-    let (norm1, norm2) = norm_range(emax - e0, p.norm1, p.norm2);
+    let (norm1, norm2) = norm_range(emax - e0, p.norm1, p.norm2)?;
 
     let mut nnorm = match p.nnorm {
         Some(v) => v,
@@ -291,7 +340,7 @@ pub(crate) fn preedge_core(
 /// adding the flattened spectrum and first/second derivatives.
 ///
 /// Fails on too few points to find E0 or to fit the post-edge, as larch's own
-/// step would.
+/// step would, and on a parameter it cannot compute with, which the error names.
 pub fn pre_edge(
     energy_in: &[f64],
     mu_in: &[f64],

@@ -23,11 +23,12 @@
 //! `lm` crate reproduces that bit-for-bit.
 
 use crate::lm::{LmfitConfig, lmfit_leastsq};
+use crate::number::{self, require};
 
 use crate::xasproc::e0::resolve_e0;
 use crate::xasproc::error::{ReduceError, Region};
 use crate::xasproc::mathutils::{index_nearest, index_of, remove_dups};
-use crate::xasproc::preedge::{PreEdgeParams, pre_edge, preedge_core};
+use crate::xasproc::preedge::{PreEdgeParams, check_edge, pre_edge, preedge_core};
 
 /// smallest tolerated energy step, in eV (`larch` `TINY_ENERGY`).
 const TINY_ENERGY: f64 = 0.00050;
@@ -132,6 +133,7 @@ pub fn mback(
     f1: Option<&[f64]>,
     p: &MbackParams,
 ) -> Result<Mback, ReduceError> {
+    check_edge(p.e0, p.pre1, Some(p.pre2), Some(p.norm1), p.norm2)?;
     let order = p.order.min(MAXORDER);
 
     let energy = remove_dups(energy_in, TINY_ENERGY);
@@ -422,7 +424,9 @@ pub fn mback_norm(
         Edge::L3 | Edge::L2 => p.next_edge_energy,
         Edge::K | Edge::L1 => None,
     };
+    let uncapped = norm2;
     if let Some(en) = next_edge {
+        number::end("next_edge_energy", en)?;
         norm2 = norm2.min(en - e0);
     }
     let ipre2 = index_of(energy, e0 + pre2);
@@ -431,6 +435,11 @@ pub fn mback_norm(
     // numpy's linspace refuses the negative count of a reversed range, as when
     // an L2/L3 cap at a next edge below e0 pulls norm2 under norm1.
     if inor2 < inor1 {
+        require(
+            norm2 == uncapped,
+            "next_edge_energy",
+            "an energy above norm1's",
+        )?;
         return Err(ReduceError::TooFewPoints {
             region: Region::PostEdge,
             need: 1,
@@ -535,12 +544,10 @@ mod tests {
             ..MbackNormParams::defaults()
         };
         assert_eq!(
-            mback_norm(&energy, &mu, &f2, &p).err(),
-            Some(ReduceError::TooFewPoints {
-                region: Region::PostEdge,
-                need: 1,
-                got: 0,
-            })
+            mback_norm(&energy, &mu, &f2, &p)
+                .err()
+                .map(|e| e.to_string()),
+            Some("next_edge_energy must be an energy above norm1's".to_owned())
         );
     }
 

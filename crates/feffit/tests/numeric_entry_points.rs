@@ -21,8 +21,13 @@ use feffit::params::Parameters;
 use feffit::xafsft::{
     Window, fft_padded, ftwindow, ifft_padded, xftf, xftf_fast, xftf_prep, xftr, xftr_fast,
 };
-use feffit::xasdata::{FtParams, XasGroup, XftrParams, autobk_group, xftf_group, xftr_group};
-use feffit::xasproc::{AutobkParams, autobk, autobk_delta_chi};
+use feffit::xasdata::{
+    FtParams, XasGroup, XftrParams, autobk_group, normalize, xftf_group, xftr_group,
+};
+use feffit::xasproc::{
+    AutobkParams, Edge, MbackNormParams, MbackParams, PreEdgeParams, autobk, autobk_delta_chi,
+    diffkk, mback, mback_norm, pre_edge, preedge::norm_range,
+};
 use feffit::{
     DataSet, FitDataSet, FitSpace, PathSpec, Spec, Transform, feffit, feffit_eval, xafsft,
 };
@@ -712,6 +717,89 @@ fn autobk_params(at: &At) -> AutobkParams {
     }
 }
 
+fn pre_edge_params(at: &At) -> PreEdgeParams {
+    PreEdgeParams {
+        e0: at.unset("PreEdgeParams.e0"),
+        step: at.unset("PreEdgeParams.step"),
+        nnorm: at.unset_count("PreEdgeParams.nnorm"),
+        nvict: at.int("PreEdgeParams.nvict", 0),
+        npre: at.int("PreEdgeParams.npre", 1),
+        pre1: at.unset("PreEdgeParams.pre1"),
+        pre2: at.unset("PreEdgeParams.pre2"),
+        norm1: at.unset("PreEdgeParams.norm1"),
+        norm2: at.unset("PreEdgeParams.norm2"),
+        make_flat: true,
+    }
+}
+
+fn mback_params(at: &At) -> MbackParams {
+    MbackParams {
+        e0: at.unset("MbackParams.e0"),
+        pre1: at.unset("MbackParams.pre1"),
+        pre2: at.num("MbackParams.pre2", -50.0),
+        norm1: at.num("MbackParams.norm1", 100.0),
+        norm2: at.unset("MbackParams.norm2"),
+        order: at.count("MbackParams.order", 3),
+        leexiang: false,
+    }
+}
+
+/// The scattering factors a table would give over [`spectrum`]'s edge.
+fn factors(energy: &[f64]) -> (Vec<f64>, Vec<f64>) {
+    let f2 = energy.iter().map(|&e| if e < 8979.0 { 0.5 } else { 3.9 });
+    let f1 = energy
+        .iter()
+        .map(|&e| (e - 8979.0).abs().max(0.5).ln() - 8.0);
+    (f1.collect(), f2.collect())
+}
+
+fn edges() -> Vec<Case> {
+    vec![
+        ("pre_edge", |at| {
+            let (energy, mu) = spectrum();
+            says!(pre_edge(&energy, &mu, &pre_edge_params(at)))
+        }),
+        ("normalize", |at| {
+            let mut group = XasGroup::from_mu("one", spectrum().0, spectrum().1);
+            let done = normalize(&mut group, &pre_edge_params(at));
+            fills!(done, group)
+        }),
+        ("norm_range", |at| {
+            says!(norm_range(
+                at.num("above", 500.0),
+                at.unset("norm1"),
+                at.unset("norm2"),
+            ))
+        }),
+        ("mback", |at| {
+            let (energy, mu) = spectrum();
+            let (_, f2) = factors(&energy);
+            says!(mback(&energy, &mu, &f2, None, &mback_params(at)))
+        }),
+        ("mback_norm", |at| {
+            let (energy, mu) = spectrum();
+            let (_, f2) = factors(&energy);
+            let p = MbackNormParams {
+                e0: at.unset("MbackNormParams.e0"),
+                pre1: at.unset("MbackNormParams.pre1"),
+                pre2: at.unset("MbackNormParams.pre2"),
+                norm1: at.unset("MbackNormParams.norm1"),
+                norm2: at.unset("MbackNormParams.norm2"),
+                nnorm: at.unset_count("MbackNormParams.nnorm"),
+                nvict: at.int("MbackNormParams.nvict", 1),
+                next_edge_energy: at.unset("MbackNormParams.next_edge_energy"),
+                edge: Edge::L3,
+            };
+            says!(mback_norm(&energy, &mu, &f2, &p))
+        }),
+        ("diffkk", |at| {
+            let (energy, mu) = spectrum();
+            let (f1, f2) = factors(&energy);
+            says!(diffkk(&energy, &mu, &f1, &f2, &mback_params(at)))
+        }),
+    ]
+}
+
 fn backgrounds() -> Vec<Case> {
     vec![
         ("autobk", |at| {
@@ -734,7 +822,7 @@ fn backgrounds() -> Vec<Case> {
 #[test]
 fn every_number_is_computed_with_or_refused_by_name() {
     std::panic::set_hook(Box::new(|_| ()));
-    let wrong: Vec<String> = [transforms(), feffdat(), data_sets(), backgrounds()]
+    let wrong: Vec<String> = [transforms(), feffdat(), data_sets(), backgrounds(), edges()]
         .concat()
         .par_iter()
         .flat_map(|&(function, run)| {
