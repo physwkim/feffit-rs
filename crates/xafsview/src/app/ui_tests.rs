@@ -2017,6 +2017,49 @@ fn a_fit_over_mcp_names_its_groups() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The Athena tool's reply lists what was not carried over, also when a
+/// record could not be reduced, and for a save as for an open.
+#[test]
+fn the_athena_reply_lists_what_was_not_carried_over() {
+    let dir = folder("athenanotes", &[]);
+    let mut project = feffit::xasdata::AthenaProject::read(ATHENA_PRJ.as_ref()).unwrap();
+    let r = &mut project.records[1];
+    r.x.truncate(3);
+    r.y.truncate(3);
+    r.i0 = Some(vec![1.0; 2]);
+    let path = dir.join("short.prj");
+    project.write(&path).unwrap();
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    let ask = |h: &mut Harness<'static, XafsViewApp>, action: &str, path: &std::path::Path| {
+        let v = serde_json::json!({"action": action, "path": path});
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        h.state_mut().handle_mcp_request(
+            crate::mcp::McpRequest::Athena {
+                args: serde_json::from_value(v).unwrap(),
+                reply: tx,
+            },
+            &ctx,
+        );
+        settle(h);
+        rx.try_recv().unwrap()
+    };
+    let e = ask(&mut h, "open", &path).unwrap_err();
+    assert!(e.contains("1 failed"), "{e}");
+    assert!(e.contains("\n'구리 호일': its i0 has 2 points"), "{e}");
+
+    let app = h.state_mut();
+    app.session.selected = [0].into_iter().collect();
+    let with = app.session.groups[0].reduced_with.as_mut().unwrap();
+    with.autobk.clamp_lo = 2.5;
+    let m = ask(&mut h, "save", &dir.join("saved.prj")).unwrap();
+    assert!(m.starts_with("Saved 1 group(s) to saved.prj"), "{m}");
+    assert!(m.contains("\n'cu_foil': bkg_clamp1 2.5"), "{m}");
+    let line = h.state().status.line();
+    assert_eq!(Some(line), m.lines().next());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// An LCF target picked over MCP seeds the E range from its energies, and a
 /// target named again seeds it again, before the series checks the range.
 #[test]

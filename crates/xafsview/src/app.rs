@@ -918,9 +918,7 @@ impl XafsViewApp {
                         }
                     }
                     "save" => {
-                        let outcome = self.save_athena(&path);
-                        self.report_outcome(&outcome);
-                        let _ = reply.send(outcome);
+                        let _ = reply.send(self.save_athena(&path));
                     }
                     other => {
                         let _ =
@@ -2465,8 +2463,8 @@ impl XafsViewApp {
             dlg = dlg.set_directory(dir);
         }
         if let Some(path) = dlg.save_file() {
-            let outcome = self.save_athena(&path);
-            self.report_outcome(&outcome);
+            // The outcome is on the status line.
+            let _ = self.save_athena(&path);
         }
     }
 
@@ -2538,18 +2536,26 @@ impl XafsViewApp {
         let outcome = if failed.is_empty() { Ok(msg) } else { Err(msg) };
         self.report_outcome(&outcome);
         if let Some(reply) = self.mcp_job_reply.take() {
-            let _ = reply.send(outcome.map(|m| {
-                let mut lines = vec![m];
-                lines.extend(notes);
-                lines.join("\n")
-            }));
+            let _ = reply.send(with_notes(outcome, notes));
         }
     }
 
     /// Write the run set ([`Session::run_targets`]: the checked groups, or
     /// the current one) to `path` as an Athena project, each group with the
-    /// settings it was reduced with.
+    /// settings it was reduced with. The outcome goes on the status line and
+    /// is returned with what the project does not carry on the lines below.
     fn save_athena(&mut self, path: &std::path::Path) -> Result<String, String> {
+        let mut notes = Vec::new();
+        let outcome = self.write_athena(path, &mut notes);
+        self.report_outcome(&outcome);
+        with_notes(outcome, notes)
+    }
+
+    fn write_athena(
+        &mut self,
+        path: &std::path::Path,
+        notes: &mut Vec<String>,
+    ) -> Result<String, String> {
         let targets = self.session.run_targets();
         if targets.is_empty() {
             return Err("No data to save.".to_owned());
@@ -2585,6 +2591,7 @@ impl XafsViewApp {
         if !exported.notes.is_empty() {
             msg += &format!("; {} item(s) not saved (see the log)", exported.notes.len());
         }
+        *notes = exported.notes;
         Ok(msg + ".")
     }
 
@@ -6751,6 +6758,19 @@ fn failed_note(groups: &[XasGroup], failed: &[(usize, ReduceError)]) -> String {
     };
     let label = groups.get(*i).map_or("?", |g| g.label.as_str());
     format!("; {} failed (first: {label}: {e})", failed.len())
+}
+
+/// `outcome`'s message with `notes` on the lines below it.
+fn with_notes(outcome: Result<String, String>, notes: Vec<String>) -> Result<String, String> {
+    let add = |m: String| {
+        let mut lines = vec![m];
+        lines.extend(notes);
+        lines.join("\n")
+    };
+    match outcome {
+        Ok(m) => Ok(add(m)),
+        Err(e) => Err(add(e)),
+    }
 }
 
 /// The file-name portion of a path as an owned string (for status messages).
