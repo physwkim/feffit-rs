@@ -25,9 +25,11 @@ use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::align::AlignFit;
 use feffit::xasdata::process::change_data_type;
 use feffit::xasdata::process::difference::{DiffForm, difference, spline_area};
+use feffit::xasdata::process::e0::{E0Method, e0_by, set_e0};
 use feffit::xasdata::process::logratio::{ChiQ, log_ratio, log_ratio_groups};
 use feffit::xasdata::process::peakfit::{Lineshape, PeakSpace, Shape, peak_fit};
 use feffit::xasdata::process::rebin::{RebinGrid, rebin_and_compute, rebin_group};
+use feffit::xasdata::process::whiteline::{white_line, white_line_of};
 use feffit::xasdata::{
     DataType, FtParams, RangeSide, SmoothForm, XasGroup, XftrParams, auto_deglitch, autobk_group,
     deglitch_point, deglitch_range, find_glitches, normalize, reduce_all, reduce_group, smooth_mu,
@@ -1316,6 +1318,41 @@ fn process_tools() -> Vec<Case> {
         ("peak_fit", peaks::<6>),
         ("peak_fit", peaks::<7>),
         ("peak_fit", peaks::<8>),
+        ("white_line", |at| {
+            let (energy, mu) = spectrum(at);
+            says!(white_line(&energy, &mu, &mu, at.num("e0", 8979.0)))
+        }),
+        ("white_line_of", |at| {
+            says!(white_line_of(&normalized("scan", at)))
+        }),
+        ("e0_by", |at| {
+            let g = normalized("scan", at);
+            [E0Method::Default, E0Method::ZeroCrossing]
+                .into_iter()
+                .flat_map(|method| says!(e0_by(&g, method, &ReduceParams::default())))
+                .collect()
+        }),
+        ("e0_by", |at| {
+            let e0 = E0Method::Tabulated(at.num("E0Method::Tabulated", 8979.0));
+            set_and_found(at, e0, &ReduceParams::default())
+        }),
+        ("e0_by", |at| {
+            let fraction = E0Method::Fraction(at.num("E0Method::Fraction", 0.5));
+            set_and_found(at, fraction, &ReduceParams::default())
+        }),
+        ("e0_by", |at| {
+            let params = ReduceParams {
+                pre: pre_edge_params(at),
+                ..ReduceParams::default()
+            };
+            at.not_taken(&["PreEdgeParams.e0"]);
+            says!(e0_by(&normalized("scan", at), E0Method::WhiteLine, &params))
+        }),
+        ("set_e0", |at| {
+            let mut g = normalized("scan", at);
+            let done = set_e0(&mut g, E0Method::Default, &fallback(at));
+            fills!(done, numbers(&g))
+        }),
         ("RebinGrid::check", |at| says!(rebin_grid(at).check())),
         ("RebinGrid::energies", |at| {
             says!(rebin_grid(at).energies(
@@ -1333,6 +1370,14 @@ fn process_tools() -> Vec<Case> {
             says!(done.map(|g| numbers(&g)))
         }),
     ]
+}
+
+/// What `e0_by` and `set_e0` say of `method`.
+fn set_and_found(at: &At, method: E0Method, params: &ReduceParams) -> Vec<String> {
+    let mut g = normalized("scan", at);
+    let found = says!(e0_by(&g, method, params));
+    let done = set_e0(&mut g, method, params);
+    [found, fills!(done, numbers(&g))].concat()
 }
 
 /// A curve near `shape`'s.

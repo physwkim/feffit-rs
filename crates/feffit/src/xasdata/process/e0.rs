@@ -2,6 +2,7 @@
 //! menus of Athena's main window and its Group menu).
 
 use super::{ProcessError, with_e0};
+use crate::number;
 use crate::xasdata::XasGroup;
 use crate::xasdata::athena::Stages;
 use crate::xasdata::batch::ReduceParams;
@@ -56,8 +57,12 @@ pub fn e0_by(g: &XasGroup, method: E0Method, params: &ReduceParams) -> Result<f6
     };
     match method {
         E0Method::Default => find_e0(&g.energy, &g.mu).map_err(reduce),
-        E0Method::Tabulated(e0) => Ok(e0),
+        E0Method::Tabulated(e0) => {
+            number::size("the tabulated E0", e0)?;
+            Ok(e0)
+        }
         E0Method::Fraction(fraction) => {
+            number::end("the fraction of the edge step", fraction)?;
             let fraction = if fraction <= 0.0 {
                 0.5
             } else {
