@@ -14,6 +14,7 @@ use feffit::xasdata::process::whiteline::white_line_of;
 use rsplot::YAxis;
 
 use crate::chi_io::one_line;
+use crate::feffit_ui::statistic;
 use crate::plot::{BLUE, RED};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -90,9 +91,14 @@ impl Row {
     }
 }
 
-/// Athena's `%9.5f`, and its white line's `%9.3f`.
-fn decimals(q: Quantity) -> usize {
-    if q == Quantity::WhiteLine { 3 } else { 5 }
+/// Athena's `%9.5f`, and its white line's `%9.3f`; an edge step takes after
+/// the scale of its μ(E), which may be too small for these.
+fn text_of(v: f64, q: Quantity) -> String {
+    match q {
+        Quantity::EdgeStep => statistic(v, 5),
+        Quantity::WhiteLine => format!("{v:.3}"),
+        _ => format!("{v:.5}"),
+    }
 }
 
 /// The average and the standard deviation (n − 1, as Athena's
@@ -269,9 +275,7 @@ impl GroupValuesWindow {
             });
             return;
         }
-        let fmt = |v: Option<f64>, q: Quantity| {
-            v.map_or("—".to_owned(), |v| format!("{v:.*}", decimals(q)))
-        };
+        let fmt = |v: Option<f64>, q: Quantity| v.map_or("—".to_owned(), |v| text_of(v, q));
         egui::ScrollArea::both()
             .id_salt("group_values_table")
             .show(ui, |ui| {
@@ -328,9 +332,7 @@ impl GroupValuesWindow {
     /// deviations and why a group has no white line as comments; a missing
     /// value is `nan`.
     fn text(&self) -> String {
-        let num = |v: Option<f64>, q: Quantity| {
-            v.map_or("nan".to_owned(), |v| format!("{v:.*}", decimals(q)))
-        };
+        let num = |v: Option<f64>, q: Quantity| v.map_or("nan".to_owned(), |v| text_of(v, q));
         let mut t = String::from(
             "# group values: E0, edge step, energy shift (± from the alignment that set it), white line\n\
              # index\tgroup\te0\tedge_step\tenergy_shift\tenergy_shift_error\twhite_line\n",

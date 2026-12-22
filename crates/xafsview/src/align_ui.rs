@@ -14,6 +14,7 @@ use feffit::xasproc::mathutils::dmude;
 use rsplot::YAxis;
 use xraydb::XrayDb;
 
+use crate::feffit_ui::statistic;
 use crate::group_remap::{Failures, reason};
 use crate::group_tools::{
     GroupChange, Marks, Pick, Report, Said, checked, group_checkboxes, pick, pick_each,
@@ -656,7 +657,7 @@ impl AlignWindow {
                     fit.and_then(|f| f.delta_shift)
                         .map_or("—".to_owned(), |d| format!("{d:.4}")),
                 );
-                ui.monospace(fit.map_or("—".to_owned(), |f| format!("{:.4}", f.scale)));
+                ui.monospace(fit.map_or("—".to_owned(), |f| statistic(f.scale, 4)));
                 ui.end_row();
             }
         });
@@ -703,7 +704,7 @@ impl AlignWindow {
                             r.shift,
                             f.and_then(|f| f.delta_shift)
                                 .map_or("—".to_owned(), |d| format!("{d:.4}")),
-                            f.map_or("—".to_owned(), |f| format!("{:.4}", f.scale)),
+                            f.map_or("—".to_owned(), |f| statistic(f.scale, 4)),
                         )
                     })
                     .collect();

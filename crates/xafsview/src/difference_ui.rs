@@ -12,6 +12,7 @@ use feffit::xasdata::process::logratio::{LogRatio, log_ratio_groups};
 use feffit::xasdata::process::{How, compute_like};
 use rsplot::YAxis;
 
+use crate::feffit_ui::{statistic, value_and_error};
 use crate::group_tools::{GroupChange, GroupRef, Outcome, Pick, Said, has_chi, has_mu, pick};
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, GREEN, ORANGE, RED};
@@ -485,10 +486,9 @@ impl DifferenceWindow {
                     .show(ui, |ui| {
                         for (i, name) in CUMULANTS.iter().enumerate() {
                             ui.label(*name);
-                            ui.monospace(format!("{:.6}", lr.cumulants[i]));
-                            ui.monospace(
-                                lr.errors[i].map_or("—".to_owned(), |e| format!("± {e:.6}")),
-                            );
+                            let (v, e) = cumulant(lr, i);
+                            ui.monospace(v);
+                            ui.monospace(e.map_or("—".to_owned(), |e| format!("± {e}")));
                             ui.end_row();
                         }
                     });
@@ -561,8 +561,9 @@ impl DifferenceWindow {
                     .iter()
                     .enumerate()
                     .map(|(i, n)| {
-                        let e = lr.errors[i].map_or(String::new(), |e| format!(" ± {e:.6}"));
-                        format!("{n} {:.6}{e}", lr.cumulants[i])
+                        let (v, e) = cumulant(lr, i);
+                        let e = e.map_or(String::new(), |e| format!(" ± {e}"));
+                        format!("{n} {v}{e}")
                     })
                     .collect();
                 Ok((table.join(", "), Vec::new()))
@@ -615,6 +616,15 @@ type DifferenceCall = (Mode, Pick, Pick, DiffForm, Option<i32>);
 pub(crate) const TWOPI: Limit<i32> = Limit::new("twopi", -10..=10);
 
 const CUMULANTS: [&str; 5] = ["Δc0 (ln A)", "ΔR (Å)", "Δσ² (Å²)", "ΔC3 (Å³)", "ΔC4 (Å⁴)"];
+
+/// The text of a cumulant difference and of its error.
+fn cumulant(lr: &LogRatio, i: usize) -> (String, Option<String>) {
+    let v = lr.cumulants[i];
+    match lr.errors[i].map(|e| value_and_error(v, e, 6)) {
+        Some((v, e)) => (v, Some(e)),
+        None => (statistic(v, 6), None),
+    }
+}
 
 /// The forms by their MCP names.
 const FORMS: [(&str, DiffForm); 7] = [

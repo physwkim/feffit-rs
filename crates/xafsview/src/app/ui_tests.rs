@@ -1368,6 +1368,101 @@ fn the_group_values_list_each_groups_edge_shift_and_white_line() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// What a group tool finds too small for the decimals of its text is told by
+/// its digits, over MCP, in its window and in the file it saves.
+#[test]
+fn a_group_tools_small_numbers_are_told_by_their_digits() {
+    use crate::mcp::McpRequest as Ask;
+    use feffit::xasdata::process::logratio::log_ratio_groups;
+    use output_files::ask;
+    use serde_json::{from_value, json};
+
+    const FAINT: f64 = 1e-7;
+    let faint = |scan: &str| -> String {
+        let rows = scan.lines().skip(1).map(|l| {
+            let (e, mu) = l.split_once(' ').unwrap();
+            format!("{e} {}\n", mu.parse::<f64>().unwrap() * FAINT)
+        });
+        format!("# energy mu\n{}", rows.collect::<String>())
+    };
+    let (cu, mix) = (cu_mixture(1.0), cu_mixture(0.99));
+    let files = [
+        ("cu.dat", &*cu),
+        ("mix.dat", &*mix),
+        ("faintcu.dat", &*faint(&cu)),
+        ("faintmix.dat", &*faint(&mix)),
+    ];
+    let dir = folder("small", &files);
+    let mut h = harness();
+    load(&mut h, &files.map(|(name, _)| dir.join(name)));
+
+    /// The number behind `key`.
+    fn told<'a>(text: &'a str, key: &str) -> &'a str {
+        let (_, rest) = text
+            .split_once(key)
+            .unwrap_or_else(|| panic!("{key}: {text}"));
+        rest.split([' ', ',', ';']).next().unwrap()
+    }
+    let mut wrong = Vec::new();
+    let mut check = |h: &mut Harness<'static, XafsViewApp>, at: &str, text: &str, x: f64| {
+        let read: f64 = text.parse().unwrap();
+        if (read - x).abs() > 0.05 * x.abs() {
+            wrong.push(format!("{at}: {text} for {x:e}"));
+        }
+        h.run();
+        let shown = h
+            .query_all_by(|n| n.role() == egui::accesskit::Role::Label)
+            .filter_map(|n| n.accesskit_node().value())
+            .any(|v| v.trim_start_matches("± ") == text);
+        if !shown {
+            wrong.push(format!("{at}: {text} is not in the window"));
+        }
+    };
+
+    let args = json!({
+        "mode": "log_ratio", "standard": "cu", "data": "mix", "qmin": 4, "qmax": 12, "twopi": 0,
+    });
+    let args = from_value(args).unwrap();
+    let said = ask(&mut h, |reply| Ask::Difference { args, reply }).unwrap();
+    let app = h.state();
+    let groups = &app.session.groups;
+    let fallback = app.reduction.reduce_params();
+    let p = groups[0].settings(&fallback);
+    let lr = log_ratio_groups(&groups[0], &groups[1], &p.ft, &p.xftr, 4.0, 12.0, 0).unwrap();
+    let found = lr.cumulants.iter().zip(&lr.errors);
+    let names = ["(ln A) ", "ΔR (Å) ", "(Å²) ", "(Å³) ", "(Å⁴) "];
+    for (name, (&v, err)) in names.iter().zip(found) {
+        let err = err.unwrap();
+        let (_, rest) = said.split_once(name).unwrap();
+        check(&mut h, name, told(&said, name), v);
+        check(&mut h, name, told(rest, "± "), err);
+    }
+
+    let args = json!({
+        "compare": "mu", "standard": "faintcu", "data": ["cu"], "apply": false,
+    });
+    let args = from_value(args).unwrap();
+    let said = ask(&mut h, |reply| Ask::Align { args, reply }).unwrap();
+    check(&mut h, "scale", told(&said, "scale "), FAINT);
+
+    h.state_mut().session.selected = [2, 3].into_iter().collect();
+    let table = dir.join("values.txt");
+    let args = from_value(json!({ "groups": "checked", "save": table })).unwrap();
+    let said = ask(&mut h, |reply| Ask::GroupValues { args, reply }).unwrap();
+    let saved = std::fs::read_to_string(&table).unwrap();
+    assert!(said.starts_with(saved.trim_end()), "{said}");
+    let groups = &h.state().session.groups;
+    let [a, b] = [2, 3].map(|i| groups[i].edge_step.unwrap());
+    let want = [a, b, (a + b) / 2.0, (a - b).abs() / 2f64.sqrt()];
+    for (line, x) in saved.lines().skip(2).zip(want) {
+        let step = line.split('\t').nth(3).unwrap();
+        check(&mut h, "edge step", step, x);
+    }
+
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Calibrate moves a group's edge as it is when it runs: after its E0
 /// moved, with the group picked again or left picked.
 #[test]
