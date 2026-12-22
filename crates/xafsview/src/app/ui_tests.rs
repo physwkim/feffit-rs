@@ -2601,6 +2601,284 @@ fn a_result_is_not_reported_for_an_e_range_moved_since() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// What a window could not do with its groups is shown until one of them is
+/// changed or removed, whatever becomes of the others.
+#[test]
+fn a_failure_is_shown_until_one_of_its_groups_changes() {
+    type Run = fn(&mut XafsViewApp) -> Result<(), String>;
+    type Open = fn(&mut XafsViewApp) -> &mut bool;
+    fn args<T: serde::de::DeserializeOwned>(v: serde_json::Value) -> T {
+        serde_json::from_value(v).unwrap()
+    }
+    let runs: [(Run, Open); 7] = [
+        (
+            |app| {
+                let a = serde_json::json!({
+                    "standard": "cu", "data": ["low"], "emin": 6000.0, "emax": 6100.0,
+                });
+                let fallback = app.reduction.reduce_params();
+                app.align
+                    .apply_mcp(&app.session.groups, &fallback, &args(a))
+                    .map(|_| ())
+                    .map_err(|e| e.replace("; not aligned: ", ""))
+            },
+            |app| &mut app.align.open,
+        ),
+        (
+            |app| {
+                let a = serde_json::json!({"group": "cu", "formula": "H2O", "absorber": "Cu"});
+                let fallback = app.reduction.reduce_params();
+                app.selfabs
+                    .apply_mcp(&app.session.groups, &fallback, &args(a))
+                    .map(|_| ())
+            },
+            |app| &mut app.selfabs.open,
+        ),
+        (
+            |app| {
+                let a = serde_json::json!({"space": "mu", "groups": ["cu", "far"]});
+                let fallback = app.reduction.reduce_params();
+                app.merge
+                    .apply_mcp(&app.session.groups, &fallback, &args(a))
+                    .map(|_| ())
+            },
+            |app| &mut app.merge.open,
+        ),
+        (
+            |app| {
+                let a = serde_json::json!({
+                    "group": "cu", "emin": 6000.0, "emax": 6100.0,
+                    "lineshapes": [{"shape": "gaussian", "center": 8990.0}],
+                });
+                app.peak_fit
+                    .apply_mcp(&app.session.groups, &args(a))
+                    .map(|_| ())
+            },
+            |app| &mut app.peak_fit.open,
+        ),
+        (
+            |app| {
+                let a = serde_json::json!({"spectrum": "cu", "z": 98});
+                app.mback
+                    .apply_mcp(&app.session.groups, &args(a))
+                    .map(|_| ())
+            },
+            |app| &mut app.mback.open,
+        ),
+        (
+            |app| {
+                let a = serde_json::json!({
+                    "target": "cu", "standards": ["low", "far"], "emin": 9010.0, "emax": 9000.0,
+                });
+                app.lcf
+                    .apply_mcp(&app.session.groups, &[], &args(a))
+                    .map(|_| ())
+            },
+            |app| &mut app.lcf.open,
+        ),
+        (
+            |app| {
+                let a = serde_json::json!({
+                    "training": ["cu", "low"], "emin": 9010.0, "emax": 9000.0, "action": "train",
+                });
+                app.pca.apply_mcp(&app.session.groups, &args(a)).map(|_| ())
+            },
+            |app| &mut app.pca.open,
+        ),
+    ];
+    let dir = folder(
+        "failures",
+        &[
+            ("other.dat", CU_XMU),
+            ("cu.dat", CU_XMU),
+            ("low.dat", &shifted(-2.0)),
+            ("far.dat", &shifted(6000.0)),
+        ],
+    );
+    let mut h = harness();
+    load(
+        &mut h,
+        &["other.dat", "cu.dat", "low.dat", "far.dat"].map(|n| dir.join(n)),
+    );
+    let at = |app: &XafsViewApp, label: &str| {
+        let g = &app.session.groups;
+        g.iter().position(|g| g.label == label).unwrap()
+    };
+    let change = |h: &mut Harness<'static, XafsViewApp>, label: &str| {
+        let app = h.state_mut();
+        let i = at(app, label);
+        let g = app.session.groups[i].clone();
+        app.apply_group_changes(vec![GroupChange::Replace(i, g)]);
+        h.run();
+    };
+    let remove = |h: &mut Harness<'static, XafsViewApp>, label: &str| {
+        let app = h.state_mut();
+        let i = at(app, label);
+        let g = app.session.groups[i].clone();
+        app.remove_group(i);
+        h.run();
+        g
+    };
+    for (run, open) in runs {
+        let fails = |h: &mut Harness<'static, XafsViewApp>| {
+            let e = run(h.state_mut()).unwrap_err();
+            h.run();
+            h.get_by_label(&e);
+            e
+        };
+        let e = fails(&mut h);
+        change(&mut h, "other");
+        h.get_by_label(&e);
+        let other = remove(&mut h, "other");
+        h.get_by_label(&e);
+        change(&mut h, "cu");
+        assert!(h.query_by_label(&e).is_none(), "changed: {e}");
+
+        let e = fails(&mut h);
+        let cu = remove(&mut h, "cu");
+        assert!(h.query_by_label(&e).is_none(), "removed: {e}");
+        let app = h.state_mut();
+        app.apply_group_changes(vec![GroupChange::Add(other), GroupChange::Add(cu)]);
+        *open(app) = false;
+        h.run();
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A group left out of a rebin or a fit of several is named until it changes,
+/// or, in a fit, a group before it does: each fit starts from the last.
+#[test]
+fn a_group_left_out_of_several_is_named_until_it_changes() {
+    let dir = folder(
+        "left_out",
+        &[
+            ("cu.dat", CU_XMU),
+            ("short5.dat", SHORT),
+            ("far.dat", &shifted(6000.0)),
+        ],
+    );
+    let mut h = harness();
+    load(
+        &mut h,
+        &["cu.dat", "short5.dat", "far.dat"].map(|n| dir.join(n)),
+    );
+    let named = |h: &Harness<'static, XafsViewApp>, e: &str| h.query_by_label_contains(e).is_some();
+    let change = |h: &mut Harness<'static, XafsViewApp>, i: usize| {
+        let app = h.state_mut();
+        let g = app.session.groups[i].clone();
+        app.apply_group_changes(vec![GroupChange::Replace(i, g)]);
+        h.run();
+    };
+
+    let app = h.state_mut();
+    let fallback = app.reduction.reduce_params();
+    let args = serde_json::json!({"groups": ["cu", "short5"], "make_group": true});
+    let args = serde_json::from_value(args).unwrap();
+    app.rebin
+        .apply_mcp(&app.session.groups, &fallback, &args)
+        .unwrap();
+    h.run();
+    let left_out = "not rebinned: short5: ";
+    change(&mut h, 0);
+    assert!(named(&h, left_out));
+    change(&mut h, 1);
+    assert!(!named(&h, left_out));
+    h.state_mut().rebin.open = false;
+
+    let left_out = "far: ";
+    let fit = |h: &mut Harness<'static, XafsViewApp>, groups: [&str; 2]| {
+        let app = h.state_mut();
+        let args = serde_json::json!({
+            "groups": groups, "emin": 8960.0, "emax": 9000.0,
+            "lineshapes": [{"shape": "gaussian", "center": 8990.0}],
+        });
+        app.peak_fit
+            .apply_mcp(&app.session.groups, &serde_json::from_value(args).unwrap())
+            .unwrap();
+        h.run();
+        assert!(named(h, left_out));
+    };
+    fit(&mut h, ["far", "cu"]);
+    change(&mut h, 0);
+    assert!(named(&h, left_out));
+    change(&mut h, 2);
+    assert!(!named(&h, left_out));
+    fit(&mut h, ["cu", "far"]);
+    change(&mut h, 0);
+    assert!(!named(&h, left_out));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Why a training failed goes too when the group at fault, checked but not
+/// normalized, is normalized.
+#[test]
+fn a_training_refused_for_an_unnormalized_group_goes_as_it_is_normalized() {
+    let dir = folder("pcaraw", &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))]);
+    let mut h = harness();
+    load(&mut h, &["cu.dat", "low.dat"].map(|n| dir.join(n)));
+    let app = h.state_mut();
+    let good = app.session.groups[1].clone();
+    let args = serde_json::json!({"training": ["cu", "low"], "action": "train"});
+    app.pca
+        .apply_mcp(&app.session.groups, &serde_json::from_value(args).unwrap())
+        .unwrap();
+    let raw = XasGroup::from_mu("low", good.energy.clone(), good.mu.clone());
+    app.apply_group_changes(vec![GroupChange::Replace(1, raw)]);
+    h.run();
+    click(&mut h, "Train");
+    let refused = "1 component(s) given; 2 needed";
+    h.get_by_label_contains(refused);
+    h.state_mut()
+        .apply_group_changes(vec![GroupChange::Replace(1, good)]);
+    h.run();
+    assert!(h.query_by_label_contains(refused).is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A group that could not be shifted is still named once the others have moved.
+#[test]
+fn a_shift_not_applied_is_told_after_the_others_moved() {
+    let dir = folder(
+        "alignpartly",
+        &[
+            ("cu.dat", CU_XMU),
+            ("bad.dat", &shifted(-1.0)),
+            ("low.dat", &shifted(-2.0)),
+        ],
+    );
+    let mut h = harness();
+    load(
+        &mut h,
+        &["cu.dat", "bad.dat", "low.dat"].map(|n| dir.join(n)),
+    );
+    let app = h.state_mut();
+    let mut bad = app.session.groups[1].clone();
+    bad.reduced_with.as_mut().unwrap().autobk.kmin = 90.0;
+    app.apply_group_changes(vec![GroupChange::Replace(1, bad)]);
+    let fallback = app.reduction.reduce_params();
+    let args = serde_json::json!({"standard": "cu", "data": ["bad", "low"], "apply": false});
+    app.align
+        .apply_mcp(
+            &app.session.groups,
+            &fallback,
+            &serde_json::from_value(args).unwrap(),
+        )
+        .unwrap();
+    h.run();
+    click(&mut h, "Apply shifts");
+    let moved: Vec<f64> = h
+        .state()
+        .session
+        .groups
+        .iter()
+        .map(|g| g.energy_shift)
+        .collect();
+    assert_eq!(moved, [0.0, 0.0, 2.0]);
+    h.get_by_label_contains("shifted low +2.000 eV");
+    h.get_by_label_contains("bad: ");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// An LCF target picked over MCP seeds the E range from its energies, and a
 /// target named again seeds it again, before the series checks the range.
 #[test]

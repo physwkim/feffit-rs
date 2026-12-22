@@ -183,6 +183,8 @@ versioned independently.
 - Groups of the same name keep output files of their own, whichever
   button writes them: a scan loaded later, or Autobk Start or a fit on
   one group, wrote over the files of the other.
+- An error in the MBACK, LCF or PCA window goes once a group it was met
+  on changes or is removed; it stayed on the window until the next run.
 
 ## [0.4.1] - 2026-12-17
 

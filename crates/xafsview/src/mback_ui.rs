@@ -14,7 +14,7 @@ use feffit::xasdata::{Edge, MbackNorm, MbackNormParams, XasGroup, mback_norm};
 use rsplot::YAxis;
 use xraydb::XrayDb;
 
-use crate::group_remap::GroupRemap;
+use crate::group_remap::{Failures, GroupRemap, Sources};
 use crate::plot::{BLUE, ORANGE, RED};
 
 /// Selectable absorption edges (those MBACK handles).
@@ -116,7 +116,7 @@ pub struct MbackWindow {
     /// a different pick reseeds them from the new spectrum's e0.
     seeded_for: Option<usize>,
     result: Option<MbackResult>,
-    error: Option<String>,
+    failures: Failures,
     dirty: bool,
 }
 
@@ -127,14 +127,15 @@ impl MbackWindow {
         self.target = self.target.and_then(|i| remap.index(i));
         if self.target.is_none() {
             self.result = None;
-            self.error = None;
         }
+        self.failures.remap(remap);
         self.seeded_for = self.seeded_for.and_then(|i| remap.index(i));
         self.dirty = true;
     }
 
     /// The group at `i` changed: a result computed from it no longer holds.
     pub fn group_changed(&mut self, i: usize) {
+        self.failures.group_changed(i);
         if self.target == Some(i) {
             self.result = None;
             self.dirty = true;
@@ -160,7 +161,7 @@ impl MbackWindow {
             edge: EdgeSel::K,
             seeded_for: None,
             result: None,
-            error: None,
+            failures: Failures::default(),
             dirty: true,
         }
     }
@@ -253,7 +254,7 @@ impl MbackWindow {
         if !can_run {
             ui.weak("Pick a spectrum with μ(E).");
         }
-        if let Some(e) = &self.error {
+        if let Some(e) = self.failures.text() {
             ui.colored_label(RED, e);
         }
     }
@@ -268,7 +269,7 @@ impl MbackWindow {
         }
         self.seeded_for = self.target;
         self.result = None;
-        self.error = None;
+        self.failures.clear();
         self.dirty = true;
         if let Some(e0) = self.target.and_then(|i| groups.get(i)).and_then(|g| g.e0)
             && let Some((z, edge)) = guess_element_edge(&self.db, e0)
@@ -314,8 +315,8 @@ impl MbackWindow {
         }
         if a.run.unwrap_or(true) {
             self.run(groups);
-            if let Some(e) = &self.error {
-                return Err(e.clone());
+            if let Some(e) = self.failures.text() {
+                return Err(e);
             }
         }
         let settings = self.settings(groups);
@@ -370,7 +371,7 @@ impl MbackWindow {
     }
 
     fn run(&mut self, groups: &[XasGroup]) {
-        self.error = None;
+        self.failures.clear();
         self.result = None;
         self.dirty = true;
         let Some(g) = self.target.and_then(|i| groups.get(i)) else {
@@ -384,7 +385,8 @@ impl MbackWindow {
         let f2 = match self.db.f2_chantler(&zs, &g.energy) {
             Ok(v) => v,
             Err(e) => {
-                self.error = Some(format!("f2_chantler: {e}"));
+                self.failures
+                    .add(format!("f2_chantler: {e}"), Sources::new(self.target));
                 return;
             }
         };
@@ -404,7 +406,8 @@ impl MbackWindow {
         let mb: MbackNorm = match mback_norm(&g.energy, &g.mu, &f2, &params) {
             Ok(mb) => mb,
             Err(e) => {
-                self.error = Some(format!("MBACK: {e}"));
+                self.failures
+                    .add(format!("MBACK: {e}"), Sources::new(self.target));
                 return;
             }
         };

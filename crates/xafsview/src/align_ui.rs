@@ -14,7 +14,7 @@ use feffit::xasproc::mathutils::dmude;
 use rsplot::YAxis;
 use xraydb::XrayDb;
 
-use crate::group_remap::GroupRemap;
+use crate::group_remap::{Failures, GroupRemap, Sources};
 use crate::group_tools::{GroupChange, checked, group_checkboxes, group_combo, pick};
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
 
@@ -60,7 +60,7 @@ pub struct AlignWindow {
     /// The group and spectrum `from` and `to` were seeded for.
     seeded: Option<(usize, AlignWith)>,
     note: Option<String>,
-    error: Option<String>,
+    failures: Failures,
     dirty: bool,
 }
 
@@ -86,7 +86,7 @@ impl AlignWindow {
             edge: None,
             seeded: None,
             note: None,
-            error: None,
+            failures: Failures::default(),
             dirty: true,
         }
     }
@@ -100,6 +100,7 @@ impl AlignWindow {
             .collect();
         self.target = self.target.and_then(|i| remap.index(i));
         self.seeded = self.seeded.and_then(|(i, w)| Some((remap.index(i)?, w)));
+        self.failures.remap(remap);
         self.dirty = true;
     }
 
@@ -111,6 +112,7 @@ impl AlignWindow {
         } else {
             self.rows.retain(|r| r.group != i);
         }
+        self.failures.group_changed(i);
         self.dirty = true;
     }
 
@@ -312,7 +314,7 @@ impl AlignWindow {
                 }
             }
         }
-        if let Some(e) = &self.error {
+        if let Some(e) = self.failures.text() {
             ui.colored_label(RED, e);
         }
         if let Some(n) = &self.note {
@@ -353,14 +355,13 @@ impl AlignWindow {
     }
 
     fn fit(&mut self, groups: &[XasGroup]) {
-        self.error = None;
+        self.failures.clear();
         self.note = None;
         self.dirty = true;
         self.rows.clear();
-        let Some(s) = self.standard.and_then(|i| groups.get(i)) else {
+        let Some((si, s)) = self.standard.and_then(|i| Some((i, groups.get(i)?))) else {
             return;
         };
-        let mut failed = Vec::new();
         for i in self.data_groups(groups) {
             match align_groups(s, &groups[i], self.with, &self.fit) {
                 Ok(fit) => self.rows.push(Row {
@@ -368,11 +369,10 @@ impl AlignWindow {
                     shift: fit.shift,
                     fit: Some(fit),
                 }),
-                Err(e) => failed.push(format!("{}: {e}", groups[i].label)),
+                Err(e) => self
+                    .failures
+                    .add(format!("{}: {e}", groups[i].label), Sources::new([si, i])),
             }
-        }
-        if !failed.is_empty() {
-            self.error = Some(failed.join("\n"));
         }
     }
 
@@ -380,11 +380,10 @@ impl AlignWindow {
     /// its settings, its E0 where they put it. A fitted shift keeps its
     /// uncertainty; one edited by hand has none, as Athena zeroes it.
     fn apply(&mut self, groups: &[XasGroup], fallback: &ReduceParams) -> Vec<GroupChange> {
-        self.error = None;
+        self.failures.clear();
         self.dirty = true;
         let mut out = Vec::new();
         let mut done = Vec::new();
-        let mut failed = Vec::new();
         for r in self.rows.drain(..) {
             let Some(g) = groups.get(r.group) else {
                 continue;
@@ -396,13 +395,12 @@ impl AlignWindow {
                     done.push(format!("{} {:+.3} eV", g.label, r.shift));
                     out.push(GroupChange::Replace(r.group, g));
                 }
-                Err(e) => failed.push(format!("{}: {e}", g.label)),
+                Err(e) => self
+                    .failures
+                    .add(format!("{}: {e}", g.label), Sources::new([r.group])),
             }
         }
         self.note = (!done.is_empty()).then(|| format!("shifted {}", done.join(", ")));
-        if !failed.is_empty() {
-            self.error = Some(failed.join("\n"));
-        }
         out
     }
 
@@ -435,7 +433,7 @@ impl AlignWindow {
     }
 
     fn calibrate(&mut self, groups: &[XasGroup], fallback: &ReduceParams) -> Option<GroupChange> {
-        self.error = None;
+        self.failures.clear();
         self.note = None;
         self.dirty = true;
         let i = self.target?;
@@ -443,7 +441,7 @@ impl AlignWindow {
         let from = match self.with.edge(&g) {
             Ok((_, e0)) => e0 + self.from_off,
             Err(e) => {
-                self.error = Some(e.to_string());
+                self.failures.add(e.to_string(), Sources::new([i]));
                 return None;
             }
         };
@@ -467,7 +465,8 @@ impl AlignWindow {
                 Some(GroupChange::Replace(i, g))
             }
             Err(e) => {
-                self.error = Some(format!("{}: {e}", g.label));
+                self.failures
+                    .add(format!("{}: {e}", g.label), Sources::new([i]));
                 None
             }
         }
@@ -601,7 +600,7 @@ impl AlignWindow {
         } = self.check_mcp(groups, a)?;
         self.open = true;
         self.dirty = true;
-        self.error = None;
+        self.failures.clear();
         if a.compare.is_some() {
             self.with = with;
             self.rows.clear();
@@ -640,7 +639,7 @@ impl AlignWindow {
                     })
                     .collect();
                 let mut msg = table.join("; ");
-                if let Some(e) = &self.error {
+                if let Some(e) = self.failures.text() {
                     msg.push_str(&format!("; not aligned: {e}"));
                 }
                 if self.rows.is_empty() {
@@ -650,7 +649,7 @@ impl AlignWindow {
                     return Ok((msg, Vec::new()));
                 }
                 let out = self.apply(groups, fallback);
-                if let Some(e) = &self.error {
+                if let Some(e) = self.failures.text() {
                     msg.push_str(&format!("; not shifted: {e}"));
                 }
                 if out.is_empty() {
@@ -672,8 +671,8 @@ impl AlignWindow {
                     self.to = v;
                 }
                 let out: Vec<GroupChange> = self.calibrate(groups, fallback).into_iter().collect();
-                match (&self.error, &self.note) {
-                    (Some(e), _) => Err(e.clone()),
+                match (self.failures.text(), &self.note) {
+                    (Some(e), _) => Err(e),
                     (None, n) => Ok((n.clone().unwrap_or_default(), out)),
                 }
             }

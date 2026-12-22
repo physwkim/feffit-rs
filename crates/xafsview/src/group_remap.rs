@@ -61,8 +61,50 @@ impl Sources {
         });
     }
 
+    pub fn with(mut self, i: usize) -> Self {
+        self.0.push(i);
+        self
+    }
+
     pub fn holds(&self, i: usize) -> bool {
         self.0.contains(&i)
+    }
+}
+
+/// What a window could not do, a line each with the groups it was met on: a
+/// line goes once one of them is changed or removed, as it may no longer hold.
+#[derive(Debug, Default)]
+pub struct Failures(Vec<(String, Sources)>);
+
+impl Failures {
+    pub fn add(&mut self, text: String, on: Sources) {
+        self.0.push((text, on));
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// The lines, or `None` when there are none.
+    pub fn text(&self) -> Option<String> {
+        self.joined("\n")
+    }
+
+    pub fn joined(&self, sep: &str) -> Option<String> {
+        let lines: Vec<&str> = self.0.iter().map(|(t, _)| t.as_str()).collect();
+        (!lines.is_empty()).then(|| lines.join(sep))
+    }
+
+    pub fn remap(&mut self, remap: GroupRemap) {
+        self.0.retain_mut(|(_, on)| {
+            let met_on = on.0.len();
+            on.remap(remap);
+            on.0.len() == met_on
+        });
+    }
+
+    pub fn group_changed(&mut self, i: usize) {
+        self.0.retain(|(_, on)| !on.holds(i));
     }
 }
 
@@ -79,6 +121,22 @@ mod tests {
         assert!(s.holds(1) && s.holds(2) && !s.holds(0));
         s.remap(GroupRemap::Cleared);
         assert_eq!(s, Sources::default());
+    }
+
+    #[test]
+    fn a_failure_goes_with_any_of_its_groups_and_no_other() {
+        let mut f = Failures::default();
+        assert_eq!(f.text(), None);
+        f.add("a".to_owned(), Sources::new([0, 1]));
+        f.add("b".to_owned(), Sources::new([0, 3]));
+        f.remap(GroupRemap::Removed(2));
+        f.group_changed(3);
+        assert_eq!(f.text().as_deref(), Some("a\nb"));
+        f.remap(GroupRemap::Swapped(1, 2));
+        f.group_changed(1);
+        assert_eq!(f.text().as_deref(), Some("a"));
+        f.remap(GroupRemap::Removed(0));
+        assert_eq!(f.text(), None);
     }
 
     #[test]

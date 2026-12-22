@@ -21,7 +21,7 @@ use feffit::xasproc::LincomboParams;
 use feffit::xasproc::energy_rows;
 use rsplot::YAxis;
 
-use crate::group_remap::{GroupRemap, Sources};
+use crate::group_remap::{Failures, GroupRemap, Sources};
 use crate::plot::{BLUE, CYAN, GREEN, ORANGE, PURPLE, RED};
 
 /// Tab10-order palette (brightened, shared) cycled across the fit components.
@@ -176,7 +176,7 @@ pub struct LcfWindow {
     view: LcfView,
     /// What the last Save series… wrote, or why it did not.
     saved: Option<Result<String, String>>,
-    error: Option<String>,
+    failures: Failures,
     dirty: bool,
 }
 
@@ -193,6 +193,7 @@ impl LcfWindow {
         if let Some(s) = &mut self.series {
             s.from.remap(remap);
         }
+        self.failures.remap(remap);
         self.dirty = true;
     }
 
@@ -205,6 +206,7 @@ impl LcfWindow {
         if self.series.as_ref().is_some_and(|s| s.from.holds(i)) {
             self.series = None;
         }
+        self.failures.group_changed(i);
         self.dirty = true;
     }
 
@@ -232,7 +234,7 @@ impl LcfWindow {
             series: None,
             view: LcfView::Fit,
             saved: None,
-            error: None,
+            failures: Failures::default(),
             dirty: true,
         }
     }
@@ -388,7 +390,7 @@ impl LcfWindow {
             }
             None => {}
         }
-        if let Some(e) = &self.error {
+        if let Some(e) = self.failures.text() {
             ui.colored_label(RED, e);
         }
     }
@@ -405,7 +407,7 @@ impl LcfWindow {
         (self.emin, self.emax) = self.seeded_range(groups, self.target, named);
         self.seeded_for = self.target;
         self.result = None;
-        self.error = None;
+        self.failures.clear();
         self.dirty = true;
     }
 
@@ -501,8 +503,8 @@ impl LcfWindow {
         }
         if a.run.unwrap_or(true) {
             self.run(groups);
-            if let Some(e) = &self.error {
-                return Err(e.clone());
+            if let Some(e) = self.failures.text() {
+                return Err(e);
             }
         }
         let settings = self.settings(groups, self.target, &self.selected_components(groups));
@@ -623,23 +625,24 @@ impl LcfWindow {
     }
 
     fn run(&mut self, groups: &[XasGroup]) {
-        self.error = None;
+        self.failures.clear();
         self.result = None;
         self.dirty = true;
         let Some(ti) = self.target else { return };
-        match self.fit(groups, ti, &self.selected_components(groups)) {
+        let comps = self.selected_components(groups);
+        match self.fit(groups, ti, &comps) {
             Ok(r) => {
                 self.result = Some(r);
                 self.view = LcfView::Fit;
             }
-            Err(e) => self.error = Some(e),
+            Err(e) => self.failures.add(e, Sources::new(comps).with(ti)),
         }
     }
 
     /// Fit each of the `checked` groups with every checked standard, as
     /// Athena's sequence does: a standard checked for the series is fit too.
     fn run_series(&mut self, groups: &[XasGroup], checked: &[usize]) {
-        self.error = None;
+        self.failures.clear();
         self.saved = None;
         let comps = self.standards(groups, None);
         let from = Sources::new(comps.iter().chain(checked).copied());
@@ -881,7 +884,7 @@ pub struct PcaWindow {
     target: Option<usize>,
     trained: Option<PcaTrained>,
     reco: Option<PcaReco>,
-    error: Option<String>,
+    failures: Failures,
     dirty: bool,
 }
 
@@ -905,6 +908,7 @@ impl PcaWindow {
         if let Some(r) = &mut self.reco {
             r.from.remap(remap);
         }
+        self.failures.remap(remap);
         self.dirty = true;
     }
 
@@ -918,6 +922,7 @@ impl PcaWindow {
         if self.reco.as_ref().is_some_and(|r| r.from.holds(i)) {
             self.reco = None;
         }
+        self.failures.group_changed(i);
         self.dirty = true;
     }
 
@@ -943,7 +948,7 @@ impl PcaWindow {
             target: None,
             trained: None,
             reco: None,
-            error: None,
+            failures: Failures::default(),
             dirty: true,
         }
     }
@@ -1046,7 +1051,7 @@ impl PcaWindow {
                 self.fit_unknown(groups);
             }
         }
-        if let Some(e) = &self.error {
+        if let Some(e) = self.failures.text() {
             ui.colored_label(RED, e);
         }
     }
@@ -1185,8 +1190,8 @@ impl PcaWindow {
                 PcaAction::Train => self.train(groups),
                 PcaAction::Fit => self.fit_unknown(groups),
             }
-            if let Some(e) = &self.error {
-                return Err(e.clone());
+            if let Some(e) = self.failures.text() {
+                return Err(e);
             }
         }
         let mut out = vec![self.settings(groups)];
@@ -1257,11 +1262,13 @@ impl PcaWindow {
     }
 
     fn train(&mut self, groups: &[XasGroup]) {
-        self.error = None;
+        self.failures.clear();
         self.trained = None;
         self.reco = None;
         self.dirty = true;
         let used = self.training_set(groups);
+        // A group checked but without the array is why a training fails too.
+        let checked = Sources::new((0..self.training.len()).filter(|&i| self.training[i]));
         let spectra: Vec<(Vec<f64>, Vec<f64>)> = used
             .iter()
             .filter_map(|&i| array_xy(&groups[i], self.use_flat))
@@ -1270,14 +1277,14 @@ impl PcaWindow {
         let (grid, rows) = match groups2matrix(&curves, self.emin, self.emax) {
             Ok(m) => m,
             Err(e) => {
-                self.error = Some(e.to_string());
+                self.failures.add(e.to_string(), checked);
                 return;
             }
         };
         let model = match pca_train(&rows) {
             Ok(m) => m,
             Err(e) => {
-                self.error = Some(e.to_string());
+                self.failures.add(e.to_string(), checked);
                 return;
             }
         };
@@ -1294,13 +1301,14 @@ impl PcaWindow {
     }
 
     fn fit_unknown(&mut self, groups: &[XasGroup]) {
-        self.error = None;
+        self.failures.clear();
         self.reco = None;
         self.dirty = true;
         let Some(t) = &self.trained else { return };
         let Some(ti) = self.target else { return };
+        let on = t.from.clone().with(ti);
         let Some((e, a)) = groups.get(ti).and_then(|g| array_xy(g, t.use_flat)) else {
-            self.error = Some("unknown not normalized".to_owned());
+            self.failures.add("unknown not normalized".to_owned(), on);
             return;
         };
         // larch `pca_fit`: slice the unknown to the model's fit range on its own
@@ -1310,14 +1318,14 @@ impl PcaWindow {
         {
             Ok(y) => y,
             Err(e) => {
-                self.error = Some(e.to_string());
+                self.failures.add(e.to_string(), on);
                 return;
             }
         };
         let fit = match pca_fit(&on_grid, &t.model, self.ncomps, true) {
             Ok(fit) => fit,
             Err(e) => {
-                self.error = Some(e.to_string());
+                self.failures.add(e.to_string(), on);
                 return;
             }
         };
@@ -1487,14 +1495,14 @@ mod tests {
             w.training = (0..7).map(|i| i < ntrain).collect();
             (w.emin, w.emax) = (emin, emax);
             w.train(groups);
-            assert_eq!(w.error, None);
+            assert_eq!(w.failures.text(), None);
             w.ncomps = ntrain;
             w.target = Some(6);
             h.run();
             let ShownPca(w, groups) = h.state_mut();
             assert_eq!(w.ncomps, fittable, "{ntrain} spectra");
             w.fit_unknown(groups);
-            assert_eq!(w.error, None, "{ntrain} spectra");
+            assert_eq!(w.failures.text(), None, "{ntrain} spectra");
             assert!(w.reco.is_some());
         }
     }
@@ -1534,9 +1542,9 @@ mod tests {
             (w.emin, w.emax) = (emin, emax);
             w.result = None;
             w.run(groups);
-            let got = match (&w.result, &w.error) {
+            let got = match (&w.result, w.failures.text()) {
                 (Some(r), None) => Ok(r.grid.len()),
-                (_, e) => Err(e.clone().unwrap_or_default()),
+                (_, e) => Err(e.unwrap_or_default()),
             };
             assert_eq!(got, want.map_err(str::to_owned), "{emin} to {emax}");
             h.run();

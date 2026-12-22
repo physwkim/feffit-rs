@@ -12,7 +12,7 @@ use feffit::xasproc::mathutils::interp_linear;
 use rsplot::YAxis;
 use xraydb::XrayDb;
 
-use crate::group_remap::GroupRemap;
+use crate::group_remap::{Failures, GroupRemap, Sources};
 use crate::group_tools::{group_combo, has_norm, pick, pick_each};
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
 
@@ -81,7 +81,7 @@ pub struct PeakFitWindow {
     sequence: Vec<SeqRow>,
     note: Option<String>,
     warnings: Vec<String>,
-    error: Option<String>,
+    failures: Failures,
     /// What the last Save… wrote, or why it did not.
     saved: Option<Result<String, String>>,
     dirty: bool,
@@ -127,7 +127,7 @@ impl PeakFitWindow {
             sequence: Vec::new(),
             note: None,
             warnings: Vec::new(),
-            error: None,
+            failures: Failures::default(),
             saved: None,
             dirty: true,
         }
@@ -139,6 +139,7 @@ impl PeakFitWindow {
         for r in &mut self.sequence {
             r.group = r.group.and_then(|i| remap.index(i));
         }
+        self.failures.remap(remap);
         self.dirty = true;
     }
 
@@ -152,6 +153,7 @@ impl PeakFitWindow {
         if self.sequence.iter().any(|r| r.group == Some(i)) {
             self.sequence.clear();
         }
+        self.failures.group_changed(i);
     }
 
     pub fn plot_mut(&mut self) -> &mut crate::plot::Plot {
@@ -331,7 +333,7 @@ impl PeakFitWindow {
         for w in &self.warnings {
             ui.colored_label(ORANGE, w);
         }
-        if let Some(e) = &self.error {
+        if let Some(e) = self.failures.text() {
             ui.colored_label(RED, e);
         }
         match &self.saved {
@@ -463,13 +465,14 @@ impl PeakFitWindow {
     /// Fit the picked group, or with `fit` false only sum the lineshapes.
     fn run(&mut self, groups: &[XasGroup], fit: bool) {
         self.dirty = true;
-        self.error = None;
+        self.failures.clear();
         self.note = None;
         self.saved = None;
         self.warnings.clear();
         self.sequence.clear();
         let Some((i, g)) = self.target.and_then(|i| Some((i, groups.get(i)?))) else {
-            self.error = Some("pick a normalized group".to_owned());
+            self.failures
+                .add("pick a normalized group".to_owned(), Sources::default());
             return;
         };
         let (at, lineshapes) = self.included();
@@ -500,7 +503,8 @@ impl PeakFitWindow {
             }
             Err(e) => {
                 self.shown = None;
-                self.error = Some(format!("{}: {e}", g.label));
+                self.failures
+                    .add(format!("{}: {e}", g.label), Sources::new([i]));
             }
         }
     }
@@ -516,19 +520,26 @@ impl PeakFitWindow {
     /// last good one; the rows and the plot keep the last.
     fn fit_sequence(&mut self, groups: &[XasGroup], which: &[usize]) {
         self.dirty = true;
-        self.error = None;
+        self.failures.clear();
         self.saved = None;
         self.warnings.clear();
         self.sequence.clear();
         self.shown = None;
         let (at, mut start) = self.included();
         let mut last = None;
-        for &i in which {
+        for (n, &i) in which.iter().enumerate() {
             let Some(g) = groups.get(i) else { continue };
             let fit = peak_fit(g, self.space, self.emin, self.emax, &start, true);
-            if let Ok(out) = &fit {
-                start.clone_from(&out.lineshapes);
-                last = Some((i, out.clone()));
+            match &fit {
+                Ok(out) => {
+                    start.clone_from(&out.lineshapes);
+                    last = Some((i, out.clone()));
+                }
+                // Met on the groups before it too, whose fits it started from.
+                Err(e) => self.failures.add(
+                    format!("{}: {e}", g.label),
+                    Sources::new(which[..=n].iter().copied()),
+                ),
             }
             self.sequence.push(SeqRow {
                 group: Some(i),
@@ -537,16 +548,10 @@ impl PeakFitWindow {
             });
         }
         let good = self.sequence.iter().filter(|r| r.fit.is_ok()).count();
-        let mut note = format!("Fit {good} of {} group(s) in turn", self.sequence.len());
-        let failed: Vec<String> = self
-            .sequence
-            .iter()
-            .filter_map(|r| r.fit.as_ref().err().map(|e| format!("{}: {e}", r.label)))
-            .collect();
-        if !failed.is_empty() {
-            note.push_str(&format!("; not fitted: {}", failed.join("; ")));
-        }
-        self.note = Some(note);
+        self.note = Some(format!(
+            "Fit {good} of {} group(s) in turn",
+            self.sequence.len()
+        ));
         if let Some((i, out)) = last {
             self.take_values(&at, &out);
             self.target = Some(i);
@@ -796,15 +801,15 @@ impl PeakFitWindow {
         }
         let mut msg = if a.groups.is_some() {
             self.fit_sequence(groups, &which);
-            format!(
-                "{}\n{}",
-                self.note.clone().unwrap_or_default(),
-                self.sequence_table()
-            )
+            let mut note = self.note.clone().unwrap_or_default();
+            if let Some(e) = self.failures.joined("; ") {
+                note.push_str(&format!("; not fitted: {e}"));
+            }
+            format!("{note}\n{}", self.sequence_table())
         } else {
             self.run(groups, fit);
-            if let Some(e) = &self.error {
-                return Err(e.clone());
+            if let Some(e) = self.failures.text() {
+                return Err(e);
             }
             let report = self
                 .shown

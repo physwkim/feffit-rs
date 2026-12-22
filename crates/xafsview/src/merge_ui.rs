@@ -11,7 +11,7 @@ use feffit::xasdata::process::compute_like;
 use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
 use rsplot::YAxis;
 
-use crate::group_remap::GroupRemap;
+use crate::group_remap::{Failures, GroupRemap, Sources};
 use crate::group_tools::{GroupChange, checked, group_checkboxes, has_chi, has_mu, has_norm};
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
 
@@ -61,7 +61,7 @@ pub struct MergeWindow {
     picked: Vec<bool>,
     standard: Option<usize>,
     made: Option<Made>,
-    error: Option<String>,
+    failures: Failures,
     dirty: bool,
 }
 
@@ -79,7 +79,7 @@ impl MergeWindow {
             picked: Vec::new(),
             standard: None,
             made: None,
-            error: None,
+            failures: Failures::default(),
             dirty: true,
         }
     }
@@ -87,11 +87,14 @@ impl MergeWindow {
     pub fn remap_groups(&mut self, remap: GroupRemap) {
         remap.flags(&mut self.picked);
         self.standard = self.standard.and_then(|i| remap.index(i));
+        self.failures.remap(remap);
         self.dirty = true;
     }
 
-    /// The group at `i` changed: the plot of a merge holding it is redrawn.
+    /// The group at `i` changed: the plot of a merge holding it is redrawn,
+    /// and why it could not be merged no longer holds.
     pub fn group_changed(&mut self, i: usize) {
+        self.failures.group_changed(i);
         self.dirty |= self.standard == Some(i) || self.picked.get(i).copied().unwrap_or(false);
     }
 
@@ -196,7 +199,7 @@ impl MergeWindow {
         let pressed = ui
             .add_enabled(order.len() >= 2, egui::Button::new("Merge"))
             .clicked();
-        if let Some(e) = &self.error {
+        if let Some(e) = self.failures.text() {
             ui.colored_label(RED, e);
         }
         pressed
@@ -212,7 +215,11 @@ impl MergeWindow {
         self.dirty = true;
         self.made = None;
         let r = self.merged(groups, fallback);
-        self.error = r.as_ref().err().cloned();
+        self.failures.clear();
+        if let Err(e) = &r {
+            self.failures
+                .add(e.clone(), Sources::new(self.order(groups)));
+        }
         r
     }
 

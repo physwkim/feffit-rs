@@ -12,7 +12,7 @@ use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::rebin::{RebinGrid, rebin_and_compute, rebin_group};
 use rsplot::YAxis;
 
-use crate::group_remap::GroupRemap;
+use crate::group_remap::{Failures, GroupRemap, Sources};
 use crate::group_tools::{GroupChange, group_combo, has_mu, pick, pick_each};
 use crate::plot::{BLUE, ORANGE, RED};
 
@@ -63,6 +63,7 @@ pub struct RebinWindow {
     grid: RebinGrid,
     preview: Option<Preview>,
     note: Option<String>,
+    failures: Failures,
     dirty: bool,
 }
 
@@ -84,6 +85,7 @@ impl RebinWindow {
             grid: RebinGrid::default(),
             preview: None,
             note: None,
+            failures: Failures::default(),
             dirty: true,
         }
     }
@@ -91,6 +93,7 @@ impl RebinWindow {
     pub fn remap_groups(&mut self, remap: GroupRemap) {
         self.target = self.target.and_then(|i| remap.index(i));
         self.preview = None;
+        self.failures.remap(remap);
         self.dirty = true;
     }
 
@@ -100,6 +103,7 @@ impl RebinWindow {
             self.preview = None;
             self.dirty = true;
         }
+        self.failures.group_changed(i);
     }
 
     pub fn plot_mut(&mut self) -> &mut crate::plot::Plot {
@@ -218,6 +222,9 @@ impl RebinWindow {
         if let Some(n) = &self.note {
             ui.label(n);
         }
+        if let Some(e) = self.failures.joined("; ") {
+            ui.colored_label(RED, format!("not rebinned: {e}"));
+        }
         if let Some(Preview { made: Err(e), .. }) = &self.preview {
             ui.colored_label(RED, e);
         }
@@ -246,7 +253,7 @@ impl RebinWindow {
         fallback: &ReduceParams,
     ) -> Vec<GroupChange> {
         let mut out = Vec::new();
-        let mut failed = Vec::new();
+        self.failures.clear();
         let mut taken: Vec<String> = groups.iter().map(|g| g.label.clone()).collect();
         for i in which {
             let Some(src) = groups.get(i) else { continue };
@@ -256,17 +263,15 @@ impl RebinWindow {
                     taken.push(g.label.clone());
                     out.push(GroupChange::Add(g));
                 }
-                Err(e) => failed.push(format!("{}: {e}", src.label)),
+                Err(e) => self
+                    .failures
+                    .add(format!("{}: {e}", src.label), Sources::new([i])),
             }
         }
-        let mut note = match &out[..] {
+        self.note = Some(match &out[..] {
             [GroupChange::Add(g)] => format!("made {:?}", g.label),
             _ => format!("made {} rebinned group(s)", out.len()),
-        };
-        if !failed.is_empty() {
-            note.push_str(&format!("; not rebinned: {}", failed.join("; ")));
-        }
-        self.note = Some(note);
+        });
         out
     }
 
@@ -315,6 +320,7 @@ impl RebinWindow {
         self.grid = grid;
         self.target = Some(first);
         self.note = None;
+        self.failures.clear();
         self.rebin_target(groups);
         let shown = match &self.preview {
             Some(Preview { made: Ok(s), .. }) => Ok(format!(
@@ -331,7 +337,10 @@ impl RebinWindow {
         }
         // As "Rebin N checked": each group that can be is made, the rest named.
         let out = self.make(groups, which, fallback);
-        let note = self.note.clone().unwrap_or_default();
+        let mut note = self.note.clone().unwrap_or_default();
+        if let Some(e) = self.failures.joined("; ") {
+            note.push_str(&format!("; not rebinned: {e}"));
+        }
         let msg = match shown {
             Ok(msg) => format!("{msg}; {note}"),
             Err(_) => note,

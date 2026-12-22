@@ -15,7 +15,7 @@ use feffit::xasproc::preedge::norm_range;
 use rsplot::YAxis;
 use xraydb::XrayDb;
 
-use crate::group_remap::GroupRemap;
+use crate::group_remap::{Failures, GroupRemap, Sources};
 use crate::group_tools::{GroupChange, group_combo, has_chi, has_norm, pick};
 use crate::plot::{BLUE, ORANGE, RED};
 
@@ -129,7 +129,7 @@ pub struct SelfAbsWindow {
     seeded_for: Option<usize>,
     corrected: Option<Corrected>,
     note: Option<String>,
-    error: Option<String>,
+    failures: Failures,
     dirty: bool,
 }
 
@@ -161,7 +161,7 @@ impl SelfAbsWindow {
             seeded_for: None,
             corrected: None,
             note: None,
-            error: None,
+            failures: Failures::default(),
             dirty: true,
         }
     }
@@ -169,12 +169,14 @@ impl SelfAbsWindow {
     pub fn remap_groups(&mut self, remap: GroupRemap) {
         self.target = self.target.and_then(|i| remap.index(i));
         self.seeded_for = self.seeded_for.and_then(|i| remap.index(i));
+        self.failures.remap(remap);
         self.corrected = None;
         self.dirty = true;
     }
 
     /// The group at `i` changed: a result computed from it no longer holds.
     pub fn group_changed(&mut self, i: usize) {
+        self.failures.group_changed(i);
         if self.target == Some(i) {
             self.corrected = None;
             self.dirty = true;
@@ -318,7 +320,7 @@ impl SelfAbsWindow {
         }
         if changed {
             self.corrected = None;
-            self.error = None;
+            self.failures.clear();
             self.dirty = true;
         }
         ui.separator();
@@ -337,7 +339,7 @@ impl SelfAbsWindow {
                 out = self.make_group(groups, fallback);
             }
         });
-        if let Some(e) = &self.error {
+        if let Some(e) = self.failures.text() {
             ui.colored_label(RED, e);
         }
         if let Some(n) = &self.note {
@@ -373,13 +375,13 @@ impl SelfAbsWindow {
     }
 
     fn correct(&mut self, groups: &[XasGroup], fallback: &ReduceParams) {
-        self.error = None;
+        self.failures.clear();
         self.note = None;
         self.dirty = true;
         self.corrected = None;
         match self.run(groups, fallback) {
             Ok(c) => self.corrected = Some(c),
-            Err(e) => self.error = Some(e),
+            Err(e) => self.failures.add(e, Sources::new(self.target)),
         }
     }
 
@@ -494,7 +496,8 @@ impl SelfAbsWindow {
             )
         };
         if let Err(e) = compute_like(&mut g, src, stages, fallback) {
-            self.error = Some(format!("{}: {e}", g.label));
+            self.failures
+                .add(format!("{}: {e}", g.label), Sources::new(self.target));
             return None;
         }
         self.note = Some(format!("made {:?}", g.label));
@@ -578,8 +581,8 @@ impl SelfAbsWindow {
             self.thickness = v;
         }
         self.correct(groups, fallback);
-        if let Some(e) = &self.error {
-            return Err(e.clone());
+        if let Some(e) = self.failures.text() {
+            return Err(e);
         }
         let Some(c) = &self.corrected else {
             return Err("no correction".to_owned());
@@ -597,8 +600,8 @@ impl SelfAbsWindow {
         }
         let out: Vec<GroupChange> = if a.make_group.unwrap_or(false) {
             let made = self.make_group(groups, fallback);
-            if let Some(e) = &self.error {
-                return Err(e.clone());
+            if let Some(e) = self.failures.text() {
+                return Err(e);
             }
             made.into_iter().collect()
         } else {
