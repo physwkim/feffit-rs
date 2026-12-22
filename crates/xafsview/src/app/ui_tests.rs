@@ -3528,13 +3528,15 @@ fn a_xanes_cursor_not_found_says_where_it_looked() {
         let args = serde_json::from_value(v).unwrap();
         app.xanes.apply_mcp(&groups, &args).unwrap_err()
     };
+    let e = fails(serde_json::json!({"spectrum": "cu", "cursor": "x_at_y", "y": 5.0}));
     assert_eq!(
-        fails(serde_json::json!({"spectrum": "cu", "cursor": "x_at_y", "y": 5.0})),
-        "x_at_y: the spectrum does not cross 5"
+        e.lines().next(),
+        Some("x_at_y: the spectrum does not cross 5")
     );
+    let e = fails(serde_json::json!({"cursor": "half_max", "rlo": 9000.0, "rhi": 9000.0}));
     assert_eq!(
-        fails(serde_json::json!({"cursor": "half_max", "rlo": 9000.0, "rhi": 9000.0})),
-        "half_max: nothing found in [9000, 9000] eV"
+        e.lines().next(),
+        Some("half_max: nothing found in [9000, 9000] eV")
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -12067,12 +12069,13 @@ fn a_difference_group_that_cannot_be_made_says_why() {
         },
     );
     let e = app.apply_group_tool(r).unwrap_err();
-    assert!(e.starts_with("diff cu - short5: "), "{e}");
+    let why = e.lines().next().unwrap();
+    assert!(why.starts_with("diff cu - short5: "), "{e}");
     assert_eq!(app.session.groups.len(), 2);
     h.run();
     assert!(
-        h.query_by_label_contains(&e).is_some(),
-        "the window shows {e:?}"
+        h.query_by_label_contains(why).is_some(),
+        "the window shows {why:?}"
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -13635,70 +13638,6 @@ fn peak_fit_fits_steps_and_peaks_as_athena_does() {
     // The window shows the save that failed, as its own Save does.
     h.run();
     h.get_by_label("no fit to save");
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-/// A call that runs and saves gives what it computed also when the file could
-/// not be written, below the reason.
-#[test]
-fn a_save_that_fails_loses_no_result_over_mcp() {
-    let dir = folder(
-        "savefails",
-        &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))],
-    );
-    let mut h = harness();
-    load(&mut h, &["cu.dat", "low.dat"].map(|n| dir.join(n)));
-    let app = h.state_mut();
-    let groups = &app.session.groups;
-    // No file system takes a name this long.
-    let path = dir.join("x".repeat(300));
-    let kept = |unsaved: Result<String, String>| {
-        let unsaved = unsaved.unwrap_err();
-        let (why, kept) = unsaved.split_once('\n').unwrap();
-        assert!(why.contains("xxx"), "{why}");
-        kept.to_owned()
-    };
-    let shapes = json!([{"shape": "erf"}]);
-    let args = json!({"groups": ["cu", "low"], "emin": -20.0, "emax": 20.0,
-                      "lineshapes": shapes, "save": path});
-    let args = serde_json::from_value(args).unwrap();
-    let fits = kept(app.peak_fit.apply_mcp(groups, &args));
-    assert!(fits.starts_with("Fit 2 of 2 group(s) in turn"), "{fits}");
-    for fit in ["\ncu\t0.0567", "\nlow\t0.0273"] {
-        assert!(fits.contains(fit), "{fits}");
-    }
-    let mut lcf = |args: serde_json::Value| {
-        let args = serde_json::from_value(args).unwrap();
-        app.lcf.apply_mcp(groups, &[0, 1], &args)
-    };
-    let args = json!({"standards": ["cu", "low"], "emin": 8950, "emax": 9100, "series": true});
-    let fits = lcf(args).unwrap();
-    assert_eq!(kept(lcf(json!({"series": true, "save": path}))), fits);
-    let mut map = |args: serde_json::Value| {
-        let args = serde_json::from_value(args).unwrap();
-        app.insitu.apply_mcp(groups, &args)
-    };
-    let built = map(json!({"channel": "xanes"})).unwrap();
-    let args = json!({"channel": "xanes", "save": path});
-    assert_eq!(kept(map(args)), built);
-    let mut values = |args: serde_json::Value| {
-        let args = serde_json::from_value(args).unwrap();
-        app.group_values.apply_mcp(groups, &[0, 1], &args)
-    };
-    let table = values(json!({"groups": "all"})).unwrap();
-    assert!(table.contains("\tcu\t") && table.contains("\tlow\t"));
-    assert_eq!(kept(values(json!({"groups": "all", "save": path}))), table);
-    let mut times = |args: serde_json::Value| {
-        let args = serde_json::from_value(args).unwrap();
-        app.time_resolved.apply_mcp(&args)
-    };
-    let listed = times(json!({"files": [dir.join("cu.dat")]})).unwrap();
-    let (_, table) = listed.split_once('\n').unwrap();
-    assert!(table.contains("cu.dat"), "{table}");
-    let unsaved = times(json!({"save": path})).unwrap_err();
-    let (why, kept) = unsaved.split_once('\n').unwrap();
-    assert!(why.starts_with("Save failed: "), "{why}");
-    assert_eq!(kept, table);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -16547,6 +16486,129 @@ fn sweep_every_reply_names_what_it_leaves_out() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
     std::fs::remove_dir_all(&bench.dir).unwrap();
+}
+
+/// What a tool has when a later step of the same call fails, for
+/// [`sweep_a_step_that_fails_loses_no_result`].
+enum Later {
+    No(&'static str),
+    /// Calls whose last step fails, each with one that tells the result alone.
+    Fails(Vec<(serde_json::Value, serde_json::Value)>),
+}
+
+/// Every MCP tool, on the bench of [`with_bad_items`]. A tool left out fails
+/// the sweep by its name.
+fn later_step(tool: &str, dir: &std::path::Path) -> Later {
+    use Later::{Fails, No};
+    const ONE: Later = No("does one thing, or shows what is there");
+    const BESIDE: Later = No("tells what failed beside what it made");
+    // No file system takes a name this long.
+    let no_file = dir.join("x".repeat(300));
+    let saves = |result: serde_json::Value| {
+        let mut call = result.clone();
+        call["save"] = json!(no_file);
+        (call, result)
+    };
+    let makes = |result: serde_json::Value| {
+        let mut call = result.clone();
+        call["make_group"] = json!(true);
+        (call, result)
+    };
+    match tool {
+        "feffit_batch" => Fails(vec![
+            (json!({"action": "run_all"}), json!({})),
+            (json!({"action": "save_chi"}), json!({})),
+            (json!({"action": "save_items", "items": ["e0"]}), json!({})),
+        ]),
+        "peak_fit" => {
+            // Lineshapes given are numbered on from those of the call before.
+            let (mut one, alone) = saves(json!({"group": "cu_000"}));
+            one["lineshapes"] = json!([{"shape": "erf"}]);
+            Fails(vec![
+                (one, alone),
+                saves(json!({"groups": ["cu_000", "cu_001"]})),
+            ])
+        }
+        "lcf" => Fails(vec![saves(json!({
+            "standards": ["cu_000", "cu_002"], "emin": 8950, "emax": 9100, "series": true,
+        }))]),
+        "insitu_map" => Fails(vec![saves(json!({"channel": "xanes"}))]),
+        "group_values" => Fails(vec![saves(json!({"groups": "all"}))]),
+        "time_resolved" => Fails(vec![(
+            json!({"files": [dir.join("cu.000")], "save": no_file}),
+            json!({}),
+        )]),
+        "difference" => Fails(vec![makes(json!({
+            "standard": "short5", "data": "cu_000", "form": "mu",
+        }))]),
+        "self_absorption" => Fails(vec![makes(json!({
+            "algorithm": "fluo", "group": "gap", "formula": "CuO",
+        }))]),
+        "xanes" => Fails(vec![(
+            json!({"spectrum": "cu_000", "arctan": true, "cursor": "x_at_y", "y": 5}),
+            json!({}),
+        )]),
+        "folders" => Fails(vec![(json!({"sub_base": dir.join("project")}), json!({}))]),
+        "load_data" | "open_data" | "run_autobk" | "run_multi_autobk" | "run_fit" | "athena"
+        | "feffit_file" | "deglitch" | "plot_data" | "set_e0" | "data_type" | "align" | "merge"
+        | "rebin" | "watcher" | "edit_mu" => BESIDE,
+        "powder" | "ion_chamber" | "ke_convert" => No("tells its inputs beside the reason"),
+        "select_groups" | "remove_groups" | "remove_paths" | "set_params" | "pca" | "add_path"
+        | "set_path" | "build_feff_inp" | "run_feff" | "theory" | "mback" | "wavelet"
+        | "get_results" | "graph" | "screenshot" | "log" | "about" | "periodic_table"
+        | "plot_sites" | "open_window" | "close_window" | "set_theme" | "set_tab" | "set_graph"
+        | "set_zoom" | "feffit_graph" | "data" => ONE,
+        other => panic!("{other}: can a step fail after its result? Add it to `later_step`"),
+    }
+}
+
+/// A call whose last step fails, such as a file not written or a group not
+/// made, tells the reason and below it all it had by then.
+#[test]
+fn sweep_a_step_that_fails_loses_no_result() {
+    let mut bench = with_bad_items("sweepkept");
+    // Where the Data folder would be made.
+    std::fs::write(bench.dir.join("project/Data"), "").unwrap();
+    let mut wrong = Vec::new();
+    for tool in crate::mcp::TestClient::tools() {
+        let calls = match later_step(&tool.name, &bench.dir) {
+            Later::Fails(calls) => calls,
+            Later::No(why) => {
+                assert!(!why.is_empty(), "{}", tool.name);
+                continue;
+            }
+        };
+        for (args, alone) in calls {
+            let told = bench.call(&tool.name, &args);
+            let result = bench.call(&tool.name, &alone).unwrap();
+            if !told.as_ref().is_err_and(|e| e.ends_with(&result)) {
+                wrong.push(format!(
+                    "{} {args}\ntells {told:?}\nand not {result:?}",
+                    tool.name
+                ));
+            }
+        }
+        bench.set_windows(false);
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+    std::fs::remove_dir_all(&bench.dir).unwrap();
+}
+
+/// A working folder that cannot be made keeps none of the folders given
+/// beside the sub base from being set.
+#[test]
+fn a_folder_not_made_leaves_the_others_given_set() {
+    let dir = folder("partbase", &[("Data", "")]);
+    let mut h = harness();
+    let app = h.state_mut();
+    let results = dir.join("results");
+    let args = serde_json::from_value(json!({"sub_base": dir, "results": results})).unwrap();
+    let told = app.apply_mcp_folders(args).unwrap_err();
+    assert!(told.starts_with("Sub base "), "{told}");
+    let folders = &app.session.folders;
+    assert_eq!(folders.results_dir.as_ref(), Some(&results));
+    assert_eq!(folders.autobk_dir, Some(dir.join("Autobk")));
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// A group that failed is told by name however many others were only skipped.

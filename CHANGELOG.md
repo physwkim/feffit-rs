@@ -433,8 +433,6 @@ versioned independently.
   the powder calculator show small numbers by their digits (3.822e-8
   where 0.0000 was shown), in the MCP replies and the saved LCF series
   and in-situ map files too.
-- A `time_resolved` call over MCP whose save fails still gives the table
-  of times, after the reason.
 - Plot Data counts a saved result of several curves as one file, and
   says apart how many files could not be read and how many only in part.
 - Plot Data's Same height names the curves it leaves unscaled, those
@@ -450,6 +448,11 @@ versioned independently.
 - Plot Data says why a sent Feffit fit or the average is not drawn, in
   the window and in the `plot_data` reply, which called a fit shown in
   the 3D views.
+- MCP calls whose last step fails still give what they have, after the
+  reason: `feffit_batch` its results table and `time_resolved` its table
+  of times when a save fails, `xanes` its table when a cursor finds
+  nothing, and `folders` its paths when a working folder cannot be made,
+  with the other folders of the call set.
 
 ## [0.4.1] - 2026-12-17
 

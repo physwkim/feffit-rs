@@ -560,7 +560,8 @@ impl DifferenceWindow {
                 }
                 let mut out = Vec::new();
                 if a.make_group.unwrap_or(false) {
-                    let g = self.make_group(groups, fallback)?;
+                    let made = self.make_group(groups, fallback);
+                    let g = made.map_err(|e| format!("{e}\n{msg}"))?;
                     msg.push_str(&format!("; made {:?}", g.label));
                     out.push(GroupChange::Add(g));
                 }

@@ -410,6 +410,14 @@ fn apply_form_density(ctx: &egui::Context) {
 /// taken ([`crate::jobs::JobRunner::start`] returned `false`).
 const JOB_BUSY: &str = "A background job is already running — wait for it to finish.";
 
+/// How a call's last step went, above the result the call has either way.
+fn above(step: Result<String, String>, result: &str) -> Result<String, String> {
+    match step {
+        Ok(m) => Ok(format!("{m}\n{result}")),
+        Err(e) => Err(format!("{e}\n{result}")),
+    }
+}
+
 /// Colour of the auto-deglitch candidate markers on the main plot (orange, so
 /// they read as "flagged" rather than as data).
 const GLITCH_MARKER: egui::Color32 = egui::Color32::from_rgb(0xff, 0x8c, 0x00);
@@ -1479,6 +1487,7 @@ impl XafsViewApp {
     ///
     /// [`apply_sub_base`]: Self::apply_sub_base
     fn apply_mcp_folders(&mut self, a: mcp::FoldersArgs) -> Result<String, String> {
+        let mut not_made = None;
         if let Some(root) = &a.sub_base {
             let p = root.to_path_buf();
             if !p.is_dir() {
@@ -1487,7 +1496,7 @@ impl XafsViewApp {
                     p.display()
                 ));
             }
-            self.apply_sub_base(p)?;
+            not_made = self.apply_sub_base(p).err();
         }
         let f = &mut self.session.folders;
         for (arg, slot) in [
@@ -1501,7 +1510,11 @@ impl XafsViewApp {
                 *slot = (!p.as_os_str().is_empty()).then(|| p.to_path_buf());
             }
         }
-        Ok(self.folders_text())
+        let rows = self.folders_text();
+        match not_made {
+            Some(e) => Err(format!("{e}\n{rows}")),
+            None => Ok(rows),
+        }
     }
 
     /// The Folders tab's six rows as text, with the tab's "folder does not
@@ -1777,12 +1790,8 @@ impl XafsViewApp {
                     Err(self.status.line().to_owned())
                 }
             }
-            Some(BatchAction::SaveItems) => {
-                self.write_saved_items().map(|m| format!("{m}\n{text}"))
-            }
-            Some(BatchAction::SaveFeffitOutputs) => self
-                .write_feffit_output_files()
-                .map(|m| format!("{m}\n{text}")),
+            Some(BatchAction::SaveItems) => above(self.write_saved_items(), &text),
+            Some(BatchAction::SaveFeffitOutputs) => above(self.write_feffit_output_files(), &text),
         };
         let _ = reply.send(outcome);
     }
@@ -4705,10 +4714,7 @@ impl XafsViewApp {
                         &app.session.selected,
                         &app.feffit,
                     );
-                    let _ = reply.send(match told {
-                        Ok(m) => Ok(format!("{m}\n{table}")),
-                        Err(e) => Err(format!("{e}\n{table}")),
-                    });
+                    let _ = reply.send(above(told, &table));
                 }
             })
         });
