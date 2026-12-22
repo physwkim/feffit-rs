@@ -177,7 +177,6 @@ pub fn rebin_group(group: &XasGroup, grid: &RebinGrid) -> Result<XasGroup, Proce
         eee[1..eee.len() - 1].to_vec(),
         rebin_array(energy, mu, &eee),
     );
-    out.filename = group.filename.clone();
     out.source_header = group.source_header.clone();
     out.importance = group.importance;
     out.data_type = group.data_type;

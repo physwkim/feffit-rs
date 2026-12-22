@@ -2322,8 +2322,7 @@ impl XafsViewApp {
     /// The source files of the loaded groups, which the loader's Selected pane
     /// is seeded with so it shows the current session: each once, and only
     /// those the loader lists ([`raw_scans`](crate::open_data::raw_scans)). An
-    /// Athena project is the source of the groups read from it and of those a
-    /// tool made from them, and is no scan.
+    /// Athena project is the source of the groups read from it, and is no scan.
     fn loaded_paths(&self) -> Vec<std::path::PathBuf> {
         let mut seen = std::collections::HashSet::new();
         self.session

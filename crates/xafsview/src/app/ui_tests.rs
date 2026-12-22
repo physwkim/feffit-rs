@@ -2005,12 +2005,6 @@ fn the_loader_does_not_stage_an_athena_project() {
     app.apply_mcp_open_data(serde_json::from_value(serde_json::json!({})).unwrap(), tx);
     let r = rx.try_recv().unwrap();
     assert!(r.is_ok() && !app.open_data.has_staged(), "{r:?}");
-    // A group rebinned from one of them has the project as its source too.
-    let grid = feffit::xasdata::process::rebin::RebinGrid::default();
-    let rebinned =
-        feffit::xasdata::process::rebin::rebin_group(&app.session.groups[0], &grid).unwrap();
-    assert!(rebinned.athena.is_none() && rebinned.filename.is_some());
-    app.session.add_group(rebinned);
     assert_eq!(app.loaded_paths(), Vec::<std::path::PathBuf>::new());
 }
 
@@ -2035,18 +2029,34 @@ fn autobk_start_keeps_the_staged_files_while_a_job_runs() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// A scan and a group made from it seed the loader with the scan once.
+/// A scan is loaded while its own group is: one rebinned from it, as any a
+/// tool makes, does not stand for the file.
 #[test]
-fn the_loader_stages_a_scan_once() {
-    let dir = folder("stageonce", &[("cu.dat", CU_XMU)]);
+fn a_scan_whose_rebinned_group_is_kept_loads_again() {
+    let dir = folder("rebinload", &[("cu.dat", CU_XMU)]);
+    let scan = dir.join("cu.dat");
     let mut h = harness();
-    load(&mut h, &[dir.join("cu.dat")]);
-    let app = h.state_mut();
-    let grid = feffit::xasdata::process::rebin::RebinGrid::default();
-    let rebinned =
-        feffit::xasdata::process::rebin::rebin_group(&app.session.groups[0], &grid).unwrap();
-    app.session.add_group(rebinned);
-    assert_eq!(app.loaded_paths(), [dir.join("cu.dat")]);
+    load(&mut h, std::slice::from_ref(&scan));
+    h.state_mut().rebin.open = true;
+    h.run();
+    click(&mut h, "Make rebinned group");
+    assert_eq!(h.state().loaded_paths(), std::slice::from_ref(&scan));
+    h.state_mut().remove_group(0);
+    h.run();
+    assert_eq!(labels(&h), ["cu rebinned"]);
+    let ctx = h.ctx.clone();
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    h.state_mut().handle_mcp_request(
+        crate::mcp::McpRequest::LoadData {
+            paths: vec![scan],
+            reply: tx,
+        },
+        &ctx,
+    );
+    settle(&mut h);
+    let msg = rx.try_recv().unwrap().unwrap();
+    assert!(!msg.contains("already loaded"), "{msg}");
+    assert_eq!(labels(&h), ["cu rebinned", "cu"]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
