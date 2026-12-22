@@ -2703,28 +2703,47 @@ fn mback_fits_over_its_groups_own_ranges() {
 }
 
 /// MBACK says when the edge chosen is tabulated far from the spectrum's E0, where
-/// it can still fit f2, to the step of another element.
+/// it can still fit f2, to the step of another element. One whose f2 has no edge in
+/// the scan is refused.
 #[test]
 fn mback_says_when_its_edge_is_far_from_e0() {
     use serde_json::json;
     let dir = folder("mbackfar", &[("cu.dat", CU_XMU)]);
     let mut h = harness();
     load(&mut h, &[dir.join("cu.dat")]);
-    let run = |h: &mut Harness<'static, XafsViewApp>, z: u16| {
+    let run = |h: &mut Harness<'static, XafsViewApp>, z: u16, edge: &str| {
         let app = h.state_mut();
-        let args = serde_json::from_value(json!({"spectrum": "cu", "z": z, "edge": "K"}));
+        let args = serde_json::from_value(json!({"spectrum": "cu", "z": z, "edge": edge}));
         let said = app.mback.apply_mcp(&app.session.groups, &args.unwrap());
         h.run();
-        said.unwrap()
+        said
     };
-    let far = "Ge K is tabulated at 11103 eV, 2125 eV above E0: check the element, the edge and E0";
-    let said = run(&mut h, 32);
-    assert!(said.contains("MBACK edge step"), "{said}");
-    assert!(said.ends_with(far), "{said}");
-    h.get_by_label(far);
-    let said = run(&mut h, 29);
+    for (edge, step, far) in [
+        (
+            "L2",
+            2.36836,
+            "Ho L2 is tabulated at 8918 eV, 60 eV below E0",
+        ),
+        (
+            "L1",
+            1.32723,
+            "Ho L1 is tabulated at 9394 eV, 416 eV above E0",
+        ),
+    ] {
+        let said = run(&mut h, 67, edge).unwrap();
+        assert!(said.contains(&format!("MBACK edge step {step}")), "{said}");
+        let far = format!("{far}: check the element, the edge and E0");
+        assert!(said.ends_with(&far), "{said}");
+        h.get_by_label(&far);
+    }
+    let said = run(&mut h, 29, "K").unwrap();
     assert!(!said.contains("tabulated"), "{said}");
     assert!(h.query_by_label_contains("is tabulated at").is_none());
+
+    let why = run(&mut h, 32, "K").unwrap_err();
+    assert!(why.contains("only at a scale of -0.071"), "{why}");
+    assert!(why.contains("check the element, the edge, "), "{why}");
+    h.get_by_label(&why);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
