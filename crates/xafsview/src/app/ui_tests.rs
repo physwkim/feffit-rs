@@ -2082,6 +2082,34 @@ fn xanes_cursors_go_with_a_change_of_array() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The powder window's areal density is the computed one until Compute is
+/// pressed again, whatever the area field holds.
+#[test]
+fn a_powder_areal_density_keeps_to_the_mass_computed() {
+    let mut h = harness();
+    h.state_mut().powder.open = true;
+    h.run();
+    click(&mut h, "Compute weight");
+    h.run();
+    let density = |h: &Harness<'static, XafsViewApp>| {
+        let label = h.get_by_label_contains(" mg/cm²");
+        let node = label.accesskit_node();
+        node.label().or_else(|| node.value()).unwrap()
+    };
+    let computed = density(&h);
+    let area = "area (cm²)";
+    let spin = egui::accesskit::Role::SpinButton;
+    h.get_by_role_and_label(spin, area).click();
+    h.run();
+    h.get_by_role_and_label(spin, area).type_text("5");
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    let field = h.get_by_role_and_label(spin, area);
+    assert_ne!(field.accesskit_node().numeric_value(), Some(1.327));
+    assert_eq!(density(&h), computed);
+}
+
 /// An LCF target picked over MCP seeds the E range from its energies, and a
 /// target named again seeds it again, before the series checks the range.
 #[test]

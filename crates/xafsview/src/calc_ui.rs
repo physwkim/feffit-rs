@@ -564,7 +564,16 @@ pub struct PowderWindow {
     energy: f64,
     area_cm2: f64,
     absorbance: f64,
-    result: Option<Result<(f64, f64), String>>,
+    result: Option<Result<PowderWeight, String>>,
+}
+
+/// What [`powder_weight`] finds.
+struct PowderWeight {
+    mass_mg: f64,
+    /// Mass attenuation μ/ρ [cm²/g].
+    mu_mass: f64,
+    /// [mg/cm²]
+    areal_density: f64,
 }
 
 impl Default for PowderWindow {
@@ -626,16 +635,16 @@ impl PowderWindow {
             self.compute();
         }
         match &self.result {
-            Some(Ok((mass_mg, mu_mass))) => {
+            Some(Ok(w)) => {
                 egui::Grid::new("pw_out").striped(true).show(ui, |ui| {
                     ui.label("μ/ρ at energy");
-                    ui.monospace(format!("{mu_mass:.3} cm²/g"));
+                    ui.monospace(format!("{:.3} cm²/g", w.mu_mass));
                     ui.end_row();
                     ui.label("sample mass");
-                    ui.monospace(format!("{mass_mg:.3} mg"));
+                    ui.monospace(format!("{:.3} mg", w.mass_mg));
                     ui.end_row();
                     ui.label("areal density");
-                    ui.monospace(format!("{:.4} mg/cm²", mass_mg / self.area_cm2));
+                    ui.monospace(format!("{:.4} mg/cm²", w.areal_density));
                     ui.end_row();
                 });
             }
@@ -686,9 +695,9 @@ impl PowderWindow {
             self.formula, self.energy, self.area_cm2, self.absorbance
         );
         match &self.result {
-            Some(Ok((mass_mg, mu_mass))) => Ok(format!(
-                "{setup}\nμ/ρ at energy  {mu_mass:.3} cm²/g\nsample mass    {mass_mg:.3} mg\nareal density  {:.4} mg/cm²",
-                mass_mg / self.area_cm2
+            Some(Ok(w)) => Ok(format!(
+                "{setup}\nμ/ρ at energy  {:.3} cm²/g\nsample mass    {:.3} mg\nareal density  {:.4} mg/cm²",
+                w.mu_mass, w.mass_mg, w.areal_density
             )),
             Some(Err(e)) => Err(format!("{setup}\n{e}")),
             None => Err(setup),
@@ -712,7 +721,7 @@ pub(crate) fn parse_formula(db: &XrayDb, formula: &str) -> Result<Vec<(String, f
     Ok(out)
 }
 
-/// Sample mass `(mass_mg, μ/ρ)` to reach `absorbance` over `area_cm2` for a
+/// The sample mass to reach `absorbance` over `area_cm2` for a
 /// compound at `energy`. `material_mu` at unit density gives the mass
 /// attenuation μ/ρ [cm²/g]; then `absorbance = (μ/ρ)·(mass/area)`.
 fn powder_weight(
@@ -721,14 +730,18 @@ fn powder_weight(
     energy: f64,
     area_cm2: f64,
     absorbance: f64,
-) -> Result<(f64, f64), String> {
+) -> Result<PowderWeight, String> {
     let mu_mass = match db.material_mu(formula, 1.0, &[energy], CrossSectionKind::Total) {
         Ok(v) if !v.is_empty() && v[0] > 0.0 => v[0],
         Ok(_) => return Err("zero attenuation at this energy".to_owned()),
         Err(e) => return Err(e.to_string()),
     };
-    let mass_g = absorbance * area_cm2 / mu_mass;
-    Ok((mass_g * 1000.0, mu_mass))
+    let areal_density = absorbance / mu_mass * 1000.0;
+    Ok(PowderWeight {
+        mass_mg: areal_density * area_cm2,
+        mu_mass,
+        areal_density,
+    })
 }
 
 /// **k ↔ E conversion** (the original XAFSView Tools menu item): convert between
@@ -1022,9 +1035,14 @@ mod tests {
         // mass = absorbance·area/(μ/ρ): doubling the target absorbance doubles
         // the mass, and μ/ρ is positive for a real compound at an XAS energy.
         let db = XrayDb::new();
-        let (m1, mu) = powder_weight(&db, "Fe2O3", 7200.0, 1.0, 1.0).unwrap();
+        let mass = |absorbance| powder_weight(&db, "Fe2O3", 7200.0, 1.0, absorbance).unwrap();
+        let PowderWeight {
+            mass_mg: m1,
+            mu_mass: mu,
+            ..
+        } = mass(1.0);
         assert!(mu > 0.0, "μ/ρ should be positive");
-        let (m2, _) = powder_weight(&db, "Fe2O3", 7200.0, 1.0, 2.0).unwrap();
+        let m2 = mass(2.0).mass_mg;
         assert!(
             (m2 - 2.0 * m1).abs() < 1e-9 * m2.max(1.0),
             "mass should scale with absorbance"
