@@ -538,6 +538,8 @@ versioned independently.
   second was left out.
 - The Fit report and Path summary give the number and file of a path,
   not its place among the paths fitted, counted from 0.
+- AUTOBK finishing while the Feffit tab is in front no longer resets the
+  zoom of its graph.
 
 ## [0.4.1] - 2026-12-17
 

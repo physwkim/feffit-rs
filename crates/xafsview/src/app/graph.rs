@@ -329,7 +329,7 @@ impl XafsViewApp {
         // plus every batch run overlaid after a Feffit batch (like Multiple_data
         // on Autobk). Plot Data is a separate window now and draws its loaded files
         // onto its own graph.
-        self.plot.clear_curves();
+        self.plot.begin_declare();
         self.replot_feffit_base();
         // The Feffit-tab "Show all fits" overlay (AUTOBK "Show all groups" twin):
         // every group fitted by the last tab Run.
@@ -339,6 +339,7 @@ impl XafsViewApp {
         if self.feffit_batch.show_on_graph() {
             self.overlay_feffit_runs();
         }
+        self.plot.commit_declare();
         self.mark_glitches();
     }
 
@@ -402,7 +403,7 @@ impl XafsViewApp {
     }
 
     /// Draw the Feffit tab's own data-vs-model base curves into the
-    /// (already-cleared) shared plot. Called only by [`replot_feffit`](Self::replot_feffit), which
+    /// shared plot. Called only by [`replot_feffit`](Self::replot_feffit), which
     /// then appends the Plot Data overlay.
     fn replot_feffit_base(&mut self) {
         use crate::plot::{GREEN, ORANGE};

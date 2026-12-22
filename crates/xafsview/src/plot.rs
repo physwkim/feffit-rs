@@ -412,10 +412,9 @@ impl Plot {
 
     /// Draw x-position markers as a managed set: remove the markers from the
     /// previous call, then add one at each of `xs`. Rebuild-style callers (Plot
-    /// Data's caught peaks) re-derive the full set every pass, and neither
-    /// `clear_curves` (markers are not curve-like) nor the declare diff (curves
-    /// only) removes the old ones — without this, each rebuild stacks a new
-    /// copy of every marker over the last.
+    /// Data's caught peaks) re-derive the full set every pass, and the declare
+    /// diff (curves only) does not remove the old ones — without this, each
+    /// rebuild stacks a new copy of every marker over the last.
     pub fn set_x_markers(&mut self, xs: &[f64], color: egui::Color32) {
         for h in self.marker_handles.drain(..) {
             self.inner.remove_marker(h);
@@ -780,20 +779,7 @@ impl Plot {
         self.declared = None;
         self.last_pick = None;
         // `Plot1D::clear` removed the marker items; drop the stale handles.
-        // (`clear_curves` below spares markers, so it keeps the tracking.)
         self.marker_handles.clear();
-        self.set_house_margins();
-    }
-
-    /// Clear curve items and the recorded legend together. Shadows
-    /// [`Plot1D::clear_curves`](rsplot::PlotWidget::clear_curves).
-    pub fn clear_curves(&mut self) {
-        self.inner.clear_curves();
-        self.legend.clear();
-        self.pick_curves.clear();
-        self.handles.clear();
-        self.declared = None;
-        self.last_pick = None;
         self.set_house_margins();
     }
 

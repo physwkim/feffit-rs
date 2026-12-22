@@ -19262,3 +19262,30 @@ fn a_fit_report_names_the_paths_it_fitted() {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_zoomed_fit_stays_so_while_groups_are_reduced() {
+    let dir = folder("fitzoom", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    h.state_mut().run_feffit();
+    settle(&mut h);
+    let whole = {
+        show_tab(&mut h, Tab::Feffit);
+        h.state().plot.x_limits()
+    };
+    h.state_mut().plot.set_graph_x_limits(1.0, 3.0);
+    h.run();
+    let fit = main_graph(&h);
+    assert!(h.state_mut().run_reduction());
+    settle(&mut h);
+    h.run();
+    assert_eq!(main_graph(&h), fit);
+    assert_eq!(h.state().plot.x_limits(), (1.0, 3.0));
+    // Another space is another graph, seen whole.
+    let args = serde_json::from_value(serde_json::json!({ "space": "k" })).unwrap();
+    h.state_mut().apply_mcp_feffit_graph(&args).unwrap();
+    h.run();
+    assert!(h.state().plot.x_limits().1 > whole.1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
