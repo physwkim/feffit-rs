@@ -304,6 +304,57 @@ fn a_reader_says_what_is_wrong_with_any_file_it_cannot_read() {
     assert!(wrongs.is_empty(), "\n{}", wrongs.join("\n"));
 }
 
+/// Puts `with` for the word in column `column` of the first line with `row`.
+fn replaced(text: &str, row: &str, column: usize, with: &str) -> String {
+    let line = text.lines().find(|l| l.contains(row)).unwrap();
+    let mut words: Vec<&str> = line.split_whitespace().collect();
+    words[column] = with;
+    text.replacen(line, &words.join("  "), 1)
+}
+
+#[test]
+fn an_atom_or_a_path_whose_place_is_no_number_is_refused() {
+    let inp = String::from_utf8(data("feff.inp")).unwrap();
+    let dat = String::from_utf8(data("feff0001.dat")).unwrap();
+    let mut read = Vec::new();
+    for bad in ["nan", "+NaN", "inf", "-inf", "infinity", "1e999", "-1.8o5"] {
+        for column in 0..3 {
+            let text = replaced(&inp, "Cu.1", column, bad);
+            match FeffInp::parse(&text) {
+                Err(e) if e.to_string().contains(bad) => {}
+                Err(e) => read.push(format!("feff.inp, column {column}, {bad}: {e}")),
+                Ok(f) => read.push(format!(
+                    "feff.inp, column {column}, {bad}: {} atoms",
+                    f.atoms.len()
+                )),
+            }
+            let text = replaced(&dat, "-1.8016", column + 1, bad);
+            match FeffDatFile::parse(&text) {
+                Err(e) if e.to_string().contains("positions of its atoms") => {}
+                Err(e) => read.push(format!("feff0001.dat, column {column}, {bad}: {e}")),
+                Ok(f) => read.push(format!(
+                    "feff0001.dat, column {column}, {bad}: {:?}",
+                    f.geom.iter().map(|a| [a.x, a.y, a.z]).collect::<Vec<_>>()
+                )),
+            }
+        }
+        for (column, name) in [(2, "degeneracy"), (3, "half length")] {
+            if let Ok(f) = FeffDatFile::parse(&replaced(&dat, "2  12.000", column, bad)) {
+                read.push(format!(
+                    "feff0001.dat, {name} {bad}: {} and {}",
+                    f.degen, f.reff
+                ));
+            }
+        }
+        let text = replaced(&inp, "Cu.1", 5, bad);
+        let distance = FeffInp::parse(&text).unwrap().atoms[1].distance;
+        if distance.is_some() {
+            read.push(format!("feff.inp, distance {bad}: {distance:?}"));
+        }
+    }
+    assert!(read.is_empty(), "\n{}", read.join("\n"));
+}
+
 /// A public function that takes a path, a text or bytes has a case above, or
 /// a reason here for none.
 #[test]

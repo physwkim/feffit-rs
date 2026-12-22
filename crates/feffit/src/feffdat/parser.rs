@@ -144,9 +144,10 @@ impl FeffDatFile {
     /// Whether the file has every part a path is computed from.
     pub(crate) fn check(&self) -> Result<(), FeffDatError> {
         let columns = [&self.pha, &self.amp, &self.rep, &self.lam];
-        let part = if self.nleg == 0 {
+        let placed = |a: &GeomAtom| [a.x, a.y, a.z].iter().all(|v| v.is_finite());
+        let part = if self.nleg == 0 || !self.degen.is_finite() || !self.reff.is_finite() {
             "line of its legs, degeneracy and half length"
-        } else if self.geom.len() < 2 {
+        } else if self.geom.len() < 2 || !self.geom.iter().all(placed) {
             "positions of its atoms"
         } else if !columns.iter().all(|c| CubicSpline::fits(&self.k, c)) {
             TABLE
@@ -362,9 +363,9 @@ fn parse_path_line(f: &mut FeffDatFile, line: &str, pcounter: usize) {
         if words.len() < 5 {
             return;
         }
-        let x = words[0].parse().unwrap_or(0.0);
-        let y = words[1].parse().unwrap_or(0.0);
-        let z = words[2].parse().unwrap_or(0.0);
+        let x = words[0].parse().unwrap_or(f64::NAN);
+        let y = words[1].parse().unwrap_or(f64::NAN);
+        let z = words[2].parse().unwrap_or(f64::NAN);
         let ipot = words[3].parse().unwrap_or(0);
         let iz = words[4].parse().unwrap_or(0);
         // larch falls back to xraydb.atomic_symbol(iz); the example files always

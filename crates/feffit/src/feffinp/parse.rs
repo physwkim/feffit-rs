@@ -39,9 +39,8 @@ enum Section {
 /// True if `t` begins like a numeric data field (so the line is a data row, not
 /// a new card keyword).
 fn is_data_token(t: &str) -> bool {
-    t.chars()
-        .next()
-        .is_some_and(|c| c.is_ascii_digit() || c == '+' || c == '-' || c == '.')
+    t.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '+' | '-' | '.'))
+        || t.parse::<f64>().is_ok()
 }
 
 impl FeffInp {
@@ -145,15 +144,17 @@ fn parse_potential(tokens: &[&str]) -> Option<Potential> {
     Some(Potential { ipot, z, tag })
 }
 
+fn finite(t: &str) -> Option<f64> {
+    t.parse().ok().filter(|v: &f64| v.is_finite())
+}
+
 /// Parse an `ATOMS` row: `x  y  z  ipot  [tag]  [distance]`.
 fn parse_atom(tokens: &[&str]) -> Result<Option<FeffAtom>, Error> {
     if tokens.len() < 4 {
         return Ok(None);
     }
     let parse_f = |i: usize| -> Result<f64, Error> {
-        tokens[i]
-            .parse::<f64>()
-            .map_err(|_| Error::Parse(format!("bad coordinate `{}`", tokens[i])))
+        finite(tokens[i]).ok_or_else(|| Error::Parse(format!("bad coordinate `{}`", tokens[i])))
     };
     let x = parse_f(0)?;
     let y = parse_f(1)?;
@@ -162,7 +163,7 @@ fn parse_atom(tokens: &[&str]) -> Result<Option<FeffAtom>, Error> {
         .parse::<usize>()
         .map_err(|_| Error::Parse(format!("bad ipot `{}`", tokens[3])))?;
     let tag = tokens.get(4).map(|s| (*s).to_owned()).unwrap_or_default();
-    let distance = tokens.get(5).and_then(|s| s.parse::<f64>().ok());
+    let distance = tokens.get(5).and_then(|s| finite(s));
     Ok(Some(FeffAtom {
         xyz: [x, y, z],
         ipot,

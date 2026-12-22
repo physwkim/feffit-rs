@@ -293,6 +293,9 @@ versioned independently.
   shortest; the sum could end the program.
 - `DataSet::enable_refine_bkg` takes effect also after the data set was
   prepared.
+- A feff.inp or feffNNNN.dat with an atom coordinate that is no number
+  is refused; the atom was put at 0, or it and the atoms after it were
+  dropped.
 
 ## [0.4.1] - 2026-12-17
 
