@@ -7,6 +7,7 @@
 //! shifted energies; with no shift the two are the same.
 
 use super::{ProcessError, interp_extrapolated};
+use crate::number;
 use crate::xasdata::XasGroup;
 use crate::xasproc::mathutils::dmude;
 
@@ -86,6 +87,7 @@ pub fn difference(
     multiplier: f64,
     invert: bool,
 ) -> Result<Vec<f64>, ProcessError> {
+    number::size("multiplier", multiplier)?;
     let (ys, yd) = (form.of(standard)?, form.of(data)?);
     let sign = if invert { -1.0 } else { 1.0 };
     Ok(
@@ -101,6 +103,8 @@ pub fn difference(
 /// difference spectrum: Romberg's method, to six halvings or a change below
 /// 1e-5, on the natural cubic spline through the points (Math::Spline).
 pub fn spline_area(x: &[f64], y: &[f64], lo: f64, hi: f64) -> Result<f64, ProcessError> {
+    number::size("lo", lo)?;
+    number::size("hi", hi)?;
     if x.len() < 3 || x.len() != y.len() {
         return Err(ProcessError::TooFewPoints {
             what: "the difference spectrum",

@@ -24,6 +24,7 @@ use feffit::xafsft::{
 use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::align::AlignFit;
 use feffit::xasdata::process::change_data_type;
+use feffit::xasdata::process::difference::{DiffForm, difference, spline_area};
 use feffit::xasdata::process::rebin::{RebinGrid, rebin_and_compute, rebin_group};
 use feffit::xasdata::{
     DataType, FtParams, RangeSide, SmoothForm, XasGroup, XftrParams, auto_deglitch, autobk_group,
@@ -1242,6 +1243,31 @@ fn process_tools() -> Vec<Case> {
             at.not_taken(&["PreEdgeParams.e0", "PreEdgeParams.step"]);
             let done = change_data_type(&mut g, DataType::Xanes, false, &params);
             fills!(done, numbers(&g))
+        }),
+        ("DiffForm::of", |at| {
+            let g = normalized("scan", at);
+            let of = |form: DiffForm| each!(g.energy.len(), form.of(&g));
+            DiffForm::ALL.into_iter().flat_map(of).collect()
+        }),
+        ("difference", |at| {
+            let whole = normalized("standard", &At::default());
+            let g = normalized("scan", at);
+            let multiplier = at.num("multiplier", 1.0);
+            DiffForm::ALL
+                .into_iter()
+                .flat_map(|form| {
+                    [(&whole, &g), (&g, &whole)].map(|(standard, data)| {
+                        let done = difference(standard, data, form, multiplier, false);
+                        each!(standard.energy.len(), done)
+                    })
+                })
+                .flatten()
+                .collect()
+        }),
+        ("spline_area", |at| {
+            let (energy, mu) = spectrum(at);
+            let (lo, hi) = (at.num("lo", 8960.0), at.num("hi", 9000.0));
+            says!(spline_area(&energy, &mu, lo, hi))
         }),
         ("RebinGrid::check", |at| says!(rebin_grid(at).check())),
         ("RebinGrid::energies", |at| {
