@@ -1177,7 +1177,7 @@ impl XafsViewApp {
             Ok(cf) => {
                 self.set_data_dir_from(&to_build[0]);
                 match batch_start(&ImportState::new(cf)) {
-                    Ok(setup) => self.build_xmu_with(to_build, setup, skipped),
+                    Ok(setup) => self.build_xmu_with(to_build, setup, skipped, false),
                     Err(e) => self.status.error(e),
                 }
                 if self.jobs.busy() {
@@ -2448,7 +2448,7 @@ impl XafsViewApp {
             let msg = "Autobk Start: every staged file is already loaded, nothing to build.";
             return self.status.report(Ok(msg.to_owned()), skipped).map(Some);
         }
-        self.build_xmu_with(to_build, setup, skipped);
+        self.build_xmu_with(to_build, setup, skipped, false);
         Ok(None)
     }
 
@@ -3290,12 +3290,14 @@ impl XafsViewApp {
     /// Build `paths` into groups as `setup` reads them, on the job slot. The
     /// header-skip override applies to every file (`None`: each detects its
     /// own); numbering appends a sequence number to each `.xmu`. `skipped` are
-    /// the files the caller left out, to report with the outcome.
+    /// the files the caller left out, to report with the outcome; `watched`
+    /// tells the Data watcher what failed.
     fn build_xmu_with(
         &mut self,
         paths: Vec<std::path::PathBuf>,
         setup: BatchSetup,
         skipped: Vec<LogEntry>,
+        watched: bool,
     ) {
         let BatchSetup {
             spec,
@@ -3361,7 +3363,7 @@ impl XafsViewApp {
                 })
                 .collect();
             Box::new(move |app: &mut Self| {
-                app.finish_build_xmu(built, outcomes, skipped, read_fail, build_fail)
+                app.finish_build_xmu(built, outcomes, skipped, read_fail, build_fail, watched)
             })
         });
         if !started {
@@ -3379,7 +3381,7 @@ impl XafsViewApp {
             let changes = self.watcher.after_import(&self.session.groups, &fallback);
             self.apply_group_changes(changes);
             if let Some((paths, setup)) = self.watcher.take_queue(&self.session.groups) {
-                self.build_xmu_with(paths, setup, Vec::new());
+                self.build_xmu_with(paths, setup, Vec::new(), true);
             }
         }
         for m in self.watcher.take_messages() {
@@ -3398,6 +3400,7 @@ impl XafsViewApp {
         skipped: Vec<LogEntry>,
         read_fail: Vec<String>,
         build_fail: Vec<String>,
+        watched: bool,
     ) {
         let (read_errors, build_errors) = (read_fail.len(), build_fail.len());
         let built = groups.len();
@@ -3447,6 +3450,9 @@ impl XafsViewApp {
             xmu_failed.len()
         );
         let wrong = [read_fail, build_fail, failed, xmu_failed, chi_failed].concat();
+        if watched {
+            self.watcher.import_failed(&wrong);
+        }
         let outcome = if wrong.is_empty() { Ok(msg) } else { Err(msg) };
         let items = skipped
             .into_iter()

@@ -19,6 +19,7 @@ use crate::group_tools::{GroupChange, group_combo, has_mu, pick};
 use crate::import::{BatchSetup, ImportState};
 use crate::limit::{Limit, free};
 use crate::plot::RED;
+use crate::status_log::{LogEntry, with_items};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PatternKind {
@@ -204,6 +205,9 @@ pub struct WatcherWindow {
     importing: Vec<PathBuf>,
     /// Scans of this watch that became groups.
     count: usize,
+    /// What the imports of this watch skipped or failed, newest first; the
+    /// log has each too.
+    left_out: Vec<LogEntry>,
     messages: Vec<String>,
     error: Option<String>,
 }
@@ -225,6 +229,7 @@ impl WatcherWindow {
             queue: Vec::new(),
             importing: Vec::new(),
             count: 0,
+            left_out: Vec::new(),
             messages: Vec::new(),
             error: None,
         }
@@ -236,6 +241,19 @@ impl WatcherWindow {
 
     fn say(&mut self, m: String) {
         self.messages.push(m);
+    }
+
+    /// Log what an import skipped or could not do, and keep it for `status`.
+    fn leave_out(&mut self, m: String) {
+        self.left_out.insert(0, LogEntry::info(m.clone()));
+        self.say(m);
+    }
+
+    /// What the import job failed at, each with its reason, as the job logs
+    /// it.
+    pub fn import_failed(&mut self, reasons: &[String]) {
+        let failed = reasons.iter().rev().map(LogEntry::error);
+        self.left_out.splice(0..0, failed);
     }
 
     /// The group scans are aligned to: the one picked, else the first with
@@ -280,6 +298,7 @@ impl WatcherWindow {
             self.interval
         );
         self.count = 0;
+        self.left_out.clear();
         self.error = None;
         self.running = Some(run);
         self.setup = Some(setup);
@@ -386,7 +405,8 @@ impl WatcherWindow {
     /// The complete scans to import now, once each and not those already
     /// loaded, with the setup their watch started with: no more than
     /// `stop_after` still wants, the rest waiting to replace one that fails.
-    /// The watch stops once `stop_after` scans are imported.
+    /// The watch stops once `stop_after` scans are imported, and leaves out
+    /// those still waiting.
     pub fn take_queue(&mut self, groups: &[XasGroup]) -> Option<(Vec<PathBuf>, BatchSetup)> {
         let setup = self.setup.clone()?;
         let wanted = match self.stop_after {
@@ -394,13 +414,25 @@ impl WatcherWindow {
             n => n.saturating_sub(self.count),
         };
         if wanted == 0 {
-            self.queue.clear();
+            for p in std::mem::take(&mut self.queue) {
+                let n = self.stop_after;
+                self.leave_out(format!(
+                    "{}: not imported: the watch stops after {n} scan(s)",
+                    p.display()
+                ));
+            }
             self.stop(false);
             return None;
         }
-        let mut loaded: HashSet<PathBuf> =
-            groups.iter().filter_map(|g| g.filename.clone()).collect();
-        self.queue.retain(|p| loaded.insert(p.clone()));
+        let loaded: HashSet<&PathBuf> = groups.iter().filter_map(|g| g.filename.as_ref()).collect();
+        let mut seen = HashSet::new();
+        for p in std::mem::take(&mut self.queue) {
+            if loaded.contains(&p) {
+                self.leave_out(format!("{}: already loaded", p.display()));
+            } else if seen.insert(p.clone()) {
+                self.queue.push(p);
+            }
+        }
         let rest = self.queue.split_off(wanted.min(self.queue.len()));
         let out = std::mem::replace(&mut self.queue, rest);
         for p in &out {
@@ -418,21 +450,22 @@ impl WatcherWindow {
         groups: &[XasGroup],
         fallback: &ReduceParams,
     ) -> Vec<GroupChange> {
-        let imported: Vec<usize> = std::mem::take(&mut self.importing)
-            .iter()
-            .filter_map(|p| {
-                groups
-                    .iter()
-                    .rposition(|g| g.filename.as_deref() == Some(p))
-            })
-            .collect();
+        let mut imported = Vec::new();
+        for p in std::mem::take(&mut self.importing) {
+            let path = format!("{}: ", p.display());
+            if let Some(i) = groups.iter().rposition(|g| g.filename.as_ref() == Some(&p)) {
+                imported.push(i);
+            } else if !self.left_out.iter().any(|e| e.message.starts_with(&path)) {
+                self.leave_out(format!("{path}not imported: the import job failed"));
+            }
+        }
         self.count += imported.len();
         let mut out = Vec::new();
         if !self.align || imported.is_empty() {
             return out;
         }
         let Some(si) = self.standard_of(groups) else {
-            self.say("Not aligned: no group with μ(E) to align to".to_owned());
+            self.leave_out("Not aligned: no group with μ(E) to align to".to_owned());
             return out;
         };
         let s = &groups[si];
@@ -459,7 +492,7 @@ impl WatcherWindow {
                     ));
                     out.push(GroupChange::Replace(i, g));
                 }
-                Err(e) => self.messages.push(format!("{}: not aligned: {e}", g.label)),
+                Err(e) => self.leave_out(format!("{}: not aligned: {e}", g.label)),
             }
         }
         out
@@ -640,16 +673,23 @@ impl WatcherWindow {
                     names(&complete)
                 ))
             }
-            WatchAction::Status => Ok(match &self.running {
-                Some(r) => format!(
-                    "watching for {} in {}: {} scan(s) imported, {} under way",
-                    r.what(),
-                    r.dir.display(),
-                    self.count,
-                    r.watch.pending.len()
-                ),
-                None => "not watching".to_owned(),
-            }),
+            WatchAction::Status => {
+                let mut msg = match &self.running {
+                    Some(r) => format!(
+                        "watching for {} in {}: {} scan(s) imported, {} under way",
+                        r.what(),
+                        r.dir.display(),
+                        self.count,
+                        r.watch.pending.len()
+                    ),
+                    None => "not watching".to_owned(),
+                };
+                let waiting = self.queue.len() + self.importing.len();
+                if waiting > 0 {
+                    msg += &format!("; {waiting} complete scan(s) not yet imported");
+                }
+                Ok(with_items(msg, &self.left_out))
+            }
         }
     }
 

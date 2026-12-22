@@ -55,6 +55,26 @@ const MAX_ENTRIES: usize = 1000;
 /// all of them.
 pub const LAST: Limit<usize> = Limit::new("last", 0..=usize::MAX);
 
+/// `text` with `items`, which the log has, below it: the first [`TOLD`],
+/// errors before the rest, and how many more there are. A single one that the
+/// text already names is not told twice.
+pub fn with_items(text: String, items: &[LogEntry]) -> String {
+    if matches!(items, [one] if text.contains(&one.message)) {
+        return text;
+    }
+    let mut lines = vec![text];
+    let of = |level| items.iter().filter(move |e| e.level == level);
+    let first = of(LogLevel::Error).chain(of(LogLevel::Info)).take(TOLD);
+    lines.extend(first.map(|e| e.message.clone()));
+    if items.len() > TOLD {
+        lines.push(format!(
+            "… and {} more, each in the log (the log tool)",
+            items.len() - TOLD
+        ));
+    }
+    lines.join("\n")
+}
+
 /// The status strip line + the cumulative session log (see the module docs).
 pub struct StatusLog {
     /// The one-line text the status strip shows (the latest summary message).
@@ -108,33 +128,16 @@ impl StatusLog {
         told
     }
 
-    /// Log `items`, and return `outcome` with them below it: the first
-    /// [`TOLD`], errors before the rest, and how many more the log has. A
-    /// single one that the outcome already names is not told twice.
+    /// Log `items`, and return `outcome` with them below it, as
+    /// [`with_items`] writes them.
     pub fn tell(
         &mut self,
         outcome: Result<String, String>,
         items: Vec<LogEntry>,
     ) -> Result<String, String> {
-        let add = |text: String| {
-            if matches!(&items[..], [one] if text.contains(&one.message)) {
-                return text;
-            }
-            let mut lines = vec![text];
-            let of = |level| items.iter().filter(move |e| e.level == level);
-            let first = of(LogLevel::Error).chain(of(LogLevel::Info)).take(TOLD);
-            lines.extend(first.map(|e| e.message.clone()));
-            if items.len() > TOLD {
-                lines.push(format!(
-                    "… and {} more, each in the log (the log tool)",
-                    items.len() - TOLD
-                ));
-            }
-            lines.join("\n")
-        };
         let told = match outcome {
-            Ok(m) => Ok(add(m)),
-            Err(e) => Err(add(e)),
+            Ok(m) => Ok(with_items(m, &items)),
+            Err(e) => Err(with_items(e, &items)),
         };
         for LogEntry { level, message } in items {
             self.push(level, message);

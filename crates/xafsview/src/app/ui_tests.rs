@@ -6655,7 +6655,8 @@ fn the_watcher_imports_each_scan_once_the_next_begins() {
     call(&mut h, args("check")).unwrap();
     settle(&mut h);
     assert_eq!(shift(&h, "cu_004"), Some(0.0), "imported, not aligned");
-    assert_eq!(call(&mut h, args("status")).unwrap(), "not watching");
+    let status = call(&mut h, args("status")).unwrap();
+    assert!(status.starts_with("not watching"), "{status}");
     assert_eq!(
         shift(&h, "cu_005"),
         None,
@@ -6663,7 +6664,12 @@ fn the_watcher_imports_each_scan_once_the_next_begins() {
     );
 
     // A loaded scan still growing at the start is not loaded a second time.
-    call(&mut h, args("start")).unwrap();
+    let every = WatcherArgs {
+        stop_after: Some(0.into()),
+        align: Some(true),
+        ..args("start")
+    };
+    call(&mut h, every).unwrap();
     let mut cu = std::fs::read_to_string(dir.join("cu.000")).unwrap();
     cu.push_str("\n# appended\n");
     std::fs::write(dir.join("cu.000"), cu).unwrap();
@@ -6678,6 +6684,26 @@ fn the_watcher_imports_each_scan_once_the_next_begins() {
     let n =
         |h: &Harness<'static, XafsViewApp>, l: &str| labels(h).iter().filter(|x| *x == l).count();
     assert_eq!(n(&h, "cu_000"), 1);
+
+    // The imports run after the reply; status tells what became of them.
+    std::fs::write(dir.join("cu.007"), SHORT).unwrap();
+    call(&mut h, args("check")).unwrap();
+    call(&mut h, args("stop")).unwrap();
+    let status = call(&mut h, args("status")).unwrap();
+    assert!(
+        status.starts_with("not watching; 2 complete scan(s) not yet imported\n"),
+        "{status}"
+    );
+    settle(&mut h);
+    let status = call(&mut h, args("status")).unwrap();
+    for left_out in [
+        "cu.000: already loaded",
+        "cu_007: the spectrum has 5 usable point(s); 14 needed",
+        "cu_007: not aligned: ",
+    ] {
+        assert!(status.contains(left_out), "no {left_out:?}: {status}");
+    }
+    assert!(status.starts_with("not watching\n"), "{status}");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -6933,10 +6959,26 @@ fn the_watch_stops_after_the_scans_it_imported() {
         "noticed: none; complete: cu.001, cu.002, cu.003, cu.004, cu.005"
     );
     assert_eq!(labels(&h), ["cu_000", "cu_002", "cu_004"]);
-    assert_eq!(call(&mut h, "status"), "not watching");
+    let status = call(&mut h, "status");
+    let left_out = [
+        "cu.003: μ(E) build failed: column index 1 is out of range",
+        "cu.001: unreadable: no numeric data rows found",
+        "cu.005: not imported: the watch stops after 2 scan(s)",
+    ];
+    let mut lines = status.lines();
+    assert_eq!(lines.next(), Some("not watching"));
+    for (line, left_out) in lines.by_ref().zip(left_out) {
+        assert!(line.contains(left_out), "{status}");
+    }
+    assert_eq!((status.lines().count(), lines.next()), (4, None));
     let log = h.state().status.text(None);
     assert!(log.contains("after 2 scans"), "{log}");
     call(&mut h, "start");
+    let status = call(&mut h, "status");
+    assert!(
+        status.ends_with(": 0 scan(s) imported, 0 under way"),
+        "{status}"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -8200,7 +8242,7 @@ fn leaves_out(tool: &str, dir: &std::path::Path) -> LeavesOut {
         )]),
         "group_values" => Nothing("has a line for every group, nan for what one has not"),
         "time_resolved" => Nothing("has a line for every file, n/a for one without the time"),
-        "watcher" => Nothing("names every file; each is read after the reply, and logged"),
+        "watcher" => Nothing("names every file; each is read after the reply, for status to tell"),
         "select_groups" | "remove_groups" | "remove_paths" | "set_params" | "folders" | "pca" => {
             WHOLE
         }
