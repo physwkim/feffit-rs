@@ -2638,6 +2638,65 @@ fn a_feffit_batch_with_a_group_removed_while_it_runs_fails() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A run over several groups says which of them could not be fit, and why: on
+/// the status line, in the log and in the MCP reply.
+#[test]
+fn a_feffit_run_names_the_group_it_could_not_fit() {
+    let dir = folder("unfit", &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))]);
+    let feff = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../feffit/tests/data/feff0001.dat"
+    );
+    let mut unnamed = Vec::new();
+    for (batch, reason) in [
+        (true, "no chi(k) — run AUTOBK on this group first"),
+        (false, "chi(k): k must be finite and ascending."),
+    ] {
+        let mut h = harness();
+        load(&mut h, &[dir.join("cu.dat"), dir.join("low.dat")]);
+        let app = h.state_mut();
+        app.session.folders.feffit_dir = Some(dir.clone());
+        app.mcp_add_path(serde_json::from_value(serde_json::json!({ "path": feff })).unwrap())
+            .unwrap();
+        app.session.change(1, |g| {
+            if batch {
+                g.clear_derived();
+            } else {
+                g.k.as_mut().unwrap().reverse();
+            }
+        });
+        app.session.selected = [0, 1].into();
+        let args = serde_json::from_value(serde_json::json!({"action": "run_all"})).unwrap();
+        let (reply, mut rx) = tokio::sync::oneshot::channel();
+        let request = if batch {
+            crate::mcp::McpRequest::FeffitBatch { args, reply }
+        } else {
+            let mode = Some("fit".to_owned());
+            crate::mcp::McpRequest::RunFit { mode, reply }
+        };
+        let ctx = h.ctx.clone();
+        h.state_mut().handle_mcp_request(request, &ctx);
+        settle(&mut h);
+        let named = format!("low: {reason}");
+        let status = &h.state().status;
+        let told = rx.try_recv().unwrap().unwrap_err();
+        for (place, said) in [
+            ("the status line", status.line()),
+            (
+                "the log above it",
+                status.text(None).lines().rev().nth(1).unwrap(),
+            ),
+            ("the reply", &told),
+        ] {
+            if !said.contains(&named) {
+                unnamed.push(format!("batch {batch}, {place}: {said}"));
+            }
+        }
+    }
+    assert!(unnamed.is_empty(), "{}", unnamed.join("\n"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// An AUTOBK over MCP names each group whose result it dropped.
 #[test]
 fn an_autobk_reply_names_a_group_removed_while_it_runs() {

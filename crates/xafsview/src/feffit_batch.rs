@@ -531,24 +531,26 @@ impl FeffitBatch {
     }
 
     /// Adopt a finished "Run all" job's runs, but those of groups removed while
-    /// it ran. Returns `(total, errors, labels of the dropped)` for the app to
-    /// report.
+    /// it ran. Returns `(total, the failed, each with its reason, labels of the
+    /// dropped)` for the app to report.
     pub(crate) fn set_runs(
         &mut self,
         groups: &Groups,
         runs: Vec<GroupRun>,
-    ) -> (usize, usize, Vec<String>) {
+    ) -> (usize, Vec<String>, Vec<String>) {
         let (kept, dropped): (Vec<_>, Vec<_>) = runs
             .into_iter()
             .partition(|run| groups.place(run.of).is_some());
-        let errors = kept.iter().filter(|r| r.status.is_err()).count();
+        let failed = (kept.iter())
+            .filter_map(|r| Some(format!("{}: {}", r.label, r.status.as_ref().err()?)))
+            .collect();
         let total = kept.len();
         self.runs = kept;
         // The run list changed, so the shared Feffit graph's batch overlay is
         // stale — the app replots when it next reads `take_graph_dirty`.
         self.graph_dirty = true;
         let dropped = dropped.into_iter().map(|run| run.label).collect();
-        (total, errors, dropped)
+        (total, failed, dropped)
     }
 
     /// The FEFFIT k/r/q `.dat`/`.fit` files of every run that has a fit result,
@@ -751,8 +753,8 @@ mod tests {
             ticks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         });
         assert_eq!(ticks.into_inner(), 2, "one progress tick per fitted group");
-        let (total, errors, dropped) = b.set_runs(&groups, runs);
-        assert_eq!((total, errors, dropped), (2, 0, Vec::new()));
+        let told = b.set_runs(&groups, runs);
+        assert_eq!(told, (2, Vec::new(), Vec::new()));
 
         assert_eq!(b.runs.len(), 2, "one run per checked group");
         assert!(

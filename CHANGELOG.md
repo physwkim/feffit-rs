@@ -340,6 +340,8 @@ versioned independently.
   current group when the two share a label.
 - The curves of a "No fit" or "Only FT" run are marked as stale after a
   setting they were made with changes.
+- A Feffit run over several groups names each group it could not fit,
+  and why.
 
 ## [0.4.1] - 2026-12-17
 

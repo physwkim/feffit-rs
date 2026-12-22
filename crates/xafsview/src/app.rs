@@ -4623,7 +4623,8 @@ impl XafsViewApp {
         self.feffit_tab_run = TabRunFits::default();
         let mut fit_ok = 0usize;
         let mut saved = 0usize;
-        let mut first_err: Option<String> = None;
+        // The first group that failed, and why.
+        let mut first_err: Option<(String, String)> = None;
         // For a single-target run, keep the original detailed status (fit summary
         // plus the write outcome); a multi-target run summarises counts.
         let mut focused_msg = String::new();
@@ -4682,7 +4683,7 @@ impl XafsViewApp {
                                 let m = format!(".dat/.fit not written: {e}");
                                 self.status.detail_error(format!("{label}: {m}"));
                                 msg.push_str(&format!(" · {m}"));
-                                first_err.get_or_insert(m);
+                                first_err.get_or_insert((label.clone(), m));
                             }
                         }
                         self.feffit_tab_run.fits.push((of, plot));
@@ -4702,7 +4703,7 @@ impl XafsViewApp {
                     let m = format!("{label}: {e}");
                     self.status.detail_error(m.clone());
                     told.push(m);
-                    first_err.get_or_insert(e);
+                    first_err.get_or_insert((label, e));
                 }
             }
         }
@@ -4711,7 +4712,7 @@ impl XafsViewApp {
             if fit_ok == 1 {
                 focused_msg
             } else {
-                first_err.clone().unwrap_or_else(|| {
+                first_err.map(|(_, e)| e).unwrap_or_else(|| {
                     if dropped > 0 {
                         "Feffit: the group was removed while it ran — its fit was dropped."
                     } else {
@@ -4731,8 +4732,8 @@ impl XafsViewApp {
             if dropped > 0 {
                 m.push_str(&format!("; {dropped} dropped (group list changed)"));
             }
-            if let Some(e) = &first_err {
-                m.push_str(&format!("; first error: {e}"));
+            if let Some((label, e)) = &first_err {
+                m.push_str(&format!("; first error: {label}: {e}"));
             }
             m
         };
@@ -4783,9 +4784,13 @@ impl XafsViewApp {
                 job.progress(done)
             });
             Box::new(move |app: &mut Self| {
-                let (total, errors, dropped) = app.feffit_batch.set_runs(&app.session.groups, runs);
-                let failed = errors > 0 || !dropped.is_empty();
-                let mut msg = format!("Feffit batch: fit {}/{total} group(s).", total - errors);
+                let (total, failed, dropped) = app.feffit_batch.set_runs(&app.session.groups, runs);
+                let ok = failed.is_empty() && dropped.is_empty();
+                let mut msg = format!(
+                    "Feffit batch: fit {}/{total} group(s){}.",
+                    total - failed.len(),
+                    failed_note(&failed)
+                );
                 if !dropped.is_empty() {
                     msg.push_str(&format!(
                         " {} dropped: the group was removed while it ran.",
@@ -4793,14 +4798,15 @@ impl XafsViewApp {
                     ));
                 }
                 let dropped = dropped.into_iter().map(|label| {
-                    LogEntry::error(format!(
+                    format!(
                         "{label}: group removed while the Feffit batch ran — its fit was dropped"
-                    ))
+                    )
                 });
-                let outcome = if failed { Err(msg) } else { Ok(msg) };
-                let told = app.status.report(outcome, dropped.collect());
+                let items = failed.into_iter().chain(dropped).map(LogEntry::error);
+                let outcome = if ok { Ok(msg) } else { Err(msg) };
+                let told = app.status.report(outcome, items.collect());
                 // Answer a parked MCP feffit_batch run_all with the summary, the
-                // dropped groups and the results table.
+                // failed and dropped groups and the results table.
                 if let Some(reply) = app.mcp_job_reply.take() {
                     let table = app.feffit_batch.state_text(
                         &app.session.groups,
