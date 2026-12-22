@@ -611,6 +611,8 @@ versioned independently.
   when it is read, as a spectrum's file is by energy; the library
   refuses such a standard by name. The background was fitted to it as if
   its points were in order, which bent it.
+- Plot Data sorts a file by its x when it is read; one with rows out of
+  order gave a wrong f′ and f″. A raw scan stays as it was recorded.
 
 ## [0.4.1] - 2026-12-17
 

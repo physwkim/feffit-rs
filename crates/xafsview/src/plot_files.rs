@@ -11,6 +11,7 @@
 //! Colours are assigned at draw time (in `plot_data::rebuild`), not stored here,
 //! so a [`LoadedTrace`] is just the labelled data.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use feffit::xasdata::{ColumnFile, MonitorPolicy};
@@ -498,11 +499,12 @@ impl LoadedTrace {
 }
 
 /// Read `path` as `item`, applying `kweight` to k-space items and reading raw
-/// scans' monitors under `monitors`. The x grid is column 0 and the value is
-/// [`GraphItem::value_col`] (column 1 for most files, column 3 — `ampl` — for
+/// scans' monitors under `monitors`. The x grid is column 0, sorted, and the
+/// value is [`GraphItem::value_col`] (column 1 for most files, column 3 — `ampl` — for
 /// five-column R/q-space files); `*.xmu` `f'`/`f''` differentiate the value
 /// against the energy grid. A [`GraphItem::Raw`] item instead resolves its
-/// columns by label — see [`RawChannel`].
+/// columns by label — see [`RawChannel`] — and keeps its rows in file order: a
+/// scan taken up and back down is two passes.
 pub fn load_trace(
     path: &Path,
     item: GraphItem,
@@ -519,6 +521,10 @@ pub fn load_trace(
         _ => vec![0, item.value_col(cf.ncols())],
     };
     let (cf, left_out) = read_columns(path, None, used).map_err(|e| format!("{name}: {e}"))?;
+    let cf = match item {
+        GraphItem::Raw(_) => Cow::Borrowed(&cf),
+        _ => cf.sorted_by(0),
+    };
     match curve(&cf, item, kweight, monitors) {
         Ok((x, y)) => Ok(LoadedTrace {
             path: path.to_path_buf(),
@@ -1047,5 +1053,59 @@ mod tests {
             assert!((d - 3.0).abs() < 1e-9, "slope 3, got {d}");
         }
         let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn a_curve_is_the_same_in_any_row_order() {
+        let p = tmp("order.dat");
+        let read = |rows: &[(f64, f64)], item| {
+            let (x, y): (Vec<f64>, Vec<f64>) = rows.iter().copied().unzip();
+            std::fs::write(&p, chik_string("# t\r\n", &x, &y).unwrap()).expect("write");
+            let t = load_trace(&p, item, 2, MonitorPolicy::AsRecorded).expect("load");
+            (t.x, t.y)
+        };
+        let edge: Vec<(f64, f64)> = (0..200)
+            .map(|i| 8900.0 + f64::from(i))
+            .map(|e| (e, 1.0 + ((e - 8979.0) / 2.0).tanh()))
+            .collect();
+        let chi: Vec<(f64, f64)> = (0..200)
+            .map(|i| 0.05 * f64::from(i))
+            .map(|k| (k, (5.0 * k).sin()))
+            .collect();
+        for (rising, item) in [
+            (&edge, GraphItem::XmuF),
+            (&edge, GraphItem::XmuNorm),
+            (&edge, GraphItem::XmuD1),
+            (&edge, GraphItem::XmuD2),
+            (&edge, GraphItem::BkgE),
+            (&chi, GraphItem::ChiK),
+            (&chi, GraphItem::DatK),
+        ] {
+            let falling: Vec<_> = rising.iter().rev().copied().collect();
+            let mut mixed = rising.clone();
+            mixed.swap(79, 90);
+            let want = read(rising, item);
+            assert!(want.0.is_sorted(), "{item:?}");
+            assert_eq!(read(&falling, item), want, "{item:?}, falling");
+            assert_eq!(read(&mixed, item), want, "{item:?}, mixed");
+        }
+        let (x, y) = read(&[(3.0, 5.0), (1.0, 7.0), (3.0, 4.0)], GraphItem::XmuF);
+        assert_eq!((x, y), (vec![1.0, 3.0, 3.0], vec![7.0, 5.0, 4.0]));
+        std::fs::remove_file(&p).ok();
+    }
+
+    /// Up and back down: sorted, its two passes would be drawn as one zigzag.
+    #[test]
+    fn a_raw_scan_is_drawn_in_the_order_it_was_taken() {
+        let p = tmp("updown.000");
+        let text = "Time(s)\tRead-Energy(eV)\tCh1 (I0)\tCh2 (It)\n\
+                    0\t8900.0\t100\t50\n1\t8901.0\t110\t51\n2\t8902.0\t120\t52\n\
+                    3\t8901.0\t130\t53\n4\t8900.0\t140\t54\n";
+        std::fs::write(&p, text).expect("write scan");
+        let item = GraphItem::Raw(RawChannel::Monitor(Monitor::I0));
+        let t = load_trace(&p, item, 0, MonitorPolicy::AsRecorded).expect("I0");
+        assert_eq!(t.x, [8900.0, 8901.0, 8902.0, 8901.0, 8900.0]);
+        assert_eq!(t.y, [100.0, 110.0, 120.0, 130.0, 140.0]);
+        std::fs::remove_file(&p).ok();
     }
 }

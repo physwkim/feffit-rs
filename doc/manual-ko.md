@@ -215,7 +215,8 @@ Autobk 탭의 **Edit μ(E)** 버튼(또는 Tools 메뉴)으로 엽니다.
 - **ADD or DEL Data Files…**: file type(`*.xmu`, `*.chi`, `*.dat`, `*.fit`,
   `*.bkg`, `*.result`, raw data)과 graph item(`k.chi`, `r.chi` …)을 고른 뒤
   파일을 선택합니다. raw data는 μ(E)를 만들기 전의 원본 스캔 채널(I0, IT 등)을
-  그대로 그려 스캔 상태를 확인하는 용도입니다.
+  그대로 그려 스캔 상태를 확인하는 용도입니다. raw data와 `*.result`를 뺀
+  파일은 행 순서와 상관없이 x가 커지는 순서로 정렬해 그립니다.
 - **Add loaded groups**: 지금 메모리에 있는 group을 전부 추가합니다.
 - **Display**: k-weight, Stacking, Same height(높이 맞춤), 평균, 5점 스무딩,
   배경색. 높이가 없는(값이 일정한) 곡선은 Same height로 맞출 수 없어 그대로
