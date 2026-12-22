@@ -534,25 +534,20 @@ impl FeffitBatch {
     }
 
     /// Collect the FEFFIT k/r/q `.dat`/`.fit` files for every run that has a
-    /// fit result, as `(filename, content)` pairs named from the group label.
+    /// fit result, as `(filename, content)` pairs named as the session names
+    /// that group's files ([`session_stems`](crate::chi_io::session_stems)).
     /// Each file carries the provenance header built from its source group (for
     /// the reduction params + raw source header) and the FT params of its run —
     /// the same header the single-fit writer produces.
     fn feffit_output_files(&self, groups: &[XasGroup]) -> Vec<(String, String)> {
-        let stems = crate::chi_io::distinct_stems(
-            self.runs.iter().map(|run| run.label.as_str()),
-            crate::chi_io::FEFFIT_STEM,
-        );
+        let stems = crate::chi_io::session_stems(groups, crate::chi_io::FEFFIT_STEM);
         self.runs
             .iter()
-            .zip(&stems)
-            .filter_map(|(run, stem)| {
+            .filter_map(|run| {
                 let plot = run.ui.plot()?;
+                let (g, stem) = groups.iter().zip(&stems).nth(run.group_idx)?;
                 let (kmin, kmax, kweight, dk) = plot.header_ft();
-                let header = match groups.get(run.group_idx) {
-                    Some(g) => crate::chi_io::provenance_header(g, kmin, kmax, kweight, dk),
-                    None => format!("# {}\r\n", run.label),
-                };
+                let header = crate::chi_io::provenance_header(g, kmin, kmax, kweight, dk);
                 Some(plot.output_pairs(stem, &header))
             })
             .flatten()

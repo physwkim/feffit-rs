@@ -164,14 +164,10 @@ pub struct ReductionUi {
     pub nnorm: usize,
     /// Optional theoretical χ(k) standard constraining the background fit.
     pub theory: Option<TheoryStd>,
-    /// The "Output file" chi base name (original Autobk "Output file" field):
-    /// AUTOBK Start writes χ(k) to `<stem>k.chi` and χ(R) to `<stem>r.chi`.
-    /// Seeded from the current group's label; editable. Empty falls back to the
-    /// group label at write time.
-    pub output_file: String,
-    /// The group index `output_file` belongs to; any other group writes under
-    /// its own label.
-    output_for: Option<usize>,
+    /// The name typed into the "Output file" field (original Autobk "Output
+    /// file" field) and the group it was typed for: Autobk Start on that group
+    /// alone writes χ(k) to `<stem>k.chi` and χ(R) to `<stem>r.chi`.
+    typed_output: Option<(usize, String)>,
     /// The group and parameter record [`follow_group`](Self::follow_group)
     /// last saw.
     followed: Option<(usize, Option<ReduceParams>)>,
@@ -229,8 +225,7 @@ impl Default for ReductionUi {
             norm2: 400.0,
             nnorm: 2,
             theory: None,
-            output_file: String::new(),
-            output_for: None,
+            typed_output: None,
             followed: None,
             // Set below to what the fields above make.
             loaded: ReduceParams {
@@ -265,36 +260,50 @@ impl ReductionUi {
         }
     }
 
-    /// The χ-file stem for group `idx`: the "Output file" text when it belongs
-    /// to that group and is not empty, else `label`.
-    pub fn output_stem(&self, idx: usize, label: &str) -> String {
-        (self.output_for == Some(idx))
-            .then_some(self.output_file.trim())
-            .and_then(|f| std::path::Path::new(f).file_stem())
-            .map(|s| s.to_string_lossy().into_owned())
+    /// The χ-file stem for group `idx` run alone: the name typed for it, else
+    /// `stem`, its own among the session's groups.
+    pub fn output_stem(&self, idx: usize, stem: &str) -> String {
+        self.typed_output
+            .as_ref()
+            .filter(|(i, _)| *i == idx)
+            .and_then(|(_, name)| std::path::Path::new(name.trim()).file_stem())
+            .map(|s| s.to_string_lossy().trim().to_owned())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| label.to_owned())
+            .unwrap_or_else(|| stem.to_owned())
     }
 
-    /// Make the "Output file" field the current group's, seeding it from the
-    /// group's label when it belonged to another group; blank without a group.
-    pub fn follow_current(&mut self, current: Option<(usize, &str)>) {
-        match current {
-            Some((idx, label)) if self.output_for != Some(idx) => {
-                self.output_file = format!("{label}.chi");
-                self.output_for = Some(idx);
-            }
-            Some(_) => {}
-            None => {
-                self.output_file.clear();
-                self.output_for = None;
-            }
+    /// The "Output file" field for the current group, given with its own stem:
+    /// the name typed for it, else that stem's. A name typed for another group
+    /// is dropped.
+    pub fn output_file_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        current: Option<(usize, &str)>,
+    ) -> egui::Response {
+        self.typed_output
+            .take_if(|(i, _)| current.is_none_or(|(c, _)| *i != c));
+        let mut text = match (&self.typed_output, current) {
+            (Some((_, name)), _) => name.clone(),
+            (None, Some((_, stem))) => format!("{stem}.chi"),
+            (None, None) => String::new(),
+        };
+        let r = ui.add(
+            egui::TextEdit::singleline(&mut text)
+                .hint_text("(auto)")
+                .desired_width(ui.available_width()),
+        );
+        if r.changed() {
+            self.typed_output = current.map(|(i, _)| (i, text));
         }
+        r
     }
 
     /// Follow a change to the session's group list.
     pub fn remap_groups(&mut self, remap: GroupRemap) {
-        self.output_for = self.output_for.and_then(|i| remap.index(i));
+        self.typed_output = self
+            .typed_output
+            .take()
+            .and_then(|(i, name)| Some((remap.index(i)?, name)));
     }
 
     /// Pre-edge parameters for this selection.
@@ -1053,15 +1062,18 @@ mod tests {
 
     #[test]
     fn output_file_names_only_the_group_it_belongs_to() {
-        let mut r = ReductionUi::default();
-        r.follow_current(Some((1, "B")));
-        r.output_file = "mine.chi".to_owned();
+        let mut r = ReductionUi {
+            typed_output: Some((1, "mine.chi".to_owned())),
+            ..Default::default()
+        };
         assert_eq!(r.output_stem(1, "B"), "mine");
-        assert_eq!(r.output_stem(0, "A"), "A", "another target keeps its label");
-        r.follow_current(Some((0, "A")));
-        assert_eq!(r.output_file, "A.chi");
+        assert_eq!(r.output_stem(0, "A"), "A", "another target keeps its own");
         r.remap_groups(GroupRemap::Removed(0));
-        assert_eq!(r.output_stem(0, "B"), "B", "the field's group is gone");
+        assert_eq!(r.output_stem(0, "B"), "mine", "the name follows its group");
+        r.remap_groups(GroupRemap::Removed(0));
+        assert_eq!(r.output_stem(0, "C"), "C", "the name's group is gone");
+        r.typed_output = Some((0, "  ".to_owned()));
+        assert_eq!(r.output_stem(0, "C"), "C", "a blank name is none");
     }
 
     /// Unchecking "auto pre/norm" seeds the manual ranges and Nnorm from what the
@@ -1110,28 +1122,6 @@ mod tests {
         assert_eq!(r.autobk_params().ek0, None);
         r.e0_auto = false;
         assert_eq!(r.autobk_params().ek0, Some(6551.2));
-    }
-
-    /// The "Output file" stem follows a group switch, keeps an edit made under
-    /// the same group, falls back to the label when blank, and blanks without
-    /// a group.
-    #[test]
-    fn output_file_follows_the_current_group() {
-        let mut r = ReductionUi::default();
-        assert_eq!(r.output_stem(0, "Mn_000"), "Mn_000");
-        r.follow_current(Some((1, "Pt_000")));
-        assert_eq!(r.output_file, "Pt_000.chi");
-        r.output_file = "pt_foil_run2.chi".into();
-        r.follow_current(Some((1, "Pt_000")));
-        assert_eq!(r.output_stem(1, "Pt_000"), "pt_foil_run2");
-        r.output_file = "  ".into();
-        assert_eq!(r.output_stem(1, "Pt_000"), "Pt_000");
-        r.follow_current(Some((0, "Mn_000")));
-        assert_eq!(r.output_file, "Mn_000.chi");
-        r.follow_current(None);
-        assert!(r.output_file.is_empty());
-        r.follow_current(Some((0, "Mn_000")));
-        assert_eq!(r.output_file, "Mn_000.chi");
     }
 
     /// The Graph-type selector must mirror the original XAFSView list: the nine

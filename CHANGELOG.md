@@ -180,6 +180,9 @@ versioned independently.
   window says that it cannot, and the log says so once.
 - A Feffit batch that loses a group, removed while it runs, is reported
   as failed.
+- Groups of the same name keep output files of their own, whichever
+  button writes them: a scan loaded later, or Autobk Start or a fit on
+  one group, wrote over the files of the other.
 
 ## [0.4.1] - 2026-12-17
 

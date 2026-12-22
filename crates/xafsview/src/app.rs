@@ -2761,7 +2761,7 @@ impl XafsViewApp {
     /// checked groups, or the current group when nothing is checked) and write
     /// each group's χ files. A single target keeps the original single-Autobk
     /// behaviour (the editable "Output file" stem, detailed status); several use
-    /// each group's own label so the outputs stay distinct.
+    /// each group's own stem.
     ///
     /// The reduction runs on a background job (one progress tick per group, the
     /// UI stays live — a 66-scan series froze the frame for seconds when this
@@ -2829,20 +2829,13 @@ impl XafsViewApp {
         current: Option<usize>,
     ) {
         let single = targets_len == 1;
-        let stems = crate::chi_io::distinct_stems(
-            outcomes.iter().map(|(_, g, _)| g.label.as_str()),
-            crate::chi_io::CHI_STEM,
-        );
-        let mut reduced = 0usize;
+        let mut reduced: Vec<usize> = Vec::new();
         let mut failed: Vec<String> = Vec::new();
         let mut current_info: Option<(f64, usize)> = None;
         let mut dropped = 0usize;
-        let mut saved = 0usize;
-        let mut write_failed = 0usize;
         let mut xanes = 0usize;
         let mut xanes_e0 = None;
-        let mut single_paths = None;
-        for ((idx, g, outcome), label_stem) in outcomes.into_iter().zip(stems) {
+        for (idx, g, outcome) in outcomes {
             let now = match self.job_write_back(idx) {
                 Ok(now) => now,
                 Err(why) => {
@@ -2862,7 +2855,7 @@ impl XafsViewApp {
                 self.group_changed(now);
                 continue;
             }
-            reduced += 1;
+            reduced.push(now);
             if g.data_type == feffit::xasdata::DataType::Xanes {
                 xanes += 1;
                 xanes_e0 = g.e0;
@@ -2870,34 +2863,10 @@ impl XafsViewApp {
             if current == Some(idx) {
                 current_info = Some((g.e0.unwrap_or(0.0), g.k.as_ref().map_or(0, |k| k.len())));
             }
-            // Persist χ(k)/χ(R) (+ background): original single-Autobk "Output
-            // file" behaviour for one target; per-group labels for several, so
-            // the batch outputs stay distinct.
-            if g.k.as_deref().is_some_and(|k| !k.is_empty()) && g.r.is_some() {
-                let stem = if single {
-                    self.reduction.output_stem(now, &g.label)
-                } else {
-                    label_stem
-                };
-                match self.write_chi_files(&g, &stem) {
-                    Ok(paths) => {
-                        saved += 1;
-                        if single {
-                            single_paths = Some(paths);
-                        }
-                    }
-                    Err(e) => {
-                        write_failed += 1;
-                        // Per-file reason into the log; the summary line below
-                        // only carries the count.
-                        self.status
-                            .detail_error(format!("{stem}: χ write failed: {e}"));
-                    }
-                }
-            }
             self.session.groups[now] = g;
             self.group_changed(now);
         }
+        let (saved, write_failed) = self.save_chi_outputs(reduced.iter().copied(), single);
         let fail = if write_failed > 0 {
             format!(", {write_failed} write error(s)")
         } else {
@@ -2918,11 +2887,11 @@ impl XafsViewApp {
         } else if single && let Some(e0) = xanes_e0 {
             format!("XANES, normalized only (no background, no χ written): E₀ = {e0:.2} eV")
         } else {
-            match (single, current_info, single_paths) {
+            match (single, current_info, saved.first()) {
                 (true, Some((e0, npts)), Some((kp, rp))) => format!(
                     "AUTOBK done: E₀ = {e0:.2} eV, {npts} k-points · saved {} + {}",
-                    file_name_of(&kp),
-                    file_name_of(&rp)
+                    file_name_of(kp),
+                    file_name_of(rp)
                 ),
                 (true, Some((e0, npts)), None) => {
                     format!("AUTOBK done: E₀ = {e0:.2} eV, {npts} k-points{fail}")
@@ -2934,7 +2903,9 @@ impl XafsViewApp {
                         String::new()
                     };
                     format!(
-                        "AUTOBK: reduced {reduced} group(s); saved {saved} χ pair(s){xanes_note}{fail}{drop_note}{skip_note}"
+                        "AUTOBK: reduced {} group(s); saved {} χ pair(s){xanes_note}{fail}{drop_note}{skip_note}",
+                        reduced.len(),
+                        saved.len()
                     )
                 }
             }
@@ -2964,23 +2935,50 @@ impl XafsViewApp {
         }
     }
 
+    /// Write the χ files of each group at `idxs` that has them, under its stem
+    /// among all the session's groups, or, with `typed`, the name typed into
+    /// "Output file" for it. Returns the χ(k) and χ(R) paths written and how
+    /// many groups failed, each with its reason in the log.
+    fn save_chi_outputs(
+        &mut self,
+        idxs: impl IntoIterator<Item = usize>,
+        typed: bool,
+    ) -> (Vec<(std::path::PathBuf, std::path::PathBuf)>, usize) {
+        let stems = crate::chi_io::session_stems(&self.session.groups, crate::chi_io::CHI_STEM);
+        let mut saved = Vec::new();
+        let mut failed = 0usize;
+        for i in idxs {
+            let g = &self.session.groups[i];
+            if g.k.as_deref().is_none_or(<[f64]>::is_empty) || g.r.is_none() {
+                continue;
+            }
+            let stem = if typed {
+                self.reduction.output_stem(i, &stems[i])
+            } else {
+                stems[i].clone()
+            };
+            match self.write_chi_files(g, &stem) {
+                Ok(paths) => saved.push(paths),
+                Err(e) => {
+                    failed += 1;
+                    self.status
+                        .detail_error(format!("{}: χ write failed: {e}", g.label));
+                }
+            }
+        }
+        (saved, failed)
+    }
+
     /// Write the AUTOBK outputs the original's "Output file" produces: χ(k) →
     /// `<stem>k.chi` (k, χ), χ(R) → `<stem>r.chi` (R, |χ|, Re, Im), and the
     /// background pair μ0(E) → `<stem>e.bkg` and μ0−μ in k → `<stem>k.bkg`, into
     /// the Autobk folder (falling back to the data folder, then the source
-    /// folder). The single-group path passes the editable "Output file" stem; the
-    /// batch paths (Multiple autobk, the Open-data window's Autobk Start) pass
-    /// each group's own label so the outputs stay distinct. Returns the two χ
-    /// paths (for the status line).
+    /// folder). Returns the two χ paths (for the status line).
     fn write_chi_files(
         &self,
         g: &XasGroup,
         stem: &str,
     ) -> std::io::Result<(std::path::PathBuf, std::path::PathBuf)> {
-        let stem = match stem.trim() {
-            "" => crate::chi_io::CHI_STEM,
-            s => s,
-        };
         let dir = self
             .session
             .folders
@@ -3049,10 +3047,6 @@ impl XafsViewApp {
         stem: &str,
         group_idx: usize,
     ) -> std::io::Result<usize> {
-        let stem = match stem.trim() {
-            "" => crate::chi_io::FEFFIT_STEM,
-            s => s,
-        };
         let dir = self.feffit_output_dir();
         let (kmin, kmax, kweight, dk) = plot.header_ft();
         let header = match self.session.groups.get(group_idx) {
@@ -3191,30 +3185,8 @@ impl XafsViewApp {
             self.group_changed(now);
             written.push(now);
         }
-        // Per-group χ outputs, the original Multiple-autobk behaviour: each group
-        // the job reduced writes its own <label>k.chi / <label>r.chi (its label,
-        // not the shared "Output file", so batch outputs stay distinct).
-        let stems = crate::chi_io::distinct_stems(
-            self.session.groups.iter().map(|g| g.label.as_str()),
-            crate::chi_io::CHI_STEM,
-        );
-        let mut saved = 0usize;
-        let mut write_failed = 0usize;
-        for i in written {
-            let (g, stem) = (&self.session.groups[i], &stems[i]);
-            if g.k.as_deref().is_some_and(|k| !k.is_empty()) && g.r.is_some() {
-                match self.write_chi_files(g, stem) {
-                    Ok(_) => saved += 1,
-                    Err(e) => {
-                        write_failed += 1;
-                        // Per-group reason into the log; the summary line below
-                        // only carries the count.
-                        self.status
-                            .detail_error(format!("{}: χ write failed: {e}", g.label));
-                    }
-                }
-            }
-        }
+        let (saved, write_failed) = self.save_chi_outputs(written, false);
+        let saved = saved.len();
         let failed_note = failed_note(&self.session.groups, &failed);
         let fail = if write_failed > 0 {
             format!(", {write_failed} write error(s)")
@@ -3349,9 +3321,9 @@ impl XafsViewApp {
     }
 
     /// Apply a finished batch-μ(E) job: log the per-file failures, write each
-    /// built group's `.xmu` (the χ(k)/χ(R) files are not written — that stays
-    /// the explicit "Multiple AUTOBK" action), append the groups to the
-    /// session, and refresh the plots.
+    /// built group's `.xmu`, append the groups to the session, write the χ
+    /// files of those the job also reduced, as the Autobk tab's Start would —
+    /// the manual promises them from this button too — and refresh the plots.
     fn finish_build_xmu(
         &mut self,
         groups: Vec<(XasGroup, Option<usize>)>,
@@ -3371,15 +3343,9 @@ impl XafsViewApp {
             .enumerate()
             .filter_map(|(i, r)| r.err().map(|e| (start + i, e)))
             .collect();
-        let stems = crate::chi_io::distinct_stems(
-            groups.iter().map(|(g, _)| g.label.as_str()),
-            crate::chi_io::CHI_STEM,
-        );
         let mut written = 0usize;
         let mut write_failed = 0usize;
-        let mut chi_saved = 0usize;
-        let mut chi_failed = 0usize;
-        for ((group, index), stem) in groups.into_iter().zip(&stems) {
+        for (group, index) in groups {
             let input = group.filename.clone();
             match self.write_xmu_output(
                 input.as_deref(),
@@ -3395,21 +3361,9 @@ impl XafsViewApp {
                         .detail_error(format!("{}: .xmu not written: {e}", group.label));
                 }
             }
-            // A group the job also reduced gets its AUTOBK outputs (<label>k.chi,
-            // <label>r.chi, <label>e.bkg, <label>k.bkg) like the Autobk tab's
-            // Start would — the manual promises them from this button too.
-            if group.k.as_deref().is_some_and(|k| !k.is_empty()) && group.r.is_some() {
-                match self.write_chi_files(&group, stem) {
-                    Ok(_) => chi_saved += 1,
-                    Err(e) => {
-                        chi_failed += 1;
-                        self.status
-                            .detail_error(format!("{}: χ write failed: {e}", group.label));
-                    }
-                }
-            }
             self.session.add_group(group);
         }
+        let (chi_saved, chi_failed) = self.save_chi_outputs(start..start + built, false);
         if built > 0 {
             self.reduction.graph = GraphType::MuBkg;
             self.edit_xmu.reset_seed();
@@ -3419,7 +3373,10 @@ impl XafsViewApp {
             self.replot_active_tab();
         }
         let chi_note = if reduced > 0 {
-            format!(", saved {chi_saved} χ pair(s) ({chi_failed} not written)")
+            format!(
+                ", saved {} χ pair(s) ({chi_failed} not written)",
+                chi_saved.len()
+            )
         } else {
             String::new()
         };
@@ -4588,11 +4545,8 @@ impl XafsViewApp {
             told.push(m);
         }
         let mut dropped = 0usize;
-        let stems = crate::chi_io::distinct_stems(
-            fits.iter().map(|(_, label, _)| label.as_str()),
-            crate::chi_io::FEFFIT_STEM,
-        );
-        for ((idx, label, outcome), stem) in fits.into_iter().zip(stems) {
+        let stems = crate::chi_io::session_stems(&self.session.groups, crate::chi_io::FEFFIT_STEM);
+        for (idx, label, outcome) in fits {
             let Some(idx_now) = self.job_group(idx) else {
                 dropped += 1;
                 let m = format!("{label}: group removed while Feffit ran — its fit was dropped");
@@ -4616,7 +4570,7 @@ impl XafsViewApp {
                         self.feffit.adopt_run(cfg);
                     }
                     if let Some(plot) = plot {
-                        match self.write_feffit_outputs(&plot, &stem, idx_now) {
+                        match self.write_feffit_outputs(&plot, &stems[idx_now], idx_now) {
                             Ok(n) => {
                                 saved += 1;
                                 msg.push_str(&format!(" · saved {n} .dat/.fit files"));
@@ -5467,9 +5421,6 @@ impl XafsViewApp {
             .session
             .current_group()
             .is_some_and(|g| !g.mu.is_empty());
-        let current = self.session.current;
-        self.reduction
-            .follow_current(current.zip(self.session.current_group().map(|g| g.label.as_str())));
         let data_file = self
             .session
             .current_group()
@@ -5583,16 +5534,21 @@ impl XafsViewApp {
                             });
                             ui.horizontal(|ui| {
                                 let name = form::label(ui, INFO_LABEL_W, "Output file");
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.reduction.output_file)
-                                        .hint_text("(auto)")
-                                        .desired_width(ui.available_width()),
-                                )
-                                .labelled_by(name.id)
-                                .on_hover_text(
-                                    "AUTOBK Start writes <stem>k.chi (χ(k)) and \
-                                     <stem>r.chi (χ(R)) into the Autobk folder",
+                                let stems = crate::chi_io::session_stems(
+                                    &self.session.groups,
+                                    crate::chi_io::CHI_STEM,
                                 );
+                                let own = self
+                                    .session
+                                    .current
+                                    .and_then(|i| Some((i, stems.get(i)?.as_str())));
+                                self.reduction
+                                    .output_file_ui(ui, own)
+                                    .labelled_by(name.id)
+                                    .on_hover_text(
+                                        "AUTOBK Start writes <stem>k.chi (χ(k)) and \
+                                         <stem>r.chi (χ(R)) into the Autobk folder",
+                                    );
                             });
                             ui.horizontal(|ui| {
                                 form::label(ui, INFO_LABEL_W, "Theory");

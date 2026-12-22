@@ -591,4 +591,5 @@ group 이름이 `NAME_000`일 때:
 | `NAME_000k.dat`, `NAME_000r.dat`, `NAME_000q.dat` | 피팅에 쓴 데이터 변환 |
 | `NAME_000k.fit`, `NAME_000r.fit`, `NAME_000q.fit` | 피팅 모델 |
 
+같은 이름의 group이 여럿이면 두 번째부터 이름 뒤에 `_2`, `_3`이 붙습니다.
 모두 탭으로 구분된 텍스트라 Origin이나 Excel에서 바로 열립니다.

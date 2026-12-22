@@ -2166,6 +2166,104 @@ fn a_feffit_batch_with_a_group_removed_while_it_runs_fails() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Groups of the same name keep files of their own, named alike whichever
+/// button writes them; a name typed into Output file is for that group's
+/// Autobk Start alone.
+#[test]
+fn groups_of_the_same_name_keep_files_of_their_own() {
+    let dir = folder("samename", &[]);
+    let source = |sub: &str| dir.join(sub).join("cu.dat");
+    for (sub, text) in [("a", CU_XMU), ("b", &shifted(-2.0))] {
+        std::fs::create_dir_all(dir.join(sub)).unwrap();
+        std::fs::write(source(sub), text).unwrap();
+    }
+    let out = dir.join("out");
+    let mut h = harness();
+    h.state_mut().session.folders.autobk_dir = Some(out.clone());
+    h.state_mut().session.folders.feffit_dir = Some(out.clone());
+    // The k-space files written since the last look, and whose they are.
+    let written = || {
+        let mut names: Vec<(String, &str)> = std::fs::read_dir(&out)
+            .unwrap()
+            .map(|f| f.unwrap().path())
+            .filter(|p| {
+                p.to_str()
+                    .is_some_and(|p| p.ends_with("k.chi") || p.ends_with("k.dat"))
+            })
+            .map(|p| {
+                let text = std::fs::read_to_string(&p).unwrap();
+                let from = |sub: &&str| text.contains(source(sub).to_str().unwrap());
+                let whose = ["a", "b"].into_iter().find(from).unwrap();
+                (p.file_name().unwrap().to_string_lossy().into_owned(), whose)
+            })
+            .collect();
+        names.sort();
+        std::fs::remove_dir_all(&out).unwrap();
+        names
+    };
+    let first = |name: &str| (name.to_owned(), "a");
+    let second = |name: &str| (name.to_owned(), "b");
+    let both = [second("cu_2k.chi"), first("cuk.chi")];
+
+    load(&mut h, &[source("a")]);
+    load(&mut h, &[source("b")]);
+    assert_eq!(written(), both, "two loads");
+
+    click(&mut h, "Autobk");
+    let field = |h: &Harness<'static, XafsViewApp>| {
+        let node = h.get_by_label("Output file");
+        node.accesskit_node().value().unwrap()
+    };
+    let start = |h: &mut Harness<'static, XafsViewApp>, checked: &[usize]| {
+        h.state_mut().session.selected = checked.iter().copied().collect();
+        h.run();
+        h.get_by_label("Autobk Start").click();
+        settle(h);
+    };
+    assert_eq!(field(&h), "cu_2.chi");
+    start(&mut h, &[1]);
+    assert_eq!(written(), [second("cu_2k.chi")], "one group");
+    start(&mut h, &[0, 1]);
+    assert_eq!(written(), both, "the checked groups");
+    h.get_by_label("Multiple AUTOBK").click();
+    settle(&mut h);
+    assert_eq!(written(), both, "every group");
+
+    h.state_mut().session.groups[1].label = "low".to_owned();
+    start(&mut h, &[1]);
+    assert_eq!(field(&h), "low.chi");
+    assert_eq!(written(), [second("lowk.chi")], "a renamed group");
+    h.state_mut().session.groups[1].label = "cu".to_owned();
+
+    h.get_by_label("Output file").click();
+    h.run();
+    h.get_by_label("Output file").type_text("-run2.chi");
+    h.run();
+    assert_eq!(field(&h), "cu_2.chi-run2.chi");
+    start(&mut h, &[1]);
+    assert_eq!(written(), [second("cu_2.chi-run2k.chi")], "a typed name");
+    start(&mut h, &[0]);
+    assert_eq!(written(), [first("cuk.chi")], "typed for another group");
+
+    h.state_mut().session.selected = [1].into();
+    h.state_mut().run_feffit();
+    settle(&mut h);
+    assert_eq!(written(), [second("cu_2k.dat")], "a fit");
+    let ctx = h.ctx.clone();
+    for action in ["run_all", "save_chi"] {
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let args = serde_json::from_value(serde_json::json!({ "action": action })).unwrap();
+        h.state_mut().handle_mcp_request(
+            crate::mcp::McpRequest::FeffitBatch { args, reply: tx },
+            &ctx,
+        );
+        settle(&mut h);
+        rx.try_recv().unwrap().unwrap();
+    }
+    assert_eq!(written(), [second("cu_2k.dat")], "a batch fit");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A fit over MCP names each group it ran on, the checked ones rather than
 /// the current one, and reports those it fitted also when another has no χ(k).
 #[test]
