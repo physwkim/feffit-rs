@@ -2053,6 +2053,17 @@ fn merged(a: &XasGroup, b: &XasGroup, by: MergeWeight) -> Vec<String> {
     says!(done.map(|m| (numbers(&m.group), m.group.mu, m.group.stddev)))
 }
 
+/// A project of one record that says nothing of how it was reduced.
+fn silent_project(at: &At) -> AthenaProject {
+    let g = normalized("a", at);
+    let mut project = AthenaProject::from_groups([&g], &ReduceParams::default(), "test").project;
+    for r in &mut project.records {
+        r.args
+            .retain(|(k, _)| ["label", "is_xmu"].contains(&k.as_str()));
+    }
+    project
+}
+
 /// Spectra as projects hold them, and the steps that compute them.
 fn projects() -> Vec<Case> {
     vec![
@@ -2105,6 +2116,19 @@ fn projects() -> Vec<Case> {
             ]);
             let lost = made.notes.into_iter().find(|n| n.contains("no number"));
             fills!(lost.map_or(Ok(()), Err), made.project.to_text())
+        }),
+        ("AthenaProject::to_groups", |at| {
+            let done = silent_project(at).to_groups(&fallback(at)).reduce(|| ());
+            // Demeter's own where the record has none.
+            at.not_taken(&[
+                "AutobkParams.clamp_lo",
+                "AutobkParams.clamp_hi",
+                "XftrParams.qmax_out",
+            ]);
+            done.groups
+                .into_iter()
+                .map(|(g, done)| fills!(done, numbers(&g)).concat())
+                .collect()
         }),
     ]
 }

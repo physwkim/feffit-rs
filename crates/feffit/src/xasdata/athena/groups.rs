@@ -706,7 +706,7 @@ fn record_params(
     xftr.window = window(record, &["bft_rwindow", "bft_win"], xftr.window, &mut note);
     xftr.dr = kaiser_taper(xftr.window, xftr.dr);
     // larch's rule, which XAFSView follows too.
-    xftr.qmax_out = ft.kmax + 2.0;
+    xftr.qmax_out = (ft.kmax + 2.0).max(0.0);
 
     ReduceParams {
         pre,
