@@ -14,8 +14,8 @@ use feffit::xasproc::mathutils::dmude;
 use rsplot::YAxis;
 use xraydb::XrayDb;
 
-use crate::group_remap::{Failures, GroupRemap, Picks, reason};
-use crate::group_tools::{GroupChange, checked, group_checkboxes, group_combo, pick};
+use crate::group_remap::{Failures, reason};
+use crate::group_tools::{GroupChange, Marks, Pick, checked, group_checkboxes, pick, pick_each};
 use crate::limit::free;
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
 use crate::session::{Groups, Held, Stamp};
@@ -47,13 +47,13 @@ pub struct AlignWindow {
     plot: crate::plot::Plot,
     db: XrayDb,
     mode: Mode,
-    standard: Option<usize>,
+    standard: Pick,
     with: AlignWith,
     fit: AlignFit,
-    data: Vec<bool>,
+    data: Marks,
     /// Each held by the standard and the group it shifts.
     rows: Vec<Held<Row>>,
-    target: Option<usize>,
+    target: Pick,
     /// The point on the edge that moves, eV from the edge the group has
     /// now: it goes with the group through any change.
     from_off: f64,
@@ -61,21 +61,12 @@ pub struct AlignWindow {
     /// The edge `to` was last guessed as, for the label beside it.
     edge: Option<String>,
     /// The group and spectrum `from` and `to` were seeded for.
-    seeded: Option<(usize, AlignWith)>,
+    seeded: Option<(Pick, AlignWith)>,
     note: Option<String>,
     failures: Failures,
     dirty: bool,
     /// The list's write the plot was drawn after.
     drawn: u64,
-}
-
-impl Picks for AlignWindow {
-    fn remap_groups(&mut self, remap: GroupRemap) {
-        self.standard = self.standard.and_then(|i| remap.index(i));
-        remap.flags(&mut self.data);
-        self.target = self.target.and_then(|i| remap.index(i));
-        self.seeded = self.seeded.and_then(|(i, w)| Some((remap.index(i)?, w)));
-    }
 }
 
 impl AlignWindow {
@@ -89,12 +80,12 @@ impl AlignWindow {
             plot,
             db: XrayDb::new(),
             mode: Mode::Align,
-            standard: None,
+            standard: Pick::default(),
             with: AlignWith::Mu,
             fit: AlignFit::default(),
-            data: Vec::new(),
+            data: Marks::default(),
             rows: Vec::new(),
-            target: None,
+            target: Pick::default(),
             from_off: 0.0,
             to: 0.0,
             edge: None,
@@ -120,13 +111,13 @@ impl AlignWindow {
         self.rows.retain(|r| {
             r.get(groups)
                 .and_then(|r| groups.place(r.group))
-                .is_some_and(|i| data.get(i) == Some(&true))
+                .is_some_and(|i| data.has(groups, i))
         });
     }
 
     /// The edge the group to calibrate has now.
-    fn edge_now(&self, groups: &[XasGroup]) -> Option<f64> {
-        let g = self.target.and_then(|i| groups.get(i))?;
+    fn edge_now(&self, groups: &Groups) -> Option<f64> {
+        let g = self.target.get(groups)?;
         self.with.edge(g).ok().map(|(_, e0)| e0)
     }
 
@@ -139,11 +130,11 @@ impl AlignWindow {
         move |g| with.spectrum(g).is_some()
     }
 
-    fn data_groups(&self, groups: &[XasGroup]) -> Vec<usize> {
-        checked(groups, &self.data, self.usable())
-            .into_iter()
-            .filter(|&i| Some(i) != self.standard)
-            .collect()
+    fn data_groups(&self, groups: &Groups) -> Vec<usize> {
+        let standard = self.standard.at(groups);
+        let mut data = checked(groups, &self.data, self.usable());
+        data.retain(|&i| Some(i) != standard);
+        data
     }
 
     pub fn show(
@@ -235,7 +226,7 @@ impl AlignWindow {
                     self.rows.clear();
                     self.dirty = true;
                 }
-                if group_combo(ui, "Standard", groups, &mut self.standard, &usable) {
+                if self.standard.combo(ui, "Standard", groups, &usable) {
                     self.rows.clear();
                     self.dirty = true;
                 }
@@ -249,7 +240,8 @@ impl AlignWindow {
                     self.dirty = true;
                 }
                 ui.separator();
-                let can = self.standard.is_some() && !self.data_groups(groups).is_empty();
+                let can =
+                    self.standard.at(groups).is_some() && !self.data_groups(groups).is_empty();
                 ui.horizontal(|ui| {
                     if ui
                         .add_enabled(can, egui::Button::new("Fit shifts"))
@@ -279,7 +271,7 @@ impl AlignWindow {
                          E₀ setting."
                     }
                 });
-                if group_combo(ui, "Group", groups, &mut self.target, &usable) {
+                if self.target.combo(ui, "Group", groups, &usable) {
                     self.dirty = true;
                 }
                 self.reseed(groups);
@@ -363,9 +355,10 @@ impl AlignWindow {
         self.note = None;
         self.dirty = true;
         self.rows.clear();
-        let Some((si, s)) = self.standard.and_then(|i| Some((i, groups.get(i)?))) else {
+        let Some(si) = self.standard.at(groups) else {
             return;
         };
+        let s = &groups[si];
         for i in self.data_groups(groups) {
             let g = &groups[i];
             match align_groups(s, g, self.with, &self.fit) {
@@ -412,8 +405,8 @@ impl AlignWindow {
 
     /// A newly picked group or spectrum to calibrate: `from` is the
     /// spectrum's edge, `to` the tabulated edge nearest it.
-    fn reseed(&mut self, groups: &[XasGroup]) {
-        let now = self.target.map(|i| (i, self.with));
+    fn reseed(&mut self, groups: &Groups) {
+        let now = self.target.at(groups).map(|_| (self.target, self.with));
         if self.seeded == now {
             return;
         }
@@ -442,8 +435,8 @@ impl AlignWindow {
         self.failures.clear();
         self.note = None;
         self.dirty = true;
-        let i = self.target?;
-        let mut g = groups.get(i)?.clone();
+        let i = self.target.at(groups)?;
+        let mut g = groups[i].clone();
         let from = match self.with.edge(&g) {
             Ok((_, e0)) => e0 + self.from_off,
             Err(e) => {
@@ -499,7 +492,7 @@ impl AlignWindow {
                     },
                     YAxis::Left,
                 );
-                if let Some(s) = self.standard.and_then(|i| groups.get(i))
+                if let Some(s) = self.standard.get(groups)
                     && let Some((x, y)) = deriv(s, self.with, 0.0)
                 {
                     self.plot
@@ -528,7 +521,7 @@ impl AlignWindow {
             Mode::Calibrate => {
                 self.plot.set_graph_title("Calibrate");
                 self.plot.set_graph_y_label("dμ/dE", YAxis::Left);
-                if let Some(g) = self.target.and_then(|i| groups.get(i))
+                if let Some(g) = self.target.get(groups)
                     && let Some(mu) = self.with.spectrum(g)
                 {
                     let (x, y) = (g.energy.clone(), dmude(&mu, &g.energy));
@@ -688,11 +681,7 @@ impl AlignWindow {
     }
 
     /// Every argument of an `align` call checked, the window left as it is.
-    fn check_mcp(
-        &self,
-        groups: &[XasGroup],
-        a: &crate::mcp::AlignArgs,
-    ) -> Result<AlignCall, String> {
+    fn check_mcp(&self, groups: &Groups, a: &crate::mcp::AlignArgs) -> Result<AlignCall, String> {
         let with = match a.compare.as_deref() {
             None => self.with,
             Some("mu") => AlignWith::Mu,
@@ -709,20 +698,14 @@ impl AlignWindow {
         let (standard, data, target, from_edge) = match mode {
             Mode::Align => {
                 let standard = match &a.standard {
-                    Some(l) => Some(pick(groups, l, usable, what)?),
+                    Some(l) => Pick::of(groups, Some(pick(groups, l, usable, what)?)),
                     None => self.standard,
                 };
                 let data = match &a.data {
-                    Some(labels) => {
-                        let mut flags = vec![false; groups.len()];
-                        for l in labels {
-                            flags[pick(groups, l, usable, what)?] = true;
-                        }
-                        flags
-                    }
+                    Some(labels) => Marks::of(groups, pick_each(groups, labels, usable, what)?),
                     None => self.data.clone(),
                 };
-                let Some(s) = standard else {
+                let Some(s) = standard.at(groups) else {
                     return Err("pick a standard".to_owned());
                 };
                 if checked(groups, &data, usable).iter().all(|&i| i == s) {
@@ -732,18 +715,14 @@ impl AlignWindow {
             }
             Mode::Calibrate => {
                 let target = match &a.group {
-                    Some(l) => Some(pick(groups, l, usable, what)?),
+                    Some(l) => Pick::of(groups, Some(pick(groups, l, usable, what)?)),
                     None => self.target,
                 };
-                let Some(t) = target.filter(|&t| t < groups.len()) else {
+                let Some(g) = target.get(groups) else {
                     return Err("pick a group to calibrate".to_owned());
                 };
                 let from_edge = match a.from {
-                    Some(_) => Some(
-                        with.edge(&groups[t])
-                            .map_err(|_| "no edge found to calibrate")?
-                            .1,
-                    ),
+                    Some(_) => Some(with.edge(g).map_err(|_| "no edge found to calibrate")?.1),
                     None => None,
                 };
                 (self.standard, self.data.clone(), target, from_edge)
@@ -766,8 +745,8 @@ impl AlignWindow {
 struct AlignCall {
     with: AlignWith,
     mode: Mode,
-    standard: Option<usize>,
-    data: Vec<bool>,
-    target: Option<usize>,
+    standard: Pick,
+    data: Marks,
+    target: Pick,
     from_edge: Option<f64>,
 }

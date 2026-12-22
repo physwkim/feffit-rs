@@ -10,15 +10,15 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui;
-use feffit::xasdata::XasGroup;
 use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::align::{AlignFit, AlignWith, align_groups, apply_alignment};
 
-use crate::group_remap::{GroupRemap, Picks, reason};
-use crate::group_tools::{GroupChange, group_combo, has_mu, pick};
+use crate::group_remap::reason;
+use crate::group_tools::{GroupChange, Pick, has_mu, pick};
 use crate::import::{BatchSetup, ImportState};
 use crate::limit::{Limit, free};
 use crate::plot::RED;
+use crate::session::Groups;
 use crate::status_log::{LogEntry, with_items};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,7 +194,7 @@ pub struct WatcherWindow {
     stop_after: usize,
     align: bool,
     fit: AlignFit,
-    standard: Option<usize>,
+    standard: Pick,
     running: Option<Running>,
     /// How the last watch started reads its scans: the columns as chosen
     /// then, whatever Open data shows since.
@@ -212,12 +212,6 @@ pub struct WatcherWindow {
     error: Option<String>,
 }
 
-impl Picks for WatcherWindow {
-    fn remap_groups(&mut self, remap: GroupRemap) {
-        self.standard = self.standard.and_then(|i| remap.index(i));
-    }
-}
-
 impl WatcherWindow {
     pub fn new() -> Self {
         Self {
@@ -229,7 +223,7 @@ impl WatcherWindow {
             stop_after: 0,
             align: true,
             fit: AlignFit::default(),
-            standard: None,
+            standard: Pick::default(),
             running: None,
             setup: None,
             queue: Vec::new(),
@@ -260,11 +254,11 @@ impl WatcherWindow {
 
     /// The group scans are aligned to: the one picked, else the first with
     /// μ(E), which may be the first scan imported.
-    fn standard_of(&mut self, groups: &[XasGroup]) -> Option<usize> {
-        if self.standard.is_none() {
-            self.standard = groups.iter().position(has_mu);
+    fn standard_of(&mut self, groups: &Groups) -> Option<usize> {
+        if self.standard.at(groups).is_none() {
+            self.standard = Pick::of(groups, groups.iter().position(has_mu));
         }
-        self.standard
+        self.standard.at(groups)
     }
 
     /// The status-line messages since the last call.
@@ -275,11 +269,7 @@ impl WatcherWindow {
     /// Start watching, from what the folder holds now, aligning to the
     /// picked group, else the first with μ(E); the scans are read with the
     /// columns `import` has chosen now.
-    fn start(
-        &mut self,
-        groups: &[XasGroup],
-        import: Option<&ImportState>,
-    ) -> Result<String, String> {
+    fn start(&mut self, groups: &Groups, import: Option<&ImportState>) -> Result<String, String> {
         let (dir, pattern, setup) = self.ready(import, &self.dir, &self.pattern, self.interval)?;
         let seen = listing(&dir, self.kind, &pattern).map_err(|e| e.to_string())?;
         self.standard_of(groups);
@@ -409,7 +399,7 @@ impl WatcherWindow {
     /// `stop_after` still wants, the rest waiting to replace one that fails.
     /// The watch stops once `stop_after` scans are imported, and leaves out
     /// those still waiting.
-    pub fn take_queue(&mut self, groups: &[XasGroup]) -> Option<(Vec<PathBuf>, BatchSetup)> {
+    pub fn take_queue(&mut self, groups: &Groups) -> Option<(Vec<PathBuf>, BatchSetup)> {
         let setup = self.setup.clone()?;
         let wanted = match self.stop_after {
             0 => usize::MAX,
@@ -447,11 +437,7 @@ impl WatcherWindow {
 
     /// Once the import job is applied: the scans that became groups counted,
     /// and each aligned to the standard, when asked.
-    pub fn after_import(
-        &mut self,
-        groups: &[XasGroup],
-        fallback: &ReduceParams,
-    ) -> Vec<GroupChange> {
+    pub fn after_import(&mut self, groups: &Groups, fallback: &ReduceParams) -> Vec<GroupChange> {
         let mut imported = Vec::new();
         for p in std::mem::take(&mut self.importing) {
             let path = format!("{}: ", p.display());
@@ -500,7 +486,7 @@ impl WatcherWindow {
         out
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, groups: &[XasGroup], import: Option<&ImportState>) {
+    pub fn show(&mut self, ctx: &egui::Context, groups: &Groups, import: Option<&ImportState>) {
         if !self.open {
             return;
         }
@@ -519,7 +505,7 @@ impl WatcherWindow {
         self.open = open;
     }
 
-    fn body(&mut self, ui: &mut egui::Ui, groups: &[XasGroup], import: Option<&ImportState>) {
+    fn body(&mut self, ui: &mut egui::Ui, groups: &Groups, import: Option<&ImportState>) {
         let idle = self.running.is_none();
         let columns = match (&self.running, &self.setup) {
             (Some(_), Some(s)) => s.source.clone(),
@@ -570,7 +556,7 @@ impl WatcherWindow {
             });
             ui.checkbox(&mut self.align, "Align each group");
             if self.align {
-                group_combo(ui, "Align to", groups, &mut self.standard, has_mu);
+                self.standard.combo(ui, "Align to", groups, has_mu);
                 ui.weak("By the foils when both have one, else by μ(E), as Athena does.");
                 ui.horizontal(|ui| {
                     let l = ui.label("Fit from");
@@ -627,7 +613,7 @@ impl WatcherWindow {
     /// MCP `watcher`: set the watch, then start, stop, check or report.
     pub fn apply_mcp(
         &mut self,
-        groups: &[XasGroup],
+        groups: &Groups,
         import: Option<&ImportState>,
         a: &crate::mcp::WatcherArgs,
     ) -> Result<String, String> {
@@ -699,7 +685,7 @@ impl WatcherWindow {
     /// the window left as it is.
     fn check_mcp(
         &self,
-        groups: &[XasGroup],
+        groups: &Groups,
         import: Option<&ImportState>,
         a: &crate::mcp::WatcherArgs,
     ) -> Result<WatcherCall, String> {
@@ -726,7 +712,7 @@ impl WatcherWindow {
             return Err("stop the watch to change its folder, pattern or interval".to_owned());
         }
         let standard = match &a.standard {
-            Some(l) => Some(pick(groups, l, has_mu, "μ(E)")?),
+            Some(l) => Pick::of(groups, Some(pick(groups, l, has_mu, "μ(E)")?)),
             None => self.standard,
         };
         let action = match a.action.as_str() {
@@ -767,7 +753,7 @@ struct WatcherCall {
     kind: Option<PatternKind>,
     interval: u64,
     stop_after: usize,
-    standard: Option<usize>,
+    standard: Pick,
     action: WatchAction,
 }
 
@@ -816,18 +802,18 @@ mod tests {
         w.pattern = "scan".to_owned();
         let mut bad = two_columns();
         bad.mode = crate::import::ImportMode::Reference;
-        assert!(w.start(&[], Some(&bad)).is_err());
+        assert!(w.start(&Groups::default(), Some(&bad)).is_err());
         assert!(w.running.is_none());
 
         let chosen = two_columns();
         let spec = chosen.to_spec().unwrap();
-        w.start(&[], Some(&chosen)).unwrap();
+        w.start(&Groups::default(), Some(&chosen)).unwrap();
         let scan = dir.join("scan.001");
         w.queue.extend([scan.clone(), scan.clone()]);
-        let (paths, setup) = w.take_queue(&[]).unwrap();
+        let (paths, setup) = w.take_queue(&Groups::default()).unwrap();
         assert_eq!(paths, [scan]);
         assert_eq!(setup.spec, spec);
-        assert!(w.take_queue(&[]).is_none());
+        assert!(w.take_queue(&Groups::default()).is_none());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -841,7 +827,7 @@ mod tests {
         let mut w = WatcherWindow::new();
         w.dir = dir.display().to_string();
         w.pattern = "scan ".to_owned();
-        w.start(&[], Some(&two_columns())).unwrap();
+        w.start(&Groups::default(), Some(&two_columns())).unwrap();
         let (noticed, complete) = w.check(Instant::now()).unwrap();
         assert!(noticed.is_empty() && complete.is_empty(), "{noticed:?}");
         std::fs::remove_dir_all(dir).unwrap();
@@ -889,7 +875,7 @@ mod tests {
         let mut w = WatcherWindow::new();
         w.dir = dir.display().to_string();
         w.pattern = "scan".to_owned();
-        w.start(&[], Some(&two_columns())).unwrap();
+        w.start(&Groups::default(), Some(&two_columns())).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(w.check(Instant::now()).is_err());
         assert!(w.running.as_ref().unwrap().failed.is_some());
@@ -917,7 +903,7 @@ mod tests {
             emax: None,
             standard: None,
         };
-        let e = w.apply_mcp(&[], None, &a).unwrap_err();
+        let e = w.apply_mcp(&Groups::default(), None, &a).unwrap_err();
         assert_eq!(e, format!("interval {} outside 1..=3600", u64::MAX));
         assert_eq!(w.interval, 120);
     }
@@ -940,7 +926,7 @@ mod tests {
                 emax: None,
                 standard: None,
             };
-            w.apply_mcp(&[], None, &a).unwrap_err();
+            w.apply_mcp(&Groups::default(), None, &a).unwrap_err();
             assert_eq!((&w.dir, &w.pattern), (&dir, &pattern), "{action}");
         }
     }
@@ -961,7 +947,7 @@ mod tests {
             emax: None,
             standard: None,
         };
-        w.apply_mcp(&[], None, &a).unwrap();
+        w.apply_mcp(&Groups::default(), None, &a).unwrap();
         assert_eq!(
             w.dir,
             crate::mcp::McpPath::from("/data/run1")
@@ -980,10 +966,12 @@ mod tests {
         w.dir = dir.display().to_string();
         w.pattern = "scan".to_owned();
         w.queue.push(dir.join("scan.001"));
-        let e = w.start(&[], Some(&two_columns())).unwrap_err();
+        let e = w
+            .start(&Groups::default(), Some(&two_columns()))
+            .unwrap_err();
         assert_eq!(e, "the last watch's scans are still being imported");
         w.queue.clear();
-        w.start(&[], Some(&two_columns())).unwrap();
+        w.start(&Groups::default(), Some(&two_columns())).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -996,7 +984,7 @@ mod tests {
         let mut w = WatcherWindow::new();
         w.dir = dir.display().to_string();
         w.pattern = "scan".to_owned();
-        w.start(&[], Some(&two_columns())).unwrap();
+        w.start(&Groups::default(), Some(&two_columns())).unwrap();
         let args = |interval: u64| crate::mcp::WatcherArgs {
             action: "status".into(),
             dir: Some(dir.display().to_string().into()),
@@ -1009,8 +997,10 @@ mod tests {
             emax: None,
             standard: None,
         };
-        w.apply_mcp(&[], None, &args(120)).unwrap();
-        let e = w.apply_mcp(&[], None, &args(10)).unwrap_err();
+        w.apply_mcp(&Groups::default(), None, &args(120)).unwrap();
+        let e = w
+            .apply_mcp(&Groups::default(), None, &args(10))
+            .unwrap_err();
         assert_eq!(
             e,
             "stop the watch to change its folder, pattern or interval"
@@ -1028,7 +1018,7 @@ mod tests {
         w.dir = dir.display().to_string();
         w.pattern = "scan".to_owned();
         w.interval = u64::MAX;
-        w.start(&[], Some(&two_columns())).unwrap();
+        w.start(&Groups::default(), Some(&two_columns())).unwrap();
         let ctx = egui::Context::default();
         w.tick(&ctx, Instant::now());
         assert!(w.error.is_none());

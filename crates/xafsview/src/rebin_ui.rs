@@ -10,8 +10,8 @@ use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::rebin::{RebinGrid, rebin_and_compute, rebin_group};
 use rsplot::YAxis;
 
-use crate::group_remap::{Failures, GroupRemap, Picks, reason};
-use crate::group_tools::{GroupChange, group_combo, has_mu, pick, pick_each};
+use crate::group_remap::{Failures, reason};
+use crate::group_tools::{GroupChange, Pick, has_mu, pick, pick_each};
 use crate::limit::Limit;
 use crate::plot::{BLUE, ORANGE, RED};
 use crate::session::{Groups, Held};
@@ -32,7 +32,7 @@ struct Shown {
 pub struct RebinWindow {
     pub open: bool,
     plot: crate::plot::Plot,
-    target: Option<usize>,
+    target: Pick,
     grid: RebinGrid,
     /// The last rebinning of the target, made or refused.
     preview: Held<Result<Shown, String>>,
@@ -48,12 +48,6 @@ fn edge(g: &XasGroup) -> Option<f64> {
     g.e0_or_find().ok()
 }
 
-impl Picks for RebinWindow {
-    fn remap_groups(&mut self, remap: GroupRemap) {
-        self.target = self.target.and_then(|i| remap.index(i));
-    }
-}
-
 impl RebinWindow {
     /// Build the window with its own plot (`PlotId` 13).
     pub fn new(render_state: &RenderState) -> Self {
@@ -63,7 +57,7 @@ impl RebinWindow {
         Self {
             open: false,
             plot,
-            target: None,
+            target: Pick::default(),
             grid: RebinGrid::default(),
             preview: Held::default(),
             note: None,
@@ -88,10 +82,10 @@ impl RebinWindow {
         if !self.open {
             return out;
         }
-        if self.target.is_none() {
-            self.target = groups.iter().position(has_mu);
+        if self.target.at(groups).is_none() {
+            self.target = Pick::of(groups, groups.iter().position(has_mu));
         }
-        if self.preview.of() != groups.stamps(self.target) {
+        if self.preview.of() != groups.stamps(self.target.at(groups)) {
             self.rebin_target(groups);
         }
         self.dirty |= groups.written_since(&mut self.drawn);
@@ -130,8 +124,8 @@ impl RebinWindow {
         checked: &[usize],
         fallback: &ReduceParams,
     ) -> Vec<GroupChange> {
-        let mut changed = group_combo(ui, "Group", groups, &mut self.target, has_mu);
-        if let Some(e0) = self.target.and_then(|i| groups.get(i)).and_then(edge) {
+        let mut changed = self.target.combo(ui, "Group", groups, has_mu);
+        if let Some(e0) = self.target.get(groups).and_then(edge) {
             ui.label(format!("Edge energy {e0:.2} eV"));
         }
         ui.separator();
@@ -173,7 +167,11 @@ impl RebinWindow {
             .on_hover_text("Add the rebinned μ(E) as a group, computed with this group's settings")
             .clicked()
         {
-            out.extend(self.make(groups, self.target.into_iter().collect(), fallback));
+            out.extend(self.make(
+                groups,
+                self.target.at(groups).into_iter().collect(),
+                fallback,
+            ));
         }
         let marked: Vec<usize> = checked
             .iter()
@@ -204,7 +202,7 @@ impl RebinWindow {
 
     fn rebin_target(&mut self, groups: &Groups) {
         self.dirty = true;
-        let Some(g) = self.target.and_then(|i| groups.get(i)) else {
+        let Some(g) = self.target.get(groups) else {
             self.preview.clear();
             return;
         };
@@ -215,7 +213,7 @@ impl RebinWindow {
                 from: g.energy.len(),
             })
             .map_err(|e| format!("{}: {}", g.label, reason(&g.label, &e)));
-        self.preview = Held::new(made, groups.stamps(self.target));
+        self.preview = Held::new(made, groups.stamps(self.target.at(groups)));
     }
 
     /// Rebinned groups of `which`, each computed as Athena computes one.
@@ -251,10 +249,7 @@ impl RebinWindow {
 
     fn rebuild_plot(&mut self, groups: &Groups) {
         self.plot.clear();
-        let (Some(Ok(s)), Some(g)) = (
-            self.preview.get(groups),
-            self.target.and_then(|i| groups.get(i)),
-        ) else {
+        let (Some(Ok(s)), Some(g)) = (self.preview.get(groups), self.target.get(groups)) else {
             return;
         };
         self.plot.set_graph_x_label("Energy (eV)");
@@ -293,7 +288,7 @@ impl RebinWindow {
         let first = which[0];
         self.open = true;
         self.grid = grid;
-        self.target = Some(first);
+        self.target = Pick::of(groups, Some(first));
         self.note = None;
         self.failures.clear();
         self.rebin_target(groups);
@@ -330,7 +325,7 @@ impl RebinWindow {
     /// the groups to rebin, the first shown, and the grid.
     fn check_mcp(
         &self,
-        groups: &[XasGroup],
+        groups: &Groups,
         a: &crate::mcp::RebinArgs,
     ) -> Result<(Vec<usize>, RebinGrid), String> {
         let which: Vec<usize> = match (&a.group, &a.groups) {
@@ -342,6 +337,7 @@ impl RebinWindow {
             (None, Some(ls)) => pick_each(groups, ls, has_mu, "μ(E)")?,
             (None, None) => self
                 .target
+                .at(groups)
                 .or_else(|| groups.iter().position(has_mu))
                 .into_iter()
                 .collect(),

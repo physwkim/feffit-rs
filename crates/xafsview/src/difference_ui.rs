@@ -12,8 +12,7 @@ use feffit::xasdata::process::logratio::{LogRatio, log_ratio_groups};
 use feffit::xasdata::process::{How, compute_like};
 use rsplot::YAxis;
 
-use crate::group_remap::{GroupRemap, Picks};
-use crate::group_tools::{GroupChange, GroupRef, group_combo, has_chi, has_mu, pick};
+use crate::group_tools::{GroupChange, GroupRef, Pick, has_chi, has_mu, pick};
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, GREEN, ORANGE, RED};
 use crate::session::{Groups, Held, Stamp};
@@ -49,8 +48,8 @@ pub struct DifferenceWindow {
     pub open: bool,
     plot: crate::plot::Plot,
     mode: Mode,
-    standard: Option<usize>,
-    data: Option<usize>,
+    standard: Pick,
+    data: Pick,
     form: DiffForm,
     multiplier: f64,
     invert: bool,
@@ -69,13 +68,6 @@ pub struct DifferenceWindow {
     drawn: u64,
 }
 
-impl Picks for DifferenceWindow {
-    fn remap_groups(&mut self, remap: GroupRemap) {
-        self.standard = self.standard.and_then(|i| remap.index(i));
-        self.data = self.data.and_then(|i| remap.index(i));
-    }
-}
-
 impl DifferenceWindow {
     /// Build the window with its own plot (`PlotId` 11).
     pub fn new(render_state: &RenderState) -> Self {
@@ -86,8 +78,8 @@ impl DifferenceWindow {
             open: false,
             plot,
             mode: Mode::Difference,
-            standard: None,
-            data: None,
+            standard: Pick::default(),
+            data: Pick::default(),
             // Athena's normalized form, which is flattened for a group it
             // flattens, as it does by default (Demeter Diff.pm).
             form: DiffForm::Flat,
@@ -134,7 +126,11 @@ impl DifferenceWindow {
 
     /// The groups picked, as they are now.
     fn picked(&self, groups: &Groups) -> Vec<Stamp> {
-        groups.stamps(self.standard.into_iter().chain(self.data))
+        groups.stamps(
+            [self.standard, self.data]
+                .iter()
+                .filter_map(|p| p.at(groups)),
+        )
     }
 
     fn usable(&self) -> fn(&XasGroup) -> bool {
@@ -206,8 +202,8 @@ impl DifferenceWindow {
         });
         ui.separator();
         let usable = self.usable();
-        changed |= group_combo(ui, "Standard", groups, &mut self.standard, usable);
-        changed |= group_combo(ui, "Data", groups, &mut self.data, usable);
+        changed |= self.standard.combo(ui, "Standard", groups, usable);
+        changed |= self.data.combo(ui, "Data", groups, usable);
         let mut out = None;
         match self.mode {
             Mode::Difference => {
@@ -295,7 +291,7 @@ impl DifferenceWindow {
                 if changed {
                     self.stale();
                 }
-                let can = self.standard.is_some() && self.data.is_some();
+                let can = self.pair(groups).is_some();
                 if ui.add_enabled(can, egui::Button::new("Fit")).clicked() {
                     self.fit_log_ratio(groups, fallback);
                 }
@@ -319,10 +315,8 @@ impl DifferenceWindow {
         out
     }
 
-    fn pair<'g>(&self, groups: &'g [XasGroup]) -> Option<(&'g XasGroup, &'g XasGroup)> {
-        let s = self.standard.and_then(|i| groups.get(i))?;
-        let d = self.data.and_then(|i| groups.get(i))?;
-        Some((s, d))
+    fn pair<'g>(&self, groups: &'g Groups) -> Option<(&'g XasGroup, &'g XasGroup)> {
+        Some((self.standard.get(groups)?, self.data.get(groups)?))
     }
 
     fn compute_difference(&mut self, groups: &Groups) {
@@ -582,7 +576,7 @@ impl DifferenceWindow {
     /// is: the mode, the standard and data picked, the form and the 2π jumps.
     fn check_mcp(
         &self,
-        groups: &[XasGroup],
+        groups: &Groups,
         a: &crate::mcp::DifferenceArgs,
     ) -> Result<DifferenceCall, String> {
         let mode = match a.mode.as_deref().unwrap_or("difference") {
@@ -594,13 +588,13 @@ impl DifferenceWindow {
             Mode::Difference => (has_mu as fn(&XasGroup) -> bool, "μ(E)"),
             Mode::LogRatio => (has_chi as fn(&XasGroup) -> bool, "χ(k)"),
         };
-        let picked = |given: &Option<GroupRef>, now: Option<usize>| match given {
-            Some(l) => pick(groups, l, usable, what).map(Some),
-            None => Ok(now.filter(|&i| groups.get(i).is_some())),
+        let picked = |given: &Option<GroupRef>, now: Pick| match given {
+            Some(l) => pick(groups, l, usable, what).map(|i| Pick::of(groups, Some(i))),
+            None => Ok(now),
         };
         let standard = picked(&a.standard, self.standard)?;
         let data = picked(&a.data, self.data)?;
-        if standard.is_none() || data.is_none() {
+        if standard.at(groups).is_none() || data.at(groups).is_none() {
             return Err("pick a standard and data".to_owned());
         }
         let form = match &a.form {
@@ -618,7 +612,7 @@ impl DifferenceWindow {
     }
 }
 
-type DifferenceCall = (Mode, Option<usize>, Option<usize>, DiffForm, Option<i32>);
+type DifferenceCall = (Mode, Pick, Pick, DiffForm, Option<i32>);
 
 pub(crate) const TWOPI: Limit<i32> = Limit::new("twopi", -10..=10);
 

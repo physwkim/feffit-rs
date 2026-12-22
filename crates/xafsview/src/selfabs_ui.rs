@@ -14,8 +14,8 @@ use feffit::xasproc::preedge::norm_range;
 use rsplot::YAxis;
 use xraydb::XrayDb;
 
-use crate::group_remap::{Failures, GroupRemap, Picks};
-use crate::group_tools::{GroupChange, group_combo, has_chi, has_norm, pick};
+use crate::group_remap::Failures;
+use crate::group_tools::{GroupChange, Pick, has_chi, has_norm, pick};
 use crate::limit::Limit;
 use crate::plot::{BLUE, ORANGE, RED};
 use crate::session::{Groups, Held};
@@ -119,7 +119,7 @@ pub struct SelfAbsWindow {
     pub open: bool,
     plot: crate::plot::Plot,
     db: XrayDb,
-    target: Option<usize>,
+    target: Pick,
     algorithm: Algorithm,
     formula: String,
     absorber: String,
@@ -128,20 +128,13 @@ pub struct SelfAbsWindow {
     angle_out: f64,
     density: f64,
     thickness: f64,
-    seeded_for: Option<usize>,
+    seeded_for: Pick,
     corrected: Held<Corrected>,
     note: Option<String>,
     failures: Failures,
     dirty: bool,
     /// The list's write the plot was drawn after.
     drawn: u64,
-}
-
-impl Picks for SelfAbsWindow {
-    fn remap_groups(&mut self, remap: GroupRemap) {
-        self.target = self.target.and_then(|i| remap.index(i));
-        self.seeded_for = self.seeded_for.and_then(|i| remap.index(i));
-    }
 }
 
 impl SelfAbsWindow {
@@ -160,7 +153,7 @@ impl SelfAbsWindow {
             open: false,
             plot,
             db: XrayDb::new(),
-            target: None,
+            target: Pick::default(),
             algorithm: Algorithm::Fluo,
             formula: String::new(),
             absorber: String::new(),
@@ -169,7 +162,7 @@ impl SelfAbsWindow {
             angle_out: 45.0,
             density: 1.0,
             thickness: 100000.0,
-            seeded_for: None,
+            seeded_for: Pick::default(),
             corrected: Held::default(),
             note: None,
             failures: Failures::default(),
@@ -249,13 +242,9 @@ impl SelfAbsWindow {
             Algorithm::Troger => "Corrects χ(k) of a thick sample.",
             Algorithm::Atoms => "Corrects χ(k) by an amplitude and a σ².",
         });
-        changed |= group_combo(
-            ui,
-            "Group",
-            groups,
-            &mut self.target,
-            self.algorithm.usable(),
-        );
+        changed |= self
+            .target
+            .combo(ui, "Group", groups, self.algorithm.usable());
         self.reseed(groups);
         ui.separator();
         ui.horizontal(|ui| {
@@ -323,7 +312,10 @@ impl SelfAbsWindow {
         let mut out = None;
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(self.target.is_some(), egui::Button::new("Correct"))
+                .add_enabled(
+                    self.target.at(groups).is_some(),
+                    egui::Button::new("Correct"),
+                )
                 .clicked()
             {
                 self.correct(groups, fallback);
@@ -349,14 +341,14 @@ impl SelfAbsWindow {
 
     /// A newly picked group: the absorber and edge are guessed from its E0,
     /// and a formula without that absorber becomes the element.
-    fn reseed(&mut self, groups: &[XasGroup]) {
+    fn reseed(&mut self, groups: &Groups) {
         if self.seeded_for == self.target {
             return;
         }
         self.seeded_for = self.target;
         self.corrected.clear();
         self.dirty = true;
-        if let Some(e0) = self.target.and_then(|i| groups.get(i)).and_then(|g| g.e0)
+        if let Some(e0) = self.target.get(groups).and_then(|g| g.e0)
             && let Some((sym, label)) = crate::mback_ui::guess_edge(&self.db, e0)
         {
             let holds_it = |f: Vec<(String, f64)>| f.iter().any(|(s, _)| *s == sym);
@@ -378,17 +370,15 @@ impl SelfAbsWindow {
         self.note = None;
         self.dirty = true;
         self.corrected.clear();
+        let of = groups.stamps(self.target.at(groups));
         match self.run(groups, fallback) {
-            Ok(c) => self.corrected = Held::new(c, groups.stamps(self.target)),
-            Err(e) => self.failures.add(e, groups.stamps(self.target)),
+            Ok(c) => self.corrected = Held::new(c, of),
+            Err(e) => self.failures.add(e, of),
         }
     }
 
-    fn run(&self, groups: &[XasGroup], fallback: &ReduceParams) -> Result<Corrected, String> {
-        let g = self
-            .target
-            .and_then(|i| groups.get(i))
-            .ok_or("pick a group")?;
+    fn run(&self, groups: &Groups, fallback: &ReduceParams) -> Result<Corrected, String> {
+        let g = self.target.get(groups).ok_or("pick a group")?;
         let formula = self.formula()?;
         let absorber = self
             .db
@@ -485,7 +475,7 @@ impl SelfAbsWindow {
     /// type, where Athena makes every Fluo correction μ(E).
     fn make_group(&mut self, groups: &Groups, fallback: &ReduceParams) -> Option<GroupChange> {
         let c = self.corrected.get(groups)?;
-        let src = self.target.and_then(|i| groups.get(i))?;
+        let src = self.target.get(groups)?;
         let label = crate::plot::unique_label(format!("SA {}", src.label), |l| {
             groups.iter().any(|g| g.label == l)
         });
@@ -496,8 +486,10 @@ impl SelfAbsWindow {
         };
         let mut g = XasGroup::made(src, &[], how, label, c.x.clone(), c.after.clone());
         if let Err(e) = compute_like(&mut g, src, how, fallback) {
-            self.failures
-                .add(format!("{}: {e}", g.label), groups.stamps(self.target));
+            self.failures.add(
+                format!("{}: {e}", g.label),
+                groups.stamps(self.target.at(groups)),
+            );
             return None;
         }
         self.note = Some(format!("made {:?}", g.label));
@@ -564,7 +556,7 @@ impl SelfAbsWindow {
         self.target = target;
         if a.group.is_some() {
             // A pick guesses the absorber and edge, the same group's too.
-            self.seeded_for = None;
+            self.seeded_for = Pick::default();
         }
         self.reseed(groups);
         if let Some(f) = &a.formula {
@@ -617,7 +609,7 @@ impl SelfAbsWindow {
     /// it is.
     fn check_mcp(
         &self,
-        groups: &[XasGroup],
+        groups: &Groups,
         a: &crate::mcp::SelfAbsArgs,
     ) -> Result<SelfAbsCall, String> {
         let algorithm = match &a.algorithm {
@@ -636,7 +628,7 @@ impl SelfAbsWindow {
                 } else {
                     "χ(k)"
                 };
-                Some(pick(groups, l, algorithm.usable(), what)?)
+                Pick::of(groups, Some(pick(groups, l, algorithm.usable(), what)?))
             }
             None => self.target,
         };
@@ -644,7 +636,7 @@ impl SelfAbsWindow {
         if let Some(e) = edge.as_ref().filter(|e| !EDGES.contains(&e.as_str())) {
             return Err(format!("unknown edge {e:?}; one of {EDGES:?}"));
         }
-        if target.is_none() {
+        if target.at(groups).is_none() {
             return Err("pick a group".to_owned());
         }
         if let Some(f) = &a.formula {
@@ -671,7 +663,7 @@ impl SelfAbsWindow {
 /// controls as it leaves them; an `edge` of `None` is the group's own.
 struct SelfAbsCall {
     algorithm: Algorithm,
-    target: Option<usize>,
+    target: Pick,
     edge: Option<String>,
     angle_in: f64,
     angle_out: f64,

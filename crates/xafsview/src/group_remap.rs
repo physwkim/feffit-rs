@@ -30,33 +30,14 @@ impl GroupRemap {
             _ => None,
         }
     }
-
-    /// Apply to a per-group flag vector (element `i` belongs to group `i`).
-    pub fn flags(self, flags: &mut Vec<bool>) {
-        match self {
-            GroupRemap::Removed(r) if r < flags.len() => {
-                flags.remove(r);
-            }
-            GroupRemap::Removed(_) => {}
-            GroupRemap::Cleared => flags.clear(),
-            GroupRemap::Swapped(a, b) if a < flags.len() && b < flags.len() => flags.swap(a, b),
-            GroupRemap::Swapped(..) => {}
-        }
-    }
 }
 
-/// What the user picked among the groups (a target, check marks, the group a
-/// field was filled in for), kept by place: it stays on its group through a
-/// change to the list, and goes with it. A result is not kept by place but
-/// [`Held`].
+/// A group picked (a target, the group a field was filled in for), kept by
+/// place: it stays on its group through a change to the list, and goes with
+/// it. Check marks are not kept by place but as
+/// [`Marks`](crate::group_tools::Marks), nor is a result, which is [`Held`].
 pub trait Picks {
     fn remap_groups(&mut self, remap: GroupRemap);
-}
-
-impl Picks for Option<usize> {
-    fn remap_groups(&mut self, remap: GroupRemap) {
-        *self = self.and_then(|i| remap.index(i));
-    }
 }
 
 /// Why a tool failed on the group `label`, for a line that names the group
@@ -104,7 +85,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn indices_and_flags_follow_each_change() {
+    fn indices_follow_each_change() {
         let at = |remap: GroupRemap| (0..4).map(|i| remap.index(i)).collect::<Vec<_>>();
         assert_eq!(
             at(GroupRemap::Removed(1)),
@@ -115,13 +96,5 @@ mod tests {
             at(GroupRemap::Swapped(1, 2)),
             [Some(0), Some(2), Some(1), Some(3)]
         );
-        let flags = |remap: GroupRemap| {
-            let mut f = vec![true, false, false, true];
-            remap.flags(&mut f);
-            f
-        };
-        assert_eq!(flags(GroupRemap::Removed(0)), [false, false, true]);
-        assert_eq!(flags(GroupRemap::Swapped(0, 1)), [false, true, false, true]);
-        assert!(flags(GroupRemap::Cleared).is_empty());
     }
 }

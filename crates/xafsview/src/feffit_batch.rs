@@ -19,7 +19,7 @@ use rayon::prelude::*;
 
 use crate::chi_io::one_line;
 use crate::feffit_ui::{FeffitPlot, FeffitUi, SavedPath, statistic, value_and_error};
-use crate::group_remap::{GroupRemap, Picks};
+use crate::group_tools::Pick;
 use crate::limit::Limit;
 use crate::outputs::{Row, made_id};
 use crate::plot::RED;
@@ -148,10 +148,9 @@ pub(crate) fn compute_runs(
 /// checked set — the one the Data window, Multiple AUTOBK and the batch
 /// deglitch act on — so a freshly loaded series is already in the batch.
 pub struct FeffitBatch {
-    /// Anchor row for shift-range selection in the checked list (the last
-    /// plain-clicked row); `None` until a row is clicked. Stales if the group
-    /// list changes.
-    anchor: Option<usize>,
+    /// The group whose row was last clicked plainly in the checked list, from
+    /// which a shift-click extends.
+    anchor: Pick,
     /// Results of the last "Run all" (one per member that existed at run time),
     /// in ascending group order; read through [`placed`](Self::placed).
     runs: Vec<GroupRun>,
@@ -172,7 +171,7 @@ pub struct FeffitBatch {
 impl Default for FeffitBatch {
     fn default() -> Self {
         Self {
-            anchor: None,
+            anchor: Pick::default(),
             runs: Vec::new(),
             // Default to the most-used items (N and the bond distance reff+Δr).
             save_sel: [false, false, true, false, false, false, false, true],
@@ -181,12 +180,6 @@ impl Default for FeffitBatch {
             show_on_graph: true,
             graph_dirty: false,
         }
-    }
-}
-
-impl Picks for FeffitBatch {
-    fn remap_groups(&mut self, remap: GroupRemap) {
-        self.anchor = self.anchor.and_then(|i| remap.index(i));
     }
 }
 
@@ -234,12 +227,14 @@ impl FeffitBatch {
                 .max_height(260.0)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
+                    let mut anchor = self.anchor.at(groups);
                     crate::widgets::select_index_list(
                         ui,
                         groups.iter().map(|g| g.label.as_str()),
                         checked,
-                        &mut self.anchor,
+                        &mut anchor,
                     );
+                    self.anchor = Pick::of(groups, anchor);
                 });
         }
 

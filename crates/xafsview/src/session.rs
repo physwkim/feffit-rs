@@ -79,6 +79,11 @@ impl Groups {
         }
     }
 
+    /// Where the group of this [`Stamp::id`] is; `None` once removed.
+    pub fn with_id(&self, id: u64) -> Option<usize> {
+        self.stamps.iter().position(|s| s.id == id)
+    }
+
     /// Where the group of `of` is, changed since or not; `None` once removed.
     pub fn place(&self, of: Stamp) -> Option<usize> {
         match self.find(of) {

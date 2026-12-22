@@ -10,8 +10,10 @@ use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
 use feffit::xasdata::process::{How, compute_like};
 use rsplot::YAxis;
 
-use crate::group_remap::{Failures, GroupRemap, Picks};
-use crate::group_tools::{GroupChange, checked, group_checkboxes, has_chi, has_mu, has_norm};
+use crate::group_remap::Failures;
+use crate::group_tools::{
+    GroupChange, Marks, Pick, checked, group_checkboxes, has_chi, has_mu, has_norm, pick, pick_each,
+};
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
 use crate::session::{Groups, Held};
 
@@ -67,21 +69,14 @@ pub struct MergeWindow {
     plot: crate::plot::Plot,
     space: MergeSpace,
     weight: MergeWeight,
-    picked: Vec<bool>,
-    standard: Option<usize>,
+    picked: Marks,
+    standard: Pick,
     /// Of the groups merged.
     made: Held<Made>,
     failures: Failures,
     dirty: bool,
     /// The list's write the plot was drawn after.
     drawn: u64,
-}
-
-impl Picks for MergeWindow {
-    fn remap_groups(&mut self, remap: GroupRemap) {
-        remap.flags(&mut self.picked);
-        self.standard = self.standard.and_then(|i| remap.index(i));
-    }
 }
 
 impl MergeWindow {
@@ -95,8 +90,8 @@ impl MergeWindow {
             plot,
             space: MergeSpace::Mu,
             weight: MergeWeight::Importance,
-            picked: Vec::new(),
-            standard: None,
+            picked: Marks::default(),
+            standard: Pick::default(),
             made: Held::default(),
             failures: Failures::default(),
             dirty: true,
@@ -109,10 +104,11 @@ impl MergeWindow {
     }
 
     /// The groups merged, the standard first.
-    fn order(&self, groups: &[XasGroup]) -> Vec<usize> {
+    fn order(&self, groups: &Groups) -> Vec<usize> {
         let picked = checked(groups, &self.picked, usable(self.space));
         let standard = self
             .standard
+            .at(groups)
             .filter(|s| picked.contains(s))
             .or(picked.first().copied());
         standard
@@ -197,8 +193,9 @@ impl MergeWindow {
             .map_or("— check groups —", |&i| groups[i].label.as_str());
         crate::group_tools::labelled_combo(ui, "Standard", shown, |ui| {
             for &i in &order {
+                let this = Pick::of(groups, Some(i));
                 self.dirty |= ui
-                    .selectable_value(&mut self.standard, Some(i), &groups[i].label)
+                    .selectable_value(&mut self.standard, this, &groups[i].label)
                     .clicked();
             }
         });
@@ -336,9 +333,9 @@ impl MergeWindow {
     /// the space, the weight, the groups merged and the standard.
     fn check_mcp(
         &self,
-        groups: &[XasGroup],
+        groups: &Groups,
         a: &crate::mcp::MergeArgs,
-    ) -> Result<(MergeSpace, MergeWeight, Vec<bool>, Option<usize>), String> {
+    ) -> Result<(MergeSpace, MergeWeight, Marks, Pick), String> {
         let space = match a.space.as_deref().map(str::to_ascii_lowercase).as_deref() {
             None => self.space,
             Some("mu") => MergeSpace::Mu,
@@ -360,25 +357,19 @@ impl MergeWindow {
             MergeSpace::Chi => "χ(k)",
         };
         let picked = match &a.groups {
-            Some(labels) => {
-                let mut flags = vec![false; groups.len()];
-                for l in labels {
-                    flags[crate::group_tools::pick(groups, l, usable(space), what)?] = true;
-                }
-                flags
-            }
+            Some(labels) => Marks::of(groups, pick_each(groups, labels, usable(space), what)?),
             None => self.picked.clone(),
         };
         let standard = match &a.standard {
             Some(l) => {
-                let i = crate::group_tools::pick(groups, l, usable(space), what)?;
-                if !picked.get(i).copied().unwrap_or(false) {
+                let i = pick(groups, l, usable(space), what)?;
+                if !picked.has(groups, i) {
                     let label = &groups[i].label;
                     return Err(format!(
                         "the standard, group {i} {label:?}, is not among the groups merged"
                     ));
                 }
-                Some(i)
+                Pick::of(groups, Some(i))
             }
             None => self.standard,
         };

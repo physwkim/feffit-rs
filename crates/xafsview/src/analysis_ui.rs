@@ -21,7 +21,7 @@ use rsplot::YAxis;
 
 use crate::chi_io::one_line;
 use crate::group_remap::{Failures, GroupRemap, Picks};
-use crate::group_tools::{GroupRef, pick, pick_each};
+use crate::group_tools::{GroupRef, Marks, pick, pick_each};
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, CYAN, GREEN, ORANGE, PURPLE, RED};
 use crate::session::{Groups, Held};
@@ -45,19 +45,19 @@ pub(crate) fn array_xy(g: &XasGroup, use_flat: bool) -> Option<(Vec<f64>, Vec<f6
     (!rows.is_empty()).then(|| (energy, rows.iter().map(|&i| arr[i]).collect()))
 }
 
-/// A group selector backed by a per-group `Vec<bool>`, kept the length of the
-/// session's group list. Returns true if the selection changed this frame.
-fn group_checkboxes(ui: &mut egui::Ui, groups: &[XasGroup], sel: &mut [bool]) -> bool {
+/// Checkboxes over the groups, kept in `marks`. Returns true if the selection
+/// changed this frame.
+fn group_checkboxes(ui: &mut egui::Ui, groups: &Groups, marks: &mut Marks) -> bool {
     let mut changed = false;
     for (i, g) in groups.iter().enumerate() {
         let normed = g.norm.is_some();
-        let mut on = sel[i];
+        let mut on = marks.has(groups, i);
         let resp = ui.add_enabled(normed, egui::Checkbox::new(&mut on, &g.label));
         if !normed {
             resp.on_hover_text("normalize this group first");
         }
-        if on != sel[i] {
-            sel[i] = on;
+        if on != marks.has(groups, i) {
+            marks.set(groups, i, on);
             changed = true;
         }
     }
@@ -279,7 +279,7 @@ pub struct LcfWindow {
     pub open: bool,
     plot: crate::plot::Plot,
     target: Option<usize>,
-    components: Vec<bool>,
+    components: Marks,
     use_flat: bool,
     emin: f64,
     emax: f64,
@@ -305,7 +305,6 @@ impl Picks for LcfWindow {
     fn remap_groups(&mut self, remap: GroupRemap) {
         self.target = self.target.and_then(|i| remap.index(i));
         self.seeded_for = self.seeded_for.and_then(|i| remap.index(i));
-        remap.flags(&mut self.components);
     }
 }
 
@@ -324,7 +323,7 @@ impl LcfWindow {
             open: false,
             plot,
             target: None,
-            components: Vec::new(),
+            components: Marks::default(),
             use_flat: true,
             emin: 0.0,
             emax: 0.0,
@@ -342,9 +341,6 @@ impl LcfWindow {
 
     /// Render the window over `groups`; the series fits the `checked` ones.
     pub fn show(&mut self, ctx: &egui::Context, groups: &Groups, checked: &[usize]) {
-        if self.components.len() != groups.len() {
-            self.components.resize(groups.len(), false);
-        }
         if !self.open {
             return;
         }
@@ -572,7 +568,6 @@ impl LcfWindow {
             emax,
         } = self.check_mcp(groups, checked, a)?;
         self.open = true;
-        self.components.resize(groups.len(), false);
         self.target = target;
         self.reseed(groups, a.target.is_some());
         if let Some(flat) = use_flat {
@@ -586,10 +581,7 @@ impl LcfWindow {
             self.emax = v;
         }
         if let Some(picked) = standards {
-            self.components.iter_mut().for_each(|on| *on = false);
-            for i in picked {
-                self.components[i] = true;
-            }
+            self.components = Marks::of(groups, picked);
             self.dirty = true;
         }
         if let Some(b) = a.bounded {
@@ -637,7 +629,7 @@ impl LcfWindow {
     /// window left as it is: the target, the array and the standards.
     fn check_mcp(
         &self,
-        groups: &[XasGroup],
+        groups: &Groups,
         checked: &[usize],
         a: &crate::mcp::LcfArgs,
     ) -> Result<LcfCall, String> {
@@ -685,18 +677,15 @@ impl LcfWindow {
     }
 
     /// Component group indices that are checked and not the target.
-    fn selected_components(&self, groups: &[XasGroup]) -> Vec<usize> {
+    fn selected_components(&self, groups: &Groups) -> Vec<usize> {
         self.standards(groups, self.target)
     }
 
     /// The checked standards, but `except`.
-    fn standards(&self, groups: &[XasGroup], except: Option<usize>) -> Vec<usize> {
-        self.components
-            .iter()
-            .enumerate()
-            .filter(|(i, on)| **on && Some(*i) != except && groups.get(*i).is_some())
-            .map(|(i, _)| i)
-            .collect()
+    fn standards(&self, groups: &Groups, except: Option<usize>) -> Vec<usize> {
+        let mut standards = self.components.places(groups);
+        standards.retain(|&i| Some(i) != except);
+        standards
     }
 
     /// Fit group `ti` with the standards `comps` over the E range.
@@ -1003,7 +992,7 @@ struct PcaReco {
 pub struct PcaWindow {
     pub open: bool,
     plot: crate::plot::Plot,
-    training: Vec<bool>,
+    training: Marks,
     use_flat: bool,
     /// The ends of the E range that were set; [`range`](Self::range) has the
     /// others.
@@ -1045,7 +1034,6 @@ fn end_field(ui: &mut egui::Ui, end: &mut Option<f64>, value: f64) -> egui::Resp
 impl Picks for PcaWindow {
     fn remap_groups(&mut self, remap: GroupRemap) {
         self.target = self.target.and_then(|i| remap.index(i));
-        remap.flags(&mut self.training);
     }
 }
 
@@ -1063,7 +1051,7 @@ impl PcaWindow {
         Self {
             open: false,
             plot,
-            training: Vec::new(),
+            training: Marks::default(),
             use_flat: true,
             emin: None,
             emax: None,
@@ -1079,9 +1067,6 @@ impl PcaWindow {
 
     /// Render the window over `groups`.
     pub fn show(&mut self, ctx: &egui::Context, groups: &Groups) {
-        if self.training.len() != groups.len() {
-            self.training.resize(groups.len(), false);
-        }
         if !self.open {
             return;
         }
@@ -1139,7 +1124,7 @@ impl PcaWindow {
         }
 
         ui.separator();
-        let ntrain = self.training.iter().filter(|b| **b).count();
+        let ntrain = self.training.places(groups).len();
         if ui
             .add_enabled(ntrain >= 2, egui::Button::new("Train"))
             .clicked()
@@ -1183,10 +1168,11 @@ impl PcaWindow {
     /// The E range. An end that was not set is that of the first training
     /// spectrum, whose edge the others share, or before one is checked that of
     /// the first group.
-    fn range(&self, groups: &[XasGroup]) -> (f64, f64) {
-        let checked = self.training.iter().enumerate().filter(|(_, on)| **on);
-        let (lo, hi) = checked
-            .map(|(i, _)| i)
+    fn range(&self, groups: &Groups) -> (f64, f64) {
+        let (lo, hi) = self
+            .training
+            .places(groups)
+            .into_iter()
             .chain(0..groups.len())
             .find_map(|i| array_xy(groups.get(i)?, self.use_flat))
             .map_or((0.0, 0.0), |(e, _)| (e[0], e[e.len() - 1]));
@@ -1228,17 +1214,10 @@ impl PcaWindow {
             None
         };
         let ntrain = match &training {
-            Some(picked) => {
-                let mut on = vec![false; groups.len()];
-                picked.iter().for_each(|&i| on[i] = true);
-                on.iter().filter(|b| **b).count()
-            }
-            None => self
-                .training
-                .iter()
-                .take(groups.len())
-                .filter(|b| **b)
-                .count(),
+            Some(picked) => Marks::of(groups, picked.iter().copied())
+                .places(groups)
+                .len(),
+            None => self.training.places(groups).len(),
         };
         match action {
             Some(PcaAction::Train) if ntrain < 2 => {
@@ -1277,12 +1256,8 @@ impl PcaWindow {
             ncomps,
         } = self.check_mcp(groups, a)?;
         self.open = true;
-        self.training.resize(groups.len(), false);
         if let Some(picked) = training {
-            self.training.iter_mut().for_each(|on| *on = false);
-            for i in picked {
-                self.training[i] = true;
-            }
+            self.training = Marks::of(groups, picked);
             self.dirty = true;
         }
         if let Some(flat) = use_flat {
@@ -1348,22 +1323,14 @@ impl PcaWindow {
     }
 
     /// The checked spectra that have the array: what a training uses.
-    fn training_set(&self, groups: &[XasGroup]) -> Vec<usize> {
-        self.training
-            .iter()
-            .enumerate()
-            .filter(|&(i, on)| {
-                *on && groups
-                    .get(i)
-                    .and_then(|g| array_xy(g, self.use_flat))
-                    .is_some()
-            })
-            .map(|(i, _)| i)
-            .collect()
+    fn training_set(&self, groups: &Groups) -> Vec<usize> {
+        let mut set = self.training.places(groups);
+        set.retain(|&i| array_xy(&groups[i], self.use_flat).is_some());
+        set
     }
 
     /// What a training uses, as the controls are now.
-    fn settings(&self, groups: &[XasGroup]) -> String {
+    fn settings(&self, groups: &Groups) -> String {
         let (emin, emax) = self.range(groups);
         format!(
             "training {}, array {}, E range [{emin:?}, {emax:?}] eV",
@@ -1379,7 +1346,7 @@ impl PcaWindow {
         self.dirty = true;
         let used = self.training_set(groups);
         // A group checked but without the array is why a training fails too.
-        let checked = groups.stamps((0..self.training.len()).filter(|&i| self.training[i]));
+        let checked = groups.stamps(self.training.places(groups));
         let curves: Vec<_> = used
             .iter()
             .filter_map(|&i| Some((&*groups[i].label, array_xy(&groups[i], self.use_flat)?)))
@@ -1470,14 +1437,7 @@ impl PcaWindow {
             // until Train is pressed).
             self.plot
                 .set_graph_y_label(if self.use_flat { "flat" } else { "norm" }, YAxis::Left);
-            let train_idx: Vec<usize> = self
-                .training
-                .iter()
-                .enumerate()
-                .filter(|(_, on)| **on)
-                .map(|(i, _)| i)
-                .collect();
-            for (n, i) in train_idx.into_iter().enumerate() {
+            for (n, i) in self.training.places(groups).into_iter().enumerate() {
                 if let Some((e, a)) = groups.get(i).and_then(|g| array_xy(g, self.use_flat)) {
                     let c = PALETTE[n % PALETTE.len()];
                     self.plot
@@ -1579,7 +1539,7 @@ enum PcaAction {
 
 #[cfg(test)]
 mod tests {
-    use super::{LcfWindow, PcaWindow, array_xy};
+    use super::{LcfWindow, Marks, PcaWindow, array_xy};
     use crate::session::Groups;
     use feffit::xasdata::{XasGroup, normalize};
     use feffit::xasproc::{PreEdgeParams, pre_edge};
@@ -1632,7 +1592,7 @@ mod tests {
             [(3, None, None, 2), (6, Some(9000.0), Some(9003.0), 3)]
         {
             let ShownPca(w, groups) = h.state_mut();
-            w.training = (0..7).map(|i| i < ntrain).collect();
+            w.training = Marks::of(groups, 0..ntrain);
             (w.emin, w.emax) = (emin, emax);
             w.train(groups);
             assert_eq!(w.failures.text(groups), None);
@@ -1678,7 +1638,7 @@ mod tests {
         ] {
             let Shown(w, groups) = h.state_mut();
             (w.open, w.seeded_for, w.target) = (true, Some(0), Some(0));
-            w.components = vec![false, true, true];
+            w.components = Marks::of(groups, [1, 2]);
             (w.emin, w.emax) = (emin, emax);
             w.result.clear();
             w.run(groups);

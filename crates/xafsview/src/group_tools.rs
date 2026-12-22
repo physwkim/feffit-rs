@@ -1,11 +1,15 @@
 //! What the Athena tool windows share: the group changes they hand back to
 //! the app, which alone writes the session, and their group pickers.
 
+use std::collections::HashSet;
+
 use eframe::egui;
 use feffit::xasdata::XasGroup;
 use rmcp::schemars;
 
 use crate::limit::Given;
+
+use crate::session::Groups;
 
 /// A change a tool window asks of the session's group list.
 #[derive(Debug)]
@@ -14,6 +18,73 @@ pub enum GroupChange {
     Add(XasGroup),
     /// A group the tool changed, put back at its index.
     Replace(usize, XasGroup),
+}
+
+/// A group picked, or none. The pick is of the group itself and not of its
+/// place, so no change to the list moves it to another group; once the group
+/// is removed nothing is picked.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Pick(Option<u64>);
+
+impl Pick {
+    /// The group at `place`, which must be in the list.
+    pub fn of(groups: &Groups, place: Option<usize>) -> Self {
+        Self(place.map(|i| groups.stamp(i).id()))
+    }
+
+    /// The place of the group now.
+    pub fn at(self, groups: &Groups) -> Option<usize> {
+        groups.with_id(self.0?)
+    }
+
+    pub fn get(self, groups: &Groups) -> Option<&XasGroup> {
+        self.at(groups).map(|i| &groups[i])
+    }
+
+    /// [`group_combo`] over this pick.
+    pub fn combo(
+        &mut self,
+        ui: &mut egui::Ui,
+        label: &str,
+        groups: &Groups,
+        ok: impl Fn(&XasGroup) -> bool,
+    ) -> bool {
+        let mut at = self.at(groups);
+        let changed = group_combo(ui, label, groups, &mut at, ok);
+        if changed {
+            *self = Self::of(groups, at);
+        }
+        changed
+    }
+}
+
+/// The groups with a check mark, each marked itself as a [`Pick`] is.
+#[derive(Clone, Debug, Default)]
+pub struct Marks(HashSet<u64>);
+
+impl Marks {
+    /// The groups at `places`, which must be in the list.
+    pub fn of(groups: &Groups, places: impl IntoIterator<Item = usize>) -> Self {
+        Self(places.into_iter().map(|i| groups.stamp(i).id()).collect())
+    }
+
+    pub fn has(&self, groups: &Groups, place: usize) -> bool {
+        self.0.contains(&groups.stamp(place).id())
+    }
+
+    pub fn set(&mut self, groups: &Groups, place: usize, on: bool) {
+        let id = groups.stamp(place).id();
+        if on {
+            self.0.insert(id);
+        } else {
+            self.0.remove(&id);
+        }
+    }
+
+    /// The places of the groups now, in the order of the list.
+    pub fn places(&self, groups: &Groups) -> Vec<usize> {
+        (0..groups.len()).filter(|&i| self.has(groups, i)).collect()
+    }
 }
 
 /// A combo over the groups `ok` accepts. Returns whether the pick changed.
@@ -213,29 +284,31 @@ pub fn has_chi(g: &XasGroup) -> bool {
         .is_some_and(|(k, c)| k.len() > 1 && k.len() == c.len())
 }
 
-/// The selected entries of a per-group flag vector kept the length of
-/// `groups`, among those `ok` accepts.
-pub fn checked(groups: &[XasGroup], flags: &[bool], ok: impl Fn(&XasGroup) -> bool) -> Vec<usize> {
-    (0..groups.len())
-        .filter(|&i| flags.get(i).copied().unwrap_or(false) && ok(&groups[i]))
-        .collect()
+/// The marked groups among those `ok` accepts.
+pub fn checked(groups: &Groups, marks: &Marks, ok: impl Fn(&XasGroup) -> bool) -> Vec<usize> {
+    let mut places = marks.places(groups);
+    places.retain(|&i| ok(&groups[i]));
+    places
 }
 
 /// Checkboxes over the groups, enabled for those `ok` accepts, with `why` on
 /// the others. Returns whether a box changed.
 pub fn group_checkboxes(
     ui: &mut egui::Ui,
-    groups: &[XasGroup],
-    flags: &mut Vec<bool>,
+    groups: &Groups,
+    marks: &mut Marks,
     ok: impl Fn(&XasGroup) -> bool,
     why: &str,
 ) -> bool {
-    flags.resize(groups.len(), false);
     let mut changed = false;
     for (i, g) in groups.iter().enumerate() {
         let usable = ok(g);
-        let resp = ui.add_enabled(usable, egui::Checkbox::new(&mut flags[i], &g.label));
-        changed |= resp.changed();
+        let mut on = marks.has(groups, i);
+        let resp = ui.add_enabled(usable, egui::Checkbox::new(&mut on, &g.label));
+        if resp.changed() {
+            marks.set(groups, i, on);
+            changed = true;
+        }
         if !usable {
             resp.on_disabled_hover_text(why);
         }

@@ -19,7 +19,7 @@ use crate::e0_ui::SetE0Window;
 use crate::feffit_batch::{BatchAction, FeffitBatch};
 use crate::feffit_ui::{FeffitAction, FeffitPlot, FeffitUi, FitMode};
 use crate::group_remap::{GroupRemap, Picks};
-use crate::group_tools::GroupChange;
+use crate::group_tools::{GroupChange, Pick};
 use crate::group_values_ui::GroupValuesWindow;
 use crate::import::{BatchSetup, ImportState, ReadingFormat};
 use crate::insitu_ui::{InsituAction, InsituWindow};
@@ -181,7 +181,7 @@ pub struct XafsViewApp {
     /// It follows its group.
     ///
     /// [`widgets::select_index_list`]: crate::widgets::select_index_list
-    data_check_anchor: Option<usize>,
+    data_check_anchor: Pick,
     /// Whether the detached "Feffit — Batch" window is shown. The Feffit tab
     /// keeps only a "Batch…" button (left controls); the batch panel itself —
     /// an occasional bulk op — opens on demand so the central plot keeps the
@@ -558,7 +558,7 @@ impl XafsViewApp {
             open_data: OpenDataBrowser::default(),
             data_window_open: false,
             data_window_reveal: false,
-            data_check_anchor: None,
+            data_check_anchor: Pick::default(),
             feffit_batch_open: false,
             edit_xmu: EditXmuState::default(),
             wavelet: WaveletWindow::new(render_state),
@@ -3619,24 +3619,24 @@ impl XafsViewApp {
 
     /// Every field that keeps a group by its place. The app is taken apart in
     /// full, so a new field does not compile before it is put on either side.
-    fn picks(&mut self) -> [&mut dyn Picks; 14] {
+    fn picks(&mut self) -> [&mut dyn Picks; 6] {
         let Self {
             reduction,
-            feffit_batch,
-            data_check_anchor,
             lcf,
             pca,
             xanes,
             mback,
-            merge,
-            align,
-            difference,
-            selfabs,
-            rebin,
             peak_fit,
-            watcher,
             // The session moves its own; the others keep no group's place.
             session: _,
+            feffit_batch: _,
+            data_check_anchor: _,
+            merge: _,
+            align: _,
+            difference: _,
+            selfabs: _,
+            rebin: _,
+            watcher: _,
             own_chi_stems: _,
             tab: _,
             plot: _,
@@ -3686,22 +3686,7 @@ impl XafsViewApp {
             mcp_shot_rx: _,
             insitu_rebuild_after_reduce: _,
         } = self;
-        [
-            reduction,
-            feffit_batch,
-            data_check_anchor,
-            lcf,
-            pca,
-            xanes,
-            mback,
-            merge,
-            align,
-            difference,
-            selfabs,
-            rebin,
-            peak_fit,
-            watcher,
-        ]
+        [reduction, lcf, pca, xanes, mback, peak_fit]
     }
 
     fn remap_groups(&mut self, remap: GroupRemap) {
@@ -5509,15 +5494,15 @@ impl XafsViewApp {
                     // inclusive range from the anchor (select_index_list's
                     // convention, as a checkbox: shift-uncheck clears a range).
                     let shift = ui.input(|inp| inp.modifiers.shift);
-                    match (shift, self.data_check_anchor) {
-                        (true, Some(a)) if a < n => {
+                    match (shift, self.data_check_anchor.at(&self.session.groups)) {
+                        (true, Some(a)) => {
                             for j in a.min(i)..=a.max(i) {
                                 self.session.set_selected(j, on);
                             }
                         }
                         _ => {
                             self.session.set_selected(i, on);
-                            self.data_check_anchor = Some(i);
+                            self.data_check_anchor = Pick::of(&self.session.groups, Some(i));
                         }
                     }
                     changed = true;

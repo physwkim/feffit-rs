@@ -8438,6 +8438,253 @@ mod held_results {
         }
     }
 
+    /// The windows where no group is marked or picked.
+    const NO_MARKS: &[&str] = &[
+        "open_data",
+        "log",
+        "plot_data",
+        "edit_mu",
+        "periodic_table",
+        "ion_chamber",
+        "powder",
+        "wavelet",
+        "ke_convert",
+        "data_type",
+        "set_e0",
+        "group_values",
+        "time_resolved",
+        "insitu_map",
+        "plot_sites",
+        "about",
+    ];
+
+    /// The groups marked in a window, under the control that marks them: its
+    /// check boxes, or a combo.
+    type Marks = std::collections::BTreeMap<String, BTreeSet<String>>;
+
+    /// The windows with groups to mark, each also with the buttons that bring
+    /// out more of them.
+    struct Marking {
+        settings: Settings,
+        marked: Vec<(&'static str, Option<Setting>, Marks)>,
+    }
+
+    impl Marking {
+        /// Check `boxes` in each of `windows` and pick `one` in each combo
+        /// that offers it.
+        fn of(h: &mut App, windows: &[&'static str], boxes: &[&str], one: &str) -> Marking {
+            only(h, None);
+            let mut settings = Settings {
+                elsewhere: ids(h),
+                chrome: BTreeSet::new(),
+            };
+            // The buttons over a graph.
+            let tab = std::mem::replace(&mut h.state_mut().tab, Tab::Autobk);
+            h.run();
+            settings.chrome = settings.buttons(h);
+            h.state_mut().tab = tab;
+            let mut it = Marking {
+                settings,
+                marked: Vec::new(),
+            };
+            for &window in windows {
+                only(h, Some(window));
+                let marks = it.mark(h, boxes, one, &Marks::new());
+                if marks.is_empty() {
+                    continue;
+                }
+                let mut seen = marks.clone();
+                it.marked.push((window, None, marks));
+                let before = it.settings.now(h);
+                for (button, on) in &before {
+                    let Some(label) = button.0.strip_prefix("Button ") else {
+                        continue;
+                    };
+                    if on != "False" || labels(h).iter().any(|l| l == label) {
+                        continue;
+                    }
+                    it.settings.set(h, button, None);
+                    let marks = it.mark(h, boxes, one, &seen);
+                    seen.extend(marks.clone());
+                    it.marked.push((window, Some(button.clone()), marks));
+                    let after = it.settings.now(h);
+                    it.settings.set_back(h, before.clone(), &after);
+                }
+            }
+            it.marked.retain(|(.., marks)| !marks.is_empty());
+            it
+        }
+
+        /// Mark the groups in what the window shows, but for the controls
+        /// `seen`.
+        fn mark(&self, h: &mut App, boxes: &[&str], one: &str, seen: &Marks) -> Marks {
+            for (control, to) in self.settings.now(h) {
+                let (role, label) = control.0.split_once(' ').unwrap();
+                if role == "ComboBox" && !seen.contains_key(&control.0) {
+                    self.settings.set(h, &control, Some(one));
+                } else if labels(h).iter().any(|l| l == label)
+                    && !seen.contains_key(role)
+                    && boxes.contains(&label) != (to == "True")
+                {
+                    self.settings.set(h, &control, None);
+                }
+            }
+            let mut marks = self.shown(h);
+            marks.retain(|control, _| !seen.contains_key(control));
+            marks
+        }
+
+        fn shown(&self, h: &App) -> Marks {
+            let groups = labels(h);
+            let mut marks = Marks::new();
+            for (control, to) in self.settings.now(h) {
+                let (role, label) = control.0.split_once(' ').unwrap();
+                if role == "ComboBox" && groups.contains(&to) {
+                    marks.entry(control.0).or_default().insert(to);
+                } else if groups.iter().any(|l| l == label) {
+                    let on = marks.entry(role.to_owned()).or_default();
+                    if to == "True" {
+                        on.insert(label.to_owned());
+                    }
+                }
+            }
+            marks
+        }
+
+        /// Where a window marks other groups than it was told to, of those
+        /// still loaded.
+        fn check(&self, h: &mut App, when: &str) -> Vec<String> {
+            let mut found = Vec::new();
+            for (window, button, marks) in &self.marked {
+                only(h, Some(window));
+                let before = self.settings.now(h);
+                if let Some(button) = button {
+                    self.settings.set(h, button, None);
+                }
+                let now = self.shown(h);
+                let after = self.settings.now(h);
+                self.settings.set_back(h, before, &after);
+                let loaded = labels(h);
+                for (control, of) in marks {
+                    let left: BTreeSet<_> =
+                        of.iter().filter(|l| loaded.contains(l)).cloned().collect();
+                    // A combo shows a first group when the one picked is gone.
+                    if control.starts_with("ComboBox ") && left.is_empty() {
+                        continue;
+                    }
+                    let mut now = now.get(control).cloned().unwrap_or_default();
+                    // A group is loaded checked for Run, which these show.
+                    if *window == "feffit_batch" {
+                        now.retain(|l| l.starts_with('g'));
+                    }
+                    if now != left {
+                        found.push(format!(
+                            "{window}: {control}: {when}: {now:?}, not {left:?}"
+                        ));
+                    }
+                }
+            }
+            found
+        }
+    }
+
+    /// Show `window` and no other.
+    fn only(h: &mut App, window: Option<&str>) {
+        for w in crate::mcp::WINDOW_NAMES {
+            *h.state_mut().mcp_window_slot(w).unwrap().0 = Some(w) == window;
+        }
+        h.run();
+    }
+
+    /// The list of groups changed in turn, with `windows` open or closed.
+    fn sweep_marks(windows: &[&'static str], open: bool) -> Vec<String> {
+        let names = |of: char, n: usize| -> Vec<String> {
+            (0..n).map(|i| format!("{of}{i}.dat")).collect()
+        };
+        let files: Vec<String> = [names('g', 8), names('n', 2)].concat();
+        let files: Vec<(&str, &str)> = files.iter().map(|f| (&**f, CU_XMU)).collect();
+        let dir = folder(&format!("marks {} {open}", windows[0]), &files);
+        let mut h = harness();
+        let h = &mut h;
+        let load = |h: &mut App, files: Vec<String>| {
+            let files: Vec<_> = files.iter().map(|f| dir.join(f)).collect();
+            load(h, &files);
+        };
+        load(h, names('g', 8));
+        let marking = Marking::of(h, windows, &["g1", "g3", "g5", "g7"], "g5");
+        let marks: BTreeSet<&str> = marking.marked.iter().map(|(w, ..)| *w).collect();
+        for w in windows {
+            assert!(
+                marks.contains(w) != NO_MARKS.contains(w),
+                "{w}: what groups does it mark?"
+            );
+        }
+        let mut found = marking.check(h, "marked");
+        let ready = |h: &mut App| {
+            for w in &marks {
+                *h.state_mut().mcp_window_slot(w).unwrap().0 = open;
+            }
+            h.run();
+        };
+        let up = |h: &mut App, of: &str| {
+            let i = at(h, of);
+            assert!(h.state_mut().move_group(i, true));
+            h.step();
+        };
+        let remove = |h: &mut App, of: &str| {
+            let i = at(h, of);
+            h.state_mut().remove_group(i);
+            h.step();
+        };
+        ready(h);
+        load(h, vec!["n0.dat".to_owned()]);
+        up(h, "n0");
+        found.extend(marking.check(h, "one loaded and moved up"));
+        ready(h);
+        remove(h, "g0");
+        up(h, "g5");
+        remove(h, "g1");
+        load(h, vec!["n1.dat".to_owned()]);
+        remove(h, "n0");
+        up(h, "n1");
+        found.extend(marking.check(h, "three removed, one loaded, two moved up"));
+        ready(h);
+        h.state_mut().clear_groups();
+        h.run();
+        load(h, names('g', 4));
+        for (window, _, marks) in &marking.marked {
+            only(h, Some(window));
+            let shown = marking.shown(h);
+            let boxes = marks.keys().filter(|c| !c.starts_with("ComboBox "));
+            for control in boxes.filter(|_| *window != "feffit_batch") {
+                if !shown[control].is_empty() {
+                    found.push(format!("{window}: cleared: {:?}", shown[control]));
+                }
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+        found
+            .into_iter()
+            .map(|f| format!("{} {f}", if open { "open" } else { "closed" }))
+            .collect()
+    }
+
+    /// A mark belongs to the group it was set for, wherever that is in the
+    /// list and whether its window is open.
+    #[test]
+    fn a_marked_group_stays_marked_through_changes_of_the_list() {
+        let mut windows = crate::mcp::WINDOW_NAMES.to_vec();
+        // Its rows show the current group.
+        windows.retain(|w| *w != "data");
+        let (some, others) = windows.split_at(windows.len() / 2);
+        let found: Vec<String> = std::thread::scope(|s| {
+            let runs = [(some, true), (some, false), (others, true), (others, false)]
+                .map(|(windows, open)| s.spawn(move || sweep_marks(windows, open)));
+            runs.into_iter().flat_map(found_by).collect()
+        });
+        assert!(found.is_empty(), "{}", found.join("\n"));
+    }
+
     /// The number fields of the tab or window a case shows, each entered and
     /// left once: that is no change.
     struct Untouched<'a> {
