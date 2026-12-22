@@ -1531,7 +1531,8 @@ fn process_tools() -> Vec<Case> {
                 .flat_map(|form| {
                     [(&whole, &g), (&g, &whole)].map(|(standard, data)| {
                         let done = difference(standard, data, form, multiplier, false);
-                        each!(standard.energy.len(), done)
+                        let given = done.as_ref().map_or(0, |d| d.energy.len());
+                        each!(given, done.map(|d| d.diff))
                     })
                 })
                 .flatten()

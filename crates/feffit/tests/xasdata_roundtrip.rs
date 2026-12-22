@@ -183,7 +183,7 @@ fn edit(r: &mut Rng, all: &[Made], base: &ReduceParams) -> Option<(usize, Made)>
             let (form, of) = (r.of(&[DiffForm::Mu, DiffForm::Norm]), &all[j].g);
             let y = difference(of, &g, form, 1.0, false).ok()?;
             let how = How::Difference(form);
-            let mut m = XasGroup::made(&g, &[of], how, label, of.energy.clone(), y);
+            let mut m = XasGroup::made(&g, &[of], how, label, y.energy, y.diff);
             let ran = compute_like(&mut m, &g, how, base);
             return new(m, format!("{form:?} less group {j}: {ran:?}"));
         }

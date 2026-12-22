@@ -84,15 +84,15 @@ impl Settings {
     }
 
     fn difference(&self, s: &XasGroup, d: &XasGroup) -> Result<Diff, String> {
-        let diff =
+        let made =
             difference(s, d, self.form, self.multiplier, self.invert).map_err(|e| e.to_string())?;
         let e0 = d
             .e0_or_find()
             .map_err(|e| format!("no E0 to measure about: {e}"));
-        let (energy, diff): (Vec<f64>, Vec<f64>) = s
+        let (energy, diff): (Vec<f64>, Vec<f64>) = made
             .energy
             .iter()
-            .zip(&diff)
+            .zip(&made.diff)
             .filter(|(_, v)| v.is_finite())
             .map(|(e, v)| (*e, *v))
             .unzip();

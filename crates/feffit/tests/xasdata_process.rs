@@ -405,10 +405,69 @@ fn takes_differences_and_their_areas_as_athena_does() {
     let (standard, data) = (group(&xs, f_std), group(&xd, f_dat));
     for (name, mult, invert) in [("plain", 1.0, false), ("scaled_inverted", 0.9, true)] {
         let diff = difference(&standard, &data, DiffForm::Norm, mult, invert).unwrap();
-        assert_close(name, &diff, &r[&format!("{name}.diff")], 1e-12);
-        let area = spline_area(&xs, &diff, 8960.0, 9010.0).unwrap();
+        assert_close(name, &diff.diff, &r[&format!("{name}.diff")], 1e-12);
+        assert_eq!((&diff.energy, diff.cut), (&xs, None));
+        let area = spline_area(&xs, &diff.diff, 8960.0, 9010.0).unwrap();
         let want = r[&format!("{name}.area")][0];
         assert!((area - want).abs() < 1e-12, "{name} area {area} vs {want}");
+    }
+}
+
+/// Where only one of two spectra was measured they have no difference, and a
+/// difference no area; the range used and the one that ends there are told.
+#[test]
+fn a_difference_keeps_to_what_both_spectra_cover() {
+    let group = |label: &str, from: i32, to: i32| {
+        let e: Vec<f64> = (from..=to).map(f64::from).collect();
+        let mu = e.iter().map(|&e| f_std(e)).collect();
+        XasGroup::from_mu(label, e, mu)
+    };
+    let of = |s: (i32, i32), d: (i32, i32)| {
+        let (standard, data) = (group("s", s.0, s.1), group("d", d.0, d.1));
+        let form = DiffForm::Mu;
+        difference(&standard, &data, form, 1.0, false).map_err(|e| e.to_string())
+    };
+    for (s, d, range, cut) in [
+        ((8900, 9100), (8900, 9100), (8900, 9100), None),
+        ((8900, 9000), (8850, 9100), (8900, 9000), None),
+        (
+            (8900, 9100),
+            (8880, 9000),
+            (8900, 9000),
+            Some("E range used [8900.0, 9000.0] eV: 'd' was measured from 8880.0 to 9000.0 eV"),
+        ),
+        (
+            (8900, 9100),
+            (8950, 9200),
+            (8950, 9100),
+            Some("E range used [8950.0, 9100.0] eV: 'd' was measured from 8950.0 to 9200.0 eV"),
+        ),
+    ] {
+        let made = of(s, d).unwrap();
+        let want: Vec<f64> = (range.0..=range.1).map(f64::from).collect();
+        assert_eq!((made.energy, made.cut.as_deref()), (want, cut));
+        assert!(made.diff.iter().all(|v| v.abs() < 1e-12));
+    }
+    assert_eq!(
+        of((8900, 9000), (9001, 9100)),
+        Err(
+            "no energy of 's', 8900.0 to 9000.0 eV, was measured in both: \
+             'd' was measured from 9001.0 to 9100.0 eV"
+                .to_owned()
+        )
+    );
+
+    let x: Vec<f64> = (0..=10).map(f64::from).collect();
+    let area = |lo, hi| spline_area(&x, &[1.0; 11], lo, hi).map_err(|e| e.to_string());
+    assert!((area(0.0, 10.0).unwrap() - 10.0).abs() < 1e-12);
+    assert!((area(10.0, 0.0).unwrap() + 10.0).abs() < 1e-12);
+    for (lo, hi, end) in [
+        (-0.1, 5.0, "lo, -0.10"),
+        (5.0, 10.1, "hi, 10.10"),
+        (10.1, 5.0, "lo, 10.10"),
+    ] {
+        let why = format!("the area's {end} eV, is not in the difference, 0.00 to 10.00 eV");
+        assert_eq!(area(lo, hi), Err(why));
     }
 }
 

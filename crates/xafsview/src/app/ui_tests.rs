@@ -2732,6 +2732,36 @@ fn a_difference_area_is_about_the_e0_found() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A difference is made of the energies both groups were measured at, and has
+/// no area beyond them.
+#[test]
+fn a_difference_ends_where_its_data_ends() {
+    let row = |line: &str| line.split_whitespace().next()?.parse().ok();
+    let short: String = CU_XMU
+        .lines()
+        .filter(|line| row(line).is_none_or(|e: f64| e <= 9000.0))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let dir = folder("diffshort", &[("cu.dat", CU_XMU), ("short.dat", &short)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("short.dat")]);
+    let fallback = h.state().reduction.reduce_params();
+    let app = h.state_mut();
+    let args: crate::mcp::DifferenceArgs = serde_json::from_value(serde_json::json!({
+        "standard": "cu", "data": "short", "form": "mu", "make_group": true
+    }))
+    .unwrap();
+    let groups = &app.session.groups;
+    let (told, made) = app.difference.apply_mcp(groups, &fallback, &args).unwrap();
+    let [crate::group_tools::GroupChange::Add(made)] = &made[..] else {
+        panic!("one group");
+    };
+    let last = groups[1].energy.last();
+    assert_eq!(made.energy.last(), last, "{told}");
+    assert!(told.contains("no area: the area's hi"), "{told}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The arctangent centroid of a region outside the spectrum is none, not
 /// the whole spectrum's.
 #[test]

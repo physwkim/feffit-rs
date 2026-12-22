@@ -5,6 +5,10 @@
 //! area's range about the data's E0 is taken on too. Demeter's lies on those
 //! less the data's shift, with that range still about the data's E0 on
 //! shifted energies; with no shift the two are the same.
+//!
+//! It keeps to the energies both were measured at. Demeter's goes on where the
+//! data ends, along the line through its last two points, and its area past
+//! the ends of the difference, along the spline.
 
 use super::{ProcessError, interp_extrapolated};
 use crate::number;
@@ -78,33 +82,59 @@ impl DiffForm {
     }
 }
 
+/// What [`difference`] makes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Difference {
+    /// The standard's energies from the data's first to its last.
+    pub energy: Vec<f64>,
+    /// NaN at an energy the two do not both have a value for.
+    pub diff: Vec<f64>,
+    /// The range used and that of the data, when it does not cover the
+    /// standard's.
+    pub cut: Option<String>,
+}
+
 /// `data` less `multiplier` times `standard`, both in `form`, on the
-/// standard's energies (the data interpolated onto them); `invert` negates it.
-/// NaN at an energy the two do not both have a value for.
+/// standard's energies the data covers (interpolated onto them); `invert`
+/// negates it.
 pub fn difference(
     standard: &XasGroup,
     data: &XasGroup,
     form: DiffForm,
     multiplier: f64,
     invert: bool,
-) -> Result<Vec<f64>, ProcessError> {
+) -> Result<Difference, ProcessError> {
     number::size("multiplier", multiplier)?;
     let (ys, yd) = (form.of(standard)?, form.of(data)?);
     number::whole("the standard's energy", &standard.energy)?;
     number::whole("the data's energy", &data.energy)?;
+    let ends = |e: &[f64]| (e[0], e[e.len() - 1]);
+    let ((s0, s1), (d0, d1)) = (ends(&standard.energy), ends(&data.energy));
+    let (lo, hi) = (s0.max(d0), s1.min(d1));
+    let span = format!("'{}' was measured from {d0:?} to {d1:?} eV", data.label);
     let sign = if invert { -1.0 } else { 1.0 };
-    Ok(
+    let (energy, diff): (Vec<f64>, Vec<f64>) =
         interp_extrapolated(&data.energy, &yd, &standard.energy, f64::NAN)
             .into_iter()
             .zip(ys)
-            .map(|(d, s)| sign * (d - multiplier * s))
-            .collect(),
-    )
+            .zip(&standard.energy)
+            .filter(|(_, e)| (lo..=hi).contains(*e))
+            .map(|((d, s), e)| (*e, sign * (d - multiplier * s)))
+            .unzip();
+    if energy.is_empty() {
+        return Err(ProcessError::Invalid(format!(
+            "no energy of '{}', {s0:?} to {s1:?} eV, was measured in both: {span}",
+            standard.label
+        )));
+    }
+    let cut = (d0 > s0 || d1 < s1).then(|| format!("E range used [{lo:?}, {hi:?}] eV: {span}"));
+    Ok(Difference { energy, diff, cut })
 }
 
 /// The area under `(x, y)` from `lo` to `hi`, as Athena integrates a
 /// difference spectrum: Romberg's method, to six halvings or a change below
-/// 1e-5, on the natural cubic spline through the points (Math::Spline).
+/// 1e-5, on the natural cubic spline through the points (Math::Spline), which
+/// both must be among.
 pub fn spline_area(x: &[f64], y: &[f64], lo: f64, hi: f64) -> Result<f64, ProcessError> {
     number::size("lo", lo)?;
     number::size("hi", hi)?;
@@ -120,6 +150,16 @@ pub fn spline_area(x: &[f64], y: &[f64], lo: f64, hi: f64) -> Result<f64, Proces
         return Err(ProcessError::Invalid(
             "the difference's energies do not rise point by point".to_owned(),
         ));
+    }
+    let (first, last) = (x[0], x[x.len() - 1]);
+    if let Some((name, end)) = [("lo", lo), ("hi", hi)]
+        .into_iter()
+        .find(|(_, end)| !(first..=last).contains(end))
+    {
+        return Err(ProcessError::Invalid(format!(
+            "the area's {name}, {end:.2} eV, is not in the difference, \
+             {first:.2} to {last:.2} eV"
+        )));
     }
     let spline = NaturalSpline::new(x, y);
     const STEPS: usize = 6;
@@ -145,8 +185,7 @@ pub fn spline_area(x: &[f64], y: &[f64], lo: f64, hi: f64) -> Result<f64, Proces
     Ok(est[STEPS][STEPS])
 }
 
-/// Math::Spline: the natural cubic spline of Math::Derivative's `Derivative2`,
-/// extended past the ends along the end intervals' cubics.
+/// Math::Spline: the natural cubic spline of Math::Derivative's `Derivative2`.
 struct NaturalSpline<'a> {
     x: &'a [f64],
     y: &'a [f64],
@@ -226,7 +265,9 @@ mod tests {
         let err = difference(&g, &g, DiffForm::NormDeriv, 1.0, false).unwrap_err();
         assert_eq!(err.to_string(), "'g' has no normalized μ(E)");
         assert_eq!(
-            difference(&g, &g, DiffForm::Deriv, 1.0, false).unwrap(),
+            difference(&g, &g, DiffForm::Deriv, 1.0, false)
+                .unwrap()
+                .diff,
             vec![0.0; 3]
         );
     }
