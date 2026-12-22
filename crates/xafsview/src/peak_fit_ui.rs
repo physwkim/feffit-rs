@@ -474,16 +474,32 @@ impl PeakFitWindow {
             .unzip()
     }
 
-    /// Athena's checks before a fit, shown with its outcome; of `fitted`
-    /// lineshapes only the values the fit was free to change.
-    fn sanity(&self, e0: f64, lineshapes: &[Lineshape], fitted: bool) -> Vec<String> {
+    /// Athena's checks before a fit, or with `fit` false before a sum, shown
+    /// with its outcome.
+    fn sanity(&self, e0: f64, lineshapes: &[Lineshape], fit: bool) -> Vec<String> {
         let mut w = Vec::new();
-        if !fitted && self.region.emin.abs() > 200.0 {
+        if self.region.emin.abs() > 200.0 {
             w.push("The lower bound of the fit is very far from E0".to_owned());
         }
-        if !fitted && self.region.emax.abs() > 200.0 {
+        if self.region.emax.abs() > 200.0 {
             w.push("The upper bound of the fit is very far from E0".to_owned());
         }
+        let odd = Self::odd_values(e0, lineshapes, false).into_iter();
+        // A sum is of these values; a fit goes on from them.
+        w.extend(odd.map(|w| {
+            if fit {
+                format!("Starting values: {w}")
+            } else {
+                w
+            }
+        }));
+        w
+    }
+
+    /// What is odd in the values of `lineshapes`; of `fitted` ones only those
+    /// the fit was free to change.
+    fn odd_values(e0: f64, lineshapes: &[Lineshape], fitted: bool) -> Vec<String> {
+        let mut w = Vec::new();
         for ls in lineshapes {
             let n = &ls.name;
             let asked = |i: usize| !(fitted && ls.fixed[i]);
@@ -518,9 +534,9 @@ impl PeakFitWindow {
 
     /// The same checks of the values a fit of `g` ended at, which Athena makes
     /// when Fit is pressed again.
-    fn check_fitted(&self, g: &XasGroup, out: &PeakFit) -> Vec<String> {
+    fn check_fitted(g: &XasGroup, out: &PeakFit) -> Vec<String> {
         let wrong =
-            g.e0.map_or_else(Vec::new, |e0| self.sanity(e0, &out.lineshapes, true));
+            g.e0.map_or_else(Vec::new, |e0| Self::odd_values(e0, &out.lineshapes, true));
         let after = |w| format!("After the fit of {}: {w}", g.label);
         wrong.into_iter().map(after).collect()
     }
@@ -536,10 +552,10 @@ impl PeakFitWindow {
         };
         let (at, lineshapes) = self.included();
         let mut warnings =
-            g.e0.map_or_else(Vec::new, |e0| self.sanity(e0, &lineshapes, false));
+            g.e0.map_or_else(Vec::new, |e0| self.sanity(e0, &lineshapes, fit));
         let out = self.region.fit(g, &lineshapes, fit);
         if fit && let Ok(out) = &out {
-            warnings.extend(self.check_fitted(g, out));
+            warnings.extend(Self::check_fitted(g, out));
             self.take_values(&at, out);
         }
         let shown = Shown {
@@ -569,7 +585,7 @@ impl PeakFitWindow {
         self.failures.clear();
         let (at, mut start) = self.included();
         let first = which.first().and_then(|&i| groups.get(i)?.e0);
-        let mut warnings = first.map_or_else(Vec::new, |e0| self.sanity(e0, &start, false));
+        let mut warnings = first.map_or_else(Vec::new, |e0| self.sanity(e0, &start, true));
         let mut last = None;
         let mut rows = Vec::new();
         // Each fit started from those of the groups before it.
@@ -579,7 +595,7 @@ impl PeakFitWindow {
             let fit = self.region.fit(g, &start, true);
             match &fit {
                 Ok(out) => {
-                    warnings.extend(self.check_fitted(g, out));
+                    warnings.extend(Self::check_fitted(g, out));
                     start.clone_from(&out.lineshapes);
                     last = Some((i, out.clone(), from(n)));
                 }

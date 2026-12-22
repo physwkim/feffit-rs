@@ -7663,7 +7663,6 @@ fn a_merge_of_normalized_groups_is_normalized() {
 #[test]
 fn a_peak_fit_warns_of_a_width_of_0() {
     let mut bench = ToolBench::new("widthzero");
-    let warned = |told: &str| told.contains("warning: The width of odd is 0");
     let mut wrong = Vec::new();
     for shape in feffit::xasdata::process::peakfit::Shape::ALL {
         for (width, fixed) in [(0.0, true), (0.0, false), (1.5, false)] {
@@ -7676,14 +7675,20 @@ fn a_peak_fit_warns_of_a_width_of_0() {
                 "shape": shape.name(), "name": "odd", "width": width, "fix": fix,
             });
             let want = width == 0.0 && !(shape.is_step() && fixed);
-            for of in [
-                json!({"group": "cu_000", "fit": false}),
-                json!({"groups": ["cu_000", "cu_001"], "emin": -5, "emax": 10}),
+            for (of, warning) in [
+                (
+                    json!({"group": "cu_000", "fit": false}),
+                    "warning: The width of odd is 0",
+                ),
+                (
+                    json!({"groups": ["cu_000", "cu_001"], "emin": -5, "emax": 10}),
+                    "warning: Starting values: The width of odd is 0",
+                ),
             ] {
                 let mut args = of;
                 args["lineshapes"] = json!([{"shape": "atan", "name": "edge"}, odd]);
                 let told = bench.call("peak_fit", &args).unwrap();
-                if warned(&told) != want {
+                if told.contains(warning) != want {
                     wrong.push(format!("{args}\n{told}"));
                 }
             }
@@ -7699,6 +7704,40 @@ fn a_peak_fit_warns_of_a_width_of_0() {
     bench
         .h
         .get_by_label("The width of odd is 0: a peak needs a width above 0.");
+    std::fs::remove_dir_all(&bench.dir).unwrap();
+}
+
+/// A warning of the values a fit started from says so, in the window and the
+/// answer of the tool: beside the outcome it read as one of the fit.
+#[test]
+fn a_peak_fit_tells_its_starting_values_from_its_outcome() {
+    let mut bench = ToolBench::new("startodd");
+    for of in [
+        json!({"group": "cu_000"}),
+        json!({"groups": ["cu_000", "cu_001"]}),
+    ] {
+        let mut args = of;
+        args["emin"] = json!(-20);
+        args["emax"] = json!(30);
+        args["lineshapes"] = json!([
+            {"shape": "atan", "name": "edge"},
+            {"shape": "gaussian", "name": "odd", "center": 8996, "width": -3, "fix": []},
+        ]);
+        let told = bench.call("peak_fit", &args).unwrap();
+        let said: Vec<&str> = told
+            .lines()
+            .filter_map(|l| l.strip_prefix("warning: "))
+            .collect();
+        let start = "Starting values: The width of odd is negative.";
+        assert_eq!(said.first(), Some(&start), "{told}");
+        for w in &said[1..] {
+            assert!(w.starts_with("After the fit of cu_00"), "{told}");
+        }
+        bench.h.run();
+        for w in said {
+            bench.h.get_by_label(w);
+        }
+    }
     std::fs::remove_dir_all(&bench.dir).unwrap();
 }
 
