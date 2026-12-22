@@ -14,10 +14,9 @@ use feffit::xasproc::preedge::norm_range;
 use rsplot::YAxis;
 use xraydb::XrayDb;
 
-use crate::group_remap::Failures;
-use crate::group_tools::{GroupChange, Pick, has_chi, has_norm, pick};
+use crate::group_tools::{GroupChange, Outcome, Pick, Said, has_chi, has_norm, pick};
 use crate::limit::Limit;
-use crate::plot::{BLUE, ORANGE, RED};
+use crate::plot::{BLUE, ORANGE};
 use crate::session::{Groups, Held};
 
 const ANGLE: RangeInclusive<f64> = 1.0..=90.0;
@@ -105,20 +104,8 @@ impl Algorithm {
 
 const EDGES: [&str; 5] = ["K", "L1", "L2", "L3", "M5"];
 
-/// A correction made, before it is a group.
-struct Corrected {
-    x: Vec<f64>,
-    before: Vec<f64>,
-    after: Vec<f64>,
-    algorithm: Algorithm,
-    report: String,
-    warning: Option<String>,
-}
-
-pub struct SelfAbsWindow {
-    pub open: bool,
-    plot: crate::plot::Plot,
-    db: XrayDb,
+#[derive(Clone, PartialEq)]
+struct Settings {
     target: Pick,
     algorithm: Algorithm,
     formula: String,
@@ -128,260 +115,39 @@ pub struct SelfAbsWindow {
     angle_out: f64,
     density: f64,
     thickness: f64,
+}
+
+/// A correction made, before it is a group.
+struct Corrected {
+    x: Vec<f64>,
+    before: Vec<f64>,
+    after: Vec<f64>,
+    report: String,
+    warning: Option<String>,
+}
+
+pub struct SelfAbsWindow {
+    pub open: bool,
+    plot: crate::plot::Plot,
+    db: XrayDb,
+    settings: Settings,
     seeded_for: Pick,
-    corrected: Held<Corrected>,
-    note: Option<String>,
-    failures: Failures,
+    last: Said<Settings, Held<Outcome<Corrected>>>,
     dirty: bool,
     /// The list's write the plot was drawn after.
     drawn: u64,
 }
 
-impl SelfAbsWindow {
-    /// The spectrum the last correction corrected.
-    #[cfg(test)]
-    pub(crate) fn corrected_before(&self, groups: &Groups) -> Option<&[f64]> {
-        self.corrected.get(groups).map(|c| c.before.as_slice())
-    }
-
-    /// Build the window with its own plot (`PlotId` 12).
-    pub fn new(render_state: &RenderState) -> Self {
-        let mut plot = crate::plot::Plot::new(render_state, 12);
-        plot.set_graph_title("Self-absorption");
-        plot.set_empty_hint("Pick a group, give the sample's formula and press Correct.");
-        Self {
-            open: false,
-            plot,
-            db: XrayDb::new(),
-            target: Pick::default(),
-            algorithm: Algorithm::Fluo,
-            formula: String::new(),
-            absorber: String::new(),
-            edge: "K".to_owned(),
-            angle_in: 45.0,
-            angle_out: 45.0,
-            density: 1.0,
-            thickness: 100000.0,
-            seeded_for: Pick::default(),
-            corrected: Held::default(),
-            note: None,
-            failures: Failures::default(),
-            dirty: true,
-            drawn: 0,
-        }
-    }
-
-    pub fn plot_mut(&mut self) -> &mut crate::plot::Plot {
-        &mut self.plot
-    }
-
-    pub fn show(
-        &mut self,
-        ctx: &egui::Context,
+impl Settings {
+    fn correct(
+        &self,
+        db: &XrayDb,
         groups: &Groups,
         fallback: &ReduceParams,
-    ) -> Vec<GroupChange> {
-        let mut out = Vec::new();
-        if !self.open {
-            return out;
-        }
-        self.dirty |= groups.written_since(&mut self.drawn);
-        let mut open = self.open;
-        crate::window::detached_panels(
-            ctx,
-            "selfabs",
-            "Self-absorption",
-            &mut open,
-            [880.0, 600.0],
-            |ui| {
-                egui::Panel::left("selfabs_controls")
-                    .resizable(true)
-                    .default_size(300.0)
-                    .show(ui, |ui| {
-                        crate::window::panel_scroll()
-                            .show(ui, |ui| out.extend(self.controls(ui, groups, fallback)));
-                    });
-                crate::window::fill_with_footer(
-                    ui,
-                    "selfabs",
-                    self,
-                    |s, ui| s.report(ui, groups),
-                    |s, ui| {
-                        if s.dirty {
-                            s.rebuild_plot(groups);
-                            s.dirty = false;
-                        }
-                        crate::plot::show(&mut s.plot, ui);
-                    },
-                );
-            },
-        );
-        self.open = open;
-        out
-    }
-
-    fn controls(
-        &mut self,
-        ui: &mut egui::Ui,
-        groups: &Groups,
-        fallback: &ReduceParams,
-    ) -> Option<GroupChange> {
-        let mut changed = false;
-        egui::ComboBox::from_label("Algorithm")
-            .selected_text(self.algorithm.label())
-            .show_ui(ui, |ui| {
-                for a in Algorithm::ALL {
-                    changed |= ui
-                        .selectable_value(&mut self.algorithm, a, a.label())
-                        .clicked();
-                }
-            });
-        ui.weak(match self.algorithm {
-            Algorithm::Fluo => "Corrects flattened μ(E) of a thick sample.",
-            Algorithm::Booth => "Corrects χ(k), for a thick or a thin sample.",
-            Algorithm::Troger => "Corrects χ(k) of a thick sample.",
-            Algorithm::Atoms => "Corrects χ(k) by an amplitude and a σ².",
-        });
-        changed |= self
-            .target
-            .combo(ui, "Group", groups, self.algorithm.usable());
-        self.reseed(groups);
-        ui.separator();
-        ui.horizontal(|ui| {
-            let l = ui.label("formula");
-            changed |= ui
-                .add(egui::TextEdit::singleline(&mut self.formula).desired_width(200.0))
-                .labelled_by(l.id)
-                .changed();
-        });
-        ui.horizontal(|ui| {
-            let l = ui.label("absorber");
-            changed |= ui
-                .add(egui::TextEdit::singleline(&mut self.absorber).desired_width(40.0))
-                .labelled_by(l.id)
-                .changed();
-            egui::ComboBox::from_label("edge")
-                .selected_text(&self.edge)
-                .width(50.0)
-                .show_ui(ui, |ui| {
-                    for e in EDGES {
-                        changed |= ui
-                            .selectable_value(&mut self.edge, e.to_owned(), e)
-                            .clicked();
-                    }
-                });
-        });
-        ui.horizontal(|ui| {
-            changed |= ui
-                .add(
-                    crate::widgets::bounded(&mut self.angle_in, ANGLE_IN.range)
-                        .prefix("in ")
-                        .suffix("°"),
-                )
-                .changed();
-            changed |= ui
-                .add(
-                    crate::widgets::bounded(&mut self.angle_out, ANGLE_OUT.range)
-                        .prefix("out ")
-                        .suffix("°"),
-                )
-                .changed();
-        });
-        if self.algorithm == Algorithm::Booth {
-            ui.horizontal(|ui| {
-                let l = ui.label("density (g/cm³)");
-                changed |= ui
-                    .add(crate::widgets::bounded(&mut self.density, DENSITY.range).speed(0.01))
-                    .labelled_by(l.id)
-                    .changed();
-            });
-            ui.horizontal(|ui| {
-                let l = ui.label("thickness (µm)");
-                changed |= ui
-                    .add(crate::widgets::bounded(&mut self.thickness, THICKNESS.range).speed(1.0))
-                    .labelled_by(l.id)
-                    .changed();
-            });
-        }
-        if changed {
-            self.corrected.clear();
-            self.failures.clear();
-            self.dirty = true;
-        }
-        ui.separator();
-        let mut out = None;
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(
-                    self.target.at(groups).is_some(),
-                    egui::Button::new("Correct"),
-                )
-                .clicked()
-            {
-                self.correct(groups, fallback);
-            }
-            if ui
-                .add_enabled(
-                    self.corrected.get(groups).is_some(),
-                    egui::Button::new("Make group"),
-                )
-                .clicked()
-            {
-                out = self.make_group(groups, fallback);
-            }
-        });
-        if let Some(e) = self.failures.text(groups) {
-            ui.colored_label(RED, e);
-        }
-        if let Some(n) = &self.note {
-            ui.label(n);
-        }
-        out
-    }
-
-    /// A newly picked group: the absorber and edge are guessed from its E0,
-    /// and a formula without that absorber becomes the element.
-    fn reseed(&mut self, groups: &Groups) {
-        if self.seeded_for == self.target {
-            return;
-        }
-        self.seeded_for = self.target;
-        self.corrected.clear();
-        self.dirty = true;
-        if let Some(e0) = self.target.get(groups).and_then(|g| g.e0)
-            && let Some((sym, label)) = crate::mback_ui::guess_edge(&self.db, e0)
-        {
-            let holds_it = |f: Vec<(String, f64)>| f.iter().any(|(s, _)| *s == sym);
-            if !self.formula().is_ok_and(holds_it) {
-                self.formula = sym.clone();
-            }
-            self.absorber = sym;
-            self.edge = label;
-        }
-    }
-
-    /// The formula as (symbol, amount) pairs, each element known to xraydb.
-    fn formula(&self) -> Result<Vec<(String, f64)>, String> {
-        crate::calc_ui::parse_formula(&self.db, &self.formula)
-    }
-
-    fn correct(&mut self, groups: &Groups, fallback: &ReduceParams) {
-        self.failures.clear();
-        self.note = None;
-        self.dirty = true;
-        self.corrected.clear();
-        let of = groups.stamps(self.target.at(groups));
-        match self.run(groups, fallback) {
-            Ok(c) => self.corrected = Held::new(c, of),
-            Err(e) => self.failures.add(e, of),
-        }
-    }
-
-    fn run(&self, groups: &Groups, fallback: &ReduceParams) -> Result<Corrected, String> {
+    ) -> Result<Corrected, String> {
         let g = self.target.get(groups).ok_or("pick a group")?;
-        let formula = self.formula()?;
-        let absorber = self
-            .db
+        let formula = crate::calc_ui::parse_formula(db, &self.formula)?;
+        let absorber = db
             .symbol(self.absorber.trim())
             .map_err(|_| format!("no element {:?}", self.absorber))?;
         let sample = Sample {
@@ -391,7 +157,7 @@ impl SelfAbsWindow {
             angle_in: self.angle_in,
             angle_out: self.angle_out,
         };
-        let tables = Elam(&self.db);
+        let tables = Elam(db);
         let err = |e: feffit::xasdata::process::ProcessError| e.to_string();
         let algorithm = self.algorithm;
         let mut warning = None;
@@ -464,7 +230,6 @@ impl SelfAbsWindow {
             x,
             before,
             after,
-            algorithm,
             report,
             warning,
         })
@@ -473,35 +238,273 @@ impl SelfAbsWindow {
     /// The correction as a new group computed with the source's settings:
     /// from μ(E) normalized again with the source's E0, of the source's data
     /// type, where Athena makes every Fluo correction μ(E).
-    fn make_group(&mut self, groups: &Groups, fallback: &ReduceParams) -> Option<GroupChange> {
-        let c = self.corrected.get(groups)?;
+    fn group(
+        &self,
+        c: &Corrected,
+        groups: &Groups,
+        fallback: &ReduceParams,
+    ) -> Option<Result<XasGroup, String>> {
         let src = self.target.get(groups)?;
         let label = crate::plot::unique_label(format!("SA {}", src.label), |l| {
             groups.iter().any(|g| g.label == l)
         });
-        let how = if c.algorithm == Algorithm::Fluo {
+        let how = if self.algorithm == Algorithm::Fluo {
             How::CorrectedMu
         } else {
             How::CorrectedChi
         };
         let mut g = XasGroup::made(src, &[], how, label, c.x.clone(), c.after.clone());
-        if let Err(e) = compute_like(&mut g, src, how, fallback) {
-            self.failures.add(
-                format!("{}: {e}", g.label),
-                groups.stamps(self.target.at(groups)),
-            );
-            return None;
+        Some(match compute_like(&mut g, src, how, fallback) {
+            Ok(_) => Ok(g),
+            Err(e) => Err(format!("{}: {e}", g.label)),
+        })
+    }
+}
+
+impl SelfAbsWindow {
+    /// The spectrum the last correction corrected.
+    #[cfg(test)]
+    pub(crate) fn corrected_before(&self, groups: &Groups) -> Option<&[f64]> {
+        self.corrected(groups).map(|c| c.before.as_slice())
+    }
+
+    fn last(&self, groups: &Groups) -> Option<&Outcome<Corrected>> {
+        self.last.get(&self.settings)?.get(groups)
+    }
+
+    fn corrected(&self, groups: &Groups) -> Option<&Corrected> {
+        self.last(groups)?.result.as_ref().ok()
+    }
+
+    /// Build the window with its own plot (`PlotId` 12).
+    pub fn new(render_state: &RenderState) -> Self {
+        let mut plot = crate::plot::Plot::new(render_state, 12);
+        plot.set_graph_title("Self-absorption");
+        plot.set_empty_hint("Pick a group, give the sample's formula and press Correct.");
+        Self {
+            open: false,
+            plot,
+            db: XrayDb::new(),
+            settings: Settings {
+                target: Pick::default(),
+                algorithm: Algorithm::Fluo,
+                formula: String::new(),
+                absorber: String::new(),
+                edge: "K".to_owned(),
+                angle_in: 45.0,
+                angle_out: 45.0,
+                density: 1.0,
+                thickness: 100000.0,
+            },
+            seeded_for: Pick::default(),
+            last: Said::default(),
+            dirty: true,
+            drawn: 0,
         }
-        self.note = Some(format!("made {:?}", g.label));
-        Some(GroupChange::Add(g))
+    }
+
+    pub fn plot_mut(&mut self) -> &mut crate::plot::Plot {
+        &mut self.plot
+    }
+
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        groups: &Groups,
+        fallback: &ReduceParams,
+    ) -> Vec<GroupChange> {
+        let mut out = Vec::new();
+        if !self.open {
+            return out;
+        }
+        self.dirty |= groups.written_since(&mut self.drawn);
+        let mut open = self.open;
+        crate::window::detached_panels(
+            ctx,
+            "selfabs",
+            "Self-absorption",
+            &mut open,
+            [880.0, 600.0],
+            |ui| {
+                egui::Panel::left("selfabs_controls")
+                    .resizable(true)
+                    .default_size(300.0)
+                    .show(ui, |ui| {
+                        crate::window::panel_scroll()
+                            .show(ui, |ui| out.extend(self.controls(ui, groups, fallback)));
+                    });
+                crate::window::fill_with_footer(
+                    ui,
+                    "selfabs",
+                    self,
+                    |s, ui| s.report(ui, groups),
+                    |s, ui| {
+                        if s.dirty {
+                            s.rebuild_plot(groups);
+                            s.dirty = false;
+                        }
+                        crate::plot::show(&mut s.plot, ui);
+                    },
+                );
+            },
+        );
+        self.open = open;
+        out
+    }
+
+    fn controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        groups: &Groups,
+        fallback: &ReduceParams,
+    ) -> Option<GroupChange> {
+        let before = self.settings.clone();
+        egui::ComboBox::from_label("Algorithm")
+            .selected_text(self.settings.algorithm.label())
+            .show_ui(ui, |ui| {
+                for a in Algorithm::ALL {
+                    ui.selectable_value(&mut self.settings.algorithm, a, a.label());
+                }
+            });
+        ui.weak(match self.settings.algorithm {
+            Algorithm::Fluo => "Corrects flattened μ(E) of a thick sample.",
+            Algorithm::Booth => "Corrects χ(k), for a thick or a thin sample.",
+            Algorithm::Troger => "Corrects χ(k) of a thick sample.",
+            Algorithm::Atoms => "Corrects χ(k) by an amplitude and a σ².",
+        });
+        let usable = self.settings.algorithm.usable();
+        self.settings.target.combo(ui, "Group", groups, usable);
+        self.reseed(groups);
+        ui.separator();
+        ui.horizontal(|ui| {
+            let l = ui.label("formula");
+            ui.add(egui::TextEdit::singleline(&mut self.settings.formula).desired_width(200.0))
+                .labelled_by(l.id);
+        });
+        ui.horizontal(|ui| {
+            let l = ui.label("absorber");
+            ui.add(egui::TextEdit::singleline(&mut self.settings.absorber).desired_width(40.0))
+                .labelled_by(l.id);
+            egui::ComboBox::from_label("edge")
+                .selected_text(&self.settings.edge)
+                .width(50.0)
+                .show_ui(ui, |ui| {
+                    for e in EDGES {
+                        ui.selectable_value(&mut self.settings.edge, e.to_owned(), e);
+                    }
+                });
+        });
+        ui.horizontal(|ui| {
+            ui.add(
+                crate::widgets::bounded(&mut self.settings.angle_in, ANGLE_IN.range)
+                    .prefix("in ")
+                    .suffix("°"),
+            );
+            ui.add(
+                crate::widgets::bounded(&mut self.settings.angle_out, ANGLE_OUT.range)
+                    .prefix("out ")
+                    .suffix("°"),
+            );
+        });
+        if self.settings.algorithm == Algorithm::Booth {
+            ui.horizontal(|ui| {
+                let l = ui.label("density (g/cm³)");
+                ui.add(
+                    crate::widgets::bounded(&mut self.settings.density, DENSITY.range).speed(0.01),
+                )
+                .labelled_by(l.id);
+            });
+            ui.horizontal(|ui| {
+                let l = ui.label("thickness (µm)");
+                ui.add(
+                    crate::widgets::bounded(&mut self.settings.thickness, THICKNESS.range)
+                        .speed(1.0),
+                )
+                .labelled_by(l.id);
+            });
+        }
+        self.dirty |= self.settings != before;
+        ui.separator();
+        let mut out = None;
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(
+                    self.settings.target.at(groups).is_some(),
+                    egui::Button::new("Correct"),
+                )
+                .clicked()
+            {
+                self.correct(groups, fallback);
+            }
+            if ui
+                .add_enabled(
+                    self.corrected(groups).is_some(),
+                    egui::Button::new("Make group"),
+                )
+                .clicked()
+            {
+                let made = self.make_group(groups, fallback);
+                out = made.and_then(Result::ok).map(GroupChange::Add);
+            }
+        });
+        if let Some(last) = self.last(groups) {
+            last.show(ui);
+        }
+        out
+    }
+
+    /// A newly picked group: the absorber and edge are guessed from its E0,
+    /// and a formula without that absorber becomes the element.
+    fn reseed(&mut self, groups: &Groups) {
+        if self.seeded_for == self.settings.target {
+            return;
+        }
+        self.seeded_for = self.settings.target;
+        if let Some(e0) = self.settings.target.get(groups).and_then(|g| g.e0)
+            && let Some((sym, label)) = crate::mback_ui::guess_edge(&self.db, e0)
+        {
+            let holds_it = |f: Vec<(String, f64)>| f.iter().any(|(s, _)| *s == sym);
+            if !self.formula().is_ok_and(holds_it) {
+                self.settings.formula = sym.clone();
+            }
+            self.settings.absorber = sym;
+            self.settings.edge = label;
+        }
+    }
+
+    /// The formula as (symbol, amount) pairs, each element known to xraydb.
+    fn formula(&self) -> Result<Vec<(String, f64)>, String> {
+        crate::calc_ui::parse_formula(&self.db, &self.settings.formula)
+    }
+
+    fn correct(&mut self, groups: &Groups, fallback: &ReduceParams) {
+        self.dirty = true;
+        let result = self.settings.correct(&self.db, groups, fallback);
+        let of = groups.stamps(self.settings.target.at(groups));
+        let last = Held::new(Outcome::new(result), of);
+        self.last = Said::new(self.settings.clone(), last);
+    }
+
+    fn make_group(
+        &mut self,
+        groups: &Groups,
+        fallback: &ReduceParams,
+    ) -> Option<Result<XasGroup, String>> {
+        let c = self.corrected(groups)?;
+        let made = self.settings.group(c, groups, fallback)?;
+        let last = self.last.get_mut(&self.settings)?.get_mut(groups)?;
+        last.group = Some(made.as_ref().map(|g| g.label.clone()).map_err(Clone::clone));
+        Some(made)
     }
 
     fn rebuild_plot(&mut self, groups: &Groups) {
         self.plot.clear();
-        let Some(c) = self.corrected.get(groups) else {
+        let last = self.last.get(&self.settings).and_then(|l| l.get(groups));
+        let Some(Ok(c)) = last.map(|l| &l.result) else {
             return;
         };
-        let (xl, yl) = if c.algorithm == Algorithm::Fluo {
+        let algorithm = self.settings.algorithm;
+        let (xl, yl) = if algorithm == Algorithm::Fluo {
             ("Energy (eV)", "flattened μ(E)")
         } else {
             ("k (Å⁻¹)", "χ(k)·k²")
@@ -509,7 +512,7 @@ impl SelfAbsWindow {
         self.plot.set_graph_x_label(xl);
         self.plot.set_graph_y_label(yl, YAxis::Left);
         let weigh = |y: &[f64]| -> Vec<f64> {
-            if c.algorithm == Algorithm::Fluo {
+            if algorithm == Algorithm::Fluo {
                 y.to_vec()
             } else {
                 y.iter().zip(&c.x).map(|(v, k)| v * k * k).collect()
@@ -523,11 +526,12 @@ impl SelfAbsWindow {
 
     fn report(&mut self, ui: &mut egui::Ui, groups: &Groups) {
         ui.strong("Correction");
-        let Some(c) = self.corrected.get(groups) else {
+        let Some(c) = self.corrected(groups) else {
             ui.weak("Correct shows the measured and corrected spectra.");
             return;
         };
-        ui.label(format!("{}: {}", c.algorithm.label(), c.report));
+        let algorithm = self.settings.algorithm.label();
+        ui.label(format!("{algorithm}: {}", c.report));
         if let Some(w) = &c.warning {
             ui.colored_label(ORANGE, w);
         }
@@ -551,56 +555,45 @@ impl SelfAbsWindow {
             thickness,
         } = self.check_mcp(groups, a)?;
         self.open = true;
-        self.dirty = true;
-        self.algorithm = algorithm;
-        self.target = target;
+        self.settings.algorithm = algorithm;
+        self.settings.target = target;
         if a.group.is_some() {
             // A pick guesses the absorber and edge, the same group's too.
             self.seeded_for = Pick::default();
         }
         self.reseed(groups);
         if let Some(f) = &a.formula {
-            self.formula = f.clone();
+            self.settings.formula = f.clone();
         }
         if let Some(v) = &a.absorber {
-            self.absorber = v.clone();
+            self.settings.absorber = v.clone();
         }
         if let Some(e) = edge {
-            self.edge = e;
+            self.settings.edge = e;
         }
-        self.angle_in = angle_in;
-        self.angle_out = angle_out;
-        self.density = density;
-        self.thickness = thickness;
+        self.settings.angle_in = angle_in;
+        self.settings.angle_out = angle_out;
+        self.settings.density = density;
+        self.settings.thickness = thickness;
         self.correct(groups, fallback);
-        if let Some(e) = self.failures.text(groups) {
-            return Err(e);
-        }
-        let Some(c) = self.corrected.get(groups) else {
-            return Err("no correction".to_owned());
-        };
+        let last = self.last(groups).ok_or("no correction")?;
+        let c = last.result.as_ref().map_err(Clone::clone)?;
         let mut msg = format!(
             "{} on {} {} of {}: {}",
-            c.algorithm.label(),
-            self.absorber,
-            self.edge,
-            self.formula,
+            algorithm.label(),
+            self.settings.absorber,
+            self.settings.edge,
+            self.settings.formula,
             c.report
         );
         if let Some(w) = &c.warning {
             msg.push_str(&format!("; {w}"));
         }
-        let out: Vec<GroupChange> = if a.make_group.unwrap_or(false) {
-            let made = self.make_group(groups, fallback);
-            if let Some(e) = self.failures.text(groups) {
-                return Err(e);
-            }
-            made.into_iter().collect()
-        } else {
-            Vec::new()
-        };
-        if let Some(n) = &self.note {
-            msg.push_str(&format!("; {n}"));
+        let mut out = Vec::new();
+        if a.make_group.unwrap_or(false) {
+            let g = self.make_group(groups, fallback).ok_or("no correction")??;
+            msg.push_str(&format!("; made {:?}", g.label));
+            out.push(GroupChange::Add(g));
         }
         Ok((msg, out))
     }
@@ -619,7 +612,7 @@ impl SelfAbsWindow {
                 .ok_or_else(|| {
                     format!("unknown algorithm {name:?}; fluo, booth, troger or atoms")
                 })?,
-            None => self.algorithm,
+            None => self.settings.algorithm,
         };
         let target = match &a.group {
             Some(l) => {
@@ -630,7 +623,7 @@ impl SelfAbsWindow {
                 };
                 Pick::of(groups, Some(pick(groups, l, algorithm.usable(), what)?))
             }
-            None => self.target,
+            None => self.settings.target,
         };
         let edge = a.edge.as_ref().map(|e| e.to_ascii_uppercase());
         if let Some(e) = edge.as_ref().filter(|e| !EDGES.contains(&e.as_str())) {
@@ -651,10 +644,18 @@ impl SelfAbsWindow {
             algorithm,
             target,
             edge,
-            angle_in: ANGLE_IN.check_opt(&a.angle_in)?.unwrap_or(self.angle_in),
-            angle_out: ANGLE_OUT.check_opt(&a.angle_out)?.unwrap_or(self.angle_out),
-            density: DENSITY.check_opt(&a.density)?.unwrap_or(self.density),
-            thickness: THICKNESS.check_opt(&a.thickness)?.unwrap_or(self.thickness),
+            angle_in: ANGLE_IN
+                .check_opt(&a.angle_in)?
+                .unwrap_or(self.settings.angle_in),
+            angle_out: ANGLE_OUT
+                .check_opt(&a.angle_out)?
+                .unwrap_or(self.settings.angle_out),
+            density: DENSITY
+                .check_opt(&a.density)?
+                .unwrap_or(self.settings.density),
+            thickness: THICKNESS
+                .check_opt(&a.thickness)?
+                .unwrap_or(self.settings.thickness),
         })
     }
 }

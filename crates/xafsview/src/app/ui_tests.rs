@@ -6118,6 +6118,57 @@ fn a_shift_not_applied_is_told_after_the_others_moved() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// What Align did, and what it could not, is told beside the settings it is of:
+/// not with another range, nor under Calibrate.
+#[test]
+fn what_align_did_is_told_with_its_settings() {
+    let dir = folder(
+        "alignsaid",
+        &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))],
+    );
+    let mut h = harness();
+    load(&mut h, &["cu.dat", "low.dat"].map(|n| dir.join(n)));
+    h.state_mut().align.open = true;
+    let align = |h: &mut Harness<'static, XafsViewApp>, to: f64| {
+        let app = h.state_mut();
+        let fallback = app.reduction.reduce_params();
+        let args = serde_json::json!({"standard": "cu", "data": ["low"], "emin": 0.0, "emax": to});
+        let r = app.align.apply_mcp(
+            &app.session.groups,
+            &fallback,
+            &serde_json::from_value(args).unwrap(),
+        );
+        let r = app.apply_group_tool(r);
+        h.run();
+        r
+    };
+    let set_to = |h: &mut Harness<'static, XafsViewApp>, v: &str| {
+        let spin = egui::accesskit::Role::SpinButton;
+        h.get_by_role_and_label(spin, "to").click();
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.get_by_role_and_label(spin, "to").type_text(v);
+        h.key_press(egui::Key::Enter);
+        h.run();
+    };
+    let told =
+        |h: &Harness<'static, XafsViewApp>, line| h.query_all_by_label_contains(line).count() > 0;
+
+    for (to, line) in [(50.0, "shifted low "), (0.1, "low: ")] {
+        let said = align(&mut h, to);
+        assert!(told(&h, line), "{line}: {said:?}");
+        set_to(&mut h, "60");
+        assert!(!told(&h, line), "{line}another range");
+        set_to(&mut h, &to.to_string());
+        assert!(told(&h, line), "{line}its range again");
+        click(&mut h, "Calibrate");
+        assert!(!told(&h, line), "{line}under Calibrate");
+        click(&mut h, "Align");
+        assert!(told(&h, line), "{line}back in Align");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// `tool` on cu and a group it cannot compute, bad: the window names bad once
 /// cu has changed, and until bad is changed or removed.
 fn names_the_group_left_as_it_was(
@@ -7106,6 +7157,9 @@ mod held_results {
         press: &'static [&'static str],
         /// How a result kept after its settings changed names them.
         says: &'static [&'static str],
+        /// How the lines begin that show the groups as they are: computing
+        /// changes the groups.
+        state: &'static [&'static str],
         /// In how many apps its settings are swept, side by side; none where
         /// another case sweeps them.
         parts: usize,
@@ -7130,6 +7184,7 @@ mod held_results {
         records: &[],
         press: &[],
         says: &[],
+        state: &[],
         parts: 1,
     };
 
@@ -7233,10 +7288,6 @@ mod held_results {
         Case {
             name: "merge",
             press: &["Merge"],
-            says: &[
-                "a, b",
-                "data merged as μ(E): 2 scans, weighted by importance",
-            ],
             tools: &["merge"],
             of: &["a", "b"],
             run: |h| {
@@ -7249,7 +7300,6 @@ mod held_results {
         Case {
             name: "merge that fails",
             press: &["Merge"],
-            says: &["2 groups, 1 given"],
             tools: &["merge"],
             of: &["a", "far"],
             run: |h| {
@@ -7257,6 +7307,24 @@ mod held_results {
                 drop_made(h);
                 r
             },
+            records: &["Merge adds "],
+            fails: true,
+            ..CASE
+        },
+        Case {
+            name: "merge without an edge step",
+            press: &["Merge"],
+            tools: &["merge"],
+            of: &["a", "b"],
+            run: |h| {
+                if let Some(i) = labels(h).iter().position(|l| l == "b") {
+                    h.state_mut().session.change(i, |g| g.edge_step = None);
+                }
+                let r = ask!(h, Merge, {"groups": ["a", "b"], "weight": "edge_step"});
+                drop_made(h);
+                r
+            },
+            records: &["Merge adds "],
             fails: true,
             ..CASE
         },
@@ -7269,6 +7337,29 @@ mod held_results {
                 ask!(h, Align, {"mode": "align", "standard": "a", "data": ["b", "far"],
                     "apply": false})
             },
+            ..CASE
+        },
+        Case {
+            name: "align that fails",
+            press: &["Fit shifts"],
+            tools: &["align"],
+            of: &["a", "b"],
+            run: |h| {
+                ask!(h, Align, {"mode": "align", "standard": "a", "data": ["b"],
+                    "emin": 10.0, "emax": 10.5})
+            },
+            state: &["align curve \"b\" "],
+            records: &["Fit shifts fills "],
+            fails: true,
+            ..CASE
+        },
+        Case {
+            name: "calibrate",
+            press: &["Calibrate"],
+            state: &["main ", "align curve ", "align mark "],
+            tools: &["align"],
+            run: |h| ask!(h, Align, {"mode": "calibrate", "group": "a"}),
+            records: &["Move a point "],
             ..CASE
         },
         Case {
@@ -7311,6 +7402,25 @@ mod held_results {
             name: "rebin",
             tools: &["rebin"],
             run: |h| ask!(h, Rebin, {"group": "a"}),
+            ..CASE
+        },
+        Case {
+            name: "rebin that fails",
+            press: &["Rebin 2 checked group(s)"],
+            tools: &["rebin"],
+            of: &["a", "far"],
+            run: |h| {
+                // The grid gives far a point less than it takes, up to the
+                // next `emin`.
+                let pre = labels(h).iter().position(|l| l == "far").map_or(1.0, |i| {
+                    let g = &h.state().session.groups[i];
+                    g.e0.unwrap() - 30.0 - g.energy[0] + 0.5
+                });
+                let r = ask!(h, Rebin, {"groups": ["a", "far"], "pre": pre, "xanes": 50.0,
+                    "make_group": true});
+                drop_made(h);
+                r
+            },
             ..CASE
         },
         Case {
@@ -7404,8 +7514,7 @@ mod held_results {
         Case {
             name: "set_e0",
             press: &["Set"],
-            // The E0 the group has now; and the note over it names the method.
-            says: &["far — E0 ", "not set: "],
+            state: &["far — E0 "],
             tools: &["set_e0"],
             of: &["far"],
             run: |h| ask!(h, SetE0, {"method": "white_line", "groups": ["far"]}),
@@ -7415,12 +7524,9 @@ mod held_results {
         Case {
             name: "data_type",
             press: &["Change"],
-            // The note over it names the type.
-            says: &["not changed, "],
             tools: &["data_type"],
             of: &["far"],
             run: |h| ask!(h, DataType, {"to": "mu", "groups": ["far"]}),
-            records: &["0 group(s) changed to "],
             fails: true,
             ..CASE
         },
@@ -7700,8 +7806,16 @@ mod held_results {
     ];
 
     /// How the lines begin by which the windows of those tools say what they
-    /// did, which stay.
-    const DONE: &[&str] = &["E0 of ", "shifted "];
+    /// did, which stay when the groups change.
+    const DONE: &[&str] = &[
+        "E0 of ",
+        "shifted ",
+        "0 group(s) changed to ",
+        "a calibrated: ",
+        "made \"a rebinned\"",
+        "made \"far rebinned\"",
+        "made 2 rebinned ",
+    ];
 
     /// All a user can read: the labels, the buttons that can be pressed, the
     /// picks, the curves of the graphs, and what the window saves.
@@ -7723,7 +7837,7 @@ mod held_results {
         let status = h.state().status.line().to_owned();
         shown.swap_remove(shown.iter().position(|t| *t == status).unwrap());
         // The log counts what went wrong before.
-        let records = case.records.iter().chain(DONE).chain(&["[Log"]);
+        let records = case.records.iter().chain(&["[Log"]);
         shown.retain(|t| !records.clone().any(|r| t.starts_with(r)));
         for window in ["main", case.tools[0]] {
             let Ok(plot) = h.state_mut().graph_of(window) else {
@@ -7841,7 +7955,9 @@ mod held_results {
         let h = &mut h;
         let see = |h: &mut App| {
             settle(h);
-            screen(h, case, &dir)
+            let mut shown = screen(h, case, &dir);
+            shown.retain(|t| !DONE.iter().any(|d| t.starts_with(d)));
+            shown
         };
         let blank = see(h);
         let r = (case.run)(h);
@@ -7871,9 +7987,11 @@ mod held_results {
                         .any(|word| word == who)
             };
             // A hint of what to do is no result.
+            let state = |t: &str| here && case.state.iter().any(|s| t.starts_with(s));
             let stale: Vec<&String> = s0
                 .intersection(&s1)
                 .filter(|t| held && (!s2.contains(*t) || names_it(t)) && !blank.contains(*t))
+                .filter(|t| !state(t))
                 .collect();
             let says =
                 |s: &BTreeSet<String>| case.badge.is_some_and(|b| s.iter().any(|t| t.contains(b)));
@@ -7887,7 +8005,9 @@ mod held_results {
         };
         for (what, tool, edit) in EDITS {
             let who = case.of[0];
-            if case.tools.contains(tool) || who == "far" {
+            // Nothing is left to undo where computing changes the group.
+            let undone = *what == "smoothed and undone" && !case.state.is_empty();
+            if case.tools.contains(tool) || who == "far" || undone {
                 continue;
             }
             if let Err(e) = edit(h, who) {
@@ -8207,6 +8327,8 @@ mod held_results {
                 let n = n.accesskit_node();
                 n.role() == Role::Button
                     && !n.is_disabled()
+                    // The choice of a mode.
+                    && n.toggled().is_none()
                     && !settings.elsewhere.contains(&n.locate().0)
                     && n.label().as_deref() == Some(label)
             });
@@ -8257,7 +8379,8 @@ mod held_results {
 
     /// Change each setting on the screen, and those that a change brings out,
     /// and press each button: what stays on the screen, but goes once it is
-    /// computed again, has to say what it was computed with.
+    /// computed again, or once its groups change where the settings leave
+    /// nothing to compute, has to say what it was computed with.
     fn sweep_settings(case: &'static Case, part: usize, said: &Said) -> Vec<String> {
         let (mut h, dir, settings, of) = computed(case, part);
         let h = &mut h;
@@ -8301,7 +8424,7 @@ mod held_results {
         restless: BTreeSet<String>,
         of: Vec<usize>,
         seen: BTreeSet<Setting>,
-        /// The texts of `Case::says` that were needed.
+        /// The texts of `Case::says` and `Case::state` that were needed.
         said: BTreeSet<&'static str>,
         found: Vec<String>,
     }
@@ -8319,9 +8442,16 @@ mod held_results {
                 self.settings.set(h, &s, None);
                 let s1 = screen(h, self.case, &self.dir);
                 let after = self.settings.now(h);
-                if press(h, self.case, &self.settings, &self.of) {
-                    let s2 = screen(h, self.case, &self.dir);
-                    self.check(&s, &s0, &s1, &s2);
+                let pressed = press(h, self.case, &self.settings, &self.of);
+                if !pressed {
+                    for &i in &self.of {
+                        h.state_mut().session.change(i, |_| ());
+                    }
+                    settle(h);
+                }
+                let s2 = screen(h, self.case, &self.dir);
+                self.check(&s, &s0, &s1, &s2);
+                if pressed {
                     let new: Vec<Setting> = after
                         .iter()
                         .map(|(s, _)| s)
@@ -8382,10 +8512,17 @@ mod held_results {
             s1: &BTreeSet<String>,
             s2: &BTreeSet<String>,
         ) {
-            let stale: Vec<&String> = s0
+            let mut stale: Vec<&String> = s0
                 .intersection(s1)
                 .filter(|t| !s2.contains(*t) && !self.restless.contains(without_hash(t)))
                 .collect();
+            for state in self.case.state {
+                let all = stale.len();
+                stale.retain(|t| !t.starts_with(state));
+                if stale.len() < all {
+                    self.said.insert(state);
+                }
+            }
             let badge = |s: &BTreeSet<String>| {
                 self.case
                     .badge
@@ -8428,7 +8565,7 @@ mod held_results {
         assert!(found.is_empty(), "{}", found.join("\n"));
         let said = said.into_inner().unwrap();
         for case in CASES {
-            for says in case.says {
+            for says in case.says.iter().chain(case.state) {
                 assert!(
                     said.contains(&(case.name, *says)),
                     "{} keeps nothing that says {says:?}",

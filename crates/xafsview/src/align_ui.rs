@@ -15,10 +15,12 @@ use rsplot::YAxis;
 use xraydb::XrayDb;
 
 use crate::group_remap::{Failures, reason};
-use crate::group_tools::{GroupChange, Marks, Pick, checked, group_checkboxes, pick, pick_each};
+use crate::group_tools::{
+    GroupChange, Marks, Pick, Report, Said, checked, group_checkboxes, pick, pick_each,
+};
 use crate::limit::free;
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
-use crate::session::{Groups, Held, Stamp};
+use crate::session::{Groups, Held};
 
 const PALETTE: [egui::Color32; 6] = [ORANGE, GREEN, PURPLE, CYAN, BROWN, PINK];
 
@@ -30,7 +32,6 @@ enum Mode {
 
 /// One data group's shift: as fitted, then as the user leaves it.
 struct Row {
-    group: Stamp,
     shift: f64,
     fit: Option<Alignment>,
 }
@@ -42,6 +43,37 @@ impl Row {
     }
 }
 
+/// What the shifts are fitted by.
+#[derive(Clone, Copy, PartialEq)]
+struct Fitting {
+    with: AlignWith,
+    standard: Pick,
+    fit: AlignFit,
+}
+
+/// What a fit came to for one group, held by the standard and the group.
+struct Found {
+    group: Pick,
+    row: Held<Result<Row, String>>,
+}
+
+enum Shifts {
+    Fitted(Vec<Found>),
+    /// With the groups checked then.
+    Applied(Marks, Report),
+}
+
+/// What a group is calibrated by.
+#[derive(Clone, Copy, PartialEq)]
+struct Calibration {
+    with: AlignWith,
+    target: Pick,
+    /// The point on the edge that moves, eV from the edge the group has
+    /// now: it goes with the group through any change.
+    from_off: f64,
+    to: f64,
+}
+
 pub struct AlignWindow {
     pub open: bool,
     plot: crate::plot::Plot,
@@ -51,22 +83,48 @@ pub struct AlignWindow {
     with: AlignWith,
     fit: AlignFit,
     data: Marks,
-    /// Each held by the standard and the group it shifts.
-    rows: Vec<Held<Row>>,
+    shifts: Said<Fitting, Shifts>,
     target: Pick,
-    /// The point on the edge that moves, eV from the edge the group has
-    /// now: it goes with the group through any change.
+    /// See [`Calibration::from_off`].
     from_off: f64,
     to: f64,
     /// The edge `to` was last guessed as, for the label beside it.
     edge: Option<String>,
     /// The group and spectrum `from` and `to` were seeded for.
     seeded: Option<(Pick, AlignWith)>,
-    note: Option<String>,
-    failures: Failures,
+    /// With the settings as the calibration left them.
+    calibrated: Said<Calibration, Result<String, Held<String>>>,
     dirty: bool,
     /// The list's write the plot was drawn after.
     drawn: u64,
+}
+
+impl Calibration {
+    /// What was done, and the place of the group with the group calibrated.
+    fn run(
+        &self,
+        groups: &Groups,
+        fallback: &ReduceParams,
+    ) -> Result<(String, usize, XasGroup), String> {
+        let i = self.target.at(groups).ok_or("pick a group to calibrate")?;
+        let mut g = groups[i].clone();
+        let (_, e0) = self.with.edge(&g).map_err(|e| e.to_string())?;
+        let from = e0 + self.from_off;
+        calibrate_group(&mut g, from, self.to, self.with, fallback)
+            .map_err(|e| format!("{}: {e}", g.label))?;
+        let by = match self.with {
+            AlignWith::Mu => "",
+            AlignWith::Reference => " by its foil",
+        };
+        let note = format!(
+            "{} calibrated{by}: {:.2} → {} eV, shift {:+.3} eV",
+            g.label,
+            from,
+            self.to,
+            self.to - from
+        );
+        Ok((note, i, g))
+    }
 }
 
 impl AlignWindow {
@@ -84,35 +142,62 @@ impl AlignWindow {
             with: AlignWith::Mu,
             fit: AlignFit::default(),
             data: Marks::default(),
-            rows: Vec::new(),
+            shifts: Said::default(),
             target: Pick::default(),
             from_off: 0.0,
             to: 0.0,
             edge: None,
             seeded: None,
-            note: None,
-            failures: Failures::default(),
+            calibrated: Said::default(),
             dirty: true,
             drawn: 0,
         }
     }
 
-    /// The shifts that hold, each with its group's place.
-    fn shifts<'a>(&'a self, groups: &'a Groups) -> impl Iterator<Item = (usize, &'a Row)> {
-        self.rows
-            .iter()
-            .filter_map(|r| r.get(groups))
-            .filter_map(|r| Some((groups.place(r.group)?, r)))
+    fn fitting(&self) -> Fitting {
+        Fitting {
+            with: self.with,
+            standard: self.standard,
+            fit: self.fit,
+        }
     }
 
-    /// Drop the shifts of the groups no longer checked as data.
-    fn keep_checked(&mut self, groups: &Groups) {
-        let data = &self.data;
-        self.rows.retain(|r| {
-            r.get(groups)
-                .and_then(|r| groups.place(r.group))
-                .is_some_and(|i| data.has(groups, i))
-        });
+    fn calibration(&self) -> Calibration {
+        Calibration {
+            with: self.with,
+            target: self.target,
+            from_off: self.from_off,
+            to: self.to,
+        }
+    }
+
+    /// What the fit came to for the groups checked as data, each with its
+    /// place.
+    fn found(&self, groups: &Groups) -> Vec<(usize, &Result<Row, String>)> {
+        let Some(Shifts::Fitted(found)) = self.shifts.get(&self.fitting()) else {
+            return Vec::new();
+        };
+        let data = self.data_groups(groups);
+        found
+            .iter()
+            .filter_map(|f| Some((f.group.at(groups)?, f.row.get(groups)?)))
+            .filter(|(i, _)| data.contains(i))
+            .collect()
+    }
+
+    fn rows(&self, groups: &Groups) -> Vec<(usize, &Row)> {
+        self.found(groups)
+            .into_iter()
+            .filter_map(|(i, r)| Some((i, r.as_ref().ok()?)))
+            .collect()
+    }
+
+    /// Why each group not aligned was not.
+    fn not_aligned(&self, groups: &Groups) -> Vec<&str> {
+        self.found(groups)
+            .into_iter()
+            .filter_map(|(_, r)| Some(r.as_ref().err()?.as_str()))
+            .collect()
     }
 
     /// The edge the group to calibrate has now.
@@ -208,10 +293,7 @@ impl AlignWindow {
                      Athena 'Ref' record. Each group moves with its foil.",
                 )
                 .clicked();
-            if changed {
-                self.rows.clear();
-                self.dirty = true;
-            }
+            self.dirty |= changed;
         });
         ui.separator();
         let usable = self.usable();
@@ -222,23 +304,14 @@ impl AlignWindow {
                     "Fit each group's dμ/dE, shifted and scaled, to the standard's \
                      over the range about the standard's E₀.",
                 );
-                if self.fit_controls(ui) {
-                    self.rows.clear();
-                    self.dirty = true;
-                }
-                if self.standard.combo(ui, "Standard", groups, &usable) {
-                    self.rows.clear();
-                    self.dirty = true;
-                }
+                self.dirty |= self.fit_controls(ui);
+                self.dirty |= self.standard.combo(ui, "Standard", groups, &usable);
                 ui.label("Align:");
                 let why = match self.with {
                     AlignWith::Mu => "no μ(E)",
                     AlignWith::Reference => "no reference foil: pick I_ref when opening the file",
                 };
-                if group_checkboxes(ui, groups, &mut self.data, &usable, why) {
-                    self.keep_checked(groups);
-                    self.dirty = true;
-                }
+                self.dirty |= group_checkboxes(ui, groups, &mut self.data, &usable, why);
                 ui.separator();
                 let can =
                     self.standard.at(groups).is_some() && !self.data_groups(groups).is_empty();
@@ -251,14 +324,22 @@ impl AlignWindow {
                     }
                     if ui
                         .add_enabled(
-                            self.shifts(groups).next().is_some(),
+                            !self.rows(groups).is_empty(),
                             egui::Button::new("Apply shifts"),
                         )
                         .clicked()
                     {
-                        out = self.apply(groups, fallback);
+                        out = self.apply(groups, fallback).0;
                     }
                 });
+                for e in self.not_aligned(groups) {
+                    ui.colored_label(RED, e);
+                }
+                if let Some(Shifts::Applied(data, report)) = self.shifts.get(&self.fitting())
+                    && *data == self.data
+                {
+                    report.show(ui, groups);
+                }
             }
             Mode::Calibrate => {
                 ui.label(match self.with {
@@ -306,15 +387,20 @@ impl AlignWindow {
                     .add_enabled(edge.is_some(), egui::Button::new("Calibrate"))
                     .clicked()
                 {
-                    out.extend(self.calibrate(groups, fallback));
+                    out.extend(self.calibrate(groups, fallback).ok().map(|(_, g)| g));
+                }
+                match self.calibrated.get(&self.calibration()) {
+                    Some(Ok(note)) => {
+                        ui.label(note);
+                    }
+                    Some(Err(e)) => {
+                        if let Some(e) = e.get(groups) {
+                            ui.colored_label(RED, e);
+                        }
+                    }
+                    None => {}
                 }
             }
-        }
-        if let Some(e) = self.failures.text(groups) {
-            ui.colored_label(RED, e);
-        }
-        if let Some(n) = &self.note {
-            ui.label(n);
         }
         out
     }
@@ -351,41 +437,41 @@ impl AlignWindow {
     }
 
     fn fit(&mut self, groups: &Groups) {
-        self.failures.clear();
-        self.note = None;
         self.dirty = true;
-        self.rows.clear();
         let Some(si) = self.standard.at(groups) else {
             return;
         };
         let s = &groups[si];
-        for i in self.data_groups(groups) {
+        let found = self.data_groups(groups).into_iter().map(|i| {
             let g = &groups[i];
-            match align_groups(s, g, self.with, &self.fit) {
-                Ok(fit) => self.rows.push(Held::new(
-                    Row {
-                        group: groups.stamp(i),
-                        shift: fit.shift,
-                        fit: Some(fit),
-                    },
-                    groups.stamps([si, i]),
-                )),
-                Err(e) => self.failures.add(
-                    format!("{}: {}", g.label, reason(&g.label, &e)),
-                    groups.stamps([si, i]),
-                ),
+            let row = align_groups(s, g, self.with, &self.fit)
+                .map(|fit| Row {
+                    shift: fit.shift,
+                    fit: Some(fit),
+                })
+                .map_err(|e| format!("{}: {}", g.label, reason(&g.label, &e)));
+            Found {
+                group: Pick::of(groups, Some(i)),
+                row: Held::new(row, groups.stamps([si, i])),
             }
-        }
+        });
+        let found = Shifts::Fitted(found.collect());
+        self.shifts = Said::new(self.fitting(), found);
     }
 
     /// Shift each row's group by its shift: the group is computed again with
     /// its settings, its E0 where they put it. A fitted shift keeps its
-    /// uncertainty; one edited by hand has none, as Athena zeroes it.
-    fn apply(&mut self, groups: &Groups, fallback: &ReduceParams) -> Vec<GroupChange> {
+    /// uncertainty; one edited by hand has none, as Athena zeroes it. Also
+    /// returns what was not shifted, for the reply.
+    fn apply(
+        &mut self,
+        groups: &Groups,
+        fallback: &ReduceParams,
+    ) -> (Vec<GroupChange>, Option<String>) {
         let mut out = Vec::new();
         let mut done = Vec::new();
         let mut failures = Failures::default();
-        for (i, r) in self.shifts(groups) {
+        for (i, r) in self.rows(groups) {
             let mut g = groups[i].clone();
             let error = r.fit_kept().and_then(|f| f.delta_shift);
             match apply_alignment(&mut g, r.shift, error, fallback) {
@@ -396,11 +482,16 @@ impl AlignWindow {
                 Err(e) => failures.add(format!("{}: {e}", g.label), groups.stamps([i])),
             }
         }
-        self.rows.clear();
-        self.failures = failures;
         self.dirty = true;
-        self.note = (!done.is_empty()).then(|| format!("shifted {}", done.join(", ")));
-        out
+        let report = Report {
+            done: (!done.is_empty()).then(|| format!("shifted {}", done.join(", "))),
+            undone: "not shifted",
+            failures,
+        };
+        let failed = report.failed(groups);
+        let applied = Shifts::Applied(self.data.clone(), report);
+        self.shifts = Said::new(self.fitting(), applied);
+        (out, failed)
     }
 
     /// A newly picked group or spectrum to calibrate: `from` is the
@@ -431,44 +522,29 @@ impl AlignWindow {
         }
     }
 
-    fn calibrate(&mut self, groups: &Groups, fallback: &ReduceParams) -> Option<GroupChange> {
-        self.failures.clear();
-        self.note = None;
+    /// Calibrate the group; returns what was done with the group.
+    fn calibrate(
+        &mut self,
+        groups: &Groups,
+        fallback: &ReduceParams,
+    ) -> Result<(String, GroupChange), String> {
         self.dirty = true;
-        let i = self.target.at(groups)?;
-        let mut g = groups[i].clone();
-        let from = match self.with.edge(&g) {
-            Ok((_, e0)) => e0 + self.from_off,
-            Err(e) => {
-                self.failures.add(e.to_string(), groups.stamps([i]));
-                return None;
-            }
-        };
-        match calibrate_group(&mut g, from, self.to, self.with, fallback) {
-            Ok(()) => {
-                let by = match self.with {
-                    AlignWith::Mu => "",
-                    AlignWith::Reference => " by its foil",
-                };
-                self.note = Some(format!(
-                    "{} calibrated{by}: {:.2} → {} eV, shift {:+.3} eV",
-                    g.label,
-                    from,
-                    self.to,
-                    self.to - from
-                ));
+        let made = self.calibration().run(groups, fallback);
+        let said = match &made {
+            Ok((note, _, g)) => {
                 // The point moved is at `to` now; calibrated on μ(E), so is E0.
-                if let Ok((_, e0)) = self.with.edge(&g) {
+                if let Ok((_, e0)) = self.with.edge(g) {
                     self.from_off = self.to - e0;
                 }
-                Some(GroupChange::Replace(i, g))
+                Ok(note.clone())
             }
             Err(e) => {
-                self.failures
-                    .add(format!("{}: {e}", g.label), groups.stamps([i]));
-                None
+                let of = groups.stamps(self.target.at(groups));
+                Err(Held::new(e.clone(), of))
             }
-        }
+        };
+        self.calibrated = Said::new(self.calibration(), said);
+        made.map(|(note, i, g)| (note, GroupChange::Replace(i, g)))
     }
 
     fn rebuild_plot(&mut self, groups: &Groups) {
@@ -502,11 +578,14 @@ impl AlignWindow {
                             .set_x_markers(&[e0 + fit.range.0, e0 + fit.range.1], RED);
                     }
                 }
+                let shifts: Vec<(usize, f64)> = self
+                    .rows(groups)
+                    .iter()
+                    .map(|(i, r)| (*i, r.shift))
+                    .collect();
                 for (n, i) in self.data_groups(groups).into_iter().enumerate() {
-                    let shift = self
-                        .shifts(groups)
-                        .find(|(at, _)| *at == i)
-                        .map_or(0.0, |(_, r)| r.shift);
+                    let shift = shifts.iter().find(|(at, _)| *at == i);
+                    let shift = shift.map_or(0.0, |(_, shift)| *shift);
                     if let Some((x, y)) = deriv(&groups[i], self.with, shift) {
                         let label = if shift == 0.0 {
                             groups[i].label.clone()
@@ -542,10 +621,15 @@ impl AlignWindow {
         }
         ui.strong("Shifts");
         ui.weak("The red lines mark the fit range.");
-        if self.shifts(groups).next().is_none() {
+        if self.rows(groups).is_empty() {
             ui.weak("Fit shifts fills this table; each shift can be edited before Apply.");
             return;
         }
+        let data = self.data_groups(groups);
+        let fitting = self.fitting();
+        let Some(Shifts::Fitted(found)) = self.shifts.get_mut(&fitting) else {
+            return;
+        };
         let mut edited = false;
         egui::Grid::new("align_rows").striped(true).show(ui, |ui| {
             ui.label("group");
@@ -553,8 +637,11 @@ impl AlignWindow {
             ui.label("±");
             ui.label("scale");
             ui.end_row();
-            for r in self.rows.iter_mut().filter_map(|r| r.get_mut(groups)) {
-                let Some(i) = groups.place(r.group) else {
+            for f in found {
+                let Some(i) = f.group.at(groups).filter(|i| data.contains(i)) else {
+                    continue;
+                };
+                let Some(Ok(r)) = f.row.get_mut(groups) else {
                     continue;
                 };
                 let l = ui.label(&groups[i].label);
@@ -602,29 +689,20 @@ impl AlignWindow {
         } = self.check_mcp(groups, a)?;
         self.open = true;
         self.dirty = true;
-        self.failures.clear();
-        if a.compare.is_some() {
-            self.with = with;
-            self.rows.clear();
-        }
-        if a.emin.is_some() || a.emax.is_some() || a.smooth.is_some() {
-            let any = "the range fields take any energy";
-            self.fit.range.0 = free(&a.emin, any).unwrap_or(self.fit.range.0);
-            self.fit.range.1 = free(&a.emax, any).unwrap_or(self.fit.range.1);
-            self.fit.smooth = a.smooth.unwrap_or(self.fit.smooth);
-            self.rows.clear();
-        }
+        self.with = with;
+        let any = "the range fields take any energy";
+        self.fit.range.0 = free(&a.emin, any).unwrap_or(self.fit.range.0);
+        self.fit.range.1 = free(&a.emax, any).unwrap_or(self.fit.range.1);
+        self.fit.smooth = a.smooth.unwrap_or(self.fit.smooth);
         self.mode = mode;
         match mode {
             Mode::Align => {
-                if standard != self.standard {
-                    self.standard = standard;
-                    self.rows.clear();
-                }
+                self.standard = standard;
                 self.data = data;
                 self.fit(groups);
                 let table: Vec<String> = self
-                    .shifts(groups)
+                    .rows(groups)
+                    .into_iter()
                     .map(|(i, r)| {
                         let f = r.fit.as_ref();
                         format!(
@@ -638,8 +716,9 @@ impl AlignWindow {
                     })
                     .collect();
                 let mut msg = table.join("; ");
-                if let Some(e) = self.failures.text(groups) {
-                    msg.push_str(&format!("; not aligned: {e}"));
+                let failed = self.not_aligned(groups);
+                if !failed.is_empty() {
+                    msg.push_str(&format!("; not aligned: {}", failed.join("\n")));
                 }
                 if table.is_empty() {
                     return Err(msg);
@@ -647,9 +726,9 @@ impl AlignWindow {
                 if !a.apply.unwrap_or(true) {
                     return Ok((msg, Vec::new()));
                 }
-                let out = self.apply(groups, fallback);
-                if let Some(e) = self.failures.text(groups) {
-                    msg.push_str(&format!("; not shifted: {e}"));
+                let (out, failed) = self.apply(groups, fallback);
+                if let Some(e) = failed {
+                    msg.push_str(&format!("; {e}"));
                 }
                 if out.is_empty() {
                     return Err(msg);
@@ -671,11 +750,8 @@ impl AlignWindow {
                 if let Some(v) = free(&a.to, "the to field takes any energy") {
                     self.to = v;
                 }
-                let out: Vec<GroupChange> = self.calibrate(groups, fallback).into_iter().collect();
-                match (self.failures.text(groups), &self.note) {
-                    (Some(e), _) => Err(e),
-                    (None, n) => Ok((n.clone().unwrap_or_default(), out)),
-                }
+                let (note, g) = self.calibrate(groups, fallback)?;
+                Ok((note, vec![g]))
             }
         }
     }

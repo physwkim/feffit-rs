@@ -9,6 +9,8 @@ use rmcp::schemars;
 
 use crate::limit::Given;
 
+use crate::group_remap::Failures;
+use crate::plot::RED;
 use crate::session::Groups;
 
 /// A change a tool window asks of the session's group list.
@@ -59,7 +61,7 @@ impl Pick {
 }
 
 /// The groups with a check mark, each marked itself as a [`Pick`] is.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Marks(HashSet<u64>);
 
 impl Marks {
@@ -84,6 +86,96 @@ impl Marks {
     /// The places of the groups now, in the order of the list.
     pub fn places(&self, groups: &Groups) -> Vec<usize> {
         (0..groups.len()).filter(|&i| self.has(groups, i)).collect()
+    }
+}
+
+/// What a run of a tool window came to, readable only while the window's
+/// settings are those of the run: a change of one needs to tell no holder, as
+/// with [`Held`](crate::session::Held) and the groups.
+#[derive(Debug)]
+pub struct Said<S, T>(Option<(S, T)>);
+
+impl<S, T> Default for Said<S, T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<S: PartialEq, T> Said<S, T> {
+    pub fn new(with: S, said: T) -> Self {
+        Self(Some((with, said)))
+    }
+
+    pub fn get(&self, now: &S) -> Option<&T> {
+        let (with, said) = self.0.as_ref()?;
+        (with == now).then_some(said)
+    }
+
+    pub fn get_mut(&mut self, now: &S) -> Option<&mut T> {
+        let (with, said) = self.0.as_mut()?;
+        (with == now).then_some(said)
+    }
+}
+
+/// What a run over several groups did, and on which of them it failed.
+#[derive(Debug)]
+pub struct Report {
+    pub done: Option<String>,
+    /// What the failures are said to be, such as "not set".
+    pub undone: &'static str,
+    pub failures: Failures,
+}
+
+impl Report {
+    pub fn failed(&self, groups: &Groups) -> Option<String> {
+        let failed = self.failures.joined(groups, "; ")?;
+        Some(format!("{}: {failed}", self.undone))
+    }
+
+    pub fn show(&self, ui: &mut egui::Ui, groups: &Groups) {
+        if let Some(done) = &self.done {
+            ui.label(done);
+        }
+        if let Some(failed) = self.failed(groups) {
+            ui.colored_label(RED, failed);
+        }
+    }
+
+    pub fn text(&self, groups: &Groups) -> String {
+        let lines: Vec<String> = [self.done.clone(), self.failed(groups)]
+            .into_iter()
+            .flatten()
+            .collect();
+        lines.join("; ")
+    }
+}
+
+/// What a window that makes a group of its result shows: the result or why
+/// there is none, then what became of the group, its name or why it was not
+/// made.
+pub struct Outcome<T> {
+    pub result: Result<T, String>,
+    pub group: Option<Result<String, String>>,
+}
+
+impl<T> Outcome<T> {
+    pub fn new(result: Result<T, String>) -> Self {
+        Self {
+            result,
+            group: None,
+        }
+    }
+
+    pub fn show(&self, ui: &mut egui::Ui) {
+        match (&self.result, &self.group) {
+            (Err(e), _) | (_, Some(Err(e))) => {
+                ui.colored_label(RED, e);
+            }
+            (_, Some(Ok(label))) => {
+                ui.label(format!("made {label:?}"));
+            }
+            _ => {}
+        }
     }
 }
 

@@ -12,10 +12,10 @@ use feffit::xasdata::process::logratio::{LogRatio, log_ratio_groups};
 use feffit::xasdata::process::{How, compute_like};
 use rsplot::YAxis;
 
-use crate::group_tools::{GroupChange, GroupRef, Pick, has_chi, has_mu, pick};
+use crate::group_tools::{GroupChange, GroupRef, Outcome, Pick, Said, has_chi, has_mu, pick};
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, GREEN, ORANGE, RED};
-use crate::session::{Groups, Held, Stamp};
+use crate::session::{Groups, Held};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -35,6 +35,27 @@ const AREA_RANGE: (f64, f64) = (-20.0, 30.0);
 /// Athena's log-ratio fit range, Å⁻¹.
 const Q_RANGE: (f64, f64) = (4.0, 12.0);
 
+#[derive(Clone, PartialEq)]
+struct Settings {
+    mode: Mode,
+    standard: Pick,
+    data: Pick,
+    form: DiffForm,
+    multiplier: f64,
+    invert: bool,
+    xmin: f64,
+    xmax: f64,
+    qmin: f64,
+    qmax: f64,
+    twopi: i32,
+}
+
+/// What the settings' mode computes.
+enum Made {
+    Difference(Diff),
+    LogRatio(LogRatio),
+}
+
 /// The current difference, on the standard's energies.
 struct Diff {
     energy: Vec<f64>,
@@ -47,25 +68,73 @@ struct Diff {
 pub struct DifferenceWindow {
     pub open: bool,
     plot: crate::plot::Plot,
-    mode: Mode,
-    standard: Pick,
-    data: Pick,
-    form: DiffForm,
-    multiplier: f64,
-    invert: bool,
-    xmin: f64,
-    xmax: f64,
-    diff: Held<Diff>,
-    qmin: f64,
-    qmax: f64,
-    twopi: i32,
+    settings: Settings,
     view: LrView,
-    lr: Held<LogRatio>,
-    note: Option<String>,
-    error: Held<String>,
+    /// Of the standard and the data.
+    last: Said<Settings, Held<Outcome<Made>>>,
     dirty: bool,
     /// The list's write the plot was drawn after.
     drawn: u64,
+}
+
+impl Settings {
+    fn pair<'g>(&self, groups: &'g Groups) -> Option<(&'g XasGroup, &'g XasGroup)> {
+        Some((self.standard.get(groups)?, self.data.get(groups)?))
+    }
+
+    fn difference(&self, s: &XasGroup, d: &XasGroup) -> Result<Diff, String> {
+        let diff =
+            difference(s, d, self.form, self.multiplier, self.invert).map_err(|e| e.to_string())?;
+        let e0 = d
+            .e0_or_find()
+            .map_err(|e| format!("no E0 to measure about: {e}"));
+        let (energy, diff): (Vec<f64>, Vec<f64>) = s
+            .energy
+            .iter()
+            .zip(&diff)
+            .filter(|(_, v)| v.is_finite())
+            .map(|(e, v)| (*e, *v))
+            .unzip();
+        let area = e0.clone().and_then(|e0| {
+            spline_area(&energy, &diff, e0 + self.xmin, e0 + self.xmax).map_err(|e| e.to_string())
+        });
+        Ok(Diff {
+            energy,
+            diff,
+            e0: e0.ok(),
+            area,
+        })
+    }
+
+    fn log_ratio(
+        &self,
+        s: &XasGroup,
+        d: &XasGroup,
+        fallback: &ReduceParams,
+    ) -> Result<LogRatio, String> {
+        let p = s.settings(fallback);
+        log_ratio_groups(s, d, &p.ft, &p.xftr, self.qmin, self.qmax, self.twopi)
+            .map_err(|e| e.to_string())
+    }
+
+    fn group(
+        &self,
+        diff: &Diff,
+        groups: &Groups,
+        fallback: &ReduceParams,
+    ) -> Result<XasGroup, String> {
+        let (s, d) = self.pair(groups).ok_or("pick a standard and data")?;
+        // Diff.pm names an inverted difference standard first.
+        let (first, second) = if self.invert { (s, d) } else { (d, s) };
+        let label =
+            crate::plot::unique_label(format!("diff {} - {}", first.label, second.label), |l| {
+                groups.iter().any(|g| g.label == l)
+            });
+        let how = How::Difference(self.form);
+        let mut g = XasGroup::made(d, &[s], how, label, diff.energy.clone(), diff.diff.clone());
+        compute_like(&mut g, d, how, fallback).map_err(|e| format!("{}: {e}", g.label))?;
+        Ok(g)
+    }
 }
 
 impl DifferenceWindow {
@@ -77,24 +146,23 @@ impl DifferenceWindow {
         Self {
             open: false,
             plot,
-            mode: Mode::Difference,
-            standard: Pick::default(),
-            data: Pick::default(),
-            // Athena's normalized form, which is flattened for a group it
-            // flattens, as it does by default (Demeter Diff.pm).
-            form: DiffForm::Flat,
-            multiplier: 1.0,
-            invert: false,
-            xmin: AREA_RANGE.0,
-            xmax: AREA_RANGE.1,
-            diff: Held::default(),
-            qmin: Q_RANGE.0,
-            qmax: Q_RANGE.1,
-            twopi: 0,
+            settings: Settings {
+                mode: Mode::Difference,
+                standard: Pick::default(),
+                data: Pick::default(),
+                // Athena's normalized form, which is flattened for a group it
+                // flattens, as it does by default (Demeter Diff.pm).
+                form: DiffForm::Flat,
+                multiplier: 1.0,
+                invert: false,
+                xmin: AREA_RANGE.0,
+                xmax: AREA_RANGE.1,
+                qmin: Q_RANGE.0,
+                qmax: Q_RANGE.1,
+                twopi: 0,
+            },
             view: LrView::Ratio,
-            lr: Held::default(),
-            note: None,
-            error: Held::default(),
+            last: Said::default(),
             dirty: true,
             drawn: 0,
         }
@@ -104,37 +172,42 @@ impl DifferenceWindow {
         &mut self.plot
     }
 
-    /// A pick or a setting changed: what was computed no longer holds.
-    fn stale(&mut self) {
-        self.diff.clear();
-        self.lr.clear();
-        self.note = None;
-        self.error.clear();
-        self.dirty = true;
+    fn last(&self, groups: &Groups) -> Option<&Outcome<Made>> {
+        self.last.get(&self.settings)?.get(groups)
     }
 
-    /// The difference shown is of the picks, settings and groups as they
-    /// are: made again whenever it no longer is.
-    fn ensure_difference(&mut self, groups: &Groups) {
-        if self.diff.get(groups).is_none()
-            && self.error.get(groups).is_none()
-            && self.pair(groups).is_some()
-        {
-            self.compute_difference(groups);
+    fn difference(&self, groups: &Groups) -> Option<&Diff> {
+        match &self.last(groups)?.result {
+            Ok(Made::Difference(diff)) => Some(diff),
+            _ => None,
         }
     }
 
-    /// The groups picked, as they are now.
-    fn picked(&self, groups: &Groups) -> Vec<Stamp> {
-        groups.stamps(
-            [self.standard, self.data]
-                .iter()
-                .filter_map(|p| p.at(groups)),
-        )
+    fn log_ratio(&self, groups: &Groups) -> Option<&LogRatio> {
+        match &self.last(groups)?.result {
+            Ok(Made::LogRatio(lr)) => Some(lr),
+            _ => None,
+        }
+    }
+
+    /// Compute what the settings' mode does of the picks.
+    fn compute(&mut self, groups: &Groups, fallback: &ReduceParams) {
+        let Some((s, d)) = self.settings.pair(groups) else {
+            return;
+        };
+        self.dirty = true;
+        let result = match self.settings.mode {
+            Mode::Difference => self.settings.difference(s, d).map(Made::Difference),
+            Mode::LogRatio => self.settings.log_ratio(s, d, fallback).map(Made::LogRatio),
+        };
+        let Settings { standard, data, .. } = self.settings;
+        let of = groups.stamps([standard, data].iter().filter_map(|p| p.at(groups)));
+        let last = Held::new(Outcome::new(result), of);
+        self.last = Said::new(self.settings.clone(), last);
     }
 
     fn usable(&self) -> fn(&XasGroup) -> bool {
-        match self.mode {
+        match self.settings.mode {
             Mode::Difference => has_mu,
             Mode::LogRatio => has_chi,
         }
@@ -194,64 +267,65 @@ impl DifferenceWindow {
         let mut changed = false;
         ui.horizontal(|ui| {
             changed |= ui
-                .selectable_value(&mut self.mode, Mode::Difference, "Difference")
+                .selectable_value(&mut self.settings.mode, Mode::Difference, "Difference")
                 .clicked();
             changed |= ui
-                .selectable_value(&mut self.mode, Mode::LogRatio, "Log-ratio")
+                .selectable_value(&mut self.settings.mode, Mode::LogRatio, "Log-ratio")
                 .clicked();
         });
         ui.separator();
         let usable = self.usable();
-        changed |= self.standard.combo(ui, "Standard", groups, usable);
-        changed |= self.data.combo(ui, "Data", groups, usable);
+        changed |= self.settings.standard.combo(ui, "Standard", groups, usable);
+        changed |= self.settings.data.combo(ui, "Data", groups, usable);
         let mut out = None;
-        match self.mode {
+        match self.settings.mode {
             Mode::Difference => {
-                ui.label(if self.invert {
+                ui.label(if self.settings.invert {
                     "m × standard − data, on the standard's energies."
                 } else {
                     "data − m × standard, on the standard's energies."
                 });
                 egui::ComboBox::from_label("Form")
-                    .selected_text(self.form.label())
+                    .selected_text(self.settings.form.label())
                     .show_ui(ui, |ui| {
                         for f in DiffForm::ALL {
-                            changed |= ui.selectable_value(&mut self.form, f, f.label()).clicked();
+                            changed |= ui
+                                .selectable_value(&mut self.settings.form, f, f.label())
+                                .clicked();
                         }
                     });
                 ui.horizontal(|ui| {
                     let l = ui.label("multiplier m");
                     changed |= ui
-                        .add(crate::widgets::number(&mut self.multiplier).speed(0.01))
+                        .add(crate::widgets::number(&mut self.settings.multiplier).speed(0.01))
                         .labelled_by(l.id)
                         .changed();
                 });
-                changed |= ui.checkbox(&mut self.invert, "invert").changed();
+                changed |= ui.checkbox(&mut self.settings.invert, "invert").changed();
                 ui.label("Area from E₀ of the data (eV):");
                 ui.horizontal(|ui| {
                     changed |= ui
                         .add(
-                            crate::widgets::number(&mut self.xmin)
+                            crate::widgets::number(&mut self.settings.xmin)
                                 .speed(0.5)
                                 .prefix("min "),
                         )
                         .changed();
                     changed |= ui
                         .add(
-                            crate::widgets::number(&mut self.xmax)
+                            crate::widgets::number(&mut self.settings.xmax)
                                 .speed(0.5)
                                 .prefix("max "),
                         )
                         .changed();
                 });
-                if changed {
-                    self.stale();
+                if self.last(groups).is_none() {
+                    self.compute(groups, fallback);
                 }
-                self.ensure_difference(groups);
                 ui.separator();
                 if ui
                     .add_enabled(
-                        self.diff.get(groups).is_some(),
+                        self.difference(groups).is_some(),
                         egui::Button::new("Make group"),
                     )
                     .on_hover_text(
@@ -260,7 +334,8 @@ impl DifferenceWindow {
                     )
                     .clicked()
                 {
-                    out = self.make_group(groups, fallback).ok();
+                    let made = self.make_group(groups, fallback);
+                    out = made.ok().map(GroupChange::Add);
                 }
             }
             Mode::LogRatio => {
@@ -268,14 +343,14 @@ impl DifferenceWindow {
                 ui.horizontal(|ui| {
                     changed |= ui
                         .add(
-                            crate::widgets::number(&mut self.qmin)
+                            crate::widgets::number(&mut self.settings.qmin)
                                 .speed(0.05)
                                 .prefix("q min "),
                         )
                         .changed();
                     changed |= ui
                         .add(
-                            crate::widgets::number(&mut self.qmax)
+                            crate::widgets::number(&mut self.settings.qmax)
                                 .speed(0.05)
                                 .prefix("q max "),
                         )
@@ -284,16 +359,16 @@ impl DifferenceWindow {
                 ui.horizontal(|ui| {
                     let l = ui.label("2π jumps");
                     changed |= ui
-                        .add(crate::widgets::bounded(&mut self.twopi, TWOPI.range))
+                        .add(crate::widgets::bounded(
+                            &mut self.settings.twopi,
+                            TWOPI.range,
+                        ))
                         .labelled_by(l.id)
                         .changed();
                 });
-                if changed {
-                    self.stale();
-                }
-                let can = self.pair(groups).is_some();
+                let can = self.settings.pair(groups).is_some();
                 if ui.add_enabled(can, egui::Button::new("Fit")).clicked() {
-                    self.fit_log_ratio(groups, fallback);
+                    self.compute(groups, fallback);
                 }
                 ui.horizontal(|ui| {
                     ui.label("Show:");
@@ -306,132 +381,63 @@ impl DifferenceWindow {
                 });
             }
         }
-        if let Some(e) = self.error.get(groups) {
-            ui.colored_label(RED, e);
-        }
-        if let Some(n) = &self.note {
-            ui.label(n);
+        self.dirty |= changed;
+        if let Some(last) = self.last(groups) {
+            last.show(ui);
         }
         out
-    }
-
-    fn pair<'g>(&self, groups: &'g Groups) -> Option<(&'g XasGroup, &'g XasGroup)> {
-        Some((self.standard.get(groups)?, self.data.get(groups)?))
-    }
-
-    fn compute_difference(&mut self, groups: &Groups) {
-        self.stale();
-        let Some((s, d)) = self.pair(groups) else {
-            return;
-        };
-        match difference(s, d, self.form, self.multiplier, self.invert) {
-            Ok(diff) => {
-                let e0 = d
-                    .e0_or_find()
-                    .map_err(|e| format!("no E0 to measure about: {e}"));
-                let (energy, diff): (Vec<f64>, Vec<f64>) = s
-                    .energy
-                    .iter()
-                    .zip(&diff)
-                    .filter(|(_, v)| v.is_finite())
-                    .map(|(e, v)| (*e, *v))
-                    .unzip();
-                let area = e0.clone().and_then(|e0| {
-                    spline_area(&energy, &diff, e0 + self.xmin, e0 + self.xmax)
-                        .map_err(|e| e.to_string())
-                });
-                let diff = Diff {
-                    energy,
-                    diff,
-                    e0: e0.ok(),
-                    area,
-                };
-                self.diff = Held::new(diff, self.picked(groups));
-            }
-            Err(e) => self.error = Held::new(e.to_string(), self.picked(groups)),
-        }
     }
 
     /// The difference as a new group computed with the data's settings and
     /// E0, as Athena makes one: a difference of μ(E) is μ(E), any other form
     /// XANES normalized already. Why it was not made shows in the window.
-    fn make_group(
-        &mut self,
-        groups: &Groups,
-        fallback: &ReduceParams,
-    ) -> Result<GroupChange, String> {
-        let made = self.made_group(groups, fallback);
-        if let Err(e) = &made {
-            self.error = Held::new(e.clone(), self.picked(groups));
+    fn make_group(&mut self, groups: &Groups, fallback: &ReduceParams) -> Result<XasGroup, String> {
+        let diff = self
+            .difference(groups)
+            .ok_or("no difference to make a group of")?;
+        let made = self.settings.group(diff, groups, fallback);
+        let last = self.last.get_mut(&self.settings);
+        if let Some(last) = last.and_then(|last| last.get_mut(groups)) {
+            last.group = Some(made.as_ref().map(|g| g.label.clone()).map_err(Clone::clone));
         }
         made
-    }
-
-    fn made_group(
-        &mut self,
-        groups: &Groups,
-        fallback: &ReduceParams,
-    ) -> Result<GroupChange, String> {
-        let (s, d) = self.pair(groups).ok_or("pick a standard and data")?;
-        let diff = self
-            .diff
-            .get(groups)
-            .ok_or("no difference to make a group of")?;
-        // Diff.pm names an inverted difference standard first.
-        let (first, second) = if self.invert { (s, d) } else { (d, s) };
-        let label =
-            crate::plot::unique_label(format!("diff {} - {}", first.label, second.label), |l| {
-                groups.iter().any(|g| g.label == l)
-            });
-        let how = How::Difference(self.form);
-        let mut g = XasGroup::made(d, &[s], how, label, diff.energy.clone(), diff.diff.clone());
-        compute_like(&mut g, d, how, fallback).map_err(|e| format!("{}: {e}", g.label))?;
-        self.note = Some(format!("made {:?}", g.label));
-        Ok(GroupChange::Add(g))
-    }
-
-    fn fit_log_ratio(&mut self, groups: &Groups, fallback: &ReduceParams) {
-        self.stale();
-        let Some((s, d)) = self.pair(groups) else {
-            return;
-        };
-        let p = s.settings(fallback);
-        match log_ratio_groups(s, d, &p.ft, &p.xftr, self.qmin, self.qmax, self.twopi) {
-            Ok(lr) => self.lr = Held::new(lr, self.picked(groups)),
-            Err(e) => self.error = Held::new(e.to_string(), self.picked(groups)),
-        }
     }
 
     fn rebuild_plot(&mut self, groups: &Groups) {
         self.plot.clear();
         self.plot.set_x_markers(&[], RED);
-        match self.mode {
+        let last = self.last.get(&self.settings).and_then(|l| l.get(groups));
+        let made = last.and_then(|l| l.result.as_ref().ok());
+        match self.settings.mode {
             Mode::Difference => {
                 self.plot.set_graph_title("Difference");
                 self.plot.set_graph_x_label("Energy (eV)");
-                self.plot.set_graph_y_label(self.form.label(), YAxis::Left);
-                let Some((s, d)) = self.pair(groups) else {
+                self.plot
+                    .set_graph_y_label(self.settings.form.label(), YAxis::Left);
+                let Some((s, d)) = self.settings.pair(groups) else {
                     return;
                 };
                 for (g, color) in [(s, BLUE), (d, ORANGE)] {
-                    if let Ok(y) = self.form.of(g) {
+                    if let Ok(y) = self.settings.form.of(g) {
                         self.plot
                             .add_curve_with_legend(&g.energy, &y, color, g.label.clone());
                     }
                 }
-                if let Some(diff) = self.diff.get(groups) {
+                if let Some(Made::Difference(diff)) = made {
                     self.plot
                         .add_emphasized_curve(&diff.energy, &diff.diff, GREEN, "difference");
                     if let Some(e0) = diff.e0 {
-                        self.plot
-                            .set_x_markers(&[e0 + self.xmin, e0 + self.xmax], RED);
+                        self.plot.set_x_markers(
+                            &[e0 + self.settings.xmin, e0 + self.settings.xmax],
+                            RED,
+                        );
                     }
                 }
             }
             Mode::LogRatio => {
                 self.plot.set_graph_title("Log-ratio");
                 self.plot.set_graph_x_label("q (Å⁻¹)");
-                let Some(lr) = self.lr.get(groups) else {
+                let Some(Made::LogRatio(lr)) = made else {
                     return;
                 };
                 let (y, fit, name) = match self.view {
@@ -443,19 +449,20 @@ impl DifferenceWindow {
                 let (fq, fy): (Vec<f64>, Vec<f64>) =
                     lr.q.iter()
                         .zip(fit)
-                        .filter(|(q, _)| (self.qmin..=self.qmax).contains(*q))
+                        .filter(|(q, _)| (self.settings.qmin..=self.settings.qmax).contains(*q))
                         .unzip();
                 self.plot.add_curve_with_legend(&fq, &fy, ORANGE, "fit");
-                self.plot.set_x_markers(&[self.qmin, self.qmax], RED);
+                self.plot
+                    .set_x_markers(&[self.settings.qmin, self.settings.qmax], RED);
             }
         }
     }
 
     fn report(&mut self, ui: &mut egui::Ui, groups: &Groups) {
-        match self.mode {
+        match self.settings.mode {
             Mode::Difference => {
                 ui.strong("Area");
-                match self.diff.get(groups).map(|d| &d.area) {
+                match self.difference(groups).map(|d| &d.area) {
                     Some(Ok(a)) => {
                         ui.monospace(format!("{a:.6}"));
                     }
@@ -469,7 +476,7 @@ impl DifferenceWindow {
             }
             Mode::LogRatio => {
                 ui.strong("Cumulant differences");
-                let Some(lr) = self.lr.get(groups) else {
+                let Some(lr) = self.log_ratio(groups) else {
                     ui.weak("Fit reports Δ of the cumulants, data less standard.");
                     return;
                 };
@@ -500,65 +507,56 @@ impl DifferenceWindow {
     ) -> Result<(String, Vec<GroupChange>), String> {
         let (mode, standard, data, form, twopi) = self.check_mcp(groups, a)?;
         self.open = true;
-        self.mode = mode;
-        self.standard = standard;
-        self.data = data;
-        self.form = form;
-        match self.mode {
+        let s = &mut self.settings;
+        s.mode = mode;
+        s.standard = standard;
+        s.data = data;
+        s.form = form;
+        match mode {
             Mode::Difference => {
                 if let Some(m) = free(&a.multiplier, "the field takes any factor") {
-                    self.multiplier = m;
+                    s.multiplier = m;
                 }
                 if let Some(v) = a.invert {
-                    self.invert = v;
+                    s.invert = v;
                 }
                 if let Some(v) = free(&a.xmin, "the area's fields take any energy") {
-                    self.xmin = v;
+                    s.xmin = v;
                 }
                 if let Some(v) = free(&a.xmax, "the area's fields take any energy") {
-                    self.xmax = v;
+                    s.xmax = v;
                 }
-                self.compute_difference(groups);
-                if let Some(e) = self.error.get(groups) {
-                    return Err(e.clone());
-                }
-                let area = match self.diff.get(groups).map(|d| &d.area) {
-                    Some(Ok(a)) => format!("area {a:.6}"),
-                    Some(Err(e)) => format!("no area: {e}"),
-                    None => "no difference".to_owned(),
-                };
-                let out: Vec<GroupChange> = if a.make_group.unwrap_or(false) {
-                    vec![self.make_group(groups, fallback)?]
-                } else {
-                    Vec::new()
-                };
-                let made = self
-                    .note
-                    .clone()
-                    .map(|n| format!("; {n}"))
-                    .unwrap_or_default();
-                Ok((
-                    format!("{} difference: {area}{made}", self.form.label()),
-                    out,
-                ))
             }
             Mode::LogRatio => {
                 if let Some(v) = free(&a.qmin, "the q fields take any wavenumber") {
-                    self.qmin = v;
+                    s.qmin = v;
                 }
                 if let Some(v) = free(&a.qmax, "the q fields take any wavenumber") {
-                    self.qmax = v;
+                    s.qmax = v;
                 }
                 if let Some(v) = twopi {
-                    self.twopi = v;
+                    s.twopi = v;
                 }
-                self.fit_log_ratio(groups, fallback);
-                if let Some(e) = self.error.get(groups) {
-                    return Err(e.clone());
-                }
-                let Some(lr) = self.lr.get(groups) else {
-                    return Err("no fit".to_owned());
+            }
+        }
+        self.compute(groups, fallback);
+        let last = self.last(groups).ok_or("pick a standard and data")?;
+        match last.result.as_ref().map_err(Clone::clone)? {
+            Made::Difference(diff) => {
+                let area = match &diff.area {
+                    Ok(a) => format!("area {a:.6}"),
+                    Err(e) => format!("no area: {e}"),
                 };
+                let mut msg = format!("{} difference: {area}", form.label());
+                let mut out = Vec::new();
+                if a.make_group.unwrap_or(false) {
+                    let g = self.make_group(groups, fallback)?;
+                    msg.push_str(&format!("; made {:?}", g.label));
+                    out.push(GroupChange::Add(g));
+                }
+                Ok((msg, out))
+            }
+            Made::LogRatio(lr) => {
                 let table: Vec<String> = CUMULANTS
                     .iter()
                     .enumerate()
@@ -592,8 +590,8 @@ impl DifferenceWindow {
             Some(l) => pick(groups, l, usable, what).map(|i| Pick::of(groups, Some(i))),
             None => Ok(now),
         };
-        let standard = picked(&a.standard, self.standard)?;
-        let data = picked(&a.data, self.data)?;
+        let standard = picked(&a.standard, self.settings.standard)?;
+        let data = picked(&a.data, self.settings.data)?;
         if standard.at(groups).is_none() || data.at(groups).is_none() {
             return Err("pick a standard and data".to_owned());
         }
@@ -606,7 +604,7 @@ impl DifferenceWindow {
                     let names: Vec<&str> = FORMS.iter().map(|(n, _)| *n).collect();
                     format!("unknown form {f:?}; one of {names:?}")
                 })?,
-            _ => self.form,
+            _ => self.settings.form,
         };
         Ok((mode, standard, data, form, TWOPI.check_opt(&a.twopi)?))
     }

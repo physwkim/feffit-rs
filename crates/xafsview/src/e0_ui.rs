@@ -9,9 +9,8 @@ use feffit::xasdata::process::e0::{E0Method, recorded_edge, set_e0};
 use xraydb::XrayDb;
 
 use crate::group_remap::{Failures, reason};
-use crate::group_tools::{GroupChange, Scope, has_mu};
+use crate::group_tools::{GroupChange, Report, Said, Scope, has_mu};
 use crate::limit::Limit;
-use crate::plot::RED;
 use crate::session::Groups;
 
 pub(crate) const FRACTION: Limit<f64> = Limit::new("fraction", 0.01..=1.0);
@@ -72,15 +71,19 @@ impl Method {
     }
 }
 
-pub struct SetE0Window {
-    pub open: bool,
-    db: XrayDb,
+#[derive(Clone, Copy, PartialEq)]
+struct Settings {
     scope: Scope,
     method: Method,
     /// Athena's `bkg_e0_fraction`.
     fraction: f64,
-    note: Option<String>,
-    failures: Failures,
+}
+
+pub struct SetE0Window {
+    pub open: bool,
+    db: XrayDb,
+    settings: Settings,
+    said: Said<Settings, Report>,
 }
 
 impl Default for SetE0Window {
@@ -88,11 +91,12 @@ impl Default for SetE0Window {
         Self {
             open: false,
             db: XrayDb::new(),
-            scope: Scope::Current,
-            method: Method::Default,
-            fraction: 0.5,
-            note: None,
-            failures: Failures::default(),
+            settings: Settings {
+                scope: Scope::Current,
+                method: Method::Default,
+                fraction: 0.5,
+            },
+            said: Said::default(),
         }
     }
 }
@@ -117,10 +121,10 @@ fn tabulated(db: &XrayDb, g: &XasGroup) -> Result<(String, f64), String> {
 
 impl SetE0Window {
     fn method_of(&self, g: &XasGroup) -> Result<E0Method, String> {
-        Ok(match self.method {
+        Ok(match self.settings.method {
             Method::Default => E0Method::Default,
             Method::Tabulated => E0Method::Tabulated(tabulated(&self.db, g)?.1),
-            Method::Fraction => E0Method::Fraction(self.fraction),
+            Method::Fraction => E0Method::Fraction(self.settings.fraction),
             Method::ZeroCrossing => E0Method::ZeroCrossing,
             Method::WhiteLine => E0Method::WhiteLine,
         })
@@ -137,7 +141,7 @@ impl SetE0Window {
     ) -> (Vec<GroupChange>, String) {
         let mut out = Vec::new();
         let mut done = Vec::new();
-        self.failures.clear();
+        let mut failures = Failures::default();
         for &i in targets {
             let mut g = groups[i].clone();
             let set = self
@@ -148,23 +152,24 @@ impl SetE0Window {
                     done.push(format!("{} {e0:.2} eV", g.label));
                     out.push(GroupChange::Replace(i, g));
                 }
-                Err(e) => self
-                    .failures
-                    .add(format!("{}: {e}", groups[i].label), groups.stamps([i])),
+                Err(e) => failures.add(format!("{}: {e}", groups[i].label), groups.stamps([i])),
             }
         }
         let mut msg = format!(
             "E0 of {} group(s) set to {}",
             done.len(),
-            self.method.label()
+            self.settings.method.label()
         );
         if !done.is_empty() {
             msg.push_str(&format!(": {}", done.join(", ")));
         }
-        self.note = Some(msg.clone());
-        if let Some(e) = self.failures.joined(groups, "; ") {
-            msg.push_str(&format!("; not set: {e}"));
-        }
+        let report = Report {
+            done: Some(msg),
+            undone: "not set",
+            failures,
+        };
+        let msg = report.text(groups);
+        self.said = Said::new(self.settings, report);
         (out, msg)
     }
 
@@ -180,10 +185,12 @@ impl SetE0Window {
             return Vec::new();
         }
         let mut open = self.open;
-        let picked = self.scope.targets(groups, current, checked, has_mu);
+        let picked = self
+            .settings
+            .scope
+            .targets(groups, current, checked, has_mu);
         let mut clicked = false;
-        let note = self.note.clone();
-        let not_set = self.failures.joined(groups, "; ");
+        let said = self.said.get(&self.settings);
         crate::window::detached_with_action(
             ctx,
             "set_e0",
@@ -193,19 +200,20 @@ impl SetE0Window {
             |ui| {
                 ui.label("Set E0 of:");
                 for s in Scope::ALL {
-                    ui.radio_value(&mut self.scope, s, s.label());
+                    ui.radio_value(&mut self.settings.scope, s, s.label());
                 }
                 ui.separator();
                 ui.label("to:");
                 for m in Method::ALL {
-                    ui.radio_value(&mut self.method, m, m.label())
+                    ui.radio_value(&mut self.settings.method, m, m.label())
                         .on_hover_text(m.hover());
                 }
                 ui.horizontal(|ui| {
                     let l = ui.label("fraction");
                     ui.add_enabled(
-                        self.method == Method::Fraction,
-                        crate::widgets::bounded(&mut self.fraction, FRACTION.range).speed(0.01),
+                        self.settings.method == Method::Fraction,
+                        crate::widgets::bounded(&mut self.settings.fraction, FRACTION.range)
+                            .speed(0.01),
                     )
                     .labelled_by(l.id);
                 });
@@ -214,7 +222,7 @@ impl SetE0Window {
                     let g = &groups[i];
                     let now = g.e0.map_or("—".to_owned(), |e0| format!("{e0:.2} eV"));
                     let mut row = format!("{} — E0 {now}", g.label);
-                    if self.method == Method::Tabulated {
+                    if self.settings.method == Method::Tabulated {
                         match tabulated(&self.db, g) {
                             Ok((edge, e)) => row.push_str(&format!(" → {edge} {e:.2} eV")),
                             Err(e) => row.push_str(&format!(" ({e})")),
@@ -231,11 +239,8 @@ impl SetE0Window {
                     .add_enabled(!picked.is_empty(), egui::Button::new("Set"))
                     .on_hover_text("Each group is computed again with its new E0")
                     .clicked();
-                if let Some(n) = &note {
-                    ui.label(n);
-                }
-                if let Some(e) = &not_set {
-                    ui.colored_label(RED, format!("not set: {e}"));
+                if let Some(report) = said {
+                    report.show(ui, groups);
                 }
             },
         );
@@ -254,7 +259,7 @@ impl SetE0Window {
         method: Method,
         fallback: &ReduceParams,
     ) -> (Vec<GroupChange>, String) {
-        self.method = method;
+        self.settings.method = method;
         let picked = Scope::Current.targets(groups, current, &[], has_mu);
         self.set(groups, &picked, fallback)
     }
@@ -271,9 +276,11 @@ impl SetE0Window {
     ) -> Result<(String, Vec<GroupChange>), String> {
         let (method, fraction, scope, picked) = self.check_mcp(groups, current, checked, a)?;
         self.open = true;
-        self.method = method;
-        self.scope = scope;
-        self.fraction = fraction;
+        self.settings = Settings {
+            scope,
+            method,
+            fraction,
+        };
         let (changes, mut msg) = self.set(groups, &picked, fallback);
         if a.groups.is_none() {
             msg += &scope.without_mu(groups, current, checked);
@@ -302,13 +309,15 @@ impl SetE0Window {
                     a.method
                 )
             })?;
-        let fraction = FRACTION.check_opt(&a.fraction)?.unwrap_or(self.fraction);
+        let fraction = FRACTION
+            .check_opt(&a.fraction)?
+            .unwrap_or(self.settings.fraction);
         if a.groups.is_some() && a.scope.is_some() {
             return Err("give groups or scope, not both".to_owned());
         }
         let (scope, picked) = match &a.groups {
             Some(labels) => (
-                self.scope,
+                self.settings.scope,
                 crate::group_tools::pick_each(groups, labels, has_mu, "μ(E)")?,
             ),
             None => {

@@ -10,9 +10,9 @@ use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
 use feffit::xasdata::process::{How, compute_like};
 use rsplot::YAxis;
 
-use crate::group_remap::Failures;
 use crate::group_tools::{
-    GroupChange, Marks, Pick, checked, group_checkboxes, has_chi, has_mu, has_norm, pick, pick_each,
+    GroupChange, Marks, Pick, Said, checked, group_checkboxes, has_chi, has_mu, has_norm, pick,
+    pick_each,
 };
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
 use crate::session::{Groups, Held};
@@ -51,10 +51,18 @@ fn curve(g: &XasGroup, space: MergeSpace) -> Option<(&[f64], &[f64])> {
     }
 }
 
-/// The last merge made, for the plot and the report.
-struct Made {
+/// What a merge is made by.
+#[derive(Clone, PartialEq)]
+struct Settings {
     space: MergeSpace,
     weight: MergeWeight,
+    /// Of the groups merged.
+    standard: Pick,
+    merged: Marks,
+}
+
+/// A merge made, for the plot and the report.
+struct Made {
     x: Vec<f64>,
     mean: Vec<f64>,
     stddev: Vec<f64>,
@@ -71,9 +79,8 @@ pub struct MergeWindow {
     weight: MergeWeight,
     picked: Marks,
     standard: Pick,
-    /// Of the groups merged.
-    made: Held<Made>,
-    failures: Failures,
+    /// The last merge or why it failed, of the groups merged.
+    last: Said<Settings, Held<Result<Made, String>>>,
     dirty: bool,
     /// The list's write the plot was drawn after.
     drawn: u64,
@@ -92,8 +99,7 @@ impl MergeWindow {
             weight: MergeWeight::Importance,
             picked: Marks::default(),
             standard: Pick::default(),
-            made: Held::default(),
-            failures: Failures::default(),
+            last: Said::default(),
             dirty: true,
             drawn: 0,
         }
@@ -103,18 +109,23 @@ impl MergeWindow {
         &mut self.plot
     }
 
-    /// The groups merged, the standard first.
-    fn order(&self, groups: &Groups) -> Vec<usize> {
+    fn settings(&self, groups: &Groups) -> Settings {
         let picked = checked(groups, &self.picked, usable(self.space));
         let standard = self
             .standard
             .at(groups)
             .filter(|s| picked.contains(s))
             .or(picked.first().copied());
-        standard
-            .into_iter()
-            .chain(picked.into_iter().filter(|&i| Some(i) != standard))
-            .collect()
+        Settings {
+            space: self.space,
+            weight: self.weight,
+            standard: Pick::of(groups, standard),
+            merged: Marks::of(groups, picked),
+        }
+    }
+
+    fn last(&self, groups: &Groups) -> Option<&Result<Made, String>> {
+        self.last.get(&self.settings(groups))?.get(groups)
     }
 
     pub fn show(
@@ -136,7 +147,7 @@ impl MergeWindow {
                 .show(ui, |ui| {
                     crate::window::panel_scroll().show(ui, |ui| {
                         if self.controls(ui, groups) {
-                            out.extend(self.merge(groups, fallback));
+                            out.extend(self.merge(groups, fallback).ok().map(|(g, _)| g));
                         }
                     });
                 });
@@ -176,7 +187,9 @@ impl MergeWindow {
         ui.horizontal(|ui| {
             ui.label("Weight:");
             for w in [MergeWeight::Importance, MergeWeight::EdgeStep] {
-                ui.selectable_value(&mut self.weight, w, weight_name(w));
+                self.dirty |= ui
+                    .selectable_value(&mut self.weight, w, weight_name(w))
+                    .clicked();
             }
         });
         ui.separator();
@@ -186,7 +199,7 @@ impl MergeWindow {
             MergeSpace::Chi => "no χ(k): run AUTOBK first",
         };
         self.dirty |= group_checkboxes(ui, groups, &mut self.picked, usable(self.space), why);
-        let order = self.order(groups);
+        let order = self.settings(groups).order(groups);
         ui.separator();
         let shown = order
             .first()
@@ -204,58 +217,31 @@ impl MergeWindow {
         let pressed = ui
             .add_enabled(order.len() >= 2, egui::Button::new("Merge"))
             .clicked();
-        if let Some(e) = self.failures.text(groups) {
+        if let Some(Err(e)) = self.last(groups) {
             ui.colored_label(RED, e);
         }
         pressed
     }
 
-    fn merge(&mut self, groups: &Groups, fallback: &ReduceParams) -> Option<GroupChange> {
-        self.run(groups, fallback).ok().map(GroupChange::Add)
-    }
-
-    /// Merge the checked groups as [`merged`](Self::merged) does; the window
-    /// shows this merge's report or its error, never the one before.
-    fn run(&mut self, groups: &Groups, fallback: &ReduceParams) -> Result<XasGroup, String> {
+    /// Merge the checked groups; returns the merge with what the reply says
+    /// of it.
+    fn merge(
+        &mut self,
+        groups: &Groups,
+        fallback: &ReduceParams,
+    ) -> Result<(GroupChange, String), String> {
         self.dirty = true;
-        self.made.clear();
-        let r = self.merged(groups, fallback);
-        self.failures.clear();
-        if let Err(e) = &r {
-            self.failures
-                .add(e.clone(), groups.stamps(self.order(groups)));
-        }
-        r
-    }
-
-    /// Merge the checked groups and compute the merge as the standard is
-    /// computed: from χ(k) its transforms, else as μ(E) of the standard's data
-    /// type, normalized already when it is, with the standard's E0, as
-    /// Demeter's merge starts from a clone of the standard.
-    fn merged(&mut self, groups: &Groups, fallback: &ReduceParams) -> Result<XasGroup, String> {
-        let order = self.order(groups);
-        let refs: Vec<&XasGroup> = order.iter().map(|&i| &groups[i]).collect();
-        let m = merge_groups(&refs, self.space, self.weight).map_err(|e| e.to_string())?;
-        let mut g = m.group;
-        g.label = crate::plot::unique_label(g.label, |l| groups.iter().any(|h| h.label == l));
-        compute_like(&mut g, refs[0], How::Merge(self.space), fallback)
-            .map_err(|e| format!("{}: {e}", g.label))?;
-        let (x, mean) = curve(&g, self.space)
-            .map_or((Vec::new(), Vec::new()), |(x, y)| (x.to_vec(), y.to_vec()));
-        let names = |idx: &[usize]| idx.iter().map(|&i| refs[i].label.clone()).collect();
-        let made = Made {
-            space: self.space,
-            weight: self.weight,
-            x,
-            mean,
-            stddev: g.stddev.clone().unwrap_or_default(),
-            used: names(&m.used),
-            excluded: names(&m.excluded),
-            foils_left_out: names(&m.foils_left_out),
-            label: g.label.clone(),
+        let settings = self.settings(groups);
+        let of = groups.stamps(settings.order(groups));
+        let (last, r) = match settings.merge(groups, fallback) {
+            Ok((g, made)) => {
+                let summary = made.summary(settings.space);
+                (Ok(made), Ok((GroupChange::Add(g), summary)))
+            }
+            Err(e) => (Err(e.clone()), Err(e)),
         };
-        self.made = Held::new(made, groups.stamps(order));
-        Ok(g)
+        self.last = Said::new(settings, Held::new(last, of));
+        r
     }
 
     fn rebuild_plot(&mut self, groups: &Groups) {
@@ -267,14 +253,15 @@ impl MergeWindow {
         };
         self.plot.set_graph_x_label(xl);
         self.plot.set_graph_y_label(yl, YAxis::Left);
-        for (n, &i) in self.order(groups).iter().enumerate() {
+        for (n, &i) in self.settings(groups).order(groups).iter().enumerate() {
             if let Some((x, y)) = curve(&groups[i], self.space) {
                 let color = PALETTE[n % PALETTE.len()];
                 self.plot
                     .add_curve_with_legend(x, y, color, groups[i].label.clone());
             }
         }
-        if let Some(m) = self.made.get(groups).filter(|m| m.space == self.space)
+        let last = self.last.get(&self.settings(groups));
+        if let Some(Ok(m)) = last.and_then(|last| last.get(groups))
             && m.stddev.len() == m.mean.len()
         {
             let band = |sign: f64| -> Vec<f64> {
@@ -294,11 +281,11 @@ impl MergeWindow {
 
     fn report(&mut self, ui: &mut egui::Ui, groups: &Groups) {
         ui.strong("Merge");
-        let Some(m) = self.made.get(groups) else {
+        let Some(Ok(m)) = self.last(groups) else {
             ui.weak("Merge adds the average as a new group.");
             return;
         };
-        let weight = weight_name(m.weight);
+        let weight = weight_name(self.weight);
         ui.label(format!(
             "{}: {} scans, weighted by {weight}",
             m.label,
@@ -324,9 +311,8 @@ impl MergeWindow {
         self.weight = weight;
         self.picked = picked;
         self.standard = standard;
-        let g = self.run(groups, fallback)?;
-        let msg = self.made.get(groups).map(Made::summary).unwrap_or_default();
-        Ok((msg, vec![GroupChange::Add(g)]))
+        let (g, msg) = self.merge(groups, fallback)?;
+        Ok((msg, vec![g]))
     }
 
     /// Every argument of a `merge` call checked, the window left as it is:
@@ -377,14 +363,52 @@ impl MergeWindow {
     }
 }
 
+impl Settings {
+    /// The groups merged, the standard first.
+    fn order(&self, groups: &Groups) -> Vec<usize> {
+        let standard = self.standard.at(groups);
+        let merged = self.merged.places(groups);
+        standard
+            .into_iter()
+            .chain(merged.into_iter().filter(|&i| Some(i) != standard))
+            .collect()
+    }
+
+    /// The merge, computed as the standard is computed: from χ(k) its
+    /// transforms, else as μ(E) of the standard's data type, normalized
+    /// already when it is, with the standard's E0, as Demeter's merge starts
+    /// from a clone of the standard.
+    fn merge(&self, groups: &Groups, fallback: &ReduceParams) -> Result<(XasGroup, Made), String> {
+        let refs: Vec<&XasGroup> = self.order(groups).iter().map(|&i| &groups[i]).collect();
+        let m = merge_groups(&refs, self.space, self.weight).map_err(|e| e.to_string())?;
+        let mut g = m.group;
+        g.label = crate::plot::unique_label(g.label, |l| groups.iter().any(|h| h.label == l));
+        compute_like(&mut g, refs[0], How::Merge(self.space), fallback)
+            .map_err(|e| format!("{}: {e}", g.label))?;
+        let (x, mean) = curve(&g, self.space)
+            .map_or((Vec::new(), Vec::new()), |(x, y)| (x.to_vec(), y.to_vec()));
+        let names = |idx: &[usize]| idx.iter().map(|&i| refs[i].label.clone()).collect();
+        let made = Made {
+            x,
+            mean,
+            stddev: g.stddev.clone().unwrap_or_default(),
+            used: names(&m.used),
+            excluded: names(&m.excluded),
+            foils_left_out: names(&m.foils_left_out),
+            label: g.label.clone(),
+        };
+        Ok((g, made))
+    }
+}
+
 impl Made {
-    fn summary(&self) -> String {
+    fn summary(&self, space: MergeSpace) -> String {
         let mut msg = format!(
             "made {:?} from {} scans ({}) in {} on the grid of {:?}",
             self.label,
             self.used.len(),
             self.used.join(", "),
-            space_name(self.space),
+            space_name(space),
             self.used.first().map_or("", String::as_str),
         );
         for line in self.left_out() {

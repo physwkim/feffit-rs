@@ -8,11 +8,8 @@ use feffit::xasdata::process::change_data_type;
 use feffit::xasdata::{DataType, XasGroup};
 
 use crate::group_remap::Failures;
-use crate::group_tools::{GroupChange, Scope, has_mu};
-use crate::plot::RED;
+use crate::group_tools::{GroupChange, Report, Said, Scope, has_mu};
 use crate::session::Groups;
-
-const NOT_CHANGED: &str = "not changed, as they failed to compute";
 
 /// Athena's three choices of data type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,22 +68,27 @@ pub fn describe(g: &XasGroup) -> &'static str {
     }
 }
 
-pub struct DataTypeWindow {
-    pub open: bool,
+#[derive(Clone, Copy, PartialEq)]
+struct Settings {
     scope: Scope,
     to: Kind,
-    note: Option<String>,
-    failures: Failures,
+}
+
+pub struct DataTypeWindow {
+    pub open: bool,
+    settings: Settings,
+    said: Said<Settings, Report>,
 }
 
 impl Default for DataTypeWindow {
     fn default() -> Self {
         Self {
             open: false,
-            scope: Scope::Current,
-            to: Kind::Mu,
-            note: None,
-            failures: Failures::default(),
+            settings: Settings {
+                scope: Scope::Current,
+                to: Kind::Mu,
+            },
+            said: Said::default(),
         }
     }
 }
@@ -102,10 +104,10 @@ impl DataTypeWindow {
         targets: &[usize],
         fallback: &ReduceParams,
     ) -> Result<(Vec<GroupChange>, String), String> {
-        let (data_type, normalized) = self.to.flags();
+        let (data_type, normalized) = self.settings.to.flags();
         let mut out = Vec::new();
         let mut already = Vec::new();
-        self.failures.clear();
+        let mut failures = Failures::default();
         for &i in targets {
             let mut g = groups[i].clone();
             if (g.data_type, g.normalized) == (data_type, normalized) {
@@ -114,22 +116,24 @@ impl DataTypeWindow {
             }
             match change_data_type(&mut g, data_type, normalized, fallback) {
                 Ok(()) => out.push(GroupChange::Replace(i, g)),
-                Err(e) => self
-                    .failures
-                    .add(format!("{}: {e}", groups[i].label), groups.stamps([i])),
+                Err(e) => failures.add(format!("{}: {e}", groups[i].label), groups.stamps([i])),
             }
         }
-        let to = self.to.label();
+        let to = self.settings.to.label();
         let mut msg = format!("{} group(s) changed to {to}", out.len());
         if !already.is_empty() {
             msg.push_str(&format!("; already {to}: {}", already.join(", ")));
         }
-        self.note = Some(msg.clone());
-        if let Some(e) = self.failures.joined(groups, "; ") {
-            msg.push_str(&format!("; {NOT_CHANGED}: {e}"));
-            if out.is_empty() {
-                return Err(msg);
-            }
+        let report = Report {
+            done: Some(msg),
+            undone: "not changed, as they failed to compute",
+            failures,
+        };
+        let msg = report.text(groups);
+        let failed = report.failed(groups).is_some();
+        self.said = Said::new(self.settings, report);
+        if failed && out.is_empty() {
+            return Err(msg);
         }
         Ok((out, msg))
     }
@@ -146,10 +150,12 @@ impl DataTypeWindow {
             return Vec::new();
         }
         let mut open = self.open;
-        let picked = self.scope.targets(groups, current, checked, has_mu);
+        let picked = self
+            .settings
+            .scope
+            .targets(groups, current, checked, has_mu);
         let mut clicked = false;
-        let note = self.note.clone();
-        let not_changed = self.failures.joined(groups, "; ");
+        let said = self.said.get(&self.settings);
         crate::window::detached_with_action(
             ctx,
             "data_type",
@@ -159,12 +165,12 @@ impl DataTypeWindow {
             |ui| {
                 ui.label("Change the data type of:");
                 for s in Scope::ALL {
-                    ui.radio_value(&mut self.scope, s, s.label());
+                    ui.radio_value(&mut self.settings.scope, s, s.label());
                 }
                 ui.separator();
                 ui.label("to:");
                 for k in Kind::ALL {
-                    ui.radio_value(&mut self.to, k, k.label())
+                    ui.radio_value(&mut self.settings.to, k, k.label())
                         .on_hover_text(k.hover());
                 }
                 ui.separator();
@@ -182,11 +188,8 @@ impl DataTypeWindow {
                         "Each group is computed again as its new type, with its settings",
                     )
                     .clicked();
-                if let Some(n) = &note {
-                    ui.label(n);
-                }
-                if let Some(e) = &not_changed {
-                    ui.colored_label(RED, format!("{NOT_CHANGED}: {e}"));
+                if let Some(report) = said {
+                    report.show(ui, groups);
                 }
             },
         );
@@ -211,8 +214,7 @@ impl DataTypeWindow {
     ) -> Result<(String, Vec<GroupChange>), String> {
         let (to, scope, picked) = self.check_mcp(groups, current, checked, a)?;
         self.open = true;
-        self.to = to;
-        self.scope = scope;
+        self.settings = Settings { scope, to };
         let without = match a.groups {
             Some(_) => String::new(),
             None => scope.without_mu(groups, current, checked),
@@ -241,7 +243,7 @@ impl DataTypeWindow {
         }
         let (scope, picked) = match &a.groups {
             Some(labels) => (
-                self.scope,
+                self.settings.scope,
                 crate::group_tools::pick_each(groups, labels, has_mu, "μ(E)")?,
             ),
             None => {
