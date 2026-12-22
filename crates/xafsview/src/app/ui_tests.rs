@@ -1877,6 +1877,7 @@ fn an_edit_is_undone_unless_a_tool_changed_its_group() {
     h.get_by_label("Title").type_text(" foil");
     h.run();
     assert_eq!(h.state().session.groups[0].label, "cu foil");
+    assert_eq!(h.state().plot.graph_title(), Some("cu foil"));
     assert_eq!(undo(h.state_mut()).unwrap_err(), "Nothing to undo.");
     std::fs::remove_dir_all(dir).unwrap();
 }

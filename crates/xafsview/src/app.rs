@@ -5664,7 +5664,11 @@ impl XafsViewApp {
                         // instead of an OS dialog + inline panel.
 
                         // --- Autobk parameters (already wrapped in its own group) -
-                        change = self.reduction.controls(ui, self.session.current_group());
+                        let panel = self.reduction.controls(ui, self.session.current_group());
+                        change = ControlsChange {
+                            replot: change.replot || panel.replot,
+                            ..panel
+                        };
 
                         // --- Graph: graph type + comparison-overlay display options
                         // (Feffit's panel gathers its graph controls the same way).
