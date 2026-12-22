@@ -171,10 +171,6 @@ versioned independently.
   also when another group's fit failed; it returned one report, without
   saying whose. It also names each group it skipped for having no χ(k), as
   the log does.
-- A fit of a χ(k) read from a file draws and saves (`<label>k.fit`) its
-  model at the file's own k. It gave the model on the transform's grid,
-  from k = 0 in steps of 0.05, beside the file's k; the fit itself, R and q
-  were not affected.
 - A variable used only through a definition that depends on the path
   (`%set drcorr = alpha*reff`) is fitted; the fit was refused, naming the
   variable as not used by any path.
@@ -184,8 +180,6 @@ versioned independently.
 - Plot Data drops the caught peaks when G_kweight changes the curve of
   an added group or "Average (5 points)" is switched; it went on listing
   and marking the peaks of the earlier curves.
-- Autobk Start on a group that holds only χ(k) no longer builds the scan
-  last opened in Open data a second time.
 - Open data no longer reads the staged files with the columns of a file
   that is no longer staged, when the new first file cannot be read; the
   window says that it cannot, and the log says so once.
