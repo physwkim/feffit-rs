@@ -3,6 +3,8 @@
 
 use std::fmt;
 
+use feffit::xasdata::XasGroup;
+use feffit::xasdata::process::e0::recorded_edge;
 use xraydb::XrayDb;
 
 /// The edges a spectrum is taken for, and Self-absorption corrects at. Athena
@@ -64,15 +66,18 @@ impl Edge {
     }
 }
 
-/// The edge of `labels` nearest `e0`; of edges as near, the first label's.
+/// The one of `edges` nearest `e0`; of those as near, the first.
+fn first_nearest(edges: impl Iterator<Item = Edge>, e0: f64) -> Option<Edge> {
+    edges.min_by(|a, b| a.off(e0).total_cmp(&b.off(e0)))
+}
+
+/// The edge of `labels` nearest `e0`, of any element.
 fn closest(db: &XrayDb, e0: f64, labels: &[&str]) -> Option<Edge> {
-    labels
-        .iter()
-        .filter_map(|label| {
-            let (element, _) = db.guess_edge(e0, Some(&[label]))?;
-            Edge::of(db, &element, label)
-        })
-        .min_by(|a, b| a.off(e0).total_cmp(&b.off(e0)))
+    let of_label = |label: &&str| {
+        let (element, _) = db.guess_edge(e0, Some(&[label]))?;
+        Edge::of(db, &element, label)
+    };
+    first_nearest(labels.iter().filter_map(of_label), e0)
 }
 
 /// The edge of a spectrum known by its E0 alone, as Athena takes it: the
@@ -92,6 +97,37 @@ pub fn nearest(db: &XrayDb, e0: f64) -> Option<Edge> {
         Some([_, (element, label)]) => Edge::of(db, element, label),
         None => Some(edge),
     }
+}
+
+/// The edge `g`'s spectrum is of.
+pub fn of_group(db: &XrayDb, g: &XasGroup) -> Result<Edge, String> {
+    let e0 = g.e0_or_find().map_err(|e| e.to_string())?;
+    told(db, recorded_edge(g), e0, &g.energy)
+        .ok_or_else(|| format!("no tabulated edge near {e0:.2} eV"))
+}
+
+/// The edge of a spectrum over `energy` with its edge at `e0`, whose Athena
+/// record names the element and edge of `record`. Of the edges [`NEAR`] E0 it
+/// is the one named, else one of that element (larch writes K for every edge),
+/// else the nearest. Where E0 is near none, E0 is what is wrong: it is the edge
+/// named if the energies reach it.
+fn told(db: &XrayDb, record: Option<(String, String)>, e0: f64, energy: &[f64]) -> Option<Edge> {
+    let nearest = nearest(db, e0)?;
+    let Some((element, label)) = record else {
+        return Some(nearest);
+    };
+    let near = |edge: &Edge| edge.off(e0) <= NEAR;
+    let named = Edge::of(db, &element, &label);
+    let elements = EDGES.iter().filter_map(|l| Edge::of(db, &element, l));
+    let reached = |edge: &Edge| {
+        energy.iter().any(|&e| e <= edge.energy) && energy.iter().any(|&e| e >= edge.energy)
+    };
+    named
+        .clone()
+        .filter(near)
+        .or_else(|| first_nearest(elements, e0).filter(near))
+        .or_else(|| named.filter(|named| !near(&nearest) && reached(named)))
+        .or(Some(nearest))
 }
 
 /// The edge tabulated at `energy` itself.

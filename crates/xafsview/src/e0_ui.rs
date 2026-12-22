@@ -5,9 +5,10 @@
 use eframe::egui;
 use feffit::xasdata::XasGroup;
 use feffit::xasdata::batch::ReduceParams;
-use feffit::xasdata::process::e0::{E0Method, recorded_edge, set_e0};
+use feffit::xasdata::process::e0::{E0Method, set_e0};
 use xraydb::XrayDb;
 
+use crate::edge;
 use crate::failures::{Failures, reason};
 use crate::group_tools::{GroupChange, Report, Said, Scope, has_mu};
 use crate::limit::Limit;
@@ -59,7 +60,7 @@ impl Method {
             Method::Default => "larch's find_e0: the largest derivative, smoothed",
             Method::Tabulated => {
                 "The absorber's edge energy: the edge an Athena project names, \
-                 else the edge nearest the group's E0"
+                 where the group's E0 is at it, else the edge nearest that E0"
             }
             Method::Fraction => {
                 "Where μ(E) less the pre-edge line reaches this fraction of the \
@@ -101,27 +102,11 @@ impl Default for SetE0Window {
     }
 }
 
-/// The edge whose tabulated energy is `g`'s E0, as "Cu K", and that energy:
-/// its Athena record's, else the edge nearest its E0 (larch's, if it has
-/// none).
-fn tabulated(db: &XrayDb, g: &XasGroup) -> Result<(String, f64), String> {
-    let Some((sym, edge)) = recorded_edge(g) else {
-        let e0 = g.e0_or_find().map_err(|e| e.to_string())?;
-        let edge = crate::edge::nearest(db, e0)
-            .ok_or_else(|| format!("no tabulated edge near {e0:.2} eV"))?;
-        return Ok((edge.to_string(), edge.energy));
-    };
-    let x = db
-        .xray_edge(&sym, &edge)
-        .map_err(|_| format!("no tabulated {sym} {edge} edge"))?;
-    Ok((format!("{sym} {edge}"), x.energy))
-}
-
 impl SetE0Window {
     fn method_of(&self, g: &XasGroup) -> Result<E0Method, String> {
         Ok(match self.settings.method {
             Method::Default => E0Method::Default,
-            Method::Tabulated => E0Method::Tabulated(tabulated(&self.db, g)?.1),
+            Method::Tabulated => E0Method::Tabulated(edge::of_group(&self.db, g)?.energy),
             Method::Fraction => E0Method::Fraction(self.settings.fraction),
             Method::ZeroCrossing => E0Method::ZeroCrossing,
             Method::WhiteLine => E0Method::WhiteLine,
@@ -221,8 +206,8 @@ impl SetE0Window {
                     let now = g.e0.map_or("—".to_owned(), |e0| format!("{e0:.2} eV"));
                     let mut row = format!("{} — E0 {now}", g.label);
                     if self.settings.method == Method::Tabulated {
-                        match tabulated(&self.db, g) {
-                            Ok((edge, e)) => row.push_str(&format!(" → {edge} {e:.2} eV")),
+                        match edge::of_group(&self.db, g) {
+                            Ok(edge) => row.push_str(&format!(" → {edge} {:.2} eV", edge.energy)),
                             Err(e) => row.push_str(&format!(" ({e})")),
                         }
                     }

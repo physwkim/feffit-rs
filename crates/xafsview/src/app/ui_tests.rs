@@ -2772,6 +2772,78 @@ fn an_e0_at_a_tabulated_energy_names_that_edge() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// An Athena project of one spectrum, once for each name, element, edge and
+/// E0, its energies moved along with that E0.
+fn write_edges_project(path: &std::path::Path, records: &[(&str, &str, &str, f64)]) {
+    let mut project = feffit::xasdata::AthenaProject::read(ATHENA_PRJ.as_ref()).unwrap();
+    let spectrum = project.records.swap_remove(0);
+    let of_edge = |&(name, element, edge, e0): &(&str, &str, &str, f64)| {
+        let mut r = spectrum.clone();
+        let by = e0 - r.arg_f64("bkg_e0").unwrap();
+        r.x.iter_mut().for_each(|x| *x += by);
+        r.key = name.to_owned();
+        r.set_arg("label", name);
+        r.set_arg("bkg_e0", e0);
+        r.set_arg("bkg_z", element);
+        r.set_arg("fft_edge", edge);
+        r
+    };
+    project.records = records.iter().map(of_edge).collect();
+    project.write(path).unwrap();
+}
+
+/// Set E0's tabulated value follows an Athena record as far as its E0 bears it
+/// out: the edge named, another of its element where the letter is wrong, as
+/// larch writes a K for every edge, else the edge at E0. An E0 at no edge at
+/// all is put on the edge named.
+#[test]
+fn a_record_names_the_edge_as_far_as_its_e0_bears_it_out() {
+    use serde_json::json;
+    let records = [
+        ("pt", "Pt", "k", 11562.58),
+        ("la", "La", "k", 5486.0),
+        ("pr", "Pr", "l3", 5981.0),
+        ("cr", "Cr", "k", 5972.0),
+        ("other", "Fe", "k", 8981.0),
+        ("none", "H", "k", 8981.0),
+        ("astray", "Cu", "k", 9012.0),
+    ];
+    let edges = [
+        ("Pt L3", 11564.0),
+        ("La L3", 5483.0),
+        ("Pr L3", 5964.0),
+        ("Cr K", 5989.0),
+        ("Cu K", 8979.0),
+        ("Cu K", 8979.0),
+        ("Cu K", 8979.0),
+    ];
+    let dir = folder("recordedges", &[]);
+    let path = dir.join("edges.prj");
+    write_edges_project(&path, &records);
+    let mut h = harness();
+    assert!(h.state_mut().load_athena(path));
+    settle(&mut h);
+    let app = h.state_mut();
+    app.set_e0.open = true;
+    let all = serde_json::from_value(json!({"method": "tabulated", "scope": "all"})).unwrap();
+    let fallback = app.reduction.reduce_params();
+    let groups = &app.session.groups;
+    let r = app.set_e0.apply_mcp(groups, None, &[], &fallback, &all);
+    h.run();
+    for ((name, _, _, e0), (edge, energy)) in records.into_iter().zip(edges) {
+        h.get_by_label(&format!("{name} — E0 {e0:.2} eV → {edge} {energy:.2} eV"));
+    }
+    let app = h.state_mut();
+    let said = app.apply_group_tool(r).unwrap();
+    assert!(said.contains("pt 11564.00 eV, la 5483.00 eV"), "{said}");
+    let pt = app.session.groups[0].settings(&fallback);
+    assert_eq!(
+        (app.session.groups[0].e0, pt.pre.e0),
+        (Some(11564.0), Some(11564.0))
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// That every window that starts from an edge takes `group` for `edge`,
 /// tabulated at `energy`: MBACK, Self-absorption, Calibrate and Set E0.
 fn assert_taken_for(h: &mut Harness<'static, XafsViewApp>, group: &str, edge: &str, energy: f64) {

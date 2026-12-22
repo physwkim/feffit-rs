@@ -992,9 +992,9 @@ pub struct DataTypeArgs {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct SetE0Args {
     /// "default" (larch's find_e0), "tabulated" (the absorber's edge energy:
-    /// the edge an Athena project names, else the edge nearest the group's
-    /// E0), "fraction" (of the edge step), "zero_crossing" (of the second
-    /// derivative) or "white_line" (its peak).
+    /// the edge an Athena project names, where the group's E0 is at it, else
+    /// the edge nearest that E0), "fraction" (of the edge step),
+    /// "zero_crossing" (of the second derivative) or "white_line" (its peak).
     pub method: String,
     /// The fraction of the edge step for "fraction"; left out, the window's
     /// (0.5 in a new one).
