@@ -183,6 +183,13 @@ pub enum FitError {
     Expr(ExprError),
     /// Mismatched path/spec counts or other structural problem.
     Shape(String),
+    /// A path cannot be computed. `dataset` is the place, from 0, of its data
+    /// set in the fit, and `path` its own in [`DataSet::paths`].
+    Path {
+        dataset: usize,
+        path: usize,
+        reason: String,
+    },
     /// A parameter has the name of a path-local symbol, which every
     /// expression in the fit reads as the path's own value.
     PathSymbolName(String),
@@ -199,6 +206,11 @@ impl std::fmt::Display for FitError {
             FitError::Param(e) => write!(f, "{e}"),
             FitError::Expr(e) => write!(f, "path parameter expression: {e}"),
             FitError::Shape(s) => write!(f, "{s}"),
+            FitError::Path {
+                dataset,
+                path,
+                reason,
+            } => write!(f, "dataset {dataset}, path {path}: {reason}"),
             FitError::PathSymbolName(n) => {
                 write!(f, "parameter '{n}' has the name of a path value; rename it")
             }
@@ -318,8 +330,11 @@ impl CompiledPathSpec {
         let compile = |name, spec: &Spec| {
             Ok::<_, FitError>(match spec {
                 Spec::Const(v) => {
-                    number::size(name, *v)
-                        .map_err(|e| FitError::Shape(format!("dataset {di}, path {pi}: {e}")))?;
+                    number::size(name, *v).map_err(|e| FitError::Path {
+                        dataset: di,
+                        path: pi,
+                        reason: e.to_string(),
+                    })?;
                     CompiledSpec::Const(*v)
                 }
                 Spec::Expr(s) => CompiledSpec::Expr(parse(s)?),
@@ -565,9 +580,11 @@ fn apply_params(
         for (pi, (path, cspec)) in fds.dataset.paths.iter_mut().zip(cds).enumerate() {
             path.params = match cspec.eval(&base, defs, path.feffdat()) {
                 Err(ExprError::UnknownVar(n)) if PATH_SYMBOLS.contains(&n.as_str()) => {
-                    return Err(FitError::Shape(format!(
-                        "dataset {di}, path {pi}: its feff file gives no number for `{n}`"
-                    )));
+                    return Err(FitError::Path {
+                        dataset: di,
+                        path: pi,
+                        reason: format!("its feff file gives no number for `{n}`"),
+                    });
                 }
                 evaluated => evaluated?,
             };
@@ -732,7 +749,11 @@ fn fit_with(
         for (pi, path) in data.paths.iter_mut().enumerate() {
             if path.params.check().is_ok() {
                 path.calc_chi(&grid, data.interp)
-                    .map_err(|e| FitError::Shape(format!("dataset {di}, path {pi}: {e}")))?;
+                    .map_err(|e| FitError::Path {
+                        dataset: di,
+                        path: pi,
+                        reason: e.to_string(),
+                    })?;
             }
         }
     }

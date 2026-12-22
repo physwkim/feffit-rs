@@ -19289,3 +19289,53 @@ fn a_zoomed_fit_stays_so_while_groups_are_reduced() {
     assert!(h.state().plot.x_limits().1 > whole.1);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_fit_refused_for_a_path_names_it_as_the_tab_does() {
+    use crate::mcp::McpRequest;
+    use serde_json::{from_value, json};
+    let dir = folder("refusedpath", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    for n in 1..=2 {
+        let data = concat!(env!("CARGO_MANIFEST_DIR"), "/../feffit/tests/data");
+        let path = format!("{data}/feff000{n}.dat");
+        let args = from_value(json!({ "path": path })).unwrap();
+        h.state_mut().mcp_add_path(args).unwrap();
+    }
+    let mut set = |args: serde_json::Value| {
+        let args = from_value(args).unwrap();
+        output_files::ask(&mut h, |reply| McpRequest::SetPath { args, reply }).unwrap()
+    };
+    set(json!({ "index": 0, "enabled": false }));
+    let told = set(json!({ "index": 1, "degen": "1e20" }));
+
+    let why = "path 2, feff0002.dat: degen must be";
+    for (mode, failed) in [
+        (FitMode::Fit, "fit failed: "),
+        (FitMode::NoFit, "model eval failed: "),
+    ] {
+        h.state_mut().feffit.set_fit_mode(mode);
+        h.state_mut().run_feffit();
+        settle(&mut h);
+        let line = h.state().status.line();
+        assert!(line.contains(&format!("{failed}{why}")), "{line}");
+    }
+    let fit = output_files::ask(&mut h, |reply| McpRequest::RunFit { mode: None, reply });
+    let fit = fit.unwrap_err();
+    assert!(fit.contains(why), "{fit}");
+    let args = from_value(json!({ "action": "run_all" })).unwrap();
+    let batch = output_files::ask(&mut h, |reply| McpRequest::FeffitBatch { args, reply });
+    let batch = batch.unwrap_or_else(|e| e);
+    assert!(batch.contains(why), "{batch}");
+    let args = from_value(json!({})).unwrap();
+    let state = output_files::ask(&mut h, |reply| McpRequest::FeffitBatch { args, reply });
+    let state = state.unwrap();
+    assert!(state.contains(why), "{state}");
+
+    assert!(
+        told.starts_with("index 1: path 2 \"feff0002.dat\""),
+        "{told}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

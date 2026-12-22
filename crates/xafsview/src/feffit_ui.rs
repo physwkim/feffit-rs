@@ -17,8 +17,8 @@ use feffit::feffdat::{FeffDatFile, FeffPath, KGrid, ff2chi};
 use feffit::params::Parameters;
 use feffit::xasdata::{Window, XasGroup};
 use feffit::{
-    BadNumber, DataSet, FeffitResult, FitDataSet, FitSpace, PathSpec, Spec, Transform, XafsOutput,
-    feffit, feffit_eval, xafsft,
+    BadNumber, DataSet, FeffitResult, FitDataSet, FitError, FitSpace, PathSpec, Spec, Transform,
+    XafsOutput, feffit, feffit_eval, xafsft,
 };
 use rsplot::widget::form;
 
@@ -1089,12 +1089,28 @@ struct LastRun {
 impl LastRun {
     /// The paths fitted, by their place in it ([`feffit::PathParam::path`]).
     fn paths(&self) -> Vec<&PathRow> {
-        let model = self.inputs.model.iter();
-        model.flat_map(|m| &m.paths).filter(|p| p.enabled).collect()
+        (self.inputs.model.as_ref()).map_or_else(Vec::new, ModelInputs::fitted)
     }
 }
 
 impl ModelInputs {
+    /// The paths of the fit, each in its place there.
+    fn fitted(&self) -> Vec<&PathRow> {
+        self.paths.iter().filter(|p| p.enabled).collect()
+    }
+
+    /// Why the fit was refused, a path told by its number and file.
+    fn refusal(&self, e: FitError) -> String {
+        match e {
+            FitError::Path { path, reason, .. } => {
+                let rows = self.fitted();
+                let row = rows[path];
+                format!("path {}, {}: {reason}", row.number, row.told_from(&rows))
+            }
+            e => e.to_string(),
+        }
+    }
+
     /// Every fit variable, each name defined once: the global rows, the user
     /// functions, and the per-path variables of the enabled paths. A second
     /// definition of a name is an error naming both, never a silent replace.
@@ -1222,14 +1238,15 @@ impl FitInputs {
             });
         };
 
-        if !model.paths.iter().any(|p| p.enabled) {
+        let rows = model.fitted();
+        if rows.is_empty() {
             return Err("No enabled Feff paths to fit.".to_owned());
         }
 
         let mut params = model.fit_params()?;
         let mut feff_paths = Vec::new();
         let mut specs = Vec::new();
-        for row in model.paths.iter().filter(|r| r.enabled) {
+        for row in rows {
             feff_paths.push(FeffPath::clone(&row.feff.0));
             specs.push(row.to_pathspec());
         }
@@ -1243,7 +1260,8 @@ impl FitInputs {
 
         // No fit: forward-evaluate the model at the guess values, no optimisation.
         if !model.fit {
-            feffit_eval(&mut params, &mut fds).map_err(|e| format!("model eval failed: {e}"))?;
+            feffit_eval(&mut params, &mut fds)
+                .map_err(|e| format!("model eval failed: {}", model.refusal(e)))?;
             let dataset = &mut fds[0].dataset;
             return Ok(Ran {
                 summary: "No fit: forward model at the current guess values.".to_owned(),
@@ -1253,7 +1271,8 @@ impl FitInputs {
         }
 
         // Fit: full least-squares optimisation.
-        let res = feffit(&mut params, &mut fds).map_err(|e| format!("fit failed: {e}"))?;
+        let res = feffit(&mut params, &mut fds)
+            .map_err(|e| format!("fit failed: {}", model.refusal(e)))?;
         let dataset = &mut fds[0].dataset;
         let plot = self.model_plot(dataset, data_k, data_chi, rmax_out, reduction)?;
 
@@ -2048,12 +2067,13 @@ impl FeffitUi {
         Ok(self.path_text(idx))
     }
 
-    /// One path row as text: label, geometry, the include / selected flags,
+    /// One path row as text: its index in the list, number, label, geometry, the include / selected flags,
     /// each per-path local, the shared wiring and the s02 override.
     fn path_text(&self, idx: usize) -> String {
         let p = &self.paths[idx];
         let mut s = format!(
-            "path {idx} \"{}\": reff = {:.4} Å, nleg = {}, enabled = {}, selected = {}\n",
+            "index {idx}: path {} \"{}\": reff = {:.4} Å, nleg = {}, enabled = {}, selected = {}\n",
+            p.number,
             p.label,
             p.reff,
             p.nleg,
@@ -3810,7 +3830,10 @@ mod tests {
             s02: Some("0.8".into()),
         };
         let text = ui.apply_mcp_path(&a).unwrap();
-        assert!(text.starts_with("path 1 \"feff0002.dat\""), "{text}");
+        assert!(
+            text.starts_with("index 1: path 2 \"feff0002.dat\""),
+            "{text}"
+        );
         assert!(text.contains("enabled = false, selected = true"), "{text}");
         assert!(text.contains("N2: on  set 2"), "{text}");
         assert!(text.contains("sig2: on  expr \"sig1*1.5\""), "{text}");

@@ -544,6 +544,9 @@ versioned independently.
   stay there, run off or stop the fit. The fit is now also tried from
   inside the range, and the better result is kept. The same holds for
   LCF weights and the values of Fit peaks.
+- The reply of the MCP tool `set_path` gives the path's index, which the
+  tools take, and its number, which its variables end in; it called the
+  index "path 1".
 
 ## [0.4.1] - 2026-12-17
 
