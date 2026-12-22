@@ -14658,6 +14658,32 @@ fn an_applied_shift_is_kept_as_athena_writes_it() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Aligned again, a group whose E0 is set stays where the first alignment put
+/// it.
+#[test]
+fn a_group_aligned_twice_over_mcp_is_moved_once() {
+    use crate::mcp::McpRequest as Ask;
+    use output_files::ask;
+    use serde_json::{from_value, json};
+
+    let dir = folder(
+        "align4",
+        &[("cu.dat", CU_XMU), ("high.dat", &shifted(15.0))],
+    );
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("high.dat")]);
+    let args = from_value(json!({ "method": "default", "groups": ["high"] })).unwrap();
+    ask(&mut h, |reply| Ask::SetE0 { args, reply }).unwrap();
+    for time in ["first", "second"] {
+        let args = json!({ "compare": "mu", "standard": "cu", "data": ["high"] });
+        let args = from_value(args).unwrap();
+        let said = ask(&mut h, |reply| Ask::Align { args, reply }).unwrap();
+        let shift = h.state().session.groups[1].energy_shift;
+        assert!((shift + 15.0).abs() < 0.005, "{time}: {shift}, {said}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A merge that fails shows its error, not the report of the merge before.
 #[test]
 fn a_failed_merge_leaves_no_old_report() {

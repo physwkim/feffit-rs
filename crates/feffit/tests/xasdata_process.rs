@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use feffit::xasdata::process::align::{
-    ALIGN_RANGE, AlignFit, AlignWith, Spectrum, align_groups, align_spectra,
+    ALIGN_RANGE, AlignFit, AlignWith, Spectrum, align_groups, align_spectra, apply_alignment,
 };
 use feffit::xasdata::process::difference::{DiffForm, difference, spline_area};
 use feffit::xasdata::process::e0::{E0Method, e0_by};
@@ -17,7 +17,7 @@ use feffit::xasdata::process::selfabs::{Sample, XrayTables, atoms, booth, fluo, 
 use feffit::xasdata::process::whiteline::white_line;
 use feffit::xasdata::process::{How, compute_like};
 use feffit::xasdata::{
-    AthenaArgs, AthenaProject, FtParams, PreEdgeParams, ReduceParams, Reference, XasGroup,
+    AthenaArgs, AthenaProject, FtParams, PreEdgeParams, ReduceParams, Reference, Stages, XasGroup,
     XftrParams, normalize,
 };
 use feffit::xasproc::mathutils::interp_linear;
@@ -747,6 +747,67 @@ fn an_alignment_compares_what_its_shift_brings_into_range() {
         assert!((right.shift + 3.0).abs() < 0.03, "{right:?}");
         let cut = right.cut.unwrap();
         assert!(cut.contains(used), "{from} to {to}: {cut}");
+    }
+}
+
+/// An E0 that is set stays where it is when its energies are shifted. Taken
+/// for the edge they have now, it sent a scan 10 eV high, once aligned, 10.8
+/// eV on, and one 40 eV high out of the range.
+#[test]
+fn a_scan_aligned_stays_there_when_aligned_again() {
+    let (e, mu) = cu();
+    let near = e.iter().filter(|e| **e < 9300.0).count();
+    let (e, mu) = (&e[..near], &mu[..near]);
+    let e0 = 8977.58;
+    let params = ReduceParams::default();
+    let scan = |high: f64| {
+        // On energies of its own.
+        let points = e.windows(2).zip(mu.windows(2)).map(|(e, mu)| {
+            let at = |v: &[f64]| 0.63 * v[0] + 0.37 * v[1];
+            (at(e) + high, at(mu))
+        });
+        let (energy, mu): (Vec<f64>, Vec<f64>) = points.unzip();
+        let mut g = XasGroup::from_mu("scan", energy, mu);
+        g.reference = Some(Reference {
+            mu: g.mu.iter().map(|mu| 0.4 * mu).collect(),
+            e0: Some(e0 + high),
+            athena: None,
+        });
+        let mut settings = params.clone();
+        settings.pre.e0 = Some(e0 + high);
+        Stages::Background.run(&mut g, &settings).unwrap();
+        g
+    };
+    let standard = scan(0.0);
+    let saved = |g: &XasGroup| {
+        let project = AthenaProject::from_groups([g], &params, "test").project;
+        project.to_groups(&params).groups.remove(0).group
+    };
+    for with in [AlignWith::Mu, AlignWith::Reference] {
+        for off in [2.0, 5.0, 10.0, 20.0, 40.0] {
+            for high in [off, -off] {
+                let mut data = scan(high);
+                for smooth in [true, false] {
+                    let range = ALIGN_RANGE;
+                    let fit = AlignFit { range, smooth };
+                    let shift = |data: &XasGroup| {
+                        let found = align_groups(&standard, data, with, &fit);
+                        found.unwrap().shift
+                    };
+                    if smooth {
+                        let first = shift(&data);
+                        assert!((first + high).abs() < 0.01, "{with:?} {high}: {first}");
+                        apply_alignment(&mut data, first, None, &params).unwrap();
+                        assert_eq!(data.e0, Some(e0 + high));
+                    }
+                    for (read, data) in [("", &data), (" from its project", &saved(&data))] {
+                        let again = shift(data);
+                        let said = format!("{with:?} {high}{read}: {again} eV again");
+                        assert!(again.abs() < 0.01, "{said}");
+                    }
+                }
+            }
+        }
     }
 }
 

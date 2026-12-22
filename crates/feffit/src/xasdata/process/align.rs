@@ -10,7 +10,7 @@
 use std::ops::Range;
 
 use super::{ProcessError, change_whole, interp_extrapolated};
-use crate::lm::{LmfitConfig, lmfit_leastsq, uncertainty};
+use crate::lm::{LmResult, LmfitConfig, lmfit_leastsq, uncertainty};
 use crate::number;
 use crate::xasdata::XasGroup;
 use crate::xasdata::athena::Stages;
@@ -166,8 +166,15 @@ impl AlignWith {
 
 /// The shift that brings `data` onto `standard`: a fit of the data's dμ/dE,
 /// shifted and scaled, to the standard's over `fit`'s range about the
-/// standard's E0, starting from the difference of the two E0s. Energies of
-/// the standard the data, at the shift found, do not reach are left out.
+/// standard's E0. Energies of the standard the data, at the shift found, do
+/// not reach are left out.
+///
+/// The fit finds the shift from a few eV away only, and an E0 that is set
+/// stays where it is when the energies are shifted. So it starts from the
+/// energies as they are as well as from the difference of the two E0s, and
+/// the start whose fit leaves less of the standard's derivative counts. The
+/// difference of the E0s found on these energies counts where it leaves less
+/// than half of that: in data without an edge the E0 found is any point.
 pub fn align_spectra(
     standard: Spectrum,
     data: Spectrum,
@@ -211,48 +218,79 @@ pub fn align_spectra(
         }
         Ok(rows)
     };
-    let start = standard.e0 - data.e0;
-    let mut shift = start;
-    let mut both = reached(start);
-    let mut tried = Vec::new();
-    let (lm, rows, size) = loop {
-        let rows = compared(&both, shift)?;
-        // Each derivative of what both cover: at an end it is made of the
-        // points on one side, for the one spectrum as for the other.
-        let xs = &xs[both.clone()];
-        let target = fit.derivative(&standard.mu[both.clone()], xs)?;
-        let shifted_by = |shift: f64| {
-            let shifted: Vec<f64> = data.energy.iter().map(|e| e + shift).collect();
-            fit.derivative(&interp_extrapolated(&shifted, data.mu, xs, 0.0), xs)
-        };
-        let within = rows.start - both.start..rows.end - both.start;
-        for (name, d) in [
-            ("the derivative of the standard", &target),
-            ("the derivative of the data", &shifted_by(shift)?),
-        ] {
-            let needs = number::squared("a finite number in the alignment range");
-            number::finite_at(("energy", xs), (name, d), within.clone(), needs)?;
+    let fit_from = |start: f64| -> Result<_, ProcessError> {
+        let mut shift = start;
+        let mut both = reached(start);
+        let mut tried = Vec::new();
+        loop {
+            let rows = compared(&both, shift)?;
+            // Each derivative of what both cover: at an end it is made of the
+            // points on one side, for the one spectrum as for the other.
+            let xs = &xs[both.clone()];
+            let target = fit.derivative(&standard.mu[both.clone()], xs)?;
+            let shifted_by = |shift: f64| {
+                let shifted: Vec<f64> = data.energy.iter().map(|e| e + shift).collect();
+                fit.derivative(&interp_extrapolated(&shifted, data.mu, xs, 0.0), xs)
+            };
+            let within = rows.start - both.start..rows.end - both.start;
+            for (name, d) in [
+                ("the derivative of the standard", &target),
+                ("the derivative of the data", &shifted_by(shift)?),
+            ] {
+                let needs = number::squared("a finite number in the alignment range");
+                number::finite_at(("energy", xs), (name, d), within.clone(), needs)?;
+            }
+            let resid = |p: &[f64]| {
+                let d = shifted_by(p[0])?;
+                let rows = within.clone();
+                Ok(rows.map(|i| target[i] - p[1] * d[i]).collect())
+            };
+            let lm = lmfit_leastsq(resid, &[start, 1.0], &LmfitConfig::default(), || {
+                ProcessError::NonFinite
+            })?;
+            shift = lm.x[0];
+            let mut next = reached(shift);
+            // Of ends the fit comes back to, the nearer ones.
+            if tried.contains(&next) {
+                next = next.start.max(both.start)..next.end.min(both.end);
+            }
+            if next == both {
+                let size: f64 = target[within].iter().map(|v| v * v).sum();
+                return Ok((lm, rows, size));
+            }
+            tried.push(std::mem::replace(&mut both, next));
         }
-        let resid = |p: &[f64]| {
-            let d = shifted_by(p[0])?;
-            let rows = within.clone();
-            Ok(rows.map(|i| target[i] - p[1] * d[i]).collect())
-        };
-        let lm = lmfit_leastsq(resid, &[start, 1.0], &LmfitConfig::default(), || {
-            ProcessError::NonFinite
-        })?;
-        shift = lm.x[0];
-        let mut next = reached(shift);
-        // Of ends the fit comes back to, the nearer ones.
-        if tried.contains(&next) {
-            next = next.start.max(both.start)..next.end.min(both.end);
-        }
-        if next == both {
-            let size: f64 = target[within].iter().map(|v| v * v).sum();
-            break (lm, rows, size);
-        }
-        tried.push(std::mem::replace(&mut both, next));
     };
+    let whole = fit.derivative(standard.mu, xs)?;
+    let power = |rows: Range<usize>| -> f64 {
+        let measured = whole[rows].iter().filter(|d| d.is_finite());
+        measured.map(|d| d * d).sum()
+    };
+    // The part of the standard's derivative in the range that a fit leaves:
+    // all of it, and more, when it turns the data's upside down.
+    let left = |(lm, rows, _): &(LmResult, Range<usize>, f64)| {
+        if lm.x[1] <= 0.0 {
+            return f64::INFINITY;
+        }
+        let missed = power(i1..rows.start) + power(rows.end..i2);
+        (lm.fnorm.powi(2) + missed) / power(i1..i2)
+    };
+    let mut best = fit_from(standard.e0 - data.e0);
+    // What is wrong with the start the E0s give is told unless another start
+    // explains more than half.
+    let mut least = best.as_ref().map_or(0.5, left);
+    let found = |s: Spectrum| find_e0(s.energy, s.mu).ok();
+    let by_edges = found(standard).zip(found(data)).map(|(s, d)| s - d);
+    for (start, share) in [(Some(0.0), 1.0), (by_edges, 0.5)] {
+        let Some(Ok(other)) = start.map(fit_from) else {
+            continue;
+        };
+        let leaves = left(&other);
+        if leaves < share * least {
+            (best, least) = (Ok(other), leaves);
+        }
+    }
+    let (lm, rows, size) = best?;
     let nfree = (rows.len() - 2) as f64;
     let chisqr = lm.fnorm.powi(2);
     let delta_shift = lm
