@@ -14314,12 +14314,8 @@ fn a_peak_fit_warns_of_a_width_of_0() {
                 let told = match bench.call("peak_fit", &args) {
                     Ok(told) | Err(told) => told,
                 };
-                let right = if refused {
-                    told.contains("odd: sigma must be ")
-                } else {
-                    told.contains(warning) == want
-                };
-                if !right {
+                let says = [warning, "odd: sigma must be "].map(|s| told.contains(s));
+                if says != [want, refused] {
                     wrong.push(format!("{args}\n{told}"));
                 }
             }
@@ -14429,6 +14425,46 @@ fn a_peak_fit_warns_of_the_values_it_ended_at() {
         let count = bench.h.query_all_by_label_contains(shown).count();
         assert_eq!(count, n, "{args}");
     }
+    std::fs::remove_dir_all(&bench.dir).unwrap();
+}
+
+/// The starts from which a search for a Voigt went to widths below 0, where
+/// it overflowed or stayed: each is fitted now, and what a value ends at that
+/// the data ask past is told by name.
+#[test]
+fn a_peak_fit_of_a_white_line_ends_at_a_width_above_0() {
+    let mut bench = ToolBench::new("voigtwidth");
+    let mut ran_to_an_end = 0;
+    for group in ["cu_000", "cu_002"] {
+        for (emin, emax) in [(-15, 15), (-14, 16)] {
+            for height in [1, 2] {
+                let sum = json!({"group": group, "space": "norm", "emin": emin, "emax": emax,
+                "fit": false, "lineshapes": [{
+                    "shape": "voigt", "name": "white line", "center": 8980, "fix": ["center"],
+                    "height": height, "width": 2, "extra": 0.5,
+                }]});
+                bench.call("peak_fit", &sum).unwrap();
+                let told = bench.call("peak_fit", &json!({"fit": true})).unwrap();
+                let value = |name: &str| -> f64 {
+                    let (_, after) = told.split_once(&format!("{name} = ")).unwrap();
+                    after
+                        .split(['(', ' ', '\n'])
+                        .next()
+                        .unwrap()
+                        .parse()
+                        .unwrap()
+                };
+                let (sigma, gamma) = (value("sigma"), value("gamma"));
+                assert!(sigma > 0.0 && gamma >= 0.0, "{sum}\n{told}");
+                assert!(!told.contains("NaN") && !told.contains("inf"), "{told}");
+                let warning = "After the fit of ";
+                let ran = told.contains(warning) && told.contains(" ran to the end of its range, ");
+                assert_eq!(ran, sigma.min(gamma) < 1e-4, "{sum}\n{told}");
+                ran_to_an_end += usize::from(ran);
+            }
+        }
+    }
+    assert!(ran_to_an_end > 0);
     std::fs::remove_dir_all(&bench.dir).unwrap();
 }
 

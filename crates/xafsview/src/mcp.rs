@@ -1854,7 +1854,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Drive the Peak fit window (opens it): fit a normalized group's flattened (or normalized) μ(E) over E0 + emin … E0 + emax with a sum of steps and peaks, each height · shape(E; center, width[, extra]), as Athena does with larch (lmfit's lineshapes, weighted by the group's stddev when it has one). Returns the report: R-factor, chi-square, reduced chi-square, and each lineshape's values with their errors (\"fixed\" where held); a peak's area is its height. groups fits each in turn from the last fit and returns a table; fit false only sums; save writes the fit to a file, and one that fails answers an error with the report."
+        description = "Drive the Peak fit window (opens it): fit a normalized group's flattened (or normalized) μ(E) over E0 + emin … E0 + emax with a sum of steps and peaks, each height · shape(E; center, width[, extra]), as Athena does with larch (lmfit's lineshapes, weighted by the group's stddev when it has one), but each width and extra kept to the range its lineshape is a curve in. Returns the report: R-factor, chi-square, reduced chi-square, and each lineshape's values with their errors (\"fixed\" where held); a peak's area is its height. groups fits each in turn from the last fit and returns a table; fit false only sums; save writes the fit to a file, and one that fails answers an error with the report."
     )]
     async fn peak_fit(
         &self,

@@ -519,30 +519,30 @@ impl PeakFitWindow {
                     "The centroid of {n} appears to be well above the XANES data range."
                 ));
             }
-            if asked(2) && ls.values[2] < 0.0 {
-                w.push(format!("The width of {n} is negative."));
-            } else if asked(2) && ls.values[2] == 0.0 && !ls.shape.is_step() {
-                w.push(format!(
-                    "The width of {n} is 0: a peak needs a width above 0."
-                ));
-            } else if ls.values[2] == 0.0 && !ls.fixed[2] {
+            if !fitted && ls.shape.is_step() && ls.values[2] == 0.0 && !ls.fixed[2] {
                 w.push(format!(
                     "The width of {n} is 0, a sharp step a fit may not widen: fix it, or start \
                      from a width above 0."
                 ));
-            }
-            if asked(3) && ls.shape.nparams() == 4 && ls.values[3] < 0.0 {
-                w.push(format!("The 4th parameter of {n} is negative."));
             }
         }
         w
     }
 
     /// The same checks of the values a fit of `g` ended at, which Athena makes
-    /// when Fit is pressed again.
+    /// when Fit is pressed again, and those it left on an end of their range.
     fn check_fitted(g: &XasGroup, out: &PeakFit) -> Vec<String> {
-        let wrong =
+        let mut wrong =
             g.e0.map_or_else(Vec::new, |e0| Self::odd_values(e0, &out.lineshapes, true));
+        wrong.extend(out.at_ends().into_iter().map(|(l, i)| {
+            let ls = &out.lineshapes[l];
+            format!(
+                "The {} of {} ran to the end of its range, {:.3}: its error says little.",
+                ls.shape.param_name(i),
+                ls.name,
+                ls.values[i]
+            )
+        }));
         let after = |w| format!("After the fit of {}: {w}", g.label);
         wrong.into_iter().map(after).collect()
     }
