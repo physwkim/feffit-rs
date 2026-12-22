@@ -5207,6 +5207,37 @@ fn a_merge_of_normalized_groups_is_normalized() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The merge tool's word on the foils: a merge of μ(E) or norm(E) is aligned
+/// by reference when its standard is, and a merge of χ(k) is not.
+#[test]
+fn a_merge_is_aligned_by_reference_when_its_standard_is() {
+    let mut bench = ToolBench::new("foilmerge");
+    let foil = &mut bench.h.state_mut().session.groups[0];
+    foil.reference = Some(feffit::xasdata::Reference {
+        mu: foil.mu.clone(),
+        e0: None,
+        athena: None,
+    });
+    for (standard, space, aligned) in [
+        ("cu_000", "mu", true),
+        ("cu_000", "norm", true),
+        ("cu_000", "chi", false),
+        ("cu_001", "mu", false),
+    ] {
+        let merge = json!({
+            "space": space, "groups": ["cu_000", "cu_001"], "standard": standard,
+        });
+        bench.call("merge", &merge).unwrap();
+        let made = bench.h.state().session.current_group().unwrap();
+        let align = json!({
+            "compare": "reference", "standard": "cu_000", "data": [made.label], "apply": false,
+        });
+        let told = bench.call("align", &align);
+        assert_eq!(told.is_ok(), aligned, "{merge}: {told:?}");
+    }
+    std::fs::remove_dir_all(&bench.dir).unwrap();
+}
+
 /// A merge or a self-absorption correction of XANES groups is XANES too.
 #[test]
 fn groups_made_from_xanes_groups_are_xanes() {
