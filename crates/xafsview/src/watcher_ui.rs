@@ -3,7 +3,8 @@
 //! chosen in Open data once it is complete: when a newer matching file has
 //! appeared and it has not changed since the last check, or when the watch
 //! stops (Athena imports a scan one check after the next one is created, and
-//! the last one on Stop).
+//! the last one on Stop). A file there when the watch starts is a scan once
+//! it changes.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -93,12 +94,19 @@ fn listing(dir: &Path, kind: PatternKind, pattern: &str) -> std::io::Result<List
     Ok(out)
 }
 
-/// The folder as last seen, and the scans noticed but not yet complete, in
-/// the order they were noticed.
+/// A scan noticed but not yet complete.
+struct Pending {
+    path: PathBuf,
+    /// Whether it appeared during the watch; else it was there before.
+    new: bool,
+}
+
+/// The folder as last seen, and the scans pending in the order they were
+/// noticed.
 #[derive(Default)]
 struct Watch {
     seen: Listing,
-    pending: Vec<PathBuf>,
+    pending: Vec<Pending>,
     taken: HashSet<PathBuf>,
 }
 
@@ -117,27 +125,31 @@ impl Watch {
             .filter(|(p, s)| self.seen.get(*p) != Some(*s))
             .map(|(p, _)| p)
             .collect();
-        self.pending.retain(|p| now.contains_key(p));
+        self.pending.retain(|p| now.contains_key(&p.path));
         let mut noticed = Vec::new();
         // In the order written, so the newest is the one under way: by name,
         // scan_10 comes before scan_9.
         let mut fresh: Vec<&PathBuf> = now.keys().filter(|p| changed.contains(p)).collect();
         fresh.sort_by_key(|p| (now[*p].modified, *p));
         for p in fresh {
-            // A new file is a new scan; a file there at the start that changes
-            // while nothing is pending is the scan under way when it started.
-            let fresh = !self.seen.contains_key(p) || self.pending.is_empty();
-            if fresh && !self.taken.contains(p) && !self.pending.contains(p) {
-                self.pending.push(p.clone());
+            if !self.taken.contains(p) && self.pending.iter().all(|q| q.path != *p) {
+                self.pending.push(Pending {
+                    path: p.clone(),
+                    new: !self.seen.contains_key(p),
+                });
                 noticed.push(p.clone());
             }
         }
-        let newest = self.pending.last().cloned();
-        let (complete, rest): (Vec<PathBuf>, Vec<PathBuf>) = self
-            .pending
-            .drain(..)
-            .partition(|p| Some(p) != newest.as_ref() && !changed.contains(p));
+        // Only a file that appears shows that the scans before it have ended:
+        // one there at the start may be written to while another is under way.
+        let newest = self.pending.iter().rfind(|p| p.new);
+        let newest = newest.map(|p| p.path.clone());
+        let (complete, rest): (Vec<Pending>, Vec<Pending>) =
+            self.pending.drain(..).partition(|p| {
+                newest.as_ref().is_some_and(|n| *n != p.path) && !changed.contains(&p.path)
+            });
         self.pending = rest;
+        let complete: Vec<PathBuf> = complete.into_iter().map(|p| p.path).collect();
         self.taken.extend(complete.iter().cloned());
         self.seen = now;
         (noticed, complete)
@@ -145,7 +157,7 @@ impl Watch {
 
     /// Every scan still pending, the one under way included.
     fn stop(&mut self) -> Vec<PathBuf> {
-        let out = std::mem::take(&mut self.pending);
+        let out: Vec<PathBuf> = self.pending.drain(..).map(|p| p.path).collect();
         self.taken.extend(out.iter().cloned());
         out
     }
@@ -374,8 +386,7 @@ impl WatcherWindow {
         let found = found?;
         let (noticed, complete) = run.watch.check(found);
         for p in &noticed {
-            self.messages
-                .push(format!("Noticed creation of {}", name_of(p)));
+            self.messages.push(format!("Noticed {}", name_of(p)));
         }
         self.queue.extend(complete.iter().cloned());
         Ok((noticed, complete))
@@ -1068,7 +1079,7 @@ mod tests {
         assert_eq!(names(&w.stop()), ["s.002"]);
     }
 
-    /// The file there at the start that keeps growing is the scan under way.
+    /// A file there at the start that grows is a scan, complete as any other.
     #[test]
     fn the_scan_under_way_at_the_start_is_watched() {
         let mut w = Watch::new(at(&[("s.000", 900), ("s.001", 10)]));

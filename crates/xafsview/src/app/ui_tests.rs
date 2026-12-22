@@ -15795,6 +15795,126 @@ fn the_watcher_imports_each_scan_once_the_next_begins() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A folder `s.*` is watched in, one of its scans open in Open data.
+struct WatchBench {
+    h: Harness<'static, XafsViewApp>,
+    dir: std::path::PathBuf,
+}
+
+impl WatchBench {
+    /// The folder with the `scans` begun, and the watch started.
+    fn new(test: &str, scans: &[&str]) -> Self {
+        let dir = folder(test, &[("cu.000", CU_XMU)]);
+        let mut h = harness();
+        load(&mut h, &[dir.join("cu.000")]);
+        let mut bench = Self { h, dir };
+        for scan in scans {
+            bench.write(scan, 0, "# begun\n");
+        }
+        bench.call("start");
+        bench
+    }
+
+    fn call(&mut self, action: &str) -> String {
+        let args = json!({
+            "action": action, "dir": self.dir, "pattern": "s", "interval": 3600, "align": false,
+        });
+        let args = serde_json::from_value(args).unwrap();
+        let app = self.h.state_mut();
+        let (groups, import) = (&app.session.groups, app.import.as_ref());
+        app.watcher.apply_mcp(groups, import, &args).unwrap()
+    }
+
+    /// The scan as last written `second`s into the test.
+    fn write(&self, scan: &str, second: u64, text: &str) {
+        let path = self.dir.join(scan);
+        std::fs::write(&path, text).unwrap();
+        let start = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let file = std::fs::File::options().append(true).open(path).unwrap();
+        file.set_modified(start + std::time::Duration::from_secs(second))
+            .unwrap();
+    }
+
+    /// The scans imported, once the import is done.
+    fn imported(&mut self) -> Vec<String> {
+        settle(&mut self.h);
+        labels(&self.h).split_off(1)
+    }
+}
+
+/// Of two files growing when the watch starts, neither is known to have
+/// ended until a scan begins: both are then imported once they are quiet.
+#[test]
+fn two_scans_growing_as_the_watch_starts_are_both_imported() {
+    let mut w = WatchBench::new("watchtwo", &["s.001", "s.002"]);
+    w.write("s.002", 1, CU_XMU);
+    w.write("s.001", 2, CU_XMU);
+    assert_eq!(w.call("check"), "noticed: s.002, s.001; complete: none");
+    assert_eq!(w.call("check"), "noticed: none; complete: none");
+    w.write("s.003", 3, "# begun\n");
+    let next = "noticed: s.003; complete: s.002, s.001";
+    assert_eq!(w.call("check"), next);
+    assert_eq!(w.imported(), ["s_002", "s_001"]);
+    std::fs::remove_dir_all(w.dir).unwrap();
+}
+
+/// Stop imports every scan still waited for, those there at the start too.
+#[test]
+fn stop_imports_every_scan_that_was_growing() {
+    let mut w = WatchBench::new("watchstop", &["s.001", "s.002", "s.003"]);
+    w.write("s.001", 1, CU_XMU);
+    w.write("s.002", 2, CU_XMU);
+    assert_eq!(w.call("check"), "noticed: s.001, s.002; complete: none");
+    w.call("stop");
+    assert_eq!(w.imported(), ["s_001", "s_002"]);
+    std::fs::remove_dir_all(w.dir).unwrap();
+}
+
+/// An older file written to while a scan is under way is a scan too, and does
+/// not make a pause of the one under way its end.
+#[test]
+fn an_older_scan_written_to_does_not_end_the_one_under_way() {
+    let mut w = WatchBench::new("watcholder", &["s.001"]);
+    w.write("s.002", 1, "# begun\n");
+    assert_eq!(w.call("check"), "noticed: s.002; complete: none");
+    w.write("s.001", 2, CU_XMU);
+    assert_eq!(w.call("check"), "noticed: s.001; complete: none");
+    assert_eq!(w.call("check"), "noticed: none; complete: s.001");
+    assert_eq!(w.call("check"), "noticed: none; complete: none");
+    w.write("s.002", 3, CU_XMU);
+    w.write("s.003", 4, "# begun\n");
+    assert_eq!(w.call("check"), "noticed: s.003; complete: none");
+    assert_eq!(w.call("check"), "noticed: none; complete: s.002");
+    assert_eq!(w.imported(), ["s_001", "s_002"]);
+    std::fs::remove_dir_all(w.dir).unwrap();
+}
+
+/// A file written to at every check holds up no other scan, and is read on
+/// Stop.
+#[test]
+fn a_file_that_keeps_changing_holds_up_no_scan() {
+    let mut w = WatchBench::new("watchlog", &["s.001", "s.log"]);
+    let mut log = String::new();
+    let mut check = |w: &mut WatchBench, second| {
+        log.push_str("a point measured\n");
+        w.write("s.log", second, &log);
+        w.call("check")
+    };
+    w.write("s.001", 1, CU_XMU);
+    assert_eq!(check(&mut w, 2), "noticed: s.001, s.log; complete: none");
+    w.write("s.002", 3, CU_XMU);
+    assert_eq!(check(&mut w, 4), "noticed: s.002; complete: s.001");
+    w.write("s.003", 5, CU_XMU);
+    assert_eq!(check(&mut w, 6), "noticed: s.003; complete: s.002");
+    assert_eq!(check(&mut w, 7), "noticed: none; complete: none");
+    w.call("stop");
+    assert_eq!(w.imported(), ["s_001", "s_002", "s_003"]);
+    let (status, log) = (w.call("status"), w.dir.join("s.log"));
+    let unread = format!("{}: ", log.display());
+    assert!(status.contains(&unread), "{status}");
+    std::fs::remove_dir_all(w.dir).unwrap();
+}
+
 /// As Athena aligns on import, the watcher aligns scans with foils by their
 /// foils, not by the samples' edges, and over the range it is given.
 /// With no group to align to when the watch starts, the first scan imported

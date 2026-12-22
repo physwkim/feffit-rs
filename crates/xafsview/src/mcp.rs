@@ -919,10 +919,11 @@ pub struct PeakFitArgs {
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct WatcherArgs {
-    /// "start" (from what the folder holds now), "stop" (the scan under way
-    /// is imported too), "check" (look at the folder now, as each interval
-    /// does) or "status" (also what of the imports since the last start was
-    /// skipped, failed or done in part, with the reasons).
+    /// "start" (a file the folder holds now is a scan once it changes), "stop"
+    /// (the scans still under way are imported too), "check" (look at the
+    /// folder now, as each interval does) or "status" (also what of the
+    /// imports since the last start was skipped, failed or done in part, with
+    /// the reasons).
     pub action: String,
     /// The folder to watch.
     pub dir: Option<McpPath>,
@@ -1868,7 +1869,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Drive the Data watcher (opens it), Athena's watch of a folder while a series is measured: a scan file matching the pattern is imported with the columns chosen in Open data (one scan of the series must be opened there first) once a newer matching file has appeared and it has not changed since the last check; stop imports the scan under way too. Each import is reduced as Open data does, and with align each scan is aligned to the standard. A scan is imported after the reply that names it complete: status tells how many wait, and names each one since the start that was skipped or failed, read in part, aligned over less than the range asked for, or given a background beyond its χ(k) standard, with the reason."
+        description = "Drive the Data watcher (opens it), Athena's watch of a folder while a series is measured: a scan file matching the pattern is imported with the columns chosen in Open data (one scan of the series must be opened there first) once a newer matching file has appeared and it has not changed since the last check; a file there at the start is a scan once it changes; stop imports the scans still under way too. Each import is reduced as Open data does, and with align each scan is aligned to the standard. A scan is imported after the reply that names it complete: status tells how many wait, and names each one since the start that was skipped or failed, read in part, aligned over less than the range asked for, or given a background beyond its χ(k) standard, with the reason."
     )]
     async fn watcher(
         &self,
