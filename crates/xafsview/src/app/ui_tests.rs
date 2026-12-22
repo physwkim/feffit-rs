@@ -12915,6 +12915,104 @@ fn a_peak_fit_speaks_of_its_own_region() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// What a peak fit warned of, and why it failed, is said only of the
+/// lineshapes it was run with; what it fitted stays, its values in its report.
+#[test]
+fn what_a_peak_fit_said_goes_with_a_change_of_its_lineshapes() {
+    type App = Harness<'static, XafsViewApp>;
+    type Edit = fn(&mut App);
+    // A mouse reaches only what is scrolled into view.
+    fn press(h: &mut App, label: &str) {
+        h.query_all_by_label(label)
+            .next()
+            .unwrap()
+            .click_accesskit();
+        h.run();
+    }
+    let edits: [(&str, Edit); 6] = [
+        ("a value", |h| {
+            let height = (egui::accesskit::Role::SpinButton, "height");
+            h.get_by_role_and_label(height.0, height.1)
+                .click_accesskit();
+            h.run();
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            h.get_by_role_and_label(height.0, height.1)
+                .type_text("1.25");
+            h.key_press(egui::Key::Enter);
+        }),
+        ("fix", |h| press(h, "fix")),
+        ("exclude", |h| press(h, "exclude")),
+        ("the function", |h| {
+            let list = egui::accesskit::Role::ComboBox;
+            h.get_by_role_and_label(list, "Function").click_accesskit();
+            h.run();
+            press(h, "Error function");
+        }),
+        ("a lineshape more", |h| press(h, "Add step")),
+        ("a lineshape less", |h| press(h, "Remove")),
+    ];
+    let files = [("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))];
+    let dir = folder("peaksaid", &files);
+    let mut h = harness();
+    load(&mut h, &files.map(|(name, _)| dir.join(name)));
+    let empty = "cu: the fit range emin to emax holds fewer than 2 points";
+    let far = "The lower bound of the fit is very far from E0";
+    let mut stale = Vec::new();
+    for (run, said, kept) in [
+        (
+            json!({"group": "cu", "emin": 6000, "emax": 6100}),
+            empty,
+            None,
+        ),
+        (
+            json!({"groups": ["cu", "low"], "emin": 6000, "emax": 6100}),
+            empty,
+            Some("Fit 0 of 2 group(s) in turn"),
+        ),
+        (
+            json!({"group": "cu", "emin": -250}),
+            far,
+            Some("Performed peak fitting on cu"),
+        ),
+        (
+            json!({"groups": ["cu", "low"], "emin": -250}),
+            far,
+            Some("Fit 2 of 2 group(s) in turn"),
+        ),
+        (
+            json!({"group": "cu", "emin": -250, "fit": false}),
+            far,
+            Some("Summed 1 lineshapes on cu"),
+        ),
+    ] {
+        let edits = if kept.is_none() {
+            &edits[..]
+        } else {
+            &edits[..1]
+        };
+        for (what, edit) in edits {
+            let mut args = run.clone();
+            args["lineshapes"] = json!([{"shape": "atan", "name": "edge"}]);
+            let app = h.state_mut();
+            let given = serde_json::from_value(args.clone()).unwrap();
+            let _ = app.peak_fit.apply_mcp(&app.session.groups, &given);
+            h.run();
+            let there = |h: &App, text: &str| h.query_all_by_label_contains(text).count() > 0;
+            assert!(there(&h, said), "{args}");
+            edit(&mut h);
+            h.run();
+            if there(&h, said) {
+                stale.push(format!("{what}: {args}"));
+            }
+            if let Some(kept) = kept {
+                assert!(there(&h, kept), "{what}: {args}");
+            }
+        }
+    }
+    assert!(stale.is_empty(), "{}", stale.join("\n"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn peak_fit_fits_steps_and_peaks_as_athena_does() {
     use crate::mcp::{LineshapeArg, PeakFitArgs};

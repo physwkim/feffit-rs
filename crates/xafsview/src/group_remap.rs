@@ -24,15 +24,7 @@ impl Failures {
         self.0.push(Held::new(text, met_on));
     }
 
-    pub fn clear(&mut self) {
-        self.0.clear();
-    }
-
     /// The lines, or `None` when there are none.
-    pub fn text(&self, groups: &Groups) -> Option<String> {
-        self.joined(groups, "\n")
-    }
-
     pub fn joined(&self, groups: &Groups, sep: &str) -> Option<String> {
         let lines: Vec<&str> = self
             .0

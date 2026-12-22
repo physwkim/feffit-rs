@@ -14,7 +14,7 @@ use xraydb::XrayDb;
 
 use crate::chi_io::one_line;
 use crate::group_remap::{Failures, reason};
-use crate::group_tools::{Pick, has_norm, pick, pick_each};
+use crate::group_tools::{Pick, Said, has_norm, pick, pick_each};
 use crate::limit::free;
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
 use crate::session::{Groups, Held, Stamp};
@@ -59,26 +59,20 @@ struct Shown {
     label: String,
     region: Region,
     fitted: bool,
-    warnings: Vec<String>,
-    fit: Result<PeakFit, String>,
+    fit: PeakFit,
 }
 
 impl Shown {
-    /// What was fitted, or why it was not.
-    fn note(&self) -> Result<String, String> {
-        let fit = self
-            .fit
-            .as_ref()
-            .map_err(|e| format!("{}: {e}", self.label))?;
-        let n = fit.lineshapes.len();
-        Ok(if self.fitted {
+    fn note(&self) -> String {
+        let n = self.fit.lineshapes.len();
+        if self.fitted {
             format!(
                 "Performed peak fitting on {} using {n} lineshapes and {} variables",
-                self.label, fit.nvarys
+                self.label, self.fit.nvarys
             )
         } else {
             format!("Summed {n} lineshapes on {}", self.label)
-        })
+        }
     }
 }
 
@@ -91,7 +85,6 @@ struct SeqRow {
 /// The last fit of the checked groups in turn.
 struct Sequence {
     region: Region,
-    warnings: Vec<String>,
     rows: Vec<SeqRow>,
 }
 
@@ -104,6 +97,22 @@ impl Sequence {
             self.region
         )
     }
+}
+
+/// What a run is of.
+#[derive(PartialEq)]
+struct Setup {
+    /// None where the checked groups were fitted in turn.
+    target: Option<Pick>,
+    region: Region,
+    lineshapes: Vec<Lineshape>,
+}
+
+/// What a run warned of, and why it failed.
+struct Remarks {
+    warnings: Held<Vec<String>>,
+    /// Each of the group it is of and those fitted before it.
+    failures: Failures,
 }
 
 pub struct PeakFitWindow {
@@ -121,8 +130,9 @@ pub struct PeakFitWindow {
     shown: Held<Shown>,
     /// Of every group fitted, as each fit starts from the one before.
     sequence: Held<Sequence>,
-    /// Of the sequence's groups, each with those fitted before it.
-    failures: Failures,
+    /// With the setup as the run left it, its lineshapes at their fitted
+    /// values.
+    remarks: Said<Setup, Remarks>,
     /// What the last Save… wrote, or why it did not.
     saved: Option<Result<String, String>>,
     dirty: bool,
@@ -170,17 +180,35 @@ impl PeakFitWindow {
             residual: false,
             shown: Held::default(),
             sequence: Held::default(),
-            failures: Failures::default(),
+            remarks: Said::default(),
             saved: None,
             dirty: true,
             drawn: 0,
         }
     }
 
-    /// The last fit (or sum) of one group, when there was one to show.
-    fn fit(&self, groups: &Groups) -> Option<(&Shown, &PeakFit)> {
-        let s = self.shown.get(groups)?;
-        Some((s, s.fit.as_ref().ok()?))
+    fn setup(&self, target: Option<Pick>) -> Setup {
+        Setup {
+            target,
+            region: self.region,
+            lineshapes: self.included().1,
+        }
+    }
+
+    fn remarks(&self) -> Option<&Remarks> {
+        [Some(self.target), None]
+            .into_iter()
+            .find_map(|target| self.remarks.get(&self.setup(target)))
+    }
+
+    fn warnings(&self, groups: &Groups) -> &[String] {
+        self.remarks()
+            .and_then(|r| r.warnings.get(groups))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    fn failed(&self, groups: &Groups, sep: &str) -> Option<String> {
+        self.remarks()?.failures.joined(groups, sep)
     }
 
     pub fn plot_mut(&mut self) -> &mut crate::plot::Plot {
@@ -343,7 +371,7 @@ impl PeakFitWindow {
         {
             self.fit_sequence(groups, &marked);
         }
-        let fitted = self.fit(groups).is_some_and(|(s, _)| s.fitted);
+        let fitted = self.shown.get(groups).is_some_and(|s| s.fitted);
         if ui
             .add_enabled(fitted, egui::Button::new("Save fit…"))
             .on_hover_text("Write the report and the data, fit, residual and each lineshape")
@@ -353,22 +381,13 @@ impl PeakFitWindow {
         }
         if let Some(s) = self.sequence.get(groups) {
             ui.label(s.note());
-            for w in &s.warnings {
-                ui.colored_label(ORANGE, w);
-            }
         } else if let Some(s) = self.shown.get(groups) {
-            let note = s.note();
-            if let Ok(n) = &note {
-                ui.label(n);
-            }
-            for w in &s.warnings {
-                ui.colored_label(ORANGE, w);
-            }
-            if let Err(e) = note {
-                ui.colored_label(RED, e);
-            }
+            ui.label(s.note());
         }
-        if let Some(e) = self.failures.text(groups) {
+        for w in self.warnings(groups) {
+            ui.colored_label(ORANGE, w);
+        }
+        if let Some(e) = self.failed(groups, "\n") {
             ui.colored_label(RED, e);
         }
         match &self.saved {
@@ -538,7 +557,8 @@ impl PeakFitWindow {
         self.dirty = true;
         self.saved = None;
         self.sequence.clear();
-        self.failures.clear();
+        self.shown.clear();
+        self.remarks = Said::default();
         let Some(i) = self.target.at(groups) else {
             return;
         };
@@ -546,20 +566,29 @@ impl PeakFitWindow {
         let (at, lineshapes) = self.included();
         let mut warnings =
             g.e0.map_or_else(Vec::new, |e0| self.sanity(e0, &lineshapes, fit));
-        let out = self.region.fit(g, &lineshapes, fit);
-        if fit && let Ok(out) = &out {
-            warnings.extend(Self::check_fitted(g, out));
-            self.take_values(&at, out);
+        let mut failures = Failures::default();
+        match self.region.fit(g, &lineshapes, fit) {
+            Ok(out) => {
+                if fit {
+                    warnings.extend(Self::check_fitted(g, &out));
+                    self.take_values(&at, &out);
+                }
+                let shown = Shown {
+                    group: groups.stamp(i),
+                    label: g.label.clone(),
+                    region: self.region,
+                    fitted: fit,
+                    fit: out,
+                };
+                self.shown = Held::new(shown, groups.stamps([i]));
+            }
+            Err(e) => failures.add(format!("{}: {e}", g.label), groups.stamps([i])),
         }
-        let shown = Shown {
-            group: groups.stamp(i),
-            label: g.label.clone(),
-            region: self.region,
-            fitted: fit,
-            warnings,
-            fit: out,
+        let remarks = Remarks {
+            warnings: Held::new(warnings, groups.stamps([i])),
+            failures,
         };
-        self.shown = Held::new(shown, groups.stamps([i]));
+        self.remarks = Said::new(self.setup(Some(self.target)), remarks);
     }
 
     /// A fit's values back into the rows it came from, as Athena shows them.
@@ -575,7 +604,7 @@ impl PeakFitWindow {
         self.dirty = true;
         self.saved = None;
         self.shown.clear();
-        self.failures.clear();
+        let mut failures = Failures::default();
         let (at, mut start) = self.included();
         let first = which.first().and_then(|&i| groups.get(i)?.e0);
         let mut warnings = first.map_or_else(Vec::new, |e0| self.sanity(e0, &start, true));
@@ -592,9 +621,7 @@ impl PeakFitWindow {
                     start.clone_from(&out.lineshapes);
                     last = Some((i, out.clone(), from(n)));
                 }
-                Err(e) => self
-                    .failures
-                    .add(format!("{}: {e} ({})", g.label, self.region), from(n)),
+                Err(e) => failures.add(format!("{}: {e} ({})", g.label, self.region), from(n)),
             }
             rows.push(SeqRow {
                 label: g.label.clone(),
@@ -603,10 +630,10 @@ impl PeakFitWindow {
         }
         let sequence = Sequence {
             region: self.region,
-            warnings,
             rows,
         };
-        self.sequence = Held::new(sequence, groups.stamps(which.iter().copied()));
+        let of_all = || groups.stamps(which.iter().copied());
+        self.sequence = Held::new(sequence, of_all());
         if let Some((i, out, of)) = last {
             self.take_values(&at, &out);
             self.target = Pick::of(groups, Some(i));
@@ -615,11 +642,15 @@ impl PeakFitWindow {
                 label: groups[i].label.clone(),
                 region: self.region,
                 fitted: true,
-                warnings: Vec::new(),
-                fit: Ok(out),
+                fit: out,
             };
             self.shown = Held::new(shown, of);
         }
+        let remarks = Remarks {
+            warnings: Held::new(warnings, of_all()),
+            failures,
+        };
+        self.remarks = Said::new(self.setup(None), remarks);
     }
 
     /// Athena's Reset: each height the data at its centre, a step as wide as
@@ -646,7 +677,7 @@ impl PeakFitWindow {
     }
 
     fn save_dialog(&mut self, groups: &Groups) {
-        let Some((s, _)) = self.fit(groups) else {
+        let Some(s) = self.shown.get(groups) else {
             return;
         };
         let name = s.label.split_whitespace().collect::<Vec<_>>().join("_");
@@ -661,14 +692,14 @@ impl PeakFitWindow {
 
     /// The report as comments, then the columns.
     fn save_to(&self, groups: &Groups, path: &Path) -> Result<String, String> {
-        let Some((s, fit)) = self.fit(groups).filter(|(s, _)| s.fitted) else {
+        let Some(s) = self.shown.get(groups).filter(|s| s.fitted) else {
             return Err("no fit to save".to_owned());
         };
         let mut text = format!("# peak fit of {}\n", one_line(&s.label));
-        for line in fit.report().lines() {
+        for line in s.fit.report().lines() {
             text.push_str(&format!("# {line}\n"));
         }
-        text.push_str(&fit.columns());
+        text.push_str(&s.fit.columns());
         crate::outputs::write_named(path, &text)
             .map(|()| format!("Saved the peak fit of {} to {}", s.label, path.display()))
             .map_err(|e| format!("cannot write {}: {e}", path.display()))
@@ -676,10 +707,10 @@ impl PeakFitWindow {
 
     fn rebuild_plot(&mut self, groups: &Groups) {
         self.plot.clear();
-        let shown = self.shown.get(groups);
-        let Some((s, f)) = shown.and_then(|s| Some((s, s.fit.as_ref().ok()?))) else {
+        let Some(s) = self.shown.get(groups) else {
             return;
         };
+        let f = &s.fit;
         let Some(g) = groups.place(s.group).map(|i| &groups[i]) else {
             return;
         };
@@ -731,9 +762,9 @@ impl PeakFitWindow {
 
     fn report(&mut self, ui: &mut egui::Ui, groups: &Groups) {
         ui.strong("Peak fit");
-        match self.fit(groups) {
-            Some((_, fit)) => {
-                ui.monospace(fit.report());
+        match self.shown.get(groups) {
+            Some(s) => {
+                ui.monospace(s.fit.report());
             }
             None => {
                 ui.weak("Add a step or a peak, then Fit.");
@@ -796,25 +827,22 @@ impl PeakFitWindow {
             self.fit_sequence(groups, &which);
             if let Some(s) = self.sequence.get(groups) {
                 msg = s.note();
-                if let Some(e) = self.failures.joined(groups, "; ") {
+                if let Some(e) = self.failed(groups, "; ") {
                     msg.push_str(&format!("; not fitted: {e}"));
                 }
                 msg.push_str(&format!("\n{}", sequence_table(&s.rows)));
-                for w in &s.warnings {
-                    msg.push_str(&format!("\nwarning: {w}"));
-                }
             }
         } else {
             self.run(groups, fit);
-            if let Some(s) = self.shown.get(groups) {
-                msg = s.note()?;
-                if let Ok(fit) = &s.fit {
-                    msg.push_str(&format!("\n{}", fit.report()));
-                }
-                for w in &s.warnings {
-                    msg.push_str(&format!("\nwarning: {w}"));
-                }
+            if let Some(e) = self.failed(groups, "; ") {
+                return Err(e);
             }
+            if let Some(s) = self.shown.get(groups) {
+                msg = format!("{}\n{}", s.note(), s.fit.report());
+            }
+        }
+        for w in self.warnings(groups) {
+            msg.push_str(&format!("\nwarning: {w}"));
         }
         if let Some(p) = &a.save {
             let saved = self.save_to(groups, p);
