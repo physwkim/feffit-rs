@@ -228,6 +228,10 @@ pub fn fit_area_gaussians(x: &[f64], y: &[f64], max_peaks: usize) -> Result<Peak
         Some(fit.chisq_reduced * unit * unit).filter(|v| v.is_normal() || fit.chisq_reduced == 0.0);
     let err = |k: usize| fit.sigma.as_ref().map(|s| s[k]);
     let p = &fit.params;
+    let is_peak = |g: &[f64; 3]| g[2] > 0.0;
+    if !(p.iter().all(|v| v.is_finite()) && p[2..].as_chunks().0.iter().all(is_peak)) {
+        return Err(unsettled(x, &p[2..]));
+    }
     let mut peaks: Vec<Peak> = (0..(p.len() - 2) / 3)
         .map(|j| {
             let k = 2 + 3 * j;
@@ -242,13 +246,22 @@ pub fn fit_area_gaussians(x: &[f64], y: &[f64], max_peaks: usize) -> Result<Peak
         })
         .collect();
     peaks.sort_by(|a, b| a.center.total_cmp(&b.center));
-    Ok(PeakFit {
+    let fit = PeakFit {
         peaks,
         offset: p[0] * unit,
         slope: p[1] * unit,
         model: line_plus_agauss(x_in, p).iter().map(|v| v * unit).collect(),
         chi2_reduced,
-    })
+    };
+    let areas = fit.peaks.iter().flat_map(|p| [Some(p.area), p.area_err]);
+    let mut values = areas.flatten().chain([fit.offset, fit.slope]);
+    if !(values.all(f64::is_finite) && fit.model.iter().all(|v| v.is_finite())) {
+        let top = y_in.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        return Err(format!(
+            "the curve reaches {top:.3e}, too large for the values of its fit"
+        ));
+    }
+    Ok(fit)
 }
 
 fn told(x: f64) -> String {
@@ -725,7 +738,8 @@ fn invert(a: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
 /// parameters three to one; `max_iter` counts every trial step. The
 /// uncertainties come from the last linearisation, the reduced χ² from the
 /// last trial step (accepted or not), as there. Fails with the parameters it
-/// had reached where the normal matrix is singular, numpy's `LinAlgError`.
+/// had reached where the normal matrix is singular, numpy's `LinAlgError`, or
+/// where they give no finite χ².
 fn leastsq<M>(
     model: M,
     x: &[f64],
@@ -812,6 +826,9 @@ where
     }
     let cov = invert(&alpha0).ok_or_else(|| fittedpar.clone())?;
     let chisq_reduced = last.0 / (last.1 as f64 - cov.len() as f64);
+    if !chisq_reduced.is_finite() {
+        return Err(fittedpar);
+    }
     let variances: Vec<f64> = (0..cov.len()).map(|k| cov[k][k] * chisq_reduced).collect();
     let told = variances.iter().all(|v| *v > 0.0 && v.is_finite());
     let sigma = told.then(|| {
@@ -1027,6 +1044,11 @@ mod tests {
         assert_eq!(of(&x, y(&|_| 0.0)), flat);
         assert_eq!(of(&x, y(&|_| 1.3)), flat);
         assert_eq!(of(&x, y(&|v| 0.7 + 0.3 * v)), flat);
+        let high = y(&|v| 1e307 * peak(v));
+        assert_eq!(
+            of(&x.iter().map(|v| 1e3 * v).collect::<Vec<_>>(), high),
+            "the curve reaches 2.566e307, too large for the values of its fit"
+        );
         let spike = |v: &f64| f64::from(*v == 4.0);
         assert_eq!(
             of(&x[1..8], x[1..8].iter().map(spike).collect()),
