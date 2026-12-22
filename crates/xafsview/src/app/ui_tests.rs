@@ -3123,6 +3123,46 @@ fn data_type_names_a_group_left_as_it_was_until_it_changes() {
     });
 }
 
+/// The wavelet map goes once its group is changed or removed, and stays when
+/// another one is.
+#[test]
+fn a_wavelet_map_goes_with_its_group() {
+    let dir = folder(
+        "waveletgone",
+        &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))],
+    );
+    let mut h = harness();
+    load(&mut h, &["cu.dat", "low.dat"].map(|n| dir.join(n)));
+    let compute = |h: &mut Harness<'static, XafsViewApp>| {
+        h.state_mut().session.current = Some(1);
+        h.state_mut().wavelet.open = true;
+        h.run();
+        click(h, "Compute");
+        assert!(h.query_by_label("2D map").is_some());
+    };
+    let touch = |h: &mut Harness<'static, XafsViewApp>, i: usize| {
+        let g = h.state().session.groups[i].clone();
+        h.state_mut()
+            .apply_group_changes(vec![GroupChange::Replace(i, g)]);
+        h.run();
+    };
+    compute(&mut h);
+    touch(&mut h, 0);
+    assert!(h.query_by_label("2D map").is_some(), "cu changed");
+    touch(&mut h, 1);
+    assert!(h.query_by_label("2D map").is_none(), "low changed");
+    assert_eq!(h.state().wavelet.result_csv(), None);
+
+    compute(&mut h);
+    h.state_mut().remove_group(0);
+    h.run();
+    assert!(h.query_by_label("2D map").is_some(), "cu removed");
+    h.state_mut().remove_group(0);
+    h.run();
+    assert!(h.query_by_label("2D map").is_none(), "low removed");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// An LCF target picked over MCP seeds the E range from its energies, and a
 /// target named again seeds it again, before the series checks the range.
 #[test]

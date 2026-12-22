@@ -21,6 +21,7 @@ use fcwt::{FastCwt, LinFreqs, MorletWavelet};
 use rsplot::{Colormap, ColormapMesh3D, ColormapName};
 use std::f64::consts::PI;
 
+use crate::group_remap::GroupRemap;
 use crate::scene3d::{Axes3d, Axis, Scene3d, finite_span, grid_surface};
 
 /// A Morlet wavelet transform of `χ(k)`: a 2-D `|W(k,R)|` magnitude grid.
@@ -174,6 +175,8 @@ pub struct WaveletWindow {
     rmax: f64,
     nr: usize,
     bandwidth: f64,
+    /// The group `wt` and `info` are of, by place.
+    source: Option<usize>,
     wt: Option<WaveletTransform>,
     texture: Option<egui::TextureHandle>,
     info: String,
@@ -191,11 +194,28 @@ impl WaveletWindow {
             rmax: 6.0,
             nr: 256,
             bandwidth: 1.0,
+            source: None,
             wt: None,
             texture: None,
             info: String::new(),
             view3d: false,
             scene: Scene3d::new(render_state, 1),
+        }
+    }
+
+    pub fn remap_groups(&mut self, remap: GroupRemap) {
+        if let Some(i) = self.source {
+            self.source = remap.index(i);
+            if self.source.is_none() {
+                self.set_result(None, None, String::new());
+            }
+        }
+    }
+
+    /// The group at `i` changed: a transform of it no longer holds.
+    pub fn group_changed(&mut self, i: usize) {
+        if self.source == Some(i) {
+            self.set_result(None, None, String::new());
         }
     }
 
@@ -255,10 +275,15 @@ impl WaveletWindow {
         self.wt.as_ref().map(WaveletTransform::to_csv)
     }
 
-    /// Store a freshly computed transform (or `None` if it could not be
-    /// computed), invalidating the cached texture so it rebuilds on next show,
-    /// and redrawing the 3D surface.
-    pub fn set_result(&mut self, wt: Option<WaveletTransform>, info: String) {
+    /// Store a freshly computed transform of the group at `source` (or `None` if
+    /// it could not be computed), invalidating the cached texture so it rebuilds
+    /// on next show, and redrawing the 3D surface.
+    pub fn set_result(
+        &mut self,
+        source: Option<usize>,
+        wt: Option<WaveletTransform>,
+        info: String,
+    ) {
         match wt
             .as_ref()
             .and_then(|wt| surface_axes(wt).map(|axes| (surface(&axes, wt), axes)))
@@ -268,6 +293,7 @@ impl WaveletWindow {
             }),
             None => self.scene.clear(),
         }
+        self.source = source;
         self.wt = wt;
         self.texture = None;
         self.info = info;

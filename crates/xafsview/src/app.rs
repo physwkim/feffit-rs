@@ -3408,6 +3408,7 @@ impl XafsViewApp {
     /// Returns the status message.
     fn run_wavelet(&mut self) -> Result<String, String> {
         let p = self.wavelet.params();
+        let source = self.session.current;
         let computed = self.wavelet_chi().map(|(k, chi)| {
             let kstep = k[1] - k[0];
             (morlet_cwt(k, chi, kstep, &p), kstep)
@@ -3420,11 +3421,12 @@ impl XafsViewApp {
                     wt.k.len(),
                     kstep
                 );
-                self.wavelet.set_result(Some(wt), info.clone());
+                self.wavelet.set_result(source, Some(wt), info.clone());
                 Ok(format!("Wavelet transform computed: {info}."))
             }
             Ok((None, _)) => {
                 self.wavelet.set_result(
+                    source,
                     None,
                     "Transform failed — check R range vs k-step (Nyquist).".to_owned(),
                 );
@@ -3432,6 +3434,7 @@ impl XafsViewApp {
             }
             Err(e) => {
                 self.wavelet.set_result(
+                    source,
                     None,
                     "No χ(k) — run AUTOBK on the current group first.".to_owned(),
                 );
@@ -3522,6 +3525,7 @@ impl XafsViewApp {
         self.rebin.remap_groups(remap);
         self.data_type.remap_groups(remap);
         self.set_e0.remap_groups(remap);
+        self.wavelet.remap_groups(remap);
         self.peak_fit.remap_groups(remap);
         self.watcher.remap_groups(remap);
         self.clean_undo.remap_groups(remap);
@@ -3602,6 +3606,7 @@ impl XafsViewApp {
         self.rebin.group_changed(i);
         self.data_type.group_changed(i);
         self.set_e0.group_changed(i);
+        self.wavelet.group_changed(i);
         self.peak_fit.group_changed(i);
     }
 
