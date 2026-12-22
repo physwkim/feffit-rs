@@ -4333,3 +4333,55 @@ fn the_wavelet_result_switches_to_a_3d_surface() {
     assert!(h.query_by_label("Reset view").is_none());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Stop after counts the scans imported: one that fails is replaced by the
+/// next, none is imported beyond the count, and the next watch can start.
+#[test]
+fn the_watch_stops_after_the_scans_it_imported() {
+    use crate::mcp::{McpRequest, WatcherArgs};
+    let dir = folder("watchcount", &[("cu.000", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.000")]);
+    let ctx = h.ctx.clone();
+    let call = |h: &mut Harness<'static, XafsViewApp>, action: &str| {
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let args = Box::new(WatcherArgs {
+            action: action.into(),
+            dir: Some(dir.display().to_string().into()),
+            pattern: Some("cu".into()),
+            kind: None,
+            interval: Some(3600),
+            stop_after: Some(2),
+            align: Some(false),
+            emin: None,
+            emax: None,
+            standard: None,
+        });
+        h.state_mut()
+            .handle_mcp_request(McpRequest::Watcher { args, reply: tx }, &ctx);
+        settle(h);
+        rx.try_recv().unwrap().unwrap()
+    };
+    call(&mut h, "start");
+    for (name, text) in [
+        ("cu.001", "no data\n"),
+        ("cu.002", CU_XMU),
+        ("cu.003", "8900\n8910\n"),
+        ("cu.004", CU_XMU),
+        ("cu.005", CU_XMU),
+        ("cu.006", CU_XMU),
+    ] {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    call(&mut h, "check");
+    assert_eq!(
+        call(&mut h, "check"),
+        "noticed: none; complete: cu.001, cu.002, cu.003, cu.004, cu.005"
+    );
+    assert_eq!(labels(&h), ["cu_000", "cu_002", "cu_004"]);
+    assert_eq!(call(&mut h, "status"), "not watching");
+    let log = h.state().status.text(None);
+    assert!(log.contains("after 2 scans"), "{log}");
+    call(&mut h, "start");
+    std::fs::remove_dir_all(dir).unwrap();
+}

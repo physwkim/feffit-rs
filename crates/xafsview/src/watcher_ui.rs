@@ -199,8 +199,9 @@ pub struct WatcherWindow {
     setup: Option<BatchSetup>,
     /// Complete scans waiting for the import job.
     queue: Vec<PathBuf>,
-    /// Scans handed to the import job, to align once it is applied.
-    imported: Vec<PathBuf>,
+    /// Scans handed to the import job, to count and align once it is applied.
+    importing: Vec<PathBuf>,
+    /// Scans of this watch that became groups.
     count: usize,
     messages: Vec<String>,
     error: Option<String>,
@@ -221,7 +222,7 @@ impl WatcherWindow {
             running: None,
             setup: None,
             queue: Vec::new(),
-            imported: Vec::new(),
+            importing: Vec::new(),
             count: 0,
             messages: Vec::new(),
             error: None,
@@ -299,7 +300,7 @@ impl WatcherWindow {
             return Err("already watching".to_owned());
         }
         // They are read with the last watch's columns and counted to it.
-        if !self.queue.is_empty() || !self.imported.is_empty() {
+        if !self.queue.is_empty() || !self.importing.is_empty() {
             return Err("the last watch's scans are still being imported".to_owned());
         }
         let Some(import) = import else {
@@ -382,39 +383,49 @@ impl WatcherWindow {
     }
 
     /// The complete scans to import now, once each and not those already
-    /// loaded, with the setup their watch started with; the watch stops once
-    /// `stop_after` scans are taken.
+    /// loaded, with the setup their watch started with: no more than
+    /// `stop_after` still wants, the rest waiting to replace one that fails.
+    /// The watch stops once `stop_after` scans are imported.
     pub fn take_queue(&mut self, groups: &[XasGroup]) -> Option<(Vec<PathBuf>, BatchSetup)> {
         let setup = self.setup.clone()?;
+        let wanted = match self.stop_after {
+            0 => usize::MAX,
+            n => n.saturating_sub(self.count),
+        };
+        if wanted == 0 {
+            self.queue.clear();
+            self.stop(false);
+            return None;
+        }
         let mut loaded: HashSet<PathBuf> =
             groups.iter().filter_map(|g| g.filename.clone()).collect();
-        let mut out: Vec<PathBuf> = std::mem::take(&mut self.queue)
-            .into_iter()
-            .filter(|p| loaded.insert(p.clone()))
-            .collect();
-        if self.stop_after > 0 {
-            out.truncate(self.stop_after.saturating_sub(self.count));
-        }
-        self.count += out.len();
+        self.queue.retain(|p| loaded.insert(p.clone()));
+        let rest = self.queue.split_off(wanted.min(self.queue.len()));
+        let out = std::mem::replace(&mut self.queue, rest);
         for p in &out {
             self.messages
                 .push(format!("Importing watched file {}", name_of(p)));
         }
-        self.imported.extend(out.iter().cloned());
-        if self.stop_after > 0 && self.count >= self.stop_after {
-            self.stop(false);
-        }
+        self.importing.extend(out.iter().cloned());
         (!out.is_empty()).then_some((out, setup))
     }
 
-    /// Once the import job is applied: each imported scan aligned to the
-    /// standard, when asked.
+    /// Once the import job is applied: the scans that became groups counted,
+    /// and each aligned to the standard, when asked.
     pub fn after_import(
         &mut self,
         groups: &[XasGroup],
         fallback: &ReduceParams,
     ) -> Vec<GroupChange> {
-        let imported = std::mem::take(&mut self.imported);
+        let imported: Vec<usize> = std::mem::take(&mut self.importing)
+            .iter()
+            .filter_map(|p| {
+                groups
+                    .iter()
+                    .rposition(|g| g.filename.as_deref() == Some(p))
+            })
+            .collect();
+        self.count += imported.len();
         let mut out = Vec::new();
         if !self.align || imported.is_empty() {
             return out;
@@ -424,14 +435,7 @@ impl WatcherWindow {
             return out;
         };
         let s = &groups[si];
-        for p in imported {
-            let Some(i) = groups
-                .iter()
-                .rposition(|g| g.filename.as_deref() == Some(&p))
-                .filter(|&i| i != si)
-            else {
-                continue;
-            };
+        for i in imported.into_iter().filter(|&i| i != si) {
             let mut g = groups[i].clone();
             let with = AlignWith::for_pair(s, &g);
             let aligned = align_groups(s, &g, with, &self.fit)
