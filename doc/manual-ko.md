@@ -349,6 +349,9 @@ x(R 또는 에너지)를 가로로, 스캔 번호를 깊이로, 값을 높이로
 
 **Fit peaks**는 프로파일에 Gaussian 피크를 맞춥니다(선형 배경, 모든 피크의
 FWHM 공유, 최대 개수는 peaks max). 피크 위치·FWHM·면적과 오차가 왼쪽에 나옵니다.
+점이 6개 이상이어야 하고, 오차를 정할 수 없으면 —로 표시합니다. 맞출 수 없는
+프로파일이면 그 이유(피크가 없음, 피크가 점 사이나 범위 밖으로 벗어남 등)를 알려
+줍니다.
 **Save map (.dat, Origin-ready)…**는 보이는 맵을 탭 구분 행렬로 저장합니다.
 
 ## 11. 그 밖의 도구 (Tools 메뉴)
@@ -361,7 +364,7 @@ FWHM 공유, 최대 개수는 peaks max). 피크 위치·FWHM·면적과 오차�
 | Ion chamber / gas absorption | 이온 챔버 가스·압력에 따른 흡수율과 플럭스 |
 | Powder weight | 목표 흡광도에 필요한 분말 시료 무게 |
 | XANES tools | 피크·골·반높이 커서, arctangent 단계 빼기 |
-| MBACK / NEXAFS normalization | 원자 산란 인자 표에 맞춘 정규화 |
+| MBACK / NEXAFS normalization | 원자 산란 인자 표에 맞춘 정규화. E₀에서 μ(E)나 f2가 올라가지 않으면 이유를 알려 주고 맞추지 않습니다 |
 | Merge | 여러 스캔의 평균과 퍼짐 (Athena의 merge) |
 | Align / Calibrate | 표준에 맞춘 에너지 정렬, 흡수단 에너지 보정 |
 | Difference / Log-ratio | 차이 스펙트럼과 넓이, 로그비·위상차 cumulant |
@@ -453,7 +456,9 @@ XANES 그룹이 됩니다.
 Log-ratio는 두 그룹의 χ(k)를 표준의 FT 설정으로 변환·역변환한 χ(q)에서
 진폭의 로그비와 위상차를 q min ~ q max에서 맞춰, 한 껍질의 cumulant 차이
 Δc0, ΔR, Δσ², ΔC3, ΔC4와 오차를 보여 줍니다. 위상이 2π 뛰면 2π jumps로
-맞춥니다.
+맞춥니다. 오차를 정할 수 없으면(점이 변수보다 많지 않거나 두 그룹이 똑같을 때) —로
+표시합니다. 고른 q 범위에서 χ(q)가 0인 그룹이 있으면 그 이름과 q를 알려 주고
+맞추지 않습니다.
 
 ![Log-ratio](images/xv-logratio.png)
 
