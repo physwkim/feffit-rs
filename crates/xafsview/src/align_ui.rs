@@ -88,8 +88,6 @@ pub struct AlignWindow {
     /// See [`Calibration::from_off`].
     from_off: f64,
     to: f64,
-    /// The edge `to` was last guessed as, for the label beside it.
-    edge: Option<String>,
     /// The group and spectrum `from` and `to` were seeded for.
     seeded: Option<(Pick, AlignWith)>,
     /// With the settings as the calibration left them.
@@ -97,6 +95,17 @@ pub struct AlignWindow {
     dirty: bool,
     /// The list's write the plot was drawn after.
     drawn: u64,
+}
+
+/// The edge tabulated at `energy` itself, where edges of several elements
+/// lie the one [`guess_edge`](crate::mback_ui::guess_edge) prefers.
+fn edge_at(db: &XrayDb, energy: f64) -> Option<String> {
+    let kinds: [Option<&[&str]>; 3] = [Some(&["K"]), Some(&["L3"]), None];
+    kinds.into_iter().find_map(|kind| {
+        let (sym, label) = db.guess_edge(energy, kind)?;
+        let there = db.xray_edge(&sym, &label).ok()?.energy == energy;
+        there.then(|| format!("{sym} {label}"))
+    })
 }
 
 impl Calibration {
@@ -146,7 +155,6 @@ impl AlignWindow {
             target: Pick::default(),
             from_off: 0.0,
             to: 0.0,
-            edge: None,
             seeded: None,
             calibrated: Said::default(),
             dirty: true,
@@ -379,7 +387,7 @@ impl AlignWindow {
                         .add(crate::widgets::number(&mut self.to).speed(0.1))
                         .labelled_by(l.id)
                         .changed();
-                    if let Some(e) = &self.edge {
+                    if let Some(e) = edge_at(&self.db, self.to) {
                         ui.weak(e);
                     }
                 });
@@ -507,7 +515,6 @@ impl AlignWindow {
             return;
         }
         self.seeded = now;
-        self.edge = None;
         self.dirty = true;
         let Some(e0) = edge else {
             return;
@@ -518,7 +525,6 @@ impl AlignWindow {
             && let Ok(x) = self.db.xray_edge(&sym, &label)
         {
             self.to = x.energy;
-            self.edge = Some(format!("{sym} {label}"));
         }
     }
 

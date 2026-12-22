@@ -1338,6 +1338,58 @@ fn calibrate_moves_the_edge_the_group_has_now() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The edge named beside Calibrate's `to` is the one tabulated there, typed or
+/// given over MCP; beside another energy none is.
+#[test]
+fn the_edge_beside_calibrates_to_is_the_one_tabulated_there() {
+    let dir = folder("edgelabel", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let calibrate = |h: &mut Harness<'static, XafsViewApp>, args: serde_json::Value| {
+        let app = h.state_mut();
+        let fallback = app.reduction.reduce_params();
+        let r = app.align.apply_mcp(
+            &app.session.groups,
+            &fallback,
+            &serde_json::from_value(args).unwrap(),
+        );
+        app.apply_group_tool(r).unwrap();
+        h.run();
+    };
+    let named = |h: &Harness<'static, XafsViewApp>| {
+        let edges = ["Cu K", "Ni K", "Er L3"].into_iter();
+        edges
+            .filter(|e| h.query_by_label(e).is_some())
+            .collect::<Vec<_>>()
+    };
+    let mode = "calibrate";
+    calibrate(&mut h, serde_json::json!({"mode": mode, "group": "cu"}));
+    assert_eq!(named(&h), ["Cu K"]);
+    for (to, edge) in [
+        ("8990", None),
+        ("8979", Some("Cu K")),
+        ("8333", Some("Ni K")),
+    ] {
+        let spin = egui::accesskit::Role::SpinButton;
+        h.get_by_role_and_label(spin, "to (eV)").click();
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.get_by_role_and_label(spin, "to (eV)").type_text(to);
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(named(&h), Vec::from_iter(edge), "{to} typed");
+    }
+    for (to, edge) in [
+        (8990.0, None),
+        (8979.0, Some("Cu K")),
+        (8358.0, Some("Er L3")),
+    ] {
+        calibrate(&mut h, serde_json::json!({"mode": mode, "to": to}));
+        assert_eq!(named(&h), Vec::from_iter(edge), "{to} over MCP");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The point calibrated on a foil's edge is where it was moved: a second
 /// Calibrate of the group still picked moves it no further.
 #[test]
