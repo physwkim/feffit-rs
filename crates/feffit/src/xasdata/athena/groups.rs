@@ -824,7 +824,13 @@ fn record_params(
     autobk.rbkg = f("bkg_rbkg").unwrap_or(autobk.rbkg);
     autobk.kmin = f("bkg_spl1").unwrap_or(autobk.kmin);
     autobk.kmax = f("bkg_spl2").or(autobk.kmax);
-    autobk.kweight = f("bkg_kw").map_or(autobk.kweight, |w| w.round() as i32);
+    if let Some(w) = f("bkg_kw") {
+        let whole = w.round();
+        if whole != w {
+            note(format!("bkg_kw {w} is not a whole number; {whole} used"));
+        }
+        autobk.kweight = whole as i32;
+    }
     autobk.dk = f("bkg_dk").unwrap_or(autobk.dk);
     autobk.win = window(record, &["bkg_kwindow", "bkg_win"], autobk.win, &mut note);
     autobk.dk = kaiser_taper(autobk.win, autobk.dk);

@@ -267,6 +267,24 @@ fn a_record_without_its_post_edge_order_takes_athenas() {
     assert_eq!(imported.groups[0].params.pre.nnorm, Some(2));
 }
 
+/// Athena computes the background with a k-weight of 1.5 too, so a record
+/// read as another is named.
+#[test]
+fn a_background_k_weight_between_whole_ones_is_named() {
+    let mut project = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+    project.records.truncate(1);
+    let label = project.records[0].arg_str("label").unwrap().to_owned();
+    let mut read = |kw: &str| {
+        project.records[0].set_arg("bkg_kw", kw);
+        let imported = project.to_groups(&base());
+        (imported.groups[0].params.autobk.kweight, imported.notes)
+    };
+    assert_eq!(read("1"), (1, vec![]));
+    assert_eq!(read("2.0"), (2, vec![]));
+    let note = format!("'{label}': bkg_kw 1.5 is not a whole number; 2 used");
+    assert_eq!(read("1.5"), (2, vec![note]));
+}
+
 /// A Kaiser window's taper below 0.1 is widened to 0.1 for the spline and
 /// both transforms, as Demeter does before calling larch.
 #[test]
