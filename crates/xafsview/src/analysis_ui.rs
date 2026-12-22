@@ -21,7 +21,7 @@ use rsplot::YAxis;
 
 use crate::chi_io::one_line;
 use crate::feffit_ui::{statistic, value_and_error};
-use crate::group_tools::{GroupRef, Marks, Pick, Said, pick, pick_each};
+use crate::group_tools::{GroupRef, Marks, Pick, Said, group_checkboxes, pick, pick_each};
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, CYAN, GREEN, ORANGE, PURPLE, RED};
 use crate::session::{Groups, Held};
@@ -58,23 +58,11 @@ fn default_range(g: &XasGroup, use_flat: bool, from_e0: (f64, f64)) -> Option<(f
     Some((measured(e0 + from_e0.0), measured(e0 + from_e0.1)))
 }
 
-/// Checkboxes over the groups, kept in `marks`. Returns true if the selection
-/// changed this frame.
-fn group_checkboxes(ui: &mut egui::Ui, groups: &Groups, marks: &mut Marks) -> bool {
-    let mut changed = false;
-    for (i, g) in groups.iter().enumerate() {
-        let normed = g.norm.is_some();
-        let mut on = marks.has(groups, i);
-        let resp = ui.add_enabled(normed, egui::Checkbox::new(&mut on, &g.label));
-        if !normed {
-            resp.on_hover_text("normalize this group first");
-        }
-        if on != marks.has(groups, i) {
-            marks.set(groups, i, on);
-            changed = true;
-        }
-    }
-    changed
+/// Check boxes over the groups the analyses can take. Returns whether a mark
+/// changed.
+fn normalized_checkboxes(ui: &mut egui::Ui, groups: &Groups, marks: &mut Marks) -> bool {
+    let why = "normalize this group first";
+    group_checkboxes(ui, groups, marks, |g| g.norm.is_some(), why)
 }
 
 /// [`pick`] among what the selector combos and checkboxes offer.
@@ -429,7 +417,7 @@ impl LcfWindow {
 
         ui.separator();
         ui.strong("Standards");
-        if group_checkboxes(ui, groups, &mut self.components) {
+        if normalized_checkboxes(ui, groups, &mut self.components) {
             self.dirty = true;
         }
 
@@ -1161,7 +1149,7 @@ impl PcaWindow {
 
         ui.separator();
         ui.strong("Training set");
-        if group_checkboxes(ui, groups, &mut self.training) {
+        if normalized_checkboxes(ui, groups, &mut self.training) {
             self.dirty = true;
         }
 

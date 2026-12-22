@@ -11,8 +11,8 @@ use feffit::xasdata::process::{How, compute_like};
 use rsplot::YAxis;
 
 use crate::group_tools::{
-    GroupChange, Marks, Pick, Said, checked, group_checkboxes, has_chi, has_mu, has_norm, pick,
-    pick_each,
+    GroupChange, Marks, Pick, Said, checked, group_checkboxes, group_rows, has_chi, has_mu,
+    has_norm, pick, pick_each,
 };
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
 use crate::session::{Groups, Held};
@@ -205,12 +205,12 @@ impl MergeWindow {
             .first()
             .map_or("— check groups —", |&i| groups[i].label.as_str());
         crate::group_tools::labelled_combo(ui, "Standard", shown, |ui| {
-            for &i in &order {
+            group_rows(ui, groups, order.iter().copied(), |ui, i| {
                 let this = Pick::of(groups, Some(i));
                 self.dirty |= ui
                     .selectable_value(&mut self.standard, this, &groups[i].label)
                     .clicked();
-            }
+            });
         });
         ui.weak("The merge takes the standard's grid and settings.");
         ui.separator();

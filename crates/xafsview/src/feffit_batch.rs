@@ -228,12 +228,7 @@ impl FeffitBatch {
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     let mut anchor = self.anchor.at(groups);
-                    crate::widgets::select_index_list(
-                        ui,
-                        groups.iter().map(|g| g.label.as_str()),
-                        checked,
-                        &mut anchor,
-                    );
+                    crate::widgets::select_group_list(ui, groups, checked, &mut anchor);
                     self.anchor = Pick::of(groups, anchor);
                 });
         }

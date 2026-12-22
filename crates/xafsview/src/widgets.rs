@@ -13,6 +13,9 @@ use std::{collections::BTreeSet, panic::Location, sync::Mutex};
 
 use eframe::egui::{self, Response, Vec2, emath::Numeric};
 
+use crate::group_tools::group_rows;
+use crate::session::Groups;
+
 /// Uniform button size for a form's action row (Autobk / Feffit / Feff / Atoms).
 pub const ROW_BTN: Vec2 = Vec2::new(112.0, 28.0);
 /// "Browse…" button size for the Folders rows (그림 1-2-6 labelled these "push";
@@ -311,24 +314,19 @@ pub fn select_list(
     }
 }
 
-/// Render `labels` as a multi-select column of `selectable_label` rows keyed by
-/// index: a plain click toggles a row, a shift-click extends an inclusive range
-/// from the last plain-clicked row (`anchor`). `sel` holds the selected indices.
-///
-/// The index-keyed sibling of [`select_list`] — for a stable, append-only list
-/// (e.g. the Feffit batch's session groups) where rows are identified by
-/// position rather than by value, and don't move between panes. Resetting the
-/// list should clear `anchor`, which stales on change.
-pub fn select_index_list<'a>(
+/// Render `groups` as a multi-select column of `selectable_label` rows: a plain
+/// click toggles a row, a shift-click extends an inclusive range from the last
+/// plain-clicked row (`anchor`). `sel` holds the places of the selected.
+pub fn select_group_list(
     ui: &mut egui::Ui,
-    labels: impl Iterator<Item = &'a str>,
+    groups: &Groups,
     sel: &mut HashSet<usize>,
     anchor: &mut Option<usize>,
 ) {
     let shift = ui.input(|i| i.modifiers.shift);
-    for (idx, label) in labels.enumerate() {
+    group_rows(ui, groups, 0..groups.len(), |ui, idx| {
         let selected = sel.contains(&idx);
-        if ui.selectable_label(selected, label).clicked() {
+        if ui.selectable_label(selected, &groups[idx].label).clicked() {
             match (shift, *anchor) {
                 (true, Some(a)) => {
                     for i in a.min(idx)..=a.max(idx) {
@@ -343,7 +341,7 @@ pub fn select_index_list<'a>(
                 }
             }
         }
-    }
+    });
 }
 
 /// Maximum side length of a [`delete_box`] (shrinks to the interact height).

@@ -18,7 +18,7 @@ use crate::difference_ui::DifferenceWindow;
 use crate::e0_ui::SetE0Window;
 use crate::feffit_batch::{BatchAction, FeffitBatch};
 use crate::feffit_ui::{FeffitAction, FeffitPlot, FeffitUi, FitMode};
-use crate::group_tools::{GroupChange, Pick, group_row};
+use crate::group_tools::{GroupChange, Pick, group_rows};
 use crate::group_values_ui::GroupValuesWindow;
 use crate::import::{BatchSetup, ImportState, ReadingFormat, file_left_out, read_columns};
 use crate::insitu_ui::{InsituAction, InsituWindow};
@@ -176,10 +176,10 @@ pub struct XafsViewApp {
     /// (a 66-scan list opened on scan 40 otherwise showed scans 1–12).
     data_window_reveal: bool,
     /// Last plain-clicked Run-checkbox row in the Data window: the anchor a
-    /// shift-click extends from ([`widgets::select_index_list`]'s convention).
+    /// shift-click extends from ([`widgets::select_group_list`]'s convention).
     /// It follows its group.
     ///
-    /// [`widgets::select_index_list`]: crate::widgets::select_index_list
+    /// [`widgets::select_group_list`]: crate::widgets::select_group_list
     data_check_anchor: Pick,
     /// Whether the detached "Feffit — Batch" window is shown. The Feffit tab
     /// keeps only a "Batch…" button (left controls); the batch panel itself —
@@ -5198,13 +5198,12 @@ impl XafsViewApp {
                 .width(180.0)
                 .show_ui(ui, |ui| {
                     let groups = &self.session.groups;
-                    for (i, g) in groups.iter().enumerate() {
-                        group_row(ui, groups, i, |ui| {
-                            if ui.selectable_label(current == Some(i), &g.label).clicked() {
-                                select = Some(i);
-                            }
-                        });
-                    }
+                    group_rows(ui, groups, 0..groups.len(), |ui, i| {
+                        let label = &groups[i].label;
+                        if ui.selectable_label(current == Some(i), label).clicked() {
+                            select = Some(i);
+                        }
+                    });
                 })
                 .response
                 .labelled_by(name.id);
@@ -5344,44 +5343,42 @@ impl XafsViewApp {
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 let groups = &s.session.groups;
-                                for (i, g) in groups.iter().enumerate() {
-                                    group_row(ui, groups, i, |ui| {
-                                        ui.horizontal(|ui| {
-                                            if crate::widgets::delete_box(ui)
-                                                .on_hover_text("Remove this data")
-                                                .clicked()
-                                            {
-                                                remove = Some(i);
-                                            }
-                                            let mut on = checked[i];
-                                            if ui
-                                                .checkbox(&mut on, "")
-                                                .on_hover_text(
-                                                    "Include this group in Run — shift-click \
+                                group_rows(ui, groups, 0..groups.len(), |ui, i| {
+                                    let g = &groups[i];
+                                    ui.horizontal(|ui| {
+                                        if crate::widgets::delete_box(ui)
+                                            .on_hover_text("Remove this data")
+                                            .clicked()
+                                        {
+                                            remove = Some(i);
+                                        }
+                                        let mut on = checked[i];
+                                        if ui
+                                            .checkbox(&mut on, "")
+                                            .on_hover_text(
+                                                "Include this group in Run — shift-click \
                                                      checks/unchecks the whole range from the \
                                                      last clicked row",
-                                                )
-                                                .changed()
-                                            {
-                                                toggle = Some((i, on));
-                                            }
-                                            if (g.data_type, g.normalized)
-                                                != (feffit::xasdata::DataType::Mu, false)
-                                            {
-                                                ui.weak(crate::data_type_ui::describe(g));
-                                            }
-                                            let row =
-                                                ui.selectable_label(current == Some(i), &g.label);
-                                            if reveal && current == Some(i) {
-                                                row.scroll_to_me(Some(egui::Align::Center));
-                                                revealed = true;
-                                            }
-                                            if row.clicked() {
-                                                select = Some(i);
-                                            }
-                                        });
+                                            )
+                                            .changed()
+                                        {
+                                            toggle = Some((i, on));
+                                        }
+                                        if (g.data_type, g.normalized)
+                                            != (feffit::xasdata::DataType::Mu, false)
+                                        {
+                                            ui.weak(crate::data_type_ui::describe(g));
+                                        }
+                                        let row = ui.selectable_label(current == Some(i), &g.label);
+                                        if reveal && current == Some(i) {
+                                            row.scroll_to_me(Some(egui::Align::Center));
+                                            revealed = true;
+                                        }
+                                        if row.clicked() {
+                                            select = Some(i);
+                                        }
                                     });
-                                }
+                                });
                             });
                     },
                 );
@@ -5403,7 +5400,7 @@ impl XafsViewApp {
                 }
                 if let Some((i, on)) = toggle {
                     // Shift extends the clicked checkbox's new state over the
-                    // inclusive range from the anchor (select_index_list's
+                    // inclusive range from the anchor (select_group_list's
                     // convention, as a checkbox: shift-uncheck clears a range).
                     let shift = ui.input(|inp| inp.modifiers.shift);
                     match (shift, self.data_check_anchor.at(&self.session.groups)) {

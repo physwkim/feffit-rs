@@ -17,7 +17,7 @@ use xraydb::XrayDb;
 use crate::feffit_ui::statistic;
 use crate::group_remap::{Failures, reason};
 use crate::group_tools::{
-    GroupChange, Marks, Pick, Report, Said, checked, group_checkboxes, pick, pick_each,
+    GroupChange, Marks, Pick, Report, Said, checked, group_checkboxes, group_row, pick, pick_each,
 };
 use crate::limit::free;
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
@@ -638,12 +638,10 @@ impl AlignWindow {
                 };
                 let l = ui.label(&groups[i].label);
                 let mut shift = r.shift;
-                if ui
-                    .add(
-                        crate::widgets::number(&mut shift)
-                            .speed(0.01)
-                            .fixed_decimals(4),
-                    )
+                let field = crate::widgets::number(&mut shift)
+                    .speed(0.01)
+                    .fixed_decimals(4);
+                if group_row(ui, groups, i, |ui| ui.add(field))
                     .labelled_by(l.id)
                     .changed()
                 {

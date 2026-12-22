@@ -406,9 +406,6 @@ versioned independently.
   was picked, also after its E₀ was changed.
 - MBACK, LCF and PCA say why a run failed only while the settings it
   failed with are set; the line stayed after the setting was corrected.
-- A key pressed on a group in the Data window or the Autobk Group list
-  acts on that group, also when a request over MCP removed or moved a
-  group above it; it could remove another group.
 - The ion chamber and powder weight calculators show an answer, or why
   there is none, only for the numbers now set; it stayed after an input
   was changed.
@@ -445,6 +442,11 @@ versioned independently.
 - XANES window: the height of a cursor too small for four decimals, such
   as a valley before the edge, is shown by its digits and not as 0.0000,
   also in the reply of the MCP tool `xanes`.
+- A key pressed on a group in the Data window, the Feffit batch or the
+  group list of a tool window acts on that group, also when a request
+  over MCP removed or moved a group above it; it could remove or pick
+  another group, or do nothing.
+- LCF and PCA say on a greyed group that it has to be normalized first.
 
 ## [0.4.1] - 2026-12-17
 

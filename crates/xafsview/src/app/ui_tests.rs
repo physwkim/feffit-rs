@@ -10831,6 +10831,88 @@ mod held_results {
             }
             found
         }
+
+        /// The controls of the window with a name no other has there.
+        fn named(&self, h: &App) -> std::collections::BTreeMap<String, egui::accesskit::NodeId> {
+            let mut named = std::collections::BTreeMap::new();
+            let mut shared = BTreeSet::new();
+            for node in h.query_all_by(|n| !n.is_disabled() && n.role() != Role::Label) {
+                let n = node.accesskit_node();
+                let id = n.locate().0;
+                let label = n.label().filter(|_| !self.settings.elsewhere.contains(&id));
+                let Some(name) = label.map(|l| format!("{:?} {l}", n.role())) else {
+                    continue;
+                };
+                if named.insert(name.clone(), id).is_some() {
+                    shared.insert(name);
+                }
+            }
+            named.retain(|name, _| !shared.contains(name));
+            named
+        }
+
+        /// Where a control is another one to the keyboard once the first group
+        /// is removed, or a key then pressed on the last one, `of`, does not
+        /// mark that one. `load` puts a group back.
+        fn keys(&self, h: &mut App, of: &str, load: impl Fn(&mut App, &str)) -> Vec<String> {
+            let mut found = Vec::new();
+            for (window, button, marks) in &self.marked {
+                only(h, Some(window));
+                let before = self.settings.now(h);
+                if let Some(button) = button {
+                    self.settings.set(h, button, None);
+                }
+                for control in marks.keys() {
+                    for i in at(h, of)..labels(h).len() - 1 {
+                        h.state_mut().move_group(i, false);
+                    }
+                    h.run();
+                    let all = labels(h);
+                    let boxes: Vec<&str> = all.iter().map(|l| &**l).collect();
+                    let mut to = self.mark(h, &boxes, &all[1], &Marks::new());
+                    let mut to = to.remove(control).unwrap();
+                    if control.starts_with("ComboBox ") {
+                        let shown = ids(h);
+                        let combo = self.settings.node(h, &(control.clone(), 0)).unwrap();
+                        combo.click_accesskit();
+                        h.run();
+                        let entry = h
+                            .query_all_by_label(of)
+                            .find(|e| !shown.contains(&e.accesskit_node().locate().0));
+                        entry.unwrap().focus();
+                        to = BTreeSet::from([of.to_owned()]);
+                    } else {
+                        let row = (format!("{control} {of}"), 0);
+                        self.settings.node(h, &row).unwrap().focus();
+                        to.remove(of);
+                        to.remove(&all[0]);
+                    }
+                    h.run();
+                    let was = self.named(h);
+                    h.state_mut().remove_group(0);
+                    h.run();
+                    for (name, id) in self.named(h) {
+                        if was.get(&name).is_some_and(|was| *was != id) {
+                            found.push(format!("{window}: {control}: {name} loses the keyboard"));
+                        }
+                    }
+                    h.key_press(egui::Key::Space);
+                    settle(h);
+                    let now = self.shown(h).remove(control).unwrap_or_default();
+                    if now != to {
+                        found.push(format!(
+                            "{window}: {control}: a key on {of}: {now:?}, not {to:?}"
+                        ));
+                    }
+                    h.key_press(egui::Key::Escape);
+                    h.run();
+                    load(h, &all[0]);
+                }
+                let after = self.settings.now(h);
+                self.settings.set_back(h, before, &after);
+            }
+            found
+        }
     }
 
     /// Show `window` and no other.
@@ -10906,6 +10988,10 @@ mod held_results {
                     found.push(format!("{window}: cleared: {:?}", shown[control]));
                 }
             }
+        }
+        if open {
+            let back = |h: &mut App, of: &str| load(h, vec![format!("{of}.dat")]);
+            found.extend(marking.keys(h, "g2", back));
         }
         std::fs::remove_dir_all(dir).unwrap();
         found
@@ -12112,6 +12198,26 @@ fn a_groups_row_keeps_the_keyboard_through_a_change_of_the_list() {
         Some("c"),
         "c in the Group list"
     );
+
+    let mut h = loaded();
+    let args = serde_json::json!({"standard": "d", "data": ["a", "b", "c"], "apply": false});
+    let args = serde_json::from_value(args).unwrap();
+    let app = h.state_mut();
+    let fallback = app.reduction.reduce_params();
+    app.align.open = true;
+    app.align
+        .apply_mcp(&app.session.groups, &fallback, &args)
+        .unwrap();
+    h.run();
+    h.get_by_role_and_label(Role::SpinButton, "c").focus();
+    h.run();
+    change_the_list(&mut h);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("1.5".to_owned()));
+    h.key_press(egui::Key::Enter);
+    h.run();
+    let shifts = ["b", "c"].map(|name| field(&h, name));
+    assert_eq!(shifts, [0.0, 1.5], "the shift of c in Align");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
