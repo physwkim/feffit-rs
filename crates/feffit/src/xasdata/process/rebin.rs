@@ -11,6 +11,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{How, ProcessError, compute_like, interp_extrapolated};
+use crate::number;
 use crate::xasdata::XasGroup;
 use crate::xasdata::batch::ReduceParams;
 
@@ -50,7 +51,7 @@ impl Default for RebinGrid {
 
 impl RebinGrid {
     /// What [`energies`](Self::energies) refuses of the grid alone, before
-    /// any data: a step not a positive number, a bound not finite, equal
+    /// any data: a step or a bound that is no number to compute with, equal
     /// bounds.
     pub fn check(&self) -> Result<(), ProcessError> {
         for (name, step) in [
@@ -58,15 +59,10 @@ impl RebinGrid {
             ("xanes", self.xanes),
             ("exafs", self.exafs),
         ] {
-            if !(step.is_finite() && step > 0.0) {
-                return Err(ProcessError::Invalid(format!(
-                    "the {name} step must be a positive number, not {step}"
-                )));
-            }
+            number::step(name, step)?;
         }
-        if !(self.emin.is_finite() && self.emax.is_finite()) {
-            return Err(ProcessError::NonFinite);
-        }
+        number::size("emin", self.emin)?;
+        number::size("emax", self.emax)?;
         if self.emin == self.emax {
             return Err(ProcessError::Invalid(
                 "The XANES region is of zero length (emin = emax)".to_owned(),
@@ -204,6 +200,7 @@ pub fn rebin_and_compute(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::number::BadNumber;
     use crate::xasdata::Reference;
 
     /// Reversed XANES bounds give the grid of the right way round, which
@@ -314,9 +311,10 @@ mod tests {
         };
         assert_eq!(
             g.energies(8800.0, 9000.0, 8980.0),
-            Err(ProcessError::Invalid(
-                "the xanes step must be a positive number, not 0".into()
-            ))
+            Err(ProcessError::BadNumber(BadNumber {
+                name: "xanes",
+                needs: "a number between 1e-12 and 1e12"
+            }))
         );
         let g = RebinGrid {
             exafs: 1e-9,

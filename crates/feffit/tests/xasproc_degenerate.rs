@@ -357,11 +357,12 @@ fn rebin_xafs_refuses_a_step_that_lays_no_grid() {
     };
     assert!(with(2.0, 0.35, 0.05).is_ok_and(|n| n > 100));
     for (step, why) in [
-        (0.0, "not a number above 0"),
-        (-1.0, "not a number above 0"),
-        (f64::NAN, "not a number above 0"),
-        (f64::INFINITY, "not a number above 0"),
-        (1e-300, "more than"),
+        (0.0, "step must be a number between"),
+        (-1.0, "step must be a number between"),
+        (f64::NAN, "step must be a number between"),
+        (f64::INFINITY, "step must be a number between"),
+        (1e-300, "step must be a number between"),
+        (1e-9, "more than"),
     ] {
         for got in [
             with(step, 0.35, 0.05),
@@ -627,7 +628,7 @@ fn smoothing_takes_the_widths_larch_does_and_refuses_no_width() {
             (done, g.mu, g.e0)
         };
         for sigma in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::MAX] {
-            let refused = "the smoothing width is not above 0, or is too large";
+            let refused = "sigma must be a number above 0 that leaves a window to smooth by";
             assert_eq!(
                 smoothed(sigma),
                 (Err(refused.to_owned()), mu.clone(), g.e0),

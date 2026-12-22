@@ -12,6 +12,7 @@
 //! `solve_banded`; for these well-conditioned interpolation systems the two
 //! agree to round-off (~1e-16 on the Cu foil), see `cubic_spline_at`.
 
+use crate::number;
 use crate::xasproc::error::{ReduceError, Region};
 use crate::xasproc::mathutils::{MAX_GRID, etok, index_of, ktoe, remove_dups, remove_nans2};
 
@@ -261,12 +262,9 @@ pub fn rebin_xafs(energy: &[f64], mu: &[f64], p: &RebinParams) -> Result<Rebinne
     let xanes_step = p
         .xanes_step
         .unwrap_or_else(|| 0.05 * (1.0_f64).max((e0 / 1250.0).trunc()));
-    if ![pre_step, xanes_step, exafs_kstep]
-        .iter()
-        .all(|step| step.is_finite() && *step > 0.0)
-    {
-        return Err(ReduceError::GridStep);
-    }
+    number::step("pre_step", pre_step)?;
+    number::step("xanes_step", xanes_step)?;
+    number::step("exafs_kstep", exafs_kstep)?;
 
     // clip into data range
     pre1 = pre1.max(emin);

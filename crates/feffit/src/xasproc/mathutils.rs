@@ -12,6 +12,7 @@
 use nalgebra::{DMatrix, DVector};
 use rusty_fitpack::{splev, splrep};
 
+use crate::number::{self, require};
 use crate::xasproc::error::{ReduceError, Region};
 
 /// `larch.xafs.xafsutils.KTOE` — `1e20 * hbar^2 / (2 m_e e)`, taken at the
@@ -486,6 +487,8 @@ pub enum SmoothForm {
     Gaussian,
 }
 
+const SMOOTHS: &str = "a number above 0 that leaves a window to smooth by";
+
 /// `larch.math.smooth`: smooth `y(x)` by convolving with a Lorentzian or
 /// Gaussian of width `sigma` (in x-units), on a uniform grid of step `xstep`
 /// with `npad` padding points, then interpolate back onto the input `x`.
@@ -509,13 +512,8 @@ pub fn smooth(
             got: 0,
         });
     }
-    // larch refuses a step below 1e-12, and a NaN one fails its grid.
-    if xstep.is_nan() || xstep < 1.0e-12 {
-        return Err(ReduceError::NotIncreasing);
-    }
-    if sigma.is_nan() || sigma <= 0.0 {
-        return Err(ReduceError::SmoothingWidth);
-    }
+    number::step("xstep", xstep)?;
+    require(sigma > 0.0, "sigma", SMOOTHS)?;
     let xmin0 = x.iter().cloned().fold(f64::INFINITY, f64::min);
     let xmax0 = x.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
     // xmin/xmax snapped to the xstep grid (Python int() truncates toward zero)
@@ -545,9 +543,7 @@ pub fn smooth(
         })
         .collect();
     let wsum: f64 = win.iter().sum();
-    if !wsum.is_finite() || wsum <= 0.0 {
-        return Err(ReduceError::SmoothingWidth);
-    }
+    require(wsum.is_finite() && wsum > 0.0, "sigma", SMOOTHS)?;
     let winn: Vec<f64> = win.iter().map(|w| w / wsum).collect();
 
     // y1 = concat(y0[npts:0:-1], y0, y0[-1:-npts-1:-1])

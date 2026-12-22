@@ -47,6 +47,7 @@ pub mod feffdat;
 pub mod feffinp;
 pub mod feffrun;
 pub mod lm;
+mod number;
 pub mod params;
 pub mod textio;
 pub mod xafsft;
@@ -58,5 +59,6 @@ pub use fit::{
     Best, FeffitResult, FitDataSet, FitError, PATH_PNAMES, PathParam, PathSpec, Spec, feffit,
     feffit_eval,
 };
+pub use number::BadNumber;
 pub use outputs::{DataSetOutput, XafsOutput, xafsft};
 pub use transform::{FitSpace, Transform};

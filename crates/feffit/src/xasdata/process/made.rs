@@ -148,7 +148,7 @@ pub fn compute_like(
     fallback: &ReduceParams,
 ) -> Result<(), ReduceError> {
     let settings = like.settings(fallback);
-    let at_its_e0 = |p| Ok(with_e0(p, Some(like.e0_or_find()?)));
+    let at_its_e0 = |p| Ok::<_, ReduceError>(with_e0(p, Some(like.e0_or_find()?)));
     let params = match how {
         How::Merge(MergeSpace::Mu) => at_its_e0(settings.into_owned())?,
         // Athena fixes this one at that step too, which divides it by the

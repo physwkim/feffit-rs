@@ -18,6 +18,7 @@ pub mod whiteline;
 
 use std::fmt;
 
+use crate::number::BadNumber;
 use crate::xasdata::athena::Stages;
 use crate::xasdata::batch::ReduceParams;
 use crate::xasdata::{DataType, XasGroup};
@@ -39,6 +40,8 @@ pub enum ProcessError {
     NonFinite,
     /// A setting is outside what the tool accepts.
     Invalid(String),
+    /// A parameter is a number the tool cannot compute with.
+    BadNumber(BadNumber),
     /// A reduction step failed on the group labelled `label`.
     Reduce { label: String, error: ReduceError },
 }
@@ -56,12 +59,19 @@ impl fmt::Display for ProcessError {
             }
             ProcessError::NonFinite => f.write_str("the fit met a NaN or infinite value"),
             ProcessError::Invalid(why) => f.write_str(why),
+            ProcessError::BadNumber(e) => write!(f, "{e}"),
             ProcessError::Reduce { label, error } => write!(f, "'{label}': {error}"),
         }
     }
 }
 
 impl std::error::Error for ProcessError {}
+
+impl From<BadNumber> for ProcessError {
+    fn from(e: BadNumber) -> Self {
+        ProcessError::BadNumber(e)
+    }
+}
 
 /// Give a μ(E) group Athena's data type `data_type`, normalized already or
 /// not, and compute again what it had for its new type, with its settings

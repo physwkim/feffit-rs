@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use crate::number::BadNumber;
+
 /// The part of a spectrum a reduction step found too short.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Region {
@@ -46,14 +48,11 @@ pub enum ReduceError {
     /// `ncomps` PCA components were chosen but only `rank` of them are
     /// linearly independent over the fit range.
     DependentComponents { rank: usize, ncomps: usize },
-    /// The width to smooth by is not above 0, or so large that its line shape
-    /// is 0 everywhere.
-    SmoothingWidth,
+    /// A parameter is a number the step cannot compute with.
+    BadNumber(BadNumber),
     /// The width, step or range given asks for more than `most` points in
     /// `region`.
     TooManyPoints { region: Region, most: usize },
-    /// A step of the grid to lay out is not a number above 0.
-    GridStep,
 }
 
 impl fmt::Display for Region {
@@ -92,10 +91,7 @@ impl fmt::Display for ReduceError {
                     "{ncomps} component(s) chosen; only {rank} are independent"
                 )
             }
-            ReduceError::SmoothingWidth => {
-                f.write_str("the smoothing width is not above 0, or is too large")
-            }
-            ReduceError::GridStep => f.write_str("a grid step is not a number above 0"),
+            ReduceError::BadNumber(e) => write!(f, "{e}"),
             ReduceError::TooManyPoints { region, most } => {
                 write!(
                     f,
@@ -107,3 +103,9 @@ impl fmt::Display for ReduceError {
 }
 
 impl std::error::Error for ReduceError {}
+
+impl From<BadNumber> for ReduceError {
+    fn from(e: BadNumber) -> Self {
+        ReduceError::BadNumber(e)
+    }
+}

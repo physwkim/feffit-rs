@@ -104,6 +104,9 @@ pub fn smooth_mu(group: &mut XasGroup, sigma: f64, form: SmoothForm) -> Result<(
         .map(|w| w[1] - w[0])
         .reduce(f64::min)
         .unwrap_or(f64::NAN);
+    if min_step.is_nan() || min_step < 1.0e-12 {
+        return Err(ReduceError::NotIncreasing);
+    }
     group.mu = smooth(&group.energy, &group.mu, sigma, min_step, 5, form)?;
     group.clear_derived();
     Ok(())
