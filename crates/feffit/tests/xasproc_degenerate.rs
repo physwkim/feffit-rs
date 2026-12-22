@@ -1020,6 +1020,26 @@ fn mismatched_array_lengths_are_refused_not_asserted() {
     );
 }
 
+#[test]
+fn a_spectrum_with_a_point_missing_is_not_convolved() {
+    let (e, good) = edge(60, 1.0);
+    for bad in [f64::NAN, f64::INFINITY] {
+        let mut norm = good.clone();
+        norm[20] = bad;
+        let got = [
+            xas_deconvolve(&e, &norm, &DeconvParams::default()),
+            xas_convolve(&e, &norm, &ConvParams::default()),
+        ];
+        for got in got {
+            assert_eq!(
+                got.expect_err("the missing point is in every sum")
+                    .to_string(),
+                "norm at energy 8920 must be a finite number"
+            );
+        }
+    }
+}
+
 /// numpy raises for both; arrays of unequal length have the points both have.
 #[test]
 fn interpolating_among_no_points_gives_no_number() {

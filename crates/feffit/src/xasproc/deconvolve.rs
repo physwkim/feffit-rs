@@ -8,7 +8,7 @@
 //! grid built from the data step, using a cubic spline (FITPACK `splrep(s=0)`)
 //! for interpolation with larch's endpoint extrapolation.
 
-use crate::number::{require, size};
+use crate::number::{curve, require, size};
 use crate::xasproc::error::{ReduceError, Region};
 use crate::xasproc::mathutils::{
     MAX_GRID, convolve_full, convolve_valid, gaussian, grid_len, interp_cubic, lorentzian,
@@ -199,6 +199,7 @@ pub fn xas_deconvolve(
             y: norm.len(),
         });
     }
+    curve(("energy", energy), ("norm", norm))?;
     size("esigma", p.esigma)?;
     size("eshift", p.eshift)?;
     let order = "a whole number between 0 and 10";
@@ -292,6 +293,7 @@ pub fn xas_convolve(energy: &[f64], norm: &[f64], p: &ConvParams) -> Result<Vec<
             y: norm.len(),
         });
     }
+    curve(("energy", energy), ("norm", norm))?;
     size("esigma", p.esigma)?;
     size("eshift", p.eshift)?;
     let esigma = p.esigma;
