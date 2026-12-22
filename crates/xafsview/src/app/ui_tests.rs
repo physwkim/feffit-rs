@@ -5299,7 +5299,7 @@ fn a_tools_result_goes_with_a_change_of_its_groups() {
 mod held_results {
     use super::*;
     use crate::mcp::McpRequest;
-    use egui::accesskit::Role;
+    use egui::accesskit::{Role, Toggled};
     use std::collections::BTreeSet;
 
     type App = Harness<'static, XafsViewApp>;
@@ -5336,6 +5336,13 @@ mod held_results {
         badge: Option<&'static str>,
         /// Lines that record what was done to groups or files, which stay.
         records: &'static [&'static str],
+        /// The buttons that compute it again for the settings on screen.
+        press: &'static [&'static str],
+        /// How a result kept after its settings changed names them.
+        says: &'static [&'static str],
+        /// In how many apps its settings are swept, side by side; none where
+        /// another case sweeps them.
+        parts: usize,
     }
 
     enum Save {
@@ -5355,6 +5362,9 @@ mod held_results {
         save: Save::None,
         badge: None,
         records: &[],
+        press: &[],
+        says: &[],
+        parts: 1,
     };
 
     const EVERY: &[&str] = &["a", "b", "c", "other", "far"];
@@ -5362,11 +5372,16 @@ mod held_results {
     const CASES: &[Case] = &[
         Case {
             name: "main graph",
+            press: &["Autobk Start"],
+            parts: 6,
             tools: &["run_autobk", "run_multi_autobk", "set_graph"],
             ..CASE
         },
         Case {
             name: "main graph of all groups",
+            press: &["Autobk Start"],
+            // Its settings are those of the main graph.
+            parts: 0,
             tools: &["set_graph"],
             of: &["a", "b", "c", "other"],
             run: |h| ask!(h, SetGraph, {"show_all_groups": true}),
@@ -5380,6 +5395,9 @@ mod held_results {
         },
         Case {
             name: "lcf fit",
+            press: &["Run LCF"],
+            says: &["E range ["],
+            parts: 2,
             tools: &["lcf"],
             of: &["b", "a", "c"],
             run: |h| {
@@ -5390,6 +5408,9 @@ mod held_results {
         },
         Case {
             name: "lcf series",
+            press: &["Fit 4 checked group(s) in turn"],
+            says: &["E range [", "curve \"a\""],
+            parts: 2,
             tools: &["lcf"],
             of: &["b", "a", "c", "far"],
             run: |h| {
@@ -5401,6 +5422,9 @@ mod held_results {
         },
         Case {
             name: "pca",
+            press: &["Train", "Fit unknown"],
+            says: &["E range [", "curve \"b\""],
+            parts: 2,
             tools: &["pca"],
             of: &["a", "b", "c"],
             run: |h| {
@@ -5412,6 +5436,10 @@ mod held_results {
         },
         Case {
             name: "xanes",
+            parts: 2,
+            press: &["Clear cursors", "Peak"],
+            // A list of readings, each marked at its energy.
+            says: &["xanes mark "],
             tools: &["xanes"],
             run: |h| {
                 let _ = ask!(h, Xanes, {"cursor": "clear"});
@@ -5422,12 +5450,16 @@ mod held_results {
         },
         Case {
             name: "mback",
+            press: &["Run MBACK"],
+            says: &["spectrum a, Z 29"],
             tools: &["mback"],
             run: |h| ask!(h, Mback, {"spectrum": "a", "z": 29, "edge": "K"}),
             ..CASE
         },
         Case {
             name: "merge",
+            press: &["Merge"],
+            says: &["a, b"],
             tools: &["merge"],
             of: &["a", "b"],
             run: |h| {
@@ -5439,6 +5471,8 @@ mod held_results {
         },
         Case {
             name: "merge that fails",
+            press: &["Merge"],
+            says: &["2 groups, 1 given"],
             tools: &["merge"],
             of: &["a", "far"],
             run: |h| {
@@ -5451,6 +5485,7 @@ mod held_results {
         },
         Case {
             name: "align",
+            press: &["Fit shifts"],
             tools: &["align"],
             of: &["a", "b", "far"],
             run: |h| {
@@ -5468,6 +5503,7 @@ mod held_results {
         },
         Case {
             name: "log-ratio",
+            press: &["Fit"],
             tools: &["difference"],
             of: &["a", "b"],
             run: |h| ask!(h, Difference, {"mode": "log_ratio", "standard": "a", "data": "b"}),
@@ -5475,12 +5511,16 @@ mod held_results {
         },
         Case {
             name: "self_absorption",
+            parts: 2,
+            press: &["Correct"],
             tools: &["self_absorption"],
             run: |h| ask!(h, SelfAbs, {"group": "a", "formula": "CuO", "absorber": "Cu", "edge": "K"}),
             ..CASE
         },
         Case {
             name: "self_absorption that fails",
+            parts: 2,
+            press: &["Correct"],
             tools: &["self_absorption"],
             run: |h| {
                 ask!(h, SelfAbs, {"group": "a", "formula": "Li2O", "absorber": "Li",
@@ -5509,6 +5549,9 @@ mod held_results {
         },
         Case {
             name: "peak_fit",
+            press: &["Fit"],
+            says: &["edge (atan)"],
+            parts: 2,
             tools: &["peak_fit"],
             run: |h| {
                 ask!(h, PeakFit, {"group": "a", "space": "flat", "emin": -20.0, "emax": 20.0,
@@ -5519,6 +5562,8 @@ mod held_results {
         },
         Case {
             name: "peak_fit that warns",
+            // Its settings are those of the fit above.
+            parts: 0,
             tools: &["peak_fit"],
             run: |h| {
                 ask!(h, PeakFit, {"group": "a", "space": "flat", "emin": -20.0, "emax": 30.0,
@@ -5532,6 +5577,9 @@ mod held_results {
         },
         Case {
             name: "peak_fit in turn",
+            press: &["Fit 2 checked group(s)"],
+            says: &["group(s) in turn, ", "edge (atan)"],
+            parts: 2,
             tools: &["peak_fit"],
             of: &["a", "b"],
             run: |h| {
@@ -5543,6 +5591,8 @@ mod held_results {
         },
         Case {
             name: "wavelet",
+            press: &["Compute"],
+            says: &["a: k-weight 2"],
             tools: &["wavelet"],
             run: |h| ask!(h, Wavelet, {"nr": 32}),
             save: Save::Text(|h, _| {
@@ -5553,6 +5603,9 @@ mod held_results {
         },
         Case {
             name: "insitu_map",
+            press: &["Build map"],
+            says: &["XANES map (", "Energy (eV): "],
+            parts: 2,
             tools: &["insitu_map"],
             of: EVERY,
             run: |h| ask!(h, InsituMap, {"channel": "xanes", "scan": 2}),
@@ -5565,12 +5618,16 @@ mod held_results {
         },
         Case {
             name: "glitch marks",
+            press: &["Find"],
             tools: &["edit_mu", "deglitch"],
             run: |h| ask!(h, EditMu, {"action": "find", "nsig": 3.0}),
             ..CASE
         },
         Case {
             name: "set_e0",
+            press: &["Set"],
+            // The E0 the group has now; and the note over it names the method.
+            says: &["far — E0 ", "not set: "],
             tools: &["set_e0"],
             of: &["far"],
             run: |h| ask!(h, SetE0, {"method": "white_line", "groups": ["far"]}),
@@ -5579,6 +5636,9 @@ mod held_results {
         },
         Case {
             name: "data_type",
+            press: &["Change"],
+            // The note over it names the type.
+            says: &["not changed, "],
             tools: &["data_type"],
             of: &["far"],
             run: |h| ask!(h, DataType, {"to": "mu", "groups": ["far"]}),
@@ -5588,6 +5648,8 @@ mod held_results {
         },
         Case {
             name: "run_fit",
+            press: &["Run"],
+            parts: 8,
             tools: &["run_fit", "get_results", "feffit_graph", "feffit_file"],
             run: |h| {
                 fit_model(h);
@@ -5604,6 +5666,8 @@ mod held_results {
         },
         Case {
             name: "feffit_batch",
+            press: &["Run all"],
+            parts: 2,
             tools: &["feffit_batch"],
             of: &["a", "b", "far"],
             run: |h| {
@@ -5871,7 +5935,9 @@ mod held_results {
                 continue;
             };
             shown.push(format!("{window} titled {:?}", plot.graph_title()));
-            shown.push(format!("{window} marks {}", plot.get_all_markers().len()));
+            for m in plot.get_all_markers() {
+                shown.push(format!("{window} mark {:?}", plot.marker_position(m)));
+            }
             for c in plot.get_all_curves() {
                 use std::hash::{Hash as _, Hasher as _};
                 let data = plot.curve_data(c).unwrap();
@@ -5926,8 +5992,9 @@ mod held_results {
             .join("\n")
     }
 
-    fn sweep(case: &Case) -> Vec<String> {
-        let mut found = Vec::new();
+    /// The app with every spectrum loaded in `dir`, and the case's window open
+    /// on its groups.
+    fn opened(case: &Case, test: &str) -> (App, std::path::PathBuf) {
         let texts = [
             ("other.dat", spiked(&cu_mixture(0.9))),
             ("a.dat", spiked(CU_XMU)),
@@ -5936,31 +6003,42 @@ mod held_results {
             ("far.dat", far()),
         ];
         let files: Vec<(&str, &str)> = texts.iter().map(|(n, t)| (*n, t.as_str())).collect();
-        let dir = folder(&format!("held {}", case.name), &files);
+        let dir = folder(&format!("{test} {}", case.name), &files);
         let mut h = harness();
         let paths: Vec<_> = files.iter().map(|(n, _)| dir.join(n)).collect();
         load(&mut h, &paths);
-        let h = &mut h;
-        ask!(h, DataType, {"to": "xanes", "groups": ["far"]}).unwrap();
-        reduce(h, "far").unwrap();
+        ask!(&mut h, DataType, {"to": "xanes", "groups": ["far"]}).unwrap();
+        reduce(&mut h, "far").unwrap();
         h.state_mut().session.folders.feffit_dir = Some(dir.clone());
         h.state_mut().tab = Tab::Autobk;
         if let Ok((open, _)) = h.state_mut().mcp_window_slot(case.tools[0]) {
             *open = true;
         }
-        let pick = |h: &mut App| {
-            let of: Vec<usize> = case
-                .of
-                .iter()
-                .filter(|l| labels(h).iter().any(|k| k == *l))
-                .map(|l| at(h, l))
-                .collect();
-            let s = &mut h.state_mut().session;
-            s.current = of.first().copied();
-            s.selected = of.into_iter().collect();
-            h.state_mut().replot_active_tab();
-        };
-        pick(h);
+        pick(&mut h, case);
+        (h, dir)
+    }
+
+    fn pick(h: &mut App, case: &Case) {
+        let of: Vec<usize> = case
+            .of
+            .iter()
+            .filter(|l| labels(h).iter().any(|k| k == *l))
+            .map(|l| at(h, l))
+            .collect();
+        pick_at(h, &of);
+    }
+
+    fn pick_at(h: &mut App, of: &[usize]) {
+        let s = &mut h.state_mut().session;
+        s.current = of.first().copied();
+        s.selected = of.iter().copied().collect();
+        h.state_mut().replot_active_tab();
+    }
+
+    fn sweep(case: &Case) -> Vec<String> {
+        let mut found = Vec::new();
+        let (mut h, dir) = opened(case, "held");
+        let h = &mut h;
         let blank = screen(h, case, &dir);
         let r = (case.run)(h);
         assert_eq!(r.is_err(), case.fails, "{}: {r:?}", case.name);
@@ -6033,7 +6111,7 @@ mod held_results {
             .unwrap();
             own(h, &mut s0, who, &format!("{who} removed"));
             h.state_mut().session.add_group(saved);
-            pick(h);
+            pick(h, case);
             assert!(compute(h, None), "{}: {who} back", case.name);
             s0 = screen(h, case, &dir);
         }
@@ -6092,13 +6170,371 @@ mod held_results {
         }
     }
 
+    /// A setting on the screen: its kind and label, and which of those alike.
+    type Setting = (String, usize);
+
+    /// The controls of the tab, or of the window which are not there without
+    /// it, each with what it is set to.
+    struct Settings {
+        /// What is on the screen when the window is not.
+        elsewhere: BTreeSet<egui::accesskit::NodeId>,
+        /// The tabs and the buttons over a graph, which set how it is seen.
+        chrome: BTreeSet<String>,
+    }
+
+    impl Settings {
+        /// Those of the case's window, or without a window of the tab. The app
+        /// shows a graph, whose own settings are no such buttons.
+        fn of(h: &mut App, case: &Case) -> Settings {
+            let mut it = Settings {
+                elsewhere: BTreeSet::new(),
+                chrome: BTreeSet::new(),
+            };
+            settle(h);
+            let shown = it.now(h).into_iter().map(|((kind, _), _)| kind);
+            it.chrome = shown.filter(|k| k.starts_with("Button ")).collect();
+            // Its Save would open a dialog of the desktop.
+            assert!(
+                it.chrome
+                    .iter()
+                    .any(|k| k.starts_with("Button Save curve/"))
+            );
+            (case.run)(h).ok();
+            if let Ok((open, _)) = h.state_mut().mcp_window_slot(case.tools[0]) {
+                *open = false;
+                pick(h, case);
+                settle(h);
+                it.elsewhere = ids(h);
+                *h.state_mut().mcp_window_slot(case.tools[0]).unwrap().0 = true;
+                settle(h);
+            }
+            it
+        }
+
+        fn all<'h>(&self, h: &'h App) -> Vec<(Setting, String, egui_kittest::Node<'h>)> {
+            let mut found: Vec<(Setting, String, egui_kittest::Node<'h>)> = Vec::new();
+            for node in h.query_all_by(|_| true) {
+                let n = node.accesskit_node();
+                let to = match n.role() {
+                    Role::CheckBox | Role::RadioButton | Role::Button => {
+                        n.toggled().map(|t| format!("{t:?}"))
+                    }
+                    Role::SpinButton | Role::Slider => n.numeric_value().map(|v| v.to_string()),
+                    Role::ComboBox | Role::TextInput | Role::MultilineTextInput => n.value(),
+                    _ => None,
+                };
+                let Some(to) = to.filter(|_| !n.is_disabled()) else {
+                    continue;
+                };
+                let kind = format!("{:?} {}", n.role(), n.label().unwrap_or_default());
+                if self.elsewhere.contains(&n.locate().0) || self.chrome.contains(&kind) {
+                    continue;
+                }
+                let nth = found.iter().filter(|((k, _), ..)| *k == kind).count();
+                found.push(((kind, nth), to, node));
+            }
+            found
+        }
+
+        fn now(&self, h: &App) -> Vec<(Setting, String)> {
+            self.all(h).into_iter().map(|(s, to, _)| (s, to)).collect()
+        }
+
+        fn node<'h>(&self, h: &'h App, of: &Setting) -> Option<egui_kittest::Node<'h>> {
+            self.all(h)
+                .into_iter()
+                .find_map(|(s, _, n)| (s == *of).then_some(n))
+        }
+
+        /// Set it as a user does: click it, pick an entry (another one for
+        /// `None`) or type.
+        fn set(&self, h: &mut App, of: &Setting, to: Option<&str>) {
+            let node = self.node(h, of).unwrap();
+            let n = node.accesskit_node();
+            match n.role() {
+                Role::CheckBox | Role::RadioButton | Role::Button => node.click_accesskit(),
+                Role::ComboBox => {
+                    let before = ids(h);
+                    node.click_accesskit();
+                    h.run();
+                    let entry = h.query_all_by(|_| true).find(|e| {
+                        let e = e.accesskit_node();
+                        !before.contains(&e.locate().0)
+                            && match to {
+                                Some(to) => e.label().as_deref() == Some(to),
+                                None => e.toggled() == Some(Toggled::False),
+                            }
+                    });
+                    if let Some(entry) = entry {
+                        entry.click_accesskit();
+                        h.run();
+                    }
+                    h.key_press(egui::Key::Escape);
+                }
+                role => {
+                    let now = n.numeric_value().or(n.value().and_then(|v| v.parse().ok()));
+                    let to = to.map(str::to_owned).unwrap_or_else(|| match now {
+                        Some(v) => another(
+                            v,
+                            n.min_numeric_value().unwrap_or(f64::NEG_INFINITY),
+                            n.max_numeric_value().unwrap_or(f64::INFINITY),
+                        ),
+                        None => format!("{}2", n.value().unwrap_or_default()),
+                    });
+                    if role == Role::Slider {
+                        node.set_value_accesskit(to.parse().unwrap());
+                    } else {
+                        node.click_accesskit();
+                        h.run();
+                        self.node(h, of).unwrap().focus();
+                        h.run();
+                        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+                        h.key_press(egui::Key::Backspace);
+                        // An empty bound is none.
+                        if !to.ends_with("inf") {
+                            self.node(h, of).unwrap().type_text(&to);
+                        }
+                        h.key_press(egui::Key::Enter);
+                    }
+                }
+            }
+            settle(h);
+        }
+    }
+
+    fn without_hash(line: &str) -> &str {
+        match line.split_once(" curve ") {
+            Some(_) => line.rsplit_once(' ').unwrap().0,
+            None => line,
+        }
+    }
+
+    fn ids(h: &App) -> BTreeSet<egui::accesskit::NodeId> {
+        h.query_all_by(|_| true)
+            .map(|n| n.accesskit_node().locate().0)
+            .collect()
+    }
+
+    fn another(v: f64, min: f64, max: f64) -> String {
+        let by = match v.abs() {
+            f64::INFINITY => return (10.0 * v.signum()).to_string(),
+            a if a > 0.0 && a < 1.0 => a / 2.0,
+            _ => 1.0,
+        };
+        if v + by <= max {
+            v + by
+        } else {
+            (v - by).max(min)
+        }
+        .to_string()
+    }
+
+    /// Press what computes the result; `false` where the settings leave
+    /// nothing to compute.
+    fn press(h: &mut App, case: &Case, settings: &Settings, of: &[usize]) -> bool {
+        for label in case.press {
+            let button = h.query_all_by(|_| true).find(|n| {
+                let n = n.accesskit_node();
+                n.role() == Role::Button
+                    && !n.is_disabled()
+                    && !settings.elsewhere.contains(&n.locate().0)
+                    && n.label().as_deref() == Some(label)
+            });
+            let Some(button) = button else { return false };
+            button.click_accesskit();
+            settle(h);
+        }
+        while labels(h).len() > EVERY.len() {
+            let made = EVERY.len();
+            h.state_mut().remove_group(made);
+        }
+        pick_at(h, of);
+        true
+    }
+
+    type Said = std::sync::Mutex<BTreeSet<(&'static str, &'static str)>>;
+
+    /// Change each setting on the screen, and those that a change brings out:
+    /// what stays on the screen, but goes once it is computed again, has to say
+    /// what it was computed with.
+    fn sweep_settings(case: &'static Case, part: usize, said: &Said) -> Vec<String> {
+        let (mut h, dir) = opened(case, &format!("set {part}"));
+        let h = &mut h;
+        let blank = screen(h, case, &dir);
+        let settings = Settings::of(h, case);
+        let r = (case.run)(h);
+        assert_eq!(r.is_err(), case.fails, "{}: {r:?}", case.name);
+        settle(h);
+        let of: Vec<usize> = case.of.iter().map(|l| at(h, l)).collect();
+        assert!(press(h, case, &settings, &of), "{}", case.name);
+        let once = screen(h, case, &dir);
+        assert!(press(h, case, &settings, &of), "{}", case.name);
+        let again = screen(h, case, &dir);
+        let restless = once
+            .difference(&again)
+            .map(|t| without_hash(t).to_owned())
+            .collect();
+        let all = settings.now(h);
+        let mine = all
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| i % case.parts == part);
+        let mine: Vec<Setting> = mine.map(|(_, (s, _))| s.clone()).collect();
+        let mut sweep = SettingsSweep {
+            case,
+            settings,
+            dir,
+            blank,
+            restless,
+            of,
+            seen: all.into_iter().map(|(s, _)| s).collect(),
+            said: BTreeSet::new(),
+            found: Vec::new(),
+        };
+        sweep.each(h, mine);
+        std::fs::remove_dir_all(sweep.dir).unwrap();
+        let needed = sweep.said.into_iter().map(|says| (case.name, says));
+        said.lock().unwrap().extend(needed);
+        sweep.found
+    }
+
+    struct SettingsSweep {
+        case: &'static Case,
+        settings: Settings,
+        dir: std::path::PathBuf,
+        blank: BTreeSet<String>,
+        /// What another run with nothing changed shows otherwise: a fit goes on
+        /// from where the last one ended.
+        restless: BTreeSet<String>,
+        of: Vec<usize>,
+        seen: BTreeSet<Setting>,
+        /// The texts of `Case::says` that were needed.
+        said: BTreeSet<&'static str>,
+        found: Vec<String>,
+    }
+
+    impl SettingsSweep {
+        fn each(&mut self, h: &mut App, which: Vec<Setting>) {
+            let mut s0 = screen(h, self.case, &self.dir);
+            for s in which {
+                let before = self.settings.now(h);
+                let (_, now) = before.iter().find(|(k, _)| *k == s).unwrap();
+                // The choice made: the others of its kind are changed.
+                if now == "True" && !s.0.starts_with("CheckBox") {
+                    continue;
+                }
+                self.settings.set(h, &s, None);
+                let after = self.settings.now(h);
+                let s1 = screen(h, self.case, &self.dir);
+                if press(h, self.case, &self.settings, &self.of) {
+                    let s2 = screen(h, self.case, &self.dir);
+                    self.check(&s, &s0, &s1, &s2);
+                    let new: Vec<Setting> = after
+                        .iter()
+                        .map(|(s, _)| s)
+                        .filter(|s| !self.seen.contains(*s))
+                        .cloned()
+                        .collect();
+                    if !new.is_empty() {
+                        self.seen.extend(new.iter().cloned());
+                        self.each(h, new);
+                    }
+                }
+                for (s, to) in before {
+                    let now = self.settings.now(h);
+                    let differs =
+                        |all: &[(Setting, String)]| all.iter().any(|(k, v)| *k == s && *v != to);
+                    // A choice is taken back by making the one before.
+                    if differs(&after)
+                        && differs(&now)
+                        && (to != "False" || s.0.starts_with("CheckBox"))
+                    {
+                        self.settings.set(h, &s, Some(&to));
+                    }
+                }
+                assert!(
+                    press(h, self.case, &self.settings, &self.of),
+                    "{}: {s:?} set back",
+                    self.case.name
+                );
+                s0 = screen(h, self.case, &self.dir);
+            }
+        }
+
+        fn check(
+            &mut self,
+            s: &Setting,
+            s0: &BTreeSet<String>,
+            s1: &BTreeSet<String>,
+            s2: &BTreeSet<String>,
+        ) {
+            let stale: Vec<&String> = s0
+                .intersection(s1)
+                .filter(|t| {
+                    !s2.contains(*t)
+                        && !self.blank.contains(*t)
+                        && !self.restless.contains(without_hash(t))
+                })
+                .collect();
+            let badge = |s: &BTreeSet<String>| {
+                self.case
+                    .badge
+                    .is_some_and(|b| s.iter().any(|t| t.contains(b)))
+            };
+            let says = self.case.says.iter().copied();
+            let says: Vec<&str> = says
+                .filter(|says| stale.iter().any(|t| t.contains(says)))
+                .collect();
+            if !stale.is_empty() && says.is_empty() && (!badge(s1) || badge(s2)) {
+                self.found
+                    .push(format!("{}: {s:?}: stale {stale:.200?}", self.case.name));
+            }
+            self.said.extend(says);
+        }
+    }
+
+    #[test]
+    fn a_result_kept_after_a_change_of_its_settings_names_them() {
+        let said = Said::default();
+        let found: Vec<String> = std::thread::scope(|s| {
+            let runs: Vec<_> = CASES
+                .iter()
+                .flat_map(|case| (0..case.parts).map(move |part| (case, part)))
+                .map(|(case, part)| {
+                    let said = &said;
+                    s.spawn(move || sweep_settings(case, part, said))
+                })
+                .collect();
+            runs.into_iter()
+                .flat_map(|r| {
+                    r.join().unwrap_or_else(|e| {
+                        vec![
+                            e.downcast_ref::<String>()
+                                .cloned()
+                                .unwrap_or("panicked".to_owned()),
+                        ]
+                    })
+                })
+                .collect()
+        });
+        assert!(found.is_empty(), "{}", found.join("\n"));
+        let said = said.into_inner().unwrap();
+        for case in CASES {
+            for says in case.says {
+                assert!(
+                    said.contains(&(case.name, *says)),
+                    "{} keeps nothing that says {says:?}",
+                    case.name
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_result_goes_with_a_change_of_its_groups() {
         let found: Vec<String> = std::thread::scope(|s| {
-            let only = std::env::var("ONLY").unwrap_or_default();
             let runs: Vec<_> = CASES
                 .iter()
-                .filter(|c| c.name.contains(&only))
                 .map(|case| s.spawn(move || sweep(case)))
                 .collect();
             runs.into_iter()
