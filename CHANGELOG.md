@@ -283,6 +283,9 @@ versioned independently.
   1/0 is; it blamed the model.
 - Unit-cell angles that close no cell, as 120, 120, 120, are named;
   building feff.inp never finished.
+- An end of the PCA window's E range that was typed, or set over MCP,
+  stays when the training set changes; the range went back to that of
+  the first training spectrum.
 
 ## [0.4.1] - 2026-12-17
 

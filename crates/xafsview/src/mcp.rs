@@ -1006,9 +1006,11 @@ pub struct PcaArgs {
     pub training: Option<Vec<String>>,
     /// Which array: "norm" or "flat".
     pub array: Option<String>,
-    /// E range low bound (eV).
+    /// E range low bound (eV); until one is set, the first energy of the first
+    /// training spectrum.
     pub emin: Option<Given<f64>>,
-    /// E range high bound (eV).
+    /// E range high bound (eV); until one is set, the last energy of the first
+    /// training spectrum.
     pub emax: Option<Given<f64>>,
     /// "train" (Train on the checked set) or "fit" (Fit unknown: needs a
     /// trained model and `unknown`). Applied after the settings.

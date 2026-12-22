@@ -869,12 +869,10 @@ pub struct PcaWindow {
     plot: crate::plot::Plot,
     training: Vec<bool>,
     use_flat: bool,
-    emin: f64,
-    emax: f64,
-    /// The group index the E range was last seeded from (the first checked
-    /// training spectrum, else the first normalized group); when a different
-    /// group takes that role the range is reseeded from its span.
-    seeded_for: Option<usize>,
+    /// The ends of the E range that were set; [`range`](Self::range) has the
+    /// others.
+    emin: Option<f64>,
+    emax: Option<f64>,
     ncomps: usize,
     target: Option<usize>,
     /// Of the training spectra.
@@ -894,10 +892,31 @@ fn fittable(model: &PcaModel) -> usize {
     model.components.len().min(model.mean.len()) - 1
 }
 
+/// The field of an end of the E range, now at `value`, that sets it to the
+/// number typed or dragged.
+fn end_field(ui: &mut egui::Ui, end: &mut Option<f64>, value: f64) -> egui::Response {
+    let text = |v| egui::emath::format_with_decimals_in_range(v, 0..=2);
+    let mut new = value;
+    let field = egui::DragValue::new(&mut new)
+        .speed(1.0)
+        .custom_formatter(move |v, _| text(v))
+        // egui also takes the text of a field left as it was, which is rounded.
+        .custom_parser(move |t| {
+            if t == text(value) {
+                return Some(value);
+            }
+            t.split_whitespace().collect::<String>().parse().ok()
+        });
+    let r = ui.add(field);
+    if r.changed() {
+        *end = Some(new);
+    }
+    r
+}
+
 impl Picks for PcaWindow {
     fn remap_groups(&mut self, remap: GroupRemap) {
         self.target = self.target.and_then(|i| remap.index(i));
-        self.seeded_for = self.seeded_for.and_then(|i| remap.index(i));
         remap.flags(&mut self.training);
     }
 }
@@ -918,9 +937,8 @@ impl PcaWindow {
             plot,
             training: Vec::new(),
             use_flat: true,
-            emin: 0.0,
-            emax: 0.0,
-            seeded_for: None,
+            emin: None,
+            emax: None,
             ncomps: 2,
             target: None,
             trained: Held::default(),
@@ -976,17 +994,14 @@ impl PcaWindow {
         ui.heading("PCA");
         ui.label("Decompose a training set; reconstruct an unknown.");
 
-        self.reseed(groups);
-
         if array_toggle(ui, &mut self.use_flat) {
             self.dirty = true;
         }
         ui.horizontal(|ui| {
             let name = ui.label("E range");
-            ui.add(egui::DragValue::new(&mut self.emin).speed(1.0))
-                .labelled_by(name.id);
-            ui.add(egui::DragValue::new(&mut self.emax).speed(1.0))
-                .on_hover_text("highest energy");
+            let (emin, emax) = self.range(groups);
+            end_field(ui, &mut self.emin, emin).labelled_by(name.id);
+            end_field(ui, &mut self.emax, emax).on_hover_text("highest energy");
         });
 
         ui.separator();
@@ -1035,28 +1050,17 @@ impl PcaWindow {
         }
     }
 
-    /// Seed the E range from the first checked training spectrum (before any
-    /// is checked, from the first normalized group so the fields are not
-    /// blank), and reseed when a different group takes that role — a range
-    /// seeded once from an unrelated first group (Pt) made every training
-    /// set at another edge (Mn) fail with "no overlap".
-    fn reseed(&mut self, groups: &[XasGroup]) {
-        let seed_from = self.training.iter().position(|on| *on).or_else(|| {
-            groups
-                .iter()
-                .position(|g| array_xy(g, self.use_flat).is_some())
-        });
-        if seed_from.is_some()
-            && self.seeded_for != seed_from
-            && let Some((e, _)) = seed_from
-                .and_then(|i| groups.get(i))
-                .and_then(|g| array_xy(g, self.use_flat))
-            && e.len() >= 2
-        {
-            self.emin = e[0];
-            self.emax = e[e.len() - 1];
-            self.seeded_for = seed_from;
-        }
+    /// The E range. An end that was not set is that of the first training
+    /// spectrum, whose edge the others share, or before one is checked that of
+    /// the first group.
+    fn range(&self, groups: &[XasGroup]) -> (f64, f64) {
+        let checked = self.training.iter().enumerate().filter(|(_, on)| **on);
+        let (lo, hi) = checked
+            .map(|(i, _)| i)
+            .chain(0..groups.len())
+            .find_map(|i| array_xy(groups.get(i)?, self.use_flat))
+            .map_or((0.0, 0.0), |(e, _)| (e[0], e[e.len() - 1]));
+        (self.emin.unwrap_or(lo), self.emax.unwrap_or(hi))
     }
 
     /// Every argument of a `pca` call checked, and what its action needs,
@@ -1127,9 +1131,9 @@ impl PcaWindow {
         })
     }
 
-    /// MCP `pca`: the controls in their on-screen order (training set →
-    /// reseed → array → E range → Train, or components / unknown → Fit
-    /// unknown), then the scree table or the reconstruction.
+    /// MCP `pca`: the controls in their on-screen order (training set → array
+    /// → E range → Train, or components / unknown → Fit unknown), then the
+    /// scree table or the reconstruction.
     pub fn apply_mcp(
         &mut self,
         groups: &Groups,
@@ -1151,17 +1155,12 @@ impl PcaWindow {
             }
             self.dirty = true;
         }
-        self.reseed(groups);
         if let Some(flat) = use_flat {
             self.use_flat = flat;
             self.dirty = true;
         }
-        if let Some(v) = free(&a.emin, ANY_ENERGY) {
-            self.emin = v;
-        }
-        if let Some(v) = free(&a.emax, ANY_ENERGY) {
-            self.emax = v;
-        }
+        self.emin = free(&a.emin, ANY_ENERGY).or(self.emin);
+        self.emax = free(&a.emax, ANY_ENERGY).or(self.emax);
         self.target = target;
         if let Some(n) = ncomps {
             self.ncomps = n;
@@ -1233,12 +1232,11 @@ impl PcaWindow {
 
     /// What a training uses, as the controls are now.
     fn settings(&self, groups: &[XasGroup]) -> String {
+        let (emin, emax) = self.range(groups);
         format!(
-            "training {}, array {}, E range [{:?}, {:?}] eV",
+            "training {}, array {}, E range [{emin:?}, {emax:?}] eV",
             names(groups, &self.training_set(groups)),
             if self.use_flat { "flat" } else { "norm" },
-            self.emin,
-            self.emax
         )
     }
 
@@ -1255,7 +1253,8 @@ impl PcaWindow {
             .filter_map(|&i| array_xy(&groups[i], self.use_flat))
             .collect();
         let curves: Vec<(&[f64], &[f64])> = spectra.iter().map(|(e, a)| (&e[..], &a[..])).collect();
-        let (grid, rows) = match groups2matrix(&curves, self.emin, self.emax) {
+        let (emin, emax) = self.range(groups);
+        let (grid, rows) = match groups2matrix(&curves, emin, emax) {
             Ok(m) => m,
             Err(e) => {
                 self.failures.add(e.to_string(), checked);
@@ -1273,8 +1272,8 @@ impl PcaWindow {
         let trained = PcaTrained {
             settings: self.settings(groups),
             use_flat: self.use_flat,
-            emin: self.emin,
-            emax: self.emax,
+            emin,
+            emax,
             grid,
             model,
         };
@@ -1477,8 +1476,9 @@ mod tests {
         });
         h.state_mut().0.open = true;
         h.run();
-        let (lo, hi) = (h.state().0.emin, h.state().0.emax);
-        for (ntrain, emin, emax, fittable) in [(3, lo, hi, 2), (6, 9000.0, 9003.0, 3)] {
+        for (ntrain, emin, emax, fittable) in
+            [(3, None, None, 2), (6, Some(9000.0), Some(9003.0), 3)]
+        {
             let ShownPca(w, groups) = h.state_mut();
             w.training = (0..7).map(|i| i < ntrain).collect();
             (w.emin, w.emax) = (emin, emax);

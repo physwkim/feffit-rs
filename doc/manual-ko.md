@@ -337,6 +337,9 @@ FWHM 공유, 최대 개수는 peaks max). 피크 위치·FWHM·면적과 오차�
 LCF, PCA, MBACK 등의 결과는 계산에 쓴 group이 바뀌거나 지워지면 사라집니다. 다시
 계산하세요.
 
+PCA의 E range는 직접 고치기 전에는 첫 학습 스펙트럼의 범위를 따라갑니다. 직접 입력한
+끝값은 학습 스펙트럼을 바꿔도 그대로 남습니다.
+
 **Wavelet transform** 창에서 **Compute**를 누르면 결과 위에 **2D map** /
 **3D surface** 단추가 생깁니다. 3D surface는 k, R을 바닥에, |W|를 높이와 색으로
 그리며, 마우스 조작은 Plot Data의 3D와 같습니다.

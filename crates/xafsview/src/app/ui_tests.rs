@@ -4774,6 +4774,87 @@ fn a_group_left_out_of_several_is_named_until_it_changes() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// An end of the PCA range that was typed, or set over MCP, stays when the
+/// training set changes; the other goes on following the first spectrum of it.
+#[test]
+fn an_end_of_the_pca_range_set_stays_with_another_training_set() {
+    let dir = folder(
+        "pcarange",
+        &[
+            ("cu.dat", CU_XMU),
+            ("low.dat", &shifted(-2.0)),
+            ("lower.dat", &shifted(-4.0)),
+        ],
+    );
+    let mut h = harness();
+    load(
+        &mut h,
+        &["cu.dat", "low.dat", "lower.dat"].map(|n| dir.join(n)),
+    );
+    let spans: Vec<(f64, f64)> = h
+        .state()
+        .session
+        .groups
+        .iter()
+        .map(|g| (g.energy[0], *g.energy.last().unwrap()))
+        .collect();
+    let pca = |h: &mut Harness<'static, XafsViewApp>, args: serde_json::Value| {
+        let app = h.state_mut();
+        let args = serde_json::from_value(args).unwrap();
+        let told = app.pca.apply_mcp(&app.session.groups, &args).unwrap();
+        h.run();
+        told
+    };
+    let range = |lo: f64, hi: f64| format!("E range [{lo:?}, {hi:?}] eV");
+    let shown = |h: &Harness<'static, XafsViewApp>| {
+        let low = h
+            .get_by_role_and_label(egui::accesskit::Role::SpinButton, "E range")
+            .value();
+        low.unwrap().parse::<f64>().unwrap()
+    };
+
+    let told = pca(&mut h, json!({"training": ["cu", "lower"]}));
+    assert!(told.contains(&range(spans[0].0, spans[0].1)), "{told}");
+    let told = pca(&mut h, json!({"training": ["low", "lower"]}));
+    assert!(told.contains(&range(spans[1].0, spans[1].1)), "{told}");
+
+    // Left as it was found, the field sets nothing.
+    let enter = |h: &mut Harness<'static, XafsViewApp>, typed: Option<&str>| {
+        let role = egui::accesskit::Role::SpinButton;
+        h.get_by_role_and_label(role, "E range").click_accesskit();
+        h.run();
+        if let Some(text) = typed {
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            h.get_by_role_and_label(role, "E range").type_text(text);
+        }
+        h.key_press(egui::Key::Enter);
+        h.run();
+    };
+    enter(&mut h, None);
+    let told = pca(&mut h, json!({"training": ["lower", "low"]}));
+    assert!(told.contains(&range(spans[1].0, spans[1].1)), "{told}");
+    let told = pca(&mut h, json!({"training": ["cu", "lower"]}));
+    assert!(told.contains(&range(spans[0].0, spans[0].1)), "{told}");
+    pca(&mut h, json!({"training": ["low", "lower"]}));
+
+    enter(&mut h, Some("8950"));
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "cu")
+        .click_accesskit();
+    h.run();
+    assert_eq!(shown(&h), 8950.0);
+    let told = pca(&mut h, json!({}));
+    assert!(told.contains(&range(8950.0, spans[0].1)), "{told}");
+
+    let told = pca(&mut h, json!({"emax": 9100}));
+    assert!(told.contains(&range(8950.0, 9100.0)), "{told}");
+    let told = pca(
+        &mut h,
+        json!({"training": ["lower", "low"], "action": "train"}),
+    );
+    assert!(told.contains(&range(8950.0, 9100.0)), "{told}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Why a training failed goes too when the group at fault, checked but not
 /// normalized, is normalized.
 #[test]
