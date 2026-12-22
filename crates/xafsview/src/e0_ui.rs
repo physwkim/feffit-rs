@@ -8,7 +8,7 @@ use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::e0::{E0Method, recorded_edge, set_e0};
 use xraydb::XrayDb;
 
-use crate::group_remap::{Failures, reason};
+use crate::failures::{Failures, reason};
 use crate::group_tools::{GroupChange, Report, Said, Scope, has_mu};
 use crate::limit::Limit;
 use crate::session::Groups;

@@ -10,7 +10,7 @@ use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::rebin::{RebinGrid, rebin_and_compute, rebin_group};
 use rsplot::YAxis;
 
-use crate::group_remap::{Failures, reason};
+use crate::failures::{Failures, reason};
 use crate::group_tools::{GroupChange, Pick, Report, Said, has_mu, pick, pick_each};
 use crate::limit::Limit;
 use crate::plot::{BLUE, ORANGE, RED};

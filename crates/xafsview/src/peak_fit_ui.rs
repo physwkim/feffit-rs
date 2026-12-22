@@ -14,7 +14,7 @@ use rsplot::YAxis;
 use xraydb::XrayDb;
 
 use crate::chi_io::one_line;
-use crate::group_remap::{Failures, reason};
+use crate::failures::{Failures, reason};
 use crate::group_tools::{Pick, Said, has_norm, pick, pick_each};
 use crate::limit::free;
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};

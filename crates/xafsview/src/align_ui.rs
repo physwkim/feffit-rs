@@ -15,7 +15,7 @@ use feffit::xasproc::mathutils::dmude;
 use rsplot::YAxis;
 use xraydb::XrayDb;
 
-use crate::group_remap::{Failures, reason};
+use crate::failures::{Failures, reason};
 use crate::group_tools::{
     GroupChange, Marks, Pick, Report, Said, checked, group_checkboxes, group_row, pick, pick_each,
 };

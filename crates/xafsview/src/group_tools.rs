@@ -9,7 +9,7 @@ use rmcp::schemars;
 
 use crate::limit::Given;
 
-use crate::group_remap::Failures;
+use crate::failures::Failures;
 use crate::plot::RED;
 use crate::session::Groups;
 use crate::widgets::{keyed_row, keyed_rows};

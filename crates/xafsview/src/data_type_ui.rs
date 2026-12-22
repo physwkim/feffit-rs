@@ -7,7 +7,7 @@ use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::change_data_type;
 use feffit::xasdata::{DataType, XasGroup};
 
-use crate::group_remap::Failures;
+use crate::failures::Failures;
 use crate::group_tools::{GroupChange, Report, Said, Scope, has_mu};
 use crate::session::Groups;
 

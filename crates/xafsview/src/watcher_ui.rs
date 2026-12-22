@@ -13,7 +13,7 @@ use eframe::egui;
 use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::align::{AlignFit, AlignWith, align_groups, apply_alignment};
 
-use crate::group_remap::reason;
+use crate::failures::reason;
 use crate::group_tools::{GroupChange, Pick, has_mu, pick};
 use crate::import::{BatchSetup, ImportState};
 use crate::limit::{Limit, free};
