@@ -2776,6 +2776,7 @@ impl XafsViewApp {
         let mut items = Vec::new();
         let read = read_columns(&path, None, |_| vec![0, 1]);
         let outcome = match read.and_then(|(file, left_out)| {
+            let file = file.sorted_by(0);
             let column = |i| file.column(i).ok_or(ReadError::NoData);
             Ok((column(0)?.to_vec(), column(1)?.to_vec(), left_out))
         }) {

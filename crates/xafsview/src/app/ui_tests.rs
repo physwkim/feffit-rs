@@ -8048,6 +8048,66 @@ fn a_theory_read_in_part_is_told() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A theory file gives the background of one whose k rises, whatever order its
+/// rows have, picked in the window or named to `theory`; of a k it has twice
+/// both points stay, in the file's order.
+#[test]
+fn a_theory_file_is_sorted_by_k() {
+    use crate::app::ui_tests::output_files::ask;
+    let mut rows: Vec<(f64, f64)> = (0..=400)
+        .map(|i| 0.05 * f64::from(i))
+        .map(|k| (k, (4.4 * k).sin() / (1.0 + k)))
+        .collect();
+    rows.insert(61, (rows[60].0, 0.5));
+    let rising = rows.clone();
+    rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let falling = rows;
+    let mut mixed = rising.clone();
+    mixed.swap(100, 140);
+
+    let dir = folder("theoryorder", &[("a.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("a.dat")]);
+    h.state_mut().tab = Tab::Autobk;
+    h.state_mut().session.current = Some(0);
+    h.run();
+    let mut chi = |theory: Option<(&str, bool)>| {
+        if let Some((name, by_hand)) = theory {
+            let path = dir.join(name);
+            if by_hand {
+                crate::desktop::PICKED.set(Some(path));
+                click(&mut h, "Load…");
+            } else {
+                let args = serde_json::from_value(json!({ "path": path })).unwrap();
+                h.state_mut().apply_mcp_theory(&args).unwrap();
+            }
+            let read = h.state().reduction.theory.as_ref().unwrap();
+            let read: Vec<_> = read.k.iter().copied().zip(read.chi.clone()).collect();
+            assert_eq!(read, rising, "{theory:?}");
+        }
+        let run = ask(&mut h, |reply| crate::mcp::McpRequest::RunAutobk { reply });
+        assert!(run.is_ok(), "{theory:?}: {run:?}");
+        h.state().session.groups[0].chi.clone().unwrap()
+    };
+    let without = chi(None);
+    for (name, rows) in [
+        ("rising.chi", &rising),
+        ("falling.chi", &falling),
+        ("mixed.chi", &mixed),
+    ] {
+        let text: String = rows.iter().map(|(k, chi)| format!("{k} {chi}\n")).collect();
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    let expected = chi(Some(("rising.chi", true)));
+    assert_ne!(expected, without);
+    for name in ["falling.chi", "mixed.chi"] {
+        for by_hand in [true, false] {
+            assert_eq!(chi(Some((name, by_hand))), expected, "{name} {by_hand}");
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A column file is read where what was not read of it is put in words.
 #[test]
 fn column_files_are_read_in_one_place() {

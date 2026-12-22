@@ -395,9 +395,6 @@ versioned independently.
   `enable_refine_bkg`.
 - A feffNNNN.dat with an unreadable row is refused with its line number,
   instead of being read without that row.
-- A theory χ(k) standard that does not rise in k is refused by name. The
-  background was fitted to it as if its points were in order, which bent
-  it.
 - A number printed as ***** (or --- or ?) in a data file no longer ends
   the scan there, dropping every row below it without a word; the point
   is kept without a value.
@@ -610,6 +607,10 @@ versioned independently.
   says why, instead of ± 0 or a number made of rounding: Feffit, peak
   fit, linear combination, alignment, log ratio and Fit peaks of the
   In-situ windows.
+- A theory χ(k) file whose k falls or is out of order is sorted by k
+  when it is read, as a spectrum's file is by energy; the library
+  refuses such a standard by name. The background was fitted to it as if
+  its points were in order, which bent it.
 
 ## [0.4.1] - 2026-12-17
 
