@@ -3520,6 +3520,8 @@ impl XafsViewApp {
         self.difference.remap_groups(remap);
         self.selfabs.remap_groups(remap);
         self.rebin.remap_groups(remap);
+        self.data_type.remap_groups(remap);
+        self.set_e0.remap_groups(remap);
         self.peak_fit.remap_groups(remap);
         self.watcher.remap_groups(remap);
         self.clean_undo.remap_groups(remap);
@@ -3598,6 +3600,8 @@ impl XafsViewApp {
         self.difference.group_changed(i);
         self.selfabs.group_changed(i);
         self.rebin.group_changed(i);
+        self.data_type.group_changed(i);
+        self.set_e0.group_changed(i);
         self.peak_fit.group_changed(i);
     }
 

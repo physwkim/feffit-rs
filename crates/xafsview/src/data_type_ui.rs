@@ -7,7 +7,11 @@ use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::change_data_type;
 use feffit::xasdata::{DataType, XasGroup};
 
+use crate::group_remap::{Failures, GroupRemap, Sources};
 use crate::group_tools::{GroupChange, Scope, has_mu};
+use crate::plot::RED;
+
+const NOT_CHANGED: &str = "not changed, as they failed to compute";
 
 /// Athena's three choices of data type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +75,7 @@ pub struct DataTypeWindow {
     scope: Scope,
     to: Kind,
     note: Option<String>,
+    failures: Failures,
 }
 
 impl Default for DataTypeWindow {
@@ -80,47 +85,56 @@ impl Default for DataTypeWindow {
             scope: Scope::Current,
             to: Kind::Mu,
             note: None,
+            failures: Failures::default(),
         }
     }
-}
-
-/// Give `targets` the data type `to`, each computed again with its settings
-/// (else `fallback`'s); a group that fails to compute keeps its old type.
-/// Returns the changes and what happened, an error when every group to
-/// change failed.
-fn change(
-    groups: &[XasGroup],
-    targets: &[usize],
-    to: Kind,
-    fallback: &ReduceParams,
-) -> Result<(Vec<GroupChange>, String), String> {
-    let (data_type, normalized) = to.flags();
-    let mut out = Vec::new();
-    let mut kept = Vec::new();
-    for &i in targets {
-        let mut g = groups[i].clone();
-        if (g.data_type, g.normalized) == (data_type, normalized) {
-            continue;
-        }
-        match change_data_type(&mut g, data_type, normalized, fallback) {
-            Ok(()) => out.push(GroupChange::Replace(i, g)),
-            Err(e) => kept.push(format!("{}: {e}", groups[i].label)),
-        }
-    }
-    let mut msg = format!("{} group(s) changed to {}", out.len(), to.label());
-    if !kept.is_empty() {
-        msg.push_str(&format!(
-            "; not changed, as they failed to compute: {}",
-            kept.join("; ")
-        ));
-        if out.is_empty() {
-            return Err(msg);
-        }
-    }
-    Ok((out, msg))
 }
 
 impl DataTypeWindow {
+    pub fn remap_groups(&mut self, remap: GroupRemap) {
+        self.failures.remap(remap);
+    }
+
+    pub fn group_changed(&mut self, i: usize) {
+        self.failures.group_changed(i);
+    }
+
+    /// Give `targets` the data type picked, each computed again with its
+    /// settings (else `fallback`'s); a group that fails to compute keeps its
+    /// old type. Returns the changes and what happened, an error when every
+    /// group to change failed.
+    fn change(
+        &mut self,
+        groups: &[XasGroup],
+        targets: &[usize],
+        fallback: &ReduceParams,
+    ) -> Result<(Vec<GroupChange>, String), String> {
+        let (data_type, normalized) = self.to.flags();
+        let mut out = Vec::new();
+        self.failures.clear();
+        for &i in targets {
+            let mut g = groups[i].clone();
+            if (g.data_type, g.normalized) == (data_type, normalized) {
+                continue;
+            }
+            match change_data_type(&mut g, data_type, normalized, fallback) {
+                Ok(()) => out.push(GroupChange::Replace(i, g)),
+                Err(e) => self
+                    .failures
+                    .add(format!("{}: {e}", groups[i].label), Sources::new([i])),
+            }
+        }
+        let mut msg = format!("{} group(s) changed to {}", out.len(), self.to.label());
+        self.note = Some(msg.clone());
+        if let Some(e) = self.failures.joined("; ") {
+            msg.push_str(&format!("; {NOT_CHANGED}: {e}"));
+            if out.is_empty() {
+                return Err(msg);
+            }
+        }
+        Ok((out, msg))
+    }
+
     pub fn show(
         &mut self,
         ctx: &egui::Context,
@@ -136,6 +150,7 @@ impl DataTypeWindow {
         let picked = self.scope.targets(groups, current, checked, has_mu);
         let mut clicked = false;
         let note = self.note.clone();
+        let not_changed = self.failures.joined("; ");
         crate::window::detached_with_action(
             ctx,
             "data_type",
@@ -171,14 +186,16 @@ impl DataTypeWindow {
                 if let Some(n) = &note {
                     ui.label(n);
                 }
+                if let Some(e) = &not_changed {
+                    ui.colored_label(RED, format!("{NOT_CHANGED}: {e}"));
+                }
             },
         );
         self.open = open;
         if clicked && !picked.is_empty() {
-            let (changes, msg) =
-                change(groups, &picked, self.to, fallback).unwrap_or_else(|m| (Vec::new(), m));
-            self.note = Some(msg);
-            return changes;
+            return self
+                .change(groups, &picked, fallback)
+                .map_or_else(|_| Vec::new(), |(changes, _)| changes);
         }
         Vec::new()
     }
@@ -197,11 +214,7 @@ impl DataTypeWindow {
         self.open = true;
         self.to = to;
         self.scope = scope;
-        let r = change(groups, &picked, self.to, fallback);
-        self.note = Some(match &r {
-            Ok((_, m)) | Err(m) => m.clone(),
-        });
-        let (changes, msg) = r?;
+        let (changes, msg) = self.change(groups, &picked, fallback)?;
         Ok((msg, changes))
     }
 

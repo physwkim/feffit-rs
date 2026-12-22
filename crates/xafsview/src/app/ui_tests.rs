@@ -3056,6 +3056,73 @@ fn a_shift_not_applied_is_told_after_the_others_moved() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// `tool` on cu and a group it cannot compute, bad: the window names bad once
+/// cu has changed, and until bad is changed or removed.
+fn names_the_group_left_as_it_was(
+    name: &str,
+    line: &str,
+    tool: fn(&mut XafsViewApp) -> Result<String, String>,
+) {
+    let dir = folder(name, &[("cu.dat", CU_XMU), ("bad.dat", &shifted(-1.0))]);
+    let mut h = harness();
+    load(&mut h, &["cu.dat", "bad.dat"].map(|n| dir.join(n)));
+    let mut bad = h.state().session.groups[1].clone();
+    bad.reduced_with.as_mut().unwrap().autobk.kmin = 90.0;
+    let change = |h: &mut Harness<'static, XafsViewApp>, i: usize, g: XasGroup| {
+        h.state_mut()
+            .apply_group_changes(vec![GroupChange::Replace(i, g)]);
+        h.run();
+    };
+    change(&mut h, 1, bad.clone());
+    let named = |h: &Harness<'static, XafsViewApp>| h.query_by_label_contains(line).is_some();
+
+    let msg = tool(h.state_mut()).unwrap();
+    assert!(msg.contains(line), "{msg}");
+    h.run();
+    assert!(named(&h), "cu's change is the tool's own");
+    change(&mut h, 1, bad);
+    assert!(!named(&h), "changed");
+
+    let _ = tool(h.state_mut());
+    h.run();
+    assert!(named(&h));
+    h.state_mut().remove_group(1);
+    h.run();
+    assert!(!named(&h), "removed");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn set_e0_names_a_group_left_as_it_was_until_it_changes() {
+    names_the_group_left_as_it_was("e0left", "not set: bad: ", |app| {
+        let args = serde_json::json!({"method": "default", "scope": "all"});
+        let r = app.set_e0.apply_mcp(
+            &app.session.groups,
+            None,
+            &[],
+            &app.reduction.reduce_params(),
+            &serde_json::from_value(args).unwrap(),
+        );
+        app.apply_group_tool(r)
+    });
+}
+
+#[test]
+fn data_type_names_a_group_left_as_it_was_until_it_changes() {
+    let line = "not changed, as they failed to compute: bad: ";
+    names_the_group_left_as_it_was("typeleft", line, |app| {
+        let args = serde_json::json!({"to": "norm", "scope": "all"});
+        let r = app.data_type.apply_mcp(
+            &app.session.groups,
+            None,
+            &[],
+            &app.reduction.reduce_params(),
+            &serde_json::from_value(args).unwrap(),
+        );
+        app.apply_group_tool(r)
+    });
+}
+
 /// An LCF target picked over MCP seeds the E range from its energies, and a
 /// target named again seeds it again, before the series checks the range.
 #[test]

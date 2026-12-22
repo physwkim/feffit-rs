@@ -8,7 +8,9 @@ use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::e0::{E0Method, recorded_edge, set_e0};
 use xraydb::XrayDb;
 
+use crate::group_remap::{Failures, GroupRemap, Sources};
 use crate::group_tools::{GroupChange, Scope, has_mu};
+use crate::plot::RED;
 
 /// Athena's E0 menu, in its order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,6 +76,7 @@ pub struct SetE0Window {
     /// Athena's `bkg_e0_fraction`.
     fraction: f64,
     note: Option<String>,
+    failures: Failures,
 }
 
 impl Default for SetE0Window {
@@ -85,6 +88,7 @@ impl Default for SetE0Window {
             method: Method::Default,
             fraction: 0.5,
             note: None,
+            failures: Failures::default(),
         }
     }
 }
@@ -108,6 +112,14 @@ fn tabulated(db: &XrayDb, g: &XasGroup) -> Result<(String, f64), String> {
 }
 
 impl SetE0Window {
+    pub fn remap_groups(&mut self, remap: GroupRemap) {
+        self.failures.remap(remap);
+    }
+
+    pub fn group_changed(&mut self, i: usize) {
+        self.failures.group_changed(i);
+    }
+
     fn method_of(&self, g: &XasGroup) -> Result<E0Method, String> {
         Ok(match self.method {
             Method::Default => E0Method::Default,
@@ -122,14 +134,14 @@ impl SetE0Window {
     /// its settings (else `fallback`'s); a group whose E0 cannot be set keeps
     /// its own. Returns the changes and what happened.
     pub fn set(
-        &self,
+        &mut self,
         groups: &[XasGroup],
         targets: &[usize],
         fallback: &ReduceParams,
     ) -> (Vec<GroupChange>, String) {
         let mut out = Vec::new();
         let mut done = Vec::new();
-        let mut kept = Vec::new();
+        self.failures.clear();
         for &i in targets {
             let mut g = groups[i].clone();
             let set = self
@@ -140,7 +152,9 @@ impl SetE0Window {
                     done.push(format!("{} {e0:.2} eV", g.label));
                     out.push(GroupChange::Replace(i, g));
                 }
-                Err(e) => kept.push(format!("{}: {e}", groups[i].label)),
+                Err(e) => self
+                    .failures
+                    .add(format!("{}: {e}", groups[i].label), Sources::new([i])),
             }
         }
         let mut msg = format!(
@@ -151,8 +165,9 @@ impl SetE0Window {
         if !done.is_empty() {
             msg.push_str(&format!(": {}", done.join(", ")));
         }
-        if !kept.is_empty() {
-            msg.push_str(&format!("; not set: {}", kept.join("; ")));
+        self.note = Some(msg.clone());
+        if let Some(e) = self.failures.joined("; ") {
+            msg.push_str(&format!("; not set: {e}"));
         }
         (out, msg)
     }
@@ -172,6 +187,7 @@ impl SetE0Window {
         let picked = self.scope.targets(groups, current, checked, has_mu);
         let mut clicked = false;
         let note = self.note.clone();
+        let not_set = self.failures.joined("; ");
         crate::window::detached_with_action(
             ctx,
             "set_e0",
@@ -222,13 +238,14 @@ impl SetE0Window {
                 if let Some(n) = &note {
                     ui.label(n);
                 }
+                if let Some(e) = &not_set {
+                    ui.colored_label(RED, format!("not set: {e}"));
+                }
             },
         );
         self.open = open;
         if clicked && !picked.is_empty() {
-            let (changes, msg) = self.set(groups, &picked, fallback);
-            self.note = Some(msg);
-            return changes;
+            return self.set(groups, &picked, fallback).0;
         }
         Vec::new()
     }
@@ -243,9 +260,7 @@ impl SetE0Window {
     ) -> (Vec<GroupChange>, String) {
         self.method = method;
         let picked = Scope::Current.targets(groups, current, &[], has_mu);
-        let (changes, msg) = self.set(groups, &picked, fallback);
-        self.note = Some(msg.clone());
-        (changes, msg)
+        self.set(groups, &picked, fallback)
     }
 
     /// MCP `set_e0`: set the E0 of the groups named, else those of `scope`,
@@ -266,7 +281,6 @@ impl SetE0Window {
             self.fraction = f;
         }
         let (changes, msg) = self.set(groups, &picked, fallback);
-        self.note = Some(msg.clone());
         if changes.is_empty() {
             return Err(msg);
         }
