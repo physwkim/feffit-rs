@@ -13,12 +13,12 @@ use std::sync::Arc;
 
 use eframe::egui;
 use feffit::digits::{found, given, statistic, value_and_error};
-use feffit::feffdat::{FeffDatFile, FeffPath, KGrid, ff2chi};
+use feffit::feffdat::{FeffDatFile, FeffPath, KGrid};
 use feffit::params::Parameters;
 use feffit::xasdata::{Window, XasGroup};
 use feffit::{
-    BadNumber, DataSet, FeffitResult, FitDataSet, FitError, FitSpace, PathSpec, Spec, Transform,
-    XafsOutput, feffit, feffit_eval, xafsft,
+    DataSet, FeffitResult, FitDataSet, FitError, FitSpace, PathSpec, Spec, Transform, XafsOutput,
+    feffit, feffit_eval, xafsft,
 };
 use rsplot::widget::form;
 
@@ -399,16 +399,28 @@ fn on_transform_grid(trans: &Transform, k: &[f64], chi: &[f64]) -> (Vec<f64>, Ve
     (grid, resampled)
 }
 
-/// χ of `dataset`'s paths at each of `k`, which need not lie on the
-/// transform's grid.
-fn model_chi_at(dataset: &mut DataSet, k: &[f64]) -> Result<Vec<f64>, BadNumber> {
+/// The sum of the χ of `dataset`'s paths at each of `k`, which need not lie on
+/// the transform's grid.
+fn model_chi_at(dataset: &mut DataSet, k: &[f64]) -> Result<Vec<f64>, FitError> {
     // The first point of a path's grid is taken as k = 0 and extrapolated from
     // the next two, so a `k` that starts later is given a point before it.
     let lead = usize::from(k.first().is_some_and(|&k| k >= dataset.transform().kstep()));
     let mut grid = vec![0.0; lead];
     grid.extend_from_slice(k);
-    let (_, mut chi) = ff2chi(&mut dataset.paths, &KGrid::Explicit(grid), dataset.interp)?;
-    Ok(chi.split_off(lead))
+    let mut chi = vec![0.0; k.len()];
+    let grid = KGrid::Explicit(grid);
+    for (path, p) in dataset.paths.iter_mut().enumerate() {
+        p.calc_chi(&grid, dataset.interp)
+            .map_err(|e| FitError::Path {
+                dataset: 0,
+                path,
+                reason: e.to_string(),
+            })?;
+        for (sum, c) in chi.iter_mut().zip(&p.chi[lead..]) {
+            *sum += c;
+        }
+    }
+    Ok(chi)
 }
 
 /// A spec field is a constant when it parses as a number, else an expression.
@@ -1174,22 +1186,25 @@ impl FitInputs {
     /// and the transforms of both.
     fn model_plot(
         &self,
+        model: &ModelInputs,
         dataset: &mut DataSet,
         data_k: &[f64],
         data_chi: &[f64],
         rmax_out: f64,
         reduction: String,
     ) -> Result<FeffitPlot, String> {
-        let model_chi = model_chi_at(dataset, data_k).map_err(|e| e.to_string())?;
-        let out = dataset
-            .save_outputs(rmax_out, false)
-            .map_err(|e| e.to_string())?;
+        let grid = dataset.model_k().to_vec();
+        let mut chi_at = |k: &[f64]| model_chi_at(dataset, k).map_err(|e| model.refusal(e));
+        let (model_chi, on_grid) = (chi_at(data_k)?, chi_at(&grid)?);
+        let transformed =
+            |chi: &[f64]| xafsft(dataset.transform(), chi, rmax_out).map_err(|e| e.to_string());
+        let (data, fitted) = (transformed(dataset.data_chi())?, transformed(&on_grid)?);
         Ok(FeffitPlot {
             data_k: data_k.to_vec(),
             data_chi: data_chi.to_vec(),
             model_chi,
-            data: out.data,
-            model: out.model,
+            data,
+            model: fitted,
             kweight: self.ft.kweight,
             has_model: true,
             reduction,
@@ -1262,12 +1277,16 @@ impl FitInputs {
 
         // No fit: forward-evaluate the model at the guess values, no optimisation.
         if !model.fit {
-            feffit_eval(&mut params, &mut fds)
-                .map_err(|e| format!("model eval failed: {}", model.refusal(e)))?;
+            let evaluated = feffit_eval(&mut params, &mut fds).map_err(|e| model.refusal(e));
             let dataset = &mut fds[0].dataset;
+            let plot = evaluated
+                .and_then(|()| {
+                    self.model_plot(model, dataset, data_k, data_chi, rmax_out, reduction)
+                })
+                .map_err(|why| format!("model eval failed: {why}"))?;
             return Ok(Ran {
                 summary: "No fit: forward model at the current guess values.".to_owned(),
-                plot: self.model_plot(dataset, data_k, data_chi, rmax_out, reduction)?,
+                plot,
                 result: None,
             });
         }
@@ -1276,7 +1295,7 @@ impl FitInputs {
         let res = feffit(&mut params, &mut fds)
             .map_err(|e| format!("fit failed: {}", model.refusal(e)))?;
         let dataset = &mut fds[0].dataset;
-        let plot = self.model_plot(dataset, data_k, data_chi, rmax_out, reduction)?;
+        let plot = self.model_plot(model, dataset, data_k, data_chi, rmax_out, reduction)?;
 
         let mut summary = format!(
             "Fit: χ²ᵣ = {}, R = {}, n_idp = {:.1}, nvarys = {}, info = {}",

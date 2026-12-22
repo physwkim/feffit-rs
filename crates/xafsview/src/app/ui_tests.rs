@@ -19603,3 +19603,85 @@ fn a_fit_refused_for_its_data_counts_no_data_sets() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn an_error_of_one_path_names_it_and_one_of_a_variable_the_variable() {
+    use crate::mcp::McpRequest;
+    use serde_json::{Value, from_value, json};
+    let dir = folder("whosefault", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    for n in 1..=2 {
+        let data = concat!(env!("CARGO_MANIFEST_DIR"), "/../feffit/tests/data");
+        let args = from_value(json!({ "path": format!("{data}/feff000{n}.dat") })).unwrap();
+        h.state_mut().mcp_add_path(args).unwrap();
+    }
+    let path = |h: &mut Harness<'static, XafsViewApp>, args: Value| {
+        let args = from_value(args).unwrap();
+        output_files::ask(h, |reply| McpRequest::SetPath { args, reply }).unwrap();
+    };
+    path(&mut h, json!({ "index": 0, "enabled": false }));
+
+    let told = |h: &mut Harness<'static, XafsViewApp>, mode, why: &str| {
+        h.state_mut().feffit.set_fit_mode(mode);
+        let failed = match mode {
+            FitMode::Fit => "fit failed: ",
+            _ => "model eval failed: ",
+        };
+        h.state_mut().run_feffit();
+        settle(h);
+        let line = h.state().status.line().to_owned();
+        assert!(line.contains(&format!("{failed}{why}")), "{line}");
+        let fit = output_files::ask(h, |reply| McpRequest::RunFit { mode: None, reply });
+        let fit = fit.unwrap_err();
+        assert!(fit.contains(&format!("{failed}{why}")), "{fit}");
+        for args in [json!({ "action": "run_all" }), json!({})] {
+            let args = from_value(args).unwrap();
+            let batch = output_files::ask(h, |reply| McpRequest::FeffitBatch { args, reply });
+            let batch = batch.unwrap_or_else(|e| e);
+            assert!(batch.contains(why), "{batch}");
+        }
+    };
+    let both = [FitMode::Fit, FitMode::NoFit];
+    for (deltar, why) in [
+        ("alpha*nosuch", "unknown variable 'nosuch'"),
+        ("alpha*(", "parse error"),
+    ] {
+        path(&mut h, json!({ "index": 1, "deltar": deltar }));
+        let why = format!("path 2, feff0002.dat: path parameter expression: {why}");
+        for mode in both {
+            told(&mut h, mode, &why);
+        }
+    }
+    path(
+        &mut h,
+        json!({ "index": 1, "deltar": "alpha", "degen": "1e10*1e10" }),
+    );
+    told(
+        &mut h,
+        FitMode::NoFit,
+        "path 2, feff0002.dat: degen must be",
+    );
+
+    path(
+        &mut h,
+        json!({ "index": 1, "degen": "12", "deltar": "alpha*wrong" }),
+    );
+    let unknown = "parameter 'wrong': unknown variable 'nosuch'";
+    for (expr, why) in [
+        ("2*nosuch", unknown.to_owned()),
+        ("reff*nosuch", unknown.to_owned()),
+        (
+            "sigma2_debye(1e20, 300)",
+            "path 2, feff0002.dat: parameter 'wrong': 'sigma2_debye': t".to_owned(),
+        ),
+    ] {
+        let wrong = json!({ "name": "wrong", "kind": "expr", "expr": expr });
+        let args = from_value(json!({ "feffit": { "params": [wrong] } })).unwrap();
+        output_files::ask(&mut h, |reply| McpRequest::SetParams { args, reply }).unwrap();
+        for mode in both {
+            told(&mut h, mode, &why);
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

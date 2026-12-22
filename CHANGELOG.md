@@ -561,6 +561,9 @@ versioned independently.
   more than 50 eV from the spectrum's E₀; a wrong element showed only as
   an odd edge step.
 - A fit refused for its data gives the reason without "dataset 0:".
+- An error in a path's expression names the path, and one in a
+  parameter's expression the parameter; both read "path parameter
+  expression" with no name.
 
 ## [0.4.1] - 2026-12-17
 

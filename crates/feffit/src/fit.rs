@@ -179,14 +179,13 @@ pub struct FeffitResult {
 pub enum FitError {
     /// A global constraint failed to resolve.
     Param(ParamError),
-    /// A path-parameter expression failed to parse or evaluate.
-    Expr(ExprError),
     /// Mismatched path/spec counts or other structural problem.
     Shape(String),
     /// A data set cannot be fitted. `dataset` is its place, from 0, in the fit.
     DataSet { dataset: usize, reason: String },
-    /// A path cannot be computed. `dataset` is the place, from 0, of its data
-    /// set in the fit, and `path` its own in [`DataSet::paths`].
+    /// A path cannot be computed, or an expression of its own failed to parse
+    /// or evaluate. `dataset` is the place, from 0, of its data set in the fit,
+    /// and `path` its own in [`DataSet::paths`].
     Path {
         dataset: usize,
         path: usize,
@@ -206,7 +205,6 @@ impl std::fmt::Display for FitError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             FitError::Param(e) => write!(f, "{e}"),
-            FitError::Expr(e) => write!(f, "path parameter expression: {e}"),
             FitError::Shape(s) => write!(f, "{s}"),
             FitError::DataSet { dataset, reason } => write!(f, "dataset {dataset}: {reason}"),
             FitError::Path {
@@ -247,16 +245,36 @@ impl FitError {
             reason: reason.to_string(),
         }
     }
+
+    /// The refusal of the path at `(data set, path)`.
+    fn of_path((dataset, path): (usize, usize), reason: impl ToString) -> Self {
+        FitError::Path {
+            dataset,
+            path,
+            reason: reason.to_string(),
+        }
+    }
+
+    /// The refusal of an expression evaluated for the path at `place`: its own,
+    /// or that of the per-path definition `def`, which is told by its name. The
+    /// path is told too where its file may be what is wrong.
+    fn of_expr(place: (usize, usize), def: Option<&str>, e: ExprError) -> Self {
+        match (e, def) {
+            (ExprError::UnknownVar(n), _) if PATH_SYMBOLS.contains(&n.as_str()) => {
+                FitError::of_path(place, format!("its feff file gives no number for `{n}`"))
+            }
+            (e, None) => FitError::of_path(place, format!("path parameter expression: {e}")),
+            (e @ ExprError::Argument(..), Some(def)) => {
+                FitError::of_path(place, ParamError::Expr(def.to_owned(), e))
+            }
+            (e, Some(def)) => ParamError::Expr(def.to_owned(), e).into(),
+        }
+    }
 }
 
 impl From<ParamError> for FitError {
     fn from(e: ParamError) -> Self {
         FitError::Param(e)
-    }
-}
-impl From<ExprError> for FitError {
-    fn from(e: ExprError) -> Self {
-        FitError::Expr(e)
     }
 }
 
@@ -268,6 +286,8 @@ enum CompiledSpec {
 }
 
 struct CompiledPathSpec {
+    /// The place of its data set in the fit, and its own there.
+    place: (usize, usize),
     degen: CompiledSpec,
     s02: CompiledSpec,
     e0: CompiledSpec,
@@ -333,26 +353,25 @@ fn prepared(di: usize, fds: &mut FitDataSet) -> Result<Vec<CompiledPathSpec>, Fi
         .map_err(|e| FitError::of_data_set(di, e))?;
     let specs = fds.specs.iter().enumerate();
     specs
-        .map(|(pi, spec)| CompiledPathSpec::new(di, pi, spec))
+        .map(|(pi, spec)| CompiledPathSpec::new((di, pi), spec))
         .collect()
 }
 
 impl CompiledPathSpec {
-    fn new(di: usize, pi: usize, spec: &PathSpec) -> Result<Self, FitError> {
+    fn new(place: (usize, usize), spec: &PathSpec) -> Result<Self, FitError> {
         let compile = |name, spec: &Spec| {
             Ok::<_, FitError>(match spec {
                 Spec::Const(v) => {
-                    number::size(name, *v).map_err(|e| FitError::Path {
-                        dataset: di,
-                        path: pi,
-                        reason: e.to_string(),
-                    })?;
+                    number::size(name, *v).map_err(|e| FitError::of_path(place, e))?;
                     CompiledSpec::Const(*v)
                 }
-                Spec::Expr(s) => CompiledSpec::Expr(parse(s)?),
+                Spec::Expr(s) => {
+                    CompiledSpec::Expr(parse(s).map_err(|e| FitError::of_expr(place, None, e))?)
+                }
             })
         };
         Ok(CompiledPathSpec {
+            place,
             degen: compile("degen", &spec.degen)?,
             s02: compile("s02", &spec.s02)?,
             e0: compile("e0", &spec.e0)?,
@@ -372,17 +391,21 @@ impl CompiledPathSpec {
         base: &HashMap<String, f64>,
         defs: &[PathDef],
         fdat: &FeffDatFile,
-    ) -> Result<PathParams, ExprError> {
+    ) -> Result<PathParams, FitError> {
         let mut sym = path_symbols(base, fdat);
         let ctx = PathFuncCtx { fdat };
         for (name, e) in defs {
-            let v = e.eval_ctx(&sym, &ctx)?;
+            let v = e.eval_ctx(&sym, &ctx);
+            let v = v.map_err(|e| FitError::of_expr(self.place, Some(name), e))?;
             sym.insert(name.clone(), v);
         }
-        let ev = |c: &CompiledSpec| -> Result<f64, ExprError> {
+        let ev = |c: &CompiledSpec| -> Result<f64, FitError> {
             match c {
                 CompiledSpec::Const(v) => Ok(*v),
-                CompiledSpec::Expr(e) => e.eval_ctx(&sym, &ctx),
+                CompiledSpec::Expr(e) => {
+                    let v = e.eval_ctx(&sym, &ctx);
+                    v.map_err(|e| FitError::of_expr(self.place, None, e))
+                }
             }
         };
         Ok(PathParams {
@@ -409,19 +432,23 @@ impl CompiledPathSpec {
         defs: &[PathDef],
         nvar: usize,
         fdat: &FeffDatFile,
-    ) -> Result<[(f64, Vec<f64>); 8], ExprError> {
+    ) -> Result<[(f64, Vec<f64>); 8], FitError> {
         let mut sym = path_symbols(base, fdat);
         let mut grads = grads.clone();
         let ctx = PathFuncCtx { fdat };
         for (name, e) in defs {
-            let (v, g) = e.eval_dual_ctx(&sym, &grads, &ctx)?;
+            let vg = e.eval_dual_ctx(&sym, &grads, &ctx);
+            let (v, g) = vg.map_err(|e| FitError::of_expr(self.place, Some(name), e))?;
             sym.insert(name.clone(), v);
             grads.insert(name.clone(), g);
         }
-        let ev = |c: &CompiledSpec| -> Result<(f64, Vec<f64>), ExprError> {
+        let ev = |c: &CompiledSpec| -> Result<(f64, Vec<f64>), FitError> {
             match c {
                 CompiledSpec::Const(v) => Ok((*v, vec![0.0; nvar])),
-                CompiledSpec::Expr(e) => e.eval_dual_ctx(&sym, &grads, &ctx),
+                CompiledSpec::Expr(e) => {
+                    let vg = e.eval_dual_ctx(&sym, &grads, &ctx);
+                    vg.map_err(|e| FitError::of_expr(self.place, None, e))
+                }
             }
         };
         Ok([
@@ -589,17 +616,8 @@ fn apply_params(
     params.update_constraints()?;
     let base = params.symbols();
     for (di, (fds, cds)) in datasets.iter_mut().zip(compiled).enumerate() {
-        for (pi, (path, cspec)) in fds.dataset.paths.iter_mut().zip(cds).enumerate() {
-            path.params = match cspec.eval(&base, defs, path.feffdat()) {
-                Err(ExprError::UnknownVar(n)) if PATH_SYMBOLS.contains(&n.as_str()) => {
-                    return Err(FitError::Path {
-                        dataset: di,
-                        path: pi,
-                        reason: format!("its feff file gives no number for `{n}`"),
-                    });
-                }
-                evaluated => evaluated?,
-            };
+        for (path, cspec) in fds.dataset.paths.iter_mut().zip(cds) {
+            path.params = cspec.eval(&base, defs, path.feffdat())?;
         }
         // feed the current background spline coefficients (the `bkg*` variables)
         // into the dataset so its residual subtracts the refined background.
@@ -763,11 +781,7 @@ fn fit_with(
         for (pi, path) in data.paths.iter_mut().enumerate() {
             if path.params.check().is_ok() {
                 path.calc_chi(&grid, data.interp)
-                    .map_err(|e| FitError::Path {
-                        dataset: di,
-                        path: pi,
-                        reason: e.to_string(),
-                    })?;
+                    .map_err(|e| FitError::of_path((di, pi), e))?;
             }
         }
     }
@@ -1099,7 +1113,7 @@ mod unused_vars_tests {
             deltar: Spec::Expr("0.01*reff".into()),
             ..PathSpec::defaults(12.0)
         };
-        let compiled = vec![vec![CompiledPathSpec::new(0, 0, &spec).unwrap()]];
+        let compiled = vec![vec![CompiledPathSpec::new((0, 0), &spec).unwrap()]];
         assert_eq!(unused_vars(&params, &compiled, &[]), ["del_e0", "alpha"]);
         let defs = [
             ("drcorr".to_owned(), parse("alpha*reff").unwrap()),
@@ -1117,7 +1131,7 @@ mod unused_vars_tests {
             e0: Spec::Expr("e1".into()),
             ..PathSpec::defaults(12.0)
         };
-        let compiled = vec![vec![CompiledPathSpec::new(0, 0, &spec).unwrap()]];
+        let compiled = vec![vec![CompiledPathSpec::new((0, 0), &spec).unwrap()]];
         assert!(unused_vars(&params, &compiled, &[]).is_empty());
     }
 }
