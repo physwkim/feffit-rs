@@ -246,7 +246,8 @@ fn autobk_refuses_a_k_grid_longer_than_its_transform() {
     };
     let refused = |most: usize| {
         Err(format!(
-            "the settings ask for more than {most} points in the k range above E0 (kmin to kmax)"
+            "the settings ask for more than {most} points in the k range above E0 \
+             (kmin to kmax in steps of kstep)"
         ))
     };
     assert_eq!(points(0.002, 2048), refused(2048));

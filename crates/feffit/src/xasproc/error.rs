@@ -64,7 +64,7 @@ impl fmt::Display for Region {
         f.write_str(match self {
             Region::Spectrum => "the spectrum",
             Region::PostEdge => "the normalization range (norm1 to norm2)",
-            Region::AboveE0 => "the k range above E0 (kmin to kmax)",
+            Region::AboveE0 => "the k range above E0 (kmin to kmax in steps of kstep)",
             Region::Knots => {
                 "the k range (kmin to kmax) for the spline knots rbkg or nknots asks for"
             }
