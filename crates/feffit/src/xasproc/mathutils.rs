@@ -483,9 +483,9 @@ pub fn convolve_full(a: &[f64], v: &[f64]) -> Vec<f64> {
     out
 }
 
-/// The products summed one by one, as numpy does; more would take minutes, and
+/// The products summed one by one, as numpy does; more, up to hours of them,
 /// go through a transform, equal to rounding.
-const MOST_PRODUCTS: usize = 1 << 29;
+const MOST_PRODUCTS: usize = 1 << 26;
 
 fn convolve_by_dft(a: &[f64], v: &[f64], n: usize) -> Vec<f64> {
     let transform = |y: &[f64]| {

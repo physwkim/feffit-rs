@@ -14,7 +14,7 @@
 
 use crate::number::{self, end, require};
 use crate::xasproc::error::{ReduceError, Region};
-use crate::xasproc::mathutils::{MAX_GRID, etok, index_of, ktoe, remove_dups, remove_nans2};
+use crate::xasproc::mathutils::{MAX_GRID, etok, ktoe, remove_dups, remove_nans2};
 
 const TINY_ENERGY: f64 = 0.00050;
 
@@ -331,7 +331,12 @@ pub fn rebin_xafs(energy: &[f64], mu: &[f64], p: &RebinParams) -> Result<Rebinne
     }
 
     // segment boundaries in the input energy array
-    let bounds: Vec<usize> = en.iter().map(|&e| index_of(energy, e)).collect();
+    let mut lowest = energy.to_vec();
+    for i in (1..n).rev() {
+        lowest[i - 1] = lowest[i - 1].min(lowest[i]);
+    }
+    let at_or_below = |e: f64| lowest.partition_point(|&l| l <= e).saturating_sub(1);
+    let bounds: Vec<usize> = en.iter().map(|&e| at_or_below(e)).collect();
     let nen = en.len();
     let mut mu_out = Vec::with_capacity(nen);
     let mut err_out = Vec::with_capacity(nen);
@@ -345,7 +350,7 @@ pub fn rebin_xafs(energy: &[f64], mu: &[f64], p: &RebinParams) -> Result<Rebinne
             (bounds[i] + bounds[i + 1]).div_ceil(2)
         };
         if i == 0 && j0 == 0 {
-            j0 = index_of(energy, en[0] - 5.0);
+            j0 = at_or_below(en[0] - 5.0);
         }
 
         let val = if j1.saturating_sub(j0) < 3 {
