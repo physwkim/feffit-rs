@@ -2548,6 +2548,59 @@ fn a_shift_field_entered_and_left_keeps_the_fit() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// An LCF or PCA read after the E range moved, however little, says which
+/// range its result is of.
+#[test]
+fn a_result_is_not_reported_for_an_e_range_moved_since() {
+    fn args<T: serde::de::DeserializeOwned>(v: serde_json::Value) -> T {
+        serde_json::from_value(v).unwrap()
+    }
+    let dir = folder(
+        "rangemoved",
+        &[
+            ("cu.dat", CU_XMU),
+            ("low.dat", &shifted(-2.0)),
+            ("mix.dat", &cu_mixture(0.3)),
+        ],
+    );
+    let mut h = harness();
+    load(
+        &mut h,
+        &["cu.dat", "low.dat", "mix.dat"].map(|n| dir.join(n)),
+    );
+    let app = h.state_mut();
+    let groups = app.session.groups.clone();
+
+    let mut lcf = |v| app.lcf.apply_mcp(&groups, &[], &args(v)).unwrap();
+    let read = lcf(
+        serde_json::json!({"target": "mix", "standards": ["cu", "low"], "emin": 8960.0, "emax": 9050.0}),
+    );
+    assert!(read.contains("E range [8960.0, 9050.0] eV"), "{read}");
+    let same = lcf(serde_json::json!({"emin": 8960.0, "run": false}));
+    assert_eq!(same, read);
+    let moved = lcf(serde_json::json!({"emin": 8960.04, "run": false}));
+    assert!(moved.contains("E range [8960.04, 9050.0] eV"), "{moved}");
+    let run = read.lines().next().unwrap();
+    assert!(
+        moved.contains(&format!("not run; the last fit, with {run}:")),
+        "{moved}"
+    );
+
+    let mut pca = |v| app.pca.apply_mcp(&groups, &args(v)).unwrap();
+    let training = ["cu", "low", "mix"];
+    let read = pca(
+        serde_json::json!({"training": training, "emin": 8960.0, "emax": 9050.0, "action": "train"}),
+    );
+    let run = read.lines().next().unwrap();
+    assert!(run.ends_with("E range [8960.0, 9050.0] eV"), "{read}");
+    let moved = pca(serde_json::json!({"emax": 9050.04}));
+    assert!(
+        moved.contains(&format!("not trained; the last training, with {run}:")),
+        "{moved}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// An LCF target picked over MCP seeds the E range from its energies, and a
 /// target named again seeds it again, before the series checks the range.
 #[test]
@@ -2573,7 +2626,7 @@ fn an_lcf_target_picked_seeds_the_e_range() {
     let groups = app.session.groups.clone();
     let args = |v: serde_json::Value| -> crate::mcp::LcfArgs { serde_json::from_value(v).unwrap() };
     let e = &groups[0].energy;
-    let range = format!("E range [{:.1}, {:.1}] eV", e[0], e[e.len() - 1]);
+    let range = format!("E range [{:?}, {:?}] eV", e[0], e[e.len() - 1]);
     let r = app
         .lcf
         .apply_mcp(

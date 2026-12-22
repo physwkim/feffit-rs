@@ -427,7 +427,7 @@ impl LcfWindow {
     /// The array, E range and bounds a fit uses, as the controls are now.
     fn fit_settings(&self) -> String {
         format!(
-            "array {}, E range [{:.1}, {:.1}] eV, weights {}",
+            "array {}, E range [{:?}, {:?}] eV, weights {}",
             if self.use_flat { "flat" } else { "norm" },
             self.emin,
             self.emax,
@@ -1248,7 +1248,7 @@ impl PcaWindow {
     /// What a training uses, as the controls are now.
     fn settings(&self, groups: &[XasGroup]) -> String {
         format!(
-            "training {}, array {}, E range [{:.1}, {:.1}] eV",
+            "training {}, array {}, E range [{:?}, {:?}] eV",
             names(groups, &self.training_set(groups)),
             if self.use_flat { "flat" } else { "norm" },
             self.emin,
