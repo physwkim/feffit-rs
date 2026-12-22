@@ -12,7 +12,7 @@ use feffit::xasdata::process::logratio::{LogRatio, log_ratio_groups};
 use feffit::xasdata::process::{How, compute_like};
 use rsplot::YAxis;
 
-use crate::group_remap::GroupRemap;
+use crate::group_remap::{GroupRemap, Picks};
 use crate::group_tools::{GroupChange, group_combo, has_chi, has_mu, pick};
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, GREEN, ORANGE, RED};
@@ -69,6 +69,13 @@ pub struct DifferenceWindow {
     drawn: u64,
 }
 
+impl Picks for DifferenceWindow {
+    fn remap_groups(&mut self, remap: GroupRemap) {
+        self.standard = self.standard.and_then(|i| remap.index(i));
+        self.data = self.data.and_then(|i| remap.index(i));
+    }
+}
+
 impl DifferenceWindow {
     /// Build the window with its own plot (`PlotId` 11).
     pub fn new(render_state: &RenderState) -> Self {
@@ -99,11 +106,6 @@ impl DifferenceWindow {
             dirty: true,
             drawn: 0,
         }
-    }
-
-    pub fn remap_groups(&mut self, remap: GroupRemap) {
-        self.standard = self.standard.and_then(|i| remap.index(i));
-        self.data = self.data.and_then(|i| remap.index(i));
     }
 
     pub fn plot_mut(&mut self) -> &mut crate::plot::Plot {

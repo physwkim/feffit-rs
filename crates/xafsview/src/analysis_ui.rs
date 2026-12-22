@@ -22,7 +22,7 @@ use feffit::xasproc::energy_rows;
 use rsplot::YAxis;
 
 use crate::chi_io::one_line;
-use crate::group_remap::{Failures, GroupRemap};
+use crate::group_remap::{Failures, GroupRemap, Picks};
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, CYAN, GREEN, ORANGE, PURPLE, RED};
 use crate::session::{Groups, Held};
@@ -185,15 +185,15 @@ pub struct LcfWindow {
     drawn: u64,
 }
 
-impl LcfWindow {
-    /// Follow a change to the session's group list: the target and the
-    /// per-group checks stay on their groups, or are dropped with them.
-    pub fn remap_groups(&mut self, remap: GroupRemap) {
+impl Picks for LcfWindow {
+    fn remap_groups(&mut self, remap: GroupRemap) {
         self.target = self.target.and_then(|i| remap.index(i));
         self.seeded_for = self.seeded_for.and_then(|i| remap.index(i));
         remap.flags(&mut self.components);
     }
+}
 
+impl LcfWindow {
     /// The window's plot, for gestures made without the pointer (MCP `graph`).
     pub fn plot_mut(&mut self) -> &mut crate::plot::Plot {
         &mut self.plot
@@ -894,15 +894,15 @@ fn fittable(model: &PcaModel) -> usize {
     model.components.len().min(model.mean.len()) - 1
 }
 
-impl PcaWindow {
-    /// Follow a change to the session's group list: the target and the
-    /// per-group checks stay on their groups, or are dropped with them.
-    pub fn remap_groups(&mut self, remap: GroupRemap) {
+impl Picks for PcaWindow {
+    fn remap_groups(&mut self, remap: GroupRemap) {
         self.target = self.target.and_then(|i| remap.index(i));
         self.seeded_for = self.seeded_for.and_then(|i| remap.index(i));
         remap.flags(&mut self.training);
     }
+}
 
+impl PcaWindow {
     /// The window's plot, for gestures made without the pointer (MCP `graph`).
     pub fn plot_mut(&mut self) -> &mut crate::plot::Plot {
         &mut self.plot

@@ -18,7 +18,7 @@ use rayon::prelude::*;
 
 use crate::chi_io::one_line;
 use crate::feffit_ui::{FeffitPlot, FeffitUi, SavedPath};
-use crate::group_remap::GroupRemap;
+use crate::group_remap::{GroupRemap, Picks};
 use crate::limit::Limit;
 use crate::plot::RED;
 use crate::session::{Groups, Stamp};
@@ -170,6 +170,12 @@ impl Default for FeffitBatch {
             show_on_graph: true,
             graph_dirty: false,
         }
+    }
+}
+
+impl Picks for FeffitBatch {
+    fn remap_groups(&mut self, remap: GroupRemap) {
+        self.anchor = self.anchor.and_then(|i| remap.index(i));
     }
 }
 
@@ -485,10 +491,6 @@ impl FeffitBatch {
     /// Feffit graph when it returns `true`.
     pub fn take_graph_dirty(&mut self) -> bool {
         std::mem::take(&mut self.graph_dirty)
-    }
-
-    pub fn remap_groups(&mut self, remap: GroupRemap) {
-        self.anchor = self.anchor.and_then(|i| remap.index(i));
     }
 
     fn any_result(&self, groups: &Groups) -> bool {

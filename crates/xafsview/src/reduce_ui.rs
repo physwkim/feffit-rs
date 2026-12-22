@@ -14,7 +14,7 @@ use feffit::xasdata::{
     AutobkParams, FtParams, PreEdgeParams, ReduceParams, Window, XasGroup, XftrParams,
 };
 
-use crate::group_remap::GroupRemap;
+use crate::group_remap::{GroupRemap, Picks};
 use crate::limit::Limit;
 use crate::outputs::{CHI, Stem};
 
@@ -255,6 +255,15 @@ impl Default for ReductionUi {
     }
 }
 
+impl Picks for ReductionUi {
+    fn remap_groups(&mut self, remap: GroupRemap) {
+        self.typed_output = self
+            .typed_output
+            .take()
+            .and_then(|(i, name)| Some((remap.index(i)?, name)));
+    }
+}
+
 impl ReductionUi {
     /// Apply a band drag on the k (kmin/kmax) or R (rmin/rmax) graph, held to the
     /// ranges of those fields (see [`crate::plot::dragged_window`]). Returns
@@ -312,14 +321,6 @@ impl ReductionUi {
             self.typed_output = current.map(|(i, _)| (i, text));
         }
         r
-    }
-
-    /// Follow a change to the session's group list.
-    pub fn remap_groups(&mut self, remap: GroupRemap) {
-        self.typed_output = self
-            .typed_output
-            .take()
-            .and_then(|(i, name)| Some((remap.index(i)?, name)));
     }
 
     /// Pre-edge parameters for this selection.

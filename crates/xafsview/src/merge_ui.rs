@@ -10,7 +10,7 @@ use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
 use feffit::xasdata::process::{How, compute_like};
 use rsplot::YAxis;
 
-use crate::group_remap::{Failures, GroupRemap};
+use crate::group_remap::{Failures, GroupRemap, Picks};
 use crate::group_tools::{GroupChange, checked, group_checkboxes, has_chi, has_mu, has_norm};
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
 use crate::session::{Groups, Held};
@@ -68,6 +68,13 @@ pub struct MergeWindow {
     drawn: u64,
 }
 
+impl Picks for MergeWindow {
+    fn remap_groups(&mut self, remap: GroupRemap) {
+        remap.flags(&mut self.picked);
+        self.standard = self.standard.and_then(|i| remap.index(i));
+    }
+}
+
 impl MergeWindow {
     /// Build the window with its own plot (`PlotId` 9).
     pub fn new(render_state: &RenderState) -> Self {
@@ -86,11 +93,6 @@ impl MergeWindow {
             dirty: true,
             drawn: 0,
         }
-    }
-
-    pub fn remap_groups(&mut self, remap: GroupRemap) {
-        remap.flags(&mut self.picked);
-        self.standard = self.standard.and_then(|i| remap.index(i));
     }
 
     pub fn plot_mut(&mut self) -> &mut crate::plot::Plot {

@@ -18,7 +18,7 @@ use crate::difference_ui::DifferenceWindow;
 use crate::e0_ui::SetE0Window;
 use crate::feffit_batch::{BatchAction, FeffitBatch};
 use crate::feffit_ui::{FeffitAction, FeffitPlot, FeffitUi, FitMode};
-use crate::group_remap::GroupRemap;
+use crate::group_remap::{GroupRemap, Picks};
 use crate::group_tools::GroupChange;
 use crate::group_values_ui::GroupValuesWindow;
 use crate::import::{BatchSetup, ImportState, ReadingFormat};
@@ -178,7 +178,7 @@ pub struct XafsViewApp {
     data_window_reveal: bool,
     /// Last plain-clicked Run-checkbox row in the Data window: the anchor a
     /// shift-click extends from ([`widgets::select_index_list`]'s convention).
-    /// Cleared when rows are removed, which would shift the indices under it.
+    /// It follows its group.
     ///
     /// [`widgets::select_index_list`]: crate::widgets::select_index_list
     data_check_anchor: Option<usize>,
@@ -3556,20 +3556,95 @@ impl XafsViewApp {
         true
     }
 
+    /// Every field that keeps a group by its place. The app is taken apart in
+    /// full, so a new field does not compile before it is put on either side.
+    fn picks(&mut self) -> [&mut dyn Picks; 14] {
+        let Self {
+            reduction,
+            feffit_batch,
+            data_check_anchor,
+            lcf,
+            pca,
+            xanes,
+            mback,
+            merge,
+            align,
+            difference,
+            selfabs,
+            rebin,
+            peak_fit,
+            watcher,
+            // The session moves its own; the others keep no group's place.
+            session: _,
+            own_chi_stems: _,
+            tab: _,
+            plot: _,
+            import: _,
+            show_all_groups: _,
+            show_bkg: _,
+            stack: _,
+            feffit: _,
+            feffit_tab_run: _,
+            feffit_show_all_fits: _,
+            open_data: _,
+            data_window_open: _,
+            data_window_reveal: _,
+            feffit_batch_open: _,
+            edit_xmu: _,
+            wavelet: _,
+            plot_data: _,
+            group_values: _,
+            data_type: _,
+            set_e0: _,
+            periodic: _,
+            ion_chamber: _,
+            powder: _,
+            ke_convert: _,
+            time_resolved: _,
+            insitu: _,
+            atoms_tab: _,
+            feff_tab: _,
+            plot_sites: _,
+            feff_inp: _,
+            sub_base_draft: _,
+            last_refit_key: _,
+            last_tab: _,
+            about_open: _,
+            status: _,
+            jobs: _,
+            ui_scale: _,
+            dark_mode: _,
+            mcp: _,
+            mcp_port: _,
+            mcp_job_reply: _,
+            mcp_feff_reply: _,
+            mcp_shot_replies: _,
+            mcp_shot_tx: _,
+            mcp_shot_rx: _,
+            insitu_rebuild_after_reduce: _,
+        } = self;
+        [
+            reduction,
+            feffit_batch,
+            data_check_anchor,
+            lcf,
+            pca,
+            xanes,
+            mback,
+            merge,
+            align,
+            difference,
+            selfabs,
+            rebin,
+            peak_fit,
+            watcher,
+        ]
+    }
+
     fn remap_groups(&mut self, remap: GroupRemap) {
-        self.feffit_batch.remap_groups(remap);
-        self.lcf.remap_groups(remap);
-        self.pca.remap_groups(remap);
-        self.xanes.remap_groups(remap);
-        self.mback.remap_groups(remap);
-        self.merge.remap_groups(remap);
-        self.align.remap_groups(remap);
-        self.difference.remap_groups(remap);
-        self.selfabs.remap_groups(remap);
-        self.rebin.remap_groups(remap);
-        self.peak_fit.remap_groups(remap);
-        self.watcher.remap_groups(remap);
-        self.reduction.remap_groups(remap);
+        for p in self.picks() {
+            p.remap_groups(remap);
+        }
         // The Feffit form shows the focused fit in full, so that goes with the
         // group fitted.
         if let Some(of) = self.feffit_tab_run.focused
@@ -3578,7 +3653,6 @@ impl XafsViewApp {
             self.feffit_tab_run.focused = None;
             self.feffit.clear_outcome();
         }
-        self.data_check_anchor = None;
         self.plot_data.mark_dirty();
     }
 

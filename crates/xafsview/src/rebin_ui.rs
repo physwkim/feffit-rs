@@ -10,7 +10,7 @@ use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::rebin::{RebinGrid, rebin_and_compute, rebin_group};
 use rsplot::YAxis;
 
-use crate::group_remap::{Failures, GroupRemap, reason};
+use crate::group_remap::{Failures, GroupRemap, Picks, reason};
 use crate::group_tools::{GroupChange, group_combo, has_mu, pick, pick_each};
 use crate::limit::Limit;
 use crate::plot::{BLUE, ORANGE, RED};
@@ -48,6 +48,12 @@ fn edge(g: &XasGroup) -> Option<f64> {
     g.e0_or_find().ok()
 }
 
+impl Picks for RebinWindow {
+    fn remap_groups(&mut self, remap: GroupRemap) {
+        self.target = self.target.and_then(|i| remap.index(i));
+    }
+}
+
 impl RebinWindow {
     /// Build the window with its own plot (`PlotId` 13).
     pub fn new(render_state: &RenderState) -> Self {
@@ -65,10 +71,6 @@ impl RebinWindow {
             dirty: true,
             drawn: 0,
         }
-    }
-
-    pub fn remap_groups(&mut self, remap: GroupRemap) {
-        self.target = self.target.and_then(|i| remap.index(i));
     }
 
     pub fn plot_mut(&mut self) -> &mut crate::plot::Plot {

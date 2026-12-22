@@ -45,6 +45,20 @@ impl GroupRemap {
     }
 }
 
+/// What the user picked among the groups (a target, check marks, the group a
+/// field was filled in for), kept by place: it stays on its group through a
+/// change to the list, and goes with it. A result is not kept by place but
+/// [`Held`].
+pub trait Picks {
+    fn remap_groups(&mut self, remap: GroupRemap);
+}
+
+impl Picks for Option<usize> {
+    fn remap_groups(&mut self, remap: GroupRemap) {
+        *self = self.and_then(|i| remap.index(i));
+    }
+}
+
 /// Why a tool failed on the group `label`, for a line that names the group
 /// itself: `e` names one only when it is another, such as a standard.
 pub fn reason(label: &str, e: &ProcessError) -> String {

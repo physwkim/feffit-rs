@@ -14,7 +14,7 @@ use feffit::xasdata::XasGroup;
 use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::align::{AlignFit, AlignWith, align_groups, apply_alignment};
 
-use crate::group_remap::GroupRemap;
+use crate::group_remap::{GroupRemap, Picks};
 use crate::group_tools::{GroupChange, group_combo, has_mu, pick};
 use crate::import::{BatchSetup, ImportState};
 use crate::limit::{Limit, free};
@@ -212,6 +212,12 @@ pub struct WatcherWindow {
     error: Option<String>,
 }
 
+impl Picks for WatcherWindow {
+    fn remap_groups(&mut self, remap: GroupRemap) {
+        self.standard = self.standard.and_then(|i| remap.index(i));
+    }
+}
+
 impl WatcherWindow {
     pub fn new() -> Self {
         Self {
@@ -233,10 +239,6 @@ impl WatcherWindow {
             messages: Vec::new(),
             error: None,
         }
-    }
-
-    pub fn remap_groups(&mut self, remap: GroupRemap) {
-        self.standard = self.standard.and_then(|i| remap.index(i));
     }
 
     fn say(&mut self, m: String) {

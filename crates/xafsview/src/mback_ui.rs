@@ -14,7 +14,7 @@ use feffit::xasdata::{Edge, MbackNorm, MbackNormParams, XasGroup, mback_norm};
 use rsplot::YAxis;
 use xraydb::XrayDb;
 
-use crate::group_remap::{Failures, GroupRemap};
+use crate::group_remap::{Failures, GroupRemap, Picks};
 use crate::limit::Limit;
 use crate::plot::{BLUE, ORANGE, RED};
 use crate::session::{Groups, Held};
@@ -127,14 +127,14 @@ pub struct MbackWindow {
     drawn: u64,
 }
 
-impl MbackWindow {
-    /// Follow a change to the session's group list: the target stays on its
-    /// group, or is cleared with it.
-    pub fn remap_groups(&mut self, remap: GroupRemap) {
+impl Picks for MbackWindow {
+    fn remap_groups(&mut self, remap: GroupRemap) {
         self.target = self.target.and_then(|i| remap.index(i));
         self.seeded_for = self.seeded_for.and_then(|i| remap.index(i));
     }
+}
 
+impl MbackWindow {
     /// The window's plot, for gestures made without the pointer (MCP `graph`).
     pub fn plot_mut(&mut self) -> &mut crate::plot::Plot {
         &mut self.plot

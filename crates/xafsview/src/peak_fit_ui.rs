@@ -13,7 +13,7 @@ use rsplot::YAxis;
 use xraydb::XrayDb;
 
 use crate::chi_io::one_line;
-use crate::group_remap::{Failures, GroupRemap, reason};
+use crate::group_remap::{Failures, GroupRemap, Picks, reason};
 use crate::group_tools::{group_combo, has_norm, pick, pick_each};
 use crate::limit::free;
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
@@ -100,6 +100,12 @@ fn parse_shape(s: &str) -> Result<Shape, String> {
         })
 }
 
+impl Picks for PeakFitWindow {
+    fn remap_groups(&mut self, remap: GroupRemap) {
+        self.target = self.target.and_then(|i| remap.index(i));
+    }
+}
+
 impl PeakFitWindow {
     /// Build the window with its own plot (`PlotId` 14).
     pub fn new(render_state: &RenderState) -> Self {
@@ -128,10 +134,6 @@ impl PeakFitWindow {
             dirty: true,
             drawn: 0,
         }
-    }
-
-    pub fn remap_groups(&mut self, remap: GroupRemap) {
-        self.target = self.target.and_then(|i| remap.index(i));
     }
 
     /// What the fits shown are of.

@@ -16,7 +16,7 @@ use feffit::xasdata::{XasGroup, arctan_step, centroid, peak, valley, x_at_y};
 use rsplot::YAxis;
 
 use crate::analysis_ui::array_xy;
-use crate::group_remap::GroupRemap;
+use crate::group_remap::{GroupRemap, Picks};
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, GREEN, ORANGE, PURPLE};
 use crate::session::{Groups, Held};
@@ -58,14 +58,14 @@ pub struct XanesWindow {
     drawn: u64,
 }
 
-impl XanesWindow {
-    /// Follow a change to the session's group list: the target stays on its
-    /// group, or is cleared with it.
-    pub fn remap_groups(&mut self, remap: GroupRemap) {
+impl Picks for XanesWindow {
+    fn remap_groups(&mut self, remap: GroupRemap) {
         self.target = self.target.and_then(|i| remap.index(i));
         self.seeded_for = self.seeded_for.and_then(|i| remap.index(i));
     }
+}
 
+impl XanesWindow {
     /// The cursors read from the target as it is.
     fn cursors(&self, groups: &Groups) -> &[Readout] {
         self.readouts.get(groups).map_or(&[], Vec::as_slice)

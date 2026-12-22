@@ -14,7 +14,7 @@ use feffit::xasproc::preedge::norm_range;
 use rsplot::YAxis;
 use xraydb::XrayDb;
 
-use crate::group_remap::{Failures, GroupRemap};
+use crate::group_remap::{Failures, GroupRemap, Picks};
 use crate::group_tools::{GroupChange, group_combo, has_chi, has_norm, pick};
 use crate::limit::Limit;
 use crate::plot::{BLUE, ORANGE, RED};
@@ -137,6 +137,13 @@ pub struct SelfAbsWindow {
     drawn: u64,
 }
 
+impl Picks for SelfAbsWindow {
+    fn remap_groups(&mut self, remap: GroupRemap) {
+        self.target = self.target.and_then(|i| remap.index(i));
+        self.seeded_for = self.seeded_for.and_then(|i| remap.index(i));
+    }
+}
+
 impl SelfAbsWindow {
     /// The spectrum the last correction corrected.
     #[cfg(test)]
@@ -169,11 +176,6 @@ impl SelfAbsWindow {
             dirty: true,
             drawn: 0,
         }
-    }
-
-    pub fn remap_groups(&mut self, remap: GroupRemap) {
-        self.target = self.target.and_then(|i| remap.index(i));
-        self.seeded_for = self.seeded_for.and_then(|i| remap.index(i));
     }
 
     pub fn plot_mut(&mut self) -> &mut crate::plot::Plot {

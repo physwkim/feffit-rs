@@ -14,7 +14,7 @@ use feffit::xasproc::mathutils::dmude;
 use rsplot::YAxis;
 use xraydb::XrayDb;
 
-use crate::group_remap::{Failures, GroupRemap, reason};
+use crate::group_remap::{Failures, GroupRemap, Picks, reason};
 use crate::group_tools::{GroupChange, checked, group_checkboxes, group_combo, pick};
 use crate::limit::free;
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
@@ -69,6 +69,15 @@ pub struct AlignWindow {
     drawn: u64,
 }
 
+impl Picks for AlignWindow {
+    fn remap_groups(&mut self, remap: GroupRemap) {
+        self.standard = self.standard.and_then(|i| remap.index(i));
+        remap.flags(&mut self.data);
+        self.target = self.target.and_then(|i| remap.index(i));
+        self.seeded = self.seeded.and_then(|(i, w)| Some((remap.index(i)?, w)));
+    }
+}
+
 impl AlignWindow {
     /// Build the window with its own plot (`PlotId` 10).
     pub fn new(render_state: &RenderState) -> Self {
@@ -95,13 +104,6 @@ impl AlignWindow {
             dirty: true,
             drawn: 0,
         }
-    }
-
-    pub fn remap_groups(&mut self, remap: GroupRemap) {
-        self.standard = self.standard.and_then(|i| remap.index(i));
-        remap.flags(&mut self.data);
-        self.target = self.target.and_then(|i| remap.index(i));
-        self.seeded = self.seeded.and_then(|(i, w)| Some((remap.index(i)?, w)));
     }
 
     /// The shifts that hold, each with its group's place.
