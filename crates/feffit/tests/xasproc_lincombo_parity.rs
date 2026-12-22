@@ -204,6 +204,36 @@ fn least_squares_of_standards_alike_shares_the_weight() {
     }
 }
 
+#[test]
+fn least_squares_are_the_same_in_any_unit() {
+    let wave = |f: f64, unit: f64| -> Vec<f64> {
+        let at = |i: usize| i as f64 / 60.0;
+        (0..60).map(|i| unit * (1.0 + (f * at(i)).sin())).collect()
+    };
+    let fit = |of_standards: f64, of_data: f64| {
+        let standards: Vec<Vec<f64>> = [3.0, 5.0, 7.0].map(|f| wave(f, of_standards)).into();
+        let data = wave(4.0, of_data);
+        let fit = lincombo_fit(&data, &standards, &LincomboParams::default()).unwrap();
+        fit.weights_lstsq
+    };
+    let one = fit(1.0, 1.0);
+    for (of_standards, of_data) in [
+        (1e-160, 1e-160),
+        (1e-200, 1.0),
+        (1e-100, 1e-150),
+        (1e130, 1.0),
+        (1.0, 1e130),
+    ] {
+        for (got, want) in fit(of_standards, of_data).iter().zip(&one) {
+            let got = got * (of_standards / of_data);
+            assert!(
+                (got - want).abs() < 1e-10 * want.abs(),
+                "{of_standards:e}, {of_data:e}: {got}, not {want}"
+            );
+        }
+    }
+}
+
 /// Weights, their stderr and the fit statistics with and without sum_to_one
 /// and Athena's 0..1 bounds, against larch's lincombo_fit with minvals /
 /// maxvals from Athena's equal starting weights; two targets' free weights

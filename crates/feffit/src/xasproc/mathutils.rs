@@ -352,16 +352,20 @@ pub(crate) fn lstsq(a: &DMatrix<f64>, b: &DVector<f64>, rcond: Option<f64>) -> L
     let (x, rank) = if m == 0 || n == 0 {
         (DVector::zeros(n), 0)
     } else {
-        let (us, v) = turned(a);
+        // Squares of numbers below 1e-154 are 0.
+        let size = |most: f64| if most > 0.0 { most } else { 1.0 };
+        let (of_a, of_b) = (size(a.amax()), size(b.amax()));
+        let (us, v) = turned(&(a / of_a));
+        let b = b / of_b;
         let sizes: Vec<f64> = us.column_iter().map(|c| c.norm()).collect();
         let cutoff = rcond * sizes.iter().copied().fold(0.0, f64::max);
         let seen: Vec<usize> = (0..n).filter(|&k| sizes[k] > cutoff).collect();
         let mut x = DVector::zeros(n);
         for &k in &seen {
-            let part = us.column(k).dot(b) / sizes[k] / sizes[k];
+            let part = us.column(k).dot(&b) / sizes[k] / sizes[k];
             x.axpy(part, &v.column(k), 1.0);
         }
-        (x, seen.len())
+        (x * (of_b / of_a), seen.len())
     };
     let residuals = (rank == n && m > n).then(|| (a * &x - b).norm_squared());
     Lstsq { x, rank, residuals }
