@@ -10,8 +10,8 @@
 
 use crate::xasproc::error::{ReduceError, Region};
 use crate::xasproc::mathutils::{
-    convolve_full, convolve_valid, gaussian, interp_cubic, lorentzian, py_slice, remove_dups,
-    solve_linear,
+    MAX_GRID, convolve_full, convolve_valid, gaussian, interp_cubic, lorentzian, py_slice,
+    remove_dups, solve_linear,
 };
 
 const TINY_ENERGY: f64 = 0.00050;
@@ -236,6 +236,15 @@ pub fn xas_deconvolve(
         if sgwindow.is_multiple_of(2) {
             sgwindow += 1;
         }
+        // what savitzky_golay would return, before it lays the window out
+        let padded = ret.len() + 2 * (sgwindow / 2).min(ret.len() - 1);
+        let smoothed = padded.abs_diff(sgwindow) + 1;
+        if smoothed != x.len() {
+            return Err(ReduceError::LengthMismatch {
+                x: x.len(),
+                y: smoothed,
+            });
+        }
         ret = savitzky_golay(&ret, sgwindow, p.sgorder);
     }
 
@@ -266,7 +275,8 @@ impl Default for ConvParams {
 
 /// `larch.xafs.deconvolve.xas_convolve`: broaden `norm(E)` by convolving a peak
 /// shape. Returns `conv` on the input energy grid, or the reason
-/// [`interp_cubic`] refused the spectrum.
+/// [`interp_cubic`] refused the spectrum. A width that needs a grid too long to
+/// hold is refused.
 pub fn xas_convolve(energy: &[f64], norm: &[f64], p: &ConvParams) -> Result<Vec<f64>, ReduceError> {
     if energy.len() != norm.len() {
         return Err(ReduceError::LengthMismatch {
@@ -285,9 +295,15 @@ pub fn xas_convolve(energy: &[f64], norm: &[f64], p: &ConvParams) -> Result<Vec<
         .fold(f64::INFINITY, f64::min);
     let estep = 0.001_f64.max(0.001 * ((min_step * 1000.0) as i64 as f64));
 
-    let npad = 1 + ((estep * 2.01).max(50.0 * esigma) / estep) as usize;
+    let npad = 1usize.saturating_add(((estep * 2.01).max(50.0 * esigma) / estep) as usize);
     let enmax = en.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-    let npts = npad + (enmax / estep) as usize;
+    let npts = npad.saturating_add((enmax / estep) as usize);
+    if npts > MAX_GRID {
+        return Err(ReduceError::TooManyPoints {
+            region: Region::Spectrum,
+            most: MAX_GRID,
+        });
+    }
 
     let x: Vec<f64> = (0..npts).map(|i| i as f64 * estep).collect();
     let y = interp_cubic(&en, norm, &x)?;

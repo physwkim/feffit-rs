@@ -49,6 +49,9 @@ pub enum ReduceError {
     /// The width to smooth by is not above 0, or so large that its line shape
     /// is 0 everywhere.
     SmoothingWidth,
+    /// The width, step or range given asks for more than `most` points in
+    /// `region`.
+    TooManyPoints { region: Region, most: usize },
 }
 
 impl fmt::Display for Region {
@@ -89,6 +92,12 @@ impl fmt::Display for ReduceError {
             }
             ReduceError::SmoothingWidth => {
                 f.write_str("the smoothing width is not above 0, or is too large")
+            }
+            ReduceError::TooManyPoints { region, most } => {
+                write!(
+                    f,
+                    "the settings ask for more than {most} points in {region}"
+                )
             }
         }
     }

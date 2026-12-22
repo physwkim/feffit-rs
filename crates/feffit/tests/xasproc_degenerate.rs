@@ -7,9 +7,9 @@ use feffit::xasdata::{
     FtParams, SmoothForm, XasGroup, XftrParams, reduce_group, smooth_mu, xftf_group, xftr_group,
 };
 use feffit::xasproc::{
-    AutobkParams, DeconvParams, MbackNormParams, PreEdgeParams, RebinParams, ReduceError, Region,
-    autobk, autobk_delta_chi, diffkk, find_e0, find_energy_step, mback_norm, pca_fit, pca_train,
-    pre_edge, rebin_xafs, xas_deconvolve,
+    AutobkParams, ConvParams, DeconvParams, MbackNormParams, PreEdgeParams, RebinParams,
+    ReduceError, Region, autobk, autobk_delta_chi, diffkk, find_e0, find_energy_step, mback_norm,
+    pca_fit, pca_train, pre_edge, rebin_xafs, xas_convolve, xas_deconvolve,
 };
 use rayon::prelude::*;
 
@@ -408,6 +408,56 @@ fn deconvolve_refuses_what_larch_refuses() {
     ));
     let (e, mu) = edge(60, 1.0);
     assert_eq!(xas_deconvolve(&e, &mu, &p).map(|d| d.len()), Ok(60));
+}
+
+/// The padding is 50 widths long: larch runs out of memory on it.
+#[test]
+fn a_convolution_width_is_refused_before_its_grid_is_laid_out() {
+    let (e, mu) = edge(60, 0.5);
+    let broadened = |esigma: f64| {
+        let p = ConvParams {
+            esigma,
+            ..ConvParams::default()
+        };
+        xas_convolve(&e, &mu, &p)
+            .map(|v| v.len())
+            .map_err(|e| e.to_string())
+    };
+    let refused = "the settings ask for more than 134217728 points in the spectrum";
+    for esigma in [1e17, 1e100, f64::INFINITY, 1.4e6] {
+        assert_eq!(broadened(esigma), Err(refused.to_owned()), "{esigma:e}");
+    }
+    assert_eq!(broadened(20.0), Ok(60));
+}
+
+/// larch smooths 60 grid points by a window of up to 119 and refuses the
+/// length numpy gives it above that.
+#[test]
+fn a_deconvolution_window_is_refused_before_it_is_laid_out() {
+    let (e, mu) = edge(60, 0.5);
+    let sharpened = |esigma: f64, sgwindow: Option<usize>| {
+        let p = DeconvParams {
+            esigma,
+            sgwindow,
+            ..DeconvParams::default()
+        };
+        xas_deconvolve(&e, &mu, &p).map(|v| v.len())
+    };
+    for (esigma, window) in [
+        (1e100, None),
+        (f64::INFINITY, None),
+        (1.0, Some(usize::MAX)),
+        (1.0, Some(121)),
+    ] {
+        assert!(
+            matches!(
+                sharpened(esigma, window),
+                Err(ReduceError::LengthMismatch { x: 60, .. })
+            ),
+            "{esigma:e} {window:?}"
+        );
+    }
+    assert_eq!(sharpened(1.0, Some(119)), Ok(60));
 }
 
 /// Every width larch smooths by gives finite numbers here too: the spectrum

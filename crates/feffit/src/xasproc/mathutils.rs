@@ -22,6 +22,10 @@ pub const KTOE: f64 = 3.809_982_116_154_859_7;
 /// `ETOK = 1/KTOE`, the eV→k^2 conversion factor.
 pub const ETOK: f64 = 1.0 / KTOE;
 
+/// The longest grid laid out from a caller's width or step: 1 GiB an array,
+/// where larch, holding several, no longer finishes.
+pub(crate) const MAX_GRID: usize = 1 << 27;
+
 /// `larch.xafs.xafsutils.etok`: photo-electron energy (eV) → wavenumber
 /// (`sqrt(E·ETOK)`); returns 0 for negative energy, matching larch's guard.
 pub fn etok(energy: f64) -> f64 {
