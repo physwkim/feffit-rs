@@ -180,7 +180,8 @@ impl Imported {
 
 pub struct Exported {
     pub project: AthenaProject,
-    /// What the project does not carry, a line each.
+    /// What the project does not carry as it was, and which groups Athena cannot
+    /// process, a line each.
     pub notes: Vec<String>,
 }
 
