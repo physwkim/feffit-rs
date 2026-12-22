@@ -1863,16 +1863,16 @@ impl FeffitUi {
     }
 
     /// Remove the path at `idx` (0-based, in add order), returning its label;
-    /// `None` when out of range. Owns the `selected_path` clamp, so every
-    /// removal (the path row's delete box, MCP `remove_paths`) keeps the
-    /// selection in range.
+    /// `None` when out of range. The selected path stays selected; when it is
+    /// the one removed, the next is, or the last.
     pub fn remove_path(&mut self, idx: usize) -> Option<String> {
         if idx >= self.paths.len() {
             return None;
         }
         let row = self.paths.remove(idx);
-        if self.selected_path >= self.paths.len() {
-            self.selected_path = self.paths.len().saturating_sub(1);
+        let last = self.paths.len().saturating_sub(1);
+        if idx < self.selected_path || self.selected_path > last {
+            self.selected_path -= 1;
         }
         Some(row.label)
     }

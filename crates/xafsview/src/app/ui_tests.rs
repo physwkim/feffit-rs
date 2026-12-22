@@ -12296,6 +12296,45 @@ mod held_results {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// The selected path stays selected while another is removed; when it is
+    /// removed itself, the next one is selected, or the last.
+    #[test]
+    fn the_selected_path_stays_selected_when_another_is_removed() {
+        let files = ["p0", "p1", "p2", "p3"];
+        let dir = folder("selectedpath", &files.map(|f| (f, FEFF)));
+        let mut h = harness();
+        h.state_mut().tab = Tab::Feffit;
+        let cases: [(usize, &[usize], &str); 8] = [
+            (2, &[0], "p2"),
+            (3, &[0, 1], "p3"),
+            (1, &[2], "p1"),
+            (0, &[1, 3], "p0"),
+            (1, &[1], "p2"),
+            (3, &[3], "p2"),
+            (2, &[1, 2], "p3"),
+            (3, &[2, 3], "p1"),
+        ];
+        for (selected, removed, left) in cases {
+            for f in files {
+                add_path(&mut h, &dir.join(f));
+            }
+            h.run();
+            h.get_by_label(&format!("{}  (reff=2.548)", files[selected]))
+                .click();
+            h.run();
+            let indices = removed.iter().map(|&i| i.into()).collect();
+            ask!(&mut h, RemovePaths { indices: indices }).unwrap();
+            h.run();
+            let shown = h.get_by_label_contains("nleg=");
+            let shown = shown.accesskit_node().value().unwrap();
+            let case = format!("{removed:?} removed with {selected} selected: {shown}");
+            assert!(shown.starts_with(left), "{case}");
+            let all = (0..files.len() - removed.len()).map(|i| i.into()).collect();
+            ask!(&mut h, RemovePaths { indices: all }).unwrap();
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// A path added under the number of a removed one keeps its own starting
     /// values from "Use fit as guess" and its "Undo".
     #[test]

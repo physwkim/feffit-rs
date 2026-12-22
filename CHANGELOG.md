@@ -472,6 +472,8 @@ versioned independently.
   "x".
 - Plot Data no longer draws a sent k fit over a k.bkg graph, which holds
   μ₀−μ and not kʷ·χ(k); it says why the fit is hidden.
+- Removing a Feffit path over MCP (`remove_paths`) leaves the selected
+  path selected; removing one before it selected the next path.
 
 ## [0.4.1] - 2026-12-17
 
