@@ -54,15 +54,15 @@ pub enum McpRequest {
         reply: TextReply,
     },
     SelectGroups {
-        indices: Vec<usize>,
+        indices: Vec<Given<usize>>,
         reply: TextReply,
     },
     RemoveGroups {
-        indices: Vec<usize>,
+        indices: Vec<Given<usize>>,
         reply: TextReply,
     },
     RemovePaths {
-        indices: Vec<usize>,
+        indices: Vec<Given<usize>>,
         reply: TextReply,
     },
     SetGraph {
@@ -78,7 +78,7 @@ pub enum McpRequest {
         reply: TextReply,
     },
     Deglitch {
-        nsig: Option<f64>,
+        nsig: Option<Given<f64>>,
         apply: bool,
         reply: TextReply,
     },
@@ -340,21 +340,21 @@ pub struct SelectGroupsArgs {
     /// and run_fit then target exactly these groups; the first index becomes
     /// the current group. An empty list clears the checks, so runs target only
     /// the current group.
-    pub indices: Vec<usize>,
+    pub indices: Vec<Given<usize>>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct RemoveGroupsArgs {
     /// Group indices (as shown by get_results) to remove. Indices above a
     /// removed group shift down by one, exactly as in the Data window.
-    pub indices: Vec<usize>,
+    pub indices: Vec<Given<usize>>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct RemovePathsArgs {
     /// Feffit path-list indices (0-based, in add order) to remove. Indices
     /// above a removed path shift down by one.
-    pub indices: Vec<usize>,
+    pub indices: Vec<Given<usize>>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -375,11 +375,11 @@ pub struct SetGraphArgs {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct SetZoomArgs {
     /// X axis display limits — give both or neither.
-    pub xmin: Option<f64>,
-    pub xmax: Option<f64>,
+    pub xmin: Option<Given<f64>>,
+    pub xmax: Option<Given<f64>>,
     /// Y axis (left) display limits — give both or neither.
-    pub ymin: Option<f64>,
-    pub ymax: Option<f64>,
+    pub ymin: Option<Given<f64>>,
+    pub ymax: Option<Given<f64>>,
     /// `true` resets the view to the data bounds (the toolbar's Reset Zoom);
     /// no limits may be given alongside it.
     pub reset: Option<bool>,
@@ -411,14 +411,14 @@ pub struct GraphArgs {
     /// "legend_click" (click the legend row `label`, e.g. Plot Data's
     /// highlight). Coordinates are data units of the graph's axes.
     pub action: String,
-    pub x: Option<f64>,
-    pub y: Option<f64>,
-    pub x2: Option<f64>,
-    pub y2: Option<f64>,
-    pub dx: Option<f64>,
-    pub dy: Option<f64>,
-    pub min: Option<f64>,
-    pub max: Option<f64>,
+    pub x: Option<Given<f64>>,
+    pub y: Option<Given<f64>>,
+    pub x2: Option<Given<f64>>,
+    pub y2: Option<Given<f64>>,
+    pub dx: Option<Given<f64>>,
+    pub dy: Option<Given<f64>>,
+    pub min: Option<Given<f64>>,
+    pub max: Option<Given<f64>>,
     pub label: Option<String>,
 }
 
@@ -427,7 +427,8 @@ pub struct DeglitchArgs {
     /// Spike threshold in robust σ of the 7-point rolling window: points
     /// deviating from their rolling median by more than this are glitches.
     /// Left out, the Edit μ(E) window's (10 in a new one).
-    pub nsig: Option<f64>,
+    #[schemars(transform = crate::clean_ui::NSIG.schema())]
+    pub nsig: Option<Given<f64>>,
     /// `true` removes the candidate points from every targeted group (re-run
     /// run_autobk afterwards); `false`/absent is a dry run that only reports
     /// each group's candidates.
@@ -1046,22 +1047,24 @@ pub struct EditMuArgs {
     pub action: String,
     /// Spike threshold in robust σ for find / remove_auto; left out, the
     /// window's (10 in a new one).
-    pub nsig: Option<f64>,
+    #[schemars(transform = crate::clean_ui::NSIG.schema())]
+    pub nsig: Option<Given<f64>>,
     /// Energy (eV) of the point to remove (remove_point).
-    pub energy: Option<f64>,
+    pub energy: Option<Given<f64>>,
     /// Range side for remove_range: "above", "below" or "between"; left out,
     /// the window's ("above" in a new one).
     pub side: Option<String>,
     /// Reference energy (eV) for remove_range.
-    pub e1: Option<f64>,
+    pub e1: Option<Given<f64>>,
     /// Second reference energy (eV) for remove_range "between".
-    pub e2: Option<f64>,
+    pub e2: Option<Given<f64>>,
     /// Trim window low bound (eV).
-    pub lo: Option<f64>,
+    pub lo: Option<Given<f64>>,
     /// Trim window high bound (eV).
-    pub hi: Option<f64>,
+    pub hi: Option<Given<f64>>,
     /// Smoothing width σ (eV); left out, the window's (1 in a new one).
-    pub sigma: Option<f64>,
+    #[schemars(transform = crate::clean_ui::SIGMA.schema())]
+    pub sigma: Option<Given<f64>>,
     /// Smoothing line shape: "lorentzian" or "gaussian"; left out, the
     /// window's ("lorentzian" in a new one).
     pub form: Option<String>,
@@ -1146,7 +1149,7 @@ pub struct FoldersArgs {
 pub struct DataArgs {
     /// Make this group (index as shown by get_results) the current one — the
     /// Data window's row click.
-    pub current: Option<usize>,
+    pub current: Option<Given<usize>>,
     /// The window's All / None buttons: "all" checks every group for Run,
     /// "none" unchecks them all.
     pub check: Option<String>,
@@ -1200,7 +1203,8 @@ pub struct OpenDataArgs {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct LogArgs {
     /// Return only the newest N messages (default: the whole log).
-    pub last: Option<usize>,
+    #[schemars(transform = crate::status_log::LAST.schema())]
+    pub last: Option<Given<usize>>,
     /// Press the Log window's "Clear" first.
     pub clear: Option<bool>,
 }

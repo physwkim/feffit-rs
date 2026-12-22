@@ -554,22 +554,6 @@ impl IonChamberWindow {
     }
 }
 
-/// Range check for an optional MCP value, reported as the field name.
-pub(crate) fn check<T: PartialOrd + std::fmt::Display + Copy>(
-    v: Option<T>,
-    range: std::ops::RangeInclusive<T>,
-    name: &str,
-) -> Result<Option<T>, String> {
-    match v {
-        Some(x) if !range.contains(&x) => Err(format!(
-            "{name} {x} outside {}..={}",
-            range.start(),
-            range.end()
-        )),
-        other => Ok(other),
-    }
-}
-
 /// Sample powder-weight calculator: grams of a compound to reach a target
 /// absorbance over a given area.
 pub struct PowderWindow {

@@ -1953,7 +1953,9 @@ fn a_glitch_threshold_is_held_to_its_fields_range() {
     let app = h.state_mut();
     let mu = app.session.groups[0].mu.clone();
     for nsig in [0.0, -3.0, 1.9, 100.1] {
-        let e = app.apply_mcp_deglitch(Some(nsig), true).unwrap_err();
+        let e = app
+            .apply_mcp_deglitch(&Some(nsig.into()), true)
+            .unwrap_err();
         for action in ["find", "remove_auto"] {
             let v = serde_json::json!({"action": action, "nsig": nsig});
             let args = serde_json::from_value(v).unwrap();

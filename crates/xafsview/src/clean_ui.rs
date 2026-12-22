@@ -10,10 +10,11 @@ use eframe::egui;
 use feffit::xasdata::{RangeSide, SmoothForm, XasGroup};
 
 use crate::group_remap::GroupRemap;
+use crate::limit::Limit;
 
-/// The spike threshold (robust σ) and the smoothing width (eV) the fields take.
-pub const NSIG_RANGE: std::ops::RangeInclusive<f64> = 2.0..=100.0;
-pub const SIGMA_RANGE: std::ops::RangeInclusive<f64> = 0.1..=20.0;
+/// The spike threshold (robust σ) and the smoothing width (eV).
+pub const NSIG: Limit<f64> = Limit::new("nsig", 2.0..=100.0);
+pub const SIGMA: Limit<f64> = Limit::new("sigma", 0.1..=20.0);
 
 /// What the dialog is asking the app to do to the current group this frame.
 pub enum CleanAction {
@@ -182,7 +183,7 @@ impl EditXmuState {
                 ui.horizontal(|ui| {
                     ui.label("auto");
                     ui.add(
-                        crate::widgets::bounded(&mut self.auto_nsig, NSIG_RANGE)
+                        crate::widgets::bounded(&mut self.auto_nsig, NSIG.range)
                             .speed(0.5)
                             .suffix(" σ"),
                     )
@@ -299,7 +300,7 @@ impl EditXmuState {
                 ui.separator();
                 // --- Smoothing -----------------------------------------------
                 ui.heading("Smoothing");
-                ui.add(egui::Slider::new(&mut self.smooth_sigma, SIGMA_RANGE).text("width σ (eV)"));
+                ui.add(egui::Slider::new(&mut self.smooth_sigma, SIGMA.range).text("width σ (eV)"));
                 ui.horizontal(|ui| {
                     ui.radio_value(&mut self.smooth_form, SmoothForm::Lorentzian, "Lorentzian");
                     ui.radio_value(&mut self.smooth_form, SmoothForm::Gaussian, "Gaussian");

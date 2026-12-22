@@ -13,6 +13,8 @@
 
 use eframe::egui;
 
+use crate::limit::Limit;
+
 /// Severity of one log entry — errors render highlighted in the window.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum LogLevel {
@@ -29,6 +31,10 @@ pub struct LogEntry {
 /// Keep the log bounded: a beamline session can emit thousands of per-file
 /// messages; the oldest fall off past this many entries.
 const MAX_ENTRIES: usize = 1000;
+
+/// How many of the newest messages MCP `log` asks for: past the log's length,
+/// all of them.
+pub const LAST: Limit<usize> = Limit::new("last", 0..=usize::MAX);
 
 /// The status strip line + the cumulative session log (see the module docs).
 pub struct StatusLog {

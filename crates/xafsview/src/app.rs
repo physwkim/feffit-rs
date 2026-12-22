@@ -9,8 +9,8 @@ use rsplot::widget::form;
 use crate::align_ui::AlignWindow;
 use crate::analysis_ui::{LcfWindow, PcaWindow};
 use crate::atoms_ui::{AtomsAction, AtomsTab, FeffAction, FeffTab, PlotSitesWindow};
-use crate::calc_ui::{IonChamberWindow, KeConvertWindow, PeriodicTableWindow, PowderWindow, check};
-use crate::clean_ui::{CleanAction, CleanUndo, EditXmuState, NSIG_RANGE, SIGMA_RANGE};
+use crate::calc_ui::{IonChamberWindow, KeConvertWindow, PeriodicTableWindow, PowderWindow};
+use crate::clean_ui::{CleanAction, CleanUndo, EditXmuState, NSIG, SIGMA};
 use crate::data_type_ui::DataTypeWindow;
 use crate::difference_ui::DifferenceWindow;
 use crate::e0_ui::SetE0Window;
@@ -21,7 +21,7 @@ use crate::group_tools::GroupChange;
 use crate::group_values_ui::GroupValuesWindow;
 use crate::import::{BatchSetup, ImportState, ReadingFormat};
 use crate::insitu_ui::{InsituAction, InsituWindow};
-use crate::limit::free;
+use crate::limit::{self, Given, free};
 use crate::mback_ui::MbackWindow;
 use crate::mcp;
 use crate::merge_ui::MergeWindow;
@@ -465,9 +465,10 @@ fn open_data_text(loader: &crate::open_data::OpenDataBrowser, format: &ReadingFo
     format!("{}\n{}", loader.state_text(), format.summary())
 }
 
-/// A `data` call checked by `check_mcp_data`: check all or none, and the
-/// group moved with whether it goes up.
+/// A `data` call checked by `check_mcp_data`: the group made current, check
+/// all or none, and the group moved with whether it goes up.
 struct DataCall {
+    current: Option<usize>,
     check_all: Option<bool>,
     moved: Option<(usize, bool)>,
 }
@@ -721,70 +722,70 @@ impl XafsViewApp {
                 let _ = reply.send(self.mcp_add_path(*args));
             }
             mcp::McpRequest::SelectGroups { indices, reply } => {
-                let n = self.session.groups.len();
-                if let Some(&bad) = indices.iter().find(|&&i| i >= n) {
-                    let _ = reply.send(Err(format!(
-                        "group index {bad} out of range ({n} group(s) loaded)"
-                    )));
-                } else {
-                    self.session.selected = indices.iter().copied().collect();
-                    if let Some(&first) = indices.first() {
-                        self.session.current = Some(first);
+                match limit::indices(&indices, "group", self.session.groups.len()) {
+                    Err(e) => {
+                        let _ = reply.send(Err(e));
                     }
-                    self.plot_data.mark_dirty();
-                    self.replot_active_tab();
-                    let mut sorted = indices;
-                    sorted.sort_unstable();
-                    let _ = reply.send(Ok(format!(
-                        "checked {sorted:?}; current group = {:?}",
-                        self.session.current
-                    )));
+                    Ok(indices) => {
+                        self.session.selected = indices.iter().copied().collect();
+                        if let Some(&first) = indices.first() {
+                            self.session.current = Some(first);
+                        }
+                        self.plot_data.mark_dirty();
+                        self.replot_active_tab();
+                        let mut sorted = indices;
+                        sorted.sort_unstable();
+                        let _ = reply.send(Ok(format!(
+                            "checked {sorted:?}; current group = {:?}",
+                            self.session.current
+                        )));
+                    }
                 }
             }
             mcp::McpRequest::RemoveGroups { indices, reply } => {
-                let n = self.session.groups.len();
-                if let Some(&bad) = indices.iter().find(|&&i| i >= n) {
-                    let _ = reply.send(Err(format!(
-                        "group index {bad} out of range ({n} group(s) loaded)"
-                    )));
-                } else {
-                    // Descending order so each removal leaves the smaller
-                    // indices still pointing at the groups the caller named.
-                    let mut sorted = indices;
-                    sorted.sort_unstable();
-                    sorted.dedup();
-                    for &i in sorted.iter().rev() {
-                        self.remove_group(i);
+                match limit::indices(&indices, "group", self.session.groups.len()) {
+                    Err(e) => {
+                        let _ = reply.send(Err(e));
                     }
-                    self.replot_active_tab();
-                    let _ = reply.send(Ok(format!(
-                        "removed {} group(s); {} remain; current group = {:?}",
-                        sorted.len(),
-                        self.session.groups.len(),
-                        self.session.current
-                    )));
+                    Ok(indices) => {
+                        // Descending order so each removal leaves the smaller
+                        // indices still pointing at the groups the caller named.
+                        let mut sorted = indices;
+                        sorted.sort_unstable();
+                        sorted.dedup();
+                        for &i in sorted.iter().rev() {
+                            self.remove_group(i);
+                        }
+                        self.replot_active_tab();
+                        let _ = reply.send(Ok(format!(
+                            "removed {} group(s); {} remain; current group = {:?}",
+                            sorted.len(),
+                            self.session.groups.len(),
+                            self.session.current
+                        )));
+                    }
                 }
             }
             mcp::McpRequest::RemovePaths { indices, reply } => {
-                let n = self.feffit.path_count();
-                if let Some(&bad) = indices.iter().find(|&&i| i >= n) {
-                    let _ = reply.send(Err(format!(
-                        "path index {bad} out of range ({n} path(s) loaded)"
-                    )));
-                } else {
-                    let mut sorted = indices;
-                    sorted.sort_unstable();
-                    sorted.dedup();
-                    let removed: Vec<String> = sorted
-                        .iter()
-                        .rev()
-                        .filter_map(|&i| self.feffit.remove_path(i))
-                        .collect();
-                    let _ = reply.send(Ok(format!(
-                        "removed path(s) {:?}; {} remain",
-                        removed,
-                        self.feffit.path_count()
-                    )));
+                match limit::indices(&indices, "path", self.feffit.path_count()) {
+                    Err(e) => {
+                        let _ = reply.send(Err(e));
+                    }
+                    Ok(indices) => {
+                        let mut sorted = indices;
+                        sorted.sort_unstable();
+                        sorted.dedup();
+                        let removed: Vec<String> = sorted
+                            .iter()
+                            .rev()
+                            .filter_map(|&i| self.feffit.remove_path(i))
+                            .collect();
+                        let _ = reply.send(Ok(format!(
+                            "removed path(s) {:?}; {} remain",
+                            removed,
+                            self.feffit.path_count()
+                        )));
+                    }
                 }
             }
             mcp::McpRequest::SetGraph { args, reply } => {
@@ -794,7 +795,7 @@ impl XafsViewApp {
                 let _ = reply.send(self.apply_mcp_zoom(args));
             }
             mcp::McpRequest::Deglitch { nsig, apply, reply } => {
-                let _ = reply.send(self.apply_mcp_deglitch(nsig, apply));
+                let _ = reply.send(self.apply_mcp_deglitch(&nsig, apply));
             }
             mcp::McpRequest::SetTab { tab, reply } => {
                 // "Feffit_txt" stays accepted: the tab's label until the Fit
@@ -880,10 +881,13 @@ impl XafsViewApp {
             }
             mcp::McpRequest::OpenData { args, reply } => self.apply_mcp_open_data(*args, reply),
             mcp::McpRequest::Log { args, reply } => {
-                if args.clear == Some(true) {
-                    self.status.clear();
-                }
-                let _ = reply.send(Ok(self.status.text(args.last)));
+                let last = crate::status_log::LAST.check_opt(&args.last);
+                let _ = reply.send(last.map(|last| {
+                    if args.clear == Some(true) {
+                        self.status.clear();
+                    }
+                    self.status.text(last)
+                }));
             }
             mcp::McpRequest::PeriodicTable { element, reply } => {
                 let _ = reply.send(self.periodic.apply_mcp(element.as_deref()));
@@ -1399,8 +1403,9 @@ impl XafsViewApp {
     /// as after a real gesture.
     fn apply_mcp_gesture(&mut self, a: &mcp::GraphArgs) -> Result<String, String> {
         use crate::plot::Gesture;
-        let need = |v: Option<f64>, name: &str| {
-            v.ok_or_else(|| format!("graph {:?} needs `{name}`", a.action))
+        const ANY: &str = "a pointer reaches any point of the axes";
+        let need = |v: &Option<Given<f64>>, name: &str| {
+            free(v, ANY).ok_or_else(|| format!("graph {:?} needs `{name}`", a.action))
         };
         let g = match a.action.to_ascii_lowercase().as_str() {
             "view" => Gesture::View,
@@ -1409,27 +1414,27 @@ impl XafsViewApp {
             "zoom_back" => Gesture::ZoomBack,
             "reset" => Gesture::Reset,
             "zoom_box" => Gesture::ZoomBox {
-                x0: need(a.x, "x")?,
-                y0: need(a.y, "y")?,
-                x1: need(a.x2, "x2")?,
-                y1: need(a.y2, "y2")?,
+                x0: need(&a.x, "x")?,
+                y0: need(&a.y, "y")?,
+                x1: need(&a.x2, "x2")?,
+                y1: need(&a.y2, "y2")?,
             },
             "pan" => {
                 if a.dx.is_none() && a.dy.is_none() {
                     return Err("graph \"pan\" needs `dx` and/or `dy`".to_owned());
                 }
                 Gesture::Pan {
-                    dx: a.dx.unwrap_or(0.0),
-                    dy: a.dy.unwrap_or(0.0),
+                    dx: free(&a.dx, ANY).unwrap_or(0.0),
+                    dy: free(&a.dy, ANY).unwrap_or(0.0),
                 }
             }
             "click" => Gesture::Click {
-                x: need(a.x, "x")?,
-                y: need(a.y, "y")?,
+                x: need(&a.x, "x")?,
+                y: need(&a.y, "y")?,
             },
             "drag_window" => Gesture::DragWindow {
-                min: need(a.min, "min")?,
-                max: need(a.max, "max")?,
+                min: need(&a.min, "min")?,
+                max: need(&a.max, "max")?,
             },
             "legend_click" => Gesture::LegendClick {
                 label: a
@@ -1526,9 +1531,13 @@ impl XafsViewApp {
     /// with its bookkeeping (check anchor, Plot Data traces, replot); returns
     /// the group list.
     fn apply_mcp_data(&mut self, a: &mcp::DataArgs) -> Result<String, String> {
-        let DataCall { check_all, moved } = self.check_mcp_data(a)?;
+        let DataCall {
+            current,
+            check_all,
+            moved,
+        } = self.check_mcp_data(a)?;
         let mut changed = false;
-        if let Some(i) = a.current {
+        if let Some(i) = current {
             self.session.current = Some(i);
             changed = true;
         }
@@ -1556,14 +1565,15 @@ impl XafsViewApp {
     }
 
     /// Every argument of a `data` call checked, the session left as it is:
-    /// check all or none, and the group moved and which way.
+    /// the group made current, check all or none, and the group moved and
+    /// which way.
     fn check_mcp_data(&self, a: &mcp::DataArgs) -> Result<DataCall, String> {
         let n = self.session.groups.len();
-        if let Some(i) = a.current.filter(|&i| i >= n) {
-            return Err(format!(
-                "group index {i} out of range ({n} group(s) loaded)"
-            ));
-        }
+        let current = a
+            .current
+            .as_ref()
+            .map(|i| i.index("group", n))
+            .transpose()?;
         let check_all = match a.check.as_deref().map(str::to_ascii_lowercase).as_deref() {
             None => None,
             Some("all") => Some(true),
@@ -1584,7 +1594,7 @@ impl XafsViewApp {
         let moved = match move_up {
             None => None,
             Some(up) => {
-                let Some(c) = a.current.or(self.session.current) else {
+                let Some(c) = current.or(self.session.current) else {
                     return Err("no current group to move".to_owned());
                 };
                 if (up && c == 0) || (!up && c + 1 >= n) {
@@ -1596,7 +1606,11 @@ impl XafsViewApp {
                 Some((c, up))
             }
         };
-        Ok(DataCall { check_all, moved })
+        Ok(DataCall {
+            current,
+            check_all,
+            moved,
+        })
     }
 
     /// The Data window's list as text: the check count, the current group,
@@ -1812,8 +1826,8 @@ impl XafsViewApp {
     }
 
     /// The glitch threshold an MCP call gives, else the Edit μ(E) window's.
-    fn nsig(&self, given: Option<f64>) -> Result<f64, String> {
-        let nsig = check(given, NSIG_RANGE, "nsig")?;
+    fn nsig(&self, given: &Option<Given<f64>>) -> Result<f64, String> {
+        let nsig = NSIG.check_opt(given)?;
         Ok(nsig.unwrap_or(self.edit_xmu.auto_nsig))
     }
 
@@ -1821,13 +1835,35 @@ impl XafsViewApp {
     /// the same dispatch as the window.
     fn apply_mcp_edit_mu(&mut self, a: &mcp::EditMuArgs) -> Result<String, String> {
         use feffit::xasdata::{RangeSide, SmoothForm};
-        let need = |v: Option<f64>, name: &str| {
-            v.ok_or_else(|| format!("edit_mu {:?} needs `{name}`", a.action))
+        const ANY: &str = "the energy fields take any number";
+        let need = |v: &Option<Given<f64>>, name: &str| {
+            free(v, ANY).ok_or_else(|| format!("edit_mu {:?} needs `{name}`", a.action))
+        };
+        let nsig = self.nsig(&a.nsig)?;
+        let sigma = SIGMA.check_opt(&a.sigma)?;
+        let side = match a.side.as_deref().map(str::to_ascii_lowercase).as_deref() {
+            None => self.edit_xmu.range_side,
+            Some("above") => RangeSide::Above,
+            Some("below") => RangeSide::Below,
+            Some("between") => RangeSide::Between,
+            Some(other) => {
+                return Err(format!(
+                    "unknown side {other:?}; one of above, below, between"
+                ));
+            }
+        };
+        let form = match a.form.as_deref().map(str::to_ascii_lowercase).as_deref() {
+            None => self.edit_xmu.smooth_form,
+            Some("lorentzian") => SmoothForm::Lorentzian,
+            Some("gaussian") => SmoothForm::Gaussian,
+            Some(other) => {
+                return Err(format!("unknown form {other:?}; lorentzian or gaussian"));
+            }
         };
         let action = match a.action.to_ascii_lowercase().as_str() {
-            "find" => CleanAction::AutoFind(self.nsig(a.nsig)?),
-            "remove_auto" => CleanAction::AutoDeglitch(self.nsig(a.nsig)?),
-            "remove_point" => CleanAction::DeglitchPoint(match a.energy {
+            "find" => CleanAction::AutoFind(nsig),
+            "remove_auto" => CleanAction::AutoDeglitch(nsig),
+            "remove_point" => CleanAction::DeglitchPoint(match free(&a.energy, ANY) {
                 Some(e) => e,
                 // The window's "use clicked": the pinned pick, when it is on
                 // the current group's μ(E) (see `graph` click).
@@ -1836,37 +1872,15 @@ impl XafsViewApp {
                 )?,
             }),
             "remove_range" => {
-                let side = match a.side.as_deref().map(str::to_ascii_lowercase).as_deref() {
-                    None => self.edit_xmu.range_side,
-                    Some("above") => RangeSide::Above,
-                    Some("below") => RangeSide::Below,
-                    Some("between") => RangeSide::Between,
-                    Some(other) => {
-                        return Err(format!(
-                            "unknown side {other:?}; one of above, below, between"
-                        ));
-                    }
-                };
                 let e2 = if side == RangeSide::Between {
-                    need(a.e2, "e2")?
+                    need(&a.e2, "e2")?
                 } else {
-                    a.e2.unwrap_or(0.0)
+                    0.0
                 };
-                CleanAction::DeglitchRange(side, need(a.e1, "e1")?, e2)
+                CleanAction::DeglitchRange(side, need(&a.e1, "e1")?, e2)
             }
-            "trim" => CleanAction::Trim(need(a.lo, "lo")?, need(a.hi, "hi")?),
-            "smooth" => {
-                let form = match a.form.as_deref().map(str::to_ascii_lowercase).as_deref() {
-                    None => self.edit_xmu.smooth_form,
-                    Some("lorentzian") => SmoothForm::Lorentzian,
-                    Some("gaussian") => SmoothForm::Gaussian,
-                    Some(other) => {
-                        return Err(format!("unknown form {other:?}; lorentzian or gaussian"));
-                    }
-                };
-                let sigma = check(a.sigma, SIGMA_RANGE, "sigma")?;
-                CleanAction::Smooth(sigma.unwrap_or(self.edit_xmu.smooth_sigma), form)
-            }
+            "trim" => CleanAction::Trim(need(&a.lo, "lo")?, need(&a.hi, "hi")?),
+            "smooth" => CleanAction::Smooth(sigma.unwrap_or(self.edit_xmu.smooth_sigma), form),
             "undo" => CleanAction::Undo,
             other => {
                 return Err(format!(
@@ -1923,7 +1937,11 @@ impl XafsViewApp {
     /// pair independently), or a reset to the data bounds. Reports the
     /// resulting limits either way.
     fn apply_mcp_zoom(&mut self, args: mcp::SetZoomArgs) -> Result<String, String> {
-        let pair = |name: &str, min: Option<f64>, max: Option<f64>| match (min, max) {
+        const ANY: &str = "the view goes to any part of the axis";
+        let pair = |name: &str, min: &Option<Given<f64>>, max: &Option<Given<f64>>| match (
+            free(min, ANY),
+            free(max, ANY),
+        ) {
             (None, None) => Ok(None),
             (Some(lo), Some(hi)) => {
                 if !lo.is_finite() || !hi.is_finite() || lo >= hi {
@@ -1933,8 +1951,8 @@ impl XafsViewApp {
             }
             _ => Err(format!("give both {name}min and {name}max, or neither")),
         };
-        let x = pair("x", args.xmin, args.xmax)?;
-        let y = pair("y", args.ymin, args.ymax)?;
+        let x = pair("x", &args.xmin, &args.xmax)?;
+        let y = pair("y", &args.ymin, &args.ymax)?;
         if args.reset == Some(true) {
             if x.is_some() || y.is_some() {
                 return Err("reset takes no limits alongside it".to_owned());
@@ -1962,7 +1980,11 @@ impl XafsViewApp {
     /// MCP `deglitch`: a dry run lists each Run-target group's auto-glitch
     /// candidates; `apply` removes them through [`Self::deglitch_targets`],
     /// the same owner the GUI batch button uses.
-    fn apply_mcp_deglitch(&mut self, nsig: Option<f64>, apply: bool) -> Result<String, String> {
+    fn apply_mcp_deglitch(
+        &mut self,
+        nsig: &Option<Given<f64>>,
+        apply: bool,
+    ) -> Result<String, String> {
         let nsig = self.nsig(nsig)?;
         if apply {
             let (total, groups, targeted) = self.deglitch_targets(nsig);

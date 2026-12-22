@@ -106,6 +106,11 @@ impl Given<usize> {
     }
 }
 
+/// [`Given::index`] for each of a list.
+pub fn indices(given: &[Given<usize>], what: &str, n: usize) -> Result<Vec<usize>, String> {
+    given.iter().map(|i| i.index(what, n)).collect()
+}
+
 /// [`Given::free`] for an argument that can be left out.
 pub fn free(given: &Option<Given<f64>>, why: &'static str) -> Option<f64> {
     given.as_ref().map(|g| g.free(why))
