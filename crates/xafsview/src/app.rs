@@ -476,11 +476,11 @@ struct DataCall {
 }
 
 /// A Feffit run's groups: the one the editor adopts, how many were asked
-/// for and how many had no χ(k), and each fitted group's χ(k).
+/// for, the labels of those with no χ(k), and each fitted group's χ(k).
 struct FeffitRun {
     focused: usize,
     targets_len: usize,
-    no_chi: usize,
+    no_chi: Vec<String>,
     items: Vec<(usize, String, Vec<f64>, Vec<f64>)>,
 }
 
@@ -4503,20 +4503,14 @@ impl XafsViewApp {
             _ => targets[0],
         };
         // Snapshot each target's χ(k) for the worker; the ones without stay
-        // behind as a count for the summary.
+        // behind for the summary.
         let mut items: Vec<(usize, String, Vec<f64>, Vec<f64>)> = Vec::new();
-        let mut no_chi = 0usize;
+        let mut no_chi: Vec<String> = Vec::new();
         for &idx in &targets {
-            match self
-                .session
-                .groups
-                .get(idx)
-                .and_then(|g| match (&g.k, &g.chi) {
-                    (Some(k), Some(chi)) => Some((g.label.clone(), k.clone(), chi.clone())),
-                    _ => None,
-                }) {
-                Some((label, k, chi)) => items.push((idx, label, k, chi)),
-                None => no_chi += 1,
+            let g = &self.session.groups[idx];
+            match (&g.k, &g.chi) {
+                (Some(k), Some(chi)) => items.push((idx, g.label.clone(), k.clone(), chi.clone())),
+                _ => no_chi.push(g.label.clone()),
             }
         }
         if items.is_empty() {
@@ -4524,8 +4518,10 @@ impl XafsViewApp {
                 "No χ(k) for the group — run AUTOBK first.".to_owned()
             } else {
                 format!(
-                    "Feffit: fit 0/{} group(s); {no_chi} without χ(k)",
-                    targets.len()
+                    "Feffit: fit 0/{} group(s); {} without χ(k): {}",
+                    targets.len(),
+                    no_chi.len(),
+                    no_chi.join(", ")
                 )
             });
         }
@@ -4571,7 +4567,7 @@ impl XafsViewApp {
         &mut self,
         focused: usize,
         targets_len: usize,
-        no_chi: usize,
+        no_chi: Vec<String>,
         fits: Vec<FeffitJobFit>,
     ) {
         // The focused fit is this run's or none, also when the focused group has
@@ -4586,6 +4582,11 @@ impl XafsViewApp {
         let mut focused_msg = String::new();
         // For an MCP reply: what each group's fit came to, with its report.
         let mut told: Vec<String> = Vec::new();
+        for label in &no_chi {
+            let m = format!("{label}: no χ(k) — run AUTOBK on this group first");
+            self.status.detail_error(m.clone());
+            told.push(m);
+        }
         let mut dropped = 0usize;
         let stems = crate::chi_io::distinct_stems(
             fits.iter().map(|(_, label, _)| label.as_str()),
@@ -4652,7 +4653,7 @@ impl XafsViewApp {
                 }
             }
         }
-        let failed = first_err.is_some() || (targets_len > 1 && no_chi > 0) || dropped > 0;
+        let failed = first_err.is_some() || !no_chi.is_empty() || dropped > 0;
         let msg = if targets_len == 1 {
             if fit_ok == 1 {
                 focused_msg
@@ -4670,8 +4671,8 @@ impl XafsViewApp {
             let mut m = format!(
                 "Feffit: fit {fit_ok}/{targets_len} group(s); saved {saved} .dat/.fit set(s)"
             );
-            if no_chi > 0 {
-                m.push_str(&format!("; {no_chi} without χ(k)"));
+            if !no_chi.is_empty() {
+                m.push_str(&format!("; {} without χ(k)", no_chi.len()));
             }
             if dropped > 0 {
                 m.push_str(&format!("; {dropped} dropped (group list changed)"));

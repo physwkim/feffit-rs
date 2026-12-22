@@ -158,7 +158,8 @@ versioned independently.
   refused; it turned the whole spectrum into NaN.
 - MCP `run_fit` names each group it fitted and returns each one's report,
   also when another group's fit failed; it returned one report, without
-  saying whose.
+  saying whose. It also names each group it skipped for having no χ(k), as
+  the log does.
 - A fit of a χ(k) read from a file draws and saves (`<label>k.fit`) its
   model at the file's own k. It gave the model on the transform's grid,
   from k = 0 in steps of 0.05, beside the file's k; the fit itself, R and q

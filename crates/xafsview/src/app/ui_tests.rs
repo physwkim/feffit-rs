@@ -2187,12 +2187,12 @@ fn a_fit_over_mcp_names_its_groups() {
         .mcp_add_path(serde_json::from_value(path).unwrap())
         .unwrap();
     let ctx = h.ctx.clone();
-    let mut fit = |mode: &str, checked: &[usize], current: usize, reduced: bool| {
+    let mut fit = |mode: &str, checked: &[usize], current: usize, no_chi: &[usize]| {
         let app = h.state_mut();
         app.session.selected = checked.iter().copied().collect();
         app.session.current = Some(current);
-        if !reduced {
-            app.session.groups[1].clear_derived();
+        for &i in no_chi {
+            app.session.groups[i].clear_derived();
         }
         let (tx, mut rx) = tokio::sync::oneshot::channel();
         app.handle_mcp_request(
@@ -2205,17 +2205,21 @@ fn a_fit_over_mcp_names_its_groups() {
         settle(&mut h);
         rx.try_recv().unwrap()
     };
-    let one = fit("only_ft", &[0], 1, true).unwrap();
+    let one = fit("only_ft", &[0], 1, &[]).unwrap();
     assert!(one.starts_with("cu: Only FT"), "{one}");
-    let both = fit("fit", &[0, 1], 1, true).unwrap();
+    let both = fit("fit", &[0, 1], 1, &[]).unwrap();
     let blocks: Vec<&str> = both.split("=== Fit statistics ===").collect();
     assert_eq!(blocks.len(), 3, "{both}");
     assert!(blocks[0].starts_with("Feffit: fit 2/2 group(s)"), "{both}");
     assert!(blocks[0].contains("\n\ncu: "), "{both}");
     assert!(blocks[1].contains("\n\nlow: "), "{both}");
-    let half = fit("fit", &[0, 1], 1, false).unwrap_err();
-    assert!(half.contains("1 without χ(k)\n\ncu: "), "{half}");
+    let half = fit("fit", &[0, 1], 1, &[1]).unwrap_err();
+    let told = "1 without χ(k)\n\nlow: no χ(k) — run AUTOBK on this group first\n\ncu: ";
+    assert!(half.contains(told), "{half}");
     assert!(half.contains("=== Fit statistics ==="), "{half}");
+    let none = fit("fit", &[0, 1], 1, &[0, 1]).unwrap_err();
+    assert!(none.contains("2 without χ(k): cu, low"), "{none}");
+    assert!(h.state().status.text(None).contains("low: no χ(k)"));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
