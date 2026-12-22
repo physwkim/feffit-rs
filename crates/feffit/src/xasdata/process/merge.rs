@@ -7,6 +7,7 @@
 //! to it; with no shift the two are the same.
 
 use super::{How, ProcessError, interp_extrapolated};
+use crate::number;
 use crate::xasdata::athena::foil_group;
 use crate::xasdata::batch::ReduceParams;
 use crate::xasdata::reduce::normalize;
@@ -97,7 +98,7 @@ impl MergeSpace {
 /// every merged scan covers, carries the weighted mean of the scans and their
 /// spread, √(Σwᵢ(yᵢ − ȳ)² · n/(n − 1)) for weights summing to one. A NaN or
 /// infinite value of a scan is a gap in the merge there; a scan of nothing
-/// else is refused. The scans' foils are merged as they are when the first has one, the
+/// else, or with no number for an energy or k, is refused. The scans' foils are merged as they are when the first has one, the
 /// [`reference`](XasGroup::reference) of the merge.
 pub fn merge_groups(
     groups: &[&XasGroup],
@@ -123,6 +124,17 @@ pub fn merge_groups(
             need: 2,
             got: used.len(),
         });
+    }
+    let along = if space == MergeSpace::Chi {
+        "k"
+    } else {
+        "energy"
+    };
+    for &i in &used {
+        number::whole(along, scans[i].0).map_err(|e| ProcessError::Reduce {
+            label: groups[i].label.clone(),
+            error: e.into(),
+        })?;
     }
     let weights = used
         .iter()

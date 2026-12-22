@@ -251,7 +251,8 @@ fn a_merge_names_the_foils_it_leaves_out() {
 }
 
 /// A value that is no number is a gap in a merge, of the scans or of their
-/// foils; a scan of nothing else is refused by name.
+/// foils; a scan of nothing else, or with no number for an energy, is refused
+/// by name.
 #[test]
 fn a_merge_keeps_a_gap_and_refuses_a_scan_without_a_number() {
     let (e, mu) = cu();
@@ -282,6 +283,13 @@ fn a_merge_keeps_a_gap_and_refuses_a_scan_without_a_number() {
         let dead = vec![bad; e.len()];
         let refused = merge(&scan("dead", &dead, &mu)).unwrap_err();
         assert_eq!(refused.to_string(), "'dead' has no μ(E)");
+        let mut nowhere = scan("nowhere", &mu, &mu);
+        nowhere.energy[300] = bad;
+        let refused = merge(&nowhere).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "'nowhere': energy[300] must be a finite number"
+        );
     }
 }
 
