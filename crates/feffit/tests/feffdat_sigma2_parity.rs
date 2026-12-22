@@ -44,7 +44,7 @@ fn sigma2_models_match_larch() {
             let t: f64 = it.next().unwrap().parse().unwrap();
             let theta: f64 = it.next().unwrap().parse().unwrap();
             let want: f64 = it.next().unwrap().parse().unwrap();
-            let got = sigma2_eins(t, theta, &path.as_ref().unwrap().geom);
+            let got = sigma2_eins(t, theta, &path.as_ref().unwrap().geom).unwrap();
             println!(
                 "eins t={t} theta={theta} got={got:.12e} want={want:.12e} rel={:.2e}",
                 rel(got, want)
@@ -60,7 +60,7 @@ fn sigma2_models_match_larch() {
             let theta: f64 = it.next().unwrap().parse().unwrap();
             let want: f64 = it.next().unwrap().parse().unwrap();
             let p = path.as_ref().unwrap();
-            let got = sigma2_debye(t, theta, p.rnorman, &p.geom);
+            let got = sigma2_debye(t, theta, p.rnorman, &p.geom).unwrap();
             println!(
                 "debye t={t} theta={theta} got={got:.12e} want={want:.12e} rel={:.2e}",
                 rel(got, want)

@@ -13,8 +13,8 @@ use feffit::feffdat::{FeffPath, KGrid, ff2chi};
 use feffit::params::Parameters;
 use feffit::xasdata::Window;
 use feffit::{
-    DataSet, FeffitResult, FitDataSet, FitSpace, PathSpec, Spec, Transform, XafsOutput, feffit,
-    feffit_eval, xafsft,
+    BadNumber, DataSet, FeffitResult, FitDataSet, FitSpace, PathSpec, Spec, Transform, XafsOutput,
+    feffit, feffit_eval, xafsft,
 };
 use rsplot::widget::form;
 
@@ -306,14 +306,14 @@ fn on_transform_grid(trans: &Transform, k: &[f64], chi: &[f64]) -> (Vec<f64>, Ve
 
 /// χ of `dataset`'s paths at each of `k`, which need not lie on the
 /// transform's grid.
-fn model_chi_at(dataset: &mut DataSet, k: &[f64]) -> Vec<f64> {
+fn model_chi_at(dataset: &mut DataSet, k: &[f64]) -> Result<Vec<f64>, BadNumber> {
     // The first point of a path's grid is taken as k = 0 and extrapolated from
     // the next two, so a `k` that starts later is given a point before it.
     let lead = usize::from(k.first().is_some_and(|&k| k >= dataset.transform.kstep()));
     let mut grid = vec![0.0; lead];
     grid.extend_from_slice(k);
-    let (_, mut chi) = ff2chi(&mut dataset.paths, &KGrid::Explicit(grid), dataset.interp);
-    chi.split_off(lead)
+    let (_, mut chi) = ff2chi(&mut dataset.paths, &KGrid::Explicit(grid), dataset.interp)?;
+    Ok(chi.split_off(lead))
 }
 
 /// A spec field is a constant when it parses as a number, else an expression.
@@ -1798,10 +1798,12 @@ impl FeffitUi {
         data_k: &[f64],
         data_chi: &[f64],
         rmax_out: f64,
-    ) -> FeffitPlot {
-        let model_chi = model_chi_at(dataset, data_k);
-        let out = dataset.save_outputs(rmax_out, false);
-        FeffitPlot {
+    ) -> Result<FeffitPlot, String> {
+        let model_chi = model_chi_at(dataset, data_k).map_err(|e| e.to_string())?;
+        let out = dataset
+            .save_outputs(rmax_out, false)
+            .map_err(|e| e.to_string())?;
+        Ok(FeffitPlot {
             data_k: data_k.to_vec(),
             data_chi: data_chi.to_vec(),
             model_chi,
@@ -1812,7 +1814,7 @@ impl FeffitUi {
             kweight: self.ft.kweight,
             dk: self.ft.dk,
             has_model: true,
-        }
+        })
     }
 
     /// Run the active [`FitMode`] against `data_k`/`data_chi`, storing the result
@@ -1879,13 +1881,13 @@ impl FeffitUi {
         // No fit: forward-evaluate the model at the guess values, no optimisation.
         if self.fit_mode == FitMode::NoFit {
             feffit_eval(&mut params, &mut fds).map_err(|e| format!("model eval failed: {e}"))?;
-            self.plot = Some(self.model_plot(&mut fds[0].dataset, data_k, data_chi, rmax_out));
+            self.plot = Some(self.model_plot(&mut fds[0].dataset, data_k, data_chi, rmax_out)?);
             return Ok("No fit: forward model at the current guess values.".to_owned());
         }
 
         // Fit: full least-squares optimisation.
         let res = feffit(&mut params, &mut fds).map_err(|e| format!("fit failed: {e}"))?;
-        self.plot = Some(self.model_plot(&mut fds[0].dataset, data_k, data_chi, rmax_out));
+        self.plot = Some(self.model_plot(&mut fds[0].dataset, data_k, data_chi, rmax_out)?);
 
         let summary = format!(
             "Fit: χ²ᵣ = {:.4}, R = {:.5}, n_idp = {:.1}, nvarys = {}, info = {}",

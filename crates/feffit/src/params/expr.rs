@@ -30,6 +30,8 @@ pub enum ExprError {
     UnknownFunc(String),
     /// A supported function called with the wrong number of arguments.
     Arity(String),
+    /// A function called with a number it has no value at.
+    Argument(String, crate::BadNumber),
 }
 
 impl fmt::Display for ExprError {
@@ -41,6 +43,7 @@ impl fmt::Display for ExprError {
             ExprError::UnknownVar(s) => write!(f, "unknown variable '{s}'"),
             ExprError::UnknownFunc(s) => write!(f, "unknown function '{s}'"),
             ExprError::Arity(s) => write!(f, "wrong number of arguments to '{s}'"),
+            ExprError::Argument(s, bad) => write!(f, "'{s}': {bad}"),
         }
     }
 }

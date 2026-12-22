@@ -682,7 +682,7 @@ fn feffit_save_outputs_matches_larch() {
     params.add_expr("alpha_x10", "alpha*10");
 
     feffit(&mut params, &mut fds).expect("feffit");
-    let out = fds[0].dataset.save_outputs(10.0, true);
+    let out = fds[0].dataset.save_outputs(10.0, true).unwrap();
 
     // shared output grids (rstep·arange out to rmax_out; q = linspace(0,kmax+2))
     cmp_array("out_r", &out.data.r, &r.blocks["out_r"], 1e-12);
@@ -827,13 +827,16 @@ fn feffit_sigma2_debye_propagation_consistent() {
         .unwrap();
 
     // value: reported σ² must equal sigma2_debye at the best thetad
-    let val_exp = feffit::feffdat::sigma2_debye(300.0, thetad.value, fdat.rnorman, &fdat.geom);
+    let val_exp =
+        feffit::feffdat::sigma2_debye(300.0, thetad.value, fdat.rnorman, &fdat.geom).unwrap();
     assert!(rel(sigma2.value, val_exp) < 1e-9, "debye σ² value");
 
     // stderr: independent single-variable propagation
     let h = 1.0e-3;
-    let sp = feffit::feffdat::sigma2_debye(300.0, thetad.value + h, fdat.rnorman, &fdat.geom);
-    let sm = feffit::feffdat::sigma2_debye(300.0, thetad.value - h, fdat.rnorman, &fdat.geom);
+    let sp =
+        feffit::feffdat::sigma2_debye(300.0, thetad.value + h, fdat.rnorman, &fdat.geom).unwrap();
+    let sm =
+        feffit::feffdat::sigma2_debye(300.0, thetad.value - h, fdat.rnorman, &fdat.geom).unwrap();
     let stderr_exp = ((sp - sm) / (2.0 * h)).abs() * thetad.stderr;
     println!(
         "debye σ²: value={:.8e} thetad={:.4}±{:.4} | stderr got={:.6e} expect={:.6e} (rel {:.2e})",
@@ -897,7 +900,7 @@ fn fit_with_defs(
         epsilon_k: Some(1.0),
     }];
     feffit::feffit_eval(&mut Parameters::new(), &mut model).unwrap();
-    let chi = model[0].dataset.model_chi_sum();
+    let chi = model[0].dataset.model_chi_sum().unwrap();
 
     let mut params = Parameters::new();
     params.add_var("amp", 1.0);

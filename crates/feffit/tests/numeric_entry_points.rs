@@ -8,10 +8,14 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::panic::catch_unwind;
+use std::path::Path;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+use feffit::feffdat::{
+    FeffPath, Interp, KGrid, PathParams, ff2chi, gnxas, path2chi, sigma2_debye, sigma2_eins,
+};
 use feffit::xafsft::{
     Window, fft_padded, ftwindow, ifft_padded, xftf, xftf_fast, xftf_prep, xftr, xftr_fast,
 };
@@ -131,12 +135,12 @@ fn says(what: impl Debug) -> Vec<String> {
     vec![format!("{what:?}")]
 }
 
-/// What a function that fills in `group` says, with what it filled in.
-fn fills(done: impl Debug, group: &XasGroup) -> Vec<String> {
+/// What a function that writes to its argument says, with what it `wrote`.
+fn fills(done: impl Debug, wrote: impl Debug) -> Vec<String> {
     let done = format!("{done:?}");
     let kind = kind(&done);
     if kind == Kind::Computed {
-        vec![format!("{done} {group:?}")]
+        vec![format!("{done} {wrote:?}")]
     } else {
         vec![done]
     }
@@ -260,7 +264,82 @@ fn xr(at: &At, window: Window) -> XftrParams {
     }
 }
 
-fn cases() -> Vec<Case> {
+fn feff_path(file: &str, at: &At) -> FeffPath {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    let path = FeffPath::from_path(dir.join(file)).unwrap();
+    let own = path.params;
+    path.with_params(PathParams {
+        degen: at.num("PathParams.degen", own.degen),
+        s02: at.num("PathParams.s02", 0.9),
+        e0: at.num("PathParams.e0", 1.0),
+        ei: at.num("PathParams.ei", 0.1),
+        deltar: at.num("PathParams.deltar", 0.01),
+        sigma2: at.num("PathParams.sigma2", 0.004),
+        third: at.num("PathParams.third", 1e-5),
+        fourth: at.num("PathParams.fourth", 1e-6),
+    })
+}
+
+fn k_grid(at: &At) -> KGrid {
+    KGrid::Step {
+        kstep: at.num("KGrid::Step.kstep", 0.05),
+        kmax_cap: at.unset("KGrid::Step.kmax_cap"),
+    }
+}
+
+fn feffdat() -> Vec<Case> {
+    vec![
+        ("FeffPath::calc_chi", |at| {
+            [Interp::Linear, Interp::Cubic]
+                .into_iter()
+                .flat_map(|interp| {
+                    let mut p = feff_path("feff0001.dat", at);
+                    let done = p.calc_chi(&k_grid(at), interp);
+                    fills(done, (&p.k, &p.chi, &p.chi_imag))
+                })
+                .collect()
+        }),
+        ("path2chi", |at| {
+            let mut p = feff_path("feff0001.dat", at);
+            let done = path2chi(&mut p, &k_grid(at), Interp::Cubic);
+            fills(done, (&p.k, &p.chi, &p.chi_imag))
+        }),
+        ("ff2chi", |at| {
+            let mut paths = ["feff0001.dat", "feff0002.dat"].map(|f| feff_path(f, at));
+            says(ff2chi(&mut paths, &k_grid(at), Interp::Cubic))
+        }),
+        ("ff2chi", |at| {
+            says(ff2chi(&mut [], &k_grid(at), Interp::Cubic))
+        }),
+        ("sigma2_eins", |at| {
+            let geom = feff_path("feff0001.dat", &At::default()).feffdat.geom;
+            says(sigma2_eins(
+                at.num("t", 300.0),
+                at.num("theta", 250.0),
+                &geom,
+            ))
+        }),
+        ("sigma2_debye", |at| {
+            let geom = feff_path("feff0002.dat", &At::default()).feffdat.geom;
+            says(sigma2_debye(
+                at.num("t", 300.0),
+                at.num("theta", 250.0),
+                at.num("rnorman", 1.4),
+                &geom,
+            ))
+        }),
+        ("gnxas", |at| {
+            says(gnxas(
+                at.num("r0", 2.5),
+                at.num("sigma", 0.05),
+                at.num("beta", 0.3),
+                at.num("reff", 2.55),
+            ))
+        }),
+    ]
+}
+
+fn transforms() -> Vec<Case> {
     vec![
         ("xftf_fast", |at| {
             says(xftf_fast(
@@ -384,7 +463,8 @@ fn cases() -> Vec<Case> {
 #[test]
 fn every_number_is_computed_with_or_refused_by_name() {
     std::panic::set_hook(Box::new(|_| ()));
-    let wrong: Vec<String> = cases()
+    let wrong: Vec<String> = [transforms(), feffdat()]
+        .concat()
         .par_iter()
         .flat_map(|&(function, run)| {
             let own = call(function.to_owned(), run, At::default());

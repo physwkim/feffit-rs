@@ -9,6 +9,8 @@ use num_complex::Complex64;
 use crate::feffdat::constants::{ETOK, SMALL_ENERGY};
 use crate::feffdat::interp::{CubicSpline, Interp, interp_linear};
 use crate::feffdat::parser::FeffDatFile;
+use crate::number::{self, BadNumber, require};
+use crate::xafsft::MAX_NFFT;
 
 /// The seven adjustable path parameters (`degen` plus the six refined ones).
 ///
@@ -40,6 +42,22 @@ impl PathParams {
             fourth: 0.0,
         }
     }
+
+    fn check(&self) -> Result<(), BadNumber> {
+        for (name, v) in [
+            ("degen", self.degen),
+            ("s02", self.s02),
+            ("e0", self.e0),
+            ("ei", self.ei),
+            ("deltar", self.deltar),
+            ("sigma2", self.sigma2),
+            ("third", self.third),
+            ("fourth", self.fourth),
+        ] {
+            number::size(name, v)?;
+        }
+        Ok(())
+    }
 }
 
 /// How to build the output wavenumber grid.
@@ -58,6 +76,24 @@ impl KGrid {
         KGrid::Step {
             kstep: 0.05,
             kmax_cap: None,
+        }
+    }
+
+    fn points(&self, file_kmax: f64) -> Result<Vec<f64>, BadNumber> {
+        match self {
+            KGrid::Explicit(v) => Ok(v.clone()),
+            KGrid::Step { kstep, kmax_cap } => {
+                number::step("kstep", *kstep)?;
+                let cap = kmax_cap.unwrap_or(30.0);
+                number::extent("kmax_cap", cap)?;
+                let n = (1.01 + cap.min(file_kmax) / kstep).trunc();
+                require(
+                    n <= MAX_NFFT as f64,
+                    "kstep",
+                    "a step that lays 1048576 points or fewer",
+                )?;
+                Ok((0..n as usize).map(|i| kstep * i as f64).collect())
+            }
         }
     }
 }
@@ -117,33 +153,24 @@ impl FeffPath {
         self
     }
 
-    fn build_k(&self, grid: &KGrid) -> Vec<f64> {
-        match grid {
-            KGrid::Explicit(v) => v.clone(),
-            KGrid::Step { kstep, kmax_cap } => {
-                let kmax = kmax_cap.unwrap_or(30.0).min(self.feffdat.k_max());
-                let n = (1.01 + kmax / kstep).trunc() as usize;
-                (0..n).map(|i| kstep * i as f64).collect()
-            }
-        }
-    }
-
-    /// Compute chi(k), writing `self.k`, `self.chi`, `self.chi_imag`.
+    /// Compute chi(k), writing `self.k`, `self.chi`, `self.chi_imag`, or
+    /// leaving them as they are when the parameters give no finite chi(k).
     /// Mirrors `_calc_chi` exactly (the EXAFS equation).
-    pub fn calc_chi(&mut self, grid: &KGrid, interp: Interp) {
+    pub fn calc_chi(&mut self, grid: &KGrid, interp: Interp) -> Result<(), BadNumber> {
         let fdat = &self.feffdat;
+        self.params.check()?;
+        let k = grid.points(fdat.k_max())?;
         if fdat.reff < 0.05 {
             // larch prints and returns without writing chi
-            return;
+            return Ok(());
         }
-        let k = self.build_k(grid);
         let n = k.len();
 
         if !self.use_path {
             self.k = k;
             self.chi = vec![0.0; n];
             self.chi_imag = vec![0.0; n];
-            return;
+            return Ok(());
         }
 
         let reff = fdat.reff;
@@ -202,10 +229,16 @@ impl FeffPath {
         if n >= 3 {
             cchi[0] = 2.0 * cchi[1] - cchi[2];
         }
+        require(
+            cchi.iter().all(|c| c.is_finite()),
+            "e0, ei, deltar, sigma2, third or fourth",
+            "one that keeps χ(k) finite",
+        )?;
 
         self.k = k;
         self.chi = cchi.iter().map(|c| c.im).collect();
         self.chi_imag = cchi.iter().map(|c| -c.re).collect();
+        Ok(())
     }
 }
 
@@ -222,21 +255,26 @@ fn npsign(x: f64) -> f64 {
 }
 
 /// Compute chi(k) for a single path (port of `path2chi`).
-pub fn path2chi(path: &mut FeffPath, grid: &KGrid, interp: Interp) {
-    path.calc_chi(grid, interp);
+pub fn path2chi(path: &mut FeffPath, grid: &KGrid, interp: Interp) -> Result<(), BadNumber> {
+    path.calc_chi(grid, interp)
 }
 
 /// Sum chi(k) over a list of paths on a common grid (port of `ff2chi`).
 /// Returns `(k, chi)`.
-pub fn ff2chi(paths: &mut [FeffPath], grid: &KGrid, interp: Interp) -> (Vec<f64>, Vec<f64>) {
+pub fn ff2chi(
+    paths: &mut [FeffPath],
+    grid: &KGrid,
+    interp: Interp,
+) -> Result<(Vec<f64>, Vec<f64>), BadNumber> {
     if paths.is_empty() {
+        grid.points(20.0)?;
         // larch returns a default 0..20 / 401-point zero array
         let k: Vec<f64> = (0..401).map(|i| 20.0 * i as f64 / 400.0).collect();
         let chi = vec![0.0; 401];
-        return (k, chi);
+        return Ok((k, chi));
     }
     for path in paths.iter_mut() {
-        path.calc_chi(grid, interp);
+        path.calc_chi(grid, interp)?;
     }
     let k = paths[0].k.clone();
     let len = k.len();
@@ -251,5 +289,5 @@ pub fn ff2chi(paths: &mut [FeffPath], grid: &KGrid, interp: Interp) -> (Vec<f64>
             *o += c;
         }
     }
-    (k, out)
+    Ok((k, out))
 }

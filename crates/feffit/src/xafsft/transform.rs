@@ -14,7 +14,7 @@ use rustfft::{FftDirection, FftPlanner};
 use crate::number::{self, BadNumber, require};
 use crate::xafsft::window::{Taper, Window, listed, uniform};
 
-const MAX_NFFT: usize = 1 << 20;
+pub(crate) const MAX_NFFT: usize = 1 << 20;
 
 /// The grid a transform runs on: `nfft` points, `kstep` apart in k and
 /// π/(`kstep`·`nfft`) apart in R. Nothing transforms without one.

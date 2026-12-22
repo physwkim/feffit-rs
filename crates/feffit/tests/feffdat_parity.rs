@@ -172,7 +172,8 @@ fn check_linear_against_ref(dat: &str, ref_name: &str, tol: f64) {
     assert_scalars_match(&f, &r);
 
     let mut path = FeffPath::new(f).with_params(params_from_ref(&r));
-    path.calc_chi(&KGrid::default_step(), Interp::Linear);
+    path.calc_chi(&KGrid::default_step(), Interp::Linear)
+        .unwrap();
 
     // k grid must match the reference exactly
     assert_eq!(path.k.len(), r.k.len());
@@ -220,7 +221,7 @@ fn ff2chi_sum_linear() {
         .iter()
         .map(|d| FeffPath::from_path(data_dir().join(d)).unwrap())
         .collect();
-    let (_k, chi) = ff2chi(&mut paths, &KGrid::default_step(), Interp::Linear);
+    let (_k, chi) = ff2chi(&mut paths, &KGrid::default_step(), Interp::Linear).unwrap();
 
     let diff = max_abs_diff(&chi, &sum_ref);
     println!("ff2chi sum: max|chi - sum_ref| = {diff:.3e}");
@@ -236,7 +237,8 @@ fn check_cubic_against_ref(dat: &str, ref_name: &str, tol: f64) {
     let f = FeffDatFile::from_path(data_dir().join(dat)).unwrap();
 
     let mut path = FeffPath::new(f).with_params(params_from_ref(&r));
-    path.calc_chi(&KGrid::default_step(), Interp::Cubic);
+    path.calc_chi(&KGrid::default_step(), Interp::Cubic)
+        .unwrap();
 
     let diff = max_abs_diff(&path.chi, ref_cubic);
     println!("{ref_name}: max|chi - chi_cubic(scipy)| = {diff:.3e}");

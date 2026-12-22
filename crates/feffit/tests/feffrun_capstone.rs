@@ -81,7 +81,8 @@ fn feffrun_to_feffit_recovers_known_path_params() {
         std::slice::from_mut(&mut truth),
         &KGrid::default_step(),
         Interp::Cubic,
-    );
+    )
+    .unwrap();
 
     // 3. Fit: same path, s02 = `amp`, σ² = `sig2`, starting away from truth.
     let fit_path = FeffPath::from_path(&first).unwrap();

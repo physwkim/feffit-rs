@@ -12,6 +12,7 @@ use std::f64::consts::PI;
 use crate::feffdat::{FeffPath, Interp, KGrid, ff2chi, interp_linear};
 
 use crate::bkg::{self, splev};
+use crate::number::BadNumber;
 use crate::outputs::{DataSetOutput, xafsft};
 use crate::transform::{FitSpace, Transform};
 
@@ -293,12 +294,16 @@ impl DataSet {
     /// parameters (`model_chi_sum`), which also populates each path's χ(k) so the
     /// per-path outputs come from the same evaluation. Call after a fit (or it
     /// lazily prepares with estimated noise, like `residual`).
-    pub fn save_outputs(&mut self, rmax_out: f64, path_outputs: bool) -> DataSetOutput {
+    pub fn save_outputs(
+        &mut self,
+        rmax_out: f64,
+        path_outputs: bool,
+    ) -> Result<DataSetOutput, BadNumber> {
         if !self.prepared {
             self.prepare_fit(None);
         }
         let data = xafsft(&self.transform, &self.data_chi, rmax_out);
-        let model_chi = self.model_chi_sum();
+        let model_chi = self.model_chi_sum()?;
         let model = xafsft(&self.transform, &model_chi, rmax_out);
         let paths = if path_outputs {
             self.paths
@@ -308,22 +313,22 @@ impl DataSet {
         } else {
             Vec::new()
         };
-        DataSetOutput { data, model, paths }
+        Ok(DataSetOutput { data, model, paths })
     }
 
     /// Sum the path chi(k) on the model k-grid (`ff2chi` over the paths),
     /// the model that the residual subtracts from the data.
-    pub fn model_chi_sum(&mut self) -> Vec<f64> {
+    pub fn model_chi_sum(&mut self) -> Result<Vec<f64>, BadNumber> {
         let grid = KGrid::Explicit(self.model_k.clone());
-        let (_mk, model_chi) = ff2chi(&mut self.paths, &grid, self.interp);
-        model_chi
+        let (_mk, model_chi) = ff2chi(&mut self.paths, &grid, self.interp)?;
+        Ok(model_chi)
     }
 
     /// Compute the fit residual (port of `_residual`).
     ///
     /// `data_only = true` skips subtracting the model (used to extract the
     /// transformed data for statistics).
-    pub fn residual(&mut self, data_only: bool) -> Vec<f64> {
+    pub fn residual(&mut self, data_only: bool) -> Result<Vec<f64>, BadNumber> {
         if !self.prepared {
             // larch lazily prepares with no explicit epsilon
             let chi = std::mem::take(&mut self.chi_interp);
@@ -334,8 +339,7 @@ impl DataSet {
         }
 
         // model chi = ff2chi(paths) on the model k-grid
-        let grid = KGrid::Explicit(self.model_k.clone());
-        let (_mk, model_chi) = ff2chi(&mut self.paths, &grid, self.interp);
+        let model_chi = self.model_chi_sum()?;
 
         // diff = data - bkg - model. The refined background (a cubic B-spline on
         // the model k-grid) is subtracted on both the data-only and full paths,
@@ -413,6 +417,6 @@ impl DataSet {
                 }
             }
         }
-        out
+        Ok(out)
     }
 }

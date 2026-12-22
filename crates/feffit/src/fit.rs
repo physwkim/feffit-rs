@@ -443,30 +443,17 @@ struct PathFuncCtx<'a> {
 
 impl FuncCtx for PathFuncCtx<'_> {
     fn call(&self, name: &str, args: &[f64]) -> Option<Result<f64, ExprError>> {
-        let arity2 = |f: &dyn Fn(f64, f64) -> f64| {
-            if args.len() == 2 {
-                Ok(f(args[0], args[1]))
-            } else {
-                Err(ExprError::Arity(name.to_string()))
+        let fdat = self.fdat;
+        let value = match (name, args) {
+            ("sigma2_eins", &[t, theta]) => sigma2_eins(t, theta, &fdat.geom),
+            ("sigma2_debye", &[t, theta]) => sigma2_debye(t, theta, fdat.rnorman, &fdat.geom),
+            ("gnxas", &[r0, sigma, beta]) => gnxas(r0, sigma, beta, fdat.reff),
+            _ if PATH_FUNCS.contains(&name) => {
+                return Some(Err(ExprError::Arity(name.to_string())));
             }
+            _ => return None,
         };
-        let arity3 = |f: &dyn Fn(f64, f64, f64) -> f64| {
-            if args.len() == 3 {
-                Ok(f(args[0], args[1], args[2]))
-            } else {
-                Err(ExprError::Arity(name.to_string()))
-            }
-        };
-        match name {
-            "sigma2_eins" => Some(arity2(&|t, th| sigma2_eins(t, th, &self.fdat.geom))),
-            "sigma2_debye" => Some(arity2(&|t, th| {
-                sigma2_debye(t, th, self.fdat.rnorman, &self.fdat.geom)
-            })),
-            "gnxas" => Some(arity3(&|r0, sigma, beta| {
-                gnxas(r0, sigma, beta, self.fdat.reff)
-            })),
-            _ => None,
-        }
+        Some(value.map_err(|bad| ExprError::Argument(name.to_string(), bad)))
     }
 }
 
@@ -662,7 +649,8 @@ fn fit_with(
             apply_params(params, datasets, compiled, defs, bkg_names)?;
             let mut out = Vec::new();
             for fds in datasets.iter_mut() {
-                out.extend(fds.dataset.residual(false));
+                let residual = fds.dataset.residual(false);
+                out.extend(residual.map_err(|_| FitError::NonFinite)?);
             }
             Ok(out)
         };
@@ -692,7 +680,8 @@ fn fit_with(
     // r-factor: sum(model residual^2) / sum(data-only residual^2)
     let mut dat_ss = 0.0;
     for fds in datasets.iter_mut() {
-        for v in fds.dataset.residual(true) {
+        let data = fds.dataset.residual(true);
+        for v in data.map_err(|_| FitError::NonFinite)? {
             dat_ss += v * v;
         }
     }
@@ -863,7 +852,7 @@ mod path_def_tests {
         for (pp, file) in got.iter().zip(["feff0001.dat", "feff0002.dat"]) {
             let fdat = path(file).feffdat;
             assert!((pp.deltar - 2.0 * 0.02 * fdat.reff).abs() < 1e-12, "{file}");
-            let ss = sigma2_eins(300.0, 250.0, &fdat.geom);
+            let ss = sigma2_eins(300.0, 250.0, &fdat.geom).unwrap();
             assert!((pp.sigma2 - (ss + 0.06)).abs() < 1e-12, "{file}");
         }
         assert_ne!(got[0].deltar, got[1].deltar, "the two paths differ in reff");
@@ -991,7 +980,7 @@ mod gnxas_wiring_tests {
         let fdat = test_fdat();
         let ctx = PathFuncCtx { fdat: &fdat };
         let got = ctx.call("gnxas", &[2.5, 0.05, 0.30]).unwrap().unwrap();
-        let want = gnxas(2.5, 0.05, 0.30, fdat.reff);
+        let want = gnxas(2.5, 0.05, 0.30, fdat.reff).unwrap();
         assert_eq!(got, want);
     }
 

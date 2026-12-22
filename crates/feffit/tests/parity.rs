@@ -163,7 +163,7 @@ fn run_residual_case(file: &str) {
     ds.prepare_fit(Some(r.f("epsilon_k")));
 
     // model chi(k) from ff2chi
-    let resid = ds.residual(false);
+    let resid = ds.residual(false).unwrap();
 
     // epsilon_r and n_idp (pure arithmetic) should match closely
     check_rel(
@@ -201,7 +201,7 @@ fn residual_w_matches_larch() {
     let r = Ref::load("ref_feffit_w.txt");
     let mut ds = r.dataset();
     ds.prepare_fit(Some(r.f("epsilon_k")));
-    let resid = ds.residual(false);
+    let resid = ds.residual(false).unwrap();
 
     check_rel("ref_feffit_w.txt n_idp", ds.n_idp(), r.f("n_idp"), 1e-12);
 
@@ -228,7 +228,7 @@ fn model_chi_matches_larch() {
     let r = Ref::load("ref_feffit_r.txt");
     let mut ds = r.dataset();
     ds.prepare_fit(Some(r.f("epsilon_k")));
-    let model_chi = ds.model_chi_sum();
+    let model_chi = ds.model_chi_sum().unwrap();
     check_close("model_chi", &model_chi, r.blk("model_chi"), 1e-9);
 }
 

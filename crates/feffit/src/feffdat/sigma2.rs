@@ -12,6 +12,7 @@
 //! the Γ function); it is not ported here.
 
 use crate::feffdat::parser::GeomAtom;
+use crate::number::{self, BadNumber, require};
 
 /// `1e20 · ħ²/(2 k_B · amu)` in Å²·K·amu — larch's `EINS_FACTOR`, computed from
 /// `scipy.constants` (`hbar`, `k`, `atomic_mass`).
@@ -23,24 +24,34 @@ pub const EINS_FACTOR: f64 = 24.254367090467216;
 /// Note: the reduced mass here floors each atomic mass at `0.1` amu — distinct
 /// from [`crate::feffdat::FeffDatFile::rmass`], which floors at `1.0` — so this does not
 /// reuse the `rmass` symbol.
-pub fn sigma2_eins(t: f64, theta: f64, geom: &[GeomAtom]) -> f64 {
+pub fn sigma2_eins(t: f64, theta: f64, geom: &[GeomAtom]) -> Result<f64, BadNumber> {
+    number::size("t", t)?;
+    number::size("theta", theta)?;
     let theta = theta.max(1.0e-5);
     let t = t.max(1.0e-5);
     let mut rmass: f64 = geom.iter().map(|a| 1.0 / a.mass.max(0.1)).sum();
     rmass = 1.0 / rmass.max(1.0e-12);
-    EINS_FACTOR / (theta * rmass * (theta / (2.0 * t)).tanh())
+    Ok(EINS_FACTOR / (theta * rmass * (theta / (2.0 * t)).tanh()))
 }
 
 /// σ² (Å²) for a Feff path under the correlated-Debye model at temperature `t`
 /// (K) and Debye temperature `theta` (K). Port of
 /// `sigma2_models.sigma2_correldebye_py` (Feff6 `sigms.f`). `rnorman` is the
 /// path's average Norman radius.
-pub fn sigma2_debye(t: f64, theta: f64, rnorman: f64, geom: &[GeomAtom]) -> f64 {
+pub fn sigma2_debye(t: f64, theta: f64, rnorman: f64, geom: &[GeomAtom]) -> Result<f64, BadNumber> {
+    number::size("t", t)?;
+    number::size("theta", theta)?;
+    number::step("rnorman", rnorman)?;
     let thetad = theta.max(1.0e-5);
     let tempk = t.max(1.0e-5);
+    require(
+        thetad / tempk >= 1.0e-11,
+        "theta",
+        "at least 1e-11 of the temperature t",
+    )?;
     let n = geom.len();
     if n == 0 {
-        return 0.0;
+        return Ok(0.0);
     }
     let x: Vec<f64> = geom.iter().map(|a| a.x).collect();
     let y: Vec<f64> = geom.iter().map(|a| a.y).collect();
@@ -75,7 +86,7 @@ pub fn sigma2_debye(t: f64, theta: f64, rnorman: f64, geom: &[GeomAtom]) -> f64 
             sig2 += sig2ij;
         }
     }
-    sig2 / 2.0
+    Ok(sig2 / 2.0)
 }
 
 /// Euclidean distance between two Cartesian points (Feff6 `dist`).

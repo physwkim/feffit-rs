@@ -25,7 +25,8 @@ fn short_data(kmax_data: f64) -> (Vec<f64>, Vec<f64>, f64) {
         std::slice::from_mut(&mut truth),
         &KGrid::default_step(),
         Interp::Cubic,
-    );
+    )
+    .unwrap();
     let n = k.iter().position(|&kk| kk > kmax_data).unwrap();
     (k[..n].to_vec(), chi[..n].to_vec(), degen)
 }
@@ -91,7 +92,7 @@ fn k_space_residual_stops_at_the_data_kmax() {
     // The model grid ends at the data: int(1.01 + 10/0.05) = 201 points; the
     // fit window starts at int(0.01 + 2/0.05) = 40.
     assert_eq!(ds.model_k().len(), 201);
-    let r = ds.residual(true);
+    let r = ds.residual(true).unwrap();
     assert_eq!(r.len(), 201 - 40, "one k-weight, data-limited window");
     assert!(r.iter().all(|v| v.is_finite()));
 }
@@ -105,7 +106,7 @@ fn chi_of_q_ends_with_its_transform_at_any_kmax() {
         let trans = k_transform(2.0, kmax);
         let mut ds = DataSet::new(data_k.clone(), data_chi.clone(), vec![path], trans);
         ds.prepare_fit(None);
-        let out = ds.save_outputs(6.0, false).data;
+        let out = ds.save_outputs(6.0, false).unwrap().data;
         assert_eq!(out.q.len(), points, "kmax {kmax:e}");
         assert_eq!(out.chiq_re.len(), points, "kmax {kmax:e}");
     }
