@@ -254,10 +254,7 @@ impl DifferenceWindow {
                     )
                     .clicked()
                 {
-                    match self.make_group(groups, fallback) {
-                        Ok(c) => out = Some(c),
-                        Err(e) => self.error = Some(e),
-                    }
+                    out = self.make_group(groups, fallback).ok();
                 }
             }
             Mode::LogRatio => {
@@ -352,8 +349,20 @@ impl DifferenceWindow {
 
     /// The difference as a new group computed with the data's settings and
     /// E0, as Athena makes one: a difference of μ(E) is μ(E), any other form
-    /// XANES normalized already.
+    /// XANES normalized already. Why it was not made shows in the window.
     fn make_group(
+        &mut self,
+        groups: &[XasGroup],
+        fallback: &ReduceParams,
+    ) -> Result<GroupChange, String> {
+        let made = self.made_group(groups, fallback);
+        if let Err(e) = &made {
+            self.error = Some(e.clone());
+        }
+        made
+    }
+
+    fn made_group(
         &mut self,
         groups: &[XasGroup],
         fallback: &ReduceParams,

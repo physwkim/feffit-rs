@@ -2133,6 +2133,11 @@ fn a_difference_group_that_cannot_be_made_says_why() {
     let e = app.apply_group_tool(r).unwrap_err();
     assert!(e.starts_with("diff cu - short5: "), "{e}");
     assert_eq!(app.session.groups.len(), 2);
+    h.run();
+    assert!(
+        h.query_by_label_contains(&e).is_some(),
+        "the window shows {e:?}"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
