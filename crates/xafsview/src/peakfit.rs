@@ -34,6 +34,8 @@
 //!   `Specfit.guess_yscaling`.
 //! - the peak count is capped (`max_peaks`, highest Mariscotti relevance
 //!   kept); PyMca has no cap.
+//! - the curve is fitted in a unit in which it is about 1, and a trial step
+//!   whose χ² is not finite is taken back; Gefit accepts one of NaN.
 //! - uncertainties are scaled by √(reduced χ²); Gefit reports the
 //!   unit-variance ones when the fit is unweighted.
 
@@ -102,7 +104,8 @@ pub fn fit_area_gaussians(x: &[f64], y: &[f64], max_peaks: usize) -> Result<Peak
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by(|&a, &b| x_in[a].total_cmp(&x_in[b]));
     let xs: Vec<f64> = order.iter().map(|&i| x_in[i]).collect();
-    let ys: Vec<f64> = order.iter().map(|&i| y_in[i]).collect();
+    let unit = unit_of(y_in);
+    let ys: Vec<f64> = order.iter().map(|&i| y_in[i] / unit).collect();
     let (x, y) = (xs.as_slice(), ys.as_slice());
 
     // 1. `estimate_builtin_bkg`: a line through the stripped curve.
@@ -197,17 +200,17 @@ pub fn fit_area_gaussians(x: &[f64], y: &[f64], max_peaks: usize) -> Result<Peak
         ));
     }
     let fit = leastsq(line_plus_agauss, x, y, &p, &cons, FIT_ITERATIONS)?;
-    let chi2_reduced = fit.chisq_reduced;
-    let scale = chi2_reduced.sqrt();
+    let chi2_reduced = fit.chisq_reduced * unit * unit;
+    let scale = fit.chisq_reduced.sqrt();
     let p = fit.params;
     let mut peaks: Vec<Peak> = (0..(p.len() - 2) / 3)
         .map(|j| {
             let k = 2 + 3 * j;
             Peak {
-                area: p[k],
+                area: p[k] * unit,
                 center: p[k + 1],
                 fwhm: p[k + 2],
-                area_err: fit.sigma[k] * scale,
+                area_err: fit.sigma[k] * scale * unit,
                 center_err: fit.sigma[k + 1] * scale,
                 fwhm_err: fit.sigma[k + 2] * scale,
             }
@@ -216,11 +219,25 @@ pub fn fit_area_gaussians(x: &[f64], y: &[f64], max_peaks: usize) -> Result<Peak
     peaks.sort_by(|a, b| a.center.total_cmp(&b.center));
     Ok(PeakFit {
         peaks,
-        offset: p[0],
-        slope: p[1],
-        model: line_plus_agauss(x_in, &p),
+        offset: p[0] * unit,
+        slope: p[1] * unit,
+        model: line_plus_agauss(x_in, &p)
+            .iter()
+            .map(|v| v * unit)
+            .collect(),
         chi2_reduced,
     })
+}
+
+/// The power of 2 the curve is divided by to be fitted as one of about 1, which
+/// rounds none of its values.
+fn unit_of(y: &[f64]) -> f64 {
+    let top = y.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    if top > 0.0 {
+        top.log2().floor().exp2()
+    } else {
+        1.0
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -553,7 +570,7 @@ where
                 }
                 let a = 0.5 * (pmax + pmin);
                 let b = 0.5 * (pmax - pmin);
-                (p[i], b * ((p[i] - a) / b).asin().cos())
+                (p[i], b * ((p[i] - a) / b).clamp(-1.0, 1.0).asin().cos())
             }
             Constraint::Factor(..) => continue,
         };
@@ -671,7 +688,7 @@ where
     let mut iiter = max_iter as i64;
     let mut niter = 0usize;
     let mut alpha0: Vec<Vec<f64>> = Vec::new();
-    // χ² and point count of the last trial evaluation.
+    // χ² and point count of the last trial evaluation with a finite χ².
     let mut last = (f64::NAN, 0usize);
     while iiter > 0 {
         niter += 1;
@@ -683,6 +700,7 @@ where
         let nm = normal_equations(&model, &fittedpar, xw, yw, cons)?;
         let n_free = nm.free_index.len();
         let chisq0 = nm.chisq;
+        last = (chisq0, xw.len());
         loop {
             let mut alpha = nm.alpha.clone();
             for (i, row) in alpha.iter_mut().enumerate() {
@@ -698,7 +716,8 @@ where
                     Constraint::Quoted(lo, hi) => {
                         let a = 0.5 * (hi.max(lo) + hi.min(lo));
                         let b = 0.5 * (hi.max(lo) - hi.min(lo));
-                        a + b * (((nm.fitparam[k] - a) / b).asin() + deltapar[k]).sin()
+                        let at = ((nm.fitparam[k] - a) / b).clamp(-1.0, 1.0).asin();
+                        a + b * (at + deltapar[k]).sin()
                     }
                     _ => nm.fitparam[k] + deltapar[k],
                 };
@@ -706,9 +725,11 @@ where
             let newpar = get_parameters(&newpar, cons);
             let yfit = model(xw, &newpar);
             let chisq: f64 = yw.iter().zip(&yfit).map(|(a, b)| (a - b) * (a - b)).sum();
-            last = (chisq, yfit.len());
+            if chisq.is_finite() {
+                last.0 = chisq;
+            }
             let mut done = true;
-            if chisq > chisq0 {
+            if !chisq.is_finite() || chisq > chisq0 {
                 flambda *= 10.0;
                 if flambda > 1000.0 {
                     iiter = 0;
@@ -840,6 +861,43 @@ mod tests {
         let centers: Vec<f64> = fit.peaks.iter().map(|p| p.center).collect();
         for (c, want) in centers.iter().zip([40.0, 100.0, 160.0]) {
             assert!((c - want).abs() < 1e-3, "{centers:?}");
+        }
+    }
+
+    /// The unit of the curve is no part of the fit: in one of 1e-160 its
+    /// squares vanish and the values came out NaN, in one of 1e160 they
+    /// overflow.
+    #[test]
+    fn the_unit_of_a_curve_does_not_change_its_fit() {
+        let x: Vec<f64> = (0..60).map(f64::from).collect();
+        let fit = |unit: f64| {
+            let y: Vec<f64> = x
+                .iter()
+                .map(|&v| 0.3 + 0.002 * v + gauss(v, 5.0, 30.0, 8.0) + 0.01 * (v * 2.3).sin())
+                .map(|v| v * unit)
+                .collect();
+            let fit = fit_area_gaussians(&x, &y, 1).expect("fit");
+            assert!(fit.model.iter().all(|v| v.is_finite()), "{unit:e}");
+            let p = &fit.peaks[0];
+            [
+                p.center,
+                p.center_err,
+                p.fwhm,
+                p.fwhm_err,
+                p.area / unit,
+                p.area_err / unit,
+                fit.offset / unit,
+                fit.slope / unit,
+            ]
+        };
+        let one = fit(1.0);
+        for unit in [1e-160, 1e-9, 1e9, 1e160] {
+            for (got, want) in fit(unit).iter().zip(&one) {
+                assert!(
+                    (got / want - 1.0).abs() < 1e-9,
+                    "{unit:e}: {got} for {want}"
+                );
+            }
         }
     }
 

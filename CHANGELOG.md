@@ -515,6 +515,9 @@ versioned independently.
 - MBACK / NEXAFS normalization gives the same match for a μ(E) in any
   unit. For raw counts, or a signal of 1e-9, the edge step came out
   wrong by orders of magnitude.
+- Fit peaks of the In-situ windows gives the same fit for a profile in
+  any unit; a very small one gave NaN, a very large one "singular normal
+  matrix".
 
 ## [0.4.1] - 2026-12-17
 
