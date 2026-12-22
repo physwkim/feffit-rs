@@ -29,8 +29,9 @@ fn click(h: &mut Harness<'static, XafsViewApp>, label: &str) {
     h.run();
 }
 
-/// Step frames until the background job has been applied. The first step
-/// delivers a queued click, which is what starts the job.
+/// Step frames until the background job has been applied and the last frame
+/// wants no other. The first step delivers a queued click, which is what
+/// starts the job.
 fn settle(h: &mut Harness<'static, XafsViewApp>) {
     h.step();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
@@ -42,7 +43,14 @@ fn settle(h: &mut Harness<'static, XafsViewApp>) {
         std::thread::sleep(std::time::Duration::from_millis(10));
         h.step();
     }
-    h.run();
+    let last = h.output();
+    if last.viewport_output[&egui::ViewportId::ROOT]
+        .repaint_delay
+        .is_zero()
+        || last.platform_output.num_completed_passes > 1
+    {
+        h.run();
+    }
 }
 
 /// Stage `files` in the Open data loader, press its Autobk Start, and wait for
@@ -5566,7 +5574,7 @@ fn a_tools_result_goes_with_a_change_of_its_groups() {
 mod held_results {
     use super::*;
     use crate::mcp::McpRequest;
-    use egui::accesskit::{Role, Toggled};
+    use egui::accesskit::{Action, ActionRequest, Role, Toggled};
     use std::collections::BTreeSet;
 
     type App = Harness<'static, XafsViewApp>;
@@ -6177,7 +6185,6 @@ mod held_results {
     /// All a user can read: the labels, the buttons that can be pressed, the
     /// picks, the curves of the graphs, and what the window saves.
     fn screen(h: &mut App, case: &Case, dir: &std::path::Path) -> BTreeSet<String> {
-        settle(h);
         let nodes = h.query_all_by(|_| true);
         let mut shown: Vec<String> = nodes
             .filter_map(|n| {
@@ -6306,10 +6313,14 @@ mod held_results {
         let mut found = Vec::new();
         let (mut h, dir) = opened(case, "held");
         let h = &mut h;
-        let blank = screen(h, case, &dir);
+        let see = |h: &mut App| {
+            settle(h);
+            screen(h, case, &dir)
+        };
+        let blank = see(h);
         let r = (case.run)(h);
         assert_eq!(r.is_err(), case.fails, "{}: {r:?}", case.name);
-        let mut s0 = screen(h, case, &dir);
+        let mut s0 = see(h);
 
         let compute = |h: &mut App, who: Option<&str>| {
             let mut done = (case.run)(h);
@@ -6324,9 +6335,9 @@ mod held_results {
         let mut held = true;
         let mut own = |h: &mut App, s0: &mut BTreeSet<String>, who: &str, what: &str| {
             let here = labels(h).iter().any(|l| l == who);
-            let s1 = screen(h, case, &dir);
+            let s1 = see(h);
             let done = compute(h, here.then_some(who));
-            let s2 = screen(h, case, &dir);
+            let s2 = see(h);
             // A tool refuses a group removed and leaves its window as it was.
             let names_it = |t: &str| {
                 !here
@@ -6380,14 +6391,14 @@ mod held_results {
             h.state_mut().session.add_group(saved);
             pick(h, case);
             assert!(compute(h, None), "{}: {who} back", case.name);
-            s0 = screen(h, case, &dir);
+            s0 = see(h);
         }
 
         if case.of.len() < EVERY.len() {
             let mut elsewhere = |h: &mut App, what: &str| {
-                let s1 = screen(h, case, &dir);
+                let s1 = see(h);
                 let _ = (case.run)(h);
-                let s2 = screen(h, case, &dir);
+                let s2 = see(h);
                 if s1 != s2 {
                     let (gone, new): (Vec<_>, Vec<_>) =
                         (s1.difference(&s2).collect(), s2.difference(&s1).collect());
@@ -6457,7 +6468,6 @@ mod held_results {
                 elsewhere: BTreeSet::new(),
                 chrome: BTreeSet::new(),
             };
-            settle(h);
             let shown = it.now(h).into_iter().map(|((kind, _), _)| kind);
             it.chrome = shown.filter(|k| k.starts_with("Button ")).collect();
             (case.run)(h).ok();
@@ -6528,9 +6538,9 @@ mod held_results {
                     });
                     if let Some(entry) = entry {
                         entry.click_accesskit();
-                        h.run();
                     }
-                    h.key_press(egui::Key::Escape);
+                    let escape = key(egui::Modifiers::NONE, egui::Key::Escape);
+                    h.input_mut().events.extend(escape);
                 }
                 role => {
                     let now = n.numeric_value().or(n.value().and_then(|v| v.parse().ok()));
@@ -6545,22 +6555,42 @@ mod held_results {
                     if role == Role::Slider {
                         node.set_value_accesskit(to.parse().unwrap());
                     } else {
-                        node.click_accesskit();
-                        h.run();
-                        self.node(h, of).unwrap().focus();
-                        h.run();
-                        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-                        h.key_press(egui::Key::Backspace);
+                        let (target_node, target_tree) = n.locate();
+                        let typed = &mut h.input_mut().events;
+                        typed.push(egui::Event::AccessKitActionRequest(ActionRequest {
+                            action: Action::Focus,
+                            target_tree,
+                            target_node,
+                            data: None,
+                        }));
+                        typed.extend(key(egui::Modifiers::COMMAND, egui::Key::A));
+                        typed.extend(key(egui::Modifiers::NONE, egui::Key::Backspace));
                         // An empty bound is none.
                         if !to.ends_with("inf") {
-                            self.node(h, of).unwrap().type_text(&to);
+                            typed.push(egui::Event::Text(to));
                         }
-                        h.key_press(egui::Key::Enter);
+                        // The app takes a value when its field loses the
+                        // focus, for which it had it in the frame before.
+                        h.step();
+                        let enter = key(egui::Modifiers::NONE, egui::Key::Enter);
+                        h.input_mut().events.extend(enter);
                     }
                 }
             }
             settle(h);
         }
+    }
+
+    /// A key pressed and let go. Put into the input of the next frame, it takes
+    /// no frame of its own.
+    fn key(modifiers: egui::Modifiers, key: egui::Key) -> [egui::Event; 2] {
+        [true, false].map(|pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        })
     }
 
     fn without_hash(line: &str) -> &str {
@@ -6605,11 +6635,16 @@ mod held_results {
             button.click_accesskit();
             settle(h);
         }
-        while labels(h).len() > EVERY.len() {
-            let made = EVERY.len();
-            h.state_mut().remove_group(made);
+        let made = EVERY.len()..labels(h).len();
+        for i in made.clone().rev() {
+            h.state_mut().remove_group(i);
         }
-        pick_at(h, of);
+        let s = &h.state().session;
+        let picked = s.current == of.first().copied() && s.selected == of.iter().copied().collect();
+        if !made.is_empty() || !picked {
+            pick_at(h, of);
+            settle(h);
+        }
         true
     }
 
@@ -6621,6 +6656,7 @@ mod held_results {
     fn sweep_settings(case: &'static Case, part: usize, said: &Said) -> Vec<String> {
         let (mut h, dir) = opened(case, &format!("set {part}"));
         let h = &mut h;
+        settle(h);
         let blank = screen(h, case, &dir);
         let settings = Settings::of(h, case);
         let r = (case.run)(h);
@@ -6685,8 +6721,8 @@ mod held_results {
                     continue;
                 }
                 self.settings.set(h, &s, None);
-                let after = self.settings.now(h);
                 let s1 = screen(h, self.case, &self.dir);
+                let after = self.settings.now(h);
                 if press(h, self.case, &self.settings, &self.of) {
                     let s2 = screen(h, self.case, &self.dir);
                     self.check(&s, &s0, &s1, &s2);
@@ -6702,13 +6738,12 @@ mod held_results {
                     }
                 }
                 for (s, to) in before {
-                    let now = self.settings.now(h);
                     let differs =
                         |all: &[(Setting, String)]| all.iter().any(|(k, v)| *k == s && *v != to);
                     // A choice is taken back by making the one before.
                     if differs(&after)
-                        && differs(&now)
                         && (to != "False" || s.0.starts_with("CheckBox"))
+                        && differs(&self.settings.now(h))
                     {
                         self.settings.set(h, &s, Some(&to));
                     }
