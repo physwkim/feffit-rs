@@ -147,6 +147,8 @@ versioned independently.
   whose range was left alone therefore gives other weights and another
   R-factor than before; type the ends to fit the whole spectrum. An LCF
   range left alone follows the target's E₀ when that changes.
+- `reduce_group` refuses a background `ek0` or `edge_step` that is not the
+  normalization's, by name; `autobk_group` still takes any.
 
 ### Fixed
 

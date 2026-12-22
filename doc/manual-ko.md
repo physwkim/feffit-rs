@@ -88,7 +88,9 @@ Autobk 탭에서 **Open New file**을 누르면 아래 창이 뜹니다.
   차수(0~2)로, Slight·Strong 같은 clamp 이름은 Athena의 값(3, 24 등)으로
   읽고, Athena는 clamp를 늘 다섯 점에 걸므로 nclamp는 5가 됩니다. 배경
   표준(background standard)이 프로젝트 안의 다른 레코드이면 그 레코드의
-  χ(k)를 먼저 구해 배경 제거에 쓰고, Autobk 탭의 Theory 칸에 나타납니다.
+  χ(k)를 먼저 구해 배경 제거에 쓰고, Autobk 탭의 Theory 칸에 나타납니다. 표준으로
+  쓰인 group에 또 다른 배경 표준이 있으면 그 표준은 쓰지 않고 계산하므로 χ(k)가
+  저장할 때와 달라질 수 있고, 그런 group은 모두 Log에 이름이 적힙니다.
   XANES 레코드는 Athena처럼 정규화까지만 하고(배경 표준은 그 group을 μ(E)로
   바꾸면 쓰입니다), χ(k)만 든 레코드는 χ(k)로 열고, 종류가 적히지 않은 레코드(예전 Athena 0.8의 일부)는 Athena처럼 아무
   처리 없이 μ(E)만 엽니다. χ(R)·χ(q) 레코드는 건너뜁니다. Athena가 기준 포일을
@@ -104,7 +106,8 @@ Autobk 탭에서 **Open New file**을 누르면 아래 창이 뜹니다.
   레코드의 설정과 종류를 그대로 적고, χ(k)만 든 group은 FT·역변환 창을 그
   group에 마지막으로 쓴 값으로 적고, XAFSView에서 배경 제거를 한 group은
   μ(E) 레코드로 적습니다. 배경 표준은 그 χ(k)를 가진 group을 함께
-  저장할 때만 Athena의 배경 표준으로 남고, 아니면 Log에 적힙니다. Athena에서
+  저장할 때만 Athena의 배경 표준으로 남고, 아니면 그 group과 그 group을 다시
+  표준으로 쓰는 group이 Log에 적힙니다. Athena에서
   가져온 group은 원래 레코드의 나머지 항목과 그 프로젝트의 journal(메모)도
   그대로 다시 씁니다. 레코드에는
   μ(E)와 I0(Athena에서 가져온 group이면 signal과 stddev도)만 들어가므로
