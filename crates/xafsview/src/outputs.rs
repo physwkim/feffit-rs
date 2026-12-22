@@ -332,18 +332,72 @@ fn numbered(base: &str, n: u32) -> String {
 /// `<name>_3`, … in `dir` where none is. Its files carry no mark of the run they
 /// come from, so a file is ours only if it is the same to the byte, which makes
 /// the same run again go to the same folder. Returns that folder and what `work`
-/// did; files not delivered stay where they are, which the error names.
+/// did; files not delivered stay where they are.
 pub(crate) fn run_into<T>(
     dir: &Path,
     name: &str,
     work: impl FnOnce(&Path) -> Result<T, String>,
-) -> Result<(PathBuf, T), String> {
-    let made = empty_folder(name).map_err(|e| format!("no folder to run in: {e}"))?;
-    let kept = |e: String| format!("{e} (its files are in {})", made.display());
-    let did = work(&made).map_err(kept)?;
-    let folder = deliver(&made, dir, name).map_err(kept)?;
-    let _ = std::fs::remove_dir_all(&made);
-    Ok((folder, did))
+) -> Result<(PathBuf, T), FailedRun> {
+    let made = empty_folder(name).map_err(|e| FailedRun {
+        why: format!("no folder to run in: {e}"),
+        left: None,
+    })?;
+    let ran = work(&made).and_then(|did| Ok((deliver(&made, dir, name)?, did)));
+    match ran {
+        Ok(ran) => {
+            let _ = std::fs::remove_dir_all(&made);
+            Ok(ran)
+        }
+        Err(why) => {
+            let files = listing(&made).ok();
+            let left = Some((made, files));
+            Err(FailedRun { why, left })
+        }
+    }
+}
+
+/// Why a run failed, and the folder [`run_into`] made for it with the files the
+/// run left there.
+pub(crate) struct FailedRun {
+    why: String,
+    left: Option<(PathBuf, Option<Listing>)>,
+}
+
+type Listing = Vec<(OsString, u64, std::time::SystemTime)>;
+
+impl FailedRun {
+    /// Remove the folder, unless somebody has worked in it since.
+    pub(crate) fn clear(self) {
+        if let Some((folder, Some(files))) = self.left
+            && listing(&folder).is_ok_and(|now| now == files)
+        {
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    }
+}
+
+impl std::fmt::Display for FailedRun {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)?;
+        match &self.left {
+            Some((folder, _)) => write!(f, " (its files are in {})", folder.display()),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The name, size and time of each file in `folder`.
+fn listing(folder: &Path) -> io::Result<Listing> {
+    let entry = |entry: io::Result<std::fs::DirEntry>| {
+        let entry = entry?;
+        let meta = entry.metadata()?;
+        Ok((entry.file_name(), meta.len(), meta.modified()?))
+    };
+    let mut files: Listing = std::fs::read_dir(folder)?
+        .map(entry)
+        .collect::<io::Result<_>>()?;
+    files.sort();
+    Ok(files)
 }
 
 /// The folders in which [`run_into`] may have put a run, in the order it tries

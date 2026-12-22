@@ -3198,6 +3198,47 @@ mod output_files {
         assert!(dropped.is_empty(), "{dropped:#?}");
     }
 
+    /// The folder of a failed FEFF run stays for as long as the tab names it, and
+    /// longer if there is anything in it that the run did not leave.
+    #[test]
+    fn a_failed_feff_runs_folder_goes_with_its_message() {
+        let dir = folder("feffailed", &[]);
+        let mut h = harness();
+        h.state_mut().session.folders.atoms_dir = Some(dir.clone());
+        let mut run = |inp: &str| {
+            h.state_mut().feff_inp = inp.to_owned();
+            let backend = Some("feff8l".to_owned());
+            ask(&mut h, |reply| crate::mcp::McpRequest::RunFeff {
+                backend,
+                reply,
+            })
+        };
+        let fail = "TITLE no atoms\nEND\n";
+        let told = |ran: Result<String, String>| {
+            let e = ran.unwrap_err();
+            let (_, folder) = e.split_once("(its files are in ").expect(&e);
+            let folder = std::path::PathBuf::from(folder.strip_suffix(')').unwrap());
+            assert!(folder.join("feff.inp").is_file(), "{e}");
+            folder
+        };
+        let first = told(run(fail));
+        let second = told(run(fail));
+        assert!(second == first || !first.exists(), "after a second failure");
+        run(CU_FEFF_INP).unwrap();
+        assert!(!second.exists(), "after a run that went well");
+
+        let edited = told(run(fail));
+        std::fs::write(edited.join("feff.inp"), "TITLE by hand\n").unwrap();
+        let added = told(run(fail));
+        std::fs::write(added.join("notes"), THEIRS).unwrap();
+        run(CU_FEFF_INP).unwrap();
+        for worked_in in [edited, added] {
+            assert!(worked_in.exists(), "{}", worked_in.display());
+            std::fs::remove_dir_all(worked_in).unwrap();
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// A feffit.inp apart from its path files takes them from the last FEFF run,
     /// whichever folder that went to, and says so when another run's differ.
     #[test]

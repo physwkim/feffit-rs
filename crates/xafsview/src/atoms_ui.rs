@@ -23,6 +23,7 @@ use feffit::feffinp::{Crystal, Edge, FeffInp, Lattice, Site};
 use rsplot::{Colormap, ColormapName, PointMarker, Scatter3D, SceneWidget, Vec3};
 
 use crate::limit::Limit;
+use crate::outputs::FailedRun;
 use crate::plot::{GREEN, RED};
 
 /// The lattice lengths (Å) and angles (°) the cell fields take.
@@ -646,8 +647,8 @@ pub enum FeffAction {
 pub struct FeffTab {
     backend: BackendSel,
     running: bool,
-    rx: Option<Receiver<Result<RunSummary, String>>>,
-    last: Option<Result<RunSummary, String>>,
+    rx: Option<Receiver<Result<RunSummary, FailedRun>>>,
+    last: Option<Result<RunSummary, FailedRun>>,
 }
 
 impl Default for FeffTab {
@@ -879,6 +880,10 @@ impl FeffTab {
 
     /// Spawn the FEFF run on a worker thread so the UI stays responsive.
     fn start_run(&mut self, feff_inp: &str, work_dir: Option<&Path>) {
+        // Its folder is named until now by what the tab says of that run.
+        if let Some(Err(failed)) = self.last.take() {
+            failed.clear();
+        }
         let dir = work_dir
             .map(Path::to_path_buf)
             .unwrap_or_else(|| std::env::temp_dir().join("xafsview_feff"));
@@ -908,7 +913,6 @@ impl FeffTab {
         });
         self.rx = Some(rx);
         self.running = true;
-        self.last = None;
     }
 }
 
