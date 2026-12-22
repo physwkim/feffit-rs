@@ -119,17 +119,20 @@ fn with_e0(mut params: ReduceParams, e0: Option<f64>) -> ReduceParams {
 /// larch's `interp(x, y, xnew, kind='linear', fill_value=fill)` for an
 /// ascending `x`: linear between the points and, when `xnew` ascends too,
 /// along the line through the two end points beyond them; otherwise `fill`
-/// there. Two points at one energy give larch's values: the later one's at
+/// there. At a point it is that point's value, whatever its neighbours'. Two
+/// points at one energy give larch's values: the later one's at
 /// it, and beyond the ends the pair's mean.
 pub(crate) fn interp_extrapolated(x: &[f64], y: &[f64], xnew: &[f64], fill: f64) -> Vec<f64> {
     let n = x.len();
     let extrapolate = xnew.windows(2).all(|w| w[1] >= w[0]);
     let line = |i: usize, v: f64| {
         let w = x[i + 1] - x[i];
-        if w != 0.0 {
-            y[i] + (v - x[i]) * (y[i + 1] - y[i]) / w
-        } else if v == x[i] {
+        if v == x[i + 1] {
             y[i + 1]
+        } else if v == x[i] {
+            y[i]
+        } else if w != 0.0 {
+            y[i] + (v - x[i]) * (y[i + 1] - y[i]) / w
         } else {
             0.5 * (y[i] + y[i + 1])
         }

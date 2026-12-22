@@ -396,6 +396,27 @@ fn a_foil_has_no_value_where_it_was_not_measured() {
     );
 }
 
+/// A foil measured from its group's second point on, with a point missing
+/// farther in, is saved and read again with these two missing and no other.
+#[test]
+fn a_foil_loses_no_point_beside_a_missing_one() {
+    let project = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+    let mut scan = project.to_groups(&base()).groups.remove(0).group;
+    let mut mu: Vec<f64> = scan.mu.iter().map(|m| 2.0 * m).collect();
+    (mu[0], mu[50]) = (f64::NAN, f64::NAN);
+    scan.reference = Some(Foil {
+        mu,
+        e0: None,
+        athena: None,
+    });
+    let saved = AthenaProject::from_groups([&scan], &base(), "test").project;
+    let read = AthenaProject::parse(&saved.to_text()).unwrap();
+    let back = read.to_groups(&base()).groups.remove(0).group;
+    let foil = &back.reference.as_ref().unwrap().mu;
+    let missing: Vec<usize> = (0..foil.len()).filter(|&i| foil[i].is_nan()).collect();
+    assert_eq!(missing, [0, 50]);
+}
+
 /// Two readings of one project, both reduced, have twin standards of the
 /// same χ(k): each saved group names the standard of its own reading.
 #[test]

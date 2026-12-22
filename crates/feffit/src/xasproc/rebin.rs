@@ -112,23 +112,20 @@ pub fn sort_xafs(
 }
 
 /// scipy `interp1d(kind='linear', bounds_error=False, fill_value=nan)` at a
-/// single point: linear interpolation inside `[x[0], x[-1]]`, `NaN` outside.
+/// single point: linear interpolation inside `[x[0], x[-1]]`, a point's own
+/// value at it whatever its neighbours', `NaN` outside.
 /// `x` is assumed strictly increasing.
 fn interp1d_point(x: &[f64], y: &[f64], xv: f64) -> f64 {
-    let n = x.len();
-    if n < 2 {
-        return if n == 1 && xv == x[0] { y[0] } else { f64::NAN };
-    }
-    if xv < x[0] || xv > x[n - 1] {
+    let (Some(&first), Some(&last)) = (x.first(), x.last()) else {
+        return f64::NAN;
+    };
+    if !(first..=last).contains(&xv) {
         return f64::NAN;
     }
-    // searchsorted-left: first index with x[idx] >= xv, clipped to [1, n-1]
-    let mut idx = x.partition_point(|&v| v < xv);
-    if idx == 0 {
-        idx = 1;
-    }
-    if idx > n - 1 {
-        idx = n - 1;
+    // At or after the first point and at or before the last.
+    let idx = x.partition_point(|&v| v < xv);
+    if x[idx] == xv {
+        return y[idx];
     }
     let lo = idx - 1;
     let slope = (y[idx] - y[lo]) / (x[idx] - x[lo]);

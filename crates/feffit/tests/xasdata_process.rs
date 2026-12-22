@@ -18,6 +18,8 @@ use feffit::xasdata::process::whiteline::white_line;
 use feffit::xasdata::{
     AthenaArgs, AthenaProject, PreEdgeParams, ReduceParams, Reference, XasGroup, normalize,
 };
+use feffit::xasproc::mathutils::interp_linear;
+use feffit::xasproc::{RebinParams, rebin_xafs};
 
 fn data(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -273,8 +275,7 @@ fn a_merge_keeps_a_gap_and_refuses_a_scan_without_a_number() {
         let mut gap = mu.clone();
         gap[300] = bad;
         let gaps = |y: &[f64]| y.iter().filter(|v| !v.is_finite()).count();
-        // The bad point and the one before it, interpolated towards it.
-        for (own, foil, want) in [(&gap, &mu, (2, 0)), (&mu, &gap, (0, 2))] {
+        for (own, foil, want) in [(&gap, &mu, (1, 0)), (&mu, &gap, (0, 1))] {
             let m = merge(&scan("gap", own, foil)).unwrap();
             assert!(m.foils_left_out.is_empty());
             let foil = m.group.reference.unwrap().mu;
@@ -291,6 +292,48 @@ fn a_merge_keeps_a_gap_and_refuses_a_scan_without_a_number() {
             "'nowhere': energy[300] must be a finite number"
         );
     }
+}
+
+/// A point beside a missing one keeps its value wherever a spectrum is read
+/// off at its own energies, as numpy's interp has it: only the missing one is
+/// lost.
+#[test]
+fn a_missing_point_costs_no_neighbour_its_value() {
+    let (e, mu) = cu();
+    let dead = 300;
+    let mut gap = mu.clone();
+    gap[dead] = f64::NAN;
+    let missing = |v: &[f64]| -> Vec<usize> { (0..v.len()).filter(|&i| v[i].is_nan()).collect() };
+
+    assert_eq!(missing(&interp_linear(&e, &e, &gap)), [dead]);
+
+    let scan = |mu: &[f64]| XasGroup::from_mu("scan", e.clone(), mu.to_vec());
+    let whole = scan(&mu);
+    let diff = difference(&whole, &scan(&gap), DiffForm::Mu, 1.0, false).unwrap();
+    assert_eq!(diff.energy[missing(&diff.diff)[0]], e[dead]);
+    assert_eq!(missing(&diff.diff).len(), 1);
+
+    let last = e.len() - 1;
+    let mut end = mu.clone();
+    end[last - 1] = f64::NAN;
+    let diff = difference(&whole, &scan(&end), DiffForm::Mu, 1.0, false).unwrap();
+    assert_eq!(missing(&diff.diff), [last - 1]);
+
+    // A grid of 5 eV on points 5 eV apart: each new point is a point.
+    let e: Vec<f64> = (0..200).map(|i| 8800.0 + 5.0 * f64::from(i)).collect();
+    let mut mu: Vec<f64> = e.iter().map(|e| e * 1e-3).collect();
+    mu[10] = f64::NAN;
+    let p = RebinParams {
+        pre1: Some(-150.0),
+        pre2: -30.0,
+        pre_step: 5.0,
+        ..RebinParams::new(8980.0)
+    };
+    let rebinned = rebin_xafs(&e, &mu, &p).unwrap();
+    let of = rebinned.energy.iter().position(|v| *v == e[10]).unwrap();
+    assert_eq!(missing(&rebinned.mu), [of]);
+    let spread = &rebinned.delta_mu;
+    assert_eq!((spread[of - 1], spread[of + 1]), (0.0, 0.0), "larch's");
 }
 
 #[test]
