@@ -264,31 +264,80 @@ impl XasGroup {
     /// normalize/AUTOBK/FT results are never shown against the new data; the
     /// user re-runs reduction to repopulate them.
     pub fn clear_derived(&mut self) {
-        let raw = std::mem::take(self);
-        *self = XasGroup {
-            label: raw.label,
-            filename: raw.filename,
-            energy: raw.energy,
-            energy_shift: raw.energy_shift,
-            energy_shift_error: raw.energy_shift_error,
-            mu: raw.mu,
-            i0: raw.i0,
-            it: raw.it,
-            iflu: raw.iflu,
-            iref: raw.iref,
-            signal: raw.signal,
-            stddev: raw.stddev,
-            reference: raw.reference,
-            data_type: raw.data_type,
-            normalized: raw.normalized,
-            source_header: raw.source_header,
-            reduced_with: raw.reduced_with,
-            athena: raw.athena,
-            importance: raw.importance,
-            absorber: raw.absorber,
-            merged: raw.merged,
-            ..XasGroup::default()
-        };
+        self.edit_columns(|_| true);
+    }
+
+    /// What an edit of the raw spectrum does to each field: a column kept
+    /// point for point with `mu` goes through `column`, which says whether it
+    /// is kept, and every derived stage is dropped. `energy` and `mu` are the
+    /// caller's to edit.
+    pub(crate) fn edit_columns(&mut self, mut column: impl FnMut(&mut Vec<f64>) -> bool) {
+        let XasGroup {
+            energy: _,
+            mu: _,
+            // Whose spectrum it is, and its settings.
+            label: _,
+            filename: _,
+            energy_shift: _,
+            energy_shift_error: _,
+            data_type: _,
+            normalized: _,
+            source_header: _,
+            reduced_with: _,
+            athena: _,
+            importance: _,
+            absorber: _,
+            merged: _,
+            // The columns.
+            i0,
+            it,
+            iflu,
+            iref,
+            signal,
+            stddev,
+            reference,
+            // The derived stages.
+            e0,
+            edge_step,
+            pre1,
+            pre2,
+            norm1,
+            norm2,
+            nnorm,
+            rbkg,
+            pre_edge,
+            post_edge,
+            norm,
+            flat,
+            dmude,
+            bkg,
+            delta_bkg,
+            k,
+            chi,
+            delta_chi,
+            r,
+            chir_mag,
+            chir_re,
+            chir_im,
+            q,
+            chiq_mag,
+            chiq_re,
+            chiq_im,
+        } = self;
+        for c in [i0, it, iflu, iref, signal, stddev] {
+            c.take_if(|y| !column(y));
+        }
+        reference.take_if(|foil| !column(&mut foil.mu));
+        *nnorm = None;
+        for v in [e0, edge_step, pre1, pre2, norm1, norm2, rbkg] {
+            *v = None;
+        }
+        for v in [
+            pre_edge, post_edge, norm, flat, dmude, bkg, delta_bkg, k, chi, delta_chi, r, chir_mag,
+            chir_re, chir_im, q, chiq_mag, chiq_re, chiq_im,
+        ] {
+            *v = None;
+        }
     }
 
     /// Its weight in a merge by importance.

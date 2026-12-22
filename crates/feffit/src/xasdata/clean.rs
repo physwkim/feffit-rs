@@ -4,10 +4,9 @@
 //!
 //! The mask math lives in [`crate::xasproc::clean`] (parity with larch's interactive
 //! deglitch); this layer maps it onto the group's parallel columns — `energy`,
-//! `mu`, the reference foil, and whichever of `i0`/`it`/`iflu`/`iref` were
-//! kept — so a single edit
-//! keeps every raw array the same length, then resets derived results via
-//! [`XasGroup::clear_derived`].
+//! `mu` and every column kept beside them — so a single edit
+//! keeps every raw array the same length and resets derived results
+//! ([`XasGroup::clear_derived`]).
 
 use crate::xasproc::ReduceError;
 use crate::xasproc::clean::{
@@ -31,22 +30,10 @@ fn apply_keep_mask(group: &mut XasGroup, mask: &[bool]) -> usize {
     }
     group.energy = select(mask, &group.energy);
     group.mu = select(mask, &group.mu);
-    for col in [
-        &mut group.i0,
-        &mut group.it,
-        &mut group.iflu,
-        &mut group.iref,
-        &mut group.signal,
-        &mut group.stddev,
-    ] {
-        if let Some(v) = col.as_mut() {
-            *v = select(mask, v);
-        }
-    }
-    if let Some(r) = group.reference.as_mut() {
-        r.mu = select(mask, &r.mu);
-    }
-    group.clear_derived();
+    group.edit_columns(|y| {
+        *y = select(mask, y);
+        true
+    });
     removed
 }
 
