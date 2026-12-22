@@ -7921,6 +7921,47 @@ fn a_merge_is_aligned_by_reference_when_its_standard_is() {
     std::fs::remove_dir_all(&bench.dir).unwrap();
 }
 
+/// A foil whose detector read nothing cannot be normalized: the merge says
+/// whose it is without, in the tool's answer and in the window.
+#[test]
+fn a_merge_names_the_foils_it_leaves_out() {
+    let mut bench = ToolBench::new("deadfoil");
+    let foil = |bench: &mut ToolBench, i: usize, dead: bool| {
+        bench.h.state_mut().session.change(i, |g| {
+            let dead_mu = vec![f64::INFINITY; g.mu.len()];
+            let mu = if dead { dead_mu } else { g.mu.clone() };
+            g.reference = Some(feffit::xasdata::Reference {
+                mu,
+                e0: None,
+                athena: None,
+            });
+        });
+    };
+    for (dead, left_out) in [
+        ([false, false], None),
+        ([false, true], Some("without the foil of: cu_001")),
+        ([true, true], Some("without the foil of: cu_000, cu_001")),
+    ] {
+        foil(&mut bench, 0, dead[0]);
+        foil(&mut bench, 1, dead[1]);
+        let merge = json!({
+            "space": "norm", "groups": ["cu_000", "cu_001"], "standard": "cu_000",
+        });
+        let said = bench.call("merge", &merge).unwrap();
+        bench.h.run();
+        let shown = bench.h.query_by_label_contains("without the foil of");
+        assert_eq!(shown.is_some(), left_out.is_some(), "{dead:?}");
+        match left_out {
+            Some(line) => {
+                assert!(said.contains(line), "{said}");
+                bench.h.get_by_label(line);
+            }
+            None => assert!(!said.contains("foil"), "{said}"),
+        }
+    }
+    std::fs::remove_dir_all(&bench.dir).unwrap();
+}
+
 /// A merge or a self-absorption correction of XANES groups is XANES too.
 #[test]
 fn groups_made_from_xanes_groups_are_xanes() {

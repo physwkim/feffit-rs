@@ -67,6 +67,10 @@ pub struct Merge {
     pub used: Vec<usize>,
     /// The indices of the scans left out for being too short.
     pub excluded: Vec<usize>,
+    /// The indices of the scans merged whose foil is not in the merge's: one
+    /// with no edge to normalize it by or no weight, or each when the first
+    /// scan has none. A merge of χ(k) has no foil, and names none here.
+    pub foils_left_out: Vec<usize>,
 }
 
 impl MergeSpace {
@@ -155,11 +159,19 @@ pub fn merge_groups(
     let how = How::Merge(space);
     let mut group = XasGroup::made(merged[0], &merged[1..], how, label, grid.to_vec(), mean);
     group.stddev = Some(stddev);
-    group.reference = merge_foils(&merged, space, weight, grid);
+    let (foil, in_foil) = merge_foils(&merged, space, weight, grid).unzip();
+    group.reference = foil;
+    let in_foil = in_foil.unwrap_or_default();
+    let has_foil = |n: &usize| space != MergeSpace::Chi && merged[*n].reference.is_some();
+    let foils_left_out = (0..merged.len())
+        .filter(|n| has_foil(n) && !in_foil.contains(n))
+        .map(|n| used[n])
+        .collect();
     Ok(Merge {
         group,
         used,
         excluded,
+        foils_left_out,
     })
 }
 
@@ -203,21 +215,23 @@ fn mean(on_grid: &[Vec<f64>], shares: &[f64]) -> Vec<f64> {
 /// `merge`): when the first scan has one, the foils of those that do, weighed
 /// by their own importance or edge step. One with no edge to normalize or
 /// weigh it by is left out, and a merge of χ(k) has none: Athena's is the
-/// foils' χ(k), which has no μ(E) to align by.
+/// foils' χ(k), which has no μ(E) to align by. With it, the positions in
+/// `scans` of those whose foil it holds.
 fn merge_foils(
     scans: &[&XasGroup],
     space: MergeSpace,
     weight: MergeWeight,
     grid: &[f64],
-) -> Option<Reference> {
+) -> Option<(Reference, Vec<usize>)> {
     if space == MergeSpace::Chi {
         return None;
     }
     scans[0].reference.as_ref()?;
     let defaults = ReduceParams::default();
-    let foils: Vec<(&Reference, XasGroup, f64)> = scans
+    let foils: Vec<(usize, &Reference, XasGroup, f64)> = scans
         .iter()
-        .filter_map(|g| {
+        .enumerate()
+        .filter_map(|(n, g)| {
             let foil = g.reference.as_ref()?;
             let mut own = foil_group(g, foil, g.label.clone());
             if space == MergeSpace::Norm || weight == MergeWeight::EdgeStep {
@@ -227,21 +241,21 @@ fn merge_foils(
             }
             let w = weight.of(&own).ok()?;
             space.read(&own)?;
-            Some((foil, own, w))
+            Some((n, foil, own, w))
         })
         .collect();
-    let weights: Vec<f64> = foils.iter().map(|(_, _, w)| *w).collect();
+    let weights: Vec<f64> = foils.iter().map(|(_, _, _, w)| *w).collect();
     let shares = shares(&weights).ok()?;
     let spectra: Vec<_> = foils
         .iter()
-        .filter_map(|(_, own, _)| space.read(own))
+        .filter_map(|(_, _, own, _)| space.read(own))
         .collect();
-    let mut foil = foils.first()?.0.clone();
+    let mut foil = foils.first()?.1.clone();
     foil.mu = mean(&on(grid, &spectra), &shares);
     if let (MergeSpace::Norm, Some(record)) = (space, &mut foil.athena) {
         record.free_step();
     }
-    Some(foil)
+    Some((foil, foils.iter().map(|(n, ..)| *n).collect()))
 }
 
 #[cfg(test)]

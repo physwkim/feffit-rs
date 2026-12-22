@@ -40,7 +40,8 @@ versioned independently.
     the group's stddev (saved in Athena projects, for χ(k) too, as a merge
     of its space, whose spread Athena then plots). The merged
     group has the first scan's importance, as Athena's is a copy of it. A
-    scan more than 10 points shorter than the standard is left out and named.
+    scan more than 10 points shorter than the standard is left out and named,
+    as is a scan whose reference foil the merge does without.
   - **Align** by a fit of shifted, scaled dμ/dE to the standard's, of μ(E)
     or of the reference foil measured with each scan, smoothed as Athena's
     default "smoothed deriv(E)" does or not, over Athena's −20 to +50 eV

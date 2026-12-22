@@ -202,6 +202,50 @@ fn a_merge_merges_the_reference_foils() {
     assert_eq!(bare.reference, None, "the first scan has none");
 }
 
+/// A merge names each scan whose foil is not in its own.
+#[test]
+fn a_merge_names_the_foils_it_leaves_out() {
+    let (e, mu) = cu();
+    let scan = |label: &str, foil: Option<(Vec<f64>, &str)>| {
+        let mut g = XasGroup::from_mu(label, e.clone(), mu.clone());
+        g.reference = foil.map(|(mu, importance)| Reference {
+            mu,
+            e0: None,
+            athena: Some(AthenaArgs {
+                args: vec![("importance".to_owned(), importance.into())],
+                ..AthenaArgs::default()
+            }),
+        });
+        normalize(&mut g, &PreEdgeParams::default()).unwrap();
+        g
+    };
+    let good = scan("good", Some((mu.clone(), "1")));
+    let dead = scan("dead", Some((vec![f64::INFINITY; e.len()], "1")));
+    let light = scan("weighs nothing", Some((mu.clone(), "0")));
+    let none = scan("none", None);
+    let (mu, norm, chi) = (MergeSpace::Mu, MergeSpace::Norm, MergeSpace::Chi);
+    let (importance, edge_step) = (MergeWeight::Importance, MergeWeight::EdgeStep);
+    for (scans, space, weight, foil, left_out) in [
+        ([&none, &good, &good], mu, importance, false, &[1, 2][..]),
+        ([&good, &none, &good], norm, importance, true, &[]),
+        ([&good, &none, &dead], norm, importance, true, &[2]),
+        ([&dead, &good, &none], mu, edge_step, true, &[0]),
+        ([&dead, &none, &dead], mu, edge_step, false, &[0, 2]),
+        ([&light, &none, &light], mu, importance, false, &[0, 2]),
+    ] {
+        let m = merge_groups(&scans, space, weight).unwrap();
+        let made = (m.group.reference.is_some(), &m.foils_left_out[..]);
+        assert_eq!(made, (foil, left_out), "{space:?} by {weight:?}");
+    }
+    let mut chis = [good, dead];
+    for g in &mut chis {
+        g.k = Some(vec![0.0, 0.05, 0.1]);
+        g.chi = Some(vec![0.0, 1.0, 2.0]);
+    }
+    let m = merge_groups(&[&chis[0], &chis[1]], chi, importance).unwrap();
+    assert_eq!((m.group.reference, m.foils_left_out), (None, Vec::new()));
+}
+
 #[test]
 fn aligns_as_athena_does() {
     let r = reference("ref_align.txt");

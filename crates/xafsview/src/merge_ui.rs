@@ -50,6 +50,7 @@ struct Made {
     stddev: Vec<f64>,
     used: Vec<String>,
     excluded: Vec<String>,
+    foils_left_out: Vec<String>,
     label: String,
 }
 
@@ -243,6 +244,7 @@ impl MergeWindow {
             stddev: g.stddev.clone().unwrap_or_default(),
             used: names(&m.used),
             excluded: names(&m.excluded),
+            foils_left_out: names(&m.foils_left_out),
             label: g.label.clone(),
         };
         self.made = Held::new(made, groups.stamps(order));
@@ -291,11 +293,8 @@ impl MergeWindow {
         };
         ui.label(format!("{}: {} scans", m.label, m.used.len()));
         ui.monospace(m.used.join(", "));
-        if !m.excluded.is_empty() {
-            ui.colored_label(
-                ORANGE,
-                format!("left out as too short: {}", m.excluded.join(", ")),
-            );
+        for line in m.left_out() {
+            ui.colored_label(ORANGE, line);
         }
     }
 
@@ -378,12 +377,21 @@ impl Made {
             space_name(self.space),
             self.used.first().map_or("", String::as_str),
         );
-        if !self.excluded.is_empty() {
-            msg.push_str(&format!(
-                "; left out as too short: {}",
-                self.excluded.join(", ")
-            ));
+        for line in self.left_out() {
+            msg.push_str("; ");
+            msg.push_str(&line);
         }
         msg
+    }
+
+    /// What of the scans picked is not in the merge, a line each.
+    fn left_out(&self) -> impl Iterator<Item = String> {
+        [
+            ("left out as too short", &self.excluded),
+            ("without the foil of", &self.foils_left_out),
+        ]
+        .into_iter()
+        .filter(|(_, names)| !names.is_empty())
+        .map(|(what, names)| format!("{what}: {}", names.join(", ")))
     }
 }
