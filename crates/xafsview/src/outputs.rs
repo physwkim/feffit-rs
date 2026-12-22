@@ -543,19 +543,20 @@ fn listing(folder: &Path) -> io::Result<Listing> {
 }
 
 /// The folders in which [`run_into`] may have put a run, in the order it tries
-/// them.
+/// them. Without case, as the disk may keep the spelling of a folder it found.
 pub(crate) fn run_folders(dir: &Path, name: &str) -> Vec<PathBuf> {
-    let number = |entry: std::fs::DirEntry| {
+    let folder = |entry: std::fs::DirEntry| {
         let entry = entry.file_name();
-        let number = entry.to_str()?.strip_prefix(name)?.strip_prefix('_')?;
-        number.parse().ok().filter(|&n| n > 1)
+        let entry = entry.to_str()?;
+        let n = entry.rsplit_once('_')?.1.parse().ok().filter(|&n| n > 1)?;
+        let made = entry.eq_ignore_ascii_case(&numbered(name, n));
+        made.then(|| (n, dir.join(entry)))
     };
     let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
-    let mut numbers: Vec<u32> = entries.filter_map(number).collect();
-    numbers.push(1);
-    numbers.sort_unstable();
-    let folder = |n| run_folder(dir, name, n);
-    numbers.into_iter().map(folder).collect()
+    let mut folders: Vec<(u32, PathBuf)> = entries.filter_map(folder).collect();
+    folders.push((1, dir.to_path_buf()));
+    folders.sort_unstable();
+    folders.into_iter().map(|(_, folder)| folder).collect()
 }
 
 fn run_folder(dir: &Path, name: &str, n: u32) -> PathBuf {

@@ -3675,6 +3675,13 @@ mod output_files {
         std::fs::copy(own.join("feff0001.dat"), dir.join("feff0001.dat")).unwrap();
         std::fs::write(dir.join("fit.inp"), one).unwrap();
         assert_eq!(import(&mut h), told("2.6870", &dir, &[&atoms]), "beside it");
+
+        // A disk without case keeps a folder's spelling when a run goes there.
+        std::fs::remove_file(dir.join("feff0001.dat")).unwrap();
+        let theirs = atoms.join("FEFF_2");
+        std::fs::rename(&own, &theirs).unwrap();
+        let mut h = app();
+        assert_eq!(import(&mut h), told("2.6870", &theirs, &[&atoms]), "FEFF_2");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
