@@ -494,7 +494,7 @@ impl SelfAbsWindow {
         } else {
             How::CorrectedChi
         };
-        let mut g = XasGroup::made(src, how, label, c.x.clone(), c.after.clone());
+        let mut g = XasGroup::made(src, &[], how, label, c.x.clone(), c.after.clone());
         if let Err(e) = compute_like(&mut g, src, how, fallback) {
             self.failures
                 .add(format!("{}: {e}", g.label), groups.stamps(self.target));

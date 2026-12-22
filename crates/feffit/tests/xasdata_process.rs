@@ -15,7 +15,9 @@ use feffit::xasdata::process::peakfit::{Lineshape, PeakSpace, Shape, peak_fit};
 use feffit::xasdata::process::rebin::{RebinGrid, rebin_group};
 use feffit::xasdata::process::selfabs::{Sample, XrayTables, atoms, booth, fluo, troger};
 use feffit::xasdata::process::whiteline::white_line;
-use feffit::xasdata::{AthenaArgs, PreEdgeParams, Reference, XasGroup, normalize};
+use feffit::xasdata::{
+    AthenaArgs, AthenaProject, PreEdgeParams, ReduceParams, Reference, XasGroup, normalize,
+};
 
 fn data(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -458,6 +460,41 @@ fn rebins_as_athena_does() {
     let out = rebin_group(&g, &RebinGrid::default()).unwrap();
     assert_close("energy", &out.energy, &r["energy"], 1e-12);
     assert_close("mu", &out.mu, &r["mu"], 1e-12);
+}
+
+/// Athena shows a record's `source` as where its data came from: for a group made
+/// here the tool and the groups it used, not a scan too short to be merged.
+#[test]
+fn a_made_groups_record_says_what_it_was_made_of() {
+    let (e, mu) = cu();
+    let scan = |label: &str, n: usize| XasGroup::from_mu(label, e[..n].to_vec(), mu[..n].to_vec());
+    let scans = [
+        ("a", e.len()),
+        ("b", e.len()),
+        ("short", 200),
+        ("c", e.len()),
+    ];
+    let scans = scans.map(|(label, n)| scan(label, n));
+    let made = merge_groups(&scans.each_ref(), MergeSpace::Mu, MergeWeight::Importance).unwrap();
+    assert_eq!(made.excluded, [2]);
+    let mut merge = made.group;
+    merge.label = "mean".to_owned();
+    let rebinned = rebin_group(&merge, &RebinGrid::default()).unwrap();
+    let groups = [&scans[0], &merge, &rebinned];
+    let saved = AthenaProject::from_groups(groups, &ReduceParams::default(), "test").project;
+    let read = AthenaProject::parse(&saved.to_text()).unwrap();
+    let sources = read.records.iter().map(|r| r.arg_str("source"));
+    let sources: Vec<_> = sources.collect();
+    assert_eq!(
+        sources,
+        [None, Some("merge of a, b, c"), Some("rebin of mean")]
+    );
+
+    let again = read.to_groups(&ReduceParams::default()).reduce(|| {});
+    let groups = again.groups.iter().map(|(g, _)| g);
+    let again = AthenaProject::from_groups(groups, &ReduceParams::default(), "test").project;
+    let kept = again.records.iter().map(|r| r.arg_str("source"));
+    assert!(kept.eq(sources), "read and saved again");
 }
 
 /// A lineshape's shape, start values and fixed flags.

@@ -229,7 +229,14 @@ fn a_made_group_keeps_the_absorber_and_edge() {
     compute_like(&mut merge, &scan, How::Merge(MergeSpace::Mu), &base()).unwrap();
     let rebinned = rebin_and_compute(&scan, &RebinGrid::default(), &base()).unwrap();
     let how = How::CorrectedMu;
-    let mut made = XasGroup::made(&scan, how, "made", scan.energy.clone(), scan.mu.clone());
+    let mut made = XasGroup::made(
+        &scan,
+        &[],
+        how,
+        "made",
+        scan.energy.clone(),
+        scan.mu.clone(),
+    );
     compute_like(&mut made, &scan, how, &base()).unwrap();
     let groups = [scan, merge, rebinned, made];
     for g in &groups {

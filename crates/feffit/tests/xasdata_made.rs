@@ -142,6 +142,7 @@ fn mu_group() -> XasGroup {
     let ramp = |a: f64| Some((0..mu.len()).map(|i| a + 1e-3 * i as f64).collect());
     let mut g = XasGroup {
         filename: Some("cu.xmu".into()),
+        made_from: Some("merge of a, b".to_owned()),
         source_header: vec!["# Beamline: 13-BM-D".to_owned()],
         energy_shift: 0.5,
         energy_shift_error: Some(0.125),
@@ -270,7 +271,7 @@ fn make(source: &XasGroup, how: How) -> XasGroup {
                 _ => (&Some(source.energy.clone()), &Some(source.mu.clone())),
             };
             let (x, y) = (x.as_deref().unwrap(), y.as_deref().unwrap());
-            XasGroup::made(source, how, "made", x[2..].to_vec(), less(&y[2..]))
+            XasGroup::made(source, &[], how, "made", x[2..].to_vec(), less(&y[2..]))
         }
     }
 }
@@ -327,6 +328,7 @@ fn check(table: Table, among: impl Fn(&str) -> bool, of: impl Fn(&XasGroup, How)
 /// another form; μ(E), χ(k) corrected for self-absorption.
 const MADE: Table = &[
     ("label", "SSSSSSSS", "the tool names it"),
+    ("made_from", "SSSSSSSS", "of the source, not of its sources"),
     ("energy mu", "SS.SSSS.", "the spectrum the tool computed"),
     ("k chi", "..S....S", "the spectrum the tool computed"),
     ("stddev", "SSS.....", "the spread is a merge's"),
@@ -680,6 +682,11 @@ fn every_function_that_edits_a_group_is_swept() {
 /// kind of the group: `M` μ(E), `X` XANES, `C` χ(k); and why.
 const NOT_IN_A_PROJECT: &[(&str, &str, &str)] = &[
     ("filename", "MXC", "the project is its file"),
+    (
+        "made_from",
+        "MXC",
+        "its record's source, which may be a file",
+    ),
     ("it iflu iref", "MX", "a record holds μ(E) and I0"),
     (
         "athena.project reference.athena.project",
@@ -749,6 +756,7 @@ fn chi_group() -> XasGroup {
     record.args.push(("is_chi".to_owned(), "1".into()));
     XasGroup {
         filename: mu.filename,
+        made_from: mu.made_from,
         source_header: mu.source_header,
         stddev: mu.chi.as_ref().map(|c| vec![0.5; c.len()]),
         athena: Some(record),

@@ -27,6 +27,16 @@ pub enum How {
 }
 
 impl How {
+    /// The tool, as [`XasGroup::made_from`] calls it.
+    fn tool(self) -> &'static str {
+        match self {
+            How::Merge(_) => "merge",
+            How::Rebin => "rebin",
+            How::Difference(_) => "difference spectrum",
+            How::CorrectedMu | How::CorrectedChi => "self-absorption correction",
+        }
+    }
+
     /// Whether the group holds χ(k) alone, and no μ(E).
     fn is_chi(self) -> bool {
         matches!(self, How::Merge(MergeSpace::Chi) | How::CorrectedChi)
@@ -34,11 +44,13 @@ impl How {
 }
 
 impl XasGroup {
-    /// The group a tool makes of `source`: `label` and the spectrum `(x, y)`
-    /// it computed, a χ(k) for a merge or a correction of χ(k), else a μ(E),
-    /// with what `source` says of it. [`compute_like`] then computes it.
+    /// The group a tool makes of `source`, `with` the other scans of a merge or
+    /// a difference's standard: `label` and the spectrum `(x, y)` it computed,
+    /// a χ(k) for a merge or a correction of χ(k), else a μ(E), with what
+    /// `source` says of it. [`compute_like`] then computes it.
     pub fn made(
         source: &XasGroup,
+        with: &[&XasGroup],
         how: How,
         label: impl Into<String>,
         x: Vec<f64>,
@@ -53,9 +65,10 @@ impl XasGroup {
             mu: _,
             k: _,
             chi: _,
-            // It is read from no file and no Athena record.
+            // It is read from no file and no Athena record, and made anew.
             filename: _,
             athena: _,
+            made_from: _,
             // `compute_like` gives it its settings and what they make of it.
             reduced_with: _,
             e0: _,
@@ -104,6 +117,9 @@ impl XasGroup {
         } else {
             XasGroup::from_mu(label, x, y)
         };
+        let sources = [&[source], with].concat();
+        let sources: Vec<&str> = sources.iter().map(|g| g.label.as_str()).collect();
+        group.made_from = Some(format!("{} of {}", how.tool(), sources.join(", ")));
         group.absorber = absorber.clone();
         group.source_header = source_header.clone();
         match how {

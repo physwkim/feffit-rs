@@ -34,6 +34,11 @@ pub struct XasGroup {
     pub label: String,
     /// Source file this group was read from, if any.
     pub filename: Option<PathBuf>,
+    /// The tool that made it and the labels its sources had then, as `merge of
+    /// a, b`; `None` of a group read from a file, and one read from an Athena
+    /// project keeps what its record says of that in `athena`.
+    #[serde(default)]
+    pub made_from: Option<String>,
 
     // --- raw spectrum -------------------------------------------------------
     /// Photon energy, eV.
@@ -279,6 +284,7 @@ impl XasGroup {
             // Whose spectrum it is, and its settings.
             label: _,
             filename: _,
+            made_from: _,
             energy_shift: _,
             energy_shift_error: _,
             data_type: _,

@@ -390,7 +390,7 @@ impl DifferenceWindow {
                 groups.iter().any(|g| g.label == l)
             });
         let how = How::Difference(self.form);
-        let mut g = XasGroup::made(d, how, label, diff.energy.clone(), diff.diff.clone());
+        let mut g = XasGroup::made(d, &[s], how, label, diff.energy.clone(), diff.diff.clone());
         compute_like(&mut g, d, how, fallback).map_err(|e| format!("{}: {e}", g.label))?;
         self.note = Some(format!("made {:?}", g.label));
         Ok(GroupChange::Add(g))

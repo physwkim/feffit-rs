@@ -102,7 +102,9 @@ versioned independently.
     grid, at the grid point itself, where Demeter's template, written for
     Ifeffit's 1-based index, reports the one below it.
   A group a tool makes or shifts is computed with the settings of the group
-  it came from, and a merge or a correction is of its source's data type.
+  it came from, and a merge or a correction is of its source's data type. A
+  saved Athena project says what a tool made a group of ("merge of a, b"), as
+  the record's source.
 - **LCF uncertainties and series** (MCP `lcf` `bounded`, `series`, `save`):
   each weight's uncertainty, lmfit's stderr, the derived last weight's
   propagated from the covariance exactly (lmfit's numerical derivative steps

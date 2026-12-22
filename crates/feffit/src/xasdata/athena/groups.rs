@@ -933,6 +933,7 @@ fn export(
         absorber,
         merged,
         source_header,
+        made_from,
         // Of `g`, or of it normalized, below.
         edge_step: _,
         pre1: _,
@@ -1067,6 +1068,9 @@ fn export(
     r.set_arg("label", label.as_str());
     let titles = source_header.iter().map(|l| l.as_str().into()).collect();
     r.set_arg("titles", PerlValue::List(titles));
+    if let Some(made_from) = made_from {
+        r.set_arg("source", made_from.as_str());
+    }
     r.set_arg("importance", g.importance());
     if let Some((z, edge)) = absorber {
         r.set_arg("bkg_z", z.as_str());

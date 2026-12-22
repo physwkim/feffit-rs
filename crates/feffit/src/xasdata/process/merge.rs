@@ -140,9 +140,10 @@ pub fn merge_groups(
     let stddev = spread.iter().map(|s| (s * n / (n - 1.0)).sqrt()).collect();
 
     let label = format!("data merged as {}", space.what());
-    let mut group = XasGroup::made(groups[0], How::Merge(space), label, grid.to_vec(), mean);
-    group.stddev = Some(stddev);
     let merged: Vec<_> = used.iter().map(|&i| groups[i]).collect();
+    let how = How::Merge(space);
+    let mut group = XasGroup::made(merged[0], &merged[1..], how, label, grid.to_vec(), mean);
+    group.stddev = Some(stddev);
     group.reference = merge_foils(&merged, space, weight, grid);
     Ok(Merge {
         group,

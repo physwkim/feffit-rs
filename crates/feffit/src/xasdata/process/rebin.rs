@@ -175,6 +175,7 @@ pub fn rebin_group(group: &XasGroup, grid: &RebinGrid) -> Result<XasGroup, Proce
     });
     Ok(XasGroup::made(
         &on_grid,
+        &[],
         How::Rebin,
         format!("{} rebinned", group.label),
         eee[1..eee.len() - 1].to_vec(),

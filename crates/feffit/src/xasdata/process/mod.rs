@@ -170,7 +170,7 @@ mod tests {
         let found = crate::xasproc::find_e0(&like.energy, &like.mu).unwrap();
         let mu = like.mu.iter().map(|m| m * m).collect();
         let how = How::CorrectedMu;
-        let mut made = XasGroup::made(&like, how, "made", like.energy.clone(), mu);
+        let mut made = XasGroup::made(&like, &[], how, "made", like.energy.clone(), mu);
         compute_like(&mut made, &like, how, &params()).unwrap();
         assert_eq!(made.e0, Some(found));
     }
