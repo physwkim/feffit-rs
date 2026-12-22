@@ -6532,7 +6532,6 @@ const FREE: &[(&str, &[&str], &str)] = {
             "the user's name for the lineshape",
         ),
         ("peak_fit", &["save"], TODO),
-        ("set_e0", &["fraction"], TODO),
         (
             "set_params",
             &[

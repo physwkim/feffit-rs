@@ -10,7 +10,10 @@ use xraydb::XrayDb;
 
 use crate::group_remap::{Failures, GroupRemap, Sources, reason};
 use crate::group_tools::{GroupChange, Scope, has_mu};
+use crate::limit::Limit;
 use crate::plot::RED;
+
+pub(crate) const FRACTION: Limit<f64> = Limit::new("fraction", 0.01..=1.0);
 
 /// Athena's E0 menu, in its order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,7 +212,7 @@ impl SetE0Window {
                     let l = ui.label("fraction");
                     ui.add_enabled(
                         self.method == Method::Fraction,
-                        crate::widgets::bounded(&mut self.fraction, 0.01..=1.0).speed(0.01),
+                        crate::widgets::bounded(&mut self.fraction, FRACTION.range).speed(0.01),
                     )
                     .labelled_by(l.id);
                 });
@@ -273,13 +276,11 @@ impl SetE0Window {
         fallback: &ReduceParams,
         a: &crate::mcp::SetE0Args,
     ) -> Result<(String, Vec<GroupChange>), String> {
-        let (method, scope, picked) = self.check_mcp(groups, current, checked, a)?;
+        let (method, fraction, scope, picked) = self.check_mcp(groups, current, checked, a)?;
         self.open = true;
         self.method = method;
         self.scope = scope;
-        if let Some(f) = a.fraction {
-            self.fraction = f;
-        }
+        self.fraction = fraction;
         let (changes, msg) = self.set(groups, &picked, fallback);
         if changes.is_empty() {
             return Err(msg);
@@ -288,14 +289,14 @@ impl SetE0Window {
     }
 
     /// Every argument of a `set_e0` call checked, the window left as it is:
-    /// the method, the scope and the groups.
+    /// the method, its fraction, the scope and the groups.
     fn check_mcp(
         &self,
         groups: &[XasGroup],
         current: Option<usize>,
         checked: &[usize],
         a: &crate::mcp::SetE0Args,
-    ) -> Result<(Method, Scope, Vec<usize>), String> {
+    ) -> Result<(Method, f64, Scope, Vec<usize>), String> {
         let method = Method::ALL
             .into_iter()
             .find(|m| m.name() == a.method)
@@ -305,6 +306,7 @@ impl SetE0Window {
                     a.method
                 )
             })?;
+        let fraction = FRACTION.check_opt(&a.fraction)?.unwrap_or(self.fraction);
         if a.groups.is_some() && a.scope.is_some() {
             return Err("give groups or scope, not both".to_owned());
         }
@@ -321,6 +323,6 @@ impl SetE0Window {
         if picked.is_empty() {
             return Err("no group with μ(E) to set the E0 of".to_owned());
         }
-        Ok((method, scope, picked))
+        Ok((method, fraction, scope, picked))
     }
 }

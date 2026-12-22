@@ -959,9 +959,10 @@ pub struct SetE0Args {
     /// E0), "fraction" (of the edge step), "zero_crossing" (of the second
     /// derivative) or "white_line" (its peak).
     pub method: String,
-    /// The fraction of the edge step for "fraction" (default 0.5; Athena takes
-    /// 0.5 for one not above 0 and 1 for one above 1).
-    pub fraction: Option<f64>,
+    /// The fraction of the edge step for "fraction"; left out, the window's
+    /// (0.5 in a new one).
+    #[schemars(transform = crate::e0_ui::FRACTION.schema())]
+    pub fraction: Option<Given<f64>>,
     /// The groups, by label; else those of `scope` (not both).
     pub groups: Option<Vec<String>>,
     /// "current", "checked" or "all"; left out, "current".
