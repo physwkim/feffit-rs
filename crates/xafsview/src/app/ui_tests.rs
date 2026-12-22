@@ -19685,3 +19685,76 @@ fn an_error_of_one_path_names_it_and_one_of_a_variable_the_variable() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_call_that_turns_on_show_all_says_so() {
+    use crate::mcp::McpRequest;
+    use serde_json::{from_value, json};
+    type Ui = Harness<'static, XafsViewApp>;
+    let files = [("cu.dat", CU_XMU), ("a.dat", CU_XMU), ("b.dat", CU_XMU)];
+    let dir = folder("showall", &files);
+    let mut h = harness();
+    let off = |h: &mut Ui, tab: Tab| {
+        let app = h.state_mut();
+        app.tab = tab;
+        app.reduction.graph = GraphType::MuBkg;
+        app.show_all_groups = false;
+        app.feffit_show_all_fits = false;
+        h.run();
+    };
+    let last = |told: &str| told.lines().last().unwrap().to_owned();
+    let all = "switched: show all groups = true";
+
+    let loaded = |h: &mut Ui, files: &[&str]| {
+        let paths = files.iter().map(|f| dir.join(f)).collect();
+        output_files::ask(h, |reply| McpRequest::LoadData { paths, reply }).unwrap()
+    };
+    off(&mut h, Tab::Autobk);
+    let told = loaded(&mut h, &["a.dat", "b.dat"]);
+    assert_eq!(last(&told), all, "{told}");
+    let told = loaded(&mut h, &["cu.dat"]);
+    assert!(!told.contains("switched"), "{told}");
+
+    h.state_mut().session.selected = [0, 1].into();
+    let autobk = |reply| McpRequest::RunAutobk { reply };
+    let multiple = |reply| McpRequest::RunMultiAutobk { reply };
+    for run in [autobk as fn(_) -> _, multiple] {
+        off(&mut h, Tab::Autobk);
+        let told = output_files::ask(&mut h, run).unwrap();
+        assert_eq!(last(&told), all, "{told}");
+        let told = output_files::ask(&mut h, run).unwrap();
+        assert!(!told.contains("switched"), "{told}");
+    }
+
+    let prj = |h: &mut Ui, action: &str| {
+        let args = json!({ "action": action, "path": dir.join("both.prj") });
+        let args = from_value(args).unwrap();
+        output_files::ask(h, |reply| McpRequest::Athena { args, reply }).unwrap()
+    };
+    prj(&mut h, "save");
+    off(&mut h, Tab::Feffit);
+    h.state_mut().reduction.graph = GraphType::ChiR;
+    let told = prj(&mut h, "open");
+    assert_eq!(
+        last(&told),
+        format!(
+            "{all}; not on screen: the Feffit tab is in front, set_tab \"Autobk\" shows this graph"
+        ),
+        "{told}"
+    );
+
+    let data = concat!(env!("CARGO_MANIFEST_DIR"), "/../feffit/tests/data");
+    let args = from_value(json!({ "path": format!("{data}/feff0001.dat") })).unwrap();
+    h.state_mut().mcp_add_path(args).unwrap();
+    h.state_mut().feffit.set_fit_mode(FitMode::Fit);
+    h.state_mut().session.selected = [0, 1].into();
+    let fit = |h: &mut Ui| {
+        output_files::ask(h, |reply| McpRequest::RunFit { mode: None, reply }).unwrap()
+    };
+    off(&mut h, Tab::Feffit);
+    let told = fit(&mut h);
+    assert_eq!(last(&told), "switched: show all fits = true", "{told}");
+    let told = fit(&mut h);
+    assert!(!told.contains("switched"), "{told}");
+    std::fs::remove_dir_all(dir).unwrap();
+}

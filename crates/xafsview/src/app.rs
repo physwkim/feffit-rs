@@ -103,6 +103,8 @@ struct McpCall {
     reply: mcp::TextReply,
     tab: Tab,
     graph: GraphType,
+    all_groups: bool,
+    all_fits: bool,
 }
 
 /// An MCP `screenshot` awaiting its [`egui::ViewportCommand::Screenshot`]: the viewport
@@ -2003,22 +2005,33 @@ impl XafsViewApp {
             reply,
             tab: self.tab,
             graph: self.reduction.graph,
+            all_groups: self.show_all_groups,
+            all_fits: self.feffit_show_all_fits,
         }
     }
 
     /// Answer `call`, telling which tab and Autobk graph the main window has
-    /// switched to since it came.
+    /// switched to since it came, and whether its graphs overlay every group.
     fn answer(&self, call: McpCall, told: Result<String, String>) {
         let mut to = Vec::new();
         if self.tab != call.tab {
             to.push(format!("tab = {:?}", self.tab.label()));
         }
+        let mut autobk = Vec::new();
         if self.reduction.graph != call.graph {
-            let graph = self.reduction.graph.label();
-            to.push(format!(
-                "graph = {graph:?}{}",
-                self.behind_note(Tab::Autobk)
-            ));
+            autobk.push(format!("graph = {:?}", self.reduction.graph.label()));
+        }
+        if self.show_all_groups != call.all_groups {
+            autobk.push(format!("show all groups = {}", self.show_all_groups));
+        }
+        let mut feffit = Vec::new();
+        if self.feffit_show_all_fits != call.all_fits {
+            feffit.push(format!("show all fits = {}", self.feffit_show_all_fits));
+        }
+        for (tab, on_graph) in [(Tab::Autobk, autobk), (Tab::Feffit, feffit)] {
+            if !on_graph.is_empty() {
+                to.push(on_graph.join("; ") + &self.behind_note(tab));
+            }
         }
         let told = if to.is_empty() {
             told
@@ -3108,11 +3121,11 @@ impl XafsViewApp {
         let wrong = [dropped, failed, write_failed].concat();
         let outcome = if wrong.is_empty() { Ok(msg) } else { Err(msg) };
         let items = wrong.into_iter().map(LogEntry::error).collect();
-        self.end_reductions(outcome, items, reduced, false);
         // Show the whole batch at once when several were reduced.
         if targets_len > 1 {
             self.show_all_groups = true;
         }
+        self.end_reductions(outcome, items, reduced, false);
         // The In-situ window's Re-reduce & build: the groups now carry the
         // fresh reduction, so rebuild its map. A write failure doesn't block
         // this — the in-memory χ the map reads is valid regardless.
@@ -3419,9 +3432,9 @@ impl XafsViewApp {
         let wrong = [dropped, failed, write_failed].concat();
         let outcome = if wrong.is_empty() { Ok(msg) } else { Err(msg) };
         let items = wrong.into_iter().map(LogEntry::error).collect();
-        self.end_reductions(outcome, items, reduced, false);
         // Show the whole batch at once, not just the current group.
         self.show_all_groups = true;
+        self.end_reductions(outcome, items, reduced, false);
     }
 
     /// Build `paths` into groups as `setup` reads them, on the job slot. The
@@ -4452,6 +4465,10 @@ impl XafsViewApp {
             }
             m
         };
+        // Show the whole batch at once when several were fit (AUTOBK parity).
+        if targets_len > 1 {
+            self.feffit_show_all_fits = true;
+        }
         // Answer a parked MCP run_fit with every group by name, after the
         // summary line when there were several.
         if let Some(call) = self.mcp_job_reply.take() {
@@ -4470,10 +4487,6 @@ impl XafsViewApp {
             self.status.error(msg);
         } else {
             self.status.info(msg);
-        }
-        // Show the whole batch at once when several were fit (AUTOBK parity).
-        if targets_len > 1 {
-            self.feffit_show_all_fits = true;
         }
         self.replot_active_tab();
     }

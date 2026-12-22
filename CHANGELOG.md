@@ -564,6 +564,8 @@ versioned independently.
 - An error in a path's expression names the path, and one in a
   parameter's expression the parameter; both read "path parameter
   expression" with no name.
+- The reply of an MCP call that turns on "Show all groups" or "Show all
+  fits" says so.
 
 ## [0.4.1] - 2026-12-17
 
