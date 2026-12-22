@@ -23,6 +23,7 @@ use rsplot::YAxis;
 
 use crate::chi_io::one_line;
 use crate::group_remap::{Failures, GroupRemap, Picks};
+use crate::group_tools::{GroupRef, pick, pick_each};
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, CYAN, GREEN, ORANGE, PURPLE, RED};
 use crate::session::{Groups, Held};
@@ -64,26 +65,14 @@ fn group_checkboxes(ui: &mut egui::Ui, groups: &[XasGroup], sel: &mut [bool]) ->
     changed
 }
 
-/// The index of the normalized group labelled `label` — what the selector
-/// combos and checkboxes offer (MCP picks by label).
-fn normalized_index(groups: &[XasGroup], label: &str) -> Result<usize, String> {
-    groups
-        .iter()
-        .position(|g| g.label == label && g.norm.is_some())
-        .ok_or_else(|| format!("no normalized group {label:?}"))
+/// [`pick`] among what the selector combos and checkboxes offer.
+fn normalized_index(groups: &[XasGroup], given: &GroupRef) -> Result<usize, String> {
+    pick(groups, given, |g| g.norm.is_some(), "normalized μ(E)")
 }
 
-/// [`normalized_index`] of each of `labels`, a group named twice once, in
-/// the order first named.
-fn normalized_indices(groups: &[XasGroup], labels: &[String]) -> Result<Vec<usize>, String> {
-    let mut out = Vec::new();
-    for l in labels {
-        let i = normalized_index(groups, l)?;
-        if !out.contains(&i) {
-            out.push(i);
-        }
-    }
-    Ok(out)
+/// [`pick_each`] among the same.
+fn normalized_indices(groups: &[XasGroup], given: &[GroupRef]) -> Result<Vec<usize>, String> {
+    pick_each(groups, given, |g| g.norm.is_some(), "normalized μ(E)")
 }
 
 /// The labels of the groups `at`, for a settings line.

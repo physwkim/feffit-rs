@@ -373,7 +373,10 @@ impl MergeWindow {
             Some(l) => {
                 let i = crate::group_tools::pick(groups, l, usable(space), what)?;
                 if !picked.get(i).copied().unwrap_or(false) {
-                    return Err(format!("the standard {l:?} is not among the groups merged"));
+                    let label = &groups[i].label;
+                    return Err(format!(
+                        "the standard, group {i} {label:?}, is not among the groups merged"
+                    ));
                 }
                 Some(i)
             }

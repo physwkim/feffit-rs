@@ -8207,7 +8207,7 @@ fn a_tool_that_changes_no_group_says_so_over_mcp() {
     );
     let fallback = h.state().reduction.reduce_params();
     let app = h.state_mut();
-    let groups = Some(vec!["short5".to_owned()]);
+    let groups = Some(vec!["short5".into()]);
     let r = app.set_e0.apply_mcp(
         &app.session.groups,
         app.session.current,
@@ -8216,7 +8216,7 @@ fn a_tool_that_changes_no_group_says_so_over_mcp() {
         &SetE0Args {
             method: "default".into(),
             fraction: None,
-            groups: groups.clone(),
+            groups,
             scope: None,
         },
     );
@@ -8230,7 +8230,7 @@ fn a_tool_that_changes_no_group_says_so_over_mcp() {
             &fallback,
             &DataTypeArgs {
                 to: to.into(),
-                groups: Some(vec!["cu".to_owned()]),
+                groups: Some(vec!["cu".into()]),
                 scope: None,
             },
         );
@@ -8831,7 +8831,7 @@ fn a_group_named_twice_is_acted_on_once() {
     load(&mut h, &[dir.join("cu.dat")]);
     let fallback = h.state().reduction.reduce_params();
     let app = h.state_mut();
-    let twice = || Some(vec!["cu".to_owned(), "cu".to_owned()]);
+    let twice = || Some(vec!["cu".into(), "cu".into()]);
     let r = app.rebin.apply_mcp(
         &app.session.groups,
         &fallback,
@@ -9419,10 +9419,10 @@ fn mcp_sets_e0_of_groups() {
     load(&mut h, &[dir.join("cu.dat"), dir.join("low.dat")]);
     let fallback = h.state().reduction.reduce_params();
     let app = h.state_mut();
-    let args = |method: &str, groups: Option<Vec<String>>, scope: Option<&str>| SetE0Args {
+    let args = |method: &str, groups: Option<Vec<&str>>, scope: Option<&str>| SetE0Args {
         method: method.into(),
         fraction: None,
-        groups,
+        groups: groups.map(|g| g.into_iter().map(Into::into).collect()),
         scope: scope.map(Into::into),
     };
     let r = app.set_e0.apply_mcp(
@@ -9455,7 +9455,7 @@ fn mcp_sets_e0_of_groups() {
         app.session.current,
         &[],
         &fallback,
-        &args("white_line", Some(vec!["low".into()]), None),
+        &args("white_line", Some(vec!["low"]), None),
     );
     app.apply_group_tool(r).unwrap();
     assert_eq!(app.session.groups[cu].e0, Some(e_cu));
@@ -9545,9 +9545,9 @@ fn rebin_makes_groups_on_athenas_grid() {
     assert!((made.e0.unwrap() - cu_e0).abs() < 1.0, "{:?}", made.e0);
 
     let app = h.state_mut();
-    let args = |group: Option<&str>, groups: Option<Vec<String>>| RebinArgs {
+    let args = |group: Option<&str>, groups: Option<Vec<&str>>| RebinArgs {
         group: group.map(Into::into),
-        groups,
+        groups: groups.map(|g| g.into_iter().map(Into::into).collect()),
         emin: None,
         emax: None,
         pre: None,
@@ -9558,7 +9558,7 @@ fn rebin_makes_groups_on_athenas_grid() {
     let r = app.rebin.apply_mcp(
         &app.session.groups,
         &fallback,
-        &args(None, Some(vec!["cu".into(), "low".into()])),
+        &args(None, Some(vec!["cu", "low"])),
     );
     let msg = app.apply_group_tool(r).unwrap();
     assert!(msg.contains("made 2 rebinned group(s)"), "{msg}");
@@ -9572,7 +9572,7 @@ fn rebin_makes_groups_on_athenas_grid() {
     let r = app.rebin.apply_mcp(
         &app.session.groups,
         &fallback,
-        &args(Some("cu"), Some(vec!["low".into()])),
+        &args(Some("cu"), Some(vec!["low"])),
     );
     assert_eq!(r.unwrap_err(), "give group or groups, not both");
     std::fs::remove_dir_all(dir).unwrap();
@@ -10900,13 +10900,20 @@ struct NumberArg {
 fn number_args() -> Vec<NumberArg> {
     let mut out = Vec::new();
     let mut unheld = Vec::new();
-    for (tool, path, schema) in all_tool_args() {
+    let all = all_tool_args();
+    // What takes a label too is a group's index.
+    let names_group = |tool: &str, path: &str| {
+        all.iter()
+            .any(|(t, p, s)| (t.as_str(), p.as_str()) == (tool, path) && is_a(s, "string"))
+    };
+    for (tool, path, schema) in all.clone() {
         if is_a(&schema, "string") {
             continue;
         }
         let whole = is_a(&schema, "integer");
         let now = NOW.iter().find(|n| (n.0, n.1) == (&tool, &path));
         let (range, named) = match (schema["minimum"].as_f64(), schema["maximum"].as_f64()) {
+            (_, None) if whole && names_group(&tool, &path) => (Some((0.0, 2.0)), "group index"),
             // The unsigned integers' own minimum, 0, is no field's range.
             (_, None) if whole && now.is_some() => {
                 let &(_, _, lo, hi, named) = now.unwrap();
@@ -11054,6 +11061,10 @@ impl ToolBench {
             ),
             (
                 "align",
+                json!({"mode": "align", "standard": "cu_001", "data": ["cu_002"], "apply": false}),
+            ),
+            (
+                "align",
                 json!({"mode": "calibrate", "group": "cu_001", "from": 8979, "to": 8979}),
             ),
             ("athena", json!({"action": "open", "path": ATHENA_PRJ})),
@@ -11163,7 +11174,7 @@ impl ToolBench {
             (
                 "lcf",
                 json!({
-                    "target": "cu_001", "standards": ["cu_000", "cu_002"], "series": true,
+                    "target": "cu_001", "standards": ["cu_000", "cu_001"], "series": true,
                     "save": at("lcf.txt"),
                 }),
             ),
@@ -11177,8 +11188,8 @@ impl ToolBench {
             (
                 "merge",
                 json!({
-                    "space": "mu", "weight": "importance", "groups": ["cu_000", "cu_001"],
-                    "standard": "cu_000",
+                    "space": "mu", "weight": "importance",
+                    "groups": ["cu_000", "cu_001", "cu_002"], "standard": "cu_001",
                 }),
             ),
             (
@@ -11676,6 +11687,107 @@ fn sweep_refuses_strings_that_name_nothing() {
         .collect();
     assert_refused(&mut bench, calls);
     std::fs::remove_dir_all(&bench.dir).unwrap();
+}
+
+/// Every argument of every tool that names a group, as its example does: a
+/// label two of the loaded groups have is refused with their indices, and the
+/// call changes nothing.
+#[test]
+fn sweep_refuses_a_label_two_groups_share() {
+    let mut bench = ToolBench::new("sweeptwins");
+    let twins = ["a", "b"].map(|d| bench.dir.join(d).join("twin.dat"));
+    for (path, x) in twins.iter().zip([0.2, 0.6]) {
+        std::fs::create_dir(path.parent().unwrap()).unwrap();
+        std::fs::write(path, cu_mixture(x)).unwrap();
+    }
+    bench.call("load_data", &json!({"paths": twins})).unwrap();
+    bench.call("run_multi_autobk", &json!({})).unwrap();
+    let labels: Vec<String> = (bench.h.state().session.groups.iter())
+        .map(|g| g.label.clone())
+        .collect();
+    assert_eq!(labels[3..], ["twin", "twin"]);
+
+    let mut calls = Vec::new();
+    for (tool, path, schema) in all_tool_args() {
+        // A graph numbers the labels its curves repeat.
+        if !is_a(&schema, "string") || (tool.as_str(), path.as_str()) == ("graph", "label") {
+            continue;
+        }
+        let at = format!("/{}", path.replace("[]", "/0").replace('.', "/"));
+        for (_, args) in bench.examples().iter().filter(|(t, _)| *t == tool) {
+            let named = args.pointer(&at).and_then(|v| v.as_str());
+            if named.is_some_and(|v| labels.iter().any(|l| l == v)) {
+                let args = call_with(args, &path, &json!("twin")).unwrap();
+                calls.push((tool.clone(), args, "groups [3, 4] are labelled".to_owned()));
+            }
+        }
+    }
+    assert_refused(&mut bench, calls);
+    std::fs::remove_dir_all(&bench.dir).unwrap();
+}
+
+/// Of two groups with one label, the index names the one meant; a label all
+/// numbers stays a label.
+#[test]
+fn an_index_names_one_of_the_groups_that_share_a_label() {
+    let files = [("1.dat", CU_XMU), ("a/1.dat", CU_XMU), ("b/0.dat", CU_XMU)];
+    let dir = folder("indexnames", &[]);
+    for (name, text) in files {
+        std::fs::create_dir_all(dir.join(name).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    let mut h = harness();
+    load(&mut h, &files.map(|(name, _)| dir.join(name)));
+    let mut to_xanes = |group: serde_json::Value| {
+        let args = serde_json::from_value(json!({"to": "xanes", "groups": [group]})).unwrap();
+        let told = output_files::ask(&mut h, |reply| crate::mcp::McpRequest::DataType {
+            args,
+            reply,
+        });
+        let groups = &mut h.state_mut().session.groups;
+        let xanes = |g: &XasGroup| g.data_type == feffit::xasdata::DataType::Xanes;
+        let changed: Vec<usize> = (0..groups.len()).filter(|&i| xanes(&groups[i])).collect();
+        (told.map(|_| ()), changed)
+    };
+    let shared = "groups [0, 1] are labelled \"1\": give the index of the one meant";
+    assert_eq!(to_xanes(json!("1")), (Err(shared.to_owned()), vec![]));
+    assert_eq!(to_xanes(json!("0")), (Ok(()), vec![2]));
+    assert_eq!(to_xanes(json!(1)), (Ok(()), vec![1, 2]));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A column label a file repeats is refused as a group's is; one that only
+/// differs in case from another is its own.
+#[test]
+fn an_index_names_one_of_the_columns_that_share_a_label() {
+    let text = "# energy i0 I0 if if\n8900 1 2 3 4\n8901 1 2 3 4\n8902 1 2 3 5\n";
+    let dir = folder("columntwins", &[("scan.dat", text)]);
+    let mut h = harness();
+    let mut open = |i0: &str, channel: &str| {
+        let args = json!({
+            "dir": dir, "clear": true, "stage": ["scan.dat"], "mode": "fluorescence",
+            "energy": "energy", "i0": i0, "channels": [channel],
+        });
+        let args = Box::new(serde_json::from_value(args).unwrap());
+        output_files::ask(&mut h, |reply| crate::mcp::McpRequest::OpenData {
+            args,
+            reply,
+        })
+    };
+    let shared = "channels: columns [3, 4] are labelled \"if\": give the index of the one meant";
+    for given in ["if", "IF"] {
+        let e = open("I0", given).unwrap_err();
+        assert!(
+            e.contains(&shared.replace("\"if\"", &format!("{given:?}"))),
+            "{e}"
+        );
+    }
+    let told = open("I0", "4").unwrap();
+    assert!(
+        told.contains("i0 2:I0") && told.contains("4:if") && !told.contains("3:if"),
+        "{told}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// What a tool's reply has to tell of the items it leaves out, for

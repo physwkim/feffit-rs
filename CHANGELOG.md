@@ -346,6 +346,9 @@ versioned independently.
 - Messages repeat a setting as it was given; a 2.5σ deglitch no longer
   reports 2σ.
 - Plot Sites shows the paths of the last FEFF run.
+- An MCP call that names a group or an import column by a label several
+  share is refused and lists their indices; the index is accepted in the
+  same argument.
 
 ## [0.4.1] - 2026-12-17
 

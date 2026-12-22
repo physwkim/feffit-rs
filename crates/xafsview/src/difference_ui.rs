@@ -13,7 +13,7 @@ use feffit::xasdata::process::{How, compute_like};
 use rsplot::YAxis;
 
 use crate::group_remap::{GroupRemap, Picks};
-use crate::group_tools::{GroupChange, group_combo, has_chi, has_mu, pick};
+use crate::group_tools::{GroupChange, GroupRef, group_combo, has_chi, has_mu, pick};
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, GREEN, ORANGE, RED};
 use crate::session::{Groups, Held, Stamp};
@@ -594,7 +594,7 @@ impl DifferenceWindow {
             Mode::Difference => (has_mu as fn(&XasGroup) -> bool, "μ(E)"),
             Mode::LogRatio => (has_chi as fn(&XasGroup) -> bool, "χ(k)"),
         };
-        let picked = |given: &Option<String>, now: Option<usize>| match given {
+        let picked = |given: &Option<GroupRef>, now: Option<usize>| match given {
             Some(l) => pick(groups, l, usable, what).map(Some),
             None => Ok(now.filter(|&i| groups.get(i).is_some())),
         };

@@ -15,6 +15,7 @@ use rsplot::YAxis;
 use xraydb::XrayDb;
 
 use crate::group_remap::{Failures, GroupRemap, Picks};
+use crate::group_tools::pick;
 use crate::limit::Limit;
 use crate::plot::{BLUE, ORANGE, RED};
 use crate::session::{Groups, Held};
@@ -340,12 +341,7 @@ impl MbackWindow {
         a: &crate::mcp::MbackArgs,
     ) -> Result<MbackCall, String> {
         let target = match &a.spectrum {
-            Some(label) => Some(
-                groups
-                    .iter()
-                    .position(|g| g.label == *label && !g.mu.is_empty())
-                    .ok_or_else(|| format!("no group {label:?} with μ(E)"))?,
-            ),
+            Some(g) => Some(pick(groups, g, |g| !g.mu.is_empty(), "μ(E)")?),
             None => self.target,
         };
         let z = Z.check_opt(&a.z)?;

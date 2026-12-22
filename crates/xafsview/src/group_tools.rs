@@ -3,6 +3,9 @@
 
 use eframe::egui;
 use feffit::xasdata::XasGroup;
+use rmcp::schemars;
+
+use crate::limit::Given;
 
 /// A change a tool window asks of the session's group list.
 #[derive(Debug)]
@@ -51,31 +54,79 @@ pub fn labelled_combo(
         .labelled_by(l.id);
 }
 
-/// The index of the group labelled `label` that `ok` accepts, as the pickers
-/// offer it (MCP picks by label); `what` names what it must have.
+/// A group: its label or, as get_results and data list it, its index (a
+/// number). A label several groups share is refused with their indices.
+// Sealed: only `pick` reads it.
+#[derive(Clone, Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct GroupRef(LabelOrIndex);
+
+#[derive(Clone, Debug, serde::Deserialize, schemars::JsonSchema)]
+#[serde(untagged, expecting = "a group is given by its label or its index")]
+#[schemars(inline)]
+enum LabelOrIndex {
+    Label(String),
+    Index(Given<usize>),
+}
+
+#[cfg(test)]
+impl From<&str> for GroupRef {
+    fn from(label: &str) -> Self {
+        Self(LabelOrIndex::Label(label.to_owned()))
+    }
+}
+
+/// The index of the group `given` names among those `ok` accepts, as the
+/// pickers offer them; `what` names what it must have.
 pub fn pick(
     groups: &[XasGroup],
-    label: &str,
+    given: &GroupRef,
     ok: impl Fn(&XasGroup) -> bool,
     what: &str,
 ) -> Result<usize, String> {
-    groups
-        .iter()
-        .position(|g| g.label == label && ok(g))
-        .ok_or_else(|| format!("no group {label:?} with {what}"))
+    match &given.0 {
+        LabelOrIndex::Label(label) => {
+            let labelled = (0..groups.len()).filter(|&i| groups[i].label == *label);
+            only(labelled.filter(|&i| ok(&groups[i])), "groups", label)?
+                .ok_or_else(|| format!("no group {label:?} with {what}"))
+        }
+        LabelOrIndex::Index(i) => {
+            let i = i.index("group", groups.len())?;
+            if ok(&groups[i]) {
+                Ok(i)
+            } else {
+                Err(format!("group {i} {:?} has no {what}", groups[i].label))
+            }
+        }
+    }
 }
 
-/// [`pick`] each of `labels`, a group named twice once, in the order first
+/// The one index in `labelled`, the `things` with this label.
+pub fn only(
+    labelled: impl Iterator<Item = usize>,
+    things: &str,
+    label: &str,
+) -> Result<Option<usize>, String> {
+    let labelled: Vec<usize> = labelled.collect();
+    match labelled[..] {
+        [] => Ok(None),
+        [i] => Ok(Some(i)),
+        _ => Err(format!(
+            "{things} {labelled:?} are labelled {label:?}: give the index of the one meant"
+        )),
+    }
+}
+
+/// [`pick`] each of `given`, a group named twice once, in the order first
 /// named.
 pub fn pick_each(
     groups: &[XasGroup],
-    labels: &[String],
+    given: &[GroupRef],
     ok: impl Fn(&XasGroup) -> bool,
     what: &str,
 ) -> Result<Vec<usize>, String> {
     let mut out = Vec::new();
-    for l in labels {
-        let i = pick(groups, l, &ok, what)?;
+    for g in given {
+        let i = pick(groups, g, &ok, what)?;
         if !out.contains(&i) {
             out.push(i);
         }

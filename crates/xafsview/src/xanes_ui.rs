@@ -17,6 +17,7 @@ use rsplot::YAxis;
 
 use crate::analysis_ui::array_xy;
 use crate::group_remap::{GroupRemap, Picks};
+use crate::group_tools::pick;
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, GREEN, ORANGE, PURPLE};
 use crate::session::{Groups, Held};
@@ -404,12 +405,7 @@ impl XanesWindow {
         a: &crate::mcp::XanesArgs,
     ) -> Result<XanesCall, String> {
         let target = match &a.spectrum {
-            Some(label) => Some(
-                groups
-                    .iter()
-                    .position(|g| g.label == *label && g.norm.is_some())
-                    .ok_or_else(|| format!("no normalized group {label:?}"))?,
-            ),
+            Some(g) => Some(pick(groups, g, |g| g.norm.is_some(), "normalized μ(E)")?),
             None => self.target,
         };
         let use_flat = match a.array.as_deref().map(str::to_ascii_lowercase).as_deref() {

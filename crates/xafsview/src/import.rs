@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui;
 use feffit::xasdata::{ColumnFile, MonitorPolicy, MuSpec, ReferenceColumns};
 
+use crate::group_tools::only;
 use crate::limit::Limit;
 
 /// The measurement geometry the user selects.
@@ -388,11 +389,19 @@ impl ImportState {
                 ))
             };
         }
-        labels
-            .iter()
-            .position(|l| l == col)
-            .or_else(|| labels.iter().position(|l| l.eq_ignore_ascii_case(col)))
-            .ok_or_else(|| format!("{name}: no column {col:?}; columns are {labels:?}"))
+        let labelled = |same: &dyn Fn(&str) -> bool| {
+            only(
+                (0..labels.len()).filter(|&i| same(&labels[i])),
+                "columns",
+                col,
+            )
+            .map_err(|e| format!("{name}: {e}"))
+        };
+        match labelled(&|l| l == col)? {
+            Some(i) => Ok(i),
+            None => labelled(&|l| l.eq_ignore_ascii_case(col))?
+                .ok_or_else(|| format!("{name}: no column {col:?}; columns are {labels:?}")),
+        }
     }
 
     /// The chooser's state as text: file, header lines, shape, Mode, the role

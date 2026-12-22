@@ -26,6 +26,7 @@ use rmcp::{
 };
 use tokio_util::sync::CancellationToken;
 
+use crate::group_tools::GroupRef;
 use crate::limit::Given;
 
 /// Default listen port for `--mcp` / the Settings toggle.
@@ -675,7 +676,7 @@ pub struct FeffitGraphArgs {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct XanesArgs {
     /// The spectrum to work on, by group label (must be normalized).
-    pub spectrum: Option<String>,
+    pub spectrum: Option<GroupRef>,
     /// Which array: "norm" or "flat".
     pub array: Option<String>,
     /// Region low bound (eV) for the peak / valley / half-max searches.
@@ -706,7 +707,7 @@ pub struct XanesArgs {
 pub struct MbackArgs {
     /// The spectrum to normalize, by group label (needs μ(E)). Picking one,
     /// the one picked too, re-guesses the element and edge from its E₀.
-    pub spectrum: Option<String>,
+    pub spectrum: Option<GroupRef>,
     /// Element atomic number Z, after the guess.
     #[schemars(transform = crate::mback_ui::Z.schema())]
     pub z: Option<Given<u16>>,
@@ -720,10 +721,10 @@ pub struct MbackArgs {
 pub struct LcfArgs {
     /// The target spectrum, by group label (must be normalized). Picking one,
     /// the one picked too, reseeds the E range from its span.
-    pub target: Option<String>,
+    pub target: Option<GroupRef>,
     /// The standards to check, by group label — exactly this set (others are
     /// unchecked).
-    pub standards: Option<Vec<String>>,
+    pub standards: Option<Vec<GroupRef>>,
     /// Which array: "norm" or "flat".
     pub array: Option<String>,
     /// Fit range low bound (eV).
@@ -754,11 +755,11 @@ pub struct MergeArgs {
     /// merged one from its source, else 1) or "edge_step".
     pub weight: Option<String>,
     /// The groups to merge, by label — exactly this set.
-    pub groups: Option<Vec<String>>,
+    pub groups: Option<Vec<GroupRef>>,
     /// The standard, by label, among `groups`: the merge takes its grid, its
     /// settings and its E0. Left out, the window's while it is merged, else
     /// the first group merged.
-    pub standard: Option<String>,
+    pub standard: Option<GroupRef>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -770,9 +771,9 @@ pub struct AlignArgs {
     /// Athena 'Ref' record); a group moves with its foil.
     pub compare: Option<String>,
     /// align: the standard, by label.
-    pub standard: Option<String>,
+    pub standard: Option<GroupRef>,
     /// align: the groups to align, by label — exactly this set.
-    pub data: Option<Vec<String>>,
+    pub data: Option<Vec<GroupRef>>,
     /// align: shift the groups by the fitted shifts (default true); false
     /// only reports them.
     pub apply: Option<bool>,
@@ -785,7 +786,7 @@ pub struct AlignArgs {
     /// calibrate: the group, by label. Picking one, the one picked too, sets
     /// `from` to the E0 of what `compare` names (the group's, or its foil's)
     /// and `to` to the tabulated edge nearest it.
-    pub group: Option<String>,
+    pub group: Option<GroupRef>,
     /// calibrate: the energy (eV) on that edge that moves.
     pub from: Option<Given<f64>>,
     /// calibrate: where it goes (eV); it becomes the E0 of what is
@@ -799,9 +800,9 @@ pub struct DifferenceArgs {
     /// "difference" or "log_ratio"; left out, "difference".
     pub mode: Option<String>,
     /// The standard, by label.
-    pub standard: Option<String>,
+    pub standard: Option<GroupRef>,
     /// The data, by label.
-    pub data: Option<String>,
+    pub data: Option<GroupRef>,
     /// difference: the form, "mu", "norm", "flat" (at first; Athena's
     /// normalized μ(E) of a group it flattens), "deriv", "norm_deriv",
     /// "second_deriv" or "norm_second_deriv".
@@ -839,10 +840,10 @@ pub struct GroupValuesArgs {
 pub struct RebinArgs {
     /// The group, by label (default the window's pick, else the first group
     /// with μ(E)).
-    pub group: Option<String>,
+    pub group: Option<GroupRef>,
     /// Several groups, by label, each made a rebinned group: needs make_group
     /// (the window previews one group).
-    pub groups: Option<Vec<String>>,
+    pub groups: Option<Vec<GroupRef>>,
     /// Start of the edge (XANES) region, eV from E0 (Athena's −30).
     #[schemars(transform = crate::rebin_ui::EMIN.schema())]
     pub emin: Option<Given<f64>>,
@@ -866,10 +867,10 @@ pub struct RebinArgs {
 pub struct PeakFitArgs {
     /// The group, by label (default the window's pick, else the first
     /// normalized group).
-    pub group: Option<String>,
+    pub group: Option<GroupRef>,
     /// Several groups, by label, fitted in turn, each starting from the last
     /// fit (Athena's "Fit marked").
-    pub groups: Option<Vec<String>>,
+    pub groups: Option<Vec<GroupRef>>,
     /// "flat" (flattened normalized μ(E), Athena's, the default) or "norm".
     pub space: Option<String>,
     /// Start of the fit range, eV from E0 (Athena's −15).
@@ -916,7 +917,7 @@ pub struct WatcherArgs {
     pub emax: Option<Given<f64>>,
     /// The group to align to, by label; left out, the window's, else the first
     /// group with μ(E).
-    pub standard: Option<String>,
+    pub standard: Option<GroupRef>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -949,7 +950,7 @@ pub struct DataTypeArgs {
     /// μ(E) itself, edge step 1).
     pub to: String,
     /// The groups, by label; else those of `scope` (not both).
-    pub groups: Option<Vec<String>>,
+    pub groups: Option<Vec<GroupRef>>,
     /// "current", "checked" or "all"; left out, "current".
     pub scope: Option<String>,
 }
@@ -966,7 +967,7 @@ pub struct SetE0Args {
     #[schemars(transform = crate::e0_ui::FRACTION.schema())]
     pub fraction: Option<Given<f64>>,
     /// The groups, by label; else those of `scope` (not both).
-    pub groups: Option<Vec<String>>,
+    pub groups: Option<Vec<GroupRef>>,
     /// "current", "checked" or "all"; left out, "current".
     pub scope: Option<String>,
 }
@@ -977,7 +978,7 @@ pub struct SelfAbsArgs {
     pub algorithm: Option<String>,
     /// The group, by label. Picking one, the one picked too, guesses the
     /// absorber and edge from its E0.
-    pub group: Option<String>,
+    pub group: Option<GroupRef>,
     /// The sample's formula, e.g. "CuO" or "Fe2O3"; left out, the window's,
     /// unless a picked group's absorber is not in it: then that element.
     pub formula: Option<String>,
@@ -1003,7 +1004,7 @@ pub struct SelfAbsArgs {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct PcaArgs {
     /// The training spectra to check, by group label — exactly this set.
-    pub training: Option<Vec<String>>,
+    pub training: Option<Vec<GroupRef>>,
     /// Which array: "norm" or "flat".
     pub array: Option<String>,
     /// E range low bound (eV); until one is set, the first energy of the first
@@ -1020,7 +1021,7 @@ pub struct PcaArgs {
     /// before a training, nor with action "train", which sets it.
     pub ncomps: Option<Given<usize>>,
     /// The unknown spectrum to reconstruct, by group label.
-    pub unknown: Option<String>,
+    pub unknown: Option<GroupRef>,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
