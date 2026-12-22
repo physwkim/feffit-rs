@@ -78,8 +78,8 @@ impl RebinGrid {
     /// `rebin_is_sensible` does.
     pub fn energies(&self, first: f64, last: f64, e0: f64) -> Result<Vec<f64>, ProcessError> {
         self.check()?;
-        if ![first, last, e0].iter().all(|v| v.is_finite()) {
-            return Err(ProcessError::NonFinite);
+        for (name, energy) in [("first", first), ("last", last), ("e0", e0)] {
+            number::size(name, energy)?;
         }
         let (emin, emax) = if self.emax < self.emin {
             (self.emax, self.emin)
@@ -92,7 +92,9 @@ impl RebinGrid {
             laid += 1;
             if laid > MAX_POINTS {
                 return Err(ProcessError::Invalid(format!(
-                    "the grid would hold more than {MAX_POINTS} points"
+                    "the grid would hold more than {MAX_POINTS} points: a step (pre, xanes or \
+                     exafs) is too small for the energies, first to last about e0, or for emin \
+                     to emax"
                 )));
             }
             if e >= first {

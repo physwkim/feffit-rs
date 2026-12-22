@@ -21,11 +21,14 @@ use feffit::params::Parameters;
 use feffit::xafsft::{
     Window, fft_padded, ftwindow, ifft_padded, xftf, xftf_fast, xftf_prep, xftr, xftr_fast,
 };
+use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::align::AlignFit;
+use feffit::xasdata::process::change_data_type;
+use feffit::xasdata::process::rebin::{RebinGrid, rebin_and_compute, rebin_group};
 use feffit::xasdata::{
-    FtParams, RangeSide, SmoothForm, XasGroup, XftrParams, auto_deglitch, autobk_group,
-    deglitch_point, deglitch_range, find_glitches, normalize, smooth_mu, trim, xftf_group,
-    xftr_group,
+    DataType, FtParams, RangeSide, SmoothForm, XasGroup, XftrParams, auto_deglitch, autobk_group,
+    deglitch_point, deglitch_range, find_glitches, normalize, reduce_all, reduce_group, smooth_mu,
+    trim, xftf_group, xftr_group,
 };
 use feffit::xasproc::clean::{deglitch_point_mask, deglitch_range_mask, glitch_indices, trim_mask};
 use feffit::xasproc::mathutils::{convolve_full, convolve_valid, dmude, gradient, polyfit, smooth};
@@ -132,6 +135,12 @@ impl At {
             Value::Num(v) => v,
             _ => own,
         }
+    }
+
+    /// Parameters the function is given and says it does not take.
+    fn not_taken(&self, names: &[&str]) {
+        let taken = |name: &String| !names.contains(&name.as_str());
+        self.asked.borrow_mut().retain(|name, _| taken(name));
     }
 
     /// A parameter left out in the case itself.
@@ -271,7 +280,7 @@ fn kind(text: &str) -> Kind {
 /// What is wrong with `text`, said with `param` at `value`.
 fn wrong(text: &str, param: &str, value: Value) -> Option<String> {
     let start: String = text.chars().take(160).collect();
-    let own = param.rsplit('.').next().unwrap().to_lowercase();
+    let own = param.rsplit(['.', ':']).next().unwrap().to_lowercase();
     match kind(text) {
         Kind::Refused if matches!(value, Value::Points(_)) => None,
         Kind::Refused if !text.to_lowercase().contains(&own) => {
@@ -779,8 +788,8 @@ fn autobk_params(at: &At) -> AutobkParams {
         kmax: at.unset("AutobkParams.kmax"),
         kweight: at.int("AutobkParams.kweight", own.kweight),
         dk: at.num("AutobkParams.dk", own.dk),
-        nfft: at.count("AutobkParams.nfft", 1024),
-        kstep: at.num("AutobkParams.kstep", own.kstep),
+        nfft: at.count("AutobkParams.nfft", NFFT),
+        kstep: at.num("AutobkParams.kstep", 0.1),
         nclamp: at.count("AutobkParams.nclamp", own.nclamp),
         clamp_lo: at.num("AutobkParams.clamp_lo", own.clamp_lo),
         clamp_hi: at.num("AutobkParams.clamp_hi", own.clamp_hi),
@@ -1164,6 +1173,105 @@ fn cleaned() -> Vec<Case> {
     ]
 }
 
+fn reduce_params(at: &At) -> ReduceParams {
+    ReduceParams {
+        pre: pre_edge_params(at),
+        autobk: autobk_params(at),
+        ft: ft(at, Window::Hanning),
+        xftr: xr(at, Window::Hanning),
+    }
+}
+
+/// The settings of a tool that takes them for a group with none, less its E0,
+/// fixed step and standard.
+fn fallback(at: &At) -> ReduceParams {
+    let params = reduce_params(at);
+    at.not_taken(&[
+        "PreEdgeParams.e0",
+        "PreEdgeParams.step",
+        "AutobkParams.ek0",
+        "AutobkParams.edge_step",
+    ]);
+    params
+}
+
+/// What the numbers of a reduced group are.
+fn numbers(g: &XasGroup) -> impl Debug + use<> {
+    let all = [&g.norm, &g.flat, &g.bkg, &g.chi, &g.chir_mag, &g.chiq_re];
+    (g.energy.clone(), g.e0, g.edge_step, all.map(Clone::clone))
+}
+
+/// [`spectrum`], normalized as far as its points allow.
+fn normalized(label: &str, at: &At) -> XasGroup {
+    let (energy, mu) = spectrum(at);
+    let mut g = XasGroup::from_mu(label, energy, mu);
+    let _ = normalize(&mut g, &PreEdgeParams::default());
+    g
+}
+
+fn process_tools() -> Vec<Case> {
+    vec![
+        ("reduce_group", |at| {
+            let mut g = normalized("scan", at);
+            let p = reduce_params(at);
+            let err_sigma = at.num("err_sigma", 1.0);
+            let done = reduce_group(&mut g, &p.pre, &p.autobk, &p.ft, &p.xftr, err_sigma);
+            fills!(done, numbers(&g))
+        }),
+        ("reduce_all", |at| {
+            let mut all = [normalized("scan", at)];
+            let p = reduce_params(at);
+            let err_sigma = at.num("err_sigma", 1.0);
+            let done = reduce_all(&mut all, &p.pre, &p.autobk, &p.ft, &p.xftr, err_sigma);
+            let first = done.into_iter().next();
+            first.map_or(vec!["None".to_owned()], |(_, done)| {
+                fills!(done, numbers(&all[0]))
+            })
+        }),
+        ("change_data_type", |at| {
+            let mut g = normalized("scan", at);
+            let done = change_data_type(&mut g, DataType::Mu, false, &fallback(at));
+            fills!(done, numbers(&g))
+        }),
+        ("change_data_type", |at| {
+            let mut g = normalized("scan", at);
+            let params = ReduceParams {
+                pre: pre_edge_params(at),
+                ..ReduceParams::default()
+            };
+            at.not_taken(&["PreEdgeParams.e0", "PreEdgeParams.step"]);
+            let done = change_data_type(&mut g, DataType::Xanes, false, &params);
+            fills!(done, numbers(&g))
+        }),
+        ("RebinGrid::check", |at| says!(rebin_grid(at).check())),
+        ("RebinGrid::energies", |at| {
+            says!(rebin_grid(at).energies(
+                at.num("first", 8900.0),
+                at.num("last", 9555.0),
+                at.num("e0", 8979.0),
+            ))
+        }),
+        ("rebin_group", |at| {
+            says!(rebin_group(&normalized("scan", at), &rebin_grid(at)).map(|g| (g.energy, g.mu)))
+        }),
+        ("rebin_and_compute", |at| {
+            let g = normalized("scan", at);
+            let done = rebin_and_compute(&g, &rebin_grid(at), &fallback(at));
+            says!(done.map(|g| numbers(&g)))
+        }),
+    ]
+}
+
+fn rebin_grid(at: &At) -> RebinGrid {
+    RebinGrid {
+        emin: at.num("RebinGrid.emin", -30.0),
+        emax: at.num("RebinGrid.emax", 50.0),
+        pre: at.num("RebinGrid.pre", 10.0),
+        xanes: at.num("RebinGrid.xanes", 0.5),
+        exafs: at.num("RebinGrid.exafs", 0.05),
+    }
+}
+
 /// Every energy is as far from one that large: none is the nearest.
 #[test]
 fn no_point_is_nearest_to_an_energy_without_bounds() {
@@ -1190,6 +1298,7 @@ fn every_number_is_computed_with_or_refused_by_name() {
         cleaned(),
         resampled(),
         cursors(),
+        process_tools(),
     ]
     .concat()
     .par_iter()
