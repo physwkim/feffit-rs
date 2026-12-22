@@ -15,7 +15,7 @@ use feffit::xasdata::{
     XftrParams,
 };
 
-use crate::group_remap::{GroupRemap, Picks};
+use crate::group_tools::Pick;
 use crate::limit::Limit;
 use crate::outputs::{CHI, Stem};
 use crate::session::Stamp;
@@ -183,10 +183,10 @@ pub struct ReductionUi {
     /// The name typed into the "Output file" field (original Autobk "Output
     /// file" field) and the group it was typed for: Autobk Start on that group
     /// alone writes χ(k) to `<stem>k.chi` and χ(R) to `<stem>r.chi`.
-    typed_output: Option<(usize, String)>,
+    typed_output: Option<(Pick, String)>,
     /// The group [`follow_group`](Self::follow_group) last saw, and its own
     /// settings.
-    followed: Option<(usize, Option<ReduceParams>)>,
+    followed: Option<(Pick, Option<ReduceParams>)>,
     /// The fields' settings when they last took a group's record, or their
     /// starting ones. Fields unlike it hold settings no group was reduced
     /// with yet.
@@ -281,15 +281,6 @@ impl Default for ReductionUi {
     }
 }
 
-impl Picks for ReductionUi {
-    fn remap_groups(&mut self, remap: GroupRemap) {
-        self.typed_output = self
-            .typed_output
-            .take()
-            .and_then(|(i, name)| Some((remap.index(i)?, name)));
-    }
-}
-
 impl ReductionUi {
     /// Apply a band drag on the k (kmin/kmax) or R (rmin/rmax) graph, held to the
     /// ranges of those fields (see [`crate::plot::dragged_window`]). Returns
@@ -310,12 +301,12 @@ impl ReductionUi {
         }
     }
 
-    /// The χ-file stem typed for group `idx`, to run it alone, or why the name
+    /// The χ-file stem typed for `group`, to run it alone, or why the name
     /// typed is none.
-    pub(crate) fn typed_stem(&self, idx: usize) -> Result<Option<Stem>, String> {
+    pub(crate) fn typed_stem(&self, group: Pick) -> Result<Option<Stem>, String> {
         let typed = self.typed_output.as_ref();
         typed
-            .filter(|(i, name)| *i == idx && !name.trim().is_empty())
+            .filter(|(of, name)| *of == group && !name.trim().is_empty())
             .map(|(_, name)| {
                 CHI.typed_stem(name)
                     .map_err(|e| format!("Output file: {e}"))
@@ -329,10 +320,10 @@ impl ReductionUi {
     pub fn output_file_ui(
         &mut self,
         ui: &mut egui::Ui,
-        current: Option<(usize, String)>,
+        current: Option<(Pick, String)>,
     ) -> egui::Response {
         self.typed_output
-            .take_if(|(i, _)| current.as_ref().is_none_or(|(c, _)| i != c));
+            .take_if(|(of, _)| current.as_ref().is_none_or(|(c, _)| of != c));
         let mut text = match (&self.typed_output, &current) {
             (Some((_, name)), _) => name.clone(),
             (None, Some((_, stem))) => format!("{stem}.chi"),
@@ -344,7 +335,7 @@ impl ReductionUi {
                 .desired_width(ui.available_width()),
         );
         if r.changed() {
-            self.typed_output = current.map(|(i, _)| (i, text));
+            self.typed_output = current.map(|(of, _)| (of, text));
         }
         r
     }
@@ -462,8 +453,8 @@ impl ReductionUi {
     /// group with neither leaves the fields as they are, and so do fields
     /// holding settings no group was reduced with yet (an edit the live preview
     /// did not run, such as one over MCP), until a run records them.
-    pub fn follow_group(&mut self, current: Option<(usize, &XasGroup)>) {
-        let Some((idx, g)) = current else {
+    pub fn follow_group(&mut self, current: Option<(Pick, &XasGroup)>) {
+        let Some((pick, g)) = current else {
             self.followed = None;
             return;
         };
@@ -472,7 +463,7 @@ impl ReductionUi {
         if self
             .followed
             .as_ref()
-            .is_some_and(|(i, seen)| *i == idx && *seen == own)
+            .is_some_and(|(of, seen)| *of == pick && *seen == own)
         {
             return;
         }
@@ -486,7 +477,7 @@ impl ReductionUi {
                 self.loaded = self.reduce_params();
             }
         }
-        self.followed = Some((idx, own));
+        self.followed = Some((pick, own));
     }
 
     /// A group was reduced with what the fields show.
@@ -942,6 +933,7 @@ fn window_name(w: Window) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::Groups;
 
     #[test]
     fn a_band_drag_keeps_the_window_inside_its_fields_ranges() {
@@ -1085,56 +1077,56 @@ mod tests {
             ..XasGroup::default()
         };
         let (mut a, mut b, none) = (group(1.1), group(1.4), XasGroup::default());
+        let list = Groups::from(vec![XasGroup::default(); 3]);
+        let at = |i| Pick::of(&list, Some(i));
         // The fields' starting record is the defaults', not this edit's.
         let mut ui = ReductionUi {
             rbkg: 1.2,
             ..ReductionUi::default()
         };
-        ui.follow_group(Some((0, &a)));
+        ui.follow_group(Some((at(0), &a)));
         assert_eq!(ui.rbkg, 1.2, "an edit made before any group stays");
         ui.rbkg = ReductionUi::default().rbkg;
-        ui.follow_group(Some((0, &a)));
-        ui.follow_group(Some((1, &b)));
-        ui.follow_group(Some((0, &a)));
+        ui.follow_group(Some((at(0), &a)));
+        ui.follow_group(Some((at(1), &b)));
+        ui.follow_group(Some((at(0), &a)));
         assert_eq!(ui.rbkg, 1.1);
-        ui.follow_group(Some((1, &b)));
+        ui.follow_group(Some((at(1), &b)));
         assert_eq!(ui.rbkg, 1.4);
-        ui.follow_group(Some((2, &none)));
+        ui.follow_group(Some((at(2), &none)));
         assert_eq!(ui.rbkg, 1.4, "a group without a record leaves the fields");
-        ui.follow_group(Some((0, &a)));
+        ui.follow_group(Some((at(0), &a)));
         assert_eq!(ui.rbkg, 1.1);
 
         ui.rbkg = 2.0;
-        ui.follow_group(Some((1, &b)));
+        ui.follow_group(Some((at(1), &b)));
         assert_eq!(ui.rbkg, 2.0, "an edit no group was reduced with stays");
         b.reduced_with = record(2.0);
-        ui.follow_group(Some((1, &b)));
-        ui.follow_group(Some((0, &a)));
+        ui.follow_group(Some((at(1), &b)));
+        ui.follow_group(Some((at(0), &a)));
         assert_eq!(
             ui.rbkg, 1.1,
             "once a run records the edit, the fields follow"
         );
 
         a.reduced_with = record(1.7);
-        ui.follow_group(Some((0, &a)));
+        ui.follow_group(Some((at(0), &a)));
         assert_eq!(ui.rbkg, 1.7, "a new record of the same group shows");
     }
 
     #[test]
     fn output_file_names_only_the_group_it_belongs_to() {
+        let groups = Groups::from(vec![XasGroup::default(); 2]);
+        let [other, own] = [0, 1].map(|i| Pick::of(&groups, Some(i)));
         let mut r = ReductionUi {
-            typed_output: Some((1, "mine.chi".to_owned())),
+            typed_output: Some((own, "mine.chi".to_owned())),
             ..Default::default()
         };
         let mine = Ok(Some(CHI.typed_stem("mine").unwrap()));
-        assert_eq!(r.typed_stem(1), mine);
-        assert_eq!(r.typed_stem(0), Ok(None), "another target keeps its own");
-        r.remap_groups(GroupRemap::Removed(0));
-        assert_eq!(r.typed_stem(0), mine, "the name follows its group");
-        r.remap_groups(GroupRemap::Removed(0));
-        assert_eq!(r.typed_stem(0), Ok(None), "the name's group is gone");
-        r.typed_output = Some((0, "  ".to_owned()));
-        assert_eq!(r.typed_stem(0), Ok(None), "a blank name is none");
+        assert_eq!(r.typed_stem(own), mine);
+        assert_eq!(r.typed_stem(other), Ok(None), "another keeps its own");
+        r.typed_output = Some((own, "  ".to_owned()));
+        assert_eq!(r.typed_stem(own), Ok(None), "a blank name is none");
     }
 
     /// Unchecking "auto pre/norm" seeds the manual ranges and Nnorm from what the

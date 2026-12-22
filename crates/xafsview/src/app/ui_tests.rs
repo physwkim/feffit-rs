@@ -283,6 +283,60 @@ fn a_picked_group_shows_its_own_settings_whatever_its_kind() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// What the Autobk tab holds for a group, a name typed into Output file and a
+/// setting it could not be reduced with, stays through a change of the list
+/// that leaves the group on screen, and is not there for the group that takes
+/// its place.
+#[test]
+fn the_autobk_fields_are_of_the_group_and_not_of_its_place() {
+    let texts = [0.0, 1.0, 2.0].map(shifted);
+    let names = ["a.dat", "b.dat", "c.dat"];
+    let files: Vec<_> = names.into_iter().zip(texts.iter().map(|t| &**t)).collect();
+    let dir = folder("ofgroup", &files);
+    let mut h = harness();
+    h.state_mut().session.folders.autobk_dir = Some(dir.join("out"));
+    h.state_mut().reduction.spl_kmin = 6.0;
+    load(&mut h, &names.map(|name| dir.join(name)));
+    h.state_mut().tab = Tab::Autobk;
+    h.state_mut().session.current = Some(1);
+    h.run();
+    let shown = |h: &Harness<'static, XafsViewApp>| {
+        let name = h.get_by_label("Output file").accesskit_node().value();
+        let current = h.state().session.current.unwrap();
+        (
+            labels(h)[current].clone(),
+            name.unwrap(),
+            field(h, "spline kmax"),
+        )
+    };
+    let of = |group: &str, name: &str, kmax: f64| (group.to_owned(), name.to_owned(), kmax);
+    assert_eq!(shown(&h), of("b", "b.chi", 14.0));
+    type_in(&mut h, "spline kmax", "5");
+    h.key_press(egui::Key::Enter);
+    h.run();
+    let line = h.state().status.line().to_owned();
+    assert!(line.starts_with("AUTOBK failed for b: "), "{line}");
+    h.get_by_label("Output file").click();
+    h.run();
+    h.get_by_label("Output file").type_text("-mine");
+    h.run();
+    let typed = of("b", "b.chi-mine", 5.0);
+    assert_eq!(shown(&h), typed);
+
+    for (at, up) in [(1, true), (0, false), (1, false), (2, true)] {
+        assert!(h.state_mut().move_group(at, up));
+        h.run();
+        assert_eq!(shown(&h), typed, "moved from {at}");
+    }
+    h.state_mut().remove_group(0);
+    h.run();
+    assert_eq!(shown(&h), typed, "the group above removed");
+    h.state_mut().remove_group(0);
+    h.run();
+    assert_eq!(shown(&h), of("c", "c.chi", 14.0), "itself removed");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A group of χ(k) alone is reduced from its χ(k), by an edited field and by
 /// every run: the FT fields act on it, and those of the normalization and the
 /// background say that they do not.

@@ -2789,8 +2789,12 @@ impl XafsViewApp {
     }
 
     fn follow_current(&mut self) {
+        let Session {
+            groups, current, ..
+        } = &self.session;
+        let pick = Pick::of(groups, *current);
         self.reduction
-            .follow_group(self.session.current.zip(self.session.current_group()));
+            .follow_group(pick.get(groups).map(|g| (pick, g)));
     }
 
     /// End the edits whose field still has the cursor, as leaving it does. An
@@ -2842,7 +2846,10 @@ impl XafsViewApp {
             })
             .collect();
         let typed = match targets[..] {
-            [only] => self.reduction.typed_stem(only),
+            [only] => {
+                let group = Pick::of(&self.session.groups, Some(only));
+                self.reduction.typed_stem(group)
+            }
             _ => Ok(None),
         };
         let typed = match typed {
@@ -3045,7 +3052,7 @@ impl XafsViewApp {
     /// The current group and the stem its χ files would take. The disk is asked
     /// again only when a name or folder this rests on has changed, or χ files
     /// were written: the "Output file" field shows it on every frame.
-    fn own_chi_stem(&mut self) -> Option<(usize, String)> {
+    fn own_chi_stem(&mut self) -> Option<(Pick, String)> {
         use std::hash::{Hash as _, Hasher as _};
         let current = self.session.current?;
         let mut hasher = std::hash::DefaultHasher::new();
@@ -3067,7 +3074,8 @@ impl XafsViewApp {
             let places = self.chi_places(&[current]);
             self.own_chi_stems.1.extend(places.stems());
         }
-        Some((current, self.own_chi_stems.1.get(&current)?.clone()))
+        let stem = self.own_chi_stems.1.get(&current)?.clone();
+        Some((Pick::of(&self.session.groups, Some(current)), stem))
     }
 
     /// The contents of the AUTOBK outputs the original's "Output file" produces,
@@ -3583,15 +3591,15 @@ impl XafsViewApp {
 
     /// Every field that keeps a group by its place. The app is taken apart in
     /// full, so a new field does not compile before it is put on either side.
-    fn picks(&mut self) -> [&mut dyn Picks; 3] {
+    fn picks(&mut self) -> [&mut dyn Picks; 2] {
         let Self {
-            reduction,
             xanes,
             peak_fit,
             // The session moves its own; the others keep no group's place.
             session: _,
             lcf: _,
             pca: _,
+            reduction: _,
             feffit_batch: _,
             data_check_anchor: _,
             merge: _,
@@ -3650,7 +3658,7 @@ impl XafsViewApp {
             mcp_shot_rx: _,
             insitu_rebuild_after_reduce: _,
         } = self;
-        [reduction, xanes, peak_fit]
+        [xanes, peak_fit]
     }
 
     fn remap_groups(&mut self, remap: GroupRemap) {
