@@ -2351,6 +2351,41 @@ fn a_built_xmu_spares_the_files_it_was_not_written_to_for_its_scan() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A `.xmu` name that cannot be read is passed over, and a folder that takes no
+/// file gives its reason.
+#[test]
+#[cfg(unix)]
+fn a_built_xmu_passes_over_a_name_it_cannot_read() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let files = [("cu.dat", CU_XMU), ("cu.xmu", SHORT), ("low.dat", SHORT)];
+    let dir = folder("unreadablexmu", &files);
+    let mode = |name: &str, mode| {
+        std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    std::fs::create_dir(dir.join("low.xmu")).unwrap();
+    mode("cu.xmu", 0);
+    let load = |name: &str| {
+        let mut h = harness();
+        let ctx = h.ctx.clone();
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let paths = vec![dir.join(name)];
+        h.state_mut()
+            .handle_mcp_request(crate::mcp::McpRequest::LoadData { paths, reply: tx }, &ctx);
+        rx.try_recv().unwrap().unwrap()
+    };
+    assert!(load("cu.dat").ends_with(" · wrote cu_2.xmu"));
+    assert!(load("low.dat").ends_with(" · wrote low_2.xmu"));
+    std::fs::remove_file(dir.join("cu_2.xmu")).unwrap();
+    mode(".", 0o500);
+    let refused = load("cu.dat");
+    mode(".", 0o700);
+    assert!(
+        refused.contains(" · .xmu not written: cu_2.xmu: Permission denied"),
+        "{refused}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A session of `cu.dat` and of `out/<name>`, whose folder takes the outputs.
 fn beside_an_output(test: &str, name: &str) -> (Harness<'static, XafsViewApp>, std::path::PathBuf) {
     let dir = folder(test, &[("cu.dat", CU_XMU)]);

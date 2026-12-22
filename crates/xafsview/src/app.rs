@@ -2686,12 +2686,11 @@ impl XafsViewApp {
         loop {
             let name = format!("{stem}.xmu");
             let out = dir.join(&name);
-            if !sources.named(&stem, || dir.to_path_buf())
-                && takes_xmu_of(&out, source.as_deref()).map_err(|e| format!("{name}: {e}"))?
+            if !sources.named(&stem, || dir.to_path_buf()) && takes_xmu_of(&out, source.as_deref())
             {
                 return write_xmu(&out, &g.label, source.as_deref(), &g.energy, &g.mu)
                     .map(|()| name)
-                    .map_err(|e| e.to_string());
+                    .map_err(|e| format!("{}: {e}", file_name_of(&out)));
             }
             stem = format!("{base}_{n}");
             n += 1;
@@ -6603,25 +6602,28 @@ const XMU_COLUMNS: &str = "#  energy            xmu";
 /// Whether the `.xmu` of the file named `source` may go to `path`: nothing is
 /// there, or what [`write_xmu`] wrote for that source. XAFSView 0.4.1 and older
 /// did not record the source, so a file of theirs is replaced, as they did.
-fn takes_xmu_of(path: &std::path::Path, source: Option<&str>) -> std::io::Result<bool> {
+/// What cannot be read is not ours; a path that cannot be looked at at all is
+/// left to the write, which says why.
+fn takes_xmu_of(path: &std::path::Path, source: Option<&str>) -> bool {
     use std::io::BufRead as _;
-    let file = match std::fs::File::open(path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
-        Err(e) => return Err(e),
+    if std::fs::symlink_metadata(path).is_err() {
+        return true;
+    }
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
     };
     let head: Result<Vec<String>, _> = std::io::BufReader::new(file)
         .lines()
         .skip(1)
         .take(2)
         .collect();
-    Ok(match head.unwrap_or_default().as_slice() {
+    match head.unwrap_or_default().as_slice() {
         [columns, ..] if columns == XMU_COLUMNS => true,
         [from, columns] if columns == XMU_COLUMNS => {
             source.is_some() && from.strip_prefix(XMU_SOURCE) == source
         }
         _ => false,
-    })
+    }
 }
 
 /// Write a μ(E) spectrum as a two-column `.xmu` text file (energy, μ) with a
