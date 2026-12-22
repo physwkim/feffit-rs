@@ -35,11 +35,10 @@
 
 pub mod bkg;
 pub mod dataset;
+pub mod digits;
 pub mod fit;
 pub mod outputs;
 pub mod transform;
-
-mod digits;
 
 // Absorbed sub-crates. These were sibling workspace crates; they now live here
 // as modules so the whole engine ships as a single publishable crate. Their

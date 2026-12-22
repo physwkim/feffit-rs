@@ -15,6 +15,7 @@ use std::thread;
 use std::time::Duration;
 
 use feffit::bkg::{bkg_knots, nspline, splev};
+use feffit::digits::{found, given, statistic, value_and_error};
 use feffit::feffdat::{
     self, CubicSpline, FeffDatFile, FeffPath, GeomAtom, Interp, KGrid, PathParams, ff2chi, gnxas,
     path2chi, sigma2_debye, sigma2_eins,
@@ -2513,6 +2514,18 @@ fn mathematics() -> Vec<Case> {
         }),
         ("erf", |at| says!(erf(at.num("x", 0.5)))),
         ("erfc", |at| says!(erfc(at.num("a", 0.5)))),
+        ("given", |at| {
+            says!(given(at.num("v", 0.0014), "0.001".to_owned()))
+        }),
+        ("found", |at| {
+            let (v, err) = (at.num("v", 0.0014), at.num("err", 2e-5));
+            says!(found(v, err, "0.001".to_owned()))
+        }),
+        ("value_and_error", |at| {
+            let (v, err) = (at.num("v", 0.0014), at.num("err", 2e-5));
+            says!(value_and_error(v, err, 3))
+        }),
+        ("statistic", |at| says!(statistic(at.num("v", 0.0014), 3))),
         ("t_ppf", |at| {
             let df = at.num("df", 500.0);
             [0.8413, 0.4, 0.01]

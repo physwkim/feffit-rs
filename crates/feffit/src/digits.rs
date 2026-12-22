@@ -1,5 +1,6 @@
-//! How a report writes its numbers: with fixed decimals while those show two
-//! digits, else to the fourth digit; a value and its error to the same place.
+//! How a report or a field writes a number: as its layout has it, a text with
+//! so many decimals, while that shows two digits, else to the fourth digit; a
+//! value and its error to the same place. One that is not finite says so.
 
 /// The power of ten of the first digit of `v`.
 fn magnitude(v: f64) -> i32 {
@@ -8,10 +9,9 @@ fn magnitude(v: f64) -> i32 {
     power.unwrap_or(0)
 }
 
-/// `v`, which the fit was given, with `decimals`, or to its last digit, the
-/// tenth at most, where those cut it off.
-fn given(v: f64, decimals: usize) -> String {
-    let layout = format!("{v:.decimals$}");
+/// `v`, which the user or a file gave, as `layout` has it, or to its last
+/// digit, the tenth at most, where the layout cuts it off.
+pub fn given(v: f64, layout: String) -> String {
     let holds = |x: f64| (x - v).abs() <= v.abs() * 1e-10;
     if !v.is_finite() || layout.parse().is_ok_and(holds) {
         return layout;
@@ -24,11 +24,10 @@ fn given(v: f64, decimals: usize) -> String {
     }
 }
 
-/// `v`, found to `err`, with `decimals` while two digits show of the smaller
-/// of the two, else to its fourth.
-fn found(v: f64, err: f64, decimals: usize) -> String {
-    let layout = format!("{v:.decimals$}");
-    let decimals = decimals as i32;
+/// `v`, which a fit found to `err`, as `layout` has it while two digits show
+/// of the smaller of the two, else to its fourth.
+pub fn found(v: f64, err: f64, layout: String) -> String {
+    let decimals = layout.split_once('.').map_or(0, |(_, d)| d.len()) as i32;
     let told = [v, err].into_iter().filter(|x| x.is_finite() && *x != 0.0);
     let Some(first) = told.map(magnitude).min() else {
         return layout;
@@ -44,18 +43,23 @@ fn found(v: f64, err: f64, decimals: usize) -> String {
     }
 }
 
-/// A fit's value and its error. A value without an error follows from what
-/// the fit was given, and is told whole.
-pub(crate) fn value_and_error(v: f64, err: f64, decimals: usize) -> (String, String) {
+/// A fit's value and its error, laid out with `decimals`. A value without an
+/// error follows from what the fit was given.
+pub fn value_and_error(v: f64, err: f64, decimals: u8) -> (String, String) {
+    let layout = fixed(v, decimals);
     let value = if err == 0.0 {
-        given(v, decimals)
+        given(v, layout)
     } else {
-        found(v, err, decimals)
+        found(v, err, layout)
     };
     (value, statistic(err, decimals))
 }
 
-/// A number of the fit that has no error.
-pub(crate) fn statistic(v: f64, decimals: usize) -> String {
-    found(v, v, decimals)
+/// A number that has no error, laid out with `decimals`.
+pub fn statistic(v: f64, decimals: u8) -> String {
+    found(v, v, fixed(v, decimals))
+}
+
+fn fixed(v: f64, decimals: u8) -> String {
+    format!("{v:.*}", usize::from(decimals))
 }
