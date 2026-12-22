@@ -221,13 +221,13 @@ pub fn xftr(
     let raw = xftr_fast(&prepped, nfft, kstep);
     let out: Vec<Complex64> = raw.iter().map(|c| c * scale).collect();
 
-    let nq = (1.05 + qmax_out / kstep) as usize;
-    let q: Vec<f64> = (0..nq)
-        .map(|i| qmax_out * i as f64 / (nq as f64 - 1.0))
+    let nq = (1.05 + qmax_out / kstep).trunc();
+    let nkpts = (nq as usize).min(out.len());
+    let q: Vec<f64> = (0..nkpts)
+        .map(|i| qmax_out * i as f64 / (nq - 1.0))
         .collect();
-    let nkpts = q.len();
 
-    let chiq = out[..nkpts.min(out.len())].to_vec();
+    let chiq = out[..nkpts].to_vec();
     let chiq_mag = chiq.iter().map(|c| c.norm()).collect();
     let chiq_re = chiq.iter().map(|c| c.re).collect();
     let chiq_im = chiq.iter().map(|c| c.im).collect();

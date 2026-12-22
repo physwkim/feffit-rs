@@ -344,6 +344,24 @@ fn xftf_group_takes_any_kmax_taper_and_k_range() {
 }
 
 #[test]
+fn xftr_group_ends_q_where_chi_of_q_ends() {
+    let k: Vec<f64> = (0..300).map(|i| 0.05 * i as f64).collect();
+    let chi = k.iter().map(|k| (4.0 * k).sin()).collect();
+    let mut g = XasGroup::from_chi("c", k, chi);
+    assert!(xftf_group(&mut g, &FtParams::default()));
+    for qmax_out in [14.0, 51.0, 52.0, 1e300] {
+        let p = XftrParams {
+            qmax_out,
+            ..XftrParams::default()
+        };
+        assert!(xftr_group(&mut g, &p));
+        let q = g.q.as_deref().expect("q");
+        assert_eq!(q.len(), g.chiq_re.as_ref().expect("chi(q)").len());
+        assert!((q[20] - 1.0).abs() < 1e-3, "{qmax_out:e}: {}", q[20]);
+    }
+}
+
+#[test]
 fn find_energy_step_below_100_points_is_nan_as_in_larch() {
     let e: Vec<f64> = (0..100).map(|i| 8900.0 + i as f64).collect();
     assert!(find_energy_step(&e[..99]).is_nan());
