@@ -26,7 +26,7 @@ use rsplot::{Colormap, ColormapName, PointMarker, Scatter3D, SceneWidget, Vec3};
 
 use crate::limit::Limit;
 use crate::outputs::FailedRun;
-use crate::plot::{GREEN, RED};
+use crate::plot::{GREEN, ORANGE, RED};
 
 /// The lattice lengths (Å) and angles (°) the cell fields take.
 const LENGTH: std::ops::RangeInclusive<f64> = 0.1..=100.0;
@@ -989,8 +989,9 @@ pub struct PlotSitesWindow {
     all_shells: bool,
     /// Atom marker size.
     point_size: f32,
-    /// Parsed `feffNNNN.dat` path geometries from the last FEFF run (View Path).
-    paths: Vec<FeffDatFile>,
+    /// The geometry in each `feffNNNN.dat` of the last FEFF run (View Path), or
+    /// why it could not be read.
+    paths: Vec<Result<FeffDatFile, String>>,
     /// The run `paths` was parsed from (re-parse on change).
     paths_of: Option<Arc<RunSummary>>,
     /// Overlay the selected scattering path as a red dotted route.
@@ -1199,7 +1200,10 @@ impl PlotSitesWindow {
                 self.view_path,
                 self.path_idx
             ));
-            if let Some(p) = self.paths.get(self.path_idx) {
+            for line in self.unread_paths() {
+                s.push_str(&format!("\n  {line}"));
+            }
+            if let Some(p) = self.picked_path() {
                 s.push_str(&format!(
                     "\n  reff = {:.3} Å, nleg = {}, degen = {}, {}",
                     p.reff,
@@ -1216,6 +1220,20 @@ impl PlotSitesWindow {
             }
         }
         s
+    }
+
+    /// The path View Path draws, `None` when its file could not be read.
+    fn picked_path(&self) -> Option<&FeffDatFile> {
+        self.paths.get(self.path_idx)?.as_ref().ok()
+    }
+
+    /// A line for each path of the FEFF run that could not be read.
+    fn unread_paths(&self) -> impl Iterator<Item = String> {
+        let failed = self.paths.iter().enumerate();
+        failed.filter_map(|(i, p)| {
+            let why = p.as_ref().err()?;
+            Some(format!("path # {i} could not be read: {why}"))
+        })
     }
 
     /// The window's control rows: view reset / viewpoint, marker size, shell
@@ -1282,7 +1300,7 @@ impl PlotSitesWindow {
                     {
                         self.dirty = true;
                     }
-                    if let Some(p) = self.paths.get(self.path_idx) {
+                    if let Some(p) = self.picked_path() {
                         ui.weak(format!(
                             "reff={:.3} Å · nleg={} · degen={} · {}",
                             p.reff,
@@ -1293,6 +1311,9 @@ impl PlotSitesWindow {
                     }
                 }
             });
+            for line in self.unread_paths() {
+                ui.colored_label(ORANGE, line);
+            }
         }
     }
 
@@ -1306,7 +1327,7 @@ impl PlotSitesWindow {
             }
         });
         if self.view_path
-            && let Some(p) = self.paths.get(self.path_idx)
+            && let Some(p) = self.picked_path()
         {
             egui::CollapsingHeader::new("Scattering path geometry (paths.dat)")
                 .default_open(false)
@@ -1391,15 +1412,13 @@ impl PlotSitesWindow {
         self.shell_count = self.shells.len().max(1);
     }
 
-    /// Parse the last run's `feffNNNN.dat` files into path geometries; skips any
-    /// that fail to read. Keeps `path_idx` in range.
+    /// Parse the last run's `feffNNNN.dat` files into path geometries. Keeps
+    /// `path_idx` in range.
     fn parse_paths(&mut self, run: Option<&Arc<RunSummary>>) {
-        self.paths.clear();
-        for pf in run.into_iter().flat_map(|run| run.path_files()) {
-            if let Ok(f) = FeffDatFile::from_path(pf) {
-                self.paths.push(f);
-            }
-        }
+        let files = run.into_iter().flat_map(|run| run.path_files());
+        self.paths = files
+            .map(|p| FeffDatFile::from_path(p).map_err(|e| e.to_string()))
+            .collect();
         if self.path_idx >= self.paths.len() {
             self.path_idx = 0;
         }
@@ -1479,7 +1498,7 @@ impl PlotSitesWindow {
         // View Path: trace the selected path as a red dotted route (interpolated
         // points along each leg), a closed loop absorber → scatterers → absorber.
         if self.view_path
-            && let Some(p) = self.paths.get(self.path_idx)
+            && let Some(p) = self.picked_path()
         {
             let c = self.absorber;
             let mut route: Vec<[f32; 3]> = Vec::with_capacity(p.geom.len() + 2);

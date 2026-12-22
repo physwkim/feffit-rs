@@ -4119,6 +4119,61 @@ mod output_files {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A path file of the FEFF run that does not read is named, on screen too,
+    /// and the paths after it keep their numbers.
+    #[test]
+    fn a_path_that_does_not_read_keeps_its_number() {
+        let dir = folder("pathgap", &[]);
+        let mut h = harness();
+        let app = h.state_mut();
+        app.session.folders.atoms_dir = Some(dir.clone());
+        app.feff_inp = CU_FEFF_INP
+            .replace("-1.80500    1.80500", "-1.90500    1.90500")
+            .replace("1.80500   -1.80500", "2.00000   -2.00000");
+        let run = |h: &mut Harness<'static, XafsViewApp>| {
+            for file in files_under(&dir).into_keys() {
+                std::fs::remove_file(file).unwrap();
+            }
+            let backend = Some("feff8l".to_owned());
+            ask(h, |reply| crate::mcp::McpRequest::RunFeff {
+                backend,
+                reply,
+            })
+            .unwrap();
+        };
+        let view = |h: &mut Harness<'static, XafsViewApp>, path: usize| {
+            let args = json!({"view_path": true, "path_idx": path});
+            let args = serde_json::from_value(args).unwrap();
+            ask(h, |reply| crate::mcp::McpRequest::PlotSites { args, reply }).unwrap()
+        };
+        run(&mut h);
+        let whole = view(&mut h, 2);
+        let (_, third) = whole.split_once("path # = 2\n").unwrap();
+        assert!(third.contains("reff = 2.828 Å"), "{whole}");
+
+        let name = "plot_sites".to_owned();
+        ask(&mut h, |reply| crate::mcp::McpRequest::CloseWindow {
+            name,
+            reply,
+        })
+        .unwrap();
+        run(&mut h);
+        let second = dir.join("feff0002.dat");
+        std::fs::write(&second, "cut short\n").unwrap();
+        let line = format!("path # 1 could not be read: {}: ", second.display());
+        let said = view(&mut h, 2);
+        let (before, after) = said.split_once("path # = 2\n").unwrap();
+        assert!(before.contains("paths: 3; "), "{said}");
+        let (unread, path) = after.split_once('\n').unwrap();
+        assert!(unread.contains(&line), "{said}");
+        assert_eq!(path, third);
+        h.run();
+        h.get_by_label_contains(&line);
+        let said = view(&mut h, 1);
+        assert!(!said.contains("reff = "), "{said}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// What became of a file is told: nothing drops the error of its read or write.
     #[test]
     fn no_file_error_is_dropped() {

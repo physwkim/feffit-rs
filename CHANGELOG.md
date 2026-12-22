@@ -376,6 +376,8 @@ versioned independently.
 - An MCP in-situ map that could not be saved is still reported.
 - In Plot Data a curve of a .result file that cannot be read is named
   instead of left out silently.
+- In Plot Sites a path file that cannot be read is named and keeps its
+  number; the later paths moved down by one.
 
 ## [0.4.1] - 2026-12-17
 
