@@ -585,9 +585,13 @@ fn blank_line_blocks(text: &str) -> Vec<String> {
 /// every curve), and each curve's `# curve N: <label>` comment restores its
 /// legend label. Curves are separated by a blank line and carry two numeric
 /// columns; a `# k-weight` etc. is *not* re-applied — the saved values are final.
-pub fn load_result(path: &Path) -> Result<Vec<LoadedTrace>, String> {
+/// Returns the curves and what could not be read, with the reason.
+pub fn load_result(path: &Path) -> (Vec<LoadedTrace>, Vec<String>) {
     let name = file_name(path);
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{name}: {e}"))?;
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) => return (Vec::new(), vec![format!("{name}: {e}")]),
+    };
 
     // Axis labels are written once, in the file header.
     let header_value = |key: &str| {
@@ -603,37 +607,43 @@ pub fn load_result(path: &Path) -> Result<Vec<LoadedTrace>, String> {
     };
 
     let mut out: Vec<LoadedTrace> = Vec::new();
+    let mut unread = Vec::new();
     // The first block also carries the file header comments (ignored by the
     // column reader).
     for block in blank_line_blocks(&text) {
-        let label = block
+        let curve = block
             .lines()
-            .find_map(|l| l.trim_start().strip_prefix("# curve"))
+            .find_map(|l| l.trim_start().strip_prefix("# curve"));
+        if curve.is_none() && block.lines().all(|l| l.trim_start().starts_with('#')) {
+            continue;
+        }
+        let label = curve
             .and_then(|rest| rest.split_once(':').map(|(_, lab)| lab.trim().to_owned()))
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| format!("{name} [{}]", out.len() + 1));
+            .unwrap_or_else(|| format!("{name} [{}]", out.len() + unread.len() + 1));
 
-        // A header-only block (no numeric rows) is skipped, not an error.
-        let Ok(cf) = ColumnFile::from_text(&block) else {
-            continue;
-        };
-        let (Some(x), Some(y)) = (cf.column(0), cf.column(1)) else {
-            continue;
-        };
-        out.push(LoadedTrace {
-            path: path.to_path_buf(),
-            label,
-            item: GraphItem::Result,
-            axis: axis.clone(),
-            x: x.to_vec(),
-            y: y.to_vec(),
+        let read = ColumnFile::from_text(&block).map_err(|e| e.to_string());
+        let columns = read.and_then(|cf| match (cf.column(0), cf.column(1)) {
+            (Some(x), Some(y)) => Ok((x.to_vec(), y.to_vec())),
+            _ => Err("it has one column, not two".to_owned()),
         });
+        match columns {
+            Ok((x, y)) => out.push(LoadedTrace {
+                path: path.to_path_buf(),
+                label,
+                item: GraphItem::Result,
+                axis: axis.clone(),
+                x,
+                y,
+            }),
+            Err(e) => unread.push(format!("curve {label:?}: {e}")),
+        }
     }
 
-    if out.is_empty() {
-        return Err(format!("{name}: no curves found"));
+    if out.is_empty() && unread.is_empty() {
+        unread.push(format!("{name}: no curves found"));
     }
-    Ok(out)
+    (out, unread)
 }
 
 /// The bare file name of `path` (for legends and error messages).
@@ -678,7 +688,8 @@ mod tests {
         let text = "# x-axis: k\r\n# y-axis: chi\r\n# curve 1: a\r\n0 1\r\n1 2\r\n  \r\n\
                     # curve 2: b\r\n0 3\r\n1 4\r\n";
         std::fs::write(&p, text).expect("write result");
-        let loaded = load_result(&p).expect("load result");
+        let (loaded, unread) = load_result(&p);
+        assert!(unread.is_empty(), "{unread:?}");
         std::fs::remove_file(&p).ok();
         let curves: Vec<(&str, &[f64])> = loaded
             .iter()

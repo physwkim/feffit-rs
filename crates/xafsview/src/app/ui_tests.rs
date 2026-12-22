@@ -11474,6 +11474,35 @@ fn catch_peaks(h: &mut Harness<'static, XafsViewApp>) {
     h.get_by_label_contains(CAUGHT);
 }
 
+/// A curve of a saved result that does not read is named, and the others show.
+#[test]
+fn a_curve_of_a_result_that_does_not_read_is_named() {
+    let text = "# x-axis: k\n\n# curve 1: a\n0 1\n1 2\n\n# curve 2: b\n0,1;3\n1,0;4\n\n\
+                # curve 3: c\n0\n1\n\n# curve 4: d\n0 5\n1 6\n";
+    let dir = folder("resultgap", &[("saved.result", text)]);
+    let mut h = harness();
+    h.state_mut().session.folders.data_dir = Some(dir.clone());
+    plot_data(&mut h, json!({"graph_item": "result"}));
+    click(&mut h, "ADD or DEL Data Files…");
+    for name in ["saved.result", "=>", "OK"] {
+        click(&mut h, name);
+    }
+    let told = h.get_by_label_contains("Showing 2 file(s); 2 could not be read.\n");
+    let told = told.accesskit_node().value().unwrap();
+    let path = dir.join("saved.result");
+    for why in [
+        "\"b\": no numeric data rows found",
+        "\"c\": it has one column, not two",
+    ] {
+        let line = format!("{}: curve {why}", path.display());
+        assert!(told.contains(&line), "{line} in {told}");
+    }
+    for shown in ["a", "d"] {
+        assert!(h.query_all_by_label(shown).next().is_some(), "{shown}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A point the detector gave nothing for is no peak, and those before it count.
 #[test]
 fn peaks_are_caught_around_a_missing_point() {

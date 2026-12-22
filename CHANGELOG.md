@@ -374,6 +374,8 @@ versioned independently.
 - In the in-situ XANES map an infinite Start or Stop is refused.
 - In Catch peaks a missing point no longer hides the peaks before it.
 - An MCP in-situ map that could not be saved is still reported.
+- In Plot Data a curve of a .result file that cannot be read is named
+  instead of left out silently.
 
 ## [0.4.1] - 2026-12-17
 

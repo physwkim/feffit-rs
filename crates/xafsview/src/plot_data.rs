@@ -1176,9 +1176,11 @@ impl PlotDataWindow {
         let staged = self.browser.take_staged();
         let (traces, failures) = reconcile(self.loaded.take_files(), staged, |path, item| {
             if item == GraphItem::Result {
-                load_result(path)
-            } else {
-                load_trace(path, item, kw, mon).map(|t| vec![t])
+                return load_result(path);
+            }
+            match load_trace(path, item, kw, mon) {
+                Ok(trace) => (vec![trace], Vec::new()),
+                Err(e) => (Vec::new(), vec![e]),
             }
         });
         self.loaded.set_files(traces);
@@ -1808,12 +1810,13 @@ fn staged_files(loaded: &[LoadedTrace]) -> Vec<(PathBuf, GraphItem)> {
 
 /// The traces for the `staged` files, in staged order: a file already in
 /// `prev` keeps all its traces as they are, any other is `read` as the item it
-/// was staged as. Returns the traces and the files that failed to read, with
-/// the reason; unstaged traces are dropped.
+/// was staged as, which gives its traces and why any of them failed. Returns
+/// the traces and the failures, each with its file; unstaged traces are
+/// dropped.
 fn reconcile(
     mut prev: Vec<LoadedTrace>,
     staged: Vec<(PathBuf, GraphItem)>,
-    mut read: impl FnMut(&std::path::Path, GraphItem) -> Result<Vec<LoadedTrace>, String>,
+    mut read: impl FnMut(&std::path::Path, GraphItem) -> (Vec<LoadedTrace>, Vec<String>),
 ) -> (Vec<LoadedTrace>, Vec<(PathBuf, String)>) {
     let mut loaded = Vec::new();
     let mut failures = Vec::new();
@@ -1824,10 +1827,9 @@ fn reconcile(
             loaded.extend(kept);
             continue;
         }
-        match read(&path, item) {
-            Ok(traces) => loaded.extend(traces),
-            Err(e) => failures.push((path, e)),
-        }
+        let (traces, failed) = read(&path, item);
+        loaded.extend(traces);
+        failures.extend(failed.into_iter().map(|e| (path.clone(), e)));
     }
     (loaded, failures)
 }
@@ -2115,7 +2117,7 @@ mod tests {
         let (loaded, failures) = reconcile(Vec::new(), staged, |path, item| {
             let mut t = trace(path.to_str().unwrap(), "t");
             t.item = item;
-            Ok(vec![t])
+            (vec![t], Vec::new())
         });
         let items: Vec<GraphItem> = loaded.iter().map(|t| t.item).collect();
         assert_eq!(items, [GraphItem::ChiK, GraphItem::Result]);
@@ -2201,7 +2203,8 @@ mod tests {
         ];
         write_composite(&p, &traces, "k (Å⁻¹)", "kʷ·χ(k)").expect("write composite");
 
-        let loaded = load_result(&p).expect("load result");
+        let (loaded, unread) = load_result(&p);
+        assert!(unread.is_empty(), "{unread:?}");
         assert_eq!(loaded.len(), 2, "one trace per saved curve");
         // Labels and data round-trip per curve.
         assert_eq!(loaded[0].label, "first");
