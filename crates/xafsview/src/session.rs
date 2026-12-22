@@ -8,8 +8,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use feffit::xasdata::{Folders, XasGroup};
 
-use crate::group_remap::GroupRemap;
-
 /// One state of one group: `id` is the group's for its life in the list, `rev`
 /// is new after each change to it. No two states share a stamp.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -261,17 +259,16 @@ impl Session {
         self.groups.change(i, |g| *g = before).is_some()
     }
 
-    /// Remove the group at `idx` (no-op, returning `None`, when out of range),
+    /// Remove the group at `idx` (no-op, returning `false`, when out of range),
     /// keeping `current` valid by construction:
     /// - a selection *after* the removed slot shifts down by one,
     /// - a selection *before* it is unchanged,
     /// - removing the selected group falls to the group that slid into its slot
     ///   (or the new last group when it was last),
     /// - emptying the session clears the selection.
-    #[must_use = "every stored group index must follow"]
-    pub fn remove_group(&mut self, idx: usize) -> Option<GroupRemap> {
+    pub fn remove_group(&mut self, idx: usize) -> bool {
         if idx >= self.groups.len() {
-            return None;
+            return false;
         }
         self.groups.list.remove(idx);
         let gone = self.groups.stamps.remove(idx);
@@ -283,18 +280,17 @@ impl Session {
             Some(c) if c > idx => Some(c - 1),
             Some(c) => Some(c.min(self.groups.len() - 1)),
         };
-        let remap = GroupRemap::Removed(idx);
         self.selected = self
             .selected
             .iter()
-            .filter_map(|&s| remap.index(s))
+            .filter(|&&s| s != idx)
+            .map(|&s| if s > idx { s - 1 } else { s })
             .collect();
-        Some(remap)
+        true
     }
 
     /// Remove every group.
-    #[must_use = "every stored group index must follow"]
-    pub fn clear_groups(&mut self) -> GroupRemap {
+    pub fn clear_groups(&mut self) {
         self.groups = Groups {
             rev: fresh(),
             ..Groups::default()
@@ -302,35 +298,35 @@ impl Session {
         self.current = None;
         self.selected.clear();
         self.undo.clear();
-        GroupRemap::Cleared
     }
 
     /// Swap the group at `idx` with its neighbour (`up` = towards index 0),
     /// carrying `current` and the Run check along with each group, so the
     /// series order — the in-situ map's row order, the order batches run in —
     /// can be rearranged after loading (the BL10C file list's Up / Down).
-    /// `None`, changing nothing, when `idx` is out of range or already at that
+    /// `false`, changing nothing, when `idx` is out of range or already at that
     /// end.
-    #[must_use = "every stored group index must follow"]
-    pub fn move_group(&mut self, idx: usize, up: bool) -> Option<GroupRemap> {
+    pub fn move_group(&mut self, idx: usize, up: bool) -> bool {
         let n = self.groups.len();
         let dst = if up {
             idx.checked_sub(1)
         } else {
             Some(idx + 1)
-        }
-        .filter(|&d| idx < n && d < n)?;
+        };
+        let Some(dst) = dst.filter(|&d| idx < n && d < n) else {
+            return false;
+        };
         self.groups.list.swap(idx, dst);
         self.groups.stamps.swap(idx, dst);
         self.groups.rev = fresh();
-        let remap = GroupRemap::Swapped(idx, dst);
-        self.current = self.current.and_then(|c| remap.index(c));
-        self.selected = self
-            .selected
-            .iter()
-            .filter_map(|&s| remap.index(s))
-            .collect();
-        Some(remap)
+        let moved = |i: usize| match i {
+            i if i == idx => dst,
+            i if i == dst => idx,
+            i => i,
+        };
+        self.current = self.current.map(moved);
+        self.selected = self.selected.iter().map(|&s| moved(s)).collect();
+        true
     }
 
     /// Whether the group at `idx` is checked for Run.
@@ -425,7 +421,7 @@ mod tests {
 
         let _ = s.remove_group(0);
         assert_eq!(s.groups.find(c), Found::Removed);
-        let _ = s.clear_groups();
+        s.clear_groups();
         assert_eq!(s.groups.find(a), Found::Removed);
     }
 
@@ -471,7 +467,7 @@ mod tests {
         assert_eq!((written(&s), written(&s)), (true, false));
         let _ = s.remove_group(0);
         assert_eq!((written(&s), written(&s)), (true, false));
-        let _ = s.clear_groups();
+        s.clear_groups();
         assert_eq!((written(&s), written(&s)), (true, false));
     }
 
@@ -484,7 +480,7 @@ mod tests {
         assert_eq!((s.current, s.checked()), (Some(1), vec![0, 1]));
         let _ = s.remove_group(0);
         assert_eq!((s.current, s.checked()), (Some(0), vec![0]));
-        assert!(s.move_group(0, true).is_none(), "already at the top");
+        assert!(!s.move_group(0, true), "already at the top");
         let _ = s.remove_group(0);
         assert_eq!((s.current, s.checked()), (Some(0), vec![]));
         let _ = s.remove_group(0);

@@ -12,12 +12,11 @@
 
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
-use feffit::xasdata::{XasGroup, arctan_step, centroid, peak, valley, x_at_y};
+use feffit::xasdata::{arctan_step, centroid, peak, valley, x_at_y};
 use rsplot::YAxis;
 
 use crate::analysis_ui::array_xy;
-use crate::group_remap::{GroupRemap, Picks};
-use crate::group_tools::pick;
+use crate::group_tools::{Pick, pick};
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, GREEN, ORANGE, PURPLE};
 use crate::session::{Groups, Held};
@@ -35,16 +34,16 @@ pub(crate) const SIGMA: Limit<f64> = Limit::new("sigma", 0.05..=500.0);
 pub struct XanesWindow {
     pub open: bool,
     plot: crate::plot::Plot,
-    target: Option<usize>,
+    target: Pick,
     use_flat: bool,
     /// Region [rlo, rhi] used by peak / valley / half-max searches.
     rlo: f64,
     rhi: f64,
     /// Target level for the "x @ y" cursor.
     yval: f64,
-    /// The spectrum (`target` index) the region / arctangent center were last
+    /// The spectrum the region / arctangent center were last
     /// seeded for; a different pick reseeds them from the new spectrum.
-    seeded_for: Option<usize>,
+    seeded_for: Pick,
     /// Cursor results of the target, most recent last (capped).
     readouts: Held<Vec<Readout>>,
     // Arctangent-step baseline subtraction.
@@ -57,13 +56,6 @@ pub struct XanesWindow {
     dirty: bool,
     /// The list's write the plot was drawn after.
     drawn: u64,
-}
-
-impl Picks for XanesWindow {
-    fn remap_groups(&mut self, remap: GroupRemap) {
-        self.target = self.target.and_then(|i| remap.index(i));
-        self.seeded_for = self.seeded_for.and_then(|i| remap.index(i));
-    }
 }
 
 impl XanesWindow {
@@ -85,12 +77,12 @@ impl XanesWindow {
         Self {
             open: false,
             plot,
-            target: None,
+            target: Pick::default(),
             use_flat: false,
             rlo: 0.0,
             rhi: 0.0,
             yval: 0.5,
-            seeded_for: None,
+            seeded_for: Pick::default(),
             readouts: Held::default(),
             arc_on: false,
             amp: 1.0,
@@ -142,9 +134,9 @@ impl XanesWindow {
     }
 
     /// The selected group's (energy, array) as normalized or flattened μ(E).
-    fn target_xy(&self, groups: &[XasGroup]) -> Option<(Vec<f64>, Vec<f64>)> {
+    fn target_xy(&self, groups: &Groups) -> Option<(Vec<f64>, Vec<f64>)> {
         self.target
-            .and_then(|i| groups.get(i))
+            .get(groups)
             .and_then(|g| array_xy(g, self.use_flat))
     }
 
@@ -153,20 +145,8 @@ impl XanesWindow {
         ui.label("Edge / peak cursors and arctangent subtraction.");
 
         ui.separator();
-        let target_label = self
-            .target
-            .and_then(|i| groups.get(i))
-            .map(|g| g.label.clone())
-            .unwrap_or_else(|| "— pick spectrum —".to_owned());
-        egui::ComboBox::from_label("Spectrum")
-            .selected_text(target_label)
-            .show_ui(ui, |ui| {
-                for (i, g) in groups.iter().enumerate() {
-                    if g.norm.is_some() {
-                        ui.selectable_value(&mut self.target, Some(i), &g.label);
-                    }
-                }
-            });
+        self.target
+            .combo(ui, "Spectrum", groups, |g| g.norm.is_some());
         let mut flat = self.use_flat;
         ui.horizontal(|ui| {
             ui.label("Array:");
@@ -265,7 +245,7 @@ impl XanesWindow {
             self.readouts.clear();
             self.dirty = true;
         }
-        if self.target.is_none() {
+        if self.target.get(groups).is_none() {
             ui.weak("Pick a normalized spectrum.");
         }
     }
@@ -282,10 +262,10 @@ impl XanesWindow {
 
     /// A newly picked spectrum: seed the region + arctangent center from its
     /// span / e0, drop the previous spectrum's cursors, and replot. Keyed to
-    /// the picked index rather than a one-shot flag: a Pt-seeded region kept
+    /// the picked group rather than a one-shot flag: a Pt-seeded region kept
     /// across a switch to a Mn group made every cursor search silently find
     /// nothing, and the plot kept the old curve until some other edit.
-    fn reseed(&mut self, groups: &[XasGroup]) {
+    fn reseed(&mut self, groups: &Groups) {
         if self.seeded_for != self.target
             && let Some((e, _)) = self.target_xy(groups)
             && e.len() >= 2
@@ -294,7 +274,7 @@ impl XanesWindow {
             self.rhi = e[e.len() - 1];
             let e0 = self
                 .target
-                .and_then(|i| groups.get(i))
+                .get(groups)
                 .and_then(|g| g.e0)
                 .unwrap_or((e[0] + e[e.len() - 1]) * 0.5);
             self.center = e0;
@@ -320,7 +300,7 @@ impl XanesWindow {
         } = self.check_mcp(groups, a)?;
         self.open = true;
         self.dirty = true;
-        self.target = target;
+        self.target = Pick::of(groups, target);
         if let Some(flat) = use_flat {
             self.set_array(flat);
         }
@@ -373,9 +353,7 @@ impl XanesWindow {
         }
         let mut out = vec![format!(
             "spectrum {} ({}), region [{}, {}] eV",
-            self.target
-                .and_then(|i| groups.get(i))
-                .map_or("none", |g| g.label.as_str()),
+            self.target.get(groups).map_or("none", |g| g.label.as_str()),
             if self.use_flat { "flat" } else { "norm" },
             self.rlo,
             self.rhi
@@ -399,14 +377,10 @@ impl XanesWindow {
 
     /// Every argument of an `xanes` call checked, and what its cursor needs,
     /// the window left as it is.
-    fn check_mcp(
-        &self,
-        groups: &[XasGroup],
-        a: &crate::mcp::XanesArgs,
-    ) -> Result<XanesCall, String> {
+    fn check_mcp(&self, groups: &Groups, a: &crate::mcp::XanesArgs) -> Result<XanesCall, String> {
         let target = match &a.spectrum {
             Some(g) => Some(pick(groups, g, |g| g.norm.is_some(), "normalized μ(E)")?),
-            None => self.target,
+            None => self.target.at(groups),
         };
         let use_flat = match a.array.as_deref().map(str::to_ascii_lowercase).as_deref() {
             None => None,
@@ -464,7 +438,7 @@ impl XanesWindow {
                     rs.remove(0);
                 }
             }
-            None => self.readouts = Held::new(vec![r], groups.stamps(self.target)),
+            None => self.readouts = Held::new(vec![r], groups.stamps(self.target.at(groups))),
         }
         self.dirty = true;
     }
@@ -557,7 +531,7 @@ impl XanesWindow {
     }
 
     /// The peaks' centroid over the region, as the controls are now.
-    fn arc_centroid(&self, groups: &[XasGroup]) -> Option<f64> {
+    fn arc_centroid(&self, groups: &Groups) -> Option<f64> {
         let (e, y) = self.target_xy(groups)?;
         let (_, peaks) = self.arc_overlay(&e, &y)?;
         self.region_centroid(&e, &peaks)

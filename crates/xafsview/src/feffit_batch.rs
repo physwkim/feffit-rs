@@ -723,7 +723,7 @@ mod tests {
             .collect();
         assert_eq!(runs, vec![(1, "C")], "A's run is gone, C's run follows C");
 
-        let _ = s.clear_groups();
+        s.clear_groups();
         assert!(b.placed(&s.groups).next().is_none());
     }
 

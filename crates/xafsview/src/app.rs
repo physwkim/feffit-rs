@@ -18,7 +18,6 @@ use crate::difference_ui::DifferenceWindow;
 use crate::e0_ui::SetE0Window;
 use crate::feffit_batch::{BatchAction, FeffitBatch};
 use crate::feffit_ui::{FeffitAction, FeffitPlot, FeffitUi, FitMode};
-use crate::group_remap::{GroupRemap, Picks};
 use crate::group_tools::{GroupChange, Pick, group_row};
 use crate::group_values_ui::GroupValuesWindow;
 use crate::import::{BatchSetup, ImportState, ReadingFormat};
@@ -3564,109 +3563,27 @@ impl XafsViewApp {
         }
     }
 
-    /// Remove the group at `idx`. This, [`clear_groups`](Self::clear_groups) and
-    /// [`move_group`](Self::move_group) are the only ways the group list shrinks
-    /// or reorders; each moves every stored group index with it.
+    /// Remove the group at `idx`.
     fn remove_group(&mut self, idx: usize) {
-        if let Some(remap) = self.session.remove_group(idx) {
-            self.remap_groups(remap);
-        }
+        self.session.remove_group(idx);
+        self.drop_fit_of_no_group();
     }
 
     /// Remove every group (the Data window's "Clear all").
     fn clear_groups(&mut self) {
-        let remap = self.session.clear_groups();
-        self.remap_groups(remap);
+        self.session.clear_groups();
+        self.drop_fit_of_no_group();
     }
 
     /// Swap the group at `idx` with its neighbour (`up` = towards index 0);
     /// `false`, changing nothing, at that end of the list.
     fn move_group(&mut self, idx: usize, up: bool) -> bool {
-        let Some(remap) = self.session.move_group(idx, up) else {
-            return false;
-        };
-        self.remap_groups(remap);
-        true
+        self.session.move_group(idx, up)
     }
 
-    /// Every field that keeps a group by its place. The app is taken apart in
-    /// full, so a new field does not compile before it is put on either side.
-    fn picks(&mut self) -> [&mut dyn Picks; 2] {
-        let Self {
-            xanes,
-            peak_fit,
-            // The session moves its own; the others keep no group's place.
-            session: _,
-            lcf: _,
-            pca: _,
-            reduction: _,
-            feffit_batch: _,
-            data_check_anchor: _,
-            merge: _,
-            align: _,
-            difference: _,
-            selfabs: _,
-            rebin: _,
-            mback: _,
-            watcher: _,
-            own_chi_stems: _,
-            tab: _,
-            plot: _,
-            import: _,
-            show_all_groups: _,
-            show_bkg: _,
-            stack: _,
-            feffit: _,
-            feffit_tab_run: _,
-            feffit_show_all_fits: _,
-            open_data: _,
-            data_window_open: _,
-            data_window_reveal: _,
-            feffit_batch_open: _,
-            edit_xmu: _,
-            wavelet: _,
-            plot_data: _,
-            group_values: _,
-            data_type: _,
-            set_e0: _,
-            periodic: _,
-            ion_chamber: _,
-            powder: _,
-            ke_convert: _,
-            time_resolved: _,
-            insitu: _,
-            atoms_tab: _,
-            feff_tab: _,
-            plot_sites: _,
-            feff_inp: _,
-            sub_base_draft: _,
-            last_tab: _,
-            drawn: _,
-            glitches: _,
-            about_open: _,
-            status: _,
-            jobs: _,
-            ui_scale: _,
-            ui_scale_edited: _,
-            dark_mode: _,
-            mcp: _,
-            mcp_port: _,
-            mcp_job_reply: _,
-            mcp_feff_reply: _,
-            mcp_shot_replies: _,
-            mcp_shot_tx: _,
-            mcp_shot_rx: _,
-            insitu_rebuild_after_reduce: _,
-        } = self;
-        [xanes, peak_fit]
-    }
-
-    fn remap_groups(&mut self, remap: GroupRemap) {
-        for p in self.picks() {
-            p.remap_groups(remap);
-        }
-        // The Feffit form shows the focused fit in full, so that goes with the
-        // group fitted.
+    /// The Feffit form shows the focused fit in full, so that goes with the
+    /// group fitted.
+    fn drop_fit_of_no_group(&mut self) {
         if let Some(of) = self.feffit_tab_run.focused
             && self.session.groups.place(of).is_none()
         {

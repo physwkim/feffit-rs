@@ -13,8 +13,8 @@ use rsplot::YAxis;
 use xraydb::XrayDb;
 
 use crate::chi_io::one_line;
-use crate::group_remap::{Failures, GroupRemap, Picks, reason};
-use crate::group_tools::{group_combo, has_norm, pick, pick_each};
+use crate::group_remap::{Failures, reason};
+use crate::group_tools::{Pick, has_norm, pick, pick_each};
 use crate::limit::free;
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
 use crate::session::{Groups, Held, Stamp};
@@ -110,7 +110,7 @@ pub struct PeakFitWindow {
     pub open: bool,
     plot: crate::plot::Plot,
     db: XrayDb,
-    target: Option<usize>,
+    target: Pick,
     region: Region,
     rows: Vec<Row>,
     added: usize,
@@ -146,12 +146,6 @@ fn parse_shape(s: &str) -> Result<Shape, String> {
         })
 }
 
-impl Picks for PeakFitWindow {
-    fn remap_groups(&mut self, remap: GroupRemap) {
-        self.target = self.target.and_then(|i| remap.index(i));
-    }
-}
-
 impl PeakFitWindow {
     /// Build the window with its own plot (`PlotId` 14).
     pub fn new(render_state: &RenderState) -> Self {
@@ -162,7 +156,7 @@ impl PeakFitWindow {
             open: false,
             plot,
             db: XrayDb::new(),
-            target: None,
+            target: Pick::default(),
             region: Region {
                 space: PeakSpace::Flat,
                 emin: -15.0,
@@ -232,14 +226,12 @@ impl PeakFitWindow {
         if !self.open {
             return;
         }
-        if self.target.is_none() {
-            self.target = groups.iter().position(has_norm);
+        if self.target.at(groups).is_none() {
+            self.target = Pick::of(groups, groups.iter().position(has_norm));
         }
-        if self
-            .shown
-            .get(groups)
-            .is_some_and(|s| self.target != groups.place(s.group) || s.region != self.region)
-        {
+        if self.shown.get(groups).is_some_and(|s| {
+            self.target.at(groups) != groups.place(s.group) || s.region != self.region
+        }) {
             self.shown.clear();
             self.dirty = true;
         }
@@ -279,11 +271,11 @@ impl PeakFitWindow {
     }
 
     fn controls(&mut self, ui: &mut egui::Ui, groups: &Groups, checked: &[usize]) {
-        if group_combo(ui, "Group", groups, &mut self.target, has_norm) {
+        if self.target.combo(ui, "Group", groups, has_norm) {
             self.shown.clear();
             self.dirty = true;
         }
-        let e0 = self.target.and_then(|i| groups.get(i)).and_then(|g| g.e0);
+        let e0 = self.target.get(groups).and_then(|g| g.e0);
         if let Some(e0) = e0 {
             ui.label(format!("Edge energy {e0:.2} eV"));
         }
@@ -315,7 +307,7 @@ impl PeakFitWindow {
         {
             self.dirty = true;
         }
-        let ready = self.target.is_some() && self.rows.iter().any(|r| !r.exclude);
+        let ready = self.target.at(groups).is_some() && self.rows.iter().any(|r| !r.exclude);
         ui.horizontal(|ui| {
             if ui.add_enabled(ready, egui::Button::new("Fit")).clicked() {
                 self.run(groups, true);
@@ -547,9 +539,10 @@ impl PeakFitWindow {
         self.saved = None;
         self.sequence.clear();
         self.failures.clear();
-        let Some((i, g)) = self.target.and_then(|i| Some((i, groups.get(i)?))) else {
+        let Some(i) = self.target.at(groups) else {
             return;
         };
+        let g = &groups[i];
         let (at, lineshapes) = self.included();
         let mut warnings =
             g.e0.map_or_else(Vec::new, |e0| self.sanity(e0, &lineshapes, fit));
@@ -616,7 +609,7 @@ impl PeakFitWindow {
         self.sequence = Held::new(sequence, groups.stamps(which.iter().copied()));
         if let Some((i, out, of)) = last {
             self.take_values(&at, &out);
-            self.target = Some(i);
+            self.target = Pick::of(groups, Some(i));
             let shown = Shown {
                 group: groups.stamp(i),
                 label: groups[i].label.clone(),
@@ -632,10 +625,10 @@ impl PeakFitWindow {
     /// Athena's Reset: each height the data at its centre, a step as wide as
     /// the core hole, a peak 0.5 eV, the 4th parameter at its start, and the
     /// centre alone fixed.
-    fn reset(&mut self, groups: &[XasGroup]) {
+    fn reset(&mut self, groups: &Groups) {
         self.shown.clear();
         self.dirty = true;
-        let g = self.target.and_then(|i| groups.get(i));
+        let g = self.target.get(groups);
         let y = g.and_then(|g| match self.region.space {
             PeakSpace::Flat => g.flat.as_ref(),
             PeakSpace::Norm => g.norm.as_ref(),
@@ -785,7 +778,6 @@ impl PeakFitWindow {
             rows,
             fit,
         } = self.check_mcp(groups, a)?;
-        let first = which[0];
         self.open = true;
         self.region.space = space;
         if let Some(v) = free(&a.emin, "the range fields take any energy") {
@@ -794,7 +786,7 @@ impl PeakFitWindow {
         if let Some(v) = free(&a.emax, "the range fields take any energy") {
             self.region.emax = v;
         }
-        self.target = Some(first);
+        self.target = Pick::of(groups, Some(which[0]));
         if let Some((rows, added)) = rows {
             self.rows = rows;
             self.added = added;
@@ -835,11 +827,7 @@ impl PeakFitWindow {
 
     /// Every argument of a `peak_fit` call checked, the window left as it
     /// is.
-    fn check_mcp(
-        &self,
-        groups: &[XasGroup],
-        a: &crate::mcp::PeakFitArgs,
-    ) -> Result<PeakCall, String> {
+    fn check_mcp(&self, groups: &Groups, a: &crate::mcp::PeakFitArgs) -> Result<PeakCall, String> {
         let space = match a.space.as_deref() {
             None => self.region.space,
             Some("flat") => PeakSpace::Flat,
@@ -852,6 +840,7 @@ impl PeakFitWindow {
             (None, Some(ls)) => pick_each(groups, ls, has_norm, "normalized μ(E)")?,
             (None, None) => self
                 .target
+                .at(groups)
                 .or_else(|| groups.iter().position(has_norm))
                 .into_iter()
                 .collect(),
