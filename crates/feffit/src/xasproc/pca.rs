@@ -42,7 +42,8 @@ pub struct PcaModel {
     pub eigenvalues: Vec<f64>,
     /// `eigenvalues / eigenvalues.sum()` (`narr`).
     pub variances: Vec<f64>,
-    /// Malinowski IND statistic (`narr`; larch duplicates the first value).
+    /// Malinowski IND statistic (`narr`; larch duplicates the first value),
+    /// 0 where rounding leaves eigenvalues of 0 below it and larch gives NaN.
     pub ind: Vec<f64>,
     /// suggested number of significant components, `argmin(ind)`.
     pub nsig: usize,
@@ -152,7 +153,7 @@ pub fn pca_train(ydat: &[Vec<f64>]) -> Result<PcaModel, ReduceError> {
     for r in 0..narr - 1 {
         let nr = (narr - r - 1) as f64;
         let suffix: f64 = eigenvalues[r..].iter().sum();
-        let indval = (nf * suffix / nr).sqrt() / nr.powi(2);
+        let indval = (nf * suffix.max(0.0) / nr).sqrt() / nr.powi(2);
         if ind.is_empty() {
             ind.push(indval);
         }

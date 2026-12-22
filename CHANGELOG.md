@@ -275,6 +275,9 @@ versioned independently.
   refused; one of some thousands ended the program.
 - LCF over an empty energy range is refused; it reported an R-factor of
   NaN.
+- PCA suggests a number of components also when the training spectra
+  depend on each other, as three mixtures of two species do; its IND was
+  NaN there and the suggestion none.
 
 ## [0.4.1] - 2026-12-17
 

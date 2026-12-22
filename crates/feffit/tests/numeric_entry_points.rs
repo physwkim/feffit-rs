@@ -42,6 +42,7 @@ use feffit::xasdata::{
 use feffit::xasproc::clean::{deglitch_point_mask, deglitch_range_mask, glitch_indices, trim_mask};
 use feffit::xasproc::lincombo::{LincomboParams, groups2matrix, lincombo_fit};
 use feffit::xasproc::mathutils::{convolve_full, convolve_valid, dmude, gradient, polyfit, smooth};
+use feffit::xasproc::pca::pca_train;
 use feffit::xasproc::{
     AutobkParams, ConvParams, DeconvForm, DeconvParams, Edge, MbackNormParams, MbackParams,
     PreEdgeParams, autobk, autobk_delta_chi, diffkk, mback, mback_norm, pre_edge,
@@ -1641,6 +1642,10 @@ fn mixtures() -> Vec<Case> {
                     (1..3).flat_map(move |n| says!(lincombo_fit(&rows[0], &rows[1..=n], &p)))
                 })
                 .collect()
+        }),
+        ("pca_train", |at| {
+            let rows: Vec<Vec<f64>> = mixture(at).into_iter().map(|(_, y)| y).collect();
+            says!(pca_train(&rows))
         }),
         ("average_curves", |at| {
             let all = mixture(at);
