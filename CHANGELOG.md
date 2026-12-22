@@ -266,6 +266,8 @@ versioned independently.
 - The Feffit tab, its graph and the batch table mark a fit as stale once
   its group was reduced again, and the files saved from it describe the
   reduction it was fitted on; they were written as fits of the new one.
+- The wavelet window, its log line and its MCP reply name the group,
+  k-weight, σ and R range of the map.
 
 ## [0.4.1] - 2026-12-17
 

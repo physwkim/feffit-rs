@@ -5048,6 +5048,37 @@ fn an_insitu_map_takes_the_grid_given() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A wavelet map names its group and the settings it was computed with, which
+/// neither another group's selection nor the controls change after it.
+#[test]
+fn a_wavelet_map_says_what_it_is_of() {
+    let dir = folder(
+        "waveletof",
+        &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))],
+    );
+    let mut h = harness();
+    load(&mut h, &["cu.dat", "low.dat"].map(|n| dir.join(n)));
+    let app = h.state_mut();
+    app.session.current = Some(1);
+    app.wavelet.open = true;
+    h.run();
+    click(&mut h, "Compute");
+    let shown = |h: &Harness<'static, XafsViewApp>| {
+        let of = "low: k-weight 2, σ 1, R 0.5…6 Å, 256 R × ";
+        h.query_all_by_label_contains(of)
+            .any(|n| n.value().is_some_and(|l| l.starts_with(of)))
+    };
+    assert!(shown(&h));
+    let app = h.state_mut();
+    app.session.current = Some(0);
+    let args = serde_json::from_value(serde_json::json!({ "kweight": 3 })).unwrap();
+    let p = app.wavelet.check_mcp(&args).unwrap();
+    app.wavelet.apply_mcp(p);
+    h.run();
+    assert!(shown(&h));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A wavelet call refused for want of χ(k) leaves the window, its parameters
 /// and the transform shown as they were.
 #[test]

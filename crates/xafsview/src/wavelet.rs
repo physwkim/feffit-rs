@@ -384,6 +384,16 @@ pub struct WaveletParams {
     pub bandwidth: f64,
 }
 
+impl std::fmt::Display for WaveletParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(
+            f,
+            "k-weight {}, σ {}, R {}…{} Å",
+            self.kweight, self.bandwidth, self.rmin, self.rmax
+        )
+    }
+}
+
 /// k across, `|W|` up and R in depth, over the transform's ranges.
 fn surface_axes(wt: &WaveletTransform) -> Option<Axes3d> {
     let (k0, k1) = finite_span(wt.k.iter().copied())?;

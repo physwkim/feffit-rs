@@ -3458,6 +3458,10 @@ impl XafsViewApp {
     fn run_wavelet(&mut self) -> Result<String, String> {
         let p = self.wavelet.params();
         let of = self.session.groups.stamps(self.session.current);
+        let label = self
+            .session
+            .current_group()
+            .map_or_else(String::new, |g| g.label.clone());
         let computed = self.wavelet_chi().map(|(k, chi)| {
             let kstep = k[1] - k[0];
             (morlet_cwt(k, chi, kstep, &p), kstep)
@@ -3465,7 +3469,7 @@ impl XafsViewApp {
         match computed {
             Ok((Some(wt), kstep)) => {
                 let info = format!(
-                    "{} R × {} k samples, k-step {:.3} Å⁻¹",
+                    "{label}: {p}, {} R × {} k samples, k-step {:.3} Å⁻¹",
                     wt.r.len(),
                     wt.k.len(),
                     kstep
@@ -3477,7 +3481,7 @@ impl XafsViewApp {
                 self.wavelet.set_result(
                     of,
                     None,
-                    "Transform failed — check R range vs k-step (Nyquist).".to_owned(),
+                    format!("{label}: {p}: transform failed — check R range vs k-step (Nyquist)."),
                 );
                 Err("Wavelet transform failed (R range exceeds Nyquist?).".to_owned())
             }
