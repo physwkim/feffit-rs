@@ -21,7 +21,7 @@ use feffit::xasdata::{
     XftrParams, normalize,
 };
 use feffit::xasproc::mathutils::interp_linear;
-use feffit::xasproc::{RebinParams, rebin_xafs};
+use feffit::xasproc::{RebinParams, find_e0, rebin_xafs};
 
 fn data(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -252,6 +252,58 @@ fn a_merge_names_the_foils_it_leaves_out() {
     }
     let m = merge_groups(&[&chis[0], &chis[1]], chi, importance).unwrap();
     assert_eq!((m.group.reference, m.foils_left_out), (None, Vec::new()));
+}
+
+/// A foil whose E0 is set outside its data is normalized at the one found: the
+/// merge says so where its foil depends on it.
+#[test]
+fn a_merge_tells_the_e0_a_foil_was_not_normalized_at() {
+    let (e, mu) = cu();
+    let tall: Vec<f64> = mu.iter().map(|m| 3.0 * m).collect();
+    let scan = |label: &str, points: usize, foil: &[f64], e0: Option<f64>, is_nor: &str| {
+        let mut g = XasGroup::from_mu(label, e[..points].to_vec(), mu[..points].to_vec());
+        g.reference = Some(Reference {
+            mu: foil[..points].to_vec(),
+            e0,
+            athena: Some(AthenaArgs {
+                args: vec![("is_nor".to_owned(), is_nor.into())],
+                ..AthenaArgs::default()
+            }),
+        });
+        normalize(&mut g, &PreEdgeParams::default()).unwrap();
+        g
+    };
+    let all = e.len();
+    let first = scan("first", all, &mu, Some(8979.0), "0");
+    let short = scan("short", all - 20, &mu, Some(100.0), "0");
+    let dead = vec![f64::INFINITY; all];
+    let found = find_e0(&e, &tall).unwrap();
+    let (mu, norm) = (MergeSpace::Mu, MergeSpace::Norm);
+    let (importance, edge_step) = (MergeWeight::Importance, MergeWeight::EdgeStep);
+    for (space, weight, foil, e0, is_nor, told) in [
+        (norm, importance, &tall, Some(100.0), "0", true),
+        (mu, edge_step, &tall, Some(100.0), "0", true),
+        (norm, importance, &tall, Some(e[0]), "0", true),
+        (norm, importance, &tall, Some(e[1]), "0", false),
+        (norm, importance, &tall, Some(e[all - 2]), "0", false),
+        (norm, importance, &tall, Some(e[all - 1]), "0", true),
+        (norm, importance, &tall, None, "0", false),
+        (mu, importance, &tall, Some(100.0), "0", false),
+        (norm, importance, &tall, Some(100.0), "1", false),
+        (norm, importance, &dead, Some(100.0), "0", false),
+    ] {
+        let case = format!("{space:?} by {weight:?}, E0 {e0:?}, is_nor {is_nor}");
+        let last = scan("last", all, foil, e0, is_nor);
+        let m = merge_groups(&[&first, &short, &last], space, weight).unwrap();
+        assert_eq!(m.used, [0, 2], "{case}");
+        let of: Vec<usize> = m.foil_notes.iter().map(|(i, _)| *i).collect();
+        assert_eq!(of, if told { &[2][..] } else { &[] }, "{case}");
+        for (_, note) in &m.foil_notes {
+            let (set, used) = (e0.unwrap(), format!("computed at {found:.2} eV"));
+            assert!(note.contains(&format!("E0 {set:.2}")), "{case}: {note}");
+            assert!(note.contains(&used), "{case}: {note}");
+        }
+    }
 }
 
 /// Where one scan was not measured the merge has no point, and it is computed
