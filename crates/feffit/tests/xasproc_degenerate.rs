@@ -175,6 +175,7 @@ fn a_dead_point_above_the_edge_costs_the_background_alone() {
             assert_eq!(finite(&g.norm), n - 1, "{dead} at {i}");
             assert_eq!((finite(&g.bkg), finite(&g.chi)), (0, 0), "{dead} at {i}");
             let fallback = ReduceParams::default();
+            assert_eq!(g.settings(&fallback).pre.e0, e0, "{dead} at {i}");
             let e0 = e0.unwrap() + 1.0;
             assert_eq!(set_e0(&mut g, E0Method::Tabulated(e0), &fallback), Ok(e0));
             assert_eq!((g.e0, finite(&g.norm)), (Some(e0), n - 1));

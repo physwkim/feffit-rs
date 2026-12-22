@@ -95,11 +95,11 @@ impl ImportedGroup {
     /// A group with no background of its own keeps its record as its
     /// settings, so it is saved as the record says.
     fn run(&mut self) -> Result<(), ReduceError> {
-        self.stages.run(&mut self.group, &self.params)?;
-        if self.stages != Stages::Background {
+        let ran = self.stages.run(&mut self.group, &self.params);
+        if ran.is_err() || self.stages != Stages::Background {
             self.group.reduced_with = None;
         }
-        Ok(())
+        ran
     }
 }
 

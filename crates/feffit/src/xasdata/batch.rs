@@ -123,7 +123,8 @@ pub struct ReduceParams {
 /// ([`DataType::Xanes`]) is normalized only. No result from earlier parameters
 /// is left beside the new ones, whatever fails: a group that cannot be
 /// normalized keeps no derived stage and the settings it had, and one that can
-/// keeps the normalization when a later stage fails, with `pre` in its settings.
+/// keeps the normalization when a later stage fails, with `pre` in its
+/// [`settings`](XasGroup::settings).
 pub fn reduce_group(
     group: &mut XasGroup,
     pre: &PreEdgeParams,
@@ -135,6 +136,12 @@ pub fn reduce_group(
     let settings = group.reduced_with.clone();
     group.clear_derived();
     normalize(group, pre)?;
+    let asked = ReduceParams {
+        pre: pre.clone(),
+        autobk: bk.clone(),
+        ft: ft.clone(),
+        xftr: xr.clone(),
+    };
     if group.data_type != DataType::Xanes {
         let background = |mut g: XasGroup| {
             autobk_group(&mut g, bk, err_sigma)?;
@@ -145,8 +152,12 @@ pub fn reduce_group(
         *group = match background(group.clone()) {
             Ok(g) => g,
             Err(e) => {
-                let pre = pre.clone();
-                group.reduced_with = settings.map(|s| ReduceParams { pre, ..s });
+                group.reduced_with = settings;
+                let own = group.settings(&asked).into_owned();
+                group.reduced_with = Some(ReduceParams {
+                    pre: asked.pre,
+                    ..own
+                });
                 return Err(e);
             }
         };
@@ -154,12 +165,7 @@ pub fn reduce_group(
             record.clear_standard();
         }
     }
-    group.reduced_with = Some(ReduceParams {
-        pre: pre.clone(),
-        autobk: bk.clone(),
-        ft: ft.clone(),
-        xftr: xr.clone(),
-    });
+    group.reduced_with = Some(asked);
     Ok(())
 }
 
@@ -493,8 +499,13 @@ mod tests {
         assert!(g.norm.is_some() && g.bkg.is_none() && g.chi.is_none() && g.r.is_none());
         assert_eq!(g.e0, Some(8981.0));
         let mut kept = had.clone().unwrap();
-        kept.pre = other;
+        kept.pre = other.clone();
         assert_eq!(g.reduced_with, Some(kept));
+        // A group without settings takes the others of this run.
+        g.reduced_with = None;
+        assert!(reduce_group(&mut g, &other, &bad, &ft, &xr, 0.0).is_err());
+        let own = g.settings(&ReduceParams::default()).into_owned();
+        assert_eq!((&own.pre, &own.autobk), (&other, &bad));
         // One that cannot be normalized leaves no stage, and its settings.
         ran(&mut g);
         let bad = PreEdgeParams {
