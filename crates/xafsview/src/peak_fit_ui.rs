@@ -669,7 +669,7 @@ impl PeakFitWindow {
     /// The report as comments, then the columns.
     fn save_to(&self, groups: &Groups, path: &Path) -> Result<String, String> {
         let Some((s, fit)) = self.fit(groups).filter(|(s, _)| s.fitted) else {
-            return Err("fit first".to_owned());
+            return Err("no fit to save".to_owned());
         };
         let mut text = format!("# peak fit of {}\n", one_line(&s.label));
         for line in fit.report().lines() {
@@ -827,8 +827,8 @@ impl PeakFitWindow {
         if let Some(p) = &a.save {
             let saved = self.save_to(groups, p);
             self.saved = Some(saved.clone());
-            msg.push('\n');
-            msg.push_str(&saved?);
+            let saved = saved.map_err(|e| format!("{e}\n{msg}"))?;
+            msg.push_str(&format!("\n{saved}"));
         }
         Ok(msg)
     }

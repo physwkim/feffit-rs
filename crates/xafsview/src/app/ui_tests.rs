@@ -10648,10 +10648,58 @@ fn peak_fit_fits_steps_and_peaks_as_athena_does() {
             ..args()
         },
     );
-    assert_eq!(none.unwrap_err(), "fit first");
+    let none = none.unwrap_err();
+    let why = none.strip_prefix("no fit to save\n").unwrap();
+    assert!(why.contains("cu: ") && why.contains("low: "), "{none}");
     // The window shows the save that failed, as its own Save does.
     h.run();
-    h.get_by_label("fit first");
+    h.get_by_label("no fit to save");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A call that runs and saves gives what it computed also when the file could
+/// not be written, below the reason.
+#[test]
+fn a_save_that_fails_loses_no_result_over_mcp() {
+    let dir = folder(
+        "savefails",
+        &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))],
+    );
+    let mut h = harness();
+    load(&mut h, &["cu.dat", "low.dat"].map(|n| dir.join(n)));
+    let app = h.state_mut();
+    let groups = &app.session.groups;
+    // No file system takes a name this long.
+    let path = dir.join("x".repeat(300));
+    let kept = |unsaved: Result<String, String>| {
+        let unsaved = unsaved.unwrap_err();
+        let (why, kept) = unsaved.split_once('\n').unwrap();
+        assert!(why.contains("xxx"), "{why}");
+        kept.to_owned()
+    };
+    let shapes = json!([{"shape": "erf"}]);
+    let args = json!({"groups": ["cu", "low"], "emin": -20.0, "emax": 20.0,
+                      "lineshapes": shapes, "save": path});
+    let args = serde_json::from_value(args).unwrap();
+    let fits = kept(app.peak_fit.apply_mcp(groups, &args));
+    assert!(fits.starts_with("Fit 2 of 2 group(s) in turn"), "{fits}");
+    for fit in ["\ncu\t0.0567", "\nlow\t0.0273"] {
+        assert!(fits.contains(fit), "{fits}");
+    }
+    let mut lcf = |args: serde_json::Value| {
+        let args = serde_json::from_value(args).unwrap();
+        app.lcf.apply_mcp(groups, &[0, 1], &args)
+    };
+    let args = json!({"standards": ["cu", "low"], "emin": 8950, "emax": 9100, "series": true});
+    let fits = lcf(args).unwrap();
+    assert_eq!(kept(lcf(json!({"series": true, "save": path}))), fits);
+    let mut map = |args: serde_json::Value| {
+        let args = serde_json::from_value(args).unwrap();
+        app.insitu.apply_mcp(groups, &args)
+    };
+    let built = map(json!({"channel": "xanes"})).unwrap();
+    let args = json!({"channel": "xanes", "save": path});
+    assert_eq!(kept(map(args)), built);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

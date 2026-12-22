@@ -601,7 +601,8 @@ impl LcfWindow {
             if let Some(path) = &a.save {
                 let saved = self.save_series(groups, path);
                 self.saved = Some(saved.clone());
-                text.push_str(&saved?);
+                let saved = saved.map_err(|e| format!("{e}\n{text}"))?;
+                text.push_str(&saved);
             }
             return Ok(text);
         }

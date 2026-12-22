@@ -783,7 +783,7 @@ impl InsituWindow {
                 Err(e) => e.clone(),
             };
             self.status = Held::new(line, Vec::new());
-            saved?;
+            saved.map_err(|e| format!("{e}\n{report}"))?;
         }
         Ok(report)
     }
@@ -1717,7 +1717,8 @@ mod tests {
             let none = Groups::default();
             let err = h.state_mut().0.apply_mcp(&none, &args).unwrap_err();
             let window = &h.state().0;
-            (window.open, window.status.get(&none) == Some(&err), err)
+            let shown = window.status.get(&none).map(String::as_str);
+            (window.open, shown == err.lines().next(), err)
         };
         let err = format!("save {}: this is a folder", dir.display());
         assert_eq!(save(dir.clone()), (false, false, err));
