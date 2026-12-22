@@ -12,7 +12,7 @@
 use std::f64::consts::PI;
 
 use crate::lm::{LmConfig, lmdif};
-use crate::number::{self, BadNumber, require};
+use crate::number::{self, BadNumber, Place, require};
 use crate::xafsft::{FtGrid, Taper, Window, listed};
 use num_complex::Complex64;
 use rusty_fitpack::{splev, splrep};
@@ -63,7 +63,8 @@ pub struct AutobkParams {
     /// high-energy clamp weight. Default 1.
     pub clamp_hi: f64,
     /// k grid (`Å⁻¹`) of an optional standard `chi(k)` used to constrain the
-    /// background fit. Must accompany [`chi_std`](Self::chi_std). Default `None`.
+    /// background fit, in rising order. Must accompany
+    /// [`chi_std`](Self::chi_std). Default `None`.
     pub k_std: Option<Vec<f64>>,
     /// values of an optional standard `chi(k)` (a theoretical/FEFF first-shell
     /// `chi`) the spline is fit against: the residual minimizes the low-`R`
@@ -111,7 +112,31 @@ impl AutobkParams {
         }
         number::weight("kweight", self.kweight)?;
         number::size("clamp_lo", self.clamp_lo)?;
-        number::size("clamp_hi", self.clamp_hi)
+        number::size("clamp_hi", self.clamp_hi)?;
+        match (&self.k_std, &self.chi_std) {
+            (Some(k), Some(chi)) => standard(k, chi),
+            (None, None) => Ok(()),
+            (Some(_), None) => require(false, "chi_std", "given with k_std"),
+            (None, Some(_)) => require(false, "k_std", "given with chi_std"),
+        }
+    }
+}
+
+/// Whether χ(k) can be read off a standard at any k: `np.interp` answers for
+/// one that does not rise too, with values the standard does not have.
+fn standard(k: &[f64], chi: &[f64]) -> Result<(), BadNumber> {
+    require(!k.is_empty(), "k_std", "one k or more")?;
+    number::paired(k, ("chi_std", chi))?;
+    let needs = "a finite number, as every point of the χ(k) standard";
+    number::finite("k_std", k, 0..k.len(), needs)?;
+    number::finite_at(("k_std", k), ("chi_std", chi), 0..k.len(), needs)?;
+    match k.windows(2).position(|w| w[1] < w[0]) {
+        None => Ok(()),
+        Some(i) => Err(BadNumber {
+            name: "k_std",
+            at: Some(Place::Index(i + 1)),
+            needs: "no less than the k before it: a χ(k) standard rises in k",
+        }),
     }
 }
 
@@ -474,29 +499,11 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
     // interpolate an optional standard chi(k) onto the output grid (larch:
     // `if chi_std is not None and k_std is not None: chi_std = np.interp(kout, k_std, chi_std)`).
     // Only `resid` consumes this; the reported chi stays the true (mu-bkg)/edge_step.
-    let chi_std: Option<Vec<f64>> = match (&p.k_std, &p.chi_std) {
-        (Some(ks), Some(cs)) => {
-            if ks.len() != cs.len() {
-                return Err(ReduceError::LengthMismatch {
-                    x: ks.len(),
-                    y: cs.len(),
-                });
-            }
-            // np.interp refuses an empty standard
-            if ks.is_empty() {
-                return Err(ReduceError::TooFewPoints {
-                    region: Region::Spectrum,
-                    need: 1,
-                    got: 0,
-                });
-            }
-            let needs = "a finite number, as every point of the χ(k) standard";
-            number::finite("k_std", ks, 0..ks.len(), needs)?;
-            number::finite_at(("k_std", ks), ("chi_std", cs), 0..ks.len(), needs)?;
-            Some(interp_linear(&kout, ks, cs))
-        }
-        _ => None,
-    };
+    let chi_std = p
+        .k_std
+        .as_ref()
+        .zip(p.chi_std.as_ref())
+        .map(|(k, chi)| interp_linear(&kout, k, chi));
 
     // FT window times k-weighting
     let taper = Taper::new(

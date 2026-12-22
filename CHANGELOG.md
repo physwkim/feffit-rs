@@ -401,6 +401,9 @@ versioned independently.
 - MBACK took a spectrum whose E₀ is the tabulated Er L3 energy (8358 eV)
   for Ni K, 25 eV below; Ru, La, Pr and Cm L3 likewise. An E₀ at a
   tabulated K or L3 energy now names that edge.
+- A theory χ(k) standard that does not rise in k is refused by name. The
+  background was fitted to it as if its points were in order, which bent
+  it.
 
 ## [0.4.1] - 2026-12-17
 

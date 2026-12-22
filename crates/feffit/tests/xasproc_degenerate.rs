@@ -1025,20 +1025,44 @@ fn mismatched_array_lengths_are_refused_not_asserted() {
         diffkk(&e, &mu, &f[..199], &f, &Default::default()).err(),
         mismatch
     );
+}
 
-    let with_std = |k: Vec<f64>, chi: Vec<f64>| AutobkParams {
-        k_std: Some(k),
-        chi_std: Some(chi),
-        ..AutobkParams::default()
+/// `np.interp`, and so larch, reads a standard that does not rise at the wrong
+/// k, and larch passes over one array without the other.
+#[test]
+fn a_standard_that_cannot_be_read_by_its_k_is_refused_by_name() {
+    let (e, mu) = edge(400, 1.0);
+    let told = |k: Option<&[f64]>, chi: Option<&[f64]>| {
+        let p = AutobkParams {
+            k_std: k.map(<[f64]>::to_vec),
+            chi_std: chi.map(<[f64]>::to_vec),
+            ..AutobkParams::default()
+        };
+        autobk(&e, &mu, &p).map(|_| ()).map_err(|e| e.to_string())
     };
-    assert_eq!(
-        autobk(&e, &mu, &with_std(vec![1.0, 2.0], vec![0.0])).err(),
-        Some(ReduceError::LengthMismatch { x: 2, y: 1 })
-    );
-    assert_eq!(
-        autobk(&e, &mu, &with_std(Vec::new(), Vec::new())).err(),
-        Some(too_few(Region::Spectrum, 1, 0))
-    );
+    let chi = [0.0, 0.1, 0.0];
+    for (k, at) in [([20.0, 5.0, 0.0], 1), ([0.0, 20.0, 5.0], 2)] {
+        let want = format!("k_std[{at}] must be no less than the k before it");
+        let why = told(Some(&k), Some(&chi)).unwrap_err();
+        assert!(why.starts_with(&want), "{why}");
+    }
+    let k = [0.0, 5.0, 20.0];
+    let refused = [
+        (Some(&k[..]), None, "chi_std must be given with k_std"),
+        (None, Some(&chi[..]), "k_std must be given with chi_std"),
+        (Some(&[][..]), Some(&[][..]), "k_std must be one k or more"),
+        (
+            Some(&k[..]),
+            Some(&chi[..2]),
+            "chi_std must be as long as the array it goes with",
+        ),
+    ];
+    for (k, chi, want) in refused {
+        assert_eq!(told(k, chi), Err(want.to_owned()));
+    }
+    // A repeated k is a step, and one point is the same χ at every k.
+    assert_eq!(told(Some(&[0.0, 5.0, 5.0]), Some(&chi)), Ok(()));
+    assert_eq!(told(Some(&k[..1]), Some(&chi[..1])), Ok(()));
 }
 
 #[test]
