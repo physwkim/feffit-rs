@@ -7407,6 +7407,15 @@ mod held_results {
             runs.into_iter().flat_map(found_by).collect()
         });
         assert!(found.is_empty(), "{}", found.join("\n"));
+        let made = ["number(", "bounded(", "slider("].map(|f| format!("widgets::{f}"));
+        let mut made = outputs::found_outside("widgets.rs", &made.each_ref().map(|f| &**f));
+        for at in crate::widgets::ENTERED.lock().unwrap().iter() {
+            let at = format!("{}:{}: ", at.file(), at.line());
+            made.retain(|field| !field.contains(&at));
+        }
+        // The value found, in a field that takes none.
+        made.retain(|field| !field.contains("(&mut shown"));
+        assert!(made.is_empty(), "never entered: {made:#?}");
     }
 
     #[test]

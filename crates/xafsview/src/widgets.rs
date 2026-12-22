@@ -8,6 +8,8 @@ use std::collections::HashSet;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+#[cfg(test)]
+use std::{collections::BTreeSet, panic::Location, sync::Mutex};
 
 use eframe::egui::{self, Response, Vec2, emath::Numeric};
 
@@ -37,24 +39,39 @@ pub fn uniform_num_fields(ui: &mut egui::Ui) {
 pub struct NumberField<'a> {
     field: egui::DragValue<'a>,
     text: NumberText<'a>,
+    #[cfg(test)]
+    made: &'static Location<'static>,
 }
 
 /// A slider with its number beside it, which is a [`NumberField`] in all but
 /// type.
 #[must_use = "add it to a ui"]
-pub struct NumberSlider<'a>(egui::Slider<'a>);
+pub struct NumberSlider<'a> {
+    slider: egui::Slider<'a>,
+    #[cfg(test)]
+    made: &'static Location<'static>,
+}
+
+/// Where the fields that had the focus are made, for the sweep that has to
+/// enter every one.
+#[cfg(test)]
+pub static ENTERED: Mutex<BTreeSet<&Location<'_>>> = Mutex::new(BTreeSet::new());
 
 /// A number field that takes any number.
+#[cfg_attr(test, track_caller)]
 pub fn number<N: Numeric>(value: &mut N) -> NumberField<'_> {
     NumberField {
         field: egui::DragValue::new(value),
         text: NumberText::default(),
+        #[cfg(test)]
+        made: Location::caller(),
     }
 }
 
 /// A number field that holds what the user drags or types to `range`, but
 /// shows a setting outside it (one read from a file or set over MCP) as it
 /// is: egui would otherwise move it into the range just by drawing it.
+#[cfg_attr(test, track_caller)]
 pub fn bounded<N: Numeric>(value: &mut N, range: RangeInclusive<N>) -> NumberField<'_> {
     let (a, b) = (range.start().to_f64(), range.end().to_f64());
     let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
@@ -73,12 +90,19 @@ pub fn bounded<N: Numeric>(value: &mut N, range: RangeInclusive<N>) -> NumberFie
     NumberField {
         field: field.range(range).clamp_existing_to_range(false),
         text: NumberText::default(),
+        #[cfg(test)]
+        made: Location::caller(),
     }
 }
 
 /// A slider over `range`.
+#[cfg_attr(test, track_caller)]
 pub fn slider<N: Numeric>(value: &mut N, range: RangeInclusive<N>) -> NumberSlider<'_> {
-    NumberSlider(egui::Slider::new(value, range))
+    NumberSlider {
+        slider: egui::Slider::new(value, range),
+        #[cfg(test)]
+        made: Location::caller(),
+    }
 }
 
 impl<'a> NumberField<'a> {
@@ -126,12 +150,14 @@ impl<'a> NumberField<'a> {
 }
 
 impl NumberSlider<'_> {
-    pub fn text(self, text: &str) -> Self {
-        Self(self.0.text(text))
+    pub fn text(mut self, text: &str) -> Self {
+        self.slider = self.slider.text(text);
+        self
     }
 
-    pub fn step_by(self, step: f64) -> Self {
-        Self(self.0.step_by(step))
+    pub fn step_by(mut self, step: f64) -> Self {
+        self.slider = self.slider.step_by(step);
+        self
     }
 }
 
@@ -139,7 +165,12 @@ impl egui::Widget for NumberField<'_> {
     fn ui(self, ui: &mut egui::Ui) -> Response {
         let id = ui.next_auto_id();
         let (write, read) = self.text.gated(ui, Some(id));
-        ui.add(self.field.custom_formatter(write).custom_parser(read))
+        let r = ui.add(self.field.custom_formatter(write).custom_parser(read));
+        #[cfg(test)]
+        if r.has_focus() {
+            ENTERED.lock().unwrap().insert(self.made);
+        }
+        r
     }
 }
 
@@ -148,11 +179,13 @@ impl egui::Widget for NumberSlider<'_> {
         let known = ui.next_auto_id().with("number");
         let number = ui.data(|d| d.get_temp(known));
         let (write, read) = NumberText::default().gated(ui, number);
-        let r = ui.add(self.0.custom_formatter(write).custom_parser(read));
+        let r = ui.add(self.slider.custom_formatter(write).custom_parser(read));
         // The number's id is the response's while the number, and not the
         // rail, has the focus.
         if r.has_focus() && egui::TextEdit::load_state(ui.ctx(), r.id).is_some() {
             ui.data_mut(|d| d.insert_temp(known, r.id));
+            #[cfg(test)]
+            ENTERED.lock().unwrap().insert(self.made);
         }
         r
     }

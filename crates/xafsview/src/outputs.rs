@@ -748,6 +748,32 @@ pub(crate) fn code_of(path: &Path) -> String {
     code.unwrap().to_owned()
 }
 
+/// The lines of the app's code outside `owner` that hold one of `calls`.
+#[cfg(test)]
+pub(crate) fn found_outside(owner: &str, calls: &[&str]) -> Vec<String> {
+    fn scan(dir: &Path, owner: &Path, calls: &[&str], found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                scan(&path, owner, calls, found);
+                continue;
+            }
+            if path == owner || path.ends_with("app/ui_tests.rs") {
+                continue;
+            }
+            for (i, line) in code_of(&path).lines().enumerate() {
+                if calls.iter().any(|call| line.contains(call)) {
+                    found.push(format!("{}:{}: {line}", path.display(), i + 1));
+                }
+            }
+        }
+    }
+    let mut found = Vec::new();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    scan(&src, &src.join(owner), calls, &mut found);
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -1015,31 +1041,6 @@ mod tests {
         std::fs::copy(dir.join(table), earlier.join(table)).unwrap();
         assert_eq!(save(&earlier, &[3, 2, 0, 1]), 2);
         std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    /// The lines of the app's code outside `owner` that hold one of `calls`.
-    fn found_outside(owner: &str, calls: &[&str]) -> Vec<String> {
-        fn scan(dir: &Path, owner: &Path, calls: &[&str], found: &mut Vec<String>) {
-            for entry in std::fs::read_dir(dir).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    scan(&path, owner, calls, found);
-                    continue;
-                }
-                if path == owner || path.ends_with("app/ui_tests.rs") {
-                    continue;
-                }
-                for (i, line) in code_of(&path).lines().enumerate() {
-                    if calls.iter().any(|call| line.contains(call)) {
-                        found.push(format!("{}:{}: {line}", path.display(), i + 1));
-                    }
-                }
-            }
-        }
-        let mut found = Vec::new();
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        scan(&src, &src.join(owner), calls, &mut found);
-        found
     }
 
     /// A write anywhere else would not ask whose file it replaces, nor would a
