@@ -5,6 +5,7 @@
 //! (`b = a*2`, `c = b+1`) evaluate correctly.
 
 use std::collections::HashMap;
+use std::f64::consts::FRAC_PI_2;
 
 use crate::number::{self, BadNumber};
 use crate::params::expr::{Expr, ExprError, parse};
@@ -79,7 +80,7 @@ impl Bounds {
     /// `Parameter.from_internal`).
     pub(crate) fn to_external(self, val: f64) -> f64 {
         let (min, max) = (self.min, self.max);
-        if min == f64::NEG_INFINITY && max == f64::INFINITY {
+        let v = if min == f64::NEG_INFINITY && max == f64::INFINITY {
             val
         } else if max == f64::INFINITY {
             min - 1.0 + (val * val + 1.0).sqrt()
@@ -87,6 +88,21 @@ impl Bounds {
             max + 1.0 - (val * val + 1.0).sqrt()
         } else {
             min + (val.sin() + 1.0) * (max - min) / 2.0
+        };
+        // The sums above may round to past the bound.
+        v.clamp(min, max)
+    }
+
+    /// The internal coordinate a search for `value` starts from. On a bound
+    /// the transform has no slope, and the value would stay there whatever
+    /// the data: it starts a little inside.
+    pub(crate) fn start(self, value: f64) -> f64 {
+        const INSIDE: f64 = 0.1;
+        let u = self.to_internal(value);
+        match (self.min.is_finite(), self.max.is_finite()) {
+            (false, false) => u,
+            (true, true) => u.clamp(INSIDE - FRAC_PI_2, FRAC_PI_2 - INSIDE),
+            _ => u.max(INSIDE),
         }
     }
 
@@ -524,6 +540,36 @@ impl Parameters {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whatever the coordinate, the value is in its range, and a search
+    /// starts where the transform has a slope.
+    #[test]
+    fn a_bounded_value_stays_in_its_range_and_starts_free_to_move() {
+        let none = f64::INFINITY;
+        for (min, max) in [(1e-15, none), (0.1, 0.7), (-none, 0.3), (-1e-15, 1e-15)] {
+            let b = Bounds { min, max };
+            for u in [0.0, 1e-9, 0.1, 1.0, -1.5, 1.57, 1e8] {
+                let v = b.to_external(u);
+                assert!(min <= v && v <= max, "{b:?} at {u}: {v}");
+            }
+            for v in [min, max].into_iter().filter(|v| v.is_finite()) {
+                assert!((b.to_external(b.to_internal(v)) - v).abs() < 1e-14);
+                let slope = b.scale_gradient(b.start(v)).abs();
+                let span = if (max - min).is_finite() {
+                    max - min
+                } else {
+                    1.0
+                };
+                assert!(slope > 0.04 * span, "{b:?} from {v}: {slope}");
+            }
+        }
+        let free = Bounds {
+            min: -none,
+            max: none,
+        };
+        assert_eq!(free.start(-3.0), -3.0);
+        assert_eq!(free.to_external(1e300), 1e300);
+    }
 
     #[test]
     fn bounds_are_set_up_as_lmfit_does() {

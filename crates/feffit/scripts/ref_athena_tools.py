@@ -13,7 +13,8 @@ summed as Atoms.pm sums netsig), on xraydb's Elam tables, and the rebinning
 of mu(E) onto Athena's three-region grid (Data/Process.pm rebin,
 process/larch/rebin.tmpl, with Athena's default grid and 3-point box), and
 the peak fit (PeakFit/Larch.pm, analysis/larch/peak_*.tmpl) with lmfit's
-lineshapes called by name, as the Rust port calls them, and the white-line
+lineshapes called by name, as the Rust port calls them, and with its models'
+limits on the values, and the white-line
 position (Data/Mu.pm find_white_line, process/larch/find_wl.tmpl) and E0 set
 at a fraction of the edge step or the second derivative's zero crossing
 (Data/E0.pm).
@@ -564,6 +565,18 @@ def unit(shape, x, c, w, p):
 
 NPARAMS = {"voigt": 4, "pvoigt": 4, "pearson7": 4}
 
+
+def limits(shape, i):
+    """The min and max lmfit's own models give the parameter, and no width
+    below 0 or exponent at 0.5 where they leave one free; Demeter gives none."""
+    if i == 2:
+        return 0, 100 if shape == "students_t" else np.inf
+    if i == 3 and shape in NPARAMS:
+        return {"voigt": (0, np.inf), "pvoigt": (0, 1),
+                "pearson7": (np.nextafter(0.5, 1), 100)}[shape]
+    return -np.inf, np.inf
+
+
 # Each case: a step and a peak as (shape, true [a0..a3], start [a0..a3],
 # fixed flags); the spectrum is their sum on a 0.5 eV grid with a small
 # ripple, written out with the fit.
@@ -587,7 +600,8 @@ def demeter_peakfit(x, y, eps, case):
     params = Parameters()
     for n, (shape, true, a, fixed) in enumerate(case):
         for i in range(4):
-            params.add("p%d_%d" % (n, i), value=a[i], vary=not fixed[i])
+            low, high = limits(shape, i)
+            params.add("p%d_%d" % (n, i), value=a[i], vary=not fixed[i], min=low, max=high)
 
     def model(par):
         parts = []
@@ -610,7 +624,7 @@ pk_e0 = 8979.0
 i1 = np.searchsorted(pk_e, pk_e0 - 20, side="right")
 i2 = np.searchsorted(pk_e, pk_e0 + 30, side="right")
 with open(os.path.join(data, "ref_peakfit.txt"), "w") as f:
-    f.write("# Demeter's peak fit (larch templates, lmfit leastsq) of made spectra, E0 8979, -20..30 eV\n")
+    f.write("# Demeter's peak fit (larch templates, lmfit leastsq) with lmfit's limits, of made spectra, E0 8979, -20..30 eV\n")
     row(f, "energy", pk_e)
     # The last case again, weighted by a stddev as a group's.
     pk_eps = 0.01 * (1.0 + 0.5 * np.sin(pk_e / 3.0))

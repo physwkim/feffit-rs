@@ -85,7 +85,8 @@ versioned independently.
   - **Peak fit** (MCP `peak_fit`) of flattened or normalized XANES with a
     sum of steps (arctan, error function, logistic) and peaks (Gaussian,
     Lorentzian, Voigt, pseudo-Voigt, Pearson7, Student's t), each value free
-    or fixed, weighted by the group's stddev, as Demeter fits it with larch;
+    or fixed, weighted by the group's stddev, as Demeter fits it with larch,
+    but with each width and fourth value kept to lmfit's range for its shape;
     the checked groups fit in turn, each from the last, into a table. The
     peaks are lmfit's, called by name: Demeter's template passes them in
     larch 0.9's order, and larch now takes the amplitude first.

@@ -11,7 +11,7 @@ use feffit::xasdata::process::difference::{DiffForm, difference, spline_area};
 use feffit::xasdata::process::e0::{E0Method, e0_by};
 use feffit::xasdata::process::logratio::{ChiQ, log_ratio};
 use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
-use feffit::xasdata::process::peakfit::{Lineshape, PeakSpace, Shape, peak_fit};
+use feffit::xasdata::process::peakfit::{Lineshape, PeakFit, PeakSpace, Shape, peak_fit};
 use feffit::xasdata::process::rebin::{RebinGrid, rebin_group};
 use feffit::xasdata::process::selfabs::{Sample, XrayTables, atoms, booth, fluo, troger};
 use feffit::xasdata::process::whiteline::white_line;
@@ -969,6 +969,204 @@ fn peak_cases() -> Vec<[Start; 2]> {
             (Shape::StudentsT, [0.3, 8984.0, 2.0, 0.0], [f, f, f, t]),
         ],
     ]
+}
+
+/// The end of a parameter's range nearest 0, whether it is in the range, and
+/// a value past the other end if there is one. The name tells the parameter.
+fn ends(shape: Shape, i: usize) -> (f64, bool, Option<f64>) {
+    match (shape.param_name(i), shape) {
+        ("width", _) | ("gamma", _) => (0.0, true, None),
+        ("sigma", Shape::StudentsT) => (0.0, false, Some(100.5)),
+        ("sigma", _) => (0.0, false, None),
+        ("fraction", _) => (0.0, true, Some(1.01)),
+        ("exponent", _) => (0.5, false, Some(100.5)),
+        (name, _) => panic!("{}: no range for {name:?}", shape.name()),
+    }
+}
+
+/// `shape` with every value where it is a curve.
+fn sound(shape: Shape) -> Lineshape {
+    let extra = if shape == Shape::Pearson7 { 1.5 } else { 0.5 };
+    Lineshape {
+        name: "white line".into(),
+        shape,
+        values: [1.0, 8980.0, 2.0, extra],
+        fixed: [false; 4],
+    }
+}
+
+fn normalized(energy: Vec<f64>, mu: Vec<f64>) -> XasGroup {
+    let mut g = XasGroup::from_mu("cu", energy, mu);
+    normalize(&mut g, &PreEdgeParams::default()).unwrap();
+    g
+}
+
+fn finite_fit(out: &PeakFit) -> bool {
+    let of_fit = [out.rfactor, out.chi_square, out.chi_reduced];
+    let values = out.lineshapes.iter().flat_map(|l| l.values);
+    let errors = out.errors.iter().flatten().filter_map(|e| *e);
+    let curves = out.model.iter().chain(&out.residual).copied();
+    of_fit
+        .into_iter()
+        .chain(values)
+        .chain(errors)
+        .chain(curves)
+        .all(f64::is_finite)
+}
+
+/// Every value of `ls` is inside its range or on an end that belongs to it.
+fn in_range(ls: &Lineshape) -> bool {
+    (2..ls.shape.nparams()).all(|i| {
+        let ((low, included, past), v) = (ends(ls.shape, i), ls.values[i]);
+        (v > low || (included && v == low)) && past.is_none_or(|past| v < past)
+    })
+}
+
+/// A search for a width runs from any sound start, on any lineshape, without
+/// leaving the widths it is a curve of: a Voigt from a width of 2 went to
+/// -28 eV and a γ of -107, and overflowed.
+#[test]
+fn a_peak_fit_stays_where_each_lineshape_is_a_curve() {
+    let (energy, mu) = cu();
+    let moved: Vec<f64> = energy.iter().map(|e| e - 3.0).collect();
+    let shifted = interp_linear(&moved, &energy, &mu);
+    let mixed: Vec<f64> = mu
+        .iter()
+        .zip(shifted)
+        .map(|(a, b)| 0.8 * a + 0.2 * b)
+        .collect();
+    let near = energy.partition_point(|&e| e < 9700.0);
+    let groups = [mu, mixed].map(|m| normalized(energy[..near].to_vec(), m[..near].to_vec()));
+    for shape in Shape::ALL {
+        for (g, group) in groups.iter().enumerate() {
+            for (emin, emax) in [(-15.0, 15.0), (-14.0, 16.0)] {
+                for (height, width) in [(1.0, 2.0), (2.0, 2.0), (1.0, 0.5)] {
+                    let mut ls = sound(shape);
+                    ls.values[0] = height;
+                    ls.values[2] = width;
+                    ls.fixed[1] = true;
+                    let at = format!("{shape:?} {height} {width}, group {g}, {emin}..{emax}");
+                    let out = peak_fit(group, PeakSpace::Norm, emin, emax, &[ls], true)
+                        .unwrap_or_else(|e| panic!("{at}: {e}"));
+                    let fitted = &out.lineshapes[0];
+                    assert!(finite_fit(&out), "{at}: {out:?}");
+                    assert!(in_range(fitted), "{at}: {:?}", fitted.values);
+                }
+            }
+        }
+    }
+}
+
+/// Outside its range a value is refused by name, fitted, fixed or only
+/// summed; on an end that belongs to the range, and just inside one that does
+/// not, it makes a curve.
+#[test]
+fn a_lineshape_takes_only_the_values_it_is_a_curve_of() {
+    let (energy, mu) = cu();
+    let g = normalized(energy, mu);
+    let above = g.energy.iter().find(|&&e| e > 8980.0);
+    let at_a_point = *above.unwrap();
+    for shape in Shape::ALL {
+        for i in 2..shape.nparams() {
+            let (low, included, past) = ends(shape, i);
+            let on = [low, low + 1e-14];
+            let refused = [Some(low - 1.0), Some(low - 1e-9), past]
+                .into_iter()
+                .flatten()
+                .chain((!included).then_some(low));
+            let taken = on.into_iter().filter(|&v| included || v != low);
+            let past_or_in = refused.map(|v| (v, false)).chain(taken.map(|v| (v, true)));
+            for (v, ok) in past_or_in {
+                for (fit, fixed) in [(false, false), (true, false), (true, true)] {
+                    let mut ls = sound(shape);
+                    (ls.values[1], ls.fixed[1]) = (at_a_point, true);
+                    ls.values[i] = v;
+                    ls.fixed[i] = fixed;
+                    let name = shape.param_name(i);
+                    let at = format!("{shape:?} {name} {v} fit {fit} fixed {fixed}");
+                    match peak_fit(&g, PeakSpace::Norm, -15.0, 15.0, &[ls], fit) {
+                        Ok(out) => assert!(ok && finite_fit(&out), "{at}: {out:?}"),
+                        Err(e) => {
+                            let said = format!("white line: {name} must be ");
+                            assert!(!ok && e.to_string().contains(&said), "{at}: {e}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A value that starts on an end of its range is fitted like any other.
+#[test]
+fn a_value_starting_on_the_end_of_its_range_is_fitted() {
+    for (shape, i, truth, starts) in [
+        (Shape::Atan, 2, 1.5, vec![0.0]),
+        (Shape::Voigt, 3, 0.6, vec![0.0]),
+        (Shape::PseudoVoigt, 3, 0.3, vec![0.0, 1.0]),
+        (Shape::StudentsT, 2, 3.0, vec![100.0]),
+    ] {
+        let mut ls = sound(shape);
+        ls.values[i] = truth;
+        let energy: Vec<f64> = (0..101).map(|i| 8960.0 + 0.5 * f64::from(i)).collect();
+        let mut g = XasGroup::from_mu("made", energy.clone(), vec![0.0; energy.len()]);
+        g.e0 = Some(8980.0);
+        g.flat = Some(vec![0.0; energy.len()]);
+        let made = peak_fit(&g, PeakSpace::Flat, -20.5, 40.0, &[ls.clone()], false).unwrap();
+        assert_eq!(made.energy, energy);
+        g.flat = Some(made.model);
+        for start in starts {
+            ls.values[i] = start;
+            let out = peak_fit(&g, PeakSpace::Flat, -15.0, 15.0, &[ls.clone()], true).unwrap();
+            let v = out.lineshapes[0].values[i];
+            assert!((v - truth).abs() < 1e-3, "{shape:?} from {start}: {v}");
+            assert!(out.errors[0][i].is_some(), "{shape:?} from {start}");
+        }
+    }
+}
+
+/// A fit that has no misfit to go by is refused for what it is about.
+#[test]
+fn a_peak_fit_says_what_it_cannot_compute() {
+    let (energy, mu) = cu();
+    let g = normalized(energy, mu);
+    let with = |scale: f64, spread: Option<f64>| {
+        let mut g = g.clone();
+        let y = g.norm.iter_mut().flatten();
+        y.for_each(|v| *v *= scale);
+        g.stddev = spread.map(|s| vec![s; g.energy.len()]);
+        g
+    };
+    let zero = Lineshape {
+        values: [0.0, 8980.0, 2.0, 0.0],
+        ..sound(Shape::Gaussian)
+    };
+    let one = sound(Shape::Gaussian);
+    let too_large = "normalized μ(E) is too large to fit";
+    let over = "normalized μ(E) over its stddev is too large to fit";
+    for (group, ls, fit, why) in [
+        (with(1e200, None), &one, true, too_large),
+        (with(1e200, None), &one, false, too_large),
+        (with(1.0, Some(1e-200)), &one, true, over),
+        (
+            with(0.0, Some(1e-200)),
+            &one,
+            true,
+            "the misfit of white line",
+        ),
+        (with(1.0, None), &zero, false, "the lineshapes add up to 0"),
+    ] {
+        let e = peak_fit(
+            &group,
+            PeakSpace::Norm,
+            -15.0,
+            15.0,
+            std::slice::from_ref(ls),
+            fit,
+        );
+        let said = e.map(|out| out.rfactor).unwrap_err().to_string();
+        assert!(said.contains(why), "{why}: {said}");
+    }
 }
 
 /// The caller says which group the reason is about.

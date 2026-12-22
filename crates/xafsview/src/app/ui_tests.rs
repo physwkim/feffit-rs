@@ -10174,7 +10174,7 @@ mod held_results {
             run: |h| {
                 ask!(h, PeakFit, {"group": "a", "space": "flat", "emin": -20.0, "emax": 30.0,
                     "lineshapes": [{"shape": "atan", "name": "edge"},
-                        {"shape": "gaussian", "name": "odd", "center": 8996.0, "width": -3.0,
+                        {"shape": "erf", "name": "odd", "center": 8996.0, "width": 0.0,
                             "fix": []}],
                     "fit": true})
             },
@@ -14280,9 +14280,9 @@ fn a_merge_of_normalized_groups_is_normalized() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// A peak of width 0 is warned of; a step of width 0 is a sharp step, warned
-/// of only when a fit is to vary it, which may leave it there without errors.
-/// So also in a fit of groups in turn.
+/// A peak of width 0 is refused; a step of width 0 is a sharp step, warned of
+/// only when a fit is to vary it, which may leave it there without errors. So
+/// also in a fit of groups in turn.
 #[test]
 fn a_peak_fit_warns_of_a_width_of_0() {
     let mut bench = ToolBench::new("widthzero");
@@ -14297,7 +14297,8 @@ fn a_peak_fit_warns_of_a_width_of_0() {
             let odd = json!({
                 "shape": shape.name(), "name": "odd", "width": width, "fix": fix,
             });
-            let want = width == 0.0 && !(shape.is_step() && fixed);
+            let refused = width == 0.0 && !shape.is_step();
+            let want = width == 0.0 && !fixed && shape.is_step();
             for (of, warning) in [
                 (
                     json!({"group": "cu_000", "fit": false}),
@@ -14310,8 +14311,15 @@ fn a_peak_fit_warns_of_a_width_of_0() {
             ] {
                 let mut args = of;
                 args["lineshapes"] = json!([{"shape": "atan", "name": "edge"}, odd]);
-                let told = bench.call("peak_fit", &args).unwrap();
-                if told.contains(warning) != want {
+                let told = match bench.call("peak_fit", &args) {
+                    Ok(told) | Err(told) => told,
+                };
+                let right = if refused {
+                    told.contains("odd: sigma must be ")
+                } else {
+                    told.contains(warning) == want
+                };
+                if !right {
                     wrong.push(format!("{args}\n{told}"));
                 }
             }
@@ -14322,11 +14330,9 @@ fn a_peak_fit_warns_of_a_width_of_0() {
     let peak = json!({"group": "cu_000", "fit": false, "lineshapes": [
         {"shape": "gaussian", "name": "odd", "width": 0},
     ]});
-    bench.call("peak_fit", &peak).unwrap();
+    let said = bench.call("peak_fit", &peak).unwrap_err();
     bench.h.run();
-    bench
-        .h
-        .get_by_label("The width of odd is 0: a peak needs a width above 0.");
+    bench.h.get_by_label(&said);
     std::fs::remove_dir_all(&bench.dir).unwrap();
 }
 
@@ -14344,15 +14350,15 @@ fn a_peak_fit_tells_its_starting_values_from_its_outcome() {
         args["emax"] = json!(30);
         args["lineshapes"] = json!([
             {"shape": "atan", "name": "edge"},
-            {"shape": "gaussian", "name": "odd", "center": 8996, "width": -3, "fix": []},
+            {"shape": "erf", "name": "odd", "center": 8996, "width": 0, "fix": []},
         ]);
         let told = bench.call("peak_fit", &args).unwrap();
         let said: Vec<&str> = told
             .lines()
             .filter_map(|l| l.strip_prefix("warning: "))
             .collect();
-        let start = "Starting values: The width of odd is negative.";
-        assert_eq!(said.first(), Some(&start), "{told}");
+        let start = "Starting values: The width of odd is 0, a sharp step";
+        assert!(said.first().is_some_and(|w| w.starts_with(start)), "{told}");
         for w in &said[1..] {
             assert!(w.starts_with("After the fit of cu_00"), "{told}");
         }
@@ -14370,7 +14376,7 @@ fn a_peak_fit_tells_its_starting_values_from_its_outcome() {
 fn a_peak_fit_warns_of_the_values_it_ended_at() {
     let mut bench = ToolBench::new("fittedodd");
     let mut wrong = Vec::new();
-    let mut warned = [0; 2];
+    let mut warned = 0;
     for shape in feffit::xasdata::process::peakfit::Shape::ALL {
         let args = json!({
             "groups": ["cu_000", "cu_001"], "emin": -20, "emax": 30, "lineshapes": [
@@ -14393,42 +14399,35 @@ fn a_peak_fit_warns_of_the_values_it_ended_at() {
                 row("group").iter().position(|h| *h == name).unwrap()
             };
             // The row of a group not fitted has the reason alone.
-            let (far, negative) = match &row(label)[..] {
-                [_, _] => (false, false),
+            let far = match &row(label)[..] {
+                [_, _] => false,
                 cells => {
                     let center: f64 = cells[column(1)].parse().unwrap();
-                    let far = !(e0 - 30.0..=e0 + 200.0).contains(&center);
-                    (far, cells[column(2)].starts_with('-'))
+                    !(e0 - 30.0..=e0 + 200.0).contains(&center)
                 }
             };
-            for (n, (is, what)) in [
-                (far, "The centroid of odd appears to be well "),
-                (negative, "The width of odd is negative."),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let told_it = told.contains(&format!("warning: After the fit of {label}: {what}"));
-                warned[n] += usize::from(told_it);
-                if told_it != is {
-                    wrong.push(format!("{what:?} of {label}:\n{told}"));
-                }
+            let what = format!("warning: After the fit of {label}: The centroid of odd appears");
+            let told_it = told.contains(&what);
+            warned += usize::from(told_it);
+            if told_it != far {
+                wrong.push(format!("{label}:\n{told}"));
             }
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
-    assert!(warned.iter().all(|&n| n > 0), "{warned:?}");
+    assert!(warned > 0);
 
     // The window shows it, and only of a value the fit was free to change.
     for (fix, n) in [(json!([]), 1), (json!(["center", "width"]), 0)] {
         let args = json!({"group": "cu_000", "emin": -20, "emax": 30, "lineshapes": [
             {"shape": "atan", "name": "edge"},
-            {"shape": "atan", "name": "odd", "center": 9150, "width": 30, "fix": fix},
+            {"shape": "atan", "name": "odd", "center": 9250, "width": 30, "fix": fix},
         ]});
         bench.call("peak_fit", &args).unwrap();
         bench.h.run();
-        let shown = "After the fit of cu_000: The width of odd is negative.";
-        assert_eq!(bench.h.query_all_by_label(shown).count(), n, "{args}");
+        let shown = "After the fit of cu_000: The centroid of odd appears";
+        let count = bench.h.query_all_by_label_contains(shown).count();
+        assert_eq!(count, n, "{args}");
     }
     std::fs::remove_dir_all(&bench.dir).unwrap();
 }
@@ -15356,7 +15355,6 @@ fn peak_fit_fits_steps_and_peaks_as_athena_does() {
                 lineshapes: Some(vec![
                     LineshapeArg {
                         center: Some((e0 + 250.0).into()),
-                        width: Some((-1.0).into()),
                         ..shape("gaussian")
                     },
                     LineshapeArg {
@@ -15371,7 +15369,6 @@ fn peak_fit_fits_steps_and_peaks_as_athena_does() {
         .unwrap();
     for w in [
         "well above the XANES data range",
-        "The width of gaussian ",
         "well below the XANES data range",
         "exponent = 1.500",
     ] {
@@ -15385,6 +15382,17 @@ fn peak_fit_fits_steps_and_peaks_as_athena_does() {
                 ..args()
             },
             "no lineshape \"box\"; lineshapes: atan, erf, logistic,",
+        ),
+        (
+            PeakFitArgs {
+                lineshapes: Some(vec![LineshapeArg {
+                    name: Some("odd".into()),
+                    width: Some((-1.0).into()),
+                    ..shape("gaussian")
+                }]),
+                ..args()
+            },
+            "low: odd: sigma must be above 0",
         ),
         (
             PeakFitArgs {
