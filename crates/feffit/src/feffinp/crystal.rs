@@ -282,7 +282,7 @@ impl Cluster {
         s.push_str(" POTENTIALS\n");
         s.push_str(" *    ipot   Z   tag\n");
         for p in &self.potentials {
-            s.push_str(&format!("    {:5}{:5}   {:<6}\n", p.ipot, p.z, p.tag));
+            s.push_str(&format!("    {:5} {:4}   {:<6}\n", p.ipot, p.z, p.tag));
         }
         s.push('\n');
 
@@ -290,7 +290,7 @@ impl Cluster {
         s.push_str(" *      x          y          z      ipot  tag      distance\n");
         for a in &self.atoms {
             s.push_str(&format!(
-                "{:11.5}{:11.5}{:11.5}{:5}   {:<6}{:11.5}\n",
+                " {:10.5} {:10.5} {:10.5} {:4}   {:<6} {:10.5}\n",
                 a.xyz[0], a.xyz[1], a.xyz[2], a.ipot, a.tag, a.distance
             ));
         }

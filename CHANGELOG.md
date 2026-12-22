@@ -296,6 +296,8 @@ versioned independently.
 - A feff.inp or feffNNNN.dat with an atom coordinate that is no number
   is refused; the atom was put at 0, or it and the atoms after it were
   dropped.
+- A feff.inp built with coordinates of -1000 Å or 10000 Å and beyond
+  keeps its columns apart.
 
 ## [0.4.1] - 2026-12-17
 
