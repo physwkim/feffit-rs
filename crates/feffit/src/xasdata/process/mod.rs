@@ -124,7 +124,6 @@ pub fn change_data_type(
 fn with_e0(mut params: ReduceParams, e0: Option<f64>) -> ReduceParams {
     if let Some(e0) = e0 {
         params.pre.e0 = Some(e0);
-        params.autobk.ek0 = Some(e0);
     }
     params
 }

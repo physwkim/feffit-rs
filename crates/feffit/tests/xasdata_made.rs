@@ -403,12 +403,12 @@ const COMPUTED: Table = &[
         "any group's",
     ),
     (
-        "reduced_with.pre.e0 reduced_with.autobk.ek0",
+        "reduced_with.pre.e0",
         "KKK.KKK.",
         "at the source's E0; a rebinned one finds its own, χ(k) has none",
     ),
     (
-        "reduced_with.pre.step reduced_with.autobk.edge_step",
+        "reduced_with.pre.step",
         "K.KK....",
         "a step on the scale of the source's μ(E)",
     ),
@@ -451,7 +451,7 @@ struct Edit {
     computed: Computed,
 }
 
-const E0: &str = "reduced_with.pre.e0 reduced_with.autobk.ek0";
+const E0: &str = "reduced_with.pre.e0";
 const POINTS: &str = "energy mu i0 it iflu iref signal stddev reference.mu";
 
 fn edits() -> Vec<Edit> {
@@ -522,7 +522,7 @@ fn edits() -> Vec<Edit> {
             |g| {
                 calibrate_group(g, 8980.0, 8979.0, AlignWith::Mu, &ReduceParams::default()).unwrap()
             },
-            "energy energy_shift energy_shift_error reduced_with.pre.e0 reduced_with.autobk.ek0",
+            "energy energy_shift energy_shift_error reduced_with.pre.e0",
             Again,
         ),
         edit(
@@ -717,11 +717,6 @@ const NOT_IN_A_PROJECT: &[(&str, &str, &str)] = &[
         "reduced_with.autobk.nclamp",
         "MX",
         "Athena uses 5 whatever a record says",
-    ),
-    (
-        "reduced_with.autobk.edge_step",
-        "MX",
-        "the normalization's, which its settings fix",
     ),
     (
         "reduced_with.ft.kweight",

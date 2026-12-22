@@ -364,7 +364,6 @@ impl ReductionUi {
     pub fn autobk_params(&self) -> AutobkParams {
         AutobkParams {
             rbkg: self.rbkg,
-            ek0: (!self.e0_auto).then_some(self.e0),
             kmin: self.spl_kmin,
             kmax: Some(self.spl_kmax),
             kweight: self.spl_kweight,
@@ -1169,9 +1168,9 @@ mod tests {
         r.e0_auto = true;
         r.seed_manual_e0(Some(11564.3));
         assert_eq!(r.e0, 6551.2);
-        assert_eq!(r.autobk_params().ek0, None);
+        assert_eq!(r.pre_params().e0, None);
         r.e0_auto = false;
-        assert_eq!(r.autobk_params().ek0, Some(6551.2));
+        assert_eq!(r.pre_params().e0, Some(6551.2));
     }
 
     /// The Graph-type selector must mirror the original XAFSView list: the nine

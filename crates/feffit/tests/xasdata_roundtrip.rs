@@ -85,7 +85,12 @@ fn settings(r: &mut Rng) -> ReduceParams {
         autobk: AutobkParams {
             rbkg: r.within(0.8, 1.2),
             ek0: e0,
-            kmin: r.maybe(2, 0.0, 1.0).unwrap_or(0.0),
+            // Above kmax, or past the data, the background is refused.
+            kmin: match r.below(4) {
+                0 => r.within(11.0, 12.0),
+                1 => r.within(0.0, 1.0),
+                _ => 0.0,
+            },
             kmax: r.maybe(2, 8.0, 10.0),
             kweight: r.below(4) as i32,
             dk: r.within(0.1, 1.0),
@@ -117,10 +122,17 @@ struct Made {
     did: Vec<String>,
 }
 
-fn scan(r: &mut Rng, label: String) -> Made {
+fn cu() -> XasGroup {
     let file = ColumnFile::from_text(include_str!("data/cu.xmu")).unwrap();
     let spec = MuSpec::Raw { energy: 0, mu: 1 };
-    let (mut energy, mut mu) = build_mu(&file, &spec, MonitorPolicy::AsRecorded).unwrap();
+    let (energy, mu) = build_mu(&file, &spec, MonitorPolicy::AsRecorded).unwrap();
+    XasGroup::from_mu("cu", energy, mu)
+}
+
+fn scan(r: &mut Rng, label: String) -> Made {
+    let XasGroup {
+        mut energy, mut mu, ..
+    } = cu();
     energy.retain(|e| *e < 9430.0);
     let n = energy.len();
     mu.truncate(n);
@@ -354,7 +366,13 @@ fn save_and_read(seed: u64, all: &mut [Made], base: &ReduceParams, wrong: &mut V
         let excused = |n: &&String| n.contains("not use") || n.contains("not a group saved");
         let mut off = differ(&anew(g, base), &back);
         if Stages::of(g) != Stages::Raw {
-            off.extend(differ(g, &back).into_iter().map(|d| format!("shown {d}")));
+            let mut read = back.clone();
+            // A group whose background was refused shows its normalization
+            // alone; read, it is computed with the background it had.
+            if Stages::of(g) == Stages::Normalize {
+                (read.chi, read.chir_mag) = (None, None);
+            }
+            off.extend(differ(g, &read).into_iter().map(|d| format!("shown {d}")));
         }
         if !off.is_empty() && !told.iter().any(excused) {
             wrong.push(format!(
@@ -368,11 +386,48 @@ fn save_and_read(seed: u64, all: &mut [Made], base: &ReduceParams, wrong: &mut V
     }
 }
 
+/// A background refused at another E0 leaves the group that normalization and
+/// the background settings it had, which then compute it all at the one E0.
+#[test]
+fn a_group_has_one_e0_after_a_background_was_refused() {
+    let base = ReduceParams::default();
+    let run = |g: &mut XasGroup, e0, kmin| {
+        let mut p = base.clone();
+        (p.pre.e0, p.autobk.ek0) = (e0, e0);
+        (p.autobk.kmin, p.autobk.kmax) = (kmin, Some(14.0));
+        reduce_group(g, &p.pre, &p.autobk, &p.ft, &p.xftr, 1.0)
+    };
+    for (first, then) in [
+        (Some(8979.0), Some(8985.0)),
+        (Some(8985.0), None),
+        (None, Some(8985.0)),
+    ] {
+        let mut want = cu();
+        run(&mut want, then, 0.0).unwrap();
+        let mut g = cu();
+        run(&mut g, first, 0.0).unwrap();
+        run(&mut g, then, 15.0).unwrap_err();
+
+        let saved = AthenaProject::from_groups([&g], &base, "test").project;
+        let read = saved.to_groups(&base).reduce(|| {}).groups.remove(0).0;
+        change_data_type(&mut g, DataType::Xanes, false, &base).unwrap();
+        change_data_type(&mut g, DataType::Mu, false, &base).unwrap();
+        for (how, mut g) in [("as μ(E) again", g), ("read", read)] {
+            g.label.clone_from(&want.label);
+            let off = differ(&want, &g);
+            assert!(
+                off.is_empty(),
+                "E0 {first:?}, then {then:?}, {how}: {off:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_group_comes_back_from_a_project_as_it_was_whatever_was_done_to_it() {
     const SEEDS: std::ops::RangeInclusive<u64> = 1..=40;
     // The AUTOBK fits of these take thousands of evaluations, as larch's do.
-    const SLOW: [u64; 6] = [1, 14, 22, 27, 28, 32];
+    const SLOW: [u64; 7] = [9, 13, 14, 26, 27, 32, 38];
     let wrong = Mutex::new(Vec::new());
     std::thread::scope(|s| {
         for seed in SEEDS.filter(|s| !SLOW.contains(s)) {

@@ -14881,7 +14881,7 @@ fn the_set_e0_window_sets_e0_as_athena_does() {
     click(&mut h, "Set");
     let g = &h.state().session.groups[0];
     assert_eq!(g.e0, Some(want));
-    assert_eq!(g.reduced_with.as_ref().unwrap().autobk.ek0, Some(want));
+    assert_eq!(g.reduced_with.as_ref().unwrap().pre.e0, Some(want));
     assert!(g.chi.is_some() && g.chi != before.chi);
     h.get_by_label(&format!(
         "E0 of 1 group(s) set to a fraction of the edge step: cu {want:.2} eV"

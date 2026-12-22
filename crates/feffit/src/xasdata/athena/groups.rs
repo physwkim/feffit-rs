@@ -47,7 +47,9 @@ impl Stages {
     /// shows; the rest of `p` is its record's already.
     pub fn run(self, g: &mut XasGroup, p: &ReduceParams) -> Result<(), ReduceError> {
         match self {
-            Stages::Background => reduce_group(g, &p.pre, &p.autobk, &p.ft, &p.xftr, 1.0)?,
+            Stages::Background => {
+                return reduce_group(g, &p.pre, &p.autobk, &p.ft, &p.xftr, 1.0);
+            }
             Stages::Normalize => normalize(g, &p.pre)?,
             Stages::Transform => {
                 let mut done = g.clone();
@@ -64,7 +66,7 @@ impl Stages {
                 }
             }
         }
-        g.reduced_with = Some(p.clone());
+        g.reduced_with = Some(p.with_one_e0().into_owned());
         Ok(())
     }
 }
@@ -721,7 +723,6 @@ fn record_params(
     };
 
     let mut autobk = base.autobk.clone();
-    autobk.ek0 = pre.e0;
     autobk.rbkg = f("bkg_rbkg").unwrap_or(autobk.rbkg);
     autobk.kmin = f("bkg_spl1").unwrap_or(autobk.kmin);
     autobk.kmax = f("bkg_spl2").or(autobk.kmax);
@@ -848,7 +849,7 @@ impl<'a> Source<'a> {
 
     fn params(&self, fallback: &'a ReduceParams) -> Cow<'a, ReduceParams> {
         match *self {
-            Source::Reduced(p) => Cow::Borrowed(p),
+            Source::Reduced(p) => p.with_one_e0(),
             Source::Record(a) => {
                 let record = AthenaRecord {
                     args: a.args.clone(),
@@ -869,7 +870,7 @@ impl<'a> Source<'a> {
 /// `p` without what belongs to the one group it was set for: its E0, edge
 /// step and background standard.
 pub(crate) fn for_any_group(p: &ReduceParams) -> ReduceParams {
-    let mut p = p.clone();
+    let mut p = p.with_one_e0().into_owned();
     let ReduceParams {
         pre,
         autobk,
@@ -889,10 +890,11 @@ pub(crate) fn for_any_group(p: &ReduceParams) -> ReduceParams {
         make_flat: _,
     } = pre;
     let AutobkParams {
-        ek0,
-        edge_step,
         k_std,
         chi_std,
+        // `pre` alone has them.
+        ek0: _,
+        edge_step: _,
         rbkg: _,
         nknots: _,
         kmin: _,
@@ -906,7 +908,7 @@ pub(crate) fn for_any_group(p: &ReduceParams) -> ReduceParams {
         clamp_lo: _,
         clamp_hi: _,
     } = autobk;
-    for v in [e0, step, ek0, edge_step] {
+    for v in [e0, step] {
         *v = None;
     }
     for v in [k_std, chi_std] {

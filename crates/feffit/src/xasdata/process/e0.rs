@@ -222,8 +222,7 @@ mod tests {
         let e0 = set_e0(&mut g, E0Method::Tabulated(8979.0), &p).unwrap();
         assert_eq!(e0, 8979.0);
         assert_eq!(g.e0, Some(8979.0));
-        let with = g.reduced_with.as_ref().unwrap();
-        assert_eq!((with.pre.e0, with.autobk.ek0), (Some(8979.0), Some(8979.0)));
+        assert_eq!(g.reduced_with.as_ref().unwrap().pre.e0, Some(8979.0));
         assert!(g.chi.is_some());
 
         let by = |m| e0_by(&g, m, &p);

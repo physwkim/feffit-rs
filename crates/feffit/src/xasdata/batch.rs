@@ -10,10 +10,12 @@
 //! - [`average_curves`] — the mean of several curves on a common grid.
 //! - [`peak_in_range`] — the maximum of a curve within an x window.
 
+use std::borrow::Cow;
 use std::path::Path;
 
 use rayon::prelude::*;
 
+use crate::number::require;
 use crate::xasdata::group::{DataType, Reference, XasGroup};
 use crate::xasdata::reader::ColumnFile;
 use crate::xasdata::reduce::{
@@ -108,7 +110,8 @@ pub fn make_xmu_batch(
         .collect()
 }
 
-/// The parameters of one [`reduce_group`] run.
+/// The parameters of one [`reduce_group`] run. Those of a group have its E0
+/// and edge step in `pre` alone, where the background takes them from too.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ReduceParams {
     pub pre: PreEdgeParams,
@@ -117,9 +120,23 @@ pub struct ReduceParams {
     pub xftr: XftrParams,
 }
 
+impl ReduceParams {
+    /// These as a group's, with no E0 or edge step in `autobk`.
+    pub(crate) fn with_one_e0(&self) -> Cow<'_, Self> {
+        if (self.autobk.ek0, self.autobk.edge_step) == (None, None) {
+            return Cow::Borrowed(self);
+        }
+        let mut p = self.clone();
+        (p.autobk.ek0, p.autobk.edge_step) = (None, None);
+        Cow::Owned(p)
+    }
+}
+
 /// The full reduction of one group: normalize → AUTOBK → forward FT → the
 /// R-windowed back FT, so every stage it shows comes from the same parameters,
-/// which it records in [`XasGroup::reduced_with`]. A XANES group
+/// which it records in [`XasGroup::reduced_with`]. The background is at the
+/// normalization's E0 and edge step, and an `ek0` or `edge_step` of `bk` that
+/// is another is refused; [`autobk_group`] computes one there. A XANES group
 /// ([`DataType::Xanes`]) is normalized only. No result from earlier parameters
 /// is left beside the new ones, whatever fails: a group that cannot be
 /// normalized keeps no derived stage and the settings it had, and one that can
@@ -141,10 +158,22 @@ pub fn reduce_group(
         autobk: bk.clone(),
         ft: ft.clone(),
         xftr: xr.clone(),
-    };
+    }
+    .with_one_e0()
+    .into_owned();
     if group.data_type != DataType::Xanes {
         let background = |mut g: XasGroup| {
-            autobk_group(&mut g, bk, err_sigma)?;
+            require(
+                [None, pre.e0, g.e0].contains(&bk.ek0),
+                "ek0",
+                "unset or the normalization's E0",
+            )?;
+            require(
+                [None, pre.step, g.edge_step].contains(&bk.edge_step),
+                "edge_step",
+                "unset or the normalization's edge step",
+            )?;
+            autobk_group(&mut g, &asked.autobk, err_sigma)?;
             xftf_group(&mut g, ft)?;
             xftr_group(&mut g, xr)?;
             Ok::<_, ReduceError>(g)

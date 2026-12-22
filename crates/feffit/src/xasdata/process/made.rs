@@ -172,14 +172,12 @@ pub fn compute_like(
         How::Merge(MergeSpace::Norm) => {
             let mut p = settings.into_owned();
             p.pre.step = None;
-            p.autobk.edge_step = None;
             at_its_e0(p)?
         }
         How::Merge(MergeSpace::Chi) => settings.into_owned(),
         How::Rebin => {
             let mut p = settings.into_owned();
             p.pre.e0 = None;
-            p.autobk.ek0 = None;
             p
         }
         How::Difference(_) | How::CorrectedMu => at_its_e0(for_any_group(&settings))?,
