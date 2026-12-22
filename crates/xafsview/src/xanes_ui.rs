@@ -56,9 +56,12 @@ pub struct XanesWindow {
 
 impl XanesWindow {
     /// Follow a change to the session's group list: the target stays on its
-    /// group, or is cleared with it.
+    /// group, or is cleared with it and the cursors read from it.
     pub fn remap_groups(&mut self, remap: GroupRemap) {
         self.target = self.target.and_then(|i| remap.index(i));
+        if self.target.is_none() {
+            self.readouts.clear();
+        }
         self.seeded_for = self.seeded_for.and_then(|i| remap.index(i));
         self.dirty = true;
     }
@@ -438,7 +441,9 @@ impl XanesWindow {
                 Some((name, c))
             }
         };
-        if cursor.is_some()
+        if cursor
+            .as_ref()
+            .is_some_and(|(_, c)| !matches!(c, XanesCursor::Clear))
             && target
                 .and_then(|i| groups.get(i))
                 .and_then(|g| array_xy(g, use_flat.unwrap_or(self.use_flat)))

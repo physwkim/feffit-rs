@@ -1358,6 +1358,36 @@ fn a_refused_call_leaves_every_window_as_it_was() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A spectrum's cursors go with it; Clear cursors needs no spectrum.
+#[test]
+fn the_xanes_cursors_go_with_their_spectrum() {
+    let dir = folder("xanesgone", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let app = h.state_mut();
+    let args =
+        |v: serde_json::Value| -> crate::mcp::XanesArgs { serde_json::from_value(v).unwrap() };
+    let groups = app.session.groups.clone();
+    let r = app
+        .xanes
+        .apply_mcp(
+            &groups,
+            &args(serde_json::json!({"spectrum": "cu", "cursor": "peak"})),
+        )
+        .unwrap();
+    assert!(r.contains("cursors: 1"), "{r}");
+    app.remove_group(0);
+    let r = app
+        .xanes
+        .apply_mcp(&[], &args(serde_json::json!({})))
+        .unwrap();
+    assert!(r.contains("cursors: 0"), "{r}");
+    app.xanes
+        .apply_mcp(&[], &args(serde_json::json!({"cursor": "clear"})))
+        .unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A difference's area is measured about the data's E0 found on its μ(E)
 /// when the group holds none, not about its first point.
 #[test]
