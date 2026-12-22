@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use eframe::egui;
-use feffit::xasdata::{ColumnFile, Folders, ReduceError, ReduceParams, Stages, XasGroup};
+use feffit::xasdata::{Folders, ReadError, ReduceError, ReduceParams, Stages, XasGroup};
 use rsplot::widget::form;
 
 use crate::align_ui::AlignWindow;
@@ -20,7 +20,7 @@ use crate::feffit_batch::{BatchAction, FeffitBatch};
 use crate::feffit_ui::{FeffitAction, FeffitPlot, FeffitUi, FitMode};
 use crate::group_tools::{GroupChange, Pick, group_row};
 use crate::group_values_ui::GroupValuesWindow;
-use crate::import::{BatchSetup, ImportState, ReadingFormat};
+use crate::import::{BatchSetup, ImportState, ReadingFormat, file_left_out, read_columns};
 use crate::insitu_ui::{InsituAction, InsituWindow};
 use crate::limit::{self, Given, free};
 use crate::mback_ui::MbackWindow;
@@ -1134,10 +1134,12 @@ impl XafsViewApp {
             return;
         }
         if let [path] = to_build.as_slice() {
-            let outcome = match ColumnFile::from_path(path) {
-                Ok(cf) => {
+            let outcome = match ImportState::open(path) {
+                Ok(import) => {
                     self.set_data_dir_from(path);
-                    let built = self.build_xmu(&ImportState::new(cf));
+                    let left_out = import.left_out();
+                    skipped.extend(left_out.map(|s| file_left_out(path, s)));
+                    let built = self.build_xmu(&import);
                     let line = self.status.line().to_owned();
                     if built { Ok(line) } else { Err(line) }
                 }
@@ -1150,10 +1152,10 @@ impl XafsViewApp {
             let _ = reply.send(Err(JOB_BUSY.to_owned()));
             return;
         }
-        match ColumnFile::from_path(&to_build[0]) {
-            Ok(cf) => {
+        match ImportState::open(&to_build[0]) {
+            Ok(import) => {
                 self.set_data_dir_from(&to_build[0]);
-                match batch_start(&ImportState::new(cf)) {
+                match batch_start(&import) {
                     Ok(setup) => self.build_xmu_with(to_build, setup, skipped, false),
                     Err(e) => self.status.error(e),
                 }
@@ -1788,14 +1790,15 @@ impl XafsViewApp {
     /// MCP `theory`: the Autobk Data box's Theory row — the ✕ (clear), then
     /// Load… with an explicit path; returns the loaded standard.
     fn apply_mcp_theory(&mut self, a: &mcp::TheoryArgs) -> Result<String, String> {
+        let mut told = String::new();
         // A load replaces the standard, so one that fails leaves it as it was.
         if let Some(p) = &a.path {
-            self.load_theory(p.to_path_buf())?;
+            told = self.load_theory(p.to_path_buf())? + "\n";
         } else if a.clear == Some(true) {
             self.reduction.theory = None;
         }
         Ok(match &self.reduction.theory {
-            Some(t) => format!("theory: {} ({} points)", t.name, t.k.len()),
+            Some(t) => format!("{told}theory: {} ({} points)", t.name, t.k.len()),
             None => "theory: none".to_owned(),
         })
     }
@@ -2645,8 +2648,14 @@ impl XafsViewApp {
     /// Load `path` as the Theory standard, reporting the outcome on the status
     /// line and returning it (the Theory Load… dialog and MCP `theory`).
     fn load_theory(&mut self, path: std::path::PathBuf) -> Result<String, String> {
-        let outcome = match feffit::xasdata::read_chi_dat(&path) {
-            Ok((k, chi)) => {
+        let mut items = Vec::new();
+        let read = read_columns(&path, None, |_| vec![0, 1]);
+        let outcome = match read.and_then(|(file, left_out)| {
+            let column = |i| file.column(i).ok_or(ReadError::NoData);
+            Ok((column(0)?.to_vec(), column(1)?.to_vec(), left_out))
+        }) {
+            Ok((k, chi, left_out)) => {
+                items.extend(left_out.map(|s| file_left_out(&path, s)));
                 let n = k.len();
                 let name = path.file_name().map_or_else(
                     || path.display().to_string(),
@@ -2657,8 +2666,7 @@ impl XafsViewApp {
             }
             Err(e) => Err(format!("Theory open failed: {e}")),
         };
-        self.report_outcome(&outcome);
-        outcome
+        self.status.report(outcome, items)
     }
 
     /// Build `mu(E)` from `import`'s file and selection and add it as a group,
@@ -3311,7 +3319,7 @@ impl XafsViewApp {
     /// header-skip override applies to every file (`None`: each detects its
     /// own); numbering appends a sequence number to each `.xmu`. `skipped` are
     /// the files the caller left out, to report with the outcome; `watched`
-    /// tells the Data watcher what failed.
+    /// tells the Data watcher what failed or was not read whole.
     fn build_xmu_with(
         &mut self,
         paths: Vec<std::path::PathBuf>,
@@ -3319,14 +3327,6 @@ impl XafsViewApp {
         skipped: Vec<LogEntry>,
         watched: bool,
     ) {
-        let BatchSetup {
-            spec,
-            reference,
-            skip,
-            monitors,
-            number,
-            ..
-        } = setup;
         let ReduceParams {
             pre,
             autobk: bk,
@@ -3341,25 +3341,32 @@ impl XafsViewApp {
             // their per-file reason back for the log.
             let mut files = Vec::with_capacity(paths.len());
             let mut read_fail: Vec<String> = Vec::new();
+            let mut told = skipped;
             for path in paths {
-                match feffit::xasdata::ColumnFile::from_path_skip(&path, skip) {
-                    Ok(cf) => files.push(cf),
+                match setup.read(&path) {
+                    Ok((cf, left_out)) => {
+                        told.extend(left_out.map(|s| file_left_out(&path, s)));
+                        files.push(cf);
+                    }
                     Err(e) => read_fail.push(format!("{}: unreadable: {e}", path.display())),
                 }
             }
             let mut built: Vec<(XasGroup, Option<usize>)> = Vec::new();
             let mut build_fail: Vec<String> = Vec::new();
-            for (i, result) in feffit::xasdata::make_xmu_batch(&files, &spec, reference, monitors)
-                .into_iter()
-                .enumerate()
-            {
+            let results = feffit::xasdata::make_xmu_batch(
+                &files,
+                &setup.spec,
+                setup.reference,
+                setup.monitors,
+            );
+            for (i, result) in results.into_iter().enumerate() {
                 match result {
                     Ok(mut group) => {
                         // Record the source path (as the single-file paths do) so
                         // each group's later χ-file write falls back to its own
                         // folder; the .xmu write reads it back in the apply.
                         group.filename = files.get(i).and_then(|f| f.path.clone());
-                        built.push((group, number.then_some(i + 1)));
+                        built.push((group, setup.number.then_some(i + 1)));
                     }
                     Err(e) => {
                         let name = files
@@ -3385,7 +3392,7 @@ impl XafsViewApp {
                 })
                 .collect();
             Box::new(move |app: &mut Self| {
-                app.finish_build_xmu(built, outcomes, skipped, read_fail, build_fail, watched)
+                app.finish_build_xmu(built, outcomes, told, read_fail, build_fail, watched)
             })
         });
         if !started {
@@ -3419,7 +3426,7 @@ impl XafsViewApp {
         &mut self,
         groups: Vec<(XasGroup, Option<usize>)>,
         outcomes: Vec<Result<(), ReduceError>>,
-        skipped: Vec<LogEntry>,
+        told: Vec<LogEntry>,
         read_fail: Vec<String>,
         build_fail: Vec<String>,
         watched: bool,
@@ -3472,14 +3479,13 @@ impl XafsViewApp {
             reduced.len()
         );
         let wrong = [read_fail, build_fail, failed, xmu_failed, chi_failed].concat();
-        if watched {
-            self.watcher.import_failed(&wrong);
-        }
         let outcome = if wrong.is_empty() { Ok(msg) } else { Err(msg) };
-        let items = skipped
-            .into_iter()
-            .chain(wrong.into_iter().map(LogEntry::error));
-        self.end_reductions(outcome, items.collect(), reduced);
+        let mut items = told;
+        items.extend(wrong.into_iter().map(LogEntry::error));
+        if watched {
+            self.watcher.import_told(&items);
+        }
+        self.end_reductions(outcome, items, reduced);
     }
 
     /// Open the Edit-μ(E) window; its energy widgets are seeded per frame
@@ -6698,6 +6704,8 @@ mod ui_tests;
 
 #[cfg(test)]
 mod tests {
+    use feffit::xasdata::ColumnFile;
+
     use super::*;
 
     fn empty_fit_plot() -> FeffitPlot {

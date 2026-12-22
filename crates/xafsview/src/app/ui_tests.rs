@@ -6627,6 +6627,297 @@ mod output_files {
     }
 }
 
+/// `foil_scan(0.0, 0.0)` with line `n` made `line` of what it was.
+fn scan_with(n: usize, line: impl Fn(&str) -> String) -> String {
+    let scan = foil_scan(0.0, 0.0);
+    let lines = scan.lines().enumerate();
+    lines
+        .map(|(i, l)| if i + 1 == n { line(l) } else { l.to_owned() } + "\n")
+        .collect()
+}
+
+/// A scan cut by a blank line, one with a row cut short, and one with a mark
+/// where the detector gave no number; and what is told of each.
+fn scans_left_out() -> [(&'static str, String, String); 3] {
+    let rows = foil_scan(0.0, 0.0).lines().count() - 1;
+    let marked = |l: &str| {
+        let words: Vec<&str> = l.split(' ').collect();
+        format!("{} {} ***** {}", words[0], words[1], words[3])
+    };
+    [
+        (
+            "cu.001",
+            scan_with(500, |l| format!("\n{l}")),
+            format!(
+                "the data end at line 500 (blank): {} rows after it not read",
+                rows - 498
+            ),
+        ),
+        (
+            "cu.002",
+            scan_with(300, |l| l.split(' ').next().unwrap().to_owned()),
+            "left out 1 row with fewer numbers than the 4 columns, first line 300".to_owned(),
+        ),
+        (
+            "cu.003",
+            scan_with(300, marked),
+            format!("1 of {rows} point(s) have no finite number in column(s) it"),
+        ),
+    ]
+}
+
+/// The lines of `text` that tell what of the file at `path` was not read.
+fn told_of<'a>(text: &'a str, path: &std::path::Path) -> Vec<&'a str> {
+    let head = format!("{}: ", path.display());
+    let lines = text.lines().filter_map(|l| l.split_once(&head));
+    let words = lines.map(|(_, words)| words);
+    let left_out = ["not read", "left out", "finite number"];
+    words
+        .filter(|words| left_out.iter().any(|w| words.contains(w)))
+        .collect()
+}
+
+/// What Open data does not read of the scan its columns are chosen on is told
+/// for the header count and the columns that are set.
+#[test]
+fn open_data_tells_of_a_scan_read_in_part() {
+    let scans = scans_left_out();
+    let mut files = scans.each_ref().map(|(name, text, _)| (*name, &**text));
+    files.sort();
+    let dir = folder("cutopen", &files);
+    let whole = dir.join("whole.dat");
+    std::fs::write(&whole, foil_scan(0.0, 0.0)).unwrap();
+    let mut h = harness();
+    let ask = |h: &mut Harness<'static, XafsViewApp>, args: serde_json::Value| -> String {
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let args = serde_json::from_value(args).unwrap();
+        h.state_mut().apply_mcp_open_data(args, tx);
+        h.state_mut().open_data.open = true;
+        h.run();
+        rx.try_recv().unwrap().unwrap()
+    };
+    let told = |h: &mut Harness<'static, XafsViewApp>, reply: &str, words: &str, is: bool| {
+        assert_eq!(reply.contains(words), is, "{words} in {reply}");
+        let shown = h.query_all_by_label(words).count();
+        assert_eq!(shown, usize::from(is), "{words} beside {reply}");
+    };
+    for (name, _, words) in &scans {
+        let reply = ask(
+            &mut h,
+            json!({"clear": true, "stage": [dir.join(name)], "mode": "transmission"}),
+        );
+        told(&mut h, &reply, words, true);
+        let reply = ask(&mut h, json!({"clear": true, "stage": [whole]}));
+        told(&mut h, &reply, words, false);
+    }
+
+    let (name, _, words) = &scans[0];
+    ask(&mut h, json!({"clear": true, "stage": [dir.join(name)]}));
+    let reply = ask(&mut h, json!({"header_lines": 499}));
+    told(&mut h, &reply, words, false);
+    let reply = ask(&mut h, json!({"header_lines": -1}));
+    told(&mut h, &reply, words, true);
+
+    let (name, _, words) = &scans[2];
+    ask(&mut h, json!({"clear": true, "stage": [dir.join(name)]}));
+    for (columns, is) in [
+        (json!({"mode": "raw", "mu": "iref"}), false),
+        (json!({"mode": "raw", "mu": "it"}), true),
+        (
+            json!({"mode": "fluorescence", "channels": ["iref"], "iref": "none"}),
+            false,
+        ),
+        (json!({"mode": "transmission", "iref": "none"}), true),
+    ] {
+        let reply = ask(&mut h, columns);
+        told(&mut h, &reply, words, is);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Each scan read in part is told once wherever scans are loaded, whether or
+/// not a group came of it.
+#[test]
+fn a_scan_read_in_part_is_told_where_it_is_loaded() {
+    use crate::mcp::McpRequest;
+    let scans = scans_left_out();
+    let files = scans.each_ref().map(|(name, text, _)| (*name, &**text));
+    let whole = foil_scan(0.0, 0.0);
+    let check = |text: &str, dir: &std::path::Path, by: &str| {
+        for (name, _, words) in &scans {
+            assert_eq!(told_of(text, &dir.join(name)), [words], "{by}: {text}");
+        }
+        let whole = told_of(text, &dir.join("whole.dat"));
+        assert!(whole.is_empty(), "{by}: {whole:?}");
+    };
+    let load_data = |h: &mut Harness<'static, XafsViewApp>, paths: Vec<std::path::PathBuf>| {
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let ctx = h.ctx.clone();
+        h.state_mut()
+            .handle_mcp_request(McpRequest::LoadData { paths, reply: tx }, &ctx);
+        settle(h);
+        let (Ok(told) | Err(told)) = rx.try_recv().unwrap();
+        told
+    };
+    let paths = |dir: &std::path::Path| -> Vec<std::path::PathBuf> {
+        let names = ["whole.dat"]
+            .into_iter()
+            .chain(scans.each_ref().map(|s| s.0));
+        names.map(|name| dir.join(name)).collect()
+    };
+
+    for by in ["load_data one by one", "load_data at once", "Autobk Start"] {
+        let dir = folder("cutload", &files);
+        std::fs::write(dir.join("whole.dat"), &whole).unwrap();
+        let mut h = harness();
+        match by {
+            "Autobk Start" => load(&mut h, &paths(&dir)),
+            "load_data at once" => {
+                let reply = load_data(&mut h, paths(&dir));
+                check(&reply, &dir, by);
+            }
+            _ => {
+                let replies = paths(&dir).into_iter().map(|p| load_data(&mut h, vec![p]));
+                let replies: Vec<String> = replies.collect();
+                check(&replies.join("\n"), &dir, by);
+            }
+        }
+        check(&h.state().status.text(None), &dir, by);
+        assert_eq!(labels(&h)[..3], ["whole", "cu_001", "cu_002"], "{by}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    let dir = folder("cutwatch", &[("whole.dat", &whole)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("whole.dat")]);
+    let mut watch = |action: &str| {
+        let args = json!({"action": action, "dir": dir, "pattern": "cu", "interval": 3600});
+        let args = serde_json::from_value(args).unwrap();
+        let app = h.state_mut();
+        let told = app
+            .watcher
+            .apply_mcp(&app.session.groups, app.import.as_ref(), &args);
+        settle(&mut h);
+        told.unwrap()
+    };
+    watch("start");
+    for (name, text) in files {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    watch("check");
+    watch("stop");
+    let status = watch("status");
+    check(&status, &dir, "watcher");
+    check(&h.state().status.text(None), &dir, "watcher");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// What of a plotted file is not on the graph is told in the file list, the
+/// log and the tool's reply, for as long as it is so.
+#[test]
+fn a_plotted_file_read_in_part_is_told() {
+    const CUT: &str = "# k chi\n1 0.1\n2 0.2\n\n3 0.1\n4 0.1\n";
+    let result = "# x-axis: k\n\n# curve 1: a\n0 1\n1 2\n\n# curve 2: b\n0 1\n1\n\n\
+                  # curve 3: c\n0 1\n1 NaN\n2 3\n";
+    let [.., (_, scan, it)] = scans_left_out();
+    let files = [
+        ("cutk.chi", CUT),
+        ("saved.result", result),
+        ("i0.000", &scan),
+        ("mu.000", &scan),
+        ("few.xmu", "# e mu\n8900 0.1\n\n8910 0.1\n"),
+    ];
+    let dir = folder("cutplot", &files);
+    let mut h = harness();
+    h.state_mut().session.folders.data_dir = Some(dir.clone());
+    let ask = |h: &mut Harness<'static, XafsViewApp>, args: serde_json::Value| {
+        let ctx = h.ctx.clone();
+        let args = serde_json::from_value(args).unwrap();
+        let told = h.state_mut().apply_mcp_plot_data(&ctx, args).unwrap();
+        h.run();
+        told
+    };
+    let cut = "the data end at line 4 (blank): 2 rows after it not read";
+    let b = "left out 1 row with fewer numbers than the 2 columns, first line 9";
+    let c = "1 of 3 point(s) have no finite number in column(s) col2";
+    for (item, file, told) in [
+        ("I₀", "i0.000", vec![]),
+        ("Transmission", "mu.000", vec![("", &*it)]),
+        ("k.chi", "cutk.chi", vec![("", cut)]),
+        (
+            "result",
+            "saved.result",
+            vec![("curve \"b\": ", b), ("curve \"c\": ", c)],
+        ),
+    ] {
+        ask(&mut h, json!({"graph_item": item}));
+        click(&mut h, "ADD or DEL Data Files…");
+        for name in [file, "=>", "OK"] {
+            click(&mut h, name);
+        }
+        let reply = ask(&mut h, json!({}));
+        let log = h.state().status.text(None);
+        let path = dir.join(file);
+        let (told, shown): (Vec<_>, Vec<_>) =
+            told.iter().map(|(of, w)| (format!("{of}{w}"), w)).unzip();
+        assert_eq!(told_of(&log, &path), told);
+        assert_eq!(told_of(&reply.replace("; ", "\n"), &path), told, "{reply}");
+        for words in shown {
+            h.get_by_label(words);
+        }
+    }
+
+    ask(&mut h, json!({"graph_item": "norm"}));
+    click(&mut h, "ADD or DEL Data Files…");
+    for name in ["few.xmu", "=>", "OK"] {
+        click(&mut h, name);
+    }
+    let log = h.state().status.text(None);
+    let refused = told_of(&log, &dir.join("few.xmu"));
+    let few = "; the data end at line 3 (blank): 1 row after it not read";
+    assert!(refused[0].ends_with(few) && refused.len() == 1, "{log}");
+
+    // A changed k weight reads the file again.
+    std::fs::write(dir.join("cutk.chi"), CUT.replace("\n\n", "\n")).unwrap();
+    let reply = ask(&mut h, json!({"kweight": 1}));
+    assert!(told_of(&reply, &dir.join("cutk.chi")).is_empty(), "{reply}");
+    assert!(h.query_by_label(cut).is_none());
+    h.get_by_label(&it);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A theory standard read in part is told in the reply and in the log.
+#[test]
+fn a_theory_read_in_part_is_told() {
+    let text = "# k chi\n0 0.1\n1 0.2\n# end\n2 0.1\n";
+    let dir = folder(
+        "cuttheory",
+        &[("chi.dat", text), ("one.dat", "# k\n0\n1\n")],
+    );
+    let mut h = harness();
+    let mut theory = |name: &str| {
+        let args = serde_json::from_value(json!({"path": dir.join(name)})).unwrap();
+        h.state_mut().apply_mcp_theory(&args)
+    };
+    let words = "the data end at line 4 (\"# end\"): 1 row after it not read";
+    let reply = theory("chi.dat").unwrap();
+    assert_eq!(told_of(&reply, &dir.join("chi.dat")), [words], "{reply}");
+    assert!(reply.contains("chi.dat (2 points)"), "{reply}");
+    let refused = theory("one.dat").unwrap_err();
+    assert_eq!(refused, "Theory open failed: no numeric data rows found");
+    let log = h.state().status.text(None);
+    assert_eq!(told_of(&log, &dir.join("chi.dat")), [words], "{log}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A column file is read where what was not read of it is put in words.
+#[test]
+fn column_files_are_read_in_one_place() {
+    let readers = ["ColumnFile::from_", "read_chi_dat("];
+    let elsewhere = crate::outputs::found_outside("import.rs", &readers);
+    assert!(elsewhere.is_empty(), "{elsewhere:#?}");
+}
+
 /// A fit over MCP names each group it ran on, the checked ones rather than
 /// the current one, and reports those it fitted also when another has no χ(k).
 #[test]

@@ -12,10 +12,79 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use eframe::egui;
-use feffit::xasdata::{ColumnFile, MonitorPolicy, MuSpec, ReferenceColumns};
+use feffit::xasdata::{ColumnFile, MonitorPolicy, MuSpec, ReadError, ReferenceColumns};
 
 use crate::group_tools::only;
 use crate::limit::Limit;
+use crate::status_log::LogEntry;
+
+/// The column file at `path`, with what to show wherever the file is: the rows
+/// not read, and the points without a number in the columns `used` picks. The
+/// app reads every column file here or as an [`ImportState`].
+pub fn read_columns(
+    path: &Path,
+    skip: Option<usize>,
+    used: impl FnOnce(&ColumnFile) -> Vec<usize>,
+) -> Result<(ColumnFile, Option<String>), ReadError> {
+    let file = ColumnFile::from_path_skip(path, skip)?;
+    let left_out = left_out(&file, &used(&file));
+    Ok((file, left_out))
+}
+
+/// [`read_columns`] of text.
+pub fn read_text_columns(
+    text: &str,
+    used: &[usize],
+) -> Result<(ColumnFile, Option<String>), ReadError> {
+    let file = ColumnFile::from_text(text)?;
+    let left_out = left_out(&file, used);
+    Ok((file, left_out))
+}
+
+/// The log's line for what [`read_columns`] tells of the file at `path`.
+pub fn file_left_out(path: &Path, left_out: impl std::fmt::Display) -> LogEntry {
+    LogEntry::info(format!("{}: {left_out}", path.display()))
+}
+
+fn left_out(file: &ColumnFile, used: &[usize]) -> Option<String> {
+    let mut said = file.notes.clone();
+    let columns: BTreeSet<usize> = used
+        .iter()
+        .copied()
+        .filter(|&c| {
+            file.column(c)
+                .is_some_and(|v| !v.iter().all(|v| v.is_finite()))
+        })
+        .collect();
+    if !columns.is_empty() {
+        let points = (0..file.nrows())
+            .filter(|&r| columns.iter().any(|&c| !file.columns[c][r].is_finite()))
+            .count();
+        let labels: Vec<&str> = columns.iter().map(|&c| file.labels[c].as_str()).collect();
+        said.push(format!(
+            "{points} of {} point(s) have no finite number in column(s) {}",
+            file.nrows(),
+            labels.join(", ")
+        ));
+    }
+    (!said.is_empty()).then(|| said.join("; "))
+}
+
+/// The columns a group is built from.
+fn columns_used(spec: &MuSpec, reference: Option<ReferenceColumns>) -> Vec<usize> {
+    let mut used = vec![spec.energy_col()];
+    match spec {
+        MuSpec::Transmission { i0, it, .. } => used.extend([*i0, *it]),
+        MuSpec::Fluorescence { i0, channels, .. } => {
+            used.push(*i0);
+            used.extend(channels);
+        }
+        MuSpec::Reference { it, iref, .. } => used.extend([*it, *iref]),
+        MuSpec::Raw { mu, .. } => used.push(*mu),
+    }
+    used.extend(reference.into_iter().flat_map(|r| [r.it, r.iref]));
+    used
+}
 
 /// The measurement geometry the user selects.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -41,6 +110,14 @@ pub struct BatchSetup {
     pub number: bool,
     /// The file the columns were chosen on.
     pub source: Option<std::path::PathBuf>,
+}
+
+impl BatchSetup {
+    pub fn read(&self, path: &Path) -> Result<(ColumnFile, Option<String>), ReadError> {
+        read_columns(path, self.skip, |_| {
+            columns_used(&self.spec, self.reference)
+        })
+    }
 }
 
 /// Open data's reading format: the columns chosen on the first staged file,
@@ -82,9 +159,9 @@ impl ReadingFormat {
             *self = Self::NoFile;
             return Ok(());
         };
-        match ColumnFile::from_path(path) {
-            Ok(cf) => {
-                *self = Self::Read(Box::new(ImportState::new(cf)));
+        match ImportState::open(path) {
+            Ok(import) => {
+                *self = Self::Read(Box::new(import));
                 Ok(())
             }
             Err(e) => {
@@ -227,6 +304,10 @@ pub struct ImportState {
 }
 
 impl ImportState {
+    pub fn open(path: &Path) -> Result<Self, ReadError> {
+        ColumnFile::from_path(path).map(Self::new)
+    }
+
     /// Seed a chooser from a freshly-read file, guessing roles from its labels.
     pub fn new(file: ColumnFile) -> Self {
         let roles = file.guess_roles();
@@ -250,6 +331,14 @@ impl ImportState {
     /// The file the columns are picked on.
     pub fn file(&self) -> &ColumnFile {
         &self.read.file
+    }
+
+    /// What [`read_columns`] tells of the file, for the columns picked now.
+    pub fn left_out(&self) -> Option<String> {
+        let used = self
+            .to_spec()
+            .map_or_else(|_| Vec::new(), |s| columns_used(&s, self.reference()));
+        left_out(&self.read.file, &used)
     }
 
     pub fn header_skip(&self) -> Option<usize> {
@@ -479,8 +568,11 @@ impl ImportState {
             Some(n) => format!("{n} (forced; auto {})", read.detected),
             None => format!("{} (auto)", read.detected),
         };
+        let left_out = self
+            .left_out()
+            .map_or_else(String::new, |s| format!("\n{s}"));
         format!(
-            "file: {}\nheader lines: {header}; {} columns × {} data points\nmode: {roles}\nreference foil kept: {foil}\nnumber outputs = {}; clamp monitors = {}",
+            "file: {}\nheader lines: {header}; {} columns × {} data points{left_out}\nmode: {roles}\nreference foil kept: {foil}\nnumber outputs = {}; clamp monitors = {}",
             read.file
                 .path
                 .as_ref()
@@ -538,6 +630,7 @@ impl ImportState {
         if let Some(e) = &self.skip_error {
             ui.colored_label(ui.visuals().error_fg_color, e);
         }
+        let left_out = self.left_out();
         let Reading {
             file,
             energy,
@@ -554,6 +647,9 @@ impl ImportState {
             file.ncols(),
             file.nrows()
         ));
+        if let Some(left_out) = left_out {
+            ui.colored_label(ui.visuals().warn_fg_color, left_out);
+        }
 
         // File preview (the original "File preview" pane): the full file — the
         // header metadata block followed by *every* data row, each line-numbered

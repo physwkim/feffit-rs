@@ -34,7 +34,7 @@ use crate::outputs::write_named;
 use crate::plot::CurveOf;
 use crate::plot_files::{FileType, GraphItem, LoadedTrace, derivative, load_result, load_trace};
 use crate::scene3d::{Axes3d, Axis, Scene3d, finite_span, grid_surface, polyline};
-use crate::status_log::{LogEntry, StatusLog};
+use crate::status_log::{LogEntry, StatusLog, with_items};
 use crate::widgets::file_name_of;
 
 /// The "Items" of the Multiple peaks catching window: which feature to locate
@@ -786,6 +786,9 @@ impl PlotDataWindow {
                             }
                             ui.label(&t.label).on_hover_text(t.item.label());
                         });
+                        if let Some(left_out) = &t.left_out {
+                            ui.colored_label(ui.visuals().warn_fg_color, left_out);
+                        }
                     }
                 });
             if let Some(i) = remove {
@@ -1086,6 +1089,8 @@ impl PlotDataWindow {
             self.loaded.kweight(),
             if self.canvas_dark() { "dark" } else { "light" },
         ));
+        let left_out = self.loaded.files().iter().filter_map(LoadedTrace::told);
+        done.extend(left_out.map(|e| e.message));
         Ok(done.join("; "))
     }
 
@@ -1170,18 +1175,23 @@ impl PlotDataWindow {
     /// still selected (no re-read, so their original graph item is kept), load
     /// the newly-staged files as the graph item each was staged as, and drop
     /// the ones removed in the picker. Display order follows the staged list.
-    /// `log` and `pick_status` name the files that failed to load.
+    /// `log` and `pick_status` name the files that failed to load, and `log`
+    /// what was not read of the others, which the file list shows.
     fn load_staged(&mut self, log: &mut StatusLog) {
         let (kw, mon) = (self.loaded.kweight(), self.monitor_policy());
         let staged = self.browser.take_staged();
+        let mut items = Vec::new();
         let (traces, failures) = reconcile(self.loaded.take_files(), staged, |path, item| {
-            if item == GraphItem::Result {
-                return load_result(path);
-            }
-            match load_trace(path, item, kw, mon) {
-                Ok(trace) => (vec![trace], Vec::new()),
-                Err(e) => (Vec::new(), vec![e]),
-            }
+            let (traces, failed) = if item == GraphItem::Result {
+                load_result(path)
+            } else {
+                match load_trace(path, item, kw, mon) {
+                    Ok(trace) => (vec![trace], Vec::new()),
+                    Err(e) => (Vec::new(), vec![e]),
+                }
+            };
+            items.extend(traces.iter().filter_map(LoadedTrace::told));
+            (traces, failed)
         });
         self.loaded.set_files(traces);
         self.traces_changed();
@@ -1194,11 +1204,14 @@ impl PlotDataWindow {
                 failures.len()
             ))
         };
-        let failed = failures
+        let failed: Vec<LogEntry> = failures
             .iter()
-            .map(|(path, e)| LogEntry::error(format!("{}: {e}", path.display())));
-        let (Ok(told) | Err(told)) = log.report(outcome, failed.collect());
-        self.pick_status = told;
+            .map(|(path, e)| LogEntry::error(format!("{}: {e}", path.display())))
+            .collect();
+        let (Ok(said) | Err(said)) = &outcome;
+        self.pick_status = with_items(said.clone(), &failed);
+        items.extend(failed);
+        let _ = log.report(outcome, items);
         self.refresh_available();
     }
 
@@ -2068,6 +2081,7 @@ mod tests {
             axis: None,
             x: vec![0.0],
             y: vec![0.0],
+            left_out: None,
         }
     }
 
@@ -2491,6 +2505,7 @@ mod tests {
             axis: None,
             x,
             y,
+            left_out: None,
         }
     }
 

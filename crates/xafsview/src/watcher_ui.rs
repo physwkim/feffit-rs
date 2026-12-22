@@ -19,7 +19,7 @@ use crate::import::{BatchSetup, ImportState};
 use crate::limit::{Limit, free};
 use crate::plot::RED;
 use crate::session::Groups;
-use crate::status_log::{LogEntry, with_items};
+use crate::status_log::{LogEntry, LogLevel, with_items};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PatternKind {
@@ -205,8 +205,8 @@ pub struct WatcherWindow {
     importing: Vec<PathBuf>,
     /// Scans of this watch that became groups.
     count: usize,
-    /// What the imports of this watch skipped or failed, newest first; the
-    /// log has each too.
+    /// What the imports of this watch skipped, failed or did not read whole,
+    /// newest first; the log has each too.
     left_out: Vec<LogEntry>,
     messages: Vec<String>,
     error: Option<String>,
@@ -245,11 +245,13 @@ impl WatcherWindow {
         self.say(m);
     }
 
-    /// What the import job failed at, each with its reason, as the job logs
-    /// it.
-    pub fn import_failed(&mut self, reasons: &[String]) {
-        let failed = reasons.iter().rev().map(LogEntry::error);
-        self.left_out.splice(0..0, failed);
+    /// What the import job failed at or did not read, as the job logs it.
+    pub fn import_told(&mut self, items: &[LogEntry]) {
+        let items = items.iter().rev().map(|e| LogEntry {
+            level: e.level,
+            message: e.message.clone(),
+        });
+        self.left_out.splice(0..0, items);
     }
 
     /// The group scans are aligned to: the one picked, else the first with
@@ -443,7 +445,11 @@ impl WatcherWindow {
             let path = format!("{}: ", p.display());
             if let Some(i) = groups.iter().rposition(|g| g.filename.as_ref() == Some(&p)) {
                 imported.push(i);
-            } else if !self.left_out.iter().any(|e| e.message.starts_with(&path)) {
+            } else if !self
+                .left_out
+                .iter()
+                .any(|e| e.level == LogLevel::Error && e.message.starts_with(&path))
+            {
                 self.leave_out(format!("{path}not imported: the import job failed"));
             }
         }

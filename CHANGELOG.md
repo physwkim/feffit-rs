@@ -428,6 +428,10 @@ versioned independently.
   it and keeps the value it had; an E range, an energy grid or colour
   limits set so left an empty result. The bound fields of Feffit still
   take inf, which stands for no bound.
+- What of a data file is not read is told with the file, in the log and
+  in the windows and MCP replies that show it: the rows below a blank or
+  text line, rows with too few numbers, and points without a number in
+  the columns used. Such a scan came in shorter without a word.
 
 ## [0.4.1] - 2026-12-17
 
