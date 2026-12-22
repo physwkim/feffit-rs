@@ -574,6 +574,8 @@ versioned independently.
   Athena's exceptions for edges rarely measured. Any K edge within 25 eV
   was taken over a nearer L3 edge: Er L3 at 8358 eV for Ni K, Pr L3 for
   Cr K, La L3 for V K.
+- MBACK guesses the element of a spectrum not computed yet; it kept that
+  of the spectrum picked before.
 
 ## [0.4.1] - 2026-12-17
 

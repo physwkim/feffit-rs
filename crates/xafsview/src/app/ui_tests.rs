@@ -2443,6 +2443,40 @@ fn mbacks_element_follows_the_e0_of_its_spectrum() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// MBACK guesses the element of a spectrum not computed yet, as a batch edit
+/// leaves one, from the E0 its settings hold, else the one found on it.
+#[test]
+fn mback_guesses_the_element_of_a_spectrum_not_computed_yet() {
+    use serde_json::json;
+    let dir = folder(
+        "mbackuncomputed",
+        &[("cu.dat", CU_XMU), ("er.dat", &shifted(-619.0))],
+    );
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("er.dat")]);
+    let app = h.state_mut();
+    let pick = |app: &mut XafsViewApp, label: &str| {
+        let args = serde_json::from_value(json!({"spectrum": label, "run": false}));
+        let groups = &app.session.groups;
+        app.mback.apply_mcp(groups, &args.unwrap()).unwrap()
+    };
+    let mut g = app.session.groups[0].clone();
+    g.e0 = None;
+    let settings = g.reduced_with.take();
+    for (set, element) in [(Some(8333.0), "Z 28 (Ni) K"), (None, "Z 29 (Cu) K")] {
+        g.reduced_with = settings.clone().filter(|_| set.is_some());
+        if let Some(settings) = &mut g.reduced_with {
+            settings.pre.e0 = set;
+        }
+        app.apply_group_changes(vec![GroupChange::Replace(0, g.clone())]);
+        let said = pick(app, "er");
+        assert!(said.contains("Z 68 (Er) L3"), "{said}");
+        let said = pick(app, "cu");
+        assert!(said.contains(element), "{said}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// MBACK fits over the ranges its group was normalized with, and shows the edge
 /// step the group has. The numbers are larch's: `pre_edge` with these settings,
 /// then `mback_norm` with `nvict=0`.
