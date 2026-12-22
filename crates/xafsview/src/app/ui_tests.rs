@@ -2006,9 +2006,18 @@ fn mbacks_element_follows_the_e0_of_its_spectrum() {
 #[test]
 fn a_reason_goes_with_the_settings_a_run_failed_with() {
     use serde_json::json;
-    let dir = folder("reasons", &[("cu.dat", CU_XMU)]);
+    let dir = folder(
+        "reasons",
+        &[
+            ("cu.dat", CU_XMU),
+            ("low.dat", &shifted(-2.0)),
+            ("mix.dat", &cu_mixture(0.3)),
+            ("far.dat", &shifted(5000.0)),
+        ],
+    );
     let mut h = harness();
-    load(&mut h, &[dir.join("cu.dat")]);
+    let paths = ["cu.dat", "low.dat", "mix.dat", "far.dat"].map(|n| dir.join(n));
+    load(&mut h, &paths);
     fn args<T: serde::de::DeserializeOwned>(v: serde_json::Value) -> T {
         serde_json::from_value(v).unwrap()
     }
@@ -2026,6 +2035,54 @@ fn a_reason_goes_with_the_settings_a_run_failed_with() {
     assert!(h.query_by_label(&e).is_none(), "{e}");
     click(&mut h, "Run MBACK");
     h.get_by_label_contains("spectrum cu, Z 29 (Cu) K edge");
+    h.state_mut().mback.open = false;
+
+    let lcf = |h: &mut Harness<'static, XafsViewApp>, v: serde_json::Value| {
+        let app = h.state_mut();
+        let told = app.lcf.apply_mcp(&app.session.groups, &[], &args(v));
+        h.run();
+        told
+    };
+    let e = lcf(
+        &mut h,
+        json!({"target": "mix", "standards": ["cu", "low"], "emin": 9050.0, "emax": 8950.0}),
+    )
+    .unwrap_err();
+    h.get_by_label(&e);
+    type_in(&mut h, "E range", "8940");
+    assert!(h.query_by_label(&e).is_none(), "{e}");
+    let e = lcf(&mut h, json!({"emin": 20000.0, "emax": 21000.0})).unwrap_err();
+    let none = "no energy from 20000.0 to 21000.0 eV was measured in every spectrum";
+    assert!(e.starts_with(none), "{e}");
+    h.get_by_label(&e);
+    lcf(
+        &mut h,
+        json!({"emin": 8950.0, "emax": 9050.0, "run": false}),
+    )
+    .unwrap();
+    assert!(h.query_by_label(&e).is_none(), "{e}");
+    h.state_mut().lcf.open = false;
+
+    let pca = |h: &mut Harness<'static, XafsViewApp>, v: serde_json::Value| {
+        let app = h.state_mut();
+        let told = app.pca.apply_mcp(&app.session.groups, &args(v));
+        h.run();
+        told
+    };
+    let training = ["cu", "low", "mix"];
+    let e = pca(
+        &mut h,
+        json!({"training": training, "emin": 20000.0, "emax": 21000.0, "action": "train"}),
+    )
+    .unwrap_err();
+    h.get_by_label(&e);
+    pca(&mut h, json!({"emin": 8950.0, "emax": 9050.0})).unwrap();
+    assert!(h.query_by_label(&e).is_none(), "{e}");
+    pca(&mut h, json!({"action": "train"})).unwrap();
+    let e = pca(&mut h, json!({"unknown": "far", "action": "fit"})).unwrap_err();
+    h.get_by_label(&e);
+    pca(&mut h, json!({"unknown": "mix"})).unwrap();
+    assert!(h.query_by_label(&e).is_none(), "{e}");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

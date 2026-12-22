@@ -20,8 +20,7 @@ use feffit::xasproc::energy_rows;
 use rsplot::YAxis;
 
 use crate::chi_io::one_line;
-use crate::group_remap::Failures;
-use crate::group_tools::{GroupRef, Marks, Pick, pick, pick_each};
+use crate::group_tools::{GroupRef, Marks, Pick, Said, pick, pick_each};
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, CYAN, GREEN, ORANGE, PURPLE, RED};
 use crate::session::{Groups, Held};
@@ -302,6 +301,16 @@ fn weight_text(w: f64, err: Option<f64>) -> String {
     }
 }
 
+/// The settings of a fit of the target.
+#[derive(PartialEq)]
+struct LcfRun {
+    target: Pick,
+    standards: Marks,
+    use_flat: bool,
+    range: (f64, f64),
+    bounded: bool,
+}
+
 /// The linear-combination-fitting window.
 pub struct LcfWindow {
     pub open: bool,
@@ -314,12 +323,13 @@ pub struct LcfWindow {
     bounded: bool,
     /// Of the target and the standards fitted.
     result: Held<LcfResult>,
+    /// Why the last fit of the target gave none.
+    failed: Said<LcfRun, Held<String>>,
     /// Of the standards and the groups fitted with them.
     series: Held<LcfSeries>,
     view: LcfView,
     /// What the last Save series… wrote, or why it did not.
     saved: Option<Result<String, String>>,
-    failures: Failures,
     dirty: bool,
     /// The list's write the plot was drawn after.
     drawn: u64,
@@ -345,10 +355,10 @@ impl LcfWindow {
             range: ERange::default(),
             bounded: true,
             result: Held::default(),
+            failed: Said::default(),
             series: Held::default(),
             view: LcfView::Fit,
             saved: None,
-            failures: Failures::default(),
             dirty: true,
             drawn: 0,
         }
@@ -492,7 +502,7 @@ impl LcfWindow {
             }
             None => {}
         }
-        if let Some(e) = self.failures.text(groups) {
+        if let Some(e) = self.failure(groups) {
             ui.colored_label(RED, e);
         }
     }
@@ -503,7 +513,7 @@ impl LcfWindow {
         self.range = self.seeded_range(groups, self.target, picked);
         if picked {
             self.result.clear();
-            self.failures.clear();
+            self.failed = Said::default();
             self.dirty = true;
         }
     }
@@ -599,8 +609,8 @@ impl LcfWindow {
         }
         if a.run.unwrap_or(true) {
             self.run(groups);
-            if let Some(e) = self.failures.text(groups) {
-                return Err(e);
+            if let Some(e) = self.failure(groups) {
+                return Err(e.clone());
             }
         }
         let comps = self.selected_components(groups);
@@ -725,8 +735,24 @@ impl LcfWindow {
         })
     }
 
+    /// The settings a fit of the target is made with now.
+    fn now(&self) -> LcfRun {
+        LcfRun {
+            target: self.target,
+            standards: self.components.clone(),
+            use_flat: self.use_flat,
+            range: self.range.ends(),
+            bounded: self.bounded,
+        }
+    }
+
+    /// Why the last fit of the target failed, while its settings are still set.
+    fn failure(&self, groups: &Groups) -> Option<&String> {
+        self.failed.get(&self.now())?.get(groups)
+    }
+
     fn run(&mut self, groups: &Groups) {
-        self.failures.clear();
+        self.failed = Said::default();
         self.result.clear();
         self.dirty = true;
         let Some(ti) = self.target.at(groups) else {
@@ -739,14 +765,14 @@ impl LcfWindow {
                 self.result = Held::new(r, of);
                 self.view = LcfView::Fit;
             }
-            Err(e) => self.failures.add(e, of),
+            Err(e) => self.failed = Said::new(self.now(), Held::new(e, of)),
         }
     }
 
     /// Fit each of the `checked` groups with every checked standard, as
     /// Athena's sequence does: a standard checked for the series is fit too.
     fn run_series(&mut self, groups: &Groups, checked: &[usize]) {
-        self.failures.clear();
+        self.failed = Said::default();
         self.saved = None;
         let comps = self.standards(groups, None);
         let of = groups.stamps(comps.iter().chain(checked).copied());
@@ -990,6 +1016,16 @@ struct PcaReco {
     yfit: Vec<f64>,
 }
 
+/// The settings of a training, or of the fit of an unknown.
+#[derive(PartialEq)]
+struct PcaRun {
+    training: Marks,
+    use_flat: bool,
+    range: (f64, f64),
+    ncomps: usize,
+    unknown: Pick,
+}
+
 /// The principal-component-analysis window.
 pub struct PcaWindow {
     pub open: bool,
@@ -1006,7 +1042,8 @@ pub struct PcaWindow {
     trained: Held<PcaTrained>,
     /// Of the training spectra and the unknown.
     reco: Held<PcaReco>,
-    failures: Failures,
+    /// Why the last training or fit gave none.
+    failed: Said<PcaRun, Held<String>>,
     dirty: bool,
     /// The list's write the plot was drawn after.
     drawn: u64,
@@ -1055,7 +1092,7 @@ impl PcaWindow {
             target: Pick::default(),
             trained: Held::default(),
             reco: Held::default(),
-            failures: Failures::default(),
+            failed: Said::default(),
             dirty: true,
             drawn: 0,
         }
@@ -1145,7 +1182,7 @@ impl PcaWindow {
                 self.fit_unknown(groups);
             }
         }
-        if let Some(e) = self.failures.text(groups) {
+        if let Some(e) = self.failure(groups) {
             ui.colored_label(RED, e);
         }
     }
@@ -1260,8 +1297,8 @@ impl PcaWindow {
                 PcaAction::Train => self.train(groups),
                 PcaAction::Fit => self.fit_unknown(groups),
             }
-            if let Some(e) = self.failures.text(groups) {
-                return Err(e);
+            if let Some(e) = self.failure(groups) {
+                return Err(e.clone());
             }
         }
         let mut out = vec![self.settings(groups)];
@@ -1324,8 +1361,24 @@ impl PcaWindow {
         )
     }
 
+    /// The settings a training or a fit is made with now.
+    fn now(&self, groups: &Groups) -> PcaRun {
+        PcaRun {
+            training: self.training.clone(),
+            use_flat: self.use_flat,
+            range: self.range(groups),
+            ncomps: self.ncomps,
+            unknown: self.target,
+        }
+    }
+
+    /// Why the last training or fit failed, while its settings are still set.
+    fn failure(&self, groups: &Groups) -> Option<&String> {
+        self.failed.get(&self.now(groups))?.get(groups)
+    }
+
     fn train(&mut self, groups: &Groups) {
-        self.failures.clear();
+        self.failed = Said::default();
         self.trained.clear();
         self.reco.clear();
         self.dirty = true;
@@ -1345,7 +1398,7 @@ impl PcaWindow {
         let (model, shared) = match trained {
             Ok(m) => m,
             Err(e) => {
-                self.failures.add(e, checked);
+                self.failed = Said::new(self.now(groups), Held::new(e, checked));
                 return;
             }
         };
@@ -1360,7 +1413,7 @@ impl PcaWindow {
     }
 
     fn fit_unknown(&mut self, groups: &Groups) {
-        self.failures.clear();
+        self.failed = Said::default();
         self.reco.clear();
         self.dirty = true;
         let Some(t) = self.trained.get(groups) else {
@@ -1371,7 +1424,8 @@ impl PcaWindow {
         };
         let of = [self.trained.of(), &groups.stamps([ti])].concat();
         let Some((e, a)) = groups.get(ti).and_then(|g| array_xy(g, t.use_flat)) else {
-            self.failures.add("unknown not normalized".to_owned(), of);
+            let e = "unknown not normalized".to_owned();
+            self.failed = Said::new(self.now(groups), Held::new(e, of));
             return;
         };
         let grid = t.shared.grid();
@@ -1401,7 +1455,7 @@ impl PcaWindow {
         let (fit, shared) = match fitted {
             Ok(f) => f,
             Err(e) => {
-                self.failures.add(e, of);
+                self.failed = Said::new(self.now(groups), Held::new(e, of));
                 return;
             }
         };
@@ -1582,14 +1636,14 @@ mod tests {
             w.training = Marks::of(groups, 0..ntrain);
             (w.emin, w.emax) = (emin, emax);
             w.train(groups);
-            assert_eq!(w.failures.text(groups), None);
+            assert_eq!(w.failure(groups), None);
             w.ncomps = ntrain;
             w.target = Pick::of(groups, Some(6));
             h.run();
             let ShownPca(w, groups) = h.state_mut();
             assert_eq!(w.ncomps, fittable, "{ntrain} spectra");
             w.fit_unknown(groups);
-            assert_eq!(w.failures.text(groups), None, "{ntrain} spectra");
+            assert_eq!(w.failure(groups), None, "{ntrain} spectra");
             assert!(w.reco.get(groups).is_some());
         }
     }
@@ -1629,11 +1683,11 @@ mod tests {
             (w.range.emin, w.range.emax) = (Some(emin), Some(emax));
             w.result.clear();
             w.run(groups);
-            let got = match (w.result.get(groups), w.failures.text(groups)) {
+            let got = match (w.result.get(groups), w.failure(groups)) {
                 (Some(r), None) => Ok(r.shared.grid().len()),
-                (_, e) => Err(e.unwrap_or_default()),
+                (_, e) => Err(e.map_or("", String::as_str)),
             };
-            assert_eq!(got, want.map_err(str::to_owned), "{emin} to {emax}");
+            assert_eq!(got, want, "{emin} to {emax}");
             h.run();
             h.render().expect("the window draws");
         }
