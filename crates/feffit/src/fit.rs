@@ -482,7 +482,7 @@ impl FuncCtx for PathFuncCtx<'_> {
             }
             _ => return None,
         };
-        Some(value.map_err(|bad| ExprError::Argument(name.to_string(), bad)))
+        Some(value.map_err(|bad| ExprError::Argument(name.to_string(), Box::new(bad))))
     }
 }
 

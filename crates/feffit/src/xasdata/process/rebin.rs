@@ -316,6 +316,7 @@ mod tests {
             g.energies(8800.0, 9000.0, 8980.0),
             Err(ProcessError::BadNumber(BadNumber {
                 name: "xanes",
+                at: None,
                 needs: "a number between 1e-12 and 1e12"
             }))
         );

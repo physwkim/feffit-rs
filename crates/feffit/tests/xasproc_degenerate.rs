@@ -2,9 +2,11 @@
 //! are refused with a `ReduceError` where larch raises, never panicking.
 
 use feffit::xafsft::{Window, ftwindow};
+use feffit::xasdata::process::e0::{E0Method, set_e0};
 use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
 use feffit::xasdata::{
-    FtParams, SmoothForm, XasGroup, XftrParams, reduce_group, smooth_mu, xftf_group, xftr_group,
+    ColumnFile, FtParams, MonitorPolicy, MuSpec, ReduceParams, SmoothForm, XasGroup, XftrParams,
+    build_mu, reduce_group, smooth_mu, xftf_group, xftr_group,
 };
 use feffit::xasproc::mathutils::{interp_linear, smooth};
 use feffit::xasproc::{
@@ -66,7 +68,7 @@ fn every_short_or_disordered_spectrum_reduces_or_is_refused() {
             1.0,
         );
         if outcome.is_err() {
-            assert!(g.norm.is_none() && g.k.is_none() && g.r.is_none());
+            assert!(g.norm.is_none_or(|n| n.len() == e.len()) && g.k.is_none() && g.r.is_none());
             let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
             assert_eq!((bits(&g.energy), bits(&g.mu)), (bits(e), bits(mu)));
         }
@@ -135,6 +137,65 @@ fn autobk_needs_increasing_energies_above_e0() {
         autobk(&e, &[1.0; 200], &AutobkParams::default()).err(),
         Some(ReduceError::NotIncreasing)
     );
+}
+
+/// A point without a number from E0 up (no counts in It make μ infinite)
+/// would reach every k through the background's spline, as it does in larch.
+/// The background says where it is; the normalization, which leaves the point
+/// out, stands.
+#[test]
+fn a_dead_point_above_the_edge_costs_the_background_alone() {
+    let cf = ColumnFile::from_text(include_str!("data/cu.xmu")).unwrap();
+    let columns = MuSpec::Raw { energy: 0, mu: 1 };
+    let (energy, mu) = build_mu(&cf, &columns, MonitorPolicy::AsRecorded).unwrap();
+    let reduced = |energy: &[f64], mu: &[f64], e0: Option<f64>, kmax: Option<f64>| {
+        let mut p = ReduceParams::default();
+        p.pre.e0 = e0;
+        p.autobk.kmax = kmax;
+        let mut g = XasGroup::from_mu("cu", energy.to_vec(), mu.to_vec());
+        let done = reduce_group(&mut g, &p.pre, &p.autobk, &p.ft, &p.xftr, 1.0);
+        (g, done.map_err(|e| e.to_string()))
+    };
+    let finite = |v: &Option<Vec<f64>>| v.iter().flatten().filter(|v| v.is_finite()).count();
+    let n = energy.len();
+    let e0 = reduced(&energy, &mu, None, None).0.e0;
+    let edge = energy.iter().rposition(|&e| Some(e) <= e0).unwrap();
+    for dead in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        for i in [edge, edge + 1, (edge + n) / 2, n - 1] {
+            let mut bad = mu.clone();
+            bad[i] = dead;
+            let (mut g, done) = reduced(&energy, &bad, e0, None);
+            let told = done.unwrap_err();
+            let want = format!("mu at energy {} must be a finite number", energy[i]);
+            assert!(told.starts_with(&want), "{dead} at {i}: {told}");
+            assert_eq!(finite(&g.norm), n - 1, "{dead} at {i}");
+            assert_eq!((finite(&g.bkg), finite(&g.chi)), (0, 0), "{dead} at {i}");
+            let fallback = ReduceParams::default();
+            let e0 = e0.unwrap() + 1.0;
+            assert_eq!(set_e0(&mut g, E0Method::Tabulated(e0), &fallback), Ok(e0));
+            assert_eq!((g.e0, finite(&g.norm)), (Some(e0), n - 1));
+
+            let mut bad = energy.clone();
+            bad[i] = dead;
+            let told = reduced(&bad, &mu, Some(e0 - 1.0), None).1.unwrap_err();
+            assert!(told.starts_with(&format!("energy[{i}] must be")), "{told}");
+        }
+        for i in [0, edge / 2] {
+            let mut bad = mu.clone();
+            bad[i] = dead;
+            let (g, done) = reduced(&energy, &bad, e0, None);
+            assert_eq!(done, Ok(()), "{dead} at {i}");
+            assert_eq!(finite(&g.chi), g.k.unwrap().len(), "{dead} at {i}");
+        }
+        // Past the range fitted it is no part of the background.
+        let mut bad = mu.clone();
+        bad[n - 1] = dead;
+        let (whole, bad) = (
+            reduced(&energy, &mu, e0, Some(10.0)).0,
+            reduced(&energy, &bad, e0, Some(10.0)),
+        );
+        assert_eq!((bad.1, finite(&bad.0.chi)), (Ok(()), finite(&whole.chi)));
+    }
 }
 
 #[test]

@@ -16,7 +16,7 @@ use std::f64::consts::{E, PI};
 use std::fmt;
 
 /// An error from tokenizing, parsing, or evaluating an expression.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ExprError {
     /// A character the tokenizer does not recognise.
     BadChar(char),
@@ -31,7 +31,7 @@ pub enum ExprError {
     /// A supported function called with the wrong number of arguments.
     Arity(String),
     /// A function called with a number it has no value at.
-    Argument(String, crate::BadNumber),
+    Argument(String, Box<crate::BadNumber>),
 }
 
 impl fmt::Display for ExprError {

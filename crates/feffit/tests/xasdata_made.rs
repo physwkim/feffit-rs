@@ -594,7 +594,7 @@ fn edits() -> Vec<Edit> {
             "reduce_group, failing",
             |g| {
                 let mut p = settings();
-                p.autobk.nfft = 0;
+                p.pre.e0 = Some(f64::NAN);
                 reduce_group(g, &p.pre, &p.autobk, &p.ft, &p.xftr, 1.0).unwrap_err();
             },
             "",

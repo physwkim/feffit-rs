@@ -144,8 +144,9 @@ pub fn recorded_edge(g: &XasGroup) -> Option<(String, String)> {
 
 /// Set `g`'s E0 by `method` and compute it again with that E0 and its
 /// settings (else `fallback`'s), as Athena normalizes a group again once its
-/// E0 is set. Returns the E0 the group has then, larch's own where the one
-/// set lies outside the data; on failure `g` is left as it was.
+/// E0 is set; one only normalized, as a spectrum no background can be fitted
+/// to is, is normalized alone. Returns the E0 the group has then, larch's own
+/// where the one set lies outside the data; on failure `g` is left as it was.
 pub fn set_e0(
     g: &mut XasGroup,
     method: E0Method,
@@ -154,11 +155,13 @@ pub fn set_e0(
     let params = g.settings(fallback).into_owned();
     let e0 = e0_by(g, method, &params)?;
     let params = with_e0(params, Some(e0));
-    change_whole(g, |g| Stages::Background.run(g, &params)).map_err(|error| {
-        ProcessError::Reduce {
-            label: g.label.clone(),
-            error,
-        }
+    let stages = match Stages::of(g) {
+        Stages::Normalize => Stages::Normalize,
+        _ => Stages::Background,
+    };
+    change_whole(g, |g| stages.run(g, &params)).map_err(|error| ProcessError::Reduce {
+        label: g.label.clone(),
+        error,
     })?;
     Ok(g.e0.unwrap_or(e0))
 }

@@ -164,7 +164,8 @@ pub struct XasGroup {
     /// The parameters every derived stage it shows was computed with, set by
     /// one [`reduce_group`](crate::xasdata::reduce_group) run of them all and
     /// dropped when a stage is computed alone. With no stage shown (its
-    /// spectrum edited, a run failed) it keeps the ones it last had, which the
+    /// spectrum edited, a run failed), or the normalization alone of a run that
+    /// failed after it, it keeps the ones it last had for the others, which the
     /// group tools and an Athena export take as its own settings.
     #[serde(default)]
     pub reduced_with: Option<ReduceParams>,

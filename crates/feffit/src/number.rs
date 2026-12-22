@@ -2,19 +2,39 @@
 //! and what it says of one it cannot.
 
 use std::fmt;
+use std::ops::Range;
 
 /// A parameter whose value a function cannot compute a finite result from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BadNumber {
     /// The parameter, as the function or its settings struct names it.
     pub name: &'static str,
+    /// Which number of it, where it is an array and one of them is wrong.
+    pub at: Option<Place>,
     /// What the function needs it to be.
     pub needs: &'static str,
 }
 
+/// Where in an array a number is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Place {
+    Index(usize),
+    /// At the point of a curve whose `x` is `value`.
+    X {
+        x: &'static str,
+        value: f64,
+    },
+}
+
 impl fmt::Display for BadNumber {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} must be {}", self.name, self.needs)
+        f.write_str(self.name)?;
+        match self.at {
+            None => {}
+            Some(Place::Index(i)) => write!(f, "[{i}]")?,
+            Some(Place::X { x, value }) => write!(f, " at {x} {value}")?,
+        }
+        write!(f, " must be {}", self.needs)
     }
 }
 
@@ -24,8 +44,48 @@ pub(crate) fn require(ok: bool, name: &'static str, needs: &'static str) -> Resu
     if ok {
         Ok(())
     } else {
-        Err(BadNumber { name, needs })
+        Err(BadNumber {
+            name,
+            at: None,
+            needs,
+        })
     }
+}
+
+/// The numbers of the array `v` at `rows`, all finite, told by index.
+pub(crate) fn finite(
+    name: &'static str,
+    v: &[f64],
+    rows: Range<usize>,
+    needs: &'static str,
+) -> Result<(), BadNumber> {
+    match rows.clone().find(|&i| !v[i].is_finite()) {
+        None => Ok(()),
+        Some(i) => Err(BadNumber {
+            name,
+            at: Some(Place::Index(i)),
+            needs,
+        }),
+    }
+}
+
+/// The y of a curve at `rows`, all finite, told by the x of the point.
+pub(crate) fn finite_at(
+    (x_name, x): (&'static str, &[f64]),
+    (name, y): (&'static str, &[f64]),
+    rows: Range<usize>,
+    needs: &'static str,
+) -> Result<(), BadNumber> {
+    finite(name, y, rows, needs).map_err(|e| BadNumber {
+        at: e.at.map(|at| match at {
+            Place::Index(i) => Place::X {
+                x: x_name,
+                value: x[i],
+            },
+            x => x,
+        }),
+        ..e
+    })
 }
 
 /// The step of a grid.

@@ -59,6 +59,6 @@ pub use fit::{
     Best, FeffitResult, FitDataSet, FitError, PATH_PNAMES, PathParam, PathSpec, Spec, feffit,
     feffit_eval,
 };
-pub use number::BadNumber;
+pub use number::{BadNumber, Place};
 pub use outputs::{DataSetOutput, XafsOutput, xafsft};
 pub use transform::{FitSpace, Transform};

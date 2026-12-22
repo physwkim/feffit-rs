@@ -42,6 +42,7 @@ impl FtGrid {
             "kstep" => BadNumber {
                 name: "r",
                 needs: "a rising grid of two points or more",
+                ..e
             },
             _ => e,
         })

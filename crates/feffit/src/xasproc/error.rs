@@ -30,7 +30,7 @@ pub enum Region {
 
 /// Why a reduction, fitting or interpolation step refused its input. larch
 /// raises on these inputs; the port reports them instead of panicking.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ReduceError {
     /// `region` holds `got` points where the step needs `need`.
     TooFewPoints {

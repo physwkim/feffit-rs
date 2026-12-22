@@ -387,7 +387,9 @@ fn resid(
 /// Fails on energies that do not increase, on fewer than four points from E0
 /// to `kmax` (the spline needs them), on a k grid longer than `nfft`, and where
 /// [`pre_edge`] fails when it has to supply `ek0` or `edge_step`; and on a
-/// parameter it cannot compute with, which the error names.
+/// parameter it cannot compute with, which the error names. A NaN or infinite
+/// μ from E0 to `kmax` is one, as the spline would carry it to every k where
+/// larch returns a χ(k) of NaN; below E0 it does no harm.
 pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Autobk, ReduceError> {
     if energy_in.len() != mu_in.len() {
         return Err(ReduceError::LengthMismatch {
@@ -419,6 +421,7 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
     let kmin = p.kmin;
 
     let iek0 = index_of(&energy, ek0);
+    number::finite("energy", energy_in, iek0..n, "a finite number from E0 up")?;
     let rgrid = grid.rstep();
     let rbkg = p.rbkg.max(2.0 * rgrid); // larch raises rbkg, leaves rgrid as is
 
@@ -442,6 +445,14 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
     let kout: Vec<f64> = (0..nkout).map(|i| kstep * i as f64).collect();
 
     let iemax = n.min(2 + index_of(&energy, ek0 + kmax * kmax / ETOK)) - 1;
+    // A knot starts from the points five to either side of its own.
+    number::finite_at(
+        ("energy", energy_in),
+        ("mu", mu_in),
+        iek0..n.min(iemax + 6),
+        "a finite number for a background: remove the point, or clamp the counts when the file \
+         is read",
+    )?;
     let order = 3;
     // larch's interpolating spline through the fit range needs order+1 points
     // there, strictly increasing, and the FT window as many output points from

@@ -378,6 +378,9 @@ versioned independently.
   instead of left out silently.
 - In Plot Sites a path file that cannot be read is named and keeps its
   number; the later paths moved down by one.
+- A spectrum with a point that is no number (no counts at one energy)
+  keeps its normalization, and its background is refused with the energy
+  to remove, instead of an empty χ(k).
 
 ## [0.4.1] - 2026-12-17
 

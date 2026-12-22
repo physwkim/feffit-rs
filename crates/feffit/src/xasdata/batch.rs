@@ -120,9 +120,10 @@ pub struct ReduceParams {
 /// The full reduction of one group: normalize → AUTOBK → forward FT → the
 /// R-windowed back FT, so every stage it shows comes from the same parameters,
 /// which it records in [`XasGroup::reduced_with`]. A XANES group
-/// ([`DataType::Xanes`]) is normalized only. A failed stage drops every
-/// derived stage, so no result from earlier parameters is left beside the new
-/// ones; the group keeps the settings it had.
+/// ([`DataType::Xanes`]) is normalized only. No result from earlier parameters
+/// is left beside the new ones, whatever fails: a group that cannot be
+/// normalized keeps no derived stage and the settings it had, and one that can
+/// keeps the normalization when a later stage fails, with `pre` in its settings.
 pub fn reduce_group(
     group: &mut XasGroup,
     pre: &PreEdgeParams,
@@ -132,27 +133,26 @@ pub fn reduce_group(
     err_sigma: f64,
 ) -> Result<(), ReduceError> {
     let settings = group.reduced_with.clone();
-    let xanes = group.data_type == DataType::Xanes;
-    if xanes {
-        group.clear_derived();
-    }
-    let reduced = normalize(group, pre).and_then(|()| {
-        if xanes {
-            Ok(())
-        } else {
-            autobk_group(group, bk, err_sigma)?;
-            xftf_group(group, ft)?;
-            xftr_group(group, xr)?;
-            Ok(())
+    group.clear_derived();
+    normalize(group, pre)?;
+    if group.data_type != DataType::Xanes {
+        let background = |mut g: XasGroup| {
+            autobk_group(&mut g, bk, err_sigma)?;
+            xftf_group(&mut g, ft)?;
+            xftr_group(&mut g, xr)?;
+            Ok::<_, ReduceError>(g)
+        };
+        *group = match background(group.clone()) {
+            Ok(g) => g,
+            Err(e) => {
+                let pre = pre.clone();
+                group.reduced_with = settings.map(|s| ReduceParams { pre, ..s });
+                return Err(e);
+            }
+        };
+        if let Some(record) = &mut group.athena {
+            record.clear_standard();
         }
-    });
-    if reduced.is_err() {
-        group.clear_derived();
-        group.reduced_with = settings;
-        return reduced;
-    }
-    if !xanes && let Some(record) = &mut group.athena {
-        record.clear_standard();
     }
     group.reduced_with = Some(ReduceParams {
         pre: pre.clone(),
@@ -478,13 +478,30 @@ mod tests {
         let had = g.reduced_with.clone();
         g.clear_derived();
         assert_eq!(g.reduced_with, had);
-        // A failed run leaves none of its stages, and the settings the group had.
+        // A failed run leaves the stages before the one that failed, and in the
+        // settings the group had, those of the normalization alone.
         ran(&mut g);
+        let other = PreEdgeParams {
+            e0: Some(8981.0),
+            ..PreEdgeParams::default()
+        };
         let bad = AutobkParams {
             kmin: 30.0,
             ..AutobkParams::default()
         };
-        assert!(reduce_group(&mut g, &pre, &bad, &ft, &xr, 0.0).is_err());
+        assert!(reduce_group(&mut g, &other, &bad, &ft, &xr, 0.0).is_err());
+        assert!(g.norm.is_some() && g.bkg.is_none() && g.chi.is_none() && g.r.is_none());
+        assert_eq!(g.e0, Some(8981.0));
+        let mut kept = had.clone().unwrap();
+        kept.pre = other;
+        assert_eq!(g.reduced_with, Some(kept));
+        // One that cannot be normalized leaves no stage, and its settings.
+        ran(&mut g);
+        let bad = PreEdgeParams {
+            e0: Some(f64::NAN),
+            ..PreEdgeParams::default()
+        };
+        assert!(reduce_group(&mut g, &bad, &bk, &ft, &xr, 0.0).is_err());
         assert!(g.norm.is_none() && g.chi.is_none());
         assert_eq!(g.reduced_with, had);
     }
