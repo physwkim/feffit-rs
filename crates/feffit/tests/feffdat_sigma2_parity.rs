@@ -8,7 +8,7 @@
 
 use std::path::PathBuf;
 
-use feffit::feffdat::{FeffDatFile, sigma2_debye, sigma2_eins};
+use feffit::feffdat::{FeffDatFile, GeomAtom, sigma2_debye, sigma2_eins};
 
 fn data_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data")
@@ -16,6 +16,22 @@ fn data_dir() -> PathBuf {
 
 fn rel(got: f64, want: f64) -> f64 {
     (got - want).abs() / want.abs().max(1e-300)
+}
+
+#[test]
+fn a_debye_model_leaves_out_a_leg_of_no_length_and_names_an_unknown_mass() {
+    let path = FeffDatFile::from_path(data_dir().join("feff0001.dat")).unwrap();
+    let debye = |geom: &[GeomAtom]| sigma2_debye(300.0, 250.0, path.rnorman, geom);
+    let whole = debye(&path.geom).unwrap();
+    assert_eq!(debye(&[]), Ok(0.0));
+    assert_eq!(debye(&path.geom[..1]), Ok(0.0));
+    let mut twice = path.geom.clone();
+    twice.push(path.geom[1].clone());
+    assert_eq!(debye(&twice), Ok(whole));
+
+    let mut unknown = path.geom.clone();
+    unknown[1].mass = 0.0;
+    assert_eq!(debye(&unknown).unwrap_err().name, "mass");
 }
 
 #[test]

@@ -49,10 +49,10 @@ pub fn sigma2_debye(t: f64, theta: f64, rnorman: f64, geom: &[GeomAtom]) -> Resu
         "theta",
         "at least 1e-11 of the temperature t",
     )?;
-    let n = geom.len();
-    if n == 0 {
-        return Ok(0.0);
+    for atom in geom {
+        number::step("mass", atom.mass)?;
     }
+    let n = geom.len();
     let x: Vec<f64> = geom.iter().map(|a| a.x).collect();
     let y: Vec<f64> = geom.iter().map(|a| a.y).collect();
     let z: Vec<f64> = geom.iter().map(|a| a.z).collect();
@@ -69,6 +69,10 @@ pub fn sigma2_debye(t: f64, theta: f64, rnorman: f64, geom: &[GeomAtom]) -> Resu
             let ri1j0 = dist(x[i1], y[i1], z[i1], x[j0], y[j0], z[j0]);
             let ri0i1 = dist(x[i0], y[i0], z[i0], x[i1], y[i1], z[i1]);
             let rj0j1 = dist(x[j0], y[j0], z[j0], x[j1], y[j1], z[j1]);
+            // A leg from an atom to itself has no length to change.
+            if ri0i1 == 0.0 || rj0j1 == 0.0 {
+                continue;
+            }
             let ridotj = (x[i0] - x[i1]) * (x[j0] - x[j1])
                 + (y[i0] - y[i1]) * (y[j0] - y[j1])
                 + (z[i0] - z[i1]) * (z[j0] - z[j1]);
