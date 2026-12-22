@@ -292,9 +292,9 @@ impl LcfWindow {
         }
         ui.horizontal(|ui| {
             let name = ui.label("E range");
-            ui.add(egui::DragValue::new(&mut self.emin).speed(1.0))
+            ui.add(crate::widgets::number(&mut self.emin).speed(1.0))
                 .labelled_by(name.id);
-            ui.add(egui::DragValue::new(&mut self.emax).speed(1.0))
+            ui.add(crate::widgets::number(&mut self.emax).speed(1.0))
                 .on_hover_text("highest energy");
         });
 
@@ -895,18 +895,10 @@ fn fittable(model: &PcaModel) -> usize {
 /// The field of an end of the E range, now at `value`, that sets it to the
 /// number typed or dragged.
 fn end_field(ui: &mut egui::Ui, end: &mut Option<f64>, value: f64) -> egui::Response {
-    let text = |v| egui::emath::format_with_decimals_in_range(v, 0..=2);
     let mut new = value;
-    let field = egui::DragValue::new(&mut new)
+    let field = crate::widgets::number(&mut new)
         .speed(1.0)
-        .custom_formatter(move |v, _| text(v))
-        // egui also takes the text of a field left as it was, which is rounded.
-        .custom_parser(move |t| {
-            if t == text(value) {
-                return Some(value);
-            }
-            t.split_whitespace().collect::<String>().parse().ok()
-        });
+        .custom_formatter(|v, _| egui::emath::format_with_decimals_in_range(v, 0..=2));
     let r = ui.add(field);
     if r.changed() {
         *end = Some(new);
@@ -1023,7 +1015,9 @@ impl PcaWindow {
         }
 
         if let Some(t) = self.trained.get(groups) {
-            ui.add(egui::Slider::new(&mut self.ncomps, 1..=fittable(&t.model)).text("components"));
+            ui.add(
+                crate::widgets::slider(&mut self.ncomps, 1..=fittable(&t.model)).text("components"),
+            );
             let target_label = self
                 .target
                 .and_then(|i| groups.get(i))

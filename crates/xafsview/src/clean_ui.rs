@@ -174,7 +174,7 @@ impl EditXmuState {
                 // --- Deglitch (manual point / range removal) ------------------
                 ui.horizontal(|ui| {
                     ui.add(
-                        egui::DragValue::new(&mut self.deglitch_e)
+                        crate::widgets::number(&mut self.deglitch_e)
                             .speed(0.5)
                             .suffix(" eV"),
                     );
@@ -207,13 +207,13 @@ impl EditXmuState {
                         .response
                         .on_hover_text("remove the points above, below or between");
                     ui.add(
-                        egui::DragValue::new(&mut self.range1)
+                        crate::widgets::number(&mut self.range1)
                             .speed(0.5)
                             .suffix(" eV"),
                     );
                     ui.add_enabled(
                         self.range_side == RangeSide::Between,
-                        egui::DragValue::new(&mut self.range2)
+                        crate::widgets::number(&mut self.range2)
                             .speed(0.5)
                             .suffix(" eV"),
                     );
@@ -232,13 +232,13 @@ impl EditXmuState {
                 ui.horizontal(|ui| {
                     ui.label("keep");
                     ui.add(
-                        egui::DragValue::new(&mut self.trim_lo)
+                        crate::widgets::number(&mut self.trim_lo)
                             .speed(0.5)
                             .suffix(" eV"),
                     );
                     ui.label("…");
                     ui.add(
-                        egui::DragValue::new(&mut self.trim_hi)
+                        crate::widgets::number(&mut self.trim_hi)
                             .speed(0.5)
                             .suffix(" eV"),
                     );
@@ -250,7 +250,10 @@ impl EditXmuState {
                 ui.separator();
                 // --- Smoothing -----------------------------------------------
                 ui.heading("Smoothing");
-                ui.add(egui::Slider::new(&mut self.smooth_sigma, SIGMA.range).text("width σ (eV)"));
+                ui.add(
+                    crate::widgets::slider(&mut self.smooth_sigma, SIGMA.range)
+                        .text("width σ (eV)"),
+                );
                 ui.horizontal(|ui| {
                     ui.radio_value(&mut self.smooth_form, SmoothForm::Lorentzian, "Lorentzian");
                     ui.radio_value(&mut self.smooth_form, SmoothForm::Gaussian, "Gaussian");

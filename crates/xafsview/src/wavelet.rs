@@ -315,9 +315,9 @@ impl WaveletWindow {
                     )
                     .labelled_by(name.id);
                 });
-                ui.add(egui::Slider::new(&mut self.rmin, RMIN.range).text("R min (Å)"));
-                ui.add(egui::Slider::new(&mut self.rmax, RMAX.range).text("R max (Å)"));
-                ui.add(egui::Slider::new(&mut self.nr, NR.range).text("R samples"));
+                ui.add(crate::widgets::slider(&mut self.rmin, RMIN.range).text("R min (Å)"));
+                ui.add(crate::widgets::slider(&mut self.rmax, RMAX.range).text("R max (Å)"));
+                ui.add(crate::widgets::slider(&mut self.nr, NR.range).text("R samples"));
 
                 ui.horizontal(|ui| {
                     if ui

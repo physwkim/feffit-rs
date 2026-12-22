@@ -292,7 +292,7 @@ impl AlignWindow {
                     };
                     let mut from = e + self.from_off;
                     if ui
-                        .add(egui::DragValue::new(&mut from).speed(0.1))
+                        .add(crate::widgets::number(&mut from).speed(0.1))
                         .labelled_by(l.id)
                         .changed()
                     {
@@ -303,7 +303,7 @@ impl AlignWindow {
                 ui.horizontal(|ui| {
                     let l = ui.label("to (eV)");
                     self.dirty |= ui
-                        .add(egui::DragValue::new(&mut self.to).speed(0.1))
+                        .add(crate::widgets::number(&mut self.to).speed(0.1))
                         .labelled_by(l.id)
                         .changed();
                     if let Some(e) = &self.edge {
@@ -333,12 +333,12 @@ impl AlignWindow {
         ui.horizontal(|ui| {
             let l = ui.label("Fit from");
             changed |= ui
-                .add(egui::DragValue::new(&mut self.fit.range.0).speed(0.5))
+                .add(crate::widgets::number(&mut self.fit.range.0).speed(0.5))
                 .labelled_by(l.id)
                 .changed();
             let l = ui.label("to");
             changed |= ui
-                .add(egui::DragValue::new(&mut self.fit.range.1).speed(0.5))
+                .add(crate::widgets::number(&mut self.fit.range.1).speed(0.5))
                 .labelled_by(l.id)
                 .changed();
             ui.label("eV");
@@ -566,14 +566,15 @@ impl AlignWindow {
                 };
                 let l = ui.label(&groups[i].label);
                 let mut shift = r.shift;
-                ui.add(
-                    egui::DragValue::new(&mut shift)
-                        .speed(0.01)
-                        .fixed_decimals(4),
-                )
-                .labelled_by(l.id);
-                // A field left unedited writes back the decimals it shows.
-                if format!("{shift:.4}") != format!("{:.4}", r.shift) {
+                if ui
+                    .add(
+                        crate::widgets::number(&mut shift)
+                            .speed(0.01)
+                            .fixed_decimals(4),
+                    )
+                    .labelled_by(l.id)
+                    .changed()
+                {
                     r.shift = shift;
                     edited = true;
                 }

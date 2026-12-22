@@ -1071,6 +1071,13 @@ mod tests {
         assert!(found.is_empty(), "{found:#?}");
     }
 
+    /// A number field of any other module would round its value when left.
+    #[test]
+    fn no_other_module_makes_a_number_field_of_its_own() {
+        let found = found_outside("widgets.rs", &["DragValue", "Slider::", "drag_angle"]);
+        assert!(found.is_empty(), "{found:#?}");
+    }
+
     #[test]
     fn a_missing_output_folder_is_created() {
         let root = std::env::temp_dir().join(format!("xafsview_missing_{}", std::process::id()));

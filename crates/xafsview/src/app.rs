@@ -257,6 +257,8 @@ pub struct XafsViewApp {
     /// The slider edits this freely; the live zoom is applied only when the drag
     /// ends, so the UI doesn't reflow under the cursor on every drag tick.
     ui_scale: f32,
+    /// Whether the slider was moved or typed in since the zoom was set.
+    ui_scale_edited: bool,
     /// Mirror of the active visuals' dark/light choice, kept by the Settings
     /// toggle so [`Prefs::capture`] can persist it (eframe's `save` has no
     /// `Context` to read the live visuals from).
@@ -593,6 +595,7 @@ impl XafsViewApp {
             status: Default::default(),
             jobs: Default::default(),
             ui_scale,
+            ui_scale_edited: false,
             dark_mode,
             mcp: None,
             mcp_port: mcp_port.unwrap_or(mcp::DEFAULT_PORT),
@@ -3643,6 +3646,7 @@ impl XafsViewApp {
             status: _,
             jobs: _,
             ui_scale: _,
+            ui_scale_edited: _,
             dark_mode: _,
             mcp: _,
             mcp_port: _,
@@ -5754,7 +5758,7 @@ impl XafsViewApp {
                                 && self.show_all_groups
                                 && ui
                                     .add(
-                                        egui::Slider::new(&mut self.stack, 0.0..=5.0)
+                                        crate::widgets::slider(&mut self.stack, 0.0..=5.0)
                                             .text("Stacking"),
                                     )
                                     .on_hover_text(
@@ -6053,20 +6057,17 @@ impl XafsViewApp {
                     ui.close();
                 }
             });
+            let mut scaling = false;
             ui.menu_button("Settings", |ui| {
                 ui.set_min_width(200.0);
                 // Overall UI scale (font size): scales text and spacing together
                 // via egui's zoom factor, which the Context keeps across frames.
                 let name = ui.label("Font size");
                 let resp = ui
-                    .add(egui::Slider::new(&mut self.ui_scale, 0.8..=2.0).step_by(0.05))
+                    .add(crate::widgets::slider(&mut self.ui_scale, 0.8..=2.0).step_by(0.05))
                     .labelled_by(name.id);
-                // Apply only when the adjustment finishes — the drag is released
-                // or a typed value is committed — so the whole UI doesn't rescale
-                // (and the slider slip out from under the cursor) on every tick.
-                if resp.drag_stopped() || resp.lost_focus() {
-                    ui.ctx().set_zoom_factor(self.ui_scale);
-                }
+                self.ui_scale_edited |= resp.changed();
+                scaling = resp.has_focus() || resp.dragged();
                 if ui.button("Reset to default").clicked() {
                     self.ui_scale = DEFAULT_UI_SCALE;
                     ui.ctx().set_zoom_factor(DEFAULT_UI_SCALE);
@@ -6104,6 +6105,13 @@ impl XafsViewApp {
                     }
                 }
             });
+            // Apply only when the adjustment finishes — the drag is released
+            // or a typed value is committed — so the whole UI doesn't rescale
+            // (and the slider slip out from under the cursor) on every tick.
+            if self.ui_scale_edited && !scaling {
+                self.ui_scale_edited = false;
+                ui.ctx().set_zoom_factor(self.ui_scale);
+            }
             ui.menu_button("Help", |ui| {
                 if ui.button("About XAFSView…").clicked() {
                     self.about_open = true;

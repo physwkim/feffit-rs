@@ -455,12 +455,12 @@ impl ImportState {
             let mut n = self.skip_edit.or(self.header_skip).unwrap_or(auto);
             let max = self.file.header.len() + self.file.nrows();
             let r = ui
-                .add(egui::DragValue::new(&mut n).range(0..=max))
+                .add(crate::widgets::number(&mut n).range(0..=max))
                 .on_hover_text("Lines to treat as header (skip) before the data");
             if r.changed() {
                 self.skip_edit = Some(n);
             }
-            if r.drag_stopped() || r.lost_focus() {
+            if !r.has_focus() && !r.dragged() {
                 new_skip = self.skip_edit.take().map(Some);
             }
             match self.header_skip {

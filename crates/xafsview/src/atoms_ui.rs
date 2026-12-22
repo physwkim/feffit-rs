@@ -1250,7 +1250,7 @@ impl PlotSitesWindow {
                 let name = ui.label("Shell #");
                 let nsh = self.shells.len();
                 if ui
-                    .add(egui::DragValue::new(&mut self.shell_count).range(1..=nsh))
+                    .add(crate::widgets::number(&mut self.shell_count).range(1..=nsh))
                     .labelled_by(name.id)
                     .changed()
                 {
@@ -1274,7 +1274,7 @@ impl PlotSitesWindow {
                     let name = ui.label("Path #");
                     let last = self.paths.len() - 1;
                     if ui
-                        .add(egui::DragValue::new(&mut self.path_idx).range(0..=last))
+                        .add(crate::widgets::number(&mut self.path_idx).range(0..=last))
                         .labelled_by(name.id)
                         .changed()
                     {

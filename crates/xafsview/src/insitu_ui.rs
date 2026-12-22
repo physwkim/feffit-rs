@@ -849,10 +849,10 @@ impl InsituWindow {
             );
             ui.horizontal(|ui| {
                 let name = ui.label("Start [eV]");
-                ui.add(egui::DragValue::new(&mut self.e_start).speed(1.0))
+                ui.add(crate::widgets::number(&mut self.e_start).speed(1.0))
                     .labelled_by(name.id);
                 let name = ui.label("Stop [eV]");
-                ui.add(egui::DragValue::new(&mut self.e_stop).speed(1.0))
+                ui.add(crate::widgets::number(&mut self.e_stop).speed(1.0))
                     .labelled_by(name.id);
             });
             ui.horizontal(|ui| {
@@ -973,13 +973,13 @@ impl InsituWindow {
             let step = ((self.vmax - self.vmin).abs() / 200.0).max(1e-6);
             let lo = ui.add_enabled(
                 !self.autoscale,
-                egui::DragValue::new(&mut self.vmin)
+                crate::widgets::number(&mut self.vmin)
                     .speed(step)
                     .prefix("min "),
             );
             let hi = ui.add_enabled(
                 !self.autoscale,
-                egui::DragValue::new(&mut self.vmax)
+                crate::widgets::number(&mut self.vmax)
                     .speed(step)
                     .prefix("max "),
             );

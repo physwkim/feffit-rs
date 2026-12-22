@@ -526,13 +526,13 @@ impl PlotDataWindow {
         // stored unweighted) so the overlay tracks the slider.
         let mut kw = self.loaded.kweight();
         if ui
-            .add(egui::Slider::new(&mut kw, KWEIGHT.range).text("G_kweight"))
+            .add(crate::widgets::slider(&mut kw, KWEIGHT.range).text("G_kweight"))
             .changed()
         {
             self.set_kweight(kw);
         }
         if ui
-            .add(egui::Slider::new(&mut self.stack, STACK.range).text("Stacking"))
+            .add(crate::widgets::slider(&mut self.stack, STACK.range).text("Stacking"))
             .changed()
         {
             self.dirty = true;
@@ -586,16 +586,16 @@ impl PlotDataWindow {
             .labelled_by(name.id);
         ui.horizontal(|ui| {
             let name = ui.label("from");
-            ui.add(egui::DragValue::new(&mut self.peak_lo).speed(0.5))
+            ui.add(crate::widgets::number(&mut self.peak_lo).speed(0.5))
                 .labelled_by(name.id);
             let name = ui.label("to");
-            ui.add(egui::DragValue::new(&mut self.peak_hi).speed(0.5))
+            ui.add(crate::widgets::number(&mut self.peak_hi).speed(0.5))
                 .labelled_by(name.id);
         });
         if self.peak_mode == PeakMode::AtY {
             ui.horizontal(|ui| {
                 let name = ui.label("target y");
-                ui.add(egui::DragValue::new(&mut self.peak_target).speed(0.01))
+                ui.add(crate::widgets::number(&mut self.peak_target).speed(0.01))
                     .labelled_by(name.id);
             });
         }

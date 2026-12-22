@@ -2026,6 +2026,47 @@ fn a_chi_files_header_names_its_groups_settings() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The number typed is what the field shows from then on, so it has to count
+/// when the field goes away before Enter.
+#[test]
+fn a_number_typed_counts_when_its_window_or_menu_is_closed() {
+    use egui::accesskit::Role;
+    let type_in = |h: &mut Harness<'static, XafsViewApp>, name: &str, text: &str| {
+        let mut fields = h.query_all_by(|n| n.role() == Role::SpinButton);
+        let named = |n: &egui_kittest::Node| n.accesskit_node().label().as_deref() == Some(name);
+        fields.find(named).unwrap().focus();
+        drop(fields);
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text(text.to_owned()));
+        h.run();
+    };
+    let dir = folder("goes-away", &[("short.dat", SHORT)]);
+    let mut h = harness();
+    let app = h.state_mut();
+    app.open_data.open_on(None, Vec::new());
+    let raw = dir.join("short.dat").display().to_string().into();
+    app.open_data.apply_mcp(None, &[raw], &[], false).unwrap();
+    app.sync_import_to_representative();
+    h.run();
+    let lines = "Lines to treat as header (skip) before the data";
+    type_in(&mut h, lines, "3");
+    h.state_mut().open_data.open = false;
+    h.run();
+    h.state_mut().open_data.open = true;
+    h.run();
+    let skipped = h.state().import.as_ref().unwrap().header_skip();
+    h.state_mut().open_data.open = false;
+    h.run();
+    click(&mut h, "Settings");
+    type_in(&mut h, "Font size", "1.5");
+    // With one menu open, the pointer over another opens that instead.
+    h.get_by_label("Help").hover();
+    h.run();
+    assert_eq!((skipped, h.ctx.zoom_factor()), (Some(3), 1.5));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A load over MCP reads with its own columns: those chosen in Open data for
 /// the files staged there stay.
 #[test]
@@ -3010,7 +3051,7 @@ mod output_files {
         }
     }
 
-    const CU_FEFF_INP: &str = "\
+    pub(super) const CU_FEFF_INP: &str = "\
  TITLE small Cu
  EDGE      K
  S02       1.0
@@ -3034,7 +3075,7 @@ mod output_files {
 ";
 
     /// Make an MCP request and step frames until its reply.
-    fn ask(
+    pub(super) fn ask(
         h: &mut Harness<'static, XafsViewApp>,
         request: impl FnOnce(crate::mcp::TextReply) -> crate::mcp::McpRequest,
     ) -> Result<String, String> {
@@ -5866,7 +5907,7 @@ fn a_tools_result_goes_with_a_change_of_its_groups() {
 mod held_results {
     use super::*;
     use crate::mcp::McpRequest;
-    use egui::accesskit::{Action, ActionRequest, Role, Toggled};
+    use egui::accesskit::{Action, ActionData, ActionRequest, Role, Toggled};
     use std::collections::BTreeSet;
 
     type App = Harness<'static, XafsViewApp>;
@@ -6358,7 +6399,7 @@ mod held_results {
         "folders": sub_base_draft;
         "about": about_open;
         "log": status;
-        _: jobs, ui_scale, dark_mode, mcp, mcp_port, mcp_job_reply, mcp_feff_reply,
+        _: jobs, ui_scale, ui_scale_edited, dark_mode, mcp, mcp_port, mcp_job_reply, mcp_feff_reply,
             mcp_shot_replies, mcp_shot_tx, mcp_shot_rx,
     }
 
@@ -6885,6 +6926,26 @@ mod held_results {
             }
             settle(h);
         }
+
+        /// Undo the change that made `after` of `before`.
+        fn set_back(
+            &self,
+            h: &mut App,
+            before: Vec<(Setting, String)>,
+            after: &[(Setting, String)],
+        ) {
+            for (s, to) in before {
+                let differs =
+                    |all: &[(Setting, String)]| all.iter().any(|(k, v)| *k == s && *v != to);
+                // A choice is taken back by making the one before.
+                if differs(after)
+                    && (to != "False" || s.0.starts_with("CheckBox"))
+                    && differs(&self.now(h))
+                {
+                    self.set(h, &s, Some(&to));
+                }
+            }
+        }
     }
 
     /// A key pressed and let go. Put into the input of the next frame, it takes
@@ -7040,17 +7101,7 @@ mod held_results {
                         self.each(h, new);
                     }
                 }
-                for (s, to) in before {
-                    let differs =
-                        |all: &[(Setting, String)]| all.iter().any(|(k, v)| *k == s && *v != to);
-                    // A choice is taken back by making the one before.
-                    if differs(&after)
-                        && (to != "False" || s.0.starts_with("CheckBox"))
-                        && differs(&self.settings.now(h))
-                    {
-                        self.settings.set(h, &s, Some(&to));
-                    }
-                }
+                self.settings.set_back(h, before, &after);
                 assert!(
                     press(h, self.case, &self.settings, &self.of),
                     "{}: {s:?} set back",
@@ -7088,6 +7139,14 @@ mod held_results {
         }
     }
 
+    /// What a sweep's thread found, or why it broke off.
+    fn found_by(run: std::thread::ScopedJoinHandle<Vec<String>>) -> Vec<String> {
+        run.join().unwrap_or_else(|e| {
+            let why = e.downcast_ref::<String>().cloned();
+            vec![why.unwrap_or("panicked".to_owned())]
+        })
+    }
+
     #[test]
     fn a_result_kept_after_a_change_of_its_settings_names_them() {
         let said = Said::default();
@@ -7100,17 +7159,7 @@ mod held_results {
                     s.spawn(move || sweep_settings(case, part, said))
                 })
                 .collect();
-            runs.into_iter()
-                .flat_map(|r| {
-                    r.join().unwrap_or_else(|e| {
-                        vec![
-                            e.downcast_ref::<String>()
-                                .cloned()
-                                .unwrap_or("panicked".to_owned()),
-                        ]
-                    })
-                })
-                .collect()
+            runs.into_iter().flat_map(found_by).collect()
         });
         assert!(found.is_empty(), "{}", found.join("\n"));
         let said = said.into_inner().unwrap();
@@ -7125,6 +7174,241 @@ mod held_results {
         }
     }
 
+    /// The number fields of the tab or window a case shows, each entered and
+    /// left once: that is no change.
+    struct Untouched<'a> {
+        case: &'a Case,
+        settings: Settings,
+        dir: std::path::PathBuf,
+        of: Vec<usize>,
+        left: BTreeSet<(egui::accesskit::NodeId, Setting)>,
+        seen: BTreeSet<Setting>,
+        found: Vec<String>,
+    }
+
+    impl Untouched<'_> {
+        fn numbers(&self, h: &App) -> Vec<(Setting, String)> {
+            let mut all = self.settings.now(h);
+            all.retain(|((kind, _), _)| kind.starts_with("SpinButton"));
+            all
+        }
+
+        fn id(&self, h: &App, s: &Setting) -> (egui::accesskit::NodeId, Setting) {
+            let node = self.settings.node(h, s).unwrap();
+            (node.accesskit_node().locate().0, s.clone())
+        }
+
+        fn ask(&self, h: &mut App, s: &Setting, action: Action, value: Option<f64>) {
+            let node = self.settings.node(h, s).unwrap();
+            let (target_node, target_tree) = node.accesskit_node().locate();
+            let request = ActionRequest {
+                action,
+                target_tree,
+                target_node,
+                data: value.map(ActionData::NumericValue),
+            };
+            let typed = &mut h.input_mut().events;
+            typed.push(egui::Event::AccessKitActionRequest(request));
+        }
+
+        /// Give the fields not yet left more digits than they write, compute
+        /// with them, and pass through the fields.
+        fn leave(&mut self, h: &mut App) {
+            let mut new = self.numbers(h);
+            new.retain(|(s, _)| !self.left.contains(&self.id(h, s)));
+            if new.is_empty() {
+                return;
+            }
+            let mut given = Vec::new();
+            for (s, v) in new {
+                let v: f64 = v.parse().unwrap();
+                let node = self.settings.node(h, &s).unwrap();
+                let max = node.accesskit_node().max_numeric_value();
+                let by = 0.0123456789 * v.abs().clamp(0.1, 1.0);
+                let over = max.is_some_and(|max| v + by > max);
+                let v = v + if over { -by } else { by };
+                self.ask(h, &s, Action::SetValue, Some(v));
+                given.push((s, v.to_string()));
+            }
+            settle(h);
+            press(h, self.case, &self.settings, &self.of);
+            // What a save says of itself is there from then on.
+            screen(h, self.case, &self.dir);
+            settle(h);
+            let name = self.case.name;
+            let before = (self.numbers(h), screen(h, self.case, &self.dir));
+            for now in &before.0 {
+                let (s, v) = now;
+                if !self.left.insert(self.id(h, s)) {
+                    continue;
+                }
+                let node = self.settings.node(h, s).unwrap();
+                let text = node.accesskit_node().value().unwrap();
+                assert!(
+                    !given.contains(now) || !text.contains(v.as_str()),
+                    "{name}: {s:?} shows all of {v}"
+                );
+                self.ask(h, s, Action::Focus, None);
+                h.step();
+                let typed_in = self.settings.node(h, s).unwrap().is_focused();
+                assert!(typed_in, "{name}: {s:?} not entered");
+            }
+            let enter = key(egui::Modifiers::NONE, egui::Key::Enter);
+            h.input_mut().events.extend(enter);
+            settle(h);
+            let after = (self.numbers(h), screen(h, self.case, &self.dir));
+            for (was, is) in before.0.iter().zip(&after.0) {
+                if was != is {
+                    self.found.push(format!("{name}: {was:?} left as {is:?}"));
+                }
+            }
+            for gone in before.1.difference(&after.1) {
+                self.found.push(format!("{name}: {gone:.200} gone"));
+            }
+        }
+
+        /// What the setting is changed to in turn: a list's entries by name.
+        fn others(&self, h: &mut App, s: &Setting) -> Vec<Option<String>> {
+            if !s.0.starts_with("ComboBox") {
+                return vec![None];
+            }
+            let before = ids(h);
+            self.settings.node(h, s).unwrap().click_accesskit();
+            h.run();
+            let entries = h.query_all_by(|_| true).filter_map(|n| {
+                let n = n.accesskit_node();
+                let other = n.toggled() == Some(Toggled::False);
+                (other && !before.contains(&n.locate().0)).then(|| n.label())
+            });
+            let entries = entries.collect();
+            let escape = key(egui::Modifiers::NONE, egui::Key::Escape);
+            h.input_mut().events.extend(escape);
+            settle(h);
+            entries
+        }
+
+        fn unseen(&mut self, h: &App) -> Vec<(Setting, String)> {
+            let mut all = self.settings.now(h);
+            all.retain(|(s, _)| self.seen.insert(s.clone()));
+            all
+        }
+
+        /// Change these settings, for the fields that come out.
+        fn each(&mut self, h: &mut App, which: Vec<(Setting, String)>) {
+            for (s, now) in which {
+                let kind = s.0.split(' ').next().unwrap();
+                // The choice made: the others of its kind are changed.
+                let made = now == "True" && kind != "CheckBox";
+                if made || !["Button", "CheckBox", "ComboBox", "RadioButton"].contains(&kind) {
+                    continue;
+                }
+                let before = self.settings.now(h);
+                for to in self.others(h, &s) {
+                    self.settings.set(h, &s, to.as_deref());
+                    self.leave(h);
+                    let new = self.unseen(h);
+                    self.each(h, new);
+                }
+                let after = self.settings.now(h);
+                self.settings.set_back(h, before, &after);
+            }
+        }
+    }
+
+    fn sweep_untouched(case: &Case, tab: Tab) -> Vec<String> {
+        let (mut h, dir) = opened(case, "left");
+        let h = &mut h;
+        h.state_mut().tab = tab;
+        settle(h);
+        let settings = Settings::of(h, case);
+        h.query_all_by(|n| n.role() == Role::DisclosureTriangle)
+            .filter(|n| !settings.elsewhere.contains(&n.accesskit_node().locate().0))
+            .for_each(|header| header.click_accesskit());
+        settle(h);
+        let mut sweep = Untouched {
+            case,
+            settings,
+            dir,
+            of: case.of.iter().map(|l| at(h, l)).collect(),
+            left: BTreeSet::new(),
+            seen: BTreeSet::new(),
+            found: Vec::new(),
+        };
+        sweep.leave(h);
+        if case.parts > 0 {
+            let all = sweep.unseen(h);
+            sweep.each(h, all);
+        }
+        std::fs::remove_dir_all(sweep.dir).unwrap();
+        sweep.found
+    }
+
+    /// The one number field of a menu, on an app zoomed in by the keyboard.
+    fn font_size_untouched() -> Vec<String> {
+        let mut h = harness();
+        h.run();
+        h.ctx.set_zoom_factor(1.5);
+        click(&mut h, "Settings");
+        let of = "Font size";
+        h.query_all_by(|n| n.role() == Role::SpinButton)
+            .find(|n| n.accesskit_node().label().as_deref() == Some(of))
+            .unwrap()
+            .focus();
+        h.run();
+        h.key_press(egui::Key::Enter);
+        h.run();
+        let zoom = h.ctx.zoom_factor();
+        let kept = zoom == 1.5;
+        Vec::from_iter((!kept).then(|| format!("{of}: a zoom of 1.5 left as {zoom}")))
+    }
+
+    /// Every tab and window, with its results where it has some.
+    #[test]
+    fn a_number_field_left_as_it_was_changes_nothing() {
+        let bare = |name: &'static str, tools: &'static [&'static str]| Case {
+            name,
+            tools,
+            run: match name {
+                "open_data" => |h| {
+                    let dir = h.state().session.folders.feffit_dir.clone();
+                    ask!(h, OpenData, {"dir": dir, "stage": ["a.dat"]})
+                },
+                "plot_sites" => |h| {
+                    let app = h.state_mut();
+                    app.session.folders.atoms_dir = app.session.folders.feffit_dir.clone();
+                    app.feff_inp = output_files::CU_FEFF_INP.to_owned();
+                    let backend = Some("feff8l".to_owned());
+                    output_files::ask(h, |reply| McpRequest::RunFeff { backend, reply })
+                },
+                _ => |_| Ok(String::new()),
+            },
+            save: Save::Shown,
+            ..CASE
+        };
+        let windows = crate::mcp::WINDOW_NAMES.iter();
+        let windows = windows.filter(|w| !CASES.iter().any(|c| c.tools[0] == **w));
+        // A hundred buttons and no field.
+        let windows = windows.filter(|w| **w != "periodic_table");
+        // That tab is under every case.
+        let tabs = Tab::ALL.into_iter().filter(|tab| *tab != Tab::Autobk);
+        let tabs = tabs.map(|tab| (bare(tab.label(), &["set_tab"]), tab));
+        let views: Vec<(Case, Tab)> = windows
+            .map(|w| (bare(w, std::slice::from_ref(w)), Tab::Autobk))
+            .chain(tabs)
+            .collect();
+        let views = views.iter().map(|(case, tab)| (case, *tab));
+        let found: Vec<String> = std::thread::scope(|s| {
+            let cases = CASES.iter().map(|case| (case, Tab::Autobk));
+            let mut runs: Vec<_> = cases
+                .chain(views)
+                .map(|(case, tab)| s.spawn(move || sweep_untouched(case, tab)))
+                .collect();
+            runs.push(s.spawn(font_size_untouched));
+            runs.into_iter().flat_map(found_by).collect()
+        });
+        assert!(found.is_empty(), "{}", found.join("\n"));
+    }
+
     #[test]
     fn a_result_goes_with_a_change_of_its_groups() {
         let found: Vec<String> = std::thread::scope(|s| {
@@ -7132,17 +7416,7 @@ mod held_results {
                 .iter()
                 .map(|case| s.spawn(move || sweep(case)))
                 .collect();
-            runs.into_iter()
-                .flat_map(|r| {
-                    r.join().unwrap_or_else(|e| {
-                        vec![
-                            e.downcast_ref::<String>()
-                                .cloned()
-                                .unwrap_or("panicked".to_owned()),
-                        ]
-                    })
-                })
-                .collect()
+            runs.into_iter().flat_map(found_by).collect()
         });
         assert!(found.is_empty(), "{}", found.join("\n"));
     }

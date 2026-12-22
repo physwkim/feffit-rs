@@ -2118,7 +2118,7 @@ impl FeffitUi {
                                         .labelled_by(label.id);
                                     }
                                     _ => {
-                                        ui.add(egui::DragValue::new(&mut loc.value).speed(0.001))
+                                        ui.add(crate::widgets::number(&mut loc.value).speed(0.001))
                                             .labelled_by(label.id);
                                     }
                                 }
@@ -2248,7 +2248,7 @@ impl FeffitUi {
                         |ui| {
                             match row.kind {
                                 ParamKind::Vary | ParamKind::Fixed => {
-                                    ui.add(egui::DragValue::new(&mut row.value).speed(0.01))
+                                    ui.add(crate::widgets::number(&mut row.value).speed(0.01))
                                         .on_hover_text(format!("{} value", row.name));
                                 }
                                 ParamKind::Expr => {
@@ -2564,7 +2564,7 @@ fn bounds_ui(ui: &mut egui::Ui, bounds: &mut Bounds, name: &str, speed: f64) {
         (&mut bounds.max, "max", f64::INFINITY),
     ] {
         ui.add(
-            egui::DragValue::new(value)
+            crate::widgets::number(value)
                 .speed(speed)
                 .custom_formatter(|v, decimals| match v {
                     f64::INFINITY => "∞".to_owned(),

@@ -403,7 +403,7 @@ impl IonChamberWindow {
                 .labelled_by(name.id);
             ui.end_row();
             let name = ui.label("voltage (V)");
-            ui.add(egui::DragValue::new(&mut self.volts).speed(0.05))
+            ui.add(crate::widgets::number(&mut self.volts).speed(0.05))
                 .labelled_by(name.id);
             ui.end_row();
             let name = ui.label("sensitivity (A/V)");
@@ -794,7 +794,7 @@ impl KeConvertWindow {
             |ui| {
                 ui.horizontal(|ui| {
                     let name = ui.label("Edge E₀ (eV)");
-                    ui.add(egui::DragValue::new(&mut self.e0).speed(0.1))
+                    ui.add(crate::widgets::number(&mut self.e0).speed(0.1))
                         .labelled_by(name.id);
                     if let Some(e0) = group_e0
                         && ui
@@ -812,7 +812,7 @@ impl KeConvertWindow {
                 ui.horizontal(|ui| {
                     let name = ui.label("E");
                     ui.add(
-                        egui::DragValue::new(&mut self.energy)
+                        crate::widgets::number(&mut self.energy)
                             .speed(0.5)
                             .suffix(" eV"),
                     )

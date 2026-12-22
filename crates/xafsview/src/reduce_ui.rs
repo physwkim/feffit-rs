@@ -635,12 +635,16 @@ impl ReductionUi {
                                 let mut shown = detected_e0.unwrap_or(self.e0);
                                 ui.add_enabled(
                                     false,
-                                    egui::DragValue::new(&mut shown).speed(0.1).suffix(" eV"),
+                                    crate::widgets::number(&mut shown).speed(0.1).suffix(" eV"),
                                 );
                             } else {
-                                menus.push(ui.add(
-                                    egui::DragValue::new(&mut self.e0).speed(0.1).suffix(" eV"),
-                                ));
+                                menus.push(
+                                    ui.add(
+                                        crate::widgets::number(&mut self.e0)
+                                            .speed(0.1)
+                                            .suffix(" eV"),
+                                    ),
+                                );
                             }
                         });
                         for r in menus {
@@ -665,7 +669,7 @@ impl ReductionUi {
                                 let mut shown = fitted_step.unwrap_or(self.step);
                                 ui.add_enabled(
                                     false,
-                                    egui::DragValue::new(&mut shown).speed(0.001),
+                                    crate::widgets::number(&mut shown).speed(0.001),
                                 )
                                 .labelled_by(name.id);
                             } else {
@@ -709,13 +713,13 @@ impl ReductionUi {
                         ] {
                             let name = ui.label(label);
                             if manual {
-                                ui.add(egui::DragValue::new(value).speed(1.0).suffix(" eV"))
+                                ui.add(crate::widgets::number(value).speed(1.0).suffix(" eV"))
                                     .labelled_by(name.id);
                             } else {
                                 let mut shown = resolved.unwrap_or(*value);
                                 ui.add_enabled(
                                     false,
-                                    egui::DragValue::new(&mut shown).speed(1.0).suffix(" eV"),
+                                    crate::widgets::number(&mut shown).speed(1.0).suffix(" eV"),
                                 )
                                 .labelled_by(name.id);
                             }

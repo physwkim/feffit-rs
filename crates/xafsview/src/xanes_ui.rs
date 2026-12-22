@@ -181,7 +181,7 @@ impl XanesWindow {
         ui.horizontal(|ui| {
             for (v, prefix) in [(&mut self.rlo, "lo "), (&mut self.rhi, "hi ")] {
                 self.dirty |= ui
-                    .add(egui::DragValue::new(v).speed(1.0).prefix(prefix))
+                    .add(crate::widgets::number(v).speed(1.0).prefix(prefix))
                     .changed();
             }
         });
@@ -203,7 +203,7 @@ impl XanesWindow {
         ui.separator();
         let name = ui.strong("x @ y");
         ui.horizontal(|ui| {
-            ui.add(egui::DragValue::new(&mut self.yval).speed(0.01))
+            ui.add(crate::widgets::number(&mut self.yval).speed(0.01))
                 .labelled_by(name.id);
             if ui.button("Find x at y").clicked() {
                 self.cursor_x_at_y(groups);
@@ -222,13 +222,13 @@ impl XanesWindow {
             egui::Grid::new("xanes_arc").num_columns(2).show(ui, |ui| {
                 let name = ui.label("amplitude");
                 ch |= ui
-                    .add(egui::DragValue::new(&mut self.amp).speed(0.01))
+                    .add(crate::widgets::number(&mut self.amp).speed(0.01))
                     .labelled_by(name.id)
                     .changed();
                 ui.end_row();
                 let name = ui.label("center (eV)");
                 ch |= ui
-                    .add(egui::DragValue::new(&mut self.center).speed(0.5))
+                    .add(crate::widgets::number(&mut self.center).speed(0.5))
                     .labelled_by(name.id)
                     .changed();
                 ui.end_row();
@@ -240,13 +240,13 @@ impl XanesWindow {
                 ui.end_row();
                 let name = ui.label("slope");
                 ch |= ui
-                    .add(egui::DragValue::new(&mut self.slope).speed(1e-5))
+                    .add(crate::widgets::number(&mut self.slope).speed(1e-5))
                     .labelled_by(name.id)
                     .changed();
                 ui.end_row();
                 let name = ui.label("intercept");
                 ch |= ui
-                    .add(egui::DragValue::new(&mut self.intercept).speed(0.01))
+                    .add(crate::widgets::number(&mut self.intercept).speed(0.01))
                     .labelled_by(name.id)
                     .changed();
                 ui.end_row();

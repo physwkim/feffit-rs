@@ -574,10 +574,10 @@ impl WatcherWindow {
                 ui.weak("By the foils when both have one, else by μ(E), as Athena does.");
                 ui.horizontal(|ui| {
                     let l = ui.label("Fit from");
-                    ui.add(egui::DragValue::new(&mut self.fit.range.0).speed(0.5))
+                    ui.add(crate::widgets::number(&mut self.fit.range.0).speed(0.5))
                         .labelled_by(l.id);
                     let l = ui.label("to");
-                    ui.add(egui::DragValue::new(&mut self.fit.range.1).speed(0.5))
+                    ui.add(crate::widgets::number(&mut self.fit.range.1).speed(0.5))
                         .labelled_by(l.id);
                     ui.label("eV");
                 })

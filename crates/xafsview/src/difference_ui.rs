@@ -226,7 +226,7 @@ impl DifferenceWindow {
                 ui.horizontal(|ui| {
                     let l = ui.label("multiplier m");
                     changed |= ui
-                        .add(egui::DragValue::new(&mut self.multiplier).speed(0.01))
+                        .add(crate::widgets::number(&mut self.multiplier).speed(0.01))
                         .labelled_by(l.id)
                         .changed();
                 });
@@ -235,14 +235,14 @@ impl DifferenceWindow {
                 ui.horizontal(|ui| {
                     changed |= ui
                         .add(
-                            egui::DragValue::new(&mut self.xmin)
+                            crate::widgets::number(&mut self.xmin)
                                 .speed(0.5)
                                 .prefix("min "),
                         )
                         .changed();
                     changed |= ui
                         .add(
-                            egui::DragValue::new(&mut self.xmax)
+                            crate::widgets::number(&mut self.xmax)
                                 .speed(0.5)
                                 .prefix("max "),
                         )
@@ -272,14 +272,14 @@ impl DifferenceWindow {
                 ui.horizontal(|ui| {
                     changed |= ui
                         .add(
-                            egui::DragValue::new(&mut self.qmin)
+                            crate::widgets::number(&mut self.qmin)
                                 .speed(0.05)
                                 .prefix("q min "),
                         )
                         .changed();
                     changed |= ui
                         .add(
-                            egui::DragValue::new(&mut self.qmax)
+                            crate::widgets::number(&mut self.qmax)
                                 .speed(0.05)
                                 .prefix("q max "),
                         )

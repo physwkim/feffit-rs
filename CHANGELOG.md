@@ -318,6 +318,11 @@ versioned independently.
 - An Autobk setting typed without Enter is applied to the group it was
   typed for when another tab, window or group is picked, or Start is
   pressed; the field showed the new value over a curve of the old one.
+- Entering a number field and leaving it no longer rounds its value to
+  the decimals shown, and no longer reduces the group again; leaving the
+  font size untouched keeps a zoom set by keyboard, and a header line
+  count or font size typed without Enter counts when its window or menu
+  closes.
 
 ## [0.4.1] - 2026-12-17
 

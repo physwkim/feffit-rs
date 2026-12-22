@@ -3,10 +3,13 @@
 //! colour — the same accent that marks the selected tab and toggles, so the UI
 //! has one accent language instead of a second competing one.
 
+use std::cell::Cell;
 use std::collections::HashSet;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
-use eframe::egui::{self, Response, Vec2};
+use eframe::egui::{self, Response, Vec2, emath::Numeric};
 
 /// Uniform button size for a form's action row (Autobk / Feffit / Feff / Atoms).
 pub const ROW_BTN: Vec2 = Vec2::new(112.0, 28.0);
@@ -15,25 +18,44 @@ pub const ROW_BTN: Vec2 = Vec2::new(112.0, 28.0);
 pub const BROWSE_BTN: Vec2 = Vec2::new(76.0, 22.0);
 
 /// Uniform numeric-field width for the parameter form grids. Qt spin boxes in
-/// a form are equal-width; egui's `DragValue` hugs its text, so a column of
-/// them renders ragged ("3.0" narrower than "14.0"). Doubles as the grids'
+/// a form are equal-width; egui's field hugs its text, so a column of them
+/// renders ragged ("3.0" narrower than "14.0"). Doubles as the grids'
 /// `min_col_width` so the label columns line up across side-by-side grids.
 pub const NUM_FIELD_W: f32 = 64.0;
 
-/// Make every `DragValue` in this scope render [`NUM_FIELD_W`] wide instead of
-/// hugging its text (a DragValue's minimum width is `interact_size.x`). Call
-/// at the top of a form grid's closure; the tweak ends with that scope.
+/// Make every [`NumberField`] in this scope render [`NUM_FIELD_W`] wide instead
+/// of hugging its text (its minimum width is `interact_size.x`). Call at the
+/// top of a form grid's closure; the tweak ends with that scope.
 pub fn uniform_num_fields(ui: &mut egui::Ui) {
     ui.spacing_mut().interact_size.x = NUM_FIELD_W;
+}
+
+/// A number to drag or type. With [`NumberSlider`] the app's only number
+/// fields: egui's own write the text they show back when they are left, which
+/// rounds a value nobody touched.
+#[must_use = "add it to a ui"]
+pub struct NumberField<'a> {
+    field: egui::DragValue<'a>,
+    text: NumberText<'a>,
+}
+
+/// A slider with its number beside it, which is a [`NumberField`] in all but
+/// type.
+#[must_use = "add it to a ui"]
+pub struct NumberSlider<'a>(egui::Slider<'a>);
+
+/// A number field that takes any number.
+pub fn number<N: Numeric>(value: &mut N) -> NumberField<'_> {
+    NumberField {
+        field: egui::DragValue::new(value),
+        text: NumberText::default(),
+    }
 }
 
 /// A number field that holds what the user drags or types to `range`, but
 /// shows a setting outside it (one read from a file or set over MCP) as it
 /// is: egui would otherwise move it into the range just by drawing it.
-pub fn bounded<N: egui::emath::Numeric>(
-    value: &mut N,
-    range: std::ops::RangeInclusive<N>,
-) -> egui::DragValue<'_> {
+pub fn bounded<N: Numeric>(value: &mut N, range: RangeInclusive<N>) -> NumberField<'_> {
     let (a, b) = (range.start().to_f64(), range.end().to_f64());
     let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
     // egui clamps a drag or a typed number, but not an arrow-key step.
@@ -48,7 +70,140 @@ pub fn bounded<N: egui::emath::Numeric>(
     } else {
         field
     };
-    field.range(range).clamp_existing_to_range(false)
+    NumberField {
+        field: field.range(range).clamp_existing_to_range(false),
+        text: NumberText::default(),
+    }
+}
+
+/// A slider over `range`.
+pub fn slider<N: Numeric>(value: &mut N, range: RangeInclusive<N>) -> NumberSlider<'_> {
+    NumberSlider(egui::Slider::new(value, range))
+}
+
+impl<'a> NumberField<'a> {
+    /// How far a drag by one point goes, which also sets the decimals shown.
+    pub fn speed(mut self, speed: f64) -> Self {
+        self.field = self.field.speed(speed);
+        self
+    }
+
+    /// Hold the value to `range`, one it has outside it too.
+    pub fn range<N: Numeric>(mut self, range: RangeInclusive<N>) -> Self {
+        self.field = self.field.range(range);
+        self
+    }
+
+    pub fn prefix(mut self, prefix: &str) -> Self {
+        self.field = self.field.prefix(prefix);
+        self
+    }
+
+    pub fn suffix(mut self, suffix: &str) -> Self {
+        self.field = self.field.suffix(suffix);
+        self
+    }
+
+    pub fn fixed_decimals(mut self, n: usize) -> Self {
+        self.field = self.field.fixed_decimals(n);
+        self
+    }
+
+    /// Show the value, with so many decimals, as `write` puts it.
+    pub fn custom_formatter(
+        mut self,
+        write: impl Fn(f64, RangeInclusive<usize>) -> String + 'a,
+    ) -> Self {
+        self.text.write = Some(Box::new(write));
+        self
+    }
+
+    /// Take a text typed for what `read` makes of it, `None` being no number.
+    pub fn custom_parser(mut self, read: impl Fn(&str) -> Option<f64> + 'a) -> Self {
+        self.text.read = Some(Box::new(read));
+        self
+    }
+}
+
+impl NumberSlider<'_> {
+    pub fn text(self, text: &str) -> Self {
+        Self(self.0.text(text))
+    }
+
+    pub fn step_by(self, step: f64) -> Self {
+        Self(self.0.step_by(step))
+    }
+}
+
+impl egui::Widget for NumberField<'_> {
+    fn ui(self, ui: &mut egui::Ui) -> Response {
+        let id = ui.next_auto_id();
+        let (write, read) = self.text.gated(ui, Some(id));
+        ui.add(self.field.custom_formatter(write).custom_parser(read))
+    }
+}
+
+impl egui::Widget for NumberSlider<'_> {
+    fn ui(self, ui: &mut egui::Ui) -> Response {
+        let known = ui.next_auto_id().with("number");
+        let number = ui.data(|d| d.get_temp(known));
+        let (write, read) = NumberText::default().gated(ui, number);
+        let r = ui.add(self.0.custom_formatter(write).custom_parser(read));
+        // The number's id is the response's while the number, and not the
+        // rail, has the focus.
+        if r.has_focus() && egui::TextEdit::load_state(ui.ctx(), r.id).is_some() {
+            ui.data_mut(|d| d.insert_temp(known, r.id));
+        }
+        r
+    }
+}
+
+type Write<'a> = Box<dyn Fn(f64, RangeInclusive<usize>) -> String + 'a>;
+type Read<'a> = Box<dyn Fn(&str) -> Option<f64> + 'a>;
+
+/// How a field's number is written and read; egui's way where not set.
+#[derive(Default)]
+struct NumberText<'a> {
+    write: Option<Write<'a>>,
+    read: Option<Read<'a>>,
+}
+
+impl<'a> NumberText<'a> {
+    /// The two for egui, which writes the number and then, on a frame of a
+    /// field being typed in, reads the text if a key changed it. On the frames
+    /// after the field was left it reads the text again to write it back: that
+    /// one reads as no number, so nothing is set. `number` is the field's id,
+    /// `None` until it was typed in.
+    fn gated(self, ui: &egui::Ui, number: Option<egui::Id>) -> (Write<'a>, Read<'a>) {
+        let Self { write, read } = self;
+        let (ctx, egui_format) = (ui.ctx().clone(), ui.style().number_formatter.clone());
+        let typed_in = Rc::new(Cell::new(false));
+        let is_typed_in = typed_in.clone();
+        let write = move |v, decimals| {
+            typed_in.set(number.is_none_or(|id| ctx.memory(|m| m.has_focus(id))));
+            match &write {
+                Some(write) => write(v, decimals),
+                None => egui_format.format(v, decimals),
+            }
+        };
+        let read = move |text: &str| {
+            if !is_typed_in.get() {
+                return None;
+            }
+            match &read {
+                Some(read) => read(text),
+                None => read_number(text),
+            }
+        };
+        (Box::new(write), Box::new(read))
+    }
+}
+
+/// egui's own reading of a number: spaces group digits, and a typographic
+/// minus is one.
+fn read_number(text: &str) -> Option<f64> {
+    let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    text.replace('\u{2212}', "-").parse().ok()
 }
 
 /// A fixed-minimum-size plain button, so a row of action buttons is uniform.
@@ -184,36 +339,225 @@ pub fn delete_box(ui: &mut egui::Ui) -> Response {
 
 #[cfg(test)]
 mod tests {
-    /// Drawing a field leaves a value set outside its drag range as set.
-    #[test]
-    fn a_bounded_field_keeps_a_value_outside_its_range() {
-        let mut h = egui_kittest::Harness::new_ui_state(
-            |ui, v: &mut f64| {
-                let name = ui.label("thickness");
-                ui.add(super::bounded(v, 0.01..=1e6)).labelled_by(name.id);
+    use eframe::egui::{Key, Modifiers, accesskit::Role};
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    use super::*;
+
+    type Draw = fn(&mut egui::Ui, &mut f64) -> Response;
+
+    const NUMBER: Draw = |ui, v| ui.add(number(v).speed(0.1).suffix(" eV"));
+    const BOUNDED: Draw = |ui, v| ui.add(bounded(v, 0.0..=20.0).speed(0.1));
+    const FIXED: Draw = |ui, v| ui.add(number(v).fixed_decimals(1));
+    const WRITTEN: Draw = |ui, v| ui.add(number(v).custom_formatter(|v, _| format!("{v:.0e}")));
+    const SLIDER: Draw = |ui, v| ui.add(slider(v, 0.0..=20.0).text("b"));
+    const FIELDS: [Draw; 5] = [NUMBER, BOUNDED, FIXED, WRITTEN, SLIDER];
+
+    /// `draw`'s field at `value`, with a button to focus instead.
+    fn field(draw: Draw, value: f64) -> Harness<'static, f64> {
+        let mut h = Harness::new_ui_state(
+            move |ui, value| {
+                let name = ui.label("a");
+                draw(ui, value).labelled_by(name.id);
+                let _ = ui.button("elsewhere");
             },
-            0.005,
+            value,
         );
         h.run();
-        assert_eq!(*h.state(), 0.005);
+        h
+    }
+
+    fn number_of(h: &Harness<'static, f64>) -> egui::Rect {
+        h.get_by_role(Role::SpinButton).rect()
+    }
+
+    fn enter(h: &mut Harness<'static, f64>) {
+        h.get_by_role(Role::SpinButton).click();
+        h.run();
+        assert!(h.get_by_role(Role::SpinButton).is_focused());
+    }
+
+    /// Select the text of the field being typed in, and type `text` over it.
+    fn overtype(h: &Harness<'static, f64>, text: &str) {
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.key_press(Key::Backspace);
+        h.event(egui::Event::Text(text.to_owned()));
+    }
+
+    type Leave = fn(&Harness<'static, f64>);
+    const LEAVE: [(&str, Leave); 4] = [
+        ("a click elsewhere", |h| h.get_by_label("elsewhere").click()),
+        ("Enter", |h| h.key_press(Key::Enter)),
+        ("Tab", |h| h.key_press(Key::Tab)),
+        ("Escape", |h| h.key_press(Key::Escape)),
+    ];
+
+    /// The numbers on screen, as the user reads them.
+    fn texts(h: &Harness<'static, f64>) -> Vec<String> {
+        let shapes = h.output().shapes.iter();
+        let text = shapes.filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+            _ => None,
+        });
+        text.collect()
+    }
+
+    /// The value has more digits than any of the fields shows, and is outside
+    /// what a bounded one takes.
+    #[test]
+    fn a_field_entered_and_left_keeps_its_value() {
+        for (n, draw) in FIELDS.into_iter().enumerate() {
+            for value in [8.784204, 8784.204567] {
+                // A slider pulls a value into its range by drawing it.
+                let mut h = field(draw, value);
+                let value = *h.state();
+                for (how, leave) in LEAVE {
+                    // Twice: a slider learns its number's id the first time.
+                    for _ in 0..2 {
+                        enter(&mut h);
+                        leave(&h);
+                        h.run();
+                        assert!(!h.get_by_role(Role::SpinButton).is_focused(), "{how}");
+                        assert_eq!(*h.state(), value, "field {n} left by {how}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Typed over, whether or not the field is left in the frame of the text,
+    /// and down to the text it showed at first.
+    #[test]
+    fn a_number_typed_is_taken() {
+        for (n, draw) in FIELDS.into_iter().enumerate() {
+            for (how, leave) in LEAVE {
+                let mut h = field(draw, 8.784204);
+                enter(&mut h);
+                overtype(&h, " 1 2.25");
+                h.run();
+                leave(&h);
+                h.run();
+                assert_eq!(*h.state(), 12.25, "field {n} left by {how}");
+            }
+            let mut h = field(draw, 8.784204);
+            enter(&mut h);
+            overtype(&h, "\u{2212}0");
+            overtype(&h, "12.25");
+            h.key_press(Key::Enter);
+            h.run();
+            assert_eq!(*h.state(), 12.25, "field {n}");
+        }
+        let mut h = field(NUMBER, 8.784204);
+        let shown = "8.784";
+        assert!(texts(&h).iter().any(|t| t.starts_with(shown)));
+        enter(&mut h);
+        overtype(&h, shown);
+        h.run();
+        LEAVE[0].1(&h);
+        h.run();
+        assert_eq!(*h.state(), 8.784);
+        let mut h = field(NUMBER, 8.7841);
+        enter(&mut h);
+        h.key_press(Key::End);
+        h.event(egui::Event::Text("1".to_owned()));
+        h.run();
+        h.key_press(Key::Backspace);
+        h.run();
+        LEAVE[0].1(&h);
+        h.run();
+        assert_eq!(*h.state(), 8.784);
+    }
+
+    #[test]
+    fn a_text_that_is_no_number_is_not_taken() {
+        for (n, draw) in FIELDS.into_iter().enumerate() {
+            let mut h = field(draw, 8.784204);
+            enter(&mut h);
+            overtype(&h, "x");
+            h.run();
+            h.key_press(Key::Enter);
+            h.run();
+            assert_eq!(*h.state(), 8.784204, "field {n}");
+        }
+    }
+
+    /// The fields' own reading and writing changes nothing egui shows or does.
+    #[test]
+    fn a_field_shows_and_drags_as_egui_does() {
+        const PAIRS: [(Draw, Draw); 3] = [
+            (NUMBER, |ui, v| {
+                ui.add(egui::DragValue::new(v).speed(0.1).suffix(" eV"))
+            }),
+            (FIXED, |ui, v| {
+                ui.add(egui::DragValue::new(v).fixed_decimals(1))
+            }),
+            (SLIDER, |ui, v| {
+                ui.add(egui::Slider::new(v, 0.0..=20.0).text("b"))
+            }),
+        ];
+        for (n, (ours, egui)) in PAIRS.into_iter().enumerate() {
+            for value in [0.0, -3.5, 8.784204, 12345.678901] {
+                for modifiers in [Modifiers::NONE, Modifiers::SHIFT] {
+                    let frames = [ours, egui].map(|draw| {
+                        let mut h = field(draw, value);
+                        let mut frames = vec![(texts(&h), *h.state())];
+                        let at = number_of(&h).center();
+                        h.event(egui::Event::ModifiersChanged(modifiers));
+                        h.drag_at(at);
+                        for x in [0.0, 0.0, 7.0, 13.0, 31.0, -9.0] {
+                            h.hover_at(at + Vec2::new(x, 0.0));
+                            h.run_steps(1);
+                            frames.push((texts(&h), *h.state()));
+                        }
+                        h.drop_at(at);
+                        h.run_steps(3);
+                        frames.push((texts(&h), *h.state()));
+                        frames
+                    });
+                    assert_eq!(frames[0], frames[1], "field {n} at {value}");
+                    let moved: HashSet<_> = frames[0].iter().map(|(_, v)| v.to_bits()).collect();
+                    assert!(moved.len() > 1, "field {n} at {value}: {moved:?}");
+                }
+            }
+        }
+    }
+
+    /// A whole number is neither shown nor typed with decimals.
+    #[test]
+    fn a_field_for_whole_numbers_keeps_them_whole() {
+        const FIELDS: [fn(&mut egui::Ui, &mut i32) -> Response; 3] = [
+            |ui, n| ui.add(number(n)),
+            |ui, n| ui.add(bounded(n, 0..=9)),
+            |ui, n| ui.add(slider(n, 0..=9).text("b")),
+        ];
+        for draw in FIELDS {
+            let ui = move |ui: &mut egui::Ui, n: &mut i32| {
+                let name = ui.label("a");
+                draw(ui, n).labelled_by(name.id);
+            };
+            let mut h = Harness::new_ui_state(ui, 3);
+            h.run();
+            for (typed, want) in [(None, 3), (Some("7"), 7), (Some("5.4"), 5)] {
+                h.get_by_role(Role::SpinButton).click();
+                h.run();
+                if let Some(text) = typed {
+                    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+                    h.event(egui::Event::Text(text.to_owned()));
+                }
+                h.key_press(Key::Enter);
+                h.run();
+                assert_eq!(*h.state(), want);
+            }
+        }
     }
 
     /// The arrow keys step a field to its range's end, never past it.
     #[test]
     fn an_arrow_key_steps_no_further_than_the_range() {
-        use egui_kittest::kittest::Queryable;
-        let mut h = egui_kittest::Harness::new_ui_state(
-            |ui, v: &mut f64| {
-                let name = ui.label("a");
-                ui.add(super::bounded(v, 0.1..=100.0).speed(0.5))
-                    .labelled_by(name.id);
-            },
-            0.6,
-        );
-        h.get_by_label("a").click();
-        h.run();
+        let mut h = field(|ui, v| ui.add(bounded(v, 0.1..=100.0).speed(0.5)), 0.6);
+        enter(&mut h);
         for _ in 0..4 {
-            h.key_press(egui::Key::ArrowDown);
+            h.key_press(Key::ArrowDown);
         }
         h.run();
         assert_eq!(*h.state(), 0.1);

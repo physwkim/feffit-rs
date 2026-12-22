@@ -301,7 +301,7 @@ impl PeakFitWindow {
                     ("Fit range to", &mut self.region.emax),
                 ] {
                     let l = ui.label(name);
-                    ui.add(egui::DragValue::new(v).speed(0.5).suffix(" eV"))
+                    ui.add(crate::widgets::number(v).speed(0.5).suffix(" eV"))
                         .labelled_by(l.id);
                     ui.end_row();
                 }
@@ -451,7 +451,7 @@ impl PeakFitWindow {
                     .show(ui, |ui| {
                         for i in 0..row.ls.shape.nparams() {
                             let l = ui.label(row.ls.shape.param_name(i));
-                            ui.add(egui::DragValue::new(&mut row.ls.values[i]).speed(0.01))
+                            ui.add(crate::widgets::number(&mut row.ls.values[i]).speed(0.01))
                                 .labelled_by(l.id);
                             ui.checkbox(&mut row.ls.fixed[i], "fix");
                             ui.end_row();
