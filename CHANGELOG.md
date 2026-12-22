@@ -490,6 +490,8 @@ versioned independently.
   keyboard from the controls below it or gives it to another one.
 - In Plot Data, a click on a row of the legend highlights the curve it
   was pressed on, also when an MCP client took a curve away meanwhile.
+- The legend of a plot can be dragged by its curve names, and a click on
+  the words of its header folds it.
 
 ## [0.4.1] - 2026-12-17
 

@@ -11984,14 +11984,9 @@ mod held_results {
         assert!(found.is_empty(), "{}", found.join("\n"));
     }
 
-    /// A click on a row of a legend is for the curve it was pressed on, whatever
-    /// a request takes away before the button is let go.
-    #[test]
-    fn a_legend_click_is_for_the_curve_it_was_pressed_on() {
-        let (mut h, dir) = files_listed("legendrow");
-        let h = &mut h;
+    /// Plot Data with one curve more than a legend shows without a header.
+    fn show_sixteen_curves(h: &mut App, dir: &std::path::Path) {
         only(h, Some("plot_data"));
-        // One more than a legend shows without a header to fold it by.
         let more: Vec<String> = (0..13).map(|i| format!("n{i:02}_k.chi")).collect();
         for file in &more {
             std::fs::copy(dir.join("p_k.chi"), dir.join(file)).unwrap();
@@ -12003,16 +11998,109 @@ mod held_results {
             }
         }
         click(h, "OK");
+    }
 
-        // The row does not name itself: its text is drawn within it.
-        fn row<'a>(h: &'a App, text: &'a str) -> egui_kittest::Node<'a> {
-            let texts: Vec<egui::Rect> = h.query_all_by_label(text).map(|n| n.rect()).collect();
-            h.query_all_by(|n| n.data().supports_action(Action::Focus))
-                .filter(|n| n.accesskit_node().bounding_box().is_some())
-                .filter(|n| texts.iter().any(|t| n.rect().contains_rect(*t)))
-                .min_by(|a, b| a.rect().area().total_cmp(&b.rect().area()))
-                .unwrap()
+    fn primary(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
         }
+    }
+
+    /// The middle of a text of Plot Data's legend; the list of files, right of
+    /// it, has the names too.
+    fn in_legend(h: &App, text: &str) -> egui::Pos2 {
+        let at = h.query_all_by_label(text).map(|n| n.rect().center());
+        at.min_by(|a, b| a.x.total_cmp(&b.x)).unwrap()
+    }
+
+    fn click_in_legend(h: &mut App, text: &str) {
+        let pos = in_legend(h, text);
+        for event in [
+            egui::Event::PointerMoved(pos),
+            primary(pos, true),
+            primary(pos, false),
+        ] {
+            h.event(event);
+            h.step();
+        }
+        h.run_steps(4);
+    }
+
+    #[test]
+    fn a_click_on_the_words_of_a_legends_header_folds_it() {
+        let (mut h, dir) = files_listed("legendfold");
+        let h = &mut h;
+        show_sixteen_curves(h, &dir);
+        let open = |h: &App| h.query_all_by_label("n00_k.chi").count() == 2;
+        assert!(!open(h));
+        click_in_legend(h, "16 curves");
+        assert!(open(h));
+        click_in_legend(h, "16 curves");
+        assert!(!open(h));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_legend_moves_when_dragged_by_its_words() {
+        let (mut h, dir) = files_listed("legenddrag");
+        let h = &mut h;
+        only(h, Some("plot_data"));
+        let by = egui::vec2(-60.0, 40.0);
+        for text in ["q_k.chi", "16 curves"] {
+            if text == "16 curves" {
+                show_sixteen_curves(h, &dir);
+            }
+            let from = in_legend(h, text);
+            h.event(egui::Event::PointerMoved(from));
+            h.step();
+            h.event(primary(from, true));
+            h.step();
+            for part in [0.5, 1.0] {
+                h.event(egui::Event::PointerMoved(from + by * part));
+                h.step();
+            }
+            h.event(primary(from + by, false));
+            h.run_steps(4);
+            let moved = in_legend(h, text) - from;
+            assert!((moved - by).length() < 1.0, "{text}: {moved:?}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_pointer_over_a_legends_words_is_a_hand() {
+        let (mut h, dir) = files_listed("legendhand");
+        let h = &mut h;
+        only(h, Some("plot_data"));
+        for text in ["q_k.chi", "16 curves"] {
+            if text == "16 curves" {
+                show_sixteen_curves(h, &dir);
+            }
+            let pos = in_legend(h, text);
+            h.event(egui::Event::PointerMoved(pos));
+            h.run_steps(2);
+            let over = h.output().platform_output.cursor_icon;
+            h.event(primary(pos, true));
+            h.step();
+            let pressed = h.output().platform_output.cursor_icon;
+            assert_eq!(over, egui::CursorIcon::PointingHand, "{text}");
+            assert_ne!(pressed, egui::CursorIcon::Text, "{text}, pressed");
+            h.event(primary(pos, false));
+            h.run_steps(4);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A click on a row of a legend is for the curve it was pressed on, whatever
+    /// a request takes away before the button is let go.
+    #[test]
+    fn a_legend_click_is_for_the_curve_it_was_pressed_on() {
+        let (mut h, dir) = files_listed("legendrow");
+        let h = &mut h;
+        show_sixteen_curves(h, &dir);
         let shown = |h: &mut App| {
             h.run_steps(4);
             h.render().unwrap().into_raw()
@@ -12022,29 +12110,22 @@ mod held_results {
             graph(h, args).unwrap();
             shown(h)
         };
-        row(h, "16 curves").click_accesskit();
-        h.run();
+        click_in_legend(h, "16 curves");
         for (pressed_on, goes, kweight, what) in [
             ("q_k.chi", "n12_k.chi", 1, "the header"),
             ("q_k.chi", "p_k.chi", 2, "the row above"),
             ("q_k.chi", "r_k.chi", 1, "the row below"),
         ] {
-            let pos = row(h, pressed_on).rect().center();
-            let button = |pressed| egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::default(),
-            };
+            let pos = in_legend(h, pressed_on);
             h.event(egui::Event::PointerMoved(pos));
             h.step();
-            h.event(button(true));
+            h.event(primary(pos, true));
             h.step();
             std::fs::remove_file(dir.join(goes)).unwrap();
             ask!(h, PlotData, {"kweight": kweight}).unwrap();
             h.step();
             assert_eq!(h.query_all_by_label(goes).count(), 0, "{goes}");
-            h.event(button(false));
+            h.event(primary(pos, false));
             let clicked = shown(h);
             highlighted(h, "n00_k.chi");
             assert!(clicked == highlighted(h, pressed_on), "{what} goes");

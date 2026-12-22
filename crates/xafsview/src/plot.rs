@@ -1245,6 +1245,9 @@ pub fn show(plot: &mut Plot, ui: &mut egui::Ui) {
         .current_pos(target)
         .pivot(egui::Align2::RIGHT_TOP)
         .show(&ctx, |ui| {
+            // Text that can be selected takes the drag from the `Area` and the
+            // click from the header.
+            ui.style_mut().interaction.selectable_labels = false;
             // A plain transparent box that only pads the legend off the axis
             // frame — no fill or border of its own.
             egui::Frame::new()
