@@ -1565,7 +1565,6 @@ mod tests {
         assert_eq!(tab.absorber, 1);
     }
 
-    /// A run refused before it starts keeps the backend the tab had.
     /// A lattice the cell fields could not hold is refused, the cell kept;
     /// one they hold but too small for the cluster fails to build.
     #[test]
@@ -1600,6 +1599,7 @@ mod tests {
         assert_eq!((tab.a, tab.gamma), (3.5, 120.0));
     }
 
+    /// A run refused before it starts keeps the backend the tab had.
     #[test]
     fn a_refused_run_keeps_the_backend() {
         let mut tab = FeffTab::default();
