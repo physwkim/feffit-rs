@@ -156,7 +156,8 @@ pub struct FeffitResult {
     /// dataset → path → [`PATH_PNAMES`] order.
     pub path_params: Vec<PathParam>,
     /// Covariance among the free variables, rescaled to `n_idp`, or why there
-    /// is none. `covar[i][j]` matches `best[i]`/`best[j]`.
+    /// is none. `covar[i][j]` matches `best[i]`/`best[j]`; it is empty where
+    /// every variable is fixed.
     pub covar: Result<Vec<Vec<f64>>, NoErrors>,
     pub nvarys: usize,
     pub nfree: usize,
@@ -819,6 +820,7 @@ fn fit_with(
     // `g` is 1, so this is the identity and the unbounded fit is unchanged.
     let grad = params.var_scale_gradients(&result.x);
     let covar = match (freedom, result.covar()) {
+        _ if nvarys == 0 => Ok(Vec::new()),
         (None, _) => Err(NoErrors::Points { n_idp, nvarys }),
         (Some(freedom), Some(c)) => {
             let err_scale = chisqr / freedom;

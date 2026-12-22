@@ -157,6 +157,19 @@ fn a_variable_ending_on_its_bound_is_named_for_the_missing_uncertainties() {
     assert!(on_it > 0);
 }
 
+/// What nothing was searched for misses no uncertainty.
+#[test]
+fn a_fit_of_fixed_variables_gives_no_reason() {
+    let mut params = Parameters::new();
+    params.add_fixed("amp", 0.8);
+    params.add_fixed("ss", 0.003);
+    let fit = fitted(&mut params, 13.0, ["0", "0", "ss", "0"]);
+    assert_eq!(fit.covar, Ok(Vec::new()));
+    let of_paths = fit.path_params.iter().map(|p| p.stderr);
+    assert!(of_paths.eq([Some(0.0); 8]), "{:?}", fit.path_params);
+    assert!(fit.chi2_reduced.is_some_and(|v| v > 0.0));
+}
+
 /// larch's values, from the least χ² lmfit counts with, 1e-250 a point.
 #[test]
 fn a_fit_without_misfit_has_information_criteria() {
