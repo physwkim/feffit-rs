@@ -398,6 +398,9 @@ versioned independently.
   `enable_refine_bkg`.
 - A feffNNNN.dat with an unreadable row is refused with its line number,
   instead of being read without that row.
+- MBACK took a spectrum whose E₀ is the tabulated Er L3 energy (8358 eV)
+  for Ni K, 25 eV below; Ru, La, Pr and Cm L3 likewise. An E₀ at a
+  tabulated K or L3 energy now names that edge.
 
 ## [0.4.1] - 2026-12-17
 

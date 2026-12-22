@@ -1773,6 +1773,34 @@ fn a_guess_follows_the_e0_it_was_made_from() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A group whose E0 is a tabulated energy itself has that edge in every
+/// window: Er L3 at its 8358 eV is not taken for Ni K, 25 eV below.
+#[test]
+fn an_e0_at_a_tabulated_energy_names_that_edge() {
+    use serde_json::json;
+    let dir = folder("exactedge", &[("er.dat", &shifted(-621.0))]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("er.dat")]);
+    let app = h.state_mut();
+    let mut g = app.session.groups[0].clone();
+    g.e0 = Some(8358.0);
+    app.apply_group_changes(vec![GroupChange::Replace(0, g)]);
+    let groups = &app.session.groups;
+    let args = serde_json::from_value(json!({"spectrum": "er", "run": false}));
+    let said = app.mback.apply_mcp(groups, &args.unwrap()).unwrap();
+    assert!(said.contains("Z 68 (Er) L3 edge"), "{said}");
+    let args = serde_json::from_value(json!({"group": "er", "algorithm": "atoms"}));
+    let fallback = app.reduction.reduce_params();
+    let r = app.selfabs.apply_mcp(groups, &fallback, &args.unwrap());
+    let said = app.apply_group_tool(r).unwrap();
+    assert!(said.starts_with("Atoms on Er L3 of Er"), "{said}");
+    h.state_mut().set_e0.open = true;
+    h.run();
+    click(&mut h, "the tabulated value");
+    h.get_by_label_contains("→ Er L3 8358.00 eV");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The point calibrated on a foil's edge is where it was moved: a second
 /// Calibrate of the group still picked moves it no further.
 #[test]

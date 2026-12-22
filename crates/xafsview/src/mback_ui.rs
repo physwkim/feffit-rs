@@ -68,8 +68,11 @@ impl EdgeSel {
 }
 
 /// Element symbol / edge label guess for an absorption-edge energy `e0`: the
-/// nearest K edge within `EDGE_TOL` eV, else the nearest L3 edge within it,
-/// else xraydb's nearest edge of any kind. A measured e0 (the derivative
+/// K or L3 edge tabulated at `e0` itself, as an e0 calibrated or set to the
+/// tabulated value has, else the nearest K edge within `EDGE_TOL` eV, else the
+/// nearest L3 edge within it, else xraydb's nearest edge of any kind. An L1 or
+/// L2 edge at `e0` itself does not count: Ce L1 lies among the energies of
+/// Mn K's rise. A measured e0 (the derivative
 /// maximum) sits a few eV *above* its tabulated edge, so the plain
 /// nearest-of-any rule picked whichever other element's edge happened to lie
 /// there: Mn K data at 6551 eV came back as Ce L1 (6549 eV) over Mn K
@@ -80,12 +83,14 @@ pub(crate) fn guess_edge(db: &XrayDb, e0: f64) -> Option<(String, String)> {
     /// hundreds of eV away, and the one close K/L3 pair (Ni K 8333 / Er L3
     /// 8358 eV) still resolves for an Er e0 above its edge.
     const EDGE_TOL: f64 = 25.0;
-    for edge in ["K", "L3"] {
-        if let Some((sym, label)) = db.guess_edge(e0, Some(&[edge]))
-            && let Ok(x) = db.xray_edge(&sym, &label)
-            && (x.energy - e0).abs() <= EDGE_TOL
-        {
-            return Some((sym, label));
+    for tol in [0.0, EDGE_TOL] {
+        for edge in ["K", "L3"] {
+            if let Some((sym, label)) = db.guess_edge(e0, Some(&[edge]))
+                && let Ok(x) = db.xray_edge(&sym, &label)
+                && (x.energy - e0).abs() <= tol
+            {
+                return Some((sym, label));
+            }
         }
     }
     db.guess_edge(e0, None)
@@ -467,5 +472,7 @@ mod tests {
         assert_eq!(guess_element_edge(&db, 11566.0), Some((78, EdgeSel::L3)));
         assert_eq!(guess_element_edge(&db, 8362.0), Some((68, EdgeSel::L3)));
         assert_eq!(guess_element_edge(&db, 8340.0), Some((28, EdgeSel::K)));
+        assert_eq!(guess_element_edge(&db, 8358.0), Some((68, EdgeSel::L3)));
+        assert_eq!(guess_element_edge(&db, 6548.0), Some((25, EdgeSel::K)));
     }
 }
