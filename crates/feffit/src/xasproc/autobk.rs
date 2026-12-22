@@ -350,8 +350,8 @@ fn resid(
 /// background `mu_0(E)`, the output k grid, and `chi(k)`.
 ///
 /// Fails on energies that do not increase, on fewer than four points from E0
-/// to `kmax` (the spline needs them), and where [`pre_edge`] fails when it has
-/// to supply `ek0` or `edge_step`.
+/// to `kmax` (the spline needs them), on a k grid longer than `nfft`, and where
+/// [`pre_edge`] fails when it has to supply `ek0` or `edge_step`.
 pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Autobk, ReduceError> {
     if energy_in.len() != mu_in.len() {
         return Err(ReduceError::LengthMismatch {
@@ -400,6 +400,12 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
 
     // gridded output k
     let nkout = (1.01 + kmax / kstep) as usize;
+    if nkout > nfft {
+        return Err(ReduceError::TooManyPoints {
+            region: Region::AboveE0,
+            most: nfft,
+        });
+    }
     let kout: Vec<f64> = (0..nkout).map(|i| kstep * i as f64).collect();
 
     let iemax = n.min(2 + index_of(&energy, ek0 + kmax * kmax / ETOK)) - 1;

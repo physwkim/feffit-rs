@@ -206,6 +206,8 @@ versioned independently.
 - A FEFF run no longer replaces other files in the Atoms folder, nor
   lists path files left there by an earlier run; a run with different
   results goes to a `feff_2`, `feff_3`, … folder inside it.
+- A spectrum reaching past the transform's k range is refused by AUTOBK
+  instead of being cut.
 
 ## [0.4.1] - 2026-12-17
 

@@ -229,6 +229,34 @@ fn autobk_drops_the_band_without_degrees_of_freedom() {
     assert!(autobk_delta_chi(&out, 1.0).is_none());
 }
 
+/// The transform behind the background fit holds `nfft` points of χ(k): larch
+/// raises on a longer grid.
+#[test]
+fn autobk_refuses_a_k_grid_longer_than_its_transform() {
+    let (e, mu) = edge(200, 1.0);
+    let points = |kstep: f64, nfft: usize| {
+        let p = AutobkParams {
+            kstep,
+            nfft,
+            ..AutobkParams::default()
+        };
+        autobk(&e, &mu, &p)
+            .map(|a| a.k.len())
+            .map_err(|e| e.to_string())
+    };
+    let refused = |most: usize| {
+        Err(format!(
+            "the settings ask for more than {most} points in the k range above E0"
+        ))
+    };
+    for kstep in [0.0, 1e-300, 0.002] {
+        assert_eq!(points(kstep, 2048), refused(2048), "{kstep:e}");
+    }
+    let n = points(0.05, 2048).expect("autobk");
+    assert_eq!(points(0.05, n), Ok(n));
+    assert_eq!(points(0.05, n - 1), refused(n - 1));
+}
+
 #[test]
 fn diffkk_needs_two_points_on_its_kk_grid() {
     let (e, mu) = edge(14, 0.0005);
