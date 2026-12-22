@@ -328,6 +328,8 @@ versioned independently.
 - Loading or removing a Theory standard in Autobk reduces the current
   group again, so the graph no longer keeps the former theory until the
   next edit.
+- The Settings menu stays open while its font size is typed or its MCP
+  server box is checked.
 
 ## [0.4.1] - 2026-12-17
 

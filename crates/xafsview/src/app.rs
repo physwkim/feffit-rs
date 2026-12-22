@@ -5923,7 +5923,11 @@ impl XafsViewApp {
     /// The top menu bar (XAFSView's menus; most entries are stubs until their
     /// phase lands).
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
-        egui::MenuBar::new().ui(ui, |ui| {
+        // An entry closes its menu itself: a click in a field or on a checkbox
+        // must not.
+        let menus = egui::containers::menu::MenuConfig::new()
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        egui::MenuBar::new().config(menus).ui(ui, |ui| {
             let mut edit_clicked = false;
             ui.menu_button("File", |ui| {
                 if ui.button("Open Athena project (.prj)…").clicked() {
@@ -6071,6 +6075,7 @@ impl XafsViewApp {
                 if ui.button("Reset to default").clicked() {
                     self.ui_scale = DEFAULT_UI_SCALE;
                     ui.ctx().set_zoom_factor(DEFAULT_UI_SCALE);
+                    ui.close();
                 }
                 ui.separator();
                 // Background colour: toggle the whole egui UI between the dark and
@@ -6078,6 +6083,7 @@ impl XafsViewApp {
                 if ui.button("Toggle dark / light").clicked() {
                     let dark = ui.ctx().global_style().visuals.dark_mode;
                     self.set_theme(ui.ctx(), !dark);
+                    ui.close();
                 }
                 ui.separator();
                 // The embedded MCP server (also startable with `--mcp [port]`),

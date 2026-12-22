@@ -2067,6 +2067,67 @@ fn a_number_typed_counts_when_its_window_or_menu_is_closed() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A menu closes on the entry picked, and stays for what is set in it: a number
+/// clicked is typed next.
+#[test]
+fn a_menu_stays_open_while_its_fields_are_set() {
+    use egui::accesskit::{NodeId, Role};
+    type App = Harness<'static, XafsViewApp>;
+    type Shown = Vec<(NodeId, Role, String)>;
+    let shown = |h: &App| -> Shown {
+        let nodes = h.query_all_by(|n| n.bounding_box().is_some() && !n.is_disabled());
+        let nodes = nodes.map(|n| {
+            let n = n.accesskit_node();
+            (n.locate().0, n.role(), n.label().unwrap_or_default())
+        });
+        nodes.collect()
+    };
+    let find = |h: &App, id: NodeId| shown(h).iter().any(|n| n.0 == id);
+    // Not with the pointer: a window opened by an entry may lie over the bar.
+    let press = |h: &mut App, menu: NodeId| {
+        h.get_by(|n| n.locate().0 == menu).click_accesskit();
+        h.run();
+    };
+    let mut h = harness();
+    // Any free port, for the MCP server's checkbox.
+    h.state_mut().mcp_port = 0;
+    h.run();
+    let bar = h.get_by_label("File").rect().y_range();
+    let buttons = h.get_all_by_role(Role::Button);
+    let menus = buttons.filter(|n| n.rect().y_range() == bar);
+    let menus: Vec<NodeId> = menus.map(|n| n.accesskit_node().locate().0).collect();
+    let (mut bad, mut set) = (Vec::new(), 0);
+    for &menu in &menus {
+        let before = shown(&h);
+        press(&mut h, menu);
+        let entries = shown(&h).into_iter().filter(|n| !before.contains(n));
+        let entries: Shown = entries.filter(|n| n.1 != Role::Label).collect();
+        press(&mut h, menu);
+        for (id, role, label) in entries {
+            press(&mut h, menu);
+            h.get_by(|n| n.locate().0 == id).click();
+            h.run();
+            let (open, stays) = (find(&h, id), role != Role::Button);
+            set += usize::from(stays);
+            if open != stays {
+                bad.push(format!("{role:?} {label:?}: open after a click {open}"));
+            }
+            if open {
+                press(&mut h, menu);
+            }
+            for w in crate::mcp::WINDOW_NAMES {
+                *h.state_mut().mcp_window_slot(w).unwrap().0 = false;
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    assert!(
+        menus.len() > 4 && set > 2,
+        "{} menus, {set} fields",
+        menus.len()
+    );
+}
+
 /// A load over MCP reads with its own columns: those chosen in Open data for
 /// the files staged there stay.
 #[test]
