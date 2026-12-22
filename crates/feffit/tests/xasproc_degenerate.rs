@@ -134,18 +134,44 @@ fn autobk_needs_increasing_energies_above_e0() {
 }
 
 #[test]
-fn autobk_needs_four_points_above_e0() {
+fn autobk_refuses_three_points_above_e0() {
     let (e, mu) = edge(31, 1.0);
-    let params = |ek0: f64| AutobkParams {
-        ek0: Some(ek0),
+    let p = AutobkParams {
+        ek0: Some(e[28]),
         edge_step: Some(1.0),
         ..AutobkParams::default()
     };
     assert_eq!(
-        autobk(&e, &mu, &params(e[28])).err(),
+        autobk(&e, &mu, &p).err(),
         Some(too_few(Region::AboveE0, 4, 3))
     );
-    assert!(autobk(&e, &mu, &params(e[27])).is_ok());
+}
+
+/// Five knots at least are spread evenly in k, each on the data point nearest
+/// it; points too far apart there for a knot each give no spline.
+#[test]
+fn autobk_needs_a_point_for_each_knot() {
+    for (e_end, kmax, got) in [(15.0, None, 4), (200.0, Some(2.0), 4)] {
+        let e: Vec<f64> = (0..)
+            .map(|i| 8900.0 + 2.0 * i as f64)
+            .take_while(|&e| e <= 9000.0 + e_end)
+            .collect();
+        let mu: Vec<f64> = e
+            .iter()
+            .map(|&e| 1.0 / (1.0 + (-(e - 9000.0) / 1.5).exp()))
+            .collect();
+        let p = AutobkParams {
+            ek0: Some(9001.5),
+            edge_step: Some(1.0),
+            kmax,
+            ..AutobkParams::default()
+        };
+        assert_eq!(
+            autobk(&e, &mu, &p).err(),
+            Some(too_few(Region::AboveE0, 5, got)),
+            "to {e_end} eV, kmax {kmax:?}"
+        );
+    }
 }
 
 #[test]
@@ -183,7 +209,11 @@ fn autobk_needs_as_many_residuals_as_spline_knots() {
 
 #[test]
 fn autobk_drops_the_band_without_degrees_of_freedom() {
-    let (e, mu) = edge(9, 1.0);
+    // Five points above E0 evenly spaced in k, one for each knot.
+    let (mut e, mu) = edge(9, 1.0);
+    for (i, above) in [0.25, 1.0, 2.25, 4.0].into_iter().enumerate() {
+        e[5 + i] = e[4] + above;
+    }
     let p = AutobkParams {
         ek0: Some(e[4]),
         edge_step: Some(1.0),

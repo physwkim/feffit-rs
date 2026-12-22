@@ -472,6 +472,15 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
         spl_k[i] = kraw[ik];
         spl_y[i] = (2.0 * mu[ik + iek0] + mu[i1 + iek0] + mu[i2 + iek0]) / 4.0;
     }
+    // Two knots on one data point leave the spline undefined.
+    let got = 1 + spl_k.windows(2).filter(|w| w[0] < w[1]).count();
+    if got < nspl {
+        return Err(ReduceError::TooFewPoints {
+            region: Region::AboveE0,
+            need: nspl,
+            got,
+        });
+    }
 
     let (knots, mut coefs, _k) = splrep(
         spl_k.clone(),

@@ -284,7 +284,7 @@ mod tests {
         g.delta_bkg = Some(vec![9.0]);
         let bk = AutobkParams {
             kmax: Some(1.0),
-            rbkg: 40.0,
+            kstep: 0.25,
             ..AutobkParams::default()
         };
         autobk_group(&mut g, &bk, 1.0).unwrap();
