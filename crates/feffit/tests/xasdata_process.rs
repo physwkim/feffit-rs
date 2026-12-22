@@ -531,6 +531,54 @@ fn a_tool_names_the_point_a_curve_misses() {
     );
 }
 
+/// An alignment compares the energies both scans were measured at. Going on
+/// along the data's last two points it was up to 0.6 eV off here.
+#[test]
+fn an_alignment_ends_where_the_data_end() {
+    let (e, mu) = cu();
+    let e0 = 8977.58;
+    let shift = |from: f64, to: f64, smooth: bool| {
+        // The scan on energies of its own, 3 eV low, its edge read 0.8 eV off.
+        let points = e.windows(2).zip(mu.windows(2)).map(|(e, mu)| {
+            let at = |v: &[f64]| 0.63 * v[0] + 0.37 * v[1];
+            (at(e), 0.9 * at(mu) + 2e-4 * (at(e) - e0))
+        });
+        let measured = points.filter(|(e, _)| (from..=to).contains(&(e - e0)));
+        let (de, dmu): (Vec<f64>, Vec<f64>) = measured.map(|(e, mu)| (e - 3.0, mu)).unzip();
+        let standard = Spectrum {
+            energy: &e,
+            mu: &mu,
+            e0,
+        };
+        let data = Spectrum {
+            energy: &de,
+            mu: &dmu,
+            e0: e0 - 2.2,
+        };
+        let range = ALIGN_RANGE;
+        align_spectra(standard, data, &AlignFit { range, smooth }).map(|a| a.shift)
+    };
+    for smooth in [true, false] {
+        for (from, to) in [
+            (-100.0, 200.0),
+            (-100.0, 30.0),
+            (-100.0, 20.0),
+            (-100.0, 10.0),
+            (-10.0, 200.0),
+            (-5.0, 200.0),
+        ] {
+            let found = shift(from, to, smooth).unwrap();
+            assert!((found - 3.0).abs() < 0.03, "{from} to {to}: {found}");
+        }
+        let why = shift(-100.0, -30.0, smooth).unwrap_err().to_string();
+        assert_eq!(
+            why,
+            "the data, 8877.08135 to 8944.3152 eV, shifted by +2.2 eV, reach fewer \
+             than 2 points of the alignment range about the standard's E0"
+        );
+    }
+}
+
 /// An alignment compares only the points in its range.
 #[test]
 fn an_alignment_needs_no_point_outside_its_range() {
@@ -563,7 +611,7 @@ fn an_alignment_needs_no_point_outside_its_range() {
     };
     let whole = align(&mu, &mu).unwrap();
     assert!((whole.shift - 2.25).abs() < 1e-6, "{whole:?}");
-    assert_eq!(align(&missing(9300.0), &mu), Ok(whole));
+    assert_eq!(align(&missing(9300.0), &mu), Ok(whole.clone()));
     assert_eq!(align(&mu, &missing(9300.0)), Ok(whole));
 
     let e0 = r["e0_std"][0];

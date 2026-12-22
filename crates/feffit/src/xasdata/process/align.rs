@@ -2,7 +2,12 @@
 //! `align_with_reference` and `calibrate`, `process/larch/align.tmpl`).
 //!
 //! The fit range is Athena's by default; unlike Athena's, it can be moved,
-//! for a foil whose signal carries the sample's edge inside that range.
+//! for a foil whose signal carries the sample's edge inside that range, and
+//! it ends where the data do. Athena's goes on along the line through their
+//! last two points: a Cu scan that ends 10 eV past the edge then comes out
+//! 0.6 eV off.
+
+use std::ops::Range;
 
 use super::{ProcessError, change_whole, interp_extrapolated};
 use crate::lm::{LmfitConfig, lmfit_leastsq};
@@ -63,7 +68,7 @@ pub struct Spectrum<'a> {
 }
 
 /// What [`align_spectra`] found.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Alignment {
     /// The shift, eV, that brings the data onto the standard.
     pub shift: f64,
@@ -71,6 +76,9 @@ pub struct Alignment {
     pub delta_shift: Option<f64>,
     /// The scale the fit put on the data's derivative.
     pub scale: f64,
+    /// The range compared and which spectrum ends there, when that is short of
+    /// the range asked for.
+    pub cut: Option<String>,
 }
 
 /// Which of a group's spectra an alignment compares.
@@ -137,7 +145,8 @@ impl AlignWith {
 
 /// The shift that brings `data` onto `standard`: a fit of the data's dμ/dE,
 /// shifted and scaled, to the standard's over `fit`'s range about the
-/// standard's E0, starting from the difference of the two E0s.
+/// standard's E0, starting from the difference of the two E0s. Energies of
+/// the standard the shifted data do not reach are left out.
 pub fn align_spectra(
     standard: Spectrum,
     data: Spectrum,
@@ -164,30 +173,76 @@ pub fn align_spectra(
         let shifted: Vec<f64> = data.energy.iter().map(|e| e + shift).collect();
         fit.derivative(&interp_extrapolated(&shifted, data.mu, xs, 0.0), xs)
     };
+    let reached = |rows: Range<usize>, shift: f64| {
+        let [first, last] = [data.energy[0], data.energy[data.energy.len() - 1]];
+        let rows = xs[rows.clone()]
+            .iter()
+            .zip(rows)
+            .filter(|(e, _)| (first + shift..=last + shift).contains(*e))
+            .map(|(_, i)| i);
+        let rows: Vec<usize> = rows.collect();
+        match rows[..] {
+            [from, .., to] => Ok(from..to + 1),
+            _ => Err(ProcessError::Invalid(format!(
+                "the data, {first:?} to {last:?} eV, shifted by {shift:+.1} eV, reach fewer \
+                 than 2 points of the alignment range about the standard's E0"
+            ))),
+        }
+    };
     let start = standard.e0 - data.e0;
+    let mut rows = reached(i1..i2, start)?;
     for (name, d) in [
         ("the derivative of the standard", &target),
         ("the derivative of the data", &shifted_by(start)?),
     ] {
         let needs = "a finite number in the alignment range";
-        number::finite_at(("energy", xs), (name, d), i1..i2, needs)?;
+        number::finite_at(("energy", xs), (name, d), rows.clone(), needs)?;
     }
-    let resid = |p: &[f64]| {
-        let d = shifted_by(p[0])?;
-        Ok((i1..i2).map(|i| target[i] - p[1] * d[i]).collect())
+    let lm = loop {
+        let resid = |p: &[f64]| {
+            let d = shifted_by(p[0])?;
+            Ok(rows.clone().map(|i| target[i] - p[1] * d[i]).collect())
+        };
+        let lm = lmfit_leastsq(resid, &[start, 1.0], &LmfitConfig::default(), || {
+            ProcessError::NonFinite
+        })?;
+        // A step on the way may go hundreds of eV astray; the shift found must
+        // leave the data over every row compared.
+        let left = reached(rows.clone(), lm.x[0])?;
+        if left == rows {
+            break lm;
+        }
+        rows = left;
     };
-    let lm = lmfit_leastsq(resid, &[start, 1.0], &LmfitConfig::default(), || {
-        ProcessError::NonFinite
-    })?;
-    let nfree = (i2 - i1 - 2) as f64;
+    let nfree = (rows.len() - 2) as f64;
     let delta_shift = lm
         .covar()
         .filter(|_| nfree > 0.0)
         .map(|c| (c[0][0] * lm.fnorm.powi(2) / nfree).sqrt());
+    let (from, to) = (standard.e0 + fit.range.0, standard.e0 + fit.range.1);
+    let why: Vec<&str> = [
+        (rows.start > i1, "the data begin"),
+        (rows.start == i1 && from < xs[0], "the standard begins"),
+        (rows.end < i2, "the data end"),
+        (rows.end == i2 && to > xs[xs.len() - 1], "the standard ends"),
+    ]
+    .into_iter()
+    .filter_map(|(short, why)| short.then_some(why))
+    .collect();
+    let about = |row: usize| xs[row] - standard.e0;
+    let cut = (!why.is_empty()).then(|| {
+        format!(
+            "E range used [{:.1}, {:.1}] eV about the standard's E0: {} there",
+            about(rows.start),
+            about(rows.end - 1),
+            why.join(" and ")
+        )
+    });
     Ok(Alignment {
         shift: lm.x[0],
         delta_shift,
         scale: lm.x[1],
+        cut,
     })
 }
 
@@ -372,6 +427,69 @@ mod tests {
             athena: None,
         });
         g
+    }
+
+    /// The range compared is told where it is short of the one asked for, and
+    /// which spectrum ends there.
+    #[test]
+    fn an_alignment_tells_the_range_it_used() {
+        let scan = |(from, to): (i32, i32), past: f64| {
+            let mut energy: Vec<f64> = (from..=to).map(f64::from).collect();
+            energy[0] -= past;
+            *energy.last_mut().unwrap() += past;
+            let mu = step(&energy, 9000.0);
+            (energy, mu)
+        };
+        let cut = |standard: (i32, i32), data: (i32, i32)| {
+            // A shift found next to 0 keeps the data's ends where they are.
+            let (s, d) = (scan(standard, 0.0), scan(data, 0.1));
+            let of = |(energy, mu): &(Vec<f64>, Vec<f64>)| {
+                align_spectra(
+                    Spectrum {
+                        energy: &s.0,
+                        mu: &s.1,
+                        e0: 9000.0,
+                    },
+                    Spectrum {
+                        energy,
+                        mu,
+                        e0: 9000.0,
+                    },
+                    &AlignFit::default(),
+                )
+            };
+            let found = of(&d).unwrap();
+            assert!(found.shift.abs() < 0.05, "{found:?}");
+            found.cut
+        };
+        for (standard, data, want) in [
+            ((8900, 9100), (8900, 9100), None),
+            ((8900, 9100), (8970, 9060), None),
+            (
+                (8900, 9100),
+                (8900, 9030),
+                Some("[-20.0, 30.0] eV about the standard's E0: the data end there"),
+            ),
+            (
+                (8900, 9100),
+                (8990, 9030),
+                Some(
+                    "[-10.0, 30.0] eV about the standard's E0: \
+                     the data begin and the data end there",
+                ),
+            ),
+            (
+                (8900, 9040),
+                (8990, 9100),
+                Some(
+                    "[-10.0, 39.0] eV about the standard's E0: \
+                     the data begin and the standard ends there",
+                ),
+            ),
+        ] {
+            let want = want.map(|w| format!("E range used {w}"));
+            assert_eq!(cut(standard, data), want);
+        }
     }
 
     /// The stages a group had are computed again on the moved energies; its
