@@ -453,6 +453,9 @@ versioned independently.
   of times when a save fails, `xanes` its table when a cursor finds
   nothing, and `folders` its paths when a working folder cannot be made,
   with the other folders of the call set.
+- Plot Data's Save in single file writes the curves as drawn: in 2D also
+  the average and the sent Feffit fit, when they are shown, and in 3D
+  without the stacking offset, which only 2D has.
 
 ## [0.4.1] - 2026-12-17
 

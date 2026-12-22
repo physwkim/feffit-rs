@@ -31,7 +31,7 @@ use crate::chi_io::one_line;
 use crate::file_browser::FileBrowser;
 use crate::limit::Limit;
 use crate::outputs::write_named;
-use crate::plot::CurveOf;
+use crate::plot::{CurveOf, unique_label};
 use crate::plot_files::{FileType, GraphItem, LoadedTrace, derivative, load_result, load_trace};
 use crate::scene3d::{Axes3d, Axis, Scene3d, finite_span, grid_surface, polyline};
 use crate::status_log::{LogEntry, StatusLog, with_items};
@@ -197,6 +197,17 @@ enum View {
     Lines,
     /// The curves resampled onto one x grid and joined into a surface.
     Surface,
+}
+
+/// A curve as the present view draws it.
+struct DrawnCurve {
+    /// Its legend entry.
+    label: String,
+    x: Vec<f64>,
+    y: Vec<f64>,
+    color: Color32,
+    /// What a legend click on it acts on; `None` for the sent fit's.
+    of: Option<CurveOf>,
 }
 
 /// What the window tells of a curve asked for that the 3D views leave out.
@@ -618,7 +629,10 @@ impl PlotDataWindow {
         }
         if ui
             .button("Save in single file…")
-            .on_hover_text("Write every displayed curve (stacked) to one file")
+            .on_hover_text(
+                "Write the curves as drawn to one file: in 2D with the stacking, the \
+                 average and the sent fit, in 3D the loaded curves alone",
+            )
             .clicked()
         {
             self.save_composite();
@@ -1320,10 +1334,15 @@ impl PlotDataWindow {
         }
     }
 
-    /// The sent fit when it is drawn.
-    fn drawn_overlay(&self) -> Option<&FitOverlay> {
-        self.shown_overlay()
-            .filter(|ov| self.fit_hidden(ov).is_none())
+    /// The sent fit's x, data and model as drawn, under "Same height" or not;
+    /// `None` when it is not drawn.
+    fn drawn_fit(&self, same_height: bool) -> Option<(&[f64], Vec<f64>, Vec<f64>)> {
+        let ov = self
+            .shown_overlay()
+            .filter(|ov| self.fit_hidden(ov).is_none())?;
+        let k_graph = self.displayed_item().applies_kweight();
+        let (data, model) = overlay_curves(ov, self.loaded.kweight(), k_graph, same_height);
+        Some((&ov.x, data, model))
     }
 
     /// The drawn curves that "Same height" leaves as they are, when it is on.
@@ -1337,13 +1356,11 @@ impl PlotDataWindow {
             .filter(|(_, _, y)| same_height_span(y).is_none())
             .map(|(label, ..)| label)
             .collect();
-        if let Some(ov) = self.drawn_overlay() {
-            let k_graph = self.displayed_item().applies_kweight();
-            let (data, model) = overlay_curves(ov, self.loaded.kweight(), k_graph, false);
-            if same_height_span(&data).is_none() {
-                left.push("fit data");
-                left.extend((!model.is_empty()).then_some("fit model"));
-            }
+        if let Some((_, data, model)) = self.drawn_fit(false)
+            && same_height_span(&data).is_none()
+        {
+            left.push("fit data");
+            left.extend((!model.is_empty()).then_some("fit model"));
         }
         (!left.is_empty()).then(|| {
             format!(
@@ -1353,52 +1370,85 @@ impl PlotDataWindow {
         })
     }
 
-    /// Build the displayed traces from the loaded curves — palette colours and
-    /// "same height" applied, before any stacking offset.
-    /// One source of truth for both drawing and saving.
-    fn built_traces(&self) -> Vec<(String, Vec<f64>, Vec<f64>, Color32)> {
+    /// Every curve the present view draws, in the order of its legend, which is
+    /// also what "Save in single file" writes: the loaded curves, in 2D stacked
+    /// and with the sent fit under them and their average over them.
+    fn drawn_curves(&self) -> Vec<DrawnCurve> {
         // Bright curves on a dark canvas; the muted tab10 on a white one, where
-        // the bright palette would wash out.
-        let palette = if self.canvas_dark() {
-            crate::plot::PALETTE
+        // the bright palette would wash out. `fg` is the average's colour.
+        let (palette, fg) = if self.canvas_dark() {
+            (crate::plot::PALETTE, Color32::from_gray(0xe0))
         } else {
-            crate::plot::PALETTE_LIGHT
+            (
+                crate::plot::PALETTE_LIGHT,
+                Color32::from_rgb(0x20, 0x20, 0x20),
+            )
         };
         // A sent Feffit fit uses BLUE (data) and RED (model); start the file
         // palette past PALETTE[0]=BLUE (and [1]=ORANGE) so a loaded file does
         // not share the sent-fit data colour.
         const FIT_PALETTE_SPAN: usize = 2;
-        self.loaded
+        let flat = self.view == View::Flat;
+        let loaded: Vec<(&str, &[f64], Vec<f64>)> = self
+            .loaded
             .curves()
-            .enumerate()
-            .map(|(i, (label, x, y))| {
-                // "Same height": normalize each curve to unit peak-to-peak so every
-                // trace gets the same height before the stacking offset separates them.
+            .map(|(label, x, y)| {
                 let y = if self.same_height {
                     same_height_scale(&y)
                 } else {
                     y
                 };
-                let color = palette[(i + FIT_PALETTE_SPAN) % palette.len()];
-                (label.to_owned(), x.to_vec(), y, color)
+                (label, x, y)
             })
-            .collect()
+            .collect();
+
+        let mut drawn: Vec<DrawnCurve> = Vec::new();
+        let mut add = |of, label: &str, x: &[f64], y, color| {
+            let label = unique_label(label.to_owned(), |l| drawn.iter().any(|c| c.label == l));
+            let x = x.to_vec();
+            drawn.push(DrawnCurve {
+                label,
+                x,
+                y,
+                color,
+                of,
+            });
+        };
+        if let Some((x, data, model)) = self.drawn_fit(self.same_height) {
+            add(None, "fit data", x, data, FIT_DATA);
+            // "Only FT" overlays carry no model curve.
+            if !model.is_empty() {
+                add(None, "fit model", x, model, FIT_MODEL);
+            }
+        }
+        // The average is of the curves before their stacking offsets.
+        let average = (flat && self.show_average && loaded.len() > 1)
+            .then(|| {
+                let curves: Vec<(&[f64], &[f64])> =
+                    loaded.iter().map(|(_, x, y)| (*x, y.as_slice())).collect();
+                average_curves(&curves)
+            })
+            .flatten();
+        let stack = if flat { self.stack } else { 0.0 };
+        for (i, (label, x, y)) in loaded.into_iter().enumerate() {
+            let of = CurveOf::Trace(label.to_owned());
+            let color = palette[(i + FIT_PALETTE_SPAN) % palette.len()];
+            add(Some(of), label, x, stack_offset_y(y, i, stack), color);
+        }
+        if let Some((x, y)) = average {
+            add(Some(CurveOf::Average), "average", &x, y, fg);
+        }
+        drawn
     }
 
-    /// Every displayed curve with its stacking offset applied — exactly what is
-    /// drawn (minus the average overlay). Feeds "Save in single file".
-    fn displayed_composite(&self) -> Vec<(String, Vec<f64>, Vec<f64>)> {
-        self.built_traces()
-            .into_iter()
-            .enumerate()
-            .map(|(idx, (label, x, y, _color))| (label, x, stack_offset_y(y, idx, self.stack)))
-            .collect()
-    }
-
-    /// "Save in single file": write every displayed (stacked) curve to one file
-    /// the user picks.
+    /// "Save in single file": write the [`drawn_curves`](Self::drawn_curves) to
+    /// one file the user picks.
     fn save_composite(&mut self) {
-        let traces = self.displayed_composite();
+        let traces: Vec<(String, Vec<f64>, Vec<f64>)> = self
+            .drawn_curves()
+            .into_iter()
+            .map(|c| (c.label, c.x, c.y))
+            .collect();
         if traces.is_empty() {
             self.pick_status = "Nothing to save — load a file first.".to_owned();
             return;
@@ -1451,10 +1501,10 @@ impl PlotDataWindow {
     /// The loaded curves in 3D, numbered along the depth axis: one line each,
     /// or one surface over the x range they share.
     fn rebuild_3d(&mut self) {
-        let traces = self.built_traces();
+        let traces = self.drawn_curves();
         let (xlabel, ylabel) = self.axis_labels();
         self.scene.set_light(!self.canvas_dark());
-        self.legend3d = traces.iter().map(|(l, .., c)| (l.clone(), *c)).collect();
+        self.legend3d = traces.iter().map(|c| (c.label.clone(), c.color)).collect();
         self.note3d = None;
         let n = traces.len();
         if n == 0 {
@@ -1464,8 +1514,8 @@ impl PlotDataWindow {
         }
         let depth = || Axis::count("curve", n);
         if self.view == View::Lines {
-            let xs = finite_span(traces.iter().flat_map(|t| t.1.iter().copied()));
-            let ys = finite_span(traces.iter().flat_map(|t| t.2.iter().copied()));
+            let xs = finite_span(traces.iter().flat_map(|c| c.x.iter().copied()));
+            let ys = finite_span(traces.iter().flat_map(|c| c.y.iter().copied()));
             let (Some((x0, x1)), Some((y0, y1))) = (xs, ys) else {
                 self.scene.clear();
                 return;
@@ -1476,18 +1526,19 @@ impl PlotDataWindow {
                 depth(),
             );
             self.scene.set_content(&axes, |s| {
-                for (i, (_, x, y, color)) in traces.iter().enumerate() {
-                    let at = x.iter().zip(y).map(|(&x, &y)| [x, y, (i + 1) as f64]);
-                    s.add_item(polyline(&axes, at, *color));
+                for (i, c) in traces.iter().enumerate() {
+                    let at = c.x.iter().zip(&c.y);
+                    let at = at.map(|(&x, &y)| [x, y, (i + 1) as f64]);
+                    s.add_item(polyline(&axes, at, c.color));
                 }
             });
             return;
         }
         let curves: Vec<(&[f64], &[f64])> = traces
             .iter()
-            .map(|(_, x, y, _)| (x.as_slice(), y.as_slice()))
+            .map(|c| (c.x.as_slice(), c.y.as_slice()))
             .collect();
-        let npts = traces.iter().map(|t| t.1.len()).max().unwrap_or(0);
+        let npts = traces.iter().map(|c| c.x.len()).max().unwrap_or(0);
         let resampled =
             resample_matrix(&curves, f64::NEG_INFINITY, f64::INFINITY, npts).filter(|_| n >= 2);
         let Some(((grid, rows), (y0, y1))) = resampled.and_then(|(grid, rows)| {
@@ -1516,108 +1567,42 @@ impl PlotDataWindow {
     }
 
     /// Rebuild the window's own graph from the current overlay: set the axis
-    /// labels and canvas theme, then draw a sent Feffit fit (when shown), the
-    /// loaded files (stacked, optionally 5-point-smoothed / same-height), an
-    /// optional average, and peak markers. A legend-highlighted curve is drawn
-    /// emphasized. The canvas follows the UI theme, flipped by the "Change BG
-    /// color" toggle.
+    /// labels and canvas theme, then draw the [`drawn_curves`](Self::drawn_curves)
+    /// and the peak markers. A legend-highlighted curve is drawn emphasized. The
+    /// canvas follows the UI theme, flipped by the "Change BG color" toggle.
     fn rebuild_2d(&mut self) {
-        // Everything read from `self` is captured before mutating `self.plot`, so
-        // the draw calls below borrow only `self.plot` (and `self.overlay`, a
-        // disjoint field).
-        let dark = self.canvas_dark();
-        // `fg` is the average-overlay colour, kept legible against the chosen
-        // background.
-        let fg = if dark {
-            Color32::from_gray(0xe0)
-        } else {
-            Color32::from_rgb(0x20, 0x20, 0x20)
-        };
+        let curves = self.drawn_curves();
         let (xlabel, ylabel) = self.axis_labels();
-        let stack = self.stack;
-        let draw_overlay = self.drawn_overlay().is_some();
-        let (g_kweight, k_graph, same_height) = (
-            self.loaded.kweight(),
-            self.displayed_item().applies_kweight(),
-            self.same_height,
-        );
-
-        // Palette colours, smoothing and same-height, before any stacking offset
-        // (shared with the "Save in single file" path).
-        let traces = self.built_traces();
-        // The averaged trace is computed on the un-stacked data, before offsets.
-        let avg = if self.show_average && traces.len() > 1 {
-            let refs: Vec<(&[f64], &[f64])> = traces
-                .iter()
-                .map(|(_, x, y, _)| (x.as_slice(), y.as_slice()))
-                .collect();
-            average_curves(&refs)
-        } else {
-            None
-        };
+        let light = !self.canvas_dark();
         // A highlight names a curve drawn now, or nothing: removing a file or
         // hiding the average takes its highlight with it.
-        self.highlighted = self.highlighted.take().filter(|h| match h {
-            CurveOf::Trace(of) => traces.iter().any(|(label, ..)| label == of),
-            CurveOf::Average => avg.is_some(),
-            CurveOf::Group(_) => false,
-        });
-        let highlighted = self.highlighted.clone();
+        self.highlighted = self
+            .highlighted
+            .take()
+            .filter(|h| curves.iter().any(|c| c.of.as_ref() == Some(h)));
         // While one curve is highlighted, every other curve is drawn translucent
         // so the picked one reads clearly on a crowded plot — a mere thicker line
         // (add_emphasized_curve) was too weak to spot. `dim` fades the rest.
-        let dimming = highlighted.is_some();
+        let dimming = self.highlighted.is_some();
         let peaks_x: Vec<f64> = self.loaded.peaks().iter().map(|(_, px, _)| *px).collect();
 
         // Draw onto the window's own plot — a declared rebuild, so curves that
         // did not change (e.g. a highlight toggle touching two of sixty traces)
         // keep their GPU buffers instead of being recreated.
         self.plot.begin_declare();
-        self.plot.set_light(!dark);
+        self.plot.set_light(light);
         self.plot.set_graph_x_label(xlabel.as_str());
         self.plot
             .set_graph_y_label(ylabel.as_str(), rsplot::YAxis::Left);
-
-        // A sent Feffit fit, drawn under the files (disjoint-field borrow: reads
-        // `self.overlay`, writes `self.plot`).
-        if draw_overlay && let Some(ov) = &self.overlay {
-            let (data_c, model_c) = if dimming {
-                (dim(FIT_DATA), dim(FIT_MODEL))
-            } else {
-                (FIT_DATA, FIT_MODEL)
-            };
-            // The fit follows the files' G_kweight and "Same height" treatment,
-            // so it sits on the same scale as the curves it is compared with.
-            let (data, model) = overlay_curves(ov, g_kweight, k_graph, same_height);
-            self.plot
-                .add_curve_with_legend(&ov.x, &data, data_c, "fit data");
-            // "Only FT" overlays carry no model curve.
-            if !model.is_empty() {
-                self.plot
-                    .add_curve_with_legend(&ov.x, &model, model_c, "fit model");
-            }
-        }
-
-        // Stack the individual traces (offset i·stack) and draw, emphasizing the
-        // legend-highlighted one.
-        for (idx, (label, x, y, color)) in traces.into_iter().enumerate() {
-            let ys = stack_offset_y(y, idx, stack);
-            let of = CurveOf::Trace(label.clone());
-            if highlighted.as_ref() == Some(&of) {
-                self.plot.add_emphasized_curve_of(of, &x, &ys, color, label);
-            } else {
-                let c = if dimming { dim(color) } else { color };
-                self.plot.add_curve_of(of, &x, &ys, c, label);
-            }
-        }
-
-        if let Some((x, y)) = avg {
-            let of = CurveOf::Average;
-            if highlighted.as_ref() == Some(&of) {
-                self.plot.add_emphasized_curve_of(of, &x, &y, fg, "average");
-            } else {
-                let c = if dimming { dim(fg) } else { fg };
-                self.plot.add_curve_of(of, &x, &y, c, "average");
+        for c in curves {
+            let color = if dimming { dim(c.color) } else { c.color };
+            match c.of {
+                Some(of) if self.highlighted.as_ref() == Some(&of) => {
+                    self.plot
+                        .add_emphasized_curve_of(of, &c.x, &c.y, c.color, c.label);
+                }
+                Some(of) => self.plot.add_curve_of(of, &c.x, &c.y, color, c.label),
+                None => self.plot.add_curve_with_legend(&c.x, &c.y, color, c.label),
             }
         }
         self.plot.commit_declare();
@@ -1837,10 +1822,7 @@ fn dim(c: Color32) -> Color32 {
 }
 
 /// Raise trace `idx`'s y-values by its stacking offset (`idx · stack`); trace 0
-/// is left unshifted. The single definition of the waterfall offset, shared by
-/// the draw path ([`PlotDataWindow::rebuild`]) and the save path
-/// ([`PlotDataWindow::displayed_composite`]) so a "Save in single file" carries
-/// exactly the vertical stacking the user sees on screen.
+/// is left unshifted.
 fn stack_offset_y(y: Vec<f64>, idx: usize, stack: f64) -> Vec<f64> {
     let off = idx as f64 * stack;
     if off != 0.0 {
@@ -2309,12 +2291,11 @@ mod tests {
     }
 
     #[test]
-    fn stack_offset_raises_each_trace_and_is_baked_into_the_save() {
+    fn stack_offset_raises_each_trace() {
         let y = vec![1.0, 2.0, 3.0];
         // Trace 0 is never shifted, regardless of the stack value.
         assert_eq!(stack_offset_y(y.clone(), 0, 2.5), y);
-        // Trace i is raised by i·stack — what the draw path and the save path
-        // (displayed_composite) both call, so a saved file carries the stacking.
+        // Trace i is raised by i·stack.
         assert_eq!(stack_offset_y(y.clone(), 1, 2.5), vec![3.5, 4.5, 5.5]);
         assert_eq!(stack_offset_y(y.clone(), 2, 2.5), vec![6.0, 7.0, 8.0]);
         // A zero offset leaves the values untouched (no stacking, no change).

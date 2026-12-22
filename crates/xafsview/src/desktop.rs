@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 /// The one way to an [`rfd::FileDialog`]; in a test, one the user cancels, or
-/// picks the file `PICKED` in.
+/// picks the file `PICKED` or saves to `SAVE_TO` in.
 #[derive(Default)]
 pub struct FileDialog(rfd::FileDialog);
 
@@ -43,6 +43,10 @@ impl FileDialog {
     }
 
     pub fn save_file(self) -> Option<PathBuf> {
+        #[cfg(test)]
+        if let Some(file) = SAVE_TO.take() {
+            return Some(file);
+        }
         self.ask(rfd::FileDialog::save_file)
     }
 
@@ -55,6 +59,9 @@ impl FileDialog {
 thread_local! {
     /// The file the user of a test picks in the next dialog for one.
     pub static PICKED: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+    /// The file they name in the next dialog to save one.
+    pub static SAVE_TO: std::cell::RefCell<Option<PathBuf>> =
         const { std::cell::RefCell::new(None) };
 }
 

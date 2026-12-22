@@ -655,7 +655,7 @@ pub struct PlotDataArgs {
     /// G_kweight applied to k-space curves.
     #[schemars(transform = crate::plot_data::KWEIGHT.schema())]
     pub kweight: Option<Given<i32>>,
-    /// Stacking offset between curves (data units).
+    /// Stacking offset between curves (data units), in the window's 2D view.
     #[schemars(transform = crate::plot_data::STACK.schema())]
     pub stack: Option<Given<f64>>,
     /// "Same height": scale the curves to one peak-to-peak height; one with

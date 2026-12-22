@@ -7426,6 +7426,87 @@ fn a_curve_the_view_leaves_out_is_called_hidden() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// "Save in single file…" writes the curves the view draws, as it draws them.
+#[test]
+fn the_single_file_holds_what_is_drawn() {
+    let dir = folder(
+        "singlefile",
+        &[("a.dat", CU_XMU), ("b.dat", &shifted(-2.0))],
+    );
+    let mut h = harness();
+    load(&mut h, &[dir.join("a.dat"), dir.join("b.dat")]);
+    let args = json!({"graph_item": "k.chi", "action": "add_groups", "kweight": 2, "stack": 0.5});
+    plot_data(&mut h, args);
+    let x: Vec<f64> = (0..200).map(|i| 0.1 * f64::from(i)).collect();
+    let wave = |s: f64| -> Vec<f64> { x.iter().map(|x| s * (4.0 * x).sin()).collect() };
+    let item = crate::plot_files::GraphItem::FitK;
+    let sent = &mut h.state_mut().plot_data;
+    sent.set_fit_overlay("sent".to_owned(), item, x.clone(), wave(1.0), wave(0.5), 2);
+    h.run();
+
+    let save = |h: &mut Harness<'static, XafsViewApp>| -> Vec<(String, Vec<f64>)> {
+        let [table, blocks] = ["all.dat", "all.result"].map(|name| {
+            crate::desktop::SAVE_TO.set(Some(dir.join(name)));
+            h.get_by_label("Save in single file…").click_accesskit();
+            h.run();
+            std::fs::read_to_string(dir.join(name)).unwrap()
+        });
+        let curves: Vec<(String, Vec<f64>)> = blocks
+            .split("# curve ")
+            .skip(1)
+            .map(|block| {
+                let (head, rows) = block.split_once('\n').unwrap();
+                let y = rows.lines().filter_map(|l| l.split_whitespace().nth(1));
+                let label = head.split_once(": ").unwrap().1.to_owned();
+                (label, y.map(|y| y.parse().unwrap()).collect())
+            })
+            .collect();
+        let head = table.lines().next().unwrap().trim_end().split('\t');
+        let columns: Vec<&str> = head.filter(|c| *c != "k (Å⁻¹)").collect();
+        let labels: Vec<&str> = curves.iter().map(|(label, _)| label.as_str()).collect();
+        assert_eq!(columns, labels);
+        curves
+    };
+    let near = |got: &[f64], want: &[f64]| got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-8);
+
+    click(&mut h, "3D lines");
+    let loaded = save(&mut h);
+    let [(a, chi_a), (b, chi_b)] = &loaded[..] else {
+        panic!("{loaded:?}");
+    };
+    assert_eq!((a.as_str(), b.as_str()), ("a", "b"));
+    click(&mut h, "Average of loaded");
+    assert_eq!(save(&mut h), loaded);
+    click(&mut h, "3D surface");
+    assert_eq!(save(&mut h), loaded);
+
+    click(&mut h, "2D");
+    let raised: Vec<f64> = chi_b.iter().map(|y| y + 0.5).collect();
+    let mean: Vec<f64> = chi_a
+        .iter()
+        .zip(chi_b)
+        .map(|(a, b)| (a + b) / 2.0)
+        .collect();
+    let want = [
+        ("fit data", &wave(1.0)),
+        ("fit model", &wave(0.5)),
+        ("a", chi_a),
+        ("b", &raised),
+        ("average", &mean),
+    ];
+    let drawn = save(&mut h);
+    let labels: Vec<&str> = drawn.iter().map(|(label, _)| label.as_str()).collect();
+    assert_eq!(labels, want.map(|(label, _)| label));
+    for ((label, got), (_, want)) in drawn.iter().zip(want) {
+        assert!(near(got, want), "{label}");
+    }
+
+    click(&mut h, "Average of loaded");
+    plot_data(&mut h, json!({"show_fit": false}));
+    assert_eq!(save(&mut h), drawn[2..4]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A fit over MCP names each group it ran on, the checked ones rather than
 /// the current one, and reports those it fitted also when another has no χ(k).
 #[test]

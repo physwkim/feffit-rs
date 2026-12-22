@@ -217,8 +217,10 @@ Autobk 탭의 **Edit μ(E)** 버튼(또는 Tools 메뉴)으로 엽니다.
   적용되지만 Stacking, 평균, Feffit에서 보낸 fit은 2D에서만 그려집니다.
 - **Multiple peak catching**: 지정 구간에서 곡선마다 최대(Max)·최소(Min) 위치
   또는 지정한 y값을 지나는 x(x at y)를 표로 뽑습니다.
-- **Save in single file…**: 그려진 곡선을 한 파일(Origin에서 바로 읽는 형식)로
-  저장합니다.
+- **Save in single file…**: 지금 보이는 곡선을 그려진 그대로 한 파일(Origin에서
+  바로 읽는 형식)로 저장합니다. 2D에서는 Stacking이 적용된 값과 함께, 그려져
+  있으면 평균과 Feffit에서 보낸 fit도 들어가고, 3D에서는 불러온 파일과 group의
+  곡선만 Stacking 없이 들어갑니다.
 
 3D 화면은 마우스로 끌면 회전, Ctrl을 누르고 끌면 이동, 휠로 확대·축소합니다.
 **Reset view**는 처음 시점으로 돌아가고, **View** 메뉴는 Front / Back / Top /
