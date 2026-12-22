@@ -495,6 +495,8 @@ versioned independently.
   the words of its header folds it.
 - A Feffit variable that starts at its min or max is fitted. It could
   stay there, and its uncertainty was then NaN.
+- A Feffit fit whose model overflows says at which variable values it
+  did.
 
 ## [0.4.1] - 2026-12-17
 

@@ -1059,6 +1059,31 @@ fn a_variable_used_only_in_a_per_path_definition_is_fitted() {
     }
 }
 
+/// The search takes σ² below 0, where `exp(-2k²σ²)` overflows.
+#[test]
+fn a_model_that_overflows_names_the_values_it_did_at() {
+    let mut params = Parameters::new();
+    params.add_var_bounded("amp", 0.0, 0.0, 1.0).unwrap();
+    params
+        .add_var_bounded("x", 0.02, f64::NEG_INFINITY, 0.02)
+        .unwrap();
+    let ran_off = fit_of(&mut params, "0", "x");
+    for (what, r) in [
+        ("ran off", ran_off),
+        ("sqrt", fit_of_x("0", "sqrt(x)", 1e-3)),
+    ] {
+        let e = r.expect_err(what).to_string();
+        let at = e
+            .split("infinite at the values amp = ")
+            .nth(1)
+            .unwrap_or(&e);
+        let (amp, x) = at.split_once(", x = ").expect(&e);
+        let x = x.split(';').next().unwrap();
+        assert!(amp.parse::<f64>().is_ok(), "{what}: {e}");
+        assert!(x.parse::<f64>().is_ok_and(|x| x < 0.0), "{what}: {e}");
+    }
+}
+
 /// larch (lmfit `nan_policy='raise'`) stops with a ValueError when `sqrt(x)`
 /// is NaN at the guess `x = -1e-3`, and also from `x = 1e-3`, where the fit
 /// steps `x` below zero; `σ² = x` from the same guess fits to 0.004. A NaN E0
@@ -1072,13 +1097,13 @@ fn feffit_stops_on_a_nan_model_as_larch_does() {
         assert!(
             matches!(
                 fit_of_x("0", "sqrt(x)", x0),
-                Err(feffit::FitError::NonFinite)
+                Err(feffit::FitError::NonFinite { .. })
             ),
             "sqrt(x) from x = {x0}"
         );
     }
     assert!(matches!(
         fit_of_x("sqrt(x)", "0.004", -1e-3),
-        Err(feffit::FitError::NonFinite)
+        Err(feffit::FitError::NonFinite { .. })
     ));
 }

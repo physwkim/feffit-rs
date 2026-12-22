@@ -16,6 +16,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::digits::statistic;
 use crate::feffdat::{FeffDatFile, KGrid, PathParams, gnxas, sigma2_debye, sigma2_eins};
 use crate::lm::{LmfitConfig, lmfit_leastsq};
 use crate::params::{Expr, ExprError, FuncCtx, ParamError, Parameters, parse};
@@ -142,8 +143,9 @@ pub enum FitError {
     /// A parameter has the name of a path-local symbol, which every
     /// expression in the fit reads as the path's own value.
     PathSymbolName(String),
-    /// The residual turned NaN or infinite, which stops lmfit's fit too.
-    NonFinite,
+    /// The residual turned NaN or infinite, which stops lmfit's fit too: the
+    /// variables of the paths with their values there.
+    NonFinite { at: Vec<(String, f64)> },
     /// Varied parameters that no path expression references.
     Unused(Vec<String>),
 }
@@ -157,8 +159,16 @@ impl std::fmt::Display for FitError {
             FitError::PathSymbolName(n) => {
                 write!(f, "parameter '{n}' has the name of a path value; rename it")
             }
-            FitError::NonFinite => {
-                f.write_str("the model turned NaN or infinite at some parameter values")
+            FitError::NonFinite { at } => {
+                let at: Vec<String> = (at.iter())
+                    .map(|(name, v)| format!("{name} = {}", statistic(*v, 4)))
+                    .collect();
+                write!(
+                    f,
+                    "the model turned NaN or infinite at the values {}; start nearer, or set a min or max \
+                     on a variable that ran off",
+                    at.join(", ")
+                )
             }
             FitError::Unused(names) => write!(
                 f,
@@ -486,6 +496,17 @@ impl FuncCtx for PathFuncCtx<'_> {
     }
 }
 
+/// The refusal of the values `params` holds.
+fn nonfinite(params: &Parameters, bkg_names: &[Vec<String>]) -> FitError {
+    let mut names = params.var_names();
+    names.retain(|n| !bkg_names.iter().any(|b| b.contains(n)));
+    let at = names.into_iter().map(|n| {
+        let v = params.value(&n).unwrap_or(f64::NAN);
+        (n, v)
+    });
+    FitError::NonFinite { at: at.collect() }
+}
+
 /// Push a trial variable vector through the global constraints and per-path
 /// expressions, writing each path's numeric `PathParams`.
 fn apply_params(
@@ -514,7 +535,7 @@ fn apply_params(
             let coefs: Vec<f64> = bkg_names[di].iter().map(|n| base[n]).collect();
             fds.dataset
                 .set_bkg_coefs(&coefs)
-                .map_err(|_| FitError::NonFinite)?;
+                .map_err(|_| nonfinite(params, bkg_names))?;
         }
     }
     Ok(())
@@ -683,20 +704,21 @@ fn fit_with(
         let datasets = &mut *datasets;
         let compiled = &compiled;
         let bkg_names = &bkg_names;
-        let fcn = |vars: &[f64]| -> Result<Vec<f64>, FitError> {
+        // `None`: not finite at the values `params` holds.
+        let fcn = |vars: &[f64]| -> Result<Vec<f64>, Option<FitError>> {
             params.set_var_internal(vars);
             apply_params(params, datasets, compiled, defs, bkg_names).map_err(|e| match e {
-                FitError::Param(ParamError::Number { .. }) => FitError::NonFinite,
-                e => e,
+                FitError::Param(ParamError::Number { .. }) => None,
+                e => Some(e),
             })?;
             let mut out = Vec::new();
             for fds in datasets.iter_mut() {
-                let residual = fds.dataset.residual(false);
-                out.extend(residual.map_err(|_| FitError::NonFinite)?);
+                out.extend(fds.dataset.residual(false).map_err(|_| None)?);
             }
             Ok(out)
         };
-        lmfit_leastsq(fcn, &x0, &cfg, || FitError::NonFinite)?
+        lmfit_leastsq(fcn, &x0, &cfg, || None)
+            .map_err(|e| e.unwrap_or_else(|| nonfinite(params, bkg_names)))?
     };
 
     // pin params + paths at the best-fit point (result.x is internal; map back)
@@ -723,7 +745,7 @@ fn fit_with(
     let mut dat_ss = 0.0;
     for fds in datasets.iter_mut() {
         let data = fds.dataset.residual(true);
-        for v in data.map_err(|_| FitError::NonFinite)? {
+        for v in data.map_err(|_| nonfinite(params, &bkg_names))? {
             dat_ss += v * v;
         }
     }
