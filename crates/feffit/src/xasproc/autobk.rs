@@ -12,6 +12,7 @@
 use std::f64::consts::PI;
 
 use crate::lm::{LmConfig, lmdif};
+use crate::number::{self, BadNumber, require};
 use crate::xafsft::{FtGrid, Taper, Window, listed};
 use num_complex::Complex64;
 use rusty_fitpack::{splev, splrep};
@@ -90,6 +91,25 @@ impl Default for AutobkParams {
             k_std: None,
             chi_std: None,
         }
+    }
+}
+
+impl AutobkParams {
+    fn check(&self) -> Result<(), BadNumber> {
+        require(self.rbkg.is_finite(), "rbkg", "a finite number")?;
+        if let Some(ek0) = self.ek0 {
+            number::end("ek0", ek0)?;
+        }
+        if let Some(step) = self.edge_step {
+            number::divisor("edge_step", step)?;
+        }
+        number::size("kmin", self.kmin)?;
+        if let Some(kmax) = self.kmax {
+            number::end("kmax", kmax)?;
+        }
+        number::weight("kweight", self.kweight)?;
+        number::size("clamp_lo", self.clamp_lo)?;
+        number::size("clamp_hi", self.clamp_hi)
     }
 }
 
@@ -351,7 +371,8 @@ fn resid(
 ///
 /// Fails on energies that do not increase, on fewer than four points from E0
 /// to `kmax` (the spline needs them), on a k grid longer than `nfft`, and where
-/// [`pre_edge`] fails when it has to supply `ek0` or `edge_step`.
+/// [`pre_edge`] fails when it has to supply `ek0` or `edge_step`; and on a
+/// parameter it cannot compute with, which the error names.
 pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Autobk, ReduceError> {
     if energy_in.len() != mu_in.len() {
         return Err(ReduceError::LengthMismatch {
@@ -359,6 +380,7 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
             y: mu_in.len(),
         });
     }
+    p.check()?;
     let energy = remove_dups(energy_in, TINY_ENERGY);
     let mu = mu_in.to_vec();
     let n = energy.len();
@@ -489,7 +511,7 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
     let got = 1 + spl_k.windows(2).filter(|w| w[0] < w[1]).count();
     if got < nspl {
         return Err(ReduceError::TooFewPoints {
-            region: Region::AboveE0,
+            region: Region::Knots,
             need: nspl,
             got,
         });

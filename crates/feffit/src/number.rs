@@ -46,6 +46,21 @@ pub(crate) fn size(name: &'static str, v: f64) -> Result<(), BadNumber> {
     )
 }
 
+/// A number spectra are divided by.
+pub(crate) fn divisor(name: &'static str, v: f64) -> Result<(), BadNumber> {
+    require(
+        (1e-12..=1e12).contains(&v.abs()),
+        name,
+        "a number between 1e-12 and 1e12 in size",
+    )
+}
+
+/// An end of a range on the data, or a level looked for in it: one past the
+/// data takes them to their end.
+pub(crate) fn end(name: &'static str, v: f64) -> Result<(), BadNumber> {
+    require(!v.is_nan(), name, "a number")
+}
+
 /// How far an output grid runs from 0; one past its end takes all of it.
 pub(crate) fn extent(name: &'static str, v: f64) -> Result<(), BadNumber> {
     require(v >= 0.0, name, "a number of 0 or more")

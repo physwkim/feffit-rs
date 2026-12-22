@@ -6,7 +6,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::fmt::Debug;
+use std::fmt::{Debug, Display};
 use std::panic::catch_unwind;
 use std::path::Path;
 use std::sync::mpsc;
@@ -21,7 +21,8 @@ use feffit::params::Parameters;
 use feffit::xafsft::{
     Window, fft_padded, ftwindow, ifft_padded, xftf, xftf_fast, xftf_prep, xftr, xftr_fast,
 };
-use feffit::xasdata::{FtParams, XasGroup, XftrParams, xftf_group, xftr_group};
+use feffit::xasdata::{FtParams, XasGroup, XftrParams, autobk_group, xftf_group, xftr_group};
+use feffit::xasproc::{AutobkParams, autobk, autobk_delta_chi};
 use feffit::{
     DataSet, FitDataSet, FitSpace, PathSpec, Spec, Transform, feffit, feffit_eval, xafsft,
 };
@@ -117,6 +118,11 @@ impl At {
         (v != f64::MIN).then_some(v)
     }
 
+    fn unset_count(&self, name: &str) -> Option<usize> {
+        let v = self.count(name, usize::MAX / 2);
+        (v != usize::MAX / 2).then_some(v)
+    }
+
     fn count(&self, name: &str, own: usize) -> usize {
         match self.ask(name, Value::Count(own)) {
             Value::Count(v) => v,
@@ -135,19 +141,48 @@ impl At {
 /// A function, and what it says at the parameters given: one text a call.
 type Case = (&'static str, fn(&At) -> Vec<String>);
 
-fn says(what: impl Debug) -> Vec<String> {
-    vec![format!("{what:?}")]
+/// What a function returned, and for an error what its user reads.
+struct Said<T>(T);
+
+trait Error {
+    fn text(&self) -> String;
+}
+
+impl<T: Debug, E: Display> Error for Said<Result<T, E>> {
+    fn text(&self) -> String {
+        match &self.0 {
+            Ok(v) => format!("Ok({v:?})"),
+            Err(e) => format!("Err({e})"),
+        }
+    }
+}
+
+trait Plain {
+    fn text(&self) -> String;
+}
+
+impl<T: Debug> Plain for &Said<T> {
+    fn text(&self) -> String {
+        format!("{:?}", self.0)
+    }
+}
+
+macro_rules! says {
+    ($what:expr) => {
+        vec![(&Said($what)).text()]
+    };
 }
 
 /// What a function that writes to its argument says, with what it `wrote`.
-fn fills(done: impl Debug, wrote: impl Debug) -> Vec<String> {
-    let done = format!("{done:?}");
-    let kind = kind(&done);
-    if kind == Kind::Computed {
-        vec![format!("{done} {wrote:?}")]
-    } else {
-        vec![done]
-    }
+macro_rules! fills {
+    ($done:expr, $wrote:expr) => {{
+        let done = (&Said($done)).text();
+        if kind(&done) == Kind::Computed {
+            vec![format!("{done} {:?}", $wrote)]
+        } else {
+            vec![done]
+        }
+    }};
 }
 
 #[derive(Debug, PartialEq)]
@@ -170,9 +205,11 @@ fn kind(text: &str) -> Kind {
 /// What is wrong with `text`, said with `param` at `value`.
 fn wrong(text: &str, param: &str, value: Value) -> Option<String> {
     let start: String = text.chars().take(160).collect();
-    let own = param.rsplit('.').next().unwrap();
+    let own = param.rsplit('.').next().unwrap().to_lowercase();
     match kind(text) {
-        Kind::Refused if !text.contains(own) => Some(format!("does not name it: {start}")),
+        Kind::Refused if !text.to_lowercase().contains(&own) => {
+            Some(format!("does not name it: {start}"))
+        }
         Kind::Refused | Kind::Nothing => None,
         Kind::Computed if value.is_nan() => Some(format!("computes with NaN: {start}")),
         Kind::Computed => not_finite(text),
@@ -299,25 +336,25 @@ fn feffdat() -> Vec<Case> {
                 .flat_map(|interp| {
                     let mut p = feff_path("feff0001.dat", at);
                     let done = p.calc_chi(&k_grid(at), interp);
-                    fills(done, (&p.k, &p.chi, &p.chi_imag))
+                    fills!(done, (&p.k, &p.chi, &p.chi_imag))
                 })
                 .collect()
         }),
         ("path2chi", |at| {
             let mut p = feff_path("feff0001.dat", at);
             let done = path2chi(&mut p, &k_grid(at), Interp::Cubic);
-            fills(done, (&p.k, &p.chi, &p.chi_imag))
+            fills!(done, (&p.k, &p.chi, &p.chi_imag))
         }),
         ("ff2chi", |at| {
             let mut paths = ["feff0001.dat", "feff0002.dat"].map(|f| feff_path(f, at));
-            says(ff2chi(&mut paths, &k_grid(at), Interp::Cubic))
+            says!(ff2chi(&mut paths, &k_grid(at), Interp::Cubic))
         }),
         ("ff2chi", |at| {
-            says(ff2chi(&mut [], &k_grid(at), Interp::Cubic))
+            says!(ff2chi(&mut [], &k_grid(at), Interp::Cubic))
         }),
         ("sigma2_eins", |at| {
             let geom = feff_path("feff0001.dat", &At::default()).feffdat.geom;
-            says(sigma2_eins(
+            says!(sigma2_eins(
                 at.num("t", 300.0),
                 at.num("theta", 250.0),
                 &geom,
@@ -325,7 +362,7 @@ fn feffdat() -> Vec<Case> {
         }),
         ("sigma2_debye", |at| {
             let geom = feff_path("feff0002.dat", &At::default()).feffdat.geom;
-            says(sigma2_debye(
+            says!(sigma2_debye(
                 at.num("t", 300.0),
                 at.num("theta", 250.0),
                 at.num("rnorman", 1.4),
@@ -333,7 +370,7 @@ fn feffdat() -> Vec<Case> {
             ))
         }),
         ("gnxas", |at| {
-            says(gnxas(
+            says!(gnxas(
                 at.num("r0", 2.5),
                 at.num("sigma", 0.05),
                 at.num("beta", 0.3),
@@ -371,7 +408,7 @@ fn at_transform(
     );
     match transform {
         Ok(transform) => run(transform),
-        Err(e) => says(Err::<(), _>(e)),
+        Err(e) => says!(Err::<(), _>(e)),
     }
 }
 
@@ -426,17 +463,17 @@ fn data_sets() -> Vec<Case> {
     vec![
         ("Transform::fftf", |at| {
             at_transform(at, FitSpace::R, |t| {
-                says(t.fftf(&chi_of_k().1, at.int("kweight", 2)))
+                says!(t.fftf(&chi_of_k().1, at.int("kweight", 2)))
             })
         }),
         ("Transform::cwt", |at| {
             at_transform(at, FitSpace::R, |t| {
-                says(t.cwt(&chi_of_k().1, at.int("kweight", 2)))
+                says!(t.cwt(&chi_of_k().1, at.int("kweight", 2)))
             })
         }),
         ("xafsft", |at| {
             at_transform(at, FitSpace::R, |t| {
-                says(xafsft(&t, &chi_of_k().1, at.num("rmax_out", 6.0)))
+                says!(xafsft(&t, &chi_of_k().1, at.num("rmax_out", 6.0)))
             })
         }),
         ("DataSet::prepare_fit", |at| {
@@ -448,41 +485,41 @@ fn data_sets() -> Vec<Case> {
                     ds.epsilon_k(),
                     ds.epsilon_r(),
                 );
-                fills(done, (made, ds.n_idp()))
+                fills!(done, (made, ds.n_idp()))
             })
         }),
         ("DataSet::prepare_fit", |at| {
             at_data_sets(at, |ds| {
                 ds.enable_refine_bkg();
                 let done = ds.prepare_fit(at.unset("epsilon_k"));
-                fills(done, (ds.bkg_knots(), ds.n_idp()))
+                fills!(done, (ds.bkg_knots(), ds.n_idp()))
             })
         }),
         ("DataSet::set_epsilon_k", |at| {
             at_data_sets(at, |ds| {
                 let done = ds.set_epsilon_k(at.num("epsilon_k", 0.01));
-                fills(done, (ds.epsilon_k(), ds.epsilon_r()))
+                fills!(done, (ds.epsilon_k(), ds.epsilon_r()))
             })
         }),
         ("DataSet::estimate_noise", |at| {
             at_data_sets(at, |ds| {
                 let chi = chi_of_k().1;
                 let done = ds.estimate_noise(&chi, at.num("rmin", 15.0), at.num("rmax", 30.0));
-                fills(done, (ds.epsilon_k(), ds.epsilon_r()))
+                fills!(done, (ds.epsilon_k(), ds.epsilon_r()))
             })
         }),
         ("DataSet::residual", |at| {
-            at_data_sets(at, |ds| says(ds.residual(false)))
+            at_data_sets(at, |ds| says!(ds.residual(false)))
         }),
         ("DataSet::residual", |at| {
             at_data_sets(at, |ds| {
                 ds.enable_refine_bkg();
-                says(ds.residual(false))
+                says!(ds.residual(false))
             })
         }),
         ("DataSet::save_outputs", |at| {
             at_data_sets(at, |ds| {
-                says(ds.save_outputs(at.num("rmax_out", 6.0), true))
+                says!(ds.save_outputs(at.num("rmax_out", 6.0), true))
             })
         }),
         ("feffit", |at| at_fits(at, fit)),
@@ -495,18 +532,18 @@ fn data_sets() -> Vec<Case> {
         ("feffit_eval", |at| {
             at_fits(at, |params, fds| {
                 let done = feffit_eval(params, fds);
-                fills(done, fds[0].dataset.paths[0].params)
+                fills!(done, fds[0].dataset.paths[0].params)
             })
         }),
         ("nspline", |at| {
-            says(nspline(
+            says!(nspline(
                 at.num("rbkg", 1.0),
                 at.num("kmin", 2.0),
                 at.num("kmax", 15.0),
             ))
         }),
         ("bkg_knots", |at| {
-            says(bkg_knots(
+            says!(bkg_knots(
                 at.num("kmin", 2.0),
                 at.num("kmax", 15.0),
                 at.count("nspline", 8),
@@ -515,7 +552,7 @@ fn data_sets() -> Vec<Case> {
         ("splev", |at| {
             let t = [2.0, 2.0, 2.0, 2.0, 5.0, 9.0, 9.0, 9.0, 9.0];
             let c = [0.1, 0.2, 0.3, 0.2, 0.1];
-            says(splev(&t, &c, at.count("k", 3), &chi_of_k().0))
+            says!(splev(&t, &c, at.count("k", 3), &chi_of_k().0))
         }),
     ]
 }
@@ -523,24 +560,24 @@ fn data_sets() -> Vec<Case> {
 fn transforms() -> Vec<Case> {
     vec![
         ("xftf_fast", |at| {
-            says(xftf_fast(
+            says!(xftf_fast(
                 &complex(),
                 at.count("nfft", NFFT),
                 at.num("kstep", 0.05),
             ))
         }),
         ("xftr_fast", |at| {
-            says(xftr_fast(
+            says!(xftr_fast(
                 &complex(),
                 at.count("nfft", NFFT),
                 at.num("kstep", 0.05),
             ))
         }),
         ("fft_padded", |at| {
-            says(fft_padded(&complex(), at.count("n", NFFT)))
+            says!(fft_padded(&complex(), at.count("n", NFFT)))
         }),
         ("ifft_padded", |at| {
-            says(ifft_padded(&complex(), at.count("n", NFFT)))
+            says!(ifft_padded(&complex(), at.count("n", NFFT)))
         }),
         ("ftwindow", |at| {
             let (k, _) = chi_of_k();
@@ -554,11 +591,11 @@ fn transforms() -> Vec<Case> {
                     w,
                 )
             };
-            WINDOWS.iter().flat_map(|&w| says(window(w))).collect()
+            WINDOWS.iter().flat_map(|&w| says!(window(w))).collect()
         }),
         ("xftf_prep", |at| {
             let (k, chi) = chi_of_k();
-            says(xftf_prep(
+            says!(xftf_prep(
                 &k,
                 &chi,
                 at.num("kmin", 2.0),
@@ -588,7 +625,7 @@ fn transforms() -> Vec<Case> {
                     at.unset("kstep"),
                 )
             };
-            WINDOWS.iter().flat_map(|&w| says(chir(w))).collect()
+            WINDOWS.iter().flat_map(|&w| says!(chir(w))).collect()
         }),
         ("xftr", |at| {
             let r: Vec<f64> = (0..200).map(|i| 0.05 * f64::from(i)).collect();
@@ -606,21 +643,21 @@ fn transforms() -> Vec<Case> {
                     at.count("nfft", NFFT),
                 )
             };
-            WINDOWS.iter().flat_map(|&w| says(chiq(w))).collect()
+            WINDOWS.iter().flat_map(|&w| says!(chiq(w))).collect()
         }),
         ("xftf_group", |at| {
             let (k, chi) = chi_of_k();
             let mut g = XasGroup::from_chi("c", k, chi);
-            fills(xftf_group(&mut g, &ft(at, Window::Hanning)), &g)
+            fills!(xftf_group(&mut g, &ft(at, Window::Hanning)), &g)
         }),
         ("xftr_group", |at| {
             let (k, chi) = chi_of_k();
             let mut g = XasGroup::from_chi("c", k, chi);
             let _ = xftf_group(&mut g, &ft(&At::default(), Window::Hanning));
-            fills(xftr_group(&mut g, &xr(at, Window::Hanning)), &g)
+            fills!(xftr_group(&mut g, &xr(at, Window::Hanning)), &g)
         }),
         ("Transform::new", |at| {
-            says(Transform::new(
+            says!(Transform::new(
                 at.num("kmin", 2.0),
                 at.num("kmax", 9.0),
                 vec![at.int("kweight", 2)],
@@ -641,10 +678,63 @@ fn transforms() -> Vec<Case> {
     ]
 }
 
+/// A Cu K edge with fine structure, on 1 eV and then wider steps.
+fn spectrum() -> (Vec<f64>, Vec<f64>) {
+    let mut energy: Vec<f64> = (0..180).map(|i| 8900.0 + f64::from(i)).collect();
+    energy.extend((1..120).map(|i| 9079.0 + 4.0 * f64::from(i)));
+    let mu = energy.iter().map(|&e| {
+        let edge = 0.5 + ((e - 8979.0) / 1.5).atan() / std::f64::consts::PI;
+        let k = (0.262_468 * (e - 8979.0).max(0.0)).sqrt();
+        let fine = 0.3 * (4.4 * k).sin() * (-0.2 * k).exp();
+        0.2 - 1e-5 * (e - 8900.0) + edge * (1.0 + fine)
+    });
+    let mu = mu.collect();
+    (energy, mu)
+}
+
+fn autobk_params(at: &At) -> AutobkParams {
+    let own = AutobkParams::default();
+    AutobkParams {
+        rbkg: at.num("AutobkParams.rbkg", own.rbkg),
+        nknots: at.unset_count("AutobkParams.nknots"),
+        ek0: at.unset("AutobkParams.ek0"),
+        edge_step: at.unset("AutobkParams.edge_step"),
+        kmin: at.num("AutobkParams.kmin", own.kmin),
+        kmax: at.unset("AutobkParams.kmax"),
+        kweight: at.int("AutobkParams.kweight", own.kweight),
+        dk: at.num("AutobkParams.dk", own.dk),
+        nfft: at.count("AutobkParams.nfft", 1024),
+        kstep: at.num("AutobkParams.kstep", own.kstep),
+        nclamp: at.count("AutobkParams.nclamp", own.nclamp),
+        clamp_lo: at.num("AutobkParams.clamp_lo", own.clamp_lo),
+        clamp_hi: at.num("AutobkParams.clamp_hi", own.clamp_hi),
+        ..own
+    }
+}
+
+fn backgrounds() -> Vec<Case> {
+    vec![
+        ("autobk", |at| {
+            let (energy, mu) = spectrum();
+            says!(autobk(&energy, &mu, &autobk_params(at)))
+        }),
+        ("autobk_delta_chi", |at| {
+            let (energy, mu) = spectrum();
+            let done = autobk(&energy, &mu, &autobk_params(&At::default())).unwrap();
+            says!(autobk_delta_chi(&done, at.num("err_sigma", 1.0)))
+        }),
+        ("autobk_group", |at| {
+            let mut group = XasGroup::from_mu("one", spectrum().0, spectrum().1);
+            let done = autobk_group(&mut group, &autobk_params(at), at.num("err_sigma", 1.0));
+            fills!(done, group)
+        }),
+    ]
+}
+
 #[test]
 fn every_number_is_computed_with_or_refused_by_name() {
     std::panic::set_hook(Box::new(|_| ()));
-    let wrong: Vec<String> = [transforms(), feffdat(), data_sets()]
+    let wrong: Vec<String> = [transforms(), feffdat(), data_sets(), backgrounds()]
         .concat()
         .par_iter()
         .flat_map(|&(function, run)| {

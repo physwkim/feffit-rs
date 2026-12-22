@@ -172,7 +172,7 @@ fn autobk_needs_a_point_for_each_knot() {
         };
         assert_eq!(
             autobk(&e, &mu, &p).err(),
-            Some(too_few(Region::AboveE0, 5, got)),
+            Some(too_few(Region::Knots, 5, got)),
             "to {e_end} eV, kmax {kmax:?}"
         );
     }
@@ -246,7 +246,7 @@ fn autobk_refuses_a_k_grid_longer_than_its_transform() {
     };
     let refused = |most: usize| {
         Err(format!(
-            "the settings ask for more than {most} points in the k range above E0"
+            "the settings ask for more than {most} points in the k range above E0 (kmin to kmax)"
         ))
     };
     assert_eq!(points(0.002, 2048), refused(2048));

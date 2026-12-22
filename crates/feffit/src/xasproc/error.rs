@@ -13,6 +13,8 @@ pub enum Region {
     PostEdge,
     /// The points from E0 up to the AUTOBK `kmax`.
     AboveE0,
+    /// The points from E0 up to the AUTOBK `kmax`, one for each spline knot.
+    Knots,
     /// What AUTOBK fits: the real and imaginary χ(R) below `rbkg`, and the
     /// clamps.
     BelowRbkg,
@@ -59,8 +61,11 @@ impl fmt::Display for Region {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Region::Spectrum => "the spectrum",
-            Region::PostEdge => "the normalization range",
-            Region::AboveE0 => "the k range above E0",
+            Region::PostEdge => "the normalization range (norm1 to norm2)",
+            Region::AboveE0 => "the k range above E0 (kmin to kmax)",
+            Region::Knots => {
+                "the k range (kmin to kmax) for the spline knots rbkg or nknots asks for"
+            }
             Region::BelowRbkg => "the background fit below Rbkg",
             Region::KkGrid => "the 1 eV Kramers-Kronig grid",
             Region::FitRange => "the fit range",

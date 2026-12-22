@@ -8,7 +8,7 @@
 
 use num_complex::Complex64;
 
-use crate::number::BadNumber;
+use crate::number::{BadNumber, require};
 use crate::xafsft::{Window, xftf, xftr};
 use crate::xasproc::e0::resolve_e0;
 use crate::xasproc::mathutils::dmude;
@@ -88,6 +88,8 @@ pub fn autobk_group(
     params: &AutobkParams,
     err_sigma: f64,
 ) -> Result<(), ReduceError> {
+    // t.ppf of a probability of 1 is infinite, which leaves no band.
+    require(err_sigma <= 8.0, "err_sigma", "a number up to 8")?;
     let mut p = params.clone();
     if p.ek0.is_none() {
         p.ek0 = group.e0;
