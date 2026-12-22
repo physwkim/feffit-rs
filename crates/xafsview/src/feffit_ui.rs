@@ -290,6 +290,12 @@ impl PathRow {
         format!("{}{}", PATH_LOCALS[li].0, self.number)
     }
 
+    /// The local that defines the variable `name` in a fit.
+    fn registered(&self, name: &str) -> Option<usize> {
+        let li = (0..PATH_LOCALS.len()).find(|&li| self.local_name(li) == name)?;
+        (self.enabled && self.locals[li].registers()).then_some(li)
+    }
+
     /// Assemble this path's [`PathSpec`].
     fn to_pathspec(&self) -> PathSpec {
         let s02 = match &self.s02_override {
@@ -956,6 +962,13 @@ struct FitInputs {
     fit_mode: FitMode,
 }
 
+/// A free variable of a run: its name and, for a per-path one, the data of its
+/// path. The number in the name goes to the next path once its own is removed.
+struct FreeVar {
+    name: String,
+    path: Option<FeffData>,
+}
+
 /// What [`FitInputs::run`] made.
 struct Ran {
     /// The one-line status.
@@ -1011,6 +1024,14 @@ impl FitInputs {
             }
         }
         Ok(params)
+    }
+
+    fn free_var(&self, name: &str) -> FreeVar {
+        let of = self.paths.iter().find(|p| p.registered(name).is_some());
+        FreeVar {
+            name: name.to_owned(),
+            path: of.map(|p| p.feff.clone()),
+        }
     }
 
     /// The group's own χ(k) against `dataset`'s paths at their current values,
@@ -1153,7 +1174,7 @@ pub struct FeffitUi {
     text_view: Option<(String, String)>,
     /// The `(variable, previous value)` pairs the last "Use fit as guess"
     /// overwrote, so "Undo" can put them back.
-    param_undo: Option<Vec<(String, f64)>>,
+    param_undo: Option<Vec<(FreeVar, f64)>>,
     result: Option<FeffitResult>,
     /// The inputs snapshot taken when `result` was produced; `None` while no
     /// fit has run. Compared against the live inputs to show the stale badge.
@@ -1690,14 +1711,15 @@ impl FeffitUi {
     /// Records the previous values so [`undo_guess`](Self::undo_guess) can
     /// revert. Returns how many variables were updated.
     pub fn adopt_fit_as_guess(&mut self) -> usize {
-        let best: Vec<(String, f64)> = match &self.result {
-            Some(res) => res.best.iter().map(|b| (b.name.clone(), b.value)).collect(),
-            None => return 0,
+        let (Some(res), Some(inputs)) = (&self.result, &self.fitted_inputs) else {
+            return 0;
         };
+        let best = res.best.iter();
+        let best: Vec<_> = best.map(|b| (inputs.free_var(&b.name), b.value)).collect();
         let mut previous = Vec::new();
-        for (name, v) in best {
-            if let Some(slot) = self.guess_value_mut(&name) {
-                previous.push((name, std::mem::replace(slot, v)));
+        for (var, v) in best {
+            if let Some(slot) = self.guess_value_mut(&var) {
+                previous.push((var, std::mem::replace(slot, v)));
             }
         }
         let updated = previous.len();
@@ -1713,34 +1735,29 @@ impl FeffitUi {
         let Some(previous) = self.param_undo.take() else {
             return false;
         };
-        for (name, v) in previous {
-            if let Some(slot) = self.guess_value_mut(&name) {
+        for (var, v) in previous {
+            if let Some(slot) = self.guess_value_mut(&var) {
                 *slot = v;
             }
         }
         true
     }
 
-    /// The starting value of the free variable `name`: a `Vary` global row or
-    /// an enabled `Vary` per-path local, named as [`fit_params`](FitInputs::fit_params)
-    /// names them.
-    fn guess_value_mut(&mut self, name: &str) -> Option<&mut f64> {
-        if let Some(row) = self
-            .params
-            .iter_mut()
-            .find(|r| r.kind == ParamKind::Vary && r.name == name)
-        {
+    /// The starting value of `var` while it is still a free variable.
+    fn guess_value_mut(&mut self, var: &FreeVar) -> Option<&mut f64> {
+        let Some(feff) = &var.path else {
+            let mut rows = self.params.iter_mut();
+            let row = rows.find(|r| r.kind == ParamKind::Vary && r.name == var.name)?;
             return Some(&mut row.value);
-        }
-        self.paths.iter_mut().filter(|p| p.enabled).find_map(|p| {
-            let li = (0..PATH_LOCALS.len()).find(|&li| p.local_name(li) == name)?;
-            let loc = &mut p.locals[li];
-            (loc.registers() && loc.kind == ParamKind::Vary).then_some(&mut loc.value)
+        };
+        self.paths.iter_mut().find_map(|p| {
+            let loc = p.registered(&var.name).map(|li| &mut p.locals[li])?;
+            (loc.kind == ParamKind::Vary && p.feff == *feff).then_some(&mut loc.value)
         })
     }
 
     /// The number for a path added now: past every number in use, so no
-    /// earlier path's variables are taken over.
+    /// variable of another path in the list is taken over.
     fn next_path_number(&self) -> usize {
         self.paths.iter().map(|p| p.number).max().unwrap_or(0) + 1
     }
@@ -3672,8 +3689,8 @@ mod tests {
 
     #[test]
     fn undo_after_a_path_removal_reverts_the_remaining_paths() {
-        // The undo restores by variable name, and a path's variables are named
-        // by its number, so removing another path leaves them revertible.
+        // A path's variables are named by its number, so removing another path
+        // leaves them revertible.
         let (k, chi) = cu_kchi();
         let mut ui = feffit_ui_with_paths();
         let start = ui.paths[1].locals[LOC_SIG].value;

@@ -334,6 +334,8 @@ versioned independently.
   MCP before the field is left.
 - A fit is marked as stale when a path is replaced by another FEFF run's
   file of the same name.
+- "Use fit as guess" and "Undo" no longer give a new path the values of
+  a removed one.
 
 ## [0.4.1] - 2026-12-17
 

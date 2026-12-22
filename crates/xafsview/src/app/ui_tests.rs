@@ -7778,6 +7778,58 @@ mod held_results {
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    /// A path added under the number of a removed one keeps its own starting
+    /// values from "Use fit as guess" and its "Undo".
+    #[test]
+    fn a_fitted_value_goes_back_to_the_path_it_was_fitted_for() {
+        fn sig2(h: &mut App) -> String {
+            let row = ask!(h, SetPath, {"index": 1}).unwrap();
+            let line = row.lines().find(|l| l.contains("sig2:"));
+            line.unwrap_or_else(|| panic!("{row}")).to_owned()
+        }
+        let data = concat!(env!("CARGO_MANIFEST_DIR"), "/../feffit/tests/data");
+        let data = std::path::Path::new(data);
+        let second_is = |h: &mut App, file: &str| {
+            ask!(
+                h,
+                RemovePaths {
+                    indices: vec![1.into()]
+                }
+            )
+            .unwrap();
+            add_path(h, &data.join(file));
+            h.run();
+        };
+        let mut h = harness();
+        let dir = folder("pathnumber", &[("cu.dat", CU_XMU)]);
+        load(&mut h, &[dir.join("cu.dat")]);
+        h.state_mut().tab = Tab::Feffit;
+        add_path(&mut h, &data.join("feff0001.dat"));
+        add_path(&mut h, &data.join("feff0002.dat"));
+        let start = sig2(&mut h);
+        let mode = Some("fit".to_owned());
+        ask!(&mut h, RunFit { mode: mode }).unwrap();
+        h.run();
+        click(&mut h, "Use fit as guess");
+        let fitted = sig2(&mut h);
+        assert_ne!(fitted, start);
+
+        second_is(&mut h, "feff0003.dat");
+        ask!(&mut h, SetPath, {"index": 1, "sigma2": {"value": 0.0071}}).unwrap();
+        h.run();
+        let own = sig2(&mut h);
+        let after = ["Undo", "Use fit as guess"].map(|button| {
+            click(&mut h, button);
+            sig2(&mut h)
+        });
+        assert_eq!(after, [own.clone(), own]);
+
+        second_is(&mut h, "feff0002.dat");
+        click(&mut h, "Use fit as guess");
+        assert_eq!(sig2(&mut h), fitted, "the fitted path, added again");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 /// Set E0, the data-type tool, Align and Rebin answer an error over MCP when
