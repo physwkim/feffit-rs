@@ -49,8 +49,6 @@ pub struct XanesWindow {
     sigma: f64,
     slope: f64,
     intercept: f64,
-    /// Centroid of the baseline-subtracted peaks over [rlo, rhi], when computed.
-    arc_centroid: Option<f64>,
     dirty: bool,
 }
 
@@ -101,7 +99,6 @@ impl XanesWindow {
             sigma: 2.0,
             slope: 0.0,
             intercept: 0.0,
-            arc_centroid: None,
             dirty: true,
         }
     }
@@ -190,8 +187,11 @@ impl XanesWindow {
         ui.separator();
         ui.strong("Region (eV)");
         ui.horizontal(|ui| {
-            ui.add(egui::DragValue::new(&mut self.rlo).speed(1.0).prefix("lo "));
-            ui.add(egui::DragValue::new(&mut self.rhi).speed(1.0).prefix("hi "));
+            for (v, prefix) in [(&mut self.rlo, "lo "), (&mut self.rhi, "hi ")] {
+                self.dirty |= ui
+                    .add(egui::DragValue::new(v).speed(1.0).prefix(prefix))
+                    .changed();
+            }
         });
         ui.horizontal_wrapped(|ui| {
             if ui.button("Peak").clicked() {
@@ -262,7 +262,7 @@ impl XanesWindow {
             if ch {
                 self.dirty = true;
             }
-            if let Some(c) = self.arc_centroid {
+            if let Some(c) = self.arc_centroid(groups) {
                 ui.monospace(format!("peak centroid: {c:.3} eV"));
             }
         }
@@ -315,10 +315,10 @@ impl XanesWindow {
             cursor,
         } = self.check_mcp(groups, a)?;
         self.open = true;
+        self.dirty = true;
         self.target = target;
         if let Some(flat) = use_flat {
             self.use_flat = flat;
-            self.dirty = true;
         }
         self.reseed(groups);
         if let Some(v) = a.rlo {
@@ -329,7 +329,6 @@ impl XanesWindow {
         }
         if let Some(on) = a.arctan {
             self.arc_on = on;
-            self.dirty = true;
         }
         for (v, slot) in [
             (a.amp, &mut self.amp),
@@ -339,12 +338,10 @@ impl XanesWindow {
         ] {
             if let Some(v) = v {
                 *slot = v;
-                self.dirty = true;
             }
         }
         if let Some(s) = a.sigma {
             self.sigma = s;
-            self.dirty = true;
         }
         if let Some((name, cursor)) = cursor {
             let found = match cursor {
@@ -358,7 +355,6 @@ impl XanesWindow {
                 }
                 XanesCursor::Clear => {
                     self.readouts.clear();
-                    self.dirty = true;
                     true
                 }
             };
@@ -378,11 +374,8 @@ impl XanesWindow {
             self.rlo,
             self.rhi
         )];
-        if self.arc_on
-            && let Some((e, y)) = self.target_xy(groups)
-        {
-            let (_, peaks) = self.arc_overlay(&e, &y);
-            out.push(match self.region_centroid(&e, &peaks) {
+        if self.arc_on && self.target_xy(groups).is_some() {
+            out.push(match self.arc_centroid(groups) {
                 Some(c) => format!("arctangent on, peak centroid {c:.3} eV"),
                 None => "arctangent on, no centroid".to_owned(),
             });
@@ -554,9 +547,15 @@ impl XanesWindow {
         }
     }
 
+    /// The peaks' centroid over the region, as the controls are now.
+    fn arc_centroid(&self, groups: &[XasGroup]) -> Option<f64> {
+        let (e, y) = self.target_xy(groups)?;
+        let (_, peaks) = self.arc_overlay(&e, &y);
+        self.region_centroid(&e, &peaks)
+    }
+
     fn rebuild_plot(&mut self, groups: &[XasGroup]) {
         self.plot.clear();
-        self.arc_centroid = None;
         let Some((e, y)) = self.target_xy(groups) else {
             return;
         };
@@ -570,8 +569,7 @@ impl XanesWindow {
             self.plot
                 .add_curve_with_legend(&e, &baseline, ORANGE, "baseline");
             self.plot.add_curve_with_legend(&e, &peaks, GREEN, "peaks");
-            self.arc_centroid = self.region_centroid(&e, &peaks);
-            if let Some(c) = self.arc_centroid {
+            if let Some(c) = self.region_centroid(&e, &peaks) {
                 self.plot.add_x_marker(c, PURPLE);
             }
         }

@@ -1549,6 +1549,38 @@ fn a_region_off_the_spectrum_has_no_centroid() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The peak centroid shown is of the region set, given over MCP or typed.
+#[test]
+fn the_peak_centroid_shown_follows_the_region() {
+    let dir = folder("xanescentroid", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let set = |h: &mut Harness<'static, XafsViewApp>, v: serde_json::Value| -> String {
+        let app = h.state_mut();
+        let groups = app.session.groups.clone();
+        let args = serde_json::from_value(v).unwrap();
+        let text = app.xanes.apply_mcp(&groups, &args).unwrap();
+        h.run();
+        let (_, c) = text.split_once("peak centroid ").unwrap();
+        format!("peak centroid: {}", c.lines().next().unwrap())
+    };
+    let near = serde_json::json!({"spectrum": "cu", "arctan": true, "rlo": 8970.0, "rhi": 9000.0});
+    let near = set(&mut h, near);
+    h.get_by_label(&near);
+    let wide = set(&mut h, serde_json::json!({"spectrum": "cu", "rhi": 9040.0}));
+    assert_ne!(near, wide);
+    h.get_by_label(&wide);
+    h.get_by(|n| n.numeric_value() == Some(9040.0)).click();
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.key_press(egui::Key::Backspace);
+    h.event(egui::Event::Text("9000".into()));
+    h.key_press(egui::Key::Enter);
+    h.run();
+    h.get_by_label(&near);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// An LCF target picked over MCP seeds the E range from its energies, and a
 /// target named again seeds it again, before the series checks the range.
 #[test]
