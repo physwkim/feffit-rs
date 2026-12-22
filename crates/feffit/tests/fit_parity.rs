@@ -946,6 +946,21 @@ fn fit_with_defs(
     sigma2: &str,
     x0: f64,
 ) -> Result<FeffitResult, feffit::FitError> {
+    let mut params = Parameters::new();
+    params.add_var("amp", 1.0);
+    params.add_var("x", x0);
+    for (name, expr) in defs {
+        params.add_expr(name, expr);
+    }
+    fit_of(&mut params, e0, sigma2)
+}
+
+/// [`fit_of_x`] of the variables `amp` and `x` of `params`.
+fn fit_of(
+    params: &mut Parameters,
+    e0: &str,
+    sigma2: &str,
+) -> Result<FeffitResult, feffit::FitError> {
     let k: Vec<f64> = (0..300).map(|i| 0.05 * i as f64).collect();
     let transform = || {
         Transform::new(
@@ -982,12 +997,6 @@ fn fit_with_defs(
     feffit::feffit_eval(&mut Parameters::new(), &mut model).unwrap();
     let chi = model[0].dataset.model_chi_sum().unwrap();
 
-    let mut params = Parameters::new();
-    params.add_var("amp", 1.0);
-    params.add_var("x", x0);
-    for (name, expr) in defs {
-        params.add_expr(name, expr);
-    }
     let mut fit = [FitDataSet {
         dataset: DataSet::new(k, chi, vec![path()], transform()),
         specs: vec![PathSpec {
@@ -998,7 +1007,38 @@ fn fit_with_defs(
         }],
         epsilon_k: None,
     }];
-    feffit(&mut params, &mut fit)
+    feffit(params, &mut fit)
+}
+
+/// lmfit's start on a bound is where its transform is flat: from there it may
+/// keep the value, and has no uncertainty to give.
+#[test]
+fn a_variable_starting_on_a_bound_is_fitted() {
+    let inf = f64::INFINITY;
+    let amp = [
+        (1.0, 0.0, 1.0),
+        (1.0, -inf, 1.0),
+        (0.0, 0.0, 1.0),
+        (0.0, 0.0, inf),
+    ];
+    let low = [(0.0, 0.0, 0.02), (0.0, 0.0, inf)];
+    let high = [(0.02, 0.0, 0.02), (0.02, -inf, 0.02)];
+    let starts = (amp.iter().flat_map(|a| low.map(|x| (*a, x))))
+        .chain(amp[..2].iter().flat_map(|a| high.map(|x| (*a, x))));
+    let mut wrong = Vec::new();
+    for (amp, x) in starts {
+        let mut params = Parameters::new();
+        for (name, (start, min, max)) in [("amp", amp), ("x", x)] {
+            params.add_var_bounded(name, start, min, max).unwrap();
+        }
+        let r = fit_of(&mut params, "0", "x").unwrap();
+        let (a, s) = (&r.best[0], &r.best[1]);
+        let found = (a.value - 0.9).abs() < 1e-6 && (s.value - 0.004).abs() < 1e-8;
+        if !(found && a.stderr.is_finite() && s.stderr.is_finite()) {
+            wrong.push(format!("amp {amp:?}, sigma2 {x:?}: {a:?} {s:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// A variable that reaches the paths only through a definition evaluated per

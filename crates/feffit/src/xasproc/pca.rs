@@ -236,7 +236,7 @@ pub fn pca_fit(
             gtol: 1.0e-5,
             epsfcn: 1.0e-5,
         };
-        let seed = [bounds.to_internal(1.0)];
+        let seed = [bounds.start(1.0)];
         let result = lmfit_leastsq(|p| Ok(resid(p)), &seed, &cfg, || ReduceError::NonFinite)?;
         bounds.to_external(result.x[0])
     } else {

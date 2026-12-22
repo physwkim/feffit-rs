@@ -61,7 +61,7 @@ impl Bounds {
     /// optimises over (lmfit `Parameter.setup_bounds`). The value is first
     /// clamped to `[min, max]` (lmfit clamps on assignment). The four branches
     /// — both/upper-only/lower-only/no bound — match lmfit exactly.
-    pub(crate) fn to_internal(self, value: f64) -> f64 {
+    fn to_internal(self, value: f64) -> f64 {
         let (min, max) = (self.min, self.max);
         let v = value.clamp(min, max);
         let internal = if min == f64::NEG_INFINITY && max == f64::INFINITY {
@@ -93,16 +93,18 @@ impl Bounds {
         v.clamp(min, max)
     }
 
-    /// The internal coordinate a search for `value` starts from. On a bound
-    /// the transform has no slope, and the value would stay there whatever
-    /// the data: it starts a little inside.
+    /// The internal coordinate a search for `value` starts from: lmfit's,
+    /// unless the value is on a bound, where the transform is flat. lmfit's
+    /// search stays there or leaves it by rounding; this one starts a little
+    /// inside.
     pub(crate) fn start(self, value: f64) -> f64 {
+        const ON: f64 = 1e-3;
         const INSIDE: f64 = 0.1;
         let u = self.to_internal(value);
         match (self.min.is_finite(), self.max.is_finite()) {
-            (false, false) => u,
-            (true, true) => u.clamp(INSIDE - FRAC_PI_2, FRAC_PI_2 - INSIDE),
-            _ => u.max(INSIDE),
+            (true, true) if FRAC_PI_2 - u.abs() < ON => (FRAC_PI_2 - INSIDE).copysign(u),
+            (true, false) | (false, true) if u < ON => INSIDE,
+            _ => u,
         }
     }
 
@@ -338,13 +340,14 @@ impl Parameters {
     /// Internal (unbounded) coordinates of the free variables, in `var_names`
     /// order — the vector the minimiser starts from. For an unbounded variable
     /// this is just its value; for a bounded one it is the Minuit-style
-    /// transform of the value (lmfit `setup_bounds`). Pair with
+    /// transform of the value (lmfit `setup_bounds`), or, on a bound, of a
+    /// value a little inside it, as the transform is flat there. Pair with
     /// [`Parameters::set_var_internal`] so the minimiser optimises in
     /// unbounded space while the residual sees bounded values.
     pub fn internal_x0(&self) -> Vec<f64> {
         self.var_names()
             .iter()
-            .map(|n| self.map[n].bounds().to_internal(self.map[n].value))
+            .map(|n| self.map[n].bounds().start(self.map[n].value))
             .collect()
     }
 
@@ -568,6 +571,10 @@ mod tests {
             max: none,
         };
         assert_eq!(free.start(-3.0), -3.0);
+        for (min, max, v) in [(0.0, none, 1e-6), (-none, 0.0, -1e-6), (0.0, 1.0, 1e-6)] {
+            let b = Bounds { min, max };
+            assert_eq!(b.start(v), b.to_internal(v), "{b:?} from {v}");
+        }
         assert_eq!(free.to_external(1e300), 1e300);
     }
 

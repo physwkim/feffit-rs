@@ -207,7 +207,7 @@ pub fn lincombo_fit(
     };
 
     let seed: Vec<f64> = if p.bounded {
-        vec![bounds.to_internal(1.0 / ncomps as f64); nvary]
+        vec![bounds.start(1.0 / ncomps as f64); nvary]
     } else {
         ls_vals[..nvary].to_vec()
     };

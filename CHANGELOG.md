@@ -493,6 +493,8 @@ versioned independently.
   was pressed on, also when an MCP client took a curve away meanwhile.
 - The legend of a plot can be dragged by its curve names, and a click on
   the words of its header folds it.
+- A Feffit variable that starts at its min or max is fitted. It could
+  stay there, and its uncertainty was then NaN.
 
 ## [0.4.1] - 2026-12-17
 
