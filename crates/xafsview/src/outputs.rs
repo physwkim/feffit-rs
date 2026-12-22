@@ -740,6 +740,14 @@ fn write_set<const N: usize>(
     written
 }
 
+/// The code of a source file without its tests, whichever line ends git gave it.
+#[cfg(test)]
+pub(crate) fn code_of(path: &Path) -> String {
+    let text = std::fs::read_to_string(path).unwrap().replace("\r\n", "\n");
+    let code = text.split("#[cfg(test)]\nmod ").next();
+    code.unwrap().to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -1033,9 +1041,7 @@ mod tests {
                 if path.ends_with("src/outputs.rs") || path.ends_with("app/ui_tests.rs") {
                     continue;
                 }
-                let text = std::fs::read_to_string(&path).unwrap();
-                let code = text.split("#[cfg(test)]\nmod ").next().unwrap();
-                for (i, line) in code.lines().enumerate() {
+                for (i, line) in code_of(&path).lines().enumerate() {
                     if WRITES.iter().any(|write| line.contains(write)) {
                         found.push(format!("{}:{}: {line}", path.display(), i + 1));
                     }
@@ -1047,8 +1053,7 @@ mod tests {
         scan(&src, &mut found);
         assert!(found.is_empty(), "{found:#?}");
         // Here each goes through the record of whom a file is for.
-        let own = std::fs::read_to_string(src.join("outputs.rs")).unwrap();
-        let own = own.split("#[cfg(test)]\nmod ").next().unwrap();
+        let own = code_of(&src.join("outputs.rs"));
         let writes = ["fs::write(", "write_all("].map(|write| own.matches(write).count());
         assert_eq!(writes, [0, 1]);
     }

@@ -3278,13 +3278,11 @@ mod output_files {
     fn no_file_error_is_dropped() {
         let src = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
         let mut dropped = Vec::new();
-        for (path, text) in files_under(src.as_ref()) {
+        for path in files_under(src.as_ref()).into_keys() {
             if path.ends_with("app/ui_tests.rs") {
                 continue;
             }
-            let text = String::from_utf8(text).unwrap();
-            let code = text.split("#[cfg(test)]\nmod ").next().unwrap();
-            for (i, line) in code.lines().enumerate() {
+            for (i, line) in outputs::code_of(&path).lines().enumerate() {
                 let of_a_file = ["write_named(", "read_to_string"];
                 let of_a_file = of_a_file.iter().any(|call| line.contains(call));
                 if of_a_file && (line.contains("let _ = ") || line.contains(".ok()")) {
