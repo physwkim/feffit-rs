@@ -2086,6 +2086,30 @@ fn a_calculators_answer_goes_with_its_inputs() {
     h.get_by_label("sample mass");
 }
 
+/// How a build of feff.inp went is said beside the cell it was of.
+#[test]
+fn a_feff_inp_builds_outcome_goes_with_its_cell() {
+    let mut h = harness();
+    h.state_mut().tab = Tab::Atoms;
+    let app = h.state_mut();
+    let args = serde_json::from_value(serde_json::json!({"alpha": 10.0, "beta": 10.0})).unwrap();
+    let e = app
+        .atoms_tab
+        .apply_mcp(&args, &mut app.feff_inp)
+        .unwrap_err();
+    h.run();
+    assert!(h.query_all_by_label(&e).next().is_some(), "{e}");
+    type_in(&mut h, "α", "90");
+    assert!(h.query_all_by_label(&e).next().is_none(), "{e}");
+    type_in(&mut h, "β", "90");
+    click(&mut h, "Build feff.inp");
+    h.state_mut().tab = Tab::Atoms;
+    h.run();
+    h.get_by_label_contains("built feff.inp: ");
+    type_in(&mut h, "a", "4");
+    assert!(h.query_by_label_contains("built feff.inp: ").is_none());
+}
+
 /// Why a run failed is said while the settings it failed with are set, and not
 /// beside others.
 #[test]

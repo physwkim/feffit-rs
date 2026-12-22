@@ -24,6 +24,7 @@ use feffit::feffdat::FeffDatFile;
 use feffit::feffinp::{Crystal, Edge, FeffInp, Lattice, Site};
 use rsplot::{Colormap, ColormapName, PointMarker, Scatter3D, SceneWidget, Vec3};
 
+use crate::group_tools::Said;
 use crate::limit::Limit;
 use crate::outputs::FailedRun;
 use crate::plot::{GREEN, ORANGE, RED};
@@ -91,7 +92,8 @@ pub struct AtomsTab {
     cluster_size: f64,
     absorber: usize,
     sites: Vec<SiteRow>,
-    status: Option<Result<String, String>>,
+    /// How the build of the cell with this [`input_key`](Self::input_key) went.
+    built: Said<String, Result<String, String>>,
     /// Cache behind the right-column preview: the [`input_key`](Self::input_key)
     /// snapshot `preview` was generated from. The cell is regenerated only when
     /// the key changes, not every frame.
@@ -123,7 +125,7 @@ impl Default for AtomsTab {
                 y: 0.0,
                 z: 0.0,
             }],
-            status: None,
+            built: Said::default(),
             // Never matches a real key, so the first frame computes the preview.
             preview_key: String::new(),
             preview: Ok(String::new()),
@@ -277,7 +279,8 @@ impl AtomsTab {
                 action = self.build(feff_inp);
             }
         });
-        match &self.status {
+        let key = self.input_key();
+        match self.built.get(&key) {
             Some(Ok(msg)) => {
                 ui.colored_label(GREEN, msg);
             }
@@ -291,7 +294,6 @@ impl AtomsTab {
         // the cell can be tuned without round-tripping through the Feff tab.
         ui.add_space(8.0);
         ui.strong("feff.inp preview");
-        let key = self.input_key();
         if key != self.preview_key {
             self.preview = self.generate().map(|(text, _status)| text);
             self.preview_key = key;
@@ -343,17 +345,13 @@ impl AtomsTab {
     /// write its `feff.inp` into `feff_inp`. Uses the same [`generate`](Self::generate)
     /// the preview renders, so Build writes exactly what the preview showed.
     fn build(&mut self, feff_inp: &mut String) -> Option<AtomsAction> {
-        match self.generate() {
-            Ok((text, status)) => {
-                *feff_inp = text;
-                self.status = Some(Ok(status));
-                Some(AtomsAction::BuiltFeffInp)
-            }
-            Err(e) => {
-                self.status = Some(Err(e));
-                None
-            }
-        }
+        let built = self.generate().map(|(text, status)| {
+            *feff_inp = text;
+            status
+        });
+        let action = built.is_ok().then_some(AtomsAction::BuiltFeffInp);
+        self.built = Said::new(self.input_key(), built);
+        action
     }
 
     /// MCP `build_feff_inp`: the given cell fields (the rest keep their
@@ -388,9 +386,8 @@ impl AtomsTab {
         }
         self.keep_absorber();
         self.build(feff_inp);
-        match &self.status {
-            Some(Ok(s)) => Ok(s.clone()),
-            Some(Err(e)) => Err(e.clone()),
+        match self.built.get(&self.input_key()) {
+            Some(built) => built.clone(),
             None => Err("build did not run".to_owned()),
         }
     }

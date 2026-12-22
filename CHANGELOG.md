@@ -412,6 +412,8 @@ versioned independently.
 - The ion chamber and powder weight calculators show an answer, or why
   there is none, only for the numbers now set; it stayed after an input
   was changed.
+- The Atoms tab says how a feff.inp build went only while the cell it
+  was built from is set.
 
 ## [0.4.1] - 2026-12-17
 
