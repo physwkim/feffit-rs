@@ -1250,10 +1250,10 @@ fn the_lcf_series_fits_each_checked_group_with_the_standards() {
     let weights = |text: &str, label: &str| -> Vec<f64> {
         let line = text
             .lines()
-            .find(|l| l.split('\t').nth(1) == Some(label))
+            .find(|l| l.split('\t').nth(2) == Some(label))
             .unwrap_or_else(|| panic!("{label} in {text}"));
         let cols: Vec<&str> = line.split('\t').collect();
-        cols[2..6].iter().map(|v| v.parse().unwrap()).collect()
+        cols[3..7].iter().map(|v| v.parse().unwrap()).collect()
     };
 
     let out = dir.join("series.txt");
@@ -1378,7 +1378,10 @@ fn lcf_fits_only_energies_every_spectrum_was_measured_at() {
     let told = lcf(&mut h, json!({"series": true, "save": path})).unwrap();
     assert!(told.contains(&used), "{told}");
     let saved = std::fs::read_to_string(&path).unwrap();
-    assert!(saved.contains(&format!("\n# 0\tcu: {used}\n")), "{saved}");
+    assert!(
+        saved.contains(&format!("\n# 0\t0\tcu: {used}\n")),
+        "{saved}"
+    );
     let (header, row) = (saved.lines().nth(2), saved.lines().nth(3));
     assert!(header.unwrap().ends_with("\temin\temax"), "{saved}");
     let ends = format!("\t{start:?}\t{end:?}");
@@ -1756,7 +1759,7 @@ fn the_group_values_list_each_groups_edge_shift_and_white_line() {
     let g = &h.state().session.groups;
     let row = |i: usize, g: &XasGroup, err: &str| {
         format!(
-            "{i}\t{}\t{:.5}\t{:.5}\t{:.5}\t{err}\t{:.3}",
+            "{i}\t{i}\t{}\t{:.5}\t{:.5}\t{:.5}\t{err}\t{:.3}",
             g.label,
             g.e0.unwrap(),
             g.edge_step.unwrap(),
@@ -1769,13 +1772,13 @@ fn the_group_values_list_each_groups_edge_shift_and_white_line() {
     assert_eq!(lines[3], row(1, &g[1], &format!("{error:.5}")));
     let mean = (g[0].e0.unwrap() + g[1].e0.unwrap()) / 2.0;
     assert!(
-        lines[4].starts_with(&format!("# average\t\t{mean:.5}\t")),
+        lines[4].starts_with(&format!("# average\t\t\t{mean:.5}\t")),
         "{}",
         lines[4]
     );
     let shift_sd = (g[1].energy_shift - g[0].energy_shift).abs() / 2f64.sqrt();
     let sd: Vec<&str> = lines[5].split('\t').collect();
-    assert_eq!(sd[4], format!("{shift_sd:.5}"), "{}", lines[5]);
+    assert_eq!(sd[5], format!("{shift_sd:.5}"), "{}", lines[5]);
     assert!(text.ends_with(&format!("Saved 2 group(s) to {}", out.display())));
     let saved = std::fs::read_to_string(&out).unwrap();
     assert_eq!(saved, lines[..6].join("\n") + "\n");
@@ -1905,7 +1908,7 @@ fn a_group_tools_small_numbers_are_told_by_their_digits() {
     let [a, b] = [2, 3].map(|i| groups[i].edge_step.unwrap());
     let want = [a, b, (a + b) / 2.0, (a - b).abs() / 2f64.sqrt()];
     for (line, x) in saved.lines().skip(2).zip(want) {
-        let step = line.split('\t').nth(3).unwrap();
+        let step = line.split('\t').nth(4).unwrap();
         check(&mut h, "edge step", step, x);
     }
 
@@ -2081,7 +2084,7 @@ fn an_analysiss_small_numbers_are_told_by_their_digits() {
         .unwrap();
     let saved = std::fs::read_to_string(&out).unwrap();
     let row = saved.lines().find(|l| !l.starts_with('#')).unwrap();
-    let mut cells = row.split('\t').skip(2);
+    let mut cells = row.split('\t').skip(3);
     check(None, "saved weight", cells.next().unwrap(), lib.weights[0]);
     check(None, "its saved error", cells.next().unwrap(), err);
     h.state_mut().lcf.open = false;
@@ -3757,9 +3760,90 @@ fn a_saved_series_counts_the_fits_it_holds() {
         none.starts_with("no group was fitted: nothing to save\n"),
         "{none}"
     );
-    assert!(none.contains("\n# 0\traw: "), "{none}");
+    assert!(none.contains("\n# 0\t3\traw: "), "{none}");
     assert!(!path.exists());
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Each group's `(row, index, group)` in a table of tab-separated columns.
+fn numbered(table: &str) -> Vec<(String, usize, String)> {
+    let header = table.lines().find(|l| l.contains("\tgroup\t")).unwrap();
+    let names: Vec<&str> = header[2..].split('\t').collect();
+    let rows = table.lines().filter(|l| !l.starts_with('#'));
+    rows.filter(|l| l.contains('\t'))
+        .map(|l| {
+            let of = |name| {
+                let at = names.iter().position(|n| *n == name)?;
+                l.split('\t').nth(at)
+            };
+            let row = of("row").unwrap_or("no such column").to_owned();
+            let index = of("index").unwrap().parse().unwrap();
+            (row, index, of("group").unwrap().to_owned())
+        })
+        .collect()
+}
+
+/// A table's `index` is what the tools that take a group's index mean by it,
+/// whichever groups are listed; `row` is its place in the table and on the
+/// graph.
+#[test]
+fn a_tables_index_is_the_groups_index_in_the_session() {
+    let mut bench = with_bad_items("tableindex");
+    let [checked, chi_only] = ["cu_002", "chi_only"].map(|name| {
+        let all = labels(&bench.h);
+        all.iter().position(|l| *l == name).unwrap()
+    });
+    let select = json!({"indices": [checked, chi_only]});
+    bench.call("select_groups", &select).unwrap();
+
+    let values = bench.call("group_values", &json!({})).unwrap();
+    let want = [
+        ("0".to_owned(), checked, "cu_002".to_owned()),
+        ("1".to_owned(), chi_only, "chi_only".to_owned()),
+    ];
+    assert_eq!(numbered(&values), want, "{values}");
+    let none = format!("\n# no white line for group {chi_only}: 'chi_only'");
+    assert!(values.contains(&none), "{none} in {values}");
+
+    let series = json!({
+        "standards": ["cu_000", "cu_001"], "emin": 8950, "emax": 9100, "series": true,
+    });
+    let series = bench.call("lcf", &series).unwrap();
+    assert_eq!(numbered(&series), want[..1], "{series}");
+    let none = format!("\n# 1\t{chi_only}\tchi_only: ");
+    assert!(series.contains(&none), "{none} in {series}");
+    std::fs::remove_dir_all(&bench.dir).unwrap();
+}
+
+/// An LCF series saved after its groups moved in the list has the index each
+/// has now, on the row it was fitted.
+#[test]
+fn a_series_saved_later_has_the_index_its_groups_have_now() {
+    let mut bench = ToolBench::new("seriesindex");
+    let out = bench.dir.join("series.txt");
+    bench
+        .call("select_groups", &json!({"indices": [1, 2]}))
+        .unwrap();
+    let series = json!({
+        "standards": ["cu_001", "cu_002"], "emin": 8950, "emax": 9100, "series": true,
+    });
+    bench.call("lcf", &series).unwrap();
+    for (tool, moves, now) in [
+        ("data", json!({"current": 2, "move_current": "up"}), [2, 1]),
+        ("remove_groups", json!({"indices": [0]}), [1, 0]),
+    ] {
+        bench.call(tool, &moves).unwrap();
+        bench.h.run();
+        crate::desktop::SAVE_TO.set(Some(out.clone()));
+        bench.h.get_by_label("Save series…").click_accesskit();
+        bench.h.run();
+        let want = [("0", now[0], "cu_001"), ("1", now[1], "cu_002")]
+            .map(|(row, index, group)| (row.to_owned(), index, group.to_owned()));
+        let saved = std::fs::read_to_string(&out).unwrap();
+        assert_eq!(numbered(&saved), want, "after {tool}: {saved}");
+        std::fs::remove_file(&out).unwrap();
+    }
+    std::fs::remove_dir_all(&bench.dir).unwrap();
 }
 
 /// The χ files name the FT each group was reduced with, whichever group is
@@ -14932,7 +15016,7 @@ fn a_scan_against_the_clock_is_refused_its_white_line_alone() {
     assert!(lines[3].ends_with("\t8985.000"), "{}", lines[3]);
     assert_eq!(
         lines[6..],
-        [format!("# no white line for 0: 'clock': {why}")]
+        [format!("# no white line for group 0: 'clock': {why}")]
     );
 
     let r = app.set_e0.apply_mcp(

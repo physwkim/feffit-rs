@@ -259,7 +259,13 @@ struct LcfSeries {
     /// The settings it was run with ([`LcfWindow::fit_settings`]).
     settings: String,
     standards: Vec<String>,
-    rows: Vec<(String, Result<LcfResult, String>)>,
+    rows: Vec<SeriesRow>,
+}
+
+struct SeriesRow {
+    group: Pick,
+    label: String,
+    fit: Result<LcfResult, String>,
 }
 
 /// An E range: the ends that were set, the others those of `default`.
@@ -774,9 +780,11 @@ impl LcfWindow {
         let rows = checked
             .iter()
             .filter_map(|&i| {
-                groups
-                    .get(i)
-                    .map(|g| (g.label.clone(), self.fit(groups, i, &comps)))
+                groups.get(i).map(|g| SeriesRow {
+                    group: Pick::of(groups, Some(i)),
+                    label: g.label.clone(),
+                    fit: self.fit(groups, i, &comps),
+                })
             })
             .collect();
         let series = LcfSeries {
@@ -792,13 +800,14 @@ impl LcfWindow {
     /// The series as tab-separated columns: each standard's weight and
     /// uncertainty (`nan` where there is none), the sum, the R-factor,
     /// reduced χ² and the E range used; a group that could not be fit is a
-    /// comment, and so is what made a fit's range narrower than asked.
+    /// comment, and so is what made a fit's range narrower than asked. `row`
+    /// is the graph's x, `index` the group's in the session now.
     fn series_text(&self, groups: &Groups) -> String {
         let Some(s) = self.series.get(groups) else {
             return String::new();
         };
         let mut t = format!(
-            "# LCF series: each group fit alone with the same standards\n# {}\n# index\tgroup",
+            "# LCF series: each group fit alone with the same standards\n# {}\n# row\tindex\tgroup",
             s.settings
         );
         for name in &s.standards {
@@ -806,10 +815,12 @@ impl LcfWindow {
             let _ = write!(t, "\t{name}\t{name}_error");
         }
         t.push_str("\tsum\trfactor\tredchi\temin\temax\n");
-        for (i, (label, r)) in s.rows.iter().enumerate() {
-            match r {
+        for (row, SeriesRow { group, label, fit }) in s.rows.iter().enumerate() {
+            let index = group.at(groups).map(|i| i.to_string());
+            let index = index.unwrap_or_default();
+            match fit {
                 Ok(r) => {
-                    let _ = write!(t, "{i}\t{}", one_line(label));
+                    let _ = write!(t, "{row}\t{index}\t{}", one_line(label));
                     for (k, (_, w)) in r.weights.iter().enumerate() {
                         let err = r.stderr.as_ref().map_or(f64::NAN, |e| e[k]);
                         let (w, err) = value_and_error(*w, err, 6);
@@ -824,11 +835,13 @@ impl LcfWindow {
                         r.redchi
                     );
                     if let Some(cut) = r.shared.cut() {
-                        let _ = writeln!(t, "# {i}\t{}", one_line(&format!("{label}: {cut}")));
+                        let cut = one_line(&format!("{label}: {cut}"));
+                        let _ = writeln!(t, "# {row}\t{index}\t{cut}");
                     }
                 }
                 Err(e) => {
-                    let _ = writeln!(t, "# {i}\t{}", one_line(&format!("{label}: {e}")));
+                    let why = one_line(&format!("{label}: {e}"));
+                    let _ = writeln!(t, "# {row}\t{index}\t{why}");
                 }
             }
         }
@@ -837,7 +850,7 @@ impl LcfWindow {
 
     fn save_series(&self, groups: &Groups, path: &Path) -> Result<String, String> {
         let rows = self.series.get(groups).map_or(&[][..], |s| &s.rows);
-        let n = rows.iter().filter(|(_, r)| r.is_ok()).count();
+        let n = rows.iter().filter(|r| r.fit.is_ok()).count();
         if n == 0 {
             return Err("no group was fitted: nothing to save".to_owned());
         }
@@ -859,8 +872,8 @@ impl LcfWindow {
             self.plot.set_graph_y_label("weight", YAxis::Left);
             for (k, name) in s.standards.iter().enumerate() {
                 let (mut x, mut y, mut e) = (Vec::new(), Vec::new(), Vec::new());
-                for (i, (_, r)) in s.rows.iter().enumerate() {
-                    if let Ok(r) = r {
+                for (i, row) in s.rows.iter().enumerate() {
+                    if let Ok(r) = &row.fit {
                         x.push(i as f64);
                         y.push(r.weights[k].1);
                         e.push(r.stderr.as_ref().map_or(0.0, |s| s[k]));
@@ -961,10 +974,10 @@ fn series_table(ui: &mut egui::Ui, s: &LcfSeries) {
                     ui.strong(h);
                 }
                 ui.end_row();
-                for (i, (label, r)) in s.rows.iter().enumerate() {
+                for (i, SeriesRow { label, fit, .. }) in s.rows.iter().enumerate() {
                     ui.label(i.to_string());
                     ui.label(label);
-                    match r {
+                    match fit {
                         Ok(r) => {
                             for (k, (_, w)) in r.weights.iter().enumerate() {
                                 ui.monospace(weight_text(*w, r.stderr.as_ref().map(|e| e[k])));

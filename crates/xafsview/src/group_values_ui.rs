@@ -118,7 +118,8 @@ pub struct GroupValuesWindow {
     plot: crate::plot::Plot,
     which: Which,
     plot_what: Quantity,
-    rows: Vec<Row>,
+    /// The groups listed, each by its index in the session.
+    rows: Vec<(usize, Row)>,
     /// What the plot shows, to draw it again only when that changes.
     plotted: Option<(Vec<Row>, Quantity)>,
     /// What the last Save… wrote, or why it did not.
@@ -147,14 +148,14 @@ impl GroupValuesWindow {
     }
 
     fn refresh(&mut self, groups: &[XasGroup], checked: &[usize]) {
-        self.rows = match self.which {
-            Which::All => groups.iter().map(Row::of).collect(),
-            Which::Checked => checked
-                .iter()
-                .filter_map(|&i| groups.get(i))
-                .map(Row::of)
-                .collect(),
+        let listed = match self.which {
+            Which::All => (0..groups.len()).collect(),
+            Which::Checked => checked.to_vec(),
         };
+        self.rows = listed
+            .into_iter()
+            .filter_map(|i| Some((i, Row::of(groups.get(i)?))))
+            .collect();
     }
 
     pub fn show(&mut self, ctx: &egui::Context, groups: &[XasGroup], checked: &[usize]) {
@@ -183,7 +184,8 @@ impl GroupValuesWindow {
                     self,
                     |s, ui| s.table(ui),
                     |s, ui| {
-                        let now = (s.rows.clone(), s.plot_what);
+                        let rows = s.rows.iter().map(|(_, r)| r.clone());
+                        let now = (rows.collect(), s.plot_what);
                         if s.plotted.as_ref() != Some(&now) {
                             s.rebuild_plot();
                             s.plotted = Some(now);
@@ -245,7 +247,7 @@ impl GroupValuesWindow {
             .rows
             .iter()
             .enumerate()
-            .filter_map(|(i, r)| {
+            .filter_map(|(i, (_, r))| {
                 let err = if q == Quantity::Shift {
                     r.shift_error.unwrap_or(0.0)
                 } else {
@@ -294,7 +296,7 @@ impl GroupValuesWindow {
                             ui.strong(h);
                         }
                         ui.end_row();
-                        for (i, r) in self.rows.iter().enumerate() {
+                        for (i, (_, r)) in self.rows.iter().enumerate() {
                             ui.label(i.to_string());
                             ui.label(&r.label);
                             ui.monospace(fmt(r.e0, Quantity::E0));
@@ -324,23 +326,24 @@ impl GroupValuesWindow {
     }
 
     fn stat(&self, q: Quantity) -> Option<(f64, f64)> {
-        let values: Vec<f64> = self.rows.iter().filter_map(|r| r.value(q)).collect();
+        let values: Vec<f64> = self.rows.iter().filter_map(|(_, r)| r.value(q)).collect();
         stats(&values)
     }
 
     /// The table as tab-separated columns, its averages, its standard
     /// deviations and why a group has no white line as comments; a missing
-    /// value is `nan`.
+    /// value is `nan`. `row` is the graph's x, `index` the group's in the
+    /// session.
     fn text(&self) -> String {
         let num = |v: Option<f64>, q: Quantity| v.map_or("nan".to_owned(), |v| text_of(v, q));
         let mut t = String::from(
             "# group values: E0, edge step, energy shift (± from the alignment that set it), white line\n\
-             # index\tgroup\te0\tedge_step\tenergy_shift\tenergy_shift_error\twhite_line\n",
+             # row\tindex\tgroup\te0\tedge_step\tenergy_shift\tenergy_shift_error\twhite_line\n",
         );
-        for (i, r) in self.rows.iter().enumerate() {
+        for (row, (i, r)) in self.rows.iter().enumerate() {
             let _ = writeln!(
                 t,
-                "{i}\t{}\t{}\t{}\t{}\t{}\t{}",
+                "{row}\t{i}\t{}\t{}\t{}\t{}\t{}\t{}",
                 one_line(&r.label),
                 num(r.e0, Quantity::E0),
                 num(r.step, Quantity::EdgeStep),
@@ -353,16 +356,16 @@ impl GroupValuesWindow {
             let s = |q| num(self.stat(q).map(|s| [s.0, s.1][pick]), q);
             let _ = writeln!(
                 t,
-                "# {name}\t\t{}\t{}\t{}\t\t{}",
+                "# {name}\t\t\t{}\t{}\t{}\t\t{}",
                 s(Quantity::E0),
                 s(Quantity::EdgeStep),
                 s(Quantity::Shift),
                 s(Quantity::WhiteLine),
             );
         }
-        for (i, r) in self.rows.iter().enumerate() {
+        for (i, r) in &self.rows {
             if let Err(why) = &r.white_line {
-                let _ = writeln!(t, "# no white line for {i}: {}", one_line(why));
+                let _ = writeln!(t, "# no white line for group {i}: {}", one_line(why));
             }
         }
         t

@@ -1762,7 +1762,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Drive the LCF window (opens it): pick the target, the standards, the array, the E range and whether weights stay between 0 and 1, and run the linear-combination fit, or with series fit each checked group in turn with the same standards (Athena's LCF sequence). Returns the weights with their uncertainties, their sum, the R-factor and reduced χ², or the series as tab-separated columns, also with the error of a failed save; and the E range used when a spectrum ends inside the one asked for."
+        description = "Drive the LCF window (opens it): pick the target, the standards, the array, the E range and whether weights stay between 0 and 1, and run the linear-combination fit, or with series fit each checked group in turn with the same standards (Athena's LCF sequence). Returns the weights with their uncertainties, their sum, the R-factor and reduced χ², or the series as tab-separated columns (index the group's index as shown by get_results, row its x on the graph), also with the error of a failed save; and the E range used when a spectrum ends inside the one asked for."
     )]
     async fn lcf(&self, Parameters(a): Parameters<LcfArgs>) -> Result<CallToolResult, ErrorData> {
         self.roundtrip(|reply| McpRequest::Lcf {
@@ -1840,7 +1840,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Drive the Group values window (opens it): Athena's tables of each group's E0, edge step, energy shift with the uncertainty of the alignment that set it, and white-line position (the first maximum of μ(E) above E0, refined on the flattened μ(E)), over the checked or all groups, with their average and standard deviation; the graph plots one of them against the groups' order. Returns the table as tab-separated columns, also with the error of a failed save; save writes it."
+        description = "Drive the Group values window (opens it): Athena's tables of each group's E0, edge step, energy shift with the uncertainty of the alignment that set it, and white-line position (the first maximum of μ(E) above E0, refined on the flattened μ(E)), over the checked or all groups, with their average and standard deviation; the graph plots one of them against the groups' order. Returns the table as tab-separated columns (index the group's index as shown by get_results, row its x on the graph), also with the error of a failed save; save writes it."
     )]
     async fn group_values(
         &self,
