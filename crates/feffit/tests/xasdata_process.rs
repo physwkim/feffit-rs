@@ -231,11 +231,15 @@ fn a_merge_names_the_foils_it_leaves_out() {
         ([&good, &none, &dead], norm, importance, true, &[2]),
         ([&dead, &good, &none], mu, edge_step, true, &[0]),
         ([&dead, &none, &dead], mu, edge_step, false, &[0, 2]),
+        ([&good, &none, &dead], mu, importance, true, &[2]),
+        ([&dead, &good, &none], mu, importance, true, &[0]),
         ([&light, &none, &light], mu, importance, false, &[0, 2]),
     ] {
         let m = merge_groups(&scans, space, weight).unwrap();
         let made = (m.group.reference.is_some(), &m.foils_left_out[..]);
         assert_eq!(made, (foil, left_out), "{space:?} by {weight:?}");
+        let foil = m.group.reference.iter().flat_map(|r| &r.mu);
+        assert!(foil.into_iter().all(|v| v.is_finite()), "{space:?}");
     }
     let mut chis = [good, dead];
     for g in &mut chis {
@@ -244,6 +248,41 @@ fn a_merge_names_the_foils_it_leaves_out() {
     }
     let m = merge_groups(&[&chis[0], &chis[1]], chi, importance).unwrap();
     assert_eq!((m.group.reference, m.foils_left_out), (None, Vec::new()));
+}
+
+/// A value that is no number is a gap in a merge, of the scans or of their
+/// foils; a scan of nothing else is refused by name.
+#[test]
+fn a_merge_keeps_a_gap_and_refuses_a_scan_without_a_number() {
+    let (e, mu) = cu();
+    let scan = |label: &str, mu: &[f64], foil: &[f64]| {
+        let mut g = XasGroup::from_mu(label, e.clone(), mu.to_vec());
+        g.reference = Some(Reference {
+            mu: foil.to_vec(),
+            e0: None,
+            athena: None,
+        });
+        g
+    };
+    let merge = |other: &XasGroup| {
+        let good = scan("good", &mu, &mu);
+        merge_groups(&[&good, other], MergeSpace::Mu, MergeWeight::Importance)
+    };
+    for bad in [f64::NAN, f64::INFINITY] {
+        let mut gap = mu.clone();
+        gap[300] = bad;
+        let gaps = |y: &[f64]| y.iter().filter(|v| !v.is_finite()).count();
+        // The bad point and the one before it, interpolated towards it.
+        for (own, foil, want) in [(&gap, &mu, (2, 0)), (&mu, &gap, (0, 2))] {
+            let m = merge(&scan("gap", own, foil)).unwrap();
+            assert!(m.foils_left_out.is_empty());
+            let foil = m.group.reference.unwrap().mu;
+            assert_eq!((gaps(&m.group.mu), gaps(&foil)), want);
+        }
+        let dead = vec![bad; e.len()];
+        let refused = merge(&scan("dead", &dead, &mu)).unwrap_err();
+        assert_eq!(refused.to_string(), "'dead' has no μ(E)");
+    }
 }
 
 #[test]

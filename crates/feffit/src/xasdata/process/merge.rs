@@ -68,19 +68,20 @@ pub struct Merge {
     /// The indices of the scans left out for being too short.
     pub excluded: Vec<usize>,
     /// The indices of the scans merged whose foil is not in the merge's: one
-    /// with no edge to normalize it by or no weight, or each when the first
-    /// scan has none. A merge of χ(k) has no foil, and names none here.
+    /// with no finite value, no edge to normalize it by or no weight, or each
+    /// when the first scan has none. A merge of χ(k) has no foil, and names none here.
     pub foils_left_out: Vec<usize>,
 }
 
 impl MergeSpace {
+    /// The spectrum of `g` a merge averages: one with a finite value in it.
     fn read(self, g: &XasGroup) -> Option<(&[f64], &[f64])> {
         let pair = match self {
             MergeSpace::Mu => Some((&g.energy[..], &g.mu[..])),
             MergeSpace::Norm => g.norm.as_deref().map(|n| (&g.energy[..], n)),
             MergeSpace::Chi => g.k.as_deref().zip(g.chi.as_deref()),
         };
-        pair.filter(|(x, y)| !x.is_empty() && x.len() == y.len())
+        pair.filter(|(x, y)| x.len() == y.len() && y.iter().any(|v| v.is_finite()))
     }
 
     fn what(self) -> &'static str {
@@ -94,8 +95,9 @@ impl MergeSpace {
 
 /// Merge `groups` in `space`: the first group's grid, trimmed to the range
 /// every merged scan covers, carries the weighted mean of the scans and their
-/// spread, √(Σwᵢ(yᵢ − ȳ)² · n/(n − 1)) for weights summing to one. The scans'
-/// foils are merged as they are when the first has one, the
+/// spread, √(Σwᵢ(yᵢ − ȳ)² · n/(n − 1)) for weights summing to one. A NaN or
+/// infinite value of a scan is a gap in the merge there; a scan of nothing
+/// else is refused. The scans' foils are merged as they are when the first has one, the
 /// [`reference`](XasGroup::reference) of the merge.
 pub fn merge_groups(
     groups: &[&XasGroup],
@@ -213,8 +215,8 @@ fn mean(on_grid: &[Vec<f64>], shares: &[f64]) -> Vec<f64> {
 /// The foils of the scans merged, merged the same way on their grid, as
 /// Athena merges the references of the groups it merges (`UI/Athena.pm`
 /// `merge`): when the first scan has one, the foils of those that do, weighed
-/// by their own importance or edge step. One with no edge to normalize or
-/// weigh it by is left out, and a merge of χ(k) has none: Athena's is the
+/// by their own importance or edge step. One with no finite value or no edge to
+/// normalize or weigh it by is left out, and a merge of χ(k) has none: Athena's is the
 /// foils' χ(k), which has no μ(E) to align by. With it, the positions in
 /// `scans` of those whose foil it holds.
 fn merge_foils(
