@@ -1246,7 +1246,7 @@ impl FitInputs {
         let dataset = &mut fds[0].dataset;
         let plot = self.model_plot(dataset, data_k, data_chi, rmax_out, reduction)?;
 
-        let summary = format!(
+        let mut summary = format!(
             "Fit: χ²ᵣ = {}, R = {}, n_idp = {:.1}, nvarys = {}, info = {}",
             statistic(res.chi2_reduced, 4),
             statistic(res.rfactor, 5),
@@ -1254,6 +1254,9 @@ impl FitInputs {
             res.nvarys,
             res.info
         );
+        if let Err(why) = &res.covar {
+            summary.push_str(&format!("; {}", no_errors(why)));
+        }
         Ok(Ran {
             summary,
             plot,
@@ -1536,6 +1539,9 @@ impl FeffitUi {
         s.push_str(&format!("  termination info = {}\n", res.info));
 
         s.push_str("\n=== Variables ===\n");
+        if let Err(why) = &res.covar {
+            s.push_str(&format!("  ({})\n", no_errors(why)));
+        }
         for b in &res.best {
             let (v, e) = value_and_error(b.value, b.stderr, 6);
             s.push_str(&format!("  {:<14} = {v:>12} +/- {e}\n", b.name));
@@ -1585,6 +1591,9 @@ impl FeffitUi {
             ReportKind::FixValues => unreachable!("handled above"),
             ReportKind::FitValues => {
                 let mut s = String::from("=== Free variables (value ± stderr) ===\n");
+                if let Err(why) = &res.covar {
+                    s.push_str(&format!("  ({})\n", no_errors(why)));
+                }
                 for b in &res.best {
                     let (v, e) = value_and_error(b.value, b.stderr, 6);
                     s.push_str(&format!("  {:<14} = {v:>12} ± {e}\n", b.name));
@@ -2573,6 +2582,9 @@ impl FeffitUi {
                         stat_row(ui, "AIC", res.aic);
                         stat_row(ui, "BIC", res.bic);
                     });
+                when_some(ui, res.covar.as_ref().err(), |ui, why| {
+                    ui.colored_label(ui.visuals().warn_fg_color, format!("⚠ {}", no_errors(why)));
+                });
                 ui.add_space(4.0);
                 ui.strong("Best-fit variables");
                 egui::Grid::new("feffit_best")
@@ -2710,6 +2722,11 @@ fn text_window(ui: &mut egui::Ui, id: &str, title: &str, body: &str) -> bool {
             });
         });
     open
+}
+
+/// What the user reads where a fit gives its values no uncertainties.
+pub fn no_errors(why: &feffit::NoErrors) -> String {
+    format!("no uncertainties: {why}")
 }
 
 /// A statistics grid row.

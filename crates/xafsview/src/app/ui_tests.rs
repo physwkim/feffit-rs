@@ -6411,6 +6411,77 @@ mod output_files {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// More variables than independent points leave no uncertainties: each text
+    /// has a dash for them and says why, the file of one item its NaN.
+    #[test]
+    fn a_fit_without_uncertainties_says_why() {
+        use crate::feffit_ui::ReportKind;
+        use crate::mcp::McpRequest as Ask;
+        use serde_json::{from_value, json};
+
+        let dir = sweep_folder("nouncertainty");
+        let mut h = app_on(&dir, "project", |h, dir| load(h, &[dir.join("cu.dat")]));
+        let feff = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../feffit/tests/data/feff0001.dat"
+        );
+        let app = h.state_mut();
+        let path = from_value(json!({ "path": feff })).unwrap();
+        app.mcp_add_path(path).unwrap();
+        let short = json!({ "feffit": { "kmin": 4.5, "kmax": 6.0, "rmin": 1.4, "rmax": 3.0 } });
+        app.apply_mcp_params(from_value(short).unwrap()).unwrap();
+        app.tab = Tab::Feffit;
+        let name = "feffit_batch".to_owned();
+        ask(&mut h, |reply| Ask::OpenWindow { name, reply }).unwrap();
+
+        let mode = Some("fit".to_owned());
+        let said = ask(&mut h, |reply| Ask::RunFit { mode, reply }).unwrap();
+        let batch = |args: serde_json::Value| {
+            let args = from_value(args).unwrap();
+            |reply| Ask::FeffitBatch { args, reply }
+        };
+        let batch_said = ask(&mut h, batch(json!({ "action": "run_all" }))).unwrap();
+        let items = json!({ "action": "save_items", "items": ["sigma2"] });
+        ask(&mut h, batch(items)).unwrap();
+        let results = ask(&mut h, |reply| Ask::GetResults { reply }).unwrap();
+        h.run();
+        let shown: Vec<String> = h
+            .query_all_by(|n| n.role() == egui::accesskit::Role::Label)
+            .map(|n| n.accesskit_node().value().unwrap_or_default())
+            .collect();
+        let shown = shown.join("\n");
+        let feffit = &h.state().feffit;
+        let of = |kind| feffit.report_for(kind);
+        for (what, text) in [
+            ("run_fit", &said),
+            ("feffit_batch", &batch_said),
+            ("get_results", &results),
+            ("the window", &shown),
+            ("Fit values", &of(ReportKind::FitValues)),
+            ("Correlations", &of(ReportKind::Correlations)),
+        ] {
+            let why = "independent points for 4 variables";
+            assert!(text.contains(why), "{what} does not say why: {text}");
+        }
+        for (what, text) in [
+            ("run_fit", &said),
+            ("feffit_batch", &batch_said),
+            ("get_results", &results),
+            ("the window", &shown),
+            ("Fit values", &of(ReportKind::FitValues)),
+            ("Path summary", &of(ReportKind::PathSumm)),
+            ("Results summary", &of(ReportKind::ResultsSumm)),
+        ] {
+            assert!(text.contains('—'), "{what}: {text}");
+            assert!(!text.contains("NaN"), "{what}: {text}");
+        }
+        let table = dir.join("project/Results/save_items_sigma2.txt");
+        let table = std::fs::read_to_string(table).unwrap();
+        let row = table.lines().find(|l| !l.starts_with('#')).unwrap();
+        assert_eq!(row.split_whitespace().nth(2), Some("NaN"), "{table}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// The header of an AUTOBK or a Feffit file tells the settings it was made with
     /// to their last digit, and in the original's decimals where those hold them.
     #[test]

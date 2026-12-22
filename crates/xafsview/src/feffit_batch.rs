@@ -19,7 +19,7 @@ use feffit::xasdata::XasGroup;
 use rayon::prelude::*;
 
 use crate::chi_io::one_line;
-use crate::feffit_ui::{FeffitPlot, FeffitUi, OutputFiles, SavedPath};
+use crate::feffit_ui::{FeffitPlot, FeffitUi, OutputFiles, SavedPath, no_errors};
 use crate::group_tools::Pick;
 use crate::limit::Limit;
 use crate::outputs::{Row, made_id};
@@ -490,6 +490,9 @@ impl FeffitBatch {
                         statistic(r.rfactor, 5),
                         r.nvarys
                     );
+                    if let Err(why) = &r.covar {
+                        let _ = write!(s, "; {}", no_errors(why));
+                    }
                 }
                 None => {
                     let _ = write!(s, "\n  {label}: {status}");
@@ -663,7 +666,10 @@ impl FeffitBatch {
                     });
                     match run.ui.result() {
                         Some(r) => {
-                            ui.monospace(statistic(r.chi2_reduced, 4));
+                            let reduced = ui.monospace(statistic(r.chi2_reduced, 4));
+                            if let Err(why) = &r.covar {
+                                reduced.on_hover_text(no_errors(why));
+                            }
                             ui.monospace(statistic(r.rfactor, 5));
                             ui.monospace(format!("{}", r.nvarys));
                         }
