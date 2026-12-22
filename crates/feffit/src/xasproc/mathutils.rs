@@ -119,9 +119,11 @@ pub fn dmude(mu: &[f64], energy: &[f64]) -> Vec<f64> {
 /// `larch.math.remove_dups`: nudge repeated/too-close successive values of a
 /// (nominally increasing) array up by `tiny` so it is strictly increasing.
 /// Returns the input unchanged when the minimum step already exceeds `10*tiny`.
+///
+/// A `tiny` that is not a finite number above 0 nudges nothing.
 pub fn remove_dups(arr: &[f64], tiny: f64) -> Vec<f64> {
     let n = arr.len();
-    if n <= 1 {
+    if n <= 1 || !(tiny > 0.0 && tiny.is_finite()) {
         return arr.to_vec();
     }
     let min_step = (1..n)
@@ -172,9 +174,11 @@ fn argsort(a: &[f64]) -> Vec<usize> {
 }
 
 /// `larch.xafs.pre_edge.find_energy_step`: robust energy step, ignoring the
-/// smallest `frac_ignore` fraction of steps and averaging the next `nave`.
+/// smallest `frac_ignore` fraction of steps and averaging the next `nave`; NaN
+/// when that leaves none, as `frac_ignore` does of fewer than 1/`frac_ignore`
+/// energies.
 pub fn find_energy_step(energy: &[f64], frac_ignore: f64, nave: usize) -> f64 {
-    let nskip = (frac_ignore * energy.len() as f64) as usize;
+    let nskip = ((frac_ignore * energy.len() as f64) as usize).min(energy.len());
     // positions where the argsort order advances by exactly 1 (locally in order)
     let order = argsort(energy);
     let e_ordered: Vec<usize> = (0..order.len().saturating_sub(1))
@@ -190,7 +194,7 @@ pub fn find_energy_step(energy: &[f64], frac_ignore: f64, nave: usize) -> f64 {
     // mean of ediff sorted-ascending over [nskip : nskip+nave]
     ediff.sort_by(f64::total_cmp);
     let s = nskip.min(ediff.len());
-    let e = (nskip + nave).min(ediff.len());
+    let e = s + nave.min(ediff.len() - s);
     let win = &ediff[s..e];
     win.iter().sum::<f64>() / win.len() as f64
 }

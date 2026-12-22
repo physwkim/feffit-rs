@@ -994,6 +994,29 @@ fn smoothed() -> Vec<Case> {
     ]
 }
 
+/// Functions that bring a spectrum onto another grid.
+fn resampled() -> Vec<Case> {
+    use feffit::xasproc::mathutils::{find_energy_step, interp_cubic, remove_dups};
+    vec![
+        ("remove_dups", |at| {
+            let mut energy = spectrum(at).0;
+            energy.extend(energy.last().copied());
+            let done = remove_dups(&energy, at.num("tiny", 0.0005));
+            each!(energy.len(), (done != energy).then_some(done).ok_or("tiny"))
+        }),
+        ("find_energy_step", |at| {
+            let (energy, _) = spectrum(at);
+            let (ignored, averaged) = (at.num("frac_ignore", 0.01), at.count("nave", 10));
+            let step = find_energy_step(&energy, ignored, averaged);
+            says!((!step.is_nan()).then_some(step))
+        }),
+        ("interp_cubic", |at| {
+            let (energy, mu) = spectrum(at);
+            each!(3, interp_cubic(&energy, &mu, &[8950.0, 9000.5, 9100.5]))
+        }),
+    ]
+}
+
 const SIDES: [RangeSide; 2] = [RangeSide::Above, RangeSide::Below];
 
 /// Functions that take points out of a spectrum.
@@ -1091,6 +1114,7 @@ fn every_number_is_computed_with_or_refused_by_name() {
         edges(),
         smoothed(),
         cleaned(),
+        resampled(),
     ]
     .concat()
     .par_iter()
