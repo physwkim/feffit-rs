@@ -416,6 +416,10 @@ versioned independently.
   was built from is set.
 - The In-situ map window says why no map was built, or how a profile's
   peak fit went, only beside the settings or the profile it was of.
+- XANES tools: the region and the arctangent's centre follow the
+  spectrum after a new E0, an alignment or a calibration, unless typed;
+  before, they stayed at the old energies, and the peak centroid was
+  computed from them.
 
 ## [0.4.1] - 2026-12-17
 

@@ -2915,6 +2915,69 @@ fn the_peak_centroid_shown_follows_the_region() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The region and the arctangent's centre are those of the spectrum as it is,
+/// but for what was set by hand, which moves only with the energies.
+#[test]
+fn the_xanes_region_and_centre_follow_their_spectrum() {
+    use serde_json::json;
+    let dir = folder(
+        "xanesplaces",
+        &[("cu.dat", CU_XMU), ("ni.dat", &shifted(-646.0))],
+    );
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("ni.dat")]);
+    let xanes = |h: &mut Harness<'static, XafsViewApp>, v: serde_json::Value| -> String {
+        let app = h.state_mut();
+        let args = serde_json::from_value(v).unwrap();
+        let said = app.xanes.apply_mcp(&app.session.groups, &args).unwrap();
+        h.run();
+        said
+    };
+    let set_e0 = |h: &mut Harness<'static, XafsViewApp>, e0: f64| {
+        h.state_mut().session.change(0, |g| g.e0 = Some(e0));
+        h.run();
+    };
+    let calibrate = |h: &mut Harness<'static, XafsViewApp>, group: &str, from: f64, to: f64| {
+        let app = h.state_mut();
+        let fallback = app.reduction.reduce_params();
+        let args = json!({"mode": "calibrate", "group": group, "from": from, "to": to});
+        let args = serde_json::from_value(args).unwrap();
+        let r = app.align.apply_mcp(&app.session.groups, &fallback, &args);
+        app.apply_group_tool(r).unwrap();
+        h.run();
+    };
+    let span = |h: &Harness<'static, XafsViewApp>, i: usize| {
+        let e = &h.state().session.groups[i].energy;
+        format!("region [{}, {}] eV", e[0], e[e.len() - 1])
+    };
+    let centre = |h: &Harness<'static, XafsViewApp>| {
+        let field = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "center (eV)");
+        field.accesskit_node().value().unwrap()
+    };
+
+    xanes(&mut h, json!({"spectrum": "cu", "arctan": true}));
+    set_e0(&mut h, 8990.0);
+    assert_eq!(centre(&h), "8990.0");
+    let followed = xanes(&mut h, json!({}));
+    assert_eq!(followed, xanes(&mut h, json!({"center": 8990})));
+
+    let by_hand = json!({"rlo": 8970, "rhi": 9000, "center": 8985});
+    xanes(&mut h, by_hand);
+    set_e0(&mut h, 8981.0);
+    assert_eq!(centre(&h), "8985.0");
+    calibrate(&mut h, "cu", 8981.0, 8986.0);
+    assert_eq!(centre(&h), "8990.0");
+    let said = xanes(&mut h, json!({}));
+    assert!(said.contains("region [8975, 9005] eV"), "{said}");
+
+    let said = xanes(&mut h, json!({"spectrum": "ni"}));
+    assert!(said.contains(&span(&h, 1)), "{said}");
+    calibrate(&mut h, "ni", 8333.0, 8343.0);
+    let said = xanes(&mut h, json!({}));
+    assert!(said.contains(&span(&h, 1)), "{said}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// What says a setting back says it as it was given.
 #[test]
 fn a_setting_is_said_as_it_was_given() {
