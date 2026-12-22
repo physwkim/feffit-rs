@@ -7459,6 +7459,47 @@ fn an_average_that_is_not_drawn_says_why() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A k.bkg file holds μ₀−μ, which has no k-weight: a sent kʷ·χ(k) is not drawn
+/// on its graph, nor on that graph saved, whatever G_kweight is.
+#[test]
+fn a_k_fit_stays_off_a_graph_of_the_background() {
+    use crate::plot_files::GraphItem;
+    let dir = folder("kbkgfit", &[("cuk.bkg", "0 0\n1 1\n2 1\n")]);
+    let mut h = harness();
+    h.state_mut().session.folders.data_dir = Some(dir.clone());
+    let x = vec![0.0, 1.0, 2.0];
+    let apart = "hidden: the graph's y axis is μ₀−μ, the fit's is kʷ·χ(k)";
+    for (item, file) in [("k.bkg", "cuk.bkg"), ("result", "saved.result")] {
+        plot_data(&mut h, json!({"graph_item": item, "action": "clear"}));
+        click(&mut h, "ADD or DEL Data Files…");
+        for name in [file, "=>", "OK"] {
+            click(&mut h, name);
+        }
+        let sent = &mut h.state_mut().plot_data;
+        sent.set_fit_overlay(
+            "sent".to_owned(),
+            GraphItem::FitK,
+            x.clone(),
+            x.clone(),
+            x.clone(),
+            2,
+        );
+        for kweight in [2, 3] {
+            let reply = plot_data(&mut h, json!({"kweight": kweight}));
+            assert!(reply.contains(&format!("fit sent ({apart})")), "{reply}");
+        }
+        h.get_by_label(apart);
+        crate::desktop::SAVE_TO.set(Some(dir.join("saved.result")));
+        h.get_by_label("Save in single file…").click_accesskit();
+        h.run();
+        let saved = std::fs::read_to_string(dir.join("saved.result")).unwrap();
+        assert_eq!(saved.matches("# curve ").count(), 1, "{saved}");
+    }
+    let clear = plot_data(&mut h, json!({"graph_item": "k.chi", "action": "clear"}));
+    assert!(clear.contains("fit none"), "{clear}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// "Save in single file…" writes the curves the view draws, as it draws them.
 #[test]
 fn the_single_file_holds_what_is_drawn() {
@@ -7540,8 +7581,8 @@ fn the_single_file_holds_what_is_drawn() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// A saved graph has the x axis its file names: a sent fit on that axis is
-/// drawn on it, a k-space one at the weight the graph was saved at.
+/// A saved graph has the axes its file names: a sent fit on these is drawn on
+/// it, a k-space one at the weight the graph was saved at.
 #[test]
 fn a_saved_graph_takes_the_fit_of_its_axis() {
     use crate::plot_files::GraphItem;

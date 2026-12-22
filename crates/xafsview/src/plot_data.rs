@@ -89,8 +89,8 @@ pub(crate) fn overlay_fit_colors(j: usize) -> (Color32, Color32) {
 
 /// A Feffit fit handed over from the Feffit tab's "Send to Plot Data": its data
 /// and model curves in the chosen space. Drawn on top of the loaded files on the
-/// Plot Data window's own graph — only while that graph's x axis is the fit's
-/// own ([`overlay_shares_axis`]); an R-space fit never lands on a k axis.
+/// Plot Data window's own graph — only while that graph's axes are the fit's own
+/// ([`overlay_off_axis`]); an R-space fit never lands on a k axis.
 struct FitOverlay {
     label: String,
     /// The graph item the fit's series is — [`GraphItem::FitK`], `FitR` or
@@ -101,7 +101,7 @@ struct FitOverlay {
     data: Vec<f64>,
     model: Vec<f64>,
     /// `Some(kw)` when the series is k-space `kʷ·χ(k)` at the fit's k-weight
-    /// `kw`; the draw re-weights it to the graph's G_kweight on a k-space graph.
+    /// `kw`; the draw re-weights it to G_kweight.
     /// `None` for an R/q-space series, which has no k-weight to reconcile.
     /// Derived from `item` in [`FitOverlay::new`], the only constructor.
     kweight: Option<i32>,
@@ -129,11 +129,21 @@ impl FitOverlay {
     }
 }
 
-/// Whether a sent fit belongs on a graph whose x axis is labelled `x_label`: it
-/// is the fit's own (k, R or q), so an R-space fit and k-space files are never
-/// mixed on one axis.
-fn overlay_shares_axis(ov: &FitOverlay, x_label: &str) -> bool {
-    ov.item.x_label() == x_label
+/// Why a sent fit does not belong on a graph with these axis labels: its x (k, R
+/// or q) or its y is another one, as kʷ·χ(k) is no μ₀−μ. A saved graph that does
+/// not name its y axis takes any fit of its x axis.
+fn overlay_off_axis(ov: &FitOverlay, x_label: &str, y_label: &str) -> Option<String> {
+    let (fit_x, fit_y) = (ov.item.x_label(), ov.item.y_label());
+    let (axis, graph, fit) = if x_label != fit_x {
+        ("x", x_label, fit_x)
+    } else if y_label != fit_y && y_label != GraphItem::Result.y_label() {
+        ("y", y_label, fit_y.as_str())
+    } else {
+        return None;
+    };
+    Some(format!(
+        "hidden: the graph's {axis} axis is {graph}, the fit's is {fit}"
+    ))
 }
 
 /// A session group's curve added via "Add loaded groups": its y is kept
@@ -1376,18 +1386,14 @@ impl PlotDataWindow {
     /// Why a sent fit is not drawn although "Show Feffit fit" is on; `None` when
     /// it is drawn.
     fn fit_hidden(&self, ov: &FitOverlay) -> Option<String> {
-        let (x_label, _) = self.axis_labels();
         if self.view != View::Flat {
-            Some(IN_2D_ONLY.to_owned())
-        } else if !overlay_shares_axis(ov, &x_label) {
-            Some(format!(
-                "hidden: the graph's x axis is {x_label}, the fit's is {}",
-                ov.item.x_label()
-            ))
-        } else {
+            return Some(IN_2D_ONLY.to_owned());
+        }
+        let (x_label, y_label) = self.axis_labels();
+        overlay_off_axis(ov, &x_label, &y_label).or_else(|| {
             ov.x.is_empty()
                 .then(|| "hidden: it has no points".to_owned())
-        }
+        })
     }
 
     /// The sent fit's x, data and model as drawn, under "Same height" or not;
@@ -1396,10 +1402,7 @@ impl PlotDataWindow {
         let ov = self
             .shown_overlay()
             .filter(|ov| self.fit_hidden(ov).is_none())?;
-        let item = self.displayed_item();
-        // Curves saved on a k axis carry the G_kweight they were drawn at.
-        let k_graph = item.applies_kweight() || item == GraphItem::Result;
-        let (data, model) = overlay_curves(ov, self.loaded.kweight(), k_graph, same_height);
+        let (data, model) = overlay_curves(ov, self.loaded.kweight(), same_height);
         Some((&ov.x, data, model))
     }
 
@@ -1831,22 +1834,15 @@ fn same_height_scale(y: &[f64]) -> Vec<f64> {
     }
 }
 
-/// A sent Feffit fit's data and model as drawn next to the files. On a k-space
-/// graph a k-space fit (`ov.kweight == Some(fit_kw)`) is re-weighted from
-/// `k^fit_kw` to the graph's `k^g_kweight`; under "Same height" both curves are
+/// A sent Feffit fit's data and model as drawn next to the files. A k-space fit
+/// (`ov.kweight == Some(fit_kw)`) is re-weighted from `k^fit_kw` to the graph's
+/// `k^g_kweight`; under "Same height" both curves are
 /// then scaled by the *data* curve's span, so the model keeps its misfit
 /// against the data rather than being normalized to unit height on its own.
-fn overlay_curves(
-    ov: &FitOverlay,
-    g_kweight: i32,
-    k_graph: bool,
-    same_height: bool,
-) -> (Vec<f64>, Vec<f64>) {
+fn overlay_curves(ov: &FitOverlay, g_kweight: i32, same_height: bool) -> (Vec<f64>, Vec<f64>) {
     let mut data = ov.data.clone();
     let mut model = ov.model.clone();
-    if let Some(fit_kw) = ov.kweight
-        && k_graph
-    {
+    if let Some(fit_kw) = ov.kweight {
         let dkw = g_kweight - fit_kw;
         if dkw != 0 {
             // χ(0) is 0, so dividing out a k power at k = 0 stays 0, not NaN.
@@ -2384,13 +2380,15 @@ mod tests {
         FitOverlay::new("fit".into(), item, x, data, model, fit_kweight)
     }
 
-    /// A sent fit is drawn only on a graph sharing its x axis: each space
-    /// against its own and against a neighbour (k and q both in Å⁻¹ are still
-    /// different axes).
+    /// A sent fit is drawn only on a graph sharing its axes: each space against
+    /// its own and against a neighbour (k and q both in Å⁻¹ are still different
+    /// axes), and against another quantity on its own.
     #[test]
-    fn overlay_is_drawn_only_on_its_own_x_axis() {
+    fn overlay_is_drawn_only_on_its_own_axes() {
         let fit = |item| overlay(item, vec![1.0], vec![1.0], vec![1.0], 2);
-        let shares = |ov, displayed: GraphItem| overlay_shares_axis(&fit(ov), displayed.x_label());
+        let shares = |ov, displayed: GraphItem| {
+            overlay_off_axis(&fit(ov), displayed.x_label(), &displayed.y_label()).is_none()
+        };
         assert!(shares(GraphItem::FitK, GraphItem::ChiK));
         assert!(shares(GraphItem::FitK, GraphItem::DatK));
         assert!(shares(GraphItem::FitR, GraphItem::ChiR));
@@ -2399,6 +2397,7 @@ mod tests {
         assert!(!shares(GraphItem::FitK, GraphItem::ChiR));
         assert!(!shares(GraphItem::FitK, GraphItem::DatQ));
         assert!(!shares(GraphItem::FitR, GraphItem::XmuNorm));
+        assert!(!shares(GraphItem::FitK, GraphItem::BkgK));
     }
 
     #[test]
@@ -2416,7 +2415,7 @@ mod tests {
     #[test]
     fn overlay_curves_reweights_a_k_space_fit_to_the_graph_kweight() {
         // A k²-weighted fit on a G_kweight = 3 k-space graph gains one power of k
-        // (k = 0 stays 0); R-space (`kweight: None`) and a non-k graph are untouched.
+        // (k = 0 stays 0); R-space (`kweight: None`) is untouched.
         let ov = overlay(
             GraphItem::FitK,
             vec![0.0, 1.0, 2.0],
@@ -2424,13 +2423,12 @@ mod tests {
             vec![0.0, 2.0, 8.0],
             2,
         );
-        let (d, m) = overlay_curves(&ov, 3, true, false);
+        let (d, m) = overlay_curves(&ov, 3, false);
         assert_eq!(d, vec![0.0, 1.0, 8.0]);
         assert_eq!(m, vec![0.0, 2.0, 16.0]);
         // Lower G_kweight divides a power out, with k = 0 held at 0.
-        let (d, _) = overlay_curves(&ov, 1, true, false);
+        let (d, _) = overlay_curves(&ov, 1, false);
         assert_eq!(d, vec![0.0, 1.0, 2.0]);
-        assert_eq!(overlay_curves(&ov, 3, false, false).0, vec![0.0, 1.0, 4.0]);
         let r = overlay(
             GraphItem::FitR,
             vec![0.0, 1.0, 2.0],
@@ -2438,10 +2436,7 @@ mod tests {
             vec![],
             2,
         );
-        assert_eq!(
-            overlay_curves(&r, 3, true, false),
-            (vec![0.0, 1.0, 4.0], vec![])
-        );
+        assert_eq!(overlay_curves(&r, 3, false), (vec![0.0, 1.0, 4.0], vec![]));
     }
 
     #[test]
@@ -2455,7 +2450,7 @@ mod tests {
             vec![0.0, 4.0, 8.0],
             2,
         );
-        let (d, m) = overlay_curves(&ov, 2, true, true);
+        let (d, m) = overlay_curves(&ov, 2, true);
         assert_eq!(d, vec![0.0, 0.5, 1.0]);
         assert_eq!(m, vec![0.0, 1.0, 2.0]);
     }

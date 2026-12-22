@@ -453,9 +453,6 @@ versioned independently.
 - Plot Data's Save in single file writes the curves as drawn: in 2D also
   the average and the sent Feffit fit, when they are shown, and in 3D
   without the stacking offset, which only 2D has.
-- Plot Data draws a sent Feffit fit on a saved `.result` graph whose
-  header names the fit's x axis; it was hidden there, the axis taken as
-  "x".
 - A key pressed on a file or a curve in Open data or Plot Data acts on
   that one, also after a request changed the list.
 - Plot Data's average and 3D surface no longer lose the point before a
@@ -470,6 +467,11 @@ versioned independently.
   average also when fewer than two curves share an x range, in the
   window; the `plot_data` reply says it of the fit, which it called
   shown in the 3D views.
+- Plot Data draws a sent Feffit fit on a saved `.result` graph whose
+  header names the fit's axes; it was hidden there, the axis taken as
+  "x".
+- Plot Data no longer draws a sent k fit over a k.bkg graph, which holds
+  μ₀−μ and not kʷ·χ(k); it says why the fit is hidden.
 
 ## [0.4.1] - 2026-12-17
 
