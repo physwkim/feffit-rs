@@ -11,7 +11,9 @@
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
 use feffit::digits::statistic;
-use feffit::xasdata::{Edge, MbackNorm, MbackNormParams, XasGroup, mback_norm};
+use feffit::xasdata::{
+    Edge, MbackNorm, MbackNormParams, ReduceError, ReduceParams, XasGroup, mback_norm,
+};
 use rsplot::YAxis;
 use xraydb::XrayDb;
 
@@ -387,16 +389,24 @@ impl MbackWindow {
                 .ok()
                 .map(|e: xraydb::XrayEdge| e.energy)
         });
+        // As larch: the ranges the group was normalized with, else its defaults.
+        let defaults = ReduceParams::default();
+        let own = &g.settings(&defaults).pre;
         let params = MbackNormParams {
-            e0: g.e0,
-            edge: self.edge.to_engine(),
+            e0: g.e0_or_setting(),
+            pre1: own.pre1,
+            pre2: own.pre2,
+            norm1: own.norm1,
+            norm2: own.norm2,
+            nnorm: own.nnorm,
+            nvict: own.nvict,
             next_edge_energy,
-            ..Default::default()
+            edge: self.edge.to_engine(),
         };
         let mb: MbackNorm = match mback_norm(&g.energy, &g.mu, &f2, &params) {
             Ok(mb) => mb,
             Err(e) => {
-                let e = format!("MBACK: {e}");
+                let e = self.refusal(&e);
                 self.failed = Said::new(self.now(), Held::new(e, of));
                 return;
             }
@@ -405,9 +415,28 @@ impl MbackWindow {
             settings: self.settings(groups),
             norm: mb.norm,
             edge_step: mb.edge_step,
-            edge_step_poly: mb.edge_step_poly,
+            edge_step_poly: g.edge_step.unwrap_or(mb.edge_step_poly),
         };
         self.result = Held::new(result, of);
+    }
+
+    /// Why the fit was refused and, where that can lie in the spectrum's E0 and
+    /// ranges, where those are set.
+    fn refusal(&self, e: &ReduceError) -> String {
+        const SET: &str = "E0 and the ranges are set on the Autobk tab";
+        match (e, self.edge.capping_edge()) {
+            (ReduceError::BadNumber(b), Some(next)) if b.name == "next_edge_energy" => format!(
+                "MBACK: the normalization range (norm1 to norm2) starts above the {next} edge, \
+                 where it has to end; {SET}"
+            ),
+            (
+                ReduceError::NoEdge { .. }
+                | ReduceError::NoMatch { .. }
+                | ReduceError::TooFewPoints { .. },
+                _,
+            ) => format!("MBACK: {e}; {SET}"),
+            _ => format!("MBACK: {e}"),
+        }
     }
 
     fn rebuild_plot(&mut self, groups: &Groups) {

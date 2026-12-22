@@ -2443,6 +2443,65 @@ fn mbacks_element_follows_the_e0_of_its_spectrum() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// MBACK fits over the ranges its group was normalized with, and shows the edge
+/// step the group has. The numbers are larch's: `pre_edge` with these settings,
+/// then `mback_norm` with `nvict=0`.
+#[test]
+fn mback_fits_over_its_groups_own_ranges() {
+    use crate::mcp::McpRequest;
+    use serde_json::json;
+    let dir = folder(
+        "mbackranges",
+        &[("cu.dat", CU_XMU), ("ce.dat", &shifted(-3256.0))],
+    );
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("ce.dat")]);
+    let reduce = |h: &mut Harness<'static, XafsViewApp>, i: usize, autobk: serde_json::Value| {
+        h.state_mut().session.current = Some(i);
+        h.run();
+        let set = serde_json::from_value(json!({ "autobk": autobk })).unwrap();
+        h.state_mut().apply_mcp_params(set).unwrap();
+        output_files::ask(h, |reply| McpRequest::RunAutobk { reply }).unwrap();
+    };
+    let mback = |h: &mut Harness<'static, XafsViewApp>, args: serde_json::Value| {
+        let app = h.state_mut();
+        let args = serde_json::from_value(args).unwrap();
+        app.mback.apply_mcp(&app.session.groups, &args)
+    };
+    let steps = |mback: f64, polynomial: f64| {
+        format!("MBACK edge step {mback:.5}, polynomial edge step {polynomial:.5}")
+    };
+    let cu = || json!({"spectrum": "cu", "z": 29, "edge": "K"});
+    let said = mback(&mut h, cu()).unwrap();
+    assert!(said.contains(&steps(2.164768, 2.298752)), "{said}");
+
+    let own = json!({"pre1": -150, "pre2": -40, "norm1": 150, "norm2": 500, "nnorm": 1});
+    reduce(&mut h, 0, own);
+    let said = mback(&mut h, cu()).unwrap();
+    assert!(said.contains(&steps(2.382119, 2.394493)), "{said}");
+    reduce(&mut h, 0, json!({"edge_step": 2.6}));
+    let said = mback(&mut h, cu()).unwrap();
+    assert!(said.contains(&steps(2.382119, 2.6)), "{said}");
+
+    // Ce L2 stands 442 eV above L3, below this norm2.
+    let own = json!({"pre1": -150, "pre2": -40, "norm1": 100, "norm2": 550, "nnorm": 1,
+        "edge_step_auto": true});
+    reduce(&mut h, 1, own);
+    let said = mback(&mut h, json!({"spectrum": "ce", "z": 58, "edge": "L3"})).unwrap();
+    assert!(said.contains(&steps(2.359351, 2.306924)), "{said}");
+    reduce(&mut h, 1, json!({"norm1": 450, "norm2": 550}));
+    let why = mback(&mut h, json!({"z": 58, "edge": "L3"})).unwrap_err();
+    let above = "the normalization range (norm1 to norm2) starts above the L2 edge";
+    let tab = "E0 and the ranges are set on the Autobk tab";
+    assert!(why.contains(above) && why.ends_with(tab), "{why}");
+    let why = mback(&mut h, json!({"spectrum": "cu", "z": 26, "edge": "K"})).unwrap_err();
+    assert!(
+        why.contains("does not step up") && why.ends_with(tab),
+        "{why}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// What a calculator computed, or why it could not, leaves the screen when a
 /// number it was computed from changes.
 #[test]

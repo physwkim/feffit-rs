@@ -553,6 +553,10 @@ versioned independently.
   silently.
 - Save items names the fitted paths whose numbers lie outside the
   from/to range; their values were left out without a word.
+- MBACK / NEXAFS normalization fits over the pre-edge and normalization
+  ranges the spectrum was normalized with, as larch does; it used the
+  default ranges, which changed the edge step for a spectrum with its
+  own.
 
 ## [0.4.1] - 2026-12-17
 
