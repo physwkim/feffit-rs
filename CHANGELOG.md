@@ -193,6 +193,8 @@ versioned independently.
   that of another scan of the same name, and χ and FEFFIT files no
   longer replace a file a loaded group was read from; the output takes
   `_2`, `_3` instead.
+- The MCP replies of a Feffit batch and of AUTOBK name each group whose
+  result was dropped, and the log names those of a Feffit batch.
 
 ## [0.4.1] - 2026-12-17
 

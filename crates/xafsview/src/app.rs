@@ -2831,18 +2831,19 @@ impl XafsViewApp {
         let mut reduced: Vec<usize> = Vec::new();
         let mut failed: Vec<String> = Vec::new();
         let mut current_info: Option<(f64, usize)> = None;
-        let mut dropped = 0usize;
+        let mut dropped: Vec<String> = Vec::new();
         let mut xanes = 0usize;
         let mut xanes_e0 = None;
         for (idx, g, outcome) in outcomes {
             let now = match self.job_write_back(idx) {
                 Ok(now) => now,
                 Err(why) => {
-                    dropped += 1;
-                    self.status.detail_error(format!(
+                    let m = format!(
                         "{}: group {why} while AUTOBK ran — its result was dropped",
                         g.label
-                    ));
+                    );
+                    self.status.detail_error(m.clone());
+                    dropped.push(m);
                     continue;
                 }
             };
@@ -2871,10 +2872,10 @@ impl XafsViewApp {
         } else {
             String::new()
         };
-        let drop_note = if dropped > 0 {
-            format!(", {dropped} dropped (group changed or removed)")
-        } else {
+        let drop_note = if dropped.is_empty() {
             String::new()
+        } else {
+            format!(", {} dropped (group changed or removed)", dropped.len())
         };
         let skip_note = if failed.is_empty() {
             String::new()
@@ -2909,7 +2910,7 @@ impl XafsViewApp {
                 }
             }
         };
-        let ok = write_failed + dropped + failed.len() == 0;
+        let ok = write_failed + dropped.len() + failed.len() == 0;
         if ok {
             self.status.info(msg);
         } else {
@@ -2924,7 +2925,7 @@ impl XafsViewApp {
         // A parked MCP run_autobk reply belongs to this job (single job slot).
         if let Some(reply) = self.mcp_job_reply.take() {
             let line = self.status.line().to_owned();
-            let _ = reply.send(if ok { Ok(line) } else { Err(line) });
+            let _ = reply.send(with_notes(if ok { Ok(line) } else { Err(line) }, dropped));
         }
         // The In-situ window's Re-reduce & build: the groups now carry the
         // fresh reduction, so rebuild its map. A write failure doesn't block
@@ -3151,7 +3152,7 @@ impl XafsViewApp {
     /// have changed while the job ran; removed groups are dropped with a log
     /// entry), write each group's χ outputs, and refresh the plots.
     fn finish_multi_autobk(&mut self, outcomes: Vec<Reduced>) {
-        let mut dropped = 0usize;
+        let mut dropped: Vec<String> = Vec::new();
         let mut n = 0usize;
         let mut xanes = 0usize;
         let mut failed: Vec<(usize, ReduceError)> = Vec::new();
@@ -3160,11 +3161,12 @@ impl XafsViewApp {
             let now = match self.job_write_back(idx) {
                 Ok(now) => now,
                 Err(why) => {
-                    dropped += 1;
-                    self.status.detail_error(format!(
+                    let m = format!(
                         "{}: group {why} while Multiple AUTOBK ran — its result was dropped",
                         g.label
-                    ));
+                    );
+                    self.status.detail_error(m.clone());
+                    dropped.push(m);
                     continue;
                 }
             };
@@ -3187,10 +3189,10 @@ impl XafsViewApp {
         } else {
             String::new()
         };
-        let drop_note = if dropped > 0 {
-            format!(", {dropped} dropped (group changed or removed)")
-        } else {
+        let drop_note = if dropped.is_empty() {
             String::new()
+        } else {
+            format!(", {} dropped (group changed or removed)", dropped.len())
         };
         let xanes_note = if xanes > 0 {
             format!(", {xanes} XANES normalized only")
@@ -3200,14 +3202,15 @@ impl XafsViewApp {
         let msg = format!(
             "Multiple AUTOBK: reduced {n} group(s); saved {saved} χ pair(s){xanes_note}{fail}{drop_note}{failed_note}."
         );
-        let failed = write_failed + dropped + failed.len() > 0;
+        let failed = write_failed + dropped.len() + failed.len() > 0;
         // Answer a parked MCP run_multi_autobk with the same summary.
         if let Some(reply) = self.mcp_job_reply.take() {
-            let _ = reply.send(if failed {
+            let outcome = if failed {
                 Err(msg.clone())
             } else {
                 Ok(msg.clone())
-            });
+            };
+            let _ = reply.send(with_notes(outcome, dropped));
         }
         if failed {
             self.status.error(msg);
@@ -4679,21 +4682,35 @@ impl XafsViewApp {
                 let (total, errors, dropped) = app
                     .feffit_batch
                     .set_runs(runs, |idx| job_groups.get(idx)?.place());
-                let failed = errors + dropped > 0;
+                let failed = errors > 0 || !dropped.is_empty();
                 let mut msg = format!("Feffit batch: fit {}/{total} group(s).", total - errors);
-                if dropped > 0 {
+                if !dropped.is_empty() {
                     msg.push_str(&format!(
-                        " {dropped} dropped: the group was removed while it ran."
+                        " {} dropped: the group was removed while it ran.",
+                        dropped.len()
                     ));
                 }
-                // Answer a parked MCP feffit_batch run_all with the summary and
-                // the results table.
+                let mut told = Vec::new();
+                for label in dropped {
+                    let m = format!(
+                        "{label}: group removed while the Feffit batch ran — its fit was dropped"
+                    );
+                    app.status.detail_error(m.clone());
+                    told.push(m);
+                }
+                // Answer a parked MCP feffit_batch run_all with the summary, the
+                // dropped groups and the results table.
                 if let Some(reply) = app.mcp_job_reply.take() {
-                    let table = app
-                        .feffit_batch
-                        .state_text(&app.session.groups, &app.session.selected);
-                    let text = format!("{msg}\n{table}");
-                    let _ = reply.send(if failed { Err(text) } else { Ok(text) });
+                    told.push(
+                        app.feffit_batch
+                            .state_text(&app.session.groups, &app.session.selected),
+                    );
+                    let outcome = if failed {
+                        Err(msg.clone())
+                    } else {
+                        Ok(msg.clone())
+                    };
+                    let _ = reply.send(with_notes(outcome, told));
                 }
                 if failed {
                     app.status.error(msg);

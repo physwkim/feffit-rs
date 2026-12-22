@@ -2124,7 +2124,8 @@ fn staged_files_are_not_read_with_an_unstaged_files_columns() {
 }
 
 /// A Feffit batch that loses a group to a removal while it runs reports a
-/// failure, in its MCP reply and on the status line.
+/// failure, in its MCP reply and on the status line, and names the group in
+/// the reply and the log.
 #[test]
 fn a_feffit_batch_with_a_group_removed_while_it_runs_fails() {
     let dir = folder(
@@ -2162,7 +2163,39 @@ fn a_feffit_batch_with_a_group_removed_while_it_runs_fails() {
     let (one, after) = run_all(Some(1));
     let one = one.unwrap_err();
     assert!(one.contains("1 dropped: the group was removed"), "{one}");
-    assert_eq!(after, errors + 1);
+    let named = "low: group removed while the Feffit batch ran — its fit was dropped";
+    assert!(one.contains(named), "{one}");
+    assert!(h.state().status.text(None).contains(named));
+    assert_eq!(after, errors + 2);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// An AUTOBK over MCP names each group whose result it dropped.
+#[test]
+fn an_autobk_reply_names_a_group_removed_while_it_runs() {
+    use crate::mcp::McpRequest;
+    let dir = folder(
+        "autobkgone",
+        &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))],
+    );
+    for job in ["AUTOBK", "Multiple AUTOBK"] {
+        let mut h = harness();
+        load(&mut h, &[dir.join("cu.dat"), dir.join("low.dat")]);
+        let ctx = h.ctx.clone();
+        let (reply, mut rx) = tokio::sync::oneshot::channel();
+        let request = match job {
+            "AUTOBK" => McpRequest::RunAutobk { reply },
+            _ => McpRequest::RunMultiAutobk { reply },
+        };
+        let app = h.state_mut();
+        app.handle_mcp_request(request, &ctx);
+        app.remove_group(1);
+        settle(&mut h);
+        let reply = rx.try_recv().unwrap().unwrap_err();
+        let named = format!("low: group removed while {job} ran — its result was dropped");
+        assert!(reply.contains(&named), "{reply}");
+        assert!(!reply.contains("cu: "), "{reply}");
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 

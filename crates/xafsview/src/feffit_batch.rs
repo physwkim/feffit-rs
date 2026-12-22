@@ -506,27 +506,30 @@ impl FeffitBatch {
     /// Adopt a finished "Run all" job's runs, each moved to its group's index
     /// now: `now` maps an index from the job's start, `None` for a group
     /// removed while the job ran, whose run is dropped. Returns `(total,
-    /// errors, dropped)` for the app's summary line.
+    /// errors, labels of the dropped)` for the app to report.
     pub(crate) fn set_runs(
         &mut self,
         runs: Vec<GroupRun>,
         now: impl Fn(usize) -> Option<usize>,
-    ) -> (usize, usize, usize) {
-        let started = runs.len();
-        let runs: Vec<GroupRun> = runs
-            .into_iter()
-            .filter_map(|mut r| {
-                r.group_idx = now(r.group_idx)?;
-                Some(r)
-            })
-            .collect();
-        let errors = runs.iter().filter(|r| r.status.is_err()).count();
-        let total = runs.len();
-        self.runs = runs;
+    ) -> (usize, usize, Vec<String>) {
+        let mut kept = Vec::with_capacity(runs.len());
+        let mut dropped = Vec::new();
+        for mut run in runs {
+            match now(run.group_idx) {
+                Some(i) => {
+                    run.group_idx = i;
+                    kept.push(run);
+                }
+                None => dropped.push(run.label),
+            }
+        }
+        let errors = kept.iter().filter(|r| r.status.is_err()).count();
+        let total = kept.len();
+        self.runs = kept;
         // The run list changed, so the shared Feffit graph's batch overlay is
         // stale — the app replots when it next reads `take_graph_dirty`.
         self.graph_dirty = true;
-        (total, errors, started - total)
+        (total, errors, dropped)
     }
 
     /// Collect the FEFFIT k/r/q `.dat`/`.fit` files for every run that has a
@@ -759,7 +762,7 @@ mod tests {
         });
         assert_eq!(ticks.into_inner(), 2, "one progress tick per fitted group");
         let (total, errors, dropped) = b.set_runs(runs, Some);
-        assert_eq!((total, errors, dropped), (2, 0, 0));
+        assert_eq!((total, errors, dropped), (2, 0, Vec::new()));
 
         assert_eq!(b.runs.len(), 2, "one run per checked group");
         assert!(
