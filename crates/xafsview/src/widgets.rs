@@ -4,7 +4,7 @@
 //! has one accent language instead of a second competing one.
 
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -281,18 +281,22 @@ pub fn keyed_row<R>(
         .inner
 }
 
-/// A list with a `row` for each of `items`, each a [`keyed_row`]. The whole
-/// list counts as one widget, so its length does not take the keyboard from the
-/// controls after it.
+/// A list with a `row` for each of `items`, each a [`keyed_row`]; rows of one
+/// key are told apart by their order. The whole list counts as one widget, so
+/// its length does not take the keyboard from the controls after it.
 pub fn keyed_rows<T, K: egui::AsIdSalt>(
     ui: &mut egui::Ui,
     items: impl IntoIterator<Item = T>,
     key: impl Fn(&T) -> K,
     mut row: impl FnMut(&mut egui::Ui, T),
 ) {
+    let mut met = HashMap::new();
     ui.scope(|ui| {
         for item in items {
-            keyed_row(ui, key(&item), |ui| row(ui, item));
+            let key = key(&item);
+            let nth: &mut usize = met.entry(egui::IdSalt::new(&key)).or_default();
+            keyed_row(ui, (key, *nth), |ui| row(ui, item));
+            *nth += 1;
         }
     });
 }

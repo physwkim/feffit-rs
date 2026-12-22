@@ -11787,6 +11787,72 @@ mod held_results {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Two curves of one saved graph can have one name: each has its own row.
+    #[test]
+    fn curves_of_one_name_have_rows_of_their_own() {
+        let text = "# curve 1: a\n0 1\n1 2\n\n# curve 2: a\n0 1\n1 NaN\n2 3\n";
+        let dir = folder("onename", &[("two.result", text)]);
+        let second = "1 of 3 point(s) have no finite number in column(s) col2";
+        for by_key in [false, true] {
+            let mut h = harness();
+            h.state_mut().session.folders.data_dir = Some(dir.clone());
+            plot_data(&mut h, json!({"graph_item": "result"}));
+            click(&mut h, "ADD or DEL Data Files…");
+            for name in ["two.result", "=>", "OK"] {
+                click(&mut h, name);
+            }
+            h.get_by_label_contains(second);
+            let rows = h.query_all_by_label("Remove");
+            let mut rows: Vec<_> = rows.map(|n| (n.rect().top(), n)).collect();
+            rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+            assert_eq!(rows.len(), 2);
+            if by_key {
+                rows[0].1.focus();
+                h.run();
+                h.key_press(egui::Key::Space);
+            } else {
+                rows[0].1.click();
+            }
+            h.run();
+            h.get_by_label("Remove");
+            h.get_by_label_contains(second);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A row of a list answers alone, also when another has the same key.
+    #[test]
+    fn rows_of_one_key_answer_each_for_itself() {
+        let list = |ui: &mut egui::Ui, pressed: &mut Vec<usize>| {
+            let rows = ["a", "b", "a", "a"].into_iter().enumerate();
+            crate::widgets::keyed_rows(
+                ui,
+                rows,
+                |&(_, key)| key,
+                |ui, (i, key)| {
+                    if ui.button(key).clicked() {
+                        pressed.push(i);
+                    }
+                },
+            );
+        };
+        for by_key in [false, true] {
+            let mut h = Harness::new_ui_state(list, Vec::new());
+            for i in 0..4 {
+                let row = h.query_all_by_role(Role::Button).nth(i).unwrap();
+                if by_key {
+                    row.focus();
+                    h.run();
+                    h.key_press(egui::Key::Space);
+                } else {
+                    row.click();
+                }
+                h.run();
+            }
+            assert_eq!(*h.state(), [0, 1, 2, 3], "by key: {by_key}");
+        }
+    }
+
     /// The number fields of the tab or window a case shows, each entered and
     /// left once: that is no change.
     struct Untouched<'a> {
