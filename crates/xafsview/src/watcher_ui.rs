@@ -523,7 +523,7 @@ impl WatcherWindow {
         let idle = self.running.is_none();
         let columns = match (&self.running, &self.setup) {
             (Some(_), Some(s)) => s.source.clone(),
-            _ => import.and_then(|i| i.file.path.clone()),
+            _ => import.and_then(|i| i.file().path.clone()),
         };
         match columns.as_deref() {
             Some(p) => ui.label(format!("Columns as chosen for {}", name_of(p))),

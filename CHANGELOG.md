@@ -352,6 +352,9 @@ versioned independently.
 - The header of a χ or Feffit file states the settings it was made with
   to their last digit; values that fit the XAFSView layout are written
   as before.
+- A header line count that leaves Open data fewer columns gives a picked
+  column that is gone the pick of a newly opened file; the fluorescence
+  mode crashed, and transmission could take I0 and It from one column.
 
 ## [0.4.1] - 2026-12-17
 

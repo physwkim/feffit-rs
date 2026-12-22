@@ -2647,7 +2647,7 @@ impl XafsViewApp {
     /// outcome.
     fn build_xmu(&mut self, import: &ImportState) -> bool {
         let of = import
-            .file
+            .file()
             .path
             .as_deref()
             .map_or_else(String::new, |p| format!("{}: ", p.display()));
@@ -2659,7 +2659,7 @@ impl XafsViewApp {
             }
         };
         let built = feffit::xasdata::build_group(
-            &import.file,
+            import.file(),
             &spec,
             import.reference(),
             import.monitor_policy(),

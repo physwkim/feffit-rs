@@ -2288,6 +2288,44 @@ fn a_number_typed_counts_for_what_starts_before_its_field_is_left() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A header count that leaves the file fewer columns keeps the columns picked
+/// among those left. One that is gone is picked anew: I₀ and Iₜ on the same
+/// column would be a μ of zero.
+#[test]
+fn a_header_count_typed_drops_the_columns_it_takes_away() {
+    let text = "1 2 3 4 5\n10 1 0.5\n20 2 0.9\n30 3 0.9\n";
+    let dir = folder("fewer-columns", &[("wide.dat", text)]);
+    let ask = |h: &mut Harness<'static, XafsViewApp>, v: serde_json::Value| -> String {
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let args = serde_json::from_value(v).unwrap();
+        h.state_mut().apply_mcp_open_data(args, tx);
+        h.run();
+        rx.try_recv().unwrap().unwrap()
+    };
+    let roles = [
+        (
+            "fluorescence",
+            "energy 0:col1, i0 1:col2, channels [2:col3]",
+        ),
+        ("transmission", "energy 0:col1, i0 1:col2, it 2:col3"),
+    ];
+    for (mode, roles) in roles {
+        let mut h = harness();
+        let picks = serde_json::json!({
+            "stage": [dir.join("wide.dat")], "mode": mode,
+            "i0": "3", "it": "4", "iref": "4", "channels": ["2", "4"],
+        });
+        ask(&mut h, picks);
+        type_in(&mut h, HEADER_LINES, "1");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        let read = ask(&mut h, serde_json::json!({}));
+        let picked = format!("mode: {mode}: {roles}\nreference foil kept: none");
+        assert!(read.contains(&picked), "{read}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The number typed is what the field shows from then on, so it has to count
 /// when the field goes away before Enter.
 #[test]
@@ -2418,7 +2456,7 @@ fn a_load_keeps_the_columns_chosen_in_open_data() {
         }
         open(&mut h, serde_json::json!({"start": true}));
         let app = h.state();
-        let read_with = app.import.as_ref().and_then(|i| i.file.path.clone());
+        let read_with = app.import.as_ref().and_then(|i| i.file().path.clone());
         assert_eq!(read_with, Some(dir.join("s.dat")));
         let s = app.session.groups.iter().find(|g| g.label == "s").unwrap();
         s.mu.clone()
