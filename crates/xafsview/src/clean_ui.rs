@@ -10,6 +10,7 @@ use eframe::egui;
 use feffit::xasdata::{RangeSide, SmoothForm};
 
 use crate::limit::Limit;
+use crate::session::Stamp;
 
 /// The spike threshold (robust σ) and the smoothing width (eV).
 pub const NSIG: Limit<f64> = Limit::new("nsig", 2.0..=100.0);
@@ -51,8 +52,8 @@ pub struct EditXmuState {
     trim_hi: f64,
     pub(crate) smooth_sigma: f64,
     pub(crate) smooth_form: SmoothForm,
-    /// The label of the group the energy widgets were seeded from, once seeded.
-    seeded: Option<String>,
+    /// The group and its energy span the energy widgets were seeded from.
+    seeded: Option<(Stamp, f64, f64)>,
 }
 
 impl Default for EditXmuState {
@@ -74,14 +75,17 @@ impl Default for EditXmuState {
 }
 
 impl EditXmuState {
-    /// Seed the energy-valued widgets from `label`'s `[lo, hi]` span, unless
-    /// already seeded for that group. Called every frame the window is shown:
-    /// repeated calls for the same group keep the user's typed values, while a
-    /// group switch re-seeds — stale energies from another scan would
+    /// Seed the energy-valued widgets from the `[lo, hi]` span of the group of
+    /// `of`, unless already seeded for that group and span. Called every frame
+    /// the window is shown: repeated calls keep the user's typed values, while
+    /// a group switch re-seeds — stale energies from another scan would
     /// otherwise silently target the wrong points (the deglitch/trim actions
     /// snap to the *nearest* point, so they never error out of range).
-    pub fn seed_span(&mut self, label: &str, lo: f64, hi: f64) {
-        if self.seeded.as_deref() == Some(label) {
+    pub fn seed_span(&mut self, of: Stamp, lo: f64, hi: f64) {
+        if self
+            .seeded
+            .is_some_and(|(s, l, h)| s.same_group(of) && (l, h) == (lo, hi))
+        {
             return;
         }
         let mid = 0.5 * (lo + hi);
@@ -90,13 +94,7 @@ impl EditXmuState {
         self.range2 = mid + (hi - mid) * 0.25;
         self.trim_lo = lo;
         self.trim_hi = hi;
-        self.seeded = Some(label.to_owned());
-    }
-
-    /// Allow the next seed to re-seed even for the same group (call after
-    /// loading/reloading data, whose span may have changed).
-    pub fn reset_seed(&mut self) {
-        self.seeded = None;
+        self.seeded = Some((of, lo, hi));
     }
 
     /// Render the window. Returns a [`CleanAction`] when an action button is

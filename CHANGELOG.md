@@ -259,6 +259,8 @@ versioned independently.
   if they were of the new data.
 - Glitch markers are drawn only on the spectrum that was searched; they
   stayed on the graph of the next group.
+- Edit μ(E) takes the energy range of the group on screen also when two
+  groups have the same name, and after a trim.
 
 ## [0.4.1] - 2026-12-17
 

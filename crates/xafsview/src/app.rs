@@ -2512,7 +2512,6 @@ impl XafsViewApp {
             }
         }
         if n > 0 {
-            self.edit_xmu.reset_seed();
             self.show_all_groups = true;
         }
         let failed_note = failed_note(&failed);
@@ -2666,8 +2665,6 @@ impl XafsViewApp {
                 };
                 self.status.info(format!("Built μ(E): {n} points{xmu}"));
                 self.reduction.graph = GraphType::MuBkg;
-                // New spectrum: re-seed the editor.
-                self.edit_xmu.reset_seed();
                 true
             }
             Err(e) => {
@@ -3406,7 +3403,6 @@ impl XafsViewApp {
         let (chi_saved, chi_failed) = self.save_chi_outputs(start..start + built, None);
         if built > 0 {
             self.reduction.graph = GraphType::MuBkg;
-            self.edit_xmu.reset_seed();
             // Show every μ(E) just built at once, not just the last group.
             self.show_all_groups = true;
         }
@@ -3734,9 +3730,6 @@ impl XafsViewApp {
     /// Put a group tool's changes into the session: a group made is added
     /// (and becomes current), a group changed goes back at its index.
     fn apply_group_changes(&mut self, changes: Vec<GroupChange>) {
-        if changes.is_empty() {
-            return;
-        }
         for c in changes {
             match c {
                 GroupChange::Add(g) => {
@@ -3748,7 +3741,6 @@ impl XafsViewApp {
                 }
             }
         }
-        self.edit_xmu.reset_seed();
     }
 
     /// An MCP reply from a group tool, with its changes put into the session.
@@ -6375,11 +6367,12 @@ impl eframe::App for XafsViewApp {
         // group they will edit — a group switch while the window is open
         // re-seeds, so another scan's stale energies never target this one.
         if self.edit_xmu.open
-            && let Some(g) = self.session.current_group()
-            && !g.energy.is_empty()
+            && let Some(c) = self.session.current
+            && let Some(g) = self.session.groups.get(c)
+            && let (Some(&lo), Some(&hi)) = (g.energy.first(), g.energy.last())
         {
-            self.edit_xmu
-                .seed_span(&g.label, g.energy[0], *g.energy.last().unwrap());
+            let of = self.session.groups.stamp(c);
+            self.edit_xmu.seed_span(of, lo, hi);
         }
         let has_group = self
             .session

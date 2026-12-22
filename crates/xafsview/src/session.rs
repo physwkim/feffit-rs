@@ -18,6 +18,13 @@ pub struct Stamp {
     rev: u64,
 }
 
+impl Stamp {
+    /// Whether both are states of one group.
+    pub fn same_group(self, other: Self) -> bool {
+        self.id == other.id
+    }
+}
+
 /// A number never given before.
 fn fresh() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -60,7 +67,7 @@ impl Groups {
     }
 
     pub fn find(&self, of: Stamp) -> Found {
-        match self.stamps.iter().position(|s| s.id == of.id) {
+        match self.stamps.iter().position(|s| s.same_group(of)) {
             Some(i) if self.stamps[i] == of => Found::Same(i),
             Some(i) => Found::Changed(i),
             None => Found::Removed,

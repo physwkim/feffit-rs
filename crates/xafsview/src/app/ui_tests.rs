@@ -1421,6 +1421,31 @@ fn load_data_loads_a_file_once() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The energies of the Edit μ(E) window are those of the group on screen, also
+/// after one of the same label.
+#[test]
+fn the_edit_window_takes_the_energies_of_the_group_on_screen() {
+    let dir = folder("editspan", &[]);
+    let files = [("a", 0.0), ("b", 500.0)].map(|(sub, de)| {
+        std::fs::create_dir(dir.join(sub)).unwrap();
+        let path = dir.join(sub).join("cu.dat");
+        std::fs::write(&path, shifted(de)).unwrap();
+        path
+    });
+    let mut h = harness();
+    load(&mut h, &files);
+    assert_eq!(labels(&h), ["cu", "cu"]);
+    let points = h.state().session.groups[1].len();
+    h.state_mut().session.current = Some(0);
+    h.state_mut().open_edit_xmu();
+    h.run();
+    h.state_mut().session.current = Some(1);
+    h.run();
+    click(&mut h, "Trim to window");
+    assert_eq!(h.state().session.groups[1].len(), points);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A setting a call leaves out is the window's.
 #[test]
 fn a_setting_left_out_of_a_call_is_the_windows() {
