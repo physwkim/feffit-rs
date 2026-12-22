@@ -820,6 +820,9 @@ impl LcfWindow {
     fn save_series(&self, groups: &Groups, path: &Path) -> Result<String, String> {
         let rows = self.series.get(groups).map_or(&[][..], |s| &s.rows);
         let n = rows.iter().filter(|(_, r)| r.is_ok()).count();
+        if n == 0 {
+            return Err("no group was fitted: nothing to save".to_owned());
+        }
         let failed = match rows.len() - n {
             0 => String::new(),
             k => format!(", {k} group(s) could not be fit"),

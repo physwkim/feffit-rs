@@ -2269,7 +2269,8 @@ fn a_result_names_the_settings_it_was_run_with() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// A saved LCF series counts the fits it holds, not the groups tried.
+/// A saved LCF series counts the fits it holds, not the groups tried; one
+/// without a fit is not saved.
 #[test]
 fn a_saved_series_counts_the_fits_it_holds() {
     let dir = folder(
@@ -2297,6 +2298,16 @@ fn a_saved_series_counts_the_fits_it_holds() {
         path.display()
     );
     assert!(read.ends_with(&end), "{read}");
+
+    let path = dir.join("none.txt");
+    let args = serde_json::from_value(json!({"series": true, "save": path})).unwrap();
+    let none = app.lcf.apply_mcp(&groups, &[3], &args).unwrap_err();
+    assert!(
+        none.starts_with("no group was fitted: nothing to save\n"),
+        "{none}"
+    );
+    assert!(none.contains("\n# 0\traw: "), "{none}");
+    assert!(!path.exists());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
