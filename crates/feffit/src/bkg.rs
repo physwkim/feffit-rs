@@ -111,6 +111,9 @@ fn fpbspl(t: &[f64], k: usize, x: f64, l: usize, h: &mut [f64]) {
 /// the coefficient vector (length `>= n-k-1`); only the first `n-k-1` entries
 /// are used, matching larch passing the `nspline` background coefficients.
 pub fn splev(t: &[f64], c: &[f64], k: usize, x: &[f64]) -> Result<Vec<f64>, BadNumber> {
+    number::whole("t", t)?;
+    number::whole("c", c)?;
+    number::whole("x", x)?;
     let n = t.len();
     require(
         k <= MAX_DEGREE && n >= 2 * (k + 1) && c.len() >= n - (k + 1),

@@ -60,13 +60,15 @@ fn round_half_even(x: f64) -> f64 {
 
 /// Phase modulo 2π jumps, larch's `complex_phase` (larch/math/utils.py): the
 /// `arctan2` phase of `re + i·im` with cumulative π-jumps removed. `np.round`
-/// rounds half to even, matched by `round_half_even`.
+/// rounds half to even, matched by `round_half_even`. A point that is no
+/// number has no phase, and the points after it have theirs.
 pub fn complex_phase(re: &[f64], im: &[f64]) -> Vec<f64> {
     let phase: Vec<f64> = re.iter().zip(im).map(|(&r, &i)| i.atan2(r)).collect();
     let mut out = phase.clone();
     let mut cum = 0.0;
-    for i in 1..phase.len() {
-        let d = (phase[i] - phase[i - 1]) / std::f64::consts::PI;
+    let numbers: Vec<usize> = (0..phase.len()).filter(|&i| !phase[i].is_nan()).collect();
+    for (&before, &i) in numbers.iter().zip(numbers.iter().skip(1)) {
+        let d = (phase[i] - phase[before]) / std::f64::consts::PI;
         // np.round(abs(d)) * np.sign(d); round=0 unless |d|>0.5 (where d≠0 so
         // sign is well-defined), so the np.sign(0)=0 vs signum(0)=1 difference
         // never reaches the product.
@@ -94,6 +96,7 @@ fn linspace(start: f64, stop: f64, num: usize) -> impl Iterator<Item = f64> {
 /// `chi` is sampled on the transform's k-grid (`trans.k_grid()`); the forward FT
 /// uses the first k-weight (larch `get_kweight`). `rmax_out` bounds the R-grid.
 pub fn xafsft(trans: &Transform, chi: &[f64], rmax_out: f64) -> Result<XafsOutput, BadNumber> {
+    number::whole("chi", chi)?;
     number::extent("rmax_out", rmax_out)?;
     let kw0 = trans.kweight()[0];
     let outr = trans.forward(chi, kw0);
@@ -112,7 +115,7 @@ pub fn xafsft(trans: &Transform, chi: &[f64], rmax_out: f64) -> Result<XafsOutpu
     // χ(q): back-transform the *full* outr (larch passes the un-sliced outr to
     // fftr), then take the first nq points on the q-grid, which has more than
     // the nfft/2 of χ(q) once kmax nears the end of the k-grid.
-    let outq = trans.fftr(&outr);
+    let outq = trans.reverse(&outr);
     let qmax_out = trans.kmax() + 2.0;
     let nq = (1.05 + qmax_out / trans.kstep()) as usize;
     let q: Vec<f64> = linspace(0.0, qmax_out, nq).take(outq.len()).collect();

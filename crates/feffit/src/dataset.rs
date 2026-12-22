@@ -137,11 +137,7 @@ impl DataSet {
     /// Set the current background spline coefficients (the `bkg00..bkgNN` fit
     /// variables) before a residual evaluation.
     pub fn set_bkg_coefs(&mut self, coefs: &[f64]) -> Result<(), BadNumber> {
-        require(
-            coefs.iter().all(|c| c.is_finite()),
-            "coefs",
-            "finite numbers",
-        )?;
+        number::whole("coefs", coefs)?;
         self.bkg_coefs.clear();
         self.bkg_coefs.extend_from_slice(coefs);
         Ok(())
@@ -201,6 +197,7 @@ impl DataSet {
     /// not ported (no autobk here).
     pub fn prepare_fit(&mut self, epsilon_k: Option<f64>) -> Result<(), BadNumber> {
         self.prepared = false;
+        number::curve(("data_k", &self.data_k), ("data_chi", &self.data_chi))?;
         let trans = &self.transform;
         require(
             trans.rmax() > trans.rmin(),
@@ -300,6 +297,7 @@ impl DataSet {
     /// region of `fftf(chi, kw)`), and converted to `eps_k` by the Parseval
     /// scale, matching larch's `all_kweights` branch.
     pub fn estimate_noise(&mut self, chi: &[f64], rmin: f64, rmax: f64) -> Result<(), BadNumber> {
+        number::whole("chi", chi)?;
         number::extent("rmin", rmin)?;
         number::extent("rmax", rmax)?;
         let high_r = self.noise_range(rmin, rmax);
@@ -458,7 +456,7 @@ impl DataSet {
                 let iqmin = itrunc(0.0f64.max(0.01 + trans.kmin() / trans.kstep())).min(iqmax);
                 for (i, &kw) in trans.kweight().iter().enumerate() {
                     let chir = trans.forward(&diff, kw);
-                    let chiq = trans.fftr(&chir);
+                    let chiq = trans.reverse(&chir);
                     let eps = self.epsilon_r[i];
                     // larch: realimag(chiq[iqmin:iqmax] / eps_r)[::2] -> the real parts
                     for c in &chiq[iqmin..iqmax] {

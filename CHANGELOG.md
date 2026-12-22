@@ -385,6 +385,9 @@ versioned independently.
   zeros; the file is not written and the reason is shown.
 - A theory standard with a point that is no number is refused, instead
   of giving an unfitted background without a word.
+- Library: transforms and convolutions refuse an array that is too short
+  or holds a value that is no number, instead of panicking or returning
+  NaN.
 
 ## [0.4.1] - 2026-12-17
 

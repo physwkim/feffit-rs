@@ -107,6 +107,7 @@ pub(crate) fn inverse(input: &[Complex64], n: usize) -> Vec<Complex64> {
 /// Forward FT of an already-prepared (windowed, k-weighted) array.
 /// Returns `(kstep/sqrt(pi)) * fft(zero_pad(chi))[..nfft/2]`.
 pub fn xftf_fast(chi: &[Complex64], nfft: usize, kstep: f64) -> Result<Vec<Complex64>, BadNumber> {
+    number::whole("chi", chi)?;
     Ok(FtGrid::new(nfft, kstep)?.forward(chi))
 }
 
@@ -114,6 +115,7 @@ pub fn xftf_fast(chi: &[Complex64], nfft: usize, kstep: f64) -> Result<Vec<Compl
 /// `(4*sqrt(pi)/kstep) * ifft(zero_pad(chir))[..nfft/2]`, where `ifft` is the
 /// `1/N`-normalized inverse (matching `scipy.fftpack.ifft`).
 pub fn xftr_fast(chir: &[Complex64], nfft: usize, kstep: f64) -> Result<Vec<Complex64>, BadNumber> {
+    number::whole("chir", chir)?;
     Ok(FtGrid::new(nfft, kstep)?.reverse(chir))
 }
 
@@ -122,6 +124,7 @@ pub fn xftr_fast(chir: &[Complex64], nfft: usize, kstep: f64) -> Result<Vec<Comp
 /// all `n` bins; the caller slices what it needs. Used by the Cauchy-wavelet
 /// transform, which works on raw (un-XAFS-scaled) FFTs of size `2*nfft`.
 pub fn fft_padded(input: &[Complex64], n: usize) -> Result<Vec<Complex64>, BadNumber> {
+    number::whole("input", input)?;
     dft_points(n)?;
     Ok(dft(input, n, FftDirection::Forward))
 }
@@ -130,6 +133,7 @@ pub fn fft_padded(input: &[Complex64], n: usize) -> Result<Vec<Complex64>, BadNu
 /// to length `n`, the inverse transform (`exp(+2πi)`), normalized by `1/n`
 /// (rustfft's inverse is unnormalized). Returns all `n` points.
 pub fn ifft_padded(input: &[Complex64], n: usize) -> Result<Vec<Complex64>, BadNumber> {
+    number::whole("input", input)?;
     dft_points(n)?;
     Ok(inverse(input, n))
 }
@@ -176,6 +180,7 @@ pub fn xftf_prep(
     nfft: usize,
     kstep: f64,
 ) -> Result<(Vec<f64>, Vec<f64>), BadNumber> {
+    number::curve(("k", k), ("chi", chi))?;
     let grid = FtGrid::new(nfft, kstep)?;
     let dk2 = dk2.unwrap_or(dk);
     let taper = Taper::new(["kmin", "kmax", "dk", "dk2"], [kmin, kmax, dk, dk2], window)?;
@@ -232,6 +237,7 @@ pub fn xftf(
     nfft: usize,
     kstep: Option<f64>,
 ) -> Result<XftfOut, BadNumber> {
+    number::curve(("k", k), ("chi", chi))?;
     let kstep = match (kstep, k) {
         (Some(kstep), _) => kstep,
         (None, [first, second, ..]) => second - first,
@@ -297,6 +303,8 @@ pub fn xftr(
     qmax_out: f64,
     nfft: usize,
 ) -> Result<XftrOut, BadNumber> {
+    number::whole("r", r)?;
+    number::whole("chir", chir)?;
     let grid = FtGrid::of_r(nfft, r)?;
     let kstep = grid.kstep();
     let rstep = r[1] - r[0];

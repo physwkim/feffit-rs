@@ -244,6 +244,7 @@ impl Transform {
     /// Forward FT of `chi` (on the `k_` grid), windowed and k-weighted:
     /// `xftf_fast(chi * kwin * k_**kweight)`. Port of `TransformGroup.fftf`.
     pub fn fftf(&self, chi: &[f64], kweight: i32) -> Result<Vec<Complex64>, BadNumber> {
+        number::whole("chi", chi)?;
         number::weight("kweight", kweight)?;
         Ok(self.forward(chi, kweight))
     }
@@ -259,7 +260,13 @@ impl Transform {
 
     /// Reverse FT of `chir`, windowed by the R-window: `xftr_fast(chir * rwin)`.
     /// Port of `TransformGroup.fftr`.
-    pub fn fftr(&self, chir: &[Complex64]) -> Vec<Complex64> {
+    pub fn fftr(&self, chir: &[Complex64]) -> Result<Vec<Complex64>, BadNumber> {
+        number::whole("chir", chir)?;
+        Ok(self.reverse(chir))
+    }
+
+    /// [`fftr`](Self::fftr) of a χ(R) that [`forward`](Self::forward) gave.
+    pub(crate) fn reverse(&self, chir: &[Complex64]) -> Vec<Complex64> {
         let m = chir.len().min(self.rwin.len());
         let cx: Vec<Complex64> = (0..m).map(|i| chir[i] * self.rwin[i]).collect();
         self.grid.reverse(&cx)
@@ -274,6 +281,7 @@ impl Transform {
     /// `[rmin, rmax) × [kmin, kmax)` mask are computed (larch zeroes the rest
     /// with `_cauchymask` and then slices to exactly this region).
     pub fn cwt(&self, chi: &[f64], kweight: i32) -> Result<(Vec<Complex64>, usize), BadNumber> {
+        number::whole("chi", chi)?;
         number::weight("kweight", kweight)?;
         self.wavelet_fits()?;
         Ok(self.wavelet(chi, kweight))

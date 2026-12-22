@@ -2,7 +2,7 @@
 
 use std::f64::consts::PI;
 
-use crate::number::{BadNumber, require};
+use crate::number::{self, BadNumber, require};
 use crate::xafsft::bessel::{i0, i0_scaled};
 
 /// The taper from which a Kaiser window is computed with I0 scaled: I0
@@ -106,6 +106,7 @@ pub fn ftwindow(
     dx2: Option<f64>,
     window: Window,
 ) -> Result<Vec<f64>, BadNumber> {
+    number::whole("x", x)?;
     let points = listed(x);
     let (xmin, xmax) = (xmin.unwrap_or(points.min), xmax.unwrap_or(points.max));
     let taper = Taper::new(

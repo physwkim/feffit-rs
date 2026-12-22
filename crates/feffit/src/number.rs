@@ -4,6 +4,8 @@
 use std::fmt;
 use std::ops::Range;
 
+use num_complex::Complex64;
+
 /// A parameter whose value a function cannot compute a finite result from.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BadNumber {
@@ -52,10 +54,26 @@ pub(crate) fn require(ok: bool, name: &'static str, needs: &'static str) -> Resu
     }
 }
 
+pub(crate) trait Finite {
+    fn is_finite(&self) -> bool;
+}
+
+impl Finite for f64 {
+    fn is_finite(&self) -> bool {
+        f64::is_finite(*self)
+    }
+}
+
+impl Finite for Complex64 {
+    fn is_finite(&self) -> bool {
+        self.re.is_finite() && self.im.is_finite()
+    }
+}
+
 /// The numbers of the array `v` at `rows`, all finite, told by index.
-pub(crate) fn finite(
+pub(crate) fn finite<T: Finite>(
     name: &'static str,
-    v: &[f64],
+    v: &[T],
     rows: Range<usize>,
     needs: &'static str,
 ) -> Result<(), BadNumber> {
@@ -70,9 +88,9 @@ pub(crate) fn finite(
 }
 
 /// The y of a curve at `rows`, all finite, told by the x of the point.
-pub(crate) fn finite_at(
+pub(crate) fn finite_at<T: Finite>(
     (x_name, x): (&'static str, &[f64]),
-    (name, y): (&'static str, &[f64]),
+    (name, y): (&'static str, &[T]),
     rows: Range<usize>,
     needs: &'static str,
 ) -> Result<(), BadNumber> {
@@ -86,6 +104,26 @@ pub(crate) fn finite_at(
         }),
         ..e
     })
+}
+
+/// An array each point of which the whole result depends on.
+pub(crate) fn whole<T: Finite>(name: &'static str, v: &[T]) -> Result<(), BadNumber> {
+    finite(name, v, 0..v.len(), "a finite number")
+}
+
+/// A curve each point of which the whole result depends on: as many `y` as
+/// `x`, and all of them numbers.
+pub(crate) fn curve<T: Finite>(
+    (x_name, x): (&'static str, &[f64]),
+    (y_name, y): (&'static str, &[T]),
+) -> Result<(), BadNumber> {
+    require(
+        x.len() == y.len(),
+        y_name,
+        "as long as the array it goes with",
+    )?;
+    whole(x_name, x)?;
+    finite_at((x_name, x), (y_name, y), 0..x.len(), "a finite number")
 }
 
 /// The step of a grid.

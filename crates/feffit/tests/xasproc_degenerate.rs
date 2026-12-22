@@ -1,7 +1,7 @@
 //! Short, disordered or out-of-range spectra reduce where larch reduces them and
 //! are refused with a `ReduceError` where larch raises, never panicking.
 
-use feffit::xafsft::{Window, ftwindow};
+use feffit::xafsft::{Window, ftwindow, xftf, xftf_prep};
 use feffit::xasdata::process::e0::{E0Method, set_e0};
 use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
 use feffit::xasdata::{
@@ -14,6 +14,7 @@ use feffit::xasproc::{
     ReduceError, Region, autobk, autobk_delta_chi, diffkk, find_e0, find_energy_step, mback_norm,
     pca_fit, pca_train, pre_edge, rebin_xafs, xas_convolve, xas_deconvolve,
 };
+use feffit::{DataSet, Transform};
 use rayon::prelude::*;
 
 /// A step edge at the midpoint over `n` points `step` eV apart from 8900 eV.
@@ -474,7 +475,7 @@ fn a_kaiser_window_narrows_on_past_a_taper_of_713() {
 }
 
 #[test]
-fn xftf_group_skips_an_empty_k_grid_and_runs_on_nan_k() {
+fn xftf_group_skips_an_empty_k_grid_and_refuses_nan_k() {
     let mut empty = XasGroup::from_chi("e", vec![], vec![]);
     assert_eq!(xftf_group(&mut empty, &FtParams::default()), Ok(false));
 
@@ -483,7 +484,52 @@ fn xftf_group_skips_an_empty_k_grid_and_runs_on_nan_k() {
         .collect();
     let chi = vec![0.1; 200];
     let mut g = XasGroup::from_chi("n", k, chi);
-    assert_eq!(xftf_group(&mut g, &FtParams::default()), Ok(true));
+    let refused = xftf_group(&mut g, &FtParams::default()).expect_err("no k at one point");
+    assert_eq!(refused.to_string(), "k[50] must be a finite number");
+}
+
+/// Each point of a χ(k) goes into all of its transform and into the noise its
+/// fit is weighted by: one that is missing is told, not turned into a χ(R)
+/// without a number in it.
+#[test]
+fn a_chi_with_a_point_missing_is_refused_by_name() {
+    const HAN: Window = Window::Hanning;
+    let k: Vec<f64> = (0..200).map(|i| f64::from(i) * 0.05).collect();
+    let own: Vec<f64> = k.iter().map(|k| (4.0 * k).sin() * 0.1).collect();
+    let said_of = |chi: &[f64]| {
+        let mut g = XasGroup::from_chi("c", k.clone(), chi.to_vec());
+        let mut fit = DataSet::new(k.clone(), chi.to_vec(), Vec::new(), Transform::defaults());
+        let done = [
+            xftf(&k, chi, 2.0, 9.0, 2, 1.0, None, HAN, 10.0, 2048, None).map(|_| ()),
+            xftf_prep(&k, chi, 2.0, 9.0, 2, 1.0, None, HAN, 2048, 0.05).map(|_| ()),
+            fit.prepare_fit(Some(1e-3)),
+            fit.prepare_fit(None),
+        ];
+        let group = xftf_group(&mut g, &FtParams::default());
+        let mut said: Vec<String> = done
+            .into_iter()
+            .map(|r| r.map_or_else(|e| e.to_string(), |()| "computed".to_owned()))
+            .collect();
+        said.push(group.map_or_else(|e| e.to_string(), |_| "computed".to_owned()));
+        said
+    };
+    assert_eq!(said_of(&own), ["computed"; 5]);
+    for n in [0, 100, 199, 201] {
+        let mut chi = own.clone();
+        chi.resize(n, 0.0);
+        for said in said_of(&chi) {
+            assert!(said.contains("chi must be as long as"), "{n}: {said}");
+        }
+    }
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        for (i, at) in [(0, "k 0 "), (100, "k 5 "), (199, "k 9.9")] {
+            let mut chi = own.clone();
+            chi[i] = bad;
+            for said in said_of(&chi) {
+                assert!(said.contains("chi at ") && said.contains(at), "{i}: {said}");
+            }
+        }
+    }
 }
 
 /// A window reaching far past the data is the one whose taper lies out of
