@@ -52,6 +52,7 @@ impl FeffInp {
 
     /// Parse `feff.inp` text. Comment lines (`*…`) and inline trailing `*…`
     /// comments are stripped; unrecognised cards end the current data section.
+    /// A text without an atom is no input, and an error.
     pub fn parse(text: &str) -> Result<FeffInp, Error> {
         let mut out = FeffInp::default();
         let mut section = Section::None;
@@ -124,6 +125,9 @@ impl FeffInp {
                 "END" => section = Section::None,
                 _ => section = Section::None,
             }
+        }
+        if out.atoms.is_empty() {
+            return Err(Error::Parse("no ATOMS card with an atom".to_owned()));
         }
         Ok(out)
     }

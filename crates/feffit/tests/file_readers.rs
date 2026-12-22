@@ -8,6 +8,7 @@ use std::panic::catch_unwind;
 use std::path::{Path, PathBuf};
 
 use feffit::feffdat::{FeffDatFile, FeffPath};
+use feffit::feffinp::FeffInp;
 use feffit::xasdata::{AthenaProject, ColumnFile, Session, XasGroup, read_chi_dat};
 
 /// How much a reader found: its points, atoms or records.
@@ -36,6 +37,12 @@ impl Found for ColumnFile {
 impl Found for (Vec<f64>, Vec<f64>) {
     fn found(&self) -> usize {
         self.0.len().min(self.1.len())
+    }
+}
+
+impl Found for FeffInp {
+    fn found(&self) -> usize {
+        self.atoms.len()
     }
 }
 
@@ -136,6 +143,9 @@ fn readers() -> Vec<Reader> {
         reader("reader.rs read_chi_dat", COLUMNS, |g| {
             read_chi_dat(&g.path).outcome()
         }),
+        reader("parse.rs parse", &[Kind::FeffInp], |g| {
+            FeffInp::parse(&g.text()).outcome()
+        }),
         reader("mod.rs read", ANY_PROJECT, |g| {
             AthenaProject::read(&g.path).outcome()
         }),
@@ -156,7 +166,6 @@ const NO_READERS: &[(&str, &str)] = &[
     ("mod.rs run", "writes the input FEFF reads"),
     ("mod.rs run_in", "FEFF reads the input"),
     ("mod.rs write", "writes"),
-    ("parse.rs parse", "takes any text as an input without atoms"),
     ("textio.rs read_to_string_lenient", "takes any text"),
 ];
 
