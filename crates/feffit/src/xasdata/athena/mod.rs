@@ -191,7 +191,8 @@ impl AthenaArgs {
     /// background standard.
     pub(crate) fn standard_key(&self) -> Option<&str> {
         let (_, v) = self.args.iter().find(|(k, _)| k == "bkg_stan")?;
-        v.as_str().map(str::trim)
+        let key = v.as_str()?.trim();
+        (!matches!(key, "" | "None" | "0")).then_some(key)
     }
 
     /// Name no background standard: the settings a background was computed

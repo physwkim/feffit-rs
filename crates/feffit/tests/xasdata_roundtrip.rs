@@ -423,6 +423,62 @@ fn a_group_has_one_e0_after_a_background_was_refused() {
     }
 }
 
+/// Of groups each the next one's background standard, a note names every one
+/// that comes back with another χ(k), however far the standard that is not
+/// used is from it.
+#[test]
+fn a_group_is_named_when_its_standard_comes_back_another() {
+    let base = defaults();
+    let reduced = |label: &str, rbkg: f64, standard: Option<&XasGroup>| {
+        let mut g = cu();
+        g.label = label.to_owned();
+        let mut p = base.clone();
+        p.autobk.rbkg = rbkg;
+        p.autobk.k_std = standard.and_then(|s| s.k.clone());
+        p.autobk.chi_std = standard.and_then(|s| s.chi.clone());
+        reduce_group(&mut g, &p.pre, &p.autobk, &p.ft, &p.xftr, 1.0).unwrap();
+        g
+    };
+    let first = reduced("first", 0.6, None);
+    let again = reduced("first", 1.3, None);
+    let second = reduced("second", 0.8, Some(&first));
+    let third = reduced("third", 1.0, Some(&second));
+    let fourth = reduced("fourth", 1.2, Some(&third));
+    let beside = reduced("beside", 1.2, Some(&first));
+    let chain = ["second", "third", "fourth"];
+    let all = ["second", "third", "fourth", "beside"];
+    let cases = [
+        ("saved with it", Some(&first), false, &chain[..]),
+        ("reduced again", Some(&again), false, &all),
+        ("not saved", None, false, &all),
+        ("its record gone", Some(&first), true, &all),
+    ];
+    for (case, first, gone, named) in cases {
+        let had = first.into_iter().chain([&second, &third, &fourth, &beside]);
+        let had: Vec<_> = had.collect();
+        let mut saved = AthenaProject::from_groups(had.iter().copied(), &base, "test");
+        if gone {
+            saved.project.records.remove(0);
+        }
+        let read = saved.project.to_groups(&base).reduce(|| {});
+        let notes = [saved.notes, read.notes].concat();
+        let (mut told, mut changed) = (Vec::new(), Vec::new());
+        for (g, _) in &read.groups {
+            let about = format!("'{}': its ", g.label);
+            let of = |n: &&String| n.starts_with(&about) && n.contains("standard");
+            if notes.iter().any(|n| of(&n)) {
+                told.push(g.label.as_str());
+            }
+            let was = had.iter().find(|h| h.label == g.label).unwrap();
+            if !differ(was, g).is_empty() {
+                changed.push(g.label.as_str());
+            }
+        }
+        assert_eq!(changed, named, "{case}");
+        assert_eq!(told, named, "{case}: {notes:#?}");
+    }
+}
+
 #[test]
 fn a_group_comes_back_from_a_project_as_it_was_whatever_was_done_to_it() {
     const SEEDS: std::ops::RangeInclusive<u64> = 1..=40;

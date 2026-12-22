@@ -94,6 +94,67 @@ pub struct Reduced {
     pub notes: Vec<String>,
 }
 
+/// The background standard of one of a project's groups.
+#[derive(Clone, Copy, PartialEq)]
+enum Standard {
+    Unset,
+    /// The χ(k) of the group in this place.
+    Group(usize),
+    /// One the group is computed without.
+    Lost,
+}
+
+impl Standard {
+    /// That of `g`, in the place `at` of the `groups` to save. `named` finds
+    /// the one its record names, which speaks for the group while its settings
+    /// hold that standard; one computed since has another χ(k).
+    fn to_save(
+        g: &XasGroup,
+        at: Option<usize>,
+        groups: &[&XasGroup],
+        named: impl Fn(&AthenaArgs) -> Option<usize>,
+        fallback: &ReduceParams,
+    ) -> Self {
+        let p = Source::of(g).params(fallback);
+        let set = (p.autobk.k_std.as_ref(), p.autobk.chi_std.as_ref());
+        let named = || {
+            let a = g.athena.as_ref()?;
+            let own = a.standard.as_ref().map(|(k, chi)| (k, chi)).unzip();
+            named(a).filter(|_| set == own)
+        };
+        let project = |g: &XasGroup| g.athena.as_ref().map_or(0, |a| a.project);
+        let (Some(_), Some(_)) = set else {
+            return named().map_or(Standard::Unset, Standard::Group);
+        };
+        (groups.iter().enumerate())
+            .filter(|&(i, s)| Some(i) != at && (s.k.as_ref(), s.chi.as_ref()) == set)
+            // A twin from another reading of the project has the same χ.
+            .min_by_key(|(_, s)| project(s) != project(g))
+            .map(|(i, _)| i)
+            .or_else(named)
+            .map_or(Standard::Lost, Standard::Group)
+    }
+
+    fn group(self) -> Option<usize> {
+        match self {
+            Standard::Group(at) => Some(at),
+            Standard::Unset | Standard::Lost => None,
+        }
+    }
+
+    /// This standard's group, where its χ(k) will not be what it was: it, or
+    /// one further along the chain of `standards`, has its background
+    /// `computed` without its own.
+    fn changed(self, standards: &[Self], computed: impl Fn(usize) -> bool) -> Option<usize> {
+        let of = self.group()?;
+        std::iter::successors(Some(of), |&s| standards[s].group())
+            .take(standards.len())
+            .take_while(|&s| computed(s))
+            .any(|s| standards[s] == Standard::Lost)
+            .then_some(of)
+    }
+}
+
 impl Imported {
     /// Compute each group's results as Athena does for its kind, a background
     /// standard before the groups it serves; `progress` hears of each group
@@ -105,6 +166,17 @@ impl Imported {
             .map(|i| {
                 let served = |g: &ImportedGroup| background(g) && g.standard == Some(i);
                 groups.iter().any(served)
+            })
+            .collect();
+        let mut standards: Vec<Standard> = groups
+            .iter()
+            .map(|g| {
+                let named = g.group.athena.as_ref().and_then(AthenaArgs::standard_key);
+                match (g.standard, named) {
+                    (Some(s), _) => Standard::Group(s),
+                    (None, Some(_)) => Standard::Lost,
+                    (None, None) => Standard::Unset,
+                }
             })
             .collect();
         let mut items: Vec<(ImportedGroup, Option<Result<(), ReduceError>>)> =
@@ -130,6 +202,7 @@ impl Imported {
                 let label = standard.group.label.clone();
                 let item = &mut items[i].0;
                 if computed_with_it && serves[i] {
+                    standards[i] = Standard::Lost;
                     notes.push(format!(
                         "'{}': its background standard '{label}' is not used: \
                          it is itself another group's standard",
@@ -144,6 +217,7 @@ impl Imported {
                     autobk.k_std = Some(k);
                     autobk.chi_std = Some(chi);
                 } else {
+                    standards[i] = Standard::Lost;
                     notes.push(format!(
                         "'{}': its background standard '{label}' has no χ(k), so it is not used",
                         item.group.label
@@ -162,6 +236,15 @@ impl Imported {
             .filter(|(_, done)| done.is_none())
             .for_each(run);
         hand_standards(&mut items, false);
+        for ((item, _), standard) in items.iter().zip(&standards) {
+            if let Some(s) = standard.changed(&standards, |i| background(&items[i].0)) {
+                notes.push(format!(
+                    "'{}': its background standard '{}' may have another χ(k) than when saved: \
+                     it depends on a standard that is not used",
+                    item.group.label, items[s].0.group.label
+                ));
+            }
+        }
         let groups = items
             .into_iter()
             .map(|(item, done)| (item.group, done.unwrap_or(Ok(()))))
@@ -413,10 +496,13 @@ impl AthenaProject {
             .map(|(i, (r, _))| (r.key.as_str(), i))
             .collect();
         let mut groups = Vec::with_capacity(read.len());
-        for (i, (record, mut item)) in read.into_iter().enumerate() {
+        for (i, (_, mut item)) in read.into_iter().enumerate() {
             if item.stages != Stages::Transform
-                && let Some(stan) = record.arg_str("bkg_stan").map(str::trim)
-                && !matches!(stan, "" | "None" | "0")
+                && let Some(stan) = item
+                    .group
+                    .athena
+                    .as_ref()
+                    .and_then(AthenaArgs::standard_key)
             {
                 item.standard = index.get(stan).copied().filter(|&s| s != i);
                 if item.standard.is_none() {
@@ -499,17 +585,16 @@ impl AthenaProject {
                 Some((group, key))
             })
             .collect();
-        let chis: Vec<Chi> = groups
-            .iter()
-            .zip(&keys)
-            .filter_map(|(g, key)| {
-                Some(Chi {
-                    key,
-                    project: g.athena.as_ref().map_or(0, |a| a.project),
-                    k: g.k.as_deref()?,
-                    chi: g.chi.as_deref()?,
-                })
-            })
+        let place = |key: &String| keys.iter().position(|k| k == key);
+        let standard_of = |g: &XasGroup, at: Option<usize>| {
+            let named = |a: &AthenaArgs| {
+                let old = (a.project, a.standard_key()?.to_owned());
+                place(renamed.get(&old)?)
+            };
+            Standard::to_save(g, at, &groups, named, fallback)
+        };
+        let standards: Vec<Standard> = (groups.iter().enumerate())
+            .map(|(i, g)| standard_of(g, Some(i)))
             .collect();
         let tie = |r: &mut AthenaRecord, to: &str| {
             for link in LINKS {
@@ -517,10 +602,30 @@ impl AthenaProject {
             }
         };
         let mut records = Vec::with_capacity(groups.len());
-        for ((g, key), foil) in groups.iter().zip(&keys).zip(&foils) {
-            let mut r = export(g, key, &renamed, &chis, fallback, &mut notes);
+        let mut export = |g: &XasGroup, key: &str, standard: Standard| {
+            let computed = |g: &XasGroup| !g.energy.is_empty() && g.data_type != DataType::Xanes;
+            if standard == Standard::Lost {
+                notes.push(format!(
+                    "'{}': its χ(k) background standard is not a group saved with it, \
+                     so Athena will not use it",
+                    g.label
+                ));
+            } else if let Some(s) = standard.changed(&standards, |i| computed(groups[i]))
+                && !g.energy.is_empty()
+            {
+                notes.push(format!(
+                    "'{}': its χ(k) background standard '{}' will have another χ(k) in Athena: \
+                     it depends on a standard Athena will not use",
+                    g.label, groups[s].label
+                ));
+            }
+            let named = standard.group().map(|s| keys[s].as_str());
+            export(g, key, &renamed, named, fallback, &mut notes)
+        };
+        for (i, ((g, key), foil)) in groups.iter().zip(&keys).zip(&foils).enumerate() {
+            let mut r = export(g, key, standards[i]);
             if let Some((foil, foil_key)) = foil {
-                let mut f = export(foil, foil_key, &renamed, &chis, fallback, &mut notes);
+                let mut f = export(foil, foil_key, standard_of(foil, None));
                 tie(&mut r, foil_key);
                 tie(&mut f, key);
                 records.push(r);
@@ -937,22 +1042,13 @@ pub(crate) fn settings_e0(g: &XasGroup) -> Option<f64> {
     }
 }
 
-/// A saved group's χ(k), which a record may name as its background standard.
-struct Chi<'a> {
-    key: &'a str,
-    /// The reading of a project it came with, as [`AthenaArgs::project`].
-    project: u64,
-    k: &'a [f64],
-    chi: &'a [f64],
-}
-
-/// `g` as the record `key`. `chis` holds each saved group's key and χ(k),
-/// which a record names as its background standard.
+/// `g` as the record `key`, whose background standard is the record
+/// `standard`.
 fn export(
     g: &XasGroup,
     key: &str,
     renamed: &HashMap<(u64, String), String>,
-    chis: &[Chi],
+    standard: Option<&str>,
     fallback: &ReduceParams,
     notes: &mut Vec<String>,
 ) -> AthenaRecord {
@@ -1041,9 +1137,10 @@ fn export(
         win: bkg_win,
         clamp_lo,
         clamp_hi,
-        k_std,
-        chi_std,
         nclamp: _, // noted for all groups at once
+        // `standard`.
+        k_std: _,
+        chi_std: _,
         // As the normalization's.
         ek0: _,
         edge_step: _,
@@ -1052,39 +1149,6 @@ fn export(
         nfft: _,
         kstep: _,
     } = autobk;
-    // The standard the record names, which speaks for the group while its
-    // settings hold that standard; one computed since has another χ(k).
-    let named = || {
-        let a = athena.as_ref()?;
-        let own = a.standard.as_ref().map(|(k, chi)| (k, chi)).unzip();
-        if (k_std.as_ref(), chi_std.as_ref()) != own {
-            return None;
-        }
-        renamed
-            .get(&(a.project, a.standard_key()?.to_owned()))
-            .cloned()
-    };
-    let standard = match (k_std, chi_std) {
-        (Some(k_std), Some(chi_std)) => {
-            // A twin from another reading of the project has the same χ.
-            let mine = athena.as_ref().map_or(0, |a| a.project);
-            let found = chis
-                .iter()
-                .filter(|c| c.key != key && c.k == k_std.as_slice() && c.chi == chi_std.as_slice())
-                .min_by_key(|c| c.project != mine)
-                .map(|c| c.key.to_owned())
-                .or_else(named);
-            if found.is_none() {
-                note(
-                    "its χ(k) background standard is not a group saved with it, \
-                     so Athena will not use it"
-                        .to_owned(),
-                );
-            }
-            found
-        }
-        _ => named(),
-    };
     let mut r = AthenaRecord {
         args: athena
             .as_ref()
@@ -1106,7 +1170,7 @@ fn export(
         }
     }
     if standard.is_some() || r.arg("bkg_stan").is_some() {
-        r.set_arg("bkg_stan", standard.unwrap_or_else(|| "None".to_owned()));
+        r.set_arg("bkg_stan", standard.unwrap_or("None"));
     }
     r.key = key.to_owned();
     r.set_arg("label", label.as_str());
