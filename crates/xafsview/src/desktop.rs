@@ -4,7 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
-/// The one way to an [`rfd::FileDialog`]; in a test, one the user cancels.
+/// The one way to an [`rfd::FileDialog`]; in a test, one the user cancels, or
+/// picks the file [`PICKED`] in.
 #[derive(Default)]
 pub struct FileDialog(rfd::FileDialog);
 
@@ -26,6 +27,10 @@ impl FileDialog {
     }
 
     pub fn pick_file(self) -> Option<PathBuf> {
+        #[cfg(test)]
+        if let Some(file) = PICKED.take() {
+            return Some(file);
+        }
         self.ask(rfd::FileDialog::pick_file)
     }
 
@@ -44,6 +49,13 @@ impl FileDialog {
     fn ask<T>(self, open: fn(rfd::FileDialog) -> Option<T>) -> Option<T> {
         if cfg!(test) { None } else { open(self.0) }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The file the user of a test picks in the next dialog for one.
+    pub static PICKED: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Run by the loader before `main`, hence before any thread of a test.

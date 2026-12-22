@@ -354,6 +354,7 @@ const DELETE_BOX_SIDE: f32 = 18.0;
 pub fn delete_box(ui: &mut egui::Ui) -> Response {
     let side = ui.spacing().interact_size.y.min(DELETE_BOX_SIDE);
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(side), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Remove"));
     if ui.is_rect_visible(rect) {
         let stroke = ui.style().interact(&resp).fg_stroke;
         let painter = ui.painter();

@@ -5984,6 +5984,11 @@ mod held_results {
             press: &["Autobk Start"],
             parts: 6,
             tools: &["run_autobk", "run_multi_autobk", "set_graph"],
+            run: |h| {
+                let dir = h.state().session.folders.feffit_dir.clone().unwrap();
+                ask!(h, Theory, {"path": dir.join("theory.chi")})?;
+                ask!(h, RunAutobk {})
+            },
             ..CASE
         },
         Case {
@@ -6006,6 +6011,7 @@ mod held_results {
         },
         Case {
             name: "lcf fit",
+            save: Save::Shown,
             press: &["Run LCF"],
             says: &["E range ["],
             parts: 2,
@@ -6618,6 +6624,11 @@ mod held_results {
         ];
         let files: Vec<(&str, &str)> = texts.iter().map(|(n, t)| (*n, t.as_str())).collect();
         let dir = folder(&format!("{test} {}", case.name), &files);
+        for (name, r) in [("theory.chi", 2.2), ("picked.chi", 3.5)] {
+            let rows = (0..400).map(|i| 0.05 * f64::from(i));
+            let rows = rows.map(|k| format!("{k} {}\n", (2.0 * k * r).sin() * (-k / 5.0).exp()));
+            std::fs::write(dir.join(name), rows.collect::<String>()).unwrap();
+        }
         let mut h = harness();
         let paths: Vec<_> = files.iter().map(|(n, _)| dir.join(n)).collect();
         load(&mut h, &paths);
@@ -6864,6 +6875,26 @@ mod held_results {
                 .find_map(|(s, _, n)| (s == *of).then_some(n))
         }
 
+        /// The buttons that set nothing on the screen, by their labels, but the
+        /// ones that compute.
+        fn plain<'h>(&self, h: &'h App, case: &Case) -> Vec<(Setting, egui_kittest::Node<'h>)> {
+            let mut found: Vec<(Setting, egui_kittest::Node<'h>)> = Vec::new();
+            for node in h.query_all_by(|n| n.role() == Role::Button) {
+                let n = node.accesskit_node();
+                let label = n.label().unwrap_or_default();
+                if n.toggled().is_some()
+                    || n.is_disabled()
+                    || self.elsewhere.contains(&n.locate().0)
+                    || case.press.contains(&&*label)
+                {
+                    continue;
+                }
+                let nth = found.iter().filter(|((l, _), _)| *l == label).count();
+                found.push(((label, nth), node));
+            }
+            found
+        }
+
         /// Set it as a user does: click it, pick an entry (another one for
         /// `None`) or type.
         fn set(&self, h: &mut App, of: &Setting, to: Option<&str>) {
@@ -7017,19 +7048,38 @@ mod held_results {
 
     type Said = std::sync::Mutex<BTreeSet<(&'static str, &'static str)>>;
 
-    /// Change each setting on the screen, and those that a change brings out:
-    /// what stays on the screen, but goes once it is computed again, has to say
-    /// what it was computed with.
-    fn sweep_settings(case: &'static Case, part: usize, said: &Said) -> Vec<String> {
-        let (mut h, dir) = opened(case, &format!("set {part}"));
-        let h = &mut h;
+    /// Close the menus, and the windows but the case's.
+    fn alone(h: &mut App, case: &Case) {
+        for w in crate::mcp::WINDOW_NAMES {
+            if w != case.tools[0] {
+                *h.state_mut().mcp_window_slot(w).unwrap().0 = false;
+            }
+        }
+        let escape = key(egui::Modifiers::NONE, egui::Key::Escape);
+        h.input_mut().events.extend(escape);
         settle(h);
-        let settings = Settings::of(h, case);
-        let r = (case.run)(h);
+    }
+
+    /// The app with the case's result computed for the settings on the screen.
+    fn computed(case: &Case, part: usize) -> (Box<App>, std::path::PathBuf, Settings, Vec<usize>) {
+        let (h, dir) = opened(case, &format!("set {part}"));
+        let mut h = Box::new(h);
+        alone(&mut h, case);
+        let settings = Settings::of(&mut h, case);
+        let r = (case.run)(&mut h);
         assert_eq!(r.is_err(), case.fails, "{}: {r:?}", case.name);
-        settle(h);
-        let of: Vec<usize> = case.of.iter().map(|l| at(h, l)).collect();
-        assert!(press(h, case, &settings, &of), "{}", case.name);
+        settle(&mut h);
+        let of: Vec<usize> = case.of.iter().map(|l| at(&h, l)).collect();
+        assert!(press(&mut h, case, &settings, &of), "{}", case.name);
+        (h, dir, settings, of)
+    }
+
+    /// Change each setting on the screen, and those that a change brings out,
+    /// and press each button: what stays on the screen, but goes once it is
+    /// computed again, has to say what it was computed with.
+    fn sweep_settings(case: &'static Case, part: usize, said: &Said) -> Vec<String> {
+        let (mut h, dir, settings, of) = computed(case, part);
+        let h = &mut h;
         let once = screen(h, case, &dir);
         assert!(press(h, case, &settings, &of), "{}", case.name);
         let again = screen(h, case, &dir);
@@ -7053,6 +7103,7 @@ mod held_results {
             said: BTreeSet::new(),
             found: Vec::new(),
         };
+        sweep.buttons(h, part);
         sweep.each(h, mine);
         std::fs::remove_dir_all(sweep.dir).unwrap();
         let needed = sweep.said.into_iter().map(|says| (case.name, says));
@@ -7108,6 +7159,38 @@ mod held_results {
                     self.case.name
                 );
                 s0 = screen(h, self.case, &self.dir);
+            }
+        }
+
+        /// Press the buttons of this part, each with the result of the case on
+        /// the screen, and pick a file where one asks for it.
+        fn buttons(&mut self, h: &mut Box<App>, part: usize) {
+            let mut s0 = screen(h, self.case, &self.dir);
+            let all = self.settings.plain(h, self.case);
+            let all: Vec<Setting> = all.into_iter().map(|(s, _)| s).collect();
+            for s in all.into_iter().skip(part).step_by(self.case.parts) {
+                let plain = self.settings.plain(h, self.case);
+                let button = plain.into_iter().find(|(k, _)| *k == s);
+                button.unwrap().1.click_accesskit();
+                crate::desktop::PICKED.set(Some(self.dir.join("picked.chi")));
+                settle(h);
+                crate::desktop::PICKED.take();
+                alone(h, self.case);
+                let s1 = screen(h, self.case, &self.dir);
+                if press(h, self.case, &self.settings, &self.of) {
+                    let s2 = screen(h, self.case, &self.dir);
+                    self.check(&s, &s0, &s1, &s2);
+                }
+                (self.case.run)(h).ok();
+                settle(h);
+                press(h, self.case, &self.settings, &self.of);
+                let back = screen(h, self.case, &self.dir);
+                let differs = |t: &&String| !self.restless.contains(without_hash(t));
+                if s0.symmetric_difference(&back).any(|t| differs(&t)) {
+                    std::fs::remove_dir_all(&self.dir).unwrap();
+                    (*h, self.dir, self.settings, self.of) = computed(self.case, part);
+                    s0 = screen(h, self.case, &self.dir);
+                }
             }
         }
 

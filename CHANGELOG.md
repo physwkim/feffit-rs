@@ -325,6 +325,9 @@ versioned independently.
   closes.
 - A Sub base path typed in the Folders tab is taken when another tab is
   opened before Enter.
+- Loading or removing a Theory standard in Autobk reduces the current
+  group again, so the graph no longer keeps the former theory until the
+  next edit.
 
 ## [0.4.1] - 2026-12-17
 

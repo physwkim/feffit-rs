@@ -5878,6 +5878,12 @@ impl XafsViewApp {
         if let Some(w) = crate::plot::take_window_drag(&mut self.plot) {
             self.reduction.set_range_window(w.min, w.max);
         }
+        if theory_pick {
+            self.open_theory_file();
+        }
+        if theory_clear {
+            self.reduction.theory = None;
+        }
         if let Some(of) = fields_of {
             self.reduction.edited(ui.ctx(), of, before);
         }
@@ -5899,12 +5905,6 @@ impl XafsViewApp {
         }
         if multi_autobk_clicked {
             self.run_multi_autobk();
-        }
-        if theory_pick {
-            self.open_theory_file();
-        }
-        if theory_clear {
-            self.reduction.theory = None;
         }
         if let Some(m) = change.set_e0 {
             let fallback = self.reduction.reduce_params();
