@@ -1324,6 +1324,7 @@ fn export(
         let w = athena_window(*bkg_win, &mut note);
         r.set_arg("bkg_kwindow", w);
         r.set_arg("bkg_win", w);
+        note_narrow_taper(w, "background dk", *bkg_dk, &mut note);
         // What Athena computes with; Demeter refuses a record whose count is
         // not a positive integer.
         r.set_arg("bkg_nclamp", ATHENA_NCLAMP.to_string());
@@ -1362,6 +1363,7 @@ fn export(
     let w = athena_window(*window, &mut note);
     r.set_arg("fft_kwindow", w);
     r.set_arg("fft_win", w);
+    note_narrow_taper(w, "transform's dk", *dk, &mut note);
     let XftrParams {
         rmin,
         rmax,
@@ -1382,7 +1384,19 @@ fn export(
     let w = athena_window(*window, &mut note);
     r.set_arg("bft_rwindow", w);
     r.set_arg("bft_win", w);
+    note_narrow_taper(w, "back-transform's dr", *dr, &mut note);
     r
+}
+
+/// Note a `taper` that Athena computes another window with, saved in its
+/// window `w`.
+fn note_narrow_taper(w: &str, what: &str, taper: f64, note: &mut impl FnMut(String)) {
+    let used = Window::from_name(w).map_or(taper, |w| kaiser_taper(w, taper));
+    if used > taper {
+        note(format!(
+            "its {what} of {taper} is below {used}, which Athena computes a Kaiser window with"
+        ));
+    }
 }
 
 /// Set the record's `key` to `v`; one that is no number is noted, and the

@@ -304,6 +304,39 @@ fn a_narrow_kaiser_taper_is_athenas() {
     assert_eq!((p.autobk.dk, p.ft.dk, p.xftr.dr), (0.1, 0.1, 0.1));
 }
 
+/// A taper Athena widens is saved as it is and named, as the transforms it
+/// shows are not those computed here.
+#[test]
+fn a_narrow_kaiser_taper_is_named_in_a_save() {
+    let project = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+    let read = project.to_groups(&base()).groups.remove(0).group;
+    let scan = XasGroup::from_mu("scan", read.energy.clone(), read.mu.clone());
+    let saved = |w: Window, tapers: [f64; 3]| {
+        let mut p = base();
+        (p.autobk.win, p.ft.window, p.xftr.window) = (w, w, w);
+        p.autobk.nclamp = 5;
+        [p.autobk.dk, p.ft.dk, p.xftr.dr] = tapers;
+        let out = AthenaProject::from_groups([&scan], &p, "test");
+        let r = &out.project.records[0];
+        let held = ["bkg_dk", "fft_dk", "bft_dr"].map(|k| r.arg_f64(k).unwrap());
+        assert_eq!(held, tapers);
+        out.notes
+    };
+    assert_eq!(saved(Window::Kaiser, [0.1, 1.0, 0.2]), [""; 0]);
+    assert_eq!(saved(Window::Hanning, [0.0, 0.05, 0.0]), [""; 0]);
+    let note = |what: &str| {
+        format!("'scan': its {what} is below 0.1, which Athena computes a Kaiser window with")
+    };
+    assert_eq!(
+        saved(Window::Kaiser, [0.05, 0.0, 0.09]),
+        [
+            note("background dk of 0.05"),
+            note("transform's dk of 0"),
+            note("back-transform's dr of 0.09"),
+        ]
+    );
+}
+
 /// Data called `Ref …` themselves keep the foil measured with them, wherever
 /// Athena's user moved its record; two spectra tied by hand stay two.
 #[test]
