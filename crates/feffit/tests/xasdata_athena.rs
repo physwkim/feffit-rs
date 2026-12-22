@@ -441,6 +441,56 @@ fn each_record_is_computed_as_athena_does_for_its_kind() {
     assert_eq!(flags(&made), (Some(1.0), Some(1.0)));
 }
 
+/// A XANES record's link to its standard is saved while the group's settings
+/// hold that standard, also one computed again since; a group run with another
+/// standard, or with none, is not saved as naming the record's.
+#[test]
+fn a_xanes_record_names_its_standard_while_its_settings_hold_it() {
+    let mut project = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+    project.records.truncate(1);
+    let key = project.records[0].key.clone();
+    let mut xanes = project.records[0].clone();
+    xanes.key = "xanes".to_owned();
+    xanes.set_arg("label", "xanes");
+    xanes.set_arg("is_xanes", "1");
+    xanes.set_arg("bkg_stan", key.as_str());
+    project.records.push(xanes);
+    let mut groups = project.to_groups(&base()).reduce(|| {}).groups;
+    let xanes = groups.pop().unwrap().0;
+    let mut standard = groups.pop().unwrap().0;
+    let run = |g: &mut XasGroup, p: &ReduceParams| {
+        reduce_group(g, &p.pre, &p.autobk, &p.ft, &p.xftr, 0.0).unwrap();
+    };
+    let own = xanes.settings(&base()).into_owned();
+    let mut other = own.clone();
+    other.autobk.chi_std = Some(
+        own.autobk
+            .chi_std
+            .iter()
+            .flatten()
+            .map(|v| 2.0 * v)
+            .collect(),
+    );
+    let mut without = own.clone();
+    (without.autobk.k_std, without.autobk.chi_std) = (None, None);
+    let mut p = standard.settings(&base()).into_owned();
+    p.autobk.rbkg += 0.3;
+    run(&mut standard, &p);
+
+    let saved = |p: &ReduceParams| {
+        let mut g = xanes.clone();
+        run(&mut g, p);
+        let out = AthenaProject::from_groups([&standard, &g], &base(), "test");
+        let link = out.project.records[1].arg_str("bkg_stan").unwrap();
+        (link.to_owned(), out.notes)
+    };
+    assert_eq!(saved(&own), (key, vec![]));
+    let lost = "'xanes': its χ(k) background standard is not a group saved with it, \
+                so Athena will not use it";
+    assert_eq!(saved(&other), ("None".to_owned(), vec![lost.to_owned()]));
+    assert_eq!(saved(&without), ("None".to_owned(), vec![]));
+}
+
 /// The settings an export writes from the group; the rest are written back
 /// as they were read.
 const SET_BY_EXPORT: &[&str] = &[

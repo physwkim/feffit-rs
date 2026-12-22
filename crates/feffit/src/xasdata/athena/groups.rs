@@ -861,9 +861,14 @@ fn export(
     let mut note = |what: String| notes.push(format!("'{}': {what}", g.label));
     let source = Source::of(g);
     let p = source.params(fallback);
-    // The record a group not computed since it was read still names.
+    // The standard the record names, which speaks for the group while its
+    // settings hold that standard; one computed since has another χ(k).
     let named = || {
         let a = g.athena.as_ref()?;
+        let own = a.standard.as_ref().map(|(k, chi)| (k, chi)).unzip();
+        if (p.autobk.k_std.as_ref(), p.autobk.chi_std.as_ref()) != own {
+            return None;
+        }
         renamed
             .get(&(a.project, a.standard_key()?.to_owned()))
             .cloned()
