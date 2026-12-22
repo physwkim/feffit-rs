@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use super::ProcessError;
 use crate::lm::{LmfitConfig, lmfit_leastsq};
+use crate::number;
 use crate::xasdata::XasGroup;
 use crate::xasproc::special::{erf, gamma};
 
@@ -108,7 +109,7 @@ impl Shape {
     }
 
     /// `a[0] · shape(x; a[1], a[2], a[3])`.
-    pub fn eval(self, x: &[f64], a: [f64; 4]) -> Vec<f64> {
+    fn eval(self, x: &[f64], a: [f64; 4]) -> Vec<f64> {
         let [h, c, w, p] = a;
         x.iter().map(|&x| h * self.unit(x, c, w, p)).collect()
     }
@@ -218,6 +219,15 @@ pub struct Lineshape {
     pub fixed: [bool; 4],
 }
 
+impl Lineshape {
+    /// The values it uses, under its name.
+    fn said(&self) -> String {
+        let of = |i| format!("{} = {}", self.shape.param_name(i), self.values[i]);
+        let values: Vec<String> = (0..self.shape.nparams()).map(of).collect();
+        format!("{} ({})", self.name, values.join(", "))
+    }
+}
+
 /// What a peak fit reads of the group.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PeakSpace {
@@ -268,6 +278,21 @@ pub fn peak_fit(
     if lineshapes.is_empty() {
         return Err(ProcessError::Invalid("add a lineshape to fit".into()));
     }
+    number::end("emin", emin)?;
+    number::end("emax", emax)?;
+    for ls in lineshapes {
+        for i in 0..ls.shape.nparams() {
+            number::size(ls.shape.param_name(i), ls.values[i])
+                .map_err(|e| ProcessError::Invalid(format!("{}: {e}", ls.name)))?;
+        }
+    }
+    let with_start = |why: &str| {
+        let start: Vec<String> = lineshapes.iter().map(Lineshape::said).collect();
+        ProcessError::Invalid(format!(
+            "{why}, from emin = {emin} to emax = {emax} with {}",
+            start.join("; ")
+        ))
+    };
     let e0 = group.e0.ok_or_else(|| missing("E0"))?;
     let (y, what) = match space {
         PeakSpace::Flat => (&group.flat, "flattened μ(E)"),
@@ -299,7 +324,7 @@ pub fn peak_fit(
         .collect();
     if rows.len() < 2 {
         return Err(ProcessError::TooFewPoints {
-            what: "the fit range",
+            what: "the fit range emin to emax",
             need: 2,
         });
     }
@@ -338,7 +363,7 @@ pub fn peak_fit(
     let (best, covar) = if fit && !free.is_empty() {
         if ndata < free.len() {
             return Err(ProcessError::TooFewPoints {
-                what: "the fit range",
+                what: "the fit range emin to emax",
                 need: free.len(),
             });
         }
@@ -346,7 +371,7 @@ pub fn peak_fit(
             |x| Ok(resid(&model_of(&with(x)).1)),
             &x0,
             &LmfitConfig::default(),
-            || ProcessError::NonFinite,
+            || with_start("the fit met a NaN or infinite value"),
         )?;
         let covar = out.covar();
         (out.x, covar)
@@ -355,12 +380,16 @@ pub fn peak_fit(
     };
     let fitted = with(&best);
     let (components, model) = model_of(&fitted);
+    let size: f64 = model.iter().map(|m| m * m).sum();
+    if !size.is_finite() || size == 0.0 {
+        return Err(with_start("the lineshapes add up to 0, or to no number"));
+    }
     let residual = resid(&model);
     let chi_square: f64 = residual.iter().map(|v| v * v).sum();
     let nvarys = if fit { free.len() } else { 0 };
     // lmfit divides by max(1, nfree)
     let chi_reduced = chi_square / ndata.saturating_sub(nvarys).max(1) as f64;
-    let rfactor = chi_square / model.iter().map(|m| m * m).sum::<f64>();
+    let rfactor = chi_square / size;
     let mut errors = vec![[None; 4]; lineshapes.len()];
     if let Some(c) = covar {
         for (k, &(l, i)) in free.iter().enumerate() {

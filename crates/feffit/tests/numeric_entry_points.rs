@@ -26,6 +26,7 @@ use feffit::xasdata::process::align::AlignFit;
 use feffit::xasdata::process::change_data_type;
 use feffit::xasdata::process::difference::{DiffForm, difference, spline_area};
 use feffit::xasdata::process::logratio::{ChiQ, log_ratio, log_ratio_groups};
+use feffit::xasdata::process::peakfit::{Lineshape, PeakSpace, Shape, peak_fit};
 use feffit::xasdata::process::rebin::{RebinGrid, rebin_and_compute, rebin_group};
 use feffit::xasdata::{
     DataType, FtParams, RangeSide, SmoothForm, XasGroup, XftrParams, auto_deglitch, autobk_group,
@@ -1306,6 +1307,15 @@ fn process_tools() -> Vec<Case> {
                 at.int("twopi", 0),
             ))
         }),
+        ("peak_fit", peaks::<0>),
+        ("peak_fit", peaks::<1>),
+        ("peak_fit", peaks::<2>),
+        ("peak_fit", peaks::<3>),
+        ("peak_fit", peaks::<4>),
+        ("peak_fit", peaks::<5>),
+        ("peak_fit", peaks::<6>),
+        ("peak_fit", peaks::<7>),
+        ("peak_fit", peaks::<8>),
         ("RebinGrid::check", |at| says!(rebin_grid(at).check())),
         ("RebinGrid::energies", |at| {
             says!(rebin_grid(at).energies(
@@ -1323,6 +1333,42 @@ fn process_tools() -> Vec<Case> {
             says!(done.map(|g| numbers(&g)))
         }),
     ]
+}
+
+/// A curve near `shape`'s.
+fn like(shape: Shape, e: f64) -> f64 {
+    let x = (e - 8980.0) / 2.0;
+    let edge = 0.9 * (x.atan() / std::f64::consts::PI + 0.5);
+    if shape.is_step() {
+        edge
+    } else {
+        0.3 / (1.0 + x * x) + 0.2 * (-x * x).exp()
+    }
+}
+
+/// A fit and a sum of one lineshape of each kind.
+fn peaks<const SHAPE: usize>(at: &At) -> Vec<String> {
+    let shape = Shape::ALL[SHAPE];
+    let own = [1.0, 8979.0, 1.5, 0.8];
+    let line = Lineshape {
+        name: "line".to_owned(),
+        shape,
+        values: std::array::from_fn(|i| match shape.param_name(i) {
+            "" => own[i],
+            name => at.num(&format!("{}.{name}", shape.name()), own[i]),
+        }),
+        fixed: [false; 4],
+    };
+    let mut g = normalized("scan", at);
+    g.flat = Some(g.energy.iter().map(|&e| like(shape, e)).collect());
+    let (emin, emax) = (at.num("emin", -20.0), at.num("emax", 20.0));
+    [true, false]
+        .into_iter()
+        .flat_map(|fit| {
+            let lines = std::slice::from_ref(&line);
+            says!(peak_fit(&g, PeakSpace::Flat, emin, emax, lines, fit))
+        })
+        .collect()
 }
 
 fn rebin_grid(at: &At) -> RebinGrid {
