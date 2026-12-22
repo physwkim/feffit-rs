@@ -29,6 +29,7 @@ use feffit::xasdata::process::e0::{E0Method, e0_by, set_e0};
 use feffit::xasdata::process::logratio::{ChiQ, log_ratio, log_ratio_groups};
 use feffit::xasdata::process::peakfit::{Lineshape, PeakSpace, Shape, peak_fit};
 use feffit::xasdata::process::rebin::{RebinGrid, rebin_and_compute, rebin_group};
+use feffit::xasdata::process::selfabs::{Sample, XrayTables, atoms, booth, fluo, troger};
 use feffit::xasdata::process::whiteline::{white_line, white_line_of};
 use feffit::xasdata::{
     DataType, FtParams, RangeSide, SmoothForm, XasGroup, XftrParams, auto_deglitch, autobk_group,
@@ -285,6 +286,7 @@ fn kind(text: &str) -> Kind {
 /// What is wrong with `text`, said with `param` at `value`.
 fn wrong(text: &str, param: &str, value: Value) -> Option<String> {
     let start: String = text.chars().take(160).collect();
+    let param = param.split(" (").next().unwrap();
     let own = param.rsplit(['.', ':']).next().unwrap().to_lowercase();
     match kind(text) {
         Kind::Refused if matches!(value, Value::Points(_)) => None,
@@ -1426,6 +1428,98 @@ fn rebin_grid(at: &At) -> RebinGrid {
     }
 }
 
+/// Edges of 1/E³ cross sections, for copper and oxygen as Elam's tables place
+/// them and for the gases of an I0 chamber.
+struct Cubes;
+
+impl XrayTables for Cubes {
+    fn cross_section(&self, element: &str, energies: &[f64]) -> Vec<f64> {
+        let (scale, _) = Cubes::of(element);
+        let edges = self.edges(element);
+        let above = |e: f64| edges.iter().filter(|(_, at)| e > *at).count();
+        energies
+            .iter()
+            .map(|&e| scale * 8f64.powi(above(e) as i32) * (1e4 / e).powi(3))
+            .collect()
+    }
+
+    fn atomic_weight(&self, element: &str) -> Option<f64> {
+        Some(if element == "Cu" { 63.55 } else { 16.0 })
+    }
+
+    fn edges(&self, element: &str) -> Vec<(String, f64)> {
+        vec![("K".to_owned(), Cubes::of(element).1)]
+    }
+
+    fn lines(&self, _: &str) -> Vec<(String, f64, f64)> {
+        vec![
+            ("Ka1".to_owned(), 8047.8, 0.58),
+            ("Ka2".to_owned(), 8027.8, 0.29),
+        ]
+    }
+}
+
+impl Cubes {
+    fn of(element: &str) -> (f64, f64) {
+        match element {
+            "Cu" => (2800.0, 8979.0),
+            "Ar" => (500.0, 3205.9),
+            "Kr" => (900.0, 14326.0),
+            _ => (20.0, 543.1),
+        }
+    }
+}
+
+fn at_sample(at: &At, run: impl Fn(Sample) -> Vec<String>) -> Vec<String> {
+    let formula = [
+        ("Cu".to_owned(), at.num("Sample.formula (Cu)", 1.0)),
+        ("O".to_owned(), at.num("Sample.formula (O)", 1.0)),
+    ];
+    run(Sample {
+        formula: &formula,
+        absorber: "Cu",
+        edge: "K",
+        angle_in: at.num("Sample.angle_in", 45.0),
+        angle_out: at.num("Sample.angle_out", 45.0),
+    })
+}
+
+/// The corrections of a fluorescence spectrum.
+fn self_absorption() -> Vec<Case> {
+    vec![
+        ("fluo", |at| {
+            let (energy, norm) = spectrum(at);
+            let (e0, nor1) = (at.num("e0", 8979.0), at.num("nor1", 150.0));
+            let eshift = at.num("eshift", 0.0);
+            at_sample(at, |s| {
+                says!(fluo(&Cubes, s, &energy, &norm, e0, nor1, eshift))
+            })
+        }),
+        ("booth", |at| {
+            let (k, chi) = chi_of_k(at);
+            let density = at.num("density", 6.3);
+            let thickness = at.num("thickness", 5.0);
+            at_sample(at, |s| {
+                [0.1, 1.0]
+                    .into_iter()
+                    .flat_map(|scale| {
+                        let chi: Vec<f64> = chi.iter().map(|c| scale * c).collect();
+                        says!(booth(&Cubes, s, &k, &chi, density, thickness))
+                    })
+                    .collect()
+            })
+        }),
+        ("troger", |at| {
+            let (k, chi) = chi_of_k(at);
+            at_sample(at, |s| each!(k.len(), troger(&Cubes, s, &k, &chi)))
+        }),
+        ("atoms", |at| {
+            let (k, chi) = chi_of_k(at);
+            at_sample(at, |s| says!(atoms(&Cubes, s, &k, &chi)))
+        }),
+    ]
+}
+
 /// Every energy is as far from one that large: none is the nearest.
 #[test]
 fn no_point_is_nearest_to_an_energy_without_bounds() {
@@ -1453,6 +1547,7 @@ fn every_number_is_computed_with_or_refused_by_name() {
         resampled(),
         cursors(),
         process_tools(),
+        self_absorption(),
     ]
     .concat()
     .par_iter()

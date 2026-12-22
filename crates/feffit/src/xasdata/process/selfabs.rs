@@ -7,6 +7,7 @@
 //! Cross sections come from the caller's [`XrayTables`]; Athena reads Elam's.
 
 use super::ProcessError;
+use crate::number;
 
 /// Demeter's `$ETOK`, eV⁻¹Å⁻², the k² of one eV above the edge.
 const ETOK: f64 = 0.262468292;
@@ -217,7 +218,35 @@ fn check_len(x: &[f64], of: &str, y: &[f64], what: &str) -> Result<(), ProcessEr
     Ok(())
 }
 
+/// Each point of `y`, at `x` named `of`, is a number; one that is not comes of
+/// what `set_by` names.
+fn check_finite(y: &[f64], x: &[f64], of: &str, set_by: &str) -> Result<(), ProcessError> {
+    match y.iter().zip(x).find(|(y, _)| !y.is_finite()) {
+        Some((_, x)) => Err(ProcessError::Invalid(format!(
+            "no correction at {of} = {x} for this {set_by}"
+        ))),
+        None => Ok(()),
+    }
+}
+
 fn check(sample: &Sample) -> Result<(), ProcessError> {
+    for (name, angle) in [
+        ("angle_in", sample.angle_in),
+        ("angle_out", sample.angle_out),
+    ] {
+        number::require(
+            (0.001..=179.999).contains(&angle),
+            name,
+            "a number of degrees between 0.001 and 179.999",
+        )?;
+    }
+    for (_, n) in sample.formula {
+        number::require(
+            *n == 0.0 || (1e-12..=1e12).contains(n),
+            "each amount in the formula",
+            "0 or a number between 1e-12 and 1e12",
+        )?;
+    }
     if sample.formula.is_empty() {
         return Err(ProcessError::Invalid(
             "the formula holds no element".to_owned(),
@@ -226,7 +255,7 @@ fn check(sample: &Sample) -> Result<(), ProcessError> {
     if !sample
         .formula
         .iter()
-        .any(|(el, _)| el.eq_ignore_ascii_case(sample.absorber))
+        .any(|(el, n)| *n > 0.0 && el.eq_ignore_ascii_case(sample.absorber))
     {
         return Err(ProcessError::Invalid(format!(
             "the formula holds no {}",
@@ -250,6 +279,9 @@ pub fn fluo<T: XrayTables + ?Sized>(
 ) -> Result<FluoCorrection, ProcessError> {
     check(&sample)?;
     check_len(energy, "the energy", norm, "normalized μ(E)")?;
+    number::size("e0", e0)?;
+    number::size("nor1", nor1)?;
+    number::size("eshift", eshift)?;
     let t = Tables { t: tables, sample };
     let (efluo, _) = t.efluo()?;
     let abs = sample.absorber;
@@ -268,9 +300,9 @@ pub fn fluo<T: XrayTables + ?Sized>(
         }
     }
     if absorber_plus <= 0.0 {
-        return Err(ProcessError::Invalid(
-            "no cross section of the absorber above the edge".to_owned(),
-        ));
+        return Err(ProcessError::Invalid(format!(
+            "no cross section of {abs} at {eplus} eV, which e0, nor1 and eshift set"
+        )));
     }
     let mut mub = vec![0.0; energy.len()];
     for (el, n) in sample.formula {
@@ -292,6 +324,12 @@ pub fn fluo<T: XrayTables + ?Sized>(
             num / den
         })
         .collect();
+    check_finite(
+        &mu,
+        energy,
+        "energy",
+        "formula, angle_in, angle_out, e0, nor1 and eshift",
+    )?;
     let largest = mu.iter().fold(0.0f64, |m, v| m.max(v.abs()));
     Ok(FluoCorrection { mu, largest })
 }
@@ -309,21 +347,23 @@ pub fn booth<T: XrayTables + ?Sized>(
 ) -> Result<(Vec<f64>, bool), ProcessError> {
     check(&sample)?;
     check_len(k, "k", chi, "χ(k)")?;
+    number::step("density", density)?;
+    number::step("thickness", thickness)?;
     let t = Tables { t: tables, sample };
     let (efluo, _) = t.efluo()?;
     let amu = t.amu()?;
     let muf = sprintf6(density * t.mass_mu(efluo, amu));
     if muf <= 0.0 {
-        return Err(ProcessError::Invalid(
-            "no cross section of the sample at the fluorescence energy".to_owned(),
-        ));
+        return Err(ProcessError::Invalid(format!(
+            "no absorption of the fluorescence by the sample at a density of {density}"
+        )));
     }
     let (mut_, mua) = t.mut_mua(k, density)?;
     let sin_in = sample.angle_in.to_radians().sin();
     let g = t.ratio();
     let thick = thickness / sin_in >= THICK_LIMIT;
     let cm = 1e-4 * thickness;
-    let out = (0..k.len())
+    let out: Vec<f64> = (0..k.len())
         .map(|i| {
             let alpha = mut_[i] + g * muf;
             let c = chi[i];
@@ -333,7 +373,7 @@ pub fn booth<T: XrayTables + ?Sized>(
             } else {
                 let eta = cm * alpha / sin_in;
                 let beta = mua[i] * eta * (-eta).exp();
-                let gamma = 1.0 - (-eta).exp();
+                let gamma = -(-eta).exp_m1();
                 let term1 = gamma * (alpha - mua[i] * (c + 1.0)) + beta;
                 let term2 = 4.0 * alpha * beta * gamma * c;
                 let root = (term1 * term1 + term2).sqrt();
@@ -347,6 +387,12 @@ pub fn booth<T: XrayTables + ?Sized>(
             }
         })
         .collect();
+    check_finite(
+        &out,
+        k,
+        "k",
+        "formula, angle_in, angle_out, density and thickness",
+    )?;
     Ok((out, thick))
 }
 
@@ -370,9 +416,11 @@ pub fn troger<T: XrayTables + ?Sized>(
     }
     let (mut_, mua) = t.mut_mua(k, 1.0)?;
     let ratio = t.ratio();
-    Ok((0..k.len())
+    let out: Vec<f64> = (0..k.len())
         .map(|i| chi[i] / (1.0 - mua[i] / (mut_[i] + ratio * muf)))
-        .collect())
+        .collect();
+    check_finite(&out, k, "k", "formula, angle_in and angle_out")?;
+    Ok(out)
 }
 
 /// The intercept and slope of the least-squares line through `(x, y)`
@@ -554,11 +602,12 @@ pub fn atoms<T: XrayTables + ?Sized>(
     let sigma2_i0 = t.i_zero();
     let (amplitude, sigma2_self) = t.self_absorption()?;
     let sigma2_net = sigma2_self + sigma2_norm + sigma2_i0;
-    let chi = k
+    let chi: Vec<f64> = k
         .iter()
         .zip(chi)
         .map(|(k, c)| amplitude * c * (sigma2_net * k * k).exp())
         .collect();
+    check_finite(&chi, k, "k", "formula")?;
     Ok(AtomsCorrection {
         amplitude,
         sigma2_self,
