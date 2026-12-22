@@ -47,6 +47,7 @@ pub mod transform;
 pub mod feffdat;
 pub mod feffinp;
 pub mod feffrun;
+mod linear;
 pub mod lm;
 mod number;
 pub mod params;

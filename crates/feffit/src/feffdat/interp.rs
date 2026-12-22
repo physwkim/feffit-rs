@@ -11,6 +11,8 @@
 //! `UnivariateSpline(s=0)` to ~5e-14 (in-range and in the extrapolation
 //! region) — see `tests/parity.rs::chi_cubic_*`.
 
+use crate::linear::{Outside, interp};
+
 /// Selects the resampling scheme, mirroring larch's `interp=` argument.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Interp {
@@ -20,31 +22,14 @@ pub enum Interp {
     Cubic,
 }
 
-/// Exact reproduction of `numpy.interp(xq, xp, fp)`:
-/// linear interpolation, clamped to `fp[0]` / `fp[last]` outside `[xp[0], xp[last]]`,
-/// and NaN at a NaN `xq`. `xp` must be sorted ascending (the feff.dat k grid is).
+/// `numpy.interp(xq, xp, fp)` to the last bit: linear between the points,
+/// clamped to `fp[0]` / `fp[last]` outside `[xp[0], xp[last]]`, and NaN at a
+/// NaN `xq` (also of a single point, where numpy gives its value).
+/// `xp` must be sorted ascending (the feff.dat k grid is).
 /// Where numpy raises, of arrays of unequal length the points both have are
 /// used, and of none the value is NaN.
 pub fn interp_linear(xq: f64, xp: &[f64], fp: &[f64]) -> f64 {
-    let n = xp.len().min(fp.len());
-    let xp = &xp[..n];
-    if n == 0 || xq.is_nan() {
-        return f64::NAN;
-    }
-    if xq <= xp[0] {
-        return fp[0];
-    }
-    if xq >= xp[n - 1] {
-        return fp[n - 1];
-    }
-    // first index with xp[i] >= xq
-    let i = xp.partition_point(|&v| v < xq);
-    if xp[i] == xq {
-        return fp[i];
-    }
-    let (x0, x1) = (xp[i - 1], xp[i]);
-    let (y0, y1) = (fp[i - 1], fp[i]);
-    y0 + (y1 - y0) * (xq - x0) / (x1 - x0)
+    interp(xq, xp, fp, Outside::Held)
 }
 
 /// Precomputed not-a-knot cubic spline over a strictly increasing `x` grid.

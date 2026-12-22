@@ -18,6 +18,7 @@ pub mod whiteline;
 
 use std::fmt;
 
+use crate::linear::{Outside, interp};
 use crate::number::BadNumber;
 use crate::xasdata::athena::Stages;
 use crate::xasdata::batch::ReduceParams;
@@ -117,42 +118,16 @@ fn with_e0(mut params: ReduceParams, e0: Option<f64>) -> ReduceParams {
 }
 
 /// larch's `interp(x, y, xnew, kind='linear', fill_value=fill)` for an
-/// ascending `x`: linear between the points and, when `xnew` ascends too,
-/// along the line through the two end points beyond them; otherwise `fill`
-/// there. At a point it is that point's value, whatever its neighbours'. Two
-/// points at one energy give larch's values: the later one's at
-/// it, and beyond the ends the pair's mean.
+/// ascending `x`: beyond the ends along the line through the two end points
+/// when `xnew` ascends too, and otherwise `fill`. Beyond two end points at one
+/// energy it is their mean, as larch's fit of a line gives.
 pub(crate) fn interp_extrapolated(x: &[f64], y: &[f64], xnew: &[f64], fill: f64) -> Vec<f64> {
-    let n = x.len();
-    let extrapolate = xnew.windows(2).all(|w| w[1] >= w[0]);
-    let line = |i: usize, v: f64| {
-        let w = x[i + 1] - x[i];
-        if v == x[i + 1] {
-            y[i + 1]
-        } else if v == x[i] {
-            y[i]
-        } else if w != 0.0 {
-            y[i] + (v - x[i]) * (y[i + 1] - y[i]) / w
-        } else {
-            0.5 * (y[i] + y[i + 1])
-        }
+    let outside = if xnew.windows(2).all(|w| w[1] >= w[0]) {
+        Outside::Line
+    } else {
+        Outside::Fill(fill)
     };
-    xnew.iter()
-        .map(|&v| {
-            if v < x[0] || v > x[n - 1] {
-                if !extrapolate {
-                    fill
-                } else if v < x[0] {
-                    line(0, v)
-                } else {
-                    line(n - 2, v)
-                }
-            } else {
-                let i = x.partition_point(|&xi| xi <= v).clamp(1, n - 1) - 1;
-                line(i, v)
-            }
-        })
-        .collect()
+    xnew.iter().map(|&v| interp(v, x, y, outside)).collect()
 }
 
 #[cfg(test)]

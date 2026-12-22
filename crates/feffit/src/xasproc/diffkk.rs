@@ -17,6 +17,7 @@
 
 use std::f64::consts::PI;
 
+use crate::linear::{Outside, interp};
 use crate::number;
 use crate::xasproc::error::{ReduceError, Region};
 use crate::xasproc::mathutils::{grid_len, remove_dups};
@@ -45,27 +46,6 @@ fn linspace(start: f64, stop: f64, num: usize) -> Vec<f64> {
     let mut v: Vec<f64> = (0..num).map(|i| start + i as f64 * step).collect();
     v[num - 1] = stop;
     v
-}
-
-/// `scipy.interpolate.interp1d(kind='linear', bounds_error=False,
-/// fill_value=fill)` — `larch.math.interp1d`. `x` must be strictly increasing.
-/// Matches scipy's `_call_linear` arithmetic (searchsorted-left, clip to
-/// `[1, n-1]`, `slope*(xnew - x_lo) + y_lo`) for bit-exact parity.
-fn interp1d_linear(x: &[f64], y: &[f64], xnew: &[f64], fill: f64) -> Vec<f64> {
-    let n = x.len();
-    xnew.iter()
-        .map(|&v| {
-            if v < x[0] || v > x[n - 1] {
-                return fill;
-            }
-            // searchsorted(x, v, side='left'), then clip to [1, n-1]
-            let idx = x.partition_point(|&xi| xi < v).clamp(1, n - 1);
-            let lo = idx - 1;
-            let hi = idx;
-            let slope = (y[hi] - y[lo]) / (x[hi] - x[lo]);
-            slope * (v - x[lo]) + y[lo]
-        })
-        .collect()
 }
 
 /// `larch.xafs.diffkk.kkmclr_sca`: reverse (`f'' -> f'`) Maclaurin-series KK
@@ -159,9 +139,14 @@ pub fn diffkk(
 
     // diffKK on (f2 - fpp): forward interp, reverse KK, back interp
     let diff: Vec<f64> = (0..n).map(|j| f2[j] - fpp[j]).collect();
-    let fpp_grid = interp1d_linear(&energy, &diff, &grid, 0.0);
+    let resampled = |x: &[f64], y: &[f64], xnew: &[f64]| -> Vec<f64> {
+        xnew.iter()
+            .map(|&e| interp(e, x, y, Outside::Fill(0.0)))
+            .collect()
+    };
+    let fpp_grid = resampled(&energy, &diff, &grid);
     let fp_grid = kkmclr_sca(&grid, &fpp_grid);
-    let fp_back = interp1d_linear(&grid, &fp_grid, &energy, 0.0);
+    let fp_back = resampled(&grid, &fp_grid, &energy);
     let fp: Vec<f64> = (0..n).map(|j| f1[j] + fp_back[j]).collect();
 
     Ok(DiffKK {

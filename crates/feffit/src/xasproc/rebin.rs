@@ -12,6 +12,7 @@
 //! `solve_banded`; for these well-conditioned interpolation systems the two
 //! agree to round-off (~1e-16 on the Cu foil), see `cubic_spline_at`.
 
+use crate::linear::{Outside, interp};
 use crate::number::{self, end, require};
 use crate::xasproc::error::{ReduceError, Region};
 use crate::xasproc::mathutils::{MAX_GRID, etok, ktoe, remove_dups, remove_nans2};
@@ -109,27 +110,6 @@ pub fn sort_xafs(
         new_mu = m;
     }
     (new_e, new_mu)
-}
-
-/// scipy `interp1d(kind='linear', bounds_error=False, fill_value=nan)` at a
-/// single point: linear interpolation inside `[x[0], x[-1]]`, a point's own
-/// value at it whatever its neighbours', `NaN` outside.
-/// `x` is assumed strictly increasing.
-fn interp1d_point(x: &[f64], y: &[f64], xv: f64) -> f64 {
-    let (Some(&first), Some(&last)) = (x.first(), x.last()) else {
-        return f64::NAN;
-    };
-    if !(first..=last).contains(&xv) {
-        return f64::NAN;
-    }
-    // At or after the first point and at or before the last.
-    let idx = x.partition_point(|&v| v < xv);
-    if x[idx] == xv {
-        return y[idx];
-    }
-    let lo = idx - 1;
-    let slope = (y[idx] - y[lo]) / (x[idx] - x[lo]);
-    slope * (xv - x[lo]) + y[lo]
 }
 
 fn mean(s: &[f64]) -> f64 {
@@ -358,11 +338,11 @@ pub fn rebin_xafs(energy: &[f64], mu: &[f64], p: &RebinParams) -> Result<Rebinne
             if jx.saturating_sub(j0) < 3 {
                 jx = (jx + 1).min(n);
             }
-            let mut v = interp1d_point(&energy[j0..jx], &mu[j0..jx], en[i]);
+            let mut v = interp(en[i], &energy[j0..jx], &mu[j0..jx], Outside::Fill(f64::NAN));
             if v.is_nan() {
                 j0 = j0.saturating_sub(1);
                 jx = (jx + 1).min(n);
-                v = interp1d_point(&energy[j0..jx], &mu[j0..jx], en[i]);
+                v = interp(en[i], &energy[j0..jx], &mu[j0..jx], Outside::Fill(f64::NAN));
             }
             v
         } else {

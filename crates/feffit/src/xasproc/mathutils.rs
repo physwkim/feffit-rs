@@ -14,6 +14,7 @@ use num_complex::Complex64;
 use rustfft::FftDirection;
 use rusty_fitpack::{splev, splrep};
 
+use crate::linear::{Outside, interp};
 use crate::number::{self, BadNumber, require};
 use crate::xafsft::transform::{dft, inverse};
 use crate::xasproc::error::{ReduceError, Region};
@@ -318,35 +319,8 @@ pub fn polyfit(x: &[f64], y: &[f64], deg: usize) -> Result<Vec<f64>, BadNumber> 
 /// increasing. Where numpy raises, of arrays of unequal
 /// length the points both have are used, and of none the values are NaN.
 pub fn interp_linear(xnew: &[f64], x: &[f64], y: &[f64]) -> Vec<f64> {
-    let n = x.len().min(y.len());
     xnew.iter()
-        .map(|&xv| {
-            if n == 0 || xv.is_nan() {
-                return f64::NAN;
-            }
-            if xv <= x[0] {
-                return y[0];
-            }
-            if xv >= x[n - 1] {
-                return y[n - 1];
-            }
-            // binary search for the interval
-            let mut lo = 0usize;
-            let mut hi = n - 1;
-            while hi - lo > 1 {
-                let mid = (lo + hi) / 2;
-                if x[mid] <= xv {
-                    lo = mid;
-                } else {
-                    hi = mid;
-                }
-            }
-            if x[lo] == xv {
-                return y[lo];
-            }
-            let t = (xv - x[lo]) / (x[lo + 1] - x[lo]);
-            y[lo] + t * (y[lo + 1] - y[lo])
-        })
+        .map(|&xq| interp(xq, x, y, Outside::Held))
         .collect()
 }
 

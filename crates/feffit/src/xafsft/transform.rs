@@ -11,6 +11,7 @@ use std::f64::consts::PI;
 use num_complex::Complex64;
 use rustfft::{FftDirection, FftPlanner};
 
+use crate::linear::{Outside, interp};
 use crate::number::{self, BadNumber, require};
 use crate::xafsft::window::{Taper, Window, listed, uniform};
 
@@ -146,24 +147,6 @@ fn dft_points(n: usize) -> Result<(), BadNumber> {
     )
 }
 
-/// `numpy.interp` (linear, endpoint-clamped); `xp` ascending.
-fn interp(xq: f64, xp: &[f64], fp: &[f64]) -> f64 {
-    let n = xp.len();
-    if xq <= xp[0] {
-        return fp[0];
-    }
-    if xq >= xp[n - 1] {
-        return fp[n - 1];
-    }
-    let i = match xp.binary_search_by(|v| v.total_cmp(&xq)) {
-        Ok(i) => return fp[i],
-        Err(i) => i,
-    };
-    let (x0, x1) = (xp[i - 1], xp[i]);
-    let (y0, y1) = (fp[i - 1], fp[i]);
-    y0 + (y1 - y0) * (xq - x0) / (x1 - x0)
-}
-
 /// Build the weighted chi(k) on a uniform grid plus the FT window
 /// (`xftf_prep`). Returns `(weighted_chi, win)` on the grid up to the last `k`,
 /// or as far as the `nfft` points a transform takes.
@@ -205,7 +188,7 @@ fn prepare(
     let weighted: Vec<f64> = (0..npts)
         .map(|i| {
             let kq = kstep * i as f64;
-            interp(kq, k, chi) * kq.powi(kweight)
+            interp(kq, k, chi, Outside::Held) * kq.powi(kweight)
         })
         .collect();
     Ok((weighted, win))
