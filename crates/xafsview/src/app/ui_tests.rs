@@ -11549,8 +11549,9 @@ mod held_results {
     }
 
     /// The enabled controls by window, kind and name: those of a transfer list
-    /// also by the pane they are in, and those named "Remove" by the text beside
-    /// them.
+    /// also by the pane they are in, those named "Remove" by the text beside
+    /// them, and those of one name by what is beside them on their line and the
+    /// text field of their row.
     fn controls(h: &App) -> std::collections::BTreeMap<String, egui::accesskit::NodeId> {
         let window = |n: &egui_kittest::Node| {
             let mut up = n.accesskit_node().parent();
@@ -11569,11 +11570,20 @@ mod held_results {
             .query_all_by_label("=>")
             .map(|n| (window(&n), n.rect().left()))
             .collect();
-        let mut named = std::collections::BTreeMap::new();
-        let mut shared = BTreeSet::new();
+        struct Control {
+            name: String,
+            called: String,
+            window: String,
+            at: egui::Rect,
+            field: bool,
+            id: egui::accesskit::NodeId,
+        }
+        let mut all: Vec<Control> = Vec::new();
         for n in controls {
             let node = n.accesskit_node();
-            let Some(label) = node.label() else {
+            let field = node.role() == Role::TextInput;
+            let typed = field.then(|| node.value()).flatten();
+            let Some(label) = node.label().or_else(|| typed.clone()) else {
                 continue;
             };
             // One control, called by the type of the files.
@@ -11594,8 +11604,42 @@ mod held_results {
                     .map_or("", |after| if after { "selected" } else { "available" })
                     .to_owned()
             };
-            let name = format!("{of}: {:?} {label} {beside}", node.role());
-            if named.insert(name.clone(), node.locate().0).is_some() {
+            all.push(Control {
+                name: format!("{of}: {:?} {label} {beside}", node.role()),
+                called: typed.unwrap_or(label),
+                window: of,
+                at: r,
+                field,
+                id: node.locate().0,
+            });
+        }
+        let mut met = std::collections::BTreeMap::new();
+        for c in &all {
+            *met.entry(&c.name).or_insert(0) += 1;
+        }
+        let in_its_row = |c: &Control| {
+            let y = c.at.center().y;
+            let others = || all.iter().filter(|o| o.window == c.window);
+            let on_line = || others().filter(|o| o.at.y_range().contains(y));
+            let left = on_line().filter(|o| o.at.right() <= c.at.left());
+            let left = left.max_by(|a, b| a.at.right().total_cmp(&b.at.right()));
+            let right = on_line().filter(|o| o.at.left() >= c.at.right());
+            let right = right.min_by(|a, b| a.at.left().total_cmp(&b.at.left()));
+            let field = others().filter(|o| o.field && o.at.top() <= y);
+            let order = |o: &Control| (o.at.top(), -o.at.left());
+            let field = field.max_by(|a, b| order(a).partial_cmp(&order(b)).unwrap());
+            let near = [left, right, field].map(|o| o.map_or("", |o| &o.called));
+            format!("{}| {}", c.name, near.join(" | "))
+        };
+        let mut named = std::collections::BTreeMap::new();
+        let mut shared = BTreeSet::new();
+        for c in &all {
+            let name = if met[&c.name] == 1 {
+                c.name.clone()
+            } else {
+                in_its_row(c)
+            };
+            if named.insert(name.clone(), c.id).is_some() {
                 shared.insert(name);
             }
         }
@@ -11626,10 +11670,12 @@ mod held_results {
         (h, dir)
     }
 
-    /// A request that changes the files or curves a window lists leaves the
-    /// keyboard on the control it is on.
+    type Change<'a> = &'a dyn Fn(&mut App) -> Result<String, String>;
+
+    /// A request that changes what a window or a tab lists leaves the keyboard
+    /// on the control it is on.
     #[test]
-    fn a_control_keeps_the_keyboard_through_a_change_of_the_listed_files() {
+    fn a_control_keeps_the_keyboard_through_a_change_of_a_list() {
         let (mut h, dir) = files_listed("listedfiles");
         let h = &mut h;
         for sub in ["one", "two", "two/three", "two/four"] {
@@ -11641,12 +11687,18 @@ mod held_results {
         click(h, "ADD or DEL Data Files…");
         let staged = ["b.dat", "d.dat", "e.dat"];
         ask!(h, OpenData, {"dir": dir, "clear": true, "stage": staged}).unwrap();
+        for file in ["p0", "p1", "p2", "p3"] {
+            std::fs::write(dir.join(file), FEFF).unwrap();
+        }
+        for file in ["p0", "p1", "p2"] {
+            add_path(h, &dir.join(file));
+        }
+        ask!(h, SetPath, {"index": 1, "select": true}).unwrap();
         for w in crate::mcp::WINDOW_NAMES {
             *h.state_mut().mcp_window_slot(w).unwrap().0 = true;
         }
         h.run();
 
-        type Change<'a> = &'a dyn Fn(&mut App) -> Result<String, String>;
         let changes: [(&str, &str, Change); 11] = [
             (
                 "Open data",
@@ -11703,8 +11755,25 @@ mod held_results {
                 &|h| ask!(h, PlotData, {"action": "clear"}),
             ),
         ];
+        let in_tabs: [(Tab, &str, Change); 2] = [
+            (
+                Tab::Feffit,
+                "a path added",
+                &|h| ask!(h, AddPath, {"path": dir.join("p3")}),
+            ),
+            (Tab::Feffit, "a path removed", &|h| {
+                let indices = vec![0.into()];
+                ask!(h, RemovePaths { indices: indices })
+            }),
+        ];
+        let changes = changes.map(|(window, when, change)| (None, window, when, change));
+        let in_tabs = in_tabs.map(|(tab, when, change)| (Some(tab), ":", when, change));
         let mut found = Vec::new();
-        for (window, when, change) in changes {
+        for (tab, window, when, change) in changes.into_iter().chain(in_tabs) {
+            if let Some(tab) = tab {
+                h.state_mut().tab = tab;
+                h.run();
+            }
             let before = controls(h);
             change(h).unwrap();
             h.run();
@@ -11729,23 +11798,29 @@ mod held_results {
         assert!(found.is_empty(), "{}", found.join("\n"));
     }
 
+    /// The keyboard on `row` while a request makes a `change`, then `typed`,
+    /// or Space.
+    fn type_on(h: &mut App, row: &str, change: Change, typed: Option<&str>) {
+        let rows = controls(h);
+        let id = rows.get(row).unwrap_or_else(|| panic!("{row}: {rows:#?}"));
+        let row = h.query_all_by(|n| n.locate().0 == *id).next().unwrap();
+        row.focus();
+        h.run();
+        change(h).unwrap();
+        h.run();
+        match typed {
+            Some(typed) => h.event(egui::Event::Text(typed.to_owned())),
+            None => h.key_press(egui::Key::Space),
+        }
+        h.run();
+    }
+
     /// A key pressed on the row of a file or a curve acts on that one, also
     /// when a request took the one above it out of the list since.
     #[test]
     fn a_key_on_the_row_of_a_file_acts_on_that_file() {
         let (mut h, dir) = files_listed("rowoffile");
         let h = &mut h;
-        let press =
-            |h: &mut App, row: &str, change: &dyn Fn(&mut App) -> Result<String, String>| {
-                let id = controls(h)[row];
-                let row = h.query_all_by(|n| n.locate().0 == id).next().unwrap();
-                row.focus();
-                h.run();
-                change(h).unwrap();
-                h.run();
-                h.key_press(egui::Key::Space);
-                h.run();
-            };
         let curves = |h: &App| -> Vec<String> {
             let rows = controls(h).into_keys();
             let of = rows
@@ -11755,35 +11830,91 @@ mod held_results {
         ask!(h, PlotData, {"graph_item": "f", "action": "add_groups"}).unwrap();
         h.run();
         assert_eq!(curves(h), ["a", "b", "p_k.chi", "q_k.chi", "r_k.chi", "s"]);
-        press(
+        type_on(
             h,
             "Plot Data: Button Remove a",
             &|h| ask!(h, PlotData, {"graph_item": "k.chi", "action": "add_groups"}),
+            None,
         );
         assert_eq!(
             curves(h),
             ["b", "p_k.chi", "q_k.chi", "r_k.chi"],
             "the ✕ of a"
         );
-        press(h, "Plot Data: Button Remove q_k.chi", &|h| {
+        let gone: Change = &|h| {
             std::fs::remove_file(dir.join("p_k.chi")).unwrap();
             ask!(h, PlotData, {"kweight": 3})
-        });
+        };
+        type_on(h, "Plot Data: Button Remove q_k.chi", gone, None);
         assert_eq!(curves(h), ["b", "r_k.chi"], "the ✕ of q");
 
         only(h, None);
         let staged = ["b.dat", "d.dat", "e.dat"];
         ask!(h, OpenData, {"dir": dir, "clear": true, "stage": staged}).unwrap();
         h.run();
-        press(
+        type_on(
             h,
             "Open data: Button d.dat selected",
             &|h| ask!(h, OpenData, {"unstage": ["b.dat"]}),
+            None,
         );
         click(h, "<=");
         let left = ask!(h, OpenData, {}).unwrap();
         let staged = left.lines().find_map(|line| line.strip_prefix("staged: "));
         assert_eq!(staged, dir.join("e.dat").to_str(), "the row of d");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A key pressed on the row of a path acts on that path, also when a request
+    /// removed the one above it since, and one pressed on the settings of the
+    /// selected path never acts on another that a request selected since.
+    #[test]
+    fn a_key_on_the_row_of_a_path_acts_on_that_path() {
+        let dir = folder("rowofpath", &["p0", "p1", "p2"].map(|f| (f, FEFF)));
+        let mut h = harness();
+        let h = &mut h;
+        h.state_mut().tab = Tab::Feffit;
+        for file in ["p0", "p1", "p2"] {
+            add_path(h, &dir.join(file));
+        }
+        h.run();
+        let paths = |h: &mut App, n: usize| -> Vec<String> {
+            let path = |i: usize| ask!(h, SetPath, {"index": i}).unwrap();
+            (0..n).map(path).collect()
+        };
+        let row = ": CheckBox include this path in the fit |  | p1  (reff=2.548) | ";
+        let first_removed: Change = &|h| {
+            let indices = vec![0.into()];
+            ask!(h, RemovePaths { indices: indices })
+        };
+        type_on(h, row, first_removed, None);
+        let [p1, p2] = &paths(h, 2)[..] else {
+            unreachable!()
+        };
+        assert!(
+            p1.contains("\"p1\"") && p1.contains("enabled = false"),
+            "{p1}"
+        );
+        assert!(
+            p2.contains("\"p2\"") && p2.contains("enabled = true"),
+            "{p2}"
+        );
+
+        let selected = |i: usize| move |h: &mut App| ask!(h, SetPath, {"index": i, "select": true});
+        for (row, typed) in [
+            (": TextInput e0 ", Some("+9")),
+            (": Button Remove |  | Init | ", None),
+            (": Button Init ", None),
+        ] {
+            selected(0)(h).unwrap();
+            ask!(h, SetPath, {"index": 1, "ei": "7"}).unwrap();
+            h.run();
+            type_on(h, row, &selected(1), typed);
+            assert_eq!(h.state().feffit.path_count(), 2, "{row}");
+            let told = &paths(h, 2)[1];
+            let kept = told.contains("e0 = del_e0;") && told.contains("ei = 7;");
+            assert!(kept, "{row}: {told}");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

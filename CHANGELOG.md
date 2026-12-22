@@ -474,6 +474,8 @@ versioned independently.
   μ₀−μ and not kʷ·χ(k); it says why the fit is hidden.
 - Removing a Feffit path over MCP (`remove_paths`) leaves the selected
   path selected; removing one before it selected the next path.
+- A key pressed or text typed on a Feffit path acts on that path, also
+  when an MCP client removed or selected another one meanwhile.
 
 ## [0.4.1] - 2026-12-17
 

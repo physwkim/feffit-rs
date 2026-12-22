@@ -320,6 +320,11 @@ impl PathRow {
         }
     }
 
+    /// What tells the path's widgets from those of another.
+    fn key(&self) -> (usize, String) {
+        (self.number, self.label.clone())
+    }
+
     /// Reset this path's parameters to the standard first-shell starter wiring
     /// (the original "Init" button for the selected path).
     fn reset_specs(&mut self) {
@@ -2155,36 +2160,38 @@ impl FeffitUi {
                     .max_height(132.0)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        for i in 0..n {
+                        let rows = self.paths.iter_mut().enumerate();
+                        let key = |(_, p): &(usize, &mut PathRow)| p.key();
+                        crate::widgets::keyed_rows(ui, rows, key, |ui, (i, p)| {
                             ui.horizontal(|ui| {
-                                ui.checkbox(&mut self.paths[i].enabled, "")
+                                ui.checkbox(&mut p.enabled, "")
                                     .on_hover_text("include this path in the fit");
                                 let selected = i == self.selected_path;
-                                let text = format!(
-                                    "{}  (reff={:.3})",
-                                    self.paths[i].label, self.paths[i].reff
-                                );
+                                let text = format!("{}  (reff={:.3})", p.label, p.reff);
                                 if ui.selectable_label(selected, text).clicked() {
                                     self.selected_path = i;
                                 }
                             });
-                        }
+                        });
                     });
                 ui.horizontal(|ui| {
                     let idx = self.selected_path;
-                    if crate::widgets::delete_box(ui)
-                        .on_hover_text("remove the selected path")
-                        .clicked()
-                    {
-                        remove_path = Some(idx);
-                    }
-                    if ui
-                        .button("Init")
-                        .on_hover_text("reset the selected path's parameters to their defaults")
-                        .clicked()
-                    {
-                        self.paths[idx].reset_specs();
-                    }
+                    let p = &mut self.paths[idx];
+                    crate::widgets::keyed_row(ui, p.key(), |ui| {
+                        if crate::widgets::delete_box(ui)
+                            .on_hover_text("remove the selected path")
+                            .clicked()
+                        {
+                            remove_path = Some(idx);
+                        }
+                        if ui
+                            .button("Init")
+                            .on_hover_text("reset the selected path's parameters to their defaults")
+                            .clicked()
+                        {
+                            p.reset_specs();
+                        }
+                    });
                     if ui
                         .button("Init all")
                         .on_hover_text("reset every path's parameters to their defaults")
@@ -2195,9 +2202,8 @@ impl FeffitUi {
                         }
                     }
                 });
-                let idx = self.selected_path;
-                {
-                    let p = &mut self.paths[idx];
+                let p = &mut self.paths[self.selected_path];
+                crate::widgets::keyed_row(ui, p.key(), |ui| {
                     ui.weak(format!(
                         "{}  (reff={:.3}, nleg={})",
                         p.label, p.reff, p.nleg
@@ -2222,7 +2228,7 @@ impl FeffitUi {
                                     )
                                     .on_hover_text(hint)
                                 });
-                                egui::ComboBox::from_id_salt(("ploc", idx, li))
+                                egui::ComboBox::from_id_salt(("ploc", li))
                                     .selected_text(kind_name(loc.kind))
                                     .width(56.0)
                                     .show_ui(ui, |ui| {
@@ -2279,7 +2285,7 @@ impl FeffitUi {
                     if let Some(s02) = &p.s02_override {
                         ui.weak(format!("s02 = {s02}  (from .inp)"));
                     }
-                }
+                });
                 if let Some(i) = remove_path {
                     self.remove_path(i);
                 }
