@@ -96,6 +96,12 @@ impl ReadingFormat {
         }
     }
 
+    pub fn end_edit(&mut self) {
+        if let Self::Read(import) = self {
+            import.end_edit();
+        }
+    }
+
     pub fn summary(&self) -> String {
         match self {
             Self::NoFile => "(no file staged — no reading format)".to_owned(),
@@ -220,6 +226,22 @@ impl ImportState {
         self.mu_col = self.mu_col.min(last);
         self.channels.resize(self.file.ncols().max(1), false);
         Ok(())
+    }
+
+    /// Read the file again with the header count typed or dragged so far.
+    fn end_edit(&mut self) {
+        if let Some(n) = self.skip_edit.take() {
+            self.reread(Some(n));
+        }
+    }
+
+    /// [`set_header_skip`](Self::set_header_skip), a refusal shown under the
+    /// field.
+    fn reread(&mut self, skip: Option<usize>) {
+        self.skip_error = self
+            .set_header_skip(skip)
+            .err()
+            .map(|e| format!("Header lines not changed: {e}"));
     }
 
     /// The monitor-reading policy the current selection asks for.
@@ -476,10 +498,7 @@ impl ImportState {
             }
         });
         if let Some(skip) = new_skip {
-            self.skip_error = self
-                .set_header_skip(skip)
-                .err()
-                .map(|e| format!("Header lines not changed: {e}"));
+            self.reread(skip);
         }
         if let Some(e) = &self.skip_error {
             ui.colored_label(ui.visuals().error_fg_color, e);

@@ -356,12 +356,13 @@ fn a_typed_setting_goes_to_the_group_it_was_typed_for() {
 }
 
 /// MCP requests handled in one frame do what they do in a frame each: those
-/// after a group was picked work with that group's settings.
+/// after a group was picked work with that group's settings, and a number
+/// being typed is of the group it was typed for.
 #[test]
 fn requests_in_one_frame_leave_what_they_leave_apart() {
     use crate::mcp::McpRequest;
     let dir = folder("oneframe", &[("a.dat", CU_XMU), ("b.dat", &shifted(-2.0))]);
-    let made = |apart: bool| -> Vec<(f64, f64)> {
+    let made = |typed: bool, apart: bool| -> Vec<(f64, f64)> {
         let mut h = harness();
         load(&mut h, &[dir.join("a.dat"), dir.join("b.dat")]);
         let app = h.state_mut();
@@ -371,6 +372,9 @@ fn requests_in_one_frame_leave_what_they_leave_apart() {
         h.state_mut().session.current = Some(0);
         h.state_mut().tab = Tab::Autobk;
         h.run();
+        if typed {
+            type_in(&mut h, "Rbkg", "1.7");
+        }
         let set = serde_json::json!({ "autobk": { "kmin": 3.0 } });
         let set = Box::new(serde_json::from_value(set).unwrap());
         let reply = || tokio::sync::oneshot::channel().0;
@@ -399,8 +403,11 @@ fn requests_in_one_frame_leave_what_they_leave_apart() {
         });
         with.collect()
     };
-    let (together, apart) = (made(false), made(true));
-    assert_eq!((&together, together[1]), (&apart, (1.4, 3.0)));
+    for (typed, rbkg) in [(false, 1.0), (true, 1.7)] {
+        let wanted = vec![(rbkg, 2.0), (1.4, 3.0)];
+        let made = (made(typed, false), made(typed, true));
+        assert_eq!(made, (wanted.clone(), wanted), "typed {typed}");
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -2075,21 +2082,111 @@ fn a_chi_files_header_names_its_groups_settings() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+const HEADER_LINES: &str = "Lines to treat as header (skip) before the data";
+
+/// Type `text` over the number field called `name`, and leave the cursor in it.
+fn type_in(h: &mut Harness<'static, XafsViewApp>, name: &str, text: &str) {
+    let mut fields = h.query_all_by(|n| n.role() == egui::accesskit::Role::SpinButton);
+    let named = |n: &egui_kittest::Node| n.accesskit_node().label().as_deref() == Some(name);
+    fields.find(named).unwrap().focus();
+    drop(fields);
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text(text.to_owned()));
+    h.run();
+}
+
+/// What a number typed decides is done with it, though the cursor is still in
+/// its field: neither an MCP client nor a screen reader moves the cursor.
+#[test]
+fn a_number_typed_counts_for_what_starts_before_its_field_is_left() {
+    use crate::mcp::McpRequest;
+    type App = Harness<'static, XafsViewApp>;
+    type Starts = fn(&mut App, &std::path::Path);
+    fn over_mcp(h: &mut App, request: McpRequest) {
+        let ctx = h.ctx.clone();
+        h.state_mut().handle_mcp_request(request, &ctx);
+    }
+    let dir = folder("midtype", &[("a.dat", CU_XMU), ("b.dat", &shifted(-2.0))]);
+    let mut found = Vec::new();
+
+    let builds: [(&str, Starts); 2] = [
+        ("over MCP", |h, _| {
+            let args = serde_json::from_value(serde_json::json!({ "start": true })).unwrap();
+            let (reply, _) = tokio::sync::oneshot::channel();
+            over_mcp(h, McpRequest::OpenData { args, reply });
+        }),
+        ("by a screen reader", |h, _| {
+            h.get_by_label("Autobk Start").click_accesskit();
+        }),
+    ];
+    for (how, start) in builds {
+        let mut h = harness();
+        let app = h.state_mut();
+        app.open_data.open_on(None, Vec::new());
+        let raw = dir.join("a.dat").display().to_string().into();
+        app.open_data.apply_mcp(None, &[raw], &[], false).unwrap();
+        app.sync_import_to_representative();
+        h.run();
+        type_in(&mut h, HEADER_LINES, "50");
+        start(&mut h, &dir);
+        settle(&mut h);
+        let points = h.state().session.groups[0].energy.len();
+        if points != CU_XMU.lines().count() - 50 {
+            found.push(format!("50 header lines, built {how}: {points} points"));
+        }
+    }
+
+    let runs: [(&str, Starts); 4] = [
+        ("Multiple AUTOBK over MCP", |h, _| {
+            let (reply, _) = tokio::sync::oneshot::channel();
+            over_mcp(h, McpRequest::RunMultiAutobk { reply });
+        }),
+        ("Multiple AUTOBK by a screen reader", |h, _| {
+            h.get_by_label("Multiple AUTOBK").click_accesskit();
+        }),
+        ("an Athena project over MCP", |h, dir| {
+            let args = serde_json::json!({ "action": "save", "path": dir.join("typed.prj") });
+            let args = serde_json::from_value(args).unwrap();
+            let (reply, _) = tokio::sync::oneshot::channel();
+            over_mcp(h, McpRequest::Athena { args, reply });
+        }),
+        ("an Athena project from the menu", |h, dir| {
+            h.state_mut().save_athena(&dir.join("typed.prj")).unwrap();
+        }),
+    ];
+    for (what, start) in runs {
+        let mut h = harness();
+        load(&mut h, &[dir.join("a.dat"), dir.join("b.dat")]);
+        h.state_mut().session.current = Some(0);
+        h.state_mut().tab = Tab::Autobk;
+        h.run();
+        let before = std::fs::read_to_string(dir.join("ak.chi")).unwrap();
+        type_in(&mut h, "Rbkg", "1.7");
+        start(&mut h, &dir);
+        h.step();
+        h.key_press(egui::Key::Enter);
+        settle(&mut h);
+        let prj = dir.join("typed.prj");
+        let used = if prj.exists() {
+            let saved = feffit::xasdata::AthenaProject::read(&prj).unwrap();
+            std::fs::remove_file(&prj).unwrap();
+            saved.records[0].arg_f64("bkg_rbkg") == Some(1.7)
+        } else {
+            std::fs::read_to_string(dir.join("ak.chi")).unwrap() != before
+        };
+        if !used || h.state().status.line().contains("dropped") {
+            found.push(format!("Rbkg, {what}: {}", h.state().status.line()));
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The number typed is what the field shows from then on, so it has to count
 /// when the field goes away before Enter.
 #[test]
 fn a_number_typed_counts_when_its_window_or_menu_is_closed() {
-    use egui::accesskit::Role;
-    let type_in = |h: &mut Harness<'static, XafsViewApp>, name: &str, text: &str| {
-        let mut fields = h.query_all_by(|n| n.role() == Role::SpinButton);
-        let named = |n: &egui_kittest::Node| n.accesskit_node().label().as_deref() == Some(name);
-        fields.find(named).unwrap().focus();
-        drop(fields);
-        h.run();
-        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-        h.event(egui::Event::Text(text.to_owned()));
-        h.run();
-    };
     let dir = folder("goes-away", &[("short.dat", SHORT)]);
     let mut h = harness();
     let app = h.state_mut();
@@ -2098,8 +2195,7 @@ fn a_number_typed_counts_when_its_window_or_menu_is_closed() {
     app.open_data.apply_mcp(None, &[raw], &[], false).unwrap();
     app.sync_import_to_representative();
     h.run();
-    let lines = "Lines to treat as header (skip) before the data";
-    type_in(&mut h, lines, "3");
+    type_in(&mut h, HEADER_LINES, "3");
     h.state_mut().open_data.open = false;
     h.run();
     h.state_mut().open_data.open = true;

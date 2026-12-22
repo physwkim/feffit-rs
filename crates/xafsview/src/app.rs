@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use eframe::egui;
-use feffit::xasdata::{ColumnFile, Folders, ReduceError, XasGroup};
+use feffit::xasdata::{ColumnFile, Folders, ReduceError, ReduceParams, XasGroup};
 use rsplot::widget::form;
 
 use crate::align_ui::AlignWindow;
@@ -694,6 +694,7 @@ impl XafsViewApp {
     /// methods the GUI buttons call, so an agent and a user produce identical
     /// sessions (including the written output files).
     fn handle_mcp_request(&mut self, req: mcp::McpRequest, ctx: &egui::Context) {
+        self.end_edits();
         self.follow_current();
         match req {
             mcp::McpRequest::LoadData { paths, reply } => self.mcp_load_data(paths, reply),
@@ -2424,6 +2425,7 @@ impl XafsViewApp {
     /// A representative that cannot be read or a reading format that cannot
     /// build keeps the staged set. Returns the report when nothing is new.
     fn open_data_start(&mut self) -> Result<Option<String>, String> {
+        self.end_edits();
         let Some(setup) = staged_setup(&self.import)? else {
             return Ok(None);
         };
@@ -2484,7 +2486,7 @@ impl XafsViewApp {
     /// job started; when not, the status line says why.
     fn load_athena(&mut self, path: std::path::PathBuf) -> bool {
         let imported = match feffit::xasdata::AthenaProject::read(&path) {
-            Ok(project) => project.to_groups(&self.reduction.reduce_params()),
+            Ok(project) => project.to_groups(&self.settings()),
             Err(e) => {
                 self.status
                     .error(format!("{}: not opened: {e}", file_name_of(&path)));
@@ -2552,13 +2554,15 @@ impl XafsViewApp {
     /// is returned with what the project does not carry on the lines below.
     fn save_athena(&mut self, path: &std::path::Path) -> Result<String, String> {
         let mut notes = Vec::new();
-        let outcome = self.write_athena(path, &mut notes);
+        let fallback = self.settings();
+        let outcome = self.write_athena(path, &fallback, &mut notes);
         self.status.report(outcome, notes)
     }
 
     fn write_athena(
         &self,
         path: &std::path::Path,
+        fallback: &ReduceParams,
         notes: &mut Vec<LogEntry>,
     ) -> Result<String, String> {
         let targets = self.session.run_targets();
@@ -2572,7 +2576,7 @@ impl XafsViewApp {
         let foils = saved.iter().filter(|g| g.reference.is_some()).count();
         let exported = feffit::xasdata::AthenaProject::from_groups(
             saved.iter().copied(),
-            &self.reduction.reduce_params(),
+            fallback,
             &format!("XAFSView {}", env!("CARGO_PKG_VERSION")),
         );
         exported
@@ -2792,6 +2796,20 @@ impl XafsViewApp {
             .follow_group(self.session.current.zip(self.session.current_group()));
     }
 
+    /// End the edits whose field still has the cursor, as leaving it does. An
+    /// MCP request, a screen reader's click and the watcher do not move it.
+    fn end_edits(&mut self) {
+        self.end_edit();
+        self.import.end_edit();
+    }
+
+    /// The reduction's settings, for a job or a saved file: every edit ends
+    /// first.
+    fn settings(&mut self) -> ReduceParams {
+        self.end_edits();
+        self.reduction.reduce_params()
+    }
+
     fn end_finished_edit(&mut self, ctx: &egui::Context) {
         if !self.reduction.editing(ctx, self.session.current_stamp()) {
             self.end_edit();
@@ -2812,16 +2830,17 @@ impl XafsViewApp {
     /// the status line (nothing to reduce, no μ(E), or the job slot is busy).
     fn run_reduction(&mut self) -> bool {
         // The run may be of other groups than the one edited.
-        self.end_edit();
+        let ReduceParams {
+            pre,
+            autobk: bk,
+            ft,
+            xftr: xr,
+        } = self.settings();
         let targets = self.session.run_targets();
         if targets.is_empty() {
             self.status.error("No data to reduce.");
             return false;
         }
-        let pre = self.reduction.pre_params();
-        let bk = self.reduction.autobk_params();
-        let ft = self.reduction.ft_params();
-        let xr = self.reduction.xftr_params();
         // Snapshot the targets with a μ(E) for the worker.
         let (with_mu, skipped) = self.with_mu(targets.iter().copied());
         let items: Vec<(Stamp, XasGroup)> = with_mu
@@ -3203,10 +3222,12 @@ impl XafsViewApp {
             self.status.error("No groups loaded.");
             return false;
         }
-        let pre = self.reduction.pre_params();
-        let bk = self.reduction.autobk_params();
-        let ft = self.reduction.ft_params();
-        let xr = self.reduction.xftr_params();
+        let ReduceParams {
+            pre,
+            autobk: bk,
+            ft,
+            xftr: xr,
+        } = self.settings();
         let total = self.session.groups.len();
         // A group without μ(E) is left as it is.
         let (with_mu, skipped) = self.with_mu(0..total);
@@ -3324,10 +3345,12 @@ impl XafsViewApp {
             number,
             ..
         } = setup;
-        let pre = self.reduction.pre_params();
-        let bk = self.reduction.autobk_params();
-        let ft = self.reduction.ft_params();
-        let xr = self.reduction.xftr_params();
+        let ReduceParams {
+            pre,
+            autobk: bk,
+            ft,
+            xftr: xr,
+        } = self.settings();
         let total = paths.len();
         let started = self.jobs.start("Batch μ(E)", total, move |job| {
             // Read + build + auto-reduce on the worker; the built groups are
@@ -5913,7 +5936,7 @@ impl XafsViewApp {
             self.run_multi_autobk();
         }
         if let Some(m) = change.set_e0 {
-            let fallback = self.reduction.reduce_params();
+            let fallback = self.settings();
             let (changes, msg) =
                 self.set_e0
                     .set_current(&self.session.groups, self.session.current, m, &fallback);

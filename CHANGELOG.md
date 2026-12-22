@@ -330,6 +330,8 @@ versioned independently.
   next edit.
 - The Settings menu stays open while its font size is typed or its MCP
   server box is checked.
+- A header line count typed in Open data counts for a build started over
+  MCP before the field is left.
 
 ## [0.4.1] - 2026-12-17
 
