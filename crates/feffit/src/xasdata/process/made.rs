@@ -91,10 +91,10 @@ impl XasGroup {
             merged: _,
             // Kept by all, or as `how` says.
             absorber,
+            source_header,
             i0,
             signal,
             reference,
-            source_header,
             importance,
             data_type,
             normalized,
@@ -105,6 +105,7 @@ impl XasGroup {
             XasGroup::from_mu(label, x, y)
         };
         group.absorber = absorber.clone();
+        group.source_header = source_header.clone();
         match how {
             How::Merge(space) => {
                 group.merged = Some(space);
@@ -118,7 +119,6 @@ impl XasGroup {
                 group.i0 = i0.clone();
                 group.signal = signal.clone();
                 group.reference = reference.clone();
-                group.source_header = source_header.clone();
                 group.importance = *importance;
                 group.data_type = *data_type;
                 group.normalized = *normalized;

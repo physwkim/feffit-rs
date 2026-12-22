@@ -128,8 +128,8 @@ pub struct XasGroup {
     pub chiq_im: Option<Vec<f64>>,
 
     // --- provenance (for the output-file headers) --------------------------
-    /// Raw comment/header lines of the source file this group was read from,
-    /// kept verbatim so the `.chi`/`.dat`/`.fit` writers can echo the original
+    /// Raw comment/header lines of the source file this group, or the one it
+    /// was made from, was read from, kept verbatim so the `.chi`/`.dat`/`.fit` writers can echo the original
     /// beamline header into their provenance block. Empty when the group was
     /// not built from a file with a header (e.g. `from_chi`).
     #[serde(default)]

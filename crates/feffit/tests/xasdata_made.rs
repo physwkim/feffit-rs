@@ -1,0 +1,427 @@
+//! What a tool keeps of the group it works on, swept over every field of
+//! [`XasGroup`]: the names come from the struct as it is serialized, so a new
+//! field fails here until a table below says what becomes of it.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+use feffit::xasdata::process::difference::DiffForm;
+use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
+use feffit::xasdata::process::rebin::{RebinGrid, rebin_group};
+use feffit::xasdata::process::{How, compute_like};
+use feffit::xasdata::{
+    AthenaArgs, AutobkParams, DataType, FtParams, PreEdgeParams, ReduceParams, Reference, Window,
+    XasGroup, XftrParams, reduce_group,
+};
+use serde_json::Value;
+
+/// A group's fields by name, those of its reference, its Athena record and
+/// the settings it was reduced with each on its own; one that is not there
+/// has no entry.
+type Fields = BTreeMap<String, Value>;
+
+fn fields(g: &XasGroup) -> Fields {
+    fn add(out: &mut Fields, name: String, v: Value) {
+        match v {
+            Value::Object(m) => m
+                .into_iter()
+                .for_each(|(k, v)| add(out, format!("{name}.{k}"), v)),
+            Value::Null => {}
+            v => {
+                out.insert(name, v);
+            }
+        }
+    }
+    let Value::Object(top) = serde_json::to_value(g).unwrap() else {
+        panic!("a group is an object");
+    };
+    let mut out = Fields::new();
+    for (k, v) in top {
+        add(&mut out, k, v);
+    }
+    out
+}
+
+/// A group without anything of its own, but settings, each at its default.
+fn blank() -> Fields {
+    fields(&XasGroup {
+        reduced_with: Some(ReduceParams::default()),
+        ..XasGroup::default()
+    })
+}
+
+/// Settings that each differ from the default.
+fn settings() -> ReduceParams {
+    let k: Vec<f64> = (0..300).map(|i| 0.05 * f64::from(i)).collect();
+    let chi = k.iter().map(|k| 0.1 * (4.4 * k).sin()).collect();
+    ReduceParams {
+        pre: PreEdgeParams {
+            e0: Some(8980.5),
+            step: Some(2.5),
+            nnorm: Some(1),
+            nvict: 1,
+            npre: 0,
+            pre1: Some(-140.0),
+            pre2: Some(-40.0),
+            norm1: Some(120.0),
+            norm2: Some(700.0),
+            make_flat: false,
+        },
+        autobk: AutobkParams {
+            rbkg: 1.1,
+            nknots: Some(9),
+            ek0: Some(8980.5),
+            edge_step: Some(2.5),
+            kmin: 0.5,
+            kmax: Some(13.5),
+            kweight: 2,
+            dk: 0.5,
+            win: Window::Kaiser,
+            nfft: 1024,
+            kstep: 0.04,
+            nclamp: 4,
+            clamp_lo: 2.0,
+            clamp_hi: 12.0,
+            k_std: Some(k),
+            chi_std: Some(chi),
+        },
+        ft: FtParams {
+            kmin: 2.5,
+            kmax: 11.5,
+            kweight: 3,
+            dk: 1.5,
+            window: Window::Parzen,
+            rmax_out: 8.0,
+            nfft: 1024,
+            kstep: 0.04,
+        },
+        xftr: XftrParams {
+            rmin: 1.2,
+            rmax: 2.8,
+            dr: 0.3,
+            rweight: 1,
+            window: Window::Welch,
+            qmax_out: 13.0,
+            nfft: 1024,
+        },
+    }
+}
+
+fn record(key: &str) -> AthenaArgs {
+    AthenaArgs {
+        key: key.to_owned(),
+        args: vec![
+            ("bkg_z".to_owned(), "cu".into()),
+            ("fft_edge".to_owned(), "k".into()),
+            ("importance".to_owned(), "3".into()),
+        ],
+        other: vec!["$xdi = ''".to_owned()],
+        project: 7,
+        standard: Some((vec![0.0, 1.0], vec![0.1, 0.2])),
+        journal: vec!["a line".to_owned()],
+    }
+}
+
+/// The Cu foil with a value of its own in every field, but for the data type
+/// a μ(E) has.
+fn mu_group() -> XasGroup {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/cu.xmu");
+    let (energy, mu): (Vec<f64>, Vec<f64>) = std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.trim().starts_with('#'))
+        .map(|l| {
+            let mut it = l.split_whitespace().map(|v| v.parse::<f64>().unwrap());
+            (it.next().unwrap(), it.next().unwrap())
+        })
+        .unzip();
+    let ramp = |a: f64| Some((0..mu.len()).map(|i| a + 1e-3 * i as f64).collect());
+    let mut g = XasGroup {
+        filename: Some("cu.xmu".into()),
+        source_header: vec!["# Beamline: 13-BM-D".to_owned()],
+        energy_shift: 0.5,
+        energy_shift_error: Some(0.125),
+        i0: ramp(1.0),
+        it: ramp(2.0),
+        iflu: ramp(3.0),
+        iref: ramp(4.0),
+        signal: ramp(5.0),
+        stddev: ramp(6.0),
+        ..XasGroup::from_mu("cu", energy, mu.clone())
+    };
+    let p = settings();
+    reduce_group(&mut g, &p.pre, &p.autobk, &p.ft, &p.xftr, 1.0).unwrap();
+    g.reference = Some(Reference {
+        mu: mu.iter().map(|m| 0.5 * m + 1.0).collect(),
+        e0: Some(8979.0),
+        athena: Some(record("foil")),
+    });
+    g.athena = Some(record("data"));
+    g.importance = Some(3.0);
+    g.absorber = Some(("Cu".to_owned(), "K".to_owned()));
+    g.merged = Some(MergeSpace::Chi);
+    g
+}
+
+/// The same as a XANES spectrum normalized already: a value of its own in
+/// every field.
+fn xanes_group() -> XasGroup {
+    XasGroup {
+        data_type: DataType::Xanes,
+        normalized: true,
+        merged: Some(MergeSpace::Norm),
+        ..mu_group()
+    }
+}
+
+/// What is computed of a spectrum with its settings.
+const DERIVED: &str = "e0 edge_step pre1 pre2 norm1 norm2 nnorm rbkg pre_edge post_edge norm flat \
+     dmude bkg delta_bkg k chi delta_chi r chir_mag chir_re chir_im q chiq_mag chiq_re chiq_im";
+
+/// The names of a table's `row`; `x.*` is every field below `x`.
+fn names<'a>(row: &'a str, all: &'a BTreeSet<String>) -> impl Iterator<Item = &'a str> {
+    row.split_whitespace().flat_map(move |name| {
+        let below = name.strip_suffix('*');
+        all.iter().map(String::as_str).filter(move |f| match below {
+            Some(below) => f.starts_with(below),
+            None => *f == name,
+        })
+    })
+}
+
+/// A field without a value of its own cannot be seen lost: name it here.
+#[test]
+fn the_sweeps_group_has_a_value_of_its_own_in_every_field() {
+    let (full, blank) = (fields(&xanes_group()), blank());
+    let same: Vec<_> = full
+        .iter()
+        .filter(|(k, v)| blank.get(*k) == Some(v))
+        .collect();
+    assert!(same.is_empty(), "at the default: {same:?}");
+    let Value::Object(all) = serde_json::to_value(XasGroup::default()).unwrap() else {
+        panic!("a group is an object");
+    };
+    let held = |name: &String| full.keys().any(|k| k.split('.').next() == Some(name));
+    let missing: Vec<_> = all.keys().filter(|k| !held(k)).collect();
+    assert!(missing.is_empty(), "without a value: {missing:?}");
+}
+
+/// The columns of the tables of made groups.
+fn column(how: How) -> usize {
+    match how {
+        How::Merge(MergeSpace::Mu) => 0,
+        How::Merge(MergeSpace::Norm) => 1,
+        How::Merge(MergeSpace::Chi) => 2,
+        How::Rebin => 3,
+        How::Difference(DiffForm::Mu) => 4,
+        How::Difference(_) => 5,
+        How::CorrectedMu => 6,
+        How::CorrectedChi => 7,
+    }
+}
+
+const COLUMNS: usize = 8;
+
+fn hows() -> Vec<How> {
+    let mut hows = vec![
+        How::Merge(MergeSpace::Mu),
+        How::Merge(MergeSpace::Norm),
+        How::Merge(MergeSpace::Chi),
+        How::Rebin,
+        How::CorrectedMu,
+        How::CorrectedChi,
+    ];
+    hows.extend(DiffForm::ALL.map(How::Difference));
+    let columns: BTreeSet<usize> = hows.iter().map(|&h| column(h)).collect();
+    assert!(columns.into_iter().eq(0..COLUMNS), "a tool is not swept");
+    hows
+}
+
+/// The group the tool makes of `source` as `how`, not computed yet.
+fn make(source: &XasGroup, how: How) -> XasGroup {
+    let less = |y: &[f64]| y.iter().map(|v| 0.9 * v).collect::<Vec<_>>();
+    match how {
+        How::Merge(space) => {
+            let mut second = source.clone();
+            second.label = "second".to_owned();
+            second.importance = Some(1.0);
+            second.absorber = Some(("Fe".to_owned(), "L3".to_owned()));
+            second.source_header = vec!["# Beamline: another".to_owned()];
+            second.mu = less(&source.mu);
+            second.norm = source.norm.as_deref().map(less);
+            second.chi = source.chi.as_deref().map(less);
+            if let Some(foil) = &mut second.reference {
+                foil.mu = less(&foil.mu);
+                foil.e0 = Some(8978.0);
+                foil.athena = None;
+            }
+            merge_groups(&[source, &second], space, MergeWeight::Importance)
+                .unwrap()
+                .group
+        }
+        How::Rebin => rebin_group(source, &RebinGrid::default()).unwrap(),
+        How::Difference(_) | How::CorrectedMu | How::CorrectedChi => {
+            let (x, y) = match how {
+                How::CorrectedChi => (&source.k, &source.chi),
+                _ => (&Some(source.energy.clone()), &Some(source.mu.clone())),
+            };
+            let (x, y) = (x.as_deref().unwrap(), y.as_deref().unwrap());
+            XasGroup::made(source, how, "made", x[2..].to_vec(), less(&y[2..]))
+        }
+    }
+}
+
+/// Fields and what each tool makes of the source's, a letter for a column
+/// each — `K`ept, `S`et anew or `.` dropped — and why.
+type Table = &'static [(&'static str, &'static str, &'static str)];
+
+/// Every field of `of(source, how)` against `table`, for each tool, on a μ(E)
+/// and on a XANES spectrum, for which a field is kept or dropped only when it
+/// is for both.
+fn check(table: Table, among: impl Fn(&str) -> bool, of: impl Fn(&XasGroup, How) -> XasGroup) {
+    let sources = [mu_group(), xanes_group()].map(|g| (fields(&g), g));
+    let blank = blank();
+    let mut all: BTreeSet<String> = sources[0].0.keys().cloned().collect();
+    all.extend(blank.keys().cloned());
+    all.retain(|f| among(f));
+    let mut wrong = Vec::new();
+    let mut listed = BTreeSet::new();
+    for (row, _, why) in table {
+        for f in names(row, &all) {
+            assert!(listed.insert(f), "{f} is in two rows");
+        }
+        assert!(!why.is_empty());
+    }
+    for f in &all {
+        if !listed.contains(f.as_str()) {
+            wrong.push(format!("{f} is not in the table"));
+        }
+    }
+    for how in hows() {
+        let made = sources.each_ref().map(|(s, g)| (s, fields(&of(g, how))));
+        for (row, fates, why) in table {
+            assert_eq!(fates.len(), COLUMNS, "{row}");
+            for f in names(row, &all) {
+                let fate = if made.iter().all(|(s, m)| m.get(f) == s.get(f)) {
+                    'K'
+                } else if made.iter().all(|(_, m)| m.get(f) == blank.get(f)) {
+                    '.'
+                } else {
+                    'S'
+                };
+                let want = fates.as_bytes()[column(how)] as char;
+                if fate != want {
+                    wrong.push(format!("{how:?}: {f} is {fate}, not {want} ({why})"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Merged as μ(E), normalized μ(E), χ(k); rebinned; difference in μ(E), in
+/// another form; μ(E), χ(k) corrected for self-absorption.
+const MADE: Table = &[
+    ("label", "SSSSSSSS", "the tool names it"),
+    ("energy mu", "SS.SSSS.", "the spectrum the tool computed"),
+    ("k chi", "..S....S", "the spectrum the tool computed"),
+    ("stddev", "SSS.....", "the spread is a merge's"),
+    ("merged", "SSS.....", "Athena's is_merge"),
+    ("absorber", "KKKKKKKK", "it is the source's element still"),
+    (
+        "source_header",
+        "KKKKKKKK",
+        "Demeter's xdi_make_clone keeps it",
+    ),
+    (
+        "importance",
+        "KKKK....",
+        "Athena clones these, not the others",
+    ),
+    ("data_type", "KK.K.SK.", "a difference is XANES but in μ(E)"),
+    ("normalized", "KK.K.S..", "a corrected spectrum is μ(E)"),
+    ("i0 signal", "...S....", "the source's on the new energies"),
+    (
+        "reference.mu",
+        "SS.S....",
+        "the source's on the new energies, or the scans' merged",
+    ),
+    (
+        "reference.e0 reference.athena.*",
+        "KK.K....",
+        "it is the first foil",
+    ),
+    ("it iflu iref", "........", "columns μ(E) was made of"),
+    (
+        "filename athena.*",
+        "........",
+        "it is of no file and no record",
+    ),
+    (
+        "energy_shift energy_shift_error",
+        "........",
+        "its energies are the shifted ones",
+    ),
+];
+
+/// `made` keeps only what the table says of the source.
+#[test]
+fn a_made_group_keeps_what_the_table_says_of_its_source() {
+    let derived = |f: &str| DERIVED.split_whitespace().any(|d| d == f);
+    check(
+        MADE,
+        |f| !f.starts_with("reduced_with") && (!derived(f) || matches!(f, "k" | "chi")),
+        make,
+    );
+}
+
+/// The settings a made group is computed with.
+const COMPUTED: Table = &[
+    (
+        "reduced_with.pre.pre1 reduced_with.pre.pre2 reduced_with.pre.norm1 reduced_with.pre.norm2 \
+         reduced_with.pre.nnorm reduced_with.pre.nvict reduced_with.pre.npre reduced_with.pre.make_flat",
+        "KKKKKKKK",
+        "any group's",
+    ),
+    (
+        "reduced_with.autobk.rbkg reduced_with.autobk.nknots reduced_with.autobk.kmin \
+         reduced_with.autobk.kmax reduced_with.autobk.kweight reduced_with.autobk.dk \
+         reduced_with.autobk.win reduced_with.autobk.nfft reduced_with.autobk.kstep \
+         reduced_with.autobk.nclamp reduced_with.autobk.clamp_lo reduced_with.autobk.clamp_hi",
+        "KKKKKKKK",
+        "any group's",
+    ),
+    (
+        "reduced_with.ft.* reduced_with.xftr.*",
+        "KKKKKKKK",
+        "any group's",
+    ),
+    (
+        "reduced_with.pre.e0 reduced_with.autobk.ek0",
+        "KKK.KKK.",
+        "at the source's E0; a rebinned one finds its own, χ(k) has none",
+    ),
+    (
+        "reduced_with.pre.step reduced_with.autobk.edge_step",
+        "K.KK....",
+        "a step on the scale of the source's μ(E)",
+    ),
+    (
+        "reduced_with.autobk.k_std reduced_with.autobk.chi_std",
+        "KKKK....",
+        "a standard for the source's χ(k)",
+    ),
+];
+
+#[test]
+fn a_made_group_is_computed_with_the_settings_the_table_says() {
+    check(
+        COMPUTED,
+        |f| f.starts_with("reduced_with"),
+        |source, how| {
+            let mut made = make(source, how);
+            compute_like(&mut made, source, how, &ReduceParams::default()).unwrap();
+            made
+        },
+    );
+}
