@@ -530,6 +530,115 @@ fn a_standard_shorter_than_its_background_is_told_by_group() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// An E0 set outside the data stays set, as in larch, and whatever finds its
+/// own in its place says so, once for each group, with both.
+#[test]
+fn an_e0_set_outside_the_data_is_told_by_group() {
+    use serde_json::json;
+    const OUTSIDE: &str = ": E0 5000.00 eV is outside its energies: computed at 89";
+    fn told(text: &str) -> Vec<&str> {
+        let of = |line| str::split_once(line, OUTSIDE).map(|(before, _)| before);
+        text.lines()
+            .filter_map(of)
+            .map(|before| before.rsplit("; ").next().unwrap())
+            .collect()
+    }
+    let mut bench = ToolBench::new("e0told");
+    let dir = bench.dir.clone();
+    let count = |reply: &str, n: usize| {
+        let first = reply.lines().next().unwrap();
+        let want = format!(", {n} with an E₀ set outside the data");
+        assert!(first.contains(&want), "{reply}");
+    };
+    let on_panel = |bench: &ToolBench| {
+        let note = OUTSIDE.trim_start_matches(": ");
+        bench.h.query_all_by_label_contains(note).count()
+    };
+    bench
+        .call("select_groups", &json!({"indices": [0]}))
+        .unwrap();
+    bench.h.run();
+    assert_eq!(on_panel(&bench), 0);
+
+    bench
+        .call("set_params", &json!({"autobk": {"e0": 5000}}))
+        .unwrap();
+    let reply = bench.call("run_autobk", &json!({})).unwrap();
+    assert_eq!(told(&reply), ["cu_000"], "run_autobk: {reply}");
+    assert_eq!(told(bench.h.state().status.line()), ["cu_000"]);
+    let g = &bench.h.state().session.groups[0];
+    assert_eq!(g.reduced_with.as_ref().unwrap().pre.e0, Some(5000.0));
+    assert_eq!(bench.h.state().reduction.pre_params().e0, Some(5000.0));
+
+    let reply = bench.call("run_multi_autobk", &json!({})).unwrap();
+    assert_eq!(told(&reply), ["cu_000", "cu_001", "cu_002"], "{reply}");
+    count(&reply, 3);
+    bench.h.run();
+    assert_eq!(
+        on_panel(&bench),
+        1,
+        "the current group's, on the Autobk tab"
+    );
+
+    bench.h.state_mut().tab = Tab::Autobk;
+    type_in(&mut bench.h, "Rbkg", "1.2");
+    bench.h.key_press(egui::Key::Enter);
+    bench.h.run();
+    let line = bench.h.state().status.line().to_owned();
+    assert!(line.starts_with("AUTOBK preview: "), "{line}");
+    assert_eq!(told(&line), ["cu_000"], "a field changed by hand");
+
+    let cut = json!({"action": "remove_range", "side": "between", "e1": 9100, "e2": 9105});
+    let reply = bench.call("edit_mu", &cut).unwrap();
+    assert_eq!(told(&reply), ["cu_000"], "edit_mu: {reply}");
+
+    let path = dir.join("outside.prj");
+    let project = |action| json!({"action": action, "path": path});
+    bench.call("athena", &project("save")).unwrap();
+    let mut saved = feffit::xasdata::AthenaProject::read(&path).unwrap();
+    saved.records[0].set_arg("bkg_e0", 5000.0);
+    saved.write(&path).unwrap();
+    let reply = bench.call("athena", &project("open")).unwrap();
+    assert_eq!(told(&reply), ["cu_000"], "athena: {reply}");
+    count(&reply, 1);
+
+    let raw = json!({"clear": true, "stage": [dir.join("raw.dat")], "start": true});
+    let reply = bench.call("open_data", &raw).unwrap();
+    assert_eq!(told(&reply), ["raw"], "open_data: {reply}");
+    count(&reply, 1);
+
+    bench
+        .call("set_params", &json!({"autobk": {"e0_auto": true}}))
+        .unwrap();
+    let reply = bench.call("run_multi_autobk", &json!({})).unwrap();
+    assert!(told(&reply).is_empty(), "{reply}");
+    assert!(!reply.contains("outside the data"), "{reply}");
+    bench.h.run();
+    assert_eq!(on_panel(&bench), 0);
+
+    // Moved with its foil, a group keeps the E0 set for it.
+    let e0 = json!({"autobk": {"e0": 8979}});
+    bench.call("set_params", &e0).unwrap();
+    let reply = bench.call("run_multi_autobk", &json!({})).unwrap();
+    assert!(!reply.contains("outside"), "{reply}");
+    bench.h.state_mut().session.change(1, |g| {
+        let (mu, e0, athena) = (g.mu.clone(), None, None);
+        g.reference = Some(feffit::xasdata::Reference { mu, e0, athena });
+    });
+    let mut moved = |by: i32| {
+        let args = json!({"mode": "calibrate", "compare": "reference", "group": "cu_001",
+            "from": 8979, "to": 8979 + by});
+        bench.call("align", &args).unwrap()
+    };
+    let reply = moved(1);
+    assert_eq!(reply.lines().count(), 1, "{reply}");
+    let reply = moved(1000);
+    let note = "cu_001: E0 8979.00 eV is outside its energies: computed at 99";
+    assert!(reply.lines().last().unwrap().starts_with(note), "{reply}");
+    assert!(bench.h.state().status.text(Some(1)).contains(note));
+    std::fs::remove_dir_all(&bench.dir).unwrap();
+}
+
 /// After a tool replaced the current group, setting a field back to the
 /// value of the last refit runs the reduction again: the group no longer
 /// holds what that refit made.

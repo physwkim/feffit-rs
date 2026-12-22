@@ -2674,6 +2674,7 @@ const WITHOUT_A_CASE: [(&str, &[&str]); 4] = [
             "Session::add_group",
             "Stages::of",
             "XasGroup::clear_derived",
+            "XasGroup::e0_note",
             "XasGroup::e0_or_setting",
             "XasGroup::from_chi",
             "XasGroup::from_mu",

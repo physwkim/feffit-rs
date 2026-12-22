@@ -18,6 +18,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::digits::given;
 use crate::xasdata::athena::AthenaArgs;
 use crate::xasdata::batch::ReduceParams;
 use crate::xasdata::process::merge::MergeSpace;
@@ -258,6 +259,19 @@ impl XasGroup {
             Some(e0) => Ok(e0),
             None => crate::xasproc::find_e0(&self.energy, &self.mu),
         }
+    }
+
+    /// The E0 set for it and the one it was computed at, when the one set lies
+    /// outside its data: a reduction then takes the one it finds, as larch does.
+    pub fn e0_note(&self) -> Option<String> {
+        let (set, used) = (self.reduced_with.as_ref()?.pre.e0?, self.e0?);
+        (set != used).then(|| {
+            let set = given(set, format!("{set:.2}"));
+            format!(
+                "E0 {set} eV is outside its energies: computed at {used:.2} eV, \
+                 the one found on its μ(E)"
+            )
+        })
     }
 
     /// The k its background's χ(k) standard covers, when the background goes

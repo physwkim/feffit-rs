@@ -617,6 +617,10 @@ impl ReductionUi {
                 ),
             };
             crate::widgets::when_some(ui, skips, |ui, skips| ui.weak(skips));
+            let e0_note = found.and_then(feffit::xasdata::XasGroup::e0_note);
+            crate::widgets::when_some(ui, e0_note, |ui, note| {
+                ui.colored_label(ui.visuals().warn_fg_color, note)
+            });
             ui.horizontal_top(|ui| {
                 if chi_only {
                     ui.disable();

@@ -585,6 +585,9 @@ versioned independently.
 - The library's `mback`, `mback_norm` and `diffkk` refuse energies that
   run back: `mback` could panic on them, and `mback_norm` matched over
   the wrong points. The app sorts a scan when it reads it.
+- An E₀ set outside a group's data is told, by group and with both
+  values: the reduction takes the one it finds on μ(E) in its place, as
+  larch does, and nothing said so.
 
 ## [0.4.1] - 2026-12-17
 

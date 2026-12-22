@@ -236,6 +236,35 @@ fn a_point_without_a_number_in_the_standard_is_refused_by_its_k() {
     std::fs::remove_file(&path).unwrap();
 }
 
+/// A reduction finds its own E0 where the one set is not between the second
+/// energy and the last but one, as larch does; the group tells both.
+#[test]
+fn an_e0_set_outside_the_data_is_told() {
+    let (energy, mu) = edge(400, 1.0);
+    let reduced = |e0: Option<f64>| {
+        let mut p = ReduceParams::default();
+        p.pre.e0 = e0;
+        let mut g = XasGroup::from_mu("cu", energy.clone(), mu.clone());
+        reduce_group(&mut g, &p.pre, &p.autobk, &p.ft, &p.xftr, 1.0).unwrap();
+        g
+    };
+    let own = reduced(None);
+    assert_eq!(own.e0_note(), None);
+    let used = own.e0.unwrap();
+    assert_eq!(reduced(Some(used + 3.5)).e0_note(), None);
+    let last = energy.len() - 1;
+    for outside in [energy[0], energy[last], 9.0] {
+        let mut g = reduced(Some(outside));
+        let want = format!(
+            "E0 {outside:.2} eV is outside its energies: computed at {used:.2} eV, \
+             the one found on its μ(E)"
+        );
+        assert_eq!(g.e0_note(), Some(want));
+        g.clear_derived();
+        assert_eq!(g.e0_note(), None, "computed at none");
+    }
+}
+
 /// AUTOBK carries a standard on at its end value, as larch does; the group
 /// tells which k that is.
 #[test]
