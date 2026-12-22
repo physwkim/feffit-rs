@@ -22,7 +22,10 @@ use feffit::xafsft::{
     Window, fft_padded, ftwindow, ifft_padded, xftf, xftf_fast, xftf_prep, xftr, xftr_fast,
 };
 use feffit::xasdata::batch::ReduceParams;
-use feffit::xasdata::process::align::AlignFit;
+use feffit::xasdata::process::align::{
+    AlignFit, AlignWith, Spectrum, align_groups, align_spectra, apply_alignment, calibrate_group,
+    shift_group,
+};
 use feffit::xasdata::process::change_data_type;
 use feffit::xasdata::process::difference::{DiffForm, difference, spline_area};
 use feffit::xasdata::process::e0::{E0Method, e0_by, set_e0};
@@ -32,9 +35,9 @@ use feffit::xasdata::process::rebin::{RebinGrid, rebin_and_compute, rebin_group}
 use feffit::xasdata::process::selfabs::{Sample, XrayTables, atoms, booth, fluo, troger};
 use feffit::xasdata::process::whiteline::{white_line, white_line_of};
 use feffit::xasdata::{
-    DataType, FtParams, RangeSide, SmoothForm, XasGroup, XftrParams, auto_deglitch, autobk_group,
-    deglitch_point, deglitch_range, find_glitches, normalize, reduce_all, reduce_group, smooth_mu,
-    trim, xftf_group, xftr_group,
+    DataType, FtParams, RangeSide, Reference, SmoothForm, XasGroup, XftrParams, auto_deglitch,
+    autobk_group, deglitch_point, deglitch_range, find_glitches, normalize, reduce_all,
+    reduce_group, smooth_mu, trim, xftf_group, xftr_group,
 };
 use feffit::xasproc::clean::{deglitch_point_mask, deglitch_range_mask, glitch_indices, trim_mask};
 use feffit::xasproc::mathutils::{convolve_full, convolve_valid, dmude, gradient, polyfit, smooth};
@@ -1520,6 +1523,86 @@ fn self_absorption() -> Vec<Case> {
     ]
 }
 
+/// A scan with a reference foil of its own.
+fn with_foil(at: &At) -> XasGroup {
+    let mut g = normalized("scan", at);
+    g.reference = Some(Reference {
+        mu: g.mu.clone(),
+        e0: None,
+        athena: None,
+    });
+    g
+}
+
+/// The alignment and calibration of a scan.
+fn moved() -> Vec<Case> {
+    vec![
+        ("align_spectra", |at| {
+            let (energy, mu) = spectrum(&At::default());
+            let (data_energy, data_mu) = spectrum(at);
+            let standard = Spectrum {
+                energy: &energy,
+                mu: &mu,
+                e0: at.num("Spectrum.e0 (standard)", 8979.0),
+            };
+            let data = Spectrum {
+                energy: &data_energy,
+                mu: &data_mu,
+                e0: at.num("Spectrum.e0 (data)", 8980.0),
+            };
+            let from = at.num("AlignFit.range (from)", -20.0);
+            let to = at.num("AlignFit.range (to)", 50.0);
+            [false, true]
+                .into_iter()
+                .flat_map(|smooth| {
+                    let range = (from, to);
+                    says!(align_spectra(standard, data, &AlignFit { range, smooth }))
+                })
+                .collect()
+        }),
+        ("align_groups", |at| {
+            let range = (
+                at.num("AlignFit.range (from)", -20.0),
+                at.num("AlignFit.range (to)", 50.0),
+            );
+            let fit = AlignFit {
+                range,
+                ..AlignFit::default()
+            };
+            let (standard, data) = (with_foil(&At::default()), with_foil(at));
+            [AlignWith::Mu, AlignWith::Reference]
+                .into_iter()
+                .flat_map(|with| says!(align_groups(&standard, &data, with, &fit)))
+                .collect()
+        }),
+        ("shift_group", |at| {
+            let mut g = normalized("scan", at);
+            g.chi = Some(Vec::new());
+            let (delta, e0) = (at.num("delta", 0.5), at.unset("e0"));
+            let done = shift_group(&mut g, delta, e0, &fallback(at));
+            fills!(done, numbers(&g))
+        }),
+        ("apply_alignment", |at| {
+            let mut g = normalized("scan", at);
+            let (shift, error) = (at.num("shift", 0.5), at.unset("error"));
+            let done = apply_alignment(&mut g, shift, error, &reduce_params(&At::default()));
+            fills!(done, (numbers(&g), g.energy_shift_error))
+        }),
+        ("calibrate_group", |at| {
+            let (from, to) = (at.num("from", 8979.5), at.num("to", 8979.0));
+            let params = reduce_params(&At::default());
+            [AlignWith::Mu, AlignWith::Reference]
+                .into_iter()
+                .flat_map(|with| {
+                    let mut g = with_foil(at);
+                    let done = calibrate_group(&mut g, from, to, with, &params);
+                    fills!(done, (numbers(&g), g.reference.as_ref().map(|r| r.e0)))
+                })
+                .collect()
+        }),
+    ]
+}
+
 /// Every energy is as far from one that large: none is the nearest.
 #[test]
 fn no_point_is_nearest_to_an_energy_without_bounds() {
@@ -1548,6 +1631,7 @@ fn every_number_is_computed_with_or_refused_by_name() {
         cursors(),
         process_tools(),
         self_absorption(),
+        moved(),
     ]
     .concat()
     .par_iter()

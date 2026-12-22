@@ -6,6 +6,7 @@
 
 use super::{ProcessError, interp_extrapolated};
 use crate::lm::{LmfitConfig, lmfit_leastsq};
+use crate::number;
 use crate::xasdata::XasGroup;
 use crate::xasdata::athena::Stages;
 use crate::xasdata::batch::ReduceParams;
@@ -142,14 +143,17 @@ pub fn align_spectra(
     data: Spectrum,
     fit: &AlignFit,
 ) -> Result<Alignment, ProcessError> {
+    number::size("the standard's e0", standard.e0)?;
+    number::size("the data's e0", data.e0)?;
+    number::end("range", fit.range.0)?;
+    number::end("range", fit.range.1)?;
     let xs = standard.energy;
     let i1 = index_of(xs, standard.e0 + fit.range.0);
     let i2 = index_of(xs, standard.e0 + fit.range.1);
     if i2 < i1 + 2 || data.energy.len() < 2 {
-        return Err(ProcessError::TooFewPoints {
-            what: "the alignment range",
-            need: 2,
-        });
+        return Err(ProcessError::Invalid(
+            "the alignment range holds fewer than 2 points about the standard's E0".to_owned(),
+        ));
     }
     let target = fit.derivative(standard.mu, xs)?;
     let resid = |p: &[f64]| {
@@ -213,6 +217,17 @@ pub fn shift_group(
     e0: Option<f64>,
     fallback: &ReduceParams,
 ) -> Result<(), ReduceError> {
+    number::size("delta", delta)?;
+    e0.map_or(Ok(()), |e0| number::size("e0", e0))?;
+    move_by(group, delta, e0, fallback)
+}
+
+fn move_by(
+    group: &mut XasGroup,
+    delta: f64,
+    e0: Option<f64>,
+    fallback: &ReduceParams,
+) -> Result<(), ReduceError> {
     let params = super::with_e0(group.settings(fallback).into_owned(), e0);
     let stages = Stages::of(group);
     for e in &mut group.energy {
@@ -236,7 +251,7 @@ fn shift_to(
     fallback: &ReduceParams,
 ) -> Result<(), ReduceError> {
     let total = athena_ev(total);
-    shift_group(group, total - group.energy_shift, e0, fallback)?;
+    move_by(group, total - group.energy_shift, e0, fallback)?;
     group.energy_shift = total;
     Ok(())
 }
@@ -250,6 +265,8 @@ pub fn apply_alignment(
     error: Option<f64>,
     fallback: &ReduceParams,
 ) -> Result<(), ReduceError> {
+    number::size("shift", shift)?;
+    error.map_or(Ok(()), |error| number::size("error", error))?;
     shift_to(group, group.energy_shift + shift, None, fallback)?;
     group.energy_shift_error = error.map(athena_ev);
     Ok(())
@@ -266,6 +283,8 @@ pub fn calibrate_group(
     with: AlignWith,
     fallback: &ReduceParams,
 ) -> Result<(), ReduceError> {
+    number::size("from", from)?;
+    number::size("to", to)?;
     let e0 = match with {
         AlignWith::Mu => Some(to),
         AlignWith::Reference => None,
