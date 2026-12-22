@@ -302,12 +302,13 @@ pub fn polyfit(x: &[f64], y: &[f64], deg: usize) -> Result<Vec<f64>, BadNumber> 
 
 /// `np.interp(xnew, x, y)`: piecewise-linear interpolation with the endpoints
 /// held constant outside `[x[0], x[-1]]` (no extrapolation), and NaN at a NaN
-/// `xnew`. `x` must be increasing and, as numpy requires, not empty.
+/// `xnew`. `x` must be increasing. Where numpy raises, of arrays of unequal
+/// length the points both have are used, and of none the values are NaN.
 pub fn interp_linear(xnew: &[f64], x: &[f64], y: &[f64]) -> Vec<f64> {
-    let n = x.len();
+    let n = x.len().min(y.len());
     xnew.iter()
         .map(|&xv| {
-            if xv.is_nan() {
+            if n == 0 || xv.is_nan() {
                 return f64::NAN;
             }
             if xv <= x[0] {

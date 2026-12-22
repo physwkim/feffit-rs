@@ -23,9 +23,11 @@ pub enum Interp {
 /// Exact reproduction of `numpy.interp(xq, xp, fp)`:
 /// linear interpolation, clamped to `fp[0]` / `fp[last]` outside `[xp[0], xp[last]]`,
 /// and NaN at a NaN `xq`. `xp` must be sorted ascending (the feff.dat k grid is).
+/// Where numpy raises, of arrays of unequal length the points both have are
+/// used, and of none the value is NaN.
 pub fn interp_linear(xq: f64, xp: &[f64], fp: &[f64]) -> f64 {
-    let n = xp.len();
-    debug_assert_eq!(n, fp.len());
+    let n = xp.len().min(fp.len());
+    let xp = &xp[..n];
     if n == 0 || xq.is_nan() {
         return f64::NAN;
     }

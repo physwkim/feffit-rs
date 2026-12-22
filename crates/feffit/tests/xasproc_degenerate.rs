@@ -6,7 +6,7 @@ use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
 use feffit::xasdata::{
     FtParams, SmoothForm, XasGroup, XftrParams, reduce_group, smooth_mu, xftf_group, xftr_group,
 };
-use feffit::xasproc::mathutils::smooth;
+use feffit::xasproc::mathutils::{interp_linear, smooth};
 use feffit::xasproc::{
     AutobkParams, ConvParams, DeconvParams, MbackNormParams, PreEdgeParams, RebinParams,
     ReduceError, Region, autobk, autobk_delta_chi, diffkk, find_e0, find_energy_step, mback_norm,
@@ -800,4 +800,14 @@ fn mismatched_array_lengths_are_refused_not_asserted() {
         autobk(&e, &mu, &with_std(Vec::new(), Vec::new())).err(),
         Some(too_few(Region::Spectrum, 1, 0))
     );
+}
+
+/// numpy raises for both; arrays of unequal length have the points both have.
+#[test]
+fn interpolating_among_no_points_gives_no_number() {
+    let (x, y) = ([1.0, 2.0, 3.0], [5.0, 7.0]);
+    assert!(feffit::feffdat::interp_linear(1.5, &[], &[]).is_nan());
+    assert!(interp_linear(&[1.5], &[], &[])[0].is_nan());
+    assert_eq!(feffit::feffdat::interp_linear(1.5, &x, &y), 6.0);
+    assert_eq!(interp_linear(&[1.5, 9.0], &x, &y), [6.0, 7.0]);
 }

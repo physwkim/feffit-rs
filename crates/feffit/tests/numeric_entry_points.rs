@@ -2055,6 +2055,14 @@ fn mathematics() -> Vec<Case> {
         ("atomic_mass", |at| {
             says!(feffdat::atomic_mass(at.int("iz", 29).into()))
         }),
+        ("interp_linear", |at| {
+            let (k, chi) = chi_of_k(at);
+            let xq = at.num("xq", 2.02);
+            says!((
+                feffdat::interp_linear(xq, &k, &chi),
+                mathutils::interp_linear(&[xq], &k, &chi),
+            ))
+        }),
         ("CubicSpline::eval", |at| {
             let (k, chi) = chi_of_k(at);
             says!(CubicSpline::new(&k, &chi).map(|s| s.eval(at.num("t", 2.02))))
