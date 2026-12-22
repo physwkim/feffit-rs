@@ -203,6 +203,9 @@ versioned independently.
   they take `_2`, `_3`, … instead.
 - Save Items no longer replaces a table that holds groups not in the
   current run; it writes `save_items_2_*.txt` instead.
+- A FEFF run no longer replaces other files in the Atoms folder, nor
+  lists path files left there by an earlier run; a run with different
+  results goes to a `feff_2`, `feff_3`, … folder inside it.
 
 ## [0.4.1] - 2026-12-17
 

@@ -2608,6 +2608,461 @@ fn saved_items_go_only_over_a_table_of_their_groups() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// What a tool writes, for [`every_write_spares_what_is_not_its_own`].
+enum Writes {
+    Nothing(&'static str),
+    /// Files XAFSView names, by `run` on an app that `ready` prepared.
+    Chosen {
+        ready: Ready,
+        run: ChosenRun,
+        /// Files that carry no mark of what they are for: one is the run's own
+        /// only when it is the same to the byte.
+        unmarked: bool,
+    },
+    /// The one file its argument names, on an app with groups and a fit.
+    Named(NamedRun),
+}
+type Ready = fn(&mut Harness<'static, XafsViewApp>, &std::path::Path);
+type ChosenRun = fn(&mut Harness<'static, XafsViewApp>, &std::path::Path) -> Result<String, String>;
+type NamedRun = fn(&mut Harness<'static, XafsViewApp>, &str) -> Result<String, String>;
+
+/// Every MCP tool. A tool left out fails the sweep by its name.
+fn writes(tool: &str) -> Writes {
+    use crate::mcp::McpRequest as Ask;
+    use serde_json::{from_value, json};
+    use std::path::Path;
+    type H = Harness<'static, XafsViewApp>;
+
+    const SHOWS: Writes = Writes::Nothing("only shows or reports");
+    const SETS: Writes = Writes::Nothing("only changes the session or a window's fields");
+    const ADDS: Writes = Writes::Nothing("its groups are written by run_autobk");
+    fn nothing(_: &mut H, _: &Path) {}
+    fn chosen(ready: Ready, run: ChosenRun) -> Writes {
+        Writes::Chosen {
+            ready,
+            run,
+            unmarked: false,
+        }
+    }
+
+    match tool {
+        "load_data" => chosen(nothing, |h, dir| {
+            for paths in [&["cu.dat"][..], &["low.dat", "high.dat"]] {
+                let paths = paths.iter().map(|name| dir.join(name)).collect();
+                ask(h, |reply| Ask::LoadData { paths, reply })?;
+            }
+            Ok(String::new())
+        }),
+        "open_data" => chosen(nothing, |h, dir| {
+            let args = json!({ "stage": [dir.join("cu.dat"), dir.join("low.dat")], "start": true });
+            let args = from_value(args).unwrap();
+            ask(h, |reply| Ask::OpenData { args, reply })
+        }),
+        "watcher" => chosen(
+            |h, dir| load(h, &[dir.join("cu.dat")]),
+            |h, dir| {
+                let scans = dir.join("scans");
+                let _ = std::fs::remove_dir_all(&scans);
+                std::fs::create_dir(&scans).unwrap();
+                let mut call = |args| {
+                    let args = from_value(args).unwrap();
+                    ask(h, |reply| Ask::Watcher { args, reply })
+                };
+                call(json!({
+                    "action": "start", "dir": scans, "pattern": "*", "kind": "wildcard"
+                }))?;
+                for (scan, de) in [("scan.001", 0.5), ("scan.002", 1.0)] {
+                    std::fs::write(scans.join(scan), shifted(de)).unwrap();
+                    call(json!({ "action": "check" }))?;
+                }
+                call(json!({ "action": "stop" }))?;
+                settle(h);
+                Ok(String::new())
+            },
+        ),
+        "run_autobk" => chosen(fitted, |h, _| ask(h, |reply| Ask::RunAutobk { reply })),
+        "run_multi_autobk" => chosen(fitted, |h, _| ask(h, |reply| Ask::RunMultiAutobk { reply })),
+        "run_fit" => chosen(fitted, |h, _| {
+            let mode = Some("fit".to_owned());
+            ask(h, |reply| Ask::RunFit { mode, reply })
+        }),
+        "feffit_batch" => chosen(fitted, |h, _| {
+            for args in [
+                json!({ "action": "run_all" }),
+                json!({ "action": "save_chi" }),
+                json!({ "action": "save_items", "items": ["e0", "delr", "n", "reff+delr"] }),
+            ] {
+                let args = from_value(args).unwrap();
+                ask(h, |reply| Ask::FeffitBatch { args, reply })?;
+            }
+            Ok(String::new())
+        }),
+        "run_feff" => Writes::Chosen {
+            ready: |h, _| h.state_mut().feff_inp = CU_FEFF_INP.to_owned(),
+            run: |h, _| {
+                let backend = Some("feff8l".to_owned());
+                ask(h, |reply| Ask::RunFeff { backend, reply })
+            },
+            unmarked: true,
+        },
+        "insitu_map" => Writes::Named(|h, path| {
+            let args = from_value(json!({ "channel": "xanes", "save": path })).unwrap();
+            ask(h, |reply| Ask::InsituMap { args, reply })
+        }),
+        "lcf" => Writes::Named(|h, path| {
+            let args =
+                json!({ "target": "cu", "standards": ["cu", "low"], "series": true, "save": path });
+            let args = from_value(args).unwrap();
+            ask(h, |reply| Ask::Lcf { args, reply })
+        }),
+        "group_values" => Writes::Named(|h, path| {
+            let args = from_value(json!({ "groups": "all", "save": path })).unwrap();
+            ask(h, |reply| Ask::GroupValues { args, reply })
+        }),
+        "peak_fit" => Writes::Named(|h, path| {
+            let args = json!({ "group": "cu", "save": path, "lineshapes": [{ "shape": "atan" }] });
+            let args = from_value(args).unwrap();
+            ask(h, |reply| Ask::PeakFit { args, reply })
+        }),
+        "time_resolved" => Writes::Named(|h, path| {
+            let scans = h.state().session.groups.iter();
+            let scans: Vec<_> = scans.filter_map(|g| g.filename.clone()).collect();
+            let args = from_value(json!({ "files": scans, "save": path })).unwrap();
+            ask(h, |reply| Ask::TimeResolved { args, reply })
+        }),
+        "athena" => Writes::Named(|h, path| {
+            let args = from_value(json!({ "action": "save", "path": path })).unwrap();
+            ask(h, |reply| Ask::Athena { args, reply })
+        }),
+        "feffit_file" => Writes::Named(|h, path| {
+            let args = from_value(json!({ "action": "save_result", "path": path })).unwrap();
+            ask(h, |reply| Ask::FeffitFile { args, reply })
+        }),
+        "get_results" | "graph" | "screenshot" | "log" | "about" | "periodic_table"
+        | "ion_chamber" | "powder" | "ke_convert" | "plot_sites" | "open_window"
+        | "close_window" | "set_theme" | "set_tab" | "set_graph" | "set_zoom" | "feffit_graph"
+        | "plot_data" | "xanes" | "mback" | "pca" | "wavelet" => SHOWS,
+        "add_path" | "set_path" | "remove_paths" | "select_groups" | "remove_groups" | "data"
+        | "set_params" | "deglitch" | "edit_mu" | "data_type" | "set_e0" | "theory"
+        | "build_feff_inp" => SETS,
+        "merge" | "align" | "difference" | "self_absorption" | "rebin" => ADDS,
+        "folders" => Writes::Nothing("only makes the folders"),
+        other => panic!("{other}: what does this tool write? Add it to `writes`"),
+    }
+}
+
+const CU_FEFF_INP: &str = "\
+ TITLE small Cu
+ EDGE      K
+ S02       1.0
+ CONTROL   1 1 1 1 1 1
+ PRINT     1 0 0 0 0 3
+ RMAX      3.0000
+ EXCHANGE  0
+
+ POTENTIALS
+ *    ipot   Z   tag
+        0   29   Cu
+        1   29   Cu
+
+ ATOMS
+    0.00000    0.00000    0.00000    0   Cu        0.00000
+    1.80500    1.80500    0.00000    1   Cu        2.55266
+   -1.80500    1.80500    0.00000    1   Cu        2.55266
+    1.80500   -1.80500    0.00000    1   Cu        2.55266
+   -1.80500   -1.80500    0.00000    1   Cu        2.55266
+ END
+";
+
+/// Make an MCP request and step frames until its reply.
+fn ask(
+    h: &mut Harness<'static, XafsViewApp>,
+    request: impl FnOnce(crate::mcp::TextReply) -> crate::mcp::McpRequest,
+) -> Result<String, String> {
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    let ctx = h.ctx.clone();
+    h.state_mut().handle_mcp_request(request(tx), &ctx);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    loop {
+        h.step();
+        match rx.try_recv() {
+            Ok(reply) => return reply,
+            Err(e) => assert!(std::time::Instant::now() < deadline, "no reply: {e}"),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// `cu` and `low` loaded and checked, and a fit of both by one path.
+fn fitted(h: &mut Harness<'static, XafsViewApp>, dir: &std::path::Path) {
+    load(h, &[dir.join("cu.dat"), dir.join("low.dat")]);
+    h.state_mut().session.selected = [0, 1].into();
+    let feff = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../feffit/tests/data/feff0001.dat"
+    );
+    let path = serde_json::from_value(serde_json::json!({ "path": feff })).unwrap();
+    h.state_mut().mcp_add_path(path).unwrap();
+    let mode = Some("fit".to_owned());
+    ask(h, |reply| crate::mcp::McpRequest::RunFit { mode, reply }).unwrap();
+}
+
+/// The buttons that write files on the Autobk and Feffit tabs and in the batch
+/// window.
+fn press_every_save(
+    h: &mut Harness<'static, XafsViewApp>,
+    _: &std::path::Path,
+) -> Result<String, String> {
+    h.state_mut().tab = Tab::Autobk;
+    h.run();
+    for button in ["Autobk Start", "Multiple AUTOBK"] {
+        h.get_by_label(button).click();
+        settle(h);
+    }
+    h.state_mut().tab = Tab::Feffit;
+    h.run();
+    h.get_by_label("Run").click();
+    settle(h);
+    let name = "feffit_batch".to_owned();
+    ask(h, |reply| crate::mcp::McpRequest::OpenWindow {
+        name,
+        reply,
+    })?;
+    h.run();
+    for button in [
+        "Run all",
+        "Save χ data+fit (all groups)",
+        "Save items",
+        "Save items to work folder",
+    ] {
+        h.get_by_label(button).click_accesskit();
+        settle(h);
+    }
+    Ok(String::new())
+}
+
+fn files_under(dir: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut files = std::collections::BTreeMap::new();
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                files.insert(path.clone(), std::fs::read(path).unwrap());
+            }
+        }
+    }
+    files
+}
+
+/// An app whose output folders are those of `project`, once `ready` has
+/// prepared it with folders elsewhere.
+fn app_on(dir: &std::path::Path, project: &str, ready: Ready) -> Harness<'static, XafsViewApp> {
+    let mut h = harness();
+    let folders = |h: &mut Harness<'static, XafsViewApp>, project: &str| {
+        let project = dir.join(project);
+        let folders = &mut h.state_mut().session.folders;
+        folders.autobk_dir = Some(project.join("Autobk"));
+        folders.feffit_dir = Some(project.join("Feffit"));
+        folders.atoms_dir = Some(project.join("Atoms"));
+        folders.results_dir = Some(project.join("Results"));
+    };
+    folders(&mut h, "elsewhere");
+    ready(&mut h, dir);
+    folders(&mut h, project);
+    h
+}
+
+const THEIRS: &[u8] = b"not XAFSView's\n";
+
+fn sweep_folder(tool: &str) -> std::path::PathBuf {
+    let scans = [
+        ("cu.dat", CU_XMU),
+        ("low.dat", &shifted(-2.0)),
+        ("high.dat", &shifted(2.0)),
+    ];
+    folder(&format!("sweep-{tool}"), &scans)
+}
+
+/// Each tool writes over the file it was given, and touches no other.
+fn sweep_named(tools: &[(String, NamedRun)]) {
+    let dir = sweep_folder("named");
+    let mut h = app_on(&dir, "project", fitted);
+    for (tool, run) in tools {
+        let target = dir.join("named.txt");
+        std::fs::write(&target, THEIRS).unwrap();
+        let mut before = files_under(&dir);
+        if let Err(e) = run(&mut h, target.to_str().unwrap()) {
+            panic!("{tool}: {e}");
+        }
+        settle(&mut h);
+        let mut after = files_under(&dir);
+        let (old, new) = (before.remove(&target), after.remove(&target));
+        assert!(
+            new.is_some() && new != old,
+            "{tool} left the file it was given"
+        );
+        assert!(after == before, "{tool} touched another file");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn sweep_chosen(tool: &str, ready: Ready, run: ChosenRun, unmarked: bool) {
+    let dir = sweep_folder(tool);
+    let scans = || ["cu.dat", "low.dat", "high.dat"].map(|name| std::fs::read(dir.join(name)));
+    let before = scans().map(Result::unwrap);
+    let go = |project: &str| {
+        let mut h = app_on(&dir, project, ready);
+        run(&mut h, &dir).unwrap();
+        settle(&mut h);
+        files_under(&dir.join(project))
+    };
+    let alone = go("alone");
+    assert!(!alone.is_empty(), "wrote nothing");
+
+    // Beside files of others under every name it would take.
+    let beside = |path: &std::path::PathBuf| {
+        let name = path.strip_prefix(dir.join("alone")).unwrap();
+        dir.join("shared").join(name)
+    };
+    let theirs: Vec<_> = alone.keys().map(beside).collect();
+    for path in &theirs {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, THEIRS).unwrap();
+    }
+    let shared = go("shared");
+    for path in &theirs {
+        assert!(shared[path] == THEIRS, "replaced {}", path.display());
+    }
+    assert_eq!(shared.len(), 2 * alone.len(), "{:?}", shared.keys());
+
+    // Again: over its own files, and over no other's.
+    for (path, text) in &shared {
+        if text != THEIRS && !unmarked {
+            std::fs::write(path, [text, &b"# stale\n"[..]].concat()).unwrap();
+        }
+    }
+    let again = go("shared");
+    assert!(again.keys().eq(shared.keys()), "{:?}", again.keys());
+    for (path, text) in &again {
+        assert!(*text == shared[path], "left {}", path.display());
+    }
+
+    // With its own files read back in as groups.
+    let mut h = app_on(&dir, "alone", ready);
+    for path in alone.keys() {
+        let paths = vec![path.clone()];
+        let _ = ask(&mut h, |reply| crate::mcp::McpRequest::LoadData {
+            paths,
+            reply,
+        });
+    }
+    let groups = &h.state().session.groups;
+    let all = (0..groups.len()).collect();
+    let from = groups.iter().filter_map(|g| g.filename.clone());
+    let read: Vec<_> = from.filter(|path| alone.contains_key(path)).collect();
+    assert!(!read.is_empty(), "none of its files is a scan");
+    h.state_mut().session.selected = all;
+    let _ = run(&mut h, &dir);
+    settle(&mut h);
+    let now = files_under(&dir.join("alone"));
+    for path in &read {
+        let name = path.display();
+        assert!(now[path] == alone[path], "replaced {name}, read in");
+    }
+    assert!(scans().map(Result::unwrap) == before, "replaced a scan");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Under a name of its own choosing the app replaces no file but one it wrote for
+/// the same thing; under a name the user gave, that file alone. The tools are the
+/// ones the MCP server offers.
+#[test]
+fn every_write_spares_what_is_not_its_own() {
+    let mut chosen: Vec<(String, Ready, ChosenRun, bool)> =
+        vec![("buttons".to_owned(), fitted, press_every_save, false)];
+    let mut named = Vec::new();
+    for tool in crate::mcp::XafsMcp::tool_router().list_all() {
+        let name = tool.name.into_owned();
+        match writes(&name) {
+            Writes::Nothing(why) => {
+                let args = tool.input_schema.get("properties");
+                let saves = args.is_some_and(|args| args.get("save").is_some());
+                assert!(!saves, "{name} {why}, yet it takes `save`");
+            }
+            Writes::Chosen {
+                ready,
+                run,
+                unmarked,
+            } => chosen.push((name, ready, run, unmarked)),
+            Writes::Named(run) => named.push((name, run)),
+        }
+    }
+    let failed: Vec<String> = std::thread::scope(|scope| {
+        let mut runs = vec![("named".to_owned(), scope.spawn(|| sweep_named(&named)))];
+        for (tool, ready, run, unmarked) in chosen {
+            let thread = std::thread::Builder::new().name(tool.clone());
+            let name = tool.clone();
+            let sweep = move || sweep_chosen(&name, ready, run, unmarked);
+            runs.push((tool, thread.spawn_scoped(scope, sweep).unwrap()));
+        }
+        runs.into_iter()
+            .filter_map(|(tool, run)| run.join().is_err().then_some(tool))
+            .collect()
+    });
+    assert!(failed.is_empty(), "{failed:?} failed, as told above");
+}
+
+/// A FEFF run counts only its own path files, another input's run goes to a
+/// folder beside the first's, and a run that fails leaves the Atoms folder as it
+/// was and says where its own files are.
+#[test]
+fn a_feff_run_spares_the_atoms_folders_files() {
+    let dir = folder("feffrun", &[("feff0009.dat", "a path of the user's\n")]);
+    let mut h = harness();
+    h.state_mut().session.folders.atoms_dir = Some(dir.clone());
+    let mut run = |inp: String| {
+        h.state_mut().feff_inp = inp;
+        let backend = Some("feff8l".to_owned());
+        let ran = ask(&mut h, |reply| crate::mcp::McpRequest::RunFeff {
+            backend,
+            reply,
+        });
+        (ran, h.state().feff_tab.last_path_files())
+    };
+    let ran_in = |folder: &std::path::Path| {
+        let said = format!(
+            "Ran OK in {} — 1 feffNNNN.dat: feff0001.dat",
+            folder.display()
+        );
+        (Ok(said), vec![folder.join("feff0001.dat")])
+    };
+    let at = |scale: &str| CU_FEFF_INP.replace("S02       1.0", &format!("S02       {scale}"));
+    assert_eq!(run(at("1.0")), ran_in(&dir));
+    let first = files_under(&dir);
+    assert_eq!(run(at("0.9")), ran_in(&dir.join("feff_2")));
+    assert_eq!(run(at("0.8")), ran_in(&dir.join("feff_3")));
+    assert_eq!(run(at("0.9")), ran_in(&dir.join("feff_2")), "again");
+    let now = files_under(&dir);
+    for (path, text) in &first {
+        assert!(now[path] == *text, "replaced {}", path.display());
+    }
+
+    let (ran, paths) = run("TITLE no atoms\nEND\n".to_owned());
+    assert!(files_under(&dir) == now, "a failed run");
+    assert!(paths.is_empty(), "{paths:?}");
+    let e = ran.unwrap_err();
+    let kept = e
+        .split_once("(its files are in ")
+        .and_then(|(_, kept)| kept.strip_suffix(')'));
+    let kept = std::path::Path::new(kept.expect(&e));
+    assert!(kept.join("feff.inp").is_file(), "{e}");
+    std::fs::remove_dir_all(kept).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A fit over MCP names each group it ran on, the checked ones rather than
 /// the current one, and reports those it fitted also when another has no χ(k).
 #[test]

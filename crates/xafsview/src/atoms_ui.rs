@@ -764,6 +764,12 @@ impl FeffTab {
         }
     }
 
+    /// The folder of the last run's files, if it succeeded.
+    pub fn last_folder(&self) -> Option<&Path> {
+        let run = self.last.as_ref()?.as_ref().ok()?;
+        Some(&run.workdir)
+    }
+
     /// Full paths to the `feffNNNN.dat` files produced by the last successful
     /// run, for the Plot Sites "View Path" overlay. Empty if no run succeeded.
     pub fn last_path_files(&self) -> Vec<PathBuf> {
@@ -836,34 +842,31 @@ impl FeffTab {
 
     /// Spawn the FEFF run on a worker thread so the UI stays responsive.
     fn start_run(&mut self, feff_inp: &str, work_dir: Option<&Path>) {
-        let workdir = work_dir
+        let dir = work_dir
             .map(Path::to_path_buf)
             .unwrap_or_else(|| std::env::temp_dir().join("xafsview_feff"));
-        if let Err(e) = std::fs::create_dir_all(&workdir) {
-            self.last = Some(Err(format!("create {}: {e}", workdir.display())));
-            return;
-        }
         let runner = self.backend.runner();
         let text = feff_inp.to_owned();
         let (tx, rx) = channel();
         std::thread::spawn(move || {
-            let out = match runner {
-                Runner::Feff10 => feffit::feffrun::Backend::Feff10.run(&text, &workdir),
+            let run = |workdir: &Path| match runner {
+                Runner::Feff10 => feffit::feffrun::Backend::Feff10.run(&text, workdir),
                 Runner::Feff8lBundled(dir) => {
-                    feffit::feffrun::Feff8l::with_bin_dir(dir).run(&text, &workdir)
+                    feffit::feffrun::Feff8l::with_bin_dir(dir).run(&text, workdir)
                 }
-                Runner::Feff8lPath => feffit::feffrun::Backend::Feff8l.run(&text, &workdir),
+                Runner::Feff8lPath => feffit::feffrun::Backend::Feff8l.run(&text, workdir),
             };
-            let result = out
-                .map(|out| RunSummary {
-                    workdir: out.workdir,
-                    dat_names: out
-                        .dat_files
-                        .iter()
-                        .filter_map(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()))
-                        .collect(),
-                })
-                .map_err(|e| e.to_string());
+            let ran = crate::outputs::run_into(&dir, "feff", |workdir| {
+                run(workdir).map_err(|e| e.to_string())
+            });
+            let result = ran.map(|(workdir, out)| RunSummary {
+                workdir,
+                dat_names: out
+                    .dat_files
+                    .iter()
+                    .filter_map(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()))
+                    .collect(),
+            });
             let _ = tx.send(result);
         });
         self.rx = Some(rx);

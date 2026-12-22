@@ -4375,7 +4375,10 @@ impl XafsViewApp {
     /// Open a dialog and add the chosen Feff path file(s) to the fit.
     fn add_feff_path(&mut self) {
         let mut dlg = rfd::FileDialog::new().add_filter("FEFF path (feffNNNN.dat)", &["dat"]);
-        if let Some(dir) = &self.session.folders.atoms_dir {
+        let atoms = self.session.folders.atoms_dir.as_deref();
+        let last_run = self.feff_tab.last_folder();
+        let last_run = last_run.filter(|dir| atoms.is_none_or(|atoms| dir.starts_with(atoms)));
+        if let Some(dir) = last_run.or(atoms) {
             dlg = dlg.set_directory(dir);
         }
         let Some(paths) = dlg.pick_files() else {

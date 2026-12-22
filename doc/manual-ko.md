@@ -45,7 +45,7 @@ XAFSView 0.4.1 기준입니다. PLS-II 10C 빔라인에서 측정한 XAFS 데이
 | Data | 원본 스캔 파일, 여기서 만든 `*.xmu` |
 | Autobk | `*k.chi`, `*r.chi`, `*.bkg` (배경 제거 결과) |
 | Feffit | `*k.dat` / `*r.dat` / `*q.dat`, `*.fit` (피팅 결과). 비어 있으면 Data 폴더에 저장 |
-| Atoms | `feff.inp`, FEFF가 만든 `feffNNNN.dat` |
+| Atoms | `feff.inp`, FEFF가 만든 `feffNNNN.dat` (다른 결과가 이미 있으면 그 안의 `feff_2`, `feff_3` 폴더) |
 | Results | Plot Data·In-situ map 등에서 내보낸 파일 |
 
 ## 4. 데이터 열기와 μ(E) 만들기

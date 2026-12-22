@@ -2,9 +2,11 @@
 //! named is written as it is ([`write_named`], [`Outputs::write_typed`]). Under
 //! a name of XAFSView's own choosing ([`Outputs::place`]) a file is replaced
 //! only when it is ours to replace; anything else keeps its name and the output
-//! takes the first free `_2`, `_3`, ….
+//! takes the first free `_2`, `_3`, …. A program that names its files itself
+//! runs in a folder of its own first ([`run_into`]).
 
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -215,14 +217,13 @@ impl<const N: usize> Outputs<N> {
         } else {
             stem
         };
-        let mut stem = base.to_owned();
-        let mut n = 2;
+        let mut n = 1;
         loop {
+            let stem = numbered(base, n);
             let paths = self.paths(&dir, &stem);
             if paths.iter().all(|path| free(path)) && take(&stem) {
                 return Place { stem, paths, owner };
             }
-            stem = format!("{base}_{n}");
             n += 1;
         }
     }
@@ -261,6 +262,88 @@ impl<const N: usize> Place<N> {
             file.write_all(content.as_bytes())
         })
     }
+}
+
+fn numbered(base: &str, n: u32) -> String {
+    if n == 1 {
+        base.to_owned()
+    } else {
+        format!("{base}_{n}")
+    }
+}
+
+/// Run `work` in an empty folder, then put every file it left there in `dir` or,
+/// where one of the names is another file's, in the first of `<name>_2`,
+/// `<name>_3`, … in `dir` where none is. Its files carry no mark of the run they
+/// come from, so a file is ours only if it is the same to the byte, which makes
+/// the same run again go to the same folder. Returns that folder and what `work`
+/// did; files not delivered stay where they are, which the error names.
+pub(crate) fn run_into<T>(
+    dir: &Path,
+    name: &str,
+    work: impl FnOnce(&Path) -> Result<T, String>,
+) -> Result<(PathBuf, T), String> {
+    let made = empty_folder(name).map_err(|e| format!("no folder to run in: {e}"))?;
+    let kept = |e: String| format!("{e} (its files are in {})", made.display());
+    let did = work(&made).map_err(kept)?;
+    let folder = deliver(&made, dir, name).map_err(kept)?;
+    let _ = std::fs::remove_dir_all(&made);
+    Ok((folder, did))
+}
+
+fn empty_folder(name: &str) -> io::Result<PathBuf> {
+    let base = format!("xafsview_{name}_{}", std::process::id());
+    let mut n = 1;
+    loop {
+        let folder = std::env::temp_dir().join(numbered(&base, n));
+        match std::fs::create_dir(&folder) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => n += 1,
+            made => return made.map(|()| folder),
+        }
+    }
+}
+
+fn deliver(made: &Path, dir: &Path, name: &str) -> Result<PathBuf, String> {
+    let read = |entry: io::Result<std::fs::DirEntry>| {
+        let entry = entry?;
+        Ok((entry.file_name(), std::fs::read(entry.path())?))
+    };
+    let files: Vec<(OsString, Vec<u8>)> = std::fs::read_dir(made)
+        .and_then(|entries| entries.map(read).collect())
+        .map_err(|e| format!("read {}: {e}", made.display()))?;
+    let there = |path: &Path, content: &[u8]| {
+        path.metadata()
+            .is_ok_and(|m| m.is_file() && m.len() == content.len() as u64)
+            && std::fs::read(path).is_ok_and(|now| now == content)
+    };
+    let mut n = 1;
+    let folder = loop {
+        let folder = if n == 1 {
+            dir.to_path_buf()
+        } else {
+            dir.join(numbered(name, n))
+        };
+        let free = |path: &Path| path.symlink_metadata().is_err();
+        if (free(&folder) || folder.is_dir())
+            && files.iter().all(|(file, content)| {
+                let path = folder.join(file);
+                free(&path) || there(&path, content)
+            })
+        {
+            break folder;
+        }
+        n += 1;
+    };
+    std::fs::create_dir_all(&folder).map_err(|e| format!("create {}: {e}", folder.display()))?;
+    for (file, content) in files {
+        let path = folder.join(file);
+        if !there(&path, &content) {
+            File::create_new(&path)
+                .and_then(|mut file| file.write_all(&content))
+                .map_err(|e| format!("write {}: {e}", path.display()))?;
+        }
+    }
+    Ok(folder)
 }
 
 /// Write to a path the user named, in a folder that exists: a Save dialog's or
