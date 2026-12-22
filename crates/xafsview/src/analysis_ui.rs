@@ -247,7 +247,8 @@ struct LcfResult {
     yfit: Vec<f64>,
     weights: Vec<(String, f64)>,
     /// Each weight's uncertainty, where the fit gives one.
-    stderr: Option<Vec<f64>>,
+    stderr: Vec<Option<f64>>,
+    on_bound: Vec<usize>,
     total: f64,
     rfactor: f64,
     redchi: f64,
@@ -290,13 +291,17 @@ enum LcfView {
     Series,
 }
 
-fn weight_text(w: f64, err: Option<f64>) -> String {
-    match err {
-        Some(e) => {
-            let (w, e) = value_and_error(w, e, 4);
-            format!("{w} ± {e}")
+impl LcfResult {
+    fn weight_text(&self, k: usize) -> String {
+        let w = self.weights[k].1;
+        match self.stderr[k] {
+            Some(e) => {
+                let (w, e) = value_and_error(w, e, 4);
+                format!("{w} ± {e}")
+            }
+            None if self.on_bound.contains(&k) => format!("{w:.4} (on its bound)"),
+            None => statistic(w, 4),
         }
-        None => statistic(w, 4),
     }
 }
 
@@ -433,8 +438,8 @@ impl LcfWindow {
                 "On by default, as in Athena. The last weight, 1 minus the others, is \
                  clipped to 0..1 as larch clips it, where Athena leaves it unbounded, so \
                  the weights may sum to more than 1. A weight \
-                 on 0 or 1 sits on its bound: its ± there says only how near the bound \
-                 the fit stopped.",
+                 on 0 or 1 is on its bound and has no ± of its own; the ± of the others \
+                 is that of weights free to pass it.",
             );
 
         ui.separator();
@@ -620,9 +625,8 @@ impl LcfWindow {
                 out.push(format!("not run; the last fit, with {}:", r.settings));
             }
             out.extend(r.shared.cut());
-            for (k, (name, w)) in r.weights.iter().enumerate() {
-                let err = r.stderr.as_ref().map(|e| e[k]);
-                out.push(format!("  {name} {}", weight_text(*w, err)));
+            for (k, (name, _)) in r.weights.iter().enumerate() {
+                out.push(format!("  {name} {}", r.weight_text(k)));
             }
             out.push(format!(
                 "sum {}, R-factor {}, reduced χ² {}",
@@ -730,6 +734,7 @@ impl LcfWindow {
             yfit: lc.yfit,
             weights: labels.zip(lc.weights).collect(),
             stderr: lc.stderr,
+            on_bound: lc.on_bound,
             total: lc.total,
             rfactor: lc.rfactor,
             redchi: lc.redchi,
@@ -822,7 +827,7 @@ impl LcfWindow {
                 Ok(r) => {
                     let _ = write!(t, "{row}\t{index}\t{}", one_line(label));
                     for (k, (_, w)) in r.weights.iter().enumerate() {
-                        let err = r.stderr.as_ref().map_or(f64::NAN, |e| e[k]);
+                        let err = r.stderr[k].unwrap_or(f64::NAN);
                         let (w, err) = value_and_error(*w, err, 6);
                         let _ = write!(t, "\t{w}\t{err}");
                     }
@@ -876,7 +881,7 @@ impl LcfWindow {
                     if let Ok(r) = &row.fit {
                         x.push(i as f64);
                         y.push(r.weights[k].1);
-                        e.push(r.stderr.as_ref().map_or(0.0, |s| s[k]));
+                        e.push(r.stderr[k].unwrap_or(0.0));
                     }
                 }
                 let errors = e.iter().any(|&v| v > 0.0).then_some(e.as_slice());
@@ -939,9 +944,9 @@ impl LcfWindow {
             ui.colored_label(ORANGE, cut);
         }
         egui::Grid::new("lcf_weights").striped(true).show(ui, |ui| {
-            for (k, (name, w)) in r.weights.iter().enumerate() {
+            for (k, (name, _)) in r.weights.iter().enumerate() {
                 ui.label(name);
-                ui.monospace(weight_text(*w, r.stderr.as_ref().map(|e| e[k])));
+                ui.monospace(r.weight_text(k));
                 ui.end_row();
             }
             ui.strong("sum");
@@ -979,8 +984,8 @@ fn series_table(ui: &mut egui::Ui, s: &LcfSeries) {
                     ui.label(label);
                     match fit {
                         Ok(r) => {
-                            for (k, (_, w)) in r.weights.iter().enumerate() {
-                                ui.monospace(weight_text(*w, r.stderr.as_ref().map(|e| e[k])));
+                            for k in 0..r.weights.len() {
+                                ui.monospace(r.weight_text(k));
                             }
                             ui.monospace(statistic(r.total, 4));
                             ui.monospace(statistic(r.rfactor, 6));

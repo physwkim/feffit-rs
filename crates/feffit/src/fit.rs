@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::digits::statistic;
 use crate::feffdat::{FeffDatFile, KGrid, PathParams, gnxas, sigma2_debye, sigma2_eins};
-use crate::lm::{LmfitConfig, bounded_leastsq, exact_fit, uncertainty};
+use crate::lm::{LmfitConfig, NoSpread, Spread, bounded_leastsq};
 use crate::params::{Expr, ExprError, FuncCtx, ParamError, Parameters, parse};
 
 use crate::dataset::DataSet;
@@ -77,8 +77,10 @@ pub struct FitDataSet {
 pub struct Best {
     pub name: String,
     pub value: f64,
-    /// `None` where [`FeffitResult::covar`] gives none, or where an expression
-    /// has no finite slope at the best fit or a variance lost in rounding.
+    /// `None` where [`FeffitResult::covar`] gives none, for a value that ended
+    /// on its bound ([`FeffitResult::on_bound`]) or follows from such values
+    /// alone, or where an expression has no finite slope at the best fit or a
+    /// variance lost in rounding.
     pub stderr: Option<f64>,
 }
 
@@ -102,7 +104,7 @@ pub struct PathParam {
     pub stderr: Option<f64>,
 }
 
-/// Why a fit gives its values no uncertainties.
+/// Why a fit gives none of its values an uncertainty.
 #[derive(Debug, Clone, PartialEq)]
 pub enum NoErrors {
     /// No more independent points than variables, which leaves no reduced χ²
@@ -113,8 +115,6 @@ pub enum NoErrors {
     NoMisfit,
     /// The search gave up before it converged.
     Search { nfev: i32 },
-    /// The fit ended with these variables on their min or max.
-    OnBound(Vec<String>),
     /// The fit does not change with these variables, or only as it does with
     /// others.
     Flat(Vec<String>),
@@ -135,11 +135,6 @@ impl std::fmt::Display for NoErrors {
             NoErrors::Search { nfev } => write!(
                 f,
                 "the search gave up after {nfev} evaluations; run it again from better values"
-            ),
-            NoErrors::OnBound(names) => write!(
-                f,
-                "{} ended on its min or max; widen or clear it, or fix the variable",
-                names.join(", ")
             ),
             NoErrors::Flat(names) => write!(
                 f,
@@ -163,9 +158,15 @@ pub struct FeffitResult {
     /// dataset → path → [`PATH_PNAMES`] order.
     pub path_params: Vec<PathParam>,
     /// Covariance among the free variables, rescaled to `n_idp`, or why there
-    /// is none. `covar[i][j]` matches `best[i]`/`best[j]`; it is empty where
-    /// every variable is fixed.
-    pub covar: Result<Vec<Vec<f64>>, NoErrors>,
+    /// is none. `covar[i][j]` matches `best[i]`/`best[j]`, and is `None` with
+    /// either [`on_bound`](Self::on_bound); it is empty where every variable is
+    /// fixed.
+    pub covar: Result<Vec<Vec<Option<f64>>>, NoErrors>,
+    /// The variables the fit left on their min or max, which have no
+    /// uncertainty of their own, nor has what follows from them alone. The
+    /// others' are those of a fit that leaves these free. Empty where `covar`
+    /// gives a reason.
+    pub on_bound: Vec<String>,
     pub nvarys: usize,
     pub nfree: usize,
     pub ndata: usize,
@@ -802,7 +803,7 @@ fn fit_with(
 
     // run the fit; the closure mutably borrows params + datasets only for the
     // duration of the fit, which returns owned data.
-    let result = {
+    let fitted = {
         let params = &mut *params;
         let datasets = &mut *datasets;
         let compiled = &compiled;
@@ -823,6 +824,7 @@ fn fit_with(
         bounded_leastsq(fcn, &x0, &bounds, &cfg, || None)
             .map_err(|e| e.unwrap_or_else(|| nonfinite(params, bkg_names)))?
     };
+    let result = &fitted.search;
 
     // pin params + paths at the best-fit point (result.x is internal; map back)
     params.set_var_internal(&result.x);
@@ -869,54 +871,25 @@ fn fit_with(
     // redchi * nfree / (n_idp - nvarys) = chisqr / (n_idp - nvarys), since
     // larch runs lmfit with scale_covar=False then rescales to n_idp.
     //
-    // lmdif optimises in internal (unbounded) coordinates, so its covariance is
-    // in internal space. Transform it to external (bounded) space by the MINUIT
-    // gradient scaling `cov_ext[i][j] = cov_int[i][j] * g[i] * g[j]` (lmfit
-    // `_int2ext_cov_x`) before the n_idp rescale. For unbounded variables every
-    // `g` is 1, so this is the identity and the unbounded fit is unchanged.
-    let grad = params.var_scale_gradients(&result.x);
-    let unset = |of: Vec<usize>| {
-        let names: Vec<String> = of.into_iter().map(|i| var_names[i].clone()).collect();
-        let held = |n: &&String| params.on_bound(n, &cfg);
-        let held: Vec<String> = names.iter().filter(held).cloned().collect();
-        if held.is_empty() {
-            NoErrors::Flat(names)
-        } else {
-            NoErrors::OnBound(held)
-        }
+    let named = |of: Vec<usize>| of.into_iter().map(|i| var_names[i].clone()).collect();
+    let spread = match freedom {
+        _ if nvarys == 0 => Ok(Spread::default()),
+        None => Err(NoErrors::Points { n_idp, nvarys }),
+        Some(freedom) => (fitted.spread(chisqr / freedom, rfactor)).map_err(|why| match why {
+            NoSpread::NoMisfit => NoErrors::NoMisfit,
+            NoSpread::Search => NoErrors::Search { nfev: result.nfev },
+            NoSpread::Flat(of) => NoErrors::Flat(named(of)),
+        }),
     };
-    let covar = match (freedom, result.covar()) {
-        _ if nvarys == 0 => Ok(Vec::new()),
-        (None, _) => Err(NoErrors::Points { n_idp, nvarys }),
-        _ if exact_fit(rfactor) => Err(NoErrors::NoMisfit),
-        (Some(freedom), Some(c)) => {
-            let err_scale = chisqr / freedom;
-            let of = |i: usize, j: usize| c[i][j] * grad[i] * grad[j] * err_scale;
-            let without: Vec<usize> = (0..nvarys)
-                .filter(|&i| uncertainty(of(i, i), rfactor).is_none())
-                .collect();
-            if without.is_empty() {
-                Ok((0..nvarys)
-                    .map(|i| (0..nvarys).map(|j| of(i, j)).collect())
-                    .collect::<Vec<Vec<f64>>>())
-            } else {
-                Err(unset(without))
-            }
-        }
-        (_, None) if !(1..=4).contains(&result.info) => Err(NoErrors::Search { nfev: result.nfev }),
-        (_, None) => Err(unset(result.flat())),
-    };
+    let own = (spread.as_ref()).map_or_else(|_| vec![None; nvarys], Spread::each);
     let best: Vec<Best> = var_names
         .iter()
-        .enumerate()
-        .map(|(i, name)| Best {
+        .zip(own)
+        .map(|(name, stderr)| Best {
             name: name.clone(),
             // external best-fit value (params hold it after set_var_internal)
             value: params.value(name).unwrap(),
-            stderr: covar
-                .as_ref()
-                .ok()
-                .and_then(|c| uncertainty(c[i][i], rfactor)),
+            stderr,
         })
         .collect();
 
@@ -927,14 +900,7 @@ fn fit_with(
         if g.iter().all(|v| *v == 0.0) {
             return Some(0.0);
         }
-        let c = covar.as_ref().ok()?;
-        let mut s = 0.0;
-        for i in 0..nvarys {
-            for j in 0..nvarys {
-                s += g[i] * c[i][j] * g[j];
-            }
-        }
-        uncertainty(s, rfactor)
+        spread.as_ref().ok()?.of(g)
     };
 
     let value_grads = params.value_grads()?;
@@ -977,7 +943,11 @@ fn fit_with(
         best,
         derived,
         path_params,
-        covar,
+        on_bound: named(spread.as_ref().map_or_else(|_| Vec::new(), Spread::held)),
+        covar: spread.map(|s| {
+            let row = |i| (0..nvarys).map(|j| s.between(i, j)).collect();
+            (0..nvarys).map(row).collect()
+        }),
         nvarys,
         nfree,
         ndata,

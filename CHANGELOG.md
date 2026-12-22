@@ -580,6 +580,8 @@ versioned independently.
 - A fit that matches its data exactly gives no uncertainties, and Feffit
   says why, instead of ± 0 or a number made of rounding: Feffit, peak
   fit, linear combination, alignment and log ratio.
+- A value that a fit leaves on its min or max shows no ± and says that
+  it is on its bound; the other values keep theirs.
 
 ## [0.4.1] - 2026-12-17
 

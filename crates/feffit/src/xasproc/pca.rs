@@ -248,7 +248,7 @@ pub fn pca_fit(
             &cfg,
             || ReduceError::NonFinite,
         )?;
-        bounds.to_external(result.x[0])
+        bounds.to_external(result.search.x[0])
     } else {
         1.0
     };

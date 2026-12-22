@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use super::ProcessError;
 use crate::digits::{statistic, value_and_error};
-use crate::lm::{Bounds, LmfitConfig, bounded_leastsq, uncertainty};
+use crate::lm::{Bounds, LmfitConfig, bounded_leastsq};
 use crate::number;
 use crate::xasdata::XasGroup;
 use crate::xasproc::special::{erf, gamma};
@@ -285,9 +285,12 @@ pub struct PeakFit {
     pub components: Vec<Vec<f64>>,
     /// The lineshapes with their fitted values.
     pub lineshapes: Vec<Lineshape>,
-    /// The standard error of each value; `None` where it is fixed or the
-    /// fit gives none.
+    /// The standard error of each value; `None` where it is fixed or
+    /// [`on_bound`](Self::on_bound), or the fit gives none.
     pub errors: Vec<[Option<f64>; 4]>,
+    /// The free values (lineshape and parameter) the fit left on an end of
+    /// their range, which have no error of their own.
+    pub on_bound: Vec<(usize, usize)>,
     /// Σ residual² / Σ model², Demeter's R-factor.
     pub rfactor: f64,
     pub chi_square: f64,
@@ -407,7 +410,7 @@ pub fn peak_fit(
         )));
     }
     let ndata = energy.len();
-    let (fitted, variances) = if fit && !free.is_empty() {
+    let (fitted, found) = if fit && !free.is_empty() {
         if ndata < free.len() {
             return Err(ProcessError::TooFewPoints {
                 what: "the fit range emin to emax",
@@ -432,11 +435,7 @@ pub fn peak_fit(
             &LmfitConfig::default(),
             || too_large(&tried.borrow()),
         )?;
-        let variances = out.covar().map(|c| {
-            let of = |(k, b): (usize, &Bounds)| c[k][k] * b.scale_gradient(out.x[k]).powi(2);
-            bounds.iter().enumerate().map(of).collect::<Vec<f64>>()
-        });
-        (with(&out.x), variances)
+        (with(&out.search.x), Some(out))
     } else {
         (lineshapes.to_vec(), None)
     };
@@ -455,9 +454,11 @@ pub fn peak_fit(
     if !rfactor.is_finite() {
         return Err(with_start("the lineshapes add up to 0"));
     }
+    let spread = found.and_then(|f| f.spread(chi_reduced, rfactor).ok());
+    let spread = spread.unwrap_or_default();
     let mut errors = vec![[None; 4]; lineshapes.len()];
-    for (&(l, i), v) in free.iter().zip(variances.iter().flatten()) {
-        errors[l][i] = uncertainty(v * chi_reduced, rfactor);
+    for (&(l, i), e) in free.iter().zip(spread.each()) {
+        errors[l][i] = e;
     }
     Ok(PeakFit {
         energy,
@@ -467,6 +468,7 @@ pub fn peak_fit(
         components,
         lineshapes: fitted,
         errors,
+        on_bound: spread.held().into_iter().map(|k| free[k]).collect(),
         rfactor,
         chi_square,
         chi_reduced,
@@ -476,8 +478,9 @@ pub fn peak_fit(
 }
 
 impl PeakFit {
-    /// The free values (lineshape and parameter) the fit left on an end of
-    /// their range, where the misfit may still fall and an error says little.
+    /// The values [`on_bound`](Self::on_bound), and the free ones next to an
+    /// end of their range, where the misfit may still fall and an error says
+    /// little.
     pub fn at_ends(&self) -> Vec<(usize, usize)> {
         let on_end = |ls: &Lineshape, i: usize| {
             let (v, b) = (ls.values[i], ls.shape.bounds(i));
@@ -485,7 +488,8 @@ impl PeakFit {
             self.nvarys > 0 && !ls.fixed[i] && (near(b.min) || near(b.max))
         };
         let of = |(l, ls): (usize, &Lineshape)| {
-            let on = (0..ls.shape.nparams()).filter(|&i| on_end(ls, i));
+            let on = |&i: &usize| on_end(ls, i) || self.on_bound.contains(&(l, i));
+            let on = (0..ls.shape.nparams()).filter(on);
             on.map(|i| (l, i)).collect::<Vec<_>>()
         };
         self.lineshapes.iter().enumerate().flat_map(of).collect()
@@ -503,7 +507,7 @@ impl PeakFit {
             self.ndata,
             self.nvarys
         );
-        for (ls, err) in self.lineshapes.iter().zip(&self.errors) {
+        for (l, (ls, err)) in self.lineshapes.iter().zip(&self.errors).enumerate() {
             s.push_str(&format!("{} ({})\n ", ls.name, ls.shape.name()));
             let written = |i: usize| {
                 let v = ls.values[i];
@@ -515,6 +519,9 @@ impl PeakFit {
                     }
                     None if ls.fixed[i] => {
                         (value_and_error(v, 0.0, decimals).0, "(fixed)".to_owned())
+                    }
+                    None if self.on_bound.contains(&(l, i)) => {
+                        (statistic(v, decimals), "(on its bound)".to_owned())
                     }
                     None => (statistic(v, decimals), String::new()),
                 }

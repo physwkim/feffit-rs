@@ -155,7 +155,7 @@ fn a_mix_matched_exactly_has_no_uncertainties() {
             };
             let fit = lincombo_fit(&y, &comps, &p).unwrap();
             assert!((fit.weights[0] - x).abs() < 1e-6, "{:?}", fit.weights);
-            assert_eq!(fit.stderr, None, "{x} {p:?}");
+            assert_eq!(fit.stderr, [None; 2], "{x} {p:?}");
         }
     }
 }
@@ -165,10 +165,12 @@ fn a_mix_matched_exactly_has_no_uncertainties() {
 /// maxvals from Athena's equal starting weights; two targets' free weights
 /// fall outside 0..1, and under sum_to_one a bounded last weight is clipped,
 /// so the weights may not sum to 1. A weight that ends on a bound only
-/// approaches it, to within lmfit's tolerance. The stderr is compared where
-/// no weight ends on a bound: there it is the ratio of the transform's
-/// vanishing slope to lmfit's finite-difference one, and so depends on how
-/// near the bound the fit stopped.
+/// approaches it, to within lmfit's tolerance, and has no stderr of its own:
+/// lmfit's is the ratio of the transform's vanishing slope to its
+/// finite-difference one, and so depends on how near the bound the fit stopped.
+/// That ratio also enters lmfit's stderr of a last weight that follows from a
+/// weight on its bound (3 to 44 times too large here); it is compared with the
+/// one of the fit without bounds, whose covariance is the same.
 #[test]
 fn bounded_lincombo_matches_larch() {
     let r = rows("ref_lincombo_bounded.txt");
@@ -200,13 +202,22 @@ fn bounded_lincombo_matches_larch() {
             )
             .unwrap();
             close(&key, &fit.weights, &r[&format!("{key}.weights")], 1e-6);
-            let stderr = fit.stderr.as_ref().unwrap();
-            let on_bound = bounded && fit.weights.iter().any(|w| w.min(1.0 - w) < 1e-6);
-            if on_bound {
-                assert!(stderr.iter().all(|e| e.is_finite()), "{key}: {stderr:?}");
-            } else {
-                close(&key, stderr, &r[&format!("{key}.stderr")], 1e-5);
+            let at = |w: f64| bounded && w.min(1.0 - w) < 1e-5;
+            let on_bound: Vec<usize> = (0..3).filter(|&k| at(fit.weights[k])).collect();
+            assert_eq!(fit.on_bound, on_bound, "{key}: {:?}", fit.weights);
+            let given = (0..3).map(|k| fit.stderr[k].is_none());
+            assert!(
+                given.eq((0..3).map(|k| at(fit.weights[k]))),
+                "{key}: {fit:?}"
+            );
+            let mut want = r[&format!("{key}.stderr")].clone();
+            if sum_to_one && !on_bound.is_empty() {
+                let open = key.replace("bounded", "open");
+                let noise = fit.redchi / r[&format!("{open}.stats")][1];
+                want[2] = r[&format!("{open}.stderr")][2] * noise.sqrt();
             }
+            let or = |k: usize| fit.stderr[k].unwrap_or(want[k]);
+            close(&key, &[0, 1, 2].map(or), &want, 1e-5);
             let stats = [fit.chisqr, fit.redchi, fit.rfactor, fit.total];
             close(&key, &stats, &r[&format!("{key}.stats")], 1e-6);
         }
@@ -229,9 +240,9 @@ fn bounded_lincombo_matches_larch() {
         .unwrap();
         close(&key, &fit.weights, &r[&format!("{key}.weights")], 1e-9);
         let want = r[&format!("{key}.stderr")][0];
-        match fit.stderr {
+        match fit.stderr[0] {
             None => assert_eq!(want, -1.0, "{key}"),
-            Some(e) => close(&key, &e, &[want], 1e-5),
+            Some(e) => close(&key, &[e], &[want], 1e-5),
         }
     }
 }

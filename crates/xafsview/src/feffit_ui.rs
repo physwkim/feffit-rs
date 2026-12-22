@@ -1309,8 +1309,8 @@ impl FitInputs {
             res.nvarys,
             res.info
         );
-        if let Err(why) = &res.covar {
-            summary.push_str(&format!("; {}", no_errors(why)));
+        if let Some(why) = no_errors(&res) {
+            summary.push_str(&format!("; {why}"));
         }
         Ok(Ran {
             summary,
@@ -1594,8 +1594,8 @@ impl FeffitUi {
         s.push_str(&format!("  termination info = {}\n", res.info));
 
         s.push_str("\n=== Variables ===\n");
-        if let Err(why) = &res.covar {
-            s.push_str(&format!("  ({})\n", no_errors(why)));
+        if let Some(why) = no_errors(res) {
+            s.push_str(&format!("  ({why})\n"));
         }
         for b in &res.best {
             let (v, e) = value_and_error(b.value, b.stderr, 6);
@@ -1654,8 +1654,8 @@ impl FeffitUi {
             ReportKind::FixValues => unreachable!("handled above"),
             ReportKind::FitValues => {
                 let mut s = String::from("=== Free variables (value ± stderr) ===\n");
-                if let Err(why) = &res.covar {
-                    s.push_str(&format!("  ({})\n", no_errors(why)));
+                if let Some(why) = no_errors(res) {
+                    s.push_str(&format!("  ({why})\n"));
                 }
                 for b in &res.best {
                     let (v, e) = value_and_error(b.value, b.stderr, 6);
@@ -1678,14 +1678,17 @@ impl FeffitUi {
                 let mut pairs: Vec<(usize, usize, f64)> = Vec::new();
                 for i in 0..n {
                     for j in (i + 1)..n {
-                        let d = (cov[i][i] * cov[j][j]).sqrt();
-                        let c = if d > 0.0 { cov[i][j] / d } else { 0.0 };
-                        pairs.push((i, j, c));
+                        if let (Some(a), Some(b), Some(c)) = (cov[i][i], cov[j][j], cov[i][j]) {
+                            pairs.push((i, j, c / (a * b).sqrt()));
+                        }
                     }
+                }
+                if let Some(why) = no_errors(res) {
+                    s.push_str(&format!("  ({why})\n"));
                 }
                 pairs.sort_by(|a, b| b.2.abs().total_cmp(&a.2.abs()));
                 if pairs.is_empty() {
-                    s.push_str("  (fewer than two free variables)\n");
+                    s.push_str("  (fewer than two free variables off their bounds)\n");
                 }
                 for (i, j, c) in pairs {
                     s.push_str(&format!(
@@ -2665,8 +2668,8 @@ impl FeffitUi {
                         stat_row(ui, "AIC", res.aic);
                         stat_row(ui, "BIC", res.bic);
                     });
-                when_some(ui, res.covar.as_ref().err(), |ui, why| {
-                    ui.colored_label(ui.visuals().warn_fg_color, format!("⚠ {}", no_errors(why)));
+                when_some(ui, no_errors(res), |ui, why| {
+                    ui.colored_label(ui.visuals().warn_fg_color, format!("⚠ {why}"));
                 });
                 ui.add_space(4.0);
                 ui.strong("Best-fit variables");
@@ -2807,9 +2810,19 @@ fn text_window(ui: &mut egui::Ui, id: &str, title: &str, body: &str) -> bool {
     open
 }
 
-/// What the user reads where a fit gives its values no uncertainties.
-pub fn no_errors(why: &feffit::NoErrors) -> String {
-    format!("no uncertainties: {why}")
+/// What the user reads where a fit gives all or some of its variables no
+/// uncertainty.
+pub fn no_errors(res: &FeffitResult) -> Option<String> {
+    if let Err(why) = &res.covar {
+        return Some(format!("no uncertainties: {why}"));
+    }
+    let on = (!res.on_bound.is_empty()).then(|| res.on_bound.join(", "));
+    on.map(|on| {
+        format!(
+            "no uncertainty for {on}: ended on the min or max; widen or clear it, or fix the \
+             variable"
+        )
+    })
 }
 
 /// A statistics grid row.
@@ -3415,7 +3428,17 @@ mod tests {
         let path1 = ui.paths.iter_mut().find(|p| p.number == 1).unwrap();
         assert_eq!(path1.local_name(LOC_SIG), "sig1");
         path1.locals[LOC_SIG].bounds.min = sig1_min;
-        ui.run(&k, &chi).expect("bounded fit");
+        let said = ui.run(&k, &chi).expect("bounded fit");
+        for text in [said, ui.report_for(ReportKind::FitValues)] {
+            let why = "no uncertainty for amp, sig1: ended on the min or max;";
+            assert!(text.contains(why), "{text}");
+        }
+        let pairs = ui.report_for(ReportKind::Correlations);
+        let of_pairs = pairs.lines().filter(|l| l.contains(" = "));
+        let of_pairs: Vec<&str> = of_pairs.collect();
+        assert_eq!(of_pairs.len(), 3, "{pairs}");
+        let held = |l: &&str| l.contains("amp") || l.contains("sig1");
+        assert!(!of_pairs.iter().any(held), "{pairs}");
         let (amp, sig1) = (best(&ui, "amp"), best(&ui, "sig1"));
         assert!(
             amp <= amp_max && amp > amp_max - 0.01,

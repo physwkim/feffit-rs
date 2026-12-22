@@ -1272,8 +1272,8 @@ fn the_lcf_series_fits_each_checked_group_with_the_standards() {
     for (i, label, x) in [(2, "m20", 0.2), (3, "m70", 0.7)] {
         let got = weights(&text, label);
         let lib = library(&h, i, true);
-        let err = lib.stderr.unwrap();
-        let want = [lib.weights[0], err[0], lib.weights[1], err[1]];
+        let err = |k: usize| lib.stderr[k].unwrap();
+        let want = [lib.weights[0], err(0), lib.weights[1], err(1)];
         for (g, w) in got.iter().zip(want) {
             assert!((g - w).abs() < 1e-6, "{label}: {got:?} vs {want:?}");
         }
@@ -1297,9 +1297,15 @@ fn the_lcf_series_fits_each_checked_group_with_the_standards() {
     single.target = Some("m70".into());
     let report = lcf(&mut h, single).unwrap();
     let lib = library(&h, 3, true);
-    let err = lib.stderr.unwrap();
-    let want = format!("  a {:.4} ± {:.4}", lib.weights[0], err[0]);
+    let err = lib.stderr[0].unwrap();
+    let want = format!("  a {:.4} ± {err:.4}", lib.weights[0]);
     assert!(report.contains(&want), "{want} in {report}");
+    let mut past = args(false, Some(true), None);
+    past.target = Some("over".into());
+    let report = lcf(&mut h, past).unwrap();
+    for held in ["  a 1.0000 (on its bound)", "  b 0.0000 (on its bound)"] {
+        assert!(report.contains(held), "{held} in {report}");
+    }
 
     h.state_mut().session.selected.clear();
     let none = lcf(&mut h, args(true, None, None)).unwrap_err();
@@ -1317,7 +1323,11 @@ fn the_lcf_series_fits_each_checked_group_with_the_standards() {
     click(&mut h, "Fit 2 checked group(s) in turn");
     let cell = |h: &Harness<'static, XafsViewApp>, i: usize| {
         let lib = library(h, i, true);
-        format!("{:.4} ± {:.4}", lib.weights[0], lib.stderr.unwrap()[0])
+        let w = lib.weights[0];
+        match lib.stderr[0] {
+            Some(e) => format!("{w:.4} ± {e:.4}"),
+            None => format!("{w:.4} (on its bound)"),
+        }
     };
     h.get_by_label(&cell(&h, 2));
     assert!(h.query_by_label(&cell(&h, 4)).is_none());
@@ -2101,7 +2111,7 @@ fn an_analysiss_small_numbers_are_told_by_their_digits() {
     let fit = json!({"target": "trace", "standards": ["a", "b"], "emin": emin, "emax": emax});
     let groups = &app.session.groups;
     let said = app.lcf.apply_mcp(groups, &[], &args(fit)).unwrap();
-    let err = lib.stderr.as_ref().unwrap()[0];
+    let err = lib.stderr[0].unwrap();
     check(
         Some(&mut h),
         "weight",
@@ -15136,7 +15146,8 @@ fn a_peak_fit_of_a_white_line_ends_at_a_width_above_0() {
                 assert!(!told.contains("NaN") && !told.contains("inf"), "{told}");
                 let warning = "After the fit of ";
                 let ran = told.contains(warning) && told.contains(" ran to the end of its range, ");
-                assert_eq!(ran, sigma.min(gamma) < 1e-4, "{sum}\n{told}");
+                let ended = sigma.min(gamma) < 1e-4 || told.contains("(on its bound)");
+                assert_eq!(ran, ended, "{sum}\n{told}");
                 ran_to_an_end += usize::from(ran);
             }
         }

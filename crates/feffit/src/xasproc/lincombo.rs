@@ -26,7 +26,7 @@
 //! `vary_e0` would need an energy-shift cubic re-interpolation and is not
 //! ported.
 
-use crate::lm::{Bounds, LmfitConfig, bounded_leastsq, uncertainty};
+use crate::lm::{Bounds, LmfitConfig, Spread, bounded_leastsq};
 use crate::number;
 use nalgebra::{DMatrix, DVector};
 
@@ -113,10 +113,13 @@ pub struct Lincombo {
     /// fitted component weights `c_i`.
     pub weights: Vec<f64>,
     /// each weight's uncertainty, lmfit's `stderr` (the covariance scaled by
-    /// the reduced chi-square, the derived last weight's propagated); `None`
-    /// where lmfit gives none, no weight varies or the covariance is singular,
-    /// and where the fit leaves no misfit to take them from.
-    pub stderr: Option<Vec<f64>>,
+    /// the reduced chi-square, the derived last weight's propagated): `None`
+    /// for a weight [`on_bound`](Self::on_bound), and for every weight where
+    /// lmfit gives none, no weight varies or the covariance is singular, and
+    /// where the fit leaves no misfit to take them from.
+    pub stderr: Vec<Option<f64>>,
+    /// the weights the fit left on 0 or 1, in a fit that gives uncertainties.
+    pub on_bound: Vec<usize>,
     /// unconstrained least-squares seed weights (`np.linalg.lstsq`).
     pub weights_lstsq: Vec<f64>,
     /// sum of the fitted weights (1 when `sum_to_one`).
@@ -211,7 +214,7 @@ pub fn lincombo_fit(
     } else {
         ls_vals[..nvary].to_vec()
     };
-    let result = bounded_leastsq(
+    let fitted = bounded_leastsq(
         |v| Ok(resid(v)),
         &seed,
         &vec![bounds; nvary],
@@ -219,7 +222,7 @@ pub fn lincombo_fit(
         || ReduceError::NonFinite,
     )?;
 
-    let weights = full_weights(&result.x);
+    let weights = full_weights(&fitted.search.x);
     let yfit = model(&weights);
     let total: f64 = weights.iter().sum();
 
@@ -228,27 +231,24 @@ pub fn lincombo_fit(
     let redchi = chisqr / (npts - nvary).max(1) as f64;
     let rfactor = (0..npts).map(|j| (ydat[j] - yfit[j]).powi(2)).sum::<f64>() / denom;
 
-    // lmfit: the covariance in external coordinates, scaled by redchi, the
-    // derived last weight's propagated from it. lmfit propagates by a
-    // numerical derivative whose step, relative to each weight, falls below
-    // rounding for a weight near 0; this is exact.
-    let stderr = result.covar().and_then(|c| {
-        let g: Vec<f64> = result.x.iter().map(|&x| bounds.scale_gradient(x)).collect();
-        let cov = |i: usize, j: usize| c[i][j] * g[i] * g[j] * redchi;
-        let mut variances: Vec<f64> = (0..nvary).map(|i| cov(i, i)).collect();
-        if p.sum_to_one {
-            let of_all = (0..nvary).flat_map(|i| (0..nvary).map(move |j| (i, j)));
-            variances.push(of_all.map(|(i, j)| cov(i, j)).sum());
+    let spread = fitted.spread(redchi, rfactor).ok();
+    let mut on_bound = spread.as_ref().map_or_else(Vec::new, Spread::held);
+    let mut stderr = (spread.as_ref()).map_or_else(|| vec![None; nvary], Spread::each);
+    if p.sum_to_one {
+        // lmfit propagates by a numerical derivative whose step, relative to
+        // each weight, falls below rounding for a weight near 0; this is exact.
+        let last = spread.as_ref().and_then(|s| s.of(&vec![1.0; nvary]));
+        let on = |s: f64| bounds.on(weights[nvary], s);
+        if p.bounded && spread.is_some() && last.is_none_or(on) {
+            on_bound.push(nvary);
         }
-        variances
-            .into_iter()
-            .map(|v| uncertainty(v, rfactor))
-            .collect()
-    });
+        stderr.push(last.filter(|_| !on_bound.contains(&nvary)));
+    }
 
     Ok(Lincombo {
         weights,
         stderr,
+        on_bound,
         weights_lstsq: ls_vals,
         total,
         chisqr,

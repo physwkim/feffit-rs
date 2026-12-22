@@ -3,6 +3,7 @@
 use std::f64::consts::{FRAC_PI_2, PI};
 
 use super::lmdif::{LmResult, LmfitConfig, enorm, lmfit_leastsq};
+use super::{exact_fit, uncertainty};
 
 /// lmfit's snap-to-zero threshold for the internal coordinate (`tiny` in
 /// `setup_bounds`): an internal value with `|v| < TINY` is set to exactly 0.
@@ -11,6 +12,18 @@ const TINY: f64 = 1.0e-15;
 /// How far off a bound, in the internal coordinate, a search starts whose
 /// variable gives no better distance.
 const INSIDE: f64 = 0.1;
+
+/// How near a bound, in uncertainties of the value, the value is on it. A
+/// search whose best is past the bound stops within some 1e-6 of it.
+const ON: f64 = 1e-4;
+
+/// How far in the internal coordinate a value on its bound is moved to see what
+/// it does to the residual.
+const OFF: f64 = 1e-3;
+
+/// The part of the misfit by which any other is, whose own size may be too
+/// small to take a step from.
+const SEEN: f64 = 1e-5;
 
 /// A value's `[min, max]`, with lmfit's MINUIT transform between the value
 /// and the unbounded coordinate a minimiser works in (`Parameter.setup_bounds`).
@@ -75,11 +88,31 @@ impl Bounds {
 
     /// Whether the value at `u` is on a bound as far as a search with `cfg`
     /// can tell: the difference it takes there is not the transform's slope.
-    pub(crate) fn holds(self, u: f64, cfg: &LmfitConfig) -> bool {
-        let h = cfg.epsfcn.sqrt() * if u == 0.0 { 1.0 } else { u.abs() };
-        let taken = (self.to_external(u + h) - self.to_external(u)) / h;
+    fn holds(self, u: f64, cfg: &LmfitConfig) -> bool {
         let slope = self.scale_gradient(u);
-        (taken - slope).abs() >= 0.1 * slope.abs()
+        (self.taken(u, cfg.step(u)) - slope).abs() >= 0.1 * slope.abs()
+    }
+
+    /// The slope that a difference by the step `h` takes for the transform's.
+    fn taken(self, u: f64, h: f64) -> f64 {
+        (self.to_external(u + h) - self.to_external(u)) / h
+    }
+
+    /// A step from `u` on or near a bound that changes the value by more than
+    /// its rounding.
+    fn off(self, u: f64) -> f64 {
+        let moved = |h: f64| (self.to_external(u + h) - self.to_external(u)).abs();
+        let seen = 1e-10 * self.to_external(u).abs();
+        let mut steps = (0..32).map(|i| {
+            let h = OFF * f64::from(1u32 << i);
+            if moved(h) >= moved(-h) { h } else { -h }
+        });
+        steps.find(|&h| moved(h) > seen).unwrap_or(OFF)
+    }
+
+    /// Whether `value`, known to `within`, is on its min or max.
+    pub(crate) fn on(self, value: f64, within: f64) -> bool {
+        (value - self.min).min(self.max - value) <= ON * within
     }
 
     fn two_sided(self) -> bool {
@@ -96,6 +129,157 @@ impl Bounds {
     }
 }
 
+/// What [`bounded_leastsq`] found.
+pub(crate) struct BoundedFit {
+    pub search: LmResult,
+    /// The values on their min or max.
+    held: Vec<bool>,
+    /// The unscaled covariance of the values themselves, or those the residual
+    /// does not change with.
+    covar: Result<Vec<Vec<f64>>, Vec<usize>>,
+}
+
+/// Why a fit gives none of its values an uncertainty.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum NoSpread {
+    NoMisfit,
+    Search,
+    Flat(Vec<usize>),
+}
+
+/// How the noise of the data spreads the values of a fit.
+#[derive(Default)]
+pub(crate) struct Spread {
+    misfit: f64,
+    covar: Vec<Vec<f64>>,
+    /// The values on their min or max: how far the noise takes one of them is
+    /// for the bound to say, so it has no uncertainty of its own.
+    held: Vec<bool>,
+}
+
+impl BoundedFit {
+    /// What a `search` found by where it ended.
+    ///
+    /// The covariance is lmfit's, which takes a value for free however near its
+    /// bound it is. On the bound itself, where the transform is flat, lmfit's
+    /// own sets a slope of nearly 0 against a difference that is not, and what
+    /// follows from a value held there gets an uncertainty of any size; the
+    /// difference is therefore taken over a longer step, and set against the
+    /// value's own change.
+    fn ended<F, E>(
+        search: LmResult,
+        mut resid: F,
+        bounds: &[Bounds],
+        cfg: &LmfitConfig,
+    ) -> Result<BoundedFit, E>
+    where
+        F: FnMut(&[f64]) -> Result<Vec<f64>, E>,
+    {
+        let n = bounds.len();
+        let u = &search.x;
+        let mut held: Vec<bool> = (0..n).map(|j| bounds[j].holds(u[j], cfg)).collect();
+        let freedom = search.fvec.len().saturating_sub(n).max(1);
+        let noise = search.fnorm / (freedom as f64).sqrt();
+        let covar = loop {
+            if n == 0 || !search.converged() {
+                break Err(Vec::new());
+            }
+            let mut slopes: Vec<f64> = (0..n).map(|j| bounds[j].scale_gradient(u[j])).collect();
+            let mut end = search.clone();
+            if held.contains(&true) {
+                let seen = |rate: f64| Some(SEEN * search.fnorm / rate).filter(|h| h.is_finite());
+                let mut steps = search.rates();
+                for (j, h) in steps.iter_mut().enumerate() {
+                    if held[j] {
+                        *h = bounds[j].off(u[j]);
+                        slopes[j] = bounds[j].taken(u[j], *h);
+                    } else {
+                        *h = cfg.step(u[j]).max(seen(*h).unwrap_or(0.0));
+                    }
+                }
+                end = search.differenced(&mut resid, &steps)?;
+            }
+            let Some(mut covar) = end.covar() else {
+                break Err(end.flat());
+            };
+            for (row, a) in covar.iter_mut().zip(&slopes) {
+                row.iter_mut().zip(&slopes).for_each(|(c, b)| *c *= a * b);
+            }
+            let near = |&j: &usize| {
+                let within = noise * covar[j][j].sqrt();
+                !held[j] && bounds[j].on(bounds[j].to_external(u[j]), within)
+            };
+            let near: Vec<usize> = (0..n).filter(near).collect();
+            if near.is_empty() {
+                break Ok(covar);
+            }
+            near.into_iter().for_each(|j| held[j] = true);
+        };
+        Ok(BoundedFit {
+            search,
+            held,
+            covar,
+        })
+    }
+
+    /// The spread of the values by noise of the variance `noise`, in a fit with
+    /// this `misfit` (see [`uncertainty`]).
+    pub(crate) fn spread(&self, noise: f64, misfit: f64) -> Result<Spread, NoSpread> {
+        if exact_fit(misfit) {
+            return Err(NoSpread::NoMisfit);
+        }
+        if !self.search.converged() {
+            return Err(NoSpread::Search);
+        }
+        let mut covar = self.covar.clone().map_err(NoSpread::Flat)?;
+        covar.iter_mut().flatten().for_each(|c| *c *= noise);
+        let unknown = |&i: &usize| uncertainty(covar[i][i], misfit).is_none();
+        let flat: Vec<usize> = (0..covar.len()).filter(unknown).collect();
+        if !flat.is_empty() {
+            return Err(NoSpread::Flat(flat));
+        }
+        Ok(Spread {
+            misfit,
+            covar,
+            held: self.held.clone(),
+        })
+    }
+}
+
+impl Spread {
+    /// The uncertainty of what changes by `slopes` with the values, `None` when
+    /// it changes with none but those on their bounds.
+    pub(crate) fn of(&self, slopes: &[f64]) -> Option<f64> {
+        let with = |(s, held): (&f64, &bool)| *s != 0.0 && !held;
+        if !slopes.iter().zip(&self.held).any(with) {
+            return None;
+        }
+        let mut variance = 0.0;
+        for (row, a) in self.covar.iter().zip(slopes) {
+            for (c, b) in row.iter().zip(slopes) {
+                variance += a * c * b;
+            }
+        }
+        uncertainty(variance, self.misfit)
+    }
+
+    /// The values on their min or max.
+    pub(crate) fn held(&self) -> Vec<usize> {
+        (0..self.held.len()).filter(|&i| self.held[i]).collect()
+    }
+
+    /// The uncertainty of each value.
+    pub(crate) fn each(&self) -> Vec<Option<f64>> {
+        let of = |i: usize| self.between(i, i).and_then(|v| uncertainty(v, self.misfit));
+        (0..self.held.len()).map(of).collect()
+    }
+
+    /// The covariance of two values, `None` with one on its bound.
+    pub(crate) fn between(&self, i: usize, j: usize) -> Option<f64> {
+        (!self.held[i] && !self.held[j]).then(|| self.covar[i][j])
+    }
+}
+
 /// [`lmfit_leastsq`] of values with `bounds`, in their internal coordinates.
 ///
 /// The transform is flat on a bound: from there lmfit's search keeps the value
@@ -109,7 +293,7 @@ pub(crate) fn bounded_leastsq<F, E>(
     bounds: &[Bounds],
     cfg: &LmfitConfig,
     nonfinite: impl Fn() -> E,
-) -> Result<LmResult, E>
+) -> Result<BoundedFit, E>
 where
     F: FnMut(&[f64]) -> Result<Vec<f64>, E>,
 {
@@ -131,7 +315,7 @@ where
             .map(|(&u, b)| b.to_internal(b.to_external(u)))
             .collect();
     }
-    best
+    BoundedFit::ended(best?, resid, bounds, cfg)
 }
 
 /// `x` with each variable that is on a bound moved inside, `None` when none is.
@@ -266,7 +450,7 @@ mod tests {
             assert_eq!(bounds.holds(bounds.to_internal(start), &cfg), on, "{what}");
             let (lmfits, least) = search(|r, x, _| lmfit_leastsq(r, x, &cfg, || ()), start, bounds);
             let (ours, evaluations) = search(
-                |r, x, b| bounded_leastsq(r, x, b, &cfg, || ()),
+                |r, x, b| bounded_leastsq(r, x, b, &cfg, || ()).map(|f| f.search),
                 start,
                 bounds,
             );
@@ -278,7 +462,75 @@ mod tests {
             } else {
                 let end = |fit: Fit<LmResult>| fit.map(|r| (r.x, r.fnorm, r.nfev));
                 assert_eq!(end(ours), end(lmfits), "{what}");
-                assert_eq!(evaluations, least, "{what}");
+                // two more for the uncertainties where it ends on a bound
+                assert!([least, least + 2].contains(&evaluations), "{what}");
+            }
+        }
+    }
+
+    /// The fit of a line, level at `best`, to noise it cannot follow, its
+    /// height in `bounds` and either variable first: the uncertainties of the
+    /// height and the slope over those of a line free of bounds, and which of
+    /// the two is held.
+    fn of_a_line(best: f64, bounds: Bounds, order: [usize; 2]) -> ([Option<f64>; 2], [bool; 2]) {
+        let free = Bounds {
+            min: f64::NEG_INFINITY,
+            max: f64::INFINITY,
+        };
+        let of = order.map(|j| [bounds, free][j]);
+        let at = |i: u32| (0.1 * f64::from(i), [0.1, -0.1, -0.1, 0.1][i as usize % 4]);
+        let resid = |u: &[f64]| {
+            let v = order.map(|j| of[j].to_external(u[j]));
+            let miss = |i| v[0] - best + v[1] * at(i).0 + at(i).1;
+            Ok::<_, ()>((0..40).map(miss).collect())
+        };
+        let start = order.map(|j| [bounds.to_internal(best), 0.0][j]);
+        let fit = bounded_leastsq(resid, &start, &of, &LmfitConfig::default(), || ()).unwrap();
+        let noise = fit.search.fnorm.powi(2) / 38.0;
+        let spread = fit.spread(noise, 1.0).unwrap();
+        let (each, held) = (spread.each(), spread.held());
+        let (mean, squares) = (1.95, (0..40).map(|i| at(i).0.powi(2)).sum::<f64>());
+        let about = squares - 40.0 * mean * mean;
+        let want = [noise * squares / 40.0 / about, noise / about];
+        (
+            [0, 1].map(|k| each[order[k]].map(|e| e / want[k].sqrt())),
+            order.map(|j| held.contains(&j)),
+        )
+    }
+
+    #[test]
+    fn a_value_on_its_bound_leaves_the_other_its_uncertainty() {
+        for at in [0.0, 3.0, -1e4, 1e7] {
+            for (min, max, past) in [
+                (at, f64::INFINITY, -1.0),
+                (at, at + 5.0, -1.0),
+                (f64::NEG_INFINITY, at, 1.0),
+                (at - 5.0, at, 1.0),
+            ] {
+                for order in [[0, 1], [1, 0]] {
+                    let of = of_a_line(at + past, Bounds { min, max }, order);
+                    let ([None, Some(slope)], [true, false]) = of else {
+                        panic!("{min} {max} {order:?}: {of:?}");
+                    };
+                    assert!((slope - 1.0).abs() < 1e-3, "{min} {max} {order:?}: {slope}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_value_near_its_bound_is_on_it_by_its_uncertainty() {
+        // 0.1 a point, over 40 points and 38 degrees of freedom
+        let sigma = 0.0322;
+        for max in [f64::INFINITY, 5.0] {
+            let bounds = Bounds { min: 0.0, max };
+            for (off, held) in [(0.5e-4, true), (2e-4, false), (1.0, false)] {
+                let (each, on) = of_a_line(off * sigma, bounds, [0, 1]);
+                assert_eq!(on, [held, false], "{off} {max}");
+                assert_eq!(each[0].is_none(), held, "{off} {max}");
+                // lmfit's own is off by its step where the transform bends
+                let near = |e: &Option<f64>| e.is_none_or(|e| (e - 1.0).abs() < 0.01);
+                assert!(each.iter().all(near), "{off} {max}: {each:?}");
             }
         }
     }

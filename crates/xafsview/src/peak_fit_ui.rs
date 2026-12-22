@@ -541,8 +541,13 @@ impl PeakFitWindow {
             g.e0.map_or_else(Vec::new, |e0| Self::odd_values(e0, &out.lineshapes, true));
         wrong.extend(out.at_ends().into_iter().map(|(l, i)| {
             let ls = &out.lineshapes[l];
+            let error = if out.on_bound.contains(&(l, i)) {
+                "it has no error"
+            } else {
+                "its error says little"
+            };
             format!(
-                "The {} of {} ran to the end of its range, {:.3}: its error says little.",
+                "The {} of {} ran to the end of its range, {:.3}: {error}.",
                 ls.shape.param_name(i),
                 ls.name,
                 ls.values[i]

@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use crate::lm::{Bounds, LmfitConfig};
+use crate::lm::Bounds;
 use crate::number::{self, BadNumber};
 use crate::params::expr::{Expr, ExprError, parse};
 
@@ -301,14 +301,6 @@ impl Parameters {
             .iter()
             .map(|n| self.map[n].bounds())
             .collect()
-    }
-
-    /// Whether the free variable `name` is on its min or max, for a search
-    /// with `cfg`.
-    pub(crate) fn on_bound(&self, name: &str, cfg: &LmfitConfig) -> bool {
-        let p = &self.map[name];
-        let bounds = p.bounds();
-        bounds.holds(bounds.to_internal(p.value), cfg)
     }
 
     /// Resolve all constraint expressions in dependency order, writing each

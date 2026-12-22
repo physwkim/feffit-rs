@@ -64,6 +64,13 @@ pub fn enorm(x: &[f64]) -> f64 {
     }
 }
 
+/// The step of `x` over which MINPACK takes a difference.
+fn step(epsfcn: f64, x: f64) -> f64 {
+    let eps = epsfcn.max(EPSMCH).sqrt();
+    let h = eps * x.abs();
+    if h == 0.0 { eps } else { h }
+}
+
 /// MINPACK `fdjac2`: forward-difference Jacobian. `fjac[j]` (column `j`) receives
 /// `(fcn(x + h e_j) - fvec) / h`. Returns the number of `fcn` calls made (`n`).
 fn fdjac2<F, E>(
@@ -78,13 +85,9 @@ fn fdjac2<F, E>(
 where
     F: FnMut(&[f64]) -> Result<Vec<f64>, E>,
 {
-    let eps = epsfcn.max(EPSMCH).sqrt();
     for j in 0..n {
         let temp = x[j];
-        let mut h = eps * temp.abs();
-        if h == 0.0 {
-            h = eps;
-        }
+        let h = step(epsfcn, temp);
         x[j] = temp + h;
         let wa = fcn(x);
         x[j] = temp;
@@ -452,12 +455,52 @@ pub struct LmResult {
 }
 
 impl LmResult {
+    pub(crate) fn converged(&self) -> bool {
+        (1..=4).contains(&self.info)
+    }
+
+    /// How much the residual changes with each variable.
+    pub(crate) fn rates(&self) -> Vec<f64> {
+        let mut rates = vec![0.0; self.x.len()];
+        for (j, &of) in self.ipvt.iter().enumerate() {
+            rates[of] = enorm(&self.fjac[j][..=j]);
+        }
+        rates
+    }
+
+    /// The same end with the differences there taken by `steps`.
+    pub(crate) fn differenced<F, E>(&self, mut fcn: F, steps: &[f64]) -> Result<LmResult, E>
+    where
+        F: FnMut(&[f64]) -> Result<Vec<f64>, E>,
+    {
+        let (m, n) = (self.fvec.len(), self.x.len());
+        let mut fjac = Vec::with_capacity(n);
+        for (j, h) in steps.iter().enumerate() {
+            let mut x = self.x.clone();
+            x[j] += h;
+            let there = fcn(&x)?;
+            let change = there.iter().zip(&self.fvec).map(|(a, b)| (a - b) / h);
+            fjac.push(change.collect::<Vec<f64>>());
+        }
+        let mut ipvt = vec![0; n];
+        let (mut rdiag, mut acnorm, mut wa) = (vec![0.0; n], vec![0.0; n], vec![0.0; n]);
+        qrfac(m, n, &mut fjac, &mut ipvt, &mut rdiag, &mut acnorm, &mut wa);
+        for (j, d) in rdiag.into_iter().enumerate() {
+            fjac[j][j] = d;
+        }
+        Ok(LmResult {
+            ipvt,
+            fjac,
+            ..self.clone()
+        })
+    }
+
     /// The (unscaled) covariance `(JᵀJ)⁻¹`, computed from the final R and the
     /// pivot exactly as `scipy.optimize.leastsq` does. `None` if R is singular
     /// (see [`flat`](Self::flat)), or its inverse beyond a number's range, or,
     /// as scipy gives none, unless the fit succeeded (`info` 1–4).
     pub fn covar(&self) -> Option<Vec<Vec<f64>>> {
-        if !(1..=4).contains(&self.info) {
+        if !self.converged() {
             return None;
         }
         let n = self.x.len();
@@ -799,6 +842,13 @@ impl Default for LmfitConfig {
             gtol: 0.0,
             epsfcn: 1.0e-10,
         }
+    }
+}
+
+impl LmfitConfig {
+    /// The step of `u` over which a search takes a difference.
+    pub(crate) fn step(&self, u: f64) -> f64 {
+        step(self.epsfcn, u)
     }
 }
 

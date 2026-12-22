@@ -491,8 +491,8 @@ impl FeffitBatch {
                         statistic(r.rfactor, 5),
                         r.nvarys
                     );
-                    if let Err(why) = &r.covar {
-                        let _ = write!(s, "; {}", no_errors(why));
+                    if let Some(why) = no_errors(r) {
+                        let _ = write!(s, "; {why}");
                     }
                 }
                 None => {
@@ -683,8 +683,8 @@ impl FeffitBatch {
                     match run.ui.result() {
                         Some(r) => {
                             let reduced = ui.monospace(statistic(r.chi2_reduced, 4));
-                            if let Err(why) = &r.covar {
-                                reduced.on_hover_text(no_errors(why));
+                            if let Some(why) = no_errors(r) {
+                                reduced.on_hover_text(why);
                             }
                             ui.monospace(statistic(r.rfactor, 5));
                             ui.monospace(format!("{}", r.nvarys));

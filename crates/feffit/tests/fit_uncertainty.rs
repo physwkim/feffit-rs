@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use feffit::feffdat::FeffPath;
 use feffit::params::Parameters;
 use feffit::xasdata::Window;
+use feffit::xasproc::{LincomboParams, lincombo_fit};
 use feffit::{DataSet, FeffitResult, FitDataSet, FitSpace, PathSpec, Spec, Transform, feffit};
 
 /// A fit of one Cu path, `amp` = 0.9 and `σ²` = 0.004, over k from 3 to `kmax`
@@ -16,6 +17,17 @@ fn fitted(params: &mut Parameters, kmax: f64, specs: [&str; 4]) -> FeffitResult 
 }
 
 fn fitted_with(noise: f64, params: &mut Parameters, kmax: f64, specs: [&str; 4]) -> FeffitResult {
+    fitted_to([0.9, 0.004], noise, params, kmax, specs)
+}
+
+/// The same of a path with this `amp` and `σ²`.
+fn fitted_to(
+    truth: [f64; 2],
+    noise: f64,
+    params: &mut Parameters,
+    kmax: f64,
+    specs: [&str; 4],
+) -> FeffitResult {
     let k: Vec<f64> = (0..300).map(|i| 0.05 * f64::from(i)).collect();
     let transform = Transform::new(
         3.0,
@@ -38,8 +50,8 @@ fn fitted_with(noise: f64, params: &mut Parameters, kmax: f64, specs: [&str; 4])
     let path = FeffPath::from_path(feff).unwrap();
     let own = PathSpec::defaults(path.feffdat().degen);
     let truth = PathSpec {
-        s02: Spec::Const(0.9),
-        sigma2: Spec::Const(0.004),
+        s02: Spec::Const(truth[0]),
+        sigma2: Spec::Const(truth[1]),
         ..own.clone()
     };
     let [e0, deltar, sigma2, third] = specs.map(|s| Spec::Expr(s.to_owned()));
@@ -129,33 +141,151 @@ fn a_variable_without_effect_is_named_for_the_missing_uncertainties() {
     assert!(!said.contains("NaN"), "{said}");
 }
 
-/// The search ends on the bound or a hair's breadth from it. Only on it does the
-/// fit no longer change with the variable, which is then the one named.
+/// `amp` and `ss` with these bounds, and definitions of either and of both.
+fn bounded(amp: [f64; 3], ss: [f64; 3]) -> Parameters {
+    let mut params = Parameters::new();
+    for (name, [start, min, max]) in [("amp", amp), ("ss", ss)] {
+        params.add_var_bounded(name, start, min, max).unwrap();
+    }
+    params.add_expr("twice_amp", "2*amp");
+    params.add_expr("twice_ss", "2*ss");
+    params.add_expr("both", "amp/100 + ss");
+    params
+}
+
+const FREE: [f64; 2] = [f64::NEG_INFINITY, f64::INFINITY];
+
+fn errors(fit: &FeffitResult) -> Vec<Option<f64>> {
+    let derived = fit.derived.iter().map(|d| d.stderr);
+    fit.best.iter().map(|b| b.stderr).chain(derived).collect()
+}
+
+/// The error of what does not follow from the held variable alone is the one it
+/// has in a fit that ends at the same values without bounds, whose data these
+/// values made.
 #[test]
-fn a_variable_ending_on_its_bound_is_named_for_the_missing_uncertainties() {
-    let below = |max| (f64::NEG_INFINITY, max);
-    let above = |min| (min, f64::INFINITY);
-    let mut on_it = 0;
+fn a_variable_on_its_bound_leaves_the_others_their_uncertainties() {
+    let specs = ["0", "0", "ss", "0"];
+    for [min, max] in [
+        [f64::NEG_INFINITY, 0.5],
+        [0.0, 0.5],
+        [1.5, f64::INFINITY],
+        [1.5, 4.0],
+    ] {
+        let on = if max == 0.5 { max } else { min };
+        for start in [on, on + if on == max { -0.3 } else { 0.3 }] {
+            let mut params = bounded([start, min, max], [0.003, FREE[0], FREE[1]]);
+            let fit = fitted(&mut params, 13.0, specs);
+            let said = format!("{fit:?}");
+            assert!(said.contains(r#"on_bound: ["amp"]"#), "{said}");
+            assert!(
+                said.contains("covar: Ok([[None, None], [None, Some("),
+                "{said}"
+            );
+            assert!((fit.best[0].value - on).abs() < 1e-6, "{said}");
+
+            let truth = [fit.best[0].value, fit.best[1].value];
+            let mut params = bounded([on, FREE[0], FREE[1]], [0.003, FREE[0], FREE[1]]);
+            let beside = fitted_to(truth, 1e-3, &mut params, 13.0, specs);
+            let noise = (fit.chi2_reduced.unwrap() / beside.chi2_reduced.unwrap()).sqrt();
+            let [amp, ss, twice_amp, twice_ss, both] = errors(&fit)[..] else {
+                panic!("{said}")
+            };
+            assert_eq!((amp, twice_amp), (None, None), "{said}");
+            for (got, want) in [ss, twice_ss, both]
+                .into_iter()
+                .zip([1, 3, 4].map(|k| errors(&beside)[k]))
+            {
+                let (got, want) = (got.unwrap(), noise * want.unwrap());
+                assert!((got / want - 1.0).abs() < 0.01, "{got} {want} {said}");
+            }
+            let of_path = |name: &str| fit.path_params.iter().find(|p| p.name == name).unwrap();
+            assert_eq!(of_path("s02").stderr, None);
+            assert_eq!(of_path("sigma2").stderr, ss);
+        }
+    }
+}
+
+#[test]
+fn variables_all_on_their_bounds_have_no_uncertainties() {
+    let specs = ["0", "0", "ss", "0"];
+    for (amp, ss) in [
+        ([0.5, FREE[0], 0.5], [0.02, 0.02, FREE[1]]),
+        ([0.4, 0.0, 0.5], [0.021, 0.02, 0.03]),
+    ] {
+        let fit = fitted(&mut bounded(amp, ss), 13.0, specs);
+        let said = format!("{fit:?}");
+        assert!(said.contains(r#"on_bound: ["amp", "ss"]"#), "{said}");
+        assert!(
+            said.contains("covar: Ok([[None, None], [None, None]])"),
+            "{said}"
+        );
+        assert_eq!(errors(&fit), [None; 5], "{said}");
+        assert!(fit.chi2_reduced.is_some_and(|v| v > 0.0));
+    }
     for ((min, max), start) in [
-        (below(0.5), 0.5),
-        (below(0.01), 0.01),
-        (below(0.01), -0.49),
-        (above(1.5), 1.5),
-        (above(1.5), 2.0),
-        (above(5.0), 5.5),
+        ((FREE[0], 0.5), 0.5),
+        ((FREE[0], 0.01), 0.01),
+        ((FREE[0], 0.01), -0.49),
+        ((1.5, FREE[1]), 1.5),
+        ((1.5, FREE[1]), 2.0),
+        ((5.0, FREE[1]), 5.5),
     ] {
         let mut params = Parameters::new();
         params.add_var_bounded("amp", start, min, max).unwrap();
         let fit = fitted(&mut params, 13.0, ["0", "0", "0.003", "0"]);
         let said = format!("{fit:?}");
-        assert!(!said.contains("NaN"), "{said}");
-        assert_ne!(fit.best[0].stderr, Some(0.0), "{said}");
-        if !said.contains("covar: Ok(") {
-            assert!(said.contains(r#"covar: Err(OnBound(["amp"]))"#), "{said}");
-            on_it += 1;
-        }
+        assert!(said.contains(r#"on_bound: ["amp"]"#), "{said}");
+        assert_eq!(fit.best[0].stderr, None, "{said}");
     }
-    assert!(on_it > 0);
+}
+
+/// A standard that is absent from the mix, or all of it.
+#[test]
+fn a_weight_on_its_bound_leaves_the_others_their_uncertainties() {
+    let x = |i: i32| 0.02 * f64::from(i);
+    let of = |f: fn(f64) -> f64| (0..150).map(|i| f(x(i))).collect::<Vec<f64>>();
+    let standards = [
+        of(|x| (3.0 * x).sin()),
+        of(|x| (-x).exp()),
+        of(|x| x / (1.0 + x * x)),
+    ];
+    let of_mix = |w: [f64; 3]| {
+        let point = |i: usize| {
+            let mix: f64 = w.iter().zip(&standards).map(|(w, s)| w * s[i]).sum();
+            mix + 0.01 * (31.0 * i as f64).cos()
+        };
+        (0..150).map(point).collect::<Vec<f64>>()
+    };
+    for (mix, sum_to_one, on, errors) in [
+        ([-0.2, 0.5, 0.7], true, "[0]", "[None, Some(_), Some(_)]"),
+        ([-0.2, 0.5, 0.7], false, "[0]", "[None, Some(_), Some(_)]"),
+        ([0.5, 0.7, -0.2], false, "[2]", "[Some(_), Some(_), None]"),
+        ([0.5, 0.7, -0.2], true, "[2]", "[Some(_), Some(_), None]"),
+        ([1.3, -0.2, -0.1], true, "[0, 1, 2]", "[None, None, None]"),
+        ([0.3, 0.3, 0.4], true, "[]", "[Some(_), Some(_), Some(_)]"),
+    ] {
+        let p = LincomboParams {
+            sum_to_one,
+            bounded: true,
+        };
+        let fit = lincombo_fit(&of_mix(mix), &standards, &p).unwrap();
+        let said = format!("{fit:?}");
+        assert!(said.contains(&format!("on_bound: {on}")), "{mix:?} {said}");
+        let given = said.split_once("stderr: ").unwrap().1;
+        let given = given.split_once(']').unwrap().0;
+        let mut told = String::new();
+        for (k, part) in given.split("Some(").enumerate() {
+            let rest = if k == 0 {
+                part
+            } else {
+                part.split_once(')').unwrap().1
+            };
+            told += if k == 0 { "" } else { "Some(_)" };
+            told += rest;
+        }
+        assert_eq!(format!("{told}]"), errors, "{mix:?} {said}");
+    }
 }
 
 /// The noise is told by the misfit: where none is left but rounding, an
