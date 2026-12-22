@@ -6,9 +6,10 @@ use std::path::PathBuf;
 
 use feffit::xasdata::process::align::{
     ALIGN_RANGE, AlignFit, AlignWith, Spectrum, align_groups, align_spectra, apply_alignment,
+    shift_group,
 };
 use feffit::xasdata::process::difference::{DiffForm, difference, spline_area};
-use feffit::xasdata::process::e0::{E0Method, e0_by};
+use feffit::xasdata::process::e0::{E0Method, e0_by, set_e0};
 use feffit::xasdata::process::logratio::{ChiQ, log_ratio, log_ratio_groups};
 use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
 use feffit::xasdata::process::peakfit::{Lineshape, PeakFit, PeakSpace, Shape, peak_fit};
@@ -558,6 +559,67 @@ fn sets_e0_as_athena_does() {
         let wl = by(E0Method::WhiteLine);
         assert!((wl - w[&key("wl")][0]).abs() < 1e-9, "{case}: {wl}");
     }
+}
+
+/// A shift leaves the E0 set for a group where it is, as Athena's does, and the
+/// group tells so until E0 is set again. One read from a project tells it too,
+/// but of half the step: that moves with the pre-edge range, which a project
+/// has as it was about the E0 from before.
+#[test]
+fn an_e0_from_before_a_shift_is_told() {
+    let (mut energy, mut mu) = cu();
+    energy.retain(|e| *e < 9430.0);
+    mu.truncate(energy.len());
+    let p = ReduceParams::default();
+    let shifted = |g: &XasGroup, by: f64| {
+        let mut g = g.clone();
+        shift_group(&mut g, by, None, &p).unwrap();
+        g
+    };
+    let read = |g: &XasGroup, shift: Option<f64>| {
+        let mut project = AthenaProject::from_groups([g], &p, "test").project;
+        if let Some(shift) = shift {
+            project.records[0].set_arg("bkg_eshift", shift);
+        }
+        project.to_groups(&p).groups.remove(0).group
+    };
+    let cu = XasGroup::from_mu("cu", energy, mu);
+    assert_eq!(shifted(&cu, 5.0).e0_note(), None, "none set");
+    for method in [
+        E0Method::Default,
+        E0Method::Fraction(0.5),
+        E0Method::ZeroCrossing,
+        E0Method::WhiteLine,
+    ] {
+        let mut g = cu.clone();
+        let set = set_e0(&mut g, method, &p).unwrap();
+        assert_eq!(g.e0_note(), None, "{method:?}: not shifted");
+        for shift in [-40.0, -1.0, 0.6, 5.0] {
+            let case = format!("{method:?}, {shift} eV");
+            let mut g = shifted(&g, shift);
+            let found = find_e0(&g.energy, &g.mu).unwrap();
+            let want = format!(
+                "E0 {set:.2} eV is from before its energy shift of {shift:.2} eV: \
+                 the edge is now found at {found:.2} eV, set E0 again"
+            );
+            assert_eq!(g.e0_note().as_ref(), Some(&want), "{case}");
+            if method != E0Method::Fraction(0.5) {
+                assert_eq!(read(&g, None).e0_note(), Some(want), "{case}: read");
+            }
+            assert_eq!(read(&g, Some(0.0)).e0_note(), None, "{case}: no shift");
+            for method in [E0Method::Default, method] {
+                set_e0(&mut g, method, &p).unwrap();
+                assert_eq!(g.e0_note(), None, "{case}: set again by {method:?}");
+            }
+        }
+    }
+
+    let mut g = cu;
+    set_e0(&mut g, E0Method::Default, &p).unwrap();
+    let note = shifted(&g, 0.4).e0_note();
+    assert_eq!(note, None, "less than scans of one sample differ by");
+    let note = shifted(&g, 200.0).e0_note().unwrap();
+    assert!(note.contains(" is outside its energies: "), "{note}");
 }
 
 fn f_std(e: f64) -> f64 {

@@ -6,6 +6,7 @@
 //! Demeter takes it on their unshifted energies and trims the shifted grid
 //! to it; with no shift the two are the same.
 
+use super::e0::foil_shift_note;
 use super::{How, ProcessError, interp_extrapolated};
 use crate::number;
 use crate::xasdata::athena::foil_group;
@@ -78,7 +79,7 @@ pub struct Merge {
     /// when the first scan has none. A merge of χ(k) has no foil, and names none here.
     pub foils_left_out: Vec<usize>,
     /// The scans whose foil the merge normalized at another E0 than the one set
-    /// for it, each with its foil's [`e0_note`](XasGroup::e0_note).
+    /// for it, or at one from before the energy shift, each with what is wrong.
     pub foil_notes: Vec<(usize, String)>,
 }
 
@@ -262,8 +263,8 @@ fn mean(on_grid: &[Vec<f64>], shares: &[f64]) -> Vec<f64> {
     mean
 }
 
-/// A foil in a merge's: the position of its scan among those merged, and its
-/// [`e0_note`](XasGroup::e0_note) as the merge normalized it.
+/// A foil in a merge's: the position of its scan among those merged, and what
+/// is wrong with the E0 set for it, where the merge normalized it.
 struct FoilMerged {
     scan: usize,
     note: Option<String>,
@@ -318,7 +319,10 @@ fn merge_foils(
     }
     let held = foils.iter().map(|(n, _, own, _)| FoilMerged {
         scan: *n,
-        note: own.e0_note(),
+        note: own.e0_outside().or_else(|| {
+            let set = own.reduced_with.as_ref()?.pre.e0?;
+            foil_shift_note(own, set)
+        }),
     });
     Some((foil, held.collect()))
 }

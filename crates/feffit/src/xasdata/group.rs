@@ -261,9 +261,18 @@ impl XasGroup {
         }
     }
 
-    /// The E0 set for it and the one it was computed at, when the one set lies
-    /// outside its data: a reduction then takes the one it finds, as larch does.
+    /// What is wrong with the E0 set for it. One outside its data: a reduction
+    /// then takes the one it finds, as larch does. One from before its energy
+    /// shift: that leaves a set E0 where it is, as Athena's does.
     pub fn e0_note(&self) -> Option<String> {
+        self.e0_outside().or_else(|| {
+            let set = crate::xasdata::athena::settings_e0(self)?;
+            let note = crate::xasdata::process::e0::shift_note(self, set)?;
+            Some(note + ", set E0 again")
+        })
+    }
+
+    pub(crate) fn e0_outside(&self) -> Option<String> {
         let (set, used) = (self.reduced_with.as_ref()?.pre.e0?, self.e0?);
         (set != used).then(|| {
             let set = given(set, format!("{set:.2}"));

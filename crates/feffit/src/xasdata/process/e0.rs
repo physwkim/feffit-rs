@@ -143,6 +143,55 @@ pub fn recorded_edge(g: &XasGroup) -> Option<(String, String)> {
     Some((z.clone(), edge.to_uppercase()))
 }
 
+/// How close, in eV, an E0 is to the one a method gives when it is that one,
+/// typed to two decimals.
+const SAME: f64 = 0.01;
+/// The least energy shift, in eV, [`shift_note`] tells of: a point of a scan.
+/// The E0s of one sample's scans differ by as much.
+const LEAST_SHIFT: f64 = 0.5;
+
+/// What is wrong with `set`, the E0 set for `g`, when it is from before `g`'s
+/// energy shift: when a method gives it on the energies before that shift and
+/// none does now. How far it lies from the edge does not tell: a white line
+/// may lie as far above it as a shift.
+pub(crate) fn shift_note(g: &XasGroup, set: f64) -> Option<String> {
+    let shift = g.energy_shift;
+    if shift.abs() < LEAST_SHIFT {
+        return None;
+    }
+    let fallback = ReduceParams::default();
+    let params = g.settings(&fallback);
+    let found = e0_by(g, E0Method::Default, &params).ok()?;
+    let mut at_edge = g.clone();
+    at_edge.e0 = Some(found);
+    let mut before = false;
+    for method in [
+        E0Method::Default,
+        E0Method::Fraction(0.5),
+        E0Method::ZeroCrossing,
+        E0Method::WhiteLine,
+    ] {
+        let Ok(e0) = e0_by(&at_edge, method, &params) else {
+            continue;
+        };
+        if (set - e0).abs() < SAME {
+            return None;
+        }
+        before |= (set + shift - e0).abs() < SAME;
+    }
+    before.then(|| {
+        format!(
+            "E0 {set:.2} eV is from before its energy shift of {shift:.2} eV: \
+             the edge is now found at {found:.2} eV"
+        )
+    })
+}
+
+/// [`shift_note`] for a group's foil, whose E0 the Set E0 methods do not set.
+pub(crate) fn foil_shift_note(foil: &XasGroup, set: f64) -> Option<String> {
+    Some(shift_note(foil, set)? + ", calibrate by the foil from there")
+}
+
 /// Fails where a computation of `g` would not take `e0`, which lies outside its
 /// data, but put larch's own E0 in its place.
 pub fn check_e0(g: &XasGroup, e0: f64) -> Result<(), ProcessError> {

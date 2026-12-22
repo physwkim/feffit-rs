@@ -2668,6 +2668,7 @@ const WITHOUT_A_CASE: [(&str, &[&str]); 4] = [
     (
         "gives or sets what a group or a table holds, and computes nothing",
         &[
+            "AlignWith::e0_note",
             "AlignWith::for_pair",
             "AlignWith::spectrum",
             "AthenaArgs::absorber",

@@ -9,12 +9,12 @@
 
 use std::ops::Range;
 
-use super::e0::check_e0;
+use super::e0::{check_e0, foil_shift_note};
 use super::{ProcessError, change_whole, interp_extrapolated};
 use crate::lm::{LmResult, LmfitConfig, lmfit_leastsq, uncertainty};
 use crate::number;
 use crate::xasdata::XasGroup;
-use crate::xasdata::athena::Stages;
+use crate::xasdata::athena::{Stages, foil_group};
 use crate::xasdata::batch::ReduceParams;
 use crate::xasproc::deconvolve::savitzky_golay;
 use crate::xasproc::mathutils::{dmude, index_of};
@@ -143,6 +143,20 @@ impl AlignWith {
             error,
         })?;
         Ok((mu, e0))
+    }
+
+    /// What is wrong with the E0 set for the spectrum of `g` this compares:
+    /// the group's [`e0_note`](XasGroup::e0_note), or that the foil's E0 is
+    /// from before the energy shift.
+    pub fn e0_note(self, g: &XasGroup) -> Option<String> {
+        match self {
+            AlignWith::Mu => g.e0_note(),
+            AlignWith::Reference => {
+                let foil = g.reference.as_ref()?;
+                let note = foil_shift_note(&foil_group(g, foil, g.label.clone()), foil.e0?)?;
+                Some(format!("the foil's {note}"))
+            }
+        }
     }
 
     /// What [`spectrum`](Self::spectrum) reads, for a group that lacks it.

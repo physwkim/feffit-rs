@@ -2,13 +2,13 @@
 //! are refused with a `ReduceError` where larch raises, never panicking.
 
 use feffit::xafsft::{Window, ftwindow, xftf, xftf_prep};
-use feffit::xasdata::process::align::{AlignWith, calibrate_group};
+use feffit::xasdata::process::align::{AlignWith, apply_alignment, calibrate_group};
 use feffit::xasdata::process::e0::{E0Method, check_e0, set_e0};
 use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
 use feffit::xasdata::{
     ColumnFile, FtParams, MonitorPolicy, MuSpec, RangeSide, ReduceParams, Reference, SmoothForm,
     XasGroup, XftrParams, auto_deglitch, build_mu, deglitch_point, deglitch_range, find_glitches,
-    read_chi_dat, reduce_group, smooth_mu, trim, xftf_group, xftr_group,
+    normalize, read_chi_dat, reduce_group, smooth_mu, trim, xftf_group, xftr_group,
 };
 use feffit::xasproc::mathutils::{interp_cubic, interp_linear, polyfit, smooth};
 use feffit::xasproc::rebin::sort_xafs;
@@ -264,6 +264,48 @@ fn an_e0_set_outside_the_data_is_told() {
         g.clear_derived();
         assert_eq!(g.e0_note(), None, "computed at none");
     }
+}
+
+/// An alignment moves a group's foil with it and leaves both E0s set where they
+/// are: each is told of the spectrum it is of, and by a merge that normalizes
+/// the foil at it.
+#[test]
+fn a_foils_e0_from_before_a_shift_is_told() {
+    let file = ColumnFile::from_text(include_str!("data/cu.xmu")).unwrap();
+    let spec = MuSpec::Raw { energy: 0, mu: 1 };
+    let (energy, mu) = build_mu(&file, &spec, MonitorPolicy::AsRecorded).unwrap();
+    let found = find_e0(&energy, &mu).unwrap();
+    let mut g = XasGroup::from_mu("cu", energy, mu.clone());
+    let notes = |g: &XasGroup| [AlignWith::Mu, AlignWith::Reference].map(|with| with.e0_note(g));
+    let foil = |e0| {
+        Some(Reference {
+            mu: mu.clone(),
+            e0,
+            athena: None,
+        })
+    };
+    g.reference = foil(Some(found));
+    assert_eq!(notes(&g), [None, None], "not shifted");
+    apply_alignment(&mut g, 5.0, None, &ReduceParams::default()).unwrap();
+    let want = format!(
+        "E0 {found:.2} eV is from before its energy shift of 5.00 eV: \
+         the edge is now found at {:.2} eV, calibrate by the foil from there",
+        found + 5.0
+    );
+    assert_eq!(notes(&g), [None, Some(format!("the foil's {want}"))]);
+    let mut scan = g.clone();
+    normalize(&mut scan, &PreEdgeParams::default()).unwrap();
+    let told = [(0, want.clone()), (1, want)];
+    for (space, told) in [(MergeSpace::Norm, &told[..]), (MergeSpace::Mu, &[])] {
+        let merged = merge_groups(&[&scan, &scan], space, MergeWeight::Importance).unwrap();
+        assert_eq!(merged.foil_notes, told, "{space:?}");
+    }
+    for e0 in [None, Some(found + 5.0)] {
+        g.reference = foil(e0);
+        assert_eq!(notes(&g), [None, None], "{e0:?}");
+    }
+    g.reference = None;
+    assert_eq!(notes(&g), [None, None], "no foil");
 }
 
 /// A group is calibrated between energies its spectrum, or the foil it is
