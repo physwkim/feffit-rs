@@ -42,7 +42,7 @@ use feffit::xasdata::{
 use feffit::xasproc::clean::{deglitch_point_mask, deglitch_range_mask, glitch_indices, trim_mask};
 use feffit::xasproc::lincombo::{LincomboParams, groups2matrix, lincombo_fit};
 use feffit::xasproc::mathutils::{convolve_full, convolve_valid, dmude, gradient, polyfit, smooth};
-use feffit::xasproc::pca::pca_train;
+use feffit::xasproc::pca::{pca_fit, pca_train};
 use feffit::xasproc::{
     AutobkParams, ConvParams, DeconvForm, DeconvParams, Edge, MbackNormParams, MbackParams,
     PreEdgeParams, autobk, autobk_delta_chi, diffkk, mback, mback_norm, pre_edge,
@@ -1646,6 +1646,17 @@ fn mixtures() -> Vec<Case> {
         ("pca_train", |at| {
             let rows: Vec<Vec<f64>> = mixture(at).into_iter().map(|(_, y)| y).collect();
             says!(pca_train(&rows))
+        }),
+        ("pca_fit", |at| {
+            let rows: Vec<Vec<f64>> = mixture(at).into_iter().map(|(_, y)| y).collect();
+            let ncomps = at.count("ncomps", 1);
+            match pca_train(&rows) {
+                Ok(model) => [false, true]
+                    .into_iter()
+                    .flat_map(|rescale| says!(pca_fit(&rows[0], &model, ncomps, rescale)))
+                    .collect(),
+                Err(e) => says!(Err::<(), _>(e)),
+            }
         }),
         ("average_curves", |at| {
             let all = mixture(at);

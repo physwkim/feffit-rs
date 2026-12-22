@@ -101,7 +101,7 @@ impl fmt::Display for ReduceError {
             ReduceError::DependentComponents { rank, ncomps } => {
                 write!(
                     f,
-                    "{ncomps} component(s) chosen; only {rank} are independent"
+                    "{ncomps} component(s) chosen (ncomps); only {rank} are independent"
                 )
             }
             ReduceError::BadNumber(e) => write!(f, "{e}"),
