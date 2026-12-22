@@ -207,7 +207,7 @@ pub fn xas_deconvolve(
         .fold(f64::INFINITY, f64::min);
     let estep = estep1.max(0.01 * ((min_step * 100.0) as i64 as f64));
     let enmax = en.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-    let mut npts = 1 + (enmax / estep) as usize;
+    let mut npts = 1usize.saturating_add((enmax / estep) as usize);
     let mut estep = estep;
     if npts > 25000 {
         npts = 25001;

@@ -521,7 +521,7 @@ pub fn smooth(
     // xmin/xmax snapped to the xstep grid (Python int() truncates toward zero)
     let xmin = xstep * ((xmin0 - npad as f64 * xstep) / xstep).trunc();
     let xmax = xstep * ((xmax0 + npad as f64 * xstep) / xstep).trunc();
-    let npts1 = 1 + ((xmax - xmin + xstep * 0.1).abs() / xstep) as usize;
+    let npts1 = 1usize.saturating_add(((xmax - xmin + xstep * 0.1).abs() / xstep) as usize);
     let npts = npts1.min(50 * x.len());
     // x0 = linspace(xmin, xmax, npts)
     let x0: Vec<f64> = (0..npts)

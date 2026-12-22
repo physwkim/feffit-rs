@@ -6,6 +6,7 @@ use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
 use feffit::xasdata::{
     FtParams, SmoothForm, XasGroup, XftrParams, reduce_group, smooth_mu, xftf_group, xftr_group,
 };
+use feffit::xasproc::mathutils::smooth;
 use feffit::xasproc::{
     AutobkParams, ConvParams, DeconvParams, MbackNormParams, PreEdgeParams, RebinParams,
     ReduceError, Region, autobk, autobk_delta_chi, diffkk, find_e0, find_energy_step, mback_norm,
@@ -458,6 +459,32 @@ fn a_deconvolution_window_is_refused_before_it_is_laid_out() {
         );
     }
     assert_eq!(sharpened(1.0, Some(119)), Ok(60));
+}
+
+/// Both cap the points of their grid. Below 10 eV the deconvolution's step
+/// comes out 0 on points under 0.01 eV apart; three points then fail for being
+/// three, as they do at any energy.
+#[test]
+fn a_grid_capped_in_points_takes_the_cap_at_a_vanishing_step() {
+    for first in [-0.05, 1.0, 8900.0] {
+        let e: Vec<f64> = (0..3).map(|i| first + 0.005 * i as f64).collect();
+        assert_eq!(
+            xas_deconvolve(&e, &[1.0, 2.0, 3.0], &DeconvParams::default()).err(),
+            Some(too_few(Region::Spectrum, 4, 3)),
+            "{first}"
+        );
+    }
+
+    let (e, mu) = edge(60, 1e6);
+    let smoothed = |step: f64| smooth(&e, &mu, 1e6, step, 5, SmoothForm::Lorentzian);
+    let (cut, near) = (
+        smoothed(1e-12).expect("smooth"),
+        smoothed(1e-11).expect("smooth"),
+    );
+    assert!(
+        cut.iter().zip(&near).all(|(a, b)| (a - b).abs() < 1e-12),
+        "{cut:?} {near:?}"
+    );
 }
 
 /// Every width larch smooths by gives finite numbers here too: the spectrum
