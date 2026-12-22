@@ -2323,6 +2323,74 @@ pub fn encode_png(img: &egui::ColorImage) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// A client in the test's own process: it lists the tools and calls them by
+/// name with JSON arguments, through the router one over HTTP reaches.
+#[cfg(test)]
+pub struct TestClient {
+    service: rmcp::service::RunningService<rmcp::RoleServer, XafsMcp>,
+    requests: mpsc::Receiver<McpRequest>,
+    runtime: tokio::runtime::Runtime,
+}
+
+#[cfg(test)]
+impl TestClient {
+    pub fn new(egui_ctx: egui::Context) -> Self {
+        let (tx, requests) = mpsc::channel();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_time()
+            .build()
+            .unwrap();
+        let _in = runtime.enter();
+        let (transport, _) = tokio::io::duplex(64);
+        let service = rmcp::service::serve_directly(XafsMcp { tx, egui_ctx }, transport, None);
+        drop(_in);
+        Self {
+            service,
+            requests,
+            runtime,
+        }
+    }
+
+    pub fn tools() -> Vec<rmcp::model::Tool> {
+        XafsMcp::tool_router().list_all()
+    }
+
+    /// The tool's answer, `Err` for a refusal. `app` is handed the request the
+    /// call makes, then `None` as often as the answer is still to come.
+    pub fn call(
+        &self,
+        tool: &str,
+        args: &serde_json::Value,
+        mut app: impl FnMut(Option<McpRequest>),
+    ) -> Result<String, String> {
+        let _in = self.runtime.enter();
+        let params = rmcp::model::CallToolRequestParams::new(tool.to_owned())
+            .with_arguments(args.as_object().unwrap().clone());
+        let context = rmcp::service::RequestContext::new(
+            rmcp::model::RequestId::Number(0),
+            self.service.peer().clone(),
+        );
+        let mut call = std::pin::pin!(self.service.service().call_tool(params, context));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        loop {
+            if let std::task::Poll::Ready(r) = call.as_mut().poll(&mut cx) {
+                let Ok(rmcp::model::CallToolResponse::Complete(r)) = r else {
+                    return Err(format!("{:?}", r.map(drop)));
+                };
+                let text = r.content.iter().filter_map(|c| c.as_text());
+                let text = text.map(|t| t.text.as_str()).collect::<String>();
+                return if r.is_error == Some(true) {
+                    Err(text)
+                } else {
+                    Ok(text)
+                };
+            }
+            app(self.requests.try_recv().ok());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{McpPath, schemars};

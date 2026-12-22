@@ -6408,3 +6408,889 @@ fn caught_peaks_go_when_smoothing_changes_their_curve() {
     h.get_by_label("no peaks caught");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+use serde_json::json;
+
+/// The leaves of a tool's arguments, each by its path in the call's JSON
+/// ("gases[].frac") with its schema.
+fn tool_args(
+    tool: &str,
+    root: &serde_json::Value,
+    schema: &serde_json::Value,
+    path: String,
+    out: &mut Vec<(String, serde_json::Value)>,
+) {
+    if let Some(r) = schema["$ref"].as_str() {
+        let def = &root["$defs"][r.trim_start_matches("#/$defs/")];
+        return tool_args(tool, root, def, path, out);
+    }
+    if let Some(any) = schema["anyOf"].as_array() {
+        for s in any.iter().filter(|s| s["type"] != "null") {
+            tool_args(tool, root, s, path.clone(), out);
+        }
+        return;
+    }
+    let types = schema["type"]
+        .as_array()
+        .map_or(std::slice::from_ref(&schema["type"]), Vec::as_slice);
+    match types
+        .iter()
+        .find_map(|t| t.as_str().filter(|t| *t != "null"))
+    {
+        Some("object") => {
+            for (name, s) in schema["properties"].as_object().into_iter().flatten() {
+                let dot = if path.is_empty() { "" } else { "." };
+                tool_args(tool, root, s, format!("{path}{dot}{name}"), out);
+            }
+        }
+        Some("array") => tool_args(tool, root, &schema["items"], format!("{path}[]"), out),
+        Some("boolean") => {}
+        Some("number" | "integer" | "string") => out.push((path, schema.clone())),
+        _ => panic!("{tool} {path}: a schema the sweep cannot read: {schema}"),
+    }
+}
+
+/// The call `args` with `v` for the argument at `path` (the first of a list),
+/// `None` when they do not give that one.
+fn call_with(
+    args: &serde_json::Value,
+    path: &str,
+    v: &serde_json::Value,
+) -> Option<serde_json::Value> {
+    let mut args = args.clone();
+    let at = format!("/{}", path.replace("[]", "/0").replace('.', "/"));
+    *args.pointer_mut(&at)? = v.clone();
+    Some(args)
+}
+
+/// The arguments that may be any number or any text: tool, arguments and the
+/// reason.
+const FREE: &[(&str, &[&str], &str)] = {
+    const ENERGY: &str = "its field takes any energy";
+    const EXPRESSION: &str = "a run says what is wrong with an expression";
+    const POINTER: &str = "a pointer reaches any point of the axes";
+    const TODO: &str = "not checked yet";
+    const VALUE: &str = "a parameter's value field takes any number";
+    &[
+        ("add_path", &["label"], "the user's name for the path"),
+        (
+            "add_path",
+            &[
+                "degen", "e0", "ei", "deltar", "s02", "n", "sigma2", "third", "fourth",
+            ],
+            EXPRESSION,
+        ),
+        ("align", &["emin", "emax", "from", "to"], ENERGY),
+        (
+            "build_feff_inp",
+            &["sites[].x", "sites[].y", "sites[].z"],
+            TODO,
+        ),
+        ("build_feff_inp", &["title"], "the user's title"),
+        ("difference", &["multiplier"], "its field takes any factor"),
+        ("difference", &["xmin", "xmax"], ENERGY),
+        (
+            "difference",
+            &["qmin", "qmax"],
+            "its field takes any wavenumber",
+        ),
+        ("edit_mu", &["energy", "e1", "e2", "lo", "hi"], ENERGY),
+        (
+            "folders",
+            &["data", "autobk", "feffit", "atoms", "results"],
+            "a folder yet to be made",
+        ),
+        (
+            "graph",
+            &["x", "y", "x2", "y2", "dx", "dy", "min", "max"],
+            POINTER,
+        ),
+        ("insitu_map", &["e_start", "e_stop"], ENERGY),
+        ("insitu_map", &["x"], "the nearest point is picked"),
+        ("insitu_map", &["save"], TODO),
+        ("ion_chamber", &["volts"], "its field takes any voltage"),
+        ("group_values", &["save"], TODO),
+        ("ke_convert", &["e0", "energy"], ENERGY),
+        ("lcf", &["emin", "emax"], ENERGY),
+        ("lcf", &["save"], TODO),
+        ("open_data", &["unstage[]"], TODO),
+        ("pca", &["emin", "emax"], ENERGY),
+        ("peak_fit", &["emin", "emax"], ENERGY),
+        (
+            "peak_fit",
+            &[
+                "lineshapes[].height",
+                "lineshapes[].center",
+                "lineshapes[].width",
+                "lineshapes[].extra",
+            ],
+            VALUE,
+        ),
+        (
+            "peak_fit",
+            &["lineshapes[].name"],
+            "the user's name for the lineshape",
+        ),
+        ("peak_fit", &["save"], TODO),
+        ("set_e0", &["fraction"], TODO),
+        (
+            "set_params",
+            &[
+                "autobk.e0",
+                "autobk.pre1",
+                "autobk.pre2",
+                "autobk.norm1",
+                "autobk.norm2",
+            ],
+            ENERGY,
+        ),
+        (
+            "set_params",
+            &["feffit.params[].name"],
+            "the user's name for the variable",
+        ),
+        ("set_params", &["feffit.params[].value"], VALUE),
+        ("set_params", &["feffit.params[].expr"], EXPRESSION),
+        (
+            "set_path",
+            &["n.value", "sigma2.value", "third.value", "fourth.value"],
+            VALUE,
+        ),
+        (
+            "set_path",
+            &[
+                "degen",
+                "e0",
+                "ei",
+                "deltar",
+                "s02",
+                "n.expr",
+                "sigma2.expr",
+                "third.expr",
+                "fourth.expr",
+            ],
+            EXPRESSION,
+        ),
+        (
+            "set_zoom",
+            &["xmin", "xmax", "ymin", "ymax"],
+            "the view goes to any part of the axis",
+        ),
+        ("time_resolved", &["files[]", "save"], TODO),
+        ("watcher", &["emin", "emax"], ENERGY),
+        (
+            "watcher",
+            &["pattern"],
+            "the start of file names yet to come",
+        ),
+        ("xanes", &["rlo", "rhi"], ENERGY),
+        ("xanes", &["y"], "its field takes any height"),
+        ("xanes", &["amp", "center", "slope", "intercept"], VALUE),
+    ]
+};
+
+/// The integers held to what a [`ToolBench`] has loaded, and what a refusal
+/// calls them.
+const NOW: &[(&str, &str, i64, i64, &str)] = &[
+    ("build_feff_inp", "absorber", 0, 0, "absorber"),
+    ("data", "current", 0, 2, "group index"),
+    ("insitu_map", "reference", 1, 3, "reference"),
+    ("insitu_map", "scan", 1, 3, "scan"),
+    ("open_data", "header_lines", -1, 572, "header_lines"),
+    ("pca", "ncomps", 1, 2, "ncomps"),
+    ("plot_sites", "path_idx", 0, 0, "path_idx"),
+    ("plot_sites", "shell_count", 1, 1, "shell_count"),
+    ("remove_groups", "indices[]", 0, 2, "group index"),
+    ("remove_paths", "indices[]", 0, 0, "path index"),
+    ("select_groups", "indices[]", 0, 2, "group index"),
+    ("set_path", "index", 0, 0, "path index"),
+];
+
+/// One number of a tool's arguments: its range, `None` when any number is
+/// right, and how a refusal names it.
+struct NumberArg {
+    tool: String,
+    path: String,
+    whole: bool,
+    range: Option<(f64, f64)>,
+    named: String,
+}
+
+/// Every number of every tool, held by its schema's range, by [`NOW`] or by
+/// [`FREE`].
+fn number_args() -> Vec<NumberArg> {
+    let mut out = Vec::new();
+    let mut unheld = Vec::new();
+    for (tool, path, schema) in all_tool_args() {
+        if is_a(&schema, "string") {
+            continue;
+        }
+        let whole = is_a(&schema, "integer");
+        let now = NOW.iter().find(|n| (n.0, n.1) == (&tool, &path));
+        let (range, named) = match (schema["minimum"].as_f64(), schema["maximum"].as_f64()) {
+            // The unsigned integers' own minimum, 0, is no field's range.
+            (_, None) if whole && now.is_some() => {
+                let &(_, _, lo, hi, named) = now.unwrap();
+                (Some((lo as f64, hi as f64)), named)
+            }
+            (Some(lo), hi) if hi.is_some() || !whole => (
+                Some((lo, hi.unwrap_or(f64::INFINITY))),
+                path.rsplit('.').next().unwrap(),
+            ),
+            (None, None) if !whole && is_free(&tool, &path) => (None, ""),
+            _ => {
+                unheld.push(format!("{tool} {path}"));
+                continue;
+            }
+        };
+        out.push(NumberArg {
+            named: named.to_owned(),
+            tool,
+            path,
+            whole,
+            range,
+        });
+    }
+    assert!(
+        unheld.is_empty(),
+        "no range and no reason for none: {unheld:?}"
+    );
+    out
+}
+
+fn is_a(schema: &serde_json::Value, ty: &str) -> bool {
+    schema["type"] == ty || schema["type"][0] == ty
+}
+
+fn is_free(tool: &str, path: &str) -> bool {
+    FREE.iter()
+        .any(|(t, args, _)| *t == tool && args.contains(&path))
+}
+
+/// Every argument of every tool the router has: tool, path and schema.
+fn all_tool_args() -> Vec<(String, String, serde_json::Value)> {
+    let mut out = Vec::new();
+    for tool in crate::mcp::TestClient::tools() {
+        let schema = serde_json::Value::Object((*tool.input_schema).clone());
+        let mut args = Vec::new();
+        tool_args(&tool.name, &schema, &schema, String::new(), &mut args);
+        out.extend(args.into_iter().map(|(p, s)| (tool.name.to_string(), p, s)));
+    }
+    let free = FREE
+        .iter()
+        .flat_map(|(t, args, _)| args.iter().map(move |a| (*t, *a)));
+    for (tool, path) in free.chain(NOW.iter().map(|n| (n.0, n.1))) {
+        assert!(
+            out.iter()
+                .any(|(t, p, _)| (t.as_str(), p.as_str()) == (tool, path)),
+            "no such argument: {tool} {path}"
+        );
+    }
+    out
+}
+
+/// An app with something in every tool's reach, and a client calling them.
+struct ToolBench {
+    h: Harness<'static, XafsViewApp>,
+    client: crate::mcp::TestClient,
+    dir: std::path::PathBuf,
+}
+
+impl ToolBench {
+    fn new(test: &str) -> Self {
+        // Short spectra keep the edits and the reductions quick.
+        let near_edge = |text: &str| -> String {
+            let near = |l: &&str| {
+                let e = l
+                    .split_whitespace()
+                    .next()
+                    .and_then(|w| w.parse::<f64>().ok());
+                e.is_none_or(|e| e < 9700.0)
+            };
+            text.lines()
+                .filter(near)
+                .map(|l| format!("{l}\n"))
+                .collect()
+        };
+        let dir = folder(
+            test,
+            &[
+                ("cu.000", &near_edge(CU_XMU)),
+                ("cu.001", &near_edge(&cu_mixture(0.4))),
+                ("cu.002", &near_edge(&cu_mixture(0.8))),
+                ("raw.dat", &foil_scan(0.0, 0.0)),
+                ("map.dat", "R\ta\tb\n0\t1\t2\n1\t3\t4\n"),
+                ("theory.chi", "# k chi\n0 0\n1 0.1\n2 -0.1\n3 0.1\n"),
+                ("report.txt", "a report\n"),
+            ],
+        );
+        let h = harness();
+        let client = crate::mcp::TestClient::new(h.ctx.clone());
+        std::fs::create_dir(dir.join("project")).unwrap();
+        let mut bench = Self { h, client, dir };
+        let dir = bench.dir.clone();
+        let files = ["cu.000", "cu.001", "cu.002"].map(|f| dir.join(f));
+        let groups = ["cu_000", "cu_001", "cu_002"];
+        let copper = json!({
+            "a": 3.61, "b": 3.61, "c": 3.61, "alpha": 90, "beta": 90, "gamma": 90, "edge": "K",
+            "space_group": 225, "cluster_size": 3, "absorber": 0,
+            "sites": [{"element": "Cu", "x": 0, "y": 0, "z": 0}],
+        });
+        for (tool, args) in [
+            ("folders", json!({"atoms": dir.join("feff")})),
+            ("load_data", json!({"paths": files})),
+            ("run_multi_autobk", json!({})),
+            ("build_feff_inp", copper),
+            ("run_feff", json!({})),
+            ("add_path", json!({"path": dir.join("feff/feff0001.dat")})),
+            ("run_fit", json!({"mode": "fit"})),
+            ("pca", json!({"action": "train", "training": groups})),
+            ("insitu_map", json!({"channel": "xanes"})),
+            ("open_data", json!({"dir": dir, "stage": ["raw.dat"]})),
+            ("set_tab", json!({"tab": "Autobk"})),
+        ] {
+            bench.call(tool, &args).unwrap();
+        }
+        bench
+    }
+
+    /// Calls each tool takes, that between them give its every argument.
+    fn examples(&self) -> Vec<(&'static str, serde_json::Value)> {
+        let at = |name: &str| self.dir.join(name);
+        vec![
+            (
+                "add_path",
+                json!({
+                    "path": at("feff/feff0001.dat"), "label": "Cu 1", "degen": "12", "e0": "del_e0",
+                    "ei": "0", "deltar": "alpha*reff", "s02": "amp", "n": "1", "sigma2": "0.003",
+                    "third": "0", "fourth": "0",
+                }),
+            ),
+            (
+                "align",
+                json!({
+                    "mode": "align", "compare": "mu", "standard": "cu_000", "data": ["cu_001"],
+                    "emin": -20, "emax": 50, "apply": false,
+                }),
+            ),
+            (
+                "align",
+                json!({"mode": "calibrate", "group": "cu_001", "from": 8979, "to": 8979}),
+            ),
+            ("athena", json!({"action": "open", "path": ATHENA_PRJ})),
+            (
+                "build_feff_inp",
+                json!({
+                    "title": "copper", "a": 3.61, "b": 3.61, "c": 3.61, "alpha": 90, "beta": 90,
+                    "gamma": 90, "edge": "K", "space_group": 1, "cluster_size": 3, "absorber": 0,
+                    "sites": [{"element": "Cu", "x": 0, "y": 0, "z": 0}],
+                }),
+            ),
+            ("close_window", json!({"name": "about"})),
+            (
+                "data",
+                json!({"current": 1, "check": "all", "move_current": "down"}),
+            ),
+            ("data", json!({"current": 1})),
+            ("data_type", json!({"to": "xanes", "groups": ["cu_001"]})),
+            ("data_type", json!({"to": "mu", "scope": "current"})),
+            ("deglitch", json!({"nsig": 10})),
+            (
+                "difference",
+                json!({
+                    "mode": "difference", "standard": "cu_000", "data": "cu_001", "form": "mu",
+                    "multiplier": 1, "xmin": -20, "xmax": 30,
+                }),
+            ),
+            (
+                "difference",
+                json!({
+                    "mode": "log_ratio", "standard": "cu_000", "data": "cu_001", "qmin": 4,
+                    "qmax": 12, "twopi": 0,
+                }),
+            ),
+            ("edit_mu", json!({"action": "find", "nsig": 10})),
+            ("edit_mu", json!({"action": "remove_point", "energy": 9000})),
+            (
+                "edit_mu",
+                json!({"action": "remove_range", "side": "between", "e1": 9100, "e2": 9105}),
+            ),
+            ("edit_mu", json!({"action": "trim", "lo": 8800, "hi": 9900})),
+            (
+                "edit_mu",
+                json!({"action": "smooth", "sigma": 1, "form": "gaussian"}),
+            ),
+            (
+                "feffit_batch",
+                json!({"action": "clear", "items": ["e0"], "path_from": 1, "path_to": 1}),
+            ),
+            ("feffit_batch", json!({"path_from": 1, "path_to": 99})),
+            (
+                "feffit_file",
+                json!({"action": "load_result", "path": at("report.txt")}),
+            ),
+            ("feffit_graph", json!({"space": "r", "part": "mag"})),
+            (
+                "folders",
+                json!({
+                    "sub_base": at("project"), "data": at("d"), "autobk": at("b"),
+                    "feffit": at("f"), "atoms": at("feff"), "results": at("r"),
+                }),
+            ),
+            (
+                "graph",
+                json!({"action": "click", "window": "main", "x": 9000, "y": 1}),
+            ),
+            (
+                "graph",
+                json!({"action": "zoom_box", "x": 1, "y": 0, "x2": 5, "y2": 1}),
+            ),
+            ("graph", json!({"action": "pan", "dx": 1, "dy": 1})),
+            (
+                "graph",
+                json!({"action": "drag_window", "min": 3, "max": 12}),
+            ),
+            (
+                "graph",
+                json!({"action": "legend_click", "window": "main", "label": "cu_000"}),
+            ),
+            (
+                "group_values",
+                json!({"groups": "all", "plot": "e0", "save": at("values.txt")}),
+            ),
+            (
+                "insitu_map",
+                json!({
+                    "channel": "xanes", "e_start": 8900, "e_stop": 9100, "e_steps": 50,
+                    "reference": 1, "scan": 1, "x": 9000, "save": at("saved.dat"),
+                }),
+            ),
+            ("insitu_map", json!({"file": at("map.dat")})),
+            (
+                "ion_chamber",
+                json!({
+                    "gases": [{"name": "argon", "frac": 1}, {"name": "helium", "frac": 1}], "energy": 9000, "length_cm": 10,
+                    "volts": 1, "sensitivity": 1e-8,
+                }),
+            ),
+            ("ke_convert", json!({"e0": 8979, "energy": 9100, "k": 5})),
+            (
+                "lcf",
+                json!({
+                    "target": "cu_001", "standards": ["cu_000", "cu_002"], "array": "norm",
+                    "emin": 8950, "emax": 9050,
+                }),
+            ),
+            (
+                "lcf",
+                json!({
+                    "target": "cu_001", "standards": ["cu_000", "cu_002"], "series": true,
+                    "save": at("lcf.txt"),
+                }),
+            ),
+            ("load_data", json!({"path": at("cu.000")})),
+            ("load_data", json!({"paths": [at("cu.000")]})),
+            ("log", json!({"last": 5})),
+            (
+                "mback",
+                json!({"spectrum": "cu_000", "z": 29, "edge": "K", "run": false}),
+            ),
+            (
+                "merge",
+                json!({
+                    "space": "mu", "weight": "importance", "groups": ["cu_000", "cu_001"],
+                    "standard": "cu_000",
+                }),
+            ),
+            (
+                "open_data",
+                json!({
+                    "dir": self.dir, "clear": true, "stage": ["raw.dat"], "mode": "transmission", "energy": "0",
+                    "i0": "1", "it": "2", "iref": "3", "header_lines": 1,
+                }),
+            ),
+            (
+                "open_data",
+                json!({
+                    "dir": self.dir, "clear": true, "stage": ["raw.dat"], "mode": "fluorescence", "energy": "0",
+                    "channels": ["2"],
+                }),
+            ),
+            (
+                "open_data",
+                json!({"dir": self.dir, "clear": true, "stage": ["raw.dat"], "mode": "raw", "mu": "2"}),
+            ),
+            (
+                "open_data",
+                json!({"dir": self.dir, "clear": true, "stage": ["raw.dat"], "unstage": ["raw.dat"]}),
+            ),
+            ("open_window", json!({"name": "about"})),
+            (
+                "pca",
+                json!({
+                    "action": "train", "training": ["cu_000", "cu_001", "cu_002"],
+                    "array": "norm", "emin": 8950, "emax": 9100,
+                }),
+            ),
+            (
+                "pca",
+                json!({"action": "fit", "ncomps": 1, "unknown": "cu_001"}),
+            ),
+            (
+                "peak_fit",
+                json!({
+                    "group": "cu_000", "space": "norm", "emin": -15, "emax": 15, "fit": false,
+                    "lineshapes": [{
+                        "shape": "voigt", "name": "white line", "height": 1, "center": 8980,
+                        "width": 2, "extra": 0.5, "fix": ["center"],
+                    }],
+                }),
+            ),
+            (
+                "peak_fit",
+                json!({
+                    "groups": ["cu_000"], "save": at("peaks.txt"),
+                    "lineshapes": [{"shape": "atan"}],
+                }),
+            ),
+            ("periodic_table", json!({"element": "Fe"})),
+            (
+                "plot_data",
+                json!({"graph_item": "k.chi", "action": "add_groups", "kweight": 2, "stack": 0}),
+            ),
+            (
+                "plot_sites",
+                json!({
+                    "viewpoint": "front", "point_size": 8, "all_shells": false, "shell_count": 1,
+                    "path_idx": 0,
+                }),
+            ),
+            (
+                "powder",
+                json!({"formula": "Fe2O3", "energy": 9000, "area_cm2": 1, "absorbance": 2}),
+            ),
+            (
+                "rebin",
+                json!({
+                    "group": "cu_000", "emin": -30, "emax": 50, "pre": 10, "xanes": 0.5,
+                    "exafs": 0.05,
+                }),
+            ),
+            ("rebin", json!({"groups": ["cu_000"], "make_group": true})),
+            ("remove_groups", json!({"indices": [0]})),
+            ("remove_paths", json!({"indices": [0]})),
+            ("run_feff", json!({"backend": "feff10"})),
+            ("run_fit", json!({"mode": "nofit"})),
+            ("screenshot", json!({"window": "main"})),
+            ("select_groups", json!({"indices": [0]})),
+            (
+                "self_absorption",
+                json!({
+                    "algorithm": "booth", "group": "cu_000", "formula": "CuO", "absorber": "Cu",
+                    "edge": "K", "angle_in": 45, "angle_out": 45, "density": 6,
+                    "thickness": 1000,
+                }),
+            ),
+            (
+                "set_e0",
+                json!({"method": "fraction", "fraction": 0.5, "groups": ["cu_001"]}),
+            ),
+            ("set_e0", json!({"method": "default", "scope": "current"})),
+            ("set_graph", json!({"graph": "Normalize"})),
+            (
+                "set_params",
+                json!({"autobk": {
+                    "e0": 8979, "edge_step": 1, "rbkg": 1, "kweight": 2, "kmin": 3, "kmax": 12,
+                    "dk": 1, "rmin": 1, "rmax": 3, "dr": 0.1, "spline_kmin": 0,
+                    "spline_kmax": 14, "spline_dk": 0, "spline_kweight": 2, "nclamp": 5,
+                    "pre1": -150, "pre2": -30, "norm1": 100, "norm2": 800, "nnorm": 3,
+                }}),
+            ),
+            (
+                "set_params",
+                json!({"feffit": {
+                    "params": [{"name": "amp", "kind": "vary", "value": 1}], "kmin": 3,
+                    "kmax": 12, "kweight": 2, "dk": 1, "rmin": 1, "rmax": 3, "dr": 0.1,
+                    "fitspace": "R", "fit_mode": "fit",
+                }}),
+            ),
+            (
+                "set_params",
+                json!({"feffit": {
+                    "params": [{"name": "alpha", "kind": "expr", "expr": "0"}],
+                }}),
+            ),
+            (
+                "set_path",
+                json!({
+                    "index": 0,
+                    "n": {"kind": "set", "value": 1},
+                    "sigma2": {"kind": "guess", "value": 0.003},
+                    "third": {"kind": "set", "value": 0},
+                    "fourth": {"kind": "set", "value": 0},
+                    "degen": "12", "e0": "del_e0", "ei": "0", "deltar": "alpha*reff",
+                    "s02": "amp",
+                }),
+            ),
+            (
+                "set_path",
+                json!({
+                    "index": 0, "n": {"kind": "expr", "expr": "1"},
+                    "sigma2": {"kind": "expr", "expr": "0.003"},
+                    "third": {"kind": "expr", "expr": "0"},
+                    "fourth": {"kind": "expr", "expr": "0"},
+                }),
+            ),
+            ("set_tab", json!({"tab": "Feffit"})),
+            (
+                "set_zoom",
+                json!({"xmin": 0, "xmax": 10, "ymin": 0, "ymax": 1}),
+            ),
+            ("theory", json!({"path": at("theory.chi")})),
+            (
+                "time_resolved",
+                json!({"files": [at("cu.000")], "save": at("times.txt")}),
+            ),
+            (
+                "watcher",
+                json!({"action": "start", "dir": self.dir, "pattern": "cu"}),
+            ),
+            (
+                "watcher",
+                json!({
+                    "action": "status", "pattern": "cu", "kind": "basename",
+                    "interval": 3600, "stop_after": 0, "emin": -20, "emax": 50,
+                    "standard": "cu_000",
+                }),
+            ),
+            (
+                "wavelet",
+                json!({"kweight": 2, "rmin": 1, "rmax": 4, "nr": 32, "bandwidth": 1}),
+            ),
+            ("wavelet", json!({"rmin": 0.5, "rmax": 6})),
+            (
+                "xanes",
+                json!({
+                    "spectrum": "cu_000", "array": "norm", "rlo": 8950, "rhi": 9050,
+                    "cursor": "x_at_y", "y": 0.5, "arctan": true, "amp": 1, "center": 8980,
+                    "sigma": 1, "slope": 0, "intercept": 0,
+                }),
+            ),
+        ]
+    }
+
+    /// The first of [`examples`](Self::examples) that gives `path` of `tool`,
+    /// with `v` for it.
+    fn example_with(&self, tool: &str, path: &str, v: &serde_json::Value) -> serde_json::Value {
+        self.examples()
+            .iter()
+            .filter(|(t, _)| *t == tool)
+            .find_map(|(_, args)| call_with(args, path, v))
+            .unwrap_or_else(|| panic!("no example call gives {tool} {path}"))
+    }
+
+    /// Calls the tool, frames running until it answers.
+    fn call(&mut self, tool: &str, args: &serde_json::Value) -> Result<String, String> {
+        let ctx = self.h.ctx.clone();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        self.client.call(tool, args, |req| match req {
+            Some(req) => self.h.state_mut().handle_mcp_request(req, &ctx),
+            None => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{tool} {args}: no answer"
+                );
+                self.h.step();
+            }
+        })
+    }
+
+    /// The windows that are open, and the settings, groups and results as the
+    /// tools tell them.
+    fn settings(&mut self) -> Vec<String> {
+        let app = self.h.state_mut();
+        let mut out: Vec<String> = crate::mcp::WINDOW_NAMES
+            .iter()
+            .filter(|w| *app.mcp_window_slot(w).unwrap().0)
+            .map(|w| format!("{w} open"))
+            .collect();
+        out.push(serde_json::to_string(&Prefs::capture(app)).unwrap());
+        out.push(app.tab.label().to_owned());
+        out.push(app.data_text());
+        out.extend(app.mcp_results_text().lines().map(str::to_owned));
+        out
+    }
+
+    /// [`settings`](Self::settings), the groups' data, and all that every tab
+    /// and window shows but the log, the windows closed again.
+    fn everything(&mut self) -> Vec<String> {
+        fn walk(node: egui_kittest::Node<'_>, out: &mut Vec<String>) {
+            let n = node.accesskit_node();
+            out.push(format!(
+                "{:?} {:?} {:?} {:?} {:?} {:?}",
+                n.role(),
+                n.label(),
+                n.value(),
+                n.numeric_value(),
+                n.toggled(),
+                n.is_selected()
+            ));
+            node.children().for_each(|c| walk(c, out));
+        }
+        let mut out = self.settings();
+        let app = self.h.state_mut();
+        out.extend(
+            app.session
+                .groups
+                .iter()
+                .map(|g| serde_json::to_string(g).unwrap()),
+        );
+        // A refusal has its place on the status line and in the log.
+        app.status = Default::default();
+        let tab = app.tab;
+        for t in Tab::ALL {
+            self.h.state_mut().tab = t;
+            self.h.step();
+            walk(self.h.root(), &mut out);
+        }
+        self.h.state_mut().tab = tab;
+        self.set_windows(true);
+        self.h.step();
+        walk(self.h.root(), &mut out);
+        self.set_windows(false);
+        out
+    }
+
+    fn set_windows(&mut self, open: bool) {
+        let app = self.h.state_mut();
+        for w in crate::mcp::WINDOW_NAMES {
+            *app.mcp_window_slot(w).unwrap().0 = open;
+        }
+    }
+}
+
+/// The first lines that only one of the two has.
+fn changed(before: &[String], now: &[String]) -> String {
+    let only = |a: &[String], b: &[String], sign: &str| -> Vec<String> {
+        let new = a.iter().filter(|l| !b.contains(l));
+        new.map(|l| format!("{sign} {l:.300}")).take(4).collect()
+    };
+    [only(before, now, "-"), only(now, before, "+")]
+        .concat()
+        .join("\n  ")
+}
+
+/// The calls that must be refused, tool by tool, each with what its refusal
+/// must say; none may change anything. What the windows show is looked at once
+/// for a few tools, drawing them all being slow.
+fn assert_refused(bench: &mut ToolBench, calls: Vec<(String, serde_json::Value, String)>) {
+    let mut wrong = Vec::new();
+    // The windows find their places over a few frames.
+    bench.everything();
+    bench.everything();
+    let mut everything = bench.everything();
+    let mut settings = bench.settings();
+    let mut tools = Vec::new();
+    let mut calls = calls.into_iter().peekable();
+    while let Some((tool, args, says)) = calls.next() {
+        match bench.call(&tool, &args) {
+            Ok(took) => wrong.push(format!("{tool} {args} is taken: {took:.200}")),
+            Err(e) if !e.to_lowercase().contains(&says) => {
+                wrong.push(format!(
+                    "{tool} {args}: the refusal does not name {says:?}: {e}"
+                ));
+            }
+            Err(_) => {}
+        }
+        let now = bench.settings();
+        if now != settings {
+            wrong.push(format!(
+                "{tool} {args} changed\n  {}",
+                changed(&settings, &now)
+            ));
+            settings = now;
+        }
+        if calls.peek().is_none_or(|(next, ..)| *next != tool) {
+            tools.push(tool);
+        }
+        if tools.len() == 8 || calls.peek().is_none() {
+            let now = bench.everything();
+            if now != everything {
+                wrong.push(format!(
+                    "one of {tools:?} changed\n  {}",
+                    changed(&everything, &now)
+                ));
+                bench.everything();
+                everything = bench.everything();
+            }
+            settings = bench.settings();
+            tools.clear();
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Every number of every tool: one outside its field's range is refused by
+/// the argument's name, and the call changes nothing.
+#[test]
+fn sweep_refuses_numbers_outside_their_fields_range() {
+    let mut bench = ToolBench::new("sweeprefuse");
+    let mut calls = Vec::new();
+    for arg in number_args() {
+        let Some((lo, hi)) = arg.range else {
+            continue;
+        };
+        let step = |v: f64| (v.abs() * 1e-6).max(1e-9);
+        let values = if arg.whole {
+            vec![
+                json!(lo as i64 - 1),
+                json!((hi as u64).saturating_add(1)),
+                json!(i64::MIN),
+                json!(u64::MAX),
+                json!(lo + 0.5),
+                json!(-1e300),
+                json!(1e300),
+            ]
+        } else {
+            vec![
+                json!(lo - step(lo)),
+                json!(hi + step(hi)),
+                json!(-1e300),
+                json!(1e300),
+            ]
+        };
+        for v in values {
+            let f = v.as_f64().unwrap_or(f64::INFINITY);
+            if (lo..=hi).contains(&f) && (!arg.whole || f.fract() == 0.0) {
+                continue;
+            }
+            let args = bench.example_with(&arg.tool, &arg.path, &v);
+            calls.push((arg.tool.clone(), args, arg.named.clone()));
+        }
+    }
+    assert_refused(&mut bench, calls);
+    std::fs::remove_dir_all(&bench.dir).unwrap();
+}
+
+/// Every string of every tool: one that names nothing its field holds is
+/// refused, quoted, and the call changes nothing, but for those [`FREE`] lets
+/// be any text.
+#[test]
+fn sweep_refuses_strings_that_name_nothing() {
+    let mut bench = ToolBench::new("sweepstring");
+    let nothing = json!(bench.dir.join("no such").join("thing"));
+    let calls = all_tool_args()
+        .into_iter()
+        .filter(|(tool, path, schema)| is_a(schema, "string") && !is_free(tool, path))
+        .map(|(tool, path, _)| {
+            let args = bench.example_with(&tool, &path, &nothing);
+            let says = match (tool.as_str(), path.as_str()) {
+                ("watcher", "dir") => "directory does not exist",
+                _ => "no such",
+            };
+            (tool, args, says.to_owned())
+        })
+        .collect();
+    assert_refused(&mut bench, calls);
+    std::fs::remove_dir_all(&bench.dir).unwrap();
+}
