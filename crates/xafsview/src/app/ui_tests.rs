@@ -11984,6 +11984,75 @@ mod held_results {
         assert!(found.is_empty(), "{}", found.join("\n"));
     }
 
+    /// A click on a row of a legend is for the curve it was pressed on, whatever
+    /// a request takes away before the button is let go.
+    #[test]
+    fn a_legend_click_is_for_the_curve_it_was_pressed_on() {
+        let (mut h, dir) = files_listed("legendrow");
+        let h = &mut h;
+        only(h, Some("plot_data"));
+        // One more than a legend shows without a header to fold it by.
+        let more: Vec<String> = (0..13).map(|i| format!("n{i:02}_k.chi")).collect();
+        for file in &more {
+            std::fs::copy(dir.join("p_k.chi"), dir.join(file)).unwrap();
+        }
+        click(h, "ADD or DEL Data Files…");
+        for some in more.chunks(7) {
+            for name in some.iter().map(String::as_str).chain(["=>"]) {
+                click(h, name);
+            }
+        }
+        click(h, "OK");
+
+        // The row does not name itself: its text is drawn within it.
+        fn row<'a>(h: &'a App, text: &'a str) -> egui_kittest::Node<'a> {
+            let texts: Vec<egui::Rect> = h.query_all_by_label(text).map(|n| n.rect()).collect();
+            h.query_all_by(|n| n.data().supports_action(Action::Focus))
+                .filter(|n| n.accesskit_node().bounding_box().is_some())
+                .filter(|n| texts.iter().any(|t| n.rect().contains_rect(*t)))
+                .min_by(|a, b| a.rect().area().total_cmp(&b.rect().area()))
+                .unwrap()
+        }
+        let shown = |h: &mut App| {
+            h.run_steps(4);
+            h.render().unwrap().into_raw()
+        };
+        let highlighted = |h: &mut App, label: &str| {
+            let args = json!({"action": "legend_click", "window": "plot_data", "label": label});
+            graph(h, args).unwrap();
+            shown(h)
+        };
+        row(h, "16 curves").click_accesskit();
+        h.run();
+        for (pressed_on, goes, kweight, what) in [
+            ("q_k.chi", "n12_k.chi", 1, "the header"),
+            ("q_k.chi", "p_k.chi", 2, "the row above"),
+            ("q_k.chi", "r_k.chi", 1, "the row below"),
+        ] {
+            let pos = row(h, pressed_on).rect().center();
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            };
+            h.event(egui::Event::PointerMoved(pos));
+            h.step();
+            h.event(button(true));
+            h.step();
+            std::fs::remove_file(dir.join(goes)).unwrap();
+            ask!(h, PlotData, {"kweight": kweight}).unwrap();
+            h.step();
+            assert_eq!(h.query_all_by_label(goes).count(), 0, "{goes}");
+            h.event(button(false));
+            let clicked = shown(h);
+            highlighted(h, "n00_k.chi");
+            assert!(clicked == highlighted(h, pressed_on), "{what} goes");
+            highlighted(h, pressed_on);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// Controls that say something else after a change and are the same.
     const RENAMED: [[&str; 2]; 4] = [
         ["Button Hide", "Button Show"],

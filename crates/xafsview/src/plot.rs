@@ -14,6 +14,8 @@ use eframe::egui;
 use eframe::egui_wgpu::RenderState;
 use rsplot::{CurveSpec, DataMargins, ErrorBars, ItemHandle, Plot1D, PlotId, Roi, Symbol, YAxis};
 
+use crate::widgets::{keyed_rows, when_some};
+
 /// Fraction of the data range left blank on each side of the data extent, so
 /// samples at the extremes are lifted just off the axis frame without wasting
 /// visible area (matplotlib's `axes.margins` default of 0.05 leaves too much
@@ -177,6 +179,28 @@ struct PickCurve {
     color: egui::Color32,
     /// The curve's `(x, y)` samples, in data coordinates.
     points: Vec<(f64, f64)>,
+}
+
+/// What a legend row is known by, through every change of the group it shows.
+#[derive(Debug, Hash)]
+enum RowOf<'a> {
+    Group(u64),
+    Trace(&'a str),
+    Average,
+    /// A curve drawn without saying of what; no other curve of the plot has its
+    /// label.
+    Label(&'a str),
+}
+
+impl PickCurve {
+    fn row(&self) -> RowOf<'_> {
+        match &self.of {
+            Some(CurveOf::Group(stamp)) => RowOf::Group(stamp.id()),
+            Some(CurveOf::Trace(label)) => RowOf::Trace(label),
+            Some(CurveOf::Average) => RowOf::Average,
+            None => RowOf::Label(&self.label),
+        }
+    }
 }
 
 /// The nearest data point to the user's last left-click on a plot's data area,
@@ -1237,9 +1261,10 @@ pub fn show(plot: &mut Plot, ui: &mut egui::Ui) {
                             .clamp(90.0, 280.0)
                             .min((area.width() - 4.0 * PAD).max(0.0));
                         ui.set_max_width(cap);
-                        if foldable {
-                            fold_click = draw_legend_header(ui, plot.legend.len(), folded, data_bg);
-                        }
+                        let header = foldable.then_some(plot.legend.len());
+                        fold_click = when_some(ui, header, |ui, count| {
+                            draw_legend_header(ui, count, folded, data_bg)
+                        }) == Some(true);
                         if folded && foldable {
                             return;
                         }
@@ -1279,7 +1304,8 @@ pub fn show(plot: &mut Plot, ui: &mut egui::Ui) {
                                 ..Default::default()
                             })
                             .show(ui, |ui| {
-                                legend_click = draw_legend(ui, &plot.legend, data_bg);
+                                legend_click =
+                                    draw_legend(ui, &plot.legend, &plot.pick_curves, data_bg);
                             });
                         // Measure: N rows separated by N−1 gaps fill the content.
                         let n = plot.legend.len() as f32;
@@ -1581,6 +1607,7 @@ fn largest(n: usize, ok: impl Fn(usize) -> bool) -> usize {
 fn draw_legend(
     ui: &mut egui::Ui,
     entries: &[(String, egui::Color32, bool)],
+    curves: &[PickCurve],
     data_bg: egui::Color32,
 ) -> Option<usize> {
     // Pick a label colour that contrasts with the data-area background (dark
@@ -1608,60 +1635,68 @@ fn draw_legend(
     let labels: Vec<&str> = entries.iter().map(|(l, _, _)| l.as_str()).collect();
     let affixes = common_affixes(&labels);
     let mut clicked = None;
-    for (i, (label, color, emph)) in entries.iter().enumerate() {
-        let mut frame = egui::Frame::new()
-            .inner_margin(egui::Margin::symmetric(4, 1))
-            .corner_radius(egui::CornerRadius::same(3));
-        if *emph {
-            frame = frame.fill(sel_bg).stroke(egui::Stroke::new(1.0, text));
-        }
-        let row = frame
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let (rect, _) = ui
-                        .allocate_exact_size(egui::vec2(SWATCH_W, SWATCH_H), egui::Sense::hover());
-                    let y = rect.center().y;
-                    // Thicken the emphasized entry's swatch to mirror the
-                    // emphasized curve (3.0 line width) it stands for.
-                    let swatch_w = if *emph { 3.0 } else { 2.0 };
-                    ui.painter().line_segment(
-                        [
-                            egui::pos2(rect.left() + 2.0, y),
-                            egui::pos2(rect.right() - 2.0, y),
-                        ],
-                        egui::Stroke::new(swatch_w, *color),
-                    );
-                    ui.add_space(4.0);
-                    // Elide to the available width instead of overflowing: a
-                    // label inside `horizontal` neither wraps nor clips by
-                    // default, so a long curve name would push the row past
-                    // the legend's width cap. The emphasized row renders bold
-                    // (wider), hence its slack.
-                    let avail = ui.available_width() - if *emph { 8.0 } else { 0.0 };
-                    let painter = ui.painter();
-                    let fits = |s: &str| {
-                        painter
-                            .layout_no_wrap(s.to_owned(), body.clone(), egui::Color32::WHITE)
-                            .rect
-                            .width()
-                            <= avail
-                    };
-                    let shown = elide_label(label, affixes, fits);
-                    let rich = egui::RichText::new(shown).color(text);
-                    ui.label(if *emph { rich.strong() } else { rich });
-                });
-            })
-            .response
-            // Add click sense to the whole row without capturing drags, so the
-            // legend `Area` still moves when dragged from a row.
-            .interact(egui::Sense::click());
-        if row.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        if row.clicked() {
-            clicked = Some(i);
-        }
-    }
+    let rows = entries.iter().zip(curves).enumerate();
+    keyed_rows(
+        ui,
+        rows,
+        |(_, (_, c))| c.row(),
+        |ui, (i, ((label, color, emph), _))| {
+            let mut frame = egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(4, 1))
+                .corner_radius(egui::CornerRadius::same(3));
+            if *emph {
+                frame = frame.fill(sel_bg).stroke(egui::Stroke::new(1.0, text));
+            }
+            let row = frame
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(
+                            egui::vec2(SWATCH_W, SWATCH_H),
+                            egui::Sense::hover(),
+                        );
+                        let y = rect.center().y;
+                        // Thicken the emphasized entry's swatch to mirror the
+                        // emphasized curve (3.0 line width) it stands for.
+                        let swatch_w = if *emph { 3.0 } else { 2.0 };
+                        ui.painter().line_segment(
+                            [
+                                egui::pos2(rect.left() + 2.0, y),
+                                egui::pos2(rect.right() - 2.0, y),
+                            ],
+                            egui::Stroke::new(swatch_w, *color),
+                        );
+                        ui.add_space(4.0);
+                        // Elide to the available width instead of overflowing: a
+                        // label inside `horizontal` neither wraps nor clips by
+                        // default, so a long curve name would push the row past
+                        // the legend's width cap. The emphasized row renders bold
+                        // (wider), hence its slack.
+                        let avail = ui.available_width() - if *emph { 8.0 } else { 0.0 };
+                        let painter = ui.painter();
+                        let fits = |s: &str| {
+                            painter
+                                .layout_no_wrap(s.to_owned(), body.clone(), egui::Color32::WHITE)
+                                .rect
+                                .width()
+                                <= avail
+                        };
+                        let shown = elide_label(label, affixes, fits);
+                        let rich = egui::RichText::new(shown).color(text);
+                        ui.label(if *emph { rich.strong() } else { rich });
+                    });
+                })
+                .response
+                // Add click sense to the whole row without capturing drags, so the
+                // legend `Area` still moves when dragged from a row.
+                .interact(egui::Sense::click());
+            if row.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if row.clicked() {
+                clicked = Some(i);
+            }
+        },
+    );
     clicked
 }
 

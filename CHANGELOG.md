@@ -488,6 +488,8 @@ versioned independently.
 - In every window and tab, a line or a row that comes and goes, such as
   a hint, a warning or the settings of one mode, no longer takes the
   keyboard from the controls below it or gives it to another one.
+- In Plot Data, a click on a row of the legend highlights the curve it
+  was pressed on, also when an MCP client took a curve away meanwhile.
 
 ## [0.4.1] - 2026-12-17
 
