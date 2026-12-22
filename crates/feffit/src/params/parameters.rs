@@ -456,7 +456,7 @@ impl Parameters {
         }
         for n in &self.topo_order(&asts)? {
             let (_v, g) = asts[n]
-                .eval_dual(&sym, &grads, nvar)
+                .eval_dual(&sym, &grads)
                 .map_err(|e| ParamError::Expr(n.clone(), e))?;
             grads.insert(n.clone(), g);
         }

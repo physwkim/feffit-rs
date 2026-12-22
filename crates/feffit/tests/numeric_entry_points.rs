@@ -1964,6 +1964,17 @@ fn projects() -> Vec<Case> {
 /// and past the largest number an infinite one, as they are documented to.
 fn mathematics() -> Vec<Case> {
     vec![
+        ("Expr::eval", |at| {
+            let e = feffit::params::parse("2 * a + 1").unwrap();
+            says!(e.eval(&[("a".to_owned(), at.num("sym", 0.5))].into()))
+        }),
+        ("Expr::eval_dual", |at| {
+            let e = feffit::params::parse("2 * a + 1").unwrap();
+            let sym = [("a".to_owned(), at.num("sym", 0.5))].into();
+            let slope = at.num("grads", 1.0);
+            let grads = [("a".to_owned(), vec![slope, 0.0])].into();
+            says!(e.eval_dual(&sym, &grads))
+        }),
         ("ktoe", |at| {
             let k = at.num("k", 2.0);
             says!((feffdat::ktoe(k), mathutils::ktoe(k)))

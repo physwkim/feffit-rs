@@ -385,18 +385,19 @@ impl Expr {
     }
 
     /// Forward-mode automatic differentiation: evaluate the expression and its
-    /// gradient with respect to a basis of `nvar` variables. `sym` holds each
-    /// symbol's value; `grads` holds the gradient vector for symbols that depend
-    /// on the basis (a symbol absent from `grads` is treated as a constant, with
-    /// zero gradient). This is the first-order error propagation larch performs
+    /// gradient with respect to a basis of variables, as many as the longest
+    /// gradient in `grads` has numbers. `sym` holds each symbol's value; `grads`
+    /// holds the gradient vector for symbols that depend on the basis (a symbol
+    /// absent from `grads` is treated as a constant, with zero gradient, and a
+    /// shorter gradient as zero past its end).
+    /// This is the first-order error propagation larch performs
     /// with the `uncertainties` package: `stderr(f) = sqrt(gᵀ C g)`.
     pub fn eval_dual(
         &self,
         sym: &HashMap<String, f64>,
         grads: &HashMap<String, Vec<f64>>,
-        nvar: usize,
     ) -> Result<(f64, Vec<f64>), ExprError> {
-        self.eval_dual_ctx(sym, grads, nvar, &NoCtx)
+        self.eval_dual_ctx(sym, grads, &NoCtx)
     }
 
     /// Like [`Expr::eval_dual`], but `ctx` may resolve application-specific
@@ -404,6 +405,17 @@ impl Expr {
     /// differences), matching how larch's `uncertainties` package propagates
     /// through opaque functions such as `sigma2_eins`/`sigma2_debye`.
     pub fn eval_dual_ctx(
+        &self,
+        sym: &HashMap<String, f64>,
+        grads: &HashMap<String, Vec<f64>>,
+        ctx: &dyn FuncCtx,
+    ) -> Result<(f64, Vec<f64>), ExprError> {
+        let nvar = grads.values().map(Vec::len).max().unwrap_or(0);
+        self.dual(sym, grads, nvar, ctx)
+    }
+
+    /// [`Expr::eval_dual_ctx`] with gradients of `nvar` numbers.
+    fn dual(
         &self,
         sym: &HashMap<String, f64>,
         grads: &HashMap<String, Vec<f64>>,
@@ -422,16 +434,17 @@ impl Expr {
                         _ => return Err(ExprError::UnknownVar(n.clone())),
                     }
                 };
-                let g = grads.get(n).cloned().unwrap_or_else(|| vec![0.0; nvar]);
+                let mut g = grads.get(n).cloned().unwrap_or_default();
+                g.resize(nvar, 0.0);
                 Ok((v, g))
             }
             Expr::Neg(e) => {
-                let (v, g) = e.eval_dual_ctx(sym, grads, nvar, ctx)?;
+                let (v, g) = e.dual(sym, grads, nvar, ctx)?;
                 Ok((-v, g.iter().map(|x| -x).collect()))
             }
             Expr::Bin(op, a, b) => {
-                let (x, xg) = a.eval_dual_ctx(sym, grads, nvar, ctx)?;
-                let (y, yg) = b.eval_dual_ctx(sym, grads, nvar, ctx)?;
+                let (x, xg) = a.dual(sym, grads, nvar, ctx)?;
+                let (y, yg) = b.dual(sym, grads, nvar, ctx)?;
                 let g: Vec<f64> = match op {
                     BinOp::Add => (0..nvar).map(|i| xg[i] + yg[i]).collect(),
                     BinOp::Sub => (0..nvar).map(|i| xg[i] - yg[i]).collect(),
@@ -472,10 +485,8 @@ impl Expr {
                 Ok((v, g))
             }
             Expr::Call(name, args) => {
-                let evaled: Result<Vec<(f64, Vec<f64>)>, _> = args
-                    .iter()
-                    .map(|a| a.eval_dual_ctx(sym, grads, nvar, ctx))
-                    .collect();
+                let evaled: Result<Vec<(f64, Vec<f64>)>, _> =
+                    args.iter().map(|a| a.dual(sym, grads, nvar, ctx)).collect();
                 let evaled = evaled?;
                 let vals: Vec<f64> = evaled.iter().map(|(v, _)| *v).collect();
                 if let Some(r) = ctx.call(name, &vals) {

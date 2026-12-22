@@ -334,14 +334,14 @@ impl CompiledPathSpec {
         let mut grads = grads.clone();
         let ctx = PathFuncCtx { fdat };
         for (name, e) in defs {
-            let (v, g) = e.eval_dual_ctx(&sym, &grads, nvar, &ctx)?;
+            let (v, g) = e.eval_dual_ctx(&sym, &grads, &ctx)?;
             sym.insert(name.clone(), v);
             grads.insert(name.clone(), g);
         }
         let ev = |c: &CompiledSpec| -> Result<(f64, Vec<f64>), ExprError> {
             match c {
                 CompiledSpec::Const(v) => Ok((*v, vec![0.0; nvar])),
-                CompiledSpec::Expr(e) => e.eval_dual_ctx(&sym, &grads, nvar, &ctx),
+                CompiledSpec::Expr(e) => e.eval_dual_ctx(&sym, &grads, &ctx),
             }
         };
         Ok([
