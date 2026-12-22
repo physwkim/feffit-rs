@@ -3084,6 +3084,8 @@ mod output_files {
             ("tab\tnul\0", "tab_nul_"),
             (r#"<1*2>|"?"#, "_1_2____"),
             ("Cu foil 300 K. ", "Cu foil 300 K"),
+            ("\u{b5}-XANES", "\u{b5}-XANES"),
+            ("\u{3bc}-XANES", "\u{3bc}-XANES_2"),
         ];
         for (label, _) in names {
             let mut g = cu.clone();

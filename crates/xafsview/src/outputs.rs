@@ -115,7 +115,8 @@ impl Stem {
 
     /// The same for two stems that Windows or macOS takes for one.
     fn folded(&self) -> String {
-        self.0.to_lowercase()
+        let upper = self.0.chars().flat_map(char::to_uppercase);
+        upper.flat_map(char::to_lowercase).collect()
     }
 }
 
