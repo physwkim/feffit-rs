@@ -443,8 +443,10 @@ Athena와 달리 범위를 바꿀 수 있습니다. 포일 신호에 시료 흡�
 표에 채우고, 표의 값은 고칠 수 있으며, **Apply shifts**가 그룹을 옮긴 뒤 그
 그룹의 설정으로 다시 계산합니다. Athena처럼 E₀는 설정이 정한 자리에 남습니다.
 데이터나 표준이 맞추는 범위 안에서 끝나면 실제로 쓴 범위를 표 아래에 주황색으로
-알려 줍니다. Calibrate는 그룹의 흡수단 위 한 점(from, 기본은 E₀)을 표의 흡수단 에너지(to,
-가장 가까운 원소·흡수단으로 추정)로 옮기고, to를 새 E₀로 삼습니다. Compare가
+알려 줍니다. Calibrate는 그룹의 흡수단 위 한 점(from, 기본은 E₀)을 표의 흡수단 에너지(to)로
+옮기고, to를 새 E₀로 삼습니다. to의 기본값은 Athena 프로젝트에 적힌
+원소·흡수단이 E₀에서 25 eV 안에 있으면 그 값, 아니면 E₀에 가장 가까운
+흡수단의 값입니다. Compare가
 reference이면 포일의 흡수단(from, 기본은 포일에서 찾은 E₀)을 포일 원소의 표
 값으로 옮기고 그룹이 함께 움직이며, 그룹의 E₀는 Athena처럼 설정이 정한 자리에
 남습니다.
@@ -472,7 +474,7 @@ Log-ratio는 두 그룹의 χ(k)를 표준의 FT 설정으로 변환·역변환�
 ![Log-ratio](images/xv-logratio.png)
 
 **Self-absorption**은 형광 데이터를 보정합니다. 시료의 화학식, 흡수 원소와
-흡수단(그룹의 E₀로 추정), 입사·출사 각도를 넣고 **Correct**를 누르면 측정값과
+흡수단(기본값은 Calibrate와 같은 방법으로 정함), 입사·출사 각도를 넣고 **Correct**를 누르면 측정값과
 보정값이 겹쳐 나옵니다. **Make group**은 보정 결과를 "SA 그룹이름"으로 만듭니다.
 
 | 방법 | 대상 | 넣는 값 |
@@ -533,7 +535,7 @@ E₀와 자기 설정으로 다시 계산되고, 현재 그룹이면 Autobk 탭�
 | 방법 | 계산 |
 | --- | --- |
 | Larch's default | larch의 find_e0 (평활한 미분이 가장 큰 곳) |
-| the tabulated value | 흡수 원소의 표 흡수단 에너지. Athena 프로젝트에서 읽은 그룹과 그것으로 만든 그룹은 프로젝트에 적힌 원소·흡수단(bkg_z, fft_edge)을, 아니면 E₀에 가장 가까운 흡수단을 씁니다 |
+| the tabulated value | 흡수 원소의 표 흡수단 에너지. Athena 프로젝트에서 읽은 그룹과 그것으로 만든 그룹은 프로젝트에 적힌 원소·흡수단(bkg_z, fft_edge)이 E₀에서 25 eV 안에 있으면 그것을, 아니면 E₀에 가장 가까운 흡수단을 씁니다. 그 에너지가 데이터 범위 밖이면 E₀를 바꾸지 않고 이유를 알려 줍니다 |
 | a fraction of the edge step | μ(E)에서 pre-edge 직선을 뺀 값이 edge step의 fraction(기본 0.5)이 되는 곳. E₀를 고정해 다시 정규화하기를 E₀가 1 meV 안으로 움직일 때까지 최대 다섯 번 되풀이합니다 |
 | the zero crossing of the second derivative | 지금 E₀에서 가장 가까운, d²μ/dE²의 부호가 바뀌는 곳 |
 | the peak of the white line | flatten한 μ(E)의 E₀ 위 최댓값 (Group values의 화이트라인과 같음) |

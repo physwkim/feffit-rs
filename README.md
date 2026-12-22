@@ -134,6 +134,7 @@ crates/xafsview/       # the XAFSView desktop GUI (egui/eframe + rsplot)
   src/wavelet.rs       # Tools window: wavelet transform |W(k,R)|
   src/{merge,align,difference,selfabs,rebin,data_type,e0,peak_fit,group_values,watcher}_ui.rs
                        # Athena's group tools and data watcher; group_tools.rs is what they share
+  src/edge.rs          # which absorber and edge a spectrum is of, for every window
 scripts/ref_chi.py     # numpy-only reference generator (also emits cubic when scipy present)
 scripts/ref_xftf.py    # scipy.fftpack/scipy.special reference for xafsft
 scripts/ref_feffit.py  # larch.xafs.feffit residual reference (needs xraylarch)
