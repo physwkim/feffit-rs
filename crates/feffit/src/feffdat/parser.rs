@@ -100,18 +100,27 @@ pub enum FeffDatError {
         file: Option<String>,
         part: &'static str,
     },
+    /// A line of the table of amplitudes and phases, counted from 1, is no
+    /// row of it.
+    Row { file: Option<String>, line: usize },
 }
 
 impl fmt::Display for FeffDatError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let FeffDatError::Missing { file, .. } | FeffDatError::Row { file, .. } = self
+            && let Some(file) = file
+        {
+            write!(f, "{file}: ")?;
+        }
         match self {
             FeffDatError::Io { file, source } => write!(f, "{}: {source}", file.display()),
-            FeffDatError::Missing { file, part } => {
-                if let Some(file) = file {
-                    write!(f, "{file}: ")?;
-                }
+            FeffDatError::Missing { part, .. } => {
                 write!(f, "not a whole FEFF path, it has no {part}")
             }
+            FeffDatError::Row { line, .. } => write!(
+                f,
+                "line {line}: a row of the amplitudes and phases needs seven numbers"
+            ),
         }
     }
 }
@@ -120,7 +129,7 @@ impl std::error::Error for FeffDatError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             FeffDatError::Io { source, .. } => Some(source),
-            FeffDatError::Missing { .. } => None,
+            FeffDatError::Missing { .. } | FeffDatError::Row { .. } => None,
         }
     }
 }
@@ -142,12 +151,7 @@ impl FeffDatFile {
             file: p.to_owned(),
             source,
         })?;
-        let file = Some(p.to_string_lossy().into_owned());
-        let mut f = match Self::read(&text) {
-            Ok(f) => f,
-            Err(part) => return Err(FeffDatError::Missing { file, part }),
-        };
-        f.filename = file;
+        let f = Self::read(&text, Some(p.to_string_lossy().into_owned()))?;
         f.check()?;
         Ok(f)
     }
@@ -189,14 +193,15 @@ impl FeffDatFile {
 
     /// Parse the textual contents of a `feffNNNN.dat` file.
     pub fn parse(text: &str) -> Result<Self, FeffDatError> {
-        let f = Self::read(text).map_err(|part| FeffDatError::Missing { file: None, part })?;
+        let f = Self::read(text, None)?;
         f.check()?;
         Ok(f)
     }
 
-    /// The file as it is written, or the part that cannot be read.
-    fn read(text: &str) -> Result<Self, &'static str> {
+    /// The file as it is written.
+    fn read(text: &str, filename: Option<String>) -> Result<Self, FeffDatError> {
         let mut f = FeffDatFile {
+            filename,
             gam_ch: f64::NAN,
             vmu: f64::NAN,
             vfermi: f64::NAN,
@@ -234,13 +239,18 @@ impl FeffDatFile {
                 Mode::Header => parse_header_line(&mut f, line),
                 Mode::Path => {
                     pcounter += 1;
-                    parse_path_line(&mut f, line, pcounter)?;
+                    parse_path_line(&mut f, line, pcounter).map_err(|part| f.lacks(part))?;
                 }
-                Mode::Arrays => {
-                    if let Some(row) = parse_array_row(line) {
-                        data.push(row);
+                Mode::Arrays if line.is_empty() => {}
+                Mode::Arrays => match parse_array_row(line) {
+                    Some(row) => data.push(row),
+                    None => {
+                        return Err(FeffDatError::Row {
+                            file: f.filename,
+                            line: idx + 1,
+                        });
                     }
-                }
+                },
             }
         }
 
@@ -415,14 +425,8 @@ fn parse_atom(line: &str) -> Option<GeomAtom> {
 }
 
 fn parse_array_row(line: &str) -> Option<[f64; 7]> {
-    let mut row = [0.0f64; 7];
-    let mut count = 0usize;
-    for tok in line.split_whitespace() {
-        let v: f64 = tok.parse().ok()?;
-        if count < 7 {
-            row[count] = v;
-        }
-        count += 1;
-    }
-    if count == 7 { Some(row) } else { None }
+    let row: Option<Vec<f64>> = (line.split_whitespace())
+        .map(|word| word.parse().ok().filter(|v: &f64| v.is_finite()))
+        .collect();
+    row?.try_into().ok()
 }

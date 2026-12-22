@@ -390,6 +390,8 @@ versioned independently.
   NaN.
 - Library: a second `feffit` with the same parameters works after
   `enable_refine_bkg`.
+- A feffNNNN.dat with an unreadable row is refused with its line number,
+  instead of being read without that row.
 
 ## [0.4.1] - 2026-12-17
 

@@ -357,6 +357,49 @@ fn an_atom_or_a_path_whose_place_is_no_number_is_refused() {
     assert!(read.is_empty(), "\n{}", read.join("\n"));
 }
 
+/// χ(k) is interpolated over the rows of the table, so one left out bends it.
+#[test]
+fn a_row_of_the_amplitudes_and_phases_without_its_numbers_is_refused() {
+    let dat = String::from_utf8(data("feff0001.dat")).unwrap();
+    let head = dat.lines().position(|l| l.ends_with("real[p]@#")).unwrap();
+    let end = dat.lines().filter(|l| !l.trim().is_empty()).count();
+    let mut read = Vec::new();
+    for row in [head + 1, (head + end) / 2, end - 1] {
+        let lines: Vec<&str> = dat.lines().collect();
+        let words: Vec<&str> = lines[row].split_whitespace().collect();
+        assert_eq!(words.len(), 7);
+        let with = |column: usize, word: &str| {
+            let mut words = words.clone();
+            words[column] = word;
+            words.join("  ")
+        };
+        for bad in [
+            with(0, "**.***"),
+            with(2, "**********"),
+            with(5, "1.2-3.4"),
+            with(6, "nan"),
+            words[..6].join("  "),
+            with(6, "1.0 2.0"),
+            "**********".to_owned(),
+        ] {
+            let mut lines = lines.clone();
+            lines[row] = &bad;
+            let at = format!("line {}: ", row + 1);
+            match FeffDatFile::parse(&lines.join("\n")) {
+                Err(e) if e.to_string().starts_with(&at) => {}
+                Err(e) => read.push(format!("{bad}: {e}")),
+                Ok(f) => read.push(format!("{bad}: {} rows", f.k.len())),
+            }
+        }
+    }
+    assert!(read.is_empty(), "\n{}", read.join("\n"));
+    let whole = FeffDatFile::parse(&dat).unwrap();
+    assert_eq!(whole.k.len(), end - 1 - head);
+    let last = dat.lines().nth(end - 1).unwrap();
+    let spaced = FeffDatFile::parse(&dat.replacen(last, &format!("\n{last}"), 1)).unwrap();
+    assert_eq!(spaced.k, whole.k);
+}
+
 /// The model of the path in `text` whose e0 is the expression `e0`.
 fn modelled(text: &str, e0: &str) -> Result<(f64, Vec<f64>), FitError> {
     let path = FeffPath::new(FeffDatFile::parse(text).unwrap()).unwrap();
