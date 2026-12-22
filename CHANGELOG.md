@@ -273,6 +273,8 @@ versioned independently.
   k-weight, σ and R range of the map.
 - A parameter's expression of more than 400 numbers, names and signs is
   refused; one of some thousands ended the program.
+- LCF over an empty energy range is refused; it reported an R-factor of
+  NaN.
 
 ## [0.4.1] - 2026-12-17
 

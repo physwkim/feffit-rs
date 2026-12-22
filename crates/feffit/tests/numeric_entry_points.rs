@@ -40,7 +40,7 @@ use feffit::xasdata::{
     reduce_group, smooth_mu, trim, xftf_group, xftr_group,
 };
 use feffit::xasproc::clean::{deglitch_point_mask, deglitch_range_mask, glitch_indices, trim_mask};
-use feffit::xasproc::lincombo::groups2matrix;
+use feffit::xasproc::lincombo::{LincomboParams, groups2matrix, lincombo_fit};
 use feffit::xasproc::mathutils::{convolve_full, convolve_valid, dmude, gradient, polyfit, smooth};
 use feffit::xasproc::{
     AutobkParams, ConvParams, DeconvForm, DeconvParams, Edge, MbackNormParams, MbackParams,
@@ -1627,6 +1627,20 @@ fn mixtures() -> Vec<Case> {
             let curves: Vec<(&[f64], &[f64])> = all.iter().map(|(x, y)| (&x[..], &y[..])).collect();
             let (xmin, xmax) = (at.num("xmin", 8960.0), at.num("xmax", 9010.0));
             says!(groups2matrix(&curves, xmin, xmax))
+        }),
+        ("lincombo_fit", |at| {
+            let rows: Vec<Vec<f64>> = mixture(at).into_iter().map(|(_, y)| y).collect();
+            let rows = &rows;
+            [(true, false), (true, true), (false, false), (false, true)]
+                .into_iter()
+                .flat_map(|(sum_to_one, bounded)| {
+                    let p = LincomboParams {
+                        sum_to_one,
+                        bounded,
+                    };
+                    (1..3).flat_map(move |n| says!(lincombo_fit(&rows[0], &rows[1..=n], &p)))
+                })
+                .collect()
         }),
         ("average_curves", |at| {
             let all = mixture(at);

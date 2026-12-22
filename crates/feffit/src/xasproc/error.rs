@@ -49,6 +49,8 @@ pub enum ReduceError {
     /// A spectrum is constant over the fit range once the mean spectrum is
     /// removed, so PCA cannot standardize it.
     NoVariation,
+    /// The spectrum to fit is 0 over the whole fit range.
+    NoSignal,
     /// `ncomps` PCA components were chosen but only `rank` of them are
     /// linearly independent over the fit range.
     DependentComponents { rank: usize, ncomps: usize },
@@ -95,6 +97,7 @@ impl fmt::Display for ReduceError {
             ReduceError::NoVariation => {
                 f.write_str("a spectrum is constant over the fit range once the mean is removed")
             }
+            ReduceError::NoSignal => f.write_str("the spectrum is 0 over the fit range"),
             ReduceError::DependentComponents { rank, ncomps } => {
                 write!(
                     f,

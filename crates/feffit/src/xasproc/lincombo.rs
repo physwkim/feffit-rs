@@ -134,7 +134,8 @@ pub struct Lincombo {
 ///
 /// `ycomps[i]` is component `i` sampled on the same grid as `ydat`. Fails, as
 /// larch does, with no component, fewer points than varied weights, or a
-/// non-finite value.
+/// non-finite value, and where larch's R factor is NaN: with no point, or
+/// data that are all 0.
 pub fn lincombo_fit(
     ydat: &[f64],
     ycomps: &[Vec<f64>],
@@ -153,10 +154,11 @@ pub fn lincombo_fit(
     }
     // varying weights: all of them, or all-but-last under sum_to_one
     let nvary = if p.sum_to_one { ncomps - 1 } else { ncomps };
-    if npts < nvary {
+    let need = nvary.max(1);
+    if npts < need {
         return Err(ReduceError::TooFewPoints {
             region: Region::FitRange,
-            need: nvary,
+            need,
             got: npts,
         });
     }
@@ -166,6 +168,10 @@ pub fn lincombo_fit(
         .all(|v| v.is_finite())
     {
         return Err(ReduceError::NonFinite);
+    }
+    let denom: f64 = ydat.iter().map(|&y| y * y).sum();
+    if denom == 0.0 {
+        return Err(ReduceError::NoSignal);
     }
 
     let a = DMatrix::from_fn(npts, ncomps, |r, c| ycomps[c][r]);
@@ -229,7 +235,6 @@ pub fn lincombo_fit(
     let chisqr: f64 = (0..npts).map(|j| (yfit[j] - ydat[j]).powi(2)).sum();
     // lmfit divides by max(1, nfree)
     let redchi = chisqr / (npts - nvary).max(1) as f64;
-    let denom: f64 = ydat.iter().map(|&y| y * y).sum();
     let rfactor = (0..npts).map(|j| (ydat[j] - yfit[j]).powi(2)).sum::<f64>() / denom;
 
     // lmfit: the covariance in external coordinates, scaled by redchi, the
@@ -330,8 +335,9 @@ mod tests {
     }
 
     /// larch's `lincombo_fit` on these curves over the one-point range 9000 to
-    /// 9000 eV and the empty range 9010 to 9000 eV: lmfit fits as long as no
-    /// more weights vary than there are points.
+    /// 9000 eV: lmfit fits as long as no more weights vary than there are
+    /// points. Over the empty range 9010 to 9000 eV it fits too when none
+    /// varies, with an R factor of NaN; here no fit is made.
     #[test]
     fn lincombo_fits_the_ranges_larch_fits() {
         let e: Vec<f64> = (0..=100).map(|i| 8950.0 + i as f64).collect();
@@ -386,10 +392,15 @@ mod tests {
         );
         assert_eq!(fit(9000.0, 9000.0, 2, false).err(), too_few(2, 1));
 
-        let none = fit(9010.0, 9000.0, 1, true).expect("no weight varies");
-        assert_eq!((none.weights, none.chisqr), (vec![1.0], 0.0));
+        assert_eq!(fit(9010.0, 9000.0, 1, true).err(), too_few(1, 0));
         assert_eq!(fit(9010.0, 9000.0, 2, true).err(), too_few(1, 0));
         assert_eq!(fit(9010.0, 9000.0, 1, false).err(), too_few(1, 0));
+    }
+
+    #[test]
+    fn data_that_are_0_are_refused() {
+        let fit = lincombo_fit(&[0.0; 3], &[vec![1.0; 3]], &LincomboParams::default());
+        assert_eq!(fit.err(), Some(ReduceError::NoSignal));
     }
 
     #[test]
