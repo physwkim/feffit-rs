@@ -414,6 +414,8 @@ versioned independently.
   was changed.
 - The Atoms tab says how a feff.inp build went only while the cell it
   was built from is set.
+- The In-situ map window says why no map was built, or how a profile's
+  peak fit went, only beside the settings or the profile it was of.
 
 ## [0.4.1] - 2026-12-17
 

@@ -2110,6 +2110,48 @@ fn a_feff_inp_builds_outcome_goes_with_its_cell() {
     assert!(h.query_by_label_contains("built feff.inp: ").is_none());
 }
 
+/// Why no in-situ map was built is said beside the settings it was asked with,
+/// and how a profile's peak fit went beside that profile.
+#[test]
+fn an_insitu_failure_goes_with_what_it_was_of() {
+    use serde_json::json;
+    let dir = folder(
+        "insitufail",
+        &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))],
+    );
+    let mut h = harness();
+    load(&mut h, &["cu.dat", "low.dat"].map(|n| dir.join(n)));
+    let call = |h: &mut Harness<'static, XafsViewApp>, v: serde_json::Value| {
+        let args = serde_json::from_value(v).unwrap();
+        let app = h.state_mut();
+        app.insitu.apply_mcp(&app.session.groups, &args).unwrap();
+        h.run();
+    };
+    call(&mut h, json!({"channel": "xanes", "scan": 1, "x": 9000.0}));
+
+    let e = "energy grid needs stop > start and at least 2 steps";
+    type_in(&mut h, "Stop [eV]", "100");
+    click(&mut h, "Build map");
+    h.get_by_label(e);
+    type_in(&mut h, "Stop [eV]", "9100");
+    assert!(h.query_by_label(e).is_none());
+    click(&mut h, "Build map");
+    call(&mut h, json!({"scan": 1, "x": 9000.0}));
+
+    click(&mut h, "Fit peaks");
+    h.get_by_label_contains("Fitted ");
+    call(&mut h, json!({"scan": 2}));
+    assert!(h.query_by_label_contains("Fitted ").is_none());
+    call(&mut h, json!({"scan": 1}));
+    h.get_by_label_contains("Fitted ");
+    click(&mut h, "Time trace");
+    click(&mut h, "Fit peaks");
+    h.get_by_label("Fit failed: need at least 5 points");
+    click(&mut h, "Scan curve");
+    assert!(h.query_by_label_contains("Fit failed").is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Why a run failed is said while the settings it failed with are set, and not
 /// beside others.
 #[test]

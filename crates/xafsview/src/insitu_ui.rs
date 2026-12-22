@@ -30,6 +30,7 @@ use feffit::xasproc::mathutils::interp_linear;
 use rsplot::{Colormap, ColormapMesh3D, YAxis};
 
 use crate::chi_io::one_line;
+use crate::group_tools::Said;
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, ORANGE, RED};
 use crate::scene3d::{Axes3d, Axis, Scene3d, finite_span, grid_surface};
@@ -485,13 +486,12 @@ enum ProfileMode {
     Trace,
 }
 
-/// A peak fit of one extracted profile, keyed on the profile it was made for
-/// (mode, map cell, reference): it is drawn and listed only while that exact
-/// profile is the one shown, so a stale fit can never overlay another curve.
+/// What a peak fit was asked for: the profile (mode, map cell, reference) and
+/// the most peaks.
+type FitOf = (ProfileMode, (usize, usize), Option<usize>, usize);
+
+/// A peak fit of one extracted profile.
 struct ProfileFit {
-    mode: ProfileMode,
-    sel: (usize, usize),
-    reference: Option<usize>,
     x: Vec<f64>,
     fit: crate::peakfit::PeakFit,
 }
@@ -505,8 +505,8 @@ struct MapView {
     reference: Option<usize>,
     /// The clicked map cell `(row, col)` the profile follows.
     sel: Option<(usize, usize)>,
-    /// The last "Fit peaks" result, see [`ProfileFit`].
-    fit: Option<ProfileFit>,
+    /// What the last "Fit peaks" found, or why nothing.
+    fit: Said<FitOf, Result<ProfileFit, String>>,
     /// `None` when the map's rendering is stale: the next frame rebuilds this
     /// texture and the 3D surface together.
     texture: Option<egui::TextureHandle>,
@@ -519,7 +519,7 @@ impl MapView {
             array,
             reference: None,
             sel: None,
-            fit: None,
+            fit: Said::default(),
             texture: None,
         }
     }
@@ -567,36 +567,25 @@ impl MapView {
     }
 
     /// The peak fit made for exactly the profile now shown, if any.
-    fn current_fit(&self, mode: ProfileMode) -> Option<&ProfileFit> {
-        self.fit
-            .as_ref()
-            .filter(|f| f.mode == mode && Some(f.sel) == self.sel && f.reference == self.reference)
+    fn current_fit(
+        &self,
+        mode: ProfileMode,
+        max_peaks: usize,
+    ) -> Option<&Result<ProfileFit, String>> {
+        self.fit.get(&(mode, self.sel?, self.reference, max_peaks))
     }
 
     /// "Fit peaks": fit the shown profile (up to `max_peaks` Gaussians on a
-    /// linear background) and key the result on it. Returns the line saying
-    /// how it went; `None` without a clicked cell.
-    fn fit_profile(&mut self, mode: ProfileMode, max_peaks: usize) -> Option<String> {
-        let sel = self.sel?;
-        let (x, y, _) = self.profile_xy(mode)?;
+    /// linear background). Nothing without a clicked cell.
+    fn fit_profile(&mut self, mode: ProfileMode, max_peaks: usize) {
+        let (Some(sel), Some((x, y, _))) = (self.sel, self.profile_xy(mode)) else {
+            return;
+        };
         let measured = x.into_iter().zip(y).filter(|(_, y)| !y.is_nan());
         let (x, y): (Vec<f64>, Vec<f64>) = measured.unzip();
         let fit = crate::peakfit::fit_area_gaussians(&x, &y, max_peaks);
-        let line = match &fit {
-            Ok(fit) => format!(
-                "Fitted {} Gaussian(s) on a linear background.",
-                fit.peaks.len()
-            ),
-            Err(e) => format!("Fit failed: {e}"),
-        };
-        self.fit = fit.ok().map(|fit| ProfileFit {
-            mode,
-            sel,
-            reference: self.reference,
-            x,
-            fit,
-        });
-        Some(line)
+        let of = (mode, sel, self.reference, max_peaks);
+        self.fit = Said::new(of, fit.map(|fit| ProfileFit { x, fit }));
     }
 }
 
@@ -611,7 +600,7 @@ pub enum InsituAction {
 /// The energies a XANES map is built on. An end or a point count typed, or
 /// given over MCP, stays; one that is `None` is the loaded groups' own, by
 /// [`seeded_grid`].
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 struct Grid {
     start: Option<f64>,
     stop: Option<f64>,
@@ -659,9 +648,11 @@ pub struct InsituWindow {
     /// Show the map as a 3D surface instead of the image.
     view3d: bool,
     scene: Scene3d,
-    /// How the last build, opening, fit or save went, held on the groups it
-    /// speaks of.
+    /// How the last map built or opened, or the last save, went, held on the
+    /// groups it speaks of.
     status: Held<String>,
+    /// Why the last build from the groups gave no map.
+    failed: Said<Settings, Held<String>>,
 }
 
 impl InsituWindow {
@@ -695,6 +686,7 @@ impl InsituWindow {
             view3d: false,
             scene: Scene3d::new(render_state, 3),
             status: Held::default(),
+            failed: Said::default(),
         }
     }
 
@@ -705,6 +697,7 @@ impl InsituWindow {
         }
         self.view = b.view;
         self.status = b.status;
+        self.failed = Said::default();
         self.plot_dirty = true;
     }
 
@@ -878,12 +871,17 @@ impl InsituWindow {
     }
 
     /// Build the map from the loaded groups with the current channel settings.
-    /// A failure keeps the map shown and says why in the status line.
+    /// A failure keeps the map shown and says why under the settings.
     pub(crate) fn build_from_groups(&mut self, groups: &Groups) {
-        match build_map(groups, (self.channel, self.xanes_flat, self.grid)) {
+        let settings = self.settings();
+        match build_map(groups, settings) {
             Ok(b) => self.set_map(b),
-            Err(e) => self.status = Held::new(e, all_of(groups)),
+            Err(e) => self.failed = Said::new(settings, Held::new(e, all_of(groups))),
         }
+    }
+
+    fn settings(&self) -> Settings {
+        (self.channel, self.xanes_flat, self.grid)
     }
 
     /// Render the window over `groups`. Returns
@@ -997,6 +995,10 @@ impl InsituWindow {
         if groups.is_empty() {
             ui.weak("Load a scan series first (Open data / batch load).");
         }
+        let failed = self.failed.get(&self.settings());
+        if let Some(e) = failed.and_then(|e| e.get(groups)) {
+            ui.colored_label(RED, e);
+        }
 
         ui.separator();
         if ui
@@ -1021,7 +1023,6 @@ impl InsituWindow {
             }
         }
 
-        let of = self.view.of().to_vec();
         let Some(view) = self.view.get_mut(groups) else {
             if let Some(status) = self.status.get(groups) {
                 ui.separator();
@@ -1117,16 +1118,23 @@ impl InsituWindow {
                      background (PyMca Simple Fit: Area Gaussians + Linear)",
                 )
                 .clicked()
-                && let Some(line) = view.fit_profile(self.profile, self.fit_max_peaks)
             {
-                self.status = Held::new(line, of);
+                view.fit_profile(self.profile, self.fit_max_peaks);
                 self.plot_dirty = true;
             }
             let field = ui.add(crate::widgets::bounded(&mut self.fit_max_peaks, 1..=10));
             let name = ui.label("peaks max");
-            field.labelled_by(name.id);
+            self.plot_dirty |= field.labelled_by(name.id).changed();
         });
-        if let Some(f) = view.current_fit(self.profile) {
+        let fit = view.current_fit(self.profile, self.fit_max_peaks);
+        if let Some(Err(e)) = fit {
+            ui.colored_label(RED, format!("Fit failed: {e}"));
+        }
+        if let Some(Ok(f)) = fit {
+            ui.label(format!(
+                "Fitted {} Gaussian(s) on a linear background.",
+                f.fit.peaks.len()
+            ));
             let mut text = String::new();
             for (i, p) in f.fit.peaks.iter().enumerate() {
                 let _ = writeln!(
@@ -1334,7 +1342,7 @@ impl InsituWindow {
             return;
         };
         self.plot.add_curve_with_legend(&x, &y, BLUE, legend);
-        if let Some(f) = view.current_fit(self.profile) {
+        if let Some(Ok(f)) = view.current_fit(self.profile, self.fit_max_peaks) {
             let legend = format!("fit: {} Gaussian(s) + linear", f.fit.peaks.len());
             self.plot
                 .add_curve_with_legend(&f.x, &f.fit.model, RED, legend);
