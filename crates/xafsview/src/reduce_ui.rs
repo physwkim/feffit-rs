@@ -17,6 +17,7 @@ use feffit::xasdata::{
 use crate::group_remap::{GroupRemap, Picks};
 use crate::limit::Limit;
 use crate::outputs::{CHI, Stem};
+use crate::session::Stamp;
 
 /// Which reduction stage to display on the plot.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -179,6 +180,19 @@ pub struct ReductionUi {
     /// starting ones. Fields unlike it hold settings no group was reduced
     /// with yet.
     loaded: ReduceParams,
+    /// The change of the fields by hand that no group was reduced with yet.
+    pub edit: Option<Edit>,
+}
+
+/// A change of the fields by hand, from its first step on.
+#[derive(Clone)]
+pub struct Edit {
+    /// The group the fields were changed for.
+    pub of: Stamp,
+    /// The settings before it.
+    pub from: ReduceParams,
+    /// The field it is typed in.
+    typed_in: Option<egui::Id>,
 }
 
 /// The fields' limits; those of the k- and R-window also bound a band drag on
@@ -242,6 +256,7 @@ impl Default for ReductionUi {
             theory: None,
             typed_output: None,
             followed: None,
+            edit: None,
             // Set below to what the fields above make.
             loaded: ReduceParams {
                 pre: PreEdgeParams::default(),
@@ -461,6 +476,40 @@ impl ReductionUi {
         self.followed = Some((idx, g.reduced_with.clone()));
     }
 
+    /// A group was reduced with what the fields show.
+    pub fn applied(&mut self) {
+        self.loaded = self.reduce_params();
+    }
+
+    /// Note what the tab's widgets made of the fields this frame, which showed
+    /// `before` for the group `of`.
+    pub fn edited(&mut self, ctx: &egui::Context, of: Stamp, before: ReduceParams) {
+        if self.reduce_params() == before {
+            return;
+        }
+        let typed_in = typed_in(ctx);
+        match &mut self.edit {
+            Some(edit) => edit.typed_in = typed_in,
+            None => {
+                self.edit = Some(Edit {
+                    of,
+                    from: before,
+                    typed_in,
+                });
+            }
+        }
+    }
+
+    /// Whether the edit goes on: until the drag is released, or the field it
+    /// is typed in is left, whatever for: another field, tab, group or window.
+    pub fn editing(&self, ctx: &egui::Context, current: Option<Stamp>) -> bool {
+        self.edit.as_ref().is_some_and(|edit| {
+            current.is_some_and(|c| c.same_group(edit.of))
+                && (ctx.dragged_id().is_some()
+                    || edit.typed_in.is_some() && edit.typed_in == typed_in(ctx))
+        })
+    }
+
     /// Forward-FT parameters for the χ(R) plot.
     pub fn ft_params(&self) -> FtParams {
         FtParams {
@@ -541,9 +590,6 @@ impl ReductionUi {
     /// the reduction left it: its E0, pre/norm ranges and Nnorm are shown in the
     /// disabled fields while the matching "auto" is on, and copied into the
     /// manual fields when that "auto" is unchecked.
-    /// The returned [`ControlsChange`] reports whether a reduction parameter's
-    /// edit just finished (`refit`, re-run Autobk) and/or only the graph type
-    /// changed (`replot`, a cheap re-render).
     pub fn controls(
         &mut self,
         ui: &mut egui::Ui,
@@ -583,7 +629,6 @@ impl ReductionUi {
                         ui.horizontal(|ui| {
                             if ui.checkbox(&mut self.e0_auto, "auto").changed() {
                                 self.seed_manual_e0(detected_e0);
-                                change.refit = true;
                             }
                             if self.e0_auto {
                                 // Read-only: the value the reduction found.
@@ -593,11 +638,9 @@ impl ReductionUi {
                                     egui::DragValue::new(&mut shown).speed(0.1).suffix(" eV"),
                                 );
                             } else {
-                                let r = ui.add(
+                                menus.push(ui.add(
                                     egui::DragValue::new(&mut self.e0).speed(0.1).suffix(" eV"),
-                                );
-                                change.refit |= r.drag_stopped() || r.lost_focus();
-                                menus.push(r);
+                                ));
                             }
                         });
                         for r in menus {
@@ -617,7 +660,6 @@ impl ReductionUi {
                         ui.horizontal(|ui| {
                             if ui.checkbox(&mut self.step_auto, "auto").changed() {
                                 self.seed_manual_step(fitted_step);
-                                change.refit = true;
                             }
                             if self.step_auto {
                                 let mut shown = fitted_step.unwrap_or(self.step);
@@ -627,26 +669,22 @@ impl ReductionUi {
                                 )
                                 .labelled_by(name.id);
                             } else {
-                                let r = ui
-                                    .add(
-                                        crate::widgets::bounded(&mut self.step, EDGE_STEP.range)
-                                            .speed(0.001),
-                                    )
-                                    .labelled_by(name.id);
-                                change.refit |= r.drag_stopped() || r.lost_focus();
+                                ui.add(
+                                    crate::widgets::bounded(&mut self.step, EDGE_STEP.range)
+                                        .speed(0.001),
+                                )
+                                .labelled_by(name.id);
                             }
                         });
                         ui.end_row();
 
                         let name = ui.label("Rbkg");
-                        let r = ui
-                            .add(
-                                crate::widgets::bounded(&mut self.rbkg, RBKG.range)
-                                    .speed(0.01)
-                                    .suffix(" Å"),
-                            )
-                            .labelled_by(name.id);
-                        change.refit |= r.drag_stopped() || r.lost_focus();
+                        ui.add(
+                            crate::widgets::bounded(&mut self.rbkg, RBKG.range)
+                                .speed(0.01)
+                                .suffix(" Å"),
+                        )
+                        .labelled_by(name.id);
                         ui.end_row();
 
                         ui.label("ranges");
@@ -655,7 +693,6 @@ impl ReductionUi {
                             .changed()
                         {
                             self.seed_manual_ranges(found);
-                            change.refit = true;
                         }
                         ui.end_row();
 
@@ -672,10 +709,8 @@ impl ReductionUi {
                         ] {
                             let name = ui.label(label);
                             if manual {
-                                let r = ui
-                                    .add(egui::DragValue::new(value).speed(1.0).suffix(" eV"))
+                                ui.add(egui::DragValue::new(value).speed(1.0).suffix(" eV"))
                                     .labelled_by(name.id);
-                                change.refit |= r.drag_stopped() || r.lost_focus();
                             } else {
                                 let mut shown = resolved.unwrap_or(*value);
                                 ui.add_enabled(
@@ -691,11 +726,9 @@ impl ReductionUi {
                         let hover = "post-edge normalization order (0=const … 3=cubic); \
                                      XAFSView uses 2";
                         if manual {
-                            let r = ui
-                                .add(crate::widgets::bounded(&mut self.nnorm, NNORM.range))
+                            ui.add(crate::widgets::bounded(&mut self.nnorm, NNORM.range))
                                 .labelled_by(name.id)
                                 .on_hover_text(hover);
-                            change.refit |= r.drag_stopped() || r.lost_focus();
                         } else {
                             let mut shown = found.and_then(|g| g.nnorm).unwrap_or(self.nnorm);
                             ui.add_enabled(false, crate::widgets::bounded(&mut shown, NNORM.range))
@@ -729,42 +762,33 @@ impl ReductionUi {
                             ("spline dk", &mut self.spl_dk, 0.1, SPLINE_DK.range),
                         ] {
                             let name = ui.label(label);
-                            let r = ui
-                                .add(crate::widgets::bounded(value, range).speed(speed))
+                            ui.add(crate::widgets::bounded(value, range).speed(speed))
                                 .labelled_by(name.id);
-                            change.refit |= r.drag_stopped() || r.lost_focus();
                             ui.end_row();
                         }
                         let name = ui.label("spline kweight");
-                        let r = ui
-                            .add(crate::widgets::bounded(
-                                &mut self.spl_kweight,
-                                SPLINE_KWEIGHT.range,
-                            ))
-                            .labelled_by(name.id);
-                        change.refit |= r.drag_stopped() || r.lost_focus();
+                        ui.add(crate::widgets::bounded(
+                            &mut self.spl_kweight,
+                            SPLINE_KWEIGHT.range,
+                        ))
+                        .labelled_by(name.id);
                         ui.end_row();
                         let name = ui.label("spline window");
-                        change.refit |=
-                            window_combo(ui, "autobk_spline_window", &mut self.spl_window, name.id);
+                        window_combo(ui, "autobk_spline_window", &mut self.spl_window, name.id);
                         ui.end_row();
                         for (label, value) in [
                             ("clamp lo", &mut self.clamp_lo),
                             ("clamp hi", &mut self.clamp_hi),
                         ] {
                             let name = ui.label(label);
-                            let r = ui
-                                .add(crate::widgets::bounded(value, 0.0..=50.0).speed(0.5))
+                            ui.add(crate::widgets::bounded(value, 0.0..=50.0).speed(0.5))
                                 .labelled_by(name.id);
-                            change.refit |= r.drag_stopped() || r.lost_focus();
                             ui.end_row();
                         }
                         let name = ui.label("nclamp");
-                        let r = ui
-                            .add(crate::widgets::bounded(&mut self.nclamp, NCLAMP.range))
+                        ui.add(crate::widgets::bounded(&mut self.nclamp, NCLAMP.range))
                             .labelled_by(name.id)
                             .on_hover_text("data points each clamp holds; Athena uses 5");
-                        change.refit |= r.drag_stopped() || r.lost_focus();
                         ui.end_row();
                     });
             });
@@ -788,21 +812,16 @@ impl ReductionUi {
                             ("dk", &mut self.dk, 0.1, DK.range),
                         ] {
                             let name = ui.label(label);
-                            let r = ui
-                                .add(crate::widgets::bounded(value, range).speed(speed))
+                            ui.add(crate::widgets::bounded(value, range).speed(speed))
                                 .labelled_by(name.id);
-                            change.refit |= r.drag_stopped() || r.lost_focus();
                             ui.end_row();
                         }
                         let name = ui.label("kweight");
-                        let r = ui
-                            .add(crate::widgets::bounded(&mut self.kweight, KWEIGHT.range))
+                        ui.add(crate::widgets::bounded(&mut self.kweight, KWEIGHT.range))
                             .labelled_by(name.id);
-                        change.refit |= r.drag_stopped() || r.lost_focus();
                         ui.end_row();
                         let name = ui.label("Window");
-                        change.refit |=
-                            window_combo(ui, "autobk_window", &mut self.window, name.id);
+                        window_combo(ui, "autobk_window", &mut self.window, name.id);
                         ui.end_row();
                     });
 
@@ -826,19 +845,16 @@ impl ReductionUi {
                             ("dr", &mut self.dr, 0.05, DR.range),
                         ] {
                             let name = ui.label(label);
-                            let r = ui
-                                .add(
-                                    crate::widgets::bounded(value, range)
-                                        .speed(speed)
-                                        .suffix(" Å"),
-                                )
-                                .labelled_by(name.id);
-                            change.refit |= r.drag_stopped() || r.lost_focus();
+                            ui.add(
+                                crate::widgets::bounded(value, range)
+                                    .speed(speed)
+                                    .suffix(" Å"),
+                            )
+                            .labelled_by(name.id);
                             ui.end_row();
                         }
                         let name = ui.label("R window");
-                        change.refit |=
-                            window_combo(ui, "autobk_rwindow", &mut self.rwindow, name.id);
+                        window_combo(ui, "autobk_rwindow", &mut self.rwindow, name.id);
                         ui.end_row();
                     });
             });
@@ -847,13 +863,17 @@ impl ReductionUi {
     }
 }
 
-/// What [`ReductionUi::controls`] detected on a frame: a finished parameter edit
-/// (re-run Autobk) and/or a graph-type switch (cheap replot, no refit).
+/// The text field being typed in, while its window is the one in use.
+fn typed_in(ctx: &egui::Context) -> Option<egui::Id> {
+    (ctx.input(|i| i.focused) && ctx.text_edit_focused())
+        .then(|| ctx.memory(|m| m.focused()))
+        .flatten()
+}
+
+/// What [`ReductionUi::controls`] detected on a frame, apart from a change of
+/// the parameters ([`ReductionUi::edited`]).
 #[derive(Default, Clone, Copy)]
 pub struct ControlsChange {
-    /// A reduction parameter's edit finished this frame — the drag was released
-    /// or a typed value committed — so Autobk should re-run with the new value.
-    pub refit: bool,
     /// Only the graph type changed → re-render the current data, no refit.
     pub replot: bool,
     /// The E0 menu asked for the current group's E0 to be set this way.
@@ -861,10 +881,8 @@ pub struct ControlsChange {
 }
 
 /// Display name for a window type.
-/// A window-function chooser named by the label `name`; whether the choice
-/// changed.
-fn window_combo(ui: &mut egui::Ui, salt: &str, win: &mut Window, name: egui::Id) -> bool {
-    let before = *win;
+/// A window-function chooser named by the label `name`.
+fn window_combo(ui: &mut egui::Ui, salt: &str, win: &mut Window, name: egui::Id) {
     egui::ComboBox::from_id_salt(salt)
         .selected_text(window_name(*win))
         .show_ui(ui, |ui| {
@@ -883,7 +901,6 @@ fn window_combo(ui: &mut egui::Ui, salt: &str, win: &mut Window, name: egui::Id)
         })
         .response
         .labelled_by(name);
-    *win != before
 }
 
 fn window_name(w: Window) -> &'static str {

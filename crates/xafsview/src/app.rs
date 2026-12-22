@@ -238,10 +238,6 @@ pub struct XafsViewApp {
     /// The Sub base path being typed, until the field loses focus; `None`
     /// shows the committed `folders.sub_base`.
     sub_base_draft: Option<String>,
-    /// The current group as the last committed-edit refit left it and the
-    /// parameters it ran with, so a commit that changed nothing (field entered
-    /// and left) skips the recompute. `None` until the first such refit.
-    last_refit_key: Option<RefitKey>,
     /// The tab and the write to the group list the shared plot was last drawn
     /// for (see [`redraw_graph`](Self::redraw_graph)).
     last_tab: Tab,
@@ -425,9 +421,6 @@ type FeffitJobFit = (Stamp, String, Result<(String, FeffitUi), String>);
 /// the group as the reduction left it, and the reduction's result.
 type Reduced = (Stamp, XasGroup, Result<(), ReduceError>);
 
-/// What a refit of the current group depends on.
-type RefitKey = (Option<Stamp>, feffit::xasdata::ReduceParams);
-
 /// The setup a batch built with `import` reads its files with, or why it
 /// cannot start.
 fn batch_start(import: &ImportState) -> Result<BatchSetup, String> {
@@ -593,7 +586,6 @@ impl XafsViewApp {
             plot_sites,
             feff_inp: String::new(),
             sub_base_draft: None,
-            last_refit_key: None,
             last_tab: Tab::Atoms,
             drawn: 0,
             glitches: Held::default(),
@@ -2731,23 +2723,21 @@ impl XafsViewApp {
         Ok(file_name_of(&written.paths[0]))
     }
 
-    /// Run normalize → autobk → xftf on the current group, then redraw.
-    /// Recompute the reduction (normalize → AUTOBK → FT) for the current group
-    /// and refresh the plots. This is the live-preview path used when an Autobk
+    /// Recompute the reduction (normalize → AUTOBK → FT) of the group at `at`
+    /// with the fields' settings. This is the live-preview path used when an Autobk
     /// parameter changes: it does NOT write χ files to disk — that stays the
     /// explicit "Autobk Start" action. Returns `(E₀, k-point count)`, or `None`
     /// when there is no μ(E) to reduce or the reduction failed. The status line
     /// reports either outcome, so a failure's message never outlives it.
-    fn recompute_reduction(&mut self) -> Option<(f64, usize)> {
+    fn recompute_reduction(&mut self, at: usize) -> Option<(f64, usize)> {
         let pre = self.reduction.pre_params();
         let bk = self.reduction.autobk_params();
         let ft = self.reduction.ft_params();
         let xr = self.reduction.xftr_params();
-        let current = self.session.current?;
-        if self.session.groups.get(current)?.mu.is_empty() {
+        if self.session.groups.get(at)?.mu.is_empty() {
             return None;
         }
-        let info = self.session.reduce(current, |g| {
+        let info = self.session.reduce(at, |g| {
             // The reduction also records the pre-edge range and rbkg it used onto
             // the group (for the output provenance header).
             let xanes = g.data_type == feffit::xasdata::DataType::Xanes;
@@ -2760,20 +2750,43 @@ impl XafsViewApp {
                 Err(e) => Err(format!("AUTOBK failed for {}: {e}", g.label)),
             }
         })?;
+        self.reduction.applied();
+        let of = if self.session.current == Some(at) {
+            String::new()
+        } else {
+            format!("{}: ", self.session.groups[at].label)
+        };
         match &info {
             Ok((e0, _, true)) => self.status.info(format!(
-                "XANES, normalized only (no background): E₀ = {e0:.2} eV"
+                "{of}XANES, normalized only (no background): E₀ = {e0:.2} eV"
             )),
-            Ok((e0, npts, false)) => self
-                .status
-                .info(format!("AUTOBK preview: E₀ = {e0:.2} eV, {npts} k-points")),
+            Ok((e0, npts, false)) => self.status.info(format!(
+                "{of}AUTOBK preview: E₀ = {e0:.2} eV, {npts} k-points"
+            )),
             Err(msg) => self.status.error(msg.clone()),
         }
         info.ok().map(|(e0, npts, _)| (e0, npts))
     }
 
-    fn refit_key(&self) -> RefitKey {
-        (self.session.current_stamp(), self.reduction.reduce_params())
+    /// Reduce the group whose settings were edited by hand with the new ones.
+    /// Those of a group that is gone go with it.
+    fn end_edit(&mut self) {
+        let Some(edit) = self.reduction.edit.take() else {
+            return;
+        };
+        match self.session.groups.place(edit.of) {
+            Some(at) if self.reduction.reduce_params() != edit.from => {
+                self.recompute_reduction(at);
+            }
+            Some(_) => {}
+            None => self.reduction.load(&edit.from),
+        }
+    }
+
+    fn end_finished_edit(&mut self, ctx: &egui::Context) {
+        if !self.reduction.editing(ctx, self.session.current_stamp()) {
+            self.end_edit();
+        }
     }
 
     /// Run AUTOBK on every group in the run set ([`Session::run_targets`]: the
@@ -2789,6 +2802,8 @@ impl XafsViewApp {
     /// whether the job started — `false` means the refusal reason is already on
     /// the status line (nothing to reduce, no μ(E), or the job slot is busy).
     fn run_reduction(&mut self) -> bool {
+        // The run may be of other groups than the one edited.
+        self.end_edit();
         let targets = self.session.run_targets();
         if targets.is_empty() {
             self.status.error("No data to reduce.");
@@ -3621,7 +3636,6 @@ impl XafsViewApp {
             plot_sites: _,
             feff_inp: _,
             sub_base_draft: _,
-            last_refit_key: _,
             last_tab: _,
             drawn: _,
             glitches: _,
@@ -3784,7 +3798,7 @@ impl XafsViewApp {
     /// appended to `msg`.
     fn after_mu_edit(&mut self, edited: usize, msg: &mut String) {
         if self.session.current == Some(edited) && !self.session.groups[edited].mu.is_empty() {
-            match self.recompute_reduction() {
+            match self.recompute_reduction(edited) {
                 Some((e0, n)) => msg.push_str(&format!(" E₀ = {e0:.2} eV, {n} k-points.")),
                 None => msg.push_str(&format!("; {}", self.status.line())),
             }
@@ -5538,6 +5552,8 @@ impl XafsViewApp {
             .and_then(|p| p.file_name())
             .map(|s| s.to_string_lossy().into_owned());
         let theory_name = self.reduction.theory.as_ref().map(|t| t.name.clone());
+        let fields_of = self.session.current_stamp().filter(|_| has_mu);
+        let before = self.reduction.reduce_params();
 
         egui::Panel::left("autobk_controls")
             .resizable(true)
@@ -5837,9 +5853,7 @@ impl XafsViewApp {
         // simply not called and `show` removes any stale band. The band tracks the cursor
         // while an edge is dragged, but `take_window_drag` reports the new bounds
         // only when the drag ends (button released), so the recompute runs once
-        // per drag — the same `change.refit` path a finished DragValue edit takes
-        // (kmin/kmax feed both the AUTOBK background window and the FT, so a full
-        // recompute is the correct cost either way).
+        // per drag.
         let active_window = if self.reduction.show_range {
             match self.reduction.graph {
                 GraphType::KChi => Some((self.reduction.kmin, self.reduction.kmax)),
@@ -5857,32 +5871,23 @@ impl XafsViewApp {
         egui::CentralPanel::default().show(ui, |ui| {
             crate::plot::show(&mut self.plot, ui);
         });
-        if let Some(w) = crate::plot::take_window_drag(&mut self.plot)
-            && self.reduction.set_range_window(w.min, w.max)
-        {
-            change.refit = true;
+        if let Some(w) = crate::plot::take_window_drag(&mut self.plot) {
+            self.reduction.set_range_window(w.min, w.max);
+        }
+        if let Some(of) = fields_of {
+            self.reduction.edited(ui.ctx(), of, before);
         }
 
         if open_clicked {
             self.open_new_file(ui.ctx());
         }
-        // "Autobk Start" runs the full reduction *and* writes the χ files. A
-        // finished Autobk parameter edit (change.refit) instead auto-runs a live
-        // preview — recompute + replot only, no file write — so the graph tracks
-        // the new value the moment the drag/edit ends. A bare graph-type switch is
-        // the cheap replot. Start wins when it and an edit land on the same frame.
+        // "Autobk Start" runs the full reduction *and* writes the χ files; a
+        // finished change of its parameters is a live preview, without a file.
         if start_clicked {
             self.run_reduction();
-            self.last_refit_key = Some(self.refit_key());
-        } else if has_mu && change.refit {
-            // Skip the recompute when the committed edit changed nothing —
-            // entering a field and leaving fires the same commit events as a
-            // real edit. The explicit Start above always runs.
-            if self.last_refit_key != Some(self.refit_key()) {
-                self.recompute_reduction();
-                self.last_refit_key = Some(self.refit_key());
-            }
-        } else if change.replot {
+        }
+        self.end_finished_edit(ui.ctx());
+        if change.replot {
             self.replot_graph();
         }
         if edit_clicked {
@@ -6275,6 +6280,9 @@ impl eframe::App for XafsViewApp {
         // is applied before a new request checks the job slot.
         self.poll_mcp(ui.ctx());
         self.run_watcher(ui.ctx());
+        // What ends an edit without its tab being drawn: another tab, group or
+        // window. Before the fields follow the group that is current now.
+        self.end_finished_edit(ui.ctx());
         self.reduction
             .follow_group(self.session.current.zip(self.session.current_group()));
         // A parked run_feff reply: the Feff tab drains its own worker only

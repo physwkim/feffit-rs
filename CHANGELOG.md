@@ -315,6 +315,9 @@ versioned independently.
   writes its paths when the file abbreviates PRINT.
 - Open data's file preview keeps its columns apart for numbers of 100000
   and more.
+- An Autobk setting typed without Enter is applied to the group it was
+  typed for when another tab, window or group is picked, or Start is
+  pressed; the field showed the new value over a curve of the old one.
 
 ## [0.4.1] - 2026-12-17
 

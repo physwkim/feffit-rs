@@ -236,6 +236,125 @@ fn a_refit_after_a_tool_changed_the_group_is_not_skipped() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A number typed in the Autobk tab is of the group it was typed for, however
+/// its field is left, and the fields show what the current group was made with.
+#[test]
+fn a_typed_setting_goes_to_the_group_it_was_typed_for() {
+    use crate::mcp::McpRequest;
+    type App = Harness<'static, XafsViewApp>;
+    type Leave = fn(&mut App);
+    type Made = &'static [(&'static str, f64)];
+    let ways: [(&str, Leave, Made); 8] = [
+        (
+            "Enter",
+            |h| h.key_press(egui::Key::Enter),
+            &[("a", 1.7), ("b", 1.0)],
+        ),
+        (
+            "Tab",
+            |h| h.key_press(egui::Key::Tab),
+            &[("a", 1.7), ("b", 1.0)],
+        ),
+        (
+            "another tab",
+            |h| h.get_by_label("Feff").click(),
+            &[("a", 1.7), ("b", 1.0)],
+        ),
+        (
+            "another window of the desktop",
+            |h| {
+                h.input_mut().focused = false;
+                h.input_mut().events.push(egui::Event::WindowFocused(false));
+            },
+            &[("a", 1.7), ("b", 1.0)],
+        ),
+        (
+            "another group picked",
+            |h| {
+                let (reply, _) = tokio::sync::oneshot::channel();
+                let request = McpRequest::SelectGroups {
+                    indices: vec![1.into()],
+                    reply,
+                };
+                let ctx = h.ctx.clone();
+                h.state_mut().handle_mcp_request(request, &ctx);
+            },
+            &[("a", 1.7), ("b", 1.0)],
+        ),
+        (
+            "its group removed",
+            |h| {
+                let (reply, _) = tokio::sync::oneshot::channel();
+                let request = McpRequest::RemoveGroups {
+                    indices: vec![0.into()],
+                    reply,
+                };
+                let ctx = h.ctx.clone();
+                h.state_mut().handle_mcp_request(request, &ctx);
+            },
+            &[("b", 1.0)],
+        ),
+        (
+            "Start pressed, of the group checked",
+            |h| {
+                h.state_mut().session.selected = [1].into();
+                h.get_by_label("Autobk Start").click();
+            },
+            &[("a", 1.7), ("b", 1.7)],
+        ),
+        (
+            "Start over MCP, of the group checked",
+            |h| {
+                h.state_mut().session.selected = [1].into();
+                assert!(h.state_mut().run_reduction());
+            },
+            &[("a", 1.7), ("b", 1.7)],
+        ),
+    ];
+    let dir = folder("typed", &[("a.dat", CU_XMU), ("b.dat", &shifted(-2.0))]);
+    let made = |h: &App| -> Vec<(String, f64)> {
+        let groups = h.state().session.groups.iter();
+        let rbkg = |g: &feffit::xasdata::XasGroup| g.reduced_with.as_ref().unwrap().autobk.rbkg;
+        groups.map(|g| (g.label.clone(), rbkg(g))).collect()
+    };
+    let left = |leave: Leave, wanted: Made| {
+        let mut h = harness();
+        load(&mut h, &[dir.join("a.dat"), dir.join("b.dat")]);
+        h.state_mut().session.current = Some(0);
+        h.state_mut().tab = Tab::Autobk;
+        h.run();
+        let spin = egui::accesskit::Role::SpinButton;
+        h.get_by_role_and_label(spin, "Rbkg").click();
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.step();
+        h.get_by_role_and_label(spin, "Rbkg").type_text("1.7");
+        h.step();
+        let typing = made(&h);
+        leave(&mut h);
+        settle(&mut h);
+        h.input_mut().focused = true;
+        h.state_mut().tab = Tab::Autobk;
+        settle(&mut h);
+        let now = made(&h);
+        let shown = h.get_by_role_and_label(spin, "Rbkg").value().unwrap();
+        let of = &now[h.state().session.current.unwrap()];
+        let same = shown.trim_end_matches(" Å").parse() == Ok(of.1);
+        let wanted: Vec<_> = wanted.iter().map(|&(l, r)| (l.to_owned(), r)).collect();
+        let good = typing.iter().all(|(_, r)| *r == 1.0) && now == wanted && same;
+        (!good).then(|| format!("{typing:?} then {now:?}, not {wanted:?}; {shown} shown"))
+    };
+    let found: Vec<String> = std::thread::scope(|s| {
+        let left = &left;
+        let runs = ways.map(|(how, leave, made)| (how, s.spawn(move || left(leave, made))));
+        runs.into_iter()
+            .filter_map(|(how, run)| Some(format!("{how}: {}", run.join().unwrap()?)))
+            .collect()
+    });
+    assert!(found.is_empty(), "{}", found.join("\n"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn moving_the_ft_window_leaves_chi_as_it_is() {
     let dir = folder("ftwin", &[("cu.dat", CU_XMU)]);
@@ -245,7 +364,7 @@ fn moving_the_ft_window_leaves_chi_as_it_is() {
     let app = h.state_mut();
     app.reduction.kmin = 3.0;
     app.reduction.kmax = 10.0;
-    assert!(app.recompute_reduction().is_some());
+    assert!(app.recompute_reduction(0).is_some());
     let after = &h.state().session.groups[0];
     assert_eq!(after.chi, before.chi);
     assert_ne!(after.chir_mag, before.chir_mag);
@@ -1872,7 +1991,7 @@ fn a_chi_files_header_names_its_groups_settings() {
         let app = h.state_mut();
         app.apply_mcp_params(serde_json::from_value(v).unwrap())
             .unwrap();
-        app.recompute_reduction();
+        app.recompute_reduction(i);
         h.run();
     }
     let range = |name: &str| {
@@ -5782,7 +5901,8 @@ mod held_results {
         save: Save,
         /// How a result kept after its groups changed says so.
         badge: Option<&'static str>,
-        /// Lines that record what was done to groups or files, which stay.
+        /// Lines that are no result and stay: a record of what was done to
+        /// groups or files, a hint.
         records: &'static [&'static str],
         /// The buttons that compute it again for the settings on screen.
         press: &'static [&'static str],
@@ -5974,6 +6094,7 @@ mod held_results {
                 ask!(h, SelfAbs, {"group": "a", "formula": "Li2O", "absorber": "Li",
                     "edge": "K"})
             },
+            records: &["Correct shows "],
             fails: true,
             ..CASE
         },
@@ -6198,7 +6319,7 @@ mod held_results {
     fields! {
         "data": session, data_window_open, data_window_reveal, data_check_anchor;
         "set_graph": plot, show_all_groups, show_bkg, stack, last_tab, drawn;
-        "set_params": reduction, last_refit_key, own_chi_stems;
+        "set_params": reduction, own_chi_stems;
         "set_tab": tab;
         "run_fit": feffit, feffit_tab_run, feffit_show_all_fits;
         "feffit_batch": feffit_batch, feffit_batch_open;
@@ -6830,7 +6951,6 @@ mod held_results {
         let (mut h, dir) = opened(case, &format!("set {part}"));
         let h = &mut h;
         settle(h);
-        let blank = screen(h, case, &dir);
         let settings = Settings::of(h, case);
         let r = (case.run)(h);
         assert_eq!(r.is_err(), case.fails, "{}: {r:?}", case.name);
@@ -6854,7 +6974,6 @@ mod held_results {
             case,
             settings,
             dir,
-            blank,
             restless,
             of,
             seen: all.into_iter().map(|(s, _)| s).collect(),
@@ -6872,7 +6991,6 @@ mod held_results {
         case: &'static Case,
         settings: Settings,
         dir: std::path::PathBuf,
-        blank: BTreeSet<String>,
         /// What another run with nothing changed shows otherwise: a fit goes on
         /// from where the last one ended.
         restless: BTreeSet<String>,
@@ -6939,11 +7057,7 @@ mod held_results {
         ) {
             let stale: Vec<&String> = s0
                 .intersection(s1)
-                .filter(|t| {
-                    !s2.contains(*t)
-                        && !self.blank.contains(*t)
-                        && !self.restless.contains(without_hash(t))
-                })
+                .filter(|t| !s2.contains(*t) && !self.restless.contains(without_hash(t)))
                 .collect();
             let badge = |s: &BTreeSet<String>| {
                 self.case
