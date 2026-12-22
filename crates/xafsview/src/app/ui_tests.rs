@@ -13155,6 +13155,24 @@ fn a_save_that_fails_loses_no_result_over_mcp() {
     let built = map(json!({"channel": "xanes"})).unwrap();
     let args = json!({"channel": "xanes", "save": path});
     assert_eq!(kept(map(args)), built);
+    let mut values = |args: serde_json::Value| {
+        let args = serde_json::from_value(args).unwrap();
+        app.group_values.apply_mcp(groups, &[0, 1], &args)
+    };
+    let table = values(json!({"groups": "all"})).unwrap();
+    assert!(table.contains("\tcu\t") && table.contains("\tlow\t"));
+    assert_eq!(kept(values(json!({"groups": "all", "save": path}))), table);
+    let mut times = |args: serde_json::Value| {
+        let args = serde_json::from_value(args).unwrap();
+        app.time_resolved.apply_mcp(&args)
+    };
+    let listed = times(json!({"files": [dir.join("cu.dat")]})).unwrap();
+    let (_, table) = listed.split_once('\n').unwrap();
+    assert!(table.contains("cu.dat"), "{table}");
+    let unsaved = times(json!({"save": path})).unwrap_err();
+    let (why, kept) = unsaved.split_once('\n').unwrap();
+    assert!(why.starts_with("Save failed: "), "{why}");
+    assert_eq!(kept, table);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

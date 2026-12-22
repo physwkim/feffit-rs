@@ -436,6 +436,8 @@ versioned independently.
   the powder calculator show small numbers by their digits (3.822e-8
   where 0.0000 was shown), in the MCP replies and the saved LCF series
   and in-situ map files too.
+- A `time_resolved` call over MCP whose save fails still gives the table
+  of times, after the reason.
 
 ## [0.4.1] - 2026-12-17
 

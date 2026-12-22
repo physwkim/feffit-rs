@@ -186,10 +186,11 @@ impl TimeResolvedWindow {
             let paths: Vec<PathBuf> = files.iter().map(|f| f.to_path_buf()).collect();
             self.set_files(&paths);
         }
+        let table = self.table_text();
         if let Some(save) = &a.save {
-            self.save_to(save)?;
+            self.save_to(save).map_err(|e| format!("{e}\n{table}"))?;
         }
-        Ok(format!("{}\n{}", self.status, self.table_text()))
+        Ok(format!("{}\n{table}", self.status))
     }
 
     /// Every argument of a `time_resolved` call checked, the window left as

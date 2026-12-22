@@ -391,7 +391,7 @@ impl GroupValuesWindow {
         if let Some(path) = &a.save {
             let saved = self.save_to(path);
             self.saved = Some(saved.clone());
-            text.push_str(&saved?);
+            text.push_str(&saved.map_err(|e| format!("{e}\n{text}"))?);
         }
         Ok(text)
     }
