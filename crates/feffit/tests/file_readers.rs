@@ -9,8 +9,10 @@ use std::path::{Path, PathBuf};
 
 use feffit::feffdat::{FeffDatFile, FeffPath};
 use feffit::feffinp::FeffInp;
+use feffit::params::Parameters;
 use feffit::params::expr::{self, Expr};
 use feffit::xasdata::{AthenaProject, ColumnFile, Session, XasGroup, read_chi_dat};
+use feffit::{DataSet, FitDataSet, FitError, PathSpec, Spec, Transform, feffit_eval};
 
 /// How much a reader found: its points, atoms or records.
 trait Found {
@@ -353,6 +355,102 @@ fn an_atom_or_a_path_whose_place_is_no_number_is_refused() {
         }
     }
     assert!(read.is_empty(), "\n{}", read.join("\n"));
+}
+
+/// The model of the path in `text` whose e0 is the expression `e0`.
+fn modelled(text: &str, e0: &str) -> Result<(f64, Vec<f64>), FitError> {
+    let path = FeffPath::new(FeffDatFile::parse(text).unwrap()).unwrap();
+    let spec = PathSpec {
+        e0: Spec::Expr(e0.to_owned()),
+        ..PathSpec::defaults(path.feffdat().degen)
+    };
+    let k: Vec<f64> = (0..300).map(|i| 0.05 * f64::from(i)).collect();
+    let chi = vec![0.0; k.len()];
+    let mut fds = vec![FitDataSet {
+        dataset: DataSet::new(k, chi, vec![path], Transform::defaults()),
+        specs: vec![spec],
+        epsilon_k: Some(1.0),
+    }];
+    feffit_eval(&mut Parameters::new(), &mut fds)?;
+    let chi = fds[0].dataset.model_chi_sum().unwrap();
+    Ok((fds[0].dataset.paths[0].params.e0, chi))
+}
+
+/// χ(k) needs no value of the header, so a file without one is a path still.
+/// Demeter writes `Mu=-5.000+00` in the file of a filtered path, and Fortran
+/// `******` for a number too wide for its column.
+#[test]
+fn a_header_value_a_feff_file_lacks_is_missed_where_it_is_read() {
+    const NAMES: [&str; 5] = ["gam_ch", "vmu", "vfermi", "vint", "rs_int"];
+    let dat = String::from_utf8(data("feff0001.dat")).unwrap();
+    let whole = NAMES.map(|name| modelled(&dat, name).unwrap());
+    let chi = modelled(&dat, "0").unwrap().1;
+    let line = |of: &str| dat.lines().find(|l| l.contains(of)).unwrap();
+    let (gam, mu) = (line("Gam_ch="), line("Mu="));
+    let cut = |line: &str| dat.replacen(&format!("{line}\n"), "", 1);
+    let written = |old: &str, new: &str| {
+        assert!(dat.contains(old), "{old}");
+        dat.replacen(old, new, 1)
+    };
+    let kf = mu.split_whitespace().nth(1).unwrap();
+    let rs = mu.split("Rs_int=").nth(1).unwrap();
+    let rs = format!("Rs_int={rs}");
+    let mu_word = mu.split_whitespace().next().unwrap();
+    let rmt = "Rmt= 1.289 Rnm= 1.424";
+    let cases: [(String, &[&str]); 9] = [
+        (dat.clone(), &[]),
+        (written(mu_word, "Mu=-5.000+00"), &["vmu"]),
+        (written(kf, "kf=*********"), &["vfermi"]),
+        (written(&rs, "Rs_int=******"), &["rs_int"]),
+        (written(&rs, "Rs_int=   NaN"), &["rs_int"]),
+        (cut(mu), &["vmu", "vfermi", "vint", "rs_int"]),
+        (cut(gam), &["gam_ch"]),
+        (written(rmt, "Rmt=****** Rnm=******"), &[]),
+        (written(rmt, &format!("{rmt} Ion= 2.00")), &[]),
+    ];
+    for (text, lacks) in cases {
+        assert_eq!(modelled(&text, "0").unwrap().1, chi, "{lacks:?}");
+        for (name, whole) in NAMES.iter().zip(&whole) {
+            match modelled(&text, name) {
+                Ok(found) => {
+                    assert!(!lacks.contains(name), "{name} of {lacks:?}: {}", found.0);
+                    assert_eq!(found, *whole, "{name}");
+                }
+                Err(e) => {
+                    let said = e.to_string();
+                    assert!(lacks.contains(name), "{name}: {said}");
+                    assert!(said.contains(&format!("no number for `{name}`")), "{said}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_atom_of_a_path_without_a_whole_row_is_refused() {
+    let dat = String::from_utf8(data("feff0001.dat")).unwrap();
+    let row = dat.lines().find(|l| l.contains("-1.8016")).unwrap();
+    let words: Vec<&str> = row.split_whitespace().collect();
+    let written = |row_: String| FeffDatFile::parse(&dat.replacen(row, &row_, 1));
+    let mut rows: Vec<String> = [3, 4]
+        .map(|column| {
+            let mut words = words.clone();
+            words[column] = "**";
+            words.join("  ")
+        })
+        .into();
+    rows.push(words[..4].join("  "));
+    for bad in rows {
+        let said = written(bad.clone()).map(|f| f.rmass()).unwrap_err();
+        assert!(
+            said.to_string().contains("positions of its atoms"),
+            "{bad}: {said}"
+        );
+    }
+    assert_eq!(
+        written(format!("{row}\n")).unwrap().rmass(),
+        FeffDatFile::parse(&dat).unwrap().rmass()
+    );
 }
 
 /// FEFF10 stops at such a row; FEFF8L takes the fields it lacks from the row

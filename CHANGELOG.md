@@ -305,6 +305,9 @@ versioned independently.
 - The site view of a feff.inp names the line of a row it cannot read
   instead of drawing the cluster without that atom, and a comment that
   begins with #, % or ; no longer ends the list of atoms.
+- A path expression that uses `vmu`, `vfermi`, `vint`, `rs_int` or
+  `gam_ch` is refused by name when the feff file gives no number for it;
+  it was taken as 0.
 
 ## [0.4.1] - 2026-12-17
 

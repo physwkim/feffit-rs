@@ -357,7 +357,7 @@ impl CompiledPathSpec {
     }
 }
 
-/// The symbols [`path_symbols`] binds, in the order of its values.
+/// The symbols of a path, in the order of [`path_symbols`]' values.
 const PATH_SYMBOLS: [&str; 10] = [
     "reff", "nleg", "degen", "rmass", "rnorman", "gam_ch", "rs_int", "vint", "vmu", "vfermi",
 ];
@@ -366,7 +366,8 @@ const PATH_SYMBOLS: [&str; 10] = [
 const PATH_FUNCS: [&str; 3] = ["sigma2_eins", "sigma2_debye", "gnxas"];
 
 /// `base` (global parameters) augmented with this path's local symbols — the
-/// larch `FEFFDAT_VALUES`. These are constants for the fit (zero gradient).
+/// larch `FEFFDAT_VALUES`. These are constants for the fit (zero gradient). A
+/// value the file gives no number for is left out.
 fn path_symbols(base: &HashMap<String, f64>, fdat: &FeffDatFile) -> HashMap<String, f64> {
     let values = [
         fdat.reff,
@@ -382,7 +383,9 @@ fn path_symbols(base: &HashMap<String, f64>, fdat: &FeffDatFile) -> HashMap<Stri
     ];
     let mut sym = base.clone();
     for (name, v) in PATH_SYMBOLS.into_iter().zip(values) {
-        sym.insert(name.to_string(), v);
+        if v.is_finite() {
+            sym.insert(name.to_string(), v);
+        }
     }
     sym
 }
@@ -495,8 +498,15 @@ fn apply_params(
     params.update_constraints()?;
     let base = params.symbols();
     for (di, (fds, cds)) in datasets.iter_mut().zip(compiled).enumerate() {
-        for (path, cspec) in fds.dataset.paths.iter_mut().zip(cds) {
-            path.params = cspec.eval(&base, defs, path.feffdat())?;
+        for (pi, (path, cspec)) in fds.dataset.paths.iter_mut().zip(cds).enumerate() {
+            path.params = match cspec.eval(&base, defs, path.feffdat()) {
+                Err(ExprError::UnknownVar(n)) if PATH_SYMBOLS.contains(&n.as_str()) => {
+                    return Err(FitError::Shape(format!(
+                        "dataset {di}, path {pi}: its feff file gives no number for `{n}`"
+                    )));
+                }
+                evaluated => evaluated?,
+            };
         }
         // feed the current background spline coefficients (the `bkg*` variables)
         // into the dataset so its residual subtracts the refined background.
