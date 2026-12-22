@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 /// The one way to an [`rfd::FileDialog`]; in a test, one the user cancels, or
-/// picks the file [`PICKED`] in.
+/// picks the file `PICKED` in.
 #[derive(Default)]
 pub struct FileDialog(rfd::FileDialog);
 
