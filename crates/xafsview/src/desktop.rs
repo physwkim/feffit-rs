@@ -63,5 +63,15 @@ extern "C" fn off_the_desktop() {
         std::env::remove_var("WAYLAND_SOCKET");
         std::env::set_var("DBUS_SESSION_BUS_ADDRESS", "disabled:");
         std::env::set_var("PATH", "/nonexistent");
+        // The test harness prefers lavapipe, but opens the driver of every
+        // graphics card to find it, for which test processes wait in turn.
+        let mut drivers = std::fs::read_dir("/usr/share/vulkan/icd.d")
+            .into_iter()
+            .flatten()
+            .flatten();
+        if drivers.any(|d| d.file_name().to_string_lossy().starts_with("lvp_icd")) {
+            std::env::set_var("VK_LOADER_DRIVERS_SELECT", "lvp_icd*");
+            std::env::set_var("WGPU_BACKEND", "vulkan");
+        }
     }
 }
