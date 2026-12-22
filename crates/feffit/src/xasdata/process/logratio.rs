@@ -19,7 +19,8 @@ pub struct LogRatio {
     /// The cumulant differences, zeroth to fourth: ln of the amplitude ratio,
     /// ΔR, Δσ², ΔC₃ and ΔC₄.
     pub cumulants: [f64; 5],
-    /// Their uncertainties, when the fits give them.
+    /// Their uncertainties, when the fits give them: not with as many variables
+    /// as points, nor with no misfit left to tell the noise by.
     pub errors: [Option<f64>; 5],
     /// The q grid of the curves below.
     pub q: Vec<f64>,
@@ -123,7 +124,7 @@ fn labelled(
         let scale = r.fnorm.powi(2) / nfree;
         let errors: Vec<Option<f64>> = match r.covar() {
             Some(c) if nfree > 0.0 => (0..start.len())
-                .map(|j| Some((c[j][j] * scale).sqrt()))
+                .map(|j| Some(c[j][j] * scale).filter(|v| *v > 0.0).map(f64::sqrt))
                 .collect(),
             _ => vec![None; start.len()],
         };

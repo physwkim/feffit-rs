@@ -746,6 +746,36 @@ fn fits_log_ratio_cumulants_as_athena_does() {
     assert!((lr.cumulants[2] - 0.003).abs() < 2e-4, "{:?}", lr.cumulants);
 }
 
+/// The uncertainties are the misfit's. Without one, as for a group against
+/// itself, there is nothing to tell them by, and 0 would claim an exact value.
+#[test]
+fn a_log_ratio_without_a_misfit_has_no_uncertainty() {
+    let r = reference("ref_logratio.txt");
+    let chi = |of: &str, sign: f64| {
+        let part = |p: &str| -> Vec<f64> {
+            let part = &r[&format!("{of}.chiq_{p}")];
+            part.iter().map(|v| sign * v).collect()
+        };
+        (part("re"), part("im"))
+    };
+    let errors = |(re, im): (Vec<f64>, Vec<f64>), qmax: f64| {
+        let standard = ChiQ {
+            re: &r["std.chiq_re"],
+            im: &r["std.chiq_im"],
+        };
+        let data = ChiQ { re: &re, im: &im };
+        let fit = log_ratio(&r["q"], standard, data, 4.0, qmax, 0).unwrap();
+        fit.errors.map(|e| e.is_some())
+    };
+    let odd = [false, true, false, true, false];
+    assert_eq!(errors(chi("std", 1.0), 12.0), [false; 5]);
+    // Upside down it has the same amplitude and another phase.
+    assert_eq!(errors(chi("std", -1.0), 12.0), odd);
+    assert_eq!(errors(chi("dat", 1.0), 12.0), [true; 5]);
+    // Three points for the three even cumulants and the two odd ones.
+    assert_eq!(errors(chi("dat", 1.0), 4.16), odd);
+}
+
 /// ln 0 is no number to fit: the refusal says whose χ(q) it is and where.
 #[test]
 fn a_log_ratio_of_a_chi_of_0_says_whose_it_is_and_where() {
