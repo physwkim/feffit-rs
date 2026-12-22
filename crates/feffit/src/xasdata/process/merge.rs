@@ -11,7 +11,7 @@ use crate::xasdata::XasGroup;
 use crate::xasproc::mathutils::index_of;
 
 /// The spectrum a merge averages.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MergeSpace {
     /// μ(E).
     Mu,
@@ -152,6 +152,7 @@ pub fn merge_groups(
         MergeSpace::Chi => XasGroup::from_chi(label, grid.to_vec(), mean),
     };
     group.stddev = Some(stddev);
+    group.merged = Some(space);
     // Athena's merge is a clone of its first scan.
     group.importance = groups[0].importance;
     Ok(Merge {

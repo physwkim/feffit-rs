@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::xasdata::athena::AthenaArgs;
 use crate::xasdata::batch::ReduceParams;
+use crate::xasdata::process::merge::MergeSpace;
 
 /// One XAS spectrum and every reduction stage computed from it.
 ///
@@ -169,6 +170,10 @@ pub struct XasGroup {
     /// Athena's default, 1.
     #[serde(default)]
     pub importance: Option<f64>,
+    /// The spectrum it is a merge of, whose spread `stddev` holds: Athena's
+    /// `is_merge`, under which Athena plots that spread.
+    #[serde(default)]
+    pub merged: Option<MergeSpace>,
 }
 
 /// Athena's data types of μ(E).
@@ -276,6 +281,7 @@ impl XasGroup {
             reduced_with: raw.reduced_with,
             athena: raw.athena,
             importance: raw.importance,
+            merged: raw.merged,
             ..XasGroup::default()
         };
     }
@@ -519,6 +525,8 @@ mod tests {
         };
         g.reference = Some(foil.clone());
         (g.energy_shift, g.energy_shift_error) = (1.5, Some(0.01));
+        g.importance = Some(2.0);
+        g.merged = Some(MergeSpace::Norm);
         g.clear_derived();
         assert!(g.k.is_none() && g.q.is_none() && g.chiq_re.is_none());
         assert_eq!((g.label.as_str(), g.mu.len()), ("a", 2));
@@ -526,6 +534,10 @@ mod tests {
         assert_eq!(g.reference, Some(foil));
         assert_eq!((g.energy_shift, g.energy_shift_error), (1.5, Some(0.01)));
         assert_eq!(g.reduced_with, Some(settings));
+        assert_eq!(
+            (g.importance, g.merged),
+            (Some(2.0), Some(MergeSpace::Norm))
+        );
     }
 
     #[test]

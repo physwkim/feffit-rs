@@ -10,6 +10,7 @@ use super::{AthenaArgs, AthenaProject, AthenaRecord, PerlValue};
 use crate::xafsft::Window;
 use crate::xasdata::batch::{ReduceParams, reduce_group};
 use crate::xasdata::group::{DataType, Reference, XasGroup};
+use crate::xasdata::process::merge::MergeSpace;
 use crate::xasdata::reduce::{normalize, xftf_group, xftr_group};
 use crate::xasproc::ReduceError;
 use crate::xasproc::mathutils::{KTOE, etok, interp_linear};
@@ -579,6 +580,12 @@ fn import(
         project,
     };
     group.importance = athena.importance();
+    group.merged = match record.arg_str("is_merge").map(str::trim) {
+        Some("e") => Some(MergeSpace::Mu),
+        Some("n") => Some(MergeSpace::Norm),
+        Some("k") => Some(MergeSpace::Chi),
+        _ => None,
+    };
     group.athena = Some(athena);
     if record.arg_flag("bkg_funnorm") {
         note("its functional normalization is not done; the usual one is".to_owned());
@@ -876,6 +883,13 @@ fn export(
     r.key = key.to_owned();
     r.set_arg("label", g.label.as_str());
     r.set_arg("importance", g.importance());
+    let merged = match g.merged {
+        Some(MergeSpace::Mu) => "e",
+        Some(MergeSpace::Norm) => "n",
+        Some(MergeSpace::Chi) => "k",
+        None => "0",
+    };
+    r.set_arg("is_merge", merged);
 
     let chi_only = g.energy.is_empty();
     if chi_only {

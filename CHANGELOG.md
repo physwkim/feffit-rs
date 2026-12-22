@@ -35,7 +35,8 @@ versioned independently.
   - **Merge** of μ(E), normalized μ(E) or χ(k) on the standard's grid,
     weighted by importance (Athena's, 1 unless a project sets another) or
     by edge step, with the spread of the scans kept as
-    the group's stddev (saved in Athena projects, for χ(k) too). The merged
+    the group's stddev (saved in Athena projects, for χ(k) too, as a merge
+    of its space, whose spread Athena then plots). The merged
     group has the first scan's importance, as Athena's is a copy of it. A
     scan more than 10 points shorter than the standard is left out and named.
   - **Align** by a fit of shifted, scaled dμ/dE to the standard's, of μ(E)

@@ -1515,14 +1515,30 @@ $xdi = bless( {'comments' => 'a;b', 'npts' => 0}, 'Xray::XDI' );
     /// does.
     #[test]
     fn the_spread_of_a_chi_merge_is_saved_and_read_back() {
+        use crate::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
         let k: Vec<f64> = (0..200).map(|i| 0.05 * i as f64).collect();
-        let mut g = XasGroup::from_chi("merge", k.clone(), k.iter().map(|v| v.sin()).collect());
-        g.stddev = Some(vec![0.02; 200]);
-        let saved = AthenaProject::from_groups([&g], &base(), "test");
+        let scan = |a: f64| {
+            let chi = k.iter().map(|v| a * v.sin()).collect();
+            XasGroup::from_chi("scan", k.clone(), chi)
+        };
+        let (a, b) = (scan(1.0), scan(1.1));
+        let g = merge_groups(&[&a, &b], MergeSpace::Chi, MergeWeight::Importance)
+            .unwrap()
+            .group;
+        let saved = AthenaProject::from_groups([&g, &a], &base(), "test");
+        // Athena plots the spread only of a record that says it is a merge.
+        let flags: Vec<_> = saved
+            .project
+            .records
+            .iter()
+            .map(|r| r.arg_str("is_merge"))
+            .collect();
+        assert_eq!(flags, [Some("k"), Some("0")]);
         let back = AthenaProject::parse(&saved.project.to_text()).unwrap();
         let again = back.to_groups(&base());
         assert_eq!(again.groups[0].stages, Stages::Transform);
         assert_eq!(again.groups[0].group.stddev, g.stddev);
+        assert_eq!(again.groups[0].group.merged, Some(MergeSpace::Chi));
         assert!(again.notes.is_empty(), "{:?}", again.notes);
     }
 }
