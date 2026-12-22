@@ -220,7 +220,14 @@ pub fn pca_fit(
             y: unknown.len(),
         });
     }
-    if !unknown.iter().all(|v| v.is_finite()) {
+    if let Some(row) = model.components.iter().find(|row| row.len() != nfreq) {
+        return Err(ReduceError::LengthMismatch {
+            x: nfreq,
+            y: row.len(),
+        });
+    }
+    let of_model = model.components.iter().flatten().chain(&model.mean);
+    if !unknown.iter().chain(of_model).all(|v| v.is_finite()) {
         return Err(ReduceError::NonFinite);
     }
     let ncomps = ncomps.min(model.components.len());

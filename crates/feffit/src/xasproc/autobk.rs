@@ -188,12 +188,25 @@ pub struct AutobkDelta {
 ///
 /// Returns `None` when the fit produced no covariance, or when the resulting
 /// band contains NaN — mirroring larch, which leaves `delta_chi`/`delta_bkg`
-/// unset in those cases.
+/// unset in those cases — and when the parts of `out`, changed since
+/// [`autobk`], are not of one fit's lengths.
 pub fn autobk_delta_chi(out: &Autobk, err_sigma: f64) -> Option<AutobkDelta> {
     let covar = out.covar.as_ref()?;
     let nspl = out.nspl;
     let nchi = out.k.len();
-    let nmue = out.iemax - out.iek0 + 1;
+    let nmue = out.kraw_fit.len();
+    let of_one_fit = out.iemax < out.bkg.len()
+        && out.iek0.checked_add(nmue) == Some(out.iemax + 1)
+        && out.mu_fit.len() == nmue
+        && nspl > out.order
+        && out.knots.len() == nspl + out.order + 1
+        && out.coefs.len() >= nspl
+        && out.coefs_std.len() >= nspl
+        && covar.len() >= nspl
+        && covar.iter().all(|row| row.len() >= nspl);
+    if !of_one_fit {
+        return None;
+    }
     // No degrees of freedom: larch's t.ppf gives NaN there, which drops the band.
     if nchi <= nspl || nmue <= nspl {
         return None;

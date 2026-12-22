@@ -8,7 +8,7 @@ use feffit::xasdata::{
 };
 use feffit::xasproc::mathutils::{interp_linear, smooth};
 use feffit::xasproc::{
-    AutobkParams, ConvParams, DeconvParams, MbackNormParams, PreEdgeParams, RebinParams,
+    Autobk, AutobkParams, ConvParams, DeconvParams, MbackNormParams, PreEdgeParams, RebinParams,
     ReduceError, Region, autobk, autobk_delta_chi, diffkk, find_e0, find_energy_step, mback_norm,
     pca_fit, pca_train, pre_edge, rebin_xafs, xas_convolve, xas_deconvolve,
 };
@@ -227,6 +227,37 @@ fn autobk_drops_the_band_without_degrees_of_freedom() {
     assert_eq!(out.k.len(), 21);
     assert!(out.iemax - out.iek0 < out.nspl);
     assert!(autobk_delta_chi(&out, 1.0).is_none());
+}
+
+/// A background whose parts were changed since its fit has no band.
+#[test]
+fn a_background_whose_parts_do_not_fit_has_no_band() {
+    let (e, mu) = edge(300, 2.0);
+    let out = autobk(&e, &mu, &AutobkParams::default()).expect("autobk");
+    assert!(autobk_delta_chi(&out, 1.0).is_some());
+    type Edit = (&'static str, fn(&mut Autobk));
+    let edits: [Edit; 15] = [
+        ("bkg", |o| o.bkg.truncate(3)),
+        ("nspl", |o| o.nspl += 1),
+        ("nspl", |o| o.nspl = 0),
+        ("iek0", |o| o.iek0 += 1),
+        ("iek0", |o| o.iek0 = usize::MAX),
+        ("iemax", |o| o.iemax = 0),
+        ("iemax", |o| o.iemax = usize::MAX),
+        ("order", |o| o.order = 0),
+        ("order", |o| o.order += 1),
+        ("coefs", |o| o.coefs.truncate(3)),
+        ("coefs_std", |o| o.coefs_std.clear()),
+        ("kraw_fit", |o| o.kraw_fit.truncate(4)),
+        ("mu_fit", |o| o.mu_fit.clear()),
+        ("knots", |o| o.knots.clear()),
+        ("covar", |o| o.covar.as_mut().unwrap()[1].clear()),
+    ];
+    for (part, edit) in edits {
+        let mut changed = out.clone();
+        edit(&mut changed);
+        assert!(autobk_delta_chi(&changed, 1.0).is_none(), "{part}");
+    }
 }
 
 /// The transform behind the background fit holds `nfft` points of χ(k): larch
@@ -480,6 +511,24 @@ fn pca_refuses_what_larch_cannot_train_on() {
         pca_fit(&nan, &model, 1, true).err(),
         Some(ReduceError::NonFinite)
     );
+}
+
+/// A model whose parts were changed since its training is refused.
+#[test]
+fn a_model_whose_parts_do_not_fit_is_refused() {
+    let a: Vec<f64> = (0..10).map(|i| (i as f64 * 0.4).sin()).collect();
+    let b: Vec<f64> = (0..10).map(|i| (i as f64 * 0.7).cos()).collect();
+    let model = pca_train(&[a.clone(), b]).expect("two varying spectra");
+
+    let mut short = model.clone();
+    short.components[0].pop();
+    let refused = pca_fit(&a, &short, 1, false).err();
+    assert_eq!(refused, Some(ReduceError::LengthMismatch { x: 10, y: 9 }));
+
+    let mut nan = model;
+    nan.mean[3] = f64::NAN;
+    let refused = pca_fit(&a, &nan, 1, false).err();
+    assert_eq!(refused, Some(ReduceError::NonFinite));
 }
 
 /// larch's `pca_fit` on the same arrays: no component fits the mean alone;
