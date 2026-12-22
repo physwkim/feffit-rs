@@ -219,6 +219,8 @@ versioned independently.
 - Over MCP, `insitu_map` and `time_resolved` refuse a save path that is
   a folder or lies in a missing folder before they change the window.
 - Over MCP, `open_data` refuses to unstage a file that is not staged.
+- Over MCP, `time_resolved` refuses a file that does not exist instead
+  of listing it without a time.
 
 ## [0.4.1] - 2026-12-17
 

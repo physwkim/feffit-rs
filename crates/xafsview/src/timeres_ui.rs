@@ -193,6 +193,9 @@ impl TimeResolvedWindow {
     /// Every argument of a `time_resolved` call checked, the window left as
     /// it is: a save needs the rows the call leaves, one per file.
     fn check_mcp(&self, a: &crate::mcp::TimeResolvedArgs) -> Result<(), String> {
+        if let Some(f) = a.files.iter().flatten().find(|f| !f.is_file()) {
+            return Err(format!("{} is not a file", f.display()));
+        }
         let rows = match (&a.files, a.clear == Some(true)) {
             (Some(files), _) => files.len(),
             (None, true) => 0,

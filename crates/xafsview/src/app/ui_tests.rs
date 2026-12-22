@@ -6469,7 +6469,6 @@ const FREE: &[(&str, &[&str], &str)] = {
     const ENERGY: &str = "its field takes any energy";
     const EXPRESSION: &str = "a run says what is wrong with an expression";
     const POINTER: &str = "a pointer reaches any point of the axes";
-    const TODO: &str = "not checked yet";
     const VALUE: &str = "a parameter's value field takes any number";
     &[
         ("add_path", &["label"], "the user's name for the path"),
@@ -6565,7 +6564,6 @@ const FREE: &[(&str, &[&str], &str)] = {
             &["xmin", "xmax", "ymin", "ymax"],
             "the view goes to any part of the axis",
         ),
-        ("time_resolved", &["files[]"], TODO),
         ("watcher", &["emin", "emax"], ENERGY),
         (
             "watcher",
