@@ -852,6 +852,16 @@ fn feffit_sigma2_debye_propagation_consistent() {
 /// One Cu path fitted to its own χ(k) at `s02 = 0.9`, `σ² = 0.004`, with
 /// `σ² = sigma2` over the variable `x` guessed at `x0`.
 fn fit_of_x(e0: &str, sigma2: &str, x0: f64) -> Result<FeffitResult, feffit::FitError> {
+    fit_with_defs(&[], e0, sigma2, x0)
+}
+
+/// [`fit_of_x`] with the definitions `defs` among the parameters.
+fn fit_with_defs(
+    defs: &[(&str, &str)],
+    e0: &str,
+    sigma2: &str,
+    x0: f64,
+) -> Result<FeffitResult, feffit::FitError> {
     let k: Vec<f64> = (0..300).map(|i| 0.05 * i as f64).collect();
     let transform = || {
         Transform::new(
@@ -890,6 +900,9 @@ fn fit_of_x(e0: &str, sigma2: &str, x0: f64) -> Result<FeffitResult, feffit::Fit
     let mut params = Parameters::new();
     params.add_var("amp", 1.0);
     params.add_var("x", x0);
+    for (name, expr) in defs {
+        params.add_expr(name, expr);
+    }
     let mut fit = [FitDataSet {
         dataset: DataSet::new(k, chi, vec![path()], transform()),
         specs: vec![PathSpec {
@@ -901,6 +914,24 @@ fn fit_of_x(e0: &str, sigma2: &str, x0: f64) -> Result<FeffitResult, feffit::Fit
         epsilon_k: None,
     }];
     feffit(&mut params, &mut fit)
+}
+
+/// A variable that reaches the paths only through a definition evaluated per
+/// path is fitted, as when the expression is written in the path itself.
+#[test]
+fn a_variable_used_only_in_a_per_path_definition_is_fitted() {
+    let inline = fit_of_x("0", "0.5*x*reff", 1e-3).expect("the inline form fits");
+    let defs = [("ss", "x*reff"), ("half", "0.5*ss")];
+    let defined = fit_with_defs(&defs, "0", "half", 1e-3).expect("the defined form fits");
+    for (a, b) in defined.best.iter().zip(&inline.best) {
+        assert_eq!(a.name, b.name);
+        assert!((a.value - b.value).abs() < 1e-9, "{}", a.name);
+        assert!((a.stderr - b.stderr).abs() < 1e-9, "{}", a.name);
+    }
+    for (a, b) in defined.path_params.iter().zip(&inline.path_params) {
+        assert!((a.value - b.value).abs() < 1e-9, "{}", a.name);
+        assert!((a.stderr - b.stderr).abs() < 1e-9, "{}", a.name);
+    }
 }
 
 /// larch (lmfit `nan_policy='raise'`) stops with a ValueError when `sqrt(x)`

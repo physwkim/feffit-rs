@@ -197,10 +197,14 @@ struct CompiledPathSpec {
 }
 
 /// The varied parameters that no compiled path expression reaches, directly or
-/// transitively through constraint-expression parameters. Path-local symbols
-/// (`reff`, …) collected along the way are not parameters and drop out in the
-/// final filter.
-fn unused_vars(params: &Parameters, compiled: &[Vec<CompiledPathSpec>]) -> Vec<String> {
+/// transitively through constraint-expression parameters or the per-path
+/// `defs`. Path-local symbols (`reff`, …) collected along the way are not
+/// parameters and drop out in the final filter.
+fn unused_vars(
+    params: &Parameters,
+    compiled: &[Vec<CompiledPathSpec>],
+    defs: &[PathDef],
+) -> Vec<String> {
     let mut pending: Vec<String> = Vec::new();
     for cspecs in compiled {
         for c in cspecs {
@@ -218,7 +222,9 @@ fn unused_vars(params: &Parameters, compiled: &[Vec<CompiledPathSpec>]) -> Vec<S
         if !used.insert(name.clone()) {
             continue;
         }
-        if let Some(src) = params.get(&name).and_then(|p| p.expr.as_deref())
+        if let Some((_, e)) = defs.iter().find(|(n, _)| *n == name) {
+            e.vars(&mut pending);
+        } else if let Some(src) = params.get(&name).and_then(|p| p.expr.as_deref())
             && let Ok(e) = parse(src)
         {
             e.vars(&mut pending);
@@ -592,7 +598,7 @@ fn fit_with(
     // vector (UWXAFS feffit does the same for unused `guess`es): each one adds
     // a zero Jacobian column, so the covariance turns singular and every
     // uncertainty — not just its own — comes back NaN with no diagnostic.
-    let orphans = unused_vars(params, &compiled);
+    let orphans = unused_vars(params, &compiled, defs);
     if !orphans.is_empty() {
         return Err(FitError::Unused(orphans));
     }
@@ -934,7 +940,12 @@ mod unused_vars_tests {
             ..PathSpec::defaults(12.0)
         };
         let compiled = vec![vec![CompiledPathSpec::from(&spec).unwrap()]];
-        assert_eq!(unused_vars(&params, &compiled), ["del_e0", "alpha"]);
+        assert_eq!(unused_vars(&params, &compiled, &[]), ["del_e0", "alpha"]);
+        let defs = [
+            ("drcorr".to_owned(), parse("alpha*reff").unwrap()),
+            ("n1".to_owned(), parse("2*scale*drcorr").unwrap()),
+        ];
+        assert_eq!(unused_vars(&params, &compiled, &defs), ["del_e0"]);
     }
 
     /// No orphans when every varied parameter is referenced.
@@ -947,7 +958,7 @@ mod unused_vars_tests {
             ..PathSpec::defaults(12.0)
         };
         let compiled = vec![vec![CompiledPathSpec::from(&spec).unwrap()]];
-        assert!(unused_vars(&params, &compiled).is_empty());
+        assert!(unused_vars(&params, &compiled, &[]).is_empty());
     }
 }
 

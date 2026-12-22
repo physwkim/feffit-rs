@@ -163,6 +163,9 @@ versioned independently.
   model at the file's own k. It gave the model on the transform's grid,
   from k = 0 in steps of 0.05, beside the file's k; the fit itself, R and q
   were not affected.
+- A variable used only through a definition that depends on the path
+  (`%set drcorr = alpha*reff`) is fitted; the fit was refused, naming the
+  variable as not used by any path.
 
 ## [0.4.1] - 2026-12-17
 
