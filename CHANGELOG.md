@@ -570,6 +570,9 @@ versioned independently.
   `add_path` returns it with the index.
 - The MCP tool `feffit_graph` sets the Feffit tab's "Show all fits"
   (`show_all_fits`); `space` may be left out.
+- The `remove_paths` reply, the status line after `add_path`, and Load
+  inp's lines on missing path files give each path's number; paths of
+  different FEFF runs share file names.
 
 ## [0.4.1] - 2026-12-17
 

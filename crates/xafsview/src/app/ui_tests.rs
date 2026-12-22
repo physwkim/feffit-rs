@@ -6365,7 +6365,7 @@ mod output_files {
                 all.len()
             );
             for &n in others {
-                said.push_str(&format!("\nfeff{n:04}.dat: {}", why(n)));
+                said.push_str(&format!("\npath {n}, feff{n:04}.dat: {}", why(n)));
             }
             assert_eq!(import(&all), Err(said));
         }
@@ -13605,6 +13605,57 @@ mod held_results {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Two paths of one file name are told apart by their numbers when one is
+    /// added, selected, removed, or not found.
+    #[test]
+    fn what_is_said_of_a_path_gives_its_number() {
+        let inp = "path 4 gone.dat\npath 7 gone.dat\n";
+        let dir = folder("pathstold", &[("fit.inp", inp)]);
+        for run in ["a", "b"] {
+            std::fs::create_dir(dir.join(run)).unwrap();
+            std::fs::write(dir.join(run).join("p"), FEFF).unwrap();
+        }
+        let mut h = harness();
+        h.state_mut().tab = Tab::Feffit;
+        for run in ["a/p", "b/p", "a/p"] {
+            add_path(&mut h, &dir.join(run));
+        }
+        let removed = ask!(
+            &mut h,
+            RemovePaths {
+                indices: vec![0.into()]
+            }
+        )
+        .unwrap();
+        assert_eq!(removed, "removed path(s) [index 0: path 1 \"p\"]; 2 remain");
+        add_path(&mut h, &dir.join("b/p"));
+        h.run();
+        let folder = dir.join("b").display().to_string();
+        let line = h.state().status.line().to_owned();
+        assert_eq!(line, format!("Added Feff path 4, p in {folder}."));
+        let selected = h.get_by_label_contains("nleg=");
+        let selected = selected.accesskit_node().value().unwrap();
+        assert_eq!(selected, "p  (path 2, reff=2.548, nleg=2)");
+
+        let removed = ask!(
+            &mut h,
+            RemovePaths {
+                indices: vec![0.into(), 2.into()]
+            }
+        )
+        .unwrap();
+        let names = "index 2: path 4 \"p\", index 0: path 2 \"p\"";
+        assert_eq!(removed, format!("removed path(s) [{names}]; 1 remain"));
+
+        let load = dir.join("fit.inp");
+        let told = ask!(&mut h, FeffitFile, {"action": "load_inp", "path": load}).unwrap_err();
+        for number in [4, 7] {
+            let line = format!("path {number}, gone.dat: feff path file not found");
+            assert!(told.lines().any(|l| l == line), "{told}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// The selected path stays selected while another is removed; when it is
     /// removed itself, the next one is selected, or the last.
     #[test]
@@ -18596,8 +18647,8 @@ fn leaves_out(tool: &str, dir: &std::path::Path) -> LeavesOut {
         "feffit_file" => Items(vec![(
             json!({"action": "load_inp", "path": at("fit.inp")}),
             vec![
-                "feff0002.dat: feff path file not read: ",
-                "feff0003.dat: feff path file not found",
+                "path 2, feff0002.dat: feff path file not read: ",
+                "path 3, feff0003.dat: feff path file not found",
             ],
         )]),
         "deglitch" => Items(vec![

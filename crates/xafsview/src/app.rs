@@ -781,8 +781,8 @@ impl XafsViewApp {
                             .filter_map(|&i| self.feffit.remove_path(i))
                             .collect();
                         let _ = reply.send(Ok(format!(
-                            "removed path(s) {:?}; {} remain",
-                            removed,
+                            "removed path(s) [{}]; {} remain",
+                            removed.join(", "),
                             self.feffit.path_count()
                         )));
                     }
@@ -1223,8 +1223,10 @@ impl XafsViewApp {
             third: args.third,
             fourth: args.fourth,
         };
-        let added = self.feffit.add_path_wired(label.clone(), fp, wiring);
-        self.status.info(format!("Added Feff path {label}."));
+        let index = self.feffit.add_path_wired(label, fp, wiring);
+        let told = self.feffit.path_told(index);
+        self.status.info(format!("Added Feff {told}."));
+        let added = self.feffit.path_name(index);
         Ok(format!(
             "added {added}: reff = {reff:.4} Å, nleg = {nleg}, degen = {degen}"
         ))
@@ -4778,7 +4780,10 @@ impl XafsViewApp {
                     self.feffit.add_inp_path(label, fp, ip);
                     loaded += 1;
                 }
-                Err(e) => missing.push(LogEntry::error(format!("{}: {e}", ip.file))),
+                Err(e) => missing.push(LogEntry::error(format!(
+                    "path {}, {}: {e}",
+                    ip.number, ip.file
+                ))),
             }
         }
 

@@ -352,6 +352,11 @@ impl PathRow {
         }
     }
 
+    /// Its number and file, as errors and the status line call a path.
+    fn told(&self, rows: &[&PathRow]) -> String {
+        format!("path {}, {}", self.number, self.told_from(rows))
+    }
+
     /// The variable name of local `li`: `<base><number>`.
     fn local_name(&self, li: usize) -> String {
         format!("{}{}", PATH_LOCALS[li].0, self.number)
@@ -1117,8 +1122,7 @@ impl ModelInputs {
         match e {
             FitError::Path { path, reason, .. } => {
                 let rows = self.fitted();
-                let row = rows[path];
-                format!("path {}, {}: {reason}", row.number, row.told_from(&rows))
+                format!("{}: {reason}", rows[path].told(&rows))
             }
             FitError::DataSet { reason, .. } => reason,
             e => e.to_string(),
@@ -1961,24 +1965,26 @@ impl FeffitUi {
         self.paths.len()
     }
 
-    /// Remove the path at `idx` (0-based, in add order), returning its label;
-    /// `None` when out of range. The selected path stays selected; when it is
-    /// the one removed, the next is, or the last.
+    /// Remove the path at `idx` (0-based, in add order), returning its
+    /// [`path_name`](Self::path_name) before; `None` when out of range. The
+    /// selected path stays selected; when it is the one removed, the next is,
+    /// or the last.
     pub fn remove_path(&mut self, idx: usize) -> Option<String> {
         if idx >= self.paths.len() {
             return None;
         }
-        let row = self.paths.remove(idx);
+        let name = self.path_name(idx);
+        self.paths.remove(idx);
         let last = self.paths.len().saturating_sub(1);
         if idx < self.selected_path || self.selected_path > last {
             self.selected_path -= 1;
         }
-        Some(row.label)
+        Some(name)
     }
 
     /// MCP `add_path`: add a path with [`PathWiring`] overrides applied over
-    /// the standard starter wiring; returns its [`path_name`](Self::path_name).
-    pub fn add_path_wired(&mut self, label: String, path: FeffPath, w: PathWiring) -> String {
+    /// the standard starter wiring; returns its index.
+    pub fn add_path_wired(&mut self, label: String, path: FeffPath, w: PathWiring) -> usize {
         let mut row = PathRow::new(label, path, self.next_path_number());
         if let Some(s) = w.degen {
             row.degen = s;
@@ -2012,7 +2018,7 @@ impl FeffitUi {
             }
         }
         self.paths.push(row);
-        self.path_name(self.paths.len() - 1)
+        self.paths.len() - 1
     }
 
     /// MCP `set_path`: one path row's controls — Init, the include checkbox,
@@ -2091,9 +2097,15 @@ impl FeffitUi {
 
     /// What an MCP reply calls a path: its index in the list, which the tools
     /// take, and its number and label, which the list and the errors show.
-    fn path_name(&self, idx: usize) -> String {
+    pub fn path_name(&self, idx: usize) -> String {
         let p = &self.paths[idx];
-        format!("index {idx}: path {} \"{}\"", p.number, p.label)
+        format!("index {idx}: path {} \"{}\"", p.number, one_line(&p.label))
+    }
+
+    /// What the status line calls a path.
+    pub fn path_told(&self, idx: usize) -> String {
+        let rows: Vec<_> = self.paths.iter().collect();
+        rows[idx].told(&rows)
     }
 
     /// One path row as text: its name, geometry, the include / selected flags,
@@ -2308,8 +2320,8 @@ impl FeffitUi {
                 let p = &mut self.paths[self.selected_path];
                 crate::widgets::keyed_row(ui, p.key(), |ui| {
                     ui.weak(format!(
-                        "{}  (reff={:.3}, nleg={})",
-                        p.label, p.reff, p.nleg
+                        "{}  (path {}, reff={:.3}, nleg={})",
+                        p.label, p.number, p.reff, p.nleg
                     ));
                     // Per-path fit parameters (the original's per-path Guess/Set
                     // block): N, σ², 3rd/4th cumulant, each the variable
