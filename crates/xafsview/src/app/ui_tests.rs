@@ -1948,6 +1948,16 @@ fn a_group_tools_small_numbers_are_told_by_their_digits() {
     }
     assert!(head.contains(&"faint height error"), "{said}");
 
+    h.state_mut().session.change(0, |g| {
+        let flat = g.flat.as_mut().unwrap();
+        let low = flat.iter().copied().fold(f64::INFINITY, f64::min);
+        flat.iter_mut().for_each(|y| *y += 3e-5 - low);
+    });
+    let args = json!({"spectrum": "cu", "array": "flat", "rlo": 0, "rhi": 1e5, "cursor": "valley"});
+    let args = from_value(args).unwrap();
+    let said = ask(&mut h, |reply| Ask::Xanes { args, reply }).unwrap();
+    check(&mut h, "valley", said.rsplit(' ').next().unwrap(), 3e-5);
+
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     std::fs::remove_dir_all(dir).unwrap();
 }

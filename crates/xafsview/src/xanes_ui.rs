@@ -16,6 +16,7 @@ use feffit::xasdata::{arctan_step, centroid, peak, valley, x_at_y};
 use rsplot::YAxis;
 
 use crate::analysis_ui::array_xy;
+use crate::feffit_ui::statistic;
 use crate::group_tools::{Pick, Said, pick};
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, GREEN, ORANGE, PURPLE};
@@ -415,7 +416,7 @@ impl XanesWindow {
         out.push(format!("cursors: {}", cursors.len()));
         for r in cursors {
             out.push(match r.y {
-                Some(v) => format!("  {} {:.3} eV {v:.4}", r.label, r.x),
+                Some(v) => format!("  {} {:.3} eV {}", r.label, r.x, statistic(v, 4)),
                 None => format!("  {} {:.3} eV", r.label, r.x),
             });
         }
@@ -622,7 +623,7 @@ impl XanesWindow {
                     ui.label(&r.label);
                     ui.monospace(format!("{:.3}", r.x));
                     match r.y {
-                        Some(v) => ui.monospace(format!("{v:.4}")),
+                        Some(v) => ui.monospace(statistic(v, 4)),
                         None => ui.weak("—"),
                     };
                     ui.end_row();

@@ -442,6 +442,9 @@ versioned independently.
   says apart how many files could not be read and how many only in part.
 - Plot Data's Same height names the curves it leaves unscaled, those
   with no height, below its box and in the MCP reply.
+- XANES window: the height of a cursor too small for four decimals, such
+  as a valley before the edge, is shown by its digits and not as 0.0000,
+  also in the reply of the MCP tool `xanes`.
 
 ## [0.4.1] - 2026-12-17
 
