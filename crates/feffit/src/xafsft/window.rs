@@ -3,7 +3,11 @@
 use std::f64::consts::PI;
 
 use crate::number::{BadNumber, require};
-use crate::xafsft::bessel::i0;
+use crate::xafsft::bessel::{i0, i0_scaled};
+
+/// The taper from which a Kaiser window is computed with I0 scaled: I0
+/// overflows from 713 on, and its 1 has been nothing to it since 40.
+const KAISER_FAR: f64 = 700.0;
 
 /// FT window type. Parsed from a name by its first three lowercased letters,
 /// matching larch's `FT_WINDOWS_SHORT` keys.
@@ -157,7 +161,7 @@ impl Taper {
         let mut dx1 = dx;
 
         let mut xstep = (x(n - 1) - x(0)) / (n as f64 - 1.0);
-        if xstep < 0.0 || xstep.is_nan() {
+        if xstep <= 0.0 || xstep.is_nan() {
             xstep = 1.0e-3;
         }
         let xeps = 1.0e-4 * xstep;
@@ -243,25 +247,31 @@ impl Taper {
                 let wid = (x4 - x1) / 2.0;
                 let arg = |xi: f64| {
                     let a = 1.0 - (xi - cen).powi(2) / (wid * wid);
-                    if a < 0.0 { 0.0 } else { a }
+                    if a >= 0.0 { a } else { 0.0 }
                 };
-                if window == Window::Bes {
-                    let denom = i0(dx);
-                    set(0, n - 1, &|x| {
-                        if x <= x1 || x >= x4 {
-                            0.0
-                        } else {
-                            i0(dx * arg(x).sqrt()) / denom
-                        }
-                    });
-                } else {
-                    let scale = (i0(dx) - 1.0).max(1.0e-10);
-                    set(0, n - 1, &|x| (i0(dx * arg(x).sqrt()) - 1.0) / scale);
-                }
+                let denom = i0(dx);
+                let scale = (denom - 1.0).max(1.0e-10);
+                let taper = |s: f64| {
+                    if dx.abs() > KAISER_FAR {
+                        i0_scaled(dx * s) / i0_scaled(dx) * (dx.abs() * (s - 1.0)).exp()
+                    } else if window == Window::Bes {
+                        i0(dx * s) / denom
+                    } else {
+                        (i0(dx * s) - 1.0) / scale
+                    }
+                };
+                set(0, n - 1, &|x| {
+                    if window == Window::Bes && (x <= x1 || x >= x4) {
+                        0.0
+                    } else {
+                        taper(arg(x).sqrt())
+                    }
+                });
             }
-            Window::Sine => {
+            Window::Sine if x4 != x1 => {
                 set(i1, i4, &|x| (PI * (x4 - x) / (x4 - x1)).sin());
             }
+            Window::Sine => {}
             Window::Gaussian => {
                 let cen = (x4 + x1) / 2.0;
                 set(0, n - 1, &|x| {

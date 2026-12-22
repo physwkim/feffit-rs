@@ -303,6 +303,29 @@ fn ftwindow_off_the_grid_stays_on_the_grid() {
     assert_eq!(w.len(), 1);
 }
 
+/// The wider its taper, the narrower a Kaiser window is about its middle, past
+/// the taper whose Bessel function is too large a number too.
+#[test]
+fn a_kaiser_window_narrows_on_past_a_taper_of_713() {
+    let x: Vec<f64> = (0..201).map(|i| f64::from(i) * 0.05).collect();
+    for window in [Window::Kaiser, Window::Bes] {
+        let at = |dx: f64| ftwindow(&x, Some(0.0), Some(10.0), dx, None, window).expect("a window");
+        let (near, far) = (at(700.0), at(700.0 + 1e-9));
+        assert!(
+            near.iter().zip(&far).all(|(a, b)| (a - b).abs() < 1e-9),
+            "{window:?}: {near:?} {far:?}"
+        );
+        let mut width = f64::INFINITY;
+        for dx in [600.0, 712.0, 714.0, 1e4, 1e6] {
+            let sum: f64 = at(dx).iter().sum();
+            assert!((1.0..width).contains(&sum), "{window:?} {dx}: {sum}");
+            width = sum;
+        }
+        let middle: Vec<f64> = (0..201).map(|i| f64::from(u8::from(i == 100))).collect();
+        assert_eq!(at(1e300), middle, "{window:?}");
+    }
+}
+
 #[test]
 fn xftf_group_skips_an_empty_k_grid_and_runs_on_nan_k() {
     let mut empty = XasGroup::from_chi("e", vec![], vec![]);

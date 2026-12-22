@@ -210,6 +210,17 @@ fn call(name: String, run: fn(&At) -> Vec<String>, at: At) -> Result<(Vec<String
     }
 }
 
+const WINDOWS: [Window; 8] = [
+    Window::Hanning,
+    Window::Fha,
+    Window::Parzen,
+    Window::Welch,
+    Window::Kaiser,
+    Window::Bes,
+    Window::Sine,
+    Window::Gaussian,
+];
+
 const NFFT: usize = 256;
 
 fn chi_of_k() -> (Vec<f64>, Vec<f64>) {
@@ -283,7 +294,7 @@ fn cases() -> Vec<Case> {
                     w,
                 )
             };
-            says(window(Window::Hanning))
+            WINDOWS.iter().flat_map(|&w| says(window(w))).collect()
         }),
         ("xftf_prep", |at| {
             let (k, chi) = chi_of_k();
@@ -317,7 +328,7 @@ fn cases() -> Vec<Case> {
                     at.unset("kstep"),
                 )
             };
-            says(chir(Window::Hanning))
+            WINDOWS.iter().flat_map(|&w| says(chir(w))).collect()
         }),
         ("xftr", |at| {
             let r: Vec<f64> = (0..200).map(|i| 0.05 * f64::from(i)).collect();
@@ -335,7 +346,7 @@ fn cases() -> Vec<Case> {
                     at.count("nfft", NFFT),
                 )
             };
-            says(chiq(Window::Hanning))
+            WINDOWS.iter().flat_map(|&w| says(chiq(w))).collect()
         }),
         ("xftf_group", |at| {
             let (k, chi) = chi_of_k();
