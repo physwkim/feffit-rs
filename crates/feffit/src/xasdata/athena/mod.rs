@@ -160,6 +160,18 @@ impl AthenaArgs {
         Some((arg("bkg_z")?.to_owned(), arg("fft_edge")?.to_owned()))
     }
 
+    /// The lines Athena shows of the record's file and writes above its
+    /// outputs, its `titles`.
+    pub(crate) fn titles(&self) -> Vec<String> {
+        match self.args.iter().find(|(k, _)| k == "titles") {
+            Some((_, PerlValue::List(lines))) => lines
+                .iter()
+                .filter_map(|l| l.as_str().map(str::to_owned))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// Hold `e0` as the record's E0 setting, as Athena sets its `bkg_e0`; one
     /// it already holds is left as written.
     pub(crate) fn hold_e0(&mut self, e0: f64) {

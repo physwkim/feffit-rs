@@ -346,6 +346,9 @@ pub(crate) fn foil_group(g: &XasGroup, foil: &Reference, label: String) -> XasGr
         athena: athena.clone(),
         importance: athena.as_ref().and_then(AthenaArgs::importance),
         absorber: athena.as_ref().and_then(AthenaArgs::absorber),
+        source_header: athena
+            .as_ref()
+            .map_or_else(|| g.source_header.clone(), AthenaArgs::titles),
         ..XasGroup::from_mu(label, g.energy.clone(), mu.clone())
     }
 }
@@ -621,6 +624,7 @@ fn import(
     };
     group.importance = athena.importance();
     group.absorber = athena.absorber();
+    group.source_header = athena.titles();
     group.merged = match record.arg_str("is_merge").map(str::trim) {
         Some("e") => Some(MergeSpace::Mu),
         Some("n") => Some(MergeSpace::Norm),
@@ -926,6 +930,7 @@ fn export(
         importance: _, // g.importance()
         absorber,
         merged,
+        source_header,
         // Of `g`, or of it normalized, below.
         edge_step: _,
         pre1: _,
@@ -937,7 +942,6 @@ fn export(
         reference: _,
         // Not in the format.
         filename: _,
-        source_header: _,
         it: _,
         iflu: _,
         iref: _,
@@ -1059,6 +1063,8 @@ fn export(
     }
     r.key = key.to_owned();
     r.set_arg("label", label.as_str());
+    let titles = source_header.iter().map(|l| l.as_str().into()).collect();
+    r.set_arg("titles", PerlValue::List(titles));
     r.set_arg("importance", g.importance());
     if let Some((z, edge)) = absorber {
         r.set_arg("bkg_z", z.as_str());
@@ -1371,10 +1377,6 @@ fn default_args() -> Vec<(String, PerlValue)> {
         .iter()
         .map(|&(k, v)| (k.to_owned(), PerlValue::from(v)))
         .collect();
-    args.push((
-        "titles".to_owned(),
-        PerlValue::List(vec![PerlValue::from("titles")]),
-    ));
     args.push(("detectors".to_owned(), PerlValue::List(Vec::new())));
     args
 }

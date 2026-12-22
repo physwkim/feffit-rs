@@ -129,9 +129,10 @@ pub struct XasGroup {
 
     // --- provenance (for the output-file headers) --------------------------
     /// Raw comment/header lines of the source file this group, or the one it
-    /// was made from, was read from, kept verbatim so the `.chi`/`.dat`/`.fit` writers can echo the original
-    /// beamline header into their provenance block. Empty when the group was
-    /// not built from a file with a header (e.g. `from_chi`).
+    /// was made from, was read from, kept verbatim so the `.chi`/`.dat`/`.fit`
+    /// writers can echo the original beamline header into their provenance
+    /// block; of an Athena record, its titles. Empty when the group was not
+    /// built from a file with a header (e.g. `from_chi`).
     #[serde(default)]
     pub source_header: Vec<String>,
     /// Pre-edge fit range `[pre1, pre2]` (eV, relative to `e0`) used by the last

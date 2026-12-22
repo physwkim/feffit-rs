@@ -12,10 +12,10 @@ use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
 use feffit::xasdata::process::rebin::{RebinGrid, rebin_group};
 use feffit::xasdata::process::{How, change_data_type, compute_like};
 use feffit::xasdata::{
-    AthenaArgs, AutobkParams, DataType, FtParams, PreEdgeParams, RangeSide, ReduceParams,
-    Reference, SmoothForm, Stages, Window, XasGroup, XftrParams, auto_deglitch, autobk_group,
-    deglitch_point, deglitch_range, normalize, reduce_all, reduce_group, smooth_mu, trim,
-    xftf_group, xftr_group,
+    AthenaArgs, AthenaProject, AutobkParams, DataType, FtParams, PreEdgeParams, RangeSide,
+    ReduceParams, Reference, SmoothForm, Stages, Window, XasGroup, XftrParams, auto_deglitch,
+    autobk_group, deglitch_point, deglitch_range, normalize, reduce_all, reduce_group, smooth_mu,
+    trim, xftf_group, xftr_group,
 };
 use serde_json::Value;
 
@@ -674,4 +674,122 @@ fn every_function_that_edits_a_group_is_swept() {
     }
     let found: BTreeSet<&str> = found.iter().map(String::as_str).collect();
     assert_eq!(found, swept, "the functions, and those with a case");
+}
+
+/// What an Athena project does not give back of a group saved in one, by the
+/// kind of the group: `M` μ(E), `X` XANES, `C` χ(k); and why.
+const NOT_IN_A_PROJECT: &[(&str, &str, &str)] = &[
+    ("filename", "MXC", "the project is its file"),
+    ("it iflu iref", "MX", "a record holds μ(E) and I0"),
+    (
+        "athena.project reference.athena.project",
+        "MXC",
+        "new for each reading",
+    ),
+    (
+        "athena.args reference.athena.args",
+        "MXC",
+        "they say how it is reduced now",
+    ),
+    (
+        "athena.standard",
+        "MXC",
+        "the settings hold the standard, which its own record gives",
+    ),
+    (
+        "reference.athena.standard",
+        "MX",
+        "a foil has no background; its record names it still",
+    ),
+    (
+        "reduced_with.autobk.k_std reduced_with.autobk.chi_std",
+        "C",
+        "a χ(k) has no background",
+    ),
+    (
+        "reduced_with.autobk.nclamp",
+        "MX",
+        "Athena uses 5 whatever a record says",
+    ),
+    (
+        "reduced_with.autobk.edge_step",
+        "MX",
+        "the normalization's, which its settings fix",
+    ),
+    (
+        "reduced_with.ft.kweight",
+        "MX",
+        "Athena transforms with the plot's k-weight",
+    ),
+    (
+        "reduced_with.pre.nvict reduced_with.pre.npre reduced_with.pre.make_flat \
+         reduced_with.xftr.rweight",
+        "MX",
+        "Athena has one for all",
+    ),
+    (
+        "reduced_with.autobk.nknots reduced_with.autobk.nfft reduced_with.autobk.kstep \
+         reduced_with.ft.rmax_out reduced_with.ft.nfft reduced_with.ft.kstep \
+         reduced_with.xftr.qmax_out reduced_with.xftr.nfft",
+        "MX",
+        "Athena's grids are its own",
+    ),
+];
+
+/// `g`, with the settings the next tool computes it with.
+fn with_its_settings(mut g: XasGroup) -> Fields {
+    g.reduced_with = Some(g.settings(&ReduceParams::default()).into_owned());
+    fields(&g)
+}
+
+/// A χ(k) with a value of its own in each field it can have.
+fn chi_group() -> XasGroup {
+    let mu = mu_group();
+    let mut record = record("data");
+    record.args.push(("is_chi".to_owned(), "1".into()));
+    XasGroup {
+        filename: mu.filename,
+        source_header: mu.source_header,
+        stddev: mu.chi.as_ref().map(|c| vec![0.5; c.len()]),
+        athena: Some(record),
+        importance: mu.importance,
+        absorber: mu.absorber,
+        merged: mu.merged,
+        ..XasGroup::from_chi("chi", mu.k.unwrap(), mu.chi.unwrap())
+    }
+}
+
+/// A group saved in an Athena project with its background standard comes back
+/// as it was, but for the fields the table names.
+#[test]
+fn an_athena_project_gives_back_what_the_table_does_not_name() {
+    let AutobkParams { k_std, chi_std, .. } = settings().autobk;
+    let standard = XasGroup::from_chi("standard", k_std.unwrap(), chi_std.unwrap());
+    let mut wrong = Vec::new();
+    for (kind, g) in [('M', mu_group()), ('X', xanes_group()), ('C', chi_group())] {
+        let base = ReduceParams::default();
+        let saved = AthenaProject::from_groups([&g, &standard], &base, "test").project;
+        let read = AthenaProject::parse(&saved.to_text()).unwrap();
+        let mut back = read.to_groups(&base).reduce(|| {}).groups;
+        back[0].1.as_ref().unwrap();
+        let back = with_its_settings(back.remove(0).0);
+        let before = with_its_settings(g);
+        let all: BTreeSet<String> = before.keys().chain(back.keys()).cloned().collect();
+        for f in &all {
+            let read = kind == 'C' && (f == "k" || f == "chi");
+            if !read && DERIVED.split_whitespace().any(|d| d == f) {
+                continue;
+            }
+            let lost = before.get(f) != back.get(f);
+            let row = NOT_IN_A_PROJECT
+                .iter()
+                .find(|(row, kinds, _)| kinds.contains(kind) && names(row, &all).any(|n| n == f));
+            match (lost, row) {
+                (true, None) => wrong.push(format!("{kind}: {f} does not come back")),
+                (false, Some((.., why))) => wrong.push(format!("{kind}: {f} comes back ({why})")),
+                _ => {}
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
