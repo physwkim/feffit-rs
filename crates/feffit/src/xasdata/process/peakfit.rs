@@ -413,32 +413,57 @@ pub fn peak_fit(
     })
 }
 
+/// A result to `decimals`, or by its leading digits where those would say 0.
+fn rounded(v: f64, decimals: usize) -> String {
+    let s = format!("{v:.decimals$}");
+    if v != 0.0 && s.trim_matches(['-', '0', '.']).is_empty() {
+        return format!("{v:.2e}");
+    }
+    s
+}
+
+/// A value the fit was given, to `decimals` and to more where it has more.
+/// Past nine there is only the rounding of a sum.
+fn stated(v: f64, decimals: usize) -> String {
+    let mut s = rounded(v, 9);
+    if s.contains('e') {
+        return format!("{v:e}");
+    }
+    let zeros = s.len() - s.trim_end_matches('0').len();
+    s.truncate(s.len() - zeros.min(9 - decimals));
+    s
+}
+
 impl PeakFit {
     /// Athena's report: the statistics, then each lineshape's values and
     /// errors, and a peak's area.
     pub fn report(&self) -> String {
         let mut s = format!(
-            "R-factor = {:.7}\nchi-square = {:.5}\nreduced chi-square = {:.7}\n\
+            "R-factor = {}\nchi-square = {}\nreduced chi-square = {}\n\
              {} data points, {} varied\n",
-            self.rfactor, self.chi_square, self.chi_reduced, self.ndata, self.nvarys
+            rounded(self.rfactor, 7),
+            rounded(self.chi_square, 5),
+            rounded(self.chi_reduced, 7),
+            self.ndata,
+            self.nvarys
         );
         for (ls, err) in self.lineshapes.iter().zip(&self.errors) {
             s.push_str(&format!("{} ({})\n ", ls.name, ls.shape.name()));
+            let value = |i: usize| {
+                let write = if ls.fixed[i] { stated } else { rounded };
+                write(ls.values[i], if i == 1 { 2 } else { 3 })
+            };
             for (i, e) in err.iter().enumerate().take(ls.shape.nparams()) {
                 let name = ls.shape.param_name(i);
                 let e = match e {
-                    Some(e) => format!("({e:.3})"),
+                    Some(e) => format!("({})", rounded(*e, 3)),
                     None if ls.fixed[i] => "(fixed)".to_owned(),
                     None => String::new(),
                 };
-                if i == 1 {
-                    s.push_str(&format!(" {name} = {:.2}{e}", ls.values[i]));
-                } else {
-                    s.push_str(&format!(" {name} = {:.3}{e}", ls.values[i]));
-                }
+                s.push_str(&format!(" {name} = {}{e}", value(i)));
             }
             if !ls.shape.is_step() {
-                s.push_str(&format!("\n  area = {:.3}", ls.values[0]));
+                s.push_str(&format!("\n  area = {}", value(0)));
             }
             s.push('\n');
         }

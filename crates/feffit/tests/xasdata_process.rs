@@ -810,6 +810,54 @@ fn a_step_of_width_0_is_a_sharp_step() {
     }
 }
 
+/// What the report says of a fixed value is what the fit was made with.
+#[test]
+fn a_peak_fit_tells_its_fixed_values_whole() {
+    let energy: Vec<f64> = (0..200).map(|i| 8950.0 + 0.5 * f64::from(i)).collect();
+    let bump = |e: f64| 2e-5 * (-(e - 8979.0).powi(2) / 8.0).exp();
+    let mut g = XasGroup::from_mu("g", energy.clone(), vec![0.0; energy.len()]);
+    g.e0 = Some(8979.0);
+    g.flat = Some(energy.iter().map(|&e| bump(e)).collect());
+    let report = |values: [f64; 4], fixed: [bool; 4]| {
+        let peak = Lineshape {
+            name: "peak".into(),
+            shape: Shape::Gaussian,
+            values,
+            fixed,
+        };
+        let out = peak_fit(&g, PeakSpace::Flat, -20.0, 20.0, &[peak], true).unwrap();
+        (out.report(), out.lineshapes[0].values)
+    };
+    for (values, want) in [
+        (
+            [0.25, 8979.5, 2.0, 0.0],
+            "height = 0.250(fixed) e0 = 8979.50(fixed) sigma = 2.000(fixed)\n  area = 0.250\n",
+        ),
+        (
+            [0.12345, 8979.1234, 0.1 + 0.2, 0.0],
+            "height = 0.12345(fixed) e0 = 8979.1234(fixed) sigma = 0.300(fixed)\n  area = 0.12345\n",
+        ),
+        (
+            [2.5e-10, 8979.0 + 1.0 / 3.0, 1.0005, 0.0],
+            "height = 2.5e-10(fixed) e0 = 8979.333333333(fixed) sigma = 1.0005(fixed)\n  area = 2.5e-10\n",
+        ),
+    ] {
+        let (said, _) = report(values, [true; 4]);
+        assert!(said.ends_with(want), "{want}: {said}");
+    }
+    let (said, fitted) = report([1e-4, 8979.1234, 2.5, 0.0], [false, true, false, true]);
+    let height = format!("height = {:.2e}(", fitted[0]);
+    let sigma = format!(" e0 = 8979.1234(fixed) sigma = {:.3}(", fitted[2]);
+    let area = format!("area = {:.2e}\n", fitted[0]);
+    for part in [&height, &sigma, &area] {
+        assert!(said.contains(part.as_str()), "{part}: {said}");
+    }
+    for line in said.lines().take(3) {
+        let (name, value) = line.split_once(" = ").unwrap();
+        assert!(value.parse::<f64>().unwrap() > 0.0, "{name}: {said}");
+    }
+}
+
 /// The last case is the first, weighted by the group's stddev.
 #[test]
 fn peak_fits_as_athena_does() {
