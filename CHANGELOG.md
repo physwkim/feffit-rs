@@ -407,6 +407,9 @@ versioned independently.
 - A number printed as ***** (or --- or ?) in a data file no longer ends
   the scan there, dropping every row below it without a word; the point
   is kept without a value.
+- MBACK takes its element and edge from the E₀ its spectrum has now,
+  unless they were set by hand; it kept those guessed when the spectrum
+  was picked, also after its E₀ was changed.
 
 ## [0.4.1] - 2026-12-17
 

@@ -1946,6 +1946,61 @@ fn a_guess_follows_the_e0_it_was_made_from() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// MBACK's element and edge follow the E0 of the spectrum picked, until one is
+/// set by hand; a new pick guesses them again.
+#[test]
+fn mbacks_element_follows_the_e0_of_its_spectrum() {
+    use serde_json::json;
+    let dir = folder(
+        "mbackguess",
+        &[("cu.dat", CU_XMU), ("er.dat", &shifted(-619.0))],
+    );
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("er.dat")]);
+    let set_e0 = |h: &mut Harness<'static, XafsViewApp>, i: usize, e0: f64| {
+        let app = h.state_mut();
+        let mut g = app.session.groups[i].clone();
+        g.e0 = Some(e0);
+        app.apply_group_changes(vec![GroupChange::Replace(i, g)]);
+        h.run();
+    };
+    let call = |h: &mut Harness<'static, XafsViewApp>, args: serde_json::Value| {
+        let app = h.state_mut();
+        let args = serde_json::from_value(args).unwrap();
+        let said = app.mback.apply_mcp(&app.session.groups, &args).unwrap();
+        h.run();
+        said
+    };
+    let element = |h: &Harness<'static, XafsViewApp>| {
+        let role = egui::accesskit::Role::SpinButton;
+        let z = h.get_by_role_and_label(role, "element Z").value();
+        z.unwrap().parse::<u16>().unwrap()
+    };
+
+    set_e0(&mut h, 0, 8979.0);
+    let said = call(&mut h, json!({"spectrum": "cu", "run": false}));
+    assert!(said.contains("Z 29 (Cu) K edge"), "{said}");
+    set_e0(&mut h, 0, 8333.0);
+    assert_eq!(element(&h), 28);
+    click(&mut h, "Run MBACK");
+    h.get_by_label_contains("spectrum cu, Z 28 (Ni) K edge");
+    set_e0(&mut h, 0, 8979.0);
+    let said = call(&mut h, json!({}));
+    assert!(said.contains("Z 29 (Cu) K edge: MBACK edge step"), "{said}");
+
+    type_in(&mut h, "element Z", "30");
+    set_e0(&mut h, 0, 8333.0);
+    assert_eq!(element(&h), 30);
+    let said = call(&mut h, json!({"run": false}));
+    assert!(said.contains("Z 30 (Zn) K edge"), "{said}");
+    h.state_mut().remove_group(1);
+    h.run();
+    assert_eq!(element(&h), 30);
+    let said = call(&mut h, json!({"spectrum": "cu", "run": false}));
+    assert!(said.contains("Z 28 (Ni) K edge"), "{said}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A group whose E0 is a tabulated energy itself has that edge in every
 /// window: Er L3 at its 8358 eV is not taken for Ni K, 25 eV below.
 #[test]

@@ -14,8 +14,8 @@ use feffit::xasdata::{Edge, MbackNorm, MbackNormParams, XasGroup, mback_norm};
 use rsplot::YAxis;
 use xraydb::XrayDb;
 
-use crate::group_remap::{Failures, GroupRemap, Picks};
-use crate::group_tools::pick;
+use crate::group_remap::Failures;
+use crate::group_tools::{Pick, pick};
 use crate::limit::Limit;
 use crate::plot::{BLUE, ORANGE, RED};
 use crate::session::{Groups, Held};
@@ -119,25 +119,18 @@ pub struct MbackWindow {
     pub open: bool,
     db: XrayDb,
     plot: crate::plot::Plot,
-    target: Option<usize>,
+    target: Pick,
     z: u16,
     edge: EdgeSel,
-    /// The spectrum (`target` index) the element / edge were last seeded for;
-    /// a different pick reseeds them from the new spectrum's e0.
-    seeded_for: Option<usize>,
+    /// Whether Z or the edge was set by hand for the target; else both are
+    /// guessed from the E0 it has.
+    given: bool,
     /// Of the target.
     result: Held<MbackResult>,
     failures: Failures,
     dirty: bool,
     /// The list's write the plot was drawn after.
     drawn: u64,
-}
-
-impl Picks for MbackWindow {
-    fn remap_groups(&mut self, remap: GroupRemap) {
-        self.target = self.target.and_then(|i| remap.index(i));
-        self.seeded_for = self.seeded_for.and_then(|i| remap.index(i));
-    }
 }
 
 impl MbackWindow {
@@ -155,10 +148,10 @@ impl MbackWindow {
             open: false,
             db: XrayDb::new(),
             plot,
-            target: None,
+            target: Pick::default(),
             z: 26,
             edge: EdgeSel::K,
-            seeded_for: None,
+            given: false,
             result: Held::default(),
             failures: Failures::default(),
             dirty: true,
@@ -209,24 +202,14 @@ impl MbackWindow {
         ui.label("Match μ(E) to tabulated f″(E) for an atomic-data edge step.");
 
         ui.separator();
-        let target_label = self
-            .target
-            .and_then(|i| groups.get(i))
-            .map(|g| g.label.clone())
-            .unwrap_or_else(|| "— pick spectrum —".to_owned());
-        egui::ComboBox::from_label("Spectrum")
-            .selected_text(target_label)
-            .show_ui(ui, |ui| {
-                for (i, g) in groups.iter().enumerate() {
-                    if !g.mu.is_empty() {
-                        ui.selectable_value(&mut self.target, Some(i), &g.label);
-                    }
-                }
-            });
-
-        self.reseed(groups);
+        let has_mu = |g: &XasGroup| !g.mu.is_empty();
+        if self.target.combo(ui, "Spectrum", groups, has_mu) {
+            self.picked();
+        }
+        self.guess(groups);
 
         ui.separator();
+        let before = (self.z, self.edge);
         ui.horizontal(|ui| {
             let name = ui.label("element Z");
             ui.add(crate::widgets::bounded(&mut self.z, Z.range))
@@ -240,12 +223,10 @@ impl MbackWindow {
                 ui.selectable_value(&mut self.edge, e, e.label());
             }
         });
+        self.given |= (self.z, self.edge) != before;
 
         ui.separator();
-        let can_run = self
-            .target
-            .and_then(|i| groups.get(i))
-            .is_some_and(|g| !g.mu.is_empty());
+        let can_run = self.target.get(groups).is_some_and(has_mu);
         if ui
             .add_enabled(can_run, egui::Button::new("Run MBACK"))
             .clicked()
@@ -260,33 +241,31 @@ impl MbackWindow {
         }
     }
 
-    /// A newly picked spectrum: the previous spectrum's result no longer
-    /// describes what is shown, and the element / edge are re-guessed from
-    /// the new e0 (keyed to the picked index, not a one-shot flag — a Mn
-    /// seed kept across a switch to Pt ran MBACK with the wrong f″).
-    fn reseed(&mut self, groups: &[XasGroup]) {
-        if self.seeded_for == self.target {
-            return;
-        }
-        self.seeded_for = self.target;
+    /// A pick of the spectrum: what was run or set by hand before it is not of
+    /// this pick.
+    fn picked(&mut self) {
+        self.given = false;
         self.result.clear();
         self.failures.clear();
         self.dirty = true;
-        if let Some(e0) = self.target.and_then(|i| groups.get(i)).and_then(|g| g.e0)
-            && let Some((z, edge)) = guess_element_edge(&self.db, e0)
+    }
+
+    /// Z and the edge of the target's E0, unless set by hand. A target without
+    /// a guess leaves them as they are.
+    fn guess(&mut self, groups: &Groups) {
+        if !self.given
+            && let Some(e0) = self.target.get(groups).and_then(|g| g.e0)
+            && let Some(guess) = guess_element_edge(&self.db, e0)
         {
-            self.z = z;
-            self.edge = edge;
+            (self.z, self.edge) = guess;
         }
     }
 
     /// What a run uses, as the controls are now.
-    fn settings(&self, groups: &[XasGroup]) -> String {
+    fn settings(&self, groups: &Groups) -> String {
         format!(
             "spectrum {}, Z {} ({}) {} edge",
-            self.target
-                .and_then(|i| groups.get(i))
-                .map_or("none", |g| g.label.as_str()),
+            self.target.get(groups).map_or("none", |g| g.label.as_str()),
             self.z,
             self.db.symbol(&self.z.to_string()).unwrap_or("?"),
             self.edge.label()
@@ -294,7 +273,7 @@ impl MbackWindow {
     }
 
     /// MCP `mback`: the controls in their on-screen order (spectrum pick →
-    /// reseed → Z / edge → Run MBACK), then the Edge step table.
+    /// guess → Z / edge → Run MBACK), then the Edge step table.
     pub fn apply_mcp(
         &mut self,
         groups: &Groups,
@@ -305,9 +284,10 @@ impl MbackWindow {
         self.target = target;
         if a.spectrum.is_some() {
             // A pick re-guesses the element and edge, the same group's too.
-            self.seeded_for = None;
+            self.picked();
         }
-        self.reseed(groups);
+        self.guess(groups);
+        self.given |= z.is_some() || edge.is_some();
         if let Some(z) = z {
             self.z = z;
         }
@@ -340,13 +320,12 @@ impl MbackWindow {
 
     /// Every argument of an `mback` call checked, and what its run needs,
     /// the window left as it is: the spectrum, Z and the edge.
-    fn check_mcp(
-        &self,
-        groups: &[XasGroup],
-        a: &crate::mcp::MbackArgs,
-    ) -> Result<MbackCall, String> {
+    fn check_mcp(&self, groups: &Groups, a: &crate::mcp::MbackArgs) -> Result<MbackCall, String> {
         let target = match &a.spectrum {
-            Some(g) => Some(pick(groups, g, |g| !g.mu.is_empty(), "μ(E)")?),
+            Some(g) => {
+                let place = pick(groups, g, |g| !g.mu.is_empty(), "μ(E)")?;
+                Pick::of(groups, Some(place))
+            }
             None => self.target,
         };
         let z = Z.check_opt(&a.z)?;
@@ -358,7 +337,7 @@ impl MbackWindow {
             Some("L3") => Some(EdgeSel::L3),
             Some(other) => return Err(format!("unknown edge {other:?}; one of K, L1, L2, L3")),
         };
-        if a.run.unwrap_or(true) && target.and_then(|i| groups.get(i)).is_none() {
+        if a.run.unwrap_or(true) && target.at(groups).is_none() {
             return Err("Pick a spectrum with μ(E).".to_owned());
         }
         Ok((target, z, edge))
@@ -368,19 +347,20 @@ impl MbackWindow {
         self.failures.clear();
         self.result.clear();
         self.dirty = true;
-        let Some(g) = self.target.and_then(|i| groups.get(i)) else {
+        let Some(at) = self.target.at(groups) else {
             return;
         };
+        let g = &groups[at];
         if g.mu.is_empty() {
             return;
         }
+        let of = groups.stamps([at]);
         let zs = self.z.to_string();
         // Chantler f″ on the spectrum's energy grid (xraydb).
         let f2 = match self.db.f2_chantler(&zs, &g.energy) {
             Ok(v) => v,
             Err(e) => {
-                self.failures
-                    .add(format!("f2_chantler: {e}"), groups.stamps(self.target));
+                self.failures.add(format!("f2_chantler: {e}"), of);
                 return;
             }
         };
@@ -400,8 +380,7 @@ impl MbackWindow {
         let mb: MbackNorm = match mback_norm(&g.energy, &g.mu, &f2, &params) {
             Ok(mb) => mb,
             Err(e) => {
-                self.failures
-                    .add(format!("MBACK: {e}"), groups.stamps(self.target));
+                self.failures.add(format!("MBACK: {e}"), of);
                 return;
             }
         };
@@ -411,12 +390,12 @@ impl MbackWindow {
             edge_step: mb.edge_step,
             edge_step_poly: mb.edge_step_poly,
         };
-        self.result = Held::new(result, groups.stamps(self.target));
+        self.result = Held::new(result, of);
     }
 
     fn rebuild_plot(&mut self, groups: &Groups) {
         self.plot.clear();
-        let Some(g) = self.target.and_then(|i| groups.get(i)) else {
+        let Some(g) = self.target.get(groups) else {
             return;
         };
         let Some(r) = self.result.get(groups) else {
@@ -456,7 +435,7 @@ impl MbackWindow {
 }
 
 /// A checked `mback` call's spectrum, Z and edge.
-type MbackCall = (Option<usize>, Option<u16>, Option<EdgeSel>);
+type MbackCall = (Pick, Option<u16>, Option<EdgeSel>);
 
 #[cfg(test)]
 mod tests {
