@@ -240,6 +240,8 @@ versioned independently.
   columns.
 - Open data's Autobk Start names the staged files that are already
   loaded; when all were, it closed the window without a word.
+- Loading staged files, deleting files and auto-deglitching the checked
+  groups say which items were left out and why, not only how many.
 
 ## [0.4.1] - 2026-12-17
 

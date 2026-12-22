@@ -1899,18 +1899,23 @@ impl XafsViewApp {
                 ));
             }
         };
-        self.dispatch_clean_action(action)
+        let (outcome, skipped) = self.dispatch_clean_action(action);
+        self.status.tell(outcome, skipped)
     }
 
     /// Route an Edit μ(E) action (the window's buttons and MCP `edit_mu`): the
     /// auto actions that reach beyond the current group (preview markers, the
     /// batch over checked groups) are handled here; the single-group edits go
-    /// through the undo-snapshot path. Returns the status message.
-    fn dispatch_clean_action(&mut self, action: CleanAction) -> Result<String, String> {
+    /// through the undo-snapshot path. Returns the status message, and what
+    /// the batch skipped.
+    fn dispatch_clean_action(
+        &mut self,
+        action: CleanAction,
+    ) -> (Result<String, String>, Vec<LogEntry>) {
         match action {
-            CleanAction::AutoFind(nsig) => self.auto_deglitch_find(nsig),
+            CleanAction::AutoFind(nsig) => (self.auto_deglitch_find(nsig), Vec::new()),
             CleanAction::AutoDeglitchChecked(nsig) => self.auto_deglitch_checked(nsig),
-            other => self.apply_clean_action(other),
+            other => (self.apply_clean_action(other), Vec::new()),
         }
     }
 
@@ -2398,7 +2403,7 @@ impl XafsViewApp {
         self.open_data.open = self.open_data.open && keep_open;
         // The browser's delete confirmation is a top-level window so the detached
         // viewport cannot clip it.
-        self.open_data.confirm_delete(ctx);
+        self.open_data.confirm_delete(ctx, &mut self.status);
 
         self.sync_import_to_representative();
         if do_start && let Err(e) = self.open_data_start() {
@@ -3864,9 +3869,9 @@ impl XafsViewApp {
 
     /// Auto-deglitch every group checked for Run (the batch counterpart of
     /// [`CleanAction::AutoDeglitch`], for a whole scan series in one pass).
-    fn auto_deglitch_checked(&mut self, nsig: f64) -> Result<String, String> {
-        let (total, groups, targeted, _) = self.deglitch_targets(nsig);
-        if targeted == 0 {
+    fn auto_deglitch_checked(&mut self, nsig: f64) -> (Result<String, String>, Vec<LogEntry>) {
+        let (total, groups, targeted, skipped) = self.deglitch_targets(nsig);
+        let outcome = if targeted == 0 {
             Err("No data to deglitch.".to_owned())
         } else if total == 0 {
             Ok(format!(
@@ -3877,7 +3882,8 @@ impl XafsViewApp {
                 "Auto deglitch: removed {total} point(s) across {groups}/{targeted} group(s) — \
                  re-run Autobk. Undo unavailable after a batch edit.",
             ))
-        }
+        };
+        (outcome, skipped)
     }
 
     /// Repopulate the shared plot for whichever tab is showing it. The Autobk and
@@ -6400,10 +6406,8 @@ impl eframe::App for XafsViewApp {
             self.edit_xmu
                 .show(ui.ctx(), has_group, npts, can_undo, n_checked, picked)
         {
-            match self.dispatch_clean_action(action) {
-                Ok(msg) => self.status.info(msg),
-                Err(e) => self.status.error(e),
-            }
+            let (outcome, skipped) = self.dispatch_clean_action(action);
+            let _ = self.status.report(outcome, skipped);
         }
 
         // The wavelet-transform window floats above the panels; Compute reads the

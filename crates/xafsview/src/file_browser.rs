@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 
+use crate::status_log::{LogEntry, StatusLog};
 use crate::widgets::{file_name_of, select_list};
 
 /// Folder navigation plus the two-pane transfer list.
@@ -389,19 +390,25 @@ impl<T: Clone> FileBrowser<T> {
         changed
     }
 
-    /// Render the delete confirmation modal, if a delete is pending. Returns
-    /// `true` when files were actually removed (the host may need to drop the
-    /// traces that were reading them).
+    /// Render the delete confirmation modal, if a delete is pending. Once it is
+    /// carried out, returns the report also given to `log`, which names the
+    /// files that could not be deleted (the host may need to drop the traces
+    /// that were reading the others).
     ///
     /// Deletion is irreversible and the button sits beside two that merely move
     /// rows between panes, so the confirmation is not optional: nothing leaves
     /// the disk without this dialog being answered.
     #[must_use]
-    pub fn confirm_delete(&mut self, ctx: &egui::Context, keep: impl Fn(&Path) -> bool) -> bool {
+    pub fn confirm_delete(
+        &mut self,
+        ctx: &egui::Context,
+        keep: impl Fn(&Path) -> bool,
+        log: &mut StatusLog,
+    ) -> Option<String> {
         if self.pending_delete.is_empty() && self.delete_errors.is_empty() {
-            return false;
+            return None;
         }
-        let mut deleted = false;
+        let mut told = None;
         let mut close = false;
         egui::Window::new("Delete files")
             .id(egui::Id::unique((self.id, "delete")))
@@ -441,9 +448,10 @@ impl<T: Clone> FileBrowser<T> {
                         .button(egui::RichText::new("Delete").color(ui.visuals().error_fg_color))
                         .clicked()
                     {
+                        let mut deleted = 0;
                         for p in std::mem::take(&mut self.pending_delete) {
                             match std::fs::remove_file(&p) {
-                                Ok(()) => deleted = true,
+                                Ok(()) => deleted += 1,
                                 Err(e) => self
                                     .delete_errors
                                     .push(format!("{}: {e}", file_name_of(&p))),
@@ -455,6 +463,17 @@ impl<T: Clone> FileBrowser<T> {
                         self.avail_hi.clear();
                         self.sel_hi.clear();
                         close = self.delete_errors.is_empty();
+                        let outcome = if close {
+                            Ok(format!("Deleted {deleted} file(s)."))
+                        } else {
+                            Err(format!(
+                                "Deleted {deleted} file(s); {} could not be deleted.",
+                                self.delete_errors.len()
+                            ))
+                        };
+                        let failed = self.delete_errors.iter().map(LogEntry::error);
+                        let (Ok(t) | Err(t)) = log.report(outcome, failed.collect());
+                        told = Some(t);
                     }
                     if ui.button("Cancel").clicked() {
                         self.pending_delete.clear();
@@ -462,14 +481,14 @@ impl<T: Clone> FileBrowser<T> {
                     }
                 });
             });
-        if deleted {
+        if told.is_some() {
             self.refresh(&keep);
         }
         if close {
             self.pending_delete.clear();
             self.delete_errors.clear();
         }
-        deleted
+        told
     }
 }
 

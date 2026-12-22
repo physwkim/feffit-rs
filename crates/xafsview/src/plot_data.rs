@@ -33,6 +33,7 @@ use crate::limit::Limit;
 use crate::outputs::write_named;
 use crate::plot_files::{FileType, GraphItem, LoadedTrace, derivative, load_result, load_trace};
 use crate::scene3d::{Axes3d, Axis, Scene3d, finite_span, grid_surface, polyline};
+use crate::status_log::{LogEntry, StatusLog};
 use crate::widgets::file_name_of;
 
 /// The "Items" of the Multiple peaks catching window: which feature to locate
@@ -846,10 +847,9 @@ impl PlotDataWindow {
     ///
     /// Shown as its own OS viewport (via [`crate::window::detached_panels`],
     /// the OK row pinned under the height-filling panes) so it can be dragged
-    /// outside the Plot Data window. `log` receives the per-file reasons when
-    /// staged files fail to load (the in-window `pick_status` line only carries
-    /// the count).
-    pub fn file_picker(&mut self, ctx: &egui::Context, log: &mut crate::status_log::StatusLog) {
+    /// outside the Plot Data window. `log` and the window's `pick_status` name
+    /// the files that could not be loaded or deleted, each with its reason.
+    pub fn file_picker(&mut self, ctx: &egui::Context, log: &mut StatusLog) {
         if !self.picker_open {
             return;
         }
@@ -951,12 +951,11 @@ impl PlotDataWindow {
         // The confirmation is a top-level window so the detached viewport does
         // not clip it. A deletion can invalidate loaded traces, so drop those.
         let item = self.graph_item;
-        if self.browser.confirm_delete(ctx, |p| item.matches(p)) {
-            let removed = self.loaded.retain_files(|t| t.path.exists());
-            if removed > 0 {
+        if let Some(told) = self.browser.confirm_delete(ctx, |p| item.matches(p), log) {
+            if self.loaded.retain_files(|t| t.path.exists()) > 0 {
                 self.traces_changed();
-                self.pick_status = format!("{removed} file(s) deleted.");
             }
+            self.pick_status = told;
         }
     }
 
@@ -1008,12 +1007,11 @@ impl PlotDataWindow {
             self.pick_status = format!("Added {n} group(s).");
             return Ok(self.pick_status.clone());
         }
-        let skipped = without.len();
-        self.pick_status = format!("Added {n} group(s); {skipped} without data for this item.");
-        Ok(format!(
+        self.pick_status = format!(
             "Added {n} group(s); without data for this item: {}.",
             without.join(", ")
-        ))
+        );
+        Ok(self.pick_status.clone())
     }
 
     /// "Clear All": the loaded files, the added groups and any sent fit.
@@ -1190,9 +1188,8 @@ impl PlotDataWindow {
     /// still selected (no re-read, so their original graph item is kept), load
     /// the newly-staged files as the graph item each was staged as, and drop
     /// the ones removed in the picker. Display order follows the staged list.
-    /// Per-file load failures go to `log`; `pick_status` only carries the
-    /// count.
-    fn load_staged(&mut self, log: &mut crate::status_log::StatusLog) {
+    /// `log` and `pick_status` name the files that failed to load.
+    fn load_staged(&mut self, log: &mut StatusLog) {
         let (kw, mon) = (self.loaded.kweight(), self.monitor_policy());
         let staged = self.browser.take_staged();
         let (traces, failures) = reconcile(self.loaded.take_files(), staged, |path, item| {
@@ -1203,16 +1200,21 @@ impl PlotDataWindow {
             }
         });
         self.loaded.set_files(traces);
-        for (path, e) in &failures {
-            log.detail_error(format!("{}: {e}", path.display()));
-        }
         self.traces_changed();
         let n = self.loaded.files().len();
-        self.pick_status = if failures.is_empty() {
-            format!("Showing {n} file(s).")
+        let outcome = if failures.is_empty() {
+            Ok(format!("Showing {n} file(s)."))
         } else {
-            format!("Showing {n} file(s); {} could not be read.", failures.len())
+            Err(format!(
+                "Showing {n} file(s); {} could not be read.",
+                failures.len()
+            ))
         };
+        let failed = failures
+            .iter()
+            .map(|(path, e)| LogEntry::error(format!("{}: {e}", path.display())));
+        let (Ok(told) | Err(told)) = log.report(outcome, failed.collect());
+        self.pick_status = told;
         self.refresh_available();
     }
 

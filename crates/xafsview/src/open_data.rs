@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui;
 
 use crate::file_browser::FileBrowser;
+use crate::status_log::StatusLog;
 use crate::widgets::file_name_of;
 
 /// The Open-data loader's browse + staging state. The reading-format chooser and
@@ -195,8 +196,8 @@ impl OpenDataBrowser {
 
     /// Render the browser's delete confirmation. Called from the app's window so
     /// the modal is not clipped by the loader's panel.
-    pub fn confirm_delete(&mut self, ctx: &egui::Context) {
-        let _ = self.browser.confirm_delete(ctx, raw_scans);
+    pub fn confirm_delete(&mut self, ctx: &egui::Context, log: &mut StatusLog) {
+        let _ = self.browser.confirm_delete(ctx, raw_scans, log);
     }
 }
 

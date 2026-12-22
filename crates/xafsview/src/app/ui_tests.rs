@@ -6976,7 +6976,7 @@ fn a_plotted_file_that_is_gone_is_removed_and_named() {
     for name in ["scan.000", "=>", "OK"] {
         click(&mut h, name);
     }
-    h.get_by_label("Showing 4 file(s).");
+    h.get_all_by_label("Showing 4 file(s).").next().unwrap();
 
     gone("ak.chi");
     gone("scan.000");
@@ -8324,5 +8324,73 @@ fn a_reply_tells_the_failures_before_what_it_skipped() {
     let failed = "short5: the spectrum has 5 usable point(s); 14 needed";
     assert!(reply.contains(failed), "{reply}");
     assert!(reply.contains("more, each in the log"), "{reply}");
+    std::fs::remove_dir_all(&bench.dir).unwrap();
+}
+
+/// A plotted file that could not be read and one that could not be deleted are
+/// named, with the reason, in the Plot Data window and in the log.
+#[test]
+fn a_window_names_the_files_it_could_not_load_or_delete() {
+    const CHI: &str = "# k chi\n1.0 0.1\n2.0 0.2\n3.0 0.1\n";
+    let files = ["ak.chi", "bk.chi", "ck.chi", "dk.chi"].map(|name| (name, CHI));
+    let dir = folder("windownames", &files);
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    app.session.folders.data_dir = Some(dir.clone());
+    let args = serde_json::from_value(json!({"graph_item": "k.chi"})).unwrap();
+    app.apply_mcp_plot_data(&ctx, args).unwrap();
+    h.run();
+    let gone = |name: &str| std::fs::remove_file(dir.join(name)).unwrap();
+    let told = |h: &Harness<'static, XafsViewApp>, line: &str, file: &str| {
+        h.get_by_label_contains(&format!("{line}\n"));
+        let status = &h.state().status;
+        assert_eq!(status.line(), line);
+        let log = status.text(None);
+        let named = log.lines().find(|l| l.contains(file));
+        assert!(named.is_some_and(|l| l.starts_with("ERROR: ")), "{log}");
+    };
+
+    click(&mut h, "ADD or DEL Data Files…");
+    for name in ["ak.chi", "bk.chi", "=>"] {
+        click(&mut h, name);
+    }
+    gone("bk.chi");
+    click(&mut h, "OK");
+    told(
+        &h,
+        "Showing 1 file(s); 1 could not be read.",
+        "bk.chi: I/O error: ",
+    );
+
+    click(&mut h, "ADD or DEL Data Files…");
+    for name in ["ck.chi", "dk.chi", "Delete"] {
+        click(&mut h, name);
+    }
+    gone("dk.chi");
+    h.get_all_by_label("Delete").last().unwrap().click();
+    h.run();
+    assert!(!dir.join("ck.chi").exists());
+    told(&h, "Deleted 1 file(s); 1 could not be deleted.", "dk.chi: ");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Deglitching the checked groups names those without μ(E) in the log.
+#[test]
+fn a_window_names_the_groups_it_leaves_out() {
+    let mut bench = with_bad_items("deglitchleft");
+    let h = &mut bench.h;
+    h.state_mut().open_edit_xmu();
+    h.run();
+    let checked = h.state().session.selected.len();
+    click(h, &format!("Remove in {checked} checked groups"));
+    let status = &h.state().status;
+    assert!(
+        status.line().starts_with("Auto deglitch: "),
+        "{}",
+        status.line()
+    );
+    let log = status.text(None);
+    assert!(log.contains("chi_only: no μ(E) — left as it is\n"), "{log}");
     std::fs::remove_dir_all(&bench.dir).unwrap();
 }
