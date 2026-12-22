@@ -1841,7 +1841,7 @@ impl FeffitUi {
 
         // Only FT: transform the data on its own — no paths, no model, no fit.
         if self.fit_mode == FitMode::OnlyFt {
-            let data = xafsft(&transform, &grid_chi, rmax_out);
+            let data = xafsft(&transform, &grid_chi, rmax_out).map_err(|e| e.to_string())?;
             self.plot = Some(FeffitPlot {
                 data_k: data_k.to_vec(),
                 data_chi: data_chi.to_vec(),

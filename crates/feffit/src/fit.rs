@@ -502,7 +502,7 @@ fn eval_with(
     defs: &[PathDef],
 ) -> Result<(), FitError> {
     let mut compiled: Vec<Vec<CompiledPathSpec>> = Vec::with_capacity(datasets.len());
-    for fds in datasets.iter_mut() {
+    for (di, fds) in datasets.iter_mut().enumerate() {
         if fds.dataset.paths.len() != fds.specs.len() {
             return Err(FitError::Shape(format!(
                 "dataset has {} paths but {} specs",
@@ -510,7 +510,9 @@ fn eval_with(
                 fds.specs.len()
             )));
         }
-        fds.dataset.prepare_fit(fds.epsilon_k);
+        fds.dataset
+            .prepare_fit(fds.epsilon_k)
+            .map_err(|e| FitError::Shape(format!("dataset {di}: {e}")))?;
         let cspecs = fds
             .specs
             .iter()
@@ -556,7 +558,9 @@ fn fit_with(
                 fds.specs.len()
             )));
         }
-        fds.dataset.prepare_fit(fds.epsilon_k);
+        fds.dataset
+            .prepare_fit(fds.epsilon_k)
+            .map_err(|e| FitError::Shape(format!("dataset {di}: {e}")))?;
         // Data ending below `kmin` leave nothing to fit in any space: the
         // k residual is empty (lmdif then rejects the problem) and the R/q
         // transforms of an all-zero window give NaN statistics.

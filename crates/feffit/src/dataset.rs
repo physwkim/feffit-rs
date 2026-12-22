@@ -12,7 +12,7 @@ use std::f64::consts::PI;
 use crate::feffdat::{FeffPath, Interp, KGrid, ff2chi, interp_linear};
 
 use crate::bkg::{self, splev};
-use crate::number::BadNumber;
+use crate::number::{self, BadNumber, require};
 use crate::outputs::{DataSetOutput, xafsft};
 use crate::transform::{FitSpace, Transform};
 
@@ -175,7 +175,8 @@ impl DataSet {
     /// region (`estimate_noise`, rmin=15, rmax=30). The autobk `delta_chi`
     /// augmentation that larch's `prepare_fit` adds when no epsilon is given is
     /// not ported (no autobk here).
-    pub fn prepare_fit(&mut self, epsilon_k: Option<f64>) {
+    pub fn prepare_fit(&mut self, epsilon_k: Option<f64>) -> Result<(), BadNumber> {
+        self.prepared = false;
         let trans = &self.transform;
         let kstep = trans.kstep();
         let kmax_data = self
@@ -196,10 +197,17 @@ impl DataSet {
         self.n_idp = 1.0 + 2.0 * (trans.rmax() - trans.rmin()) * (trans.kmax() - trans.kmin()) / PI;
 
         match epsilon_k {
-            Some(eps_k) => self.set_epsilon_k(eps_k),
+            Some(eps_k) => self.set_epsilon_k(eps_k)?,
             None => {
+                let (rmin, rmax) = (15.0, 30.0);
+                require(
+                    !self.noise_range(rmin, rmax).is_empty(),
+                    "kstep",
+                    "small enough for χ(R) to reach past 15 Å (0.1 or less), \
+                     where the noise is read, unless epsilon_k is given",
+                )?;
                 let chi = self.chi_interp.clone();
-                self.estimate_noise(&chi, 15.0, 30.0);
+                self.estimate_noise(&chi, rmin, rmax)?;
             }
         }
 
@@ -216,21 +224,23 @@ impl DataSet {
                 self.transform.rbkg(),
             );
             self.n_idp = 1.0 + 2.0 * rmax * (kmax - kmin) / PI;
-            let ns = bkg::nspline(rbkg, kmin, kmax);
-            self.bkg_knots = bkg::bkg_knots(kmin, kmax, ns);
+            let ns = bkg::nspline(rbkg, kmin, kmax)?;
+            self.bkg_knots = bkg::bkg_knots(kmin, kmax, ns)?;
             self.bkg_nspline = ns;
             self.bkg_coefs = vec![0.0; ns];
         }
 
         self.prepared = true;
+        Ok(())
     }
 
     /// Set epsilon_k / epsilon_r from an explicit scalar (port of
-    /// `set_epsilon_k`). The same `eps_k` is used for every k-weight; `eps_r`
+    /// `set_epsilon_k`). The same `epsilon_k` is used for every k-weight; `eps_r`
     /// differs per k-weight via the Parseval scale (which depends on `2*kw+1`),
     /// matching larch's list-valued branch (a single-element list for a scalar
     /// k-weight).
-    pub fn set_epsilon_k(&mut self, eps_k: f64) {
+    pub fn set_epsilon_k(&mut self, epsilon_k: f64) -> Result<(), BadNumber> {
+        number::step("epsilon_k", epsilon_k)?;
         let kstep = self.transform.kstep();
         let kmin = self.transform.kmin();
         let kmax = self.transform.kmax();
@@ -242,38 +252,54 @@ impl DataSet {
             let w = 2 * kw + 1;
             let denom = kstep * (kmax.powi(w) - kmin.powi(w));
             let scale = 2.0 * (PI * w as f64 / denom).sqrt();
-            ek.push(eps_k);
-            er.push(eps_k / scale);
+            ek.push(epsilon_k);
+            er.push(epsilon_k / scale);
         }
         self.epsilon_k = ek;
         self.epsilon_r = er;
+        Ok(())
+    }
+
+    fn noise_range(&self, rmin: f64, rmax: f64) -> std::ops::Range<usize> {
+        let rstep = self.transform.rstep();
+        let nfft = self.transform.nfft();
+        itrunc(0.01 + rmin / rstep)..itrunc((nfft as f64 / 2.0).min(1.01 + rmax / rstep))
     }
 
     /// Estimate epsilon_k / epsilon_r from high-R noise (port of
     /// `estimate_noise`). One `eps_r` is estimated per k-weight (the high-R
     /// region of `fftf(chi, kw)`), and converted to `eps_k` by the Parseval
     /// scale, matching larch's `all_kweights` branch.
-    pub fn estimate_noise(&mut self, chi: &[f64], rmin: f64, rmax: f64) {
-        let rstep = self.transform.rstep();
-        let nfft = self.transform.nfft();
+    pub fn estimate_noise(&mut self, chi: &[f64], rmin: f64, rmax: f64) -> Result<(), BadNumber> {
+        number::extent("rmin", rmin)?;
+        number::extent("rmax", rmax)?;
+        let high_r = self.noise_range(rmin, rmax);
+        require(
+            high_r.start < self.transform.nfft() / 2,
+            "rmin",
+            "below the end of the R grid",
+        )?;
+        require(!high_r.is_empty(), "rmax", "above rmin")?;
         let kstep = self.transform.kstep();
         let kmin = self.transform.kmin();
         let kmax = self.transform.kmax();
         let kweights = self.transform.kweight().to_vec();
 
-        let irmin = itrunc(0.01 + rmin / rstep);
-        let irmax = itrunc((nfft as f64 / 2.0).min(1.01 + rmax / rstep));
-
         // kwin_ave: mean window value scaled into the (kmax-kmin) range. The
         // window is k-weight-independent, so this is shared across k-weights.
         let kwin_sum: f64 = self.transform.kwin().iter().sum();
+        require(
+            kwin_sum > 0.0,
+            "dk",
+            "a taper that leaves the k window some weight",
+        )?;
         let kwin_ave = kwin_sum * kstep / (kmax - kmin);
 
         let mut ek = Vec::with_capacity(kweights.len());
         let mut er = Vec::with_capacity(kweights.len());
         for &kw in &kweights {
             let chir = self.transform.forward(chi, kw);
-            let highr = realimag(&chir[irmin..irmax]);
+            let highr = realimag(&chir[high_r.clone()]);
             let ss: f64 = highr.iter().map(|v| v * v).sum();
             let eps_r = (ss / highr.len() as f64).sqrt() / kwin_ave;
 
@@ -286,6 +312,7 @@ impl DataSet {
         }
         self.epsilon_k = ek;
         self.epsilon_r = er;
+        Ok(())
     }
 
     /// Forward/back-FT the data and model (and optionally each path) χ(k) into
@@ -300,16 +327,16 @@ impl DataSet {
         path_outputs: bool,
     ) -> Result<DataSetOutput, BadNumber> {
         if !self.prepared {
-            self.prepare_fit(None);
+            self.prepare_fit(None)?;
         }
-        let data = xafsft(&self.transform, &self.data_chi, rmax_out);
+        let data = xafsft(&self.transform, &self.data_chi, rmax_out)?;
         let model_chi = self.model_chi_sum()?;
-        let model = xafsft(&self.transform, &model_chi, rmax_out);
+        let model = xafsft(&self.transform, &model_chi, rmax_out)?;
         let paths = if path_outputs {
             self.paths
                 .iter()
                 .map(|p| xafsft(&self.transform, &p.chi, rmax_out))
-                .collect()
+                .collect::<Result<_, _>>()?
         } else {
             Vec::new()
         };
@@ -332,7 +359,7 @@ impl DataSet {
         if !self.prepared {
             // larch lazily prepares with no explicit epsilon
             let chi = std::mem::take(&mut self.chi_interp);
-            self.prepare_fit(None);
+            self.prepare_fit(None)?;
             if !chi.is_empty() {
                 self.chi_interp = chi;
             }
@@ -346,7 +373,7 @@ impl DataSet {
         // matching larch (`diff = _chi - _bkg; if not data_only: diff -= model`).
         let mut diff: Vec<f64> = self.chi_interp.clone();
         if self.refine_bkg {
-            let bkg = splev(&self.bkg_knots, &self.bkg_coefs, 3, &self.model_k);
+            let bkg = splev(&self.bkg_knots, &self.bkg_coefs, 3, &self.model_k)?;
             for (d, b) in diff.iter_mut().zip(&bkg) {
                 *d -= *b;
             }
@@ -386,8 +413,8 @@ impl DataSet {
                 }
             }
             FitSpace::Q => {
-                let iqmin = itrunc(0.0f64.max(0.01 + trans.kmin() / trans.kstep()));
                 let iqmax = itrunc(nfft_half.min(0.01 + trans.kmax() / trans.kstep()));
+                let iqmin = itrunc(0.0f64.max(0.01 + trans.kmin() / trans.kstep())).min(iqmax);
                 for (i, &kw) in trans.kweight().iter().enumerate() {
                     let chir = trans.forward(&diff, kw);
                     let chiq = trans.fftr(&chir);
@@ -410,7 +437,7 @@ impl DataSet {
                     let eps = self.epsilon_k[i];
                     let scaled: Vec<f64> = diff.iter().map(|d| d / eps).collect();
                     let (wav, ncols) = trans.wavelet(&scaled, kw);
-                    for row in wav.chunks(ncols) {
+                    for row in wav.chunks(ncols.max(1)) {
                         out.extend(row.iter().map(|c| c.re));
                         out.extend(row.iter().map(|c| c.im));
                     }

@@ -85,6 +85,16 @@ impl Transform {
         ] {
             number::size(name, v)?;
         }
+        require(
+            kmin <= kstep * (nfft - 1) as f64,
+            "kmin",
+            "on the k grid, which ends at kstep·(nfft - 1)",
+        )?;
+        require(
+            kmax >= 0.0 && kmax - kmin >= 0.999 * kstep,
+            "kmax",
+            "0 or more, and a kstep or more above kmin",
+        )?;
         let k_taper = Taper::new(
             ["kmin", "kmax", "dk", "dk2"],
             [kmin, kmax, dk, dk2.unwrap_or(dk)],
@@ -98,7 +108,7 @@ impl Transform {
         let k_: Vec<f64> = (0..nfft).map(|i| kstep * i as f64).collect();
         // larch builds the k window on the whole of self.k_.
         let kwin = k_taper.over(&listed(&k_));
-        Ok(Transform {
+        let transform = Transform {
             grid,
             k_taper,
             kweight,
@@ -109,7 +119,11 @@ impl Transform {
             k_,
             kwin,
             rwin: r_window(grid, &r_taper),
-        })
+        };
+        if fitspace == FitSpace::W {
+            transform.wavelet_fits()?;
+        }
+        Ok(transform)
     }
 
     /// larch's default transform: kmin=0, kmax=20, kweight=2, dk=4, kaiser k-win;
@@ -261,7 +275,18 @@ impl Transform {
     /// with `_cauchymask` and then slices to exactly this region).
     pub fn cwt(&self, chi: &[f64], kweight: i32) -> Result<(Vec<Complex64>, usize), BadNumber> {
         number::weight("kweight", kweight)?;
+        self.wavelet_fits()?;
         Ok(self.wavelet(chi, kweight))
+    }
+
+    fn wavelet_fits(&self) -> Result<(), BadNumber> {
+        let nfft = self.nfft() as f64;
+        let orders = self.rmax() / self.rstep();
+        require(
+            orders <= nfft && orders.min(nfft / 2.0) * 2.0 * nfft <= (1u32 << 26) as f64,
+            "rmax",
+            "one whose wavelet takes 2^26 points or fewer (2·nfft for each step of R)",
+        )
     }
 
     /// [`cwt`](Self::cwt) at one of the transform's own k-weights.
@@ -312,6 +337,9 @@ impl Transform {
         let irmin = (0.0f64.max(0.01 + self.rmin / rstep)) as usize;
         let irmax = (nfft_half.min(0.01 + self.rmax() / rstep)) as usize;
         let ncols = ikmax.saturating_sub(ikmin);
+        if ncols == 0 {
+            return (Vec::new(), 0);
+        }
 
         let mut out = Vec::with_capacity(irmax.saturating_sub(irmin) * ncols);
         for i in irmin..irmax {

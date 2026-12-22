@@ -7,6 +7,7 @@
 //! These are the arrays a caller plots or stores after `feffit()`; they are not
 //! part of the residual/minimisation.
 
+use crate::number::{self, BadNumber};
 use crate::transform::Transform;
 
 /// The forward/back-FT outputs for one χ(k) (larch `_xafsft`): χ(R) on the
@@ -92,7 +93,8 @@ fn linspace(start: f64, stop: f64, num: usize) -> impl Iterator<Item = f64> {
 ///
 /// `chi` is sampled on the transform's k-grid (`trans.k_grid()`); the forward FT
 /// uses the first k-weight (larch `get_kweight`). `rmax_out` bounds the R-grid.
-pub fn xafsft(trans: &Transform, chi: &[f64], rmax_out: f64) -> XafsOutput {
+pub fn xafsft(trans: &Transform, chi: &[f64], rmax_out: f64) -> Result<XafsOutput, BadNumber> {
+    number::extent("rmax_out", rmax_out)?;
     let kw0 = trans.kweight()[0];
     let outr = trans.forward(chi, kw0);
 
@@ -120,7 +122,7 @@ pub fn xafsft(trans: &Transform, chi: &[f64], rmax_out: f64) -> XafsOutput {
     let chiq_mag: Vec<f64> = outq.iter().map(|c| c.norm()).collect();
     let chiq_pha = complex_phase(&chiq_re, &chiq_im);
 
-    XafsOutput {
+    Ok(XafsOutput {
         r,
         chir_re,
         chir_im,
@@ -131,5 +133,5 @@ pub fn xafsft(trans: &Transform, chi: &[f64], rmax_out: f64) -> XafsOutput {
         chiq_im,
         chiq_mag,
         chiq_pha,
-    }
+    })
 }

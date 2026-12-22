@@ -47,7 +47,7 @@ fn splev_matches_fitpack() {
         let want = &b[&format!("y_{nspline}")];
 
         // closed-form knot vector matches scipy.splrep's knots exactly
-        let kn = bkg_knots(3.0, 15.0, nspline);
+        let kn = bkg_knots(3.0, 15.0, nspline).unwrap();
         assert_eq!(kn.len(), knots.len(), "knot count nspline={nspline}");
         let kmaxd = kn
             .iter()
@@ -60,7 +60,7 @@ fn splev_matches_fitpack() {
 
         // splev matches FITPACK to round-off across the whole grid (incl.
         // extrapolation below kmin and above kmax)
-        let got = splev(knots, coefs, 3, x);
+        let got = splev(knots, coefs, 3, x).unwrap();
         assert_eq!(got.len(), want.len(), "splev length nspline={nspline}");
         let peak = want.iter().fold(0.0f64, |m, v| m.max(v.abs())).max(1e-300);
         let maxd = got

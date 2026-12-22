@@ -13,6 +13,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+use feffit::bkg::{bkg_knots, nspline, splev};
 use feffit::feffdat::{
     FeffPath, Interp, KGrid, PathParams, ff2chi, gnxas, path2chi, sigma2_debye, sigma2_eins,
 };
@@ -20,7 +21,7 @@ use feffit::xafsft::{
     Window, fft_padded, ftwindow, ifft_padded, xftf, xftf_fast, xftf_prep, xftr, xftr_fast,
 };
 use feffit::xasdata::{FtParams, XasGroup, XftrParams, xftf_group, xftr_group};
-use feffit::{FitSpace, Transform};
+use feffit::{DataSet, FitSpace, Transform, xafsft};
 use num_complex::Complex64;
 use rayon::prelude::*;
 
@@ -339,6 +340,135 @@ fn feffdat() -> Vec<Case> {
     ]
 }
 
+const SPACES: [FitSpace; 4] = [FitSpace::K, FitSpace::R, FitSpace::Q, FitSpace::W];
+
+/// What `run` says of a transform with the parameters of `at`, or that there
+/// is no such transform.
+fn at_transform(
+    at: &At,
+    space: FitSpace,
+    run: impl FnOnce(Transform) -> Vec<String>,
+) -> Vec<String> {
+    let transform = Transform::new(
+        at.num("Transform.kmin", 2.0),
+        at.num("Transform.kmax", 9.0),
+        vec![at.int("Transform.kweight", 2), 1],
+        at.num("Transform.dk", 1.0),
+        at.unset("Transform.dk2"),
+        Window::Hanning,
+        at.count("Transform.nfft", NFFT),
+        at.num("Transform.kstep", 0.05),
+        at.num("Transform.rmin", 1.0),
+        at.num("Transform.rmax", 3.0),
+        at.num("Transform.dr", 0.2),
+        at.unset("Transform.dr2"),
+        Window::Hanning,
+        at.num("Transform.rbkg", 0.8),
+        space,
+    );
+    match transform {
+        Ok(transform) => run(transform),
+        Err(e) => says(Err::<(), _>(e)),
+    }
+}
+
+/// What `run` says of a data set fitted in each space.
+fn at_data_sets(at: &At, run: impl Fn(&mut DataSet) -> Vec<String>) -> Vec<String> {
+    let of = |space| {
+        at_transform(at, space, |transform| {
+            let (k, chi) = chi_of_k();
+            let paths = vec![feff_path("feff0001.dat", &At::default())];
+            run(&mut DataSet::new(k, chi, paths, transform))
+        })
+    };
+    SPACES.into_iter().flat_map(of).collect()
+}
+
+fn data_sets() -> Vec<Case> {
+    vec![
+        ("Transform::fftf", |at| {
+            at_transform(at, FitSpace::R, |t| {
+                says(t.fftf(&chi_of_k().1, at.int("kweight", 2)))
+            })
+        }),
+        ("Transform::cwt", |at| {
+            at_transform(at, FitSpace::R, |t| {
+                says(t.cwt(&chi_of_k().1, at.int("kweight", 2)))
+            })
+        }),
+        ("xafsft", |at| {
+            at_transform(at, FitSpace::R, |t| {
+                says(xafsft(&t, &chi_of_k().1, at.num("rmax_out", 6.0)))
+            })
+        }),
+        ("DataSet::prepare_fit", |at| {
+            at_data_sets(at, |ds| {
+                let done = ds.prepare_fit(at.unset("epsilon_k"));
+                let made = (
+                    ds.model_k(),
+                    ds.chi_interp(),
+                    ds.epsilon_k(),
+                    ds.epsilon_r(),
+                );
+                fills(done, (made, ds.n_idp()))
+            })
+        }),
+        ("DataSet::prepare_fit", |at| {
+            at_data_sets(at, |ds| {
+                ds.enable_refine_bkg();
+                let done = ds.prepare_fit(at.unset("epsilon_k"));
+                fills(done, (ds.bkg_knots(), ds.n_idp()))
+            })
+        }),
+        ("DataSet::set_epsilon_k", |at| {
+            at_data_sets(at, |ds| {
+                let done = ds.set_epsilon_k(at.num("epsilon_k", 0.01));
+                fills(done, (ds.epsilon_k(), ds.epsilon_r()))
+            })
+        }),
+        ("DataSet::estimate_noise", |at| {
+            at_data_sets(at, |ds| {
+                let chi = chi_of_k().1;
+                let done = ds.estimate_noise(&chi, at.num("rmin", 15.0), at.num("rmax", 30.0));
+                fills(done, (ds.epsilon_k(), ds.epsilon_r()))
+            })
+        }),
+        ("DataSet::residual", |at| {
+            at_data_sets(at, |ds| says(ds.residual(false)))
+        }),
+        ("DataSet::residual", |at| {
+            at_data_sets(at, |ds| {
+                ds.enable_refine_bkg();
+                says(ds.residual(false))
+            })
+        }),
+        ("DataSet::save_outputs", |at| {
+            at_data_sets(at, |ds| {
+                says(ds.save_outputs(at.num("rmax_out", 6.0), true))
+            })
+        }),
+        ("nspline", |at| {
+            says(nspline(
+                at.num("rbkg", 1.0),
+                at.num("kmin", 2.0),
+                at.num("kmax", 15.0),
+            ))
+        }),
+        ("bkg_knots", |at| {
+            says(bkg_knots(
+                at.num("kmin", 2.0),
+                at.num("kmax", 15.0),
+                at.count("nspline", 8),
+            ))
+        }),
+        ("splev", |at| {
+            let t = [2.0, 2.0, 2.0, 2.0, 5.0, 9.0, 9.0, 9.0, 9.0];
+            let c = [0.1, 0.2, 0.3, 0.2, 0.1];
+            says(splev(&t, &c, at.count("k", 3), &chi_of_k().0))
+        }),
+    ]
+}
+
 fn transforms() -> Vec<Case> {
     vec![
         ("xftf_fast", |at| {
@@ -463,7 +593,7 @@ fn transforms() -> Vec<Case> {
 #[test]
 fn every_number_is_computed_with_or_refused_by_name() {
     std::panic::set_hook(Box::new(|_| ()));
-    let wrong: Vec<String> = [transforms(), feffdat()]
+    let wrong: Vec<String> = [transforms(), feffdat(), data_sets()]
         .concat()
         .par_iter()
         .flat_map(|&(function, run)| {
