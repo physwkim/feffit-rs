@@ -494,6 +494,82 @@ fn a_change_made_while_the_job_runs_stands() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A scan whose Iₜ read 0 at one point 300 eV above the edge is imported and
+/// normalized; only its background is refused, with the energy to look at, and
+/// the scans beside it are reduced.
+#[test]
+fn a_dead_point_above_the_edge_costs_a_scan_its_background_alone() {
+    const DEAD: &str = "9278.8";
+    let cu = foil_scan(0.0, 0.0);
+    let dead: Vec<String> = cu
+        .lines()
+        .map(|l| match l.split_whitespace().collect::<Vec<_>>()[..] {
+            [e, i0, _, iref] if e == DEAD => format!("{e} {i0} 0 {iref}"),
+            _ => l.to_owned(),
+        })
+        .collect();
+    assert_eq!(dead.iter().filter(|l| l.contains(" 0 ")).count(), 1);
+    let dir = folder(
+        "deadabove",
+        &[("cu.dat", &cu), ("dead.dat", &dead.join("\n"))],
+    );
+    let refused = "1 failed (first: dead: mu at energy 9278.8";
+    let alone = |h: &Harness<'static, XafsViewApp>, i: usize| {
+        let g = &h.state().session.groups[i];
+        assert_eq!(g.label, "dead");
+        let norm = g.norm.as_ref().expect("normalized");
+        let missing = norm.iter().filter(|v| !v.is_finite()).count();
+        assert_eq!((missing, norm.len()), (1, g.energy.len()));
+        assert!(g.edge_step.is_some_and(f64::is_finite));
+        assert!(g.bkg.is_none() && g.k.is_none() && g.chi.is_none() && g.r.is_none());
+    };
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("dead.dat")]);
+    h.get_by_label_contains("AUTOBK reduced 1, saved 1 χ pair(s) (0 not written);");
+    h.get_by_label_contains(refused);
+    h.get_by_label_contains("remove the point, or clamp the counts when the file is read");
+    alone(&h, 1);
+
+    click(&mut h, "Autobk");
+    h.get_by_label("Multiple AUTOBK").click();
+    settle(&mut h);
+    h.get_by_label_contains("Multiple AUTOBK: reduced 1 group(s); saved 1 χ pair(s);");
+    h.get_by_label_contains(refused);
+    alone(&h, 1);
+
+    // A slider reduces the group it is moved for.
+    let app = h.state_mut();
+    app.session.current = Some(1);
+    app.reduction.rbkg += 0.1;
+    assert_eq!(app.recompute_reduction(1), None);
+    let line = app.status.line().to_owned();
+    assert!(
+        line.starts_with("AUTOBK failed for dead: mu at energy 9278.8"),
+        "{line}"
+    );
+    alone(&h, 1);
+
+    let app = h.state_mut();
+    app.session.selected = [0, 1].into_iter().collect();
+    let out = dir.join("both.prj");
+    app.save_athena(&out).unwrap();
+    assert!(app.load_athena(out));
+    settle(&mut h);
+    let groups = &h.state().session.groups;
+    assert_eq!(groups.len(), 4);
+    assert!(groups[2].k.is_some());
+    alone(&h, 3);
+
+    let chi = std::fs::read_dir(&dir).unwrap().flatten();
+    let mut chi: Vec<_> = chi
+        .map(|f| f.file_name().into_string().unwrap())
+        .filter(|f| f.ends_with(".chi"))
+        .collect();
+    chi.sort();
+    assert_eq!(chi, ["cuk.chi", "cur.chi"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// `CU_XMU` with its energies moved by `de`.
 fn shifted(de: f64) -> String {
     CU_XMU
