@@ -475,14 +475,14 @@ impl SelfAbsWindow {
         out
     }
 
-    /// The sample of the group picked, as given, else as guessed from its E0.
+    /// The sample of the group picked, as given, else as guessed from its edge.
     /// What was given for another group stays unless this one's guess speaks
     /// against it: another absorber, a formula without the absorber.
     fn describe_sample(&mut self, groups: &Groups) {
         let target = self.settings.target;
         let guess = target
             .get(groups)
-            .and_then(|g| crate::edge::nearest(&self.db, g.e0?))
+            .and_then(|g| crate::edge::of_group(&self.db, g).ok())
             .map(|edge| (edge.element, edge.label.to_owned()));
         if self.given.of != target {
             self.given.of = target;

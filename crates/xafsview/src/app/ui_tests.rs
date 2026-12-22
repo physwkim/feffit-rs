@@ -2878,6 +2878,75 @@ fn assert_taken_for(h: &mut Harness<'static, XafsViewApp>, group: &str, edge: &s
     h.run();
 }
 
+/// Every window that starts from an edge follows an Athena record as Set E0
+/// does: Fluo corrects at the edge named, a step is as wide as its core hole.
+#[test]
+fn every_window_takes_the_edge_the_record_names() {
+    let records = [
+        ("er", "Er", "l3", 8350.0),
+        ("pr", "Pr", "l3", 5981.0),
+        ("la", "La", "k", 5473.0),
+        ("cr", "Cr", "k", 5972.0),
+    ];
+    let edges = [
+        ("Er L3", 8358.0),
+        ("Pr L3", 5964.0),
+        ("La L3", 5483.0),
+        ("Cr K", 5989.0),
+    ];
+    let dir = folder("windowedges", &[]);
+    let path = dir.join("edges.prj");
+    write_edges_project(&path, &records);
+    let mut h = harness();
+    assert!(h.state_mut().load_athena(path));
+    settle(&mut h);
+    for ((name, ..), (edge, energy)) in records.into_iter().zip(edges) {
+        assert_taken_for(&mut h, name, edge, energy);
+    }
+    let app = h.state_mut();
+    let groups = &app.session.groups;
+    let fallback = app.reduction.reduce_params();
+    let args = json!({"group": "pr", "algorithm": "fluo", "formula": "PrCrO3"});
+    let args = serde_json::from_value(args).unwrap();
+    let said = app.selfabs.apply_mcp(groups, &fallback, &args).unwrap().0;
+    assert!(said.starts_with("Fluo on Pr L3 of PrCrO3:"), "{said}");
+    let args = json!({"group": "er", "lineshapes": [{"shape": "atan"}], "fit": false});
+    let args = serde_json::from_value(args).unwrap();
+    let said = app.peak_fit.apply_mcp(groups, &args).unwrap();
+    let core = xraydb::XrayDb::new().core_width("Er", Some("L3")).unwrap()["L3"];
+    assert!(said.contains(&format!("width = {core:.3}\n")), "{said}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A foil is calibrated to the edge of its own record, not to its group's.
+#[test]
+fn a_foil_is_calibrated_to_the_edge_of_its_own_record() {
+    let dir = folder("foiledge", &[]);
+    let path = dir.join("edges.prj");
+    let records = [
+        ("scan", "Ni", "k", 8350.0),
+        ("  Ref scan", "Er", "l3", 8350.0),
+    ];
+    write_edges_project(&path, &records);
+    let mut project = feffit::xasdata::AthenaProject::read(&path).unwrap();
+    let scan = project.records[0].key.clone();
+    project.records[1].set_arg("reference", scan);
+    project.write(&path).unwrap();
+    let mut h = harness();
+    assert!(h.state_mut().load_athena(path));
+    settle(&mut h);
+    let app = h.state_mut();
+    let fallback = app.reduction.reduce_params();
+    for (compare, to) in [("mu", 8333), ("reference", 8358)] {
+        let args = json!({"mode": "calibrate", "compare": compare, "group": "scan"});
+        let args = serde_json::from_value(args).unwrap();
+        let groups = &app.session.groups;
+        let said = app.align.apply_mcp(groups, &fallback, &args).unwrap().0;
+        assert!(said.contains(&format!("→ {to} eV, shift")), "{said}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A scan known by its E0 alone is of the edge nearest it, on either side of
 /// the middle between a K and an L3 edge that lie close.
 #[test]

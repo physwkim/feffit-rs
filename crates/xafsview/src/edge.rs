@@ -4,6 +4,7 @@
 use std::fmt;
 
 use feffit::xasdata::XasGroup;
+use feffit::xasdata::process::align::AlignWith;
 use feffit::xasdata::process::e0::recorded_edge;
 use xraydb::XrayDb;
 
@@ -53,7 +54,7 @@ impl fmt::Display for Edge {
 
 impl Edge {
     fn of(db: &XrayDb, element: &str, label: &str) -> Option<Edge> {
-        let label = EDGES.into_iter().find(|l| *l == label)?;
+        let label = EDGES.into_iter().find(|l| l.eq_ignore_ascii_case(label))?;
         Some(Edge {
             element: db.symbol(element).ok()?.to_owned(),
             label,
@@ -103,6 +104,18 @@ pub fn nearest(db: &XrayDb, e0: f64) -> Option<Edge> {
 pub fn of_group(db: &XrayDb, g: &XasGroup) -> Result<Edge, String> {
     let e0 = g.e0_or_find().map_err(|e| e.to_string())?;
     told(db, recorded_edge(g), e0, &g.energy)
+        .ok_or_else(|| format!("no tabulated edge near {e0:.2} eV"))
+}
+
+/// The edge of the spectrum `with` reads off `g`: a foil has a record of its
+/// own, and may be of another element than its group.
+pub fn of_spectrum(db: &XrayDb, g: &XasGroup, with: AlignWith) -> Result<Edge, String> {
+    let record = match with {
+        AlignWith::Mu => return of_group(db, g),
+        AlignWith::Reference => g.reference.as_ref().and_then(|r| r.athena.as_ref()),
+    };
+    let (_, e0) = with.edge(g).map_err(|e| e.to_string())?;
+    told(db, record.and_then(|r| r.absorber()), e0, &g.energy)
         .ok_or_else(|| format!("no tabulated edge near {e0:.2} eV"))
 }
 

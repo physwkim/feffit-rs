@@ -155,7 +155,7 @@ impl AthenaArgs {
     }
 
     /// The record's absorber and edge, its `bkg_z` and `fft_edge`.
-    pub(crate) fn absorber(&self) -> Option<(String, String)> {
+    pub fn absorber(&self) -> Option<(String, String)> {
         let arg = |key: &str| self.args.iter().find(|(k, _)| k == key)?.1.as_str();
         Some((arg("bkg_z")?.to_owned(), arg("fft_edge")?.to_owned()))
     }

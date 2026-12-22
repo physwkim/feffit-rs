@@ -217,8 +217,8 @@ impl MbackWindow {
     /// a guess leaves them as they are.
     fn guess(&mut self, groups: &Groups) {
         if !self.given
-            && let Some(e0) = self.target.get(groups).and_then(|g| g.e0_or_find().ok())
-            && let Some(guess) = crate::edge::nearest(&self.db, e0)
+            && let Some(g) = self.target.get(groups)
+            && let Ok(guess) = crate::edge::of_group(&self.db, g)
             && let Ok(z) = self.db.atomic_number(&guess.element)
             && let Some(edge) = EdgeSel::ALL.into_iter().find(|e| e.label() == guess.label)
         {

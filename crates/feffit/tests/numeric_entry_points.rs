@@ -2662,6 +2662,7 @@ const WITHOUT_A_CASE: [(&str, &[&str]); 4] = [
         &[
             "AlignWith::for_pair",
             "AlignWith::spectrum",
+            "AthenaArgs::absorber",
             "ColumnFile::guess_roles",
             "ColumnFile::label_index",
             "ColumnFile::ncols",

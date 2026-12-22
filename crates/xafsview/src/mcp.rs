@@ -737,7 +737,9 @@ pub struct XanesArgs {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct MbackArgs {
     /// The spectrum to normalize, by group label (needs μ(E)). Picking one,
-    /// the one picked too, re-guesses the element and edge from its E₀.
+    /// the one picked too, re-guesses the element and edge: the edge an Athena
+    /// project names, where the group's E0 is at it, else the edge nearest
+    /// that E0.
     pub spectrum: Option<GroupRef>,
     /// Element atomic number Z, after the guess.
     #[schemars(transform = crate::mback_ui::Z.schema())]
@@ -818,7 +820,8 @@ pub struct AlignArgs {
     pub smooth: Option<bool>,
     /// calibrate: the group, by label. Picking one, the one picked too, sets
     /// `from` to the E0 of what `compare` names (the group's, or its foil's)
-    /// and `to` to the tabulated edge nearest it.
+    /// and `to` to the tabulated energy of its edge: the one an Athena project
+    /// names, where that E0 is at it, else the one nearest that E0.
     pub group: Option<GroupRef>,
     /// calibrate: the energy (eV) on that edge that moves.
     pub from: Option<Given<f64>>,
@@ -1011,7 +1014,8 @@ pub struct SelfAbsArgs {
     /// "fluo" (flattened μ(E)), "booth", "troger" or "atoms" (χ(k)).
     pub algorithm: Option<String>,
     /// The group, by label. Picking one, the one picked too, guesses the
-    /// absorber and edge from its E0.
+    /// absorber and edge: the edge an Athena project names, where the group's
+    /// E0 is at it, else the edge nearest that E0.
     pub group: Option<GroupRef>,
     /// The sample's formula, e.g. "CuO" or "Fe2O3"; left out, the window's,
     /// unless a picked group's absorber is not in it: then that element.
@@ -1790,7 +1794,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Drive the Align / Calibrate window (opens it). mode \"align\": fit each data group's shift onto the standard by the derivatives of their μ(E) or of their reference foils (compare \"reference\"), as Athena does, and shift the groups (apply = false only reports). mode \"calibrate\": move the energy `from` on a group's edge, or on its foil's (compare \"reference\"), to `to` (picking the group sets them to that edge and the tabulated edge nearest it); `to` becomes the E0 of what is calibrated, and by the foil the group keeps its own. Returns the shifts, those of align with their uncertainty, scale and, when the data end inside the range asked for, the range used; align names each group it could not align or shift, and answers an error only when it could none."
+        description = "Drive the Align / Calibrate window (opens it). mode \"align\": fit each data group's shift onto the standard by the derivatives of their μ(E) or of their reference foils (compare \"reference\"), as Athena does, and shift the groups (apply = false only reports). mode \"calibrate\": move the energy `from` on a group's edge, or on its foil's (compare \"reference\"), to `to` (picking the group sets them to that edge and its tabulated energy); `to` becomes the E0 of what is calibrated, and by the foil the group keeps its own. Returns the shifts, those of align with their uncertainty, scale and, when the data end inside the range asked for, the range used; align names each group it could not align or shift, and answers an error only when it could none."
     )]
     async fn align(
         &self,

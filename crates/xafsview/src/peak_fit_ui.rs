@@ -218,8 +218,8 @@ impl PeakFitWindow {
 
     /// The core-hole width at the group's edge, Athena's start for a step's
     /// width; else Athena's peak width.
-    fn step_width(&self, e0: Option<f64>) -> f64 {
-        e0.and_then(|e0| crate::edge::nearest(&self.db, e0))
+    fn step_width(&self, g: Option<&XasGroup>) -> f64 {
+        g.and_then(|g| crate::edge::of_group(&self.db, g).ok())
             .and_then(|edge| self.db.core_width(&edge.element, Some(edge.label)).ok())
             .and_then(|m| m.into_values().next())
             .filter(|w| *w > 0.0)
@@ -228,15 +228,15 @@ impl PeakFitWindow {
 
     /// A lineshape as Athena adds one: height 1, centre fixed (here at E0),
     /// a step as wide as the core hole, a peak 1 eV.
-    fn new_row(&mut self, shape: Shape, e0: Option<f64>) -> Row {
+    fn new_row(&mut self, shape: Shape, g: Option<&XasGroup>) -> Row {
         self.added += 1;
-        self.row(shape, e0, self.added)
+        self.row(shape, g, self.added)
     }
 
-    /// A row of `shape` at `e0`, the `n`th added, which its name counts.
-    fn row(&self, shape: Shape, e0: Option<f64>, n: usize) -> Row {
+    /// A row of `shape` at `g`'s E0, the `n`th added, which its name counts.
+    fn row(&self, shape: Shape, g: Option<&XasGroup>, n: usize) -> Row {
         let width = if shape.is_step() {
-            self.step_width(e0)
+            self.step_width(g)
         } else {
             1.0
         };
@@ -244,7 +244,12 @@ impl PeakFitWindow {
             ls: Lineshape {
                 name: format!("{} {}", shape.label().to_lowercase(), n),
                 shape,
-                values: [1.0, e0.unwrap_or(0.0), width, fourth(shape)],
+                values: [
+                    1.0,
+                    g.and_then(|g| g.e0).unwrap_or(0.0),
+                    width,
+                    fourth(shape),
+                ],
                 fixed: [false, true, false, false],
             },
             exclude: false,
@@ -419,7 +424,7 @@ impl PeakFitWindow {
             });
         }
         if let Some(shape) = add {
-            let row = self.new_row(shape, e0);
+            let row = self.new_row(shape, self.target.get(groups));
             self.rows.push(Numbered::new(row));
         }
         let mut remove = None;
@@ -659,7 +664,7 @@ impl PeakFitWindow {
             PeakSpace::Flat => g.flat.as_ref(),
             PeakSpace::Norm => g.norm.as_ref(),
         });
-        let step = self.step_width(g.and_then(|g| g.e0));
+        let step = self.step_width(g);
         for row in &mut self.rows {
             let ls = &mut row.ls;
             if let (Some(g), Some(y)) = (g, y) {
@@ -883,13 +888,13 @@ impl PeakFitWindow {
         }
         let rows = match &a.lineshapes {
             Some(list) => {
-                let e0 = groups[which[0]].e0;
+                let first = &groups[which[0]];
                 let mut added = self.added;
                 let rows = list
                     .iter()
                     .map(|l| {
                         added += 1;
-                        self.mcp_row(l, e0, added)
+                        self.mcp_row(l, first, added)
                     })
                     .collect::<Result<Vec<Row>, String>>()?;
                 Some((rows, added))
@@ -911,14 +916,9 @@ impl PeakFitWindow {
         })
     }
 
-    fn mcp_row(
-        &self,
-        l: &crate::mcp::LineshapeArg,
-        e0: Option<f64>,
-        n: usize,
-    ) -> Result<Row, String> {
+    fn mcp_row(&self, l: &crate::mcp::LineshapeArg, g: &XasGroup, n: usize) -> Result<Row, String> {
         let shape = parse_shape(&l.shape)?;
-        let mut row = self.row(shape, e0, n);
+        let mut row = self.row(shape, Some(g), n);
         if let Some(n) = &l.name {
             row.ls.name.clone_from(n);
         }

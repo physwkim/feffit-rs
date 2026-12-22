@@ -156,7 +156,7 @@ impl AlignWindow {
     }
 
     /// How `g`, the group picked, is calibrated: from its edge to the
-    /// tabulated one nearest it, where no other is given.
+    /// tabulated energy of that edge, where no other is given.
     fn calibration(&self, g: &XasGroup) -> Result<Calibration, String> {
         let (_, e0) = self.with.edge(g).map_err(|e| e.to_string())?;
         let given = self.given.get(&(self.with, self.target));
@@ -168,7 +168,7 @@ impl AlignWindow {
                 .map_or(e0, |from| from + g.energy_shift),
             to: given
                 .and_then(|v| v.to)
-                .or_else(|| Some(edge::nearest(&self.db, e0)?.energy))
+                .or_else(|| Some(edge::of_spectrum(&self.db, g, self.with).ok()?.energy))
                 .unwrap_or(e0),
         })
     }
@@ -369,7 +369,7 @@ impl AlignWindow {
                         self.dirty = true;
                     }
                 });
-                when_some(ui, edge, |ui, (_, Calibration { mut to, .. })| {
+                when_some(ui, edge, |ui, (g, Calibration { mut to, .. })| {
                     ui.horizontal(|ui| {
                         let l = ui.label("to (eV)");
                         if ui
@@ -380,7 +380,9 @@ impl AlignWindow {
                             given.to = Some(to);
                             self.dirty = true;
                         }
-                        if let Some(edge) = edge::tabulated_at(&self.db, to) {
+                        let own = edge::of_spectrum(&self.db, g, self.with).ok();
+                        let own = own.filter(|edge| edge.energy == to);
+                        if let Some(edge) = own.or_else(|| edge::tabulated_at(&self.db, to)) {
                             ui.weak(edge.to_string());
                         }
                     });
