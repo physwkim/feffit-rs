@@ -1965,6 +1965,14 @@ fn pca_takes_the_components_its_slider_offers() {
     app.pca
         .apply_mcp(&app.session.groups, &pca(None, Some(2)))
         .unwrap();
+    // An unknown is cut to the range the model was trained on.
+    let fit = PcaArgs {
+        emin: Some(20000.0),
+        emax: Some(20100.0),
+        unknown: Some("low".into()),
+        ..pca(Some("fit"), None)
+    };
+    app.pca.apply_mcp(&app.session.groups, &fit).unwrap();
     // A training that fails is the call's failure, not the next one's.
     let off = PcaArgs {
         emin: Some(20000.0),

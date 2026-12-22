@@ -795,6 +795,10 @@ fn series_table(ui: &mut egui::Ui, s: &LcfSeries) {
 struct PcaTrained {
     /// The training spectra.
     from: Sources,
+    /// The array and E range it was trained on, which an unknown is cut to.
+    use_flat: bool,
+    emin: f64,
+    emax: f64,
     grid: Vec<f64>,
     model: PcaModel,
 }
@@ -1210,6 +1214,9 @@ impl PcaWindow {
         self.ncomps = model.nsig.max(1).min(fittable(&model));
         self.trained = Some(PcaTrained {
             from: Sources::new(used),
+            use_flat: self.use_flat,
+            emin: self.emin,
+            emax: self.emax,
             grid,
             model,
         });
@@ -1220,13 +1227,13 @@ impl PcaWindow {
         self.error = None;
         let Some(t) = &self.trained else { return };
         let Some(ti) = self.target else { return };
-        let Some((e, a)) = groups.get(ti).and_then(|g| array_xy(g, self.use_flat)) else {
+        let Some((e, a)) = groups.get(ti).and_then(|g| array_xy(g, t.use_flat)) else {
             self.error = Some("unknown not normalized".to_owned());
             return;
         };
         // larch `pca_fit`: slice the unknown to the model's fit range on its own
         // native grid, then cubic-interpolate onto the model's grid.
-        let on_grid = match groups2matrix(&[(&e, &a)], self.emin, self.emax)
+        let on_grid = match groups2matrix(&[(&e, &a)], t.emin, t.emax)
             .and_then(|(xdat, rows)| interp_cubic(&xdat, &rows[0], &t.grid))
         {
             Ok(y) => y,
