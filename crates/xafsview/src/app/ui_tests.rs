@@ -1582,6 +1582,27 @@ fn the_loader_does_not_stage_an_athena_project() {
     assert_eq!(app.loaded_paths(), Vec::<std::path::PathBuf>::new());
 }
 
+/// Autobk Start while a job runs keeps the staged files and the loader.
+#[test]
+fn autobk_start_keeps_the_staged_files_while_a_job_runs() {
+    let dir = folder(
+        "startbusy",
+        &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))],
+    );
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let app = h.state_mut();
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    let stage = serde_json::json!({"stage": [dir.join("low.dat")]});
+    app.apply_mcp_open_data(serde_json::from_value(stage).unwrap(), tx);
+    rx.try_recv().unwrap().unwrap();
+    assert!(app.run_multi_autobk());
+    assert_eq!(app.open_data_start(), Err(JOB_BUSY.to_owned()));
+    assert!(app.open_data.open && app.open_data.has_staged());
+    settle(&mut h);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A scan and a group made from it seed the loader with the scan once.
 #[test]
 fn the_loader_stages_a_scan_once() {

@@ -2408,6 +2408,9 @@ impl XafsViewApp {
             return Ok(0);
         };
         let setup = batch_start(import)?;
+        if self.jobs.busy() {
+            return Err(JOB_BUSY.to_owned());
+        }
         let staged = self.open_data.take_staged();
         let loaded: std::collections::HashSet<std::path::PathBuf> = self
             .session
