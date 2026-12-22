@@ -234,6 +234,7 @@ versioned independently.
 - A name typed into Output file keeps what follows its dots: "scan.001"
   and "scan.002" no longer both write "scank.chi"; only .chi and .bkg
   are dropped.
+- Adding a .dat file that holds no FEFF path no longer ends the program.
 
 ## [0.4.1] - 2026-12-17
 

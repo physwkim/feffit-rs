@@ -3253,6 +3253,61 @@ mod output_files {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A path file that is there but is none, or cannot be read, is not one that is
+    /// missing, and opening it is an error that leaves the others loaded.
+    #[test]
+    fn a_file_that_holds_no_path_is_told_from_a_missing_one() {
+        let dir = folder(
+            "nopath",
+            &[("feff0007.dat", "a note\n"), ("feff0008.dat", "")],
+        );
+        let path_file = include_str!("../../../feffit/tests/data/feff0001.dat");
+        std::fs::write(dir.join("feff0001.dat"), path_file).unwrap();
+        let table = path_file
+            .lines()
+            .position(|line| line.contains("real[p]@#"));
+        let head: Vec<&str> = path_file.lines().take(table.unwrap() + 2).collect();
+        std::fs::write(dir.join("feff0006.dat"), head.join("\n")).unwrap();
+        std::fs::create_dir(dir.join("feff0009.dat")).unwrap();
+        let mut h = harness();
+        h.state_mut().session.folders.atoms_dir = Some(dir.join("Atoms"));
+        let mut import = |numbers: &[u32]| {
+            let inp: String = (numbers.iter())
+                .map(|n| format!("path {n} feff{n:04}.dat\n"))
+                .collect();
+            std::fs::write(dir.join("fit.inp"), inp).unwrap();
+            let args = serde_json::json!({ "action": "load_inp", "path": dir.join("fit.inp") });
+            let args = serde_json::from_value(args).unwrap();
+            ask(&mut h, |reply| crate::mcp::McpRequest::FeffitFile {
+                args,
+                reply,
+            })
+        };
+        let folder = std::fs::read(dir.join("feff0009.dat")).unwrap_err();
+        let why = |n: u32| match n {
+            3 => "feff path file not found".to_owned(),
+            9 => format!("feff path file not read: {folder}"),
+            _ => "feff path file not read: the file holds no FEFF path".to_owned(),
+        };
+        for others in [&[3][..], &[6], &[7], &[8], &[9], &[3, 7, 8, 9]] {
+            let (n, all) = (others.len(), [&[1], others].concat());
+            let mut said = format!(
+                "Loaded inp: 0 variable(s), 1/{} path(s) ({n} file(s) not loaded).",
+                all.len()
+            );
+            for &n in others {
+                said.push_str(&format!("\nfeff{n:04}.dat: {}", why(n)));
+            }
+            assert_eq!(import(&all), Err(said));
+        }
+
+        let path = serde_json::json!({ "path": dir.join("feff0007.dat") });
+        let path = serde_json::from_value(path).unwrap();
+        let told = "Path load failed: the file holds no FEFF path".to_owned();
+        assert_eq!(h.state_mut().mcp_add_path(path), Err(told));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// A name typed into Output file loses the ending of the files it is for, and
     /// nothing else: scans numbered after a dot go to files of their own.
     #[test]
