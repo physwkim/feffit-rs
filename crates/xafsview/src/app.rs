@@ -1442,7 +1442,12 @@ impl XafsViewApp {
                 ));
             }
         };
-        let plot = match a.window.as_deref().unwrap_or("main") {
+        crate::plot::gesture(self.graph_of(a.window.as_deref().unwrap_or("main"))?, g)
+    }
+
+    /// The 1-D graph of the window an MCP call names, or the main one.
+    fn graph_of(&mut self, window: &str) -> Result<&mut crate::plot::Plot, String> {
+        Ok(match window {
             "main" => {
                 self.redraw_graph();
                 &mut self.plot
@@ -1465,8 +1470,7 @@ impl XafsViewApp {
                     "no 1-D graph in window {other:?}; graphs: main, plot_data, xanes, mback, lcf, pca, merge, align, difference, self_absorption, rebin, peak_fit, group_values, insitu_map (wavelet shows an image, plot_sites a 3-D scene; edit_mu, time_resolved and the calculators are forms)"
                 ));
             }
-        };
-        crate::plot::gesture(plot, g)
+        })
     }
 
     /// MCP `folders`: the Folders tab — the Sub base pick (an existing folder,
