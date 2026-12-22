@@ -55,8 +55,8 @@ A short user manual with screenshots (Korean): [`doc/manual-ko.md`](doc/manual-k
 **Tabs** — Folders (working directories), Autobk (import + pre-edge/normalize +
 AUTOBK), Feffit (path fitting), Fit report, Atoms (crystal → `feff.inp`), Feff
 (edit `feff.inp` / run FEFF10 or FEFF8L). Past the tabs, *Plot Data…* opens the
-multi-group overlay window (stacking, average, 5-point smoothing, NEXAFS
-normalize options, multiple-peak catching). The Autobk tab's *Open New file*
+multi-group overlay window (stacking, same height, average, 5-point
+smoothing, multiple-peak catching). The Autobk tab's *Open New file*
 stages raw scans and builds their μ(E), *Edit μ(E)* deglitches / trims /
 smooths, and *Multiple AUTOBK* reduces every loaded group with one parameter
 set; the Feffit tab's *Batch…* runs one fit setup per group, with Save Items.
