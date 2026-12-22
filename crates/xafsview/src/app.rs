@@ -242,8 +242,10 @@ pub struct XafsViewApp {
     /// parameters it ran with, so a commit that changed nothing (field entered
     /// and left) skips the recompute. `None` until the first such refit.
     last_refit_key: Option<RefitKey>,
-    /// The tab shown on the previous frame, to detect tab switches for replot.
+    /// The tab and the write to the group list the shared plot was last drawn
+    /// for (see [`redraw_graph`](Self::redraw_graph)).
     last_tab: Tab,
+    drawn: u64,
     /// Whether the About window (Help menu) is open.
     about_open: bool,
     /// The status strip's line plus the cumulative session message log — every
@@ -589,6 +591,7 @@ impl XafsViewApp {
             sub_base_draft: None,
             last_refit_key: None,
             last_tab: Tab::Atoms,
+            drawn: 0,
             about_open: false,
             status: Default::default(),
             jobs: Default::default(),
@@ -709,7 +712,6 @@ impl XafsViewApp {
                         if let Some(&first) = indices.first() {
                             self.session.current = Some(first);
                         }
-                        self.plot_data.mark_dirty();
                         self.replot_active_tab();
                         let mut sorted = indices;
                         sorted.sort_unstable();
@@ -734,7 +736,6 @@ impl XafsViewApp {
                         for &i in sorted.iter().rev() {
                             self.remove_group(i);
                         }
-                        self.replot_active_tab();
                         let _ = reply.send(Ok(format!(
                             "removed {} group(s); {} remain; current group = {:?}",
                             sorted.len(),
@@ -1437,7 +1438,10 @@ impl XafsViewApp {
             }
         };
         let plot = match a.window.as_deref().unwrap_or("main") {
-            "main" => &mut self.plot,
+            "main" => {
+                self.redraw_graph();
+                &mut self.plot
+            }
             "plot_data" => self.plot_data.plot_mut(),
             "xanes" => self.xanes.plot_mut(),
             "mback" => self.mback.plot_mut(),
@@ -1944,6 +1948,7 @@ impl XafsViewApp {
         };
         let x = pair("x", &args.xmin, &args.xmax)?;
         let y = pair("y", &args.ymin, &args.ymax)?;
+        self.redraw_graph();
         if args.reset == Some(true) {
             if x.is_some() || y.is_some() {
                 return Err("reset takes no limits alongside it".to_owned());
@@ -2505,8 +2510,6 @@ impl XafsViewApp {
         if n > 0 {
             self.edit_xmu.reset_seed();
             self.show_all_groups = true;
-            self.plot_data.mark_dirty();
-            self.replot_active_tab();
         }
         let failed_note = failed_note(&failed);
         let notes_note = match notes.len() {
@@ -2661,8 +2664,6 @@ impl XafsViewApp {
                 self.reduction.graph = GraphType::MuBkg;
                 // New spectrum: re-seed the editor.
                 self.edit_xmu.reset_seed();
-                self.plot_data.mark_dirty();
-                self.replot_active_tab();
                 true
             }
             Err(e) => {
@@ -2742,8 +2743,6 @@ impl XafsViewApp {
                 Err(e) => Err(format!("AUTOBK failed for {}: {e}", g.label)),
             }
         })?;
-        self.plot_data.mark_dirty();
-        self.replot_active_tab();
         match &info {
             Ok((e0, _, true)) => self.status.info(format!(
                 "XANES, normalized only (no background): E₀ = {e0:.2} eV"
@@ -2951,8 +2950,6 @@ impl XafsViewApp {
         if targets_len > 1 {
             self.show_all_groups = true;
         }
-        self.plot_data.mark_dirty();
-        self.replot_active_tab();
         // A parked MCP run_autobk reply belongs to this job (single job slot).
         if let Some(reply) = self.mcp_job_reply.take() {
             let _ = reply.send(told);
@@ -3263,8 +3260,6 @@ impl XafsViewApp {
         }
         // Show the whole batch at once, not just the current group.
         self.show_all_groups = true;
-        self.plot_data.mark_dirty();
-        self.replot_active_tab();
     }
 
     /// Build `paths` into groups as `setup` reads them, on the job slot. The
@@ -3410,8 +3405,6 @@ impl XafsViewApp {
             self.edit_xmu.reset_seed();
             // Show every μ(E) just built at once, not just the last group.
             self.show_all_groups = true;
-            self.plot_data.mark_dirty();
-            self.replot_active_tab();
         }
         let chi_note = if reduced > 0 {
             format!(
@@ -3609,6 +3602,7 @@ impl XafsViewApp {
             sub_base_draft: _,
             last_refit_key: _,
             last_tab: _,
+            drawn: _,
             about_open: _,
             status: _,
             jobs: _,
@@ -3653,7 +3647,6 @@ impl XafsViewApp {
             self.feffit_tab_run.focused = None;
             self.feffit.clear_outcome();
         }
-        self.plot_data.mark_dirty();
     }
 
     /// Where a job's result for the group it started from as `of` goes: the
@@ -3752,8 +3745,6 @@ impl XafsViewApp {
         }
         self.edit_xmu.reset_seed();
         self.plot.set_x_markers(&[], GLITCH_MARKER);
-        self.plot_data.mark_dirty();
-        self.replot_active_tab();
     }
 
     /// An MCP reply from a group tool, with its changes put into the session.
@@ -3782,10 +3773,7 @@ impl XafsViewApp {
                 Some((e0, n)) => msg.push_str(&format!(" E₀ = {e0:.2} eV, {n} k-points.")),
                 None => msg.push_str(&format!("; {}", self.status.line())),
             }
-            return;
         }
-        self.plot_data.mark_dirty();
-        self.replot_active_tab();
     }
 
     /// Preview automatic glitch candidates on the current group: switch the
@@ -3827,7 +3815,7 @@ impl XafsViewApp {
     /// through here). Returns `(points removed, groups changed, groups
     /// targeted, an entry for each without μ(E))`. It drops the undo snapshots
     /// of each group it changed (they no longer describe one edit) and, on any
-    /// removal, stale candidate markers, and replots.
+    /// removal, stale candidate markers.
     fn deglitch_targets(
         &mut self,
         nsig: f64,
@@ -3847,8 +3835,6 @@ impl XafsViewApp {
         }
         if total > 0 {
             self.plot.set_x_markers(&[], GLITCH_MARKER);
-            self.plot_data.mark_dirty();
-            self.replot_active_tab();
         }
         Ok((total, groups, targets.len(), skipped))
     }
@@ -3875,13 +3861,23 @@ impl XafsViewApp {
         (outcome, skipped)
     }
 
+    /// Draw the shared plot again when it shows another tab, or the group list
+    /// was written since it was drawn: what writes a group need not say so.
+    fn redraw_graph(&mut self) {
+        let written = self.session.groups.written_since(&mut self.drawn);
+        if written || self.tab != self.last_tab {
+            self.last_tab = self.tab;
+            self.replot_active_tab();
+        }
+    }
+
     /// Repopulate the shared plot for whichever tab is showing it. The Autobk and
     /// Feffit tabs draw different content onto one `Plot`, so every path that
-    /// changes shared state from outside a tab (the Data window, the Open data
-    /// loader, Edit μ(E), background AUTOBK completions, MCP calls) must replot
-    /// through here: calling `replot_graph` directly while the Feffit tab is
-    /// active overwrote the fit graph with the Autobk μ(E) overlay until the
-    /// next Run. Tabs without the shared plot leave it alone.
+    /// changes the current group or a graph setting from outside a tab (the Data
+    /// window, MCP calls) must replot through here: calling `replot_graph`
+    /// directly while the Feffit tab is active overwrote the fit graph with the
+    /// Autobk μ(E) overlay until the next Run. Tabs without the shared plot leave
+    /// it alone.
     fn replot_active_tab(&mut self) {
         match self.tab {
             Tab::Autobk => self.replot_graph(),
@@ -5580,9 +5576,6 @@ impl XafsViewApp {
                                 let name = form::label(ui, INFO_LABEL_W, "Title");
                                 match self.session.current_group() {
                                     Some(g) => {
-                                        // The label is the graph title and the
-                                        // group's legend entry; redraw as it is
-                                        // typed so the plot never shows the old name.
                                         let mut label = g.label.clone();
                                         if ui
                                             .add(
@@ -5592,7 +5585,6 @@ impl XafsViewApp {
                                             .labelled_by(name.id)
                                             .changed()
                                         {
-                                            change.replot = true;
                                             renamed = Some(label);
                                         }
                                     }
@@ -6292,12 +6284,7 @@ impl eframe::App for XafsViewApp {
             ui.add_space(2.0);
         });
 
-        // On a tab switch, repopulate the shared plot for the newly active tab
-        // so it shows that tab's curves rather than the previous tab's.
-        if self.tab != self.last_tab {
-            self.replot_active_tab();
-            self.last_tab = self.tab;
-        }
+        self.redraw_graph();
 
         // The common error/status strip, shown on every tab. At the bottom of
         // the window — where users scan for status by convention.

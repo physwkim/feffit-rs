@@ -321,13 +321,6 @@ impl PlotDataWindow {
         }
     }
 
-    /// Mark the window's graph as needing a rebuild (the overlay changed: new
-    /// files, a control edit, a sent fit). [`show_window`](Self::show_window)
-    /// rebuilds on the next frame it paints while open.
-    pub fn mark_dirty(&mut self) {
-        self.dirty = true;
-    }
-
     /// Clear and report the dirty flag — `true` when the window's graph must be
     /// rebuilt. Consumed by [`show_window`](Self::show_window) each frame before
     /// it draws.
@@ -2501,7 +2494,7 @@ mod tests {
         let w = &mut h.state_mut().0;
         w.open();
         w.loaded.set_files(vec![edge("a", 0.0), edge("b", 10.0)]);
-        w.mark_dirty();
+        w.dirty = true;
         h.run();
         let show = |h: &mut Harness<Shown>, view: &str| {
             h.get_by_label(view).click();
@@ -2520,7 +2513,7 @@ mod tests {
 
         let w = &mut h.state_mut().0;
         w.loaded.set_files(vec![edge("a", 0.0)]);
-        w.mark_dirty();
+        w.dirty = true;
         h.run();
         assert!(colourful(&h.render().unwrap().into_raw()) < 5_000);
         assert!(h.state().0.note3d.is_some());
@@ -2531,7 +2524,7 @@ mod tests {
         down.y.reverse();
         let w = &mut h.state_mut().0;
         w.loaded.set_files(vec![edge("a", 0.0), down]);
-        w.mark_dirty();
+        w.dirty = true;
         h.run();
         assert!(colourful(&h.render().unwrap().into_raw()) > 20_000);
         assert_eq!(h.state().0.note3d, None);
