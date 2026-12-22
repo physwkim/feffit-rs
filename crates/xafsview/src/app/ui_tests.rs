@@ -1944,6 +1944,26 @@ fn a_formula_stays_for_a_group_whose_absorber_it_holds() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Every call that takes a glitch threshold refuses one that is not positive.
+#[test]
+fn a_glitch_threshold_must_be_positive() {
+    let dir = folder("nsig", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let app = h.state_mut();
+    let mu = app.session.groups[0].mu.clone();
+    for nsig in [0.0, -3.0] {
+        let e = app.apply_mcp_deglitch(Some(nsig), true).unwrap_err();
+        for action in ["find", "remove_auto"] {
+            let v = serde_json::json!({"action": action, "nsig": nsig});
+            let args = serde_json::from_value(v).unwrap();
+            assert_eq!(app.apply_mcp_edit_mu(&args), Err(e.clone()), "{action}");
+        }
+    }
+    assert_eq!(app.session.groups[0].mu, mu);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// An LCF target picked over MCP seeds the E range from its energies, and a
 /// target named again seeds it again, before the series checks the range.
 #[test]

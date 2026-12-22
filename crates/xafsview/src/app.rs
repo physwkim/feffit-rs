@@ -1811,6 +1811,15 @@ impl XafsViewApp {
         }
     }
 
+    /// The glitch threshold an MCP call gives, else the Edit μ(E) window's.
+    fn nsig(&self, given: Option<f64>) -> Result<f64, String> {
+        let nsig = given.unwrap_or(self.edit_xmu.auto_nsig);
+        if !nsig.is_finite() || nsig <= 0.0 {
+            return Err(format!("nsig must be a positive number, got {nsig}"));
+        }
+        Ok(nsig)
+    }
+
     /// MCP `edit_mu`: the named Edit μ(E) button as its [`CleanAction`], through
     /// the same dispatch as the window.
     fn apply_mcp_edit_mu(&mut self, a: &mcp::EditMuArgs) -> Result<String, String> {
@@ -1819,8 +1828,8 @@ impl XafsViewApp {
             v.ok_or_else(|| format!("edit_mu {:?} needs `{name}`", a.action))
         };
         let action = match a.action.to_ascii_lowercase().as_str() {
-            "find" => CleanAction::AutoFind(a.nsig.unwrap_or(self.edit_xmu.auto_nsig)),
-            "remove_auto" => CleanAction::AutoDeglitch(a.nsig.unwrap_or(self.edit_xmu.auto_nsig)),
+            "find" => CleanAction::AutoFind(self.nsig(a.nsig)?),
+            "remove_auto" => CleanAction::AutoDeglitch(self.nsig(a.nsig)?),
             "remove_point" => CleanAction::DeglitchPoint(match a.energy {
                 Some(e) => e,
                 // The window's "use clicked": the pinned pick, when it is on
@@ -1956,10 +1965,7 @@ impl XafsViewApp {
     /// candidates; `apply` removes them through [`Self::deglitch_targets`],
     /// the same owner the GUI batch button uses.
     fn apply_mcp_deglitch(&mut self, nsig: Option<f64>, apply: bool) -> Result<String, String> {
-        let nsig = nsig.unwrap_or(self.edit_xmu.auto_nsig);
-        if !nsig.is_finite() || nsig <= 0.0 {
-            return Err(format!("nsig must be a positive number, got {nsig}"));
-        }
+        let nsig = self.nsig(nsig)?;
         if apply {
             let (total, groups, targeted) = self.deglitch_targets(nsig);
             if targeted == 0 {
