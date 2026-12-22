@@ -26,7 +26,7 @@ use eframe::egui;
 use eframe::egui_wgpu::RenderState;
 use egui::Color32;
 use feffit::digits::{statistic, value_and_error};
-use feffit::xasdata::XasGroup;
+use feffit::xasdata::{ColumnFile, XasGroup};
 use feffit::xasproc::mathutils::interp_linear;
 use rsplot::{Colormap, ColormapMesh3D, YAxis};
 
@@ -178,6 +178,8 @@ fn on_grid(grid: &[f64], x: &[f64], y: &[f64]) -> Vec<f64> {
 /// - first cell starts with `E` otherwise → XANES already on one grid
 ///   (`x` + one column per scan) — the layout [`SeriesMap::to_dat`] writes.
 ///
+/// Rows may be in any order of x: they are sorted, as in every file read.
+///
 /// Returns the series with the skipped-line count folded into the error when
 /// a row cannot be read.
 pub fn parse_series_dat(text: &str) -> Result<SeriesMap, String> {
@@ -248,11 +250,21 @@ pub fn parse_series_dat(text: &str) -> Result<SeriesMap, String> {
         return Err("no data rows".into());
     }
 
-    if !paired {
-        let x: Vec<f64> = data.iter().map(|r| r[0]).collect();
-        let rows: Vec<Vec<f64>> = (0..labels.len())
-            .map(|i| data.iter().map(|r| r[1 + i]).collect())
+    // x and the columns measured on it, x rising.
+    let block = |columns: std::ops::Range<usize>| {
+        let columns = columns
+            .map(|c| data.iter().map(|r| r[c]).collect())
             .collect();
+        let read = ColumnFile {
+            columns,
+            ..Default::default()
+        };
+        let mut columns = read.sorted_by(0).into_owned().columns;
+        (columns.remove(0), columns)
+    };
+
+    if !paired {
+        let (x, rows) = block(0..ncols);
         return Ok(SeriesMap {
             kind,
             x,
@@ -263,7 +275,8 @@ pub fn parse_series_dat(text: &str) -> Result<SeriesMap, String> {
 
     // Column pairs: common grid over the first pair's energy span, every scan
     // interpolated onto it.
-    let e0: Vec<f64> = data.iter().map(|r| r[0]).collect();
+    let pairs: Vec<_> = (0..labels.len()).map(|i| block(2 * i..2 * i + 2)).collect();
+    let e0 = &pairs[0].0;
     let (lo, hi) = e0
         .iter()
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| {
@@ -273,13 +286,7 @@ pub fn parse_series_dat(text: &str) -> Result<SeriesMap, String> {
         return Err("the first energy column has no span".into());
     }
     let x = linspace(lo, hi, e0.len());
-    let rows: Vec<Vec<f64>> = (0..labels.len())
-        .map(|i| {
-            let e: Vec<f64> = data.iter().map(|r| r[2 * i]).collect();
-            let y: Vec<f64> = data.iter().map(|r| r[2 * i + 1]).collect();
-            on_grid(&x, &e, &y)
-        })
-        .collect();
+    let rows: Vec<Vec<f64>> = pairs.iter().map(|(e, y)| on_grid(&x, e, &y[0])).collect();
     Ok(SeriesMap {
         kind,
         x,
@@ -1581,6 +1588,39 @@ mod tests {
         // begins above the grid's first point.
         assert!(m.rows[1][0].is_nan());
         assert_eq!(m.rows[1][1..], [2.75, 3.75]);
+    }
+
+    #[test]
+    fn a_series_scanned_down_opens_as_the_one_scanned_up() {
+        let same = |up: &str, others: &[&str]| {
+            let up = parse_series_dat(up).expect("up");
+            assert!(up.x.is_sorted());
+            for other in others {
+                let m = parse_series_dat(other).expect("any order");
+                assert_eq!((&m.x, &m.labels), (&up.x, &up.labels));
+                assert_eq!(m.to_dat(None), up.to_dat(None));
+                assert_eq!(m.cut_short(), up.cut_short());
+            }
+        };
+        let pairs = |rows: &str| format!("Energy (eV)\ts0\tEnergy (eV)\ts1\n{rows}");
+        same(
+            &pairs("6339 1 6339.5 2\n6341 2 6341.5 3\n6343 4 6343.5 5\n"),
+            &[
+                &pairs("6343 4 6343.5 5\n6341 2 6341.5 3\n6339 1 6339.5 2\n"),
+                &pairs("6343 4 6339.5 2\n6341 2 6341.5 3\n6339 1 6343.5 5\n"),
+                &pairs("6341 2 6343.5 5\n6339 1 6339.5 2\n6343 4 6341.5 3\n"),
+            ],
+        );
+        for x in ["Energy (eV)", "R (angstrom)"] {
+            let shared = |rows: &str| format!("{x}\ts0\ts1\n{rows}");
+            same(
+                &shared("1 1 2\n2 3 4\n4 5 6\n"),
+                &[
+                    &shared("4 5 6\n2 3 4\n1 1 2\n"),
+                    &shared("2 3 4\n4 5 6\n1 1 2\n"),
+                ],
+            );
+        }
     }
 
     #[test]

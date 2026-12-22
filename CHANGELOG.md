@@ -591,6 +591,9 @@ versioned independently.
 - The wavelet map gives R as it is for any k step: a step whose inverse
   is no whole number (0.03, 0.08) put it up to 4 % off. χ(k) on uneven
   steps is interpolated onto even ones, and the window says so.
+- The In-situ map opens a series file whose rows run down in energy:
+  pairs of columns came out as an empty map, columns on one energy as a
+  map from right to left.
 
 ## [0.4.1] - 2026-12-17
 
