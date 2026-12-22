@@ -1201,7 +1201,8 @@ fn incbi(aa: f64, bb: f64, yy0: f64) -> f64 {
 /// that the Student-t CDF at `t` equals `p`. (`stdtr.c` `stdtri`, with the
 /// real-valued `rk = df` exactly as the integer `k` is used there.)
 ///
-/// This is the function larch reaches through `scipy.stats.t.ppf`.
+/// NaN unless `df > 0` and `0 < p < 1`. This is the function larch reaches
+/// through `scipy.stats.t.ppf`.
 pub fn t_ppf(p: f64, df: f64) -> f64 {
     let rk = df;
     if df <= 0.0 || p <= 0.0 || p >= 1.0 {

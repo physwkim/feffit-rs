@@ -22,7 +22,7 @@ pub fn ktoe(k: f64) -> f64 {
     k * k * KTOE
 }
 
-/// photo-electron energy (eV) -> wavenumber.
+/// photo-electron energy (eV) -> wavenumber; NaN below 0.
 #[inline]
 pub fn etok(energy: f64) -> f64 {
     (energy * ETOK).sqrt()

@@ -15,11 +15,13 @@ use std::time::Duration;
 
 use feffit::bkg::{bkg_knots, nspline, splev};
 use feffit::feffdat::{
-    FeffPath, Interp, KGrid, PathParams, ff2chi, gnxas, path2chi, sigma2_debye, sigma2_eins,
+    self, FeffPath, Interp, KGrid, PathParams, ff2chi, gnxas, path2chi, sigma2_debye, sigma2_eins,
 };
 #[cfg(feature = "spacegroup")]
 use feffit::feffinp::expand_sites;
-use feffit::feffinp::{self, Crystal, Lattice, Site, z_to_symbol};
+use feffit::feffinp::{self, Crystal, FeffInp, Lattice, Site, z_to_symbol};
+use feffit::lm::enorm;
+use feffit::outputs::complex_phase;
 use feffit::params::Parameters;
 use feffit::xafsft::{
     Window, fft_padded, ftwindow, ifft_padded, xftf, xftf_fast, xftf_prep, xftr, xftr_fast,
@@ -29,27 +31,35 @@ use feffit::xasdata::process::align::{
     AlignFit, AlignWith, Spectrum, align_groups, align_spectra, apply_alignment, calibrate_group,
     shift_group,
 };
-use feffit::xasdata::process::change_data_type;
 use feffit::xasdata::process::difference::{DiffForm, difference, spline_area};
 use feffit::xasdata::process::e0::{E0Method, e0_by, set_e0};
 use feffit::xasdata::process::logratio::{ChiQ, log_ratio, log_ratio_groups};
+use feffit::xasdata::process::merge::MergeSpace;
 use feffit::xasdata::process::peakfit::{Lineshape, PeakSpace, Shape, peak_fit};
 use feffit::xasdata::process::rebin::{RebinGrid, rebin_and_compute, rebin_group};
 use feffit::xasdata::process::selfabs::{Sample, XrayTables, atoms, booth, fluo, troger};
 use feffit::xasdata::process::whiteline::{white_line, white_line_of};
+use feffit::xasdata::process::{How, change_data_type, compute_like};
+use feffit::xasdata::xmu::{fluorescence_mu, sum_channels, transmission_mu};
 use feffit::xasdata::{
-    DataType, FtParams, RangeSide, Reference, SmoothForm, XasGroup, XftrParams, auto_deglitch,
-    autobk_group, deglitch_point, deglitch_range, find_glitches, normalize, reduce_all,
-    reduce_group, smooth_mu, trim, xftf_group, xftr_group,
+    ColumnFile, DataType, FtParams, RangeSide, Reference, Session, SmoothForm, Stages, XasGroup,
+    XftrParams, auto_deglitch, autobk_group, deglitch_point, deglitch_range, find_glitches,
+    normalize, reduce_all, reduce_group, smooth_mu, trim, xftf_group, xftr_group,
 };
-use feffit::xasproc::clean::{deglitch_point_mask, deglitch_range_mask, glitch_indices, trim_mask};
+use feffit::xasproc::clean::{
+    deglitch_point_mask, deglitch_range_mask, drop_indices_mask, glitch_indices, select, trim_mask,
+};
 use feffit::xasproc::lincombo::{LincomboParams, groups2matrix, lincombo_fit};
-use feffit::xasproc::mathutils::{convolve_full, convolve_valid, dmude, gradient, polyfit, smooth};
+use feffit::xasproc::mathutils::{
+    self, convolve_full, convolve_valid, dmude, gradient, index_nearest, index_of, polyfit,
+    remove_nans2, smooth,
+};
 use feffit::xasproc::pca::{pca_fit, pca_train};
+use feffit::xasproc::special::{erf, erfc, t_ppf};
 use feffit::xasproc::{
     AutobkParams, ConvParams, DeconvForm, DeconvParams, Edge, MbackNormParams, MbackParams,
-    PreEdgeParams, autobk, autobk_delta_chi, diffkk, mback, mback_norm, pre_edge,
-    preedge::norm_range, xas_convolve, xas_deconvolve,
+    PreEdgeParams, autobk, autobk_delta_chi, diffkk, energy_rows, find_e0, mback, mback_norm,
+    pre_edge, preedge::norm_range, xas_convolve, xas_deconvolve,
 };
 use feffit::{
     DataSet, FitDataSet, FitSpace, PathSpec, Spec, Transform, feffit, feffit_eval, xafsft,
@@ -1778,23 +1788,216 @@ fn expanded() -> Vec<Case> {
     ]
 }
 
-/// Every energy is as far from one that large: none is the nearest.
-#[test]
-fn no_point_is_nearest_to_an_energy_without_bounds() {
-    let (energy, _) = spectrum(&At::default());
-    for e in [f64::INFINITY, 1e300] {
-        let point = says!(deglitch_point_mask(&energy, e));
-        let above = says!(deglitch_range_mask(&energy, RangeSide::Above, e, 0.0));
-        for text in [point, above].concat() {
-            assert_eq!(kind(&text), Kind::Refused, "{e}: {text}");
-        }
+/// The measured channels of a scan: energy, I0, It, I_ref and a detector.
+const SCAN: [&str; 5] = ["energy", "i0", "it", "iref", "i1"];
+
+fn columns_of(at: &At) -> ColumnFile {
+    let (energy, mu) = spectrum(at);
+    let channel = |f: fn(f64) -> f64| mu.iter().map(|&m| f(m)).collect::<Vec<f64>>();
+    ColumnFile {
+        labels: SCAN.map(str::to_owned).to_vec(),
+        columns: vec![
+            energy,
+            channel(|_| 1e5),
+            channel(|m| 1e5 * (-m).exp()),
+            channel(|m| 5e4 * (-1.2 * m).exp()),
+            channel(|m| 1e3 * m),
+        ],
+        ..ColumnFile::default()
     }
 }
 
-#[test]
-fn every_number_is_computed_with_or_refused_by_name() {
-    std::panic::set_hook(Box::new(|_| ()));
-    let wrong: Vec<String> = [
+fn columns() -> Vec<Case> {
+    vec![
+        ("ColumnFile::column", |at| {
+            says!(columns_of(at).column(at.count("index", 2)))
+        }),
+        ("ColumnFile::sorted_by", |at| {
+            says!(&columns_of(at).sorted_by(at.count("key", 2)).columns)
+        }),
+        ("transmission_mu", |at| {
+            let cf = columns_of(at);
+            each!(cf.nrows(), transmission_mu(&cf.columns[1], &cf.columns[2]))
+        }),
+        ("fluorescence_mu", |at| {
+            let cf = columns_of(at);
+            each!(cf.nrows(), fluorescence_mu(&cf.columns[4], &cf.columns[1]))
+        }),
+        ("sum_channels", |at| {
+            let cf = columns_of(at);
+            each!(cf.nrows(), sum_channels(&[&cf.columns[1], &cf.columns[2]]))
+        }),
+    ]
+}
+
+fn at_session(at: &At, run: impl Fn(&mut Session, usize) -> bool) -> Vec<String> {
+    let mut s = Session::default();
+    for label in ["a", "b", "c"] {
+        s.add_group(XasGroup::from_mu(label, vec![1.0], vec![1.0]));
+    }
+    s.set_selected(1, true);
+    let done = run(&mut s, at.count("idx", 1));
+    let labels: Vec<_> = s.groups.iter().map(|g| g.label.clone()).collect();
+    fills!(done, (labels, s.current, s.selected.clone()))
+}
+
+fn sessions() -> Vec<Case> {
+    vec![
+        ("Session::remove_group", |at| {
+            at_session(at, |s, idx| s.remove_group(idx).is_some())
+        }),
+        ("Session::is_selected", |at| {
+            at_session(at, |s, idx| s.is_selected(idx))
+        }),
+        ("Session::set_selected", |at| {
+            at_session(at, |s, idx| {
+                s.set_selected(idx, true);
+                s.is_selected(idx)
+            })
+        }),
+        ("Shape::param_name", |at| {
+            says!(Shape::Voigt.param_name(at.count("i", 3)))
+        }),
+        ("FeffInp::potential", |at| {
+            let inp = FeffInp::parse("POTENTIALS\n0 29\n1 8\nATOMS\n0 0 0 0\n2 0 0 1\n").unwrap();
+            says!(inp.potential(at.count("ipot", 1)).map(|p| p.ipot))
+        }),
+    ]
+}
+
+fn solvers() -> Vec<Case> {
+    vec![
+        ("enorm", |at| says!(enorm(&chi_of_k(at).1))),
+        ("Parameters::set_var_values", |at| {
+            bounded_at(at, |p, v| p.set_var_values(v))
+        }),
+        ("Parameters::set_var_internal", |at| {
+            bounded_at(at, |p, v| p.set_var_internal(v))
+        }),
+        ("Transform::fftr", |at| {
+            at_transform(at, FitSpace::R, |t| says!(t.fftr(&complex(at))))
+        }),
+        ("DataSet::model_chi_sum", |at| {
+            at_data_sets(at, |ds| match ds.prepare_fit(None) {
+                Ok(()) => says!(ds.model_chi_sum()),
+                refused => says!(refused),
+            })
+        }),
+    ]
+}
+
+fn bounded_at(at: &At, set: fn(&mut Parameters, &[f64])) -> Vec<String> {
+    let mut p = Parameters::new();
+    p.add_var_bounded("sig (value)", 0.003, 0.0, 0.1).unwrap();
+    p.add_var("amp", 1.0);
+    set(&mut p, &[at.num("sig", 0.004), at.num("amp", 0.9)]);
+    let done = p.update_constraints();
+    fills!(done, p.symbols())
+}
+
+/// Functions of data alone, or of a place in them.
+fn lookups() -> Vec<Case> {
+    vec![
+        ("find_e0", |at| {
+            let (energy, mu) = spectrum(at);
+            says!(find_e0(&energy, &mu))
+        }),
+        ("energy_rows", |at| {
+            let (energy, mu) = spectrum(at);
+            each!(energy.len(), energy_rows(&energy, &mu).1)
+        }),
+        ("remove_nans2", |at| {
+            let (energy, mu) = spectrum(at);
+            each!(energy.len(), remove_nans2(&energy, &mu).0)
+        }),
+        ("complex_phase", |at| {
+            let (re, im) = chi_of_k(at);
+            each!(re.len(), complex_phase(&re, &im))
+        }),
+        ("drop_indices_mask", |at| {
+            let (energy, _) = spectrum(at);
+            let mask = drop_indices_mask(&energy, &[at.count("drop", 3)]);
+            each!(energy.len(), mask)
+        }),
+        ("select", |at| {
+            let (energy, _) = spectrum(at);
+            each!(energy.len(), select(&vec![true; energy.len()], &energy))
+        }),
+        ("index_of", |at| {
+            says!(index_of(&spectrum(at).0, at.num("value", 9000.0)))
+        }),
+        ("index_nearest", |at| {
+            says!(index_nearest(&spectrum(at).0, at.num("value", 9000.0)))
+        }),
+    ]
+}
+
+/// Spectra as projects hold them, and the steps that compute them.
+fn projects() -> Vec<Case> {
+    vec![
+        ("Stages::run", |at| {
+            let mut g = normalized("a", at);
+            let done = Stages::Background.run(&mut g, &reduce_params(at));
+            fills!(done, numbers(&g))
+        }),
+        ("Stages::run", |at| {
+            let (k, chi) = chi_of_k(at);
+            let mut g = XasGroup::from_chi("a", k, chi);
+            let p = ReduceParams {
+                ft: ft(at, Window::Hanning),
+                xftr: xr(at, Window::Hanning),
+                ..ReduceParams::default()
+            };
+            let done = Stages::Transform.run(&mut g, &p);
+            fills!(done, numbers(&g))
+        }),
+        ("compute_like", |at| {
+            let like = normalized("a", at);
+            let mut g = like.clone();
+            let done = compute_like(&mut g, &like, How::Merge(MergeSpace::Mu), &fallback(at));
+            fills!(done, numbers(&g))
+        }),
+    ]
+}
+
+/// Functions of mathematics: at a number outside their domain they give a NaN
+/// and past the largest number an infinite one, as they are documented to.
+fn mathematics() -> Vec<Case> {
+    vec![
+        ("ktoe", |at| {
+            let k = at.num("k", 2.0);
+            says!((feffdat::ktoe(k), mathutils::ktoe(k)))
+        }),
+        ("etok", |at| {
+            let energy = at.num("energy", 2.0);
+            says!((feffdat::etok(energy), mathutils::etok(energy)))
+        }),
+        ("gamma", |at| says!(feffdat::gamma(at.num("x", 2.5)))),
+        ("i0", |at| {
+            says!(feffit::xafsft::bessel::i0(at.num("x", 2.5)))
+        }),
+        ("erf", |at| says!(erf(at.num("x", 0.5)))),
+        ("erfc", |at| says!(erfc(at.num("a", 0.5)))),
+        ("t_ppf", |at| {
+            let df = at.num("df", 500.0);
+            [0.8413, 0.4, 0.01]
+                .map(|p| says!(t_ppf(at.num("p", p), df)))
+                .concat()
+        }),
+        ("atomic_mass", |at| {
+            says!(feffdat::atomic_mass(at.int("iz", 29).into()))
+        }),
+        ("Parameters::var_scale_gradients", |at| {
+            let mut p = Parameters::new();
+            p.add_var_bounded("sig", 0.003, 0.0, 0.1).unwrap();
+            p.add_var("amp", 1.0);
+            says!(p.var_scale_gradients(&[at.num("internal", 0.1), 1.0]))
+        }),
+    ]
+}
+
+fn cases() -> Vec<Case> {
+    [
         transforms(),
         feffdat(),
         data_sets(),
@@ -1810,46 +2013,77 @@ fn every_number_is_computed_with_or_refused_by_name() {
         mixtures(),
         crystals(),
         expanded(),
+        columns(),
+        sessions(),
+        solvers(),
+        lookups(),
+        projects(),
     ]
     .concat()
-    .par_iter()
-    .flat_map(|&(function, run)| {
-        let own = call(function.to_owned(), run, At::default());
-        let (said, at) = match own {
-            Ok(done) => done,
-            Err(why) => return vec![format!("{function} {why}")],
-        };
-        let mut found: Vec<String> = said
-            .iter()
-            .filter_map(|text| match kind(text) {
-                Kind::Computed => not_finite(text),
-                _ => Some(format!("does not run: {text}")),
-            })
-            .map(|why| format!("{function} as it is {why}"))
-            .collect();
-        let calls: Vec<(String, Value)> = at
-            .asked
-            .into_inner()
-            .into_iter()
-            .flat_map(|(param, own)| own.swept().into_iter().map(move |v| (param.clone(), v)))
-            .collect();
-        found.par_extend(calls.into_par_iter().filter_map(|(param, value)| {
-            let name = format!("{function} with {param} = {value:?}");
-            let at = At {
-                swept: Some((param.clone(), value)),
-                ..At::default()
+}
+
+/// Every energy is as far from one that large: none is the nearest.
+#[test]
+fn no_point_is_nearest_to_an_energy_without_bounds() {
+    let (energy, _) = spectrum(&At::default());
+    for e in [f64::INFINITY, 1e300] {
+        let point = says!(deglitch_point_mask(&energy, e));
+        let above = says!(deglitch_range_mask(&energy, RangeSide::Above, e, 0.0));
+        for text in [point, above].concat() {
+            assert_eq!(kind(&text), Kind::Refused, "{e}: {text}");
+        }
+    }
+}
+
+/// What each of `cases`, at its own numbers and with each in turn at the values
+/// swept through it, says that `wrong` finds wrong.
+fn sweep(cases: &[Case], wrong: fn(&str, &str, Value) -> Option<String>) -> Vec<String> {
+    cases
+        .par_iter()
+        .flat_map(|&(function, run)| {
+            let own = call(function.to_owned(), run, At::default());
+            let (said, at) = match own {
+                Ok(done) => done,
+                Err(why) => return vec![format!("{function} {why}")],
             };
-            match call(name.clone(), run, at) {
-                Err(why) => Some(format!("{name} {why}")),
-                Ok((said, _)) => said
-                    .iter()
-                    .find_map(|text| wrong(text, &param, value))
-                    .map(|why| format!("{name}: {why}")),
-            }
-        }));
-        found
-    })
-    .collect();
+            let mut found: Vec<String> = said
+                .iter()
+                .filter_map(|text| match kind(text) {
+                    Kind::Computed => not_finite(text),
+                    _ => Some(format!("does not run: {text}")),
+                })
+                .map(|why| format!("{function} as it is {why}"))
+                .collect();
+            let calls: Vec<(String, Value)> = at
+                .asked
+                .into_inner()
+                .into_iter()
+                .flat_map(|(param, own)| own.swept().into_iter().map(move |v| (param.clone(), v)))
+                .collect();
+            found.par_extend(calls.into_par_iter().filter_map(|(param, value)| {
+                let name = format!("{function} with {param} = {value:?}");
+                let at = At {
+                    swept: Some((param.clone(), value)),
+                    ..At::default()
+                };
+                match call(name.clone(), run, at) {
+                    Err(why) => Some(format!("{name} {why}")),
+                    Ok((said, _)) => said
+                        .iter()
+                        .find_map(|text| wrong(text, &param, value))
+                        .map(|why| format!("{name}: {why}")),
+                }
+            }));
+            found
+        })
+        .collect()
+}
+
+#[test]
+fn every_number_is_computed_with_or_refused_by_name() {
+    std::panic::set_hook(Box::new(|_| ()));
+    let mut found = sweep(&cases(), wrong);
+    found.extend(sweep(&mathematics(), |_, _, _| None));
     let _ = std::panic::take_hook();
-    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    assert!(found.is_empty(), "\n{}", found.join("\n"));
 }

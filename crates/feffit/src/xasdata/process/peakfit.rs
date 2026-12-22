@@ -93,7 +93,7 @@ impl Shape {
         }
     }
 
-    /// The name of parameter `i`.
+    /// The name of parameter `i`, empty past the last.
     pub fn param_name(self, i: usize) -> &'static str {
         match (i, self) {
             (0, _) => "height",

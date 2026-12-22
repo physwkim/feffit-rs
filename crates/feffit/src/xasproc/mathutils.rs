@@ -55,7 +55,8 @@ pub(crate) fn py_slice(len: usize, start: i64, stop: i64) -> std::ops::Range<usi
 }
 
 /// `larch.math.index_of`: index of `array` *at or below* `value`; `0` if
-/// `value < min(array)`. Works on unsorted arrays (max index satisfying `<=`).
+/// `value < min(array)`, for a NaN `value` and for no array. Works on unsorted
+/// arrays (max index satisfying `<=`).
 pub fn index_of(array: &[f64], value: f64) -> usize {
     if array.is_empty() {
         return 0;
@@ -74,7 +75,8 @@ pub fn index_of(array: &[f64], value: f64) -> usize {
 }
 
 /// `larch.math.index_nearest`: index of `array` nearest `value` (first on ties,
-/// matching `np.abs(array-value).argmin()`).
+/// matching `np.abs(array-value).argmin()`); `0` when none is, as for a NaN
+/// `value` and for no array.
 pub fn index_nearest(array: &[f64], value: f64) -> usize {
     let mut best = 0;
     let mut bestd = f64::INFINITY;
