@@ -100,7 +100,7 @@ impl KGrid {
 /// A Feff path: the parsed file plus its path parameters and cached splines.
 #[derive(Debug, Clone)]
 pub struct FeffPath {
-    pub feffdat: FeffDatFile,
+    feffdat: FeffDatFile,
     pub params: PathParams,
     pub use_path: bool,
 
@@ -148,6 +148,11 @@ impl FeffPath {
             chi: Vec::new(),
             chi_imag: Vec::new(),
         })
+    }
+
+    /// The file the path is computed from.
+    pub fn feffdat(&self) -> &FeffDatFile {
+        &self.feffdat
     }
 
     /// Replace the path parameters (builder-style).

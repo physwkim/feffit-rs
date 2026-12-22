@@ -36,10 +36,10 @@ fn realimag(z: &[num_complex::Complex64]) -> Vec<f64> {
 /// model k-grid, interpolated data, and noise estimates.
 #[derive(Debug, Clone)]
 pub struct DataSet {
-    pub data_k: Vec<f64>,
-    pub data_chi: Vec<f64>,
+    data_k: Vec<f64>,
+    data_chi: Vec<f64>,
+    transform: Transform,
     pub paths: Vec<FeffPath>,
-    pub transform: Transform,
     /// Interpolation used to evaluate path chi(k); larch's feffit default is cubic.
     pub interp: Interp,
 
@@ -90,6 +90,22 @@ impl DataSet {
             bkg_nspline: 0,
             bkg_coefs: Vec::new(),
         }
+    }
+
+    /// The k of the data.
+    pub fn data_k(&self) -> &[f64] {
+        &self.data_k
+    }
+
+    /// The χ(k) of the data.
+    pub fn data_chi(&self) -> &[f64] {
+        &self.data_chi
+    }
+
+    /// The transform the data are fitted with, its rmin and rbkg as
+    /// [`DataSet::prepare_fit`] sets them for a refined background.
+    pub fn transform(&self) -> &Transform {
+        &self.transform
     }
 
     /// Enable background refinement for this dataset (larch `refine_bkg=True`).

@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use feffit::bkg::{bkg_knots, nspline, splev};
 use feffit::feffdat::{
-    self, CubicSpline, FeffPath, GeomAtom, Interp, KGrid, PathParams, ff2chi, gnxas, path2chi,
-    sigma2_debye, sigma2_eins,
+    self, CubicSpline, FeffDatFile, FeffPath, GeomAtom, Interp, KGrid, PathParams, ff2chi, gnxas,
+    path2chi, sigma2_debye, sigma2_eins,
 };
 #[cfg(feature = "spacegroup")]
 use feffit::feffinp::expand_sites;
@@ -434,9 +434,13 @@ fn xr(at: &At, window: Window) -> XftrParams {
     }
 }
 
-fn feff_path(file: &str, at: &At) -> FeffPath {
+fn feff_dat(file: &str) -> FeffDatFile {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
-    let path = FeffPath::from_path(dir.join(file)).unwrap();
+    FeffDatFile::from_path(dir.join(file)).unwrap()
+}
+
+fn feff_path(file: &str, at: &At) -> FeffPath {
+    let path = FeffPath::new(feff_dat(file)).unwrap();
     let own = path.params;
     path.with_params(PathParams {
         degen: at.num("PathParams.degen", own.degen),
@@ -459,7 +463,7 @@ fn k_grid(at: &At) -> KGrid {
 
 /// The atoms of a path, or as many of them as are swept.
 fn atoms_of(file: &str, at: &At) -> Vec<GeomAtom> {
-    let mut atoms = feff_path(file, &At::default()).feffdat.geom;
+    let mut atoms = feff_dat(file).geom;
     atoms.truncate(at.cut(vec![0.0; atoms.len()]).len());
     atoms
 }
@@ -2399,11 +2403,13 @@ const WITHOUT_A_CASE: [(&str, &[&str]); 4] = [
         ],
     ),
     (
-        "gives or sets what a data set holds, computed in the cases of others",
+        "gives or sets what a data set or a path holds, computed in the cases of others",
         &[
             "DataSet::bkg_knots",
             "DataSet::bkg_nspline",
             "DataSet::chi_interp",
+            "DataSet::data_chi",
+            "DataSet::data_k",
             "DataSet::enable_refine_bkg",
             "DataSet::epsilon_k",
             "DataSet::epsilon_r",
@@ -2413,6 +2419,8 @@ const WITHOUT_A_CASE: [(&str, &[&str]); 4] = [
             "DataSet::n_idp",
             "DataSet::new",
             "DataSet::refine_bkg",
+            "DataSet::transform",
+            "FeffPath::feffdat",
         ],
     ),
     (
@@ -2491,6 +2499,41 @@ fn every_number_a_function_is_given_is_swept() {
         .filter(|f| !given.contains_key(**f));
     wrong.extend(gone.map(|f| format!("{f} is given no number, or is gone")));
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
+/// Public fields of types that keep state in private ones, and why none of it
+/// is wrong when one is given another value.
+const REPLACED_FREELY: [(&str, &[&str]); 2] = [
+    (
+        "read anew by each computation",
+        &[
+            "DataSet.interp",
+            "DataSet.paths",
+            "FeffPath.params",
+            "FeffPath.use_path",
+        ],
+    ),
+    (
+        "written by calc_chi, and read by no computation before that",
+        &["FeffPath.chi", "FeffPath.chi_imag", "FeffPath.k"],
+    ),
+];
+
+/// A type that computes what it keeps in private fields shows what it computed
+/// it from through functions alone, so no caller can part the two.
+#[test]
+fn no_field_state_was_computed_from_can_be_replaced() {
+    let free: BTreeSet<String> = REPLACED_FREELY
+        .iter()
+        .flat_map(|(_, fields)| *fields)
+        .map(|f| (*f).to_owned())
+        .collect();
+    let found = sources::public_beside_private();
+    let wrong: Vec<_> = found.symmetric_difference(&free).collect();
+    assert!(
+        wrong.is_empty(),
+        "public beside private state with no reason, or gone: {wrong:?}"
+    );
 }
 
 /// Every energy is as far from one that large: none is the nearest.

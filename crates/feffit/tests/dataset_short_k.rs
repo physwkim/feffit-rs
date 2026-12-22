@@ -15,7 +15,7 @@ const PATH: &str = "tests/data/feff0001.dat";
 /// Synthetic first-shell χ(k) from `feff0001.dat`, cut at `kmax_data`.
 fn short_data(kmax_data: f64) -> (Vec<f64>, Vec<f64>, f64) {
     let probe = FeffPath::from_path(PATH).unwrap();
-    let degen = probe.feffdat.degen;
+    let degen = probe.feffdat().degen;
     let mut truth = probe.with_params(PathParams {
         s02: 0.9,
         sigma2: 0.005,

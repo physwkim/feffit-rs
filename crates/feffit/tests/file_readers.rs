@@ -25,7 +25,7 @@ impl Found for FeffDatFile {
 
 impl Found for FeffPath {
     fn found(&self) -> usize {
-        self.feffdat.k.len()
+        self.feffdat().k.len()
     }
 }
 

@@ -14,6 +14,20 @@ type Parts = Vec<(String, String)>;
 struct Sources {
     functions: Vec<(String, Parts)>,
     types: BTreeMap<String, Parts>,
+    /// The structs with fields a caller cannot reach.
+    with_private: BTreeSet<String>,
+}
+
+/// Each public field of a struct that has private ones too, under its type's
+/// name.
+pub fn public_beside_private() -> BTreeSet<String> {
+    let sources = Sources::read();
+    sources
+        .with_private
+        .iter()
+        .flat_map(|of| &sources.types[of])
+        .map(|(field, _)| field.clone())
+        .collect()
 }
 
 /// Each public function given numbers, with their names: a parameter's, or a
@@ -40,6 +54,7 @@ impl Sources {
         let mut read = Sources {
             functions: Vec::new(),
             types: BTreeMap::new(),
+            with_private: BTreeSet::new(),
         };
         let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
         while let Some(dir) = dirs.pop() {
@@ -101,7 +116,15 @@ impl Sources {
             let head = item.lines().next().unwrap();
             if head.ends_with('{') {
                 let of = word(item);
-                let fields = item.lines().take_while(|l| *l != "}");
+                let fields = item.lines().skip(1).take_while(|l| *l != "}");
+                let private = |l: &str| {
+                    l.strip_prefix("    ").is_some_and(|f| {
+                        f.starts_with(char::is_alphabetic) && !f.starts_with("pub ")
+                    })
+                };
+                if fields.clone().any(private) {
+                    self.with_private.insert(of.to_owned());
+                }
                 let fields = fields.filter_map(|l| l.strip_prefix("    pub ")?.split_once(": "));
                 let parts = fields.map(|(field, t)| {
                     (format!("{of}.{field}"), t.trim_end_matches(',').to_owned())

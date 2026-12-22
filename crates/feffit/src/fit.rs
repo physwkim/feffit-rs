@@ -496,7 +496,7 @@ fn apply_params(
     let base = params.symbols();
     for (di, (fds, cds)) in datasets.iter_mut().zip(compiled).enumerate() {
         for (path, cspec) in fds.dataset.paths.iter_mut().zip(cds) {
-            path.params = cspec.eval(&base, defs, &path.feffdat)?;
+            path.params = cspec.eval(&base, defs, path.feffdat())?;
         }
         // feed the current background spline coefficients (the `bkg*` variables)
         // into the dataset so its residual subtracts the refined background.
@@ -569,10 +569,10 @@ fn fit_with(
         // k residual is empty (lmdif then rejects the problem) and the R/q
         // transforms of an all-zero window give NaN statistics.
         if fds.dataset.fit_k_range().is_empty() {
-            let t = &fds.dataset.transform;
+            let t = fds.dataset.transform();
             let data_kmax = fds
                 .dataset
-                .data_k
+                .data_k()
                 .iter()
                 .copied()
                 .fold(f64::NEG_INFINITY, f64::max);
@@ -582,7 +582,7 @@ fn fit_with(
                 t.kmax()
             )));
         }
-        let t = &fds.dataset.transform;
+        let t = fds.dataset.transform();
         let none_in_r = match t.fitspace() {
             FitSpace::K => false,
             FitSpace::R | FitSpace::W => fds.dataset.fit_r_range().is_empty(),
@@ -797,7 +797,7 @@ fn fit_with(
     let mut path_params = Vec::new();
     for (di, (fds, cds)) in datasets.iter().zip(&compiled).enumerate() {
         for (pi, (path, cspec)) in fds.dataset.paths.iter().zip(cds).enumerate() {
-            let vgs = cspec.eval_dual(&base, &grads, defs, nvarys, &path.feffdat)?;
+            let vgs = cspec.eval_dual(&base, &grads, defs, nvarys, path.feffdat())?;
             for (k, (value, g)) in vgs.iter().enumerate() {
                 path_params.push(PathParam {
                     dataset: di,
@@ -854,7 +854,7 @@ mod path_def_tests {
             .map(|p| PathSpec {
                 deltar: Spec::Expr(deltar.into()),
                 sigma2: Spec::Expr(sigma2.into()),
-                ..PathSpec::defaults(p.feffdat.degen)
+                ..PathSpec::defaults(p.feffdat().degen)
             })
             .collect();
         let k: Vec<f64> = (0..300).map(|i| 0.05 * i as f64).collect();
@@ -878,7 +878,7 @@ mod path_def_tests {
         params.add_expr("plain", "alpha*3");
         let got = eval(&mut params, "twice", "ss + plain").expect("per-path definitions evaluate");
         for (pp, file) in got.iter().zip(["feff0001.dat", "feff0002.dat"]) {
-            let fdat = path(file).feffdat;
+            let fdat = path(file).feffdat().clone();
             assert!((pp.deltar - 2.0 * 0.02 * fdat.reff).abs() < 1e-12, "{file}");
             let ss = sigma2_eins(300.0, 250.0, &fdat.geom).unwrap();
             assert!((pp.sigma2 - (ss + 0.06)).abs() < 1e-12, "{file}");
@@ -917,7 +917,7 @@ mod path_def_tests {
         }
         let got = eval(&mut params, "d40 * 1e-13", "0").expect("the chain evaluates");
         for (pp, file) in got.iter().zip(["feff0001.dat", "feff0002.dat"]) {
-            let want = 2f64.powi(40) * path(file).feffdat.reff * 1e-13;
+            let want = 2f64.powi(40) * path(file).feffdat().reff * 1e-13;
             assert!((pp.deltar - want).abs() < 1e-12 * want, "{file}");
         }
     }

@@ -233,9 +233,9 @@ impl PathRow {
     /// from the file, `e0`/`Δr` bound to the shared globals, the amplitude
     /// `amp·N`, and a refined per-path σ² — ready to fit.
     fn new(label: String, path: FeffPath, number: usize) -> Self {
-        let reff = path.feffdat.reff;
-        let nleg = path.feffdat.nleg;
-        let degen = format!("{}", path.feffdat.degen);
+        let reff = path.feffdat().reff;
+        let nleg = path.feffdat().nleg;
+        let degen = format!("{}", path.feffdat().degen);
         Self {
             label,
             number,
@@ -255,7 +255,7 @@ impl PathRow {
     /// Reset this path's parameters to the standard first-shell starter wiring
     /// (the original "Init" button for the selected path).
     fn reset_specs(&mut self) {
-        self.degen = format!("{}", self.path.feffdat.degen);
+        self.degen = format!("{}", self.path.feffdat().degen);
         self.e0 = "del_e0".to_owned();
         self.ei = "0".to_owned();
         self.deltar = "alpha*reff".to_owned();
@@ -309,7 +309,7 @@ fn on_transform_grid(trans: &Transform, k: &[f64], chi: &[f64]) -> (Vec<f64>, Ve
 fn model_chi_at(dataset: &mut DataSet, k: &[f64]) -> Result<Vec<f64>, BadNumber> {
     // The first point of a path's grid is taken as k = 0 and extrapolated from
     // the next two, so a `k` that starts later is given a point before it.
-    let lead = usize::from(k.first().is_some_and(|&k| k >= dataset.transform.kstep()));
+    let lead = usize::from(k.first().is_some_and(|&k| k >= dataset.transform().kstep()));
     let mut grid = vec![0.0; lead];
     grid.extend_from_slice(k);
     let (_, mut chi) = ff2chi(&mut dataset.paths, &KGrid::Explicit(grid), dataset.interp)?;
@@ -2793,7 +2793,7 @@ mod tests {
         let want: Vec<f64> = ui
             .paths
             .iter()
-            .map(|r| 0.01 * r.path.feffdat.reff)
+            .map(|r| 0.01 * r.path.feffdat().reff)
             .collect();
         assert_eq!(deltar, want);
     }

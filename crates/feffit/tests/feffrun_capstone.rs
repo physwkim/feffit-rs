@@ -57,15 +57,16 @@ fn feffrun_to_feffit_recovers_known_path_params() {
     // Sanity: Cu fcc first shell — single-scattering, 12-fold, reff ≈ 2.55 Å.
     let probe = FeffPath::from_path(&first).unwrap();
     assert_eq!(
-        probe.feffdat.nleg, 2,
+        probe.feffdat().nleg,
+        2,
         "first path should be single-scattering"
     );
     assert!(
-        (probe.feffdat.reff - 2.55).abs() < 0.05,
+        (probe.feffdat().reff - 2.55).abs() < 0.05,
         "reff {} not ~2.55 Å",
-        probe.feffdat.reff
+        probe.feffdat().reff
     );
-    let degen = probe.feffdat.degen;
+    let degen = probe.feffdat().degen;
 
     // 2. Synthetic data: χ(k) of this path at KNOWN parameters.
     const TRUE_S02: f64 = 0.9;

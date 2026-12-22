@@ -194,7 +194,7 @@ impl Ref {
 /// script: s02='amp', e0='del_e0', deltar='alpha*reff', sigma2=`sig2_expr`.
 fn wired_path(fname: &str, sig2_expr: &str) -> (FeffPath, PathSpec) {
     let path = FeffPath::from_path(data_dir().join(fname)).unwrap();
-    let mut spec = PathSpec::defaults(path.feffdat.degen);
+    let mut spec = PathSpec::defaults(path.feffdat().degen);
     spec.s02 = Spec::Expr("amp".into());
     spec.e0 = Spec::Expr("del_e0".into());
     spec.deltar = Spec::Expr("alpha*reff".into());
@@ -708,7 +708,7 @@ fn feffit_sigma2_eins_matches_larch() {
     let r = Ref::load_named("ref_feffit_sigma2.txt");
 
     let path = FeffPath::from_path(data_dir().join("feff0001.dat")).unwrap();
-    let mut spec = PathSpec::defaults(path.feffdat.degen);
+    let mut spec = PathSpec::defaults(path.feffdat().degen);
     spec.s02 = Spec::Expr("amp".into());
     spec.e0 = Spec::Expr("del_e0".into());
     spec.sigma2 = Spec::Expr("sigma2_eins(temp, theta)".into());
@@ -790,8 +790,8 @@ fn feffit_sigma2_debye_propagation_consistent() {
     let r = Ref::load_named("ref_feffit_sigma2.txt");
 
     let path = FeffPath::from_path(data_dir().join("feff0001.dat")).unwrap();
-    let fdat = path.feffdat.clone();
-    let mut spec = PathSpec::defaults(path.feffdat.degen);
+    let fdat = path.feffdat().clone();
+    let mut spec = PathSpec::defaults(path.feffdat().degen);
     spec.s02 = Spec::Expr("amp".into());
     spec.sigma2 = Spec::Expr("sigma2_debye(temp, thetad)".into());
 
@@ -889,7 +889,7 @@ fn fit_with_defs(
     };
     let path = || FeffPath::from_path(data_dir().join("feff0001.dat")).unwrap();
     let truth = path();
-    let degen = truth.feffdat.degen;
+    let degen = truth.feffdat().degen;
     let mut model = [FitDataSet {
         dataset: DataSet::new(k.clone(), vec![0.0; k.len()], vec![truth], transform()),
         specs: vec![PathSpec {

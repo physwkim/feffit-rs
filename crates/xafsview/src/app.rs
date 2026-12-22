@@ -1187,7 +1187,8 @@ impl XafsViewApp {
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "path".to_owned())
         });
-        let (reff, nleg, degen) = (fp.feffdat.reff, fp.feffdat.nleg, fp.feffdat.degen);
+        let file = fp.feffdat();
+        let (reff, nleg, degen) = (file.reff, file.nleg, file.degen);
         let wiring = crate::feffit_ui::PathWiring {
             degen: args.degen,
             e0: args.e0,
