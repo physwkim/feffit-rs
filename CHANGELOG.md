@@ -520,6 +520,9 @@ versioned independently.
   matrix".
 - Fit peaks of the In-situ windows fits a clean peak on a level
   background; it ended with "singular normal matrix".
+- Fit peaks of the In-situ windows says why a profile has no fit: no
+  peak, a point that is not finite, or where the peak went; it said
+  "singular normal matrix".
 
 ## [0.4.1] - 2026-12-17
 

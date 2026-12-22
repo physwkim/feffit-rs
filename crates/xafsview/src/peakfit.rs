@@ -41,6 +41,8 @@
 //! - uncertainties are scaled by √(reduced χ²); Gefit reports the
 //!   unit-variance ones when the fit is unweighted.
 
+use feffit::digits::statistic;
+
 /// `FWHM / σ` of a Gaussian, `2·√(2·ln 2)`.
 const FWHM_PER_SIGMA: f64 = 2.354_820_045_030_949;
 /// `SpecfitFunctions` defaults: the search FWHM in points and the Mariscotti
@@ -60,6 +62,8 @@ const DELTACHI: f64 = 0.01;
 const DERIVATIVE_STEP: f64 = 0.000_01;
 /// `SpecfitFuns.seek` gives up past this many peaks.
 const SEEK_MAX_PEAKS: usize = 150;
+/// A height above the background, in the curve's own size, that is rounding.
+const FLAT: f64 = 1e-12;
 
 /// One fitted peak (area-normalised Gaussian) with 1-σ uncertainties.
 #[derive(Debug, Clone, PartialEq)]
@@ -91,16 +95,18 @@ pub struct PeakFit {
 
 /// Fit `y(x)` with up to `max_peaks` Gaussians (area form) on a linear
 /// background. `x` need not be ascending or evenly spaced (`setdata` sorts
-/// it). Errors: fewer than five finite points, more parameters than points,
-/// or a singular normal matrix (numpy's `LinAlgError`).
+/// it). Fails, with a reason to show, on a point that is not finite, fewer
+/// points than the values of the peaks and the line take, a curve without a
+/// peak, or one that leaves a value of a peak open.
 pub fn fit_area_gaussians(x: &[f64], y: &[f64], max_peaks: usize) -> Result<PeakFit, String> {
     let n = x.len().min(y.len());
-    if n < 5 {
-        return Err("need at least 5 points".into());
+    if n < 6 {
+        return Err("need at least 6 points".into());
     }
     let (x_in, y_in) = (&x[..n], &y[..n]);
-    if x_in.iter().chain(y_in).any(|v| !v.is_finite()) {
-        return Err("non-finite values in the curve".into());
+    if let Some(i) = (0..n).find(|&i| !x_in[i].is_finite() || !y_in[i].is_finite()) {
+        let (x, y) = (x_in[i], y_in[i]);
+        return Err(format!("point {} is not finite: x = {x}, y = {y}", i + 1));
     }
     let max_peaks = max_peaks.max(1);
     let mut order: Vec<usize> = (0..n).collect();
@@ -109,6 +115,11 @@ pub fn fit_area_gaussians(x: &[f64], y: &[f64], max_peaks: usize) -> Result<Peak
     let unit = unit_of(y_in);
     let ys: Vec<f64> = order.iter().map(|&i| y_in[i] / unit).collect();
     let (x, y) = (xs.as_slice(), ys.as_slice());
+
+    let (xmin, xmax) = (x[0], x[n - 1]);
+    if xmin == xmax {
+        return Err(format!("every point is at x = {}", told(xmin)));
+    }
 
     // 1. `estimate_builtin_bkg`: a line through the stripped curve.
     let (offset0, slope0) = line_through(x, &subac(y, BKG_STRIP_FACTOR, BKG_STRIP_ITERATIONS));
@@ -120,7 +131,7 @@ pub fn fit_area_gaussians(x: &[f64], y: &[f64], max_peaks: usize) -> Result<Peak
         let ysearch: Vec<f64> = y.iter().map(|v| v * yscaling).collect();
         seek(&ysearch, FWHM_POINTS as f64, SENSITIVITY)?
             .into_iter()
-            .filter(|&(i, _)| (1..n).contains(&i))
+            .filter(|&(i, _)| (1..n).contains(&i) && y[i] - zz[i] > FLAT)
             .collect()
     } else {
         Vec::new()
@@ -134,6 +145,12 @@ pub fn fit_area_gaussians(x: &[f64], y: &[f64], max_peaks: usize) -> Result<Peak
                 best
             }
         });
+        if y[i] - zz[i] <= FLAT {
+            let (from, to) = (told(xmin), told(xmax));
+            return Err(format!(
+                "no peak between x = {from} and {to}: the curve does not rise above its background"
+            ));
+        }
         found.push((i, 0.0));
     }
     if found.len() > max_peaks {
@@ -146,7 +163,6 @@ pub fn fit_area_gaussians(x: &[f64], y: &[f64], max_peaks: usize) -> Result<Peak
     // the FWHM master.
     let sig = 5.0 * (x[n - 1] - x[0]).abs() / n as f64;
     let fwhmx = x.get(FWHM_POINTS).map(|xf| (xf - x[0]).abs());
-    let (xmin, xmax) = (x[0], x[n - 1]);
     let mut p = Vec::with_capacity(3 * found.len());
     let mut cons = Vec::with_capacity(3 * found.len());
     let mut largest_index = 0;
@@ -172,7 +188,8 @@ pub fn fit_area_gaussians(x: &[f64], y: &[f64], max_peaks: usize) -> Result<Peak
         cons.extend([Constraint::Positive, quoted, Constraint::Positive]);
     }
     let y_minus_zz: Vec<f64> = y.iter().zip(&zz).map(|(a, b)| a - b).collect();
-    let pre = leastsq(sum_gauss, x, &y_minus_zz, &p, &cons, ESTIMATE_ITERATIONS)?;
+    let pre = leastsq(sum_gauss, x, &y_minus_zz, &p, &cons, ESTIMATE_ITERATIONS)
+        .map_err(|p| unsettled(x, &p))?;
 
     // 3. `startfit`: line + area Gaussians on the data, under the rebuilt
     //    restraints (`estimate_gauss`'s second block, indices shifted past
@@ -201,7 +218,8 @@ pub fn fit_area_gaussians(x: &[f64], y: &[f64], max_peaks: usize) -> Result<Peak
             (p.len() - 2) / 3
         ));
     }
-    let fit = leastsq(line_plus_agauss, x, y, &p, &cons, FIT_ITERATIONS)?;
+    let fit = leastsq(line_plus_agauss, x, y, &p, &cons, FIT_ITERATIONS)
+        .map_err(|p| unsettled(x, &p[2..]))?;
     let chi2_reduced = fit.chisq_reduced * unit * unit;
     let scale = fit.chisq_reduced.sqrt();
     let p = fit.params;
@@ -229,6 +247,40 @@ pub fn fit_area_gaussians(x: &[f64], y: &[f64], max_peaks: usize) -> Result<Peak
             .collect(),
         chi2_reduced,
     })
+}
+
+fn told(x: f64) -> String {
+    statistic(x, 4)
+}
+
+/// Why the points at `x` leave the values of `peaks` open, a (size, position,
+/// FWHM) each.
+fn unsettled(x: &[f64], peaks: &[f64]) -> String {
+    let (xmin, xmax) = (x[0], x[x.len() - 1]);
+    let step = (xmax - xmin) / (x.len() - 1) as f64;
+    let curve = format!("(x = {} to {})", told(xmin), told(xmax));
+    let peaks = peaks.as_chunks::<3>().0;
+    for &[_, at, fwhm] in peaks {
+        let how = if at < xmin || at > xmax {
+            format!("outside the curve {curve}")
+        } else if fwhm < step {
+            format!(
+                "narrower than the mean step between the points ({})",
+                told(step)
+            )
+        } else if fwhm > xmax - xmin {
+            format!("wider than the curve {curve}")
+        } else {
+            continue;
+        };
+        let (at, fwhm) = (told(at), told(fwhm));
+        return format!("a peak ran to x = {at} with a FWHM of {fwhm}, {how}");
+    }
+    let at: Vec<String> = peaks.iter().map(|&[_, at, _]| told(at)).collect();
+    format!(
+        "the points do not settle the values of the peak(s) at x = {}",
+        at.join(", ")
+    )
 }
 
 /// The power of 2 the curve is divided by to be fitted as one of about 1, which
@@ -417,7 +469,9 @@ fn seek(data: &[f64], fwhm: f64, sensitivity: f64) -> Result<Vec<(usize, f64)>, 
             if peakstarted == 1 && cur < prev {
                 // Just past the top.
                 if peaks.len() >= SEEK_MAX_PEAKS {
-                    return Err("peak search found too many peaks".into());
+                    return Err(format!(
+                        "the peak search found more than {SEEK_MAX_PEAKS} peaks"
+                    ));
                 }
                 peaks.push((cch - 1, prev));
                 peakstarted = 2;
@@ -548,13 +602,7 @@ fn get_sigma_parameters(p: &[f64], sigma0: &[f64], cons: &[Constraint]) -> Vec<f
 /// free parameters, with the Jacobian by central differences at a relative
 /// step of 1e-5 (`(p + [p == 0])·1e-5`) and the quoted parameters'
 /// chain-rule factor `B·cos(asin((p − A)/B))`.
-fn normal_equations<M>(
-    model: M,
-    p: &[f64],
-    x: &[f64],
-    y: &[f64],
-    cons: &[Constraint],
-) -> Result<Normal, String>
+fn normal_equations<M>(model: M, p: &[f64], x: &[f64], y: &[f64], cons: &[Constraint]) -> Normal
 where
     M: Fn(&[f64], &[f64]) -> Vec<f64>,
 {
@@ -579,9 +627,6 @@ where
         free_index.push(i);
         fitparam.push(v);
         derivfactor.push(f);
-    }
-    if free_index.is_empty() {
-        return Err("no free parameters to fit".into());
     }
     let mut pwork = p.to_vec();
     for (k, &i) in free_index.iter().enumerate() {
@@ -624,13 +669,13 @@ where
                 .collect()
         })
         .collect();
-    Ok(Normal {
+    Normal {
         chisq: deltay.iter().map(|d| d * d).sum(),
         alpha,
         beta,
         free_index,
         fitparam,
-    })
+    }
 }
 
 /// Gauss–Jordan inverse with partial pivoting; `None` on an exactly singular
@@ -676,7 +721,8 @@ fn invert(a: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
 /// iteration uses every second point when the points outnumber the
 /// parameters three to one; `max_iter` counts every trial step. The
 /// uncertainties come from the last linearisation, the reduced χ² from the
-/// last trial step (accepted or not), as there.
+/// last trial step (accepted or not), as there. Fails with the parameters it
+/// had reached where the normal matrix is singular, numpy's `LinAlgError`.
 fn leastsq<M>(
     model: M,
     x: &[f64],
@@ -684,7 +730,7 @@ fn leastsq<M>(
     p0: &[f64],
     cons: &[Constraint],
     max_iter: usize,
-) -> Result<LsqFit, String>
+) -> Result<LsqFit, Vec<f64>>
 where
     M: Fn(&[f64], &[f64]) -> Vec<f64>,
 {
@@ -706,7 +752,7 @@ where
         } else {
             (x, y)
         };
-        let nm = normal_equations(&model, &fittedpar, xw, yw, cons)?;
+        let nm = normal_equations(&model, &fittedpar, xw, yw, cons);
         let n_free = nm.free_index.len();
         let chisq0 = nm.chisq;
         last = (chisq0, xw.len());
@@ -715,7 +761,7 @@ where
             for (i, row) in alpha.iter_mut().enumerate() {
                 row[i] *= 1.0 + flambda;
             }
-            let inv = invert(&alpha).ok_or("singular normal matrix")?;
+            let inv = invert(&alpha).ok_or_else(|| fittedpar.clone())?;
             let deltapar: Vec<f64> = (0..n_free)
                 .map(|j| (0..n_free).map(|i| nm.beta[i] * inv[i][j]).sum())
                 .collect();
@@ -761,7 +807,7 @@ where
         }
         alpha0 = nm.alpha;
     }
-    let cov = invert(&alpha0).ok_or("singular normal matrix")?;
+    let cov = invert(&alpha0).ok_or_else(|| fittedpar.clone())?;
     let sigma0: Vec<f64> = (0..cov.len()).map(|k| cov[k][k].abs().sqrt()).collect();
     let sigma = get_sigma_parameters(&fittedpar, &sigma0, cons);
     Ok(LsqFit {
@@ -927,14 +973,71 @@ mod tests {
         }
     }
 
-    /// Too few points, and non-finite values, are refused.
+    /// A curve that no Gaussian can be fitted to is refused with what is wrong
+    /// with it and where.
     #[test]
-    fn rejects_short_or_non_finite_curves() {
-        assert!(fit_area_gaussians(&[0.0, 1.0, 2.0], &[0.0, 1.0, 0.0], 1).is_err());
-        let x: Vec<f64> = (0..10).map(|i| i as f64).collect();
-        let mut y = vec![0.0; 10];
-        y[5] = f64::NAN;
-        assert!(fit_area_gaussians(&x, &y, 1).is_err());
+    fn a_curve_without_a_fit_is_refused_with_the_reason() {
+        let x: Vec<f64> = (0..10).map(f64::from).collect();
+        let peak = |v: &f64| 1.0 + gauss(*v, 5.0, 4.0, 3.0);
+        let of = |x: &[f64], y: Vec<f64>| fit_area_gaussians(x, &y, 1).unwrap_err();
+        let y = |f: &dyn Fn(&f64) -> f64| x.iter().map(f).collect::<Vec<f64>>();
+
+        let short = of(&x[..5], y(&peak));
+        assert_eq!(short, "need at least 6 points");
+        let mut dead = y(&peak);
+        dead[5] = f64::NAN;
+        assert_eq!(of(&x, dead), "point 6 is not finite: x = 5, y = NaN");
+        assert_eq!(of(&[7.5; 10], y(&peak)), "every point is at x = 7.5000");
+        let flat = "no peak between x = 0.0000 and 9.0000: \
+                    the curve does not rise above its background";
+        assert_eq!(of(&x, y(&|_| 0.0)), flat);
+        assert_eq!(of(&x, y(&|_| 1.3)), flat);
+        assert_eq!(of(&x, y(&|v| 0.7 + 0.3 * v)), flat);
+        let spike = |v: &f64| f64::from(*v == 4.0);
+        assert_eq!(
+            of(&x[1..8], x[1..8].iter().map(spike).collect()),
+            "a peak ran to x = 4.0000 with a FWHM of 0.0330, \
+             narrower than the mean step between the points (1.0000)"
+        );
+    }
+
+    /// A peak that has left the points, or fallen between two of them, moves no
+    /// value of the curve: the fit says where it went.
+    #[test]
+    fn a_peak_that_no_point_holds_is_named() {
+        let x: Vec<f64> = (0..10).map(f64::from).collect();
+        let told = |at: f64, fwhm: f64| unsettled(&x, &[1.0, 4.0, 3.0, 1.0, at, fwhm]);
+        let ran = |at: &str, fwhm: &str, how: &str| {
+            format!("a peak ran to x = {at} with a FWHM of {fwhm}, {how}")
+        };
+        assert_eq!(
+            told(21.9, 2.0),
+            ran(
+                "21.9000",
+                "2.0000",
+                "outside the curve (x = 0.0000 to 9.0000)"
+            )
+        );
+        assert_eq!(
+            told(6.7, 0.05),
+            ran(
+                "6.7000",
+                "0.0500",
+                "narrower than the mean step between the points (1.0000)"
+            )
+        );
+        assert_eq!(
+            told(5.0, 40.0),
+            ran(
+                "5.0000",
+                "40.0000",
+                "wider than the curve (x = 0.0000 to 9.0000)"
+            )
+        );
+        assert_eq!(
+            told(5.0, 2.0),
+            "the points do not settle the values of the peak(s) at x = 4.0000, 5.0000"
+        );
     }
 
     /// The Mariscotti search on a count spectrum (no scaling): two peaks of

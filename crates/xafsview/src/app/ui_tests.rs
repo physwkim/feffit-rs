@@ -2534,7 +2534,7 @@ fn an_insitu_failure_goes_with_what_it_was_of() {
     h.get_by_label_contains("Fitted ");
     click(&mut h, "Time trace");
     click(&mut h, "Fit peaks");
-    h.get_by_label("Fit failed: need at least 5 points");
+    h.get_by_label("Fit failed: need at least 6 points");
     click(&mut h, "Scan curve");
     assert!(h.query_by_label_contains("Fit failed").is_none());
     std::fs::remove_dir_all(dir).unwrap();
