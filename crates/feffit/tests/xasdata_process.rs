@@ -642,6 +642,50 @@ fn an_alignment_ends_where_the_data_end() {
     }
 }
 
+/// What an alignment compares is what the scans cover at the shift it finds,
+/// whatever E0 it started from. Cut at the start, the scan that ends 20 eV
+/// past the edge was 0.03 eV off, and its range was told short.
+#[test]
+fn an_alignment_compares_what_its_shift_brings_into_range() {
+    let (e, mu) = cu();
+    let e0 = 8977.58;
+    let standard = Spectrum {
+        energy: &e,
+        mu: &mu,
+        e0,
+    };
+    for (from, to, used) in [
+        (-100.0, 30.0, "[-20.3, 29.5]"),
+        (-100.0, 20.0, "[-20.3, 19.8]"),
+        (-10.0, 200.0, "[-9.7, 47.9]"),
+    ] {
+        // The scan 3 eV high, on energies of its own.
+        let points = e.windows(2).zip(mu.windows(2)).map(|(e, mu)| {
+            let at = |v: &[f64]| 0.63 * v[0] + 0.37 * v[1];
+            (at(e), at(mu))
+        });
+        let measured = points.filter(|(e, _)| (from..=to).contains(&(e - e0)));
+        let (de, dmu): (Vec<f64>, Vec<f64>) = measured.map(|(e, mu)| (e + 3.0, mu)).unzip();
+        let read = |off: f64| {
+            let data = Spectrum {
+                energy: &de,
+                mu: &dmu,
+                e0: e0 + 3.0 + off,
+            };
+            align_spectra(standard, data, &AlignFit::default()).unwrap()
+        };
+        let right = read(0.0);
+        for off in [-4.0, 5.0] {
+            let found = read(off);
+            assert!((found.shift - right.shift).abs() < 1e-3, "{off}: {found:?}");
+            assert_eq!(found.cut, right.cut);
+        }
+        assert!((right.shift + 3.0).abs() < 0.03, "{right:?}");
+        let cut = right.cut.unwrap();
+        assert!(cut.contains(used), "{from} to {to}: {cut}");
+    }
+}
+
 /// A foil with no value at the ends of its group's energies aligns by the
 /// points it has, and the plot shows its derivative at each of them.
 #[test]

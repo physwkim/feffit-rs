@@ -167,7 +167,7 @@ impl AlignWith {
 /// The shift that brings `data` onto `standard`: a fit of the data's dμ/dE,
 /// shifted and scaled, to the standard's over `fit`'s range about the
 /// standard's E0, starting from the difference of the two E0s. Energies of
-/// the standard the shifted data do not reach are left out.
+/// the standard the data, at the shift found, do not reach are left out.
 pub fn align_spectra(
     standard: Spectrum,
     data: Spectrum,
@@ -193,55 +193,68 @@ pub fn align_spectra(
             "the alignment range holds fewer than 2 points about the standard's E0".to_owned(),
         ));
     }
-    let target = fit.derivative(standard.mu, xs)?;
-    let shifted_by = |shift: f64| {
-        let shifted: Vec<f64> = data.energy.iter().map(|e| e + shift).collect();
-        fit.derivative(&interp_extrapolated(&shifted, data.mu, xs, 0.0), xs)
+    let [first, last] = [data.energy[0], data.energy[data.energy.len() - 1]];
+    // The energies both were measured at.
+    let reached = |shift: f64| {
+        let within = |e: &f64| (first + shift..=last + shift).contains(e);
+        let from = xs.iter().position(within).unwrap_or(xs.len());
+        from..xs.iter().rposition(within).map_or(from, |i| i + 1)
     };
-    let reached = |rows: Range<usize>, shift: f64| {
-        let [first, last] = [data.energy[0], data.energy[data.energy.len() - 1]];
-        let rows = xs[rows.clone()]
-            .iter()
-            .zip(rows)
-            .filter(|(e, _)| (first + shift..=last + shift).contains(*e))
-            .map(|(_, i)| i);
-        let rows: Vec<usize> = rows.collect();
-        match rows[..] {
-            [from, .., to] => Ok(from..to + 1),
-            _ => Err(ProcessError::Invalid(format!(
+    // Those of them in the range.
+    let compared = |both: &Range<usize>, shift: f64| {
+        let rows = both.start.max(i1)..both.end.min(i2);
+        if rows.len() < 2 {
+            return Err(ProcessError::Invalid(format!(
                 "the data, {first:?} to {last:?} eV, shifted by {shift:+.1} eV, reach fewer \
                  than 2 points of the alignment range about the standard's E0"
-            ))),
+            )));
         }
+        Ok(rows)
     };
     let start = standard.e0 - data.e0;
-    let mut rows = reached(i1..i2, start)?;
-    for (name, d) in [
-        ("the derivative of the standard", &target),
-        ("the derivative of the data", &shifted_by(start)?),
-    ] {
-        let needs = number::squared("a finite number in the alignment range");
-        number::finite_at(("energy", xs), (name, d), rows.clone(), needs)?;
-    }
-    let lm = loop {
+    let mut shift = start;
+    let mut both = reached(start);
+    let mut tried = Vec::new();
+    let (lm, rows, size) = loop {
+        let rows = compared(&both, shift)?;
+        // Each derivative of what both cover: at an end it is made of the
+        // points on one side, for the one spectrum as for the other.
+        let xs = &xs[both.clone()];
+        let target = fit.derivative(&standard.mu[both.clone()], xs)?;
+        let shifted_by = |shift: f64| {
+            let shifted: Vec<f64> = data.energy.iter().map(|e| e + shift).collect();
+            fit.derivative(&interp_extrapolated(&shifted, data.mu, xs, 0.0), xs)
+        };
+        let within = rows.start - both.start..rows.end - both.start;
+        for (name, d) in [
+            ("the derivative of the standard", &target),
+            ("the derivative of the data", &shifted_by(shift)?),
+        ] {
+            let needs = number::squared("a finite number in the alignment range");
+            number::finite_at(("energy", xs), (name, d), within.clone(), needs)?;
+        }
         let resid = |p: &[f64]| {
             let d = shifted_by(p[0])?;
-            Ok(rows.clone().map(|i| target[i] - p[1] * d[i]).collect())
+            let rows = within.clone();
+            Ok(rows.map(|i| target[i] - p[1] * d[i]).collect())
         };
         let lm = lmfit_leastsq(resid, &[start, 1.0], &LmfitConfig::default(), || {
             ProcessError::NonFinite
         })?;
-        // A step on the way may go hundreds of eV astray; the shift found must
-        // leave the data over every row compared.
-        let left = reached(rows.clone(), lm.x[0])?;
-        if left == rows {
-            break lm;
+        shift = lm.x[0];
+        let mut next = reached(shift);
+        // Of ends the fit comes back to, the nearer ones.
+        if tried.contains(&next) {
+            next = next.start.max(both.start)..next.end.min(both.end);
         }
-        rows = left;
+        if next == both {
+            let size: f64 = target[within].iter().map(|v| v * v).sum();
+            break (lm, rows, size);
+        }
+        tried.push(std::mem::replace(&mut both, next));
     };
     let nfree = (rows.len() - 2) as f64;
     let chisqr = lm.fnorm.powi(2);
-    let size: f64 = target[rows.clone()].iter().map(|v| v * v).sum();
     let delta_shift = lm
         .covar()
         .filter(|_| nfree > 0.0)
