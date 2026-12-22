@@ -302,6 +302,9 @@ versioned independently.
   index is very large.
 - The columns of a saved batch-fit or time-resolved table stay apart
   when a value is very large.
+- The site view of a feff.inp names the line of a row it cannot read
+  instead of drawing the cluster without that atom, and a comment that
+  begins with #, % or ; no longer ends the list of atoms.
 
 ## [0.4.1] - 2026-12-17
 

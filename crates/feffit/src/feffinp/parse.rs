@@ -36,11 +36,23 @@ enum Section {
     Atoms,
 }
 
-/// True if `t` begins like a numeric data field (so the line is a data row, not
-/// a new card keyword).
-fn is_data_token(t: &str) -> bool {
-    t.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '+' | '-' | '.'))
-        || t.parse::<f64>().is_ok()
+/// True if a line that begins with `t` is a card, not a row of the card above.
+fn is_card(t: &str) -> bool {
+    t.starts_with(|c: char| c.is_ascii_alphabetic()) && t.parse::<f64>().is_err()
+}
+
+/// The words of a line as FEFF splits it: a comma parts two words like a blank,
+/// and two commas have an empty word between them.
+fn words(line: &str) -> Vec<&str> {
+    let mut words = Vec::new();
+    for part in line.trim_end_matches(',').split(',') {
+        if part.trim().is_empty() {
+            words.push("");
+        } else {
+            words.extend(part.split_whitespace());
+        }
+    }
+    words
 }
 
 impl FeffInp {
@@ -49,16 +61,18 @@ impl FeffInp {
         self.potentials.iter().find(|p| p.ipot == ipot)
     }
 
-    /// Parse `feff.inp` text. Comment lines (`*…`) and inline trailing `*…`
-    /// comments are stripped; unrecognised cards end the current data section.
-    /// A text without an atom is no input, and an error.
+    /// Parse `feff.inp` text up to its `END`. Comment lines (`*`, `#`, `%` or
+    /// `;` first) and inline trailing `*…` comments are stripped; unrecognised
+    /// cards end the current data section. A row of `POTENTIALS` or `ATOMS`
+    /// that FEFF cannot read is an error that names its line, and so is a text
+    /// without an atom.
     pub fn parse(text: &str) -> Result<FeffInp, Error> {
         let mut out = FeffInp::default();
         let mut section = Section::None;
 
-        for raw in text.lines() {
+        for (i, raw) in text.lines().enumerate() {
             let trimmed = raw.trim();
-            if trimmed.is_empty() || trimmed.starts_with('*') {
+            if trimmed.is_empty() || trimmed.starts_with(['*', '#', '%', ';']) {
                 continue;
             }
             // Strip an inline trailing comment (`… * site_info`).
@@ -66,23 +80,17 @@ impl FeffInp {
             if line.is_empty() {
                 continue;
             }
-            let tokens: Vec<&str> = line.split_whitespace().collect();
+            let tokens = words(line);
             let first = tokens[0];
 
-            // A data row inside POTENTIALS/ATOMS starts with a number.
-            if matches!(section, Section::Potentials | Section::Atoms) && is_data_token(first) {
+            if !is_card(first) {
+                let at_line = |e| Error::Parse(format!("line {}: {e}", i + 1));
                 match section {
-                    Section::Potentials => {
-                        if let Some(p) = parse_potential(&tokens) {
-                            out.potentials.push(p);
-                        }
-                    }
-                    Section::Atoms => {
-                        if let Some(a) = parse_atom(&tokens)? {
-                            out.atoms.push(a);
-                        }
-                    }
-                    Section::None => unreachable!(),
+                    Section::Potentials => out
+                        .potentials
+                        .push(parse_potential(&tokens).map_err(at_line)?),
+                    Section::Atoms => out.atoms.push(parse_atom(&tokens).map_err(at_line)?),
+                    Section::None => {}
                 }
                 continue;
             }
@@ -121,7 +129,7 @@ impl FeffInp {
                 }
                 "POTENTIALS" => section = Section::Potentials,
                 "ATOMS" => section = Section::Atoms,
-                "END" => section = Section::None,
+                "END" => break,
                 _ => section = Section::None,
             }
         }
@@ -133,15 +141,23 @@ impl FeffInp {
 }
 
 /// Parse a `POTENTIALS` row: `ipot  Z  [tag]`.
-fn parse_potential(tokens: &[&str]) -> Option<Potential> {
-    let ipot = tokens.first()?.parse::<usize>().ok()?;
-    let z = tokens.get(1)?.parse::<u32>().ok()?;
-    let tag = tokens
-        .get(2)
-        .map(|s| (*s).to_owned())
-        .or_else(|| z_to_symbol(z).map(str::to_owned))
-        .unwrap_or_default();
-    Some(Potential { ipot, z, tag })
+fn parse_potential(tokens: &[&str]) -> Result<Potential, String> {
+    let [ipot, z, rest @ ..] = tokens else {
+        return Err("a potential needs ipot and Z".to_owned());
+    };
+    let ipot = parse_ipot(ipot)?;
+    let z = z.parse().map_err(|_| format!("bad atomic number `{z}`"))?;
+    let tag = rest
+        .first()
+        .copied()
+        .or_else(|| z_to_symbol(z))
+        .unwrap_or_default()
+        .to_owned();
+    Ok(Potential { ipot, z, tag })
+}
+
+fn parse_ipot(t: &str) -> Result<usize, String> {
+    t.parse().map_err(|_| format!("bad ipot `{t}`"))
 }
 
 fn finite(t: &str) -> Option<f64> {
@@ -149,27 +165,17 @@ fn finite(t: &str) -> Option<f64> {
 }
 
 /// Parse an `ATOMS` row: `x  y  z  ipot  [tag]  [distance]`.
-fn parse_atom(tokens: &[&str]) -> Result<Option<FeffAtom>, Error> {
-    if tokens.len() < 4 {
-        return Ok(None);
-    }
-    let parse_f = |i: usize| -> Result<f64, Error> {
-        finite(tokens[i]).ok_or_else(|| Error::Parse(format!("bad coordinate `{}`", tokens[i])))
+fn parse_atom(tokens: &[&str]) -> Result<FeffAtom, String> {
+    let [x, y, z, ipot, rest @ ..] = tokens else {
+        return Err("an atom needs x, y, z and ipot".to_owned());
     };
-    let x = parse_f(0)?;
-    let y = parse_f(1)?;
-    let z = parse_f(2)?;
-    let ipot = tokens[3]
-        .parse::<usize>()
-        .map_err(|_| Error::Parse(format!("bad ipot `{}`", tokens[3])))?;
-    let tag = tokens.get(4).map(|s| (*s).to_owned()).unwrap_or_default();
-    let distance = tokens.get(5).and_then(|s| finite(s));
-    Ok(Some(FeffAtom {
-        xyz: [x, y, z],
-        ipot,
-        tag,
-        distance,
-    }))
+    let place = |t: &str| finite(t).ok_or_else(|| format!("bad coordinate `{t}`"));
+    Ok(FeffAtom {
+        xyz: [place(x)?, place(y)?, place(z)?],
+        ipot: parse_ipot(ipot)?,
+        tag: rest.first().copied().unwrap_or_default().to_owned(),
+        distance: rest.get(1).and_then(|s| finite(s)),
+    })
 }
 
 #[cfg(test)]

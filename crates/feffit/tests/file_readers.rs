@@ -355,6 +355,63 @@ fn an_atom_or_a_path_whose_place_is_no_number_is_refused() {
     assert!(read.is_empty(), "\n{}", read.join("\n"));
 }
 
+/// FEFF10 stops at such a row; FEFF8L takes the fields it lacks from the row
+/// before, so that it computes an atom nobody wrote.
+#[test]
+fn a_row_of_a_feff_inp_that_feff_cannot_read_is_named_by_its_line() {
+    let inp = |potential: &str, atom: &str| {
+        format!("POTENTIALS\n0 29 Cu\n{potential}\n\nATOMS\n0 0 0 0\n{atom}\n2 0 0 1 Cu\nEND\n")
+    };
+    assert_eq!(
+        FeffInp::parse(&inp("1 29 Cu", "1.8 1.8 0 1"))
+            .unwrap()
+            .atoms
+            .len(),
+        3
+    );
+    let mut wrongs = Vec::new();
+    let short = ["1.8", "1.8 1.8", "1.8 1.8 0", "1.8 1.8 0 * 1 Cu", "-----"];
+    let unread = [
+        "1.8 1.8 0 1.0",
+        "1.8,,0,1,Cu",
+        "! 1.8 1.8 0 1",
+        "(1.8 1.8 0 1",
+    ];
+    for atom in short.into_iter().chain(unread) {
+        match FeffInp::parse(&inp("1 29 Cu", atom)) {
+            Err(e) if e.to_string().contains("line 7:") => {}
+            other => wrongs.push(format!("ATOMS, {atom}: {other:?}")),
+        }
+    }
+    for potential in ["1", "1 Cu", "1.0 29 Cu", "-1 29"] {
+        match FeffInp::parse(&inp(potential, "1.8 1.8 0 1")) {
+            Err(e) if e.to_string().contains("line 3:") => {}
+            other => wrongs.push(format!("POTENTIALS, {potential}: {other:?}")),
+        }
+    }
+    assert!(wrongs.is_empty(), "\n{}", wrongs.join("\n"));
+}
+
+#[test]
+fn a_feff_inp_is_read_where_feff_reads_it() {
+    let read = |rows: &str| {
+        let inp = FeffInp::parse(&format!("ATOMS\n0 0 0 0 Cu\n{rows}\n")).unwrap();
+        let atoms = inp.atoms.iter().map(|a| (a.xyz, a.ipot, a.tag.clone()));
+        atoms.collect::<Vec<_>>()
+    };
+    let want = read("1.8 -1.8 0 1 O");
+    assert_eq!(want.len(), 2);
+    for rows in [
+        "# a note\n1.8 -1.8 0 1 O",
+        "% 1 2\n; 3\n* 4\n \t \n1.8 -1.8 0 1 O",
+        "1.8,-1.8,0,1,O",
+        "1.8 , -1.8, 0 1\tO",
+        "1.8 -1.8 0 1 O\nEND\nATOMS\n2 0",
+    ] {
+        assert_eq!(read(rows), want, "{rows}");
+    }
+}
+
 /// A public function that takes a path, a text or bytes has a case above, or
 /// a reason here for none.
 #[test]
