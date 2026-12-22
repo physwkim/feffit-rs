@@ -1189,6 +1189,31 @@ fn a_value_starting_on_the_end_of_its_range_is_fitted() {
     }
 }
 
+/// The start decides neither the misfit nor whether the shape moves: from the
+/// ends of its range the search finds what it finds from the middle.
+#[test]
+fn a_mixing_starting_on_the_end_of_its_range_fits_as_well_as_one_inside() {
+    let (energy, mu) = cu();
+    let near = energy.partition_point(|&e| e < 9700.0);
+    let g = normalized(energy[..near].to_vec(), mu[..near].to_vec());
+    for shape in [Shape::Voigt, Shape::PseudoVoigt] {
+        for emax in [15.0, -10.0] {
+            let misfit = |mixing: f64| {
+                let mut ls = sound(shape);
+                ls.values[3] = mixing;
+                let out = peak_fit(&g, PeakSpace::Norm, -15.0, emax, &[ls], true);
+                out.unwrap().chi_square
+            };
+            let inside = misfit(0.5);
+            for end in [0.0, 1.0] {
+                let at = misfit(end);
+                let what = format!("{shape:?} to {emax} from {end}");
+                assert!(at <= 1.02 * inside, "{what}: {at:e}, inside {inside:e}");
+            }
+        }
+    }
+}
+
 /// A fit that has no misfit to go by is refused for what it is about.
 #[test]
 fn a_peak_fit_says_what_it_cannot_compute() {

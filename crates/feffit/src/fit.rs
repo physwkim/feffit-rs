@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::digits::statistic;
 use crate::feffdat::{FeffDatFile, KGrid, PathParams, gnxas, sigma2_debye, sigma2_eins};
-use crate::lm::{LmfitConfig, lmfit_leastsq};
+use crate::lm::{LmfitConfig, bounded_leastsq};
 use crate::params::{Expr, ExprError, FuncCtx, ParamError, Parameters, parse};
 
 use crate::dataset::DataSet;
@@ -723,6 +723,7 @@ fn fit_with(
     // back to external values before evaluating, so lmdif stays a plain
     // unconstrained least-squares (matching lmfit/larch with bounds).
     let x0 = params.internal_x0();
+    let bounds = params.var_bounds();
     apply_params(params, datasets, &compiled, defs, &bkg_names)?;
     for (di, fds) in datasets.iter_mut().enumerate() {
         let data = &mut fds.dataset;
@@ -762,7 +763,7 @@ fn fit_with(
             }
             Ok(out)
         };
-        lmfit_leastsq(fcn, &x0, &cfg, || None)
+        bounded_leastsq(fcn, &x0, &bounds, &cfg, || None)
             .map_err(|e| e.unwrap_or_else(|| nonfinite(params, bkg_names)))?
     };
 
@@ -832,7 +833,7 @@ fn fit_with(
                 .map(|i| var_names[i].clone())
                 .collect();
             let held: Vec<String> = (flat.iter())
-                .filter(|n| params.on_bound(n))
+                .filter(|n| params.on_bound(n, &cfg))
                 .cloned()
                 .collect();
             Err(if held.is_empty() {

@@ -1086,10 +1086,8 @@ fn a_variable_used_only_in_a_per_path_definition_is_fitted() {
 #[test]
 fn a_model_that_overflows_names_the_values_it_did_at() {
     let mut params = Parameters::new();
-    params.add_var_bounded("amp", 0.0, 0.0, 1.0).unwrap();
-    params
-        .add_var_bounded("x", 0.02, f64::NEG_INFINITY, 0.02)
-        .unwrap();
+    params.add_var("amp", 1e-3);
+    params.add_var("x", 0.02);
     let ran_off = fit_of(&mut params, "0", "x");
     for (what, r) in [
         ("ran off", ran_off),

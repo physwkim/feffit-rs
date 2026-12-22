@@ -17,6 +17,9 @@
 //! assert!((res.x[1] - 2.0_f64.ln()).abs() < 1e-6);
 //! ```
 
+mod bounded;
 mod lmdif;
+
+pub(crate) use bounded::{Bounds, bounded_leastsq};
 
 pub use lmdif::{LmConfig, LmResult, LmfitConfig, enorm, lmdif, lmfit_leastsq, try_lmdif};

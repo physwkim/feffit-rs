@@ -493,8 +493,6 @@ versioned independently.
   was pressed on, also when an MCP client took a curve away meanwhile.
 - The legend of a plot can be dragged by its curve names, and a click on
   the words of its header folds it.
-- A Feffit variable that starts at its min or max is fitted. It could
-  stay there, and its uncertainty was then NaN.
 - A Feffit fit whose model overflows says at which variable values it
   did.
 - A Feffit fit with no more independent points than variables, or with a
@@ -540,6 +538,10 @@ versioned independently.
   not its place among the paths fitted, counted from 0.
 - AUTOBK finishing while the Feffit tab is in front no longer resets the
   zoom of its graph.
+- A Feffit variable that starts at its min or max is fitted. It could
+  stay there, run off or stop the fit. The fit is now also tried from
+  inside the range, and the better result is kept. The same holds for
+  LCF weights and the values of Fit peaks.
 
 ## [0.4.1] - 2026-12-17
 

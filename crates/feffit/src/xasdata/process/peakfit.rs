@@ -22,9 +22,8 @@ use serde::{Deserialize, Serialize};
 
 use super::ProcessError;
 use crate::digits::{statistic, value_and_error};
-use crate::lm::{LmfitConfig, lmfit_leastsq};
+use crate::lm::{Bounds, LmfitConfig, bounded_leastsq};
 use crate::number;
-use crate::params::parameters::Bounds;
 use crate::xasdata::XasGroup;
 use crate::xasproc::special::{erf, gamma};
 
@@ -418,10 +417,10 @@ pub fn peak_fit(
         let start: Vec<f64> = free
             .iter()
             .zip(&bounds)
-            .map(|(&(l, i), b)| b.start(lineshapes[l].values[i]))
+            .map(|(&(l, i), b)| b.to_internal(lineshapes[l].values[i]))
             .collect();
         let tried = RefCell::new(Vec::new());
-        let out = lmfit_leastsq(
+        let out = bounded_leastsq(
             |x| {
                 let ls = with(x);
                 let r = resid(&model_of(&ls).1);
@@ -429,6 +428,7 @@ pub fn peak_fit(
                 Ok(r)
             },
             &start,
+            &bounds,
             &LmfitConfig::default(),
             || too_large(&tried.borrow()),
         )?;

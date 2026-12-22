@@ -26,9 +26,8 @@
 //! `vary_e0` would need an energy-shift cubic re-interpolation and is not
 //! ported.
 
-use crate::lm::{LmfitConfig, lmfit_leastsq};
+use crate::lm::{Bounds, LmfitConfig, bounded_leastsq};
 use crate::number;
-use crate::params::parameters::Bounds;
 use nalgebra::{DMatrix, DVector};
 
 use crate::xasproc::error::{ReduceError, Region};
@@ -207,13 +206,14 @@ pub fn lincombo_fit(
     };
 
     let seed: Vec<f64> = if p.bounded {
-        vec![bounds.start(1.0 / ncomps as f64); nvary]
+        vec![bounds.to_internal(1.0 / ncomps as f64); nvary]
     } else {
         ls_vals[..nvary].to_vec()
     };
-    let result = lmfit_leastsq(
+    let result = bounded_leastsq(
         |v| Ok(resid(v)),
         &seed,
+        &vec![bounds; nvary],
         &LmfitConfig::default(),
         || ReduceError::NonFinite,
     )?;

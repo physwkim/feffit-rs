@@ -21,9 +21,8 @@
 //!   * `pca_fit(rescale=true)` fits a `scale` parameter bounded `min=0` through
 //!     lmfit's MINUIT lower-bound transform.
 
-use crate::lm::{LmfitConfig, lmfit_leastsq};
+use crate::lm::{Bounds, LmfitConfig, bounded_leastsq};
 use crate::number;
-use crate::params::parameters::Bounds;
 use nalgebra::{DMatrix, DVector, SymmetricEigen};
 
 use crate::xasproc::error::{ReduceError, Region};
@@ -241,8 +240,14 @@ pub fn pca_fit(
             gtol: 1.0e-5,
             epsfcn: 1.0e-5,
         };
-        let seed = [bounds.start(1.0)];
-        let result = lmfit_leastsq(|p| Ok(resid(p)), &seed, &cfg, || ReduceError::NonFinite)?;
+        let seed = [bounds.to_internal(1.0)];
+        let result = bounded_leastsq(
+            |p| Ok(resid(p)),
+            &seed,
+            &[bounds],
+            &cfg,
+            || ReduceError::NonFinite,
+        )?;
         bounds.to_external(result.x[0])
     } else {
         1.0

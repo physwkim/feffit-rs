@@ -5,8 +5,8 @@
 //! (`b = a*2`, `c = b+1`) evaluate correctly.
 
 use std::collections::HashMap;
-use std::f64::consts::FRAC_PI_2;
 
+use crate::lm::{Bounds, LmfitConfig};
 use crate::number::{self, BadNumber};
 use crate::params::expr::{Expr, ExprError, parse};
 
@@ -24,10 +24,6 @@ pub struct Param {
     pub expr: Option<String>,
 }
 
-/// lmfit's snap-to-zero threshold for the internal coordinate (`tiny` in
-/// `setup_bounds`): an internal value with `|v| < TINY` is set to exactly 0.
-const TINY: f64 = 1.0e-15;
-
 impl Param {
     fn var(name: &str, value: f64) -> Param {
         Param {
@@ -44,96 +40,6 @@ impl Param {
         Bounds {
             min: self.min,
             max: self.max,
-        }
-    }
-}
-
-/// A value's `[min, max]`, with lmfit's MINUIT transform between the value
-/// and the unbounded coordinate a minimiser works in (`Parameter.setup_bounds`).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Bounds {
-    pub min: f64,
-    pub max: f64,
-}
-
-impl Bounds {
-    /// External (user) value → internal (unbounded) coordinate the minimiser
-    /// optimises over (lmfit `Parameter.setup_bounds`). The value is first
-    /// clamped to `[min, max]` (lmfit clamps on assignment). The four branches
-    /// — both/upper-only/lower-only/no bound — match lmfit exactly.
-    fn to_internal(self, value: f64) -> f64 {
-        let (min, max) = (self.min, self.max);
-        let v = value.clamp(min, max);
-        let internal = if min == f64::NEG_INFINITY && max == f64::INFINITY {
-            v
-        } else if max == f64::INFINITY {
-            ((v - min + 1.0).powi(2) - 1.0).sqrt()
-        } else if min == f64::NEG_INFINITY {
-            ((max - v + 1.0).powi(2) - 1.0).sqrt()
-        } else {
-            (2.0 * (v - min) / (max - min) - 1.0).asin()
-        };
-        if internal.abs() < TINY { 0.0 } else { internal }
-    }
-
-    /// Internal coordinate → external (bounded) value (lmfit
-    /// `Parameter.from_internal`).
-    pub(crate) fn to_external(self, val: f64) -> f64 {
-        let (min, max) = (self.min, self.max);
-        let v = if min == f64::NEG_INFINITY && max == f64::INFINITY {
-            val
-        } else if max == f64::INFINITY {
-            min - 1.0 + (val * val + 1.0).sqrt()
-        } else if min == f64::NEG_INFINITY {
-            max + 1.0 - (val * val + 1.0).sqrt()
-        } else {
-            min + (val.sin() + 1.0) * (max - min) / 2.0
-        };
-        // The sums above may round to past the bound.
-        v.clamp(min, max)
-    }
-
-    /// The internal coordinate a search for `value` starts from: lmfit's,
-    /// unless the value is on a bound, where the transform is flat. lmfit's
-    /// search stays there or leaves it by rounding; this one starts a little
-    /// inside.
-    pub(crate) fn start(self, value: f64) -> f64 {
-        const INSIDE: f64 = 0.1;
-        let u = self.to_internal(value);
-        match (
-            self.holds(value),
-            self.min.is_finite() && self.max.is_finite(),
-        ) {
-            (false, _) => u,
-            (true, true) => (FRAC_PI_2 - INSIDE).copysign(u),
-            (true, false) => INSIDE,
-        }
-    }
-
-    /// Whether `value` is on a bound, as far as the transform can tell.
-    pub(crate) fn holds(self, value: f64) -> bool {
-        const ON: f64 = 1e-3;
-        let u = self.to_internal(value);
-        match (self.min.is_finite(), self.max.is_finite()) {
-            (true, true) => FRAC_PI_2 - u.abs() < ON,
-            (false, false) => false,
-            _ => u < ON,
-        }
-    }
-
-    /// d(external)/d(internal) at internal value `val` — the MINUIT gradient
-    /// scaling lmfit applies to transform the covariance to external space
-    /// (lmfit `Parameter.scale_gradient`). `1.0` for an unbounded variable.
-    pub(crate) fn scale_gradient(self, val: f64) -> f64 {
-        let (min, max) = (self.min, self.max);
-        if min == f64::NEG_INFINITY && max == f64::INFINITY {
-            1.0
-        } else if max == f64::INFINITY {
-            val / (val * val + 1.0).sqrt()
-        } else if min == f64::NEG_INFINITY {
-            -val / (val * val + 1.0).sqrt()
-        } else {
-            val.cos() * (max - min) / 2.0
         }
     }
 }
@@ -353,14 +259,13 @@ impl Parameters {
     /// Internal (unbounded) coordinates of the free variables, in `var_names`
     /// order — the vector the minimiser starts from. For an unbounded variable
     /// this is just its value; for a bounded one it is the Minuit-style
-    /// transform of the value (lmfit `setup_bounds`), or, on a bound, of a
-    /// value a little inside it, as the transform is flat there. Pair with
+    /// transform of the value (lmfit `setup_bounds`). Pair with
     /// [`Parameters::set_var_internal`] so the minimiser optimises in
     /// unbounded space while the residual sees bounded values.
     pub fn internal_x0(&self) -> Vec<f64> {
         self.var_names()
             .iter()
-            .map(|n| self.map[n].bounds().start(self.map[n].value))
+            .map(|n| self.map[n].bounds().to_internal(self.map[n].value))
             .collect()
     }
 
@@ -390,10 +295,20 @@ impl Parameters {
             .collect()
     }
 
-    /// Whether the free variable `name` is on its min or max.
-    pub(crate) fn on_bound(&self, name: &str) -> bool {
+    /// The ranges of the free variables, in `var_names` order.
+    pub(crate) fn var_bounds(&self) -> Vec<Bounds> {
+        self.var_names()
+            .iter()
+            .map(|n| self.map[n].bounds())
+            .collect()
+    }
+
+    /// Whether the free variable `name` is on its min or max, for a search
+    /// with `cfg`.
+    pub(crate) fn on_bound(&self, name: &str, cfg: &LmfitConfig) -> bool {
         let p = &self.map[name];
-        p.bounds().holds(p.value)
+        let bounds = p.bounds();
+        bounds.holds(bounds.to_internal(p.value), cfg)
     }
 
     /// Resolve all constraint expressions in dependency order, writing each
@@ -562,40 +477,6 @@ impl Parameters {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Whatever the coordinate, the value is in its range, and a search
-    /// starts where the transform has a slope.
-    #[test]
-    fn a_bounded_value_stays_in_its_range_and_starts_free_to_move() {
-        let none = f64::INFINITY;
-        for (min, max) in [(1e-15, none), (0.1, 0.7), (-none, 0.3), (-1e-15, 1e-15)] {
-            let b = Bounds { min, max };
-            for u in [0.0, 1e-9, 0.1, 1.0, -1.5, 1.57, 1e8] {
-                let v = b.to_external(u);
-                assert!(min <= v && v <= max, "{b:?} at {u}: {v}");
-            }
-            for v in [min, max].into_iter().filter(|v| v.is_finite()) {
-                assert!((b.to_external(b.to_internal(v)) - v).abs() < 1e-14);
-                let slope = b.scale_gradient(b.start(v)).abs();
-                let span = if (max - min).is_finite() {
-                    max - min
-                } else {
-                    1.0
-                };
-                assert!(slope > 0.04 * span, "{b:?} from {v}: {slope}");
-            }
-        }
-        let free = Bounds {
-            min: -none,
-            max: none,
-        };
-        assert_eq!(free.start(-3.0), -3.0);
-        for (min, max, v) in [(0.0, none, 1e-6), (-none, 0.0, -1e-6), (0.0, 1.0, 1e-6)] {
-            let b = Bounds { min, max };
-            assert_eq!(b.start(v), b.to_internal(v), "{b:?} from {v}");
-        }
-        assert_eq!(free.to_external(1e300), 1e300);
-    }
 
     #[test]
     fn bounds_are_set_up_as_lmfit_does() {
