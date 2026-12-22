@@ -1,0 +1,225 @@
+//! The public functions of the crate and the numbers a caller chooses for
+//! them, read from its sources.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+/// The name of the parameters that say how long the data are.
+const POINTS: &str = "points spread";
+
+/// What a type is made of: `(name, type)` of each public field, or of each
+/// value in a variant.
+type Parts = Vec<(String, String)>;
+
+struct Sources {
+    functions: Vec<(String, Parts)>,
+    types: BTreeMap<String, Parts>,
+}
+
+/// Each public function given numbers, with their names: a parameter's, or a
+/// public field's under its type's. The types of `filled` are taken to hold
+/// none, and those of `data` only points.
+pub fn numbers(filled: &[&str], data: &[&str]) -> BTreeMap<String, BTreeSet<String>> {
+    let sources = Sources::read();
+    let mut found = BTreeMap::new();
+    for (function, params) in &sources.functions {
+        let mut names = BTreeSet::new();
+        for (name, of) in params {
+            let within = &mut filled.to_vec();
+            sources.numbers_of(name, of, data, within, &mut names);
+        }
+        if !names.is_empty() {
+            found.insert(function.clone(), names);
+        }
+    }
+    found
+}
+
+impl Sources {
+    fn read() -> Sources {
+        let mut read = Sources {
+            functions: Vec::new(),
+            types: BTreeMap::new(),
+        };
+        let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+        while let Some(dir) = dirs.pop() {
+            for path in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+                if path.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                if cfg!(not(feature = "spacegroup")) && path.ends_with("spacegroup.rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                let text = text.split("\n#[cfg(test)]\nmod ").next().unwrap();
+                read.types(text);
+                read.functions(text);
+            }
+        }
+        read
+    }
+
+    fn functions(&mut self, text: &str) {
+        let mut owner: Option<String> = None;
+        let mut lines = text.lines();
+        while let Some(line) = lines.next() {
+            if line.starts_with("impl") && line.ends_with('{') {
+                let of = line.rsplit(" for ").next().unwrap();
+                let of = of.trim_start_matches("impl").trim_start();
+                let of = of.strip_prefix("<'_> ").unwrap_or(of);
+                owner = Some(word(of).to_owned());
+            } else if line == "}" {
+                owner = None;
+            }
+            let Some(item) = line.trim_start().strip_prefix("pub fn ") else {
+                continue;
+            };
+            let mut signature = item.to_owned();
+            while !signature.contains('{') {
+                signature.push_str(lines.next().unwrap().trim());
+            }
+            let of = |fn_name: &str| match &owner {
+                Some(owner) => format!("{owner}::{fn_name}"),
+                None => fn_name.to_owned(),
+            };
+            let name = of(word(&signature));
+            let params = inside(&signature[signature.find('(').unwrap()..]);
+            let params = split(params).into_iter().map(|p| match p.split_once(':') {
+                Some((name, of)) => (
+                    name.trim_start_matches("mut ").to_owned(),
+                    of.trim().to_owned(),
+                ),
+                None => ("self".to_owned(), owner.clone().unwrap_or_default()),
+            });
+            self.functions.push((name, params.collect()));
+        }
+    }
+
+    fn types(&mut self, text: &str) {
+        for item in text.split("\npub struct ").skip(1) {
+            let head = item.lines().next().unwrap();
+            if head.ends_with('{') {
+                let of = word(item);
+                let fields = item.lines().take_while(|l| *l != "}");
+                let fields = fields.filter_map(|l| l.strip_prefix("    pub ")?.split_once(": "));
+                let parts = fields.map(|(field, t)| {
+                    (format!("{of}.{field}"), t.trim_end_matches(',').to_owned())
+                });
+                self.types.insert(of.to_owned(), parts.collect());
+            }
+        }
+        for item in text.split("\npub enum ").skip(1) {
+            let of = word(item);
+            let body: String = item
+                .lines()
+                .skip(1)
+                .take_while(|l| *l != "}")
+                .filter(|l| !l.trim_start().starts_with(['/', '#']))
+                .collect();
+            let mut parts = Vec::new();
+            for variant in split(&body) {
+                let name = format!("{of}::{}", word(&variant));
+                if let Some(at) = variant.find('(') {
+                    parts.push((name, inside(&variant[at..]).to_owned()));
+                } else if let Some(at) = variant.find('{') {
+                    for field in split(inside(&variant[at..])) {
+                        let (field, t) = field.split_once(':').unwrap();
+                        parts.push((format!("{name}.{field}"), t.trim().to_owned()));
+                    }
+                }
+            }
+            self.types.insert(of.to_owned(), parts);
+        }
+    }
+
+    fn numbers_of<'a>(
+        &'a self,
+        name: &str,
+        of: &'a str,
+        data: &[&str],
+        within: &mut Vec<&'a str>,
+        names: &mut BTreeSet<String>,
+    ) {
+        let words: Vec<&str> = of
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .filter(|w| !w.is_empty())
+            .collect();
+        let number = |w: &&&str| {
+            matches!(
+                **w,
+                "f64" | "f32" | "i32" | "i64" | "u32" | "u64" | "usize" | "Complex64"
+            )
+        };
+        if words.iter().any(|w| number(&w)) {
+            let named = of.contains("Map<");
+            let many = of.contains("Vec<") || of.contains("&[");
+            if many {
+                names.insert(POINTS.to_owned());
+            }
+            if named || !many {
+                names.insert(name.to_owned());
+            }
+        }
+        for word in words {
+            if data.contains(&word) {
+                names.insert(POINTS.to_owned());
+            } else if let Some(parts) = self.types.get(word)
+                && !within.contains(&word)
+            {
+                within.push(word);
+                for (part, of) in parts {
+                    let bare = part.contains("::") && !part.contains('.');
+                    let field = if bare && name.contains('.') {
+                        name
+                    } else {
+                        part
+                    };
+                    self.numbers_of(field, of, data, within, names);
+                }
+                within.pop();
+            }
+        }
+    }
+}
+
+fn word(text: &str) -> &str {
+    let end = text.find(|c: char| !c.is_alphanumeric() && c != '_');
+    &text[..end.unwrap_or(text.len())]
+}
+
+/// What the bracket `text` starts with holds.
+fn inside(text: &str) -> &str {
+    let mut depth = 0;
+    for (i, c) in text.char_indices() {
+        match c {
+            '(' | '{' | '[' => depth += 1,
+            ')' | '}' | ']' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return &text[1..i];
+        }
+    }
+    panic!("no end to {text}");
+}
+
+/// `text` between the commas that are in no bracket.
+fn split(text: &str) -> Vec<String> {
+    let mut parts = vec![String::new()];
+    let mut depth = 0;
+    for c in text.chars() {
+        match c {
+            '(' | '{' | '[' | '<' => depth += 1,
+            ')' | '}' | ']' | '>' => depth -= 1,
+            _ => {}
+        }
+        if c == ',' && depth == 0 {
+            parts.push(String::new());
+        } else {
+            parts.last_mut().unwrap().push(c);
+        }
+    }
+    parts.retain(|p| !p.trim().is_empty());
+    parts.iter().map(|p| p.trim().to_owned()).collect()
+}

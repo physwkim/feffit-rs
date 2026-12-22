@@ -5,7 +5,7 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Debug, Display};
 use std::panic::catch_unwind;
 use std::path::Path;
@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use feffit::bkg::{bkg_knots, nspline, splev};
 use feffit::feffdat::{
-    self, CubicSpline, FeffPath, Interp, KGrid, PathParams, ff2chi, gnxas, path2chi, sigma2_debye,
-    sigma2_eins,
+    self, CubicSpline, FeffPath, GeomAtom, Interp, KGrid, PathParams, ff2chi, gnxas, path2chi,
+    sigma2_debye, sigma2_eins,
 };
 #[cfg(feature = "spacegroup")]
 use feffit::feffinp::expand_sites;
@@ -28,7 +28,7 @@ use feffit::xafsft::{
     Window, fft_padded, ftwindow, ifft_padded, xftf, xftf_fast, xftf_prep, xftr, xftr_fast,
 };
 use feffit::xasdata::batch::{
-    ReduceParams, average_curves, build_group, peak_in_range, resample_matrix,
+    ReduceParams, average_curves, build_group, make_xmu_batch, peak_in_range, resample_matrix,
 };
 use feffit::xasdata::process::align::{
     AlignFit, AlignWith, Spectrum, align_groups, align_spectra, apply_alignment, calibrate_group,
@@ -44,7 +44,7 @@ use feffit::xasdata::process::selfabs::{Sample, XrayTables, atoms, booth, fluo, 
 use feffit::xasdata::process::whiteline::{white_line, white_line_of};
 use feffit::xasdata::process::{How, change_data_type, compute_like};
 use feffit::xasdata::xmu::{
-    MonitorPolicy, MuSpec, ReferenceColumns, build_mu, fluorescence_mu, sum_channels,
+    MonitorPolicy, MuSpec, ReferenceColumns, XmuError, build_mu, fluorescence_mu, sum_channels,
     transmission_mu,
 };
 use feffit::xasdata::{
@@ -72,6 +72,9 @@ use feffit::{
 };
 use num_complex::Complex64;
 use rayon::prelude::*;
+
+#[path = "numeric_entry_points/sources.rs"]
+mod sources;
 
 /// The most one call may ask of the allocator at once, and may return as text.
 const MOST: usize = 1 << 28;
@@ -149,11 +152,22 @@ const IN_A_ROW: &str = "points in a row";
 struct At {
     swept: Option<(String, Value)>,
     asked: RefCell<BTreeMap<String, Value>>,
+    /// What the function is given and not swept through, parameters or types
+    /// of them, and why.
+    unswept: RefCell<BTreeMap<&'static str, &'static str>>,
+}
+
+/// Whether `param`, or the type it is a field of, is among `names`.
+fn is_in<V>(names: &BTreeMap<&str, V>, param: &str) -> bool {
+    let of = param.split('.').next().unwrap();
+    names.contains_key(param) || names.contains_key(of)
 }
 
 impl At {
     fn ask(&self, name: &str, own: Value) -> Value {
-        self.asked.borrow_mut().insert(name.to_owned(), own);
+        if !is_in(&self.unswept.borrow(), name) {
+            self.asked.borrow_mut().insert(name.to_owned(), own);
+        }
         match &self.swept {
             Some((swept, v)) if swept == name => *v,
             _ => own,
@@ -167,10 +181,11 @@ impl At {
         }
     }
 
-    /// Parameters the function is given and says it does not take.
-    fn not_taken(&self, names: &[&str]) {
-        let taken = |name: &String| !names.contains(&name.as_str());
-        self.asked.borrow_mut().retain(|name, _| taken(name));
+    fn unswept(&self, why: &'static str, names: &[&'static str]) {
+        let mut unswept = self.unswept.borrow_mut();
+        unswept.extend(names.iter().map(|n| (*n, why)));
+        let mut asked = self.asked.borrow_mut();
+        asked.retain(|n, _| !is_in(&unswept, n));
     }
 
     /// A parameter left out in the case itself.
@@ -442,6 +457,13 @@ fn k_grid(at: &At) -> KGrid {
     }
 }
 
+/// The atoms of a path, or as many of them as are swept.
+fn atoms_of(file: &str, at: &At) -> Vec<GeomAtom> {
+    let mut atoms = feff_path(file, &At::default()).feffdat.geom;
+    atoms.truncate(at.cut(vec![0.0; atoms.len()]).len());
+    atoms
+}
+
 fn feffdat() -> Vec<Case> {
     vec![
         ("FeffPath::calc_chi", |at| {
@@ -449,6 +471,7 @@ fn feffdat() -> Vec<Case> {
                 .into_iter()
                 .flat_map(|interp| {
                     let mut p = feff_path("feff0001.dat", at);
+                    at.unswept("of the χ(k) it writes", &[SPREAD]);
                     let done = p.calc_chi(&k_grid(at), interp);
                     fills!(done, (&p.k, &p.chi, &p.chi_imag))
                 })
@@ -456,18 +479,20 @@ fn feffdat() -> Vec<Case> {
         }),
         ("path2chi", |at| {
             let mut p = feff_path("feff0001.dat", at);
+            at.unswept("of the χ(k) it writes", &[SPREAD]);
             let done = path2chi(&mut p, &k_grid(at), Interp::Cubic);
             fills!(done, (&p.k, &p.chi, &p.chi_imag))
         }),
         ("ff2chi", |at| {
             let mut paths = ["feff0001.dat", "feff0002.dat"].map(|f| feff_path(f, at));
+            at.unswept("of the χ(k) it writes", &[SPREAD]);
             says!(ff2chi(&mut paths, &k_grid(at), Interp::Cubic))
         }),
         ("ff2chi", |at| {
             says!(ff2chi(&mut [], &k_grid(at), Interp::Cubic))
         }),
         ("sigma2_eins", |at| {
-            let geom = feff_path("feff0001.dat", &At::default()).feffdat.geom;
+            let geom = atoms_of("feff0001.dat", at);
             says!(sigma2_eins(
                 at.num("t", 300.0),
                 at.num("theta", 250.0),
@@ -475,7 +500,7 @@ fn feffdat() -> Vec<Case> {
             ))
         }),
         ("sigma2_debye", |at| {
-            let geom = feff_path("feff0002.dat", &At::default()).feffdat.geom;
+            let geom = atoms_of("feff0002.dat", at);
             says!(sigma2_debye(
                 at.num("t", 300.0),
                 at.num("theta", 250.0),
@@ -531,8 +556,12 @@ fn at_data_sets(at: &At, run: impl Fn(&mut DataSet) -> Vec<String>) -> Vec<Strin
     let of = |space| {
         at_transform(at, space, |transform| {
             let (k, chi) = chi_of_k(at);
-            let paths = vec![feff_path("feff0001.dat", &At::default())];
-            run(&mut DataSet::new(k, chi, paths, transform))
+            run(&mut DataSet::new(
+                k,
+                chi,
+                vec![feff_path("feff0001.dat", at)],
+                transform,
+            ))
         })
     };
     SPACES.into_iter().flat_map(of).collect()
@@ -554,7 +583,7 @@ fn at_fits(
         third: spec("third", 1e-5),
         fourth: spec("fourth", 1e-6),
     };
-    at_data_sets(at, |ds| {
+    let done = at_data_sets(at, |ds| {
         let mut params = Parameters::new();
         params.add_var("amp", at.num("Parameters.value", 0.9));
         let fds = FitDataSet {
@@ -563,7 +592,13 @@ fn at_fits(
             epsilon_k: at.unset("FitDataSet.epsilon_k"),
         };
         run(&mut params, &mut [fds])
-    })
+    });
+    at.unswept("set by the fit from its specs", &["PathParams"]);
+    at.unswept(
+        "the variable, swept through as its value",
+        &["PathSpec.s02"],
+    );
+    done
 }
 
 /// A path of no amplitude leaves the uncertainties undefined, which `Best`
@@ -571,6 +606,15 @@ fn at_fits(
 fn fit(params: &mut Parameters, fds: &mut [FitDataSet]) -> Vec<String> {
     let done = format!("{:?}", feffit(params, fds).map_err(|e| e.to_string()));
     vec![done.replace("stderr: NaN", "stderr: undefined")]
+}
+
+/// What a parameter that `add` gives a value says once it is used.
+fn with_value(at: &At, add: fn(&mut Parameters, &str, f64)) -> Vec<String> {
+    let mut p = Parameters::new();
+    add(&mut p, "alpha", at.num("value", 0.01));
+    p.add_expr("dr", "2 * alpha");
+    let done = p.update_constraints();
+    fills!(done, p.symbols())
 }
 
 fn bounded(at: &At, min: f64, max: f64) -> Vec<String> {
@@ -601,6 +645,7 @@ fn data_sets() -> Vec<Case> {
             })
         }),
         ("DataSet::prepare_fit", |at| {
+            at.unswept("of the model, which it does not compute", &["PathParams"]);
             at_data_sets(at, |ds| {
                 let done = ds.prepare_fit(at.unset("epsilon_k"));
                 let made = (
@@ -613,6 +658,7 @@ fn data_sets() -> Vec<Case> {
             })
         }),
         ("DataSet::prepare_fit", |at| {
+            at.unswept("of the model, which it does not compute", &["PathParams"]);
             at_data_sets(at, |ds| {
                 ds.enable_refine_bkg();
                 let done = ds.prepare_fit(at.unset("epsilon_k"));
@@ -620,12 +666,14 @@ fn data_sets() -> Vec<Case> {
             })
         }),
         ("DataSet::set_epsilon_k", |at| {
+            at.unswept("of the model, which it does not compute", &["PathParams"]);
             at_data_sets(at, |ds| {
                 let done = ds.set_epsilon_k(at.num("epsilon_k", 0.01));
                 fills!(done, (ds.epsilon_k(), ds.epsilon_r()))
             })
         }),
         ("DataSet::estimate_noise", |at| {
+            at.unswept("of the model, which it does not compute", &["PathParams"]);
             at_data_sets(at, |ds| {
                 let chi = chi_of_k(at).1;
                 let done = ds.estimate_noise(&chi, at.num("rmin", 15.0), at.num("rmax", 30.0));
@@ -665,14 +713,14 @@ fn data_sets() -> Vec<Case> {
                 fills!(done, fds[0].dataset.paths[0].params)
             })
         }),
-        ("Parameters::update_constraints", |at| {
-            let mut p = Parameters::new();
-            p.add_var("amp", at.num("value (var)", 0.9));
-            p.add_fixed("alpha", at.num("value (fixed)", 0.01));
-            p.set_const("reff", at.num("value (const)", 2.5));
-            p.add_expr("dr", "alpha * reff");
-            let done = p.update_constraints();
-            fills!(done, p.symbols())
+        ("Parameters::add_var", |at| {
+            with_value(at, Parameters::add_var)
+        }),
+        ("Parameters::add_fixed", |at| {
+            with_value(at, Parameters::add_fixed)
+        }),
+        ("Parameters::set_const", |at| {
+            with_value(at, Parameters::set_const)
         }),
         ("Parameters::add_var_bounded", |at| {
             bounded(at, at.num("min", 0.0), at.num("max", 0.1))
@@ -808,7 +856,7 @@ fn transforms() -> Vec<Case> {
             says!(Transform::new(
                 at.num("kmin", 2.0),
                 at.num("kmax", 9.0),
-                vec![at.int("kweight", 2)],
+                vec![at.int("kweight", 2); at.cut(vec![0.0; 2]).len()],
                 at.num("dk", 1.0),
                 at.unset("dk2"),
                 Window::Hanning,
@@ -981,6 +1029,7 @@ fn smoothed() -> Vec<Case> {
         }),
         ("AlignFit::derivative", |at| {
             let (energy, mu) = spectrum(at);
+            at.unswept("where the shift is fitted", &["AlignFit.range"]);
             [true, false]
                 .into_iter()
                 .flat_map(|smooth| {
@@ -1249,12 +1298,25 @@ fn reduce_params(at: &At) -> ReduceParams {
 /// fixed step and standard.
 fn fallback(at: &At) -> ReduceParams {
     let params = reduce_params(at);
-    at.not_taken(&[
+    let of_one_group = [
         "PreEdgeParams.e0",
         "PreEdgeParams.step",
         "AutobkParams.ek0",
         "AutobkParams.edge_step",
-    ]);
+    ];
+    at.unswept("one group's own, not given to another", &of_one_group);
+    params
+}
+
+/// The settings of the steps after the normalization.
+const LATER: [&str; 3] = ["AutobkParams", "FtParams", "XftrParams"];
+const HANDED_ON: &str = "handed on, swept in the case of reduce_group";
+
+/// [`fallback`] for a tool that hands it to [`reduce_group`] as it is: that one
+/// of its settings is refused by name shows that the tool says so.
+fn handed_on(at: &At) -> ReduceParams {
+    let params = fallback(at);
+    at.unswept(HANDED_ON, &LATER);
     params
 }
 
@@ -1284,6 +1346,7 @@ fn process_tools() -> Vec<Case> {
         ("reduce_all", |at| {
             let mut all = [normalized("scan", at)];
             let p = reduce_params(at);
+            at.unswept(HANDED_ON, &LATER);
             let err_sigma = at.num("err_sigma", 1.0);
             let done = reduce_all(&mut all, &p.pre, &p.autobk, &p.ft, &p.xftr, err_sigma);
             let first = done.into_iter().next();
@@ -1293,7 +1356,7 @@ fn process_tools() -> Vec<Case> {
         }),
         ("change_data_type", |at| {
             let mut g = normalized("scan", at);
-            let done = change_data_type(&mut g, DataType::Mu, false, &fallback(at));
+            let done = change_data_type(&mut g, DataType::Mu, false, &handed_on(at));
             fills!(done, numbers(&g))
         }),
         ("change_data_type", |at| {
@@ -1302,7 +1365,8 @@ fn process_tools() -> Vec<Case> {
                 pre: pre_edge_params(at),
                 ..ReduceParams::default()
             };
-            at.not_taken(&["PreEdgeParams.e0", "PreEdgeParams.step"]);
+            let of_one_group = ["PreEdgeParams.e0", "PreEdgeParams.step"];
+            at.unswept("one group's own, not given to another", &of_one_group);
             let done = change_data_type(&mut g, DataType::Xanes, false, &params);
             fills!(done, numbers(&g))
         }),
@@ -1391,24 +1455,38 @@ fn process_tools() -> Vec<Case> {
                 .collect()
         }),
         ("e0_by", |at| {
-            let e0 = E0Method::Tabulated(at.num("E0Method::Tabulated", 8979.0));
-            set_and_found(at, e0, &ReduceParams::default())
+            says!(e0_by(
+                &normalized("scan", at),
+                tabulated(at),
+                &ReduceParams::default()
+            ))
         }),
         ("e0_by", |at| {
-            let fraction = E0Method::Fraction(at.num("E0Method::Fraction", 0.5));
-            set_and_found(at, fraction, &ReduceParams::default())
+            says!(e0_by(
+                &normalized("scan", at),
+                fraction(at),
+                &ReduceParams::default()
+            ))
         }),
         ("e0_by", |at| {
-            let params = ReduceParams {
-                pre: pre_edge_params(at),
-                ..ReduceParams::default()
-            };
-            at.not_taken(&["PreEdgeParams.e0"]);
+            let params = reduce_params(at);
+            at.unswept("what is looked for", &["PreEdgeParams.e0"]);
+            at.unswept("of the steps after the normalization", &LATER);
             says!(e0_by(&normalized("scan", at), E0Method::WhiteLine, &params))
         }),
         ("set_e0", |at| {
             let mut g = normalized("scan", at);
-            let done = set_e0(&mut g, E0Method::Default, &fallback(at));
+            let done = set_e0(&mut g, E0Method::Default, &handed_on(at));
+            fills!(done, numbers(&g))
+        }),
+        ("set_e0", |at| {
+            let mut g = normalized("scan", at);
+            let done = set_e0(&mut g, tabulated(at), &ReduceParams::default());
+            fills!(done, numbers(&g))
+        }),
+        ("set_e0", |at| {
+            let mut g = normalized("scan", at);
+            let done = set_e0(&mut g, fraction(at), &ReduceParams::default());
             fills!(done, numbers(&g))
         }),
         ("RebinGrid::check", |at| says!(rebin_grid(at).check())),
@@ -1424,18 +1502,18 @@ fn process_tools() -> Vec<Case> {
         }),
         ("rebin_and_compute", |at| {
             let g = normalized("scan", at);
-            let done = rebin_and_compute(&g, &rebin_grid(at), &fallback(at));
+            let done = rebin_and_compute(&g, &rebin_grid(at), &handed_on(at));
             says!(done.map(|g| numbers(&g)))
         }),
     ]
 }
 
-/// What `e0_by` and `set_e0` say of `method`.
-fn set_and_found(at: &At, method: E0Method, params: &ReduceParams) -> Vec<String> {
-    let mut g = normalized("scan", at);
-    let found = says!(e0_by(&g, method, params));
-    let done = set_e0(&mut g, method, params);
-    [found, fills!(done, numbers(&g))].concat()
+fn tabulated(at: &At) -> E0Method {
+    E0Method::Tabulated(at.num("E0Method::Tabulated", 8979.0))
+}
+
+fn fraction(at: &At) -> E0Method {
+    E0Method::Fraction(at.num("E0Method::Fraction", 0.5))
 }
 
 /// A curve near `shape`'s.
@@ -1462,6 +1540,8 @@ fn peaks<const SHAPE: usize>(at: &At) -> Vec<String> {
         }),
         fixed: [false; 4],
     };
+    let named = "swept through by the name the shape gives each";
+    at.unswept(named, &["Lineshape.values"]);
     let mut g = normalized("scan", at);
     g.flat = Some(g.energy.iter().map(|&e| like(shape, e)).collect());
     let (emin, emax) = (at.num("emin", -20.0), at.num("emax", 20.0));
@@ -1632,22 +1712,24 @@ fn moved() -> Vec<Case> {
             let mut g = normalized("scan", at);
             g.chi = Some(Vec::new());
             let (delta, e0) = (at.num("delta", 0.5), at.unset("e0"));
-            let done = shift_group(&mut g, delta, e0, &fallback(at));
+            let done = shift_group(&mut g, delta, e0, &handed_on(at));
             fills!(done, numbers(&g))
         }),
         ("apply_alignment", |at| {
             let mut g = normalized("scan", at);
+            g.chi = Some(Vec::new());
             let (shift, error) = (at.num("shift", 0.5), at.unset("error"));
-            let done = apply_alignment(&mut g, shift, error, &reduce_params(&At::default()));
+            let done = apply_alignment(&mut g, shift, error, &handed_on(at));
             fills!(done, (numbers(&g), g.energy_shift_error))
         }),
         ("calibrate_group", |at| {
             let (from, to) = (at.num("from", 8979.5), at.num("to", 8979.0));
-            let params = reduce_params(&At::default());
+            let params = handed_on(at);
             [AlignWith::Mu, AlignWith::Reference]
                 .into_iter()
                 .flat_map(|with| {
                     let mut g = with_foil(at);
+                    g.chi = Some(Vec::new());
                     let done = calibrate_group(&mut g, from, to, with, &params);
                     fills!(done, (numbers(&g), g.reference.as_ref().map(|r| r.e0)))
                 })
@@ -1784,7 +1866,8 @@ fn expanded() -> Vec<Case> {
 fn expanded() -> Vec<Case> {
     vec![
         ("Crystal::expand", |at| {
-            let crystal = crystal(&At::default(), at.num("Site.frac", 0.25));
+            let crystal = crystal(at, at.num("Site.frac", 0.25));
+            at.unswept("passed on to the crystal made", &["Lattice"]);
             says!(crystal.expand(at.count("space_group", 225) as u32))
         }),
         ("expand_sites", |at| {
@@ -1814,25 +1897,38 @@ fn columns_of(at: &At) -> ColumnFile {
 }
 
 fn mu_specs(at: &At) -> [MuSpec; 4] {
-    let energy = at.count("MuSpec.energy", 0);
-    let (i0, it) = (at.count("MuSpec.i0", 1), at.count("MuSpec.it", 2));
     [
-        MuSpec::Transmission { energy, i0, it },
+        MuSpec::Transmission {
+            energy: at.count("MuSpec::Transmission.energy", 0),
+            i0: at.count("MuSpec::Transmission.i0", 1),
+            it: at.count("MuSpec::Transmission.it", 2),
+        },
         MuSpec::Fluorescence {
-            energy,
-            i0,
-            channels: vec![4, at.count("MuSpec.channels", 4)],
+            energy: at.count("MuSpec::Fluorescence.energy", 0),
+            i0: at.count("MuSpec::Fluorescence.i0", 1),
+            channels: vec![4, at.count("MuSpec::Fluorescence.channels", 4)],
         },
         MuSpec::Reference {
-            energy,
-            it,
-            iref: at.count("MuSpec.iref", 3),
+            energy: at.count("MuSpec::Reference.energy", 0),
+            it: at.count("MuSpec::Reference.it", 2),
+            iref: at.count("MuSpec::Reference.iref", 3),
         },
         MuSpec::Raw {
-            energy,
-            mu: at.count("MuSpec.mu", 4),
+            energy: at.count("MuSpec::Raw.energy", 0),
+            mu: at.count("MuSpec::Raw.mu", 4),
         },
     ]
+}
+
+fn foil_columns(at: &At) -> ReferenceColumns {
+    ReferenceColumns {
+        it: at.count("ReferenceColumns.it", 2),
+        iref: at.count("ReferenceColumns.iref", 3),
+    }
+}
+
+fn with_its_foil(done: Result<XasGroup, XmuError>) -> Vec<String> {
+    says!(done.map(|g| (g.energy, g.mu, g.reference.map(|r| r.mu))))
 }
 
 fn columns() -> Vec<Case> {
@@ -1850,20 +1946,32 @@ fn columns() -> Vec<Case> {
             let read = ColumnFile::from_text_skip(text, Some(at.count("skip", 1)));
             says!(read.map(|f| f.columns))
         }),
+        ("ColumnFile::from_path_skip", |at| {
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+            let read = ColumnFile::from_path_skip(dir.join("cu.xmu"), at.unset_count("skip"));
+            says!(read.map(|f| f.columns))
+        }),
+        ("MonitorPolicy::apply", |at| {
+            let channel = &columns_of(at).columns[1];
+            let of =
+                |policy: MonitorPolicy| each!(channel.len(), policy.apply(channel).into_owned());
+            POLICIES.into_iter().flat_map(of).collect()
+        }),
         ("build_mu", |at| {
             let of = |spec| POLICIES.map(|p| build_mu(&columns_of(at), &spec, p));
             let all = mu_specs(at).into_iter().flat_map(of);
             all.flat_map(|done| says!(done)).collect()
         }),
         ("build_group", |at| {
-            let reference = ReferenceColumns {
-                it: at.count("ReferenceColumns.it", 2),
-                iref: at.count("ReferenceColumns.iref", 3),
-            };
-            let of = |spec| build_group(&columns_of(at), &spec, Some(reference), POLICIES[0]);
-            let all = mu_specs(at).into_iter().map(of);
-            all.flat_map(|done| says!(done.map(|g| (g.energy, g.mu, g.reference.map(|r| r.mu)))))
-                .collect()
+            let foil = Some(foil_columns(at));
+            let of = |spec| with_its_foil(build_group(&columns_of(at), &spec, foil, POLICIES[0]));
+            mu_specs(at).into_iter().flat_map(of).collect()
+        }),
+        ("make_xmu_batch", |at| {
+            let (files, foil) = ([columns_of(at)], Some(foil_columns(at)));
+            let of = |spec| make_xmu_batch(&files, &spec, foil, POLICIES[1]);
+            let all = mu_specs(at).into_iter().flat_map(of);
+            all.flat_map(with_its_foil).collect()
         }),
         ("transmission_mu", |at| {
             let cf = columns_of(at);
@@ -1930,6 +2038,17 @@ fn off_a_peak(p: &[f64]) -> Vec<f64> {
 }
 
 /// What a least-squares fit says, a fit it does not start being nothing.
+/// The start of a fit of a line's coefficients, or as many as are swept.
+fn a_line(at: &At) -> Vec<f64> {
+    at.cut(vec![0.5, 0.1])
+}
+
+/// Two points' distance from the line of coefficients `p`.
+fn off_a_line(p: &[f64]) -> Vec<f64> {
+    let at = |x: f64| p.iter().rev().fold(0.0, |y, c| y * x + c);
+    vec![at(1.0) - 1.0, at(2.0) - 3.0]
+}
+
 fn solved(fit: LmResult) -> Vec<String> {
     says!((fit.info != 0).then(|| (fit.x.clone(), fit.fnorm, fit.covar())))
 }
@@ -1969,6 +2088,20 @@ fn solvers() -> Vec<Case> {
                 Err(()) => vec!["None".to_owned()],
             }
         }),
+        ("lmdif", |at| {
+            solved(lmdif(off_a_line, &a_line(at), &lm_config(at)))
+        }),
+        ("try_lmdif", |at| {
+            let fit = try_lmdif(|p| Ok::<_, ()>(off_a_line(p)), &a_line(at), &lm_config(at));
+            solved(fit.unwrap())
+        }),
+        ("lmfit_leastsq", |at| {
+            let cfg = LmfitConfig::default();
+            match lmfit_leastsq(|p| Ok(off_a_line(p)), &a_line(at), &cfg, || ()) {
+                Ok(fit) => solved(fit),
+                Err(()) => vec!["None".to_owned()],
+            }
+        }),
         ("enorm", |at| says!(enorm(&chi_of_k(at).1))),
         ("Parameters::set_var_values", |at| {
             bounded_at(at, |p, v| p.set_var_values(v))
@@ -1994,7 +2127,7 @@ fn solvers() -> Vec<Case> {
                     *c = at.num("coefs", 0.01);
                 }
                 match done {
-                    Ok(()) => fills!(ds.set_bkg_coefs(&coefs), ds.residual(false)),
+                    Ok(()) => says!(ds.set_bkg_coefs(&coefs).and_then(|()| ds.residual(false))),
                     refused => says!(refused),
                 }
             })
@@ -2006,7 +2139,8 @@ fn bounded_at(at: &At, set: fn(&mut Parameters, &[f64])) -> Vec<String> {
     let mut p = Parameters::new();
     p.add_var_bounded("sig (value)", 0.003, 0.0, 0.1).unwrap();
     p.add_var("amp", 1.0);
-    set(&mut p, &[at.num("sig", 0.004), at.num("amp", 0.9)]);
+    let own = vec![at.num("sig", 0.004), at.num("amp", 0.9)];
+    set(&mut p, &at.cut(own));
     let done = p.update_constraints();
     fills!(done, p.symbols())
 }
@@ -2017,6 +2151,18 @@ fn lookups() -> Vec<Case> {
         ("find_e0", |at| {
             let (energy, mu) = spectrum(at);
             says!(find_e0(&energy, &mu))
+        }),
+        ("XasGroup::e0_or_find", |at| {
+            let (energy, mu) = spectrum(at);
+            says!(XasGroup::from_mu("scan", energy, mu).e0_or_find())
+        }),
+        ("AlignWith::edge", |at| {
+            let foil = with_foil(at);
+            let of = |with: AlignWith| says!(with.edge(&foil));
+            [AlignWith::Mu, AlignWith::Reference]
+                .into_iter()
+                .flat_map(of)
+                .collect()
         }),
         ("energy_rows", |at| {
             let (energy, mu) = spectrum(at);
@@ -2096,35 +2242,38 @@ fn projects() -> Vec<Case> {
         ("compute_like", |at| {
             let like = normalized("a", at);
             let mut g = like.clone();
-            let done = compute_like(&mut g, &like, How::Merge(MergeSpace::Mu), &fallback(at));
+            let done = compute_like(&mut g, &like, How::Merge(MergeSpace::Mu), &handed_on(at));
             fills!(done, numbers(&g))
         }),
         ("AthenaProject::from_groups", |at| {
             let mut g = normalized("a", at);
             g.importance = Some(at.num("importance", 1.0));
             let made = AthenaProject::from_groups([&g], &fallback(at), "test");
-            // Without a place in the format, or read off the group's own ranges.
-            at.not_taken(&[
+            let placeless = [
                 "AutobkParams.kstep",
                 "FtParams.kstep",
                 "FtParams.rmax_out",
                 "XftrParams.qmax_out",
+            ];
+            at.unswept("without a place in the format", &placeless);
+            let ranges = [
                 "PreEdgeParams.pre1",
                 "PreEdgeParams.pre2",
                 "PreEdgeParams.norm1",
                 "PreEdgeParams.norm2",
-            ]);
+            ];
+            at.unswept("read off the group, which holds the ranges used", &ranges);
             let lost = made.notes.into_iter().find(|n| n.contains("no number"));
             fills!(lost.map_or(Ok(()), Err), made.project.to_text())
         }),
         ("AthenaProject::to_groups", |at| {
             let done = silent_project(at).to_groups(&fallback(at)).reduce(|| ());
-            // Demeter's own where the record has none.
-            at.not_taken(&[
+            let demeters = [
                 "AutobkParams.clamp_lo",
                 "AutobkParams.clamp_hi",
                 "XftrParams.qmax_out",
-            ]);
+            ];
+            at.unswept("Demeter's own where the record has none", &demeters);
             done.groups
                 .into_iter()
                 .map(|(g, done)| fills!(done, numbers(&g)).concat())
@@ -2145,7 +2294,7 @@ fn mathematics() -> Vec<Case> {
             let e = feffit::params::parse("2 * a + 1").unwrap();
             let sym = [("a".to_owned(), at.num("sym", 0.5))].into();
             let slope = at.num("grads", 1.0);
-            let grads = [("a".to_owned(), vec![slope, 0.0])].into();
+            let grads = [("a".to_owned(), at.cut(vec![slope, 0.0]))].into();
             says!(e.eval_dual(&sym, &grads))
         }),
         ("ktoe", |at| {
@@ -2187,7 +2336,7 @@ fn mathematics() -> Vec<Case> {
             let mut p = Parameters::new();
             p.add_var_bounded("sig", 0.003, 0.0, 0.1).unwrap();
             p.add_var("amp", 1.0);
-            says!(p.var_scale_gradients(&[at.num("internal", 0.1), 1.0]))
+            says!(p.var_scale_gradients(&at.cut(vec![at.num("internal", 0.1), 1.0])))
         }),
     ]
 }
@@ -2216,6 +2365,132 @@ fn cases() -> Vec<Case> {
         projects(),
     ]
     .concat()
+}
+
+/// Types the crate fills from a file or from numbers it has checked: their own
+/// functions are no way in for a number.
+const FILLED: [&str; 11] = [
+    "AthenaRecord",
+    "Autobk",
+    "Cluster",
+    "Expr",
+    "FeffDatFile",
+    "FeffInp",
+    "LmResult",
+    "MuSpec",
+    "PcaModel",
+    "PeakFit",
+    "Session",
+];
+
+/// Types that hold data, of as many points as the caller likes.
+const DATA: [&str; 5] = ["ChiQ", "ColumnFile", "GeomAtom", "Spectrum", "XasGroup"];
+
+/// Functions given a number, or data, that have no case, and why.
+const WITHOUT_A_CASE: [(&str, &[&str]); 4] = [
+    (
+        "keeps the number for the function that uses it",
+        &[
+            "FeffPath::with_params",
+            "PathParams::defaults",
+            "PathSpec::defaults",
+            "RebinParams::new",
+            "Site::new",
+        ],
+    ),
+    (
+        "gives or sets what a data set holds, computed in the cases of others",
+        &[
+            "DataSet::bkg_knots",
+            "DataSet::bkg_nspline",
+            "DataSet::chi_interp",
+            "DataSet::enable_refine_bkg",
+            "DataSet::epsilon_k",
+            "DataSet::epsilon_r",
+            "DataSet::fit_k_range",
+            "DataSet::fit_r_range",
+            "DataSet::model_k",
+            "DataSet::n_idp",
+            "DataSet::new",
+            "DataSet::refine_bkg",
+        ],
+    ),
+    (
+        "gives or sets what a group or a table holds, and computes nothing",
+        &[
+            "AlignWith::for_pair",
+            "AlignWith::spectrum",
+            "ColumnFile::guess_roles",
+            "ColumnFile::label_index",
+            "ColumnFile::ncols",
+            "ColumnFile::nrows",
+            "ColumnFile::role_index",
+            "Session::add_group",
+            "Stages::of",
+            "XasGroup::clear_derived",
+            "XasGroup::e0_or_setting",
+            "XasGroup::from_chi",
+            "XasGroup::from_mu",
+            "XasGroup::importance",
+            "XasGroup::is_empty",
+            "XasGroup::len",
+            "XasGroup::made",
+            "XasGroup::settings",
+            "recorded_edge",
+        ],
+    ),
+    (
+        "runs in the case of the function next to it",
+        &[
+            "CubicSpline::new",
+            "Expr::eval_ctx",
+            "Expr::eval_dual_ctx",
+            "Imported::reduce",
+        ],
+    ),
+];
+
+#[test]
+fn every_number_a_function_is_given_is_swept() {
+    let mut swept: BTreeMap<&str, (BTreeSet<String>, BTreeMap<&str, &str>)> = BTreeMap::new();
+    let run = |&(function, run): &Case| (function, call(function.to_owned(), run, At::default()));
+    let all = [cases(), mathematics()].concat();
+    let all: Vec<_> = all.par_iter().map(run).collect();
+    for (function, done) in all {
+        let (asked, unswept) = swept.entry(function).or_default();
+        let (_, at) = done.unwrap();
+        let names = at.asked.into_inner().into_keys();
+        asked.extend(names.map(|n| n.split(" (").next().unwrap().to_owned()));
+        unswept.extend(at.unswept.into_inner());
+    }
+    let given = sources::numbers(&FILLED, &DATA);
+    let mut wrong = Vec::new();
+    let known: Vec<&str> = WITHOUT_A_CASE
+        .iter()
+        .flat_map(|(_, f)| *f)
+        .copied()
+        .collect();
+    for (function, names) in &given {
+        let known = known.contains(&&function[..]);
+        match swept.get(&function[..]) {
+            None if !known => wrong.push(format!("{function} has no case, for {names:?}")),
+            Some(_) if known => wrong.push(format!("{function} has a case")),
+            Some((asked, unswept)) => {
+                let left = |n: &&String| !asked.contains(*n) && !is_in(unswept, n);
+                let left: Vec<_> = names.iter().filter(left).collect();
+                if !left.is_empty() {
+                    wrong.push(format!("{function} is not swept through {left:?}"));
+                }
+            }
+            None => {}
+        }
+    }
+    let gone = swept
+        .keys()
+        .chain(&known)
+        .filter(|f| !given.contains_key(**f));
+    wrong.extend(gone.map(|f| format!("{f} is given no number, or is gone")));
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
 }
 
 /// Every energy is as far from one that large: none is the nearest.
