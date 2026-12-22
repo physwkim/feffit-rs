@@ -244,6 +244,9 @@ versioned independently.
   groups say which items were left out and why, not only how many.
 - A fit whose R range lies past the end of the R grid is refused; in
   q-space it fitted nothing and reported an R-factor of NaN.
+- Normalization lowers Nnorm to what the points of the post-edge range
+  determine also when they are just too few; the edge step came out in
+  the thousands, or not a number.
 
 ## [0.4.1] - 2026-12-17
 

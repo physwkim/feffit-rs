@@ -12,7 +12,7 @@
 use nalgebra::{DMatrix, DVector};
 use rusty_fitpack::{splev, splrep};
 
-use crate::number::{self, require};
+use crate::number::{self, BadNumber, require};
 use crate::xasproc::error::{ReduceError, Region};
 
 /// `larch.xafs.xafsutils.KTOE` — `1e20 * hbar^2 / (2 m_e e)`, taken at the
@@ -235,7 +235,18 @@ pub(crate) fn solve_linear(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Vec<f64> {
 /// coefficients **lowest-degree first** (matching `numpy.polynomial.Polynomial.fit`
 /// after `.convert()`). The fit is done on the `[-1, 1]`-mapped domain (numpy's
 /// default) for conditioning, then converted back to the unscaled basis.
-pub fn polyfit(x: &[f64], y: &[f64], deg: usize) -> Vec<f64> {
+///
+/// Fails on a `deg` above 20 or that the distinct `x` do not determine, for
+/// which numpy warns of a poorly conditioned fit.
+pub fn polyfit(x: &[f64], y: &[f64], deg: usize) -> Result<Vec<f64>, BadNumber> {
+    let mut distinct = x.to_vec();
+    distinct.sort_by(f64::total_cmp);
+    distinct.dedup();
+    require(
+        deg <= 20 && deg < distinct.len(),
+        "deg",
+        "20 or less, and below the number of distinct x values",
+    )?;
     let xmin = x.iter().cloned().fold(f64::INFINITY, f64::min);
     let xmax = x.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
     // map x -> u in [-1, 1]:  u = scl_a * x + scl_b
@@ -274,7 +285,7 @@ pub fn polyfit(x: &[f64], y: &[f64], deg: usize) -> Vec<f64> {
             comb = comb * (j - m) as f64 / (m + 1) as f64;
         }
     }
-    cx
+    Ok(cx)
 }
 
 /// `np.interp(xnew, x, y)`: piecewise-linear interpolation with the endpoints
@@ -583,7 +594,7 @@ mod tests {
     fn polyfit_recovers_line() {
         let x = [0.0, 1.0, 2.0, 3.0, 4.0];
         let y: Vec<f64> = x.iter().map(|&xi| 2.0 + 3.0 * xi).collect();
-        let c = polyfit(&x, &y, 1);
+        let c = polyfit(&x, &y, 1).unwrap();
         assert!((c[0] - 2.0).abs() < 1e-10, "c0={}", c[0]);
         assert!((c[1] - 3.0).abs() < 1e-10, "c1={}", c[1]);
     }
@@ -596,7 +607,7 @@ mod tests {
             .iter()
             .map(|&xi| 1.5 - 2e-3 * xi + 4e-7 * xi * xi)
             .collect();
-        let c = polyfit(&x, &y, 2);
+        let c = polyfit(&x, &y, 2).unwrap();
         assert!((c[0] - 1.5).abs() < 1e-6, "c0={}", c[0]);
         assert!((c[1] + 2e-3).abs() < 1e-9, "c1={}", c[1]);
         assert!((c[2] - 4e-7).abs() < 1e-13, "c2={}", c[2]);

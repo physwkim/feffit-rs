@@ -98,7 +98,7 @@ fn find_e0_matches_larch() {
 fn polyfit_matches_numpy() {
     let (energy, mu) = load_xmu();
     let r = load_ref();
-    let c = polyfit(&energy[100..140], &mu[100..140], 2);
+    let c = polyfit(&energy[100..140], &mu[100..140], 2).unwrap();
     for (k, (&g, &w)) in c.iter().zip(r.polyfit2.iter()).enumerate() {
         assert!(rel(g, w) < 1e-9, "polyfit coef[{k}] {g} vs {w}");
     }

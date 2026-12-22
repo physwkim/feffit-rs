@@ -267,7 +267,7 @@ pub(crate) fn preedge_core(
         let pre = py_slice(n, p1, p2);
         let ex = &energy[pre.clone()];
         let mx = &omu[pre];
-        let c = polyfit(ex, mx, 1);
+        let c = polyfit(ex, mx, 1)?;
         precoefs[0] = c[0];
         precoefs[1] = if c.len() > 1 { c[1] } else { 0.0 };
         energy
@@ -297,8 +297,10 @@ pub(crate) fn preedge_core(
             got: 0,
         });
     }
+    // numpy picks one of the polynomials too few points leave open.
+    nnorm = nnorm.min(post.len() - 1);
     let presub: Vec<f64> = post.clone().map(|i| mu[i] - pre_edge[i]).collect();
-    let coefs = polyfit(&energy[post], &presub, nnorm);
+    let coefs = polyfit(&energy[post], &presub, nnorm)?;
 
     let mut post_edge = pre_edge.clone();
     for (deg, &c) in coefs.iter().enumerate() {

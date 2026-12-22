@@ -26,7 +26,7 @@ use feffit::xasdata::{
 };
 use feffit::xasproc::{
     AutobkParams, Edge, MbackNormParams, MbackParams, PreEdgeParams, autobk, autobk_delta_chi,
-    diffkk, mback, mback_norm, pre_edge, preedge::norm_range,
+    diffkk, mathutils::polyfit, mback, mback_norm, pre_edge, preedge::norm_range,
 };
 use feffit::{
     DataSet, FitDataSet, FitSpace, PathSpec, Spec, Transform, feffit, feffit_eval, xafsft,
@@ -770,6 +770,10 @@ fn edges() -> Vec<Case> {
                 at.unset("norm1"),
                 at.unset("norm2"),
             ))
+        }),
+        ("polyfit", |at| {
+            let (energy, mu) = spectrum();
+            says!(polyfit(&energy, &mu, at.count("deg", 2)))
         }),
         ("mback", |at| {
             let (energy, mu) = spectrum();
