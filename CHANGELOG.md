@@ -388,6 +388,8 @@ versioned independently.
 - Library: transforms and convolutions refuse an array that is too short
   or holds a value that is no number, instead of panicking or returning
   NaN.
+- Library: a second `feffit` with the same parameters works after
+  `enable_refine_bkg`.
 
 ## [0.4.1] - 2026-12-17
 

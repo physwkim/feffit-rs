@@ -609,6 +609,86 @@ fn feffit_refine_bkg_matches_larch() {
     }
 }
 
+/// A fit that refines a background can be run again, on the same sets, on new
+/// ones and without the background, and each gives what larch gives.
+#[test]
+fn a_fit_with_a_refined_background_can_be_run_again() {
+    let r = Ref::load_named("ref_feffit_bkg.txt");
+    let sets = |refine: bool| {
+        let (p1, s1) = wired_path("feff0001.dat", "sig2_1");
+        let (p2, s2) = wired_path("feff0002.dat", "sig2_2");
+        let (k, chi) = (r.blocks["data_k"].clone(), r.blocks["data_chi"].clone());
+        let mut dataset = DataSet::new(k, chi, vec![p1, p2], r.transform());
+        if refine {
+            dataset.enable_refine_bkg();
+        }
+        [FitDataSet {
+            dataset,
+            specs: vec![s1, s2],
+            epsilon_k: Some(r.epsilon_k),
+        }]
+    };
+    let guess = |params: &mut Parameters| {
+        for (name, init) in &r.vars {
+            params.add_var(name, *init);
+        }
+    };
+    let mut params = Parameters::new();
+    guess(&mut params);
+    params.add_expr("alpha_x10", "alpha*10");
+
+    let mut same = sets(true);
+    for sets in [&mut same, &mut sets(true)] {
+        for again in [false, true] {
+            guess(&mut params);
+            let res = feffit(&mut params, sets).unwrap_or_else(|e| panic!("{again}: {e}"));
+            assert_eq!(res.nvarys, r.stats["nvarys"] as usize);
+            assert_eq!(res.nfev, r.stats["nfev"] as i32);
+            assert!(rel(res.chi_square, r.stats["chi_square"]) < 1e-6);
+            for (name, val, std) in &r.best {
+                let got = res.best.iter().find(|b| &b.name == name).unwrap();
+                assert!(rel(got.value, *val) < 1e-6, "{name} value");
+                assert!(rel(got.stderr, *std) < 1e-4, "{name} stderr");
+                assert_eq!(params.value(name), Some(got.value));
+            }
+        }
+    }
+
+    let from_best = feffit(&mut params, &mut same).expect("a refit from the best fit");
+    assert!(rel(from_best.chi_square, r.stats["chi_square"]) < 1e-6);
+
+    guess(&mut params);
+    let without = Ref::load_named("ref_feffit_fit.txt");
+    let res = feffit(&mut params, &mut sets(false)).expect("a refit without the background");
+    assert_two_path_parity(&without, &res);
+}
+
+/// A variable of the caller's keeps its meaning beside the coefficients of a
+/// refined background.
+#[test]
+fn a_variable_named_as_a_background_coefficient_is_the_callers() {
+    let r = Ref::load_named("ref_feffit_bkg.txt");
+    let (p1, s1) = wired_path("feff0001.dat", "bkg00_ds0");
+    let (p2, s2) = wired_path("feff0002.dat", "sig2_2");
+    let (k, chi) = (r.blocks["data_k"].clone(), r.blocks["data_chi"].clone());
+    let mut dataset = DataSet::new(k, chi, vec![p1, p2], r.transform());
+    dataset.enable_refine_bkg();
+    let mut fds = [FitDataSet {
+        dataset,
+        specs: vec![s1, s2],
+        epsilon_k: Some(r.epsilon_k),
+    }];
+    let mut params = Parameters::new();
+    for (name, init) in &r.vars {
+        let name = if name == "sig2_1" { "bkg00_ds0" } else { name };
+        params.add_var(name, *init);
+    }
+    let res = feffit(&mut params, &mut fds).expect("feffit");
+    assert_eq!(res.nvarys, r.stats["nvarys"] as usize);
+    let (_, sig2_1, _) = r.best.iter().find(|b| b.0 == "sig2_1").unwrap();
+    assert!(rel(params.value("bkg00_ds0").unwrap(), *sig2_1) < 1e-6);
+}
+
 /// Compare one output array against its reference block by peak-relative max
 /// deviation (`max|Δ| / max|want|`), the same metric used for the wavelet
 /// residual: it stays meaningful where the array crosses zero.

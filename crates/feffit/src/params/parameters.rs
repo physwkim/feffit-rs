@@ -237,14 +237,11 @@ impl Parameters {
         self.map.remove(name)
     }
 
-    /// Take the value of every parameter `other` shares with `self`, and add
-    /// the ones `self` lacks.
+    /// Take the value of every parameter `other` shares with `self`.
     pub fn update_from(&mut self, other: &Parameters) {
-        for n in &other.order {
-            let p = &other.map[n];
-            match self.map.get_mut(n) {
-                Some(mine) => mine.value = p.value,
-                None => self.insert(p.clone()),
+        for (name, mine) in &mut self.map {
+            if let Some(p) = other.map.get(name) {
+                mine.value = p.value;
             }
         }
     }

@@ -553,7 +553,8 @@ fn eval_with(
 /// Fit a sum of Feff paths to one or more datasets (port of larch `feffit()`).
 ///
 /// `params` holds the free variables and any global constraint parameters. On
-/// return, `params` and each path hold their best-fit values. A per-path
+/// return, `params` and each path hold their best-fit values. The coefficients
+/// of a refined background are in [`FeffitResult::best`] only. A per-path
 /// definition (see the module docs) keeps its expression in `params` and is not
 /// in [`FeffitResult::derived`]. The lmfit/larch
 /// tolerances are used (`ftol = xtol = gtol = 1e-6`, `epsfcn = 1e-10`), and as
@@ -621,13 +622,21 @@ fn fit_with(
 
     // refine_bkg: each background-refining dataset contributes `nspline` free
     // variables (the spline coefficients), added after the user's variables so
-    // the variable order matches larch (user variables, then bkg coefficients).
+    // the variable order matches larch (user variables, then bkg coefficients),
+    // and named as none of the user's is.
     // `bkg_names[di]` is empty for datasets that do not refine a background.
+    let taken = params.symbols();
     let mut bkg_names: Vec<Vec<String>> = Vec::with_capacity(datasets.len());
     for (di, fds) in datasets.iter().enumerate() {
         if fds.dataset.refine_bkg() {
             let names: Vec<String> = (0..fds.dataset.bkg_nspline())
-                .map(|i| format!("bkg{i:02}_ds{di}"))
+                .map(|i| {
+                    let mut name = format!("bkg{i:02}_ds{di}");
+                    while taken.contains_key(&name) {
+                        name.push('_');
+                    }
+                    name
+                })
                 .collect();
             for name in &names {
                 params.add_var(name, 0.0);
