@@ -559,7 +559,8 @@ pub struct InsituMapArgs {
     /// (x + one column per scan) or XANES ((E, μ) column pairs).
     pub file: Option<McpPath>,
     /// Reference scan (1-based, series order): the map shows value − reference
-    /// (the Sub map, diverging colors). Omit for the plain map.
+    /// (the Sub map, diverging colors). Left out, the shown map keeps its
+    /// reference and a map built by this call has none.
     pub reference: Option<usize>,
     /// XANES grid start (eV), with channel "xanes" only; left out, the
     /// window's, which a window with no grid yet seeds from the groups'
@@ -1843,7 +1844,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Press Run FEFF on the Feff tab's feff.inp with the chosen backend (feff10 in-process by default, or feff8l) and wait for it; returns the work folder and the feffNNNN.dat files written."
+        description = "Press Run FEFF on the Feff tab's feff.inp with `backend` (left out, the one the tab shows) and wait for it; returns the work folder and the feffNNNN.dat files written."
     )]
     async fn run_feff(
         &self,
