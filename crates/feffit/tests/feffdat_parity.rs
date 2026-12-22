@@ -14,8 +14,10 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use feffit::feffdat::{
-    FeffDatFile, FeffPath, GeomAtom, Interp, KGrid, PathParams, ff2chi, sigma2_debye, sigma2_eins,
+    FeffDatFile, FeffPath, GeomAtom, Interp, KGrid, PathParams, ff2chi, ktoe, sigma2_debye,
+    sigma2_eins,
 };
+use feffit::xasproc::mathutils;
 
 fn data_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data")
@@ -200,6 +202,19 @@ fn chi_linear_default_params() {
 #[test]
 fn chi_linear_shifted_params() {
     check_linear_against_ref("feff0001.dat", "ref_cu_shift.txt", 1e-9);
+}
+
+/// A free electron of k = 1/a₀ has the Rydberg energy (CODATA 2018), for a path
+/// and for a spectrum alike.
+#[test]
+fn an_electron_has_the_energy_of_its_wavenumber() {
+    let rydberg = 13.605_693_122_994;
+    let bohr = 0.529_177_210_903;
+    let path = ktoe(1.0 / bohr);
+    let spectrum = mathutils::ktoe(1.0 / bohr);
+    for energy in [path, spectrum] {
+        assert!((energy / rydberg - 1.0).abs() < 1e-9, "{energy} eV");
+    }
 }
 
 /// ff2chi: sum of three paths (default params) vs sum of the three references.

@@ -1,13 +1,8 @@
-//! Physical constants and conversions, kept bit-identical to
-//! `larch/xafs/xafsutils.py`.
-//!
-//! larch derives `KTOE = 1e20 * hbar^2 / (2 * m_e * e)` from `scipy.constants`,
-//! which evaluates to the literal below, and then `ETOK = 1.0 / KTOE`. We
-//! hardcode the same literal and perform the same single division so the
-//! wavenumber <-> energy conversion matches larch to the last bit.
+//! Physical constants and conversions of `larch/xafs/xafsutils.py`.
 
-/// `k^2 * KTOE == energy(eV)`  (larch `xafsutils.KTOE`).
-pub const KTOE: f64 = 3.8099819442818976;
+/// `k^2 * KTOE == energy(eV)`: `1e20 * hbar^2 / (2 * m_e * e)` with the
+/// constants of CODATA 2018. The number in larch's comment is an older one.
+pub const KTOE: f64 = 3.809_982_116_154_859_7;
 
 /// `energy(eV) * ETOK == k^2`  (larch `xafsutils.ETOK = 1.0 / KTOE`).
 pub const ETOK: f64 = 1.0 / KTOE;

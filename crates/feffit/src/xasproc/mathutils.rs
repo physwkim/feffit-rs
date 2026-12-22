@@ -14,18 +14,11 @@ use num_complex::Complex64;
 use rustfft::FftDirection;
 use rusty_fitpack::{splev, splrep};
 
+pub use crate::feffdat::constants::{ETOK, KTOE};
 use crate::linear::{Outside, interp};
 use crate::number::{self, BadNumber, require};
 use crate::xafsft::transform::{dft, inverse};
 use crate::xasproc::error::{ReduceError, Region};
-
-/// `larch.xafs.xafsutils.KTOE` — `1e20 * hbar^2 / (2 m_e e)`, taken at the
-/// exact live `scipy.constants` value (the larch source comment
-/// `3.8099819442818976` is stale from an older CODATA set). Single source of
-/// truth for the eV↔k conversion across the XAS ports.
-pub const KTOE: f64 = 3.809_982_116_154_859_7;
-/// `ETOK = 1/KTOE`, the eV→k^2 conversion factor.
-pub const ETOK: f64 = 1.0 / KTOE;
 
 /// The most rounds of rotations over all pairs of columns; some 10 are enough.
 const MAX_SWEEPS: usize = 60;

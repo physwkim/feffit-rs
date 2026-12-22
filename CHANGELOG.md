@@ -607,6 +607,8 @@ versioned independently.
   at a wrong edge step.
 - A refused MCP `mback` call names the spectrum, the element and the
   edge it was run for: without `z` they are guessed.
+- A path's E0 shift used a slightly outdated electron constant (4.5e-8
+  relative); it now uses the same one as the rest of the program.
 
 ## [0.4.1] - 2026-12-17
 
