@@ -28,6 +28,8 @@
 
 use std::fmt;
 
+use crate::number::BadNumber;
+
 mod crystal;
 mod element;
 mod lattice;
@@ -80,7 +82,7 @@ impl Edge {
 pub enum Error {
     /// The absorber index is past the end of the site list.
     AbsorberIndex(usize),
-    /// The cluster radius was not strictly positive.
+    /// The cluster radius was not a finite number above 0.
     BadClusterSize(f64),
     /// An element symbol did not resolve to an atomic number.
     UnknownElement(String),
@@ -88,9 +90,11 @@ pub enum Error {
     Parse(String),
     /// A space-group number was not in the range 1‥230.
     SpaceGroup(u32),
-    /// The cell is too small for a cluster of this radius (Å), or has no
-    /// volume.
+    /// The cell is too small, or too flat, for a cluster of this radius (Å).
     CellTooSmall(f64),
+    /// A cell edge, a cell angle or a site's position is no number to build a
+    /// crystal with.
+    BadNumber(BadNumber),
 }
 
 impl fmt::Display for Error {
@@ -104,11 +108,18 @@ impl fmt::Display for Error {
             Error::CellTooSmall(r) => {
                 write!(
                     f,
-                    "the cell is too small for a {r} Å cluster, or has no volume"
+                    "this cell is too small, or too flat, for a cluster size of {r} Å: raise its a, b or c"
                 )
             }
+            Error::BadNumber(bad) => write!(f, "{bad}"),
         }
     }
 }
 
 impl std::error::Error for Error {}
+
+impl From<BadNumber> for Error {
+    fn from(bad: BadNumber) -> Self {
+        Error::BadNumber(bad)
+    }
+}

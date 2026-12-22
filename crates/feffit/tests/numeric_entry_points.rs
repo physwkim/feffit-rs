@@ -17,6 +17,9 @@ use feffit::bkg::{bkg_knots, nspline, splev};
 use feffit::feffdat::{
     FeffPath, Interp, KGrid, PathParams, ff2chi, gnxas, path2chi, sigma2_debye, sigma2_eins,
 };
+#[cfg(feature = "spacegroup")]
+use feffit::feffinp::expand_sites;
+use feffit::feffinp::{self, Crystal, Lattice, Site, z_to_symbol};
 use feffit::params::Parameters;
 use feffit::xafsft::{
     Window, fft_padded, ftwindow, ifft_padded, xftf, xftf_fast, xftf_prep, xftr, xftr_fast,
@@ -292,16 +295,20 @@ fn kind(text: &str) -> Kind {
 fn wrong(text: &str, param: &str, value: Value) -> Option<String> {
     let start: String = text.chars().take(160).collect();
     let param = param.split(" (").next().unwrap();
-    let own = param.rsplit(['.', ':']).next().unwrap().to_lowercase();
+    let own = param.rsplit(['.', ':']).next().unwrap();
     match kind(text) {
         Kind::Refused if matches!(value, Value::Points(_)) => None,
-        Kind::Refused if !text.to_lowercase().contains(&own) => {
+        Kind::Refused if !spoken(text).contains(&spoken(own)) => {
             Some(format!("does not name it: {start}"))
         }
         Kind::Refused | Kind::Nothing => None,
         Kind::Computed if value.is_nan() => Some(format!("computes with NaN: {start}")),
         Kind::Computed => not_finite(text),
     }
+}
+
+fn spoken(text: &str) -> String {
+    text.to_lowercase().replace(['_', '-'], " ")
 }
 
 fn not_finite(text: &str) -> Option<String> {
@@ -1705,6 +1712,72 @@ fn mixtures() -> Vec<Case> {
     ]
 }
 
+fn cell(at: &At) -> Lattice {
+    Lattice {
+        a: at.num("Lattice.a", 3.6),
+        b: at.num("Lattice.b", 3.7),
+        c: at.num("Lattice.c", 3.8),
+        alpha: at.num("Lattice.alpha", 90.0),
+        beta: at.num("Lattice.beta", 95.0),
+        gamma: at.num("Lattice.gamma", 100.0),
+    }
+}
+
+fn crystal(at: &At, frac: f64) -> Crystal {
+    Crystal {
+        lattice: cell(at),
+        sites: vec![
+            Site::new("Cu", 0.0, 0.0, 0.0),
+            Site::new("O", 0.5, frac, 0.5),
+        ],
+    }
+}
+
+fn crystals() -> Vec<Case> {
+    vec![
+        ("Lattice::cubic", |at| {
+            says!(Lattice::cubic(at.num("a", 3.6)).vectors())
+        }),
+        ("Lattice::vectors", |at| says!(cell(at).vectors())),
+        ("Lattice::frac_to_cart", |at| {
+            says!(cell(at).frac_to_cart([0.5, at.num("frac", 0.25), 0.5]))
+        }),
+        ("Lattice::volume", |at| says!(cell(at).volume())),
+        ("Crystal::cluster", |at| {
+            let (site, size) = (at.count("absorber_index", 0), at.num("cluster_size", 6.0));
+            let crystal = crystal(at, 0.25);
+            let done = crystal.cluster(site, size, feffinp::Edge::K);
+            says!(done.map(|c| c.to_feff_inp()))
+        }),
+        ("Crystal::cluster", |at| {
+            let absorber = crystal(at, 0.25);
+            says!(absorber.cluster(1, 6.0, feffinp::Edge::K))
+        }),
+        ("z_to_symbol", |at| {
+            says!(z_to_symbol(at.count("z", 29) as u32))
+        }),
+    ]
+}
+
+#[cfg(not(feature = "spacegroup"))]
+fn expanded() -> Vec<Case> {
+    Vec::new()
+}
+
+#[cfg(feature = "spacegroup")]
+fn expanded() -> Vec<Case> {
+    vec![
+        ("Crystal::expand", |at| {
+            let crystal = crystal(&At::default(), 0.25);
+            says!(crystal.expand(at.count("space_group", 225) as u32))
+        }),
+        ("expand_sites", |at| {
+            let site = Site::new("Cu", 0.0, 0.25, 0.0);
+            says!(expand_sites(at.count("space_group", 225) as u32, &[site]))
+        }),
+    ]
+}
+
 /// Every energy is as far from one that large: none is the nearest.
 #[test]
 fn no_point_is_nearest_to_an_energy_without_bounds() {
@@ -1735,6 +1808,8 @@ fn every_number_is_computed_with_or_refused_by_name() {
         self_absorption(),
         moved(),
         mixtures(),
+        crystals(),
+        expanded(),
     ]
     .concat()
     .par_iter()

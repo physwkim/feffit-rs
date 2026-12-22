@@ -13,7 +13,7 @@
 //! See the crate-level docs for the deferred space-group work.
 
 use crate::feffinp::element::{symbol_to_z, z_to_symbol};
-use crate::feffinp::lattice::Lattice;
+use crate::feffinp::lattice::{Lattice, cartesian};
 use crate::feffinp::{Edge, Error};
 
 /// One atom of the input cell, by fractional coordinate.
@@ -92,16 +92,16 @@ impl Crystal {
     /// Build the absorber-centred cluster of every atom within `cluster_size`
     /// (Å) of site `absorber_index`, for the given `edge`.
     ///
-    /// Returns an error for an out-of-range absorber index, a non-positive
-    /// cluster size, an unrecognised element symbol, or a cell too small for
-    /// the cluster or with no volume.
+    /// Returns an error for an out-of-range absorber index, a cluster size not
+    /// above 0, an unrecognised element symbol, edges or angles that make no
+    /// cell, or a cell too small for the cluster.
     pub fn cluster(
         &self,
         absorber_index: usize,
         cluster_size: f64,
         edge: Edge,
     ) -> Result<Cluster, Error> {
-        if cluster_size.is_nan() || cluster_size <= 0.0 {
+        if !cluster_size.is_finite() || cluster_size <= 0.0 {
             return Err(Error::BadClusterSize(cluster_size));
         }
         let abs_site = self
@@ -115,7 +115,8 @@ impl Crystal {
             }
         }
 
-        let p0 = self.lattice.frac_to_cart(abs_site.frac);
+        let vectors = self.lattice.vectors()?;
+        let p0 = cartesian(&vectors, abs_site.frac);
         let [na, nb, nc] = self.repl_counts(cluster_size)?;
 
         let mut atoms: Vec<ClusterAtom> = Vec::new();
@@ -128,12 +129,9 @@ impl Crystal {
                         if sidx == absorber_index && i == 0 && j == 0 && k == 0 {
                             continue;
                         }
-                        let frac = [
-                            s.frac[0] + i as f64,
-                            s.frac[1] + j as f64,
-                            s.frac[2] + k as f64,
-                        ];
-                        let cart = self.lattice.frac_to_cart(frac);
+                        let [x, y, z] = s.frac;
+                        let frac = [x + i as f64, y + j as f64, z + k as f64];
+                        let cart = cartesian(&vectors, frac);
                         let rel = [cart[0] - p0[0], cart[1] - p0[1], cart[2] - p0[2]];
                         let d = (rel[0] * rel[0] + rel[1] * rel[1] + rel[2] * rel[2]).sqrt();
                         if d <= cluster_size + 1e-8 {
@@ -210,10 +208,10 @@ impl Crystal {
     /// Per-axis replication counts that guarantee every atom within
     /// `cluster_size` of any cell point is generated: `⌈r / dₚ⌉ + 1`, where
     /// `dₚ` is the interplanar spacing (cell volume / opposite-face area).
-    /// Refused past [`MAX_SITES_SEARCHED`], which a cell with no volume is.
+    /// Refused past [`MAX_SITES_SEARCHED`].
     fn repl_counts(&self, cluster_size: f64) -> Result<[i32; 3], Error> {
-        let [va, vb, vc] = self.lattice.vectors();
-        let vol = self.lattice.volume();
+        let [va, vb, vc] = self.lattice.vectors()?;
+        let vol = self.lattice.volume()?;
         let area = |u: [f64; 3], w: [f64; 3]| {
             let c = [
                 u[1] * w[2] - u[2] * w[1],
@@ -435,20 +433,21 @@ mod tests {
             Err(Error::UnknownElement(_))
         ));
         assert!(fcc_cu().cluster(0, 12.0, Edge::K).is_ok());
-        let mut lattices = [0.01, 0.0, f64::NAN].map(Lattice::cubic).to_vec();
-        lattices.push(Lattice {
-            gamma: 0.0,
-            ..Lattice::cubic(3.61)
-        });
-        for lattice in lattices {
-            let tiny = Crystal {
+        let of = |lattice| {
+            let crystal = Crystal {
                 lattice,
                 ..fcc_cu()
             };
-            assert!(matches!(
-                tiny.cluster(0, 6.0, Edge::K),
-                Err(Error::CellTooSmall(_))
-            ));
+            crystal.cluster(0, 6.0, Edge::K).unwrap_err()
+        };
+        assert!(matches!(of(Lattice::cubic(0.01)), Error::CellTooSmall(_)));
+        for a in [0.0, f64::NAN] {
+            assert!(of(Lattice::cubic(a)).to_string().starts_with("a must be"));
         }
+        let flat = Lattice {
+            gamma: 0.0,
+            ..Lattice::cubic(3.61)
+        };
+        assert!(of(flat).to_string().starts_with("gamma must be"));
     }
 }

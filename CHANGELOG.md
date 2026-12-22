@@ -280,6 +280,8 @@ versioned independently.
   NaN there and the suggestion none.
 - A fit names the parameter whose value is infinite or not a number, as
   1/0 is; it blamed the model.
+- Unit-cell angles that close no cell, as 120, 120, 120, are named;
+  building feff.inp never finished.
 
 ## [0.4.1] - 2026-12-17
 
