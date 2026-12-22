@@ -6628,6 +6628,49 @@ fn a_switched_lineshape_starts_its_fourth_parameter() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// What the peak fit said of its spectrum and range goes once they are
+/// changed; a sequence stays and says which they were.
+#[test]
+fn a_peak_fit_speaks_of_its_own_region() {
+    let dir = folder("peak_region", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let fit = |h: &mut Harness<'static, XafsViewApp>, mut args: serde_json::Value| {
+        args["lineshapes"] = serde_json::json!([{ "shape": "atan" }]);
+        let app = h.state_mut();
+        let args = serde_json::from_value(args).unwrap();
+        let r = app.peak_fit.apply_mcp(&app.session.groups, &args);
+        h.run();
+        r
+    };
+    let far = "The lower bound of the fit is very far from E0";
+    fit(
+        &mut h,
+        serde_json::json!({ "space": "flat", "emin": -250.0 }),
+    )
+    .unwrap();
+    h.get_by_label(far);
+    click(&mut h, "normalized");
+    h.run();
+    assert!(h.query_by_label(far).is_none());
+
+    let empty = serde_json::json!({ "space": "flat", "emin": 6000.0, "emax": 6100.0 });
+    let e = fit(&mut h, empty).unwrap_err();
+    h.get_by_label(&e);
+    click(&mut h, "normalized");
+    h.run();
+    assert!(h.query_by_label(&e).is_none(), "{e}");
+
+    let all = serde_json::json!({
+        "groups": ["cu"], "space": "flat", "emin": -20.0, "emax": 20.0,
+    });
+    fit(&mut h, all).unwrap();
+    click(&mut h, "normalized");
+    h.run();
+    h.get_by_label("Fit 1 of 1 group(s) in turn, flattened μ(E), -20…20 eV from E0");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn peak_fit_fits_steps_and_peaks_as_athena_does() {
     use crate::mcp::{LineshapeArg, PeakFitArgs};
@@ -6788,7 +6831,8 @@ fn peak_fit_fits_steps_and_peaks_as_athena_does() {
         )
         .unwrap();
     let lines: Vec<&str> = seq.lines().collect();
-    assert_eq!(lines[0], "Fit 2 of 2 group(s) in turn", "{seq}");
+    let head = "Fit 2 of 2 group(s) in turn, flattened μ(E), -250…40 eV from E0";
+    assert_eq!(lines[0], head, "{seq}");
     assert!(lines[1].starts_with("group\tR-factor\treduced chi-square\tedge height"));
     assert!(
         lines[2].starts_with("cu\t") && lines[3].starts_with("low\t"),
