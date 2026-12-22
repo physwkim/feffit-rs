@@ -79,6 +79,7 @@ impl Sources {
                     continue;
                 }
                 let text = std::fs::read_to_string(&path).unwrap();
+                let text = text.replace("\r\n", "\n");
                 let text = text.split("\n#[cfg(test)]\nmod ").next().unwrap();
                 read.types(text);
                 read.functions(text);

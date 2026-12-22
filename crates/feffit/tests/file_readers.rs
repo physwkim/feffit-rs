@@ -387,7 +387,11 @@ fn a_header_value_a_feff_file_lacks_is_missed_where_it_is_read() {
     let chi = modelled(&dat, "0").unwrap().1;
     let line = |of: &str| dat.lines().find(|l| l.contains(of)).unwrap();
     let (gam, mu) = (line("Gam_ch="), line("Mu="));
-    let cut = |line: &str| dat.replacen(&format!("{line}\n"), "", 1);
+    let cut = |line: &str| {
+        let others: Vec<&str> = dat.lines().filter(|l| *l != line).collect();
+        assert_eq!(others.len() + 1, dat.lines().count(), "{line}");
+        others.join("\n")
+    };
     let written = |old: &str, new: &str| {
         assert!(dat.contains(old), "{old}");
         dat.replacen(old, new, 1)
