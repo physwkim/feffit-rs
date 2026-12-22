@@ -136,6 +136,8 @@ struct Reading {
     /// `Some(n)` = treat the first `n` lines as header for this file *and*
     /// every batch file, the escape hatch for mis-detected headers.
     skip: Option<usize>,
+    /// The header lines auto-detection finds, whatever `skip` is.
+    detected: usize,
     energy: usize,
     i0: usize,
     it: usize,
@@ -151,7 +153,7 @@ impl Reading {
     /// The columns the labels name. Where they name no role, the canonical
     /// transmission layout — Energy=col1, I0=col2, It=col3 — clamped to the
     /// file's width, instead of collapsing every role onto column 1.
-    fn new(file: ColumnFile, skip: Option<usize>) -> Self {
+    fn new(file: ColumnFile) -> Self {
         let roles = file.guess_roles();
         let last = file.ncols().saturating_sub(1);
         Self {
@@ -161,7 +163,8 @@ impl Reading {
             iref: roles.iref,
             mu: roles.mu.unwrap_or(0),
             channels: roles.iflu.into_iter().collect(),
-            skip,
+            skip: None,
+            detected: file.header.len(),
             file,
         }
     }
@@ -175,8 +178,15 @@ impl Reading {
             .as_ref()
             .ok_or("the data was not read from a file")?;
         let file = ColumnFile::from_path_skip(path, skip).map_err(|e| e.to_string())?;
+        let detected = match skip {
+            Some(_) => ColumnFile::from_path(path)
+                .map_err(|e| e.to_string())?
+                .header
+                .len(),
+            None => file.header.len(),
+        };
         let has = 0..file.ncols();
-        let new = Self::new(file, skip);
+        let new = Self::new(file);
         let keep = |pick: usize, new: usize| if has.contains(&pick) { pick } else { new };
         Ok(Self {
             energy: keep(self.energy, new.energy),
@@ -188,7 +198,9 @@ impl Reading {
             },
             mu: keep(self.mu, new.mu),
             channels: self.channels.range(has.clone()).copied().collect(),
-            ..new
+            skip,
+            detected,
+            file: new.file,
         })
     }
 }
@@ -226,7 +238,7 @@ impl ImportState {
             ImportMode::Transmission
         };
         Self {
-            read: Reading::new(file, None),
+            read: Reading::new(file),
             mode,
             number_outputs: false,
             clamp_monitors: false,
@@ -464,8 +476,8 @@ impl ImportState {
             None => "none".to_owned(),
         };
         let header = match read.skip {
-            Some(n) => format!("{n} (forced; auto {})", read.file.header.len()),
-            None => format!("{} (auto)", read.file.header.len()),
+            Some(n) => format!("{n} (forced; auto {})", read.detected),
+            None => format!("{} (auto)", read.detected),
         };
         format!(
             "file: {}\nheader lines: {header}; {} columns × {} data points\nmode: {roles}\nreference foil kept: {foil}\nnumber outputs = {}; clamp monitors = {}",
@@ -493,7 +505,7 @@ impl ImportState {
         // it, so let the user force the skip. Editing forces that count and
         // re-reads; "auto" returns to detection (the only mode that copes with a
         // batch whose files have differing header counts).
-        let auto = self.read.file.header.len();
+        let auto = self.read.detected;
         let mut new_skip = None;
         ui.horizontal(|ui| {
             ui.label("Header lines:");

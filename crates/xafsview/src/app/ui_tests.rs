@@ -2326,6 +2326,34 @@ fn a_header_count_typed_drops_the_columns_it_takes_away() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// What the "auto" button would go back to is told beside a count forced.
+#[test]
+fn a_forced_header_count_is_told_with_the_detected_one() {
+    let dir = folder("forced-header", &[("a.dat", SHORT)]);
+    let mut h = harness();
+    let ask = |h: &mut Harness<'static, XafsViewApp>, v: serde_json::Value| -> String {
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let args = serde_json::from_value(v).unwrap();
+        h.state_mut().apply_mcp_open_data(args, tx);
+        h.run();
+        rx.try_recv().unwrap().unwrap()
+    };
+    let detected = ask(&mut h, json!({"stage": [dir.join("a.dat")]}));
+    assert!(detected.contains("header lines: 1 (auto)"), "{detected}");
+    for forced in [5, 0] {
+        type_in(&mut h, HEADER_LINES, &forced.to_string());
+        h.key_press(egui::Key::Enter);
+        h.run();
+        h.get_by_label("(auto: 1)");
+        let told = ask(&mut h, json!({}));
+        let header = format!("header lines: {forced} (forced; auto 1)");
+        assert!(told.contains(&header), "{told}");
+    }
+    click(&mut h, "auto");
+    assert_eq!(ask(&mut h, json!({})), detected);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The number typed is what the field shows from then on, so it has to count
 /// when the field goes away before Enter.
 #[test]

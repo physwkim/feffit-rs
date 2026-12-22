@@ -355,6 +355,8 @@ versioned independently.
 - A header line count that leaves Open data fewer columns gives a picked
   column that is gone the pick of a newly opened file; the fluorescence
   mode crashed, and transmission could take I0 and It from one column.
+- Open data shows the header line count it found next to a typed one; it
+  repeated the typed one.
 
 ## [0.4.1] - 2026-12-17
 
