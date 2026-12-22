@@ -1111,17 +1111,26 @@ impl XafsViewApp {
         }
     }
 
-    /// MCP `load_data`: one path goes through the single-file open (import
-    /// seeded from its header, `calc_xmu` builds + adds the group); several go
-    /// through the GUI's staged batch ([`build_xmu_from_paths`]) on the job
-    /// slot, with the reply parked for [`finish_build_xmu`]. Already-loaded
-    /// files are skipped, like the Open-data window skips them.
+    /// MCP `load_data`: already-loaded files are skipped, like the Open-data
+    /// window skips them; one file left goes through the single-file open
+    /// (import seeded from its header, `calc_xmu` builds + adds the group),
+    /// several through the GUI's staged batch ([`build_xmu_from_paths`]) on
+    /// the job slot, with the reply parked for [`finish_build_xmu`].
     ///
     /// [`build_xmu_from_paths`]: Self::build_xmu_from_paths
     /// [`finish_build_xmu`]: Self::finish_build_xmu
     fn mcp_load_data(&mut self, paths: Vec<std::path::PathBuf>, reply: mcp::TextReply) {
-        if paths.len() == 1 {
-            let path = &paths[0];
+        let mut seen = self.loaded_files();
+        let to_build: Vec<std::path::PathBuf> = paths
+            .iter()
+            .filter(|p| seen.insert((*p).clone()))
+            .cloned()
+            .collect();
+        if to_build.is_empty() {
+            let _ = reply.send(Ok(format!("all {} file(s) already loaded", paths.len())));
+            return;
+        }
+        if let [path] = to_build.as_slice() {
             let before = self.session.groups.len();
             match ColumnFile::from_path(path) {
                 Ok(cf) => {
@@ -1147,21 +1156,6 @@ impl XafsViewApp {
         }
         if self.jobs.busy() {
             let _ = reply.send(Err(JOB_BUSY.to_owned()));
-            return;
-        }
-        let loaded: std::collections::HashSet<std::path::PathBuf> = self
-            .session
-            .groups
-            .iter()
-            .filter_map(|g| g.filename.clone())
-            .collect();
-        let to_build: Vec<std::path::PathBuf> = paths
-            .iter()
-            .filter(|p| !loaded.contains(*p))
-            .cloned()
-            .collect();
-        if to_build.is_empty() {
-            let _ = reply.send(Ok(format!("all {} file(s) already loaded", paths.len())));
             return;
         }
         match ColumnFile::from_path(&to_build[0]) {
@@ -2316,6 +2310,15 @@ impl XafsViewApp {
             .open_on(self.session.folders.data_dir.clone(), self.loaded_paths());
     }
 
+    /// The files the groups were read from: a load skips them.
+    fn loaded_files(&self) -> std::collections::HashSet<std::path::PathBuf> {
+        self.session
+            .groups
+            .iter()
+            .filter_map(|g| g.filename.clone())
+            .collect()
+    }
+
     /// The source files of the loaded groups, which the loader's Selected pane
     /// is seeded with so it shows the current session: each once, and only
     /// those the loader lists ([`raw_scans`](crate::open_data::raw_scans)). An
@@ -2422,12 +2425,7 @@ impl XafsViewApp {
             return Err(JOB_BUSY.to_owned());
         }
         let staged = self.open_data.take_staged();
-        let loaded: std::collections::HashSet<std::path::PathBuf> = self
-            .session
-            .groups
-            .iter()
-            .filter_map(|g| g.filename.clone())
-            .collect();
+        let loaded = self.loaded_files();
         let to_build: Vec<std::path::PathBuf> =
             staged.into_iter().filter(|p| !loaded.contains(p)).collect();
         // Track the folder the data came from (as the old single-file open

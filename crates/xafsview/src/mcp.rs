@@ -300,7 +300,8 @@ pub const WINDOW_NAMES: [&str; 29] = [
 pub struct LoadDataArgs {
     /// Path to one XAS data file (beamline column file or .xmu). Columns are
     /// auto-detected from the header; μ(E) is built and added as a new group,
-    /// which becomes the current group. Give `path` or `paths`, not both.
+    /// which becomes the current group, unless the file is already loaded.
+    /// Give `path` or `paths`, not both.
     pub path: Option<McpPath>,
     /// Several files loaded as one batch (the in-situ series flow): the first
     /// file's auto-detected column mapping applies to every file, each becomes

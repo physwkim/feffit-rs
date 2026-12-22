@@ -1358,6 +1358,29 @@ fn a_refused_call_leaves_every_window_as_it_was() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// load_data skips a file loaded, and takes a file named twice once.
+#[test]
+fn load_data_loads_a_file_once() {
+    let dir = folder(
+        "loadonce",
+        &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))],
+    );
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    let mut call = |paths: Vec<std::path::PathBuf>| {
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        app.handle_mcp_request(crate::mcp::McpRequest::LoadData { paths, reply: tx }, &ctx);
+        rx.try_recv().unwrap()
+    };
+    let r = call(vec![dir.join("cu.dat")]).unwrap();
+    assert_eq!(r, "all 1 file(s) already loaded");
+    call(vec![dir.join("low.dat"), dir.join("low.dat")]).unwrap();
+    assert_eq!(labels(&h), ["cu", "low"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A setting a call leaves out is the window's.
 #[test]
 fn a_setting_left_out_of_a_call_is_the_windows() {
