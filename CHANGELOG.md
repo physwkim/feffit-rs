@@ -409,6 +409,9 @@ versioned independently.
 - A key pressed on a group in the Data window or the Autobk Group list
   acts on that group, also when a request over MCP removed or moved a
   group above it; it could remove another group.
+- The ion chamber and powder weight calculators show an answer, or why
+  there is none, only for the numbers now set; it stayed after an input
+  was changed.
 
 ## [0.4.1] - 2026-12-17
 

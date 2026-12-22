@@ -2055,6 +2055,37 @@ fn mbacks_element_follows_the_e0_of_its_spectrum() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// What a calculator computed, or why it could not, leaves the screen when a
+/// number it was computed from changes.
+#[test]
+fn a_calculators_answer_goes_with_its_inputs() {
+    let mut h = harness();
+    h.state_mut().ion_chamber.open = true;
+    h.run();
+    click(&mut h, "Compute fluxes");
+    h.get_by_label("incident");
+    click(&mut h, "nitrogen");
+    assert!(h.query_by_label("incident").is_none());
+    click(&mut h, "Compute fluxes");
+    h.get_by_label("select at least one gas");
+    click(&mut h, "argon");
+    assert!(h.query_by_label("select at least one gas").is_none());
+    click(&mut h, "Compute fluxes");
+    h.get_by_label("incident");
+    type_in(&mut h, "energy (eV)", "9000");
+    assert!(h.query_by_label("incident").is_none());
+    h.state_mut().ion_chamber.open = false;
+
+    h.state_mut().powder.open = true;
+    h.run();
+    click(&mut h, "Compute weight");
+    h.get_by_label("sample mass");
+    type_in(&mut h, "energy (eV)", "8000");
+    assert!(h.query_by_label("sample mass").is_none());
+    click(&mut h, "Compute weight");
+    h.get_by_label("sample mass");
+}
+
 /// Why a run failed is said while the settings it failed with are set, and not
 /// beside others.
 #[test]
@@ -6606,8 +6637,8 @@ fn xanes_cursors_go_with_a_change_of_array() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// The powder window's areal density is the computed one until Compute is
-/// pressed again, whatever the area field holds.
+/// The powder window's areal density is never beside an area its mass was not
+/// computed for, and does not depend on the area.
 #[test]
 fn a_powder_areal_density_keeps_to_the_mass_computed() {
     let mut h = harness();
@@ -6631,6 +6662,8 @@ fn a_powder_areal_density_keeps_to_the_mass_computed() {
     h.run();
     let field = h.get_by_role_and_label(spin, area);
     assert_ne!(field.accesskit_node().numeric_value(), Some(1.327));
+    assert!(h.query_by_label_contains(" mg/cm²").is_none());
+    click(&mut h, "Compute weight");
     assert_eq!(density(&h), computed);
 }
 

@@ -14,6 +14,7 @@
 use eframe::egui;
 use xraydb::{CrossSectionKind, XrayDb};
 
+use crate::group_tools::Said;
 use crate::limit::{Limit, free};
 use crate::plot::RED;
 
@@ -302,6 +303,19 @@ struct GasRow {
     frac: f64,
 }
 
+/// What the fluxes are computed from.
+#[derive(PartialEq)]
+struct IonChamber {
+    /// The gases of the mix, with their fractions.
+    gases: Vec<(&'static str, f64)>,
+    energy: f64,
+    length_cm: f64,
+    volts: f64,
+    sensitivity: f64,
+    with_compton: bool,
+    both_carriers: bool,
+}
+
 /// Ion-chamber / gas-absorption flux calculator.
 pub struct IonChamberWindow {
     pub open: bool,
@@ -313,7 +327,7 @@ pub struct IonChamberWindow {
     sensitivity: f64,
     with_compton: bool,
     both_carriers: bool,
-    result: Option<Result<xraydb::IonChamberFluxes, String>>,
+    result: Said<IonChamber, Result<xraydb::IonChamberFluxes, String>>,
 }
 
 impl Default for IonChamberWindow {
@@ -354,7 +368,7 @@ impl Default for IonChamberWindow {
             sensitivity: 1e-6,
             with_compton: true,
             both_carriers: true,
-            result: None,
+            result: Said::default(),
         }
     }
 }
@@ -422,7 +436,7 @@ impl IonChamberWindow {
         if ui.button("Compute fluxes").clicked() {
             self.compute();
         }
-        match &self.result {
+        match self.result.get(&self.now()) {
             Some(Ok(f)) => {
                 egui::Grid::new("ic_out").striped(true).show(ui, |ui| {
                     ui.label("incident");
@@ -451,30 +465,37 @@ impl IonChamberWindow {
         }
     }
 
-    fn compute(&mut self) {
-        let gases: Vec<(&str, f64)> = self
-            .gases
-            .iter()
-            .filter(|g| g.on && g.frac > 0.0)
-            .map(|g| (g.name, g.frac))
-            .collect();
-        if gases.is_empty() {
-            self.result = Some(Err("select at least one gas".to_owned()));
-            return;
+    fn now(&self) -> IonChamber {
+        let mixed = self.gases.iter().filter(|g| g.on && g.frac > 0.0);
+        IonChamber {
+            gases: mixed.map(|g| (g.name, g.frac)).collect(),
+            energy: self.energy,
+            length_cm: self.length_cm,
+            volts: self.volts,
+            sensitivity: self.sensitivity,
+            with_compton: self.with_compton,
+            both_carriers: self.both_carriers,
         }
-        self.result = Some(
+    }
+
+    fn compute(&mut self) {
+        let c = self.now();
+        let fluxes = if c.gases.is_empty() {
+            Err("select at least one gas".to_owned())
+        } else {
             self.db
                 .ionchamber_fluxes(
-                    &gases,
-                    self.volts,
-                    self.length_cm,
-                    self.energy,
-                    self.sensitivity,
-                    self.with_compton,
-                    self.both_carriers,
+                    &c.gases,
+                    c.volts,
+                    c.length_cm,
+                    c.energy,
+                    c.sensitivity,
+                    c.with_compton,
+                    c.both_carriers,
                 )
-                .map_err(|e| e.to_string()),
-        );
+                .map_err(|e| e.to_string())
+        };
+        self.result = Said::new(c, fluxes);
     }
 
     /// MCP `ion_chamber`: the gas mix and parameter fields (range-checked like
@@ -543,7 +564,7 @@ impl IonChamberWindow {
             self.with_compton,
             self.both_carriers
         );
-        match &self.result {
+        match self.result.get(&self.now()) {
             Some(Ok(f)) => Ok(format!(
                 "{setup}\nincident    {:.4e} Hz\ntransmitted {:.4e} Hz\nphoto       {:.4e} Hz\nincoherent  {:.4e} Hz\ncoherent    {:.4e} Hz",
                 f.incident, f.transmitted, f.photo, f.incoherent, f.coherent
@@ -554,6 +575,10 @@ impl IonChamberWindow {
     }
 }
 
+/// What the weight of a sample is computed from: the formula, the energy, the
+/// area and the absorbance.
+type Pellet = (String, f64, f64, f64);
+
 /// Sample powder-weight calculator: grams of a compound to reach a target
 /// absorbance over a given area.
 pub struct PowderWindow {
@@ -563,7 +588,7 @@ pub struct PowderWindow {
     energy: f64,
     area_cm2: f64,
     absorbance: f64,
-    result: Option<Result<PowderWeight, String>>,
+    result: Said<Pellet, Result<PowderWeight, String>>,
 }
 
 /// What [`powder_weight`] finds.
@@ -584,7 +609,7 @@ impl Default for PowderWindow {
             energy: 7200.0,
             area_cm2: 1.327, // 13 mm diameter pellet
             absorbance: 2.5,
-            result: None,
+            result: Said::default(),
         }
     }
 }
@@ -633,7 +658,7 @@ impl PowderWindow {
         if ui.button("Compute weight").clicked() {
             self.compute();
         }
-        match &self.result {
+        match self.result.get(&self.now()) {
             Some(Ok(w)) => {
                 egui::Grid::new("pw_out").striped(true).show(ui, |ui| {
                     ui.label("μ/ρ at energy");
@@ -656,14 +681,19 @@ impl PowderWindow {
         }
     }
 
-    fn compute(&mut self) {
-        self.result = Some(powder_weight(
-            &self.db,
-            &self.formula,
+    fn now(&self) -> Pellet {
+        (
+            self.formula.clone(),
             self.energy,
             self.area_cm2,
             self.absorbance,
-        ));
+        )
+    }
+
+    fn compute(&mut self) {
+        let of = self.now();
+        let weight = powder_weight(&self.db, &of.0, of.1, of.2, of.3);
+        self.result = Said::new(of, weight);
     }
 
     /// MCP `powder`: the fields (range-checked like the widgets), then
@@ -693,7 +723,7 @@ impl PowderWindow {
             "{} at {} eV, area {} cm², target μx {}",
             self.formula, self.energy, self.area_cm2, self.absorbance
         );
-        match &self.result {
+        match self.result.get(&self.now()) {
             Some(Ok(w)) => Ok(format!(
                 "{setup}\nμ/ρ at energy  {:.3} cm²/g\nsample mass    {:.3} mg\nareal density  {:.4} mg/cm²",
                 w.mu_mass, w.mass_mg, w.areal_density
@@ -993,7 +1023,7 @@ mod tests {
         let text = w.apply_mcp(&a).unwrap();
         assert!(text.starts_with("gases: argon 0.5;"), "{text}");
         assert!(text.contains("incident"), "{text}");
-        assert!(matches!(w.result, Some(Ok(_))));
+        assert!(matches!(w.result.get(&w.now()), Some(Ok(_))));
         let bad = crate::mcp::IonChamberArgs {
             gases: Some(vec![crate::mcp::GasArg {
                 name: "neon".into(),
