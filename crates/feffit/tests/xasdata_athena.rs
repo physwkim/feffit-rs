@@ -286,6 +286,48 @@ fn a_narrow_kaiser_taper_is_athenas() {
     assert_eq!((p.autobk.dk, p.ft.dk, p.xftr.dr), (0.1, 0.1, 0.1));
 }
 
+/// Data called `Ref …` themselves keep the foil measured with them, wherever
+/// Athena's user moved its record; two spectra tied by hand stay two.
+#[test]
+fn data_named_as_a_foil_keep_their_own() {
+    let project = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+    let mut scan = project.to_groups(&base()).groups.remove(0).group;
+    for label in ["Ref foil", "Ref", " Ref  Ref foil"] {
+        scan.label = label.to_owned();
+        let foil: Vec<f64> = scan.mu.iter().map(|m| 2.0 * m).collect();
+        scan.reference = Some(Foil {
+            mu: foil.clone(),
+            e0: None,
+            athena: None,
+        });
+        let mut saved = AthenaProject::from_groups([&scan], &base(), "test").project;
+        for _ in 0..2 {
+            let read = AthenaProject::parse(&saved.to_text())
+                .unwrap()
+                .to_groups(&base());
+            assert_eq!(read.notes, [""; 0], "{label:?}");
+            let [item] = &read.groups[..] else {
+                panic!("{label:?}: {} groups", read.groups.len());
+            };
+            assert_eq!(item.group.label.trim(), label.trim());
+            assert_eq!(item.group.mu, scan.mu, "{label:?}");
+            let kept = item.group.reference.as_ref().map(|f| &f.mu);
+            assert_eq!(kept, Some(&foil), "{label:?}");
+            saved.records.reverse();
+        }
+    }
+    let mut pair = AthenaProject::from_groups([&scan], &base(), "test").project;
+    pair.records[0].set_arg("label", "Ref A");
+    pair.records[1].set_arg("label", "Ref B");
+    let read = pair.to_groups(&base());
+    assert_eq!(read.groups.len(), 2);
+    assert!(
+        read.notes[0].contains("do not tell which is the foil"),
+        "{:?}",
+        read.notes
+    );
+}
+
 /// Two readings of one project, both reduced, have twin standards of the
 /// same χ(k): each saved group names the standard of its own reading.
 #[test]

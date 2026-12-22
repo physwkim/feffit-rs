@@ -220,16 +220,16 @@ fn partner(r: &AthenaRecord) -> Option<&str> {
         .filter(|t| !t.is_empty())
 }
 
-/// Athena's name for a reference record: `  Ref <name>`.
-fn names_a_foil(label: &str) -> bool {
-    label
-        .trim_start()
-        .strip_prefix("Ref")
-        .is_some_and(|rest| rest.starts_with(char::is_whitespace))
+/// The data's name in Athena's name for a reference record, `  Ref <name>`.
+fn named_after(label: &str) -> Option<&str> {
+    let rest = label.trim_start().strip_prefix("Ref")?;
+    rest.starts_with(char::is_whitespace).then(|| rest.trim())
 }
 
 /// Put each reference record, a μ(E) record named as Athena names them and
 /// tied to a μ(E) record not so named, into that record's group as its foil.
+/// A record says nothing else of being one, and data may be called `Ref …`
+/// too: of two so named, the foil is the one named after the other.
 fn fold_references(read: &mut Vec<(&AthenaRecord, ImportedGroup)>, notes: &mut Vec<String>) {
     let index: HashMap<&str, usize> = read
         .iter()
@@ -243,13 +243,16 @@ fn fold_references(read: &mut Vec<(&AthenaRecord, ImportedGroup)>, notes: &mut V
     };
     let label = |i: usize| read[i].1.group.label.trim().to_owned();
     let mu = |i: usize| !read[i].1.group.energy.is_empty();
-    let foil = |i: usize| names_a_foil(&read[i].1.group.label);
+    let after = |i: usize| named_after(&read[i].1.group.label);
+    let foil = |i: usize, j: usize| {
+        after(i).is_some_and(|data| after(j).is_none() || (data == label(j) && tied(j) == Some(i)))
+    };
     let mut folds: Vec<(usize, usize)> = Vec::new();
     for i in 0..read.len() {
         let Some(j) = tied(i) else {
             continue;
         };
-        if !(foil(i) && !foil(j) && mu(i) && mu(j)) {
+        if !(foil(i, j) && mu(i) && mu(j)) {
             continue;
         }
         if folds.iter().any(|&(_, d)| d == j) {
