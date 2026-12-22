@@ -97,6 +97,8 @@ fn guess_element_edge(db: &XrayDb, e0: f64) -> Option<(u16, EdgeSel)> {
 
 /// One MBACK result on the (deduplicated) energy grid, ready to plot.
 struct MbackResult {
+    /// The settings it was run with ([`MbackWindow::settings`]).
+    settings: String,
     norm: Vec<f64>,
     edge_step: f64,
     edge_step_poly: f64,
@@ -120,9 +122,13 @@ pub struct MbackWindow {
 
 impl MbackWindow {
     /// Follow a change to the session's group list: the target stays on its
-    /// group, or is cleared with it.
+    /// group, or is cleared with it and its result.
     pub fn remap_groups(&mut self, remap: GroupRemap) {
         self.target = self.target.and_then(|i| remap.index(i));
+        if self.target.is_none() {
+            self.result = None;
+            self.error = None;
+        }
         self.seeded_for = self.seeded_for.and_then(|i| remap.index(i));
         self.dirty = true;
     }
@@ -272,6 +278,19 @@ impl MbackWindow {
         }
     }
 
+    /// What a run uses, as the controls are now.
+    fn settings(&self, groups: &[XasGroup]) -> String {
+        format!(
+            "spectrum {}, Z {} ({}) {} edge",
+            self.target
+                .and_then(|i| groups.get(i))
+                .map_or("none", |g| g.label.as_str()),
+            self.z,
+            self.db.symbol(&self.z.to_string()).unwrap_or("?"),
+            self.edge.label()
+        )
+    }
+
     /// MCP `mback`: the controls in their on-screen order (spectrum pick →
     /// reseed → Z / edge → Run MBACK), then the Edge step table.
     pub fn apply_mcp(
@@ -293,34 +312,28 @@ impl MbackWindow {
         if let Some(e) = edge {
             self.edge = e;
         }
-        let sym = self
-            .db
-            .symbol(&self.z.to_string())
-            .unwrap_or("?")
-            .to_owned();
-        let target = self
-            .target
-            .and_then(|i| groups.get(i))
-            .map(|g| g.label.clone());
         if a.run.unwrap_or(true) {
             self.run(groups);
             if let Some(e) = &self.error {
                 return Err(e.clone());
             }
         }
+        let settings = self.settings(groups);
         let steps = match &self.result {
-            Some(r) => format!(
-                "MBACK edge step {:.5}, polynomial edge step {:.5}",
-                r.edge_step, r.edge_step_poly
-            ),
+            Some(r) => {
+                let steps = format!(
+                    "MBACK edge step {:.5}, polynomial edge step {:.5}",
+                    r.edge_step, r.edge_step_poly
+                );
+                if r.settings == settings {
+                    steps
+                } else {
+                    format!("not run; the last run, with {}: {steps}", r.settings)
+                }
+            }
             None => "no result".to_owned(),
         };
-        Ok(format!(
-            "spectrum {}, Z {} ({sym}) {} edge: {steps}",
-            target.as_deref().unwrap_or("none"),
-            self.z,
-            self.edge.label()
-        ))
+        Ok(format!("{settings}: {steps}"))
     }
 
     /// Every argument of an `mback` call checked, and what its run needs,
@@ -396,6 +409,7 @@ impl MbackWindow {
             }
         };
         self.result = Some(MbackResult {
+            settings: self.settings(groups),
             norm: mb.norm,
             edge_step: mb.edge_step,
             edge_step_poly: mb.edge_step_poly,
@@ -429,6 +443,7 @@ impl MbackWindow {
             ui.weak("Run MBACK to compare the atomic-data and polynomial steps.");
             return;
         };
+        ui.weak(&r.settings);
         egui::Grid::new("mback_stats").striped(true).show(ui, |ui| {
             ui.label("MBACK edge step");
             ui.monospace(format!("{:.5}", r.edge_step));

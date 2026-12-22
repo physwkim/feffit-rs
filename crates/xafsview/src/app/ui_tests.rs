@@ -1695,6 +1695,95 @@ fn a_failed_run_leaves_no_older_result() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A result of MBACK, LCF or PCA names the settings it was run with, not
+/// those picked since; MBACK's goes with its spectrum.
+#[test]
+fn a_result_names_the_settings_it_was_run_with() {
+    let dir = folder(
+        "runwith",
+        &[
+            ("cu.dat", CU_XMU),
+            ("low.dat", &shifted(-2.0)),
+            ("mix.dat", &cu_mixture(0.3)),
+        ],
+    );
+    let mut h = harness();
+    load(
+        &mut h,
+        &["cu.dat", "low.dat", "mix.dat"].map(|n| dir.join(n)),
+    );
+    let app = h.state_mut();
+    let groups = app.session.groups.clone();
+    fn args<T: serde::de::DeserializeOwned>(v: serde_json::Value) -> T {
+        serde_json::from_value(v).unwrap()
+    }
+
+    let mut mback = |v| app.mback.apply_mcp(&groups, &args(v)).unwrap();
+    let run = "spectrum cu, Z 29 (Cu) K edge";
+    let read = mback(serde_json::json!({"spectrum": "cu"}));
+    assert!(
+        read.starts_with(&format!("{run}: MBACK edge step")),
+        "{read}"
+    );
+    let read = mback(serde_json::json!({"z": 30, "run": false}));
+    assert!(
+        read.starts_with("spectrum cu, Z 30 (Zn) K edge: not run"),
+        "{read}"
+    );
+    assert!(
+        read.contains(&format!("the last run, with {run}: MBACK")),
+        "{read}"
+    );
+
+    let mut lcf = |v| app.lcf.apply_mcp(&groups, &[1, 2], &args(v)).unwrap();
+    let read = lcf(serde_json::json!({"target": "mix", "standards": ["cu", "low"]}));
+    let run = read.lines().next().unwrap().to_owned();
+    assert!(
+        run.starts_with("target mix, standards cu, low, array flat"),
+        "{read}"
+    );
+    assert!(!read.contains("not run"), "{read}");
+    let read = lcf(serde_json::json!({"array": "norm", "bounded": false, "run": false}));
+    assert!(
+        read.contains("array norm") && read.contains("weights not bounded"),
+        "{read}"
+    );
+    assert!(
+        read.contains(&format!("the last fit, with {run}:")),
+        "{read}"
+    );
+    let read = lcf(serde_json::json!({"series": true}));
+    assert!(read.contains("\n# array norm, E range ["), "{read}");
+
+    let mut pca = |v| app.pca.apply_mcp(&groups, &args(v)).unwrap();
+    let training = ["cu", "low", "mix"];
+    let read = pca(serde_json::json!({"training": training, "action": "train"}));
+    let run = read.lines().next().unwrap().to_owned();
+    assert!(
+        run.starts_with("training cu, low, mix, array flat"),
+        "{read}"
+    );
+    pca(serde_json::json!({"unknown": "mix", "ncomps": 1, "action": "fit"}));
+    let read = pca(serde_json::json!({"training": ["cu", "low"], "ncomps": 2}));
+    assert!(
+        read.contains(&format!("the last training, with {run}:")),
+        "{read}"
+    );
+    assert!(
+        read.contains("reconstruction of mix from 1 component(s)"),
+        "{read}"
+    );
+
+    app.remove_group(0);
+    let groups = app.session.groups.clone();
+    let read = app
+        .mback
+        .apply_mcp(&groups, &args(serde_json::json!({"run": false})))
+        .unwrap();
+    assert!(read.ends_with("no result"), "{read}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// An LCF target picked over MCP seeds the E range from its energies, and a
 /// target named again seeds it again, before the series checks the range.
 #[test]

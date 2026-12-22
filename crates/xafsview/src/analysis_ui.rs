@@ -81,6 +81,15 @@ fn normalized_indices(groups: &[XasGroup], labels: &[String]) -> Result<Vec<usiz
     Ok(out)
 }
 
+/// The labels of the groups `at`, for a settings line.
+fn names(groups: &[XasGroup], at: &[usize]) -> String {
+    if at.is_empty() {
+        return "none".to_owned();
+    }
+    let names: Vec<&str> = at.iter().map(|&i| groups[i].label.as_str()).collect();
+    names.join(", ")
+}
+
 /// The MCP form of the array toggle: "norm" → false, "flat" → true.
 fn parse_array(name: &str) -> Result<bool, String> {
     match name.to_ascii_lowercase().as_str() {
@@ -109,6 +118,9 @@ fn array_toggle(ui: &mut egui::Ui, use_flat: &mut bool) -> bool {
 struct LcfResult {
     /// The target and the standards fitted.
     from: Sources,
+    /// The settings it was run with ([`LcfWindow::settings`]).
+    settings: String,
+    use_flat: bool,
     grid: Vec<f64>,
     target: Vec<f64>,
     yfit: Vec<f64>,
@@ -125,6 +137,8 @@ struct LcfResult {
 struct LcfSeries {
     /// The standards and the groups fitted with them.
     from: Sources,
+    /// The settings it was run with ([`LcfWindow::fit_settings`]).
+    settings: String,
     standards: Vec<String>,
     rows: Vec<(String, Result<LcfResult, String>)>,
 }
@@ -410,6 +424,33 @@ impl LcfWindow {
         (self.emin, self.emax)
     }
 
+    /// The array, E range and bounds a fit uses, as the controls are now.
+    fn fit_settings(&self) -> String {
+        format!(
+            "array {}, E range [{:.1}, {:.1}] eV, weights {}",
+            if self.use_flat { "flat" } else { "norm" },
+            self.emin,
+            self.emax,
+            if self.bounded {
+                "between 0 and 1"
+            } else {
+                "not bounded"
+            }
+        )
+    }
+
+    /// What a fit of group `ti` with the standards `comps` uses, as the
+    /// controls are now.
+    fn settings(&self, groups: &[XasGroup], ti: Option<usize>, comps: &[usize]) -> String {
+        format!(
+            "target {}, standards {}, {}",
+            ti.and_then(|i| groups.get(i))
+                .map_or("none", |g| g.label.as_str()),
+            names(groups, comps),
+            self.fit_settings()
+        )
+    }
+
     /// MCP `lcf`: the controls in their on-screen order (target → reseed →
     /// array → E range → standards → bounds → Run LCF or the series), then
     /// the Weights table or the series table.
@@ -464,17 +505,12 @@ impl LcfWindow {
                 return Err(e.clone());
             }
         }
-        let mut out = vec![format!(
-            "target {} ({}), E range [{:.1}, {:.1}] eV, standards {}",
-            self.target
-                .and_then(|i| groups.get(i))
-                .map_or("none", |g| g.label.as_str()),
-            if self.use_flat { "flat" } else { "norm" },
-            self.emin,
-            self.emax,
-            self.selected_components(groups).len()
-        )];
+        let settings = self.settings(groups, self.target, &self.selected_components(groups));
+        let mut out = vec![settings];
         if let Some(r) = &self.result {
+            if r.settings != out[0] {
+                out.push(format!("not run; the last fit, with {}:", r.settings));
+            }
             for (k, (name, w)) in r.weights.iter().enumerate() {
                 let err = r.stderr.as_ref().map(|e| e[k]);
                 out.push(format!("  {name} {}", weight_text(*w, err)));
@@ -573,6 +609,8 @@ impl LcfWindow {
         let lc = lincombo_fit(&rows[0], &rows[1..], &params).map_err(|e| e.to_string())?;
         Ok(LcfResult {
             from: Sources::new(std::iter::once(ti).chain(comps.iter().copied())),
+            settings: self.settings(groups, Some(ti), comps),
+            use_flat: self.use_flat,
             grid,
             target: rows[0].clone(),
             yfit: lc.yfit,
@@ -615,6 +653,7 @@ impl LcfWindow {
             .collect();
         self.series = Some(LcfSeries {
             from,
+            settings: self.fit_settings(),
             standards: comps.iter().map(|&i| groups[i].label.clone()).collect(),
             rows,
         });
@@ -629,8 +668,9 @@ impl LcfWindow {
         let Some(s) = &self.series else {
             return String::new();
         };
-        let mut t = String::from(
-            "# LCF series: each group fit alone with the same standards\n# index\tgroup",
+        let mut t = format!(
+            "# LCF series: each group fit alone with the same standards\n# {}\n# index\tgroup",
+            s.settings
         );
         for name in &s.standards {
             let _ = write!(t, "\t{name}\t{name}_error");
@@ -685,8 +725,9 @@ impl LcfWindow {
             return;
         }
         self.plot.set_graph_x_label("Energy (eV)");
+        let flat = self.result.as_ref().map_or(self.use_flat, |r| r.use_flat);
         self.plot
-            .set_graph_y_label(if self.use_flat { "flat" } else { "norm" }, YAxis::Left);
+            .set_graph_y_label(if flat { "flat" } else { "norm" }, YAxis::Left);
 
         // After a fit: the data on the common grid, the fitted combination, and
         // the residual.
@@ -732,6 +773,7 @@ impl LcfWindow {
             ui.weak("Run a fit to see weights.");
             return;
         };
+        ui.weak(&r.settings);
         egui::Grid::new("lcf_weights").striped(true).show(ui, |ui| {
             for (k, (name, w)) in r.weights.iter().enumerate() {
                 ui.label(name);
@@ -756,6 +798,7 @@ fn series_table(ui: &mut egui::Ui, s: &LcfSeries) {
     egui::ScrollArea::both()
         .id_salt("lcf_series_table")
         .show(ui, |ui| {
+            ui.weak(&s.settings);
             egui::Grid::new("lcf_series").striped(true).show(ui, |ui| {
                 ui.strong("#");
                 ui.strong("group");
@@ -796,6 +839,8 @@ fn series_table(ui: &mut egui::Ui, s: &LcfSeries) {
 struct PcaTrained {
     /// The training spectra.
     from: Sources,
+    /// The settings it was trained with ([`PcaWindow::settings`]).
+    settings: String,
     /// The array and E range it was trained on, which an unknown is cut to.
     use_flat: bool,
     emin: f64,
@@ -809,6 +854,8 @@ struct PcaReco {
     /// The unknown.
     from: Sources,
     label: String,
+    /// The components it is built of.
+    ncomps: usize,
     ydat: Vec<f64>,
     yfit: Vec<f64>,
 }
@@ -1128,7 +1175,6 @@ impl PcaWindow {
         if let Some(n) = a.ncomps {
             self.ncomps = n;
         }
-        let ntrain = self.training.iter().filter(|b| **b).count();
         if let Some(action) = action {
             match action {
                 PcaAction::Train => self.train(groups),
@@ -1138,15 +1184,16 @@ impl PcaWindow {
                 return Err(e.clone());
             }
         }
-        let mut out = vec![format!(
-            "training {ntrain} ({}), E range [{:.1}, {:.1}] eV",
-            if self.use_flat { "flat" } else { "norm" },
-            self.emin,
-            self.emax
-        )];
+        let mut out = vec![self.settings(groups)];
         match &self.trained {
             None => out.push("not trained".to_owned()),
             Some(t) => {
+                if t.settings != out[0] {
+                    out.push(format!(
+                        "not trained; the last training, with {}:",
+                        t.settings
+                    ));
+                }
                 out.push(format!(
                     "suggested significant components: {}; components {}",
                     t.model.nsig, self.ncomps
@@ -1171,20 +1218,16 @@ impl PcaWindow {
                 / n.max(1) as f64)
                 .sqrt();
             out.push(format!(
-                "reconstruction of {}: {n} points, rms residual {rms:.5}",
-                r.label
+                "reconstruction of {} from {} component(s): {n} points, rms residual {rms:.5}",
+                r.label, r.ncomps
             ));
         }
         Ok(out.join("\n"))
     }
 
-    fn train(&mut self, groups: &[XasGroup]) {
-        self.error = None;
-        self.trained = None;
-        self.reco = None;
-        self.dirty = true;
-        let used: Vec<usize> = self
-            .training
+    /// The checked spectra that have the array: what a training uses.
+    fn training_set(&self, groups: &[XasGroup]) -> Vec<usize> {
+        self.training
             .iter()
             .enumerate()
             .filter(|&(i, on)| {
@@ -1194,7 +1237,26 @@ impl PcaWindow {
                     .is_some()
             })
             .map(|(i, _)| i)
-            .collect();
+            .collect()
+    }
+
+    /// What a training uses, as the controls are now.
+    fn settings(&self, groups: &[XasGroup]) -> String {
+        format!(
+            "training {}, array {}, E range [{:.1}, {:.1}] eV",
+            names(groups, &self.training_set(groups)),
+            if self.use_flat { "flat" } else { "norm" },
+            self.emin,
+            self.emax
+        )
+    }
+
+    fn train(&mut self, groups: &[XasGroup]) {
+        self.error = None;
+        self.trained = None;
+        self.reco = None;
+        self.dirty = true;
+        let used = self.training_set(groups);
         let spectra: Vec<(Vec<f64>, Vec<f64>)> = used
             .iter()
             .filter_map(|&i| array_xy(&groups[i], self.use_flat))
@@ -1217,6 +1279,7 @@ impl PcaWindow {
         self.ncomps = model.nsig.max(1).min(fittable(&model));
         self.trained = Some(PcaTrained {
             from: Sources::new(used),
+            settings: self.settings(groups),
             use_flat: self.use_flat,
             emin: self.emin,
             emax: self.emax,
@@ -1256,6 +1319,7 @@ impl PcaWindow {
         self.reco = Some(PcaReco {
             from: Sources::new([ti]),
             label: groups[ti].label.clone(),
+            ncomps: self.ncomps,
             ydat: fit.ydat,
             yfit: fit.yfit,
         });
@@ -1291,8 +1355,12 @@ impl PcaWindow {
             self.plot.set_graph_y_label("PCA fit", YAxis::Left);
             self.plot
                 .add_curve_with_legend(&t.grid, &r.ydat, BLUE, r.label.as_str());
-            self.plot
-                .add_curve_with_legend(&t.grid, &r.yfit, RED, "reconstruction");
+            self.plot.add_curve_with_legend(
+                &t.grid,
+                &r.yfit,
+                RED,
+                format!("reconstruction, {} component(s)", r.ncomps),
+            );
         } else {
             // The mean and leading components.
             self.plot.set_graph_y_label("component", YAxis::Left);
@@ -1313,6 +1381,7 @@ impl PcaWindow {
             ui.weak("Train to see the scree statistics.");
             return;
         };
+        ui.weak(&t.settings);
         ui.monospace(format!(
             "suggested significant components: {}",
             t.model.nsig
