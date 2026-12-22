@@ -1048,6 +1048,49 @@ fn resampled() -> Vec<Case> {
     ]
 }
 
+/// The cursors and baselines of a XANES region.
+fn cursors() -> Vec<Case> {
+    use feffit::xasproc::xanes::{arctan_step, centroid, peak, valley, x_at_y};
+    vec![
+        ("peak", |at| {
+            let (energy, mu) = spectrum(at);
+            says!(peak(
+                &energy,
+                &mu,
+                at.num("lo", 8980.0),
+                at.num("hi", 9050.0),
+            ))
+        }),
+        ("valley", |at| {
+            let (energy, mu) = spectrum(at);
+            says!(valley(
+                &energy,
+                &mu,
+                at.num("lo", 8980.0),
+                at.num("hi", 9050.0),
+            ))
+        }),
+        ("x_at_y", |at| {
+            let (energy, mu) = spectrum(at);
+            says!(x_at_y(&energy, &mu, at.num("target", 0.8)))
+        }),
+        ("arctan_step", |at| {
+            let (energy, _) = spectrum(at);
+            let step = arctan_step(
+                &energy,
+                at.num("amplitude", 1.0),
+                at.num("center", 8979.0),
+                at.num("sigma", 2.0),
+            );
+            each!(energy.len(), step)
+        }),
+        ("centroid", |at| {
+            let (energy, mu) = spectrum(at);
+            says!(centroid(&energy, &mu))
+        }),
+    ]
+}
+
 const SIDES: [RangeSide; 2] = [RangeSide::Above, RangeSide::Below];
 
 /// Functions that take points out of a spectrum.
@@ -1146,6 +1189,7 @@ fn every_number_is_computed_with_or_refused_by_name() {
         smoothed(),
         cleaned(),
         resampled(),
+        cursors(),
     ]
     .concat()
     .par_iter()

@@ -9,11 +9,12 @@
 //! which larch's `pre_edge_baseline` uses for the edge-step component, so an
 //! interactive arctangent subtraction reproduces that baseline shape.
 
+use crate::number::{self, BadNumber};
 use crate::xasproc::mathutils::index_of;
 
 /// `(energy, value)` of the **maximum** of `y` over the inclusive energy window
-/// `[lo, hi]`, or `None` if the inputs are empty. Bounds may be given in either
-/// order. The window endpoints are resolved with [`index_of`] (larch
+/// `[lo, hi]`, or `None` if the inputs are empty or a bound is not a number.
+/// Bounds may be given in either order. The window endpoints are resolved with [`index_of`] (larch
 /// convention): `index_of(energy, lo)` and `index_of(energy, hi)`.
 pub fn peak(energy: &[f64], y: &[f64], lo: f64, hi: f64) -> Option<(f64, f64)> {
     extremum(energy, y, lo, hi, true)
@@ -27,7 +28,7 @@ pub fn valley(energy: &[f64], y: &[f64], lo: f64, hi: f64) -> Option<(f64, f64)>
 
 fn extremum(energy: &[f64], y: &[f64], lo: f64, hi: f64, want_max: bool) -> Option<(f64, f64)> {
     let n = energy.len().min(y.len());
-    if n == 0 {
+    if n == 0 || lo.is_nan() || hi.is_nan() {
         return None;
     }
     let slice = &energy[..n];
@@ -83,8 +84,16 @@ pub fn x_at_y(energy: &[f64], y: &[f64], target: f64) -> Option<f64> {
 /// directly from user-set `amplitude` / `center` / `sigma` for an interactive
 /// arctangent subtraction. `sigma > 0` gives a rising step (value 0 well below
 /// `center`, → `amplitude` well above, `amplitude/2` at `center`).
-pub fn arctan_step(energy: &[f64], amplitude: f64, center: f64, sigma: f64) -> Vec<f64> {
+pub fn arctan_step(
+    energy: &[f64],
+    amplitude: f64,
+    center: f64,
+    sigma: f64,
+) -> Result<Vec<f64>, BadNumber> {
     use std::f64::consts::PI;
+    number::size("amplitude", amplitude)?;
+    number::size("center", center)?;
+    number::size("sigma", sigma)?;
     // lmfit: arg = sign(sigma)*(x-center)/max(tiny*tiny, |sigma|), tiny = 1e-15.
     let denom = sigma.abs().max(1.0e-30);
     let sgn = if sigma > 0.0 {
@@ -94,10 +103,10 @@ pub fn arctan_step(energy: &[f64], amplitude: f64, center: f64, sigma: f64) -> V
     } else {
         0.0
     };
-    energy
+    Ok(energy
         .iter()
         .map(|&e| amplitude * (0.5 + (sgn * (e - center) / denom).atan() / PI))
-        .collect()
+        .collect())
 }
 
 /// Intensity-weighted centroid `Σ(energy·weights) / Σ(weights)`, matching larch's
@@ -173,13 +182,13 @@ mod tests {
         let center = 10.0;
         let sigma = 1.0;
         let e = vec![center - sigma, center, center + sigma];
-        let s = arctan_step(&e, amp, center, sigma);
+        let s = arctan_step(&e, amp, center, sigma).unwrap();
         // at center-σ: 2*(0.5 + atan(-1)/π) = 0.5 ; at center: 1.0 ; at center+σ: 1.5
         assert!((s[0] - 0.5).abs() < 1e-12, "lo {}", s[0]);
         assert!((s[1] - 1.0).abs() < 1e-12, "mid {}", s[1]);
         assert!((s[2] - 1.5).abs() < 1e-12, "hi {}", s[2]);
         // far above approaches amplitude, far below approaches 0
-        let far = arctan_step(&[center + 1e6, center - 1e6], amp, center, sigma);
+        let far = arctan_step(&[center + 1e6, center - 1e6], amp, center, sigma).unwrap();
         assert!((far[0] - amp).abs() < amp * 1e-6 / PI + 1e-9);
         assert!(far[1].abs() < amp * 1e-6 / PI + 1e-9);
     }

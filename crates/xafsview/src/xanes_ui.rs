@@ -533,15 +533,15 @@ impl XanesWindow {
 
     /// Baseline (arctangent step + line) and the peaks `y - baseline` over the
     /// full spectrum, plus the peaks' centroid over [rlo, rhi].
-    fn arc_overlay(&self, e: &[f64], y: &[f64]) -> (Vec<f64>, Vec<f64>) {
-        let step = arctan_step(e, self.amp, self.center, self.sigma);
+    fn arc_overlay(&self, e: &[f64], y: &[f64]) -> Option<(Vec<f64>, Vec<f64>)> {
+        let step = arctan_step(e, self.amp, self.center, self.sigma).ok()?;
         let baseline: Vec<f64> = e
             .iter()
             .zip(&step)
             .map(|(&x, &s)| s + self.slope * x + self.intercept)
             .collect();
         let peaks: Vec<f64> = y.iter().zip(&baseline).map(|(&v, &b)| v - b).collect();
-        (baseline, peaks)
+        Some((baseline, peaks))
     }
 
     /// The centroid of the baseline-subtracted `peaks` over the region
@@ -559,7 +559,7 @@ impl XanesWindow {
     /// The peaks' centroid over the region, as the controls are now.
     fn arc_centroid(&self, groups: &[XasGroup]) -> Option<f64> {
         let (e, y) = self.target_xy(groups)?;
-        let (_, peaks) = self.arc_overlay(&e, &y);
+        let (_, peaks) = self.arc_overlay(&e, &y)?;
         self.region_centroid(&e, &peaks)
     }
 
@@ -573,8 +573,9 @@ impl XanesWindow {
             .set_graph_y_label(if self.use_flat { "flat" } else { "norm" }, YAxis::Left);
         self.plot.add_curve_with_legend(&e, &y, BLUE, "μ(E)");
 
-        if self.arc_on {
-            let (baseline, peaks) = self.arc_overlay(&e, &y);
+        if self.arc_on
+            && let Some((baseline, peaks)) = self.arc_overlay(&e, &y)
+        {
             self.plot
                 .add_curve_with_legend(&e, &baseline, ORANGE, "baseline");
             self.plot.add_curve_with_legend(&e, &peaks, GREEN, "peaks");

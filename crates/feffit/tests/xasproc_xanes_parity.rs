@@ -57,7 +57,7 @@ fn arctan_step_matches_lmfit() {
         r["astep_params"][1],
         r["astep_params"][2],
     );
-    let got = arctan_step(grid, amp, center, sigma);
+    let got = arctan_step(grid, amp, center, sigma).unwrap();
     let want = &r["astep"];
     assert_eq!(got.len(), want.len());
     for (i, (g, w)) in got.iter().zip(want).enumerate() {
