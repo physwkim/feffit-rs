@@ -382,6 +382,25 @@ fn aligns_as_athena_does() {
     }
 }
 
+/// Nothing but rounding is left of a scan on itself to tell the noise by.
+#[test]
+fn a_scan_aligned_with_itself_has_no_uncertainty() {
+    let (energy, mu) = cu();
+    for (off, smooth) in [(0.0, false), (0.0, true), (-1.7, false), (-1.7, true)] {
+        let moved: Vec<f64> = energy.iter().map(|e| e + off).collect();
+        let at = |energy, e0| Spectrum {
+            energy,
+            mu: &mu,
+            e0,
+        };
+        let range = ALIGN_RANGE;
+        let fit = AlignFit { range, smooth };
+        let a = align_spectra(at(&energy, 8979.0), at(&moved, 8979.0 + off), &fit).unwrap();
+        assert!((a.shift + off).abs() < 1e-6, "{}", a.shift);
+        assert_eq!(a.delta_shift, None, "{off} {smooth}");
+    }
+}
+
 #[test]
 fn finds_white_lines_as_athena_does() {
     let r = reference("ref_whiteline.txt");
@@ -746,15 +765,15 @@ fn fits_log_ratio_cumulants_as_athena_does() {
     assert!((lr.cumulants[2] - 0.003).abs() < 2e-4, "{:?}", lr.cumulants);
 }
 
-/// The uncertainties are the misfit's. Without one, as for a group against
-/// itself, there is nothing to tell them by, and 0 would claim an exact value.
+/// The uncertainties are the misfit's. Without one but rounding, as for a group
+/// against itself, there is nothing to tell them by.
 #[test]
 fn a_log_ratio_without_a_misfit_has_no_uncertainty() {
     let r = reference("ref_logratio.txt");
-    let chi = |of: &str, sign: f64| {
+    let chi = |of: &str, scale: f64| {
         let part = |p: &str| -> Vec<f64> {
             let part = &r[&format!("{of}.chiq_{p}")];
-            part.iter().map(|v| sign * v).collect()
+            part.iter().map(|v| scale * v).collect()
         };
         (part("re"), part("im"))
     };
@@ -768,7 +787,9 @@ fn a_log_ratio_without_a_misfit_has_no_uncertainty() {
         fit.errors.map(|e| e.is_some())
     };
     let odd = [false, true, false, true, false];
-    assert_eq!(errors(chi("std", 1.0), 12.0), [false; 5]);
+    for scale in [1.0, 3.0, 0.7] {
+        assert_eq!(errors(chi("std", scale), 12.0), [false; 5], "{scale}");
+    }
     // Upside down it has the same amplitude and another phase.
     assert_eq!(errors(chi("std", -1.0), 12.0), odd);
     assert_eq!(errors(chi("dat", 1.0), 12.0), [true; 5]);
@@ -1178,13 +1199,33 @@ fn a_value_starting_on_the_end_of_its_range_is_fitted() {
         g.flat = Some(vec![0.0; energy.len()]);
         let made = peak_fit(&g, PeakSpace::Flat, -20.5, 40.0, &[ls.clone()], false).unwrap();
         assert_eq!(made.energy, energy);
-        g.flat = Some(made.model);
+        let wiggle = |(i, v): (usize, &f64)| v + 1e-6 * (i as f64).sin();
+        g.flat = Some(made.model.iter().enumerate().map(wiggle).collect());
         for start in starts {
             ls.values[i] = start;
             let out = peak_fit(&g, PeakSpace::Flat, -15.0, 15.0, &[ls.clone()], true).unwrap();
             let v = out.lineshapes[0].values[i];
             assert!((v - truth).abs() < 1e-3, "{shape:?} from {start}: {v}");
             assert!(out.errors[0][i].is_some(), "{shape:?} from {start}");
+        }
+    }
+}
+
+/// Nothing but rounding is left of a peak on itself to tell the noise by.
+#[test]
+fn a_peak_matched_exactly_has_no_errors() {
+    let energy: Vec<f64> = (0..101).map(|i| 8960.0 + 0.5 * f64::from(i)).collect();
+    let mut g = XasGroup::from_mu("made", energy.clone(), vec![0.0; energy.len()]);
+    g.e0 = Some(8980.0);
+    for shape in Shape::ALL {
+        g.flat = Some(vec![0.0; energy.len()]);
+        let mut ls = [sound(shape)];
+        let made = peak_fit(&g, PeakSpace::Flat, -20.5, 40.0, &ls, false).unwrap();
+        g.flat = Some(made.model);
+        for off in [1.0, 1.01] {
+            ls[0].values[0] = off;
+            let out = peak_fit(&g, PeakSpace::Flat, -15.0, 15.0, &ls, true).unwrap();
+            assert_eq!(out.errors, [[None; 4]], "{shape:?} {:e}", out.rfactor);
         }
     }
 }

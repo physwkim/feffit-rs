@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::digits::statistic;
 use crate::feffdat::{FeffDatFile, KGrid, PathParams, gnxas, sigma2_debye, sigma2_eins};
-use crate::lm::{LmfitConfig, bounded_leastsq};
+use crate::lm::{LmfitConfig, bounded_leastsq, exact_fit, uncertainty};
 use crate::params::{Expr, ExprError, FuncCtx, ParamError, Parameters, parse};
 
 use crate::dataset::DataSet;
@@ -78,7 +78,7 @@ pub struct Best {
     pub name: String,
     pub value: f64,
     /// `None` where [`FeffitResult::covar`] gives none, or where an expression
-    /// has no finite slope at the best fit.
+    /// has no finite slope at the best fit or a variance lost in rounding.
     pub stderr: Option<f64>,
 }
 
@@ -108,6 +108,9 @@ pub enum NoErrors {
     /// No more independent points than variables, which leaves no reduced χ²
     /// for the uncertainties to scale with.
     Points { n_idp: f64, nvarys: usize },
+    /// The misfit is the rounding of the data, and the uncertainties scale with
+    /// it.
+    NoMisfit,
     /// The search gave up before it converged.
     Search { nfev: i32 },
     /// The fit ended with these variables on their min or max.
@@ -124,6 +127,10 @@ impl std::fmt::Display for NoErrors {
                 f,
                 "{n_idp:.1} independent points for {nvarys} variables; widen the k or R range, or \
                  fix some variables"
+            ),
+            NoErrors::NoMisfit => write!(
+                f,
+                "the model matches the data exactly, which leaves no misfit to take them from"
             ),
             NoErrors::Search { nfev } => write!(
                 f,
@@ -868,31 +875,36 @@ fn fit_with(
     // `_int2ext_cov_x`) before the n_idp rescale. For unbounded variables every
     // `g` is 1, so this is the identity and the unbounded fit is unchanged.
     let grad = params.var_scale_gradients(&result.x);
+    let unset = |of: Vec<usize>| {
+        let names: Vec<String> = of.into_iter().map(|i| var_names[i].clone()).collect();
+        let held = |n: &&String| params.on_bound(n, &cfg);
+        let held: Vec<String> = names.iter().filter(held).cloned().collect();
+        if held.is_empty() {
+            NoErrors::Flat(names)
+        } else {
+            NoErrors::OnBound(held)
+        }
+    };
     let covar = match (freedom, result.covar()) {
         _ if nvarys == 0 => Ok(Vec::new()),
         (None, _) => Err(NoErrors::Points { n_idp, nvarys }),
+        _ if exact_fit(rfactor) => Err(NoErrors::NoMisfit),
         (Some(freedom), Some(c)) => {
             let err_scale = chisqr / freedom;
             let of = |i: usize, j: usize| c[i][j] * grad[i] * grad[j] * err_scale;
-            Ok((0..nvarys)
-                .map(|i| (0..nvarys).map(|j| of(i, j)).collect())
-                .collect::<Vec<Vec<f64>>>())
+            let without: Vec<usize> = (0..nvarys)
+                .filter(|&i| uncertainty(of(i, i), rfactor).is_none())
+                .collect();
+            if without.is_empty() {
+                Ok((0..nvarys)
+                    .map(|i| (0..nvarys).map(|j| of(i, j)).collect())
+                    .collect::<Vec<Vec<f64>>>())
+            } else {
+                Err(unset(without))
+            }
         }
         (_, None) if !(1..=4).contains(&result.info) => Err(NoErrors::Search { nfev: result.nfev }),
-        (_, None) => {
-            let flat: Vec<String> = (result.flat().into_iter())
-                .map(|i| var_names[i].clone())
-                .collect();
-            let held: Vec<String> = (flat.iter())
-                .filter(|n| params.on_bound(n, &cfg))
-                .cloned()
-                .collect();
-            Err(if held.is_empty() {
-                NoErrors::Flat(flat)
-            } else {
-                NoErrors::OnBound(held)
-            })
-        }
+        (_, None) => Err(unset(result.flat())),
     };
     let best: Vec<Best> = var_names
         .iter()
@@ -901,7 +913,10 @@ fn fit_with(
             name: name.clone(),
             // external best-fit value (params hold it after set_var_internal)
             value: params.value(name).unwrap(),
-            stderr: covar.as_ref().ok().map(|c| c[i][i].sqrt()),
+            stderr: covar
+                .as_ref()
+                .ok()
+                .and_then(|c| uncertainty(c[i][i], rfactor)),
         })
         .collect();
 
@@ -919,7 +934,7 @@ fn fit_with(
                 s += g[i] * c[i][j] * g[j];
             }
         }
-        s.is_finite().then(|| s.max(0.0).sqrt())
+        uncertainty(s, rfactor)
     };
 
     let value_grads = params.value_grads()?;

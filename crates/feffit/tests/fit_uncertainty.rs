@@ -149,12 +149,42 @@ fn a_variable_ending_on_its_bound_is_named_for_the_missing_uncertainties() {
         let fit = fitted(&mut params, 13.0, ["0", "0", "0.003", "0"]);
         let said = format!("{fit:?}");
         assert!(!said.contains("NaN"), "{said}");
+        assert_ne!(fit.best[0].stderr, Some(0.0), "{said}");
         if !said.contains("covar: Ok(") {
             assert!(said.contains(r#"covar: Err(OnBound(["amp"]))"#), "{said}");
             on_it += 1;
         }
     }
     assert!(on_it > 0);
+}
+
+/// The noise is told by the misfit: where none is left but rounding, an
+/// uncertainty would say that the values are known exactly.
+#[test]
+fn a_fit_without_misfit_has_no_uncertainties() {
+    let truth = [0.9, 0.0, 0.0, 0.004, 0.0];
+    let near = [0.8, 0.5, 0.01, 0.005, 1e-5];
+    for start in [truth, near] {
+        let names = ["amp", "e", "dr", "ss", "c3"];
+        let of: Vec<_> = names.into_iter().zip(start).collect();
+        let mut params = variables(&of);
+        params.add_expr("twice", "2*ss");
+        let fit = fitted_with(0.0, &mut params, 13.0, ["e", "dr", "ss", "c3"]);
+        assert!(fit.rfactor < 1e-15, "{}", fit.rfactor);
+        let why = reason(&fit);
+        assert!(why.starts_with("NoMisfit"), "{why}");
+    }
+}
+
+/// A misfit of some millionths of the data is small, and is one.
+#[test]
+fn a_small_misfit_has_its_uncertainties() {
+    let mut params = variables(&[("amp", 0.8), ("ss", 0.005)]);
+    let fit = fitted_with(1e-3, &mut params, 13.0, ["0", "0", "ss", "0"]);
+    assert!(fit.covar.is_ok(), "{fit:?}");
+    assert!(fit.rfactor < 1e-9, "{}", fit.rfactor);
+    assert!((fit.best[0].value - 0.9).abs() < 1e-5);
+    assert!(fit.best[0].stderr.is_some_and(|e| e > 0.0 && e < 1e-5));
 }
 
 /// What nothing was searched for misses no uncertainty.

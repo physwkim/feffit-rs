@@ -22,4 +22,21 @@ mod lmdif;
 
 pub(crate) use bounded::{Bounds, bounded_leastsq};
 
+/// The misfit, Σ residual² over Σ data², up to which a fit matches its data
+/// exactly: 1e-7 of them, as a file in single precision rounds them and about
+/// as near as a search comes to exact data. No measurement repeats so well.
+const EXACT: f64 = 1e-14;
+
+/// Whether a fit with this misfit (see [`EXACT`]) leaves nothing to tell the
+/// noise of its data by.
+pub(crate) fn exact_fit(misfit: f64) -> bool {
+    misfit <= EXACT
+}
+
+/// The uncertainty of a value by its `variance` in a fit with this misfit.
+/// A variance of 0 gives none: no fitted value is known exactly.
+pub(crate) fn uncertainty(variance: f64, misfit: f64) -> Option<f64> {
+    (!exact_fit(misfit) && variance > 0.0 && variance.is_finite()).then(|| variance.sqrt())
+}
+
 pub use lmdif::{LmConfig, LmResult, LmfitConfig, enorm, lmdif, lmfit_leastsq, try_lmdif};

@@ -1011,6 +1011,9 @@ fn fit_of(
     }];
     feffit::feffit_eval(&mut Parameters::new(), &mut model).unwrap();
     let chi = model[0].dataset.model_chi_sum().unwrap();
+    // What tells the uncertainties.
+    let wiggle = |(i, v): (usize, &f64)| v * (1.0 + 1e-6 * (0.1 * i as f64).sin());
+    let chi = chi.iter().enumerate().map(wiggle).collect();
 
     let mut fit = [FitDataSet {
         dataset: DataSet::new(k, chi, vec![path()], transform()),

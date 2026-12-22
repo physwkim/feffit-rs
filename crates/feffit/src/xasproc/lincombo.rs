@@ -26,7 +26,7 @@
 //! `vary_e0` would need an energy-shift cubic re-interpolation and is not
 //! ported.
 
-use crate::lm::{Bounds, LmfitConfig, bounded_leastsq};
+use crate::lm::{Bounds, LmfitConfig, bounded_leastsq, uncertainty};
 use crate::number;
 use nalgebra::{DMatrix, DVector};
 
@@ -114,7 +114,8 @@ pub struct Lincombo {
     pub weights: Vec<f64>,
     /// each weight's uncertainty, lmfit's `stderr` (the covariance scaled by
     /// the reduced chi-square, the derived last weight's propagated); `None`
-    /// where lmfit gives none: no weight varies or the covariance is singular.
+    /// where lmfit gives none, no weight varies or the covariance is singular,
+    /// and where the fit leaves no misfit to take them from.
     pub stderr: Option<Vec<f64>>,
     /// unconstrained least-squares seed weights (`np.linalg.lstsq`).
     pub weights_lstsq: Vec<f64>,
@@ -231,18 +232,18 @@ pub fn lincombo_fit(
     // derived last weight's propagated from it. lmfit propagates by a
     // numerical derivative whose step, relative to each weight, falls below
     // rounding for a weight near 0; this is exact.
-    let stderr = result.covar().map(|c| {
+    let stderr = result.covar().and_then(|c| {
         let g: Vec<f64> = result.x.iter().map(|&x| bounds.scale_gradient(x)).collect();
         let cov = |i: usize, j: usize| c[i][j] * g[i] * g[j] * redchi;
-        let mut err: Vec<f64> = (0..nvary).map(|i| cov(i, i).sqrt()).collect();
+        let mut variances: Vec<f64> = (0..nvary).map(|i| cov(i, i)).collect();
         if p.sum_to_one {
-            let total = (0..nvary)
-                .flat_map(|i| (0..nvary).map(move |j| (i, j)))
-                .map(|(i, j)| cov(i, j))
-                .sum::<f64>();
-            err.push(total.max(0.0).sqrt());
+            let of_all = (0..nvary).flat_map(|i| (0..nvary).map(move |j| (i, j)));
+            variances.push(of_all.map(|(i, j)| cov(i, j)).sum());
         }
-        err
+        variances
+            .into_iter()
+            .map(|v| uncertainty(v, rfactor))
+            .collect()
     });
 
     Ok(Lincombo {

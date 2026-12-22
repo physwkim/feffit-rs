@@ -924,6 +924,13 @@ fn shifted(de: f64) -> String {
         .join("\n")
 }
 
+/// `scan` without some of its rows: on a grid of its own it leaves a misfit
+/// against the whole one, and with it an uncertainty.
+fn thinned(scan: &str) -> String {
+    let kept = (scan.lines().enumerate()).filter(|(i, l)| l.starts_with('#') || i % 50 != 0);
+    kept.map(|(_, l)| l).collect::<Vec<_>>().join("\n")
+}
+
 /// A scan with I0, Iₜ and I_ref columns: the sample is Cu μ(E) moved by
 /// `chemical` eV, the foil Cu μ(E), and the energies are read `miscal` eV
 /// low, as a drifted monochromator reads them.
@@ -1707,7 +1714,10 @@ fn a_point_plot_keeps_its_points_below_the_legend() {
 fn the_group_values_list_each_groups_edge_shift_and_white_line() {
     use crate::mcp::{AlignArgs, GroupValuesArgs};
     use feffit::xasdata::process::whiteline::white_line_of;
-    let dir = folder("values", &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))]);
+    let dir = folder(
+        "values",
+        &[("cu.dat", CU_XMU), ("low.dat", &thinned(&shifted(-2.0)))],
+    );
     let mut h = harness();
     load(&mut h, &[dir.join("cu.dat"), dir.join("low.dat")]);
     let fallback = h.state().reduction.reduce_params();
@@ -2014,6 +2024,17 @@ fn an_analysiss_small_numbers_are_told_by_their_digits() {
 
     const FAINT: f64 = 1e-7;
     let (a, b, trace) = (cu_mixture(1.0), cu_mixture(0.0), cu_mixture(2e-5));
+    let trace = trace
+        .lines()
+        .enumerate()
+        .map(|(i, l)| match l.split_once(' ') {
+            Some((e, mu)) if i > 0 => {
+                let noise = 1e-6 * (i as f64).sin();
+                format!("{e} {}\n", mu.parse::<f64>().unwrap() + noise)
+            }
+            _ => format!("{l}\n"),
+        });
+    let trace: String = trace.collect();
     let faint = a.lines().skip(1).map(|l| {
         let (e, mu) = l.split_once(' ').unwrap();
         format!("{e} {}\n", mu.parse::<f64>().unwrap() * FAINT)
@@ -6798,8 +6819,8 @@ mod output_files {
         let name = "feffit_batch".to_owned();
         ask(&mut h, |reply| Ask::OpenWindow { name, reply }).unwrap();
 
-        // The second fit is to the first one's model, which leaves next to no
-        // misfit and errors.
+        // The second fit is to the first one's model but for a millionth, which
+        // leaves next to no misfit and errors.
         for fit in ["data", "model"] {
             let mode = Some("fit".to_owned());
             let said = ask(&mut h, |reply| Ask::RunFit { mode, reply }).unwrap();
@@ -6897,7 +6918,9 @@ mod output_files {
             let (_, row) = row.split_once('\n').unwrap();
             check_statistics(&format!("\n{row}"), &[("\n", rfactor, 5)]);
 
-            let model = feffit.plot().unwrap().model_chi.clone();
+            let model = feffit.plot().unwrap().model_chi.iter().enumerate();
+            let model = model.map(|(i, v)| v * (1.0 + 1e-6 * (0.04 * i as f64).sin()));
+            let model = model.collect();
             h.state_mut().session.change(0, |g| g.chi = Some(model));
         }
 
@@ -14387,7 +14410,7 @@ fn an_applied_shift_is_kept_as_athena_writes_it() {
     use crate::mcp::AlignArgs;
     let dir = folder(
         "align3",
-        &[("cu.dat", CU_XMU), ("low.dat", &shifted(-1.2345))],
+        &[("cu.dat", CU_XMU), ("low.dat", &thinned(&shifted(-1.2345)))],
     );
     let mut h = harness();
     load(&mut h, &[dir.join("cu.dat"), dir.join("low.dat")]);
@@ -16532,7 +16555,7 @@ fn the_watcher_aligns_by_the_foils_when_both_have_one() {
         g.map(|g| g.energy_shift)
     };
     call(&mut h, "start", None).unwrap();
-    std::fs::write(dir.join("s.001"), foil_scan(3.0, 1.5)).unwrap();
+    std::fs::write(dir.join("s.001"), thinned(&foil_scan(3.0, 1.5))).unwrap();
     call(&mut h, "check", None).unwrap();
     std::fs::write(dir.join("s.002"), foil_scan(0.0, 0.0)).unwrap();
     call(&mut h, "check", None).unwrap();

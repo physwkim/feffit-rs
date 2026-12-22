@@ -6,7 +6,7 @@
 //! the amplitude ratio; Demeter's larch template fits the ratio itself.
 
 use super::ProcessError;
-use crate::lm::{LmfitConfig, lmfit_leastsq};
+use crate::lm::{LmfitConfig, lmfit_leastsq, uncertainty};
 use crate::number;
 use crate::outputs::complex_phase;
 use crate::xasdata::XasGroup;
@@ -121,10 +121,12 @@ fn labelled(
             || ProcessError::NonFinite,
         )?;
         let nfree = (i2 - i1 - start.len()) as f64;
-        let scale = r.fnorm.powi(2) / nfree;
+        let chisqr = r.fnorm.powi(2);
+        // ln|χ| and the phase in rad are off by the rounding of χ over its size.
+        let misfit = chisqr / (i2 - i1) as f64;
         let errors: Vec<Option<f64>> = match r.covar() {
             Some(c) if nfree > 0.0 => (0..start.len())
-                .map(|j| Some(c[j][j] * scale).filter(|v| *v > 0.0).map(f64::sqrt))
+                .map(|j| uncertainty(c[j][j] * chisqr / nfree, misfit))
                 .collect(),
             _ => vec![None; start.len()],
         };

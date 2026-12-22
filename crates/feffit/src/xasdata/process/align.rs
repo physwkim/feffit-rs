@@ -10,7 +10,7 @@
 use std::ops::Range;
 
 use super::{ProcessError, change_whole, interp_extrapolated};
-use crate::lm::{LmfitConfig, lmfit_leastsq};
+use crate::lm::{LmfitConfig, lmfit_leastsq, uncertainty};
 use crate::number;
 use crate::xasdata::XasGroup;
 use crate::xasdata::athena::Stages;
@@ -92,7 +92,8 @@ impl Spectrum<'_> {
 pub struct Alignment {
     /// The shift, eV, that brings the data onto the standard.
     pub shift: f64,
-    /// Its uncertainty, eV, when the fit gives one.
+    /// Its uncertainty, eV, when the fit gives one: none where the two match
+    /// exactly.
     pub delta_shift: Option<f64>,
     /// The scale the fit put on the data's derivative.
     pub scale: f64,
@@ -239,10 +240,12 @@ pub fn align_spectra(
         rows = left;
     };
     let nfree = (rows.len() - 2) as f64;
+    let chisqr = lm.fnorm.powi(2);
+    let size: f64 = target[rows.clone()].iter().map(|v| v * v).sum();
     let delta_shift = lm
         .covar()
         .filter(|_| nfree > 0.0)
-        .map(|c| (c[0][0] * lm.fnorm.powi(2) / nfree).sqrt());
+        .and_then(|c| uncertainty(c[0][0] * chisqr / nfree, chisqr / size));
     let (from, to) = (standard.e0 + fit.range.0, standard.e0 + fit.range.1);
     let why: Vec<&str> = [
         (rows.start > i1, "the data begin"),

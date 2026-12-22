@@ -139,6 +139,27 @@ fn rows(name: &str) -> HashMap<String, Vec<f64>> {
         .collect()
 }
 
+/// Nothing but rounding is left of a mix of the components to tell the noise by.
+#[test]
+fn a_mix_matched_exactly_has_no_uncertainties() {
+    let r = load_ref();
+    let comps = [r.cols["comp0"].clone(), r.cols["comp1"].clone()];
+    for x in [0.5, 0.3] {
+        let y: Vec<f64> = (comps[0].iter().zip(&comps[1]))
+            .map(|(a, b)| x * a + (1.0 - x) * b)
+            .collect();
+        for (sum_to_one, bounded) in [(true, true), (true, false), (false, true), (false, false)] {
+            let p = LincomboParams {
+                sum_to_one,
+                bounded,
+            };
+            let fit = lincombo_fit(&y, &comps, &p).unwrap();
+            assert!((fit.weights[0] - x).abs() < 1e-6, "{:?}", fit.weights);
+            assert_eq!(fit.stderr, None, "{x} {p:?}");
+        }
+    }
+}
+
 /// Weights, their stderr and the fit statistics with and without sum_to_one
 /// and Athena's 0..1 bounds, against larch's lincombo_fit with minvals /
 /// maxvals from Athena's equal starting weights; two targets' free weights

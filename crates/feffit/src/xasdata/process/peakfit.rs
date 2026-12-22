@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use super::ProcessError;
 use crate::digits::{statistic, value_and_error};
-use crate::lm::{Bounds, LmfitConfig, bounded_leastsq};
+use crate::lm::{Bounds, LmfitConfig, bounded_leastsq, uncertainty};
 use crate::number;
 use crate::xasdata::XasGroup;
 use crate::xasproc::special::{erf, gamma};
@@ -457,8 +457,7 @@ pub fn peak_fit(
     }
     let mut errors = vec![[None; 4]; lineshapes.len()];
     for (&(l, i), v) in free.iter().zip(variances.iter().flatten()) {
-        let v = v * chi_reduced;
-        errors[l][i] = (v >= 0.0 && v.is_finite()).then(|| v.sqrt());
+        errors[l][i] = uncertainty(v * chi_reduced, rfactor);
     }
     Ok(PeakFit {
         energy,

@@ -577,6 +577,9 @@ versioned independently.
   Cr K, La L3 for V K.
 - MBACK guesses the element of a spectrum not computed yet; it kept that
   of the spectrum picked before.
+- A fit that matches its data exactly gives no uncertainties, and Feffit
+  says why, instead of ± 0 or a number made of rounding: Feffit, peak
+  fit, linear combination, alignment and log ratio.
 
 ## [0.4.1] - 2026-12-17
 
