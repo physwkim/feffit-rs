@@ -260,13 +260,13 @@ fn a_picked_group_shows_its_own_settings_whatever_its_kind() {
         assert_eq!(shown, own[i], "{}", labels(&h)[i]);
     }
 
-    // The k-weight is the one its graph was made with, which no record tells.
+    // The k-weight is the one it was computed with, which no record tells.
     h.state_mut().session.current = Some(0);
     h.run();
     type_in(&mut h, "kweight", "3");
     h.key_press(egui::Key::Enter);
     h.run();
-    for (i, kweight) in [(1, 2.0), (0, 3.0)] {
+    for (i, kweight) in [(1, 2.0), (0, 3.0), (2, 2.0)] {
         h.state_mut().session.current = Some(i);
         h.run();
         assert_eq!(field(&h, "kweight"), kweight, "{}", labels(&h)[i]);
