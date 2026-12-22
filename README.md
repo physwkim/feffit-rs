@@ -46,7 +46,8 @@ cargo run -p xafsview --release
 ```
 
 The Feff tab runs FEFF10 in-process by default; its FEFF8L choice runs the
-bundled `feff8l_*` executables (or those on `FEFF8L_DIR` / `PATH`, as above).
+`feff8l_*` executables in `FEFF8L_DIR` when it is set, else the bundled ones,
+else those on `PATH`.
 Data reduction, plotting, and the calculators are self-contained.
 
 A short user manual with screenshots (Korean): [`doc/manual-ko.md`](doc/manual-ko.md).

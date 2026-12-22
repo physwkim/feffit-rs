@@ -529,8 +529,9 @@ enum BackendSel {
 }
 
 impl BackendSel {
-    /// Resolve this choice into a concrete [`Runner`]. FEFF8L prefers the
-    /// bundled binaries, falling back to `FEFF8L_DIR`/`PATH`.
+    /// Resolve this choice into a concrete [`Runner`]: FEFF8L from
+    /// [`bundled_feff8l_bindir`] (`FEFF8L_DIR`, then the bundled binaries),
+    /// else from `PATH`.
     fn runner(self) -> Runner {
         match self {
             BackendSel::Feff10 => Runner::Feff10,
