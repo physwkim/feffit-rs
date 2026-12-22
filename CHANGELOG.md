@@ -159,6 +159,10 @@ versioned independently.
 - MCP `run_fit` names each group it fitted and returns each one's report,
   also when another group's fit failed; it returned one report, without
   saying whose.
+- A fit of a χ(k) read from a file draws and saves (`<label>k.fit`) its
+  model at the file's own k. It gave the model on the transform's grid,
+  from k = 0 in steps of 0.05, beside the file's k; the fit itself, R and q
+  were not affected.
 
 ## [0.4.1] - 2026-12-17
 

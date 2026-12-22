@@ -9,7 +9,7 @@
 //! [`FeffitUi::run`], which the app calls with the group's `k`/`chi`.
 
 use eframe::egui;
-use feffit::feffdat::FeffPath;
+use feffit::feffdat::{FeffPath, KGrid, ff2chi};
 use feffit::params::Parameters;
 use feffit::xasdata::Window;
 use feffit::{
@@ -297,6 +297,18 @@ fn on_transform_grid(trans: &Transform, k: &[f64], chi: &[f64]) -> (Vec<f64>, Ve
         .map(|&q| feffit::feffdat::interp_linear(q, k, chi))
         .collect();
     (grid, resampled)
+}
+
+/// χ of `dataset`'s paths at each of `k`, which need not lie on the
+/// transform's grid.
+fn model_chi_at(dataset: &mut DataSet, k: &[f64]) -> Vec<f64> {
+    // The first point of a path's grid is taken as k = 0 and extrapolated from
+    // the next two, so a `k` that starts later is given a point before it.
+    let lead = usize::from(k.first().is_some_and(|&k| k >= dataset.transform.kstep));
+    let mut grid = vec![0.0; lead];
+    grid.extend_from_slice(k);
+    let (_, mut chi) = ff2chi(&mut dataset.paths, &KGrid::Explicit(grid), dataset.interp);
+    chi.split_off(lead)
 }
 
 /// A spec field is a constant when it parses as a number, else an expression.
@@ -1800,6 +1812,31 @@ impl FeffitUi {
         Ok(params)
     }
 
+    /// The group's own χ(k) against `dataset`'s paths at their current values,
+    /// and the transforms of both.
+    fn model_plot(
+        &self,
+        dataset: &mut DataSet,
+        data_k: &[f64],
+        data_chi: &[f64],
+        rmax_out: f64,
+    ) -> FeffitPlot {
+        let model_chi = model_chi_at(dataset, data_k);
+        let out = dataset.save_outputs(rmax_out, false);
+        FeffitPlot {
+            data_k: data_k.to_vec(),
+            data_chi: data_chi.to_vec(),
+            model_chi,
+            data: out.data,
+            model: out.model,
+            kmin: self.ft.kmin,
+            kmax: self.ft.kmax,
+            kweight: self.ft.kweight,
+            dk: self.ft.dk,
+            has_model: true,
+        }
+    }
+
     /// Run the active [`FitMode`] against `data_k`/`data_chi`, storing the result
     /// (when fitting) and the data-vs-model plot arrays. Returns a one-line status
     /// on success or an error message.
@@ -1864,41 +1901,13 @@ impl FeffitUi {
         // No fit: forward-evaluate the model at the guess values, no optimisation.
         if self.fit_mode == FitMode::NoFit {
             feffit_eval(&mut params, &mut fds).map_err(|e| format!("model eval failed: {e}"))?;
-            let model_chi = fds[0].dataset.model_chi_sum();
-            let out = fds[0].dataset.save_outputs(rmax_out, false);
-            self.plot = Some(FeffitPlot {
-                data_k: data_k.to_vec(),
-                data_chi: data_chi.to_vec(),
-                model_chi,
-                data: out.data,
-                model: out.model,
-                kmin: self.ft.kmin,
-                kmax: self.ft.kmax,
-                kweight: self.ft.kweight,
-                dk: self.ft.dk,
-                has_model: true,
-            });
+            self.plot = Some(self.model_plot(&mut fds[0].dataset, data_k, data_chi, rmax_out));
             return Ok("No fit: forward model at the current guess values.".to_owned());
         }
 
         // Fit: full least-squares optimisation.
         let res = feffit(&mut params, &mut fds).map_err(|e| format!("fit failed: {e}"))?;
-
-        // Model chi(k) on the data grid, and forward-FT of both data and model.
-        let model_chi = fds[0].dataset.model_chi_sum();
-        let out = fds[0].dataset.save_outputs(rmax_out, false);
-        self.plot = Some(FeffitPlot {
-            data_k: data_k.to_vec(),
-            data_chi: data_chi.to_vec(),
-            model_chi,
-            data: out.data,
-            model: out.model,
-            kmin: self.ft.kmin,
-            kmax: self.ft.kmax,
-            kweight: self.ft.kweight,
-            dk: self.ft.dk,
-            has_model: true,
-        });
+        self.plot = Some(self.model_plot(&mut fds[0].dataset, data_k, data_chi, rmax_out));
 
         let summary = format!(
             "Fit: χ²ᵣ = {:.4}, R = {:.5}, n_idp = {:.1}, nvarys = {}, info = {}",

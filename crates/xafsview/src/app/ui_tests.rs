@@ -1993,6 +1993,52 @@ fn a_point_that_is_not_finite_is_deglitched() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The model is drawn at the group's own k also when those are not the
+/// transform's grid, as in a χ(k) file that starts later or is coarser.
+#[test]
+fn the_model_is_evaluated_at_the_groups_own_k() {
+    use crate::feffit_ui::{PlotPart, PlotSpace};
+    let dir = folder("modelk", &[("cu.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat")]);
+    assert!(h.state_mut().run_multi_autobk());
+    settle(&mut h);
+    let feff = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../feffit/tests/data/feff0001.dat"
+    );
+    let path = serde_json::json!({ "path": feff });
+    let app = h.state_mut();
+    app.mcp_add_path(serde_json::from_value(path).unwrap())
+        .unwrap();
+    let g = &app.session.groups[0];
+    let (k, chi) = (g.k.clone().unwrap(), g.chi.clone().unwrap());
+    let mut model = |mode: FitMode, k: &[f64], chi: &[f64]| {
+        app.feffit.set_fit_mode(mode);
+        app.feffit.run(k, chi).unwrap();
+        let (x, _, y, ..) = app
+            .feffit
+            .plot()
+            .unwrap()
+            .series(PlotSpace::K, PlotPart::Mag);
+        assert_eq!((x.len(), y.len()), (k.len(), k.len()));
+        y
+    };
+    let every_other = |v: &[f64]| v.iter().step_by(2).copied().collect::<Vec<_>>();
+    let near = |a: &[f64], b: &[f64], tol: f64| {
+        let far = a.iter().zip(b).position(|(a, b)| (a - b).abs() > tol);
+        assert_eq!((a.len(), far), (b.len(), None));
+    };
+    for mode in [FitMode::NoFit, FitMode::Fit] {
+        let full = model(mode, &k, &chi);
+        near(&model(mode, &k[20..], &chi[20..]), &full[20..], 1e-5);
+    }
+    let full = model(FitMode::NoFit, &k, &chi);
+    let coarse = model(FitMode::NoFit, &every_other(&k), &every_other(&chi));
+    near(&coarse[1..], &every_other(&full)[1..], 1e-10);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A fit over MCP names each group it ran on, the checked ones rather than
 /// the current one, and reports those it fitted also when another has no χ(k).
 #[test]
