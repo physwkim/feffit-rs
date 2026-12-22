@@ -12,7 +12,7 @@
 //! `solve_banded`; for these well-conditioned interpolation systems the two
 //! agree to round-off (~1e-16 on the Cu foil), see `cubic_spline_at`.
 
-use crate::number;
+use crate::number::{self, end, require};
 use crate::xasproc::error::{ReduceError, Region};
 use crate::xasproc::mathutils::{MAX_GRID, etok, index_of, ktoe, remove_dups, remove_nans2};
 
@@ -246,9 +246,21 @@ pub fn rebin_xafs(energy: &[f64], mu: &[f64], p: &RebinParams) -> Result<Rebinne
         });
     }
     let e0 = p.e0;
+    number::size("e0", e0)?;
+    let ends = [
+        ("pre1", p.pre1),
+        ("pre2", Some(p.pre2)),
+        ("exafs1", Some(p.exafs1)),
+        ("exafs2", p.exafs2),
+    ];
+    for (name, v) in ends {
+        v.map_or(Ok(()), |v| end(name, v))?;
+    }
 
     let emin = energy.iter().cloned().fold(f64::INFINITY, f64::min) - e0;
     let emax = energy.iter().cloned().fold(f64::NEG_INFINITY, f64::max) - e0;
+    let before_end = p.pre1.is_none_or(|pre1| pre1 < emax || n == 1);
+    require(before_end, "pre1", "an energy before the end of the data")?;
 
     let pre_step = p.pre_step;
     let exafs_kstep = p.exafs_kstep;
@@ -286,11 +298,11 @@ pub fn rebin_xafs(energy: &[f64], mu: &[f64], p: &RebinParams) -> Result<Rebinne
     // build the new (absolute) energy grid from the 3 segments
     let mut en: Vec<f64> = Vec::new();
     let segments = [
-        (pre1, pre2, pre_step, false),
-        (pre2, exafs1, xanes_step, false),
-        (exafs1, exafs2, exafs_kstep, true),
+        ("pre_step", pre1, pre2, pre_step, false),
+        ("xanes_step", pre2, exafs1, xanes_step, false),
+        ("exafs_kstep", exafs1, exafs2, exafs_kstep, true),
     ];
-    for &(mut start, mut stop, step, isk) in &segments {
+    for (name, mut start, mut stop, step, isk) in segments {
         if start == stop {
             continue;
         }
@@ -302,12 +314,11 @@ pub fn rebin_xafs(energy: &[f64], mu: &[f64], p: &RebinParams) -> Result<Rebinne
         if npts < 2 {
             continue;
         }
-        if npts > MAX_GRID - en.len() {
-            return Err(ReduceError::TooManyPoints {
-                region: Region::Spectrum,
-                most: MAX_GRID,
-            });
-        }
+        require(
+            npts <= MAX_GRID,
+            name,
+            "a step that lays at most 2097152 points",
+        )?;
         let lin_step = (stop - start) / (npts as f64 - 1.0);
         // np.linspace(start, stop, npts)[:-1] -> i = 0..npts-1
         for i in 0..npts - 1 {

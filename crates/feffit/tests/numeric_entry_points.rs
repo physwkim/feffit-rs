@@ -997,7 +997,38 @@ fn smoothed() -> Vec<Case> {
 /// Functions that bring a spectrum onto another grid.
 fn resampled() -> Vec<Case> {
     use feffit::xasproc::mathutils::{find_energy_step, interp_cubic, remove_dups};
+    use feffit::xasproc::rebin::{RebinMethod, RebinParams, rebin_xafs, sort_xafs};
     vec![
+        ("rebin_xafs", |at| {
+            let (energy, mu) = spectrum(at);
+            let own = RebinParams::new(8979.0);
+            let rebinned = |method| {
+                let p = RebinParams {
+                    e0: at.num("RebinParams.e0", own.e0),
+                    pre1: at.unset("RebinParams.pre1"),
+                    pre2: at.num("RebinParams.pre2", own.pre2),
+                    pre_step: at.num("RebinParams.pre_step", own.pre_step),
+                    xanes_step: at.unset("RebinParams.xanes_step"),
+                    exafs1: at.num("RebinParams.exafs1", own.exafs1),
+                    exafs2: at.unset("RebinParams.exafs2"),
+                    exafs_kstep: at.num("RebinParams.exafs_kstep", own.exafs_kstep),
+                    method,
+                };
+                says!(rebin_xafs(&energy, &mu, &p).map(|r| (r.energy, r.mu)))
+            };
+            [
+                RebinMethod::Boxcar,
+                RebinMethod::Centroid,
+                RebinMethod::Spline,
+            ]
+            .into_iter()
+            .flat_map(rebinned)
+            .collect()
+        }),
+        ("sort_xafs", |at| {
+            let (energy, mu) = spectrum(at);
+            says!(sort_xafs(&energy, &mu, true, true))
+        }),
         ("remove_dups", |at| {
             let mut energy = spectrum(at).0;
             energy.extend(energy.last().copied());

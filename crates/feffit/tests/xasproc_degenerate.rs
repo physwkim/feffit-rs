@@ -408,7 +408,7 @@ fn rebin_xafs_refuses_a_step_that_lays_no_grid() {
         (f64::NAN, "step must be a number between"),
         (f64::INFINITY, "step must be a number between"),
         (1e-300, "step must be a number between"),
-        (1e-9, "more than"),
+        (1e-9, "step must be a step that lays at most"),
     ] {
         for got in [
             with(step, 0.35, 0.05),
