@@ -240,10 +240,10 @@ pub struct XafsViewApp {
     /// The Sub base path being typed, until the field loses focus; `None`
     /// shows the committed `folders.sub_base`.
     sub_base_draft: Option<String>,
-    /// The tab and the write to the group list the shared plot was last drawn
-    /// for (see [`redraw_graph`](Self::redraw_graph)).
+    /// What the shared plot was last drawn for (see
+    /// [`redraw_graph`](Self::redraw_graph)).
     last_tab: Tab,
-    drawn: u64,
+    drawn: Option<graph::DrawnFrom>,
     /// The energies the last glitch search found on one group, marked while the
     /// shared plot shows that group on an energy axis.
     glitches: Held<Vec<f64>>,
@@ -599,7 +599,7 @@ impl XafsViewApp {
             feff_inp: String::new(),
             sub_base_draft: None,
             last_tab: Tab::Atoms,
-            drawn: 0,
+            drawn: None,
             glitches: Held::default(),
             about_open: false,
             status: Default::default(),

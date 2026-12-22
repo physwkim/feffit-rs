@@ -19091,3 +19091,54 @@ fn a_search_that_finds_nothing_leaves_no_glitch_marked() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn the_graph_follows_a_setting_changed_without_a_replot() {
+    let dir = folder("owedgraph", &[("a.dat", CU_XMU), ("b.dat", &shifted(-2.0))]);
+    let mut h = harness();
+    load(&mut h, &["a.dat", "b.dat"].map(|n| dir.join(n)));
+    h.state_mut().tab = Tab::Autobk;
+    h.state_mut().reduction.graph = GraphType::KChi;
+    let reduce = |h: &mut Harness<'static, XafsViewApp>, i: usize, kweight: i32| {
+        let app = h.state_mut();
+        app.session.current = Some(i);
+        app.session.selected = [i].into();
+        h.run();
+        let v = serde_json::json!({ "autobk": { "kweight": kweight } });
+        let args = serde_json::from_value(v).unwrap();
+        output_files::ask(h, |reply| crate::mcp::McpRequest::SetParams { args, reply }).unwrap();
+        h.run();
+        let set = as_replotted(h);
+        assert!(h.state_mut().run_reduction());
+        settle(h);
+        h.state_mut().show_all_groups = false;
+        set
+    };
+    let first = reduce(&mut h, 0, 3);
+    assert_eq!(first.0, first.1, "set_params");
+    let second = reduce(&mut h, 1, 2);
+    assert_eq!(second.0, second.1, "set_params");
+    let again = reduce(&mut h, 1, 1);
+    assert_eq!(again.0, again.1, "set_params after a run");
+    for i in [0, 1] {
+        output_files::ask(&mut h, |reply| crate::mcp::McpRequest::SelectGroups {
+            indices: vec![i.into()],
+            reply,
+        })
+        .unwrap();
+        h.run();
+        let (shown, right) = as_replotted(&mut h);
+        assert_eq!(shown, right, "group {i} selected");
+    }
+    h.state_mut().show_all_groups = true;
+    h.run();
+    assert_eq!(main_graph(&h).len(), 3, "both groups");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The graph as it stands, and as it is once drawn again.
+fn as_replotted(h: &mut Harness<'static, XafsViewApp>) -> (Vec<String>, Vec<String>) {
+    let shown = main_graph(h);
+    h.state_mut().replot_active_tab();
+    (shown, main_graph(h))
+}

@@ -5,23 +5,54 @@
 use feffit::xasdata::XasGroup;
 
 use super::{GLITCH_MARKER, Tab, XafsViewApp, spans_overlap, unfocused_runs};
-use crate::feffit_ui::FeffitPlot;
+use crate::feffit_ui::{FeffitPlot, PlotPart, PlotSpace};
 use crate::reduce_ui::GraphType;
 
+/// The writes to the group list and the settings the shared plot was last drawn
+/// from. A fit says itself when it is done: its curves are not compared.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct DrawnFrom {
+    groups: u64,
+    current: Option<usize>,
+    graph: GraphType,
+    kweight: i32,
+    show_all_groups: bool,
+    show_bkg: bool,
+    stack: f64,
+    fit: (PlotSpace, PlotPart),
+    show_all_fits: bool,
+}
+
 impl XafsViewApp {
-    /// Draw the shared plot again when it shows another tab, or the group list
-    /// was written since it was drawn: what writes a group need not say so.
+    /// Draw the shared plot again when it shows another tab, or what it is
+    /// drawn from changed: what writes a group or a setting need not say so.
     pub(super) fn redraw_graph(&mut self) {
-        let written = self.session.groups.written_since(&mut self.drawn);
-        if written || self.tab != self.last_tab {
-            self.last_tab = self.tab;
+        if self.tab != self.last_tab || self.drawn != Some(self.drawn_from()) {
             self.replot_active_tab();
+        }
+    }
+
+    fn drawn_from(&self) -> DrawnFrom {
+        let mut groups = 0;
+        self.session.groups.written_since(&mut groups);
+        DrawnFrom {
+            groups,
+            current: self.session.current,
+            graph: self.reduction.graph,
+            kweight: self.reduction.kweight,
+            show_all_groups: self.show_all_groups,
+            show_bkg: self.show_bkg,
+            stack: self.stack,
+            fit: self.feffit.plot_selection(),
+            show_all_fits: self.feffit_show_all_fits,
         }
     }
 
     /// Repopulate the shared plot for the tab showing it. Tabs without the
     /// shared plot leave it alone: it is drawn when one with it is shown.
     pub(super) fn replot_active_tab(&mut self) {
+        self.last_tab = self.tab;
+        self.drawn = Some(self.drawn_from());
         match self.tab {
             Tab::Autobk => self.replot_graph(),
             Tab::Feffit => self.replot_feffit(),
@@ -349,8 +380,8 @@ impl XafsViewApp {
     /// ([`overlay_feffit_runs`](Self::overlay_feffit_runs)).
     fn overlay_fit_plots<'a>(
         plot: &mut crate::plot::Plot,
-        space: crate::feffit_ui::PlotSpace,
-        part: crate::feffit_ui::PlotPart,
+        space: PlotSpace,
+        part: PlotPart,
         focused: Option<usize>,
         runs: impl Iterator<Item = (usize, &'a XasGroup, &'a FeffitPlot)>,
     ) {
@@ -374,7 +405,6 @@ impl XafsViewApp {
     /// (already-cleared) shared plot. Called only by [`replot_feffit`](Self::replot_feffit), which
     /// then appends the Plot Data overlay.
     fn replot_feffit_base(&mut self) {
-        use crate::feffit_ui::PlotSpace;
         use crate::plot::{GREEN, ORANGE};
         use crate::plot_data::{FIT_DATA, FIT_MODEL};
 

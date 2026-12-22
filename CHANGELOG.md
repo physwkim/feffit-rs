@@ -530,6 +530,8 @@ versioned independently.
   The MCP replies say when the graph they set is not on screen.
 - A glitch search that finds nothing over MCP takes the marks of the
   search before it off the graph.
+- The graph follows a k-weight set over MCP set_params; it kept the
+  curve of the k-weight before.
 
 ## [0.4.1] - 2026-12-17
 
