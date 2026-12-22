@@ -1390,6 +1390,103 @@ fn the_edge_beside_calibrates_to_is_the_one_tabulated_there() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// What Calibrate and Self-absorption guess from a group's E0 follows that E0,
+/// for the group left picked too; what was typed stays.
+#[test]
+fn a_guess_follows_the_e0_it_was_made_from() {
+    use serde_json::json;
+    let dir = folder("guess", &[("cu.dat", CU_XMU), ("er.dat", &shifted(-619.0))]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("er.dat")]);
+    let set_e0 = |h: &mut Harness<'static, XafsViewApp>, e0: f64| {
+        let app = h.state_mut();
+        let mut g = app.session.groups[0].clone();
+        g.e0 = Some(e0);
+        app.apply_group_changes(vec![GroupChange::Replace(0, g)]);
+        h.run();
+    };
+    let call = |h: &mut Harness<'static, XafsViewApp>, tool: &str, args: serde_json::Value| {
+        let app = h.state_mut();
+        let fallback = app.reduction.reduce_params();
+        let groups = &app.session.groups;
+        let r = match tool {
+            "align" => {
+                let args = serde_json::from_value(args).unwrap();
+                app.align.apply_mcp(groups, &fallback, &args)
+            }
+            _ => {
+                let args = serde_json::from_value(args).unwrap();
+                app.selfabs.apply_mcp(groups, &fallback, &args)
+            }
+        };
+        let said = app.apply_group_tool(r).unwrap();
+        h.run();
+        said
+    };
+    let field = |h: &Harness<'static, XafsViewApp>, label: &str| {
+        let spin = egui::accesskit::Role::SpinButton;
+        let node = h.get_by_role_and_label(spin, label);
+        node.accesskit_node().value().unwrap()
+    };
+    let type_in = |h: &mut Harness<'static, XafsViewApp>, role, label: &str, text: &str| {
+        h.get_by_role_and_label(role, label).click();
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.get_by_role_and_label(role, label).type_text(text);
+        h.key_press(egui::Key::Enter);
+        h.run();
+    };
+    let again = json!({"mode": "calibrate"});
+
+    call(&mut h, "align", json!({"mode": "calibrate", "group": "cu"}));
+    set_e0(&mut h, 8335.0);
+    assert!(h.query_by_label("Ni K").is_some() && h.query_by_label("Cu K").is_none());
+    let said = call(&mut h, "align", again.clone());
+    assert!(said.contains("8335.00 → 8333 eV"), "{said}");
+
+    let spin = egui::accesskit::Role::SpinButton;
+    type_in(&mut h, spin, "from (eV)", "8340");
+    type_in(&mut h, spin, "to (eV)", "8344");
+    set_e0(&mut h, 8981.0);
+    let shown = (field(&h, "from (eV)"), field(&h, "to (eV)"));
+    assert_eq!(shown, ("8340.0".into(), "8344.0".into()));
+    let said = call(&mut h, "align", again.clone());
+    assert!(said.contains("8340.00 → 8344 eV"), "{said}");
+
+    // Er L3 lies 25 eV over Ni K, as far as a measured Ni K may.
+    let said = call(&mut h, "align", json!({"mode": "calibrate", "group": "er"}));
+    assert!(said.contains("→ 8358 eV"), "{said}");
+    let said = call(&mut h, "align", again);
+    assert!(said.contains("8358.00 → 8358 eV"), "{said}");
+    h.state_mut().align.open = false;
+
+    let atoms = json!({"algorithm": "atoms", "make_group": false});
+    set_e0(&mut h, 8979.0);
+    let mut picked = atoms.clone();
+    picked["group"] = "cu".into();
+    let said = call(&mut h, "selfabs", picked.clone());
+    assert!(said.starts_with("Atoms on Cu K of Cu"), "{said}");
+    set_e0(&mut h, 8333.0);
+    let said = call(&mut h, "selfabs", atoms.clone());
+    assert!(said.starts_with("Atoms on Ni K of Ni"), "{said}");
+
+    let text = egui::accesskit::Role::TextInput;
+    type_in(&mut h, text, "formula", "CuNiO");
+    set_e0(&mut h, 8979.0);
+    let said = call(&mut h, "selfabs", atoms.clone());
+    assert!(said.starts_with("Atoms on Cu K of CuNiO"), "{said}");
+    type_in(&mut h, text, "absorber", "O");
+    set_e0(&mut h, 8333.0);
+    let said = call(&mut h, "selfabs", atoms.clone());
+    assert!(said.starts_with("Atoms on O K of CuNiO"), "{said}");
+    let said = call(&mut h, "selfabs", picked.clone());
+    assert!(said.starts_with("Atoms on Ni K of CuNiO"), "{said}");
+    set_e0(&mut h, 7112.0);
+    let said = call(&mut h, "selfabs", picked);
+    assert!(said.starts_with("Atoms on Fe K of Fe"), "{said}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The point calibrated on a foil's edge is where it was moved: a second
 /// Calibrate of the group still picked moves it no further.
 #[test]

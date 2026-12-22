@@ -68,10 +68,16 @@ enum Shifts {
 struct Calibration {
     with: AlignWith,
     target: Pick,
-    /// The point on the edge that moves, eV from the edge the group has
-    /// now: it goes with the group through any change.
-    from_off: f64,
+    from: f64,
     to: f64,
+}
+
+/// What of a calibration was set by hand; the rest is read off the group.
+#[derive(Default)]
+struct Given {
+    /// Less the group's energy shift: a point of the spectrum moves with it.
+    from: Option<f64>,
+    to: Option<f64>,
 }
 
 pub struct AlignWindow {
@@ -85,11 +91,7 @@ pub struct AlignWindow {
     data: Marks,
     shifts: Said<Fitting, Shifts>,
     target: Pick,
-    /// See [`Calibration::from_off`].
-    from_off: f64,
-    to: f64,
-    /// The group and spectrum `from` and `to` were seeded for.
-    seeded: Option<(Pick, AlignWith)>,
+    given: Said<(AlignWith, Pick), Given>,
     /// With the settings as the calibration left them.
     calibrated: Said<Calibration, Result<String, Held<String>>>,
     dirty: bool,
@@ -99,27 +101,30 @@ pub struct AlignWindow {
 
 /// The edge tabulated at `energy` itself, where edges of several elements
 /// lie the one [`guess_edge`](crate::mback_ui::guess_edge) prefers.
-fn edge_at(db: &XrayDb, energy: f64) -> Option<String> {
+fn edge_at(db: &XrayDb, energy: f64) -> Option<(String, String)> {
     let kinds: [Option<&[&str]>; 3] = [Some(&["K"]), Some(&["L3"]), None];
     kinds.into_iter().find_map(|kind| {
         let (sym, label) = db.guess_edge(energy, kind)?;
         let there = db.xray_edge(&sym, &label).ok()?.energy == energy;
-        there.then(|| format!("{sym} {label}"))
+        there.then_some((sym, label))
     })
 }
 
+/// The tabulated energy of the edge guessed for a spectrum's edge at `e0`.
+fn nearest_edge(db: &XrayDb, e0: f64) -> f64 {
+    // Er L3 at its 8358 eV would be taken for Ni K.
+    edge_at(db, e0)
+        .filter(|(_, label)| ["K", "L3"].contains(&label.as_str()))
+        .or_else(|| crate::mback_ui::guess_edge(db, e0))
+        .and_then(|(sym, label)| db.xray_edge(&sym, &label).ok())
+        .map_or(e0, |x| x.energy)
+}
+
 impl Calibration {
-    /// What was done, and the place of the group with the group calibrated.
-    fn run(
-        &self,
-        groups: &Groups,
-        fallback: &ReduceParams,
-    ) -> Result<(String, usize, XasGroup), String> {
-        let i = self.target.at(groups).ok_or("pick a group to calibrate")?;
-        let mut g = groups[i].clone();
-        let (_, e0) = self.with.edge(&g).map_err(|e| e.to_string())?;
-        let from = e0 + self.from_off;
-        calibrate_group(&mut g, from, self.to, self.with, fallback)
+    /// What was done, and `g` calibrated.
+    fn run(&self, g: &XasGroup, fallback: &ReduceParams) -> Result<(String, XasGroup), String> {
+        let mut g = g.clone();
+        calibrate_group(&mut g, self.from, self.to, self.with, fallback)
             .map_err(|e| format!("{}: {e}", g.label))?;
         let by = match self.with {
             AlignWith::Mu => "",
@@ -128,11 +133,11 @@ impl Calibration {
         let note = format!(
             "{} calibrated{by}: {:.2} → {} eV, shift {:+.3} eV",
             g.label,
-            from,
+            self.from,
             self.to,
-            self.to - from
+            self.to - self.from
         );
-        Ok((note, i, g))
+        Ok((note, g))
     }
 }
 
@@ -153,9 +158,7 @@ impl AlignWindow {
             data: Marks::default(),
             shifts: Said::default(),
             target: Pick::default(),
-            from_off: 0.0,
-            to: 0.0,
-            seeded: None,
+            given: Said::default(),
             calibrated: Said::default(),
             dirty: true,
             drawn: 0,
@@ -170,13 +173,21 @@ impl AlignWindow {
         }
     }
 
-    fn calibration(&self) -> Calibration {
-        Calibration {
+    /// How `g`, the group picked, is calibrated: from its edge to the
+    /// tabulated one nearest it, where no other is given.
+    fn calibration(&self, g: &XasGroup) -> Result<Calibration, String> {
+        let (_, e0) = self.with.edge(g).map_err(|e| e.to_string())?;
+        let given = self.given.get(&(self.with, self.target));
+        Ok(Calibration {
             with: self.with,
             target: self.target,
-            from_off: self.from_off,
-            to: self.to,
-        }
+            from: given
+                .and_then(|v| v.from)
+                .map_or(e0, |from| from + g.energy_shift),
+            to: given
+                .and_then(|v| v.to)
+                .unwrap_or_else(|| nearest_edge(&self.db, e0)),
+        })
     }
 
     /// What the fit came to for the groups checked as data, each with its
@@ -206,12 +217,6 @@ impl AlignWindow {
             .into_iter()
             .filter_map(|(_, r)| Some(r.as_ref().err()?.as_str()))
             .collect()
-    }
-
-    /// The edge the group to calibrate has now.
-    fn edge_now(&self, groups: &Groups) -> Option<f64> {
-        let g = self.target.get(groups)?;
-        self.with.edge(g).ok().map(|(_, e0)| e0)
     }
 
     pub fn plot_mut(&mut self) -> &mut crate::plot::Plot {
@@ -363,41 +368,48 @@ impl AlignWindow {
                 if self.target.combo(ui, "Group", groups, &usable) {
                     self.dirty = true;
                 }
-                self.reseed(groups);
-                let edge = self.edge_now(groups);
+                let target = self.target.get(groups);
+                let edge = target.and_then(|g| Some((g, self.calibration(g).ok()?)));
+                let given = self.given.at((self.with, self.target));
                 ui.horizontal(|ui| {
                     let l = ui.label("from (eV)");
-                    let Some(e) = edge else {
+                    let Some((g, Calibration { mut from, .. })) = edge else {
                         ui.weak("no edge found");
                         return;
                     };
-                    let mut from = e + self.from_off;
                     if ui
                         .add(crate::widgets::number(&mut from).speed(0.1))
                         .labelled_by(l.id)
                         .changed()
                     {
-                        self.from_off = from - e;
+                        given.from = Some(from - g.energy_shift);
                         self.dirty = true;
                     }
                 });
-                ui.horizontal(|ui| {
-                    let l = ui.label("to (eV)");
-                    self.dirty |= ui
-                        .add(crate::widgets::number(&mut self.to).speed(0.1))
-                        .labelled_by(l.id)
-                        .changed();
-                    if let Some(e) = edge_at(&self.db, self.to) {
-                        ui.weak(e);
-                    }
-                });
+                if let Some((_, Calibration { mut to, .. })) = edge {
+                    ui.horizontal(|ui| {
+                        let l = ui.label("to (eV)");
+                        if ui
+                            .add(crate::widgets::number(&mut to).speed(0.1))
+                            .labelled_by(l.id)
+                            .changed()
+                        {
+                            given.to = Some(to);
+                            self.dirty = true;
+                        }
+                        if let Some((sym, label)) = edge_at(&self.db, to) {
+                            ui.weak(format!("{sym} {label}"));
+                        }
+                    });
+                }
                 if ui
                     .add_enabled(edge.is_some(), egui::Button::new("Calibrate"))
                     .clicked()
                 {
                     out.extend(self.calibrate(groups, fallback).ok().map(|(_, g)| g));
                 }
-                match self.calibrated.get(&self.calibration()) {
+                let now = target.and_then(|g| self.calibration(g).ok());
+                match now.and_then(|now| self.calibrated.get(&now)) {
                     Some(Ok(note)) => {
                         ui.label(note);
                     }
@@ -502,55 +514,30 @@ impl AlignWindow {
         (out, failed)
     }
 
-    /// A newly picked group or spectrum to calibrate: `from` is the
-    /// spectrum's edge, `to` the tabulated edge nearest it.
-    fn reseed(&mut self, groups: &Groups) {
-        let now = self.target.at(groups).map(|_| (self.target, self.with));
-        if self.seeded == now {
-            return;
-        }
-        let edge = self.edge_now(groups);
-        if now.is_some() && edge.is_none() {
-            // Seeded from the group's own edge once it has one.
-            return;
-        }
-        self.seeded = now;
-        self.dirty = true;
-        let Some(e0) = edge else {
-            return;
-        };
-        self.from_off = 0.0;
-        self.to = e0;
-        if let Some((sym, label)) = crate::mback_ui::guess_edge(&self.db, e0)
-            && let Ok(x) = self.db.xray_edge(&sym, &label)
-        {
-            self.to = x.energy;
-        }
-    }
-
-    /// Calibrate the group; returns what was done with the group.
+    /// Calibrate the group picked; returns what was done with the group.
     fn calibrate(
         &mut self,
         groups: &Groups,
         fallback: &ReduceParams,
     ) -> Result<(String, GroupChange), String> {
         self.dirty = true;
-        let made = self.calibration().run(groups, fallback);
-        let said = match &made {
-            Ok((note, _, g)) => {
-                // The point moved is at `to` now; calibrated on μ(E), so is E0.
-                if let Ok((_, e0)) = self.with.edge(g) {
-                    self.from_off = self.to - e0;
-                }
-                Ok(note.clone())
+        let i = self.target.at(groups).ok_or("pick a group to calibrate")?;
+        let settings = self.calibration(&groups[i])?;
+        match settings.run(&groups[i], fallback) {
+            Ok((note, g)) => {
+                // The point moved is the edge now.
+                self.given.at((self.with, self.target)).from = None;
+                let from = settings.to;
+                let done = Calibration { from, ..settings };
+                self.calibrated = Said::new(done, Ok(note.clone()));
+                Ok((note, GroupChange::Replace(i, g)))
             }
             Err(e) => {
-                let of = groups.stamps(self.target.at(groups));
-                Err(Held::new(e.clone(), of))
+                let held = Held::new(e.clone(), groups.stamps([i]));
+                self.calibrated = Said::new(settings, Err(held));
+                Err(e)
             }
-        };
-        self.calibrated = Said::new(self.calibration(), said);
-        made.map(|(note, i, g)| (note, GroupChange::Replace(i, g)))
+        }
     }
 
     fn rebuild_plot(&mut self, groups: &Groups) {
@@ -612,8 +599,8 @@ impl AlignWindow {
                     let (x, y) = (g.energy.clone(), dmude(&mu, &g.energy));
                     self.plot
                         .add_curve_with_legend(&x, &y, BLUE, g.label.clone());
-                    if let Ok((_, e0)) = self.with.edge(g) {
-                        self.plot.set_x_markers(&[e0 + self.from_off, self.to], RED);
+                    if let Ok(c) = self.calibration(g) {
+                        self.plot.set_x_markers(&[c.from, c.to], RED);
                     }
                 }
             }
@@ -691,7 +678,6 @@ impl AlignWindow {
             standard,
             data,
             target,
-            from_edge,
         } = self.check_mcp(groups, a)?;
         self.open = true;
         self.dirty = true;
@@ -744,17 +730,16 @@ impl AlignWindow {
             Mode::Calibrate => {
                 self.target = target;
                 if a.group.is_some() {
-                    // A pick seeds `from` and `to`, the same group's too.
-                    self.seeded = None;
+                    // A pick is of its edge, the same group's too.
+                    self.given = Said::default();
                 }
-                self.reseed(groups);
-                if let (Some(v), Some(e0)) =
-                    (free(&a.from, "the from field takes any energy"), from_edge)
-                {
-                    self.from_off = v - e0;
+                let shift = target.get(groups).map_or(0.0, |g| g.energy_shift);
+                let given = self.given.at((with, target));
+                if let Some(v) = free(&a.from, "the from field takes any energy") {
+                    given.from = Some(v - shift);
                 }
                 if let Some(v) = free(&a.to, "the to field takes any energy") {
-                    self.to = v;
+                    given.to = Some(v);
                 }
                 let (note, g) = self.calibrate(groups, fallback)?;
                 Ok((note, vec![g]))
@@ -777,7 +762,7 @@ impl AlignWindow {
             "calibrate" => Mode::Calibrate,
             other => return Err(format!("unknown mode {other:?}; align or calibrate")),
         };
-        let (standard, data, target, from_edge) = match mode {
+        let (standard, data, target) = match mode {
             Mode::Align => {
                 let standard = match &a.standard {
                     Some(l) => Pick::of(groups, Some(pick(groups, l, usable, what)?)),
@@ -793,7 +778,7 @@ impl AlignWindow {
                 if checked(groups, &data, usable).iter().all(|&i| i == s) {
                     return Err("pick the data to align".to_owned());
                 }
-                (standard, data, self.target, None)
+                (standard, data, self.target)
             }
             Mode::Calibrate => {
                 let target = match &a.group {
@@ -803,11 +788,10 @@ impl AlignWindow {
                 let Some(g) = target.get(groups) else {
                     return Err("pick a group to calibrate".to_owned());
                 };
-                let from_edge = match a.from {
-                    Some(_) => Some(with.edge(g).map_err(|_| "no edge found to calibrate")?.1),
-                    None => None,
-                };
-                (self.standard, self.data.clone(), target, from_edge)
+                if a.from.is_some() {
+                    with.edge(g).map_err(|_| "no edge found to calibrate")?;
+                }
+                (self.standard, self.data.clone(), target)
             }
         };
         Ok(AlignCall {
@@ -816,19 +800,16 @@ impl AlignWindow {
             standard,
             data,
             target,
-            from_edge,
         })
     }
 }
 
 /// An `align` call checked by [`AlignWindow::check_mcp`]: the comparison,
-/// the mode, the standard, data and target it picks, and in calibrate mode
-/// the edge `from` is measured from.
+/// the mode, and the standard, data and target it picks.
 struct AlignCall {
     with: AlignWith,
     mode: Mode,
     standard: Pick,
     data: Marks,
     target: Pick,
-    from_edge: Option<f64>,
 }

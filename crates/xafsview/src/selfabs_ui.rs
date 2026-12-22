@@ -126,12 +126,22 @@ struct Corrected {
     warning: Option<String>,
 }
 
+/// What of the sample was set by hand; the rest is guessed from the E0 the
+/// group has.
+#[derive(Default)]
+struct Given {
+    of: Pick,
+    /// The absorber and its edge, one guess.
+    edge: Option<(String, String)>,
+    formula: Option<String>,
+}
+
 pub struct SelfAbsWindow {
     pub open: bool,
     plot: crate::plot::Plot,
     db: XrayDb,
     settings: Settings,
-    seeded_for: Pick,
+    given: Given,
     last: Said<Settings, Held<Outcome<Corrected>>>,
     dirty: bool,
     /// The list's write the plot was drawn after.
@@ -296,7 +306,7 @@ impl SelfAbsWindow {
                 density: 1.0,
                 thickness: 100000.0,
             },
-            seeded_for: Pick::default(),
+            given: Given::default(),
             last: Said::default(),
             dirty: true,
             drawn: 0,
@@ -374,13 +384,20 @@ impl SelfAbsWindow {
         });
         let usable = self.settings.algorithm.usable();
         self.settings.target.combo(ui, "Group", groups, usable);
-        self.reseed(groups);
+        self.describe_sample(groups);
         ui.separator();
         ui.horizontal(|ui| {
             let l = ui.label("formula");
-            ui.add(egui::TextEdit::singleline(&mut self.settings.formula).desired_width(200.0))
-                .labelled_by(l.id);
+            let formula = &mut self.settings.formula;
+            if ui
+                .add(egui::TextEdit::singleline(formula).desired_width(200.0))
+                .labelled_by(l.id)
+                .changed()
+            {
+                self.given.formula = Some(formula.clone());
+            }
         });
+        let guessed = (self.settings.absorber.clone(), self.settings.edge.clone());
         ui.horizontal(|ui| {
             let l = ui.label("absorber");
             ui.add(egui::TextEdit::singleline(&mut self.settings.absorber).desired_width(40.0))
@@ -394,6 +411,10 @@ impl SelfAbsWindow {
                     }
                 });
         });
+        let edge = (self.settings.absorber.clone(), self.settings.edge.clone());
+        if edge != guessed {
+            self.given.edge = Some(edge);
+        }
         ui.horizontal(|ui| {
             ui.add(
                 crate::widgets::bounded(&mut self.settings.angle_in, ANGLE_IN.range)
@@ -453,28 +474,32 @@ impl SelfAbsWindow {
         out
     }
 
-    /// A newly picked group: the absorber and edge are guessed from its E0,
-    /// and a formula without that absorber becomes the element.
-    fn reseed(&mut self, groups: &Groups) {
-        if self.seeded_for == self.settings.target {
-            return;
-        }
-        self.seeded_for = self.settings.target;
-        if let Some(e0) = self.settings.target.get(groups).and_then(|g| g.e0)
-            && let Some((sym, label)) = crate::mback_ui::guess_edge(&self.db, e0)
-        {
-            let holds_it = |f: Vec<(String, f64)>| f.iter().any(|(s, _)| *s == sym);
-            if !self.formula().is_ok_and(holds_it) {
-                self.settings.formula = sym.clone();
+    /// The sample of the group picked, as given, else as guessed from its E0.
+    /// What was given for another group stays unless this one's guess speaks
+    /// against it: another absorber, a formula without the absorber.
+    fn describe_sample(&mut self, groups: &Groups) {
+        let target = self.settings.target;
+        let guess = target
+            .get(groups)
+            .and_then(|g| crate::mback_ui::guess_edge(&self.db, g.e0?));
+        if self.given.of != target {
+            self.given.of = target;
+            if let Some((absorber, _)) = &guess {
+                self.given.edge = None;
+                let holds_it = |f: Vec<(String, f64)>| f.iter().any(|(sym, _)| sym == absorber);
+                let parsed = |f: &String| crate::calc_ui::parse_formula(&self.db, f);
+                let given = self.given.formula.take();
+                self.given.formula = given.filter(|f| parsed(f).is_ok_and(holds_it));
             }
-            self.settings.absorber = sym;
-            self.settings.edge = label;
         }
-    }
-
-    /// The formula as (symbol, amount) pairs, each element known to xraydb.
-    fn formula(&self) -> Result<Vec<(String, f64)>, String> {
-        crate::calc_ui::parse_formula(&self.db, &self.settings.formula)
+        let element = guess.as_ref().map(|(sym, _)| sym.clone());
+        self.settings.formula = self.given.formula.clone().or(element).unwrap_or_default();
+        (self.settings.absorber, self.settings.edge) = self
+            .given
+            .edge
+            .clone()
+            .or(guess)
+            .unwrap_or_else(|| (String::new(), EDGES[0].to_owned()));
     }
 
     fn correct(&mut self, groups: &Groups, fallback: &ReduceParams) {
@@ -559,18 +584,20 @@ impl SelfAbsWindow {
         self.settings.target = target;
         if a.group.is_some() {
             // A pick guesses the absorber and edge, the same group's too.
-            self.seeded_for = Pick::default();
+            self.given.of = Pick::default();
         }
-        self.reseed(groups);
+        self.describe_sample(groups);
         if let Some(f) = &a.formula {
-            self.settings.formula = f.clone();
+            self.given.formula = Some(f.clone());
         }
-        if let Some(v) = &a.absorber {
-            self.settings.absorber = v.clone();
+        if a.absorber.is_some() || edge.is_some() {
+            let shown = &self.settings;
+            self.given.edge = Some((
+                a.absorber.clone().unwrap_or(shown.absorber.clone()),
+                edge.unwrap_or(shown.edge.clone()),
+            ));
         }
-        if let Some(e) = edge {
-            self.settings.edge = e;
-        }
+        self.describe_sample(groups);
         self.settings.angle_in = angle_in;
         self.settings.angle_out = angle_out;
         self.settings.density = density;

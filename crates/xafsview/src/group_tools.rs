@@ -89,9 +89,9 @@ impl Marks {
     }
 }
 
-/// What a run of a tool window came to, readable only while the window's
-/// settings are those of the run: a change of one needs to tell no holder, as
-/// with [`Held`](crate::session::Held) and the groups.
+/// What a run of a tool window came to, or the user set by hand, readable only
+/// while the window's settings are those it was for: a change of one needs to
+/// tell no holder, as with [`Held`](crate::session::Held) and the groups.
 #[derive(Debug)]
 pub struct Said<S, T>(Option<(S, T)>);
 
@@ -114,6 +114,15 @@ impl<S: PartialEq, T> Said<S, T> {
     pub fn get_mut(&mut self, now: &S) -> Option<&mut T> {
         let (with, said) = self.0.as_mut()?;
         (with == now).then_some(said)
+    }
+
+    /// What is said under `now`, over what was under other settings.
+    pub fn at(&mut self, now: S) -> &mut T
+    where
+        T: Default,
+    {
+        self.0 = self.0.take().filter(|(with, _)| *with == now);
+        &mut self.0.get_or_insert_with(|| (now, T::default())).1
     }
 }
 
