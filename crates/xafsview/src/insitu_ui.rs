@@ -591,6 +591,34 @@ impl MapView {
     }
 }
 
+/// The values of a peak fit, a line each.
+fn told(fit: &crate::peakfit::PeakFit) -> String {
+    let mut text = String::new();
+    for (i, p) in fit.peaks.iter().enumerate() {
+        let told = |v, err: Option<f64>| {
+            let (v, err) = value_and_error(v, err, 4);
+            format!("{v} ± {err}")
+        };
+        let _ = writeln!(
+            text,
+            "{}: x = {}\n   FWHM = {}\n   area = {}",
+            i + 1,
+            told(p.center, p.center_err),
+            told(p.fwhm, p.fwhm_err),
+            told(p.area, p.area_err)
+        );
+    }
+    let chi2 = fit.chi2_reduced.map(|v| format!("{v:.3e}"));
+    let _ = write!(
+        text,
+        "background = {} + {}·x\nred. χ² = {}",
+        statistic(fit.offset, 4),
+        statistic(fit.slope, 4),
+        chi2.as_deref().unwrap_or("—")
+    );
+    text
+}
+
 /// What the In-situ window needs the app to do this frame.
 pub enum InsituAction {
     /// Re-run AUTOBK with the current Autobk-tab parameters (the same run
@@ -1146,29 +1174,7 @@ impl InsituWindow {
                 "Fitted {} Gaussian(s) on a linear background.",
                 f.fit.peaks.len()
             ));
-            let mut text = String::new();
-            for (i, p) in f.fit.peaks.iter().enumerate() {
-                let told = |v, err| {
-                    let (v, err) = value_and_error(v, err, 4);
-                    format!("{v} ± {err}")
-                };
-                let _ = writeln!(
-                    text,
-                    "{}: x = {}\n   FWHM = {}\n   area = {}",
-                    i + 1,
-                    told(p.center, p.center_err),
-                    told(p.fwhm, p.fwhm_err),
-                    told(p.area, p.area_err)
-                );
-            }
-            let _ = write!(
-                text,
-                "background = {} + {}·x\nred. χ² = {:.3e}",
-                statistic(f.fit.offset, 4),
-                statistic(f.fit.slope, 4),
-                f.fit.chi2_reduced
-            );
-            ui.monospace(text);
+            ui.monospace(told(&f.fit));
         });
 
         ui.separator();
@@ -1477,6 +1483,36 @@ impl Built {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a peak fit does not define has a dash.
+    #[test]
+    fn a_peak_fit_tells_what_it_does_not_define_with_a_dash() {
+        use crate::peakfit::{Peak, PeakFit};
+        let fit = |err, chi2_reduced| PeakFit {
+            peaks: vec![Peak {
+                center: 3.5,
+                fwhm: 1.25,
+                area: 2.0,
+                center_err: err,
+                fwhm_err: err,
+                area_err: err,
+            }],
+            offset: 1.0,
+            slope: 0.5,
+            model: Vec::new(),
+            chi2_reduced,
+        };
+        assert_eq!(
+            told(&fit(Some(0.01), Some(0.002))),
+            "1: x = 3.5000 ± 0.0100\n   FWHM = 1.2500 ± 0.0100\n   area = 2.0000 ± 0.0100\n\
+             background = 1.0000 + 0.5000·x\nred. χ² = 2.000e-3"
+        );
+        assert_eq!(
+            told(&fit(None, None)),
+            "1: x = 3.5000 ± —\n   FWHM = 1.2500 ± —\n   area = 2.0000 ± —\n\
+             background = 1.0000 + 0.5000·x\nred. χ² = —"
+        );
+    }
 
     /// Boundaries of the label rule: the x label follows the map kind in Scan
     /// mode and is the scan index in Trace mode; the y label follows the

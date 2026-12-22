@@ -523,6 +523,8 @@ versioned independently.
 - Fit peaks of the In-situ windows says why a profile has no fit: no
   peak, a point that is not finite, or where the peak went; it said
   "singular normal matrix".
+- Fit peaks of the In-situ windows shows — for an uncertainty the fit
+  does not define; it showed ± 0.0000.
 
 ## [0.4.1] - 2026-12-17
 

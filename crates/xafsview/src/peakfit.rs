@@ -39,7 +39,8 @@
 //! - a parameter whose step changes nothing in the curve is stepped by 1e-5
 //!   itself; Gefit ends there with a singular matrix.
 //! - uncertainties are scaled by √(reduced χ²); Gefit reports the
-//!   unit-variance ones when the fit is unweighted.
+//!   unit-variance ones when the fit is unweighted. A covariance with a
+//!   variance not above 0 is rounding and gives none; Gefit takes its size.
 
 use feffit::digits::statistic;
 
@@ -65,15 +66,17 @@ const SEEK_MAX_PEAKS: usize = 150;
 /// A height above the background, in the curve's own size, that is rounding.
 const FLAT: f64 = 1e-12;
 
-/// One fitted peak (area-normalised Gaussian) with 1-σ uncertainties.
+/// One fitted peak (area-normalised Gaussian) with its 1-σ uncertainties, when
+/// the fit defines them: not with values the curve does not tell apart, nor
+/// with no misfit left to tell the noise by.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Peak {
     pub center: f64,
     pub fwhm: f64,
     pub area: f64,
-    pub center_err: f64,
-    pub fwhm_err: f64,
-    pub area_err: f64,
+    pub center_err: Option<f64>,
+    pub fwhm_err: Option<f64>,
+    pub area_err: Option<f64>,
 }
 
 /// The result of [`fit_area_gaussians`].
@@ -90,7 +93,8 @@ pub struct PeakFit {
     pub model: Vec<f64>,
     /// Gefit's reduced χ²: Σ(y − model)² over (points − free parameters) at
     /// the last trial step; the uncertainties are scaled by its square root.
-    pub chi2_reduced: f64,
+    /// `None` for a curve so large or small that no number holds it.
+    pub chi2_reduced: Option<f64>,
 }
 
 /// Fit `y(x)` with up to `max_peaks` Gaussians (area form) on a linear
@@ -220,9 +224,10 @@ pub fn fit_area_gaussians(x: &[f64], y: &[f64], max_peaks: usize) -> Result<Peak
     }
     let fit = leastsq(line_plus_agauss, x, y, &p, &cons, FIT_ITERATIONS)
         .map_err(|p| unsettled(x, &p[2..]))?;
-    let chi2_reduced = fit.chisq_reduced * unit * unit;
-    let scale = fit.chisq_reduced.sqrt();
-    let p = fit.params;
+    let chi2_reduced =
+        Some(fit.chisq_reduced * unit * unit).filter(|v| v.is_normal() || fit.chisq_reduced == 0.0);
+    let err = |k: usize| fit.sigma.as_ref().map(|s| s[k]);
+    let p = &fit.params;
     let mut peaks: Vec<Peak> = (0..(p.len() - 2) / 3)
         .map(|j| {
             let k = 2 + 3 * j;
@@ -230,9 +235,9 @@ pub fn fit_area_gaussians(x: &[f64], y: &[f64], max_peaks: usize) -> Result<Peak
                 area: p[k] * unit,
                 center: p[k + 1],
                 fwhm: p[k + 2],
-                area_err: fit.sigma[k] * scale * unit,
-                center_err: fit.sigma[k + 1] * scale,
-                fwhm_err: fit.sigma[k + 2] * scale,
+                area_err: err(k).map(|e| e * unit),
+                center_err: err(k + 1),
+                fwhm_err: err(k + 2),
             }
         })
         .collect();
@@ -241,10 +246,7 @@ pub fn fit_area_gaussians(x: &[f64], y: &[f64], max_peaks: usize) -> Result<Peak
         peaks,
         offset: p[0] * unit,
         slope: p[1] * unit,
-        model: line_plus_agauss(x_in, &p)
-            .iter()
-            .map(|v| v * unit)
-            .collect(),
+        model: line_plus_agauss(x_in, p).iter().map(|v| v * unit).collect(),
         chi2_reduced,
     })
 }
@@ -530,7 +532,8 @@ enum Constraint {
 /// data (`getsigmaparameters`), the reduced χ² of the last trial step.
 struct LsqFit {
     params: Vec<f64>,
-    sigma: Vec<f64>,
+    /// Scaled by √(reduced χ²).
+    sigma: Option<Vec<f64>>,
     chisq_reduced: f64,
 }
 
@@ -808,12 +811,17 @@ where
         alpha0 = nm.alpha;
     }
     let cov = invert(&alpha0).ok_or_else(|| fittedpar.clone())?;
-    let sigma0: Vec<f64> = (0..cov.len()).map(|k| cov[k][k].abs().sqrt()).collect();
-    let sigma = get_sigma_parameters(&fittedpar, &sigma0, cons);
+    let chisq_reduced = last.0 / (last.1 as f64 - cov.len() as f64);
+    let variances: Vec<f64> = (0..cov.len()).map(|k| cov[k][k] * chisq_reduced).collect();
+    let told = variances.iter().all(|v| *v > 0.0 && v.is_finite());
+    let sigma = told.then(|| {
+        let sigma0: Vec<f64> = variances.iter().map(|v| v.sqrt()).collect();
+        get_sigma_parameters(&fittedpar, &sigma0, cons)
+    });
     Ok(LsqFit {
         params: fittedpar,
         sigma,
-        chisq_reduced: last.0 / (last.1 as f64 - sigma0.len() as f64),
+        chisq_reduced,
     })
 }
 
@@ -848,7 +856,7 @@ mod tests {
         assert!((b.area - 1.2).abs() < 1e-3, "{b:?}");
         assert!((fit.slope - 0.001).abs() < 1e-6);
         assert!((fit.offset - (0.2 - 0.001 * 6530.0)).abs() < 1e-3);
-        assert!(fit.chi2_reduced < 1e-8, "{}", fit.chi2_reduced);
+        assert!(fit.chi2_reduced.unwrap() < 1e-8, "{:?}", fit.chi2_reduced);
         assert_eq!(fit.model.len(), x.len());
     }
 
@@ -930,14 +938,16 @@ mod tests {
                 .collect();
             let fit = fit_area_gaussians(&x, &y, 1).expect("fit");
             assert!(fit.model.iter().all(|v| v.is_finite()), "{unit:e}");
+            let squares = unit > 1e-100 && unit < 1e100;
+            assert_eq!(fit.chi2_reduced.is_some(), squares, "{unit:e}");
             let p = &fit.peaks[0];
             [
                 p.center,
-                p.center_err,
+                p.center_err.unwrap(),
                 p.fwhm,
-                p.fwhm_err,
+                p.fwhm_err.unwrap(),
                 p.area / unit,
-                p.area_err / unit,
+                p.area_err.unwrap() / unit,
                 fit.offset / unit,
                 fit.slope / unit,
             ]
@@ -971,6 +981,30 @@ mod tests {
             }
             assert!((fit.offset - level).abs() < 1e-6 && fit.slope.abs() < 1e-6);
         }
+    }
+
+    /// A fit gives an uncertainty only where it defines one: a peak on a single
+    /// point has a position and a width that only rounding tells apart, and a
+    /// Gaussian met exactly leaves no misfit to judge by.
+    #[test]
+    fn an_uncertainty_the_fit_does_not_define_is_absent() {
+        let x: Vec<f64> = (1..=6).map(f64::from).collect();
+        let exact = |v: f64| 1.0 + (-0.5 * ((v - 3.5) / 0.5).powi(2)).exp();
+        let spike = |v: f64| f64::from(v == 4.0);
+        for curve in [&exact as &dyn Fn(f64) -> f64, &spike] {
+            let y: Vec<f64> = x.iter().map(|&v| curve(v)).collect();
+            let fit = fit_area_gaussians(&x, &y, 1).expect("fit");
+            let p = &fit.peaks[0];
+            for e in [p.center_err, p.fwhm_err, p.area_err].into_iter().flatten() {
+                assert!(e > 0.0, "{p:?}");
+            }
+        }
+
+        let constant = |x: &[f64], p: &[f64]| vec![p[0]; x.len()];
+        let fit = |y: &[f64]| leastsq(constant, &x, y, &[5.0], &[Constraint::Free], 100).unwrap();
+        assert_eq!(fit(&[5.0; 6]).sigma, None);
+        let e = fit(&[4.0, 6.0, 4.0, 6.0, 4.0, 6.0]).sigma.unwrap()[0];
+        assert!((e - 0.2f64.sqrt()).abs() < 1e-9, "{e}");
     }
 
     /// A curve that no Gaussian can be fitted to is refused with what is wrong
@@ -1145,7 +1179,10 @@ mod tests {
             quoted.params
         );
 
-        let y: Vec<f64> = x.iter().map(|v| 3.0 + 6.0 * v).collect();
+        let y: Vec<f64> = x
+            .iter()
+            .map(|v| 3.0 + 6.0 * v + if v % 2.0 == 0.0 { 1e-7 } else { -1e-7 })
+            .collect();
         let tied = leastsq(
             line,
             &x,
@@ -1157,7 +1194,8 @@ mod tests {
         .expect("fit");
         assert!((tied.params[0] - 3.0).abs() < 1e-6, "{:?}", tied.params);
         assert_eq!(tied.params[1], 2.0 * tied.params[0]);
-        assert_eq!(tied.sigma[1], 2.0 * tied.sigma[0]);
-        assert!(tied.sigma[0] > 0.0);
+        let sigma = tied.sigma.unwrap();
+        assert_eq!(sigma[1], 2.0 * sigma[0]);
+        assert!(sigma[0] > 0.0);
     }
 }
