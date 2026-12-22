@@ -269,6 +269,34 @@ pub fn file_name_of(path: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// The widgets of `row` known by what it shows, `key`, so a change of the list
+/// leaves the keyboard on them; `Ui::push_id` would mix in the row's place.
+pub fn keyed_row<R>(
+    ui: &mut egui::Ui,
+    key: impl egui::AsIdSalt,
+    row: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let id = ui.unique_id().with(key);
+    ui.scope_builder(egui::UiBuilder::new().scope_id(id), row)
+        .inner
+}
+
+/// A list with a `row` for each of `items`, each a [`keyed_row`]. The whole
+/// list counts as one widget, so its length does not take the keyboard from the
+/// controls after it.
+pub fn keyed_rows<T, K: egui::AsIdSalt>(
+    ui: &mut egui::Ui,
+    items: impl IntoIterator<Item = T>,
+    key: impl Fn(&T) -> K,
+    mut row: impl FnMut(&mut egui::Ui, T),
+) {
+    ui.scope(|ui| {
+        for item in items {
+            keyed_row(ui, key(&item), |ui| row(ui, item));
+        }
+    });
+}
+
 /// Render `list` as a multi-select column of file-name rows: a plain click
 /// toggles a row, and a shift-click extends an inclusive range from the last
 /// plain-clicked row (`anchor`). `hi` holds the highlighted paths. Ctrl/Cmd+A
@@ -283,24 +311,30 @@ pub fn select_list(
     anchor: &mut Option<usize>,
 ) {
     let shift = ui.input(|i| i.modifiers.shift);
-    for (idx, path) in list.iter().enumerate() {
-        let selected = hi.contains(path);
-        if ui.selectable_label(selected, file_name_of(path)).clicked() {
-            match (shift, *anchor) {
-                (true, Some(a)) => {
-                    for p in &list[a.min(idx)..=a.max(idx)] {
-                        hi.insert(p.clone());
+    let rows = list.iter().enumerate();
+    keyed_rows(
+        ui,
+        rows,
+        |&(_, path)| path,
+        |ui, (idx, path)| {
+            let selected = hi.contains(path);
+            if ui.selectable_label(selected, file_name_of(path)).clicked() {
+                match (shift, *anchor) {
+                    (true, Some(a)) => {
+                        for p in &list[a.min(idx)..=a.max(idx)] {
+                            hi.insert(p.clone());
+                        }
                     }
-                }
-                _ => {
-                    if !hi.remove(path) {
-                        hi.insert(path.clone());
+                    _ => {
+                        if !hi.remove(path) {
+                            hi.insert(path.clone());
+                        }
+                        *anchor = Some(idx);
                     }
-                    *anchor = Some(idx);
                 }
             }
-        }
-    }
+        },
+    );
     // Ctrl/Cmd+A selects every item in the list the pointer is over. `command`
     // is Cmd on macOS / Ctrl elsewhere; `ctrl` also matches so a literal Ctrl+A
     // works on macOS too. Gated on hover so the shortcut hits the list under the

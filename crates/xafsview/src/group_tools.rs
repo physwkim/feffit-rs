@@ -12,6 +12,7 @@ use crate::limit::Given;
 use crate::group_remap::Failures;
 use crate::plot::RED;
 use crate::session::Groups;
+use crate::widgets::{keyed_row, keyed_rows};
 
 /// A change a tool window asks of the session's group list.
 #[derive(Debug)]
@@ -391,33 +392,24 @@ pub fn checked(groups: &Groups, marks: &Marks, ok: impl Fn(&XasGroup) -> bool) -
     places
 }
 
-/// The widgets of `row` known by the group at `i`, so a change of the list
-/// leaves the keyboard on them; `Ui::push_id` would mix in the row's place.
+/// A [`keyed_row`] of the group at `i`.
 pub fn group_row<R>(
     ui: &mut egui::Ui,
     groups: &Groups,
     i: usize,
     row: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    let id = ui.unique_id().with(groups.stamp(i).id());
-    ui.scope_builder(egui::UiBuilder::new().scope_id(id), row)
-        .inner
+    keyed_row(ui, groups.stamp(i).id(), row)
 }
 
-/// A list with a `row` for each of the groups at `places`, each a
-/// [`group_row`]. The whole list counts as one widget, so its length does not
-/// take the keyboard from the controls after it.
+/// [`keyed_rows`] of the groups at `places`.
 pub fn group_rows(
     ui: &mut egui::Ui,
     groups: &Groups,
     places: impl IntoIterator<Item = usize>,
-    mut row: impl FnMut(&mut egui::Ui, usize),
+    row: impl FnMut(&mut egui::Ui, usize),
 ) {
-    ui.scope(|ui| {
-        for i in places {
-            group_row(ui, groups, i, |ui| row(ui, i));
-        }
-    });
+    keyed_rows(ui, places, |&i| groups.stamp(i).id(), row);
 }
 
 /// Checkboxes over the groups, enabled for those `ok` accepts, with `why` on

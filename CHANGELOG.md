@@ -462,6 +462,8 @@ versioned independently.
 - The MCP tool `graph` refuses Plot Data while it shows a 3D view and
   names the button back to 2D; it zoomed and reported the hidden 2D
   graph.
+- A key pressed on a file or a curve in Open data or Plot Data acts on
+  that one, also after a request changed the list.
 
 ## [0.4.1] - 2026-12-17
 

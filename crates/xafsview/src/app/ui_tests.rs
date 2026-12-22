@@ -11334,6 +11334,245 @@ mod held_results {
         assert!(found.is_empty(), "{}", found.join("\n"));
     }
 
+    /// The enabled controls by window, kind and name: those of a transfer list
+    /// also by the pane they are in, and those named "Remove" by the text beside
+    /// them.
+    fn controls(h: &App) -> std::collections::BTreeMap<String, egui::accesskit::NodeId> {
+        let window = |n: &egui_kittest::Node| {
+            let mut up = n.accesskit_node().parent();
+            while let Some(of) = up {
+                if of.role() == Role::Window {
+                    return of.label().unwrap_or_default();
+                }
+                up = of.parent();
+            }
+            String::new()
+        };
+        let (texts, controls): (Vec<_>, Vec<_>) = h
+            .query_all_by(|n| n.bounding_box().is_some() && !n.is_disabled())
+            .partition(|n| n.accesskit_node().role() == Role::Label);
+        let arrows: std::collections::BTreeMap<String, f32> = h
+            .query_all_by_label("=>")
+            .map(|n| (window(&n), n.rect().left()))
+            .collect();
+        let mut named = std::collections::BTreeMap::new();
+        let mut shared = BTreeSet::new();
+        for n in controls {
+            let node = n.accesskit_node();
+            let Some(label) = node.label() else {
+                continue;
+            };
+            // One control, called by the type of the files.
+            let label = label.replace("xmu data type", "graph item");
+            let (of, r) = (window(&n), n.rect());
+            let beside = if label == "Remove" {
+                let on_line =
+                    |t: egui::Rect| t.left() >= r.right() && t.y_range().contains(r.center().y);
+                let next = texts
+                    .iter()
+                    .filter(|t| on_line(t.rect()) && window(t) == of);
+                let next = next.min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()));
+                next.and_then(|n| n.accesskit_node().value())
+                    .unwrap_or_default()
+            } else {
+                let after = arrows.get(&of).map(|arrow| r.left() > *arrow);
+                after
+                    .map_or("", |after| if after { "selected" } else { "available" })
+                    .to_owned()
+            };
+            let name = format!("{of}: {:?} {label} {beside}", node.role());
+            if named.insert(name.clone(), node.locate().0).is_some() {
+                shared.insert(name);
+            }
+        }
+        named.retain(|name, _| !shared.contains(name));
+        named
+    }
+
+    /// A folder with files of three groups, of which "s" has no χ(k), more
+    /// scans, and outputs; the groups loaded, and the outputs `p_k.chi`,
+    /// `q_k.chi` and `r_k.chi` in Plot Data.
+    fn files_listed(test: &str) -> (App, std::path::PathBuf) {
+        let chi = "# k chi\n1.0 0.1\n2.0 0.2\n3.0 0.1\n";
+        let scans = ["a.dat", "b.dat", "c.dat", "d.dat", "e.dat", "f.dat"].map(|f| (f, CU_XMU));
+        let outputs = [
+            "p_k.chi", "q_k.chi", "r_k.chi", "v_k.chi", "v_r.chi", "w_r.chi",
+        ];
+        let outputs = outputs.map(|f| (f, chi));
+        let dir = folder(test, &[&scans[..], &outputs, &[("s.dat", SHORT)]].concat());
+        let mut h = harness();
+        load(&mut h, &["s.dat", "a.dat", "b.dat"].map(|f| dir.join(f)));
+        h.state_mut().session.folders.data_dir = Some(dir.clone());
+        ask!(&mut h, PlotData, {"graph_item": "k.chi"}).unwrap();
+        h.run();
+        click(&mut h, "ADD or DEL Data Files…");
+        for name in ["p_k.chi", "q_k.chi", "r_k.chi", "=>", "OK"] {
+            click(&mut h, name);
+        }
+        (h, dir)
+    }
+
+    /// A request that changes the files or curves a window lists leaves the
+    /// keyboard on the control it is on.
+    #[test]
+    fn a_control_keeps_the_keyboard_through_a_change_of_the_listed_files() {
+        let (mut h, dir) = files_listed("listedfiles");
+        let h = &mut h;
+        for sub in ["one", "two", "two/three", "two/four"] {
+            std::fs::create_dir(dir.join(sub)).unwrap();
+        }
+        for name in ["g.dat", "h.dat"] {
+            std::fs::write(dir.join("two").join(name), CU_XMU).unwrap();
+        }
+        click(h, "ADD or DEL Data Files…");
+        let staged = ["b.dat", "d.dat", "e.dat"];
+        ask!(h, OpenData, {"dir": dir, "clear": true, "stage": staged}).unwrap();
+        for w in crate::mcp::WINDOW_NAMES {
+            *h.state_mut().mcp_window_slot(w).unwrap().0 = true;
+        }
+        h.run();
+
+        type Change<'a> = &'a dyn Fn(&mut App) -> Result<String, String>;
+        let changes: [(&str, &str, Change); 11] = [
+            (
+                "Open data",
+                "a file staged",
+                &|h| ask!(h, OpenData, {"stage": ["a.dat"]}),
+            ),
+            (
+                "Open data",
+                "a file unstaged",
+                &|h| ask!(h, OpenData, {"unstage": ["b.dat"]}),
+            ),
+            (
+                "Open data",
+                "another folder",
+                &|h| ask!(h, OpenData, {"dir": dir.join("two")}),
+            ),
+            (
+                "Open data",
+                "none staged",
+                &|h| ask!(h, OpenData, {"clear": true}),
+            ),
+            (
+                "Plot Data",
+                "groups added",
+                &|h| ask!(h, PlotData, {"graph_item": "f", "action": "add_groups"}),
+            ),
+            (
+                "Plot Data",
+                "other groups added",
+                &|h| ask!(h, PlotData, {"graph_item": "k.chi", "action": "add_groups"}),
+            ),
+            (
+                "File selection",
+                "another graph item",
+                &|h| ask!(h, PlotData, {"graph_item": "r.chi"}),
+            ),
+            (
+                "File selection",
+                "scans to plot",
+                &|h| ask!(h, PlotData, {"graph_item": "Transmission"}),
+            ),
+            ("Plot Data", "a file gone", &|h| {
+                std::fs::remove_file(dir.join("p_k.chi")).unwrap();
+                ask!(h, PlotData, {"kweight": 3})
+            }),
+            ("Plot Data", "two files gone", &|h| {
+                std::fs::remove_file(dir.join("q_k.chi")).unwrap();
+                std::fs::remove_file(dir.join("r_k.chi")).unwrap();
+                ask!(h, PlotData, {"kweight": 1})
+            }),
+            (
+                "Plot Data",
+                "nothing plotted",
+                &|h| ask!(h, PlotData, {"action": "clear"}),
+            ),
+        ];
+        let mut found = Vec::new();
+        for (window, when, change) in changes {
+            let before = controls(h);
+            change(h).unwrap();
+            h.run();
+            let after = controls(h);
+            let listed = |of: &std::collections::BTreeMap<String, _>| -> Vec<String> {
+                let mut names: Vec<String> = of.keys().cloned().collect();
+                names.retain(|name| name.starts_with(window));
+                names
+            };
+            assert_ne!(listed(&before), listed(&after), "{window}: {when}");
+            for (name, id) in &before {
+                if after.get(name).is_some_and(|now| now != id) {
+                    found.push(format!("{when}: {name} loses the keyboard"));
+                }
+                let now = after.iter().find(|(_, now)| *now == id);
+                if let Some((now, _)) = now.filter(|(now, _)| *now != name) {
+                    found.push(format!("{when}: the keyboard goes from {name} to {now}"));
+                }
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(found.is_empty(), "{}", found.join("\n"));
+    }
+
+    /// A key pressed on the row of a file or a curve acts on that one, also
+    /// when a request took the one above it out of the list since.
+    #[test]
+    fn a_key_on_the_row_of_a_file_acts_on_that_file() {
+        let (mut h, dir) = files_listed("rowoffile");
+        let h = &mut h;
+        let press =
+            |h: &mut App, row: &str, change: &dyn Fn(&mut App) -> Result<String, String>| {
+                let id = controls(h)[row];
+                let row = h.query_all_by(|n| n.locate().0 == id).next().unwrap();
+                row.focus();
+                h.run();
+                change(h).unwrap();
+                h.run();
+                h.key_press(egui::Key::Space);
+                h.run();
+            };
+        let curves = |h: &App| -> Vec<String> {
+            let rows = controls(h).into_keys();
+            let of = rows
+                .filter_map(|row| Some(row.strip_prefix("Plot Data: Button Remove ")?.to_owned()));
+            of.collect()
+        };
+        ask!(h, PlotData, {"graph_item": "f", "action": "add_groups"}).unwrap();
+        h.run();
+        assert_eq!(curves(h), ["a", "b", "p_k.chi", "q_k.chi", "r_k.chi", "s"]);
+        press(
+            h,
+            "Plot Data: Button Remove a",
+            &|h| ask!(h, PlotData, {"graph_item": "k.chi", "action": "add_groups"}),
+        );
+        assert_eq!(
+            curves(h),
+            ["b", "p_k.chi", "q_k.chi", "r_k.chi"],
+            "the ✕ of a"
+        );
+        press(h, "Plot Data: Button Remove q_k.chi", &|h| {
+            std::fs::remove_file(dir.join("p_k.chi")).unwrap();
+            ask!(h, PlotData, {"kweight": 3})
+        });
+        assert_eq!(curves(h), ["b", "r_k.chi"], "the ✕ of q");
+
+        only(h, None);
+        let staged = ["b.dat", "d.dat", "e.dat"];
+        ask!(h, OpenData, {"dir": dir, "clear": true, "stage": staged}).unwrap();
+        h.run();
+        press(
+            h,
+            "Open data: Button d.dat selected",
+            &|h| ask!(h, OpenData, {"unstage": ["b.dat"]}),
+        );
+        click(h, "<=");
+        let left = ask!(h, OpenData, {}).unwrap();
+        let staged = left.lines().find_map(|line| line.strip_prefix("staged: "));
+        assert_eq!(staged, dir.join("e.dat").to_str(), "the row of d");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// The number fields of the tab or window a case shows, each entered and
     /// left once: that is no change.
     struct Untouched<'a> {

@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui;
 
 use crate::status_log::{LogEntry, StatusLog};
-use crate::widgets::{file_name_of, select_list};
+use crate::widgets::{file_name_of, keyed_row, select_list};
 
 /// Folder navigation plus the two-pane transfer list.
 ///
@@ -237,13 +237,18 @@ impl<T: Clone> FileBrowser<T> {
                 }
             }
         });
-        if !self.subdirs.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                for d in &self.subdirs {
-                    if ui.small_button(format!("📁 {}", file_name_of(d))).clicked() {
-                        nav = Some(d.clone());
+        if self.subdirs.is_empty() {
+            ui.skip_ahead_auto_ids(1);
+        } else {
+            // One key for all: a wrapped row takes no scope for each.
+            keyed_row(ui, &self.subdirs, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for d in &self.subdirs {
+                        if ui.small_button(format!("📁 {}", file_name_of(d))).clicked() {
+                            nav = Some(d.clone());
+                        }
                     }
-                }
+                })
             });
         }
         match nav {

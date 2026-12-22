@@ -34,8 +34,9 @@ use crate::outputs::write_named;
 use crate::plot::{CurveOf, unique_label};
 use crate::plot_files::{FileType, GraphItem, LoadedTrace, derivative, load_result, load_trace};
 use crate::scene3d::{Axes3d, Axis, Scene3d, finite_span, grid_surface, polyline};
+use crate::session::Groups;
 use crate::status_log::{LogEntry, StatusLog, with_items};
-use crate::widgets::file_name_of;
+use crate::widgets::{delete_box, file_name_of, keyed_row, keyed_rows};
 
 /// The "Items" of the Multiple peaks catching window: which feature to locate
 /// in the search range. (The original's derivative-based "Peak @ x" needs the
@@ -140,6 +141,8 @@ fn overlay_shares_axis(ov: &FitOverlay, x_label: &str) -> bool {
 /// (a loaded file is re-read from disk instead; a group has no file to
 /// re-read).
 struct GroupTrace {
+    /// The [`Stamp::id`](crate::session::Stamp::id) of the group.
+    of: u64,
     /// Legend label (the group label).
     label: String,
     /// The graph item this curve was derived as (carries the axis labels).
@@ -152,7 +155,8 @@ struct GroupTrace {
 /// that stage (χ before AUTOBK, norm before pre-edge) or when the item is a
 /// file product (dat / fit / bkg / raw / result have no group equivalent).
 /// Mirrors what [`load_trace`] reads from the corresponding file.
-fn group_trace(g: &XasGroup, item: GraphItem) -> Option<GroupTrace> {
+fn group_trace(groups: &Groups, i: usize, item: GraphItem) -> Option<GroupTrace> {
+    let g = &groups[i];
     let (x, y) = match item {
         GraphItem::XmuF => (g.energy.clone(), g.mu.clone()),
         GraphItem::XmuNorm => (g.energy.clone(), g.norm.clone()?),
@@ -169,6 +173,7 @@ fn group_trace(g: &XasGroup, item: GraphItem) -> Option<GroupTrace> {
         return None;
     }
     Some(GroupTrace {
+        of: groups.stamp(i).id(),
         label: g.label.clone(),
         item,
         x,
@@ -409,7 +414,7 @@ impl PlotDataWindow {
     /// when closed. Rebuilds the graph when the overlay is dirty just before
     /// drawing it, so a control edit shows the same frame; a legend click toggles
     /// the clicked curve's highlight for the next rebuild.
-    pub fn show_window(&mut self, ctx: &egui::Context, groups: &[XasGroup]) {
+    pub fn show_window(&mut self, ctx: &egui::Context, groups: &Groups) {
         if !self.open {
             return;
         }
@@ -470,8 +475,9 @@ impl PlotDataWindow {
     /// The control column (right panel of the window), one vertical stack in the
     /// original's order: Files, Display (G_kweight / Stacking / Same height / …),
     /// the sent-fit toggle, Multiple peak catching, and the Redraw / Save actions.
-    fn controls_column(&mut self, ui: &mut egui::Ui, groups: &[XasGroup]) {
-        self.files_controls(ui, groups);
+    fn controls_column(&mut self, ui: &mut egui::Ui, groups: &Groups) {
+        // One widget to the controls below, whatever it lists.
+        ui.scope(|ui| self.files_controls(ui, groups));
         ui.separator();
         self.display_controls(ui);
         self.fit_overlay_controls(ui);
@@ -669,7 +675,7 @@ impl PlotDataWindow {
     /// The "Files" control block: the picker button, the file-type / graph-item
     /// selectors (which drive the picker's filter), the loaded-file list, and
     /// Clear Graph / Clear All.
-    fn files_controls(&mut self, ui: &mut egui::Ui, groups: &[XasGroup]) {
+    fn files_controls(&mut self, ui: &mut egui::Ui, groups: &Groups) {
         ui.strong("Files");
 
         if ui.button("ADD or DEL Data Files…").clicked() {
@@ -753,84 +759,23 @@ impl PlotDataWindow {
         });
         // Only the raw-scan ratios read monitor counts; for every other item the
         // toggle would do nothing, so it is not offered.
-        if self.file_type == FileType::Raw
-            && ui
-                .checkbox(&mut self.clamp_monitors, "Clamp non-positive counts to 1")
-                .on_hover_text(
-                    "A monitor reading ≤ 0 makes the ratio non-finite and takes the scan out \
+        if self.file_type != FileType::Raw {
+            // As many ids as with it, for the lists below.
+            ui.skip_ahead_auto_ids(1);
+        } else if ui
+            .checkbox(&mut self.clamp_monitors, "Clamp non-positive counts to 1")
+            .on_hover_text(
+                "A monitor reading ≤ 0 makes the ratio non-finite and takes the scan out \
                      of the autoscale. Flooring those counts at 1 keeps the rest visible — it \
                      edits the recorded data, and never applies to a bare channel.",
-                )
-                .changed()
+            )
+            .changed()
         {
             self.reload_loaded(GraphItem::applies_monitor_policy);
             self.dirty = true;
         }
 
-        if self.loaded.is_empty() {
-            ui.weak("Nothing plotted — ADD Data Files or Add loaded groups.");
-        }
-        if !self.loaded.groups().is_empty() {
-            ui.add_space(2.0);
-            ui.label(format!("{} group(s) added:", self.loaded.groups().len()));
-            let mut remove = None;
-            egui::ScrollArea::vertical()
-                .id_salt("group_list")
-                .max_height(90.0)
-                .show(ui, |ui| {
-                    for (i, t) in self.loaded.groups().iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            if crate::widgets::delete_box(ui)
-                                .on_hover_text("Remove")
-                                .clicked()
-                            {
-                                remove = Some(i);
-                            }
-                            ui.label(&t.label).on_hover_text(t.item.label());
-                        });
-                    }
-                });
-            if let Some(i) = remove {
-                self.loaded.remove_group(i);
-                self.traces_changed();
-            }
-        }
-        if !self.loaded.files().is_empty() {
-            ui.add_space(2.0);
-            ui.label(format!("{} loaded:", self.loaded.file_count()));
-            let mut remove = None;
-            egui::ScrollArea::vertical()
-                .id_salt("loaded_list")
-                .max_height(90.0)
-                .show(ui, |ui| {
-                    for (i, t) in self.loaded.files().iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            if crate::widgets::delete_box(ui)
-                                .on_hover_text("Remove")
-                                .clicked()
-                            {
-                                remove = Some(i);
-                            }
-                            ui.label(&t.label).on_hover_text(t.item.label());
-                        });
-                        if let Some(left_out) = &t.left_out {
-                            ui.colored_label(ui.visuals().warn_fg_color, left_out);
-                        }
-                    }
-                });
-            if let Some(i) = remove {
-                self.loaded.remove_file(i);
-                self.traces_changed();
-            }
-            if ui
-                .button("Clear Graph")
-                .on_hover_text("Remove the loaded files and added groups")
-                .clicked()
-            {
-                self.loaded.clear();
-                self.traces_changed();
-            }
-        }
+        ui.scope(|ui| self.trace_lists(ui));
         if ui
             .button("Clear All")
             .on_hover_text(
@@ -843,6 +788,86 @@ impl PlotDataWindow {
         }
         if !self.pick_status.is_empty() {
             ui.weak(&self.pick_status);
+        }
+    }
+
+    /// The loaded files and the added groups, each with its remove button, and
+    /// Clear Graph.
+    fn trace_lists(&mut self, ui: &mut egui::Ui) {
+        if self.loaded.is_empty() {
+            ui.weak("Nothing plotted — ADD Data Files or Add loaded groups.");
+        }
+        if !self.loaded.groups().is_empty() {
+            keyed_row(ui, "groups", |ui| {
+                ui.add_space(2.0);
+                ui.label(format!("{} group(s) added:", self.loaded.groups().len()));
+                let mut remove = None;
+                egui::ScrollArea::vertical()
+                    .id_salt("group_list")
+                    .max_height(90.0)
+                    .show(ui, |ui| {
+                        let rows = self.loaded.groups().iter().enumerate();
+                        keyed_rows(
+                            ui,
+                            rows,
+                            |(_, t)| t.of,
+                            |ui, (i, t)| {
+                                ui.horizontal(|ui| {
+                                    if delete_box(ui).on_hover_text("Remove").clicked() {
+                                        remove = Some(i);
+                                    }
+                                    ui.label(&t.label).on_hover_text(t.item.label());
+                                });
+                            },
+                        );
+                    });
+                if let Some(i) = remove {
+                    self.loaded.remove_group(i);
+                    self.traces_changed();
+                }
+            });
+        }
+        if !self.loaded.files().is_empty() {
+            keyed_row(ui, "files", |ui| {
+                ui.add_space(2.0);
+                ui.label(format!("{} loaded:", self.loaded.file_count()));
+                let mut remove = None;
+                egui::ScrollArea::vertical()
+                    .id_salt("loaded_list")
+                    .max_height(90.0)
+                    .show(ui, |ui| {
+                        let rows = self.loaded.files().iter().enumerate();
+                        // A file can have several curves.
+                        keyed_rows(
+                            ui,
+                            rows,
+                            |&(_, t)| (&t.path, &t.label),
+                            |ui, (i, t)| {
+                                ui.horizontal(|ui| {
+                                    if delete_box(ui).on_hover_text("Remove").clicked() {
+                                        remove = Some(i);
+                                    }
+                                    ui.label(&t.label).on_hover_text(t.item.label());
+                                });
+                                if let Some(left_out) = &t.left_out {
+                                    ui.colored_label(ui.visuals().warn_fg_color, left_out);
+                                }
+                            },
+                        );
+                    });
+                if let Some(i) = remove {
+                    self.loaded.remove_file(i);
+                    self.traces_changed();
+                }
+                if ui
+                    .button("Clear Graph")
+                    .on_hover_text("Remove the loaded files and added groups")
+                    .clicked()
+                {
+                    self.loaded.clear();
+                    self.traces_changed();
+                }
+            });
         }
     }
 
@@ -994,7 +1019,7 @@ impl PlotDataWindow {
     /// "Add loaded groups": overlay every session group as the current graph
     /// item, replacing the previously added set. The button is disabled for
     /// the two `Err` cases; MCP reports them.
-    fn add_loaded_groups(&mut self, groups: &[XasGroup]) -> Result<String, String> {
+    fn add_loaded_groups(&mut self, groups: &Groups) -> Result<String, String> {
         if groups.is_empty() {
             return Err("No loaded groups to add.".to_owned());
         }
@@ -1006,8 +1031,8 @@ impl PlotDataWindow {
         }
         let mut added: Vec<GroupTrace> = Vec::new();
         let mut without: Vec<&str> = Vec::new();
-        for g in groups {
-            match group_trace(g, self.graph_item) {
+        for (i, g) in groups.iter().enumerate() {
+            match group_trace(groups, i, self.graph_item) {
                 Some(t) => added.push(t),
                 None => without.push(&g.label),
             }
@@ -1050,7 +1075,7 @@ impl PlotDataWindow {
         &mut self,
         ctx: &egui::Context,
         call: PlotDataCall,
-        groups: &[XasGroup],
+        groups: &Groups,
     ) -> Result<String, String> {
         self.sync_theme(ctx);
         let mut done = Vec::new();
@@ -2158,6 +2183,7 @@ mod tests {
     fn a_label_already_plotted_is_numbered_and_kept_on_reload() {
         let mut loaded = Loaded::default();
         loaded.set_groups(vec![GroupTrace {
+            of: 1,
             label: "a_k.chi".to_owned(),
             item: GraphItem::ChiK,
             x: vec![0.0],
@@ -2219,13 +2245,20 @@ mod tests {
     #[test]
     fn group_trace_derives_present_stages_only() {
         let g = XasGroup::from_chi("s1", vec![1.0, 2.0, 3.0], vec![0.1, 0.2, 0.3]);
-        let t = group_trace(&g, GraphItem::ChiK).expect("χ(k) present");
+        let of = Groups::from(vec![g]);
+        let t = group_trace(&of, 0, GraphItem::ChiK).expect("χ(k) present");
         assert_eq!(t.label, "s1");
         assert_eq!(t.y, vec![0.1, 0.2, 0.3], "stored unweighted");
-        assert!(group_trace(&g, GraphItem::ChiR).is_none(), "no FT yet");
-        assert!(group_trace(&g, GraphItem::XmuNorm).is_none(), "no pre-edge");
-        assert!(group_trace(&g, GraphItem::XmuF).is_none(), "no μ(E)");
-        assert!(group_trace(&g, GraphItem::DatK).is_none(), "file product");
+        assert!(group_trace(&of, 0, GraphItem::ChiR).is_none(), "no FT yet");
+        assert!(
+            group_trace(&of, 0, GraphItem::XmuNorm).is_none(),
+            "no pre-edge"
+        );
+        assert!(group_trace(&of, 0, GraphItem::XmuF).is_none(), "no μ(E)");
+        assert!(
+            group_trace(&of, 0, GraphItem::DatK).is_none(),
+            "file product"
+        );
     }
 
     #[test]
@@ -2527,7 +2560,7 @@ mod tests {
 
     impl eframe::App for Shown {
         fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-            self.0.show_window(ui.ctx(), &[]);
+            self.0.show_window(ui.ctx(), &Groups::default());
         }
     }
 
@@ -2622,6 +2655,7 @@ mod tests {
         w.loaded.set_files(vec![edge("a", 0.0)]);
         let e = edge("g", 5.0);
         w.loaded.set_groups(vec![GroupTrace {
+            of: 1,
             label: "g".to_owned(),
             item: GraphItem::XmuNorm,
             x: e.x,
