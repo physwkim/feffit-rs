@@ -497,6 +497,10 @@ versioned independently.
   stay there, and its uncertainty was then NaN.
 - A Feffit fit whose model overflows says at which variable values it
   did.
+- A Feffit fit with no more independent points than variables, or with a
+  variable the data do not determine, shows a dash for the uncertainties
+  and the reduced χ² it cannot give, and says why. It showed NaN, ± 0 or
+  a negative reduced χ².
 
 ## [0.4.1] - 2026-12-17
 

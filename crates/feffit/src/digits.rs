@@ -44,20 +44,23 @@ pub fn found(v: f64, err: f64, layout: String) -> String {
 }
 
 /// A fit's value and its error, laid out with `decimals`. A value without an
-/// error follows from what the fit was given.
-pub fn value_and_error(v: f64, err: f64, decimals: u8) -> (String, String) {
-    let layout = fixed(v, decimals);
-    let value = if err == 0.0 {
+/// error follows from what the fit was given; one whose error the fit does not
+/// give, `None`, has a dash for it.
+pub fn value_and_error(v: f64, err: impl Into<Option<f64>>, decimals: u8) -> (String, String) {
+    let (layout, err) = (fixed(v, decimals), err.into());
+    let value = if err == Some(0.0) {
         given(v, layout)
     } else {
-        found(v, err, layout)
+        found(v, err.unwrap_or(v), layout)
     };
     (value, statistic(err, decimals))
 }
 
-/// A number that has no error, laid out with `decimals`.
-pub fn statistic(v: f64, decimals: u8) -> String {
-    found(v, v, fixed(v, decimals))
+/// A number that has no error, laid out with `decimals`, or a dash for one the
+/// fit does not give.
+pub fn statistic(v: impl Into<Option<f64>>, decimals: u8) -> String {
+    let told = |v| found(v, v, fixed(v, decimals));
+    v.into().map_or("—".to_owned(), told)
 }
 
 fn fixed(v: f64, decimals: u8) -> String {

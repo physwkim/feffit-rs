@@ -1002,12 +1002,12 @@ pub struct SavedPath {
     pub reff: f64,
     /// `(parameter name, value, stderr)` for each fitted path parameter, names
     /// drawn from [`feffit::PATH_PNAMES`].
-    params: Vec<(String, f64, f64)>,
+    params: Vec<(String, f64, Option<f64>)>,
 }
 
 impl SavedPath {
     /// `(value, stderr)` of the named path parameter, if it was fitted.
-    fn param(&self, name: &str) -> Option<(f64, f64)> {
+    fn param(&self, name: &str) -> Option<(f64, Option<f64>)> {
         self.params
             .iter()
             .find(|(n, _, _)| n == name)
@@ -1018,12 +1018,12 @@ impl SavedPath {
     /// or `""` for the computed `reff + Δr` (Δr's value offset by the constant
     /// `reff`, carrying Δr's stderr). Missing parameters report `(0, 0)`, the
     /// original's `n = 0` filler for paths a fit does not use.
-    pub fn item(&self, key: &str) -> (f64, f64) {
+    pub fn item(&self, key: &str) -> (f64, Option<f64>) {
         if key.is_empty() {
-            let (dv, de) = self.param("deltar").unwrap_or((0.0, 0.0));
+            let (dv, de) = self.param("deltar").unwrap_or((0.0, Some(0.0)));
             (self.reff + dv, de)
         } else {
-            self.param(key).unwrap_or((0.0, 0.0))
+            self.param(key).unwrap_or((0.0, Some(0.0)))
         }
     }
 }
@@ -1593,9 +1593,12 @@ impl FeffitUi {
             }
             ReportKind::Correlations => {
                 let mut s = String::from("=== Correlations between free variables ===\n");
-                let Some(cov) = &res.covar else {
-                    s.push_str("  (covariance unavailable — the Jacobian was singular)\n");
-                    return s;
+                let cov = match &res.covar {
+                    Ok(cov) => cov,
+                    Err(why) => {
+                        s.push_str(&format!("  (none: {why})\n"));
+                        return s;
+                    }
                 };
                 let n = res.best.len();
                 // corr[i][j] = cov[i][j] / sqrt(cov[i][i]·cov[j][j]); list each
@@ -2710,7 +2713,7 @@ fn text_window(ui: &mut egui::Ui, id: &str, title: &str, body: &str) -> bool {
 }
 
 /// A statistics grid row.
-fn stat_row(ui: &mut egui::Ui, label: &str, value: f64) {
+fn stat_row(ui: &mut egui::Ui, label: &str, value: impl Into<Option<f64>>) {
     ui.label(label);
     ui.monospace(statistic(value, 5));
     ui.end_row();
@@ -2827,19 +2830,20 @@ mod tests {
             number: 1,
             reff: 2.50,
             params: vec![
-                ("degen".to_owned(), 12.0, 1.5),
-                ("deltar".to_owned(), 0.03, 0.004),
-                ("sigma2".to_owned(), 0.009, 0.0008),
+                ("degen".to_owned(), 12.0, Some(1.5)),
+                ("deltar".to_owned(), 0.03, Some(0.004)),
+                ("sigma2".to_owned(), 0.009, None),
             ],
         };
         // A plain key returns that parameter's (value, stderr).
-        assert_eq!(sp.item("degen"), (12.0, 1.5));
+        assert_eq!(sp.item("degen"), (12.0, Some(1.5)));
+        assert_eq!(sp.item("sigma2"), (0.009, None));
         // reff+Δr ("" key): reff offset by Δr's value, carrying Δr's stderr.
         let (v, e) = sp.item("");
         assert!((v - 2.53).abs() < 1e-12, "reff+delr value {v}");
-        assert!((e - 0.004).abs() < 1e-12, "reff+delr err {e}");
+        assert_eq!(e, Some(0.004));
         // A parameter not fitted reports the (0, 0) filler.
-        assert_eq!(sp.item("e0"), (0.0, 0.0));
+        assert_eq!(sp.item("e0"), (0.0, Some(0.0)));
     }
 
     use feffit::feffdat::FeffDatFile;
@@ -3274,7 +3278,7 @@ mod tests {
             "R={}",
             res.rfactor
         );
-        assert!(res.chi2_reduced.is_finite());
+        assert!(res.chi2_reduced.is_some_and(f64::is_finite));
 
         // The shared globals and both per-path σ² must appear in the best-fit table.
         for name in ["amp", "del_e0", "alpha", "sig1", "sig2"] {

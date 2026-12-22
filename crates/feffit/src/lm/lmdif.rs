@@ -454,7 +454,8 @@ pub struct LmResult {
 impl LmResult {
     /// The (unscaled) covariance `(JᵀJ)⁻¹`, computed from the final R and the
     /// pivot exactly as `scipy.optimize.leastsq` does. `None` if R is singular
-    /// or, as scipy gives none, unless the fit succeeded (`info` 1–4).
+    /// (see [`flat`](Self::flat)), or its inverse beyond a number's range, or,
+    /// as scipy gives none, unless the fit succeeded (`info` 1–4).
     pub fn covar(&self) -> Option<Vec<Vec<f64>>> {
         if !(1..=4).contains(&self.info) {
             return None;
@@ -500,7 +501,15 @@ impl LmResult {
                 cov[self.ipvt[i]][self.ipvt[j]] = m[i][j];
             }
         }
-        Some(cov)
+        (cov.iter().flatten().all(|v| v.is_finite())).then_some(cov)
+    }
+
+    /// The variables a singular R leaves without a step: the residual does not
+    /// change with them, or only as it does with others.
+    pub fn flat(&self) -> Vec<usize> {
+        let n = self.x.len();
+        let first = (0..n).position(|j| self.fjac[j][j] == 0.0);
+        self.ipvt[first.unwrap_or(n - 1)..].to_vec()
     }
 }
 

@@ -595,7 +595,8 @@ impl FeffitBatch {
             let _ = writeln!(s, "{ITEMS_TITLE}{name}");
             let _ = writeln!(
                 s,
-                "# value and propagated stderr per path index; unused paths are 0"
+                "# value and propagated stderr per path index; unused paths are 0, \
+                 a stderr the fit does not give is NaN"
             );
             for Row { named, .. } in &rows {
                 let _ = writeln!(s, "{named}");
@@ -617,8 +618,8 @@ impl FeffitBatch {
                         .iter()
                         .find(|sp| sp.number == p)
                         .map(|sp| sp.item(key))
-                        .unwrap_or((0.0, 0.0));
-                    let (v, e) = value_and_error(v, e, 6);
+                        .unwrap_or((0.0, Some(0.0)));
+                    let (v, e) = value_and_error(v, e.unwrap_or(f64::NAN), 6);
                     let _ = write!(s, " {v:>15} {e:>15}");
                 }
                 let _ = writeln!(s);

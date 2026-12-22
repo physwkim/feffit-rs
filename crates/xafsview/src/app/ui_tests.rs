@@ -6325,15 +6325,15 @@ mod output_files {
                 .collect();
             let feffit = &h.state().feffit;
             let r = feffit.result().unwrap();
-            let (chi2, reduced, rfactor) = (r.chi_square, r.chi2_reduced, r.rfactor);
+            let (chi2, reduced, rfactor) = (r.chi_square, r.chi2_reduced.unwrap(), r.rfactor);
             if fit == "model" {
                 assert!(reduced < 1e-5 && rfactor < 1e-6, "{reduced} {rfactor}");
             }
 
             let variables = r.best.iter().chain(&r.derived);
-            let variables = variables.map(|b| (b.name.clone(), (b.value, b.stderr)));
+            let variables = variables.map(|b| (b.name.clone(), (b.value, b.stderr.unwrap())));
             let of_path = r.path_params.iter();
-            let of_path = of_path.map(|p| (p.name.clone(), (p.value, p.stderr)));
+            let of_path = of_path.map(|p| (p.name.clone(), (p.value, p.stderr.unwrap())));
             let known: std::collections::HashMap<_, _> = variables.clone().chain(of_path).collect();
             assert!(known["tiny"].0.abs() < 1e-6 && known["fourth"].1 < 1e-6);
             for (text, lines) in [

@@ -77,9 +77,9 @@ pub struct FitDataSet {
 pub struct Best {
     pub name: String,
     pub value: f64,
-    /// NaN when the fit leaves every uncertainty undefined: the Jacobian is
-    /// singular, or the range holds fewer independent points than variables.
-    pub stderr: f64,
+    /// `None` where [`FeffitResult::covar`] gives none, or where an expression
+    /// has no finite slope at the best fit.
+    pub stderr: Option<f64>,
 }
 
 /// The eight path parameters, in larch's canonical order (`PATH_PARS`).
@@ -97,9 +97,50 @@ pub struct PathParam {
     /// Parameter name (one of [`PATH_PNAMES`]).
     pub name: String,
     pub value: f64,
-    /// Propagated uncertainty (`0` for a constant spec), NaN where
-    /// [`Best::stderr`] is.
-    pub stderr: f64,
+    /// Propagated uncertainty (`0` for a constant spec), `None` as
+    /// [`Best::stderr`].
+    pub stderr: Option<f64>,
+}
+
+/// Why a fit gives its values no uncertainties.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NoErrors {
+    /// No more independent points than variables, which leaves no reduced χ²
+    /// for the uncertainties to scale with.
+    Points { n_idp: f64, nvarys: usize },
+    /// The search gave up before it converged.
+    Search { nfev: i32 },
+    /// The fit ended with these variables on their min or max.
+    OnBound(Vec<String>),
+    /// The fit does not change with these variables, or only as it does with
+    /// others.
+    Flat(Vec<String>),
+}
+
+impl std::fmt::Display for NoErrors {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NoErrors::Points { n_idp, nvarys } => write!(
+                f,
+                "{n_idp:.1} independent points for {nvarys} variables; widen the k or R range, or \
+                 fix some variables"
+            ),
+            NoErrors::Search { nfev } => write!(
+                f,
+                "the search gave up after {nfev} evaluations; run it again from better values"
+            ),
+            NoErrors::OnBound(names) => write!(
+                f,
+                "{} ended on its min or max; widen or clear it, or fix the variable",
+                names.join(", ")
+            ),
+            NoErrors::Flat(names) => write!(
+                f,
+                "the fit does not change with {}, or only as it does with another variable; fix it",
+                names.join(", ")
+            ),
+        }
+    }
 }
 
 /// Result of [`feffit`]: best-fit variables, rescaled covariance, and the fit
@@ -114,9 +155,9 @@ pub struct FeffitResult {
     /// Best-fit value + propagated stderr for every path parameter, in
     /// dataset → path → [`PATH_PNAMES`] order.
     pub path_params: Vec<PathParam>,
-    /// Covariance among the free variables, rescaled to `n_idp` (`None` if
-    /// the Jacobian was singular). `covar[i][j]` matches `best[i]`/`best[j]`.
-    pub covar: Option<Vec<Vec<f64>>>,
+    /// Covariance among the free variables, rescaled to `n_idp`, or why there
+    /// is none. `covar[i][j]` matches `best[i]`/`best[j]`.
+    pub covar: Result<Vec<Vec<f64>>, NoErrors>,
     pub nvarys: usize,
     pub nfree: usize,
     pub ndata: usize,
@@ -125,7 +166,8 @@ pub struct FeffitResult {
     /// MINPACK termination code (1-4 indicate success).
     pub info: i32,
     pub chi_square: f64,
-    pub chi2_reduced: f64,
+    /// `chi_square / (n_idp - nvarys)`, `None` unless that is above 0.
+    pub chi2_reduced: Option<f64>,
     pub rfactor: f64,
     pub aic: f64,
     pub bic: f64,
@@ -739,7 +781,8 @@ fn fit_with(
     let n_idp: f64 = datasets.iter().map(|d| d.dataset.n_idp()).sum();
 
     let chi_square = chisqr * n_idp / ndata as f64;
-    let chi2_reduced = chi_square / (n_idp - nvarys as f64);
+    let freedom = Some(n_idp - nvarys as f64).filter(|v| *v > 0.0);
+    let chi2_reduced = freedom.map(|v| chi_square / v);
 
     // r-factor: sum(model residual^2) / sum(data-only residual^2)
     let mut dat_ss = 0.0;
@@ -763,56 +806,64 @@ fn fit_with(
     // uncertainties: rescale the unscaled covariance by err_scale =
     // redchi * nfree / (n_idp - nvarys) = chisqr / (n_idp - nvarys), since
     // larch runs lmfit with scale_covar=False then rescales to n_idp.
-    let err_scale = chisqr / (n_idp - nvarys as f64);
+    //
     // lmdif optimises in internal (unbounded) coordinates, so its covariance is
     // in internal space. Transform it to external (bounded) space by the MINUIT
     // gradient scaling `cov_ext[i][j] = cov_int[i][j] * g[i] * g[j]` (lmfit
     // `_int2ext_cov_x`) before the n_idp rescale. For unbounded variables every
     // `g` is 1, so this is the identity and the unbounded fit is unchanged.
     let grad = params.var_scale_gradients(&result.x);
-    let cov_ext: Option<Vec<Vec<f64>>> = result.covar().as_ref().map(|c| {
-        (0..nvarys)
-            .map(|i| (0..nvarys).map(|j| c[i][j] * grad[i] * grad[j]).collect())
-            .collect()
-    });
-    let covar: Option<Vec<Vec<f64>>> = cov_ext.as_ref().map(|c| {
-        c.iter()
-            .map(|row| row.iter().map(|v| v * err_scale).collect())
-            .collect()
-    });
+    let covar = match (freedom, result.covar()) {
+        (None, _) => Err(NoErrors::Points { n_idp, nvarys }),
+        (Some(freedom), Some(c)) => {
+            let err_scale = chisqr / freedom;
+            let of = |i: usize, j: usize| c[i][j] * grad[i] * grad[j] * err_scale;
+            Ok((0..nvarys)
+                .map(|i| (0..nvarys).map(|j| of(i, j)).collect())
+                .collect::<Vec<Vec<f64>>>())
+        }
+        (_, None) if !(1..=4).contains(&result.info) => Err(NoErrors::Search { nfev: result.nfev }),
+        (_, None) => {
+            let flat: Vec<String> = (result.flat().into_iter())
+                .map(|i| var_names[i].clone())
+                .collect();
+            let held: Vec<String> = (flat.iter())
+                .filter(|n| params.on_bound(n))
+                .cloned()
+                .collect();
+            Err(if held.is_empty() {
+                NoErrors::Flat(flat)
+            } else {
+                NoErrors::OnBound(held)
+            })
+        }
+    };
     let best: Vec<Best> = var_names
         .iter()
         .enumerate()
-        .map(|(i, name)| {
-            let stderr = cov_ext
-                .as_ref()
-                .map(|c| (c[i][i] * err_scale).sqrt())
-                .unwrap_or(f64::NAN);
-            Best {
-                name: name.clone(),
-                // external best-fit value (params hold it after set_var_internal)
-                value: params.value(name).unwrap(),
-                stderr,
-            }
+        .map(|(i, name)| Best {
+            name: name.clone(),
+            // external best-fit value (params hold it after set_var_internal)
+            value: params.value(name).unwrap(),
+            stderr: covar.as_ref().ok().map(|c| c[i][i].sqrt()),
         })
         .collect();
 
     // ---- propagate uncertainties onto constraint + path parameters ----
     // First-order propagation `stderr(f) = sqrt(gᵀ C g)` against the rescaled
     // covariance, exactly larch's `correlated_values` + `eval_stderr`.
-    let propagate = |g: &[f64]| -> f64 {
-        match &covar {
-            Some(c) => {
-                let mut s = 0.0;
-                for i in 0..nvarys {
-                    for j in 0..nvarys {
-                        s += g[i] * c[i][j] * g[j];
-                    }
-                }
-                s.max(0.0).sqrt()
-            }
-            None => f64::NAN,
+    let propagate = |g: &[f64]| -> Option<f64> {
+        if g.iter().all(|v| *v == 0.0) {
+            return Some(0.0);
         }
+        let c = covar.as_ref().ok()?;
+        let mut s = 0.0;
+        for i in 0..nvarys {
+            for j in 0..nvarys {
+                s += g[i] * c[i][j] * g[j];
+            }
+        }
+        s.is_finite().then(|| s.max(0.0).sqrt())
     };
 
     let value_grads = params.value_grads()?;

@@ -268,7 +268,13 @@ fn assert_two_path_parity(r: &Ref, res: &FeffitResult) {
     // lmdif ULP drift through chi_square ----
     println!(
         "nfev={} info={} chi2={:.8e} red={:.8e} rfac={:.4e} aic={:.6} bic={:.6}",
-        res.nfev, res.info, res.chi_square, res.chi2_reduced, res.rfactor, res.aic, res.bic
+        res.nfev,
+        res.info,
+        res.chi_square,
+        res.chi2_reduced.unwrap(),
+        res.rfactor,
+        res.aic,
+        res.bic
     );
     assert!(rel(res.n_idp, r.stats["n_idp"]) < 1e-12, "n_idp");
     assert!(
@@ -276,7 +282,7 @@ fn assert_two_path_parity(r: &Ref, res: &FeffitResult) {
         "chi_square"
     );
     assert!(
-        rel(res.chi2_reduced, r.stats["chi2_reduced"]) < 1e-6,
+        rel(res.chi2_reduced.unwrap(), r.stats["chi2_reduced"]) < 1e-6,
         "chi2_reduced"
     );
     assert!(rel(res.rfactor, r.stats["rfactor"]) < 1e-6, "rfactor");
@@ -303,12 +309,12 @@ fn assert_two_path_parity(r: &Ref, res: &FeffitResult) {
             got.value,
             val,
             rel(got.value, *val),
-            got.stderr,
+            got.stderr.unwrap(),
             std,
-            rel(got.stderr, *std)
+            rel(got.stderr.unwrap(), *std)
         );
         assert!(rel(got.value, *val) < 1e-6, "{name} value");
-        assert!(rel(got.stderr, *std) < 1e-4, "{name} stderr");
+        assert!(rel(got.stderr.unwrap(), *std) < 1e-4, "{name} stderr");
     }
 
     // ---- derived (global constraint) parameters: value + propagated stderr ----
@@ -320,12 +326,15 @@ fn assert_two_path_parity(r: &Ref, res: &FeffitResult) {
             got.value,
             val,
             rel(got.value, *val),
-            got.stderr,
+            got.stderr.unwrap(),
             std,
-            rel(got.stderr, *std)
+            rel(got.stderr.unwrap(), *std)
         );
         assert!(rel(got.value, *val) < 1e-6, "derived {name} value");
-        assert!(rel(got.stderr, *std) < 1e-4, "derived {name} stderr");
+        assert!(
+            rel(got.stderr.unwrap(), *std) < 1e-4,
+            "derived {name} stderr"
+        );
     }
 
     // ---- path parameters: value (all) + propagated stderr (when larch
@@ -339,7 +348,7 @@ fn assert_two_path_parity(r: &Ref, res: &FeffitResult) {
     for pp in &res.path_params {
         got_map.insert(
             (pp.dataset, pp.path, pp.name.clone()),
-            (pp.value, pp.stderr),
+            (pp.value, pp.stderr.unwrap()),
         );
     }
     for (di, pi, name, val, std) in &r.path_params {
@@ -552,7 +561,7 @@ fn feffit_refine_bkg_matches_larch() {
         "chi_square"
     );
     assert!(
-        rel(res.chi2_reduced, r.stats["chi2_reduced"]) < 1e-6,
+        rel(res.chi2_reduced.unwrap(), r.stats["chi2_reduced"]) < 1e-6,
         "chi2_reduced"
     );
     assert!(rel(res.rfactor, r.stats["rfactor"]) < 1e-6, "rfactor");
@@ -565,19 +574,22 @@ fn feffit_refine_bkg_matches_larch() {
             got.value,
             val,
             rel(got.value, *val),
-            got.stderr,
+            got.stderr.unwrap(),
             std,
-            rel(got.stderr, *std)
+            rel(got.stderr.unwrap(), *std)
         );
         assert!(rel(got.value, *val) < 1e-6, "{name} value");
-        assert!(rel(got.stderr, *std) < 1e-4, "{name} stderr");
+        assert!(rel(got.stderr.unwrap(), *std) < 1e-4, "{name} stderr");
     }
 
     // derived parameter
     for (name, val, std) in &r.derived {
         let got = res.derived.iter().find(|b| &b.name == name).unwrap();
         assert!(rel(got.value, *val) < 1e-6, "derived {name} value");
-        assert!(rel(got.stderr, *std) < 1e-4, "derived {name} stderr");
+        assert!(
+            rel(got.stderr.unwrap(), *std) < 1e-4,
+            "derived {name} stderr"
+        );
     }
 
     // background spline coefficients (compare by index; larch names carry an
@@ -594,7 +606,10 @@ fn feffit_refine_bkg_matches_larch() {
     for ((idx, val, std), got) in r.bkg.iter().zip(&got_bkg) {
         println!(
             "bkg{idx:02} value got={:.6e} want={:.6e} | stderr got={:.6e} want={:.6e}",
-            got.value, val, got.stderr, std
+            got.value,
+            val,
+            got.stderr.unwrap(),
+            std
         );
         assert!(
             (got.value - val).abs() < 1e-9 || rel(got.value, *val) < 1e-5,
@@ -602,9 +617,9 @@ fn feffit_refine_bkg_matches_larch() {
             got.value
         );
         assert!(
-            (got.stderr - std).abs() < 1e-9 || rel(got.stderr, *std) < 1e-4,
+            (got.stderr.unwrap() - std).abs() < 1e-9 || rel(got.stderr.unwrap(), *std) < 1e-4,
             "bkg{idx} stderr got={} want={std}",
-            got.stderr
+            got.stderr.unwrap()
         );
     }
 }
@@ -648,7 +663,7 @@ fn a_fit_with_a_refined_background_can_be_run_again() {
             for (name, val, std) in &r.best {
                 let got = res.best.iter().find(|b| &b.name == name).unwrap();
                 assert!(rel(got.value, *val) < 1e-6, "{name} value");
-                assert!(rel(got.stderr, *std) < 1e-4, "{name} stderr");
+                assert!(rel(got.stderr.unwrap(), *std) < 1e-4, "{name} stderr");
                 assert_eq!(params.value(name), Some(got.value));
             }
         }
@@ -828,12 +843,12 @@ fn feffit_sigma2_eins_matches_larch() {
             got.value,
             val,
             rel(got.value, *val),
-            got.stderr,
+            got.stderr.unwrap(),
             std,
-            rel(got.stderr, *std)
+            rel(got.stderr.unwrap(), *std)
         );
         assert!(rel(got.value, *val) < 1e-6, "{name} value");
-        assert!(rel(got.stderr, *std) < 1e-4, "{name} stderr");
+        assert!(rel(got.stderr.unwrap(), *std) < 1e-4, "{name} stderr");
     }
 
     // path σ²: value + uncertainty propagated through sigma2_eins
@@ -848,12 +863,12 @@ fn feffit_sigma2_eins_matches_larch() {
         got.value,
         sv,
         rel(got.value, sv),
-        got.stderr,
+        got.stderr.unwrap(),
         ss,
-        rel(got.stderr, ss)
+        rel(got.stderr.unwrap(), ss)
     );
     assert!(rel(got.value, sv) < 1e-6, "sigma2 value");
-    assert!(rel(got.stderr, ss) < 1e-4, "sigma2 stderr");
+    assert!(rel(got.stderr.unwrap(), ss) < 1e-4, "sigma2 stderr");
 }
 
 /// Rust-only consistency check for σ² uncertainty propagated through
@@ -917,18 +932,18 @@ fn feffit_sigma2_debye_propagation_consistent() {
         feffit::feffdat::sigma2_debye(300.0, thetad.value + h, fdat.rnorman, &fdat.geom).unwrap();
     let sm =
         feffit::feffdat::sigma2_debye(300.0, thetad.value - h, fdat.rnorman, &fdat.geom).unwrap();
-    let stderr_exp = ((sp - sm) / (2.0 * h)).abs() * thetad.stderr;
+    let stderr_exp = ((sp - sm) / (2.0 * h)).abs() * thetad.stderr.unwrap();
     println!(
         "debye σ²: value={:.8e} thetad={:.4}±{:.4} | stderr got={:.6e} expect={:.6e} (rel {:.2e})",
         sigma2.value,
         thetad.value,
-        thetad.stderr,
-        sigma2.stderr,
+        thetad.stderr.unwrap(),
+        sigma2.stderr.unwrap(),
         stderr_exp,
-        rel(sigma2.stderr, stderr_exp)
+        rel(sigma2.stderr.unwrap(), stderr_exp)
     );
     assert!(
-        rel(sigma2.stderr, stderr_exp) < 1e-3,
+        rel(sigma2.stderr.unwrap(), stderr_exp) < 1e-3,
         "debye σ² stderr propagation"
     );
 }
@@ -1034,7 +1049,7 @@ fn a_variable_starting_on_a_bound_is_fitted() {
         let r = fit_of(&mut params, "0", "x").unwrap();
         let (a, s) = (&r.best[0], &r.best[1]);
         let found = (a.value - 0.9).abs() < 1e-6 && (s.value - 0.004).abs() < 1e-8;
-        if !(found && a.stderr.is_finite() && s.stderr.is_finite()) {
+        if !(found && a.stderr.is_some() && s.stderr.is_some()) {
             wrong.push(format!("amp {amp:?}, sigma2 {x:?}: {a:?} {s:?}"));
         }
     }
@@ -1051,11 +1066,19 @@ fn a_variable_used_only_in_a_per_path_definition_is_fitted() {
     for (a, b) in defined.best.iter().zip(&inline.best) {
         assert_eq!(a.name, b.name);
         assert!((a.value - b.value).abs() < 1e-9, "{}", a.name);
-        assert!((a.stderr - b.stderr).abs() < 1e-9, "{}", a.name);
+        assert!(
+            (a.stderr.unwrap() - b.stderr.unwrap()).abs() < 1e-9,
+            "{}",
+            a.name
+        );
     }
     for (a, b) in defined.path_params.iter().zip(&inline.path_params) {
         assert!((a.value - b.value).abs() < 1e-9, "{}", a.name);
-        assert!((a.stderr - b.stderr).abs() < 1e-9, "{}", a.name);
+        assert!(
+            (a.stderr.unwrap() - b.stderr.unwrap()).abs() < 1e-9,
+            "{}",
+            a.name
+        );
     }
 }
 

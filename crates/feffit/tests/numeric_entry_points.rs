@@ -702,11 +702,9 @@ fn at_fits(
     done
 }
 
-/// A path of no amplitude leaves the uncertainties undefined, which `Best`
-/// says with NaN.
 fn fit(params: &mut Parameters, fds: &mut [FitDataSet]) -> Vec<String> {
-    let done = format!("{:?}", feffit(params, fds).map_err(|e| e.to_string()));
-    vec![done.replace("stderr: NaN", "stderr: undefined")]
+    let done = feffit(params, fds).map_err(|e| e.to_string());
+    vec![format!("{done:?}")]
 }
 
 /// What a parameter that `add` gives a value says once it is used.

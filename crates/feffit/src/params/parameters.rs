@@ -98,13 +98,26 @@ impl Bounds {
     /// search stays there or leaves it by rounding; this one starts a little
     /// inside.
     pub(crate) fn start(self, value: f64) -> f64 {
-        const ON: f64 = 1e-3;
         const INSIDE: f64 = 0.1;
         let u = self.to_internal(value);
+        match (
+            self.holds(value),
+            self.min.is_finite() && self.max.is_finite(),
+        ) {
+            (false, _) => u,
+            (true, true) => (FRAC_PI_2 - INSIDE).copysign(u),
+            (true, false) => INSIDE,
+        }
+    }
+
+    /// Whether `value` is on a bound, as far as the transform can tell.
+    pub(crate) fn holds(self, value: f64) -> bool {
+        const ON: f64 = 1e-3;
+        let u = self.to_internal(value);
         match (self.min.is_finite(), self.max.is_finite()) {
-            (true, true) if FRAC_PI_2 - u.abs() < ON => (FRAC_PI_2 - INSIDE).copysign(u),
-            (true, false) | (false, true) if u < ON => INSIDE,
-            _ => u,
+            (true, true) => FRAC_PI_2 - u.abs() < ON,
+            (false, false) => false,
+            _ => u < ON,
         }
     }
 
@@ -375,6 +388,12 @@ impl Parameters {
             .zip(internal)
             .map(|(n, &v)| self.map[n].bounds().scale_gradient(v))
             .collect()
+    }
+
+    /// Whether the free variable `name` is on its min or max.
+    pub(crate) fn on_bound(&self, name: &str) -> bool {
+        let p = &self.map[name];
+        p.bounds().holds(p.value)
     }
 
     /// Resolve all constraint expressions in dependency order, writing each
