@@ -224,6 +224,9 @@ versioned independently.
 - MCP replies of `run_autobk`, `run_multi_autobk`, `load_data` and the
   other tools that work on several items name each item skipped or
   failed, with its reason, instead of only counting them.
+- A group label or typed name with `/`, `\`, `..` or characters Windows
+  refuses can no longer put output files outside the output folder or
+  make names Windows cannot open.
 
 ## [0.4.1] - 2026-12-17
 

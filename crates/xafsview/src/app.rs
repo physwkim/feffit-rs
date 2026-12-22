@@ -26,7 +26,7 @@ use crate::mback_ui::MbackWindow;
 use crate::mcp;
 use crate::merge_ui::MergeWindow;
 use crate::open_data::OpenDataBrowser;
-use crate::outputs::{self, Owner, Place, Sources, Written};
+use crate::outputs::{self, Owner, Place, Sources, Stem, Written};
 use crate::peak_fit_ui::PeakFitWindow;
 use crate::plot_data::PlotDataWindow;
 use crate::rebin_ui::RebinWindow;
@@ -2812,6 +2812,17 @@ impl XafsViewApp {
                 .error("No μ(E) in the selected group(s) — Calc XMU first.");
             return false;
         }
+        let typed = match targets[..] {
+            [only] => self.reduction.typed_stem(only),
+            _ => Ok(None),
+        };
+        let typed = match typed {
+            Ok(typed) => typed,
+            Err(e) => {
+                self.status.error(e);
+                return false;
+            }
+        };
         let current = self.session.current;
         let targets_len = targets.len();
         let total = items.len();
@@ -2827,7 +2838,7 @@ impl XafsViewApp {
                 })
                 .collect();
             Box::new(move |app: &mut Self| {
-                app.finish_reduction(outcomes, skipped, targets_len, current)
+                app.finish_reduction(outcomes, skipped, targets_len, typed, current)
             })
         });
         if !started {
@@ -2866,6 +2877,7 @@ impl XafsViewApp {
         outcomes: Vec<Reduced>,
         skipped: Vec<LogEntry>,
         targets_len: usize,
+        typed: Option<Stem>,
         current: Option<usize>,
     ) {
         let single = targets_len == 1;
@@ -2903,7 +2915,7 @@ impl XafsViewApp {
             self.session.groups[now] = g;
             self.group_changed(now);
         }
-        let (saved, write_failed) = self.save_chi_outputs(reduced.iter().copied(), single);
+        let (saved, write_failed) = self.save_chi_outputs(reduced.iter().copied(), typed.as_ref());
         let fail = if write_failed.is_empty() {
             String::new()
         } else {
@@ -2972,13 +2984,14 @@ impl XafsViewApp {
     }
 
     /// Write the χ files of each group at `idxs` that has them, at its place
-    /// among all the session's groups, or, with `typed`, under the name typed
-    /// into "Output file" for it. Returns the paths each group's went to, χ(k)
-    /// and χ(R) first, and each group whose were not written, with the reason.
+    /// among all the session's groups, or those of the only one under the name
+    /// `typed` into "Output file" for it. Returns the paths each group's went to,
+    /// χ(k) and χ(R) first, and each group whose were not written, with the
+    /// reason.
     fn save_chi_outputs(
         &mut self,
         idxs: impl IntoIterator<Item = usize>,
-        typed: bool,
+        typed: Option<&Stem>,
     ) -> (Vec<Vec<std::path::PathBuf>>, Vec<String>) {
         let places = self.chi_places();
         let mut saved = Vec::new();
@@ -2989,10 +3002,10 @@ impl XafsViewApp {
                 continue;
             }
             let files = self.chi_files(g);
-            let written = match self.reduction.typed_stem(i).filter(|_| typed) {
+            let written = match typed {
                 Some(stem) => {
                     let dir = chi_output_dir(&self.session.folders, g);
-                    outputs::CHI.write_typed(&dir, &stem, files)
+                    outputs::CHI.write_typed(&dir, stem, files)
                 }
                 None => places[i].write(files),
             };
@@ -3227,7 +3240,7 @@ impl XafsViewApp {
             self.group_changed(now);
             written.push(now);
         }
-        let (saved, write_failed) = self.save_chi_outputs(written, false);
+        let (saved, write_failed) = self.save_chi_outputs(written, None);
         let saved = saved.len();
         let failed_note = failed_note(&failed);
         let fail = if write_failed.is_empty() {
@@ -3397,7 +3410,7 @@ impl XafsViewApp {
             }
         }
         let written = built - xmu_failed.len();
-        let (chi_saved, chi_failed) = self.save_chi_outputs(start..start + built, false);
+        let (chi_saved, chi_failed) = self.save_chi_outputs(start..start + built, None);
         if built > 0 {
             self.reduction.graph = GraphType::MuBkg;
             self.edit_xmu.reset_seed();
@@ -4980,7 +4993,7 @@ impl XafsViewApp {
         let stem = self.feffit_fit_label().unwrap_or("feffit").to_owned();
         let mut dlg = rfd::FileDialog::new()
             .add_filter("Text", &["txt", "log", "out"])
-            .set_file_name(format!("{stem}.txt"));
+            .set_file_name(outputs::plain_name(&format!("{stem}.txt")));
         if let Some(dir) = self
             .session
             .folders

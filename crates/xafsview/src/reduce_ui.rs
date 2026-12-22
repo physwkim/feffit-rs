@@ -16,6 +16,7 @@ use feffit::xasdata::{
 
 use crate::group_remap::GroupRemap;
 use crate::limit::Limit;
+use crate::outputs::Stem;
 
 /// Which reduction stage to display on the plot.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -274,14 +275,14 @@ impl ReductionUi {
         }
     }
 
-    /// The χ-file stem typed for group `idx`, to run it alone.
-    pub fn typed_stem(&self, idx: usize) -> Option<String> {
-        self.typed_output
-            .as_ref()
-            .filter(|(i, _)| *i == idx)
-            .and_then(|(_, name)| std::path::Path::new(name.trim()).file_stem())
-            .map(|s| s.to_string_lossy().trim().to_owned())
-            .filter(|s| !s.is_empty())
+    /// The χ-file stem typed for group `idx`, to run it alone, or why the name
+    /// typed is none.
+    pub(crate) fn typed_stem(&self, idx: usize) -> Result<Option<Stem>, String> {
+        let typed = self.typed_output.as_ref();
+        typed
+            .filter(|(i, name)| *i == idx && !name.trim().is_empty())
+            .map(|(_, name)| Stem::typed(name).map_err(|e| format!("Output file: {e}")))
+            .transpose()
     }
 
     /// The "Output file" field for the current group, given with its own stem:
@@ -1081,18 +1082,15 @@ mod tests {
             typed_output: Some((1, "mine.chi".to_owned())),
             ..Default::default()
         };
-        assert_eq!(r.typed_stem(1).as_deref(), Some("mine"));
-        assert_eq!(r.typed_stem(0), None, "another target keeps its own");
+        let mine = Ok(Some(Stem::typed("mine").unwrap()));
+        assert_eq!(r.typed_stem(1), mine);
+        assert_eq!(r.typed_stem(0), Ok(None), "another target keeps its own");
         r.remap_groups(GroupRemap::Removed(0));
-        assert_eq!(
-            r.typed_stem(0).as_deref(),
-            Some("mine"),
-            "the name follows its group"
-        );
+        assert_eq!(r.typed_stem(0), mine, "the name follows its group");
         r.remap_groups(GroupRemap::Removed(0));
-        assert_eq!(r.typed_stem(0), None, "the name's group is gone");
+        assert_eq!(r.typed_stem(0), Ok(None), "the name's group is gone");
         r.typed_output = Some((0, "  ".to_owned()));
-        assert_eq!(r.typed_stem(0), None, "a blank name is none");
+        assert_eq!(r.typed_stem(0), Ok(None), "a blank name is none");
     }
 
     /// Unchecking "auto pre/norm" seeds the manual ranges and Nnorm from what the

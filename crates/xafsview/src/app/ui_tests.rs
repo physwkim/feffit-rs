@@ -2720,7 +2720,7 @@ mod output_files {
                 ask(h, |reply| Ask::InsituMap { args, reply })
             }),
             "lcf" => Writes::Named(|h, path| {
-                let args = json!({ "target": "cu", "standards": ["cu", "low"], "series": true, "save": path });
+                let args = json!({ "target": "cu", "standards": ["cu", "../low: 1/2"], "series": true, "save": path });
                 let args = from_value(args).unwrap();
                 ask(h, |reply| Ask::Lcf { args, reply })
             }),
@@ -2803,9 +2803,11 @@ mod output_files {
         }
     }
 
-    /// `cu` and `low` loaded and checked, and a fit of both by one path.
+    /// Two scans loaded and checked, one under a label that is no file name, and
+    /// a fit of both by one path.
     fn fitted(h: &mut Harness<'static, XafsViewApp>, dir: &std::path::Path) {
         load(h, &[dir.join("cu.dat"), dir.join("low.dat")]);
+        h.state_mut().session.groups[1].label = "../low: 1/2".to_owned();
         h.state_mut().session.selected = [0, 1].into();
         let feff = concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -2939,6 +2941,16 @@ mod output_files {
         };
         let alone = go("alone");
         assert!(!alone.is_empty(), "wrote nothing");
+        for path in alone.keys() {
+            let folder = path.parent().and_then(std::path::Path::parent);
+            let name = path.file_name().unwrap().to_str().unwrap();
+            let refused = |c: char| c.is_control() || r#"\<>:"|?*"#.contains(c);
+            assert!(
+                folder == Some(&dir.join("alone")) && !name.contains(refused),
+                "{} is not a plain name in an output folder",
+                path.display()
+            );
+        }
 
         // Beside files of others under every name it would take.
         let beside = |path: &std::path::PathBuf| {
@@ -3043,6 +3055,77 @@ mod output_files {
                 .collect()
         });
         assert!(failed.is_empty(), "{failed:?} failed, as told above");
+    }
+
+    /// A label or a scan's name makes one plain file name, which every system takes,
+    /// in the output folder; two that make the same one keep files of their own. A
+    /// typed name that is no file name is refused before the run.
+    #[test]
+    fn a_label_makes_one_plain_file_name() {
+        let dir = folder("plainname", &[("10:30.dat", CU_XMU)]);
+        let out = dir.join("project/out");
+        let mut h = harness();
+        load(&mut h, &[dir.join("10:30.dat")]);
+        let loaded = files_under(&dir);
+        assert!(loaded.contains_key(&dir.join("10_30.xmu")));
+        let app = h.state_mut();
+        app.session.folders.autobk_dir = Some(out.clone());
+        let cu = app.session.groups.remove(0);
+        let names = [
+            ("a/b", "a_b"),
+            ("A:B", "A_B_2"),
+            ("..", "chi"),
+            ("../../up", ".._.._up"),
+            ("/abs/x", "_abs_x"),
+            (r"C:\x", "C__x"),
+            ("nul.1", "_nul.1"),
+            ("COM1", "_COM1"),
+            ("COMMON", "COMMON"),
+            ("tab\tnul\0", "tab_nul_"),
+            (r#"<1*2>|"?"#, "_1_2____"),
+            ("Cu foil 300 K. ", "Cu foil 300 K"),
+        ];
+        for (label, _) in names {
+            let mut g = cu.clone();
+            g.label = label.to_owned();
+            app.session.add_group(g);
+        }
+        let mut want: Vec<_> = names
+            .iter()
+            .flat_map(|(_, stem)| {
+                ["e.bkg", "k.bkg", "k.chi", "r.chi"].map(|s| out.join(format!("{stem}{s}")))
+            })
+            .chain(loaded.into_keys())
+            .collect();
+        want.sort();
+        for run in ["first", "second"] {
+            let ran = ask(&mut h, |reply| crate::mcp::McpRequest::RunMultiAutobk {
+                reply,
+            });
+            ran.expect(run);
+            let files: Vec<_> = files_under(&dir).into_keys().collect();
+            assert_eq!(files, want, "{run}");
+        }
+
+        let before = files_under(&dir);
+        h.state_mut().session.current = Some(1);
+        h.state_mut().session.selected = [1].into();
+        click(&mut h, "Autobk");
+        let field = h.get_by_label("Output file");
+        assert_eq!(field.accesskit_node().value().unwrap(), "A_B_2.chi");
+        for (typed, whole) in [("/x", "A_B_2.chi/x"), ("\\y.chi", r"A_B_2.chi/x\y.chi")] {
+            h.get_by_label("Output file").click();
+            h.run();
+            h.get_by_label("Output file").type_text(typed);
+            h.run();
+            let ran = ask(&mut h, |reply| crate::mcp::McpRequest::RunAutobk { reply });
+            let plain = whole.replace(['/', '\\'], "_");
+            let told =
+                format!("Output file: \"{whole}\" is not a file name; \"{plain}\" would be one");
+            assert_eq!(ran, Err(told));
+        }
+        assert!(files_under(&dir) == before, "a refused name");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A FEFF run counts only its own path files, another input's run goes to a

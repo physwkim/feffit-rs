@@ -55,6 +55,65 @@ pub(crate) const SAVE_ITEMS: Outputs<8> = Outputs {
     ],
 };
 
+/// `text` as one file name in a folder. The folders are shared between systems,
+/// so what Windows refuses is replaced on each. Nothing is left of dots alone.
+pub(crate) fn plain_name(text: &str) -> String {
+    let plain = |c: char| {
+        if c.is_control() || r#"/\<>:"|?*"#.contains(c) {
+            '_'
+        } else {
+            c
+        }
+    };
+    let name: String = text.trim().chars().map(plain).collect();
+    let name = name.trim_end_matches(['.', ' ']);
+    if is_device(name) {
+        format!("_{name}")
+    } else {
+        name.to_owned()
+    }
+}
+
+/// Whether Windows opens a device under `name`, whatever its extension.
+fn is_device(name: &str) -> bool {
+    const PORTS: [&str; 12] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "¹", "²", "³"];
+    let first = name.split('.').next().unwrap_or_default();
+    let first = first.trim_end().to_uppercase();
+    let port = ["COM", "LPT"].iter().find_map(|of| first.strip_prefix(of));
+    ["CON", "PRN", "AUX", "NUL"].contains(&first.as_str())
+        || port.is_some_and(|number| PORTS.contains(&number))
+}
+
+/// What the names of a set's files start with: a [`plain_name`] by itself.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Stem(String);
+
+impl Stem {
+    fn of(text: &str) -> Option<Self> {
+        Some(plain_name(text))
+            .filter(|name| !name.is_empty())
+            .map(Self)
+    }
+
+    /// The stem of a file name the user typed, which is taken as it is or
+    /// refused.
+    pub(crate) fn typed(name: &str) -> Result<Self, String> {
+        let plain = plain_name(name);
+        let stem = Path::new(&plain).file_stem();
+        match stem.and_then(|stem| Self::of(&stem.to_string_lossy())) {
+            Some(stem) if plain == name.trim().trim_end_matches(['.', ' ']) => Ok(stem),
+            Some(_) => Err(format!(
+                "\"{name}\" is not a file name; \"{plain}\" would be one"
+            )),
+            None => Err(format!("\"{name}\" is not a file name")),
+        }
+    }
+
+    fn numbered(&self, n: u32) -> Self {
+        Self(numbered(&self.0, n))
+    }
+}
+
 /// What a set of files is written for, as the files themselves tell it.
 pub(crate) enum Owner {
     /// The group's [`provenance_identity`], which its files start with.
@@ -136,7 +195,7 @@ impl Sources {
 
 /// Where one set of files goes: a stem at which every one of them is free.
 pub(crate) struct Place<const N: usize> {
-    stem: String,
+    stem: Stem,
     paths: [PathBuf; N],
     owner: Owner,
 }
@@ -176,50 +235,46 @@ impl<const N: usize> Outputs<N> {
         groups
             .iter()
             .map(|g| {
-                let label = g.label.trim();
                 self.first_free(
                     &sources,
-                    label,
+                    &g.label,
                     dir(g),
                     Owner::Group(provenance_identity(g)),
-                    |stem| used.insert(stem.to_lowercase()),
+                    |stem| used.insert(stem.0.to_lowercase()),
                 )
             })
             .collect()
     }
 
-    /// Where the files of `stem` go in `dir`, written for `owner`.
+    /// Where the files of what is called `label` go in `dir`, written for
+    /// `owner`.
     pub(crate) fn place(
         &self,
         sources: &Sources,
-        stem: &str,
+        label: &str,
         dir: PathBuf,
         owner: Owner,
     ) -> Place<N> {
-        self.first_free(sources, stem, dir, owner, |_| true)
+        self.first_free(sources, label, dir, owner, |_| true)
     }
 
     /// `take` claims a stem that is free on disk, and says whether it could.
     fn first_free(
         &self,
         sources: &Sources,
-        stem: &str,
+        label: &str,
         dir: PathBuf,
         owner: Owner,
-        mut take: impl FnMut(&str) -> bool,
+        mut take: impl FnMut(&Stem) -> bool,
     ) -> Place<N> {
         // A path that cannot be looked at is left to the write, which says why.
         let free = |path: &Path| {
             path.symlink_metadata().is_err() || (owner.wrote(path) && !sources.hold(path))
         };
-        let base = if stem.trim().is_empty() {
-            self.blank
-        } else {
-            stem
-        };
+        let base = Stem::of(label).unwrap_or_else(|| Stem(self.blank.to_owned()));
         let mut n = 1;
         loop {
-            let stem = numbered(base, n);
+            let stem = base.numbered(n);
             let paths = self.paths(&dir, &stem);
             if paths.iter().all(|path| free(path)) && take(&stem) {
                 return Place { stem, paths, owner };
@@ -228,7 +283,7 @@ impl<const N: usize> Outputs<N> {
         }
     }
 
-    fn paths(&self, dir: &Path, stem: &str) -> [PathBuf; N] {
+    fn paths(&self, dir: &Path, Stem(stem): &Stem) -> [PathBuf; N] {
         self.suffixes
             .map(|suffix| dir.join(format!("{stem}{suffix}")))
     }
@@ -237,7 +292,7 @@ impl<const N: usize> Outputs<N> {
     pub(crate) fn write_typed(
         &self,
         dir: &Path,
-        stem: &str,
+        stem: &Stem,
         contents: [Option<String>; N],
     ) -> Written {
         write_set(&self.paths(dir, stem), contents, write_named)
@@ -246,7 +301,7 @@ impl<const N: usize> Outputs<N> {
 
 impl<const N: usize> Place<N> {
     pub(crate) fn stem(&self) -> &str {
-        &self.stem
+        &self.stem.0
     }
 
     /// Write the files of the set that have contents, in the order of its
@@ -392,7 +447,7 @@ mod tests {
     use super::*;
 
     fn stems<const N: usize>(places: &[Place<N>]) -> Vec<&str> {
-        places.iter().map(|place| place.stem.as_str()).collect()
+        places.iter().map(Place::stem).collect()
     }
 
     #[test]
@@ -435,10 +490,11 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// A write anywhere else would not ask whose file it replaces.
+    /// A write anywhere else would not ask whose file it replaces, nor would a
+    /// name made up elsewhere have to be a [`plain_name`].
     #[test]
     fn no_other_module_writes_a_file() {
-        const WRITES: [&str; 7] = [
+        const WRITES: [&str; 8] = [
             "fs::write",
             "fs::copy",
             "fs::rename",
@@ -446,6 +502,7 @@ mod tests {
             "File::create",
             "File::options",
             "OpenOptions",
+            "set_file_name(format!",
         ];
         fn scan(dir: &Path, found: &mut Vec<String>) {
             for entry in std::fs::read_dir(dir).unwrap() {
@@ -480,7 +537,7 @@ mod tests {
             let dir = root.join(dir);
             let content = [Some("e mu\n".to_owned())];
             let written = if typed {
-                XMU.write_typed(&dir, "out", content)
+                XMU.write_typed(&dir, &Stem::typed("out.xmu").unwrap(), content)
             } else {
                 let sources = Sources::of(&[]);
                 XMU.place(&sources, "out", dir.clone(), Owner::Scan(None))

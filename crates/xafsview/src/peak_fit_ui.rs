@@ -612,7 +612,7 @@ impl PeakFitWindow {
             .join("_");
         if let Some(path) = rfd::FileDialog::new()
             .add_filter("peak fit", &["peak"])
-            .set_file_name(format!("{name}.peak"))
+            .set_file_name(crate::outputs::plain_name(&format!("{name}.peak")))
             .save_file()
         {
             self.saved = Some(self.save_to(&path));
