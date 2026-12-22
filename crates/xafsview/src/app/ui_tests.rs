@@ -7408,9 +7408,9 @@ fn a_curve_the_view_leaves_out_is_called_hidden() {
         click(&mut h, "Average of loaded");
         let average = told(&mut h, json!({}));
         assert_eq!(average.1, [in_2d_only], "{view}");
+        click(&mut h, "Average of loaded");
         click(&mut h, "2D");
         assert_eq!(told(&mut h, json!({"show_fit": true})), drawn, "{view}");
-        click(&mut h, "Average of loaded");
     }
 
     send(&mut h, &[]);
@@ -7423,6 +7423,39 @@ fn a_curve_the_view_leaves_out_is_called_hidden() {
     );
     let axes = "hidden: the graph's x axis is k (Å⁻¹), the fit's is R (Å)";
     assert_eq!(on_k, because(axes));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Under "Average of loaded" stands why the graph has no average, while the box
+/// is on: in 2D the average is of two or more curves that share an x range.
+#[test]
+fn an_average_that_is_not_drawn_says_why() {
+    let files = [
+        ("a.dat", CU_XMU),
+        ("b.dat", &shifted(-2.0)),
+        ("far.dat", &shifted(50_000.0)),
+    ];
+    let dir = folder("noaverage", &files);
+    let mut h = harness();
+    plot_data(&mut h, json!({}));
+    click(&mut h, "Average of loaded");
+    let told = |h: &Harness<'static, XafsViewApp>| -> Vec<String> {
+        let all = h.query_all_by_label_contains("hidden: ");
+        all.map(|n| n.accesskit_node().value().unwrap_or_default())
+            .collect()
+    };
+    let alone = ["hidden: it needs two or more curves that share an x range"];
+    assert_eq!(told(&h), alone);
+    for (file, why) in [("a.dat", &alone[..]), ("b.dat", &[]), ("far.dat", &alone)] {
+        load(&mut h, &[dir.join(file)]);
+        let args = json!({"graph_item": "norm", "action": "add_groups"});
+        plot_data(&mut h, args);
+        assert_eq!(told(&h), why, "{file}");
+        let average = json!({"window": "plot_data", "action": "legend_click", "label": "average"});
+        assert_eq!(graph(&mut h, average).is_ok(), why.is_empty(), "{file}");
+    }
+    click(&mut h, "Average of loaded");
+    assert_eq!(told(&h), [""; 0]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

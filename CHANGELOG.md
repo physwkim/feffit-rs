@@ -445,9 +445,6 @@ versioned independently.
   over MCP removed or moved a group above it; it could remove or pick
   another group, or do nothing.
 - LCF and PCA say on a greyed group that it has to be normalized first.
-- Plot Data says why a sent Feffit fit or the average is not drawn, in
-  the window and in the `plot_data` reply, which called a fit shown in
-  the 3D views.
 - MCP calls whose last step fails still give what they have, after the
   reason: `feffit_batch` its results table and `time_resolved` its table
   of times when a save fails, `xanes` its table when a cursor finds
@@ -469,6 +466,10 @@ versioned independently.
   range.
 - The MCP tool `plot_data` takes the `view` (2D, 3D lines, 3D surface),
   and its reply names the present one.
+- Plot Data says why a sent Feffit fit or the average is not drawn, the
+  average also when fewer than two curves share an x range, in the
+  window; the `plot_data` reply says it of the fit, which it called
+  shown in the 3D views.
 
 ## [0.4.1] - 2026-12-17
 

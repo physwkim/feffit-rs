@@ -246,6 +246,8 @@ pub struct PlotDataWindow {
     same_height: bool,
     /// The drawn curves "Same height" left as they are, told below its box.
     unscaled: Option<String>,
+    /// Why the graph has no average although "Average of loaded" is on.
+    average_hidden: Option<&'static str>,
     show_average: bool,
     /// "Change BG color": swap the canvas against the UI theme — a white canvas
     /// under the dark theme, a dark one under the light theme (the original's
@@ -334,6 +336,7 @@ impl PlotDataWindow {
             stack: 0.0,
             same_height: false,
             unscaled: None,
+            average_hidden: None,
             show_average: false,
             swap_bg: false,
             // Corrected from the context on the first paint (dirty anyway).
@@ -573,8 +576,8 @@ impl PlotDataWindow {
         {
             self.dirty = true;
         }
-        if self.show_average && self.view != View::Flat {
-            ui.weak(IN_2D_ONLY);
+        if let Some(why) = self.average_hidden {
+            ui.weak(why);
         }
         let mut smooth = self.loaded.smooth5();
         if ui
@@ -1547,16 +1550,21 @@ impl PlotDataWindow {
 
     fn rebuild(&mut self) {
         self.unscaled = self.left_unscaled();
+        let curves = self.drawn_curves();
+        let averaged = curves.iter().any(|c| c.of == Some(CurveOf::Average));
+        self.average_hidden = (self.show_average && !averaged).then_some(match self.view {
+            View::Flat => "hidden: it needs two or more curves that share an x range",
+            View::Lines | View::Surface => IN_2D_ONLY,
+        });
         match self.view {
-            View::Flat => self.rebuild_2d(),
-            View::Lines | View::Surface => self.rebuild_3d(),
+            View::Flat => self.rebuild_2d(curves),
+            View::Lines | View::Surface => self.rebuild_3d(curves),
         }
     }
 
     /// The loaded curves in 3D, numbered along the depth axis: one line each,
     /// or one surface over the x range they share.
-    fn rebuild_3d(&mut self) {
-        let traces = self.drawn_curves();
+    fn rebuild_3d(&mut self, traces: Vec<DrawnCurve>) {
         let (xlabel, ylabel) = self.axis_labels();
         self.scene.set_light(!self.canvas_dark());
         self.legend3d = traces.iter().map(|c| (c.label.clone(), c.color)).collect();
@@ -1625,8 +1633,7 @@ impl PlotDataWindow {
     /// labels and canvas theme, then draw the [`drawn_curves`](Self::drawn_curves)
     /// and the peak markers. A legend-highlighted curve is drawn emphasized. The
     /// canvas follows the UI theme, flipped by the "Change BG color" toggle.
-    fn rebuild_2d(&mut self) {
-        let curves = self.drawn_curves();
+    fn rebuild_2d(&mut self, curves: Vec<DrawnCurve>) {
         let (xlabel, ylabel) = self.axis_labels();
         let light = !self.canvas_dark();
         // A highlight names a curve drawn now, or nothing: removing a file or
