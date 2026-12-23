@@ -5742,6 +5742,51 @@ fn a_built_xmu_spares_the_files_it_was_not_written_to_for_its_scan() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The `.xmu` of a scan with a number missing says so, and is known as that
+/// scan's by the next load of it.
+#[test]
+fn a_built_xmu_with_a_number_missing_is_its_scans() {
+    let gap = |de: f64| {
+        let scan = shifted(de);
+        let at = scan.lines().count() - 5;
+        let lines = scan.lines().enumerate().map(|(i, line)| {
+            let energy = line.split_whitespace().next().unwrap_or_default();
+            if i == at {
+                format!("{energy} NaN\n")
+            } else {
+                format!("{line}\n")
+            }
+        });
+        lines.collect::<String>()
+    };
+    let dir = folder("gapxmu", &[("gap.dat", &gap(0.0)), ("gap.txt", &gap(-2.0))]);
+    let first = |name: &str| {
+        let file = feffit::xasdata::ColumnFile::from_path(dir.join(name)).unwrap();
+        assert_eq!(file.labels, ["energy", "xmu"], "{name}");
+        assert!(file.column(1).unwrap().iter().any(|v| v.is_nan()), "{name}");
+        file.column(0).unwrap()[0]
+    };
+    for time in ["first", "again"] {
+        for (scan, xmu) in [("gap.dat", "gap.xmu"), ("gap.txt", "gap_2.xmu")] {
+            let paths = vec![dir.join(scan)];
+            let told = output_files::ask(&mut harness(), |reply| {
+                crate::mcp::McpRequest::LoadData { paths, reply }
+            });
+            let told = told.unwrap();
+            let built = told.lines().next().unwrap();
+            assert!(
+                built.ends_with(&format!(" · wrote {xmu}")),
+                "{time}: {told}"
+            );
+            let text = std::fs::read_to_string(dir.join(xmu)).unwrap();
+            let head = format!("\n# source: {scan}\n# NaN = no value\n#  energy");
+            assert!(text.contains(&head), "{time}: {}", &text[..200]);
+        }
+        assert_eq!(first("gap.xmu") - first("gap_2.xmu"), 2.0, "{time}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A `.xmu` name that cannot be read is passed over, and a folder that takes no
 /// file gives its reason.
 #[test]
@@ -8227,9 +8272,7 @@ mod output_files {
         for column in names {
             let files = written(Some(column));
             for (name, text) in &files {
-                // The headers of these two do not say it.
-                let untold = name.ends_with(".xmu") || name.ends_with(".bkg");
-                if let Some(mark) = unexplained(text).filter(|_| !untold) {
+                if let Some(mark) = unexplained(text) {
                     wrong.push(format!("{column}: {name} does not say what {mark} means"));
                 }
                 let (had, has) = (zeros(&whole[name]), zeros(text));

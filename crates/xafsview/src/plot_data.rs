@@ -26,7 +26,7 @@ use feffit::digits::statistic;
 use feffit::xasdata::{MonitorPolicy, average_curves, peak_in_range, resample_matrix, x_at_y};
 use rsplot::{Colormap, ColormapName};
 
-use crate::chi_io::one_line;
+use crate::chi_io::{NO_VALUE, one_line};
 use crate::file_browser::FileBrowser;
 use crate::limit::Limit;
 use crate::outputs::write_named;
@@ -1729,9 +1729,6 @@ fn shared_x_grid(traces: &[(String, Vec<f64>, Vec<f64>)]) -> bool {
         None => false,
     }
 }
-
-/// What a table's mark for a missing number means.
-const NO_VALUE: &str = "NaN = no value";
 
 /// The heading of a table's x column, which says what NaN means where a value
 /// is `missing`. The wide layouts have no other place for it: Origin and

@@ -198,6 +198,16 @@ pub(crate) fn chik_string(header: &str, k: &[f64], chi: &[f64]) -> Result<String
     Ok(s)
 }
 
+/// What a table's mark for a missing number means.
+pub(crate) const NO_VALUE: &str = "NaN = no value";
+
+/// The header line that says it, in a table that has one: above the column
+/// names, which readers take from the last line.
+fn no_value(x: &[f64], y: &[f64]) -> Option<String> {
+    let missing = x.iter().chain(y).any(|v| v.is_nan());
+    missing.then(|| format!("# {NO_VALUE}"))
+}
+
 /// The header lines a `.xmu` tells the scan it was built from by
 /// ([`crate::outputs::Owner::Scan`]). The column names come last, where the
 /// column reader looks for them.
@@ -212,6 +222,9 @@ pub(crate) fn xmu_string(label: &str, source: Option<&str>, energy: &[f64], mu: 
     let _ = writeln!(s, "# {}", one_line(label));
     if let Some(source) = source {
         let _ = writeln!(s, "{XMU_SOURCE}{}", one_line(source));
+    }
+    if let Some(note) = no_value(energy, mu) {
+        let _ = writeln!(s, "{note}");
     }
     let _ = writeln!(s, "{XMU_COLUMNS}");
     for (&e, &m) in energy.iter().zip(mu) {
@@ -228,6 +241,9 @@ pub(crate) fn xmu_string(label: &str, source: Option<&str>, energy: &[f64], mu: 
 pub(crate) fn xy_string(header: &str, columns: &str, x: &[f64], y: &[f64]) -> String {
     let mut s = String::with_capacity(header.len() + x.len() * 34 + 96);
     s.push_str(header);
+    if let Some(note) = no_value(x, y) {
+        push_crlf(&mut s, &note);
+    }
     push_crlf(&mut s, &format!("# {columns}"));
     for (&xx, &yy) in x.iter().zip(y) {
         push_crlf(
@@ -403,6 +419,9 @@ mod tests {
                 let cell = row.split_whitespace().nth(1).unwrap();
                 assert_eq!(cell, spelled, "{text}");
                 let read = feffit::xasdata::ColumnFile::from_text(&text).unwrap();
+                assert_eq!(read.labels[0], "energy", "{text}");
+                let note = text.lines().filter(|l| *l == "# NaN = no value");
+                assert_eq!(note.count(), usize::from(missing.is_nan()), "{text}");
                 let read = read.column(1).unwrap()[1];
                 assert!(read == missing || (read.is_nan() && missing.is_nan()));
             }

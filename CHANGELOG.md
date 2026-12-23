@@ -641,6 +641,8 @@ versioned independently.
   saved from Plot Data, exported in-situ maps, the peak list and the
   file preview. It was saved or shown as zeros, or cut to four digits.
   The y values of a `.result` file are now in exponent form.
+- An `.xmu` or `.bkg` file with a point that has no number says in its
+  header what NaN means; a `.bkg` held a zero there.
 
 ## [0.4.1] - 2026-12-17
 
