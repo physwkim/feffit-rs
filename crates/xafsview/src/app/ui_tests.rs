@@ -4467,6 +4467,91 @@ fn a_saved_series_counts_the_fits_it_holds() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A call over several groups that did none of them is an error that names each;
+/// one that did some says which it did not.
+#[test]
+fn a_call_that_did_no_group_is_an_error() {
+    let dir = folder(
+        "nogroup",
+        &[
+            ("cu.dat", CU_XMU),
+            ("low.dat", &shifted(-2.0)),
+            ("std.dat", &shifted(1.0)),
+        ],
+    );
+    let mut h = harness();
+    load(
+        &mut h,
+        &["cu.dat", "low.dat", "std.dat"].map(|n| dir.join(n)),
+    );
+    let peak_fit = |h: &mut Harness<'static, XafsViewApp>| {
+        let args = serde_json::from_value(json!({
+            "groups": ["cu", "low"], "space": "flat",
+            "lineshapes": [{"shape": "gaussian", "center": 8990.0}],
+        }));
+        let app = h.state_mut();
+        app.peak_fit.apply_mcp(&app.session.groups, &args.unwrap())
+    };
+    let lcf = |h: &mut Harness<'static, XafsViewApp>| {
+        let args = json!({
+            "standards": ["cu", "std"], "array": "flat", "emin": 8950, "emax": 9020,
+            "series": true,
+        });
+        let args = serde_json::from_value(args).unwrap();
+        let app = h.state_mut();
+        app.lcf.apply_mcp(&app.session.groups, &[0, 1], &args)
+    };
+    let unflatten = |h: &mut Harness<'static, XafsViewApp>, i: usize| {
+        let app = h.state_mut();
+        app.session.change(i, |g| g.flat = None);
+        h.run();
+    };
+    unflatten(&mut h, 1);
+    let said = peak_fit(&mut h).unwrap();
+    assert!(said.starts_with("Fit 1 of 2 group(s)"), "{said}");
+    assert!(said.contains("; not fitted: low: no flat"), "{said}");
+    let said = lcf(&mut h).unwrap();
+    assert!(said.contains("\n# 1\t1\tlow: "), "{said}");
+    unflatten(&mut h, 0);
+    let why = peak_fit(&mut h).unwrap_err();
+    assert!(why.starts_with("Fit 0 of 2 group(s)"), "{why}");
+    assert!(
+        why.contains("cu: no flat") && why.contains("low: no flat"),
+        "{why}"
+    );
+    let why = lcf(&mut h).unwrap_err();
+    assert!(why.starts_with("no group was fitted\n"), "{why}");
+    assert!(why.contains("\n# 0\t0\tcu: "), "{why}");
+
+    // χ(R) is of a transform, which none of these has.
+    let ctx = h.ctx.clone();
+    h.state_mut().session.change(0, |g| g.chir_mag = None);
+    let add = |h: &mut Harness<'static, XafsViewApp>, item: &str| {
+        let args = json!({"graph_item": item, "action": "add_groups"});
+        let args = serde_json::from_value(args).unwrap();
+        let said = h.state_mut().apply_mcp_plot_data(&ctx, args);
+        h.run();
+        said
+    };
+    add(&mut h, "r.chi").unwrap();
+    for i in [1, 2] {
+        h.state_mut().session.change(i, |g| g.chir_mag = None);
+    }
+    let said = add(&mut h, "norm").unwrap();
+    assert!(said.contains("Added 3 group(s)."), "{said}");
+    const NONE: &str = "No loaded group has data for \"r.chi\": cu, low, std.";
+    assert_eq!(add(&mut h, "r.chi").unwrap_err(), NONE);
+    let said = plot_data(&mut h, json!({}));
+    assert!(said.contains("displayed norm vs"), "{said}");
+    assert!(said.contains("3 group(s)"), "{said}");
+    plot_data(&mut h, json!({"graph_item": "r.chi"}));
+    click(&mut h, "Add loaded groups");
+    h.get_by_label(NONE);
+    let said = plot_data(&mut h, json!({}));
+    assert!(said.contains("3 group(s)"), "{said}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Each group's `(row, index, group)` in a table of tab-separated columns.
 fn numbered(table: &str) -> Vec<(String, usize, String)> {
     let header = table.lines().find(|l| l.contains("\tgroup\t")).unwrap();
@@ -9600,11 +9685,12 @@ fn a_group_left_out_of_several_is_named_until_it_changes() {
     assert!(!named(&h, left_out));
     h.state_mut().rebin.open = false;
 
-    let left_out = "far: ";
+    let left_out = "far: no flattened";
+    h.state_mut().session.change(2, |g| g.flat = None);
     let fit = |h: &mut Harness<'static, XafsViewApp>, groups: [&str; 2]| {
         let app = h.state_mut();
         let args = serde_json::json!({
-            "groups": groups, "emin": 8960.0, "emax": 9000.0,
+            "groups": groups, "emin": -20.0, "emax": 20.0,
             "lineshapes": [{"shape": "gaussian", "center": 8990.0}],
         });
         app.peak_fit

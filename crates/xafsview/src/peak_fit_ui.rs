@@ -833,6 +833,7 @@ impl PeakFitWindow {
             self.added = added;
         }
         let mut msg = String::new();
+        let mut none_fitted = false;
         if a.groups.is_some() {
             self.fit_sequence(groups, &which);
             if let Some(s) = self.sequence.get(groups) {
@@ -840,7 +841,10 @@ impl PeakFitWindow {
                 if let Some(e) = self.failed(groups, "; ") {
                     msg.push_str(&format!("; not fitted: {e}"));
                 }
-                msg.push_str(&format!("\n{}", sequence_table(&s.rows)));
+                none_fitted = s.rows.iter().all(|r| r.fit.is_err());
+                if !none_fitted {
+                    msg.push_str(&format!("\n{}", sequence_table(&s.rows)));
+                }
             }
         } else {
             self.run(groups, fit);
@@ -860,7 +864,7 @@ impl PeakFitWindow {
             let saved = saved.map_err(|e| format!("{e}\n{msg}"))?;
             msg.push_str(&format!("\n{saved}"));
         }
-        Ok(msg)
+        if none_fitted { Err(msg) } else { Ok(msg) }
     }
 
     /// Every argument of a `peak_fit` call checked, the window left as it

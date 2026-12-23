@@ -619,6 +619,8 @@ versioned independently.
   of the spectrum picked before. Where the edge found is not a K or L
   one it leaves the element and the edge to be set, and runs only once
   they are.
+- MCP `plot_data` with `add_groups` is an error when no loaded group has
+  a curve of the graph item, and keeps the curves it had.
 
 ## [0.4.1] - 2026-12-17
 

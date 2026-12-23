@@ -22,9 +22,7 @@ use std::path::PathBuf;
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
 use egui::Color32;
-use feffit::xasdata::{
-    MonitorPolicy, XasGroup, average_curves, peak_in_range, resample_matrix, x_at_y,
-};
+use feffit::xasdata::{MonitorPolicy, average_curves, peak_in_range, resample_matrix, x_at_y};
 use rsplot::{Colormap, ColormapName};
 
 use crate::chi_io::one_line;
@@ -189,6 +187,35 @@ fn group_trace(groups: &Groups, i: usize, item: GraphItem) -> Option<GroupTrace>
         x,
         y,
     })
+}
+
+/// Each group's curve of `item` and the groups without one, or why none has.
+fn group_traces(groups: &Groups, item: GraphItem) -> Result<(Vec<GroupTrace>, Vec<&str>), String> {
+    if groups.is_empty() {
+        return Err("No loaded groups to add.".to_owned());
+    }
+    if !item_derivable(item) {
+        return Err(format!(
+            "{:?} is a file product — Add loaded groups needs an xmu / chi graph item.",
+            item.label()
+        ));
+    }
+    let mut added = Vec::new();
+    let mut without = Vec::new();
+    for (i, g) in groups.iter().enumerate() {
+        match group_trace(groups, i, item) {
+            Some(t) => added.push(t),
+            None => without.push(&*g.label),
+        }
+    }
+    if added.is_empty() {
+        return Err(format!(
+            "No loaded group has data for {:?}: {}.",
+            item.label(),
+            without.join(", ")
+        ));
+    }
+    Ok((added, without))
 }
 
 /// Whether "Add loaded groups" can derive `item` from a session group at all.
@@ -1034,26 +1061,9 @@ impl PlotDataWindow {
     }
 
     /// "Add loaded groups": overlay every session group as the current graph
-    /// item, replacing the previously added set. The button is disabled for
-    /// the two `Err` cases; MCP reports them.
+    /// item, replacing the previously added set, unless there is none to add.
     fn add_loaded_groups(&mut self, groups: &Groups) -> Result<String, String> {
-        if groups.is_empty() {
-            return Err("No loaded groups to add.".to_owned());
-        }
-        if !item_derivable(self.graph_item) {
-            return Err(format!(
-                "{:?} is a file product — Add loaded groups needs an xmu / chi graph item.",
-                self.graph_item.label()
-            ));
-        }
-        let mut added: Vec<GroupTrace> = Vec::new();
-        let mut without: Vec<&str> = Vec::new();
-        for (i, g) in groups.iter().enumerate() {
-            match group_trace(groups, i, self.graph_item) {
-                Some(t) => added.push(t),
-                None => without.push(&g.label),
-            }
-        }
+        let (added, without) = group_traces(groups, self.graph_item)?;
         self.loaded.set_groups(added);
         self.traces_changed();
         let n = self.loaded.groups().len();
@@ -1175,7 +1185,7 @@ impl PlotDataWindow {
     pub fn check_mcp(
         &self,
         a: &crate::mcp::PlotDataArgs,
-        groups: &[XasGroup],
+        groups: &Groups,
         fit_sent: bool,
     ) -> Result<PlotDataCall, String> {
         let item = match &a.graph_item {
@@ -1221,16 +1231,7 @@ impl PlotDataWindow {
         let action = match a.action.as_deref().map(str::to_ascii_lowercase).as_deref() {
             None => None,
             Some("add_groups") => {
-                let graph_item = item.map_or(self.graph_item, |(_, gi)| gi);
-                if groups.is_empty() {
-                    return Err("No loaded groups to add.".to_owned());
-                }
-                if !item_derivable(graph_item) {
-                    return Err(format!(
-                        "{:?} is a file product — Add loaded groups needs an xmu / chi graph item.",
-                        graph_item.label()
-                    ));
-                }
+                group_traces(groups, item.map_or(self.graph_item, |(_, gi)| gi))?;
                 Some(PlotDataAction::AddGroups)
             }
             Some("clear") => Some(PlotDataAction::Clear),
@@ -2295,6 +2296,7 @@ mod tests {
     /// or that are file products (DatK) yield nothing.
     #[test]
     fn group_trace_derives_present_stages_only() {
+        use feffit::xasdata::XasGroup;
         let g = XasGroup::from_chi("s1", vec![1.0, 2.0, 3.0], vec![0.1, 0.2, 0.3]);
         let of = Groups::from(vec![g]);
         let t = group_trace(&of, 0, GraphItem::ChiK).expect("χ(k) present");

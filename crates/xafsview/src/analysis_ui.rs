@@ -609,6 +609,10 @@ impl LcfWindow {
                 let saved = saved.map_err(|e| format!("{e}\n{text}"))?;
                 text.push_str(&saved);
             }
+            let series = self.series.get(groups);
+            if series.is_none_or(|s| s.rows.iter().all(|r| r.fit.is_err())) {
+                return Err(format!("no group was fitted\n{text}"));
+            }
             return Ok(text);
         }
         if a.run.unwrap_or(true) {
