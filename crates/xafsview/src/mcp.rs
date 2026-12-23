@@ -740,6 +740,8 @@ pub struct MbackArgs {
     /// the one picked too, re-guesses the element and edge: the edge nearest
     /// the group's E0; of an Athena project, the edge it names where E0 is at
     /// it, or at no edge and the data reach it, or that element's edge at E0.
+    /// Where that is an M5 edge, which MBACK does not take, a run needs `z`
+    /// and `edge`.
     pub spectrum: Option<GroupRef>,
     /// Element atomic number Z, after the guess.
     #[schemars(transform = crate::mback_ui::Z.schema())]

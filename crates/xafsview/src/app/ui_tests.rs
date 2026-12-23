@@ -2643,6 +2643,73 @@ fn mback_guesses_the_element_of_a_spectrum_not_computed_yet() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A spectrum of an M5 edge, which MBACK does not take, has no guess: the window
+/// does not keep the element of the group before, and a run needs both given.
+#[test]
+fn mback_keeps_no_element_for_an_edge_it_does_not_take() {
+    use serde_json::json;
+    let dir = folder(
+        "mbackm5",
+        &[("cu.dat", CU_XMU), ("np.dat", &shifted(-5312.0))],
+    );
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("np.dat")]);
+    let app = h.state_mut();
+    let mut g = app.session.groups[1].clone();
+    g.e0 = Some(3667.0);
+    app.apply_group_changes(vec![GroupChange::Replace(1, g)]);
+    let call = |h: &mut Harness<'static, XafsViewApp>, args: serde_json::Value| {
+        let app = h.state_mut();
+        let args = serde_json::from_value(args).unwrap();
+        let said = app.mback.apply_mcp(&app.session.groups, &args);
+        h.run();
+        said
+    };
+    let element = |h: &Harness<'static, XafsViewApp>| {
+        let role = egui::accesskit::Role::SpinButton;
+        h.get_by_role_and_label(role, "element Z").value().unwrap()
+    };
+    let can_run = |h: &Harness<'static, XafsViewApp>| {
+        !h.get_by_label("Run MBACK").accesskit_node().is_disabled()
+    };
+    const WHY: &str = "MBACK takes a K, L1, L2 or L3 edge, and this spectrum's is Np M5: set the \
+                       element Z and the edge";
+
+    call(&mut h, json!({"spectrum": "cu"})).unwrap();
+    for given in [
+        json!({"spectrum": "np"}),
+        json!({"spectrum": "np", "z": 93}),
+        json!({"spectrum": "np", "edge": "L3"}),
+    ] {
+        assert_eq!(call(&mut h, given).unwrap_err(), WHY);
+        let said = call(&mut h, json!({"run": false})).unwrap();
+        let before = "spectrum cu, Z 29 (Cu) K edge: MBACK edge step";
+        assert!(said.starts_with(before), "{said}");
+    }
+    assert!(can_run(&h));
+
+    let said = call(&mut h, json!({"spectrum": "np", "run": false})).unwrap();
+    let none = "spectrum np, Z not set, edge not set: no result";
+    assert_eq!(said, format!("{none}; {WHY}"));
+    h.get_by_label(WHY);
+    assert_eq!(element(&h), "—");
+    assert!(!can_run(&h));
+    type_in(&mut h, "element Z", "93");
+    assert_eq!(element(&h), "93");
+    h.get_by_label(WHY);
+    assert!(!can_run(&h));
+    click(&mut h, "L3");
+    assert!(can_run(&h) && h.query_by_label(WHY).is_none());
+    h.get_by_label_contains("Np L3 is tabulated at");
+    click(&mut h, "Run MBACK");
+    let said = call(&mut h, json!({"run": false})).unwrap();
+    assert!(said.starts_with("spectrum np, Z 93 (Np) L3 edge"), "{said}");
+
+    let said = call(&mut h, json!({"spectrum": "cu", "run": false})).unwrap();
+    assert!(said.contains("Z 29 (Cu) K edge"), "{said}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// An E0 set outside the energies leaves a computed group at the E0 found. Not
 /// computed yet, the group has the one set, and MBACK refuses it.
 #[test]

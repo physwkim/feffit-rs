@@ -572,8 +572,6 @@ versioned independently.
   Athena's exceptions for edges rarely measured. Any K edge within 25 eV
   was taken over a nearer L3 edge: Er L3 at 8358 eV for Ni K, Pr L3 for
   Cr K, La L3 for V K.
-- MBACK guesses the element of a spectrum not computed yet; it kept that
-  of the spectrum picked before.
 - The library's `mback`, `mback_norm` and `diffkk` refuse energies that
   run back: `mback` could panic on them, and `mback_norm` matched over
   the wrong points. The app sorts a scan when it reads it.
@@ -617,6 +615,10 @@ versioned independently.
   whose amplitude ended at 0, shows none either; the others keep theirs.
 - A Plot Data file with NaN in place of a missing value says what it
   means, in the heading of its x column.
+- MBACK guesses the element of a spectrum not computed yet; it kept that
+  of the spectrum picked before. Where the edge found is not a K or L
+  one it leaves the element and the edge to be set, and runs only once
+  they are.
 
 ## [0.4.1] - 2026-12-17
 
