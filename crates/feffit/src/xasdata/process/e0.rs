@@ -1,10 +1,11 @@
 //! Athena's ways of setting a group's E0 (Demeter `Data/E0.pm` `e0`, the E0
 //! menus of Athena's main window and its Group menu).
 
+use super::align::AlignWith;
 use super::{ProcessError, change_whole, with_e0};
 use crate::number;
 use crate::xasdata::XasGroup;
-use crate::xasdata::athena::Stages;
+use crate::xasdata::athena::{Stages, foil_group, settings_e0};
 use crate::xasdata::batch::ReduceParams;
 use crate::xasdata::reduce::normalize;
 use crate::xasproc::e0::resolve_e0;
@@ -146,19 +147,65 @@ pub fn recorded_edge(g: &XasGroup) -> Option<(String, String)> {
 /// How close, in eV, an E0 is to the one a method gives when it is that one,
 /// typed to two decimals.
 const SAME: f64 = 0.01;
-/// The least energy shift, in eV, [`shift_note`] tells of: a point of a scan.
-/// The E0s of one sample's scans differ by as much.
+/// The least energy shift, in eV, an E0 from before it is told for: a point of
+/// a scan. The E0s of one sample's scans differ by as much.
 const LEAST_SHIFT: f64 = 0.5;
 
-/// What is wrong with `set`, the E0 set for `g`, when it is from before `g`'s
-/// energy shift: when a method gives it on the energies before that shift and
-/// none does now. How far it lies from the edge does not tell: a white line
-/// may lie as far above it as a shift.
-pub(crate) fn shift_note(g: &XasGroup, set: f64) -> Option<String> {
+/// An E0 set for a group before an energy shift, which leaves it where it is.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct E0BeforeShift {
+    /// The label of the group it was set for.
+    pub of: String,
+    /// Which of that group's spectra it is the E0 of.
+    pub spectrum: AlignWith,
+    pub e0: f64,
+    /// The energy shift since, eV.
+    pub shift: f64,
+    /// Where the edge of that group is found after it, eV.
+    pub found: f64,
+}
+
+impl E0BeforeShift {
+    fn says(&self, whose: &str) -> String {
+        let E0BeforeShift {
+            of: _,
+            spectrum: _,
+            e0,
+            shift,
+            found,
+        } = self;
+        format!(
+            "E0 {e0:.2} eV{whose} is from before its energy shift of {shift:.2} eV: \
+             the edge is now found at {found:.2} eV"
+        )
+    }
+}
+
+fn set_e0_of(g: &XasGroup, spectrum: AlignWith) -> Option<f64> {
+    match spectrum {
+        AlignWith::Mu => settings_e0(g),
+        AlignWith::Reference => g.reference.as_ref()?.e0,
+    }
+}
+
+/// The E0 set for a spectrum of `g` when it is from before `g`'s energy shift:
+/// when a method gives it on the energies before that shift and none does now.
+/// How far it lies from the edge does not tell: a white line may lie as far
+/// above it as a shift.
+fn before_shift(g: &XasGroup, spectrum: AlignWith) -> Option<E0BeforeShift> {
+    let set = set_e0_of(g, spectrum)?;
     let shift = g.energy_shift;
     if shift.abs() < LEAST_SHIFT {
         return None;
     }
+    let foil;
+    let g = match spectrum {
+        AlignWith::Mu => g,
+        AlignWith::Reference => {
+            foil = foil_group(g, g.reference.as_ref()?, g.label.clone());
+            &foil
+        }
+    };
     let fallback = ReduceParams::default();
     let params = g.settings(&fallback);
     let found = e0_by(g, E0Method::Default, &params).ok()?;
@@ -179,17 +226,63 @@ pub(crate) fn shift_note(g: &XasGroup, set: f64) -> Option<String> {
         }
         before |= (set + shift - e0).abs() < SAME;
     }
-    before.then(|| {
-        format!(
-            "E0 {set:.2} eV is from before its energy shift of {shift:.2} eV: \
-             the edge is now found at {found:.2} eV"
-        )
+    before.then(|| E0BeforeShift {
+        of: g.label.clone(),
+        spectrum,
+        e0: set,
+        shift,
+        found,
     })
 }
 
-/// [`shift_note`] for a group's foil, whose E0 the Set E0 methods do not set.
-pub(crate) fn foil_shift_note(foil: &XasGroup, set: f64) -> Option<String> {
-    Some(shift_note(foil, set)? + ", calibrate by the foil from there")
+/// Those of [`XasGroup::e0_before_shift`] that are still the E0 set for this
+/// spectrum of `g`, at its energies as they are now. The χ(k) of a group
+/// without μ(E) stays the one it was made with.
+fn taken(g: &XasGroup, spectrum: AlignWith) -> Vec<E0BeforeShift> {
+    let set = set_e0_of(g, spectrum);
+    let now = |t: &E0BeforeShift| E0BeforeShift {
+        shift: t.shift + g.energy_shift,
+        found: t.found + g.energy_shift,
+        ..t.clone()
+    };
+    g.e0_before_shift
+        .iter()
+        .filter(|t| t.spectrum == spectrum && (g.mu.is_empty() || set == Some(t.e0)))
+        .map(now)
+        .filter(|t| t.shift.abs() >= LEAST_SHIFT)
+        .collect()
+}
+
+/// The E0s from before an energy shift that this spectrum of `g` has, for a
+/// group made of it to say: its own, else those it was made with.
+pub(super) fn left_behind(g: &XasGroup, spectrum: AlignWith) -> Vec<E0BeforeShift> {
+    if spectrum == AlignWith::Mu && g.e0_outside().is_some() {
+        return Vec::new();
+    }
+    before_shift(g, spectrum).map_or_else(|| taken(g, spectrum), |own| vec![own])
+}
+
+/// What is wrong with the E0 set for a spectrum of `g` when it is from before
+/// an energy shift, and what to do about it: the Set E0 methods do not set a
+/// foil's.
+pub(crate) fn shift_note(g: &XasGroup, spectrum: AlignWith) -> Option<String> {
+    let then = match spectrum {
+        AlignWith::Mu => "set E0 again",
+        AlignWith::Reference => "calibrate by the foil from there",
+    };
+    if let Some(own) = before_shift(g, spectrum) {
+        return Some(format!("{}, {then}", own.says("")));
+    }
+    let (of, then) = if g.mu.is_empty() {
+        ("of", "set it again there and make this χ(k) again")
+    } else {
+        ("taken from", then)
+    };
+    let taken: Vec<String> = taken(g, spectrum)
+        .iter()
+        .map(|t| t.says(&format!(", {of} {},", t.of)))
+        .collect();
+    (!taken.is_empty()).then(|| format!("{}, {then}", taken.join("; ")))
 }
 
 /// Fails where a computation of `g` would not take `e0`, which lies outside its

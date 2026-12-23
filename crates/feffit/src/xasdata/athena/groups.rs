@@ -769,6 +769,10 @@ fn sorted(record: &AthenaRecord) -> AthenaRecord {
     record
 }
 
+/// A record's setting of ours for [`XasGroup::e0_before_shift`]. Demeter skips
+/// one it does not know, and leaves it out when it saves the project.
+const E0_BEFORE_SHIFT: &str = "xafsview_e0_before_shift";
+
 fn import(
     record: &AthenaRecord,
     project: u64,
@@ -862,6 +866,10 @@ fn import(
     };
     group.importance = athena.importance();
     group.absorber = athena.absorber();
+    group.e0_before_shift = record
+        .arg_str(E0_BEFORE_SHIFT)
+        .and_then(|told| serde_json::from_str(told).ok())
+        .unwrap_or_default();
     group.source_header = athena.titles();
     group.merged = match record.arg_str("is_merge").map(str::trim) {
         Some("e") => Some(MergeSpace::Mu),
@@ -1165,6 +1173,7 @@ fn export(
         merged,
         source_header,
         made_from,
+        e0_before_shift,
         // Of `g`, or of it normalized, below.
         edge_step: _,
         pre1: _,
@@ -1299,6 +1308,12 @@ fn export(
         None => "0",
     };
     r.set_arg("is_merge", merged);
+    r.args.retain(|(k, _)| k != E0_BEFORE_SHIFT);
+    if !e0_before_shift.is_empty()
+        && let Ok(told) = serde_json::to_string(e0_before_shift)
+    {
+        r.set_arg(E0_BEFORE_SHIFT, told);
+    }
 
     let chi_only = energy.is_empty();
     if chi_only {

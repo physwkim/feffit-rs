@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use feffit::xasdata::process::align::{AlignWith, apply_alignment, calibrate_group, shift_group};
 use feffit::xasdata::process::difference::DiffForm;
-use feffit::xasdata::process::e0::{E0Method, set_e0};
+use feffit::xasdata::process::e0::{E0BeforeShift, E0Method, set_e0};
 use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
 use feffit::xasdata::process::rebin::{RebinGrid, rebin_group};
 use feffit::xasdata::process::{How, change_data_type, compute_like};
@@ -165,6 +165,13 @@ fn mu_group() -> XasGroup {
     g.importance = Some(3.0);
     g.absorber = Some(("Cu".to_owned(), "K".to_owned()));
     g.merged = Some(MergeSpace::Chi);
+    g.e0_before_shift = vec![E0BeforeShift {
+        of: "a".to_owned(),
+        spectrum: AlignWith::Mu,
+        e0: 8980.5,
+        shift: 1.5,
+        found: 8982.0,
+    }];
     g
 }
 
@@ -367,6 +374,11 @@ const MADE: Table = &[
         "energy_shift energy_shift_error",
         "........",
         "its energies are the shifted ones",
+    ),
+    (
+        "e0_before_shift",
+        "SSS.SSSS",
+        "the source's, less its energy shift; a rebinned one finds its own",
     ),
 ];
 
@@ -758,6 +770,7 @@ fn chi_group() -> XasGroup {
         importance: mu.importance,
         absorber: mu.absorber,
         merged: mu.merged,
+        e0_before_shift: mu.e0_before_shift,
         ..XasGroup::from_chi("chi", mu.k.unwrap(), mu.chi.unwrap())
     }
 }

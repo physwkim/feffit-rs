@@ -622,6 +622,139 @@ fn an_e0_from_before_a_shift_is_told() {
     assert!(note.contains(" is outside its energies: "), "{note}");
 }
 
+/// A group made of one whose E0 is from before its energy shift is computed at
+/// that E0 on energies that are the shifted ones, and tells so: also when it is
+/// saved and read again, until its E0 is another or it is moved back.
+#[test]
+fn a_made_group_tells_the_e0_it_took_from_before_a_shift() {
+    let p = ReduceParams::default();
+    let (mut energy, mut mu) = cu();
+    energy.retain(|e| *e < 9430.0);
+    mu.truncate(energy.len());
+    let computed = |label: &str, moved: f64, shift: f64| {
+        let e = energy.iter().map(|e| e + moved).collect();
+        let mut g = XasGroup::from_mu(label, e, mu.clone());
+        g.reference = Some(Reference {
+            mu: mu.clone(),
+            e0: Some(find_e0(&g.energy, &mu).unwrap()),
+            athena: None,
+        });
+        Stages::Background.run(&mut g, &p).unwrap();
+        set_e0(&mut g, E0Method::Default, &p).unwrap();
+        apply_alignment(&mut g, shift, None, &p).unwrap();
+        g
+    };
+    let made = |how: How, of: &[&XasGroup]| {
+        let less = |y: &[f64]| y.iter().map(|v| 0.9 * v).collect::<Vec<_>>();
+        let mut g = match how {
+            How::Merge(space) => {
+                merge_groups(of, space, MergeWeight::Importance)
+                    .unwrap()
+                    .group
+            }
+            How::Rebin => rebin_group(of[0], &RebinGrid::default()).unwrap(),
+            How::CorrectedChi => {
+                let (k, chi) = (of[0].k.clone().unwrap(), of[0].chi.as_ref().unwrap());
+                XasGroup::made(of[0], &[], how, "made", k, less(chi))
+            }
+            How::Difference(_) | How::CorrectedMu => {
+                let (e, y) = (of[0].energy.clone(), less(&of[0].mu));
+                XasGroup::made(of[0], &of[1..], how, "made", e, y)
+            }
+        };
+        compute_like(&mut g, of[0], how, &p).unwrap();
+        g
+    };
+    let project = |g: &XasGroup, e0: Option<f64>| {
+        let mut project = AthenaProject::from_groups([g], &p, "test").project;
+        if let Some(e0) = e0 {
+            project.records[0].set_arg("bkg_e0", e0);
+        }
+        let read = AthenaProject::parse(&project.to_text()).unwrap();
+        let mut read = read.to_groups(&p).reduce(|| {}).groups;
+        read.remove(0).0
+    };
+    let session = |g: &XasGroup| -> XasGroup {
+        serde_json::from_str(&serde_json::to_string(g).unwrap()).unwrap()
+    };
+
+    let (cu, high) = (
+        computed("cu", 0.0, 0.0),
+        computed("Cu's \"높은\"", 2.0, -2.0),
+    );
+    let set = high.e0.unwrap();
+    let left = |whose: &str, shift: f64| {
+        format!(
+            "E0 {set:.2} eV{whose} is from before its energy shift of {shift:.2} eV: \
+             the edge is now found at {:.2} eV",
+            set + shift
+        )
+    };
+    let taken = |shift| left(", taken from Cu's \"높은\",", shift) + ", set E0 again";
+    let of_chi =
+        left(", of Cu's \"높은\",", -2.0) + ", set it again there and make this χ(k) again";
+    assert_eq!(high.e0_note(), Some(left("", -2.0) + ", set E0 again"));
+    let foil = AlignWith::Reference;
+    let calibrate = ", calibrate by the foil from there";
+    let of_foil = format!("the foil's {}{calibrate}", left("", -2.0));
+    assert_eq!(foil.e0_note(&high), Some(of_foil));
+    let foil_taken = format!(
+        "the foil's {}{calibrate}",
+        left(", taken from Cu's \"높은\",", -2.0)
+    );
+
+    let hows = [
+        How::Merge(MergeSpace::Mu),
+        How::Merge(MergeSpace::Norm),
+        How::Merge(MergeSpace::Chi),
+        How::Rebin,
+        How::Difference(DiffForm::Mu),
+        How::Difference(DiffForm::Norm),
+        How::CorrectedMu,
+        How::CorrectedChi,
+    ];
+    for how in hows {
+        let whole = made(how, &[&cu, &cu]);
+        assert_eq!(whole.e0_note(), None, "{how:?} of cu");
+        assert_eq!(foil.e0_note(&whole), None, "{how:?} of cu");
+        let mut g = made(how, &[&high, &cu]);
+        let (note, of_foil) = match how {
+            How::Rebin => (None, Some(&foil_taken)),
+            How::Merge(MergeSpace::Chi) | How::CorrectedChi => (Some(of_chi.clone()), None),
+            How::Merge(_) => (Some(taken(-2.0)), Some(&foil_taken)),
+            _ => (Some(taken(-2.0)), None),
+        };
+        for (what, g) in [
+            ("made", &g),
+            ("from a session", &session(&g)),
+            ("from a project", &project(&g, None)),
+        ] {
+            assert_eq!(g.e0_note(), note, "{how:?}, {what}");
+            assert_eq!(foil.e0_note(g).as_ref(), of_foil, "{how:?}, {what}");
+        }
+        if g.mu.is_empty() || note.is_none() {
+            continue;
+        }
+        let read = project(&g, Some(set - 2.0));
+        assert_eq!(read.e0_note(), None, "{how:?}: another E0 in the file");
+        let again = made(How::CorrectedMu, &[&g]);
+        assert_eq!(again.e0_note(), note, "{how:?}, and one made of it");
+        shift_group(&mut g, 1.0, None, &p).unwrap();
+        assert_eq!(g.e0_note(), Some(taken(-1.0)), "{how:?}: moved");
+        assert_eq!(project(&g, None).e0_note(), Some(taken(-1.0)), "{how:?}");
+        let mut back = g.clone();
+        shift_group(&mut back, 1.0, None, &p).unwrap();
+        assert_eq!(back.e0_note(), None, "{how:?}: moved back");
+        set_e0(&mut g, E0Method::Tabulated(set - 1.0), &p).unwrap();
+        assert_eq!(g.e0_note(), None, "{how:?}: set again");
+    }
+
+    let of_second = made(How::Merge(MergeSpace::Chi), &[&cu, &high]);
+    assert_eq!(of_second.e0_note(), Some(of_chi));
+    let of_second = made(How::Merge(MergeSpace::Mu), &[&cu, &high]);
+    assert_eq!(of_second.e0_note(), None, "computed at the first scan's E0");
+}
+
 /// A group of χ(k) alone has no μ(E) to move or compute again, and its χ(k)
 /// comes from nowhere else: a tool of μ(E) refuses it and leaves it whole.
 #[test]

@@ -6,7 +6,8 @@
 //! Demeter takes it on their unshifted energies and trims the shifted grid
 //! to it; with no shift the two are the same.
 
-use super::e0::foil_shift_note;
+use super::align::AlignWith;
+use super::e0::{left_behind, shift_note};
 use super::{How, ProcessError, interp_extrapolated};
 use crate::number;
 use crate::xasdata::athena::foil_group;
@@ -78,6 +79,11 @@ pub struct Merge {
     /// with no finite value, no edge to normalize it by or no weight, or each
     /// when the first scan has none. A merge of χ(k) has no foil, and names none here.
     pub foils_left_out: Vec<usize>,
+    /// The scans whose normalization or edge step the merge took at an E0
+    /// outside their data or from before their energy shift, each with what is
+    /// wrong; but for the first and those of a χ(k), which the group tells of
+    /// ([`e0_note`](XasGroup::e0_note)) once [computed](super::compute_like).
+    pub e0_notes: Vec<(usize, String)>,
     /// The scans whose foil the merge normalized at another E0 than the one set
     /// for it, or at one from before the energy shift, each with what is wrong.
     pub foil_notes: Vec<(usize, String)>,
@@ -208,10 +214,20 @@ pub fn merge_groups(
     group.stddev = Some(stddev);
     group.reference = foil;
     let in_foil = in_foil.unwrap_or_default();
+    if let Some(first) = in_foil.first() {
+        let left = left_behind(merged[first.scan], AlignWith::Reference);
+        group.e0_before_shift.extend(left);
+    }
     let has_foil = |n: &usize| space != MergeSpace::Chi && merged[*n].reference.is_some();
     let foils_left_out = (0..merged.len())
         .filter(|n| has_foil(n) && !in_foil.iter().any(|f| f.scan == *n))
         .map(|n| used[n])
+        .collect();
+    let at_their_e0 =
+        space == MergeSpace::Norm || (space == MergeSpace::Mu && weight == MergeWeight::EdgeStep);
+    let e0_notes = (merged.iter().zip(&used).skip(1))
+        .filter(|_| at_their_e0)
+        .filter_map(|(g, &i)| Some((i, g.e0_note()?)))
         .collect();
     let foil_notes = in_foil
         .into_iter()
@@ -224,6 +240,7 @@ pub fn merge_groups(
         points_left_out,
         scans_with_gaps,
         foils_left_out,
+        e0_notes,
         foil_notes,
     })
 }
@@ -320,8 +337,8 @@ fn merge_foils(
     let held = foils.iter().map(|(n, _, own, _)| FoilMerged {
         scan: *n,
         note: own.e0_outside().or_else(|| {
-            let set = own.reduced_with.as_ref()?.pre.e0?;
-            foil_shift_note(own, set)
+            own.reduced_with.as_ref()?;
+            shift_note(scans[*n], AlignWith::Reference)
         }),
     });
     Some((foil, held.collect()))

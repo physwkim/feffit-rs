@@ -302,6 +302,22 @@ fn a_foils_e0_from_before_a_shift_is_told() {
         let merged = merge_groups(&[&scan, &scan], space, MergeWeight::Importance).unwrap();
         assert_eq!(merged.foil_notes, told, "{space:?}");
     }
+    set_e0(
+        &mut scan,
+        E0Method::Tabulated(found),
+        &ReduceParams::default(),
+    )
+    .unwrap();
+    let own = scan.e0_note().unwrap();
+    for (space, weight, told) in [
+        (MergeSpace::Mu, MergeWeight::Importance, None),
+        (MergeSpace::Mu, MergeWeight::EdgeStep, Some(own.clone())),
+        (MergeSpace::Norm, MergeWeight::Importance, Some(own)),
+    ] {
+        let merged = merge_groups(&[&scan, &scan], space, weight).unwrap();
+        let told: Vec<_> = told.into_iter().map(|note| (1, note)).collect();
+        assert_eq!(merged.e0_notes, told, "{space:?} by {weight:?}");
+    }
     for e0 in [None, Some(found + 5.0)] {
         g.reference = foil(e0);
         assert_eq!(notes(&g), [None, None], "{e0:?}");

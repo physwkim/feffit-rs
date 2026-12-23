@@ -9,12 +9,12 @@
 
 use std::ops::Range;
 
-use super::e0::{check_e0, foil_shift_note};
+use super::e0::{check_e0, shift_note};
 use super::{ProcessError, change_whole, interp_extrapolated};
 use crate::lm::{LmResult, LmfitConfig, lmfit_leastsq, uncertainty};
 use crate::number;
 use crate::xasdata::XasGroup;
-use crate::xasdata::athena::{Stages, foil_group};
+use crate::xasdata::athena::Stages;
 use crate::xasdata::batch::ReduceParams;
 use crate::xasproc::deconvolve::savitzky_golay;
 use crate::xasproc::mathutils::{dmude, index_of};
@@ -104,7 +104,7 @@ pub struct Alignment {
 }
 
 /// Which of a group's spectra an alignment compares.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AlignWith {
     /// Its μ(E).
     Mu,
@@ -151,11 +151,7 @@ impl AlignWith {
     pub fn e0_note(self, g: &XasGroup) -> Option<String> {
         match self {
             AlignWith::Mu => g.e0_note(),
-            AlignWith::Reference => {
-                let foil = g.reference.as_ref()?;
-                let note = foil_shift_note(&foil_group(g, foil, g.label.clone()), foil.e0?)?;
-                Some(format!("the foil's {note}"))
-            }
+            AlignWith::Reference => Some(format!("the foil's {}", shift_note(g, self)?)),
         }
     }
 

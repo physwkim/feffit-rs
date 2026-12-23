@@ -21,6 +21,8 @@ use serde::{Deserialize, Serialize};
 use crate::digits::given;
 use crate::xasdata::athena::AthenaArgs;
 use crate::xasdata::batch::ReduceParams;
+use crate::xasdata::process::align::AlignWith;
+use crate::xasdata::process::e0::{E0BeforeShift, shift_note};
 use crate::xasdata::process::merge::MergeSpace;
 
 /// One XAS spectrum and every reduction stage computed from it.
@@ -187,6 +189,11 @@ pub struct XasGroup {
     /// `is_merge`, under which Athena plots that spread.
     #[serde(default)]
     pub merged: Option<MergeSpace>,
+    /// The E0s from before an energy shift that its sources and their foils had
+    /// when a tool made it of them, for [`e0_note`](Self::e0_note) to tell: its
+    /// own energies are the shifted ones, which do not.
+    #[serde(default)]
+    pub e0_before_shift: Vec<E0BeforeShift>,
 }
 
 /// Athena's data types of μ(E).
@@ -263,13 +270,11 @@ impl XasGroup {
 
     /// What is wrong with the E0 set for it. One outside its data: a reduction
     /// then takes the one it finds, as larch does. One from before its energy
-    /// shift: that leaves a set E0 where it is, as Athena's does.
+    /// shift, or that of the group it was made of: that leaves a set E0 where
+    /// it is, as Athena's does.
     pub fn e0_note(&self) -> Option<String> {
-        self.e0_outside().or_else(|| {
-            let set = crate::xasdata::athena::settings_e0(self)?;
-            let note = crate::xasdata::process::e0::shift_note(self, set)?;
-            Some(note + ", set E0 again")
-        })
+        self.e0_outside()
+            .or_else(|| shift_note(self, AlignWith::Mu))
     }
 
     pub(crate) fn e0_outside(&self) -> Option<String> {
@@ -337,6 +342,7 @@ impl XasGroup {
             importance: _,
             absorber: _,
             merged: _,
+            e0_before_shift: _,
             // The columns.
             i0,
             it,

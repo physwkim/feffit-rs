@@ -2,7 +2,9 @@
 //! every tool here: its fields in [`XasGroup::made`], the settings it is
 //! computed with in [`compute_like`].
 
+use super::align::AlignWith;
 use super::difference::DiffForm;
+use super::e0::left_behind;
 use super::merge::MergeSpace;
 use super::{change_whole, with_e0};
 use crate::xasdata::athena::{Stages, for_any_group};
@@ -16,7 +18,7 @@ pub enum How {
     /// Scans merged in this space; the source is the first one, of which
     /// Athena's merge is a clone.
     Merge(MergeSpace),
-    /// μ(E) on another grid; the source's columns are on it already.
+    /// μ(E) on another grid, which the tool puts the source's columns on too.
     Rebin,
     /// A difference spectrum of this form; the source is the data.
     Difference(DiffForm),
@@ -102,6 +104,8 @@ impl XasGroup {
             iref: _,
             stddev: _,
             merged: _,
+            // `left_behind` reads it.
+            e0_before_shift: _,
             // Kept by all, or as `how` says.
             absorber,
             source_header,
@@ -118,6 +122,14 @@ impl XasGroup {
             XasGroup::from_mu(label, x, y)
         };
         let sources = [&[source], with].concat();
+        group.e0_before_shift = match how {
+            // It finds its own, and keeps the foil.
+            How::Rebin => left_behind(source, AlignWith::Reference),
+            How::Merge(MergeSpace::Chi) => (sources.iter())
+                .flat_map(|g| left_behind(g, AlignWith::Mu))
+                .collect(),
+            _ => left_behind(source, AlignWith::Mu),
+        };
         let sources: Vec<&str> = sources.iter().map(|g| g.label.as_str()).collect();
         group.made_from = Some(format!("{} of {}", how.tool(), sources.join(", ")));
         group.absorber = absorber.clone();
