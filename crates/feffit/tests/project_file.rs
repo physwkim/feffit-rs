@@ -17,28 +17,41 @@ use rust_hdf5::format::messages::filter::FilterPipeline;
 use rust_hdf5::{DatatypeMessage, H5Dataset, H5File, H5Group, HBool, StorageLayout};
 use tree::{Folder, Rng, contents};
 
-/// Notes the largest single request for memory.
+/// Notes the largest single request for memory, and the most that was held
+/// at a time.
 struct Watched;
 
 static LARGEST: AtomicUsize = AtomicUsize::new(0);
+static HELD: AtomicUsize = AtomicUsize::new(0);
+static MOST_HELD: AtomicUsize = AtomicUsize::new(0);
+
+impl Watched {
+    fn take(size: usize) {
+        LARGEST.fetch_max(size, Ordering::Relaxed);
+        let held = HELD.fetch_add(size, Ordering::Relaxed) + size;
+        MOST_HELD.fetch_max(held, Ordering::Relaxed);
+    }
+}
 
 unsafe impl GlobalAlloc for Watched {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        LARGEST.fetch_max(layout.size(), Ordering::Relaxed);
+        Watched::take(layout.size());
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn dealloc(&self, memory: *mut u8, layout: Layout) {
+        HELD.fetch_sub(layout.size(), Ordering::Relaxed);
         unsafe { System.dealloc(memory, layout) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        LARGEST.fetch_max(layout.size(), Ordering::Relaxed);
+        Watched::take(layout.size());
         unsafe { System.alloc_zeroed(layout) }
     }
 
     unsafe fn realloc(&self, memory: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        LARGEST.fetch_max(size, Ordering::Relaxed);
+        Watched::take(size);
+        HELD.fetch_sub(layout.size(), Ordering::Relaxed);
         unsafe { System.realloc(memory, layout, size) }
     }
 }
@@ -51,6 +64,14 @@ fn open_watched(path: &Path) -> (Result<Group, ProjectError>, usize) {
     LARGEST.store(0, Ordering::Relaxed);
     let opened = open(path);
     (opened, LARGEST.load(Ordering::Relaxed))
+}
+
+/// Opens `path` and returns the most memory that took at a time, too.
+fn open_held(path: &Path) -> (Result<Group, ProjectError>, usize) {
+    let before = HELD.load(Ordering::Relaxed);
+    MOST_HELD.store(before, Ordering::Relaxed);
+    let opened = open(path);
+    (opened, MOST_HELD.load(Ordering::Relaxed) - before)
 }
 
 fn write(path: &Path, root: &Group) -> Result<(), ProjectError> {
@@ -401,6 +422,9 @@ fn what_the_file_cannot_hold_is_refused_with_its_place() {
         "note".into(),
         Attribute::Texts(vec!["a".into(), "a\0b".into()]),
     );
+    let mut listed = Group::default();
+    let many = Attribute::Texts(vec![String::new(); 257]);
+    listed.attributes.insert("list".into(), many);
     let mut nested = Group::default();
     for _ in 0..40 {
         nested = group([("g", nested.into())]);
@@ -420,6 +444,10 @@ fn what_the_file_cannot_hold_is_refused_with_its_place() {
         ),
         (group([("a\0b", one())]), "/: has a member named \"a\\0b\""),
         (group([("g", noted.into())]), "/g@note: has a NUL"),
+        (
+            group([("g", listed.into())]),
+            "/g@list: has 257 texts, over 256",
+        ),
         (
             group([("t", encoded.into())]),
             "/t@encoding: is written by the saving itself",
@@ -514,7 +542,7 @@ fn the_format_and_its_version_are_asked_before_the_rest() {
 }
 
 /// What another program may put into a file.
-type Write = Box<dyn Fn(&H5File)>;
+type Write<'a> = Box<dyn Fn(&H5File) + 'a>;
 
 #[test]
 fn a_foreign_value_is_refused_with_its_place() {
@@ -718,6 +746,158 @@ fn a_size_the_file_does_not_hold_is_refused_before_it_is_asked_for() {
         assert!(error.starts_with("/x: "), "{what}: {error}");
         assert!(largest < 1 << 20, "{what}: {largest} bytes at once");
     }
+}
+
+/// A file of `links` hard links to what `fill` makes at `/a`.
+fn linked(path: &Path, links: usize, fill: impl FnOnce(&H5File)) {
+    foreign(path, 0, |file| {
+        fill(file);
+        for n in 0..links {
+            file.root_group().link(&format!("b{n}"), "/a").unwrap();
+        }
+    });
+}
+
+#[test]
+fn what_many_links_lead_to_is_not_kept_for_each() {
+    let folder = Folder::new("many_links");
+    let path = folder.join("a.h5");
+    let long = "x".repeat(1 << 20);
+    let name = "x".repeat(60_000);
+    let cases: [(&str, usize, Write); 6] = [
+        (
+            "a text of a group",
+            200,
+            Box::new(|file| {
+                let made = file.root_group().create_group("a").unwrap();
+                made.set_attr_string("n", &long).unwrap();
+            }),
+        ),
+        (
+            "a text of a value",
+            200,
+            Box::new(|file| {
+                let made = file.new_dataset::<i64>().scalar().create("a").unwrap();
+                made.write_raw(&[1]).unwrap();
+                let made = made.new_attr::<rust_hdf5::VarLenUnicode>().shape(());
+                made.create("n").unwrap().write_string(&long).unwrap();
+            }),
+        ),
+        (
+            "a list of texts",
+            200,
+            Box::new(|file| {
+                let made = file.root_group().create_group("a").unwrap();
+                made.set_attr_string_array("n", &["a", &long]).unwrap();
+            }),
+        ),
+        (
+            "the name of an attribute",
+            2000,
+            Box::new(|file| {
+                let made = file.root_group().create_group("a").unwrap();
+                made.set_attr_numeric(&name, &1i64).unwrap();
+            }),
+        ),
+        (
+            "the name of a member",
+            2000,
+            Box::new(|file| {
+                let made = file.root_group().create_group("a").unwrap();
+                made.create_group(&name).unwrap();
+            }),
+        ),
+        (
+            "where a link leads",
+            2000,
+            Box::new(|file| {
+                let made = file.root_group().create_group("a").unwrap();
+                made.create_soft_link("x", &format!("/{name}")).unwrap();
+            }),
+        ),
+    ];
+    for (what, links, fill) in cases {
+        linked(&path, links, fill);
+        let (opened, held) = open_held(&path);
+        let Err(error) = opened else {
+            panic!("{what}: was opened, {held} bytes held");
+        };
+        let error = error.to_string();
+        assert!(error.starts_with('/'), "{what}: {error}");
+        // The HDF5 library keeps the attributes of an object itself, once for
+        // each link.
+        if !what.ends_with("attribute") {
+            assert!(held < 1 << 23, "{what}: {held}");
+        }
+    }
+}
+
+#[test]
+fn a_list_of_empty_texts_is_no_larger_than_the_file_can_hold() {
+    let folder = Folder::new("empty_texts");
+    let path = folder.join("a.h5");
+    let many = 1 << 20;
+    for encoded in [false, true] {
+        let bytes = match encoded {
+            true => format!("[{}\"\"]", "\"\",".repeat(many - 1)).into_bytes(),
+            false => vec![0; many],
+        };
+        foreign(&path, 0, |file| {
+            let data = file.new_dataset::<u8>();
+            let data = match encoded {
+                true => data,
+                false => data.datatype(DatatypeMessage::FixedString {
+                    size: 1,
+                    padding: 1,
+                    charset: 1,
+                }),
+            };
+            let length = [bytes.len() as u64];
+            let data = data.shape(length).chunk(&length);
+            let data = data.filter_pipeline(FilterPipeline::deflate(9));
+            let data = data.create("x").unwrap();
+            data.write_raw_bytes(&bytes).unwrap();
+            if encoded {
+                let encoding = data.new_attr::<rust_hdf5::VarLenUnicode>().shape(());
+                let encoding = encoding.create("encoding").unwrap();
+                encoding.write_string("json").unwrap();
+            }
+        });
+        let (opened, held) = open_held(&path);
+        let error = opened.expect_err("empty texts").to_string();
+        assert_eq!(error, "/x: is more than the file can hold");
+        assert!(held < 16 * many, "{encoded}: {held}");
+    }
+
+    for count in [4096, 4097, many] {
+        let mut some = vec![String::new(); count];
+        let mut root = group([("x", Value::Texts(some.clone()).into())]);
+        some[0] = "\0".to_owned();
+        root.members.insert("y".into(), Value::Texts(some).into());
+        write(&path, &root).unwrap();
+        assert!(open(&path).unwrap() == root, "{count}");
+    }
+}
+
+#[test]
+fn a_file_of_names_alone_is_read() {
+    let folder = Folder::new("names");
+    let path = folder.join("a.h5");
+    let long = "x".repeat(60_000);
+    let mut attributed = Group::default();
+    let one = Attribute::Whole(1);
+    attributed.attributes.insert("n".repeat(60_000), one);
+    let text = Attribute::Text("x".repeat(1 << 20));
+    attributed.attributes.insert("text".into(), text);
+    let texts = Attribute::Texts(vec![String::new(); 256]);
+    attributed.attributes.insert("texts".into(), texts);
+    let leads = Member::Link(Link::new("/l", &format!("/{long}")));
+    let mut root = group([(&*long, attributed.into()), ("l", leads)]);
+    for n in 0..3000 {
+        root.members.insert(n.to_string(), Group::default().into());
+    }
+    write(&path, &root).unwrap();
+    assert!(open(&path).unwrap() == root);
 }
 
 /// A small tree with one of each way to store a value.

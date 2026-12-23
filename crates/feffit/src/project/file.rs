@@ -35,13 +35,25 @@ const UTF_8: &str = "utf-8";
 /// The most bytes deflate gives for one.
 const MOST_FROM_ONE: u64 = 1032;
 
-/// The fewest bytes a member of a group takes: a hard link with a name of one
-/// letter.
-const LEAST_MEMBER: u64 = 16;
+/// The fewest bytes a hard link takes, one with a name of one letter.
+const LEAST_LINK: u64 = 16;
 
 /// The most bytes that become a link where they are there already. The reader
 /// counts them once more for the link, and allows no more for it than this.
-const MOST_LINKED: usize = (LEAST_MEMBER * MOST_FROM_ONE) as usize;
+const MOST_LINKED: usize = (LEAST_LINK * MOST_FROM_ONE) as usize;
+
+/// The fewest bytes a link, an attribute or a text in a list of an attribute
+/// takes besides its letters.
+const LEAST_ENTRY: usize = 10;
+
+/// The most texts of an attribute. HDF5 gives all of them at once, each as
+/// long as the file at most, whatever length the file says it has.
+const MOST_WORDS: usize = 256;
+
+/// The most texts of a list that is packed. In memory each takes more than its
+/// letters, for which the reader needs more of the file than deflate can leave
+/// of a longer list. The head of its dataset is enough for these.
+const MOST_PACKED_TEXTS: usize = 4096;
 
 /// The deepest group. A hard link can make a group its own member.
 const DEEPEST: usize = 32;
@@ -207,6 +219,10 @@ fn write_attribute(to: &impl Named, place: &str, name: &str, attribute: &Attribu
         Attribute::Text(text) => std::slice::from_ref(text),
         Attribute::Texts(texts) => texts,
     };
+    if texts.len() > MOST_WORDS {
+        let problem = format!("has {} texts, over {MOST_WORDS}", texts.len());
+        return Err(ProjectError::at(at, problem));
+    }
     if name.is_empty() || name.contains('\0') || texts.iter().any(|text| text.contains('\0')) {
         return Err(ProjectError::at(at, "has a NUL character or no name"));
     }
@@ -238,10 +254,10 @@ fn write_data(to: &H5Group, place: &str, name: &str, data: &Data) -> Done<()> {
             None,
         ),
         Value::Bytes(bytes) => (array(to, name, &[bytes.len()], bytes), None),
-        Value::Text(value) if value.contains('\0') => text(to, name, &json(value), Some(JSON)),
-        Value::Text(value) => text(to, name, value, None),
+        Value::Text(value) if value.contains('\0') => text(to, name, &json(value), Some(JSON), 1),
+        Value::Text(value) => text(to, name, value, None, 1),
         Value::Texts(values) if !fit_one_length(values) => {
-            text(to, name, &json(values), Some(JSON))
+            text(to, name, &json(values), Some(JSON), values.len())
         }
         Value::Texts(values) => (texts(to, name, values), None),
     };
@@ -276,12 +292,18 @@ fn array<T: H5Type>(
     shape: &[usize],
     values: &[T],
 ) -> rust_hdf5::Result<H5Dataset> {
-    let made = one_piece(
-        to.new_dataset::<T>(),
-        shape,
-        FilterPipeline::shuffle_deflate(4),
-    )
-    .create(name)?;
+    let filters = FilterPipeline::shuffle_deflate(4);
+    array_through(filters, to, name, shape, values)
+}
+
+fn array_through<T: H5Type>(
+    filters: FilterPipeline,
+    to: &H5Group,
+    name: &str,
+    shape: &[usize],
+    values: &[T],
+) -> rust_hdf5::Result<H5Dataset> {
+    let made = one_piece(to.new_dataset::<T>(), shape, filters).create(name)?;
     if !values.is_empty() {
         made.write_raw(values)?;
     }
@@ -317,16 +339,27 @@ fn text_type(length: usize) -> DatatypeMessage {
     }
 }
 
-/// One text, and how it is stored where that is not as itself.
+/// What packs `count` texts.
+fn packed(count: usize) -> FilterPipeline {
+    match count {
+        0..=MOST_PACKED_TEXTS => FilterPipeline::deflate(4),
+        _ => FilterPipeline { filters: vec![] },
+    }
+}
+
+/// One text, which stands for `count`, and how it is stored where that is not
+/// as itself.
 fn text(
     to: &H5Group,
     name: &str,
     text: &str,
     encoding: Option<&'static str>,
+    count: usize,
 ) -> (rust_hdf5::Result<H5Dataset>, Option<&'static str>) {
     if text.len() > MAX_COMPACT_DATA {
+        let bytes = text.as_bytes();
         return (
-            array(to, name, &[text.len()], text.as_bytes()),
+            array_through(packed(count), to, name, &[bytes.len()], bytes),
             encoding.or(Some(UTF_8)),
         );
     }
@@ -364,7 +397,7 @@ fn texts(to: &H5Group, name: &str, texts: &[String]) -> rust_hdf5::Result<H5Data
         bytes.resize((i + 1) * length, 0);
     }
     let made = to.new_dataset::<u8>().datatype(text_type(length));
-    let made = one_piece(made, &[texts.len()], FilterPipeline::deflate(4)).create(name)?;
+    let made = one_piece(made, &[texts.len()], packed(texts.len())).create(name)?;
     if !bytes.is_empty() {
         made.write_raw_bytes(&bytes)?;
     }
@@ -396,21 +429,53 @@ impl Project {
     /// Those of the root's attributes `names` that can be read.
     pub(super) fn head(&self, names: &[&str]) -> Attributes {
         let root = self.file.root_group();
+        let mut reader = self.reader();
         let read = |name: &&str| {
-            let attribute = read_attribute(&root.attr(name).ok()?, name).ok()?;
+            let attribute = reader.attribute(name, root.attr(name), name).ok()?;
             Some((name.to_string(), attribute))
         };
         names.iter().filter_map(read).collect()
     }
 
     pub(super) fn read(&self) -> Done<Group> {
+        self.reader().group(&self.file.root_group(), "/", 0)
+    }
+
+    fn reader(&self) -> Reader<'_> {
         Reader {
             file: &self.file,
             length: self.length,
-            objects: self.length / LEAST_MEMBER,
-            bytes: self.length.saturating_mul(MOST_FROM_ONE),
+            room: Room {
+                plain: self.length,
+                values: self.length.saturating_mul(MOST_FROM_ONE),
+            },
         }
-        .group(&self.file.root_group(), "/", 0)
+    }
+}
+
+/// How many more bytes a file can hold. Whatever the reader keeps is counted
+/// here first.
+struct Room {
+    /// Of links, names and attributes, which HDF5 does not pack.
+    plain: u64,
+    /// Of values, as they are in memory.
+    values: u64,
+}
+
+impl Room {
+    fn plain(&mut self, bytes: usize, place: &str) -> Done<()> {
+        Room::take(&mut self.plain, bytes, place)
+    }
+
+    fn values(&mut self, bytes: usize, place: &str) -> Done<()> {
+        Room::take(&mut self.values, bytes, place)
+    }
+
+    fn take(left: &mut u64, bytes: usize, place: &str) -> Done<()> {
+        *left = left
+            .checked_sub(bytes as u64)
+            .ok_or_else(|| ProjectError::at(place, "is more than the file can hold"))?;
+        Ok(())
     }
 }
 
@@ -419,10 +484,7 @@ impl Project {
 struct Reader<'a> {
     file: &'a H5File,
     length: u64,
-    /// How many more objects there can be.
-    objects: u64,
-    /// How many more bytes of values there can be.
-    bytes: u64,
+    room: Room,
 }
 
 impl Reader<'_> {
@@ -432,24 +494,23 @@ impl Reader<'_> {
         }
         let mut group = Group::default();
         for name in from.attr_names().at(place, "read")? {
-            let place = format!("{place}@{name}");
-            let attribute = from.attr(&name).at(&place, "read")?;
-            group
-                .attributes
-                .insert(name, read_attribute(&attribute, &place)?);
+            let attribute = self.attribute(&name, from.attr(&name), &format!("{place}@{name}"))?;
+            group.attributes.insert(name, attribute);
+        }
+        let links = from.link_names().at(place, "read")?;
+        for name in &links {
+            self.room.plain(LEAST_ENTRY + name.len(), place)?;
         }
         let set = |names: rust_hdf5::Result<Vec<String>>| -> Done<BTreeSet<String>> {
             Ok(names.at(place, "read")?.into_iter().collect())
         };
         let groups = set(from.group_names())?;
         let datasets = set(from.dataset_names())?;
-        for name in from.link_names().at(place, "read")? {
+        for name in links {
             let place = member(place, &name)?;
-            self.objects = self.objects.checked_sub(1).ok_or_else(|| {
-                ProjectError::at(&place, "is one more object than the file can hold")
-            })?;
             let found = match from.link_class(&name).at(&place, "read")? {
                 LinkClass::Soft { path } if path.starts_with('/') => {
+                    self.room.plain(path.len(), &place)?;
                     Member::Link(Link::new(&place, &path))
                 }
                 LinkClass::Hard if groups.contains(&name) => {
@@ -481,23 +542,22 @@ impl Reader<'_> {
     fn data(&mut self, from: &H5Dataset, place: &str) -> Done<Data> {
         let mut attributes = Attributes::new();
         for name in from.attr_names().at(place, "read")? {
-            let place = format!("{place}@{name}");
-            let attribute = from.attr(&name).at(&place, "read")?;
-            attributes.insert(name, read_attribute(&attribute, &place)?);
+            let attribute = self.attribute(&name, from.attr(&name), &format!("{place}@{name}"))?;
+            attributes.insert(name, attribute);
         }
         let encoding = attributes.remove(ENCODING);
         let value = self.value(from, place)?;
         let value = match (value, encoding) {
             (value, None) => value,
             (Value::Text(text), Some(Attribute::Text(encoding))) if encoding == JSON => {
-                from_json(&text, place)?
+                self.decoded(&text, place)?
             }
             (Value::Bytes(bytes), Some(Attribute::Text(encoding)))
                 if encoding == JSON || encoding == UTF_8 =>
             {
                 let text = String::from_utf8(bytes).at(place, "read")?;
                 match encoding.as_str() {
-                    JSON => from_json(&text, place)?,
+                    JSON => self.decoded(&text, place)?,
                     _ => Value::Text(text),
                 }
             }
@@ -533,6 +593,7 @@ impl Reader<'_> {
             [_] if kind == i64::hdf5_type() => Value::Wholes(all(from, count, place)?),
             [_] if kind == u8::hdf5_type() => Value::Bytes(all(from, count, place)?),
             [_] if text_length(&kind).is_some() => {
+                self.list(count, place)?;
                 Value::Texts(read_texts(from, &kind, count, place)?)
             }
             [rows, columns] if kind == f64::hdf5_type() => {
@@ -602,8 +663,56 @@ impl Reader<'_> {
         if bytes > most {
             return Err(too_much());
         }
-        self.bytes = self.bytes.checked_sub(bytes).ok_or_else(too_much)?;
+        let bytes = usize::try_from(bytes).map_err(|_| too_much())?;
+        self.room.values(bytes, place).map_err(|_| too_much())?;
         usize::try_from(count).map_err(|_| too_much())
+    }
+
+    /// Makes room for a list of `count` texts, besides their letters.
+    fn list(&mut self, count: usize, place: &str) -> Done<()> {
+        let bytes = count.saturating_mul(size_of::<String>());
+        self.room.values(bytes, place)
+    }
+
+    fn decoded(&mut self, text: &str, place: &str) -> Done<Value> {
+        if !text.starts_with('[') {
+            return serde_json::from_str(text)
+                .map(Value::Text)
+                .at(place, "read");
+        }
+        let mut quotes = 0;
+        let mut letters = text.bytes();
+        while let Some(letter) = letters.next() {
+            match letter {
+                b'"' => quotes += 1,
+                b'\\' => _ = letters.next(),
+                _ => {}
+            }
+        }
+        self.list(quotes / 2, place)?;
+        serde_json::from_str(text)
+            .map(Value::Texts)
+            .at(place, "read")
+    }
+
+    fn attribute(
+        &mut self,
+        name: &str,
+        from: rust_hdf5::Result<H5Attribute>,
+        place: &str,
+    ) -> Done<Attribute> {
+        self.room.plain(LEAST_ENTRY + name.len(), place)?;
+        let attribute = read_attribute(&from.at(place, "read")?, place)?;
+        match &attribute {
+            Attribute::Whole(_) => {}
+            Attribute::Text(text) => self.room.plain(text.len(), place)?,
+            Attribute::Texts(texts) => {
+                let letters: usize = texts.iter().map(String::len).sum();
+                self.room
+                    .plain(LEAST_ENTRY * texts.len() + letters, place)?;
+            }
+        }
+        Ok(attribute)
     }
 }
 
@@ -674,19 +783,6 @@ fn read_texts(
         .collect()
 }
 
-fn from_json(text: &str, place: &str) -> Done<Value> {
-    #[derive(serde::Deserialize)]
-    #[serde(untagged)]
-    enum Texts {
-        One(String),
-        Many(Vec<String>),
-    }
-    Ok(match serde_json::from_str(text).at(place, "read")? {
-        Texts::One(text) => Value::Text(text),
-        Texts::Many(texts) => Value::Texts(texts),
-    })
-}
-
 fn read_attribute(from: &H5Attribute, place: &str) -> Done<Attribute> {
     let kind = from.datatype().at(place, "read")?;
     let shape = from.shape().at(place, "read")?;
@@ -695,7 +791,7 @@ fn read_attribute(from: &H5Attribute, place: &str) -> Done<Attribute> {
         (DatatypeMessage::VarLenString { .. }, []) if !null => {
             Attribute::Text(from.read_string().at(place, "read")?)
         }
-        (DatatypeMessage::VarLenString { .. }, [count]) => {
+        (DatatypeMessage::VarLenString { .. }, [count]) if *count <= MOST_WORDS as u64 => {
             let texts = from.read_strings().at(place, "read")?;
             if texts.len() as u64 != *count {
                 return Err(ProjectError::at(place, "is cut short"));
