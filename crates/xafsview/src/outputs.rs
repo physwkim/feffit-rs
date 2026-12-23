@@ -748,8 +748,11 @@ fn write_set<const N: usize>(
 #[cfg(test)]
 pub(crate) fn code_of(path: &Path) -> String {
     let text = std::fs::read_to_string(path).unwrap().replace("\r\n", "\n");
-    let code = text.split("#[cfg(test)]\nmod ").next();
-    code.unwrap().to_owned()
+    let mut modules = text.match_indices("#[cfg(test)]\nmod ");
+    // One in a file of its own may be declared above the code.
+    let tests = modules.find(|(at, _)| text[*at..].lines().nth(1).unwrap().ends_with('{'));
+    let end = tests.map_or(text.len(), |(at, _)| at);
+    text[..end].to_owned()
 }
 
 /// The lines of the app's code outside `owner` that hold one of `calls`.
@@ -802,6 +805,18 @@ mod tests {
             g
         };
         Groups::from(labels.iter().enumerate().map(group).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn a_module_declared_for_tests_does_not_end_the_code() {
+        let path = std::env::temp_dir().join(format!("xafsview_code_{}.rs", std::process::id()));
+        let code = "#[cfg(test)]\nmod saved;\n\nfn shipped() {}\n\n";
+        let text = format!("{code}#[cfg(test)]\nmod tests {{\n    use super::*;\n}}\n");
+        for text in [text.replace('\n', "\r\n"), text] {
+            std::fs::write(&path, text).unwrap();
+            assert_eq!(code_of(&path), code);
+        }
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]
