@@ -22662,6 +22662,99 @@ fn a_scan_with_a_missing_energy_keeps_what_is_typed_in_edit_mu() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A row without an energy is sorted last and one at −∞ first: the window opens
+/// with the energies the scan has, and each edit can be made with them. A scan
+/// with no energy at all has nothing to edit by.
+#[test]
+fn edit_mu_opens_with_the_energies_the_scan_has() {
+    let gap = |energy: &str| with_a_gap(CU_XMU, 0, 20).replace("NaN", energy);
+    let files = [
+        ("whole.dat", CU_XMU.to_owned()),
+        ("missing.dat", gap("NaN")),
+        ("below.dat", gap("-inf")),
+        ("above.dat", gap("inf")),
+    ];
+    let texts: Vec<_> = files.iter().map(|(f, t)| (*f, t.as_str())).collect();
+    let dir = folder("editgap", &texts);
+    let mut h = harness();
+    load(&mut h, &files.each_ref().map(|(f, _)| dir.join(f)));
+    h.state_mut().open_edit_xmu();
+    let press = |h: &mut Harness<'static, XafsViewApp>, i: usize, button: &str| {
+        let app = h.state_mut();
+        app.session.current = Some(i);
+        h.run();
+        click(h, button);
+        let app = h.state_mut();
+        let left = app.session.groups[i].energy.clone();
+        let said = app.status.line().to_string();
+        app.dispatch_clean_action(CleanAction::Undo).0.expect(&said);
+        left
+    };
+    let whole = h.state().session.groups[0].energy.clone();
+    let mid = 0.5 * (whole[0] + whole[whole.len() - 1]);
+    for (i, (name, _)) in files.iter().enumerate().skip(1) {
+        let had = h.state().session.groups[i].energy.clone();
+        let measured: Vec<f64> = had.iter().copied().filter(|e| e.is_finite()).collect();
+        assert!(measured.len() + 1 == had.len() && had.len() == whole.len());
+        assert_eq!(press(&mut h, i, "Trim to window"), measured, "{name}");
+        let left = press(&mut h, i, "Remove range");
+        let left: Vec<f64> = left.into_iter().filter(|e| e.is_finite()).collect();
+        let below: Vec<f64> = measured.iter().copied().filter(|e| *e < mid).collect();
+        assert_eq!(left, below, "{name}");
+        let left = press(&mut h, i, "Remove point");
+        let gone: Vec<f64> = measured.into_iter().filter(|e| !left.contains(e)).collect();
+        assert!(
+            matches!(gone[..], [e] if (e - mid).abs() < 5.0),
+            "{name}: {gone:?}"
+        );
+    }
+
+    let nan = f64::NAN;
+    for (energy, trimmed, without_the_point) in [
+        ([8979.0, nan, nan], 1, 2),
+        ([-f64::INFINITY, 8979.0, nan], 1, 2),
+        ([nan; 3], 3, 3),
+    ] {
+        let few = |h: &mut Harness<'static, XafsViewApp>, button: &str| {
+            let session = &mut h.state_mut().session;
+            session.add_group(XasGroup::from_mu("few", energy.to_vec(), vec![1.0; 3]));
+            session.current = Some(session.groups.len() - 1);
+            h.run();
+            click(h, button);
+            h.state().session.current_group().unwrap().len()
+        };
+        assert_eq!(few(&mut h, "Trim to window"), trimmed, "{energy:?}");
+        let left = few(&mut h, "Remove point");
+        assert_eq!(left, without_the_point, "{energy:?}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A XANES map of scans that each miss an energy is built over the energies they
+/// share, by its button and by its tool, without an end typed.
+#[test]
+fn an_insitu_map_of_scans_missing_an_energy_needs_no_end_typed() {
+    for (n, energy) in ["NaN", "-inf", "inf"].into_iter().enumerate() {
+        let text = with_a_gap(CU_XMU, 0, 20).replace("NaN", energy);
+        let dir = folder(
+            &format!("insitugap{n}"),
+            &[("a.dat", &text), ("b.dat", &text)],
+        );
+        let mut h = harness();
+        load(&mut h, &[dir.join("a.dat"), dir.join("b.dat")]);
+        let app = h.state_mut();
+        let args = serde_json::from_value(serde_json::json!({"channel": "xanes"})).unwrap();
+        let report = app.insitu.apply_mcp(&app.session.groups, &args);
+        let report = report.expect(energy);
+        assert!(report.contains("x 8786.2"), "{energy}: {report}");
+        app.insitu.open = true;
+        h.run();
+        click(&mut h, "Build map");
+        h.get_by_label("Built from 2 group(s).");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 /// A χ(k) finer than the transform's grid can be missing a point the transform
 /// does not use.
 #[test]

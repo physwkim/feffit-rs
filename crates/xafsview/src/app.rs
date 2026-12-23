@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use eframe::egui;
 use feffit::xasdata::{Folders, ReadError, ReduceError, ReduceParams, Stages, XasGroup};
+use feffit::xasproc::mathutils::finite_span;
 use rsplot::widget::form;
 
 use crate::align_ui::AlignWindow;
@@ -6081,8 +6082,9 @@ impl eframe::App for XafsViewApp {
         if self.edit_xmu.open
             && let Some(c) = self.session.current
             && let Some(g) = self.session.groups.get(c)
-            && let (Some(&lo), Some(&hi)) = (g.energy.first(), g.energy.last())
+            && !g.energy.is_empty()
         {
+            let (lo, hi) = finite_span(g.energy.iter().copied()).unwrap_or((f64::NAN, f64::NAN));
             let of = self.session.groups.stamp(c);
             self.edit_xmu.seed_span(of, lo, hi);
         }
@@ -6341,14 +6343,10 @@ fn folder_row(ui: &mut egui::Ui, label: &str, dir: &mut Option<std::path::PathBu
     });
 }
 
-/// Whether the x ranges of two curves overlap (touching counts). An empty or
-/// all-NaN curve overlaps nothing.
+/// Whether the x ranges of two curves overlap (touching counts). A curve with
+/// no finite x overlaps nothing.
 fn spans_overlap(a: &[f64], b: &[f64]) -> bool {
-    fn span(x: &[f64]) -> Option<(f64, f64)> {
-        let lo = x.iter().copied().fold(f64::INFINITY, f64::min);
-        let hi = x.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        (lo <= hi).then_some((lo, hi))
-    }
+    let span = |x: &[f64]| finite_span(x.iter().copied());
     match (span(a), span(b)) {
         (Some((alo, ahi)), Some((blo, bhi))) => alo <= bhi && blo <= ahi,
         _ => false,
@@ -6539,6 +6537,13 @@ mod tests {
         assert!(spans_overlap(&[6339.0, 7100.0], &[6400.0, 6900.0]));
         assert!(spans_overlap(&[7100.0, 6339.0], &[7100.0, 7500.0]));
         assert!(!spans_overlap(&[], &[1.0, 2.0]));
+        // One with a missing or an infinite energy reaches where it has one.
+        let (nan, inf) = (f64::NAN, f64::INFINITY);
+        for gap in [nan, -nan, inf, -inf] {
+            assert!(!spans_overlap(&[1.0, 2.0, gap], &[3.0, 4.0, gap]), "{gap}");
+            assert!(spans_overlap(&[1.0, 2.0, gap], &[2.0, gap]), "{gap}");
+            assert!(!spans_overlap(&[gap, gap], &[1.0, 2.0]), "{gap}");
+        }
     }
 
     #[test]

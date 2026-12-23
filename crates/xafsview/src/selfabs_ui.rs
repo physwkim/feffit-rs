@@ -10,6 +10,7 @@ use feffit::xasdata::XasGroup;
 use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::selfabs::{Sample, XrayTables, atoms, booth, fluo, troger};
 use feffit::xasdata::process::{How, compute_like};
+use feffit::xasproc::mathutils::finite_span;
 use feffit::xasproc::preedge::norm_range;
 use rsplot::YAxis;
 use xraydb::XrayDb;
@@ -238,8 +239,9 @@ impl Settings {
                 Some(nor1) => nor1,
                 None => {
                     let pre = &g.settings(fallback).pre;
-                    let above = g.energy.iter().copied().fold(f64::NEG_INFINITY, f64::max) - e0;
-                    norm_range(above, pre.norm1, pre.norm2)
+                    let (_, last) =
+                        finite_span(g.energy.iter().copied()).ok_or("the group has no energies")?;
+                    norm_range(last - e0, pre.norm1, pre.norm2)
                         .map_err(|e| e.to_string())?
                         .0
                 }

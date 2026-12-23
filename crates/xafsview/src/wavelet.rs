@@ -19,12 +19,12 @@ use eframe::egui_wgpu::RenderState;
 use egui::Color32;
 use fcwt::{FastCwt, LinFreqs, MorletWavelet};
 use feffit::xasdata::FtParams;
-use feffit::xasproc::mathutils::interp_linear;
+use feffit::xasproc::mathutils::{finite_span, interp_linear};
 use rsplot::{Colormap, ColormapMesh3D, ColormapName};
 use std::f64::consts::PI;
 
 use crate::limit::Limit;
-use crate::scene3d::{Axes3d, Axis, Scene3d, finite_span, grid_surface};
+use crate::scene3d::{Axes3d, Axis, Scene3d, grid_surface};
 use crate::session::{Groups, Held, Stamp};
 
 pub(crate) const KWEIGHT: Limit<i32> = Limit::new("kweight", 0..=3);

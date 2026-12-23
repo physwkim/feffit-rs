@@ -24,6 +24,7 @@ use eframe::egui_wgpu::RenderState;
 use egui::Color32;
 use feffit::digits::statistic;
 use feffit::xasdata::{MonitorPolicy, average_curves, peak_in_range, resample_matrix, x_at_y};
+use feffit::xasproc::mathutils::finite_span;
 use rsplot::{Colormap, ColormapName};
 
 use crate::chi_io::{NO_VALUE, one_line};
@@ -32,7 +33,7 @@ use crate::limit::Limit;
 use crate::outputs::write_named;
 use crate::plot::{CurveOf, unique_label};
 use crate::plot_files::{FileType, GraphItem, LoadedTrace, derivative, load_result, load_trace};
-use crate::scene3d::{Axes3d, Axis, Scene3d, finite_span, grid_surface, polyline};
+use crate::scene3d::{Axes3d, Axis, Scene3d, grid_surface, polyline};
 use crate::session::Groups;
 use crate::status_log::{LogEntry, StatusLog, with_items};
 use crate::widgets::{
@@ -2828,6 +2829,48 @@ mod tests {
         h.run();
         assert!(colourful(&h.render().unwrap().into_raw()) > 20_000);
         assert_eq!(h.state().0.note3d, None);
+    }
+
+    /// Curves that each miss an x have a surface, and an average, over the rest.
+    #[test]
+    fn curves_missing_an_x_have_a_surface_and_an_average() {
+        let mut h = egui_kittest::Harness::builder()
+            .wgpu()
+            .with_size(egui::vec2(1100.0, 760.0))
+            .build_eframe(|cc| Shown(PlotDataWindow::new(cc.wgpu_render_state.as_ref().unwrap())));
+        h.state_mut().0.open();
+        let mut show = |view: View, gap: Option<(usize, f64)>| {
+            let w = &mut h.state_mut().0;
+            let files = ["a", "b"].map(|label| {
+                let mut t = edge(label, 0.0);
+                if let Some((at, x)) = gap {
+                    t.x.insert(at, x);
+                    t.y.insert(at, 0.5);
+                }
+                t
+            });
+            w.loaded.set_files(files.into());
+            w.show_average = true;
+            w.view = view;
+            w.dirty = true;
+            h.run();
+            h.run();
+            let drawn = h.state().0.drawn_curves();
+            let mean = drawn.into_iter().find(|c| c.of == Some(CurveOf::Average));
+            let mean = mean.map(|c| (c.x, c.y));
+            (mean, colourful(&h.render().unwrap().into_raw()))
+        };
+        let whole = show(View::Flat, None).0.expect("an average");
+        for gap in [
+            (400, f64::NAN),
+            (400, f64::INFINITY),
+            (0, f64::NEG_INFINITY),
+        ] {
+            let (mean, _) = show(View::Flat, Some(gap));
+            assert!(mean.as_ref() == Some(&whole), "{gap:?}: {mean:?}");
+            let (_, colour) = show(View::Surface, Some(gap));
+            assert!(colour > 20_000, "{gap:?}: {colour}");
+        }
     }
 
     /// An added group's curve is highlighted by its legend entry, as a file's.

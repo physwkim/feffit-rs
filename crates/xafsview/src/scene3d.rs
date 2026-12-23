@@ -113,16 +113,6 @@ impl Axes3d {
     }
 }
 
-/// The smallest and largest finite value, if there is one.
-pub fn finite_span(vs: impl IntoIterator<Item = f64>) -> Option<(f64, f64)> {
-    vs.into_iter()
-        .filter(|v| v.is_finite())
-        .fold(None, |span, v| match span {
-            None => Some((v, v)),
-            Some((lo, hi)) => Some((f64::min(lo, v), f64::max(hi, v))),
-        })
-}
-
 fn bounds() -> (Vec3, Vec3) {
     (
         Vec3::new(0.0, 0.0, 0.0),
@@ -273,15 +263,6 @@ mod tests {
         assert_eq!(axes.world([8900.0, 0.0, 1.0]), [0.0; 3]);
         assert_eq!(axes.world([9300.0, 1.5, 4.0]), WORLD);
         assert_eq!(axes.world([9100.0, 0.75, 2.5]), WORLD.map(|w| w / 2.0));
-    }
-
-    #[test]
-    fn a_span_skips_values_that_are_not_finite() {
-        assert_eq!(
-            finite_span([2.0, f64::NAN, -1.0, f64::INFINITY]),
-            Some((-1.0, 2.0))
-        );
-        assert_eq!(finite_span([f64::NAN]), None);
     }
 
     #[test]

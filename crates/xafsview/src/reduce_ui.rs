@@ -17,6 +17,7 @@ use feffit::xasdata::{
     AutobkParams, FtParams, PreEdgeParams, ReduceError, ReduceParams, Stages, Window, XasGroup,
     XftrParams, process::align::AlignWith,
 };
+use feffit::xasproc::mathutils::finite_span;
 
 use crate::group_tools::{E0Note, Pick};
 use crate::limit::Limit;
@@ -897,12 +898,8 @@ fn range_note(g: &XasGroup) -> Option<String> {
     let set = &g.reduced_with.as_ref()?.pre;
     // A group normalized already has no ranges.
     let e0 = g.norm1.and(g.e0)?;
-    let measured = g.energy.iter().zip(&g.mu);
-    let (first, last) = measured
-        .filter(|(e, m)| e.is_finite() && m.is_finite())
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), (e, _)| {
-            (lo.min(e - e0), hi.max(e - e0))
-        });
+    let measured = g.energy.iter().zip(&g.mu).filter(|(_, m)| m.is_finite());
+    let (first, last) = finite_span(measured.map(|(e, _)| e - e0))?;
     let told = |v: f64| digits::given(v, format!("{v:.1}"));
     let note = |names, (a, b): (f64, f64), end, at, used| {
         format!(

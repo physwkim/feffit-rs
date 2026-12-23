@@ -27,7 +27,7 @@ use eframe::egui_wgpu::RenderState;
 use egui::Color32;
 use feffit::digits::{statistic, value_and_error};
 use feffit::xasdata::{ColumnFile, XasGroup};
-use feffit::xasproc::mathutils::interp_linear;
+use feffit::xasproc::mathutils::{finite_span, interp_linear};
 use rsplot::{Colormap, ColormapMesh3D, YAxis};
 
 use crate::chi_io::one_line;
@@ -35,7 +35,7 @@ use crate::group_tools::Said;
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, ORANGE, RED};
 use crate::plot_data::{decimals, x_heading};
-use crate::scene3d::{Axes3d, Axis, Scene3d, finite_span, grid_surface};
+use crate::scene3d::{Axes3d, Axis, Scene3d, grid_surface};
 use crate::session::{Groups, Held, Stamp};
 use crate::wavelet::plasma;
 use crate::widgets::{keyed_row, when_some};
@@ -170,10 +170,11 @@ fn linspace(a: f64, b: f64, n: usize) -> Vec<f64> {
 
 /// The scan `(x, y)` on the points of `grid`, NaN at those outside its x.
 fn on_grid(grid: &[f64], x: &[f64], y: &[f64]) -> Vec<f64> {
-    let measured = x[0]..=x[x.len() - 1];
+    let measured = finite_span(x.iter().copied());
+    let within = |at: &f64| measured.is_some_and(|(first, last)| (first..=last).contains(at));
     grid.iter()
         .zip(interp_linear(grid, x, y))
-        .map(|(at, v)| if measured.contains(at) { v } else { f64::NAN })
+        .map(|(at, v)| if within(at) { v } else { f64::NAN })
         .collect()
 }
 
@@ -190,7 +191,8 @@ fn on_grid(grid: &[f64], x: &[f64], y: &[f64]) -> Vec<f64> {
 /// - first cell starts with `E` otherwise → XANES already on one grid
 ///   (`x` + one column per scan) — the layout [`SeriesMap::to_dat`] writes.
 ///
-/// Rows may be in any order of x: they are sorted, as in every file read.
+/// Rows may be in any order of x: they are sorted, as in every file read. A row
+/// without a finite x has no place in the map and is left out.
 ///
 /// Returns the series with the skipped-line count folded into the error when
 /// a row cannot be read.
@@ -264,9 +266,9 @@ pub fn parse_series_dat(text: &str) -> Result<SeriesMap, String> {
 
     // x and the columns measured on it, x rising.
     let block = |columns: std::ops::Range<usize>| {
-        let columns = columns
-            .map(|c| data.iter().map(|r| r[c]).collect())
-            .collect();
+        let x = columns.start;
+        let placed = || data.iter().filter(|r| r[x].is_finite());
+        let columns = columns.map(|c| placed().map(|r| r[c]).collect()).collect();
         let read = ColumnFile {
             columns,
             ..Default::default()
@@ -277,6 +279,9 @@ pub fn parse_series_dat(text: &str) -> Result<SeriesMap, String> {
 
     if !paired {
         let (x, rows) = block(0..ncols);
+        if x.len() < 2 {
+            return Err(format!("fewer than 2 rows have a value of '{}'", header[0]));
+        }
         return Ok(SeriesMap {
             kind,
             x,
@@ -289,14 +294,9 @@ pub fn parse_series_dat(text: &str) -> Result<SeriesMap, String> {
     // interpolated onto it.
     let pairs: Vec<_> = (0..labels.len()).map(|i| block(2 * i..2 * i + 2)).collect();
     let e0 = &pairs[0].0;
-    let (lo, hi) = e0
-        .iter()
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| {
-            (lo.min(v), hi.max(v))
-        });
-    if hi <= lo {
-        return Err("the first energy column has no span".into());
-    }
+    let (lo, hi) = finite_span(e0.iter().copied())
+        .filter(|(lo, hi)| lo < hi)
+        .ok_or("the first energy column has no span")?;
     let x = linspace(lo, hi, e0.len());
     let rows: Vec<Vec<f64>> = pairs.iter().map(|(e, y)| on_grid(&x, e, &y[0])).collect();
     Ok(SeriesMap {
@@ -332,15 +332,16 @@ impl std::fmt::Display for Skipped {
     }
 }
 
-/// The spectrum `g` has in a XANES map: the normalized one, or with `use_flat`
-/// the flattened one where there is one; else why it has none.
-fn xanes_spectrum(g: &XasGroup, use_flat: bool) -> Result<&[f64], &'static str> {
-    if g.energy.len() < 2 {
-        return Err("no data");
-    }
+/// The spectrum `g` has in a XANES map, the normalized one, or with `use_flat`
+/// the flattened one where there is one, and the first and last energy it is
+/// measured at; else why it has none.
+fn xanes_spectrum(g: &XasGroup, use_flat: bool) -> Result<(&[f64], (f64, f64)), &'static str> {
+    let span = finite_span(g.energy.iter().copied())
+        .filter(|(first, last)| first < last)
+        .ok_or("no data")?;
     let flat = g.flat.as_ref().filter(|_| use_flat);
     match flat.or(g.norm.as_ref()) {
-        Some(y) if y.len() == g.energy.len() => Ok(y),
+        Some(y) if y.len() == g.energy.len() => Ok((y, span)),
         Some(_) => Err("no data"),
         None => Err("not normalized"),
     }
@@ -359,7 +360,7 @@ fn map_from_groups_xanes(
     let mut spectra = Vec::new();
     for g in groups {
         match xanes_spectrum(g, use_flat) {
-            Ok(y) => spectra.push((g, y)),
+            Ok((y, span)) => spectra.push((g, y, span)),
             Err(why) => skipped.add(why, g.label.clone()),
         }
     }
@@ -373,10 +374,9 @@ fn map_from_groups_xanes(
     let x = linspace(start, stop, steps);
     let mut labels = Vec::new();
     let mut rows = Vec::new();
-    for (g, y) in spectra {
+    for (g, y, (first, last)) in spectra {
         let row = on_grid(&x, &g.energy, y);
         if row.iter().all(|v| v.is_nan()) {
-            let (first, last) = (g.energy[0], g.energy[g.energy.len() - 1]);
             skipped.add(
                 "no value on the grid",
                 format!("{} ({first:.4}–{last:.4} eV)", g.label),
@@ -1417,30 +1417,17 @@ fn profile_axis_labels(
 /// intersection of their energy ranges, sampled at the largest group's point
 /// count; `None` where there is none.
 fn seeded_grid(groups: &[XasGroup], use_flat: bool) -> Option<(f64, f64, usize)> {
-    let mapped = || {
-        groups
-            .iter()
-            .filter(|g| xanes_spectrum(g, use_flat).is_ok())
-    };
-    let mut start = f64::NEG_INFINITY;
-    let mut stop = f64::INFINITY;
-    let mut steps = 0usize;
-    for g in mapped() {
-        start = start.max(g.energy[0]);
-        stop = stop.min(*g.energy.last().expect("non-empty"));
-        steps = steps.max(g.energy.len());
-    }
-    if steps == 0 {
-        return None;
-    }
+    let mapped: Vec<(usize, (f64, f64))> = groups
+        .iter()
+        .filter_map(|g| Some((g.energy.len(), xanes_spectrum(g, use_flat).ok()?.1)))
+        .collect();
+    let steps = mapped.iter().map(|&(n, _)| n).max()?;
+    let spans = || mapped.iter().map(|&(_, span)| span);
+    let mut start = spans().map(|(lo, _)| lo).fold(f64::NEG_INFINITY, f64::max);
+    let mut stop = spans().map(|(_, hi)| hi).fold(f64::INFINITY, f64::min);
     if stop <= start {
         // Disjoint ranges: fall back to the union so the fields stay usable.
-        start = f64::INFINITY;
-        stop = f64::NEG_INFINITY;
-        for g in mapped() {
-            start = start.min(g.energy[0]);
-            stop = stop.max(*g.energy.last().expect("non-empty"));
-        }
+        (start, stop) = finite_span(spans().flat_map(|(lo, hi)| [lo, hi]))?;
     }
     Some((start, stop, steps.clamp(50, 2000)))
 }
@@ -1759,6 +1746,81 @@ mod tests {
         assert_eq!(row(true), vec![5.0, 7.0]);
         // … "norm": the plain normalized one even though flat exists.
         assert_eq!(row(false), vec![1.0, 3.0]);
+    }
+
+    /// The energies of a map are those the scans have: a row without one, which
+    /// is sorted last, and one at −∞, sorted first, bound neither a scan nor the
+    /// grid seeded from it.
+    #[test]
+    fn a_missing_energy_does_not_bound_a_xanes_map() {
+        let (nan, inf) = (f64::NAN, f64::INFINITY);
+        let scan = |label: &str, energy: &[f64]| {
+            let mut g = XasGroup::from_mu(label, energy.to_vec(), vec![1.0; energy.len()]);
+            g.norm = Some((1..=energy.len()).map(|i| i as f64).collect());
+            g
+        };
+        let whole = [scan("a", &[1.0, 2.0, 3.0]), scan("b", &[1.5, 2.5, 3.5])];
+        let grid = (1.5, 3.0, 50);
+        assert_eq!(seeded_grid(&whole, false), Some(grid));
+        let apart = [scan("a", &[1.0, 2.0, nan]), scan("b", &[3.0, 4.0, nan])];
+        assert_eq!(seeded_grid(&apart, false), Some((1.0, 4.0, 50)));
+
+        for (a, b) in [
+            ([1.0, 2.0, 3.0, nan], [1.5, 2.5, 3.5, nan]),
+            ([1.0, 2.0, 3.0, inf], [1.5, 2.5, 3.5, inf]),
+            ([-inf, 1.0, 2.0, 3.0], [-inf, 1.5, 2.5, 3.5]),
+            ([-nan, 1.0, 2.0, 3.0], [1.5, 2.5, 3.5, nan]),
+        ] {
+            let groups = [scan("a", &a), scan("b", &b)];
+            assert_eq!(seeded_grid(&groups, false), Some(grid), "{a:?} {b:?}");
+            let built = map_from_groups_xanes(&groups, 1.0, 3.5, 6, false).expect("a map");
+            assert_eq!(built.skipped.to_string(), "", "{a:?} {b:?}");
+            let [of_a, of_b] = &built.map.rows[..] else {
+                panic!("{a:?} {b:?}: not two rows");
+            };
+            assert!(of_a[..5].iter().all(|v| v.is_finite()) && of_a[5].is_nan());
+            assert!(of_b[1..].iter().all(|v| v.is_finite()) && of_b[0].is_nan());
+        }
+
+        let some = scan("some", &[1.0, 2.0]);
+        for none in [[2.0, nan], [-inf, 2.0], [nan, nan], [-inf, inf]] {
+            assert_eq!(seeded_grid(&[scan("none", &none)], false), None, "{none:?}");
+            let groups = [scan("none", &none), some.clone()];
+            assert_eq!(seeded_grid(&groups, false), Some((1.0, 2.0, 50)));
+            let built = map_from_groups_xanes(&groups, 1.0, 2.0, 3, false).expect("a map");
+            assert_eq!(built.map.labels, ["some"], "{none:?}");
+            assert_eq!(built.skipped.to_string(), " Skipped (no data): none.");
+        }
+    }
+
+    /// A row of a series file without an x is not in the map, and a file or a
+    /// first scan with none to span is refused.
+    #[test]
+    fn a_series_row_without_an_x_is_left_out() {
+        for x in ["Energy (eV)", "R (angstrom)"] {
+            let shared = |rows: &str| parse_series_dat(&format!("{x}\ts0\ts1\n{rows}"));
+            for gap in ["nan 8 9", "inf 8 9", "-inf 8 9"] {
+                let m = shared(&format!("1 1 2\n{gap}\n2 3 4\n")).expect(gap);
+                assert_eq!(m.x, [1.0, 2.0], "{gap}");
+                assert_eq!(m.rows, [[1.0, 3.0], [2.0, 4.0]], "{gap}");
+            }
+            for rows in ["1 1 2\nnan 3 4\n", "-inf 1 2\nnan 3 4\n"] {
+                let e = shared(rows).err().expect(rows);
+                assert_eq!(e, format!("fewer than 2 rows have a value of '{x}'"));
+            }
+        }
+        let pairs = |rows: &str| parse_series_dat(&format!("Energy\ts0\tEnergy\ts1\n{rows}"));
+        for gap in ["nan 8 nan 9", "inf 8 inf 9", "-inf 8 -inf 9"] {
+            let m = pairs(&format!("1 1 1 2\n{gap}\n2 3 2 4\n")).expect(gap);
+            assert_eq!(m.x, [1.0, 2.0], "{gap}");
+            assert_eq!(m.rows, [[1.0, 3.0], [2.0, 4.0]], "{gap}");
+        }
+        let m = pairs("1 1 nan 2\n2 3 nan 4\n").expect("the second has no energies");
+        assert!(m.rows[0] == [1.0, 3.0] && m.rows[1].iter().all(|v| v.is_nan()));
+        for rows in ["1 1 1 2\nnan 3 2 4\n", "nan 1 1 2\n-inf 3 2 4\n"] {
+            let e = pairs(rows).err().expect(rows);
+            assert_eq!(e, "the first energy column has no span");
+        }
     }
 
     #[test]

@@ -683,6 +683,13 @@ versioned independently.
   other values off and all uncertainties missing.
 - Feffit: a definition such as `b + 0.001*sqrt(dT)` with dT fixed at 0
   has the uncertainty of b, as in larch, and not ± 0.
+- **Scans with a missing or infinite energy**: Edit μ(E) opens with the
+  energies the scan has; "Remove range" could delete the whole spectrum
+  when the last row had none. An in-situ XANES map of such scans is
+  built over the energies they share instead of coming out empty, and a
+  series file's rows without an x are left out. Plot Data's 3D surface
+  draws such curves; it stayed empty, or closed the app when they ended
+  at an infinite x.
 
 ## [0.4.1] - 2026-12-17
 

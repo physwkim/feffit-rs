@@ -13,9 +13,9 @@ use std::{collections::BTreeSet, panic::Location, sync::Mutex};
 
 use eframe::egui::emath::{Numeric, format_with_decimals_in_range};
 use eframe::egui::{self, Response, Vec2};
+use feffit::xasproc::mathutils::finite_span;
 
 use crate::group_tools::group_rows;
-use crate::scene3d::finite_span;
 use crate::session::{Groups, fresh};
 
 /// Uniform button size for a form's action row (Autobk / Feffit / Feff / Atoms).
