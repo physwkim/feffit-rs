@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use super::ProjectError;
-use super::tree::{Attribute, Attributes, Data, Group, Member, Value};
+use super::tree::{Attribute, Attributes, Data, Grid, Group, Member, Value};
 
 type Done<T> = Result<T, ProjectError>;
 
@@ -492,7 +492,7 @@ macro_rules! whole {
     )*};
 }
 
-whole!(i32, usize);
+whole!(i32, usize, u16, u32);
 
 /// The names of the members of a list, in its order.
 pub(super) fn numbered(prefix: &'static str) -> impl Iterator<Item = String> {
@@ -546,6 +546,123 @@ impl<T: Record, const N: usize> Stored for [T; N] {
     fn read(member: &Member) -> Done<[T; N]> {
         let values = listed(member, |_| N)?;
         Ok((values.try_into()).unwrap_or_else(|_| unreachable!("there are {N}")))
+    }
+}
+
+/// As a list of two numbers.
+impl Stored for (f64, f64) {
+    fn store(&self) -> Done<Member> {
+        vec![self.0, self.1].store()
+    }
+
+    fn read(member: &Member) -> Done<(f64, f64)> {
+        let numbers = Vec::<f64>::read(member)?;
+        let [first, last] = <[f64; 2]>::try_from(numbers).map_err(|numbers| {
+            ProjectError::at("", format!("has {} numbers, not two", numbers.len()))
+        })?;
+        Ok((first, last))
+    }
+}
+
+/// As one list, pair after pair.
+impl Stored for Vec<(usize, usize)> {
+    fn store(&self) -> Done<Member> {
+        let numbers = self.iter().flat_map(|&(first, last)| [first, last]);
+        numbers.collect::<Vec<usize>>().store()
+    }
+
+    fn read(member: &Member) -> Done<Vec<(usize, usize)>> {
+        let numbers = Vec::<usize>::read(member)?;
+        let (pairs, rest) = numbers.as_chunks::<2>();
+        if !rest.is_empty() {
+            let problem = format!("has {} numbers, which are not pairs", numbers.len());
+            return Err(ProjectError::at("", problem));
+        }
+        Ok(pairs.iter().map(|&[first, last]| (first, last)).collect())
+    }
+}
+
+/// NaN stands in the file for a value that is not known.
+pub(super) fn known(value: &Option<f64>) -> Done<f64> {
+    match value {
+        Some(value) if value.is_nan() => {
+            let problem = "has a NaN, which stands for a value that is not known";
+            Err(ProjectError::at("", problem))
+        }
+        value => Ok(value.unwrap_or(f64::NAN)),
+    }
+}
+
+pub(super) fn if_known(value: &f64) -> Option<f64> {
+    (!value.is_nan()).then_some(*value)
+}
+
+impl Stored for Vec<Option<f64>> {
+    fn store(&self) -> Done<Member> {
+        self.iter().map(known).collect::<Done<Vec<f64>>>()?.store()
+    }
+
+    fn read(member: &Member) -> Done<Vec<Option<f64>>> {
+        Ok(Vec::<f64>::read(member)?.iter().map(if_known).collect())
+    }
+}
+
+/// Rows without a number take no room in a file, so nothing else tells a
+/// damaged count of them.
+const MOST_EMPTY_ROWS: usize = 1 << 20;
+
+/// As the rows of a table, all of one length.
+impl Stored for Vec<Vec<f64>> {
+    fn store(&self) -> Done<Member> {
+        let columns = self.first().map_or(0, Vec::len);
+        if let Some(row) = self.iter().position(|row| row.len() != columns) {
+            let problem = format!(
+                "has {} numbers in row {} and {columns} in the first",
+                self[row].len(),
+                row + 1
+            );
+            return Err(ProjectError::at("", problem));
+        }
+        let table = Grid::new(self.len(), columns, self.concat());
+        Ok(Value::Grid(table.expect("every row is as long as the first")).into())
+    }
+
+    fn read(member: &Member) -> Done<Vec<Vec<f64>>> {
+        let Member::Data(Data {
+            value: Value::Grid(table),
+            ..
+        }) = member
+        else {
+            return Err(member.is_not("a table"));
+        };
+        let (rows, columns) = (table.rows(), table.columns());
+        if columns == 0 && rows > MOST_EMPTY_ROWS {
+            let problem = format!("says it has {rows} rows, without a number");
+            return Err(ProjectError::at("", problem));
+        }
+        let row = |i| table.values()[i * columns..][..columns].to_vec();
+        Ok((0..rows).map(row).collect())
+    }
+}
+
+/// The value, or a text that says why there is none.
+impl<T: Record> Stored for Result<T, String> {
+    fn store(&self) -> Done<Member> {
+        match self {
+            Ok(value) => value.store(),
+            Err(why) => why.store(),
+        }
+    }
+
+    fn read(member: &Member) -> Done<Result<T, String>> {
+        match member {
+            Member::Group(_) => T::read(member).map(Ok),
+            Member::Data(Data {
+                value: Value::Text(why),
+                ..
+            }) => Ok(Err(why.clone())),
+            _ => Err(member.is_not("a group, or a text that says why there is none")),
+        }
     }
 }
 

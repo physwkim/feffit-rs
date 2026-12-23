@@ -3,7 +3,7 @@
 
 use super::ProjectError;
 use super::plot::{as_long_as, draw};
-use super::record::{Field, Stored};
+use super::record::{Field, Stored, if_known, known};
 use super::tree::{Data, Grid, Group, Member, Value};
 use crate::feffdat::{FeffPath, PathParams};
 use crate::fit::{Best, FeffitResult, NoErrors, PathParam};
@@ -134,21 +134,6 @@ impl Stored for Result<Vec<Vec<Option<f64>>>, NoErrors> {
 
 fn not_square() -> ProjectError {
     ProjectError::at("", "has rows of another length than its columns")
-}
-
-/// NaN stands in the file for an uncertainty that is not known.
-fn known(error: &Option<f64>) -> Done<f64> {
-    match error {
-        Some(error) if error.is_nan() => {
-            let problem = "has a NaN, which stands for a value that is not known";
-            Err(ProjectError::at("", problem))
-        }
-        error => Ok(error.unwrap_or(f64::NAN)),
-    }
-}
-
-fn if_known(error: &f64) -> Option<f64> {
-    (!error.is_nan()).then_some(*error)
 }
 
 /// The column `name` of `group`, of `count` rows.
