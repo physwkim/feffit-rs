@@ -78,12 +78,16 @@ pub struct ImportedGroup {
     pub group: XasGroup,
     pub params: ReduceParams,
     pub stages: Stages,
-    /// The group whose χ(k) is this one's background standard (`bkg_stan`).
+    /// The group whose χ(k) is this one's background standard (`bkg_stan`):
+    /// its place in [`Imported::groups`] followed by [`Imported::foils`].
     pub standard: Option<usize>,
 }
 
 pub struct Imported {
     pub groups: Vec<ImportedGroup>,
+    /// The reference foils that are background standards, computed for their
+    /// χ(k) alone.
+    pub foils: Vec<ImportedGroup>,
     /// What could not be read as written, a line each.
     pub notes: Vec<String>,
 }
@@ -107,16 +111,18 @@ enum Standard {
 }
 
 impl Standard {
-    /// That of `g`, in the place `at` of the `groups` to save. `named` finds
-    /// the one its record names, which speaks for the group while its settings
-    /// hold that standard; one computed since has another χ(k).
+    /// That of the group in the place `at` of those to save, the last of them
+    /// their `foils`. `named` finds the one its record names, which speaks for
+    /// the group while its settings hold that standard; one computed since has
+    /// another χ(k).
     fn to_save(
-        g: &XasGroup,
-        at: Option<usize>,
         groups: &[&XasGroup],
+        foils: std::ops::Range<usize>,
+        at: usize,
         named: impl Fn(&AthenaArgs) -> Option<usize>,
         fallback: &ReduceParams,
     ) -> Self {
+        let g = groups[at];
         let p = Source::of(g).params(fallback);
         let set = (p.autobk.k_std.as_ref(), p.autobk.chi_std.as_ref());
         let named = || {
@@ -129,11 +135,11 @@ impl Standard {
             return named().map_or(Standard::Unset, Standard::Group);
         };
         (groups.iter().enumerate())
-            .filter(|&(i, s)| Some(i) != at && (s.k.as_ref(), s.chi.as_ref()) == set)
+            .filter(|&(i, s)| i != at && (s.k.as_ref(), s.chi.as_ref()) == set)
             // A twin from another reading of the project has the same χ.
             .min_by_key(|(_, s)| project(s) != project(g))
             .map(|(i, _)| i)
-            .or_else(named)
+            .or_else(|| named().filter(|s| g.chi.is_none() || foils.contains(s)))
             .map_or(Standard::Lost, Standard::Group)
     }
 
@@ -162,7 +168,14 @@ impl Imported {
     /// standard before the groups it serves; `progress` hears of each group
     /// done.
     pub fn reduce(self, progress: impl Fn() + Sync) -> Reduced {
-        let Imported { groups, mut notes } = self;
+        type Item = (ImportedGroup, Option<Result<(), ReduceError>>);
+        let Imported {
+            mut groups,
+            foils,
+            mut notes,
+        } = self;
+        let read = groups.len();
+        groups.extend(foils);
         let background = |g: &ImportedGroup| g.stages == Stages::Background;
         let serves: Vec<bool> = (0..groups.len())
             .map(|i| {
@@ -181,13 +194,14 @@ impl Imported {
                 }
             })
             .collect();
-        let mut items: Vec<(ImportedGroup, Option<Result<(), ReduceError>>)> =
-            groups.into_iter().map(|g| (g, None)).collect();
-        let run = |(item, done): &mut (ImportedGroup, Option<Result<(), ReduceError>>)| {
+        let mut items: Vec<Item> = groups.into_iter().map(|g| (g, None)).collect();
+        let run = |(i, (item, done)): (usize, &mut Item)| {
             *done = Some(item.stages.run(&mut item.group, &item.params));
-            progress();
+            if i < read {
+                progress();
+            }
         };
-        let mut hand_standards = |items: &mut [(ImportedGroup, _)], computed_with_it: bool| {
+        let mut hand_standards = |items: &mut [Item], computed_with_it: bool| {
             for i in 0..items.len() {
                 let item = &items[i].0;
                 let Some(s) = item
@@ -231,11 +245,12 @@ impl Imported {
             .par_iter_mut()
             .enumerate()
             .filter(|(i, _)| serves[*i])
-            .for_each(|(_, item)| run(item));
+            .for_each(run);
         hand_standards(&mut items, true);
         items
             .par_iter_mut()
-            .filter(|(_, done)| done.is_none())
+            .enumerate()
+            .filter(|(_, (_, done))| done.is_none())
             .for_each(run);
         hand_standards(&mut items, false);
         for ((item, _), standard) in items.iter().zip(&standards) {
@@ -249,6 +264,7 @@ impl Imported {
         }
         let groups = items
             .into_iter()
+            .take(read)
             .map(|(item, done)| (item.group, done.unwrap_or(Ok(()))))
             .collect();
         Reduced { groups, notes }
@@ -309,8 +325,12 @@ fn named_after(label: &str) -> Option<&str> {
 /// tied to a μ(E) record not so named, into that record's group as its foil.
 /// A record says nothing else of being one, and data may be called `Ref …`
 /// too: of two so named, the foil is the one named after the other. A foil
-/// that reaches none of the data's energies stays a group.
-fn fold_references(read: &mut Vec<(&AthenaRecord, ImportedGroup)>, notes: &mut Vec<String>) {
+/// that reaches none of the data's energies stays a group. Returns the foils
+/// as they were read.
+fn fold_references<'a>(
+    read: &mut Vec<(&'a AthenaRecord, ImportedGroup)>,
+    notes: &mut Vec<String>,
+) -> Vec<(&'a AthenaRecord, ImportedGroup)> {
     let index: HashMap<&str, usize> = read
         .iter()
         .enumerate()
@@ -439,9 +459,16 @@ fn fold_references(read: &mut Vec<(&AthenaRecord, ImportedGroup)>, notes: &mut V
     }
     let mut gone: Vec<usize> = folds.iter().map(|&(f, _)| f).collect();
     gone.sort_unstable();
-    for f in gone.into_iter().rev() {
-        read.remove(f);
-    }
+    gone.into_iter().rev().map(|f| read.remove(f)).collect()
+}
+
+/// The key of the record whose χ(k) is `item`'s background standard, for a
+/// record of a kind that has one.
+fn standard_named(item: &ImportedGroup) -> Option<&str> {
+    let record = item.group.athena.as_ref()?;
+    record
+        .standard_key()
+        .filter(|_| item.stages != Stages::Transform)
 }
 
 /// `foil`, measured with `g`, as the group Athena has it as: as its record
@@ -491,7 +518,16 @@ impl AthenaProject {
             .iter()
             .filter_map(|r| Some((r, import(r, project, &self.journal, base, &mut notes)?)))
             .collect();
-        fold_references(&mut read, &mut notes);
+        let mut foils = fold_references(&mut read, &mut notes);
+        let folded = read.len();
+        let mut i = 0;
+        while let Some((_, item)) = read.get(i) {
+            let stan = standard_named(item);
+            if let Some(f) = foils.iter().position(|(r, _)| Some(r.key.as_str()) == stan) {
+                read.push(foils.remove(f));
+            }
+            i += 1;
+        }
         let index: HashMap<&str, usize> = read
             .iter()
             .enumerate()
@@ -499,25 +535,25 @@ impl AthenaProject {
             .collect();
         let mut groups = Vec::with_capacity(read.len());
         for (i, (_, mut item)) in read.into_iter().enumerate() {
-            if item.stages != Stages::Transform
-                && let Some(stan) = item
-                    .group
-                    .athena
-                    .as_ref()
-                    .and_then(AthenaArgs::standard_key)
-            {
-                item.standard = index.get(stan).copied().filter(|&s| s != i);
-                if item.standard.is_none() {
+            if let Some(stan) = standard_named(&item) {
+                let standard = index.get(stan).copied().filter(|&s| s != i);
+                if standard.is_none() {
                     notes.push(format!(
                         "'{}': its background standard '{stan}' is not a record of the project, \
                          so it is not used",
                         item.group.label
                     ));
                 }
+                item.standard = standard;
             }
             groups.push(item);
         }
-        Imported { groups, notes }
+        let foils = groups.split_off(folded);
+        Imported {
+            groups,
+            foils,
+            notes,
+        }
     }
 
     /// `groups` as a new project, a group's foil as the reference record
@@ -535,7 +571,7 @@ impl AthenaProject {
         let mut notes = Vec::new();
         let mut used = HashSet::new();
         let mut renamed = HashMap::new();
-        let keys: Vec<String> = groups
+        let mut keys: Vec<String> = groups
             .iter()
             .enumerate()
             .map(|(i, g)| {
@@ -553,7 +589,7 @@ impl AthenaProject {
                 key
             })
             .collect();
-        let foils: Vec<Option<(XasGroup, String)>> = groups
+        let foils: Vec<Option<(XasGroup, usize)>> = groups
             .iter()
             .enumerate()
             .map(|(i, g)| {
@@ -575,19 +611,23 @@ impl AthenaProject {
                 let mut group = foil_group(g, foil, label);
                 group.energy = group.energy[span.clone()].to_vec();
                 group.mu = group.mu[span].to_vec();
-                Some((group, key))
+                keys.push(key);
+                Some((group, keys.len() - 1))
             })
             .collect();
-        let place = |key: &String| keys.iter().position(|k| k == key);
-        let standard_of = |g: &XasGroup, at: Option<usize>| {
-            let named = |a: &AthenaArgs| {
-                let old = (a.project, a.standard_key()?.to_owned());
-                place(renamed.get(&old)?)
-            };
-            Standard::to_save(g, at, &groups, named, fallback)
-        };
-        let standards: Vec<Standard> = (groups.iter().enumerate())
-            .map(|(i, g)| standard_of(g, Some(i)))
+        // In the order of `keys`.
+        let saved: Vec<&XasGroup> = (groups.iter().copied())
+            .chain(foils.iter().flatten().map(|(foil, _)| foil))
+            .collect();
+        let mut places = HashMap::new();
+        for (i, a) in saved.iter().enumerate() {
+            if let Some(a) = &a.athena {
+                places.entry((a.project, a.key.as_str())).or_insert(i);
+            }
+        }
+        let named = |a: &AthenaArgs| places.get(&(a.project, a.standard_key()?)).copied();
+        let standards: Vec<Standard> = (0..saved.len())
+            .map(|i| Standard::to_save(&saved, groups.len()..saved.len(), i, named, fallback))
             .collect();
         let tie = |r: &mut AthenaRecord, to: &str| {
             for link in LINKS {
@@ -595,7 +635,8 @@ impl AthenaProject {
             }
         };
         let mut records = Vec::with_capacity(groups.len());
-        let mut export = |g: &XasGroup, key: &str, standard: Standard, set_e0: Option<f64>| {
+        let mut export = |at: usize, set_e0: Option<f64>| {
+            let (g, standard) = (saved[at], standards[at]);
             let computed = |g: &XasGroup| !g.energy.is_empty() && g.data_type != DataType::Xanes;
             if standard == Standard::Lost {
                 notes.push(format!(
@@ -603,25 +644,25 @@ impl AthenaProject {
                      so Athena will not use it",
                     g.label
                 ));
-            } else if let Some(s) = standard.changed(&standards, |i| computed(groups[i]))
+            } else if let Some(s) = standard.changed(&standards, |i| computed(saved[i]))
                 && !g.energy.is_empty()
             {
                 notes.push(format!(
                     "'{}': its χ(k) background standard '{}' will have another χ(k) in Athena: \
                      it depends on a standard Athena will not use",
-                    g.label, groups[s].label
+                    g.label, saved[s].label
                 ));
             }
             let named = standard.group().map(|s| keys[s].as_str());
-            export(g, key, &renamed, named, set_e0, fallback, &mut notes)
+            export(g, &keys[at], &renamed, named, set_e0, fallback, &mut notes)
         };
-        for (i, ((g, key), foil)) in groups.iter().zip(&keys).zip(&foils).enumerate() {
-            let mut r = export(g, key, standards[i], settings_e0(g));
-            if let Some((foil, foil_key)) = foil {
+        for (i, (g, foil)) in groups.iter().zip(&foils).enumerate() {
+            let mut r = export(i, settings_e0(g));
+            if let Some((_, foil)) = foil {
                 let set_e0 = g.reference.as_ref().and_then(|r| r.e0);
-                let mut f = export(foil, foil_key, standard_of(foil, None), set_e0);
-                tie(&mut r, foil_key);
-                tie(&mut f, key);
+                let mut f = export(*foil, set_e0);
+                tie(&mut r, &keys[*foil]);
+                tie(&mut f, &keys[i]);
                 records.push(r);
                 records.push(f);
             } else {

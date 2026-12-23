@@ -191,7 +191,7 @@ pub fn reduce_group(
             }
         };
         if let Some(record) = &mut group.athena {
-            record.clear_standard();
+            record.computed_with(&asked.autobk);
         }
     }
     group.reduced_with = Some(asked);

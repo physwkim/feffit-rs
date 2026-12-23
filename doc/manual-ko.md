@@ -106,7 +106,8 @@ Autobk 탭에서 **Open New file**을 누르면 아래 창이 뜹니다.
   적습니다. 배경 제거를 하지 않은 group(XANES, χ(k)만 든 것 등)은 가져온
   레코드의 설정과 종류를 그대로 적고, χ(k)만 든 group은 FT·역변환 창을 그
   group에 마지막으로 쓴 값으로 적고, XAFSView에서 배경 제거를 한 group은
-  μ(E) 레코드로 적습니다. 배경 표준은 그 χ(k)를 가진 group을 함께
+  μ(E) 레코드로 적습니다. 배경 표준은 그 χ(k)를 가진 group(기준
+  포일이 표준이면 그 포일이 든 group)을 함께
   저장할 때만 Athena의 배경 표준으로 남고, 아니면 그 group과 그 group을 다시
   표준으로 쓰는 group이 Log에 적힙니다. Athena에서
   가져온 group은 원래 레코드의 나머지 항목과 그 프로젝트의 journal(메모)도

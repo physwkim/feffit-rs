@@ -17,6 +17,7 @@ use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
 use std::path::Path;
 
+use crate::xasproc::AutobkParams;
 use perl::{Parser, Statement};
 
 /// A value in a project's Perl lists: a string or number (kept as written),
@@ -71,8 +72,8 @@ pub struct AthenaArgs {
     /// reading's records, which a second reading of the project shares.
     #[serde(default)]
     pub project: u64,
-    /// The k and χ(k) of the record its `bkg_stan` names, the standard of the
-    /// first background computed with the record's settings.
+    /// The k and χ(k) of the record its `bkg_stan` names. The record names
+    /// none once a background is computed without them.
     #[serde(default)]
     pub standard: Option<(Vec<f64>, Vec<f64>)>,
     /// The journal of the project it came with, saved again with it.
@@ -195,9 +196,13 @@ impl AthenaArgs {
         (!matches!(key, "" | "None" | "0")).then_some(key)
     }
 
-    /// Name no background standard: the settings a background was computed
-    /// with hold it, or that there was none.
-    pub(crate) fn clear_standard(&mut self) {
+    /// Name no background standard but the one a background was computed with.
+    pub(crate) fn computed_with(&mut self, p: &AutobkParams) {
+        let set = (p.k_std.as_ref(), p.chi_std.as_ref());
+        let own = self.standard.as_ref();
+        if own.is_some_and(|(k, chi)| set == (Some(k), Some(chi))) {
+            return;
+        }
         self.standard = None;
         if self.standard_key().is_some() {
             set_arg(&mut self.args, "bkg_stan", "None".into());

@@ -1185,6 +1185,136 @@ fn a_standard_is_named_from_its_own_reading() {
     assert_eq!(r[3].arg_str("bkg_stan"), Some(r[2].key.as_str()));
 }
 
+/// The χ(k) of a record that is a group's reference foil serves as a
+/// background standard as any record's does, from its own settings, and the
+/// save names it again.
+#[test]
+fn a_reference_foil_is_a_background_standard() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let read = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+    let record = |of: usize, key: &str, label: &str, stan: &str| {
+        let mut r = read.records[of].clone();
+        r.key = key.to_owned();
+        r.set_arg("label", label);
+        r.set_arg("bkg_stan", stan);
+        r
+    };
+    let project = |foil_label: &str, foil_standard: &str| {
+        let mut foil = record(0, "foil", foil_label, foil_standard);
+        foil.set_arg("bkg_rbkg", 1.4);
+        (foil.i0, foil.signal) = (None, None);
+        let mut data = record(1, "data", "data", "foil");
+        for (r, to) in [(&mut foil, "data"), (&mut data, "foil")] {
+            r.set_arg("reference", to);
+        }
+        let mut xanes = record(1, "xanes", "xanes", "foil");
+        xanes.set_arg("is_xanes", "1");
+        AthenaProject {
+            records: vec![
+                foil,
+                data,
+                record(1, "other", "other", "foil"),
+                xanes,
+                record(1, "extra", "extra", "None"),
+            ],
+            ..read.clone()
+        }
+    };
+    let reduce = |p: &AthenaProject| {
+        let imported = p.to_groups(&base());
+        let (total, done) = (imported.groups.len(), AtomicUsize::new(0));
+        let reduced = imported.reduce(|| {
+            done.fetch_add(1, Ordering::Relaxed);
+        });
+        assert_eq!(done.into_inner(), total);
+        assert!(reduced.groups.iter().all(|(_, done)| done.is_ok()));
+        let groups: Vec<XasGroup> = reduced.groups.into_iter().map(|(g, _)| g).collect();
+        (groups, reduced.notes)
+    };
+    let standard = |g: &XasGroup| {
+        let bk = &g.reduced_with.as_ref().unwrap().autobk;
+        (bk.k_std.clone(), bk.chi_std.clone())
+    };
+
+    for foil_standard in ["None", "extra"] {
+        // Named as no foil is, it stays a group, whose χ(k) is the one to use.
+        let (apart, told) = reduce(&project("foil", foil_standard));
+        let (groups, notes) = reduce(&project("  Ref data", foil_standard));
+        let told: Vec<String> = (told.iter().filter(|n| !n.contains("tied")))
+            .map(|n| n.replace("'foil'", "'  Ref data'"))
+            .collect();
+        assert_eq!(notes, told);
+        assert_eq!(notes.is_empty(), foil_standard == "None", "{notes:?}");
+        assert_eq!((apart.len(), groups.len()), (5, 4));
+        assert!(groups[0].reference.is_some());
+        for (g, apart) in groups.iter().zip(&apart[1..]) {
+            assert_eq!(g.label, apart.label);
+            assert_eq!(g.chi, apart.chi, "{}", g.label);
+            assert_eq!(standard(g), standard(apart), "{}", g.label);
+        }
+
+        let saved = AthenaProject::from_groups(&groups, &base(), "test");
+        assert_eq!(saved.notes, [""; 0]);
+        let stans: Vec<_> = (saved.project.records.iter())
+            .map(|r| (r.key.as_str(), r.arg_str("bkg_stan").unwrap()))
+            .collect();
+        assert_eq!(
+            stans,
+            [
+                ("data", "foil"),
+                ("foil", foil_standard),
+                ("other", "foil"),
+                ("xanes", "foil"),
+                ("extra", "None")
+            ]
+        );
+        for (g, again) in groups.iter().zip(reduce(&saved.project).0) {
+            assert_eq!(g.chi, again.chi, "{}", g.label);
+        }
+    }
+
+    let (mut groups, _) = reduce(&project("  Ref data", "None"));
+    let named = |groups: &[&XasGroup]| {
+        let saved = AthenaProject::from_groups(groups.iter().copied(), &base(), "test");
+        let other = saved.project.records.iter().find(|r| r.key == "other");
+        let stan = other.unwrap().arg_str("bkg_stan").unwrap().to_owned();
+        (stan, saved.notes)
+    };
+    let lost = "'other': its χ(k) background standard is not a group saved with it, \
+                so Athena will not use it";
+    assert_eq!(
+        named(&[&groups[1]]),
+        ("None".to_owned(), vec![lost.to_owned()])
+    );
+    let mut again = |with: &dyn Fn(&mut ReduceParams)| {
+        let mut p = groups[1].reduced_with.clone().unwrap();
+        with(&mut p);
+        reduce_group(&mut groups[1], &p.pre, &p.autobk, &p.ft, &p.xftr, 1.0).unwrap();
+        named(&[&groups[0], &groups[1]])
+    };
+    assert_eq!(again(&|p| p.autobk.rbkg = 1.2), ("foil".to_owned(), vec![]));
+    let none = again(&|p| (p.autobk.k_std, p.autobk.chi_std) = (None, None));
+    assert_eq!(none, ("None".to_owned(), vec![]));
+}
+
+/// A group whose standard's χ(k) has been computed anew is not saved as if
+/// its background had been computed with that.
+#[test]
+fn a_standard_computed_anew_is_not_the_one_used() {
+    let mut project = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+    let key = project.records[0].key.clone();
+    project.records[1].set_arg("bkg_stan", key.as_str());
+    project.records.truncate(2);
+    let reduced = project.to_groups(&base()).reduce(|| {}).groups;
+    let mut groups: Vec<XasGroup> = reduced.into_iter().map(|(g, _)| g).collect();
+    let mut p = groups[0].reduced_with.clone().unwrap();
+    p.autobk.rbkg += 0.4;
+    reduce_group(&mut groups[0], &p.pre, &p.autobk, &p.ft, &p.xftr, 1.0).unwrap();
+    let saved = AthenaProject::from_groups(&groups, &base(), "test");
+    assert_eq!(saved.notes.len(), 1, "{:?}", saved.notes);
+    assert_eq!(saved.project.records[1].arg_str("bkg_stan"), Some("None"));
+}
+
 /// A record never computed, calibrated, is saved with the E0 the
 /// calibration gives it, as Athena sets its `bkg_e0`, and keeps its kind.
 #[test]
