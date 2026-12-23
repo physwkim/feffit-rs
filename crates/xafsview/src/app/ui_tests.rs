@@ -17076,6 +17076,39 @@ fn a_merge_names_the_foils_it_leaves_out() {
     std::fs::remove_dir_all(&bench.dir).unwrap();
 }
 
+/// Foils measured over different energies make none together: the merge says it
+/// has no foil and why, in the tool's answer and in the window.
+#[test]
+fn a_merge_says_why_it_has_no_foil() {
+    let mut bench = ToolBench::new("nofoil");
+    let half = bench.h.state().session.groups[0].mu.len() / 2;
+    for apart in [false, true] {
+        for i in 0..2 {
+            bench.h.state_mut().session.change(i, |g| {
+                let mut mu = g.mu.clone();
+                match i {
+                    _ if !apart => {}
+                    0 => mu[half..].fill(f64::NAN),
+                    _ => mu[..half].fill(f64::NAN),
+                }
+                let (e0, athena) = (Some(8979.0), None);
+                g.reference = Some(feffit::xasdata::Reference { mu, e0, athena });
+            });
+        }
+        let merge = json!({"space": "mu", "groups": ["cu_000", "cu_001"], "standard": "cu_000"});
+        let said = bench.call("merge", &merge).unwrap();
+        bench.h.run();
+        let made = bench.h.state().session.groups.iter().last().unwrap();
+        assert_eq!(made.reference.is_none(), apart);
+        let line = "no reference foil: the part of the range where every reference foil has a \
+                    number holds fewer than 16 points";
+        assert_eq!(said.contains(line), apart, "{said}");
+        let shown = bench.h.query_by_label(line);
+        assert_eq!(shown.is_some(), apart);
+    }
+    std::fs::remove_dir_all(&bench.dir).unwrap();
+}
+
 /// A foil whose E0 is set outside its data is normalized at the one found on it:
 /// the merge says whose and where, in the tool's answer and in the window.
 #[test]

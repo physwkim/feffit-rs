@@ -81,6 +81,8 @@ struct Made {
     points_left_out: Vec<f64>,
     scans_with_gaps: Vec<String>,
     foils_left_out: Vec<String>,
+    /// Why the merge has no reference foil where a scan has one.
+    no_foil: Option<String>,
     /// A line on each scan and foil taken at an E0 with something wrong with
     /// it, but the standard's, which the merge has.
     e0_notes: Vec<String>,
@@ -424,6 +426,7 @@ impl Settings {
             points_left_out: m.points_left_out,
             scans_with_gaps: names(&m.scans_with_gaps),
             foils_left_out: names(&m.foils_left_out),
+            no_foil: m.no_foil.map(|e| e.to_string()),
             e0_notes,
             label: g.label.clone(),
         };
@@ -473,6 +476,11 @@ impl Made {
         .into_iter()
         .filter(|(_, names)| !names.is_empty())
         .map(|(what, names)| format!("{what}: {}", names.join(", ")))
+        .chain(
+            self.no_foil
+                .iter()
+                .map(|why| format!("no reference foil: {why}")),
+        )
         .chain(self.e0_notes.iter().cloned())
     }
 }
