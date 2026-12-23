@@ -140,7 +140,7 @@ fn the_unit_of_the_energies_is_guessed_from_the_numbers() {
     let down = [8.92, 8.9149, 8.91, 8.9];
     let coarse = [8.9, 8.91, 8.92, 8.93];
     let high = [69.0, 69.01, 69.0149, 69.02];
-    let cases: [(&str, &[f64], EnergyUnit); 28] = [
+    let cases: [(&str, &[f64], EnergyUnit); 35] = [
         ("e", &up, Kev),
         ("x", &up, Kev),
         ("x", &[119.99, 119.9949, 120.0], Kev),
@@ -155,6 +155,13 @@ fn the_unit_of_the_energies_is_guessed_from_the_numbers() {
         ("x", &[-0.002, 0.002, 0.004], Ev),
         ("x", &down, Ev),
         ("angle", &down, Ev),
+        ("angle", &up, Ev),
+        ("Theta", &up, Ev),
+        ("mono_bragg", &up, Ev),
+        ("mono(deg)", &up, Ev),
+        ("eBraggEnergy", &up, Kev),
+        ("angle", &coarse, Ev),
+        ("angle", &[8900.0, 8902.0, 8904.0], Ev),
         ("e", &down, Kev),
         ("mono_energy", &down, Kev),
         ("x", &[8.9, 8.91, 8.9149, 8.91, 8.9], Kev),
@@ -180,6 +187,11 @@ fn the_unit_of_the_energies_is_guessed_from_the_numbers() {
     };
     for (unit, guess) in [("keV", Kev), ("eV", Ev), ("", Ev)] {
         assert_eq!(tagged(unit).guess_energy_unit(0), guess, "{unit}");
+    }
+    for (unit, guess) in [("degrees", Ev), ("", Kev)] {
+        let text = format!("# Column.1: mono {unit}\n# Column.2: mu\n");
+        let file = ColumnFile::from_text(&format!("{text}8.9 1\n8.902 2\n")).unwrap();
+        assert_eq!(file.guess_energy_unit(0), guess, "mono {unit}");
     }
     // The other columns are not asked, nor one the file does not have.
     let two = over("Energy", &up);

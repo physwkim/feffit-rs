@@ -245,8 +245,9 @@ impl ColumnFile {
     /// number or not above 0 is left out, and what is asked of the others is
     /// asked of their median or of a tenth of them. They are in keV when their
     /// median is below 120 and a tenth of their steps below 0.005, unless more
-    /// than a tenth of the numbers are negative. A column that falls may be the
-    /// angle of a monochromator, so its label must name it the energy too.
+    /// than a tenth of the numbers are negative. A column that falls, or that
+    /// is said to be an angle, may be that of a monochromator, so its label
+    /// must name it the energy too.
     ///
     /// A unit in the column's label or XDI tag settles what a median below 120
     /// leaves open: keV whatever the steps and the order, and eV when the
@@ -269,27 +270,37 @@ impl ColumnFile {
         let fine = at_share(&steps, 0.1).is_some_and(|step| step < 0.005);
         let start = &energies[..energies.len().div_ceil(10).min(5)];
         let falls = at_share(start, 0.5).is_some_and(|start| start > median);
+        let angle = self.said_of(index).any(|text| {
+            let text = text.to_ascii_lowercase();
+            let mut words = ["theta", "angle", "bragg", "deg"].iter();
+            words.any(|word| text.contains(word))
+        });
         let named = || {
             self.labels.get(index).is_some_and(|label| {
                 label.to_ascii_lowercase().contains("energy")
                     || match_forms(label).iter().any(|form| form == "e")
             })
         };
-        if fine && !negative && (!falls || named()) {
+        if fine && !negative && (!(falls || angle) || named()) {
             EnergyUnit::Kev
         } else {
             EnergyUnit::Ev
         }
     }
 
-    /// The unit the label of column `index` gives, or else its XDI tag.
-    fn stated_unit(&self, index: usize) -> Option<EnergyUnit> {
+    /// The label of column `index`, then its XDI tag.
+    fn said_of(&self, index: usize) -> impl Iterator<Item = &str> {
         let mut tags = self.header.iter().filter_map(|line| xdi_column(line));
         let tag = tags
             .find(|&(n, _)| n.checked_sub(1) == Some(index))
             .map(|(_, text)| text);
         let label = self.labels.get(index).map(String::as_str);
-        label.into_iter().chain(tag).find_map(|text| {
+        label.into_iter().chain(tag)
+    }
+
+    /// The unit the label of column `index` gives, or else its XDI tag.
+    fn stated_unit(&self, index: usize) -> Option<EnergyUnit> {
+        self.said_of(index).find_map(|text| {
             text.to_ascii_lowercase()
                 .split(|c: char| !c.is_ascii_alphanumeric())
                 .find_map(|word| match word {
