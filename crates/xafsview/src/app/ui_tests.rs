@@ -16979,6 +16979,50 @@ fn a_peak_fit_of_a_white_line_ends_at_a_width_above_0() {
     std::fs::remove_dir_all(&bench.dir).unwrap();
 }
 
+/// The area under a difference of currents near 1e-8, and a width a peak fit
+/// took to the end of its range, are told by their digits.
+#[test]
+fn an_area_and_the_end_of_a_range_are_told_by_their_digits() {
+    use feffit::xasdata::process::difference::{DiffForm, difference, spline_area};
+    let mut bench = ToolBench::new("smallvalues");
+    let current = bench.dir.join("current.dat");
+    std::fs::write(&current, weak_signal()).unwrap();
+    bench
+        .call("load_data", &json!({"paths": [current]}))
+        .unwrap();
+    let half = json!({
+        "standard": "current", "data": "current", "form": "mu", "multiplier": 0.5,
+        "xmin": -20, "xmax": 30,
+    });
+    let told = bench.call("difference", &half).unwrap();
+    let area = told.rsplit_once(' ').unwrap().1;
+    let g = bench.h.state().session.current_group().unwrap();
+    let e0 = g.e0_or_find().unwrap();
+    let half = difference(g, g, DiffForm::Mu, 0.5, false).unwrap();
+    let under = spline_area(&half.energy, &half.diff, e0 - 20.0, e0 + 30.0).unwrap();
+    assert!(
+        (area.parse::<f64>().unwrap() / under - 1.0).abs() < 1e-3,
+        "{under:e} in {told}"
+    );
+    bench.h.run();
+    bench.h.get_by_label(area);
+
+    let voigt = json!({"group": "cu_000", "space": "norm", "emin": -15, "emax": 15, "fit": false,
+    "lineshapes": [{
+        "shape": "voigt", "center": 8980, "fix": ["center"], "height": 1, "width": 2, "extra": 0.5,
+    }]});
+    bench.call("peak_fit", &voigt).unwrap();
+    let told = bench.call("peak_fit", &json!({"fit": true})).unwrap();
+    let word = |after: &str, end: &[char]| {
+        let (_, rest) = told.split_once(after).unwrap();
+        rest.split(end).next().unwrap().parse::<f64>().unwrap()
+    };
+    let gamma = word("gamma = ", &['(']);
+    assert!((0.0..1e-4).contains(&gamma), "{told}");
+    assert_eq!(word("end of its range, ", &[':']), gamma, "{told}");
+    std::fs::remove_dir_all(&bench.dir).unwrap();
+}
+
 /// The merge tool's word on the foils: a merge of μ(E) or norm(E) is aligned
 /// by reference when its standard is, and a merge of χ(k) is not.
 #[test]

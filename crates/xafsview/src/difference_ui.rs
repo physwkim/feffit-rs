@@ -5,7 +5,7 @@
 
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
-use feffit::digits::value_and_error;
+use feffit::digits::{statistic, value_and_error};
 use feffit::xasdata::XasGroup;
 use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::difference::{DiffForm, difference, spline_area};
@@ -472,7 +472,7 @@ impl DifferenceWindow {
                 let made = self.difference(groups);
                 match made.map(|d| &d.area) {
                     Some(Ok(a)) => {
-                        ui.monospace(format!("{a:.6}"));
+                        ui.monospace(statistic(*a, 6));
                     }
                     Some(Err(e)) => {
                         ui.colored_label(RED, e);
@@ -528,7 +528,7 @@ impl DifferenceWindow {
         match last.result.as_ref().map_err(Clone::clone)? {
             Made::Difference(diff) => {
                 let area = match &diff.area {
-                    Ok(a) => format!("area {a:.6}"),
+                    Ok(a) => format!("area {}", statistic(*a, 6)),
                     Err(e) => format!("no area: {e}"),
                 };
                 let mut msg = format!("{} difference: {area}", form.label());

@@ -551,10 +551,10 @@ impl PeakFitWindow {
                 "its error says little"
             };
             format!(
-                "The {} of {} ran to the end of its range, {:.3}: {error}.",
+                "The {} of {} ran to the end of its range, {}: {error}.",
                 ls.shape.param_name(i),
                 ls.name,
-                ls.values[i]
+                statistic(ls.values[i], 3)
             )
         }));
         wrong.extend(out.without_effect.iter().map(|&(l, i)| {
