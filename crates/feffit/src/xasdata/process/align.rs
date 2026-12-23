@@ -141,6 +141,23 @@ pub struct Alignment {
     /// The range compared and which spectrum ends there, when that is short of
     /// the range asked for.
     pub cut: Option<String>,
+    /// After how many evaluations the search gave up, with the best shift it
+    /// had by then and no uncertainty.
+    pub gave_up: Option<i32>,
+}
+
+impl Alignment {
+    /// What limits the fit: its range when that was [`cut`](Self::cut), and
+    /// that its search gave up.
+    pub fn notes(&self) -> Vec<String> {
+        let gave_up = self.gave_up.map(|nfev| {
+            format!(
+                "the search for the shift gave up after {nfev} evaluations: \
+                 the shift is the best it had by then and has no uncertainty"
+            )
+        });
+        self.cut.iter().cloned().chain(gave_up).collect()
+    }
 }
 
 /// Which of a group's spectra an alignment compares.
@@ -367,6 +384,7 @@ pub fn align_spectra(
         delta_shift,
         scale: lm.x[1],
         cut,
+        gave_up: lm.gave_up(),
     })
 }
 

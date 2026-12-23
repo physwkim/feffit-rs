@@ -1180,6 +1180,45 @@ fn an_alignment_compares_what_its_shift_brings_into_range() {
     }
 }
 
+/// The derivatives of these two, a step of 1 eV apart, meet at whole eV, where
+/// the misfit has a kink that the search circles until its limit.
+#[test]
+fn an_alignment_says_that_it_gave_up() {
+    let energy: Vec<f64> = (0..33).map(|i| 8989.0 + f64::from(i)).collect();
+    let edge = |at: f64, width: f64, tilt: f64| -> Vec<f64> {
+        let mu = |e: &f64| {
+            let x = e - 9000.0;
+            let mu = 1.0 / (1.0 + (-(x - at) / width).exp()) + tilt * x;
+            (mu * 1e3).round() / 1e3
+        };
+        energy.iter().map(mu).collect()
+    };
+    let standard = edge(-2.5, 1.9, -0.01);
+    let fit = AlignFit {
+        smooth: false,
+        ..AlignFit::default()
+    };
+    let to = |mu: &[f64]| {
+        let of = |mu| Spectrum {
+            energy: &energy,
+            mu,
+            e0: 9000.0,
+        };
+        align_spectra(of(&standard), of(mu), &fit).unwrap()
+    };
+    let gave_up = to(&edge(-5.4, 7.9, 0.02));
+    assert!((gave_up.shift + 2.0).abs() < 0.01, "{gave_up:?}");
+    assert_eq!(gave_up.delta_shift, None);
+    let notes = gave_up.notes();
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert_eq!(Some(&notes[0]), gave_up.cut.as_ref());
+    let said = "the search for the shift gave up after ";
+    assert!(notes[1].starts_with(said), "{notes:?}");
+
+    let settled = to(&edge(-3.6, 1.9, 0.02));
+    assert_eq!(settled.notes(), Vec::from_iter(settled.cut.clone()));
+}
+
 /// An E0 that is set stays where it is when its energies are shifted. Taken
 /// for the edge they have now, it sent a scan 10 eV high, once aligned, 10.8
 /// eV on, and one 40 eV high out of the range.
