@@ -8803,11 +8803,22 @@ fn open_data_tells_of_a_scan_read_in_part() {
 }
 
 /// Each scan read in part is told once wherever scans are loaded, whether or
-/// not a group came of it.
+/// not a group came of it; one that dwelt on an energy has one point there.
 #[test]
 fn a_scan_read_in_part_is_told_where_it_is_loaded() {
     use crate::mcp::McpRequest;
-    let scans = scans_left_out();
+    let [cut, short, marked] = scans_left_out();
+    let dwelt = scan_with(300, |l| [l; 3].join("\n"));
+    let energy = foil_scan(0.0, 0.0).lines().nth(299).unwrap().to_owned();
+    let energy: f64 = energy.split(' ').next().unwrap().parse().unwrap();
+    let told = format!("left out 2 points measured again at the same energy: {energy} eV");
+    let scans = [cut, short, marked, ("cu.004", dwelt, told)];
+    let dwelt_once = |h: &Harness<'static, XafsViewApp>, by: &str| {
+        let groups = &h.state().session.groups;
+        let g = groups.iter().find(|g| g.label == "cu_004").unwrap();
+        assert_eq!(g.energy, groups[0].energy, "{by}");
+        assert_eq!(g.mu, groups[0].mu, "{by}");
+    };
     let files = scans.each_ref().map(|(name, text, _)| (*name, &**text));
     let whole = foil_scan(0.0, 0.0);
     let check = |text: &str, dir: &std::path::Path, by: &str| {
@@ -8851,6 +8862,7 @@ fn a_scan_read_in_part_is_told_where_it_is_loaded() {
         }
         check(&h.state().status.text(None), &dir, by);
         assert_eq!(labels(&h)[..3], ["whole", "cu_001", "cu_002"], "{by}");
+        dwelt_once(&h, by);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -8876,6 +8888,7 @@ fn a_scan_read_in_part_is_told_where_it_is_loaded() {
     let status = watch("status");
     check(&status, &dir, "watcher");
     check(&h.state().status.text(None), &dir, "watcher");
+    dwelt_once(&h, "watcher");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

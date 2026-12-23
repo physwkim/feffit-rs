@@ -2145,8 +2145,8 @@ fn foil_columns(at: &At) -> ReferenceColumns {
     }
 }
 
-fn with_its_foil(done: Result<XasGroup, XmuError>) -> Vec<String> {
-    says!(done.map(|g| (g.energy, g.mu, g.reference.map(|r| r.mu))))
+fn with_its_foil(done: Result<(XasGroup, Option<String>), XmuError>) -> Vec<String> {
+    says!(done.map(|(g, _)| (g.energy, g.mu, g.reference.map(|r| r.mu))))
 }
 
 fn columns() -> Vec<Case> {

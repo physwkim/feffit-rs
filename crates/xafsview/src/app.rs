@@ -1179,7 +1179,7 @@ impl XafsViewApp {
                     self.set_data_dir_from(path);
                     let left_out = import.left_out();
                     skipped.extend(left_out.map(|s| file_left_out(path, s)));
-                    let built = self.build_xmu(&import);
+                    let built = self.build_xmu(&import, &mut skipped);
                     let line = self.status.line().to_owned();
                     if built { Ok(line) } else { Err(line) }
                 }
@@ -2815,8 +2815,8 @@ impl XafsViewApp {
 
     /// Build `mu(E)` from `import`'s file and selection and add it as a group,
     /// made current. Returns whether it was built; the status line has the
-    /// outcome.
-    fn build_xmu(&mut self, import: &ImportState) -> bool {
+    /// outcome, and `told` what was left out of it.
+    fn build_xmu(&mut self, import: &ImportState, told: &mut Vec<LogEntry>) -> bool {
         let of = import
             .file()
             .path
@@ -2836,7 +2836,8 @@ impl XafsViewApp {
             import.monitor_policy(),
         );
         match built {
-            Ok(mut g) => {
+            Ok((mut g, left_out)) => {
+                told.extend(left_out.map(|s| LogEntry::info(format!("{of}{s}"))));
                 if g.filename
                     .as_deref()
                     .and_then(feffit::xasdata::group_name_from_path)
@@ -3518,11 +3519,14 @@ impl XafsViewApp {
             );
             for (i, result) in results.into_iter().enumerate() {
                 match result {
-                    Ok(mut group) => {
+                    Ok((mut group, left_out)) => {
                         // Record the source path (as the single-file paths do) so
                         // each group's later χ-file write falls back to its own
                         // folder; the .xmu write reads it back in the apply.
                         group.filename = files.get(i).and_then(|f| f.path.clone());
+                        if let (Some(path), Some(s)) = (&group.filename, left_out) {
+                            told.push(file_left_out(path, s));
+                        }
                         built.push((group, setup.number.then_some(i + 1)));
                     }
                     Err(e) => {

@@ -56,36 +56,81 @@ pub fn group_name_from_path(path: &Path) -> Option<String> {
 /// The μ(E) group of one file: [`build_mu`] with `spec`, named for its file
 /// ([`group_name_from_path`], else "group"), with its source path and header,
 /// and with the reference foil, ln(Iₜ/I_ref) read under `monitors`, when
-/// `reference` names its columns. Its points run in ascending energy, as
-/// Athena sorts a file it reads, whatever order the file has them in.
+/// `reference` names its columns. Its points run in ascending energy, one at
+/// each (the first with a number for μ(E)), as Athena sorts a file it reads,
+/// whatever order the file has them in; beside the group is what to tell of
+/// the points left out for that.
 pub fn build_group(
     cf: &ColumnFile,
     spec: &MuSpec,
     reference: Option<ReferenceColumns>,
     monitors: MonitorPolicy,
-) -> Result<XasGroup, XmuError> {
+) -> Result<(XasGroup, Option<String>), XmuError> {
     let cf = &*cf.sorted_by(spec.energy_col());
-    let (energy, mu) = build_mu(cf, spec, monitors)?;
+    let (mut energy, mut mu) = build_mu(cf, spec, monitors)?;
+    let mut foil = None;
+    if let Some(r) = reference {
+        let it = monitors.apply(col(cf, "reference it", r.it)?);
+        let iref = monitors.apply(col(cf, "reference iref", r.iref)?);
+        foil = Some(transmission_mu(&it, &iref));
+    }
+    let (kept, left_out) = one_per_energy(&energy, &mu);
+    if left_out.is_some() {
+        for column in [&mut energy, &mut mu].into_iter().chain(&mut foil) {
+            *column = kept
+                .iter()
+                .filter_map(|&i| column.get(i).copied())
+                .collect();
+        }
+    }
     let label = cf
         .path
         .as_deref()
         .and_then(group_name_from_path)
         .unwrap_or_else(|| "group".to_owned());
     let mut g = XasGroup::from_mu(label, energy, mu);
-    if let Some(r) = reference {
-        let it = monitors.apply(col(cf, "reference it", r.it)?);
-        let iref = monitors.apply(col(cf, "reference iref", r.iref)?);
-        g.reference = Some(Reference {
-            mu: transmission_mu(&it, &iref),
-            e0: None,
-            athena: None,
-        });
-    }
+    g.reference = foil.map(|mu| Reference {
+        mu,
+        e0: None,
+        athena: None,
+    });
     g.filename = cf.path.clone();
     // Keep the raw source header so the output writers can echo the
     // original beamline metadata into their provenance block.
     g.source_header = cf.header.clone();
-    Ok(g)
+    Ok((g, left_out))
+}
+
+/// The point to keep at each energy of the ascending `energy`, the first with
+/// a number in `mu` or else the first, and what to tell of the others.
+fn one_per_energy(energy: &[f64], mu: &[f64]) -> (Vec<usize>, Option<String>) {
+    const NAMED: usize = 5;
+    let mut kept = Vec::with_capacity(energy.len());
+    let mut repeated = Vec::new();
+    let mut start = 0;
+    for same in energy.chunk_by(|a, b| a == b) {
+        let points = start..start + same.len();
+        start = points.end;
+        if same.len() > 1 {
+            repeated.push(same[0]);
+        }
+        let read = |&i: &usize| mu.get(i).is_some_and(|m| m.is_finite());
+        kept.push(points.clone().find(read).unwrap_or(points.start));
+    }
+    let left_out = energy.len() - kept.len();
+    let told = (left_out > 0).then(|| {
+        let named: Vec<String> = repeated.iter().take(NAMED).map(f64::to_string).collect();
+        let more = match repeated.len().saturating_sub(NAMED) {
+            0 => String::new(),
+            n => format!(" and {n} more"),
+        };
+        format!(
+            "left out {left_out} point{} measured again at the same energy: {} eV{more}",
+            if left_out == 1 { "" } else { "s" },
+            named.join(", ")
+        )
+    });
+    (kept, told)
 }
 
 /// Build one [`XasGroup`] per file using a single shared [`MuSpec`] and
@@ -95,13 +140,14 @@ pub fn build_group(
 /// Returns one result per input file in order; a file whose columns don't match
 /// the spec yields `Err(XmuError)` without aborting the rest. Each built group is
 /// labelled via [`group_name_from_path`] (so `sample.000`/`sample.001` scans stay
-/// distinct) and remembers its source path.
+/// distinct) and remembers its source path. Beside it is what [`build_group`]
+/// tells of the points left out.
 pub fn make_xmu_batch(
     files: &[ColumnFile],
     spec: &MuSpec,
     reference: Option<ReferenceColumns>,
     monitors: MonitorPolicy,
-) -> Vec<Result<XasGroup, XmuError>> {
+) -> Vec<Result<(XasGroup, Option<String>), XmuError>> {
     // Each file is independent; `par_iter().collect()` preserves input order, so
     // the caller's `files[i]` ↔ `result[i]` pairing (used for output numbering)
     // still holds.
@@ -384,8 +430,8 @@ mod tests {
         let spec = MuSpec::Raw { energy: 0, mu: 1 };
         let out = make_xmu_batch(&[a, b, one_col], &spec, None, MonitorPolicy::AsRecorded);
         assert_eq!(out.len(), 3);
-        assert_eq!(out[0].as_ref().unwrap().mu, vec![0.5, 1.5]);
-        assert_eq!(out[1].as_ref().unwrap().mu, vec![0.7, 1.1]);
+        assert_eq!(out[0].as_ref().unwrap().0.mu, vec![0.5, 1.5]);
+        assert_eq!(out[1].as_ref().unwrap().0.mu, vec![0.7, 1.1]);
         let (column, index) = ("mu", 1);
         assert_eq!(
             out[2].as_ref().unwrap_err(),
@@ -400,7 +446,8 @@ mod tests {
         let cf = ColumnFile::from_text("# e mu iref\n3 0.3 1\n1 0.1 4\n2 0.2 2\n").unwrap();
         let spec = MuSpec::Raw { energy: 0, mu: 1 };
         let reference = Some(ReferenceColumns { it: 1, iref: 2 });
-        let g = build_group(&cf, &spec, reference, MonitorPolicy::AsRecorded).unwrap();
+        let (g, left_out) = build_group(&cf, &spec, reference, MonitorPolicy::AsRecorded).unwrap();
+        assert_eq!(left_out, None);
         assert_eq!(g.energy, [1.0, 2.0, 3.0]);
         assert_eq!(g.mu, [0.1, 0.2, 0.3]);
         let foil: Vec<f64> = [(0.1f64, 4.0f64), (0.2, 2.0), (0.3, 1.0)]
@@ -408,6 +455,74 @@ mod tests {
             .map(|(it, iref)| (it / iref).ln())
             .collect();
         assert_eq!(g.reference.unwrap().mu, foil);
+    }
+
+    /// A group has one point at an energy, whole: the file's first with a
+    /// number for μ(E), wherever in the scan and however often it was
+    /// measured, and energies that only lie close stay.
+    #[test]
+    fn a_group_has_one_point_at_an_energy() {
+        let build = |rows: &str| {
+            let cf = ColumnFile::from_text(&format!("# e mu iref\n{rows}")).unwrap();
+            let spec = MuSpec::Raw { energy: 0, mu: 1 };
+            let reference = Some(ReferenceColumns { it: 1, iref: 2 });
+            let (g, told) = build_group(&cf, &spec, reference, MonitorPolicy::AsRecorded).unwrap();
+            let foil = g.reference.unwrap().mu;
+            let iref: Vec<f64> = (g.mu.iter().zip(&foil))
+                .map(|(it, foil)| (it / foil.exp()).round())
+                .collect();
+            assert_eq!(iref.len(), g.energy.len());
+            (g.energy, g.mu, iref, told)
+        };
+        let told = |s: &str| Some(format!("left out {s}"));
+        assert_eq!(
+            build("1 0.1 1\n2 0.2 2\n2 0.9 9\n3 0.3 3\n"),
+            (
+                vec![1.0, 2.0, 3.0],
+                vec![0.1, 0.2, 0.3],
+                vec![1.0, 2.0, 3.0],
+                told("1 point measured again at the same energy: 2 eV")
+            )
+        );
+        assert_eq!(
+            build("3.5 0.3 3\n3.5 0.9 9\n2 0.2 2\n1 0.1 1\n1 0.8 8\n1 0.7 7\n"),
+            (
+                vec![1.0, 2.0, 3.5],
+                vec![0.1, 0.2, 0.3],
+                vec![1.0, 2.0, 3.0],
+                told("3 points measured again at the same energy: 1, 3.5 eV")
+            )
+        );
+        assert_eq!(
+            build("1 *** 1\n1 0.2 2\n1 0.3 3\n2 0.4 4\n").1,
+            [0.2, 0.4],
+            "the first with a number"
+        );
+        assert_eq!(build("1 0.1 1\n1.0000001 0.2 2\n2 0.3 3\n").3, None);
+        let twice = |n: usize| {
+            let rows = (1..=n).map(|e| format!("{e} 0.1 1\n{e} 0.2 2\n"));
+            build(&rows.collect::<String>()).3
+        };
+        let five = "points measured again at the same energy: 1, 2, 3, 4, 5 eV";
+        assert_eq!(twice(5), told(&format!("5 {five}")));
+        assert_eq!(twice(6), told(&format!("6 {five} and 1 more")));
+    }
+
+    /// A file that measures no energy twice gives its own numbers, to the bit.
+    #[test]
+    fn a_file_without_a_repeated_energy_is_kept_as_it_is() {
+        let cf = ColumnFile::from_text(include_str!("../../tests/data/cu.xmu")).unwrap();
+        let spec = MuSpec::Raw { energy: 0, mu: 1 };
+        let reference = Some(ReferenceColumns { it: 1, iref: 0 });
+        let (g, left_out) = build_group(&cf, &spec, reference, MonitorPolicy::AsRecorded).unwrap();
+        assert_eq!(left_out, None);
+        let bits = |y: &[f64]| y.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        let [energy, mu] = [0, 1].map(|c| cf.column(c).unwrap());
+        assert!(energy.len() > 100);
+        assert_eq!(bits(&g.energy), bits(energy));
+        assert_eq!(bits(&g.mu), bits(mu));
+        let foil = transmission_mu(mu, energy);
+        assert_eq!(bits(&g.reference.unwrap().mu), bits(&foil));
     }
 
     /// The reference foil is read under the monitor rule μ(E) is built
@@ -421,14 +536,14 @@ mod tests {
             it: 2,
         };
         let reference = Some(ReferenceColumns { it: 2, iref: 3 });
-        let g = build_group(&cf, &spec, reference, MonitorPolicy::ClampNonPositive).unwrap();
+        let (g, _) = build_group(&cf, &spec, reference, MonitorPolicy::ClampNonPositive).unwrap();
         let foil = g.reference.unwrap();
         assert_eq!(
             foil.mu,
             vec![(5.0 / crate::xasdata::MONITOR_FLOOR).ln(), 2f64.ln()]
         );
         assert_eq!(foil.athena, None);
-        let g = build_group(&cf, &spec, None, MonitorPolicy::AsRecorded).unwrap();
+        let (g, _) = build_group(&cf, &spec, None, MonitorPolicy::AsRecorded).unwrap();
         assert_eq!(g.reference, None);
         let wide = Some(ReferenceColumns { it: 2, iref: 7 });
         let e = build_group(&cf, &spec, wide, MonitorPolicy::AsRecorded).unwrap_err();
