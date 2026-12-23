@@ -16,10 +16,11 @@ use feffit::digits::statistic;
 use feffit::xasdata::process::align::AlignWith;
 use xraydb::{CrossSectionKind, XrayDb};
 
-use crate::group_tools::{Said, e0_tail, show_e0_notes};
+use crate::group_tools::{Said, e0_line};
 use crate::limit::{Limit, free};
 use crate::plot::RED;
-use crate::session::{Session, Stamp};
+use crate::session::{Found, Groups, Session, Stamp};
+use crate::widgets::when_some;
 
 /// Both calculators' photon energy (eV).
 pub(crate) const ENERGY: Limit<f64> = Limit::new("energy", 100.0..=800_000.0);
@@ -795,31 +796,39 @@ fn powder_weight(
 /// active as the window opens, until another is given.
 pub struct KeConvertWindow {
     pub open: bool,
-    /// Edge energy `E₀` \[eV\].
-    e0: f64,
-    e0_of: EdgeOf,
+    edge: Edge,
+    edge_of: EdgeOf,
     /// Absolute photon energy \[eV\] for the E→k direction.
     energy: f64,
     /// Photoelectron wavenumber [Å⁻¹] for the k→E direction.
     k: f64,
 }
 
-/// Whose the `E₀` of [`KeConvertWindow`] is.
+/// An edge energy to convert about.
+#[derive(Default)]
+struct Edge {
+    /// `E₀` \[eV\].
+    e0: f64,
+    /// What is wrong with it, by the name of the group it was taken from.
+    note: Option<String>,
+}
+
+/// Where [`KeConvertWindow`] takes its [`Edge`] from next.
 enum EdgeOf {
-    /// Of the group active as the window opens next.
+    /// The group active as the window opens.
     Next,
-    /// Of this group, whatever changes it.
+    /// This group, once it has changed and has an `E₀`.
     Group(Stamp),
-    /// The user's own.
-    Given,
+    /// Nowhere, until another is given.
+    Kept,
 }
 
 impl Default for KeConvertWindow {
     fn default() -> Self {
         Self {
             open: false,
-            e0: 0.0,
-            e0_of: EdgeOf::Next,
+            edge: Edge::default(),
+            edge_of: EdgeOf::Next,
             energy: 0.0,
             k: 0.0,
         }
@@ -829,10 +838,10 @@ impl Default for KeConvertWindow {
 impl KeConvertWindow {
     pub fn show(&mut self, ctx: &egui::Context, session: &Session) {
         if !self.open {
-            self.e0_of = EdgeOf::Next;
+            self.edge_of = EdgeOf::Next;
             return;
         }
-        let group = self.follow(session);
+        self.follow(session);
         let active = session.current_group().and_then(|g| g.e0);
 
         let mut open = self.open;
@@ -845,24 +854,25 @@ impl KeConvertWindow {
             |ui| {
                 ui.horizontal(|ui| {
                     let name = ui.label("Edge E₀ (eV)");
+                    let mut e0 = self.edge.e0;
                     let field = ui
-                        .add(crate::widgets::number(&mut self.e0).speed(0.1))
+                        .add(crate::widgets::number(&mut e0).speed(0.1))
                         .labelled_by(name.id);
                     if field.changed() {
-                        self.e0_of = EdgeOf::Given;
+                        self.give(e0);
                     }
                     if let Some(e0) = active
-                        && let Some(stamp) = session.current_stamp()
                         && ui
                             .small_button("use group E₀")
                             .on_hover_text(format!("active group E₀ = {e0:.3} eV"))
                             .clicked()
                     {
-                        self.e0 = e0;
-                        self.e0_of = EdgeOf::Group(stamp);
+                        self.take(&session.groups, session.current);
                     }
                 });
-                show_e0_notes(ui, "e0", &session.groups, group, AlignWith::Mu);
+                when_some(ui, self.edge.note.as_deref(), |ui, note| {
+                    ui.colored_label(ui.visuals().warn_fg_color, note)
+                });
                 ui.weak("E − E₀ = KTOE·k²   (KTOE = 3.809982 eV·Å²)");
                 ui.separator();
 
@@ -876,7 +886,7 @@ impl KeConvertWindow {
                     )
                     .labelled_by(name.id);
                     ui.label("⇒");
-                    if let Some(k) = k_from_energy(self.energy, self.e0) {
+                    if let Some(k) = k_from_energy(self.energy, self.edge.e0) {
                         ui.strong(format!("k = {k:.4} Å⁻¹"));
                     } else {
                         ui.strong("k = 0 Å⁻¹");
@@ -896,7 +906,7 @@ impl KeConvertWindow {
                     ui.label("⇒");
                     ui.strong(format!(
                         "E = {:.3} eV",
-                        self.e0 + feffit::feffdat::ktoe(self.k)
+                        self.edge.e0 + feffit::feffdat::ktoe(self.k)
                     ));
                 });
             },
@@ -906,26 +916,47 @@ impl KeConvertWindow {
 }
 
 impl KeConvertWindow {
-    /// Bring `E₀` up to the group it is of, and say where that group is.
-    fn follow(&mut self, session: &Session) -> Option<usize> {
-        if let EdgeOf::Next = self.e0_of {
-            let e0 = session.current_group().and_then(|g| g.e0);
-            self.e0_of = match session.current_stamp() {
-                Some(stamp) if e0.is_some() => EdgeOf::Group(stamp),
-                _ => EdgeOf::Given,
-            };
-            if let Some(e0) = e0
-                && self.energy <= 0.0
-            {
-                self.energy = e0;
+    /// Bring the edge up to the group it is taken from.
+    fn follow(&mut self, session: &Session) {
+        let groups = &session.groups;
+        match self.edge_of {
+            EdgeOf::Next => {
+                if !self.take(groups, session.current) {
+                    self.edge_of = EdgeOf::Kept;
+                } else if self.energy <= 0.0 {
+                    self.energy = self.edge.e0;
+                }
             }
+            EdgeOf::Group(of) => {
+                if let Found::Changed(i) = groups.find(of) {
+                    self.take(groups, Some(i));
+                }
+            }
+            EdgeOf::Kept => {}
         }
-        let EdgeOf::Group(stamp) = self.e0_of else {
-            return None;
+    }
+
+    /// Take the edge from the group at `at`, unless it has no `E₀`.
+    fn take(&mut self, groups: &Groups, at: Option<usize>) -> bool {
+        let taken = at.and_then(|i| {
+            let g = groups.get(i)?;
+            let e0 = g.e0?;
+            let note = e0_line(g, AlignWith::Mu);
+            Some((Edge { e0, note }, groups.stamp(i)))
+        });
+        let Some((edge, of)) = taken else {
+            return false;
         };
-        let i = session.groups.place(stamp)?;
-        self.e0 = session.groups[i].e0?;
-        Some(i)
+        self.edge = edge;
+        self.edge_of = EdgeOf::Group(of);
+        true
+    }
+
+    fn give(&mut self, e0: f64) {
+        if e0 != self.edge.e0 {
+            self.edge = Edge { e0, note: None };
+        }
+        self.edge_of = EdgeOf::Kept;
     }
 
     /// MCP `ke_convert`: open as the menu does, apply `E₀` / `E` / `k`, and
@@ -938,31 +969,30 @@ impl KeConvertWindow {
         let k = K.check_opt(&a.k)?;
         if !self.open {
             self.open = true;
-            self.e0_of = EdgeOf::Next;
+            self.edge_of = EdgeOf::Next;
         }
+        self.follow(session);
         if let Some(v) = free(&a.e0, "the E₀ field takes any energy") {
-            self.follow(session);
-            self.e0 = v;
-            self.e0_of = EdgeOf::Given;
+            self.give(v);
         }
-        let group = self.follow(session);
-        let note = group.map_or_else(String::new, |i| e0_tail(&session.groups[i]));
         if let Some(v) = free(&a.energy, "the E field takes any energy") {
             self.energy = v;
         }
         if let Some(v) = k {
             self.k = v;
         }
-        let e_to_k = match k_from_energy(self.energy, self.e0) {
+        let e_to_k = match k_from_energy(self.energy, self.edge.e0) {
             Some(k) => format!("k = {k:.4} Å⁻¹"),
             None => "k = 0 Å⁻¹ (at/below edge)".to_owned(),
         };
+        let note = self.edge.note.iter().map(|note| format!("; {note}"));
         Ok(format!(
-            "E₀ = {} eV{note}\nE = {} eV ⇒ {e_to_k}\nk = {} Å⁻¹ ⇒ E = {:.3} eV",
-            self.e0,
+            "E₀ = {} eV{}\nE = {} eV ⇒ {e_to_k}\nk = {} Å⁻¹ ⇒ E = {:.3} eV",
+            self.edge.e0,
+            note.collect::<String>(),
             self.energy,
             self.k,
-            self.e0 + feffit::feffdat::ktoe(self.k)
+            self.edge.e0 + feffit::feffdat::ktoe(self.k)
         ))
     }
 }

@@ -13274,7 +13274,8 @@ mod held_results {
     }
 
     /// The k ↔ E window converts with the E0 its group has now, and with the
-    /// note on it, until another E0 is typed or given.
+    /// note on it, until another E0 is typed or given. The two stay together
+    /// where the group has no E0 any more, or is not there.
     #[test]
     fn an_e0_left_behind_is_told_in_the_k_e_window_while_it_is_the_groups() {
         use serde_json::json;
@@ -13304,7 +13305,10 @@ mod held_results {
             settle(&mut bench.h);
             let note = "left: E0 ";
             let field = number(&bench.h, Role::SpinButton, "Edge E₀ (eV)");
-            let shown = bench.h.query_by_label_contains(note).is_some();
+            let shown = (bench.h)
+                .query_all_by(|n| n.role() == Role::Label)
+                .filter_map(|n| n.accesskit_node().value())
+                .any(|text| text.starts_with(note));
             let answer = bench.call("ke_convert", &json!({})).unwrap();
             (field, [shown, answer.contains(note)])
         };
@@ -13322,12 +13326,45 @@ mod held_results {
         bench.call("ke_convert", &json!({"e0": 8981})).unwrap();
         assert_eq!(told(&mut bench), (8981.0, [false; 2]));
 
-        click(&mut bench.h, "use group E₀");
+        // A deglitched group has no E0 until it is computed again.
+        let edit = json!({"nsig": 2, "apply": true});
+        let gone = json!({"indices": [1]});
+        let lose = |bench: &mut ToolBench, tool: &str, args: &serde_json::Value| {
+            let session = &mut bench.h.state_mut().session;
+            session.current = Some(0);
+            session.selected = [1].into();
+            bench.call(tool, args).unwrap();
+            let left = bench.h.state().session.groups.get(1);
+            assert_eq!(left.and_then(|g| g.e0), None, "{tool}");
+        };
+        let start = bench.h.state().session.clone();
+        let follow = |bench: &mut ToolBench| {
+            bench.h.state_mut().session = start.clone();
+            settle(&mut bench.h);
+            click(&mut bench.h, "use group E₀");
+        };
+        for (tool, args) in [("deglitch", &edit), ("remove_groups", &gone)] {
+            follow(&mut bench);
+            lose(&mut bench, tool, args);
+            assert_eq!(told(&mut bench), (was, [true; 2]), "{tool}");
+            type_in(&mut bench.h, "Edge E₀ (eV)", "8980");
+            assert_eq!(told(&mut bench), (8980.0, [false; 2]), "{tool}");
+        }
+
+        follow(&mut bench);
+        lose(&mut bench, "deglitch", &edit);
+        bench.h.state_mut().session.current = Some(1);
+        settle(&mut bench.h);
+        bench.call("run_autobk", &json!({})).unwrap();
+        assert_eq!(of_left(&bench), was);
+        assert_eq!(told(&mut bench), (was, [true; 2]), "computed again");
         let again = json!({"method": "default", "groups": ["left"]});
         bench.call("set_e0", &again).unwrap();
         let now = of_left(&bench);
         assert_ne!(now, was);
         assert_eq!(told(&mut bench), (now, [false; 2]));
+        lose(&mut bench, "deglitch", &edit);
+        assert_eq!(told(&mut bench), (now, [false; 2]), "and lost again");
         std::fs::remove_dir_all(&bench.dir).unwrap();
     }
 
