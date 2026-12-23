@@ -15210,6 +15210,45 @@ mod held_results {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A map of groups that changed is still so when its file is opened again,
+    /// and in the file saved of it then; one of the groups as they are has none.
+    #[test]
+    fn a_map_opened_from_its_file_keeps_its_mark() {
+        let (mut h, dir) = opened(the("insitu_map"), "reopened");
+        let h = &mut h;
+        ask!(h, InsituMap, {"channel": "xanes"}).unwrap();
+        for changed in [false, true] {
+            if changed {
+                let a = at(h, "a");
+                h.state_mut().session.change(a, |_| ()).unwrap();
+            }
+            let file = dir.join("first.dat");
+            ask!(h, InsituMap, {"save": file}).unwrap();
+            settle(h);
+            let text = std::fs::read_to_string(&file).unwrap();
+            let shown: &[String] = &[format!("⚠ {IN_HEADING}")];
+            let shown = if changed { shown } else { &[] };
+
+            crate::desktop::PICKED.set(Some(file.clone()));
+            click(h, "Open series file (.dat)…");
+            settle(h);
+            assert_eq!(marks(h), shown);
+            let (saved, said) = save_by(h, "Save map (.dat, Origin-ready)…", &dir);
+            assert_eq!(saved, text);
+            assert_eq!(said.contains(IN_HEADING), changed, "{said}");
+
+            let told = ask!(h, InsituMap, {"file": file}).unwrap();
+            settle(h);
+            assert_eq!(told.contains(IN_HEADING), changed, "{told}");
+            assert_eq!(marks(h), shown);
+
+            ask!(h, InsituMap, {"channel": "xanes"}).unwrap();
+            settle(h);
+            assert_eq!(marks(h), [""; 0]);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// The columns of a table are read by their own headings, whatever a group
     /// told of in the file is called.
     #[test]

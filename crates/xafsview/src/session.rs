@@ -182,7 +182,10 @@ impl Groups {
     }
 
     fn since(&self, result: &impl Computed) -> Since {
-        let mut since = Since::default();
+        let mut since = Since {
+            read_marked: result.read_marked(),
+            ..Since::default()
+        };
         let mut seen = HashSet::new();
         let used = result.used().into_iter().map(|of| (of, true));
         let skipped = result.skipped().into_iter().map(|of| (of, false));
@@ -273,6 +276,11 @@ pub trait Computed {
     /// Each group it had to leave out. Once that changes another run may take
     /// it in; without it another run gives the same.
     fn skipped(&self) -> Vec<&Input>;
+
+    /// Whether it was read from a file it was saved to with a mark.
+    fn read_marked(&self) -> bool {
+        false
+    }
 }
 
 /// A result the user ran. Unlike a [`Held`] value it stays when a group it was
@@ -315,6 +323,8 @@ pub const GROUPS_CHANGED: &str = "groups changed or removed since the run";
 /// label then.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Since {
+    /// They are not known: the result is from a file that has only the mark.
+    read_marked: bool,
     changed: Vec<String>,
     removed: Vec<String>,
 }
@@ -325,7 +335,7 @@ impl Since {
 
     /// Whether every group is as it was, a new name aside.
     pub fn is_current(&self) -> bool {
-        self.changed.is_empty() && self.removed.is_empty()
+        *self == Self::default()
     }
 
     /// The mark of the result: which groups changed and which were removed.
@@ -364,6 +374,7 @@ impl Since {
             (!names.is_empty()).then_some(part)
         };
         let parts = [
+            self.read_marked.then(|| GROUPS_CHANGED.to_owned()),
             part("changed", &self.changed),
             part("removed", &self.removed),
         ];

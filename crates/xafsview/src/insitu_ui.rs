@@ -183,6 +183,13 @@ fn on_grid(grid: &[f64], x: &[f64], y: &[f64]) -> Vec<f64> {
         .collect()
 }
 
+/// Whether [`SeriesMap::to_dat`] wrote the series in `text` as a `marked` one.
+fn saved_marked(text: &str) -> bool {
+    let heading = text.lines().find(|l| !l.trim().is_empty());
+    let first = heading.and_then(|l| l.split('\t').next());
+    first.is_some_and(|first| first.trim_end().ends_with(GROUPS_CHANGED))
+}
+
 /// Parse a BL10C series `.dat` file. Tab-separated header, whitespace-separated
 /// numeric rows. Three layouts, dispatched on the header:
 ///
@@ -540,11 +547,19 @@ struct BuiltOn {
     skipped: Vec<Input>,
 }
 
+/// What a map was made from.
+enum Source {
+    Groups(BuiltOn),
+    /// A series file, which says whether the map in it was marked.
+    File {
+        marked: bool,
+    },
+}
+
 /// A map on screen, with what was picked on it and drawn from it.
 struct MapView {
     map: SeriesMap,
-    /// `None` for a map opened from a file.
-    built: Option<BuiltOn>,
+    source: Source,
     /// Reference scan (row index) subtracted from every row, if any.
     reference: Option<usize>,
     /// The clicked map cell `(row, col)` the profile follows.
@@ -558,23 +573,37 @@ struct MapView {
 
 impl Computed for MapView {
     fn used(&self) -> Vec<&Input> {
-        self.built.iter().flat_map(|b| &b.used).collect()
+        self.built().map_or(&[][..], |b| &b.used).iter().collect()
     }
 
     fn skipped(&self) -> Vec<&Input> {
-        self.built.iter().flat_map(|b| &b.skipped).collect()
+        self.built()
+            .map_or(&[][..], |b| &b.skipped)
+            .iter()
+            .collect()
+    }
+
+    fn read_marked(&self) -> bool {
+        matches!(self.source, Source::File { marked: true })
     }
 }
 
 impl MapView {
-    fn new(map: SeriesMap, built: Option<BuiltOn>) -> Self {
+    fn new(map: SeriesMap, source: Source) -> Self {
         Self {
             map,
-            built,
+            source,
             reference: None,
             sel: None,
             fit: Said::default(),
             texture: None,
+        }
+    }
+
+    fn built(&self) -> Option<&BuiltOn> {
+        match &self.source {
+            Source::Groups(built) => Some(built),
+            Source::File { .. } => None,
         }
     }
 
@@ -584,7 +613,7 @@ impl MapView {
             SeriesKind::Xanes => "XANES",
             SeriesKind::Rdf => "RDF",
         };
-        match self.built.as_ref().map(|b| b.settings) {
+        match self.built().map(|b| b.settings) {
             Some((SeriesKind::Xanes, true, _)) => format!("{kind} map (flat)"),
             Some((SeriesKind::Xanes, false, _)) => format!("{kind} map (norm)"),
             _ => format!("{kind} map"),
@@ -791,7 +820,7 @@ impl InsituWindow {
 
     /// Put a map built or opened on screen.
     fn set_map(&mut self, b: Built) {
-        if let Some(built) = &b.view.built {
+        if let Some(built) = b.view.built() {
             (self.channel, self.xanes_flat, self.grid) = built.settings;
         }
         self.view = Kept::new(b.view);
@@ -911,7 +940,11 @@ impl InsituWindow {
         let built = if let Some(file) = &args.file {
             let text =
                 std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
-            Some(Built::opened(parse_series_dat(&text)?, file))
+            Some(Built::opened(
+                parse_series_dat(&text)?,
+                saved_marked(&text),
+                file,
+            ))
         } else if channel.is_some() || self.view.get(groups).is_none() {
             // A call that names no map (no `channel` / `file`) acts on the shown
             // one — rebuilding would drop its reference and selection.
@@ -1111,9 +1144,9 @@ impl InsituWindow {
         {
             match std::fs::read_to_string(&path)
                 .map_err(|e| e.to_string())
-                .and_then(|text| parse_series_dat(&text))
+                .and_then(|text| Ok((parse_series_dat(&text)?, saved_marked(&text))))
             {
-                Ok(map) => self.set_map(Built::opened(map, &path)),
+                Ok((map, marked)) => self.set_map(Built::opened(map, marked, &path)),
                 Err(e) => {
                     self.status = Held::new(format!("{}: {e}", path.display()), Vec::new());
                 }
@@ -1506,7 +1539,7 @@ fn build_map(groups: &Groups, settings: Settings) -> Result<Built, String> {
         skipped: groups.inputs(&left_out),
     };
     Ok(Built {
-        view: MapView::new(map, Some(built)),
+        view: MapView::new(map, Source::Groups(built)),
         status: Held::new(status, all_of(groups)),
     })
 }
@@ -1526,10 +1559,10 @@ struct Built {
 
 impl Built {
     /// The series of the file at `path`, which is of no group.
-    fn opened(map: SeriesMap, path: &Path) -> Self {
+    fn opened(map: SeriesMap, marked: bool, path: &Path) -> Self {
         let line = format!("Opened {}: {} scan(s).", path.display(), map.labels.len());
         Self {
-            view: MapView::new(map, None),
+            view: MapView::new(map, Source::File { marked }),
             status: Held::new(line, Vec::new()),
         }
     }
@@ -2061,6 +2094,7 @@ mod tests {
                 labels,
                 rows,
             },
+            false,
             std::path::Path::new("series.dat"),
         ));
         w.open = true;
@@ -2126,6 +2160,7 @@ mod tests {
                     labels: vec!["a".into(), "b".into()],
                     rows,
                 },
+                false,
                 std::path::Path::new("series.dat"),
             ));
             w.view.get_mut(&Groups::default()).unwrap().0.reference = reference;
