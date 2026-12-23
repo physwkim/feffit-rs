@@ -15,6 +15,10 @@ use feffit::xasdata::{
 };
 use feffit::xasdata::{AutobkParams, FtParams, PreEdgeParams, XftrParams};
 
+#[path = "common/range_cases.rs"]
+mod range_cases;
+use range_cases::{cu_foil_within, range_cases};
+
 fn data(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/data")
@@ -624,88 +628,35 @@ fn computed(g: &XasGroup) -> Computed {
     (g.energy.clone(), g.edge_step, curves)
 }
 
-/// The Cu foil from `from` to `to` eV about its edge, every `step`.
-fn cu_foil_within(from: f64, to: f64, step: f64) -> XasGroup {
-    let r = &cu_foil(false).records[0];
-    let points = ((to - from) / step) as usize + 1;
-    let energy: Vec<f64> = (0..points)
-        .map(|i| 8977.58 + from + step * i as f64)
-        .collect();
-    let mu = energy.iter().map(|&e| {
-        let i = r.x.partition_point(|&x| x <= e).clamp(1, r.x.len() - 1);
-        let along = (e - r.x[i - 1]) / (r.x[i] - r.x[i - 1]);
-        r.y[i - 1] + along * (r.y[i] - r.y[i - 1])
-    });
-    let mu = mu.collect();
-    XasGroup::from_mu("cu", energy, mu)
-}
-
 /// A project holds the ranges and the post-edge order that were set, wherever
 /// the data end, and those on auto as found: read, the group computes as it
-/// did. χ(k) is compared on one set of data, the others are normalized alone.
+/// did.
 #[test]
 fn a_saved_project_holds_the_ranges_set_not_the_ones_they_were_cut_to() {
-    let short = cu_foil_within(-60.0, 40.0, 0.25);
-    let shorter = cu_foil_within(-60.0, 11.0, 0.25);
-    let long = cu_foil_within(-150.0, 700.0, 1.0);
-    let norm = [
-        None,
-        Some(-20.0),
-        Some(1.0),
-        Some(15.0),
-        Some(38.0),
-        Some(150.0),
-        Some(800.0),
-    ];
-    let pre = [None, Some(-200.0), Some(-50.0), Some(-10.0), Some(5.0)];
-    let auto = (None, None);
-    let both = |ends: &[Option<f64>]| -> Vec<(Option<f64>, Option<f64>)> {
-        let of = |&a: &Option<f64>| ends.iter().map(move |&b| (a, b)).collect::<Vec<_>>();
-        ends.iter().flat_map(of).collect()
-    };
-    let mut cases = Vec::new();
-    for (name, g) in [("+40 eV", &short), ("+11 eV", &shorter), ("+700 eV", &long)] {
-        for norm in both(&norm) {
-            for order in [None, Some(0), Some(1), Some(2)] {
-                cases.push((name, g, auto, norm, order));
-            }
-        }
-        for pre in both(&pre) {
-            cases.push((name, g, pre, auto, None));
-        }
-    }
-    let (mut wrong, mut compared) = (Vec::new(), 0);
-    for (end, g, pre, norm, order) in cases {
-        let mut p = base();
-        (p.pre.pre1, p.pre.pre2) = pre;
-        (p.pre.norm1, p.pre.norm2) = norm;
-        p.pre.nnorm = order;
-        p.autobk.nclamp = 5;
-        let mut g = g.clone();
-        if (end, order) != ("+40 eV", None) {
-            g.data_type = DataType::Xanes;
-        }
-        if reduce_group(&mut g, &p.pre, &p.autobk, &p.ft, &p.xftr, 0.0).is_err() {
-            continue;
-        }
-        compared += 1;
-        let saved = AthenaProject::from_groups([&g], &base(), "test").project;
+    let ends = |p: &PreEdgeParams| [p.pre1, p.pre2, p.norm1, p.norm2];
+    let cases = range_cases();
+    let mut wrong = Vec::new();
+    for (case, g) in &cases {
+        let set = ends(&g.reduced_with.as_ref().unwrap().pre);
+        let saved = AthenaProject::from_groups([g], &base(), "test").project;
         let read = AthenaProject::parse(&saved.to_text()).unwrap();
         let read = read.to_groups(&base()).reduce(|| {}).groups.remove(0).0;
-        let held = &read.reduced_with.as_ref().unwrap().pre;
-        let set = [pre.0, pre.1, norm.0, norm.1];
-        let kept = [held.pre1, held.pre2, held.norm1, held.norm2];
-        let kept = set.iter().zip(kept).all(|(s, k)| s.is_none() || *s == k);
-        if !kept || computed(&read) != computed(&g) {
+        let held = ends(&read.reduced_with.as_ref().unwrap().pre);
+        let kept = set.iter().zip(held).all(|(s, h)| s.is_none() || *s == h);
+        if !kept || computed(&read) != computed(g) {
             wrong.push(format!(
-                "data to {end}, pre {pre:?}, norm {norm:?}, order {order:?}: step {:?} is {:?}",
+                "{case}: step {:?} is {:?}",
                 g.edge_step, read.edge_step
             ));
         }
     }
-    assert!(compared > 400, "{compared} compared");
     let n = wrong.len();
-    assert!(wrong.is_empty(), "{n} of {compared}:\n{}", wrong.join("\n"));
+    assert!(
+        wrong.is_empty(),
+        "{n} of {}:\n{}",
+        cases.len(),
+        wrong.join("\n")
+    );
 }
 
 /// The Cu foil's first `points` from each place a save takes settings from:

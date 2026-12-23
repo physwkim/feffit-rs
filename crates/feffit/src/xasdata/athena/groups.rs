@@ -1208,12 +1208,13 @@ fn export(
     } = &*p;
     let PreEdgeParams {
         step,
-        nnorm,
-        pre1,
-        pre2,
-        norm1,
-        norm2,
         e0: _, // `set_e0`
+        // `or_found`.
+        nnorm: _,
+        pre1: _,
+        pre2: _,
+        norm1: _,
+        norm2: _,
         // Not in the format.
         nvict: _,
         npre: _,
@@ -1343,11 +1344,11 @@ fn export(
         let n: &XasGroup = if e0.is_none() {
             let mut c = XasGroup::from_mu("", energy.clone(), mu.clone());
             c.normalized = *normalized;
-            let pre = PreEdgeParams {
-                e0: set_e0,
-                ..pre.clone()
-            };
-            if normalize(&mut c, &pre).is_err() {
+            let mut at = ReduceParams::clone(&p);
+            at.pre.e0 = set_e0;
+            if normalize(&mut c, &at.pre).is_ok() {
+                c.reduced_with = Some(at);
+            } else {
                 // Athena normalizes at the E0 and the fixed step it is given,
                 // so an older record's must not stand for the group's own.
                 (c.e0, c.edge_step) = (set_e0.filter(|v| v.is_finite()), *step);
@@ -1370,26 +1371,19 @@ fn export(
         } else {
             g
         };
-        // A group that `normalize` alone computed does not tell what was set.
-        let told = reduced_with.is_some() || e0.is_none() || n.nnorm.is_none();
-        let set = |v: &Option<f64>| v.filter(|_| told);
-        let pre = range_to_save([pre1, pre2].map(set), [n.pre1, n.pre2]);
-        let norm = range_to_save([norm1, norm2].map(set), [n.norm1, n.norm2]);
-        // The one found is not below 0, which would count from the data's end.
-        let norm = [norm[0], set(norm2).or(norm[1].map(|v| v.max(0.0)))];
-        let nnorm = nnorm.filter(|_| told).or(n.nnorm);
+        let pre = pre.or_found(n);
         for (k, what, v) in [
             ("bkg_e0", "E0", set_e0.filter(|v| v.is_finite()).or(n.e0)),
             ("bkg_step", "edge step", n.edge_step),
             ("bkg_fitted_step", "fitted edge step", fitted_step(n)),
-            ("bkg_pre1", "pre1", pre[0]),
-            ("bkg_pre2", "pre2", pre[1]),
-            ("bkg_nor1", "norm1", norm[0]),
-            ("bkg_nor2", "norm2", norm[1]),
+            ("bkg_pre1", "pre1", pre.pre1),
+            ("bkg_pre2", "pre2", pre.pre2),
+            ("bkg_nor1", "norm1", pre.norm1),
+            ("bkg_nor2", "norm2", pre.norm2),
             (
                 "bkg_nnorm",
                 "post-edge order",
-                nnorm.map(|order| {
+                pre.nnorm.map(|order| {
                     if order > 2 {
                         note(format!(
                             "its post-edge order {order} is saved as 2, Athena's highest"
@@ -1506,16 +1500,6 @@ fn export(
     r.set_arg("bft_win", w);
     note_narrow_taper(w, "back-transform's dr", *dr, &mut note);
     r
-}
-
-/// The ends of a range as `set`, those on auto as `found`. The two found are in
-/// order, so the one found for an end on auto is whichever is not the end set.
-fn range_to_save(set: [Option<f64>; 2], found: [Option<f64>; 2]) -> [Option<f64>; 2] {
-    match (set, found) {
-        ([Some(a), None], [lo, hi]) if hi == Some(a) => [Some(a), lo],
-        ([None, Some(b)], [lo, hi]) if lo == Some(b) => [hi, Some(b)],
-        ([a, b], [lo, hi]) => [a.or(lo), b.or(hi)],
-    }
 }
 
 /// Note a `taper` that Athena computes another window with, saved in its

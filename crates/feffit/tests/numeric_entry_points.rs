@@ -2677,6 +2677,7 @@ const WITHOUT_A_CASE: [(&str, &[&str]); 4] = [
             "ColumnFile::ncols",
             "ColumnFile::nrows",
             "ColumnFile::role_index",
+            "PreEdgeParams::or_found",
             "Session::add_group",
             "Stages::of",
             "XasGroup::clear_derived",

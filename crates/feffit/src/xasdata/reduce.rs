@@ -18,6 +18,44 @@ use crate::xasproc::{
 
 use crate::xasdata::group::XasGroup;
 
+impl PreEdgeParams {
+    /// These, as set for `g`, with what its normalization found for those on
+    /// auto: [`normalize`] with them gives the same again. What it found for a
+    /// range that was set may not, being cut to the data and put in order.
+    ///
+    /// All are as found when `g` was computed by [`normalize`] alone: without
+    /// [`reduced_with`](XasGroup::reduced_with) it does not tell what was set.
+    pub fn or_found(&self, g: &XasGroup) -> PreEdgeParams {
+        let auto = PreEdgeParams {
+            nvict: self.nvict,
+            npre: self.npre,
+            make_flat: self.make_flat,
+            ..PreEdgeParams::default()
+        };
+        let told = g.reduced_with.is_some() || g.nnorm.is_none();
+        let set = if told { self } else { &auto };
+        // The one found for an end on auto is whichever is not the end set.
+        let ends = |set: [Option<f64>; 2], [lo, hi]: [Option<f64>; 2]| match set {
+            [Some(a), None] if hi == Some(a) => [Some(a), lo],
+            [None, Some(b)] if lo == Some(b) => [hi, Some(b)],
+            [a, b] => [a.or(lo), b.or(hi)],
+        };
+        let [pre1, pre2] = ends([set.pre1, set.pre2], [g.pre1, g.pre2]);
+        let [norm1, norm2] = ends([set.norm1, set.norm2], [g.norm1, g.norm2]);
+        PreEdgeParams {
+            e0: set.e0.or(g.e0),
+            step: set.step.or(g.edge_step),
+            nnorm: set.nnorm.or(g.nnorm),
+            pre1,
+            pre2,
+            norm1,
+            // Below 0 it would count from the data's end.
+            norm2: set.norm2.or(norm2.map(|v| v.max(0.0))),
+            ..auto
+        }
+    }
+}
+
 /// Pre-edge subtraction + edge-step normalization.
 ///
 /// Fills `e0`, `edge_step`, `pre_edge`, `post_edge`, `norm`, `flat`, and
