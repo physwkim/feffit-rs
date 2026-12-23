@@ -2,6 +2,7 @@
 //! `path2chi`, and `ff2chi`.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use num_complex::Complex64;
 
@@ -104,6 +105,7 @@ impl KGrid {
 #[derive(Debug, Clone)]
 pub struct FeffPath {
     feffdat: FeffDatFile,
+    file_bytes: Option<Arc<[u8]>>,
     pub params: PathParams,
     pub use_path: bool,
 
@@ -123,7 +125,11 @@ pub struct FeffPath {
 impl FeffPath {
     /// Read a feff.dat file and wrap it as a path with default parameters.
     pub fn from_path(path: impl AsRef<Path>) -> Result<Self, FeffDatError> {
-        Self::new(FeffDatFile::from_path(path)?)
+        let (feffdat, bytes) = FeffDatFile::with_bytes(path.as_ref())?;
+        Ok(FeffPath {
+            file_bytes: Some(bytes.into()),
+            ..Self::new(feffdat)?
+        })
     }
 
     /// Build a path from an already-parsed file, with default parameters.
@@ -141,6 +147,7 @@ impl FeffPath {
         let spline_lam = spline(&feffdat.lam)?;
         Ok(FeffPath {
             feffdat,
+            file_bytes: None,
             params,
             use_path: true,
             spline_pha,
@@ -156,6 +163,19 @@ impl FeffPath {
     /// The file the path is computed from.
     pub fn feffdat(&self) -> &FeffDatFile {
         &self.feffdat
+    }
+
+    /// The bytes of the file it was read from, as they were then; `None` of a
+    /// path of no file.
+    pub fn file_bytes(&self) -> Option<&Arc<[u8]>> {
+        self.file_bytes.as_ref()
+    }
+
+    /// Hold `other`'s copy of the file's bytes where that is of the same ones.
+    pub fn share_file_bytes(&mut self, other: &Self) {
+        if self.file_bytes == other.file_bytes {
+            self.file_bytes.clone_from(&other.file_bytes);
+        }
     }
 
     /// Replace the path parameters (builder-style).

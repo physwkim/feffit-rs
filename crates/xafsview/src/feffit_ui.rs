@@ -1912,7 +1912,7 @@ impl FeffitUi {
     /// σ²/cumulant locals are kept verbatim as `Expr` references to them; the
     /// `.inp`'s amplitude expression overrides the derived `amp·N`.
     pub fn add_inp_path(&mut self, label: String, path: FeffPath, inp: &InpPath) {
-        let mut row = PathRow::new(label, path, inp.number);
+        let mut row = self.new_row(label, path, inp.number);
         // An absent line is FEFFIT's default, not the tab's wiring: the `.inp`
         // replaced the globals that wiring names, and `<base><n>` may already be
         // one of the `.inp`'s own variables.
@@ -2002,10 +2002,19 @@ impl FeffitUi {
         self.paths.iter().map(|p| p.number).max().unwrap_or(0) + 1
     }
 
+    /// The row of a path to add, with one copy of its file's bytes for every
+    /// path of that file.
+    fn new_row(&self, label: String, mut path: FeffPath, number: usize) -> PathRow {
+        for row in &self.paths {
+            path.share_file_bytes(&row.feff.0);
+        }
+        PathRow::new(label, path, number)
+    }
+
     /// Add a path file the app picked from a dialog.
     pub fn add_path(&mut self, label: String, path: FeffPath) {
-        let number = self.next_path_number();
-        self.paths.push(PathRow::new(label, path, number));
+        let row = self.new_row(label, path, self.next_path_number());
+        self.paths.push(row);
     }
 
     /// Number of Feff paths in the fit list.
@@ -2033,7 +2042,7 @@ impl FeffitUi {
     /// MCP `add_path`: add a path with [`PathWiring`] overrides applied over
     /// the standard starter wiring; returns its index.
     pub fn add_path_wired(&mut self, label: String, path: FeffPath, w: PathWiring) -> usize {
-        let mut row = PathRow::new(label, path, self.next_path_number());
+        let mut row = self.new_row(label, path, self.next_path_number());
         if let Some(s) = w.degen {
             row.degen = s;
         }
@@ -3167,6 +3176,29 @@ mod tests {
             FeffPath::new(FeffDatFile::parse(FEFF0001).unwrap()).unwrap(),
         );
         assert!(matches!(ui.paths[1].to_pathspec().sigma2, Spec::Expr(ref s) if s == "sig3"));
+    }
+
+    #[test]
+    fn the_bytes_of_a_feff_file_are_held_once_however_its_paths_are_added() {
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../feffit/tests/data");
+        let read = |file: &str| FeffPath::from_path(data.join(file)).unwrap();
+        let inp = parse_feffit_inp("path 1 feff0001.dat\npath 2 feff0002.dat\n");
+        let mut ui = FeffitUi::default();
+        ui.apply_inp(&inp).expect("a feffit.inp");
+        for ip in &inp.paths {
+            ui.add_inp_path(ip.file.clone(), read(&ip.file), ip);
+        }
+        ui.add_path("dialog".into(), read("feff0001.dat"));
+        ui.add_path_wired("mcp".into(), read("feff0002.dat"), PathWiring::default());
+        let run = ui.model_inputs(true);
+        let bytes: Vec<_> = (ui.paths.iter().chain(&run.paths))
+            .map(|p| p.feff.0.file_bytes().unwrap())
+            .collect();
+        for (i, b) in bytes.iter().enumerate() {
+            assert_eq!(b[..], *[FEFF0001, FEFF0002][i % 2].as_bytes(), "{i}");
+            assert!(Arc::ptr_eq(b, bytes[i % 2]), "{i}");
+        }
+        assert_eq!(bytes.len(), 8);
     }
 
     #[test]

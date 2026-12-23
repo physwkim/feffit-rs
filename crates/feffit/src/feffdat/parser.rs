@@ -144,16 +144,21 @@ enum Mode {
 impl FeffDatFile {
     /// Read and parse a `feffNNNN.dat` file from disk.
     pub fn from_path(path: impl AsRef<Path>) -> Result<Self, FeffDatError> {
-        let p = path.as_ref();
-        // Lenient decode: the TITLE line can carry CP949/EUC-KR text from a
-        // Korean-typed feff.inp, which a strict UTF-8 read would reject.
-        let text = crate::textio::read_to_string_lenient(p).map_err(|source| FeffDatError::Io {
+        Self::with_bytes(path.as_ref()).map(|(f, _)| f)
+    }
+
+    /// [`from_path`](Self::from_path), with the bytes of the file.
+    pub(crate) fn with_bytes(p: &Path) -> Result<(Self, Vec<u8>), FeffDatError> {
+        let bytes = std::fs::read(p).map_err(|source| FeffDatError::Io {
             file: p.to_owned(),
             source,
         })?;
+        // Lenient decode: the TITLE line can carry CP949/EUC-KR text from a
+        // Korean-typed feff.inp, which a strict UTF-8 read would reject.
+        let text = crate::textio::decode_lenient(&bytes);
         let f = Self::read(&text, Some(p.to_string_lossy().into_owned()))?;
         f.check()?;
-        Ok(f)
+        Ok((f, bytes))
     }
 
     /// Whether the file has every part a path is computed from.

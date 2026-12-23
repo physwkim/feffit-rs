@@ -2691,6 +2691,8 @@ const WITHOUT_A_CASE: [(&str, &[&str]); 4] = [
             "DataSet::refine_bkg",
             "DataSet::transform",
             "FeffPath::feffdat",
+            "FeffPath::file_bytes",
+            "FeffPath::share_file_bytes",
         ],
     ),
     (

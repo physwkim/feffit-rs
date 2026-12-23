@@ -6,6 +6,7 @@ use std::fmt::Display;
 use std::io::Read;
 use std::panic::catch_unwind;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use feffit::feffdat::{FeffDatFile, FeffPath};
 use feffit::feffinp::FeffInp;
@@ -584,6 +585,48 @@ fn the_cards_of_a_feff_inp_are_read_by_the_letters_feff_matches() {
     ] {
         assert_eq!(read(cards), want, "{cards:?}");
     }
+}
+
+/// A path has its file's bytes as they are on disk, whatever its title is
+/// written in, and holds one copy with another path of the same ones.
+#[test]
+fn a_feff_path_keeps_the_bytes_of_its_file() {
+    let name = format!("feffit_feff_bytes_{}", std::process::id());
+    let dir = std::env::temp_dir().join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let first = data("feff0001.dat");
+    let (title, ..) = encoding_rs::EUC_KR.encode("구리 박막 ");
+    let korean = [&title[..], &first[..]].concat();
+    assert!(std::str::from_utf8(&korean).is_err());
+    let files = [
+        ("a.dat", &korean),
+        ("copy of a.dat", &korean),
+        ("b.dat", &first),
+    ];
+    let [a, mut copy, mut b] = files.map(|(name, bytes)| {
+        let file = dir.join(name);
+        std::fs::write(&file, bytes).unwrap();
+        let path = FeffPath::from_path(&file).unwrap();
+        assert_eq!(
+            path.file_bytes().map(|b| &b[..]),
+            Some(&bytes[..]),
+            "{name}"
+        );
+        path
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    let one =
+        |x: &FeffPath, y: &FeffPath| Arc::ptr_eq(x.file_bytes().unwrap(), y.file_bytes().unwrap());
+    assert!(one(&a, &a.clone()));
+    copy.share_file_bytes(&a);
+    b.share_file_bytes(&a);
+    assert_eq!([one(&a, &copy), one(&a, &b)], [true, false]);
+    assert_eq!(b.file_bytes().map(|b| &b[..]), Some(&first[..]));
+
+    let text = String::from_utf8(first).unwrap();
+    let of_a_text = FeffPath::new(FeffDatFile::parse(&text).unwrap()).unwrap();
+    assert!(of_a_text.file_bytes().is_none());
 }
 
 /// A public function that takes a path, a text or bytes has a case above, or

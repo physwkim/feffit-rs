@@ -6,8 +6,9 @@
 //! to load even though the numeric data is ASCII. The same applies to a
 //! `feff.inp` / `feffNNNN.dat` whose TITLE was typed in Korean.
 //!
-//! [`read_to_string_lenient`] is the single reader the data/FEFF text loaders go
-//! through so this decoding rule lives in one place.
+//! The data/FEFF text loaders go through [`read_to_string_lenient`], or
+//! `decode_lenient` when they keep the bytes, so this decoding rule lives in one
+//! place.
 
 use std::io;
 use std::path::Path;
@@ -19,10 +20,14 @@ use std::path::Path;
 /// propagates. Valid-UTF-8 files are unaffected: they are decoded as UTF-8, never
 /// reinterpreted as EUC-KR.
 pub fn read_to_string_lenient(path: &Path) -> io::Result<String> {
-    let bytes = std::fs::read(path)?;
-    match std::str::from_utf8(&bytes) {
-        Ok(s) => Ok(s.to_owned()),
-        Err(_) => Ok(encoding_rs::EUC_KR.decode(&bytes).0.into_owned()),
+    std::fs::read(path).map(|bytes| decode_lenient(&bytes))
+}
+
+/// The text [`read_to_string_lenient`] makes of a file's `bytes`.
+pub(crate) fn decode_lenient(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s.to_owned(),
+        Err(_) => encoding_rs::EUC_KR.decode(bytes).0.into_owned(),
     }
 }
 
