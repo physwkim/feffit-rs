@@ -637,6 +637,10 @@ versioned independently.
   current near 1e-8 it held two or three.
 - Add path names the files it could not add on the status line; the
   count of those added took its place.
+- A weak signal, such as a current near 1e-8, keeps its digits in curves
+  saved from Plot Data, exported in-situ maps, the peak list and the
+  file preview. It was saved or shown as zeros, or cut to four digits.
+  The y values of a `.result` file are now in exponent form.
 
 ## [0.4.1] - 2026-12-17
 

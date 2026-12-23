@@ -5157,7 +5157,11 @@ fn a_load_keeps_the_columns_chosen_in_open_data() {
 /// them, whatever the size of the numbers in the file.
 #[test]
 fn the_columns_of_a_file_preview_stay_apart() {
-    let rows = [[8900.0, 99_999.5, -9_999.5], [8901.0, 123_456.5, -2.5e7]];
+    let rows = [
+        [8900.0, 99_999.5, -9_999.5],
+        [8901.0, 123_456.5, -2.5e7],
+        [8902.0, 1.234e-8, -5.67e-9],
+    ];
     let text = rows.map(|r| r.map(|v| v.to_string()).join(" ")).join("\n");
     let dir = folder(
         "preview",

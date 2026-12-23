@@ -34,7 +34,7 @@ use crate::chi_io::one_line;
 use crate::group_tools::Said;
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, ORANGE, RED};
-use crate::plot_data::x_heading;
+use crate::plot_data::{decimals, x_heading};
 use crate::scene3d::{Axes3d, Axis, Scene3d, finite_span, grid_surface};
 use crate::session::{Groups, Held, Stamp};
 use crate::wavelet::plasma;
@@ -143,10 +143,13 @@ impl SeriesMap {
             s.push_str(&one_line(l));
         }
         s.push('\n');
+        let scan = |i| (0..self.x.len()).map(move |j| self.display(reference, i, j));
+        let decimals: Vec<u8> = (0..self.rows.len()).map(|i| decimals(scan(i))).collect();
         for j in 0..self.x.len() {
             let _ = write!(s, "{:.6}", self.x[j]);
-            for i in 0..self.rows.len() {
-                let _ = write!(s, "\t{}", statistic(self.display(reference, i, j), 6));
+            for (i, &decimals) in decimals.iter().enumerate() {
+                let v = self.display(reference, i, j);
+                let _ = write!(s, "\t{}", statistic(v, decimals));
             }
             s.push('\n');
         }
@@ -1644,6 +1647,27 @@ mod tests {
         assert_eq!(back.x, m.x);
         for (a, b) in back.rows.iter().flatten().zip(m.rows.iter().flatten()) {
             assert!((a - b).abs() < 1e-6);
+        }
+    }
+
+    /// A map of a current near 1e-8 is saved to as many digits as one near 1.
+    #[test]
+    fn a_weak_map_keeps_its_digits_in_an_export() {
+        let rows = vec![vec![1.234567e-8, 1.234589e-8], vec![0.0, -9.87654e-9]];
+        let m = SeriesMap {
+            kind: SeriesKind::Xanes,
+            x: vec![6339.0, 6341.0],
+            labels: vec!["s0".into(), "s1".into()],
+            rows,
+        };
+        for reference in [None, Some(0)] {
+            let back = parse_series_dat(&m.to_dat(reference)).expect("round trip");
+            for (i, row) in back.rows.iter().enumerate() {
+                for (j, v) in row.iter().enumerate() {
+                    let of = m.display(reference, i, j);
+                    assert!((v - of).abs() < 1e-13, "{v:e} for {of:e}");
+                }
+            }
         }
     }
 

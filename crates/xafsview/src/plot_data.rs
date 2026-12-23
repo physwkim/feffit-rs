@@ -22,6 +22,7 @@ use std::path::PathBuf;
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
 use egui::Color32;
+use feffit::digits::statistic;
 use feffit::xasdata::{MonitorPolicy, average_curves, peak_in_range, resample_matrix, x_at_y};
 use rsplot::{Colormap, ColormapName};
 
@@ -674,7 +675,8 @@ impl PlotDataWindow {
                 .max_height(90.0)
                 .show(ui, |ui| {
                     for (label, x, y) in self.loaded.peaks() {
-                        ui.monospace(format!("{label}:  x = {x:.4}, y = {y:.5}"));
+                        let y = statistic(*y, 5);
+                        ui.monospace(format!("{label}:  x = {x:.4}, y = {y}"));
                     }
                 });
         }
@@ -1709,7 +1711,7 @@ fn write_composite(
         }
         let _ = writeln!(s, "# curve {}: {}", i + 1, one_line(label));
         for (xx, yy) in x.iter().zip(y) {
-            let _ = writeln!(s, "{xx:14.6}  {yy:18.10}");
+            let _ = writeln!(s, "{xx:14.6}  {yy:18.10e}");
         }
     }
     write_named(path, &s)
@@ -1748,10 +1750,20 @@ fn any_missing(traces: &[(String, Vec<f64>, Vec<f64>)]) -> bool {
     values.any(|v| v.is_nan())
 }
 
+/// The decimals of a curve's `values` in a table: the original's six, or as many
+/// as give the largest of them six digits.
+pub(crate) fn decimals(values: impl Iterator<Item = f64>) -> u8 {
+    let size = values.map(f64::abs).filter(|v| v.is_finite());
+    match size.fold(0.0, f64::max) {
+        0.0 => 6,
+        size => (5.0 - size.log10().floor()).max(6.0) as u8,
+    }
+}
+
 /// Write the displayed curves as the original XAFSView "Save in single file"
 /// **wide table**: TAB-separated columns, a header label row, and `{:.6}` fixed
-/// values, with CRLF line endings — the LabVIEW byte layout of `XANES.dat` /
-/// `k3-EXAFS.dat` / `RDF.dat`.
+/// values (a weak signal has more [`decimals`]), with CRLF line endings — the
+/// LabVIEW byte layout of `XANES.dat` / `k3-EXAFS.dat` / `RDF.dat`.
 ///
 /// When every curve shares a bit-identical x grid the table is one shared x
 /// column followed by one y column per curve ([`shared_x_grid`] → `k3-EXAFS` /
@@ -1771,6 +1783,13 @@ fn write_composite_table(
 ) -> std::io::Result<()> {
     let mut s = String::new();
     let xlabel = x_heading(xlabel, any_missing(traces));
+    let y_cells: Vec<Vec<String>> = traces
+        .iter()
+        .map(|(_, _, y)| {
+            let decimals = usize::from(decimals(y.iter().copied()));
+            y.iter().map(|v| format!("{v:.decimals$}")).collect()
+        })
+        .collect();
 
     let mut push_row = |cells: &[String], trailing_tab: bool| {
         s.push_str(&cells.join("\t"));
@@ -1790,7 +1809,7 @@ fn write_composite_table(
         let x = &traces[0].1;
         for (row, &xx) in x.iter().enumerate() {
             let mut cells = vec![format!("{xx:.6}")];
-            cells.extend(traces.iter().map(|(_, _, y)| format!("{:.6}", y[row])));
+            cells.extend(y_cells.iter().map(|y| y[row].clone()));
             push_row(&cells, false);
         }
     } else {
@@ -1806,10 +1825,10 @@ fn write_composite_table(
         let nrows = traces.iter().map(|(_, x, _)| x.len()).max().unwrap_or(0);
         for row in 0..nrows {
             let mut cells = Vec::with_capacity(traces.len() * 2);
-            for (_, x, y) in traces {
+            for ((_, x, _), y) in traces.iter().zip(&y_cells) {
                 if row < x.len() {
                     cells.push(format!("{:.6}", x[row]));
-                    cells.push(format!("{:.6}", y[row]));
+                    cells.push(y[row].clone());
                 } else {
                     cells.push(String::new());
                     cells.push(String::new());
@@ -2586,6 +2605,63 @@ mod tests {
             assert!(y[0] == 3.0 && y[1].is_nan(), "{y:?}");
         }
         std::fs::remove_file(&p).unwrap();
+    }
+
+    /// A current near 1e-8 is saved to as many digits as a curve near 1, whose
+    /// table stays as the original writes it.
+    #[test]
+    fn a_weak_curve_keeps_its_digits_in_a_saved_file() {
+        let p = std::env::temp_dir().join(format!("xafsview_weak_{}.dat", std::process::id()));
+        let near_1 = vec![0.987654, 1.234567, 1.234589];
+        let weak: Vec<f64> = near_1.iter().map(|v| v * 1e-8).collect();
+        let x = vec![8979.0, 8980.0, 8981.0];
+        for other in [x.clone(), vec![8979.5, 8980.5, 8981.5]] {
+            let traces = [
+                ("near 1".to_owned(), x.clone(), near_1.clone()),
+                ("weak".to_owned(), other, weak.clone()),
+            ];
+            let near = |read: &[f64], of: &str| {
+                for (r, w) in read.iter().zip(&weak) {
+                    assert!((r / w - 1.0).abs() < 1e-5, "{r:e} for {w:e} in {of}");
+                }
+            };
+            write_composite_table(&p, &traces, "Energy (eV)").unwrap();
+            let text = std::fs::read_to_string(&p).unwrap();
+            let map = crate::insitu_ui::parse_series_dat(&text).unwrap();
+            assert!(text.contains("\r\n8980.000000\t1.234567\t"), "{text}");
+            if shared_x_grid(&traces) {
+                near(&map.rows[1], &text);
+            } else {
+                let read = |l: &str| l.split('\t').nth(3).and_then(|c| c.parse().ok());
+                near(&text.lines().filter_map(read).collect::<Vec<_>>(), &text);
+            }
+            write_composite(&p, &traces, "Energy (eV)", "μ").unwrap();
+            let (read, _) = load_result(&p);
+            near(&read[1].y, &std::fs::read_to_string(&p).unwrap());
+        }
+        std::fs::remove_file(&p).unwrap();
+    }
+
+    #[test]
+    fn a_peak_of_a_weak_curve_is_told_by_its_digits() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let mut h = Harness::builder()
+            .wgpu()
+            .with_size(egui::vec2(1100.0, 1400.0))
+            .build_eframe(|cc| Shown(PlotDataWindow::new(cc.wgpu_render_state.as_ref().unwrap())));
+        let w = &mut h.state_mut().0;
+        w.open();
+        let mut weak = edge("weak", 0.0);
+        weak.y = weak
+            .x
+            .iter()
+            .map(|e| 1.5e-8 - (e - 8990.0).abs() * 1e-10)
+            .collect();
+        w.loaded.set_files(vec![weak]);
+        (w.peak_lo, w.peak_hi) = (8960.0, 9000.0);
+        w.catch_peaks();
+        h.run();
+        h.get_by_label("weak:  x = 8990.0000, y = 1.500e-8");
     }
 
     #[test]

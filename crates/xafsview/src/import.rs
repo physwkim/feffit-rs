@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use eframe::egui;
+use feffit::digits::statistic;
 use feffit::xasdata::{ColumnFile, MonitorPolicy, MuSpec, ReadError, ReferenceColumns};
 
 use crate::group_tools::only;
@@ -676,7 +677,7 @@ impl ImportState {
                                 let mut row = String::new();
                                 for c in 0..ncols {
                                     if let Some(col) = file.column(c) {
-                                        row.push_str(&format!(" {:>11.5}", col[r]));
+                                        row.push_str(&format!(" {:>11}", statistic(col[r], 5)));
                                     }
                                 }
                                 ui.monospace(format!("{:>4} {row}", i + 1));
