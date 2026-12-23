@@ -21,7 +21,7 @@ use crate::difference_ui::DifferenceWindow;
 use crate::e0_ui::SetE0Window;
 use crate::feffit_batch::{BatchAction, FeffitBatch};
 use crate::feffit_ui::{FeffitAction, FeffitPlot, FeffitUi, FitMode};
-use crate::group_tools::{GroupChange, Pick, group_rows, note_counts, note_line, note_tail, tails};
+use crate::group_tools::{GroupChange, Pick, group_rows, note_counts, note_line, note_tail};
 use crate::group_values_ui::GroupValuesWindow;
 use crate::import::{BatchSetup, ImportState, ReadingFormat, file_left_out, read_columns};
 use crate::insitu_ui::{InsituAction, InsituWindow};
@@ -99,13 +99,20 @@ struct ShotWindow {
     name: String,
 }
 
-/// An MCP call not answered yet, and what the main window showed when it came.
-struct McpCall {
-    reply: mcp::TextReply,
+/// What an MCP reply compares of the main window.
+struct Shown {
     tab: Tab,
     graph: GraphType,
     all_groups: bool,
     all_fits: bool,
+    /// The line under the Autobk graph, when that is in front.
+    gaps: Option<String>,
+}
+
+/// An MCP call not answered yet, and what the main window showed when it came.
+struct McpCall {
+    reply: mcp::TextReply,
+    shown: Shown,
 }
 
 /// An MCP `screenshot` awaiting its [`egui::ViewportCommand::Screenshot`]: the viewport
@@ -733,89 +740,76 @@ impl XafsViewApp {
     fn handle_mcp_request(&mut self, req: mcp::McpRequest, ctx: &egui::Context) {
         self.end_edits();
         self.follow_current();
-        match req {
-            mcp::McpRequest::LoadData { paths, reply } => self.mcp_load_data(paths, reply),
-            mcp::McpRequest::SetParams { args, reply } => {
-                let _ = reply.send(self.apply_mcp_params(*args));
+        let mut shown = self.shown();
+        let (reply, told) = match req {
+            mcp::McpRequest::LoadData { paths, reply } => {
+                return self.mcp_load_data(paths, reply);
             }
-            mcp::McpRequest::AddPath { args, reply } => {
-                let _ = reply.send(self.mcp_add_path(*args));
-            }
+            mcp::McpRequest::SetParams { args, reply } => (reply, self.apply_mcp_params(*args)),
+            mcp::McpRequest::AddPath { args, reply } => (reply, self.mcp_add_path(*args)),
             mcp::McpRequest::SelectGroups { indices, reply } => {
-                match limit::indices(&indices, "group", self.session.groups.len()) {
-                    Err(e) => {
-                        let _ = reply.send(Err(e));
+                let indices = limit::indices(&indices, "group", self.session.groups.len());
+                let told = indices.map(|indices| {
+                    self.session.selected = indices.iter().copied().collect();
+                    if let Some(&first) = indices.first() {
+                        self.session.current = Some(first);
                     }
-                    Ok(indices) => {
-                        self.session.selected = indices.iter().copied().collect();
-                        if let Some(&first) = indices.first() {
-                            self.session.current = Some(first);
-                        }
-                        self.replot_active_tab();
-                        let mut sorted = indices;
-                        sorted.sort_unstable();
-                        let _ = reply.send(Ok(format!(
-                            "checked {sorted:?}; current group = {:?}",
-                            self.session.current
-                        )));
-                    }
-                }
+                    self.replot_active_tab();
+                    let mut sorted = indices;
+                    sorted.sort_unstable();
+                    format!(
+                        "checked {sorted:?}; current group = {:?}",
+                        self.session.current
+                    )
+                });
+                (reply, told)
             }
             mcp::McpRequest::RemoveGroups { indices, reply } => {
-                match limit::indices(&indices, "group", self.session.groups.len()) {
-                    Err(e) => {
-                        let _ = reply.send(Err(e));
+                let indices = limit::indices(&indices, "group", self.session.groups.len());
+                let told = indices.map(|indices| {
+                    // Descending order so each removal leaves the smaller
+                    // indices still pointing at the groups the caller named.
+                    let mut sorted = indices;
+                    sorted.sort_unstable();
+                    sorted.dedup();
+                    for &i in sorted.iter().rev() {
+                        self.remove_group(i);
                     }
-                    Ok(indices) => {
-                        // Descending order so each removal leaves the smaller
-                        // indices still pointing at the groups the caller named.
-                        let mut sorted = indices;
-                        sorted.sort_unstable();
-                        sorted.dedup();
-                        for &i in sorted.iter().rev() {
-                            self.remove_group(i);
-                        }
-                        let _ = reply.send(Ok(format!(
-                            "removed {} group(s); {} remain; current group = {:?}",
-                            sorted.len(),
-                            self.session.groups.len(),
-                            self.session.current
-                        )));
-                    }
-                }
+                    format!(
+                        "removed {} group(s); {} remain; current group = {:?}",
+                        sorted.len(),
+                        self.session.groups.len(),
+                        self.session.current
+                    )
+                });
+                (reply, told)
             }
             mcp::McpRequest::RemovePaths { indices, reply } => {
-                match limit::indices(&indices, "path", self.feffit.path_count()) {
-                    Err(e) => {
-                        let _ = reply.send(Err(e));
-                    }
-                    Ok(indices) => {
-                        let mut sorted = indices;
-                        sorted.sort_unstable();
-                        sorted.dedup();
-                        let removed: Vec<String> = sorted
-                            .iter()
-                            .rev()
-                            .filter_map(|&i| self.feffit.remove_path(i))
-                            .collect();
-                        let _ = reply.send(Ok(format!(
-                            "removed path(s) [{}]; {} remain",
-                            removed.join(", "),
-                            self.feffit.path_count()
-                        )));
-                    }
-                }
+                let indices = limit::indices(&indices, "path", self.feffit.path_count());
+                let told = indices.map(|indices| {
+                    let mut sorted = indices;
+                    sorted.sort_unstable();
+                    sorted.dedup();
+                    let removed: Vec<String> = sorted
+                        .iter()
+                        .rev()
+                        .filter_map(|&i| self.feffit.remove_path(i))
+                        .collect();
+                    format!(
+                        "removed path(s) [{}]; {} remain",
+                        removed.join(", "),
+                        self.feffit.path_count()
+                    )
+                });
+                (reply, told)
             }
             mcp::McpRequest::SetGraph { args, reply } => {
-                let _ = reply.send(self.apply_mcp_graph(args));
+                let told = self.apply_mcp_graph(args);
+                (reply, told.inspect(|_| shown = self.picked()))
             }
-            mcp::McpRequest::SetZoom { args, reply } => {
-                let _ = reply.send(self.apply_mcp_zoom(args, ctx));
-            }
+            mcp::McpRequest::SetZoom { args, reply } => (reply, self.apply_mcp_zoom(args, ctx)),
             mcp::McpRequest::Deglitch { nsig, apply, reply } => {
-                let call = self.mcp_call(reply);
-                let told = self.apply_mcp_deglitch(&nsig, apply);
-                self.answer(call, told);
+                (reply, self.apply_mcp_deglitch(&nsig, apply))
             }
             mcp::McpRequest::SetTab { tab, reply } => {
                 // "Feffit_txt" stays accepted: the tab's label until the Fit
@@ -827,34 +821,35 @@ impl XafsViewApp {
                         tab.eq_ignore_ascii_case("Feffit_txt")
                             .then_some(Tab::FeffitTxt)
                     });
-                let _ = reply.send(match found {
+                let told = match found {
                     Some(t) => {
                         self.tab = t;
-                        self.redraw_graph();
-                        Ok(format!("tab = {:?}{}", t.label(), self.graph_gaps()))
+                        shown = self.picked();
+                        Ok(format!("tab = {:?}", t.label()))
                     }
                     None => {
                         let labels: Vec<&str> = Tab::ALL.iter().map(|t| t.label()).collect();
                         Err(format!("unknown tab {tab:?}; one of {labels:?}"))
                     }
-                });
+                };
+                (reply, told)
             }
             mcp::McpRequest::RunAutobk { reply } => {
-                let call = self.mcp_call(reply);
                 if self.jobs.busy() {
-                    self.answer(call, Err(JOB_BUSY.to_owned()));
+                    (reply, Err(JOB_BUSY.to_owned()))
                 } else if self.run_reduction() {
                     // Started: park the reply for finish_reduction (or the
                     // job-failure path in the frame hook).
-                    self.mcp_job_reply = Some(call);
+                    self.mcp_job_reply = Some(McpCall { reply, shown });
+                    return;
                 } else {
                     // Refused synchronously; the status line carries the reason.
-                    self.answer(call, Err(self.status.line().to_owned()));
+                    (reply, Err(self.status.line().to_owned()))
                 }
             }
             mcp::McpRequest::RunFit { mode, reply } => {
                 if self.jobs.busy() {
-                    let _ = reply.send(Err(JOB_BUSY.to_owned()));
+                    (reply, Err(JOB_BUSY.to_owned()))
                 } else {
                     let call = mode
                         .as_deref()
@@ -862,9 +857,7 @@ impl XafsViewApp {
                         .transpose()
                         .and_then(|m| Ok((m, self.feffit_run()?)));
                     match call {
-                        Err(e) => {
-                            let _ = reply.send(Err(e));
-                        }
+                        Err(e) => (reply, Err(e)),
                         Ok((m, run)) => {
                             if let Some(m) = m {
                                 self.feffit.set_fit_mode(m);
@@ -873,183 +866,175 @@ impl XafsViewApp {
                             if self.jobs.busy() {
                                 // Started: park the reply for finish_feffit (or
                                 // the job-failure path in the frame hook).
-                                self.mcp_job_reply = Some(self.mcp_call(reply));
-                            } else {
-                                // The job did not start; the status line
-                                // carries why.
-                                let _ = reply.send(Err(self.status.line().to_owned()));
+                                self.mcp_job_reply = Some(McpCall { reply, shown });
+                                return;
                             }
+                            // The job did not start; the status line
+                            // carries why.
+                            (reply, Err(self.status.line().to_owned()))
                         }
                     }
                 }
             }
-            mcp::McpRequest::GetResults { reply } => {
-                let _ = reply.send(Ok(self.mcp_results_text()));
-            }
+            mcp::McpRequest::GetResults { reply } => (reply, Ok(self.mcp_results_text())),
             mcp::McpRequest::InsituMap { args, reply } => {
-                let _ = reply.send(self.insitu.apply_mcp(&self.session.groups, &args));
+                (reply, self.insitu.apply_mcp(&self.session.groups, &args))
             }
             mcp::McpRequest::Graph { args, reply } => {
                 let r = self.apply_mcp_gesture(&args, ctx);
                 // The owner consumes the gesture's effect on its next frame.
                 ctx.request_repaint();
-                let _ = reply.send(r);
+                (reply, r)
             }
-            mcp::McpRequest::Folders { args, reply } => {
-                let _ = reply.send(self.apply_mcp_folders(*args));
+            mcp::McpRequest::Folders { args, reply } => (reply, self.apply_mcp_folders(*args)),
+            mcp::McpRequest::Data { args, reply } => (reply, self.apply_mcp_data(&args)),
+            mcp::McpRequest::OpenData { args, reply } => {
+                return self.apply_mcp_open_data(*args, reply);
             }
-            mcp::McpRequest::Data { args, reply } => {
-                let _ = reply.send(self.apply_mcp_data(&args));
-            }
-            mcp::McpRequest::OpenData { args, reply } => self.apply_mcp_open_data(*args, reply),
             mcp::McpRequest::Log { args, reply } => {
                 let last = crate::status_log::LAST.check_opt(&args.last);
-                let _ = reply.send(last.map(|last| {
+                let told = last.map(|last| {
                     if args.clear == Some(true) {
                         self.status.clear();
                     }
                     self.status.text(last)
-                }));
+                });
+                (reply, told)
             }
             mcp::McpRequest::PeriodicTable { element, reply } => {
-                let _ = reply.send(self.periodic.apply_mcp(element.as_deref()));
+                (reply, self.periodic.apply_mcp(element.as_deref()))
             }
             mcp::McpRequest::IonChamber { args, reply } => {
-                let _ = reply.send(self.ion_chamber.apply_mcp(&args));
+                (reply, self.ion_chamber.apply_mcp(&args))
             }
-            mcp::McpRequest::Powder { args, reply } => {
-                let _ = reply.send(self.powder.apply_mcp(&args));
-            }
+            mcp::McpRequest::Powder { args, reply } => (reply, self.powder.apply_mcp(&args)),
             mcp::McpRequest::KeConvert { args, reply } => {
-                let _ = reply.send(self.ke_convert.apply_mcp(&args, &self.session));
+                (reply, self.ke_convert.apply_mcp(&args, &self.session))
             }
             mcp::McpRequest::TimeResolved { args, reply } => {
-                let _ = reply.send(self.time_resolved.apply_mcp(&args));
+                (reply, self.time_resolved.apply_mcp(&args))
             }
             mcp::McpRequest::PlotSites { args, reply } => {
                 let run = self.feff_tab.last_run();
-                let _ = reply.send(self.plot_sites.apply_mcp(&self.feff_inp, run, &args));
+                (reply, self.plot_sites.apply_mcp(&self.feff_inp, run, &args))
             }
             mcp::McpRequest::FeffitBatch { args, reply } => {
-                self.apply_mcp_feffit_batch(args, reply)
+                return self.apply_mcp_feffit_batch(args, reply);
             }
-            mcp::McpRequest::About { reply } => {
-                let _ = reply.send(Ok(about_text()));
-            }
-            mcp::McpRequest::Theory { args, reply } => {
-                let _ = reply.send(self.apply_mcp_theory(&args));
-            }
+            mcp::McpRequest::About { reply } => (reply, Ok(about_text())),
+            mcp::McpRequest::Theory { args, reply } => (reply, self.apply_mcp_theory(&args)),
             mcp::McpRequest::Athena { args, reply } => {
                 let path = args.path.to_path_buf();
                 match args.action.as_str() {
-                    "open" if self.jobs.busy() => {
-                        let _ = reply.send(Err(JOB_BUSY.to_owned()));
-                    }
+                    "open" if self.jobs.busy() => (reply, Err(JOB_BUSY.to_owned())),
                     "open" => {
                         if self.load_athena(path) {
-                            self.mcp_job_reply = Some(self.mcp_call(reply));
-                        } else {
-                            let _ = reply.send(Err(self.status.line().to_owned()));
+                            self.mcp_job_reply = Some(McpCall { reply, shown });
+                            return;
                         }
+                        (reply, Err(self.status.line().to_owned()))
                     }
-                    "save" => {
-                        let _ = reply.send(self.save_athena(&path));
-                    }
+                    "save" => (reply, self.save_athena(&path)),
                     other => {
-                        let _ =
-                            reply.send(Err(format!("unknown action {other:?}; one of open, save")));
+                        let e = format!("unknown action {other:?}; one of open, save");
+                        (reply, Err(e))
                     }
                 }
             }
             mcp::McpRequest::RunMultiAutobk { reply } => {
                 if self.jobs.busy() {
-                    let _ = reply.send(Err(JOB_BUSY.to_owned()));
+                    (reply, Err(JOB_BUSY.to_owned()))
                 } else if self.run_multi_autobk() {
                     // Started: finish_multi_autobk answers with the summary.
-                    self.mcp_job_reply = Some(self.mcp_call(reply));
+                    self.mcp_job_reply = Some(McpCall { reply, shown });
+                    return;
                 } else {
-                    let _ = reply.send(Err(self.status.line().to_owned()));
+                    (reply, Err(self.status.line().to_owned()))
                 }
             }
             mcp::McpRequest::FeffitFile { args, reply } => {
-                let _ = reply.send(self.apply_mcp_feffit_file(&args));
+                (reply, self.apply_mcp_feffit_file(&args))
             }
-            mcp::McpRequest::SetPath { args, reply } => {
-                let _ = reply.send(self.feffit.apply_mcp_path(&args));
-            }
+            mcp::McpRequest::SetPath { args, reply } => (reply, self.feffit.apply_mcp_path(&args)),
             mcp::McpRequest::OpenWindow { name, reply } => {
-                let _ = reply.send(self.mcp_window(&name, true, ctx));
+                (reply, self.mcp_window(&name, true, ctx))
             }
             mcp::McpRequest::CloseWindow { name, reply } => {
-                let _ = reply.send(self.mcp_window(&name, false, ctx));
+                (reply, self.mcp_window(&name, false, ctx))
             }
             mcp::McpRequest::SetTheme { dark, reply } => {
                 self.set_theme(ctx, dark);
-                let _ = reply.send(Ok(format!(
-                    "theme = {}",
-                    if dark { "dark" } else { "light" }
-                )));
+                (
+                    reply,
+                    Ok(format!("theme = {}", if dark { "dark" } else { "light" })),
+                )
             }
             mcp::McpRequest::PlotData { args, reply } => {
-                let _ = reply.send(self.apply_mcp_plot_data(ctx, *args));
+                (reply, self.apply_mcp_plot_data(ctx, *args))
             }
             mcp::McpRequest::FeffitGraph { args, reply } => {
-                let _ = reply.send(self.apply_mcp_feffit_graph(&args));
+                let told = self.apply_mcp_feffit_graph(&args);
+                // Told already.
+                shown.all_fits = self.feffit_show_all_fits;
+                (reply, told)
             }
             mcp::McpRequest::Xanes { args, reply } => {
-                let _ = reply.send(self.xanes.apply_mcp(&self.session.groups, &args));
+                (reply, self.xanes.apply_mcp(&self.session.groups, &args))
             }
             mcp::McpRequest::Mback { args, reply } => {
-                let _ = reply.send(self.mback.apply_mcp(&self.session.groups, &args));
+                (reply, self.mback.apply_mcp(&self.session.groups, &args))
             }
             mcp::McpRequest::Lcf { args, reply } => {
                 let checked = self.session.checked();
-                let _ = reply.send(self.lcf.apply_mcp(&self.session.groups, &checked, &args));
+                (
+                    reply,
+                    self.lcf.apply_mcp(&self.session.groups, &checked, &args),
+                )
             }
             mcp::McpRequest::Merge { args, reply } => {
                 let fallback = self.reduction.reduce_params();
                 let r = self.merge.apply_mcp(&self.session.groups, &fallback, &args);
-                let _ = reply.send(self.apply_group_tool(r));
+                (reply, self.apply_group_tool(r))
             }
             mcp::McpRequest::Align { args, reply } => {
                 let fallback = self.reduction.reduce_params();
                 let r = self.align.apply_mcp(&self.session.groups, &fallback, &args);
-                let _ = reply.send(self.apply_group_tool(r));
+                (reply, self.apply_group_tool(r))
             }
             mcp::McpRequest::Difference { args, reply } => {
                 let fallback = self.reduction.reduce_params();
                 let r = self
                     .difference
                     .apply_mcp(&self.session.groups, &fallback, &args);
-                let _ = reply.send(self.apply_group_tool(r));
+                (reply, self.apply_group_tool(r))
             }
             mcp::McpRequest::SelfAbs { args, reply } => {
                 let fallback = self.reduction.reduce_params();
                 let r = self
                     .selfabs
                     .apply_mcp(&self.session.groups, &fallback, &args);
-                let _ = reply.send(self.apply_group_tool(r));
+                (reply, self.apply_group_tool(r))
             }
             mcp::McpRequest::Rebin { args, reply } => {
                 let fallback = self.reduction.reduce_params();
                 let r = self.rebin.apply_mcp(&self.session.groups, &fallback, &args);
-                let _ = reply.send(self.apply_group_tool(r));
+                (reply, self.apply_group_tool(r))
             }
             mcp::McpRequest::GroupValues { args, reply } => {
                 let checked = self.session.checked();
                 let r = self
                     .group_values
                     .apply_mcp(&self.session.groups, &checked, &args);
-                let _ = reply.send(r);
+                (reply, r)
             }
             mcp::McpRequest::PeakFit { args, reply } => {
-                let _ = reply.send(self.peak_fit.apply_mcp(&self.session.groups, &args));
+                (reply, self.peak_fit.apply_mcp(&self.session.groups, &args))
             }
             mcp::McpRequest::Watcher { args, reply } => {
                 let r = self
                     .watcher
                     .apply_mcp(&self.session.groups, self.import.as_ref(), &args);
-                let _ = reply.send(r);
+                (reply, r)
             }
             mcp::McpRequest::DataType { args, reply } => {
                 let fallback = self.reduction.reduce_params();
@@ -1061,7 +1046,7 @@ impl XafsViewApp {
                     &fallback,
                     &args,
                 );
-                let _ = reply.send(self.apply_group_tool(r));
+                (reply, self.apply_group_tool(r))
             }
             mcp::McpRequest::SetE0 { args, reply } => {
                 let fallback = self.reduction.reduce_params();
@@ -1073,10 +1058,10 @@ impl XafsViewApp {
                     &fallback,
                     &args,
                 );
-                let _ = reply.send(self.apply_group_tool(r));
+                (reply, self.apply_group_tool(r))
             }
             mcp::McpRequest::Pca { args, reply } => {
-                let _ = reply.send(self.pca.apply_mcp(&self.session.groups, &args));
+                (reply, self.pca.apply_mcp(&self.session.groups, &args))
             }
             mcp::McpRequest::Wavelet { args, reply } => {
                 let r = self.wavelet.check_mcp(&args).and_then(|p| {
@@ -1084,26 +1069,20 @@ impl XafsViewApp {
                     self.wavelet.apply_mcp(p);
                     self.run_wavelet()
                 });
-                let _ = reply.send(r);
+                (reply, r)
             }
-            mcp::McpRequest::EditMu { args, reply } => {
-                let call = self.mcp_call(reply);
-                let told = self.apply_mcp_edit_mu(&args);
-                self.answer(call, told);
-            }
+            mcp::McpRequest::EditMu { args, reply } => (reply, self.apply_mcp_edit_mu(&args)),
             mcp::McpRequest::BuildFeffInp { args, reply } => {
-                let call = self.mcp_call(reply);
                 let built = self.atoms_tab.apply_mcp(&args, &mut self.feff_inp);
                 if built.is_ok() {
                     // The Atoms tab hands off to the Feff tab on a build.
                     self.tab = Tab::Feff;
                 }
-                self.answer(call, built);
+                (reply, built)
             }
             mcp::McpRequest::RunFeff { backend, reply } => {
-                let call = self.mcp_call(reply);
                 if self.mcp_feff_reply.is_some() {
-                    self.answer(call, Err("FEFF is already running.".to_owned()));
+                    (reply, Err("FEFF is already running.".to_owned()))
                 } else {
                     match self.feff_tab.mcp_start(
                         backend.as_deref(),
@@ -1112,9 +1091,10 @@ impl XafsViewApp {
                     ) {
                         Ok(()) => {
                             self.tab = Tab::Feff;
-                            self.mcp_feff_reply = Some(call);
+                            self.mcp_feff_reply = Some(McpCall { reply, shown });
+                            return;
                         }
-                        Err(e) => self.answer(call, Err(e)),
+                        Err(e) => (reply, Err(e)),
                     }
                 }
             }
@@ -1142,8 +1122,10 @@ impl XafsViewApp {
                         let _ = reply.send(Err(e));
                     }
                 }
+                return;
             }
-        }
+        };
+        self.answer(McpCall { reply, shown }, told);
     }
 
     /// MCP `load_data`: already-loaded files are skipped, like the Open-data
@@ -2019,60 +2001,76 @@ impl XafsViewApp {
         }
         self.replot_active_tab();
         Ok(format!(
-            "graph = {:?}; show all groups = {}; show k/R range = {}{}{}",
+            "graph = {:?}; show all groups = {}; show k/R range = {}{}",
             self.reduction.graph.label(),
             self.show_all_groups,
             self.reduction.show_range,
-            self.graph_gaps(),
             self.behind_note(Tab::Autobk)
         ))
     }
 
-    /// What a reply adds on the gaps of the Autobk graph when that is in front.
-    fn graph_gaps(&self) -> String {
-        let shown = (self.tab == Tab::Autobk).then_some(&self.gaps[..]);
-        tails(Vec::from_iter(shown.and_then(crate::plot::gaps_line)))
-    }
-
-    fn mcp_call(&self, reply: mcp::TextReply) -> McpCall {
-        McpCall {
-            reply,
+    /// What the main window shows now, its graph drawn again if it has to be.
+    fn shown(&mut self) -> Shown {
+        self.redraw_graph();
+        let gaps = (self.tab == Tab::Autobk).then_some(&self.gaps[..]);
+        Shown {
             tab: self.tab,
             graph: self.reduction.graph,
             all_groups: self.show_all_groups,
             all_fits: self.feffit_show_all_fits,
+            gaps: gaps.and_then(crate::plot::gaps_line),
         }
     }
 
+    /// What to compare with after a call that picked the graph in front: its
+    /// reply tells the pick itself, and has yet to tell the gaps.
+    fn picked(&mut self) -> Shown {
+        Shown {
+            gaps: None,
+            ..self.shown()
+        }
+    }
+
+    fn mcp_call(&mut self, reply: mcp::TextReply) -> McpCall {
+        let shown = self.shown();
+        McpCall { reply, shown }
+    }
+
     /// Answer `call`, telling which tab and Autobk graph the main window has
-    /// switched to since it came, and whether its graphs overlay every group.
-    fn answer(&self, call: McpCall, told: Result<String, String>) {
+    /// switched to since it came, whether its graphs overlay every group, and
+    /// the gaps of the Autobk graph in front that were not shown then.
+    fn answer(&mut self, call: McpCall, told: Result<String, String>) {
+        let (was, now) = (call.shown, self.shown());
         let mut to = Vec::new();
-        if self.tab != call.tab {
-            to.push(format!("tab = {:?}", self.tab.label()));
+        if now.tab != was.tab {
+            to.push(format!("tab = {:?}", now.tab.label()));
         }
         let mut autobk = Vec::new();
-        if self.reduction.graph != call.graph {
-            autobk.push(format!("graph = {:?}", self.reduction.graph.label()));
+        if now.graph != was.graph {
+            autobk.push(format!("graph = {:?}", now.graph.label()));
         }
-        if self.show_all_groups != call.all_groups {
-            autobk.push(format!("show all groups = {}", self.show_all_groups));
+        if now.all_groups != was.all_groups {
+            autobk.push(format!("show all groups = {}", now.all_groups));
         }
         let mut feffit = Vec::new();
-        if self.feffit_show_all_fits != call.all_fits {
-            feffit.push(format!("show all fits = {}", self.feffit_show_all_fits));
+        if now.all_fits != was.all_fits {
+            feffit.push(format!("show all fits = {}", now.all_fits));
         }
         for (tab, on_graph) in [(Tab::Autobk, autobk), (Tab::Feffit, feffit)] {
             if !on_graph.is_empty() {
                 to.push(on_graph.join("; ") + &self.behind_note(tab));
             }
         }
-        let told = if to.is_empty() {
-            told
-        } else {
-            let note = format!("\nswitched: {}", to.join("; "));
-            told.map(|t| t + &note).map_err(|e| e + &note)
-        };
+        let mut notes = String::new();
+        if !to.is_empty() {
+            notes += &format!("\nswitched: {}", to.join("; "));
+        }
+        if now.gaps != was.gaps
+            && let Some(gaps) = now.gaps
+        {
+            notes += &format!("\nin the Autobk graph: {gaps}");
+        }
+        let told = told.map(|t| t + &notes).map_err(|e| e + &notes);
         let _ = call.reply.send(told);
     }
 

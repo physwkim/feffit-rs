@@ -4769,7 +4769,7 @@ fn a_derivative_graph_names_the_repeated_energies_it_has_gaps_at() {
         let note = told.split_once("range = false").unwrap().1.to_owned();
         let shown = h.query_all_by_label_contains("no derivative at").count();
         assert_eq!(shown, usize::from(!note.is_empty()), "{told}");
-        note.strip_prefix("; ").map(|note| {
+        note.strip_prefix("\nin the Autobk graph: ").map(|note| {
             h.get_by_label(note);
             note.to_owned()
         })
@@ -4820,7 +4820,10 @@ fn a_derivative_graph_names_the_repeated_energies_it_has_gaps_at() {
     assert!(behind.contains("; not on screen: "), "{behind}");
     assert!(!behind.contains("no derivative"), "{behind}");
     let front = turn(&mut h, "Autobk");
-    assert_eq!(front, format!("tab = \"Autobk\"; {third}"));
+    assert_eq!(
+        front,
+        format!("tab = \"Autobk\"\nin the Autobk graph: {third}")
+    );
     h.run();
     h.get_by_label(&third);
     std::fs::remove_dir_all(dir).unwrap();
@@ -21504,6 +21507,130 @@ fn assert_refused(bench: &mut ToolBench, calls: Vec<(String, serde_json::Value, 
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A reply names the gaps of the Autobk graph once, as the window does, when
+/// they are not those it showed at the call or the call picked the graph; else
+/// it names none. The calls are those of every tool, and more of the ones that
+/// change the current group, the groups or the graph.
+#[test]
+fn sweep_names_the_gaps_a_call_leaves_the_autobk_graph_with() {
+    use std::collections::BTreeSet;
+    let mut bench = ToolBench::new("sweepgaps");
+    measure_again(&mut bench.h, 0, 30, 3);
+    measure_again(&mut bench.h, 1, 40, 3);
+    bench.call("run_multi_autobk", &json!({})).unwrap();
+    let [project, scan] = ["dwelt.prj", "raw.dat"].map(|name| bench.dir.join(name));
+    let save = json!({"action": "save", "path": project});
+    bench.call("athena", &save).unwrap();
+
+    let mut calls = bench.examples();
+    calls.retain(|(tool, _)| *tool != "screenshot");
+    let start = json!({"dir": bench.dir, "clear": true, "stage": ["raw.dat"], "start": true});
+    let two = ["cu_000", "cu_001"];
+    let difference = json!({"standard": two[0], "data": two[1], "make_group": true});
+    calls.extend([
+        ("about", json!({})),
+        ("get_results", json!({})),
+        ("set_theme", json!({"dark": true})),
+        ("run_autobk", json!({})),
+        ("run_multi_autobk", json!({})),
+        ("load_data", json!({"path": scan})),
+        ("open_data", start),
+        ("athena", json!({"action": "open", "path": project})),
+        ("data", json!({"current": 0})),
+        ("data", json!({"current": 2})),
+        ("data", json!({"check": "none"})),
+        ("data", json!({"clear_all": true})),
+        ("select_groups", json!({"indices": [1, 2]})),
+        ("select_groups", json!({"indices": [2]})),
+        ("select_groups", json!({"indices": [9]})),
+        ("remove_groups", json!({"indices": [2]})),
+        ("remove_groups", json!({"indices": [0, 1]})),
+        ("deglitch", json!({"nsig": 3, "apply": true})),
+        (
+            "align",
+            json!({"mode": "calibrate", "group": two[0], "from": 8979, "to": 8985}),
+        ),
+        ("merge", json!({"groups": two, "make_group": true})),
+        ("difference", difference),
+        ("set_graph", json!({"graph": "XMU' + XMU''"})),
+        (
+            "set_graph",
+            json!({"graph": "BKG(E)''", "show_all_groups": true}),
+        ),
+        ("set_graph", json!({"graph": "none"})),
+        ("set_tab", json!({"tab": "Autobk"})),
+        ("set_tab", json!({"tab": "none"})),
+    ]);
+    for tool in crate::mcp::TestClient::tools() {
+        let called = calls.iter().any(|(t, _)| *t == tool.name);
+        assert!(called || tool.name == "screenshot", "{}", tool.name);
+    }
+
+    let gaps = |bench: &mut ToolBench| -> Option<String> {
+        bench.set_windows(false);
+        bench.h.step();
+        let mut lines = (bench.h).query_all_by_label_contains(" has no derivative at ");
+        let line = lines.next()?.accesskit_node().value();
+        assert!(lines.next().is_none());
+        line
+    };
+    let app = bench.h.state();
+    let kept = (app.session.clone(), app.reduction.clone());
+    let mut wrong = Vec::new();
+    let mut names = BTreeSet::new();
+    for (graph, current, reduced) in [
+        (GraphType::MuDeriv, 0, true),
+        (GraphType::BkgEDeriv, 1, false),
+    ] {
+        let reset = |bench: &mut ToolBench| {
+            let app = bench.h.state_mut();
+            (app.session, app.reduction) = kept.clone();
+            app.session.current = Some(current);
+            if !reduced {
+                app.session.change(current, XasGroup::clear_derived);
+            }
+            (app.tab, app.reduction.graph) = (Tab::Autobk, graph);
+            (app.show_all_groups, app.feffit_show_all_fits) = (false, false);
+        };
+        reset(&mut bench);
+        let before = gaps(&mut bench);
+        assert_eq!(before.is_some(), reduced);
+        for (tool, args) in &calls {
+            reset(&mut bench);
+            let answer = bench.call(tool, args);
+            let now = gaps(&mut bench);
+            let picks = ["set_graph", "set_tab"].contains(tool) && answer.is_ok();
+            let news = now.as_deref().filter(|_| picks || now != before);
+            let (Ok(told) | Err(told)) = answer;
+            let lines = told.lines();
+            let named = lines.filter_map(|l| l.strip_prefix("in the Autobk graph: "));
+            if !named.eq(news) {
+                let graph = graph.label();
+                wrong.push(format!("{tool} {args} on {graph}: {news:?}\n{told}"));
+            }
+            names.extend(news.map(|_| *tool));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    for tool in [
+        "align",
+        "athena",
+        "data",
+        "edit_mu",
+        "merge",
+        "remove_groups",
+        "run_autobk",
+        "run_multi_autobk",
+        "select_groups",
+        "set_e0",
+        "set_graph",
+        "set_tab",
+    ] {
+        assert!(names.contains(tool), "{tool} brought no gaps");
+    }
+    std::fs::remove_dir_all(&bench.dir).unwrap();
 }
 
 /// Every number of every tool: one outside its field's range is refused by
