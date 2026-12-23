@@ -763,6 +763,10 @@ versioned independently.
   header line count works out the mode and the columns again and keeps
   what was chosen, and a file with only energy, I0 and fluorescence
   columns opens in Fluorescence.
+- A column's role is no longer read from the inside of another word: a
+  file with energy, mutrans and i0 opens with its μ instead of ln(I0/μ),
+  and a column such as roi0 or diff is not taken for I0 or the
+  fluorescence.
 
 ## [0.4.1] - 2026-12-17
 

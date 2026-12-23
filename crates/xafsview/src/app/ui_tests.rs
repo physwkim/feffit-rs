@@ -9883,7 +9883,7 @@ fn a_guess_makes_way_for_a_pick() {
 /// as an I0 may.
 #[test]
 fn a_label_line_gives_its_columns_their_roles() {
-    const LINES: [&str; 113] = [
+    const LINES: [&str; 119] = [
         // The labels of files met.
         "0 - - - - - raw 2 # Au Au",
         "0 - - - - - raw 2 # Column 1|Column 2",
@@ -9892,6 +9892,7 @@ fn a_label_line_gives_its_columns_their_roles() {
         "0 - - - - - raw 2 # Energy <xanes>",
         "0 - - - - - raw 2 # energy bkg",
         "0 - - - - 1 raw 2 # energy mu",
+        "0 - - - - 1 raw 2 # energy mutrans",
         "0 - - - - 1 raw 2 # energy xmu",
         "0 - - - - 1 raw 2 # eV Norm",
         "0 - - - - - raw 2 # k BFT",
@@ -9906,6 +9907,7 @@ fn a_label_line_gives_its_columns_their_roles() {
         "0 1 2 - - - transmission 3 # Energy I0 It",
         "0 2 - - - 1 raw 3 # energy mu i0",
         "0 - - - - 1 raw 3 # energy mu mu_ref",
+        "0 2 - - - 1 raw 3 # energy mutrans i0",
         "0 - - - - 1 raw 3 # energy xmu bkg",
         "0 2 - - - 1 raw 3 # energy xmu i0",
         "0 - - - - - transmission 3 # ie em(ie)*hart xk(ie)",
@@ -9963,7 +9965,7 @@ fn a_label_line_gives_its_columns_their_roles() {
          undulator_energy undulator_gap bragg_enc enc_raw time_pp VFC01 VFC02 VFC03 VFC04 T1 T2",
         "0 1 2 - - - transmission 16 # Energy I0 It If1 If2 If3 If4 Islow1 Islow2 Islow3 Islow4 \
          Ifast1 Ifast2 Ifast3 Ifast4 IntTime",
-        "15 17 - - - - transmission 18 # Mon Det1 Det2 Det3 Det4 Det5 Det6 Ion1 MonEx Ion2 Htime \
+        "15 - - - - - transmission 18 # Mon Det1 Det2 Det3 Det4 Det5 Det6 Ion1 MonEx Ion2 Htime \
          MusstEnc1 MusstEnc3 MusstEnc4 TwoTheta ZapEnergy ZCryo xmap_roi00",
         "0 - - - - - transmission 19 # igrec H K Epoch Kth15 Kth16 Kth17 ringc TempSample \
          TempControl TempSet HeaterSet psd psdI EngEpcs Time EngEth Kth14 Kth14",
@@ -10035,6 +10037,11 @@ fn a_label_line_gives_its_columns_their_roles() {
         "0 1 3 - 2 - transmission 4 # Energy[keV] I0[V] Iref[V] It[V]",
         "0 1 3 - 2 - transmission 4 # Mono (E)|Ch1 (I0)|Ch2 (Iref)|Ch3 (It)",
         "0 1 3 - 2 - transmission 4 # Mono [E]|Ch1 [I0]|Ch2 [Iref]|Ch3 [It]",
+        // A role inside another word.
+        "0 2 - - - 1 raw 3 # energy mufluor i0",
+        "0 1 - - - - transmission 4 # energy i0 mon diff",
+        "0 - - - - - transmission 4 # energy mon roi0 roi1",
+        "0 1 2 3 - - transmission 4 # energy i0 sum_itrans2 SumFluo",
         // A unit in eV that is not the energy's.
         "1 - - - - 2 raw 3 # E-E0 (eV),Energy (eV),mu",
         "1 2 3 - - - transmission 4 # dE (eV)  Energy (eV)  I0  It",

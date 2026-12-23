@@ -375,13 +375,17 @@ impl ColumnFile {
         RoleGuess {
             energy: energy_name(labels),
             i0: named(labels, &["i0", "io"], &["i0"]),
-            it: named(labels, &["it", "itrans", "i1", "trans"], &["trans"]),
-            iflu: named(labels, &["if", "iflu", "ifluor"], &["fluo", "iff"]),
+            it: named(
+                labels,
+                &["it", "itrans", "i1", "trans"],
+                &["trans", "itrans"],
+            ),
+            iflu: named(labels, &["if", "iflu", "ifluor"], &["fluo", "ifluo", "iff"]),
             iref: named(labels, &["iref", "ir", "i2", "iref2"], &["iref"]),
             mu: named(
                 labels,
                 &["mu", "xmu", "mutrans", "norm"],
-                &["mutrans", "xmu"],
+                &["mutrans", "xmu", "mufluo"],
             ),
         }
     }
@@ -443,7 +447,8 @@ fn match_forms(label: &str) -> Vec<String> {
 }
 
 /// The first of `labels` that one of `forms` is a match form of, or else that
-/// has one of `parts` in it.
+/// has a word one of `parts` begins, as in `ch3_itrans2` or `SumFluo`. Inside a
+/// word it says nothing: `mutrans` is no It, `diff` no If and `roi0` no I0.
 fn named(labels: &[String], forms: &[&str], parts: &[&str]) -> Option<usize> {
     let exact = |label: &String| {
         match_forms(label)
@@ -451,8 +456,13 @@ fn named(labels: &[String], forms: &[&str], parts: &[&str]) -> Option<usize> {
             .any(|f| forms.contains(&f.as_str()))
     };
     let in_part = |label: &String| {
-        let label = label.to_ascii_lowercase();
-        parts.iter().any(|part| label.contains(part))
+        let lower = label.to_ascii_lowercase();
+        let mut found = parts.iter().flat_map(|part| lower.match_indices(part));
+        found.any(|(at, _)| {
+            let begins_upper = label[at..].starts_with(|c: char| c.is_ascii_uppercase());
+            let before = label[..at].chars().next_back();
+            before.is_none_or(|c| !c.is_alphabetic() || (c.is_lowercase() && begins_upper))
+        })
     };
     let exact = labels.iter().position(exact);
     exact.or_else(|| labels.iter().position(in_part))
@@ -461,7 +471,8 @@ fn named(labels: &[String], forms: &[&str], parts: &[&str]) -> Option<usize> {
 /// The first of `labels` that names its column the energy. A unit does not:
 /// `E-E0 (eV)` and the gap of an undulator in eV have it as well.
 fn energy_name(labels: &[String]) -> Option<usize> {
-    named(labels, &["energy", "e", "col1"], &["energy"])
+    let within = |label: &String| label.to_ascii_lowercase().contains("energy");
+    named(labels, &["energy", "e", "col1"], &[]).or_else(|| labels.iter().position(within))
 }
 
 /// Whether a label or an XDI tag names its column the energy. EPICS calls the
