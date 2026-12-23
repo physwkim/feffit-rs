@@ -1736,6 +1736,8 @@ fn write_composite(
             s.push('\n');
         }
         let _ = writeln!(s, "# curve {}: {}", i + 1, one_line(label));
+        // The column reader takes the last line for the headings.
+        let _ = writeln!(s, "# {xlabel}\t{ylabel}");
         for (xx, yy) in x.iter().zip(y) {
             let _ = writeln!(s, "{xx:14.6}  {yy:18.10e}");
         }

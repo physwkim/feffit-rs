@@ -37,7 +37,7 @@ use crate::limit::{Limit, free};
 use crate::plot::{BLUE, ORANGE, RED};
 use crate::plot_data::{decimals, x_heading};
 use crate::scene3d::{Axes3d, Axis, Scene3d, grid_surface};
-use crate::session::{Computed, Groups, Held, Input, Kept, Since, Stamp};
+use crate::session::{Computed, GROUPS_CHANGED, Groups, Held, Input, Kept, Since, Stamp};
 use crate::wavelet::plasma;
 use crate::widgets::{keyed_row, when_some};
 
@@ -138,13 +138,13 @@ impl SeriesMap {
     /// `x-label \t scan names…`, then one line per x with the x value and one
     /// column per scan. This is the BL10C `*_Sub_*.dat` layout, re-openable by
     /// [`parse_series_dat`] and directly importable in OriginPro (first row as
-    /// column long names; worksheet → matrix → contour for the image). The
-    /// `mark` of a result stands after the x-label, as [`x_heading`]'s note does.
-    pub fn to_dat(&self, reference: Option<usize>, mark: Option<&str>) -> String {
+    /// column long names; worksheet → matrix → contour for the image). That the
+    /// map is `marked` stands after the x-label, as [`x_heading`]'s note does.
+    pub fn to_dat(&self, reference: Option<usize>, marked: bool) -> String {
         let missing = self.displayed(reference).any(f64::is_nan);
         let mut s = x_heading(self.kind.x_label(), missing);
-        if let Some(mark) = mark {
-            let _ = write!(s, ", {mark}");
+        if marked {
+            let _ = write!(s, ", {GROUPS_CHANGED}");
         }
         for l in &self.labels {
             s.push('\t');
@@ -593,7 +593,7 @@ impl MapView {
 
     /// Write the displayed map to `path`. Returns the line that says so.
     fn save(&self, since: &Since, path: &Path) -> Result<String, String> {
-        let dat = self.map.to_dat(self.reference, since.mark().as_deref());
+        let dat = self.map.to_dat(self.reference, !since.is_current());
         crate::outputs::write_named(path, &dat)
             .map(|()| format!("Saved {}{}.", path.display(), since.tail()))
             .map_err(|e| format!("save {}: {e}", path.display()))
@@ -1647,7 +1647,7 @@ mod tests {
             for other in others {
                 let m = parse_series_dat(other).expect("any order");
                 assert_eq!((&m.x, &m.labels), (&up.x, &up.labels));
-                assert_eq!(m.to_dat(None, None), up.to_dat(None, None));
+                assert_eq!(m.to_dat(None, false), up.to_dat(None, false));
                 assert_eq!(m.cut_short(), up.cut_short());
             }
         };
@@ -1681,8 +1681,8 @@ mod tests {
             rows: vec![vec![1.0, 2.0, 3.0], vec![2.0, 2.75, 3.75]],
         };
         // The single-x XANES export must NOT re-parse as the pair layout.
-        for mark in [None, Some("changed since the run: a, b")] {
-            let back = parse_series_dat(&m.to_dat(None, mark)).expect("round trip");
+        for marked in [false, true] {
+            let back = parse_series_dat(&m.to_dat(None, marked)).expect("round trip");
             assert!(matches!(back.kind, SeriesKind::Xanes));
             assert_eq!(back.labels, m.labels);
             assert_eq!(back.x, m.x);
@@ -1703,7 +1703,7 @@ mod tests {
             rows,
         };
         for reference in [None, Some(0)] {
-            let back = parse_series_dat(&m.to_dat(reference, None)).expect("round trip");
+            let back = parse_series_dat(&m.to_dat(reference, false)).expect("round trip");
             for (i, row) in back.rows.iter().enumerate() {
                 for (j, v) in row.iter().enumerate() {
                     let of = m.display(reference, i, j);
@@ -1727,19 +1727,19 @@ mod tests {
                 labels: vec!["s0".into(), "s1".into()],
                 rows: vec![vec![1.0, 2.0, 3.0], vec![2.0, 2.75, 3.75]],
             };
-            let whole = m.to_dat(None, None);
+            let whole = m.to_dat(None, false);
             assert!(
                 whole.starts_with(&format!("{heading}\ts0\ts1\n")),
                 "{whole}"
             );
             m.rows[0][2] = f64::NAN;
-            let text = m.to_dat(None, None);
+            let text = m.to_dat(None, false);
             let first = format!("{heading}, NaN = no value\ts0\ts1\n");
             assert!(text.starts_with(&first), "{text}");
             let back = parse_series_dat(&text).expect("round trip");
             assert!(back.kind == kind && back.x == m.x && back.labels == m.labels);
             assert!(back.rows[0][2].is_nan() && back.rows[1] == m.rows[1]);
-            assert_eq!(back.to_dat(None, None), text);
+            assert_eq!(back.to_dat(None, false), text);
         }
     }
 
@@ -1751,7 +1751,7 @@ mod tests {
             labels: vec!["a".into(), "b".into()],
             rows: vec![vec![1.0, 2.0], vec![1.5, 2.25]],
         };
-        let back = parse_series_dat(&m.to_dat(Some(0), None)).expect("round trip");
+        let back = parse_series_dat(&m.to_dat(Some(0), false)).expect("round trip");
         // Row a minus itself is zero; row b carries the difference — the
         // original's *_Sub_*.dat export.
         assert_eq!(back.rows[0], vec![0.0, 0.0]);

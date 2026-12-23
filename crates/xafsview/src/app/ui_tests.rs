@@ -4985,10 +4985,8 @@ fn a_loaded_groups_derivative_has_gaps_in_plot_data_and_names_them() {
             .split("# curve ")
             .skip(1)
             .map(|block| {
-                let y = block
-                    .lines()
-                    .skip(1)
-                    .filter_map(|l| l.split_whitespace().nth(1));
+                let rows = block.lines().skip(1).filter(|l| !l.starts_with('#'));
+                let y = rows.filter_map(|l| l.split_whitespace().nth(1));
                 y.filter(|y| !y.parse::<f64>().unwrap().is_finite()).count()
             })
             .collect();
@@ -11271,7 +11269,8 @@ fn the_single_file_holds_what_is_drawn() {
             .skip(1)
             .map(|block| {
                 let (head, rows) = block.split_once('\n').unwrap();
-                let y = rows.lines().filter_map(|l| l.split_whitespace().nth(1));
+                let rows = rows.lines().filter(|l| !l.starts_with('#'));
+                let y = rows.filter_map(|l| l.split_whitespace().nth(1));
                 let label = head.split_once(": ").unwrap().1.to_owned();
                 (label, y.map(|y| y.parse().unwrap()).collect())
             })
@@ -12242,7 +12241,11 @@ fn an_insitu_map_says_which_of_its_groups_changed_until_built_again() {
     assert!(r.contains("3 scan(s)") && r.contains(mark), "{r}");
     assert_eq!(
         std::fs::read_to_string(&file).unwrap(),
-        text.replacen("\tcu\t", &format!(", {mark}\tcu\t"), 1)
+        text.replacen(
+            "\tcu\t",
+            ", groups changed or removed since the run\tcu\t",
+            1
+        )
     );
     let r = call(&mut h, built);
     assert!(r.contains("3 scan(s)") && !r.contains("since"), "{r}");
@@ -15011,6 +15014,9 @@ mod held_results {
         (text, said.unwrap())
     }
 
+    /// The mark in a heading of a file, where a name would say what the column is.
+    const IN_HEADING: &str = "groups changed or removed since the run";
+
     /// A text of a result without its mark, and without the places its groups
     /// have in the list now.
     fn unmarked(text: &str, mark: Option<&str>) -> String {
@@ -15018,8 +15024,8 @@ mod held_results {
         if let Some(mark) = mark {
             text = text
                 .replace(&format!("# {mark}\n"), "")
-                .replace(&format!("\"R\\k, {mark}\""), "R\\k")
-                .replace(&format!(", {mark}"), "");
+                .replace(&format!("R\\k ({IN_HEADING})"), "R\\k")
+                .replace(&format!(", {IN_HEADING}\t"), "\t");
         }
         if !text.starts_with("# LCF series") {
             return text;
@@ -15111,8 +15117,12 @@ mod held_results {
                         wrong(format!("told {is}\n  before {was}"));
                     }
                 }
+                let tells = |saved: &str| match saved.contains(IN_HEADING) {
+                    true => became.is_some(),
+                    false => names(saved),
+                };
                 if let (Some((was, _)), Some((is, said))) = (&saved0, &saved1)
-                    && (!names(said) || !names(is) || unmarked(is, mark) != unmarked(was, None))
+                    && (!names(said) || !tells(is) || unmarked(is, mark) != unmarked(was, None))
                 {
                     wrong(format!("said {said}, saved {is:.300}\n  before {was:.300}"));
                 }
@@ -15138,6 +15148,107 @@ mod held_results {
             runs.into_iter().flat_map(found_by).collect()
         });
         assert!(found.is_empty(), "{}", found.join("\n"));
+    }
+
+    /// What the energies of the file at `path` are to Open data, and the message.
+    fn energies(h: &mut App, path: &std::path::Path) -> (Vec<Vec<f64>>, Result<(), String>) {
+        let had = h.state().session.groups.len();
+        let paths = vec![path.to_owned()];
+        let read = ask!(h, LoadData { paths: paths }).map(|_| ());
+        let new = h.state().session.groups[had..].iter();
+        (new.map(|g| g.energy.clone()).collect(), read)
+    }
+
+    /// A reader takes a heading for what its column is: a map saved after one of
+    /// its groups changed or went reads as it does without the mark.
+    #[test]
+    fn a_marked_map_is_read_as_one_without_a_mark() {
+        let (mut h, dir) = opened(the("insitu_map"), "heading");
+        let h = &mut h;
+        const NAMES: [&str; 3] = ["cu_xmu", "Fe foil mu(E)", "cu_i0"];
+        for (was, name) in ["a", "b", "c"].into_iter().zip(NAMES) {
+            let i = at(h, was);
+            h.state_mut().session.rename(i, name.to_owned());
+        }
+        let all = h.state().session.groups.to_vec();
+        let file = dir.join("saved map.dat");
+        for channel in ["xanes", "rdf"] {
+            let mut read = |became: Option<&str>| {
+                h.state_mut().clear_groups();
+                for g in &all {
+                    h.state_mut().session.add_group(g.clone());
+                }
+                ask!(h, InsituMap, {"channel": channel}).unwrap();
+                for name in NAMES.iter().filter(|_| became.is_some()) {
+                    let i = at(h, name);
+                    match became {
+                        Some("removed") => h.state_mut().remove_group(i),
+                        _ => h.state_mut().session.change(i, |_| ()).unwrap(),
+                    }
+                }
+                let told = ask!(h, InsituMap, {"save": file}).unwrap();
+                let names = became.map(|became| format!("{became} since the run: "));
+                assert!(names.is_none_or(|names| told.contains(&names)), "{told}");
+                let text = std::fs::read_to_string(&file).unwrap();
+                let (heading, rows) = text.split_once('\n').unwrap();
+                let marked = heading.contains(IN_HEADING);
+                assert_eq!(marked, became.is_some(), "{heading}");
+                let map = ask!(h, InsituMap, {"file": file}).unwrap();
+                let map = map.split([';', '[']).next().unwrap().trim_end().to_owned();
+                (energies(h, &file), map, rows.to_owned())
+            };
+            let whole = read(None);
+            if channel == "xanes" {
+                let x = whole.2.lines().map(|l| l.split('\t').next().unwrap());
+                let x: Vec<f64> = x.map(|x| x.parse().unwrap()).collect();
+                assert_eq!(whole.0, (vec![x], Ok(())));
+            }
+            for became in ["changed", "removed"] {
+                assert!(read(Some(became)) == whole, "{channel}: {became}");
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The columns of a table are read by their own headings, whatever a group
+    /// told of in the file is called.
+    #[test]
+    fn a_saved_table_is_read_by_its_own_headings() {
+        let (mut h, dir) = opened(the("wavelet"), "tables");
+        let h = &mut h;
+        let mut a = h.state().session.groups[at(h, "a")].clone();
+        a.label = "cu_xmu, 300 K".to_owned();
+        let energy = a.energy.clone();
+        h.state_mut().clear_groups();
+        h.state_mut().session.add_group(a);
+
+        ask!(h, PlotData, {"graph_item": "norm", "action": "add_groups"}).unwrap();
+        settle(h);
+        for name in ["curve.result", "curve.dat"] {
+            let file = dir.join(name);
+            crate::desktop::SAVE_TO.set(Some(file.clone()));
+            h.get_by_label("Save in single file…").click_accesskit();
+            settle(h);
+            let (read, told) = energies(h, &file);
+            let close = |e: &[f64]| e.iter().zip(&energy).all(|(e, of)| (e - of).abs() < 1e-6);
+            assert!(
+                told.is_ok() && read.len() == 1 && read[0].len() == energy.len() && close(&read[0]),
+                "{name}: {told:?} {:?}",
+                read.iter().map(|e| &e[..3]).collect::<Vec<_>>()
+            );
+        }
+
+        pick_at(h, &[0]);
+        ask!(h, Wavelet, {"nr": 32}).unwrap();
+        settle(h);
+        h.state_mut().session.change(0, |_| ()).unwrap();
+        let app = h.state();
+        let (csv, since) = app.wavelet.result_csv(&app.session.groups).unwrap();
+        assert!(!since.is_current() && csv.contains(IN_HEADING));
+        let read = feffit::xasdata::ColumnFile::from_text(&csv).unwrap();
+        let k = read.labels[1..].iter().map(|l| l.parse::<f64>());
+        assert!(k.clone().all(|k| k.is_ok()), "{:?}", &read.labels[..3]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn the(name: &str) -> &'static Case {

@@ -307,6 +307,10 @@ impl<T: Computed> Kept<T> {
     }
 }
 
+/// The mark of a result in the heading of a column. A reader takes what stands
+/// there for what the column is, so it names no group.
+pub const GROUPS_CHANGED: &str = "groups changed or removed since the run";
+
 /// What became of the groups of a [`Kept`] result since it was run, each by its
 /// label then.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

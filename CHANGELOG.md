@@ -774,6 +774,9 @@ versioned independently.
   found in Open data and Plot Data, which took the first column.
 - Open data no longer guesses I0 or It on a column labelled as a time, a
   point number or another signal; the role is then "none".
+- Open data reads the energies of a file saved with Plot Data's Save in
+  single file from their own column when a curve has a name such as
+  `cu_xmu, 300 K`; before, it could take the energies for μ(E).
 
 ## [0.4.1] - 2026-12-17
 

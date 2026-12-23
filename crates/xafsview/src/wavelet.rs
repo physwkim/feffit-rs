@@ -26,7 +26,7 @@ use std::f64::consts::PI;
 use crate::group_tools::show_mark;
 use crate::limit::Limit;
 use crate::scene3d::{Axes3d, Axis, Scene3d, grid_surface};
-use crate::session::{Computed, Groups, Held, Input, Kept, Since, Stamp};
+use crate::session::{Computed, GROUPS_CHANGED, Groups, Held, Input, Kept, Since, Stamp};
 
 #[cfg(test)]
 mod saved;
@@ -66,13 +66,13 @@ impl WaveletTransform {
     /// ```
     ///
     /// Axis values use 4 decimals; magnitudes use scientific notation so the
-    /// map's full dynamic range survives the round-trip. The `mark` of a result
+    /// map's full dynamic range survives the round-trip. That the map is `marked`
     /// goes into the first cell, the only one that names no column or row.
-    pub fn to_csv(&self, mark: Option<&str>) -> String {
-        let mut s = match mark {
-            None => "R\\k".to_owned(),
-            Some(mark) => format!("\"R\\k, {}\"", mark.replace('"', "\"\"")),
-        };
+    pub fn to_csv(&self, marked: bool) -> String {
+        let mut s = "R\\k".to_owned();
+        if marked {
+            s.push_str(&format!(" ({GROUPS_CHANGED})"));
+        }
         for k in &self.k {
             s.push_str(&format!(",{k:.4}"));
         }
@@ -326,7 +326,7 @@ impl WaveletWindow {
     /// Export-CSV save dialog.
     pub fn result_csv(&self, groups: &Groups) -> Option<(String, Since)> {
         let (shown, since) = self.shown.get(groups)?;
-        Some((shown.wt.to_csv(since.mark().as_deref()), since))
+        Some((shown.wt.to_csv(!since.is_current()), since))
     }
 
     /// Show a freshly computed transform of the group at `i`. Returns the line
@@ -670,7 +670,7 @@ mod tests {
             kstep: 0.05,
             interpolated: false,
         };
-        let csv = wt.to_csv(None);
+        let csv = wt.to_csv(false);
         let lines: Vec<&str> = csv.lines().collect();
         // Header + one row per R.
         assert_eq!(lines.len(), 3);
@@ -681,11 +681,11 @@ mod tests {
         assert_eq!(lines[1].split(',').count(), 3);
         assert_eq!(lines[2].split(',').count(), 3);
 
-        let marked = wt.to_csv(Some("changed since the run: \"a\", b"));
+        let marked = wt.to_csv(true);
         let (heading, rows) = marked.split_once('\n').unwrap();
         assert_eq!(
             heading,
-            "\"R\\k, changed since the run: \"\"a\"\", b\",0.0000,0.0500"
+            "R\\k (groups changed or removed since the run),0.0000,0.0500"
         );
         assert_eq!(rows, csv.split_once('\n').unwrap().1);
     }
