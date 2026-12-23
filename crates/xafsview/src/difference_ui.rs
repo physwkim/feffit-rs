@@ -14,7 +14,7 @@ use feffit::xasdata::process::{How, compute_like};
 use rsplot::YAxis;
 
 use crate::group_tools::{
-    GroupChange, GroupRef, Outcome, Pick, Said, e0_tails, has_chi, has_mu, pick,
+    GroupChange, Outcome, Pick, Said, e0_tails, has_chi, has_mu, pick_or_kept,
 };
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, GREEN, ORANGE, RED};
@@ -515,40 +515,14 @@ impl DifferenceWindow {
         fallback: &ReduceParams,
         a: &crate::mcp::DifferenceArgs,
     ) -> Result<(String, Vec<GroupChange>), String> {
-        let (mode, standard, data, form, twopi) = self.check_mcp(groups, a)?;
+        self.settings = self.check_mcp(groups, a)?;
         self.open = true;
-        let s = &mut self.settings;
-        s.mode = mode;
-        s.standard = standard;
-        s.data = data;
-        s.form = form;
-        match mode {
-            Mode::Difference => {
-                if let Some(m) = free(&a.multiplier, "the field takes any factor") {
-                    s.multiplier = m;
-                }
-                if let Some(v) = a.invert {
-                    s.invert = v;
-                }
-                if let Some(v) = free(&a.xmin, "the area's fields take any energy") {
-                    s.xmin = v;
-                }
-                if let Some(v) = free(&a.xmax, "the area's fields take any energy") {
-                    s.xmax = v;
-                }
-            }
-            Mode::LogRatio => {
-                if let Some(v) = free(&a.qmin, "the q fields take any wavenumber") {
-                    s.qmin = v;
-                }
-                if let Some(v) = free(&a.qmax, "the q fields take any wavenumber") {
-                    s.qmax = v;
-                }
-                if let Some(v) = twopi {
-                    s.twopi = v;
-                }
-            }
-        }
+        let Settings {
+            standard,
+            data,
+            form,
+            ..
+        } = self.settings;
         self.compute(groups, fallback);
         let last = self.last(groups).ok_or("pick a standard and data")?;
         match last.result.as_ref().map_err(Clone::clone)? {
@@ -592,12 +566,12 @@ impl DifferenceWindow {
     }
 
     /// Every argument of a `difference` call checked, the window left as it
-    /// is: the mode, the standard and data picked, the form and the 2π jumps.
+    /// is: the settings as the call leaves them.
     fn check_mcp(
         &self,
         groups: &Groups,
         a: &crate::mcp::DifferenceArgs,
-    ) -> Result<DifferenceCall, String> {
+    ) -> Result<Settings, String> {
         let mode = match a.mode.as_deref().unwrap_or("difference") {
             "difference" => Mode::Difference,
             "log_ratio" => Mode::LogRatio,
@@ -607,12 +581,9 @@ impl DifferenceWindow {
             Mode::Difference => (has_mu as fn(&XasGroup) -> bool, "μ(E)"),
             Mode::LogRatio => (has_chi as fn(&XasGroup) -> bool, "χ(k)"),
         };
-        let picked = |given: &Option<GroupRef>, now: Pick| match given {
-            Some(l) => pick(groups, l, usable, what).map(|i| Pick::of(groups, Some(i))),
-            None => Ok(now),
-        };
-        let standard = picked(&a.standard, self.settings.standard)?;
-        let data = picked(&a.data, self.settings.data)?;
+        let kept = &self.settings;
+        let standard = pick_or_kept(groups, &a.standard, kept.standard, usable, what)?;
+        let data = pick_or_kept(groups, &a.data, kept.data, usable, what)?;
         if standard.at(groups).is_none() || data.at(groups).is_none() {
             return Err("pick a standard and data".to_owned());
         }
@@ -627,11 +598,47 @@ impl DifferenceWindow {
                 })?,
             _ => self.settings.form,
         };
-        Ok((mode, standard, data, form, TWOPI.check_opt(&a.twopi)?))
+        let twopi = TWOPI.check_opt(&a.twopi)?;
+        let mut s = Settings {
+            mode,
+            standard,
+            data,
+            form,
+            ..self.settings.clone()
+        };
+        match mode {
+            Mode::Difference => {
+                if let Some(m) = free(&a.multiplier, "the field takes any factor") {
+                    s.multiplier = m;
+                }
+                if let Some(v) = a.invert {
+                    s.invert = v;
+                }
+                if let Some(v) = free(&a.xmin, "the area's fields take any energy") {
+                    s.xmin = v;
+                }
+                if let Some(v) = free(&a.xmax, "the area's fields take any energy") {
+                    s.xmax = v;
+                }
+            }
+            Mode::LogRatio => {
+                if let Some(v) = free(&a.qmin, "the q fields take any wavenumber") {
+                    s.qmin = v;
+                }
+                if let Some(v) = free(&a.qmax, "the q fields take any wavenumber") {
+                    s.qmax = v;
+                }
+                if let Some(v) = twopi {
+                    s.twopi = v;
+                }
+                if s.qmin >= s.qmax {
+                    return Err("give qmin below qmax".to_owned());
+                }
+            }
+        }
+        Ok(s)
     }
 }
-
-type DifferenceCall = (Mode, Pick, Pick, DiffForm, Option<i32>);
 
 pub(crate) const TWOPI: Limit<i32> = Limit::new("twopi", -10..=10);
 

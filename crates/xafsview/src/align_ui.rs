@@ -19,7 +19,7 @@ use crate::edge;
 use crate::failures::{Failures, reason};
 use crate::group_tools::{
     GroupChange, Marks, Pick, Report, Said, checked, e0_tail_about, group_checkboxes, group_row,
-    pick, pick_each, show_e0_notes, without,
+    pick_each, pick_or_kept, show_e0_notes, without,
 };
 use crate::limit::free;
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
@@ -665,6 +665,7 @@ impl AlignWindow {
     ) -> Result<(String, Vec<GroupChange>), String> {
         let AlignCall {
             with,
+            range,
             mode,
             standard,
             data,
@@ -673,9 +674,7 @@ impl AlignWindow {
         self.open = true;
         self.dirty = true;
         self.with = with;
-        let any = "the range fields take any energy";
-        self.fit.range.0 = free(&a.emin, any).unwrap_or(self.fit.range.0);
-        self.fit.range.1 = free(&a.emax, any).unwrap_or(self.fit.range.1);
+        self.fit.range = range;
         self.fit.smooth = a.smooth.unwrap_or(self.fit.smooth);
         self.mode = mode;
         match mode {
@@ -760,12 +759,14 @@ impl AlignWindow {
             "calibrate" => Mode::Calibrate,
             other => return Err(format!("unknown mode {other:?}; align or calibrate")),
         };
+        let any = "the range fields take any energy";
+        let range = (
+            free(&a.emin, any).unwrap_or(self.fit.range.0),
+            free(&a.emax, any).unwrap_or(self.fit.range.1),
+        );
         let (standard, data, target) = match mode {
             Mode::Align => {
-                let standard = match &a.standard {
-                    Some(l) => Pick::of(groups, Some(pick(groups, l, usable, what)?)),
-                    None => self.standard,
-                };
+                let standard = pick_or_kept(groups, &a.standard, self.standard, usable, what)?;
                 let data = match &a.data {
                     Some(labels) => Marks::of(groups, pick_each(groups, labels, usable, what)?),
                     None => self.data.clone(),
@@ -777,24 +778,23 @@ impl AlignWindow {
                     let left_out = left_out(groups, with, &data, standard);
                     return Err(format!("pick the data to align{left_out}"));
                 }
+                if range.0 >= range.1 {
+                    return Err("give emin below emax".to_owned());
+                }
                 (standard, data, self.target)
             }
             Mode::Calibrate => {
-                let target = match &a.group {
-                    Some(l) => Pick::of(groups, Some(pick(groups, l, usable, what)?)),
-                    None => self.target,
-                };
+                let target = pick_or_kept(groups, &a.group, self.target, usable, what)?;
                 let Some(g) = target.get(groups) else {
                     return Err("pick a group to calibrate".to_owned());
                 };
-                if a.from.is_some() {
-                    with.edge(g).map_err(|_| "no edge found to calibrate")?;
-                }
+                with.edge(g).map_err(|_| "no edge found to calibrate")?;
                 (self.standard, self.data.clone(), target)
             }
         };
         Ok(AlignCall {
             with,
+            range,
             mode,
             standard,
             data,
@@ -811,9 +811,10 @@ fn left_out(groups: &Groups, with: AlignWith, data: &Marks, standard: Pick) -> S
 }
 
 /// An `align` call checked by [`AlignWindow::check_mcp`]: the comparison,
-/// the mode, and the standard, data and target it picks.
+/// the fit range, the mode, and the standard, data and target it picks.
 struct AlignCall {
     with: AlignWith,
+    range: (f64, f64),
     mode: Mode,
     standard: Pick,
     data: Marks,

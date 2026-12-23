@@ -8,7 +8,7 @@ use feffit::xasdata::XasGroup;
 use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::align::AlignWith;
 use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
-use feffit::xasdata::process::{How, compute_like};
+use feffit::xasdata::process::{How, ProcessError, compute_like};
 use rsplot::YAxis;
 
 use crate::group_tools::{
@@ -335,9 +335,7 @@ impl MergeWindow {
         self.weight = weight;
         self.picked = picked;
         self.standard = standard;
-        let usable = usable(space);
-        let left_out = checked(groups, &self.picked, |g| !usable(g));
-        let left_out = without(groups, &left_out, what(space));
+        let left_out = left_out(groups, &self.picked, space);
         match self.merge(groups, fallback) {
             Ok((g, msg)) => Ok((msg + &left_out, vec![g])),
             Err(e) => Err(e + &left_out),
@@ -384,8 +382,20 @@ impl MergeWindow {
             }
             None => self.standard,
         };
+        let got = checked(groups, &picked, usable(space)).len();
+        if got < 2 {
+            let e = ProcessError::TooFewGroups { need: 2, got };
+            return Err(format!("{e}{}", left_out(groups, &picked, space)));
+        }
         Ok((space, weight, picked, standard))
     }
+}
+
+/// What a reply adds on the marked groups a merge in `space` cannot read.
+fn left_out(groups: &Groups, picked: &Marks, space: MergeSpace) -> String {
+    let usable = usable(space);
+    let left_out = checked(groups, picked, |g| !usable(g));
+    without(groups, &left_out, what(space))
 }
 
 impl Settings {

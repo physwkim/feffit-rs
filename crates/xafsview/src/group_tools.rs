@@ -367,15 +367,40 @@ pub fn pick(
             only(labelled.filter(|&i| ok(&groups[i])), "groups", label)?
                 .ok_or_else(|| format!("no group {label:?} with {what}"))
         }
-        LabelOrIndex::Index(i) => {
-            let i = i.index("group", groups.len())?;
-            if ok(&groups[i]) {
-                Ok(i)
-            } else {
-                Err(format!("group {i} {:?} has no {what}", groups[i].label))
-            }
-        }
+        LabelOrIndex::Index(i) => having(groups, i.index("group", groups.len())?, ok, what),
     }
+}
+
+fn having(
+    groups: &[XasGroup],
+    i: usize,
+    ok: impl Fn(&XasGroup) -> bool,
+    what: &str,
+) -> Result<usize, String> {
+    if ok(&groups[i]) {
+        Ok(i)
+    } else {
+        Err(format!("group {i} {:?} has no {what}", groups[i].label))
+    }
+}
+
+/// The group `given` names, as [`pick`] finds it, else the one `kept` from
+/// before: what it was picked for may have read something else than `what`.
+pub fn pick_or_kept(
+    groups: &Groups,
+    given: &Option<GroupRef>,
+    kept: Pick,
+    ok: impl Fn(&XasGroup) -> bool,
+    what: &str,
+) -> Result<Pick, String> {
+    let i = match given {
+        Some(given) => Some(pick(groups, given, ok, what)?),
+        None => {
+            let kept = kept.at(groups);
+            kept.map(|i| having(groups, i, ok, what)).transpose()?
+        }
+    };
+    Ok(Pick::of(groups, i))
 }
 
 /// The one index in `labelled`, the `things` with this label.

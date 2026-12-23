@@ -1445,7 +1445,7 @@ fn the_align_fit_takes_its_range_and_smoothing() {
     };
     let msg = fit(&mut h, Some(-20.0), Some(10.0), None).unwrap();
     assert!(msg.starts_with(&want(&h, short)), "{msg}");
-    let e = fit(&mut h, Some(10.0), Some(5.0), None).unwrap_err();
+    let e = fit(&mut h, Some(10.0), Some(10.5), None).unwrap_err();
     assert!(
         e.contains("noisy: the alignment range holds fewer than 2 points"),
         "{e}"
@@ -3617,7 +3617,13 @@ fn calibrate_seeds_a_group_from_the_edge_it_gets() {
         app.apply_group_tool(r)
     };
     calibrate(app, Some("cu"), Some(9000.0)).unwrap();
-    calibrate(app, Some("short5"), None).unwrap_err();
+    h.run();
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Group")
+        .click();
+    h.run();
+    h.get_all_by_label("short5").last().unwrap().click();
+    h.run();
+    let app = h.state_mut();
     let mut g = app.session.groups[0].clone();
     g.label = "short5".into();
     app.apply_group_changes(vec![GroupChange::Replace(1, g)]);
@@ -3941,6 +3947,67 @@ fn a_refused_call_leaves_every_window_as_it_was() {
         h.get_by_label("Fit").accesskit_node().value().as_deref(),
         Some("Only FT")
     );
+
+    // A group picked before lacks what another mode, algorithm or comparison
+    // reads.
+    let app = h.state_mut();
+    app.session.change(1, |g| {
+        (g.k, g.chi) = (None, None);
+        g.reference = Some(feffit::xasdata::Reference {
+            mu: g.mu.clone(),
+            e0: None,
+            athena: None,
+        });
+    });
+    macro_rules! refused {
+        ($tool:ident, $first:tt, $then:tt) => {
+            let groups = app.session.groups.clone();
+            let first = args(serde_json::json!($first));
+            let r = app.$tool.apply_mcp(&groups, &fallback, &first);
+            assert!(r.is_ok(), "{} {r:?}", stringify!($tool));
+            app.$tool.open = false;
+            refused!($tool, $then);
+        };
+        ($tool:ident, $then:tt) => {
+            let groups = app.session.groups.clone();
+            let then = args(serde_json::json!($then));
+            let r = app.$tool.apply_mcp(&groups, &fallback, &then);
+            let left = r.is_err() && !app.$tool.open;
+            assert!(left, "{} {r:?}", stringify!($tool));
+        };
+    }
+    refused!(merge, {"groups": ["cu"]});
+    refused!(merge, {"groups": ["cu", "low"]}, {"space": "chi"});
+    refused!(
+        difference,
+        {"standard": "cu", "data": "low"},
+        {"mode": "log_ratio"}
+    );
+    refused!(
+        difference,
+        {"mode": "log_ratio", "standard": "cu", "data": "cu", "qmin": 9.0, "qmax": 4.0}
+    );
+    refused!(
+        selfabs,
+        {"group": "low", "formula": "CuO"},
+        {"algorithm": "troger"}
+    );
+    refused!(selfabs, {"group": "cu", "formula": "ZnO"});
+    refused!(selfabs, {"group": "cu", "absorber": "O", "formula": "CuO", "edge": "M5"});
+    refused!(
+        align,
+        {"standard": "cu", "data": ["low"], "apply": false},
+        {"compare": "reference"}
+    );
+    refused!(align, {"compare": "mu", "emin": 50.0, "emax": -50.0});
+    app.session.change(1, |g| {
+        (g.e0, g.norm, g.pre_edge) = (None, None, None);
+        g.energy.truncate(5);
+        g.mu.truncate(5);
+        g.reference = None;
+    });
+    refused!(align, {"mode": "calibrate", "compare": "mu", "group": "low"});
+    refused!(align, {"mode": "calibrate", "compare": "mu", "group": "low", "from": 8979.0});
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -10172,7 +10239,9 @@ fn a_failure_is_shown_until_one_of_its_groups_changes() {
         ),
         (
             |app| {
-                let a = serde_json::json!({"group": "cu", "formula": "H2O", "absorber": "Cu"});
+                let a = serde_json::json!({
+                    "group": "cu", "formula": "CuO", "absorber": "O", "edge": "L3",
+                });
                 let fallback = app.reduction.reduce_params();
                 app.selfabs
                     .apply_mcp(&app.session.groups, &fallback, &args(a))
@@ -16172,10 +16241,17 @@ fn a_failed_merge_leaves_no_old_report() {
     use crate::mcp::MergeArgs;
     let dir = folder(
         "mergefail",
-        &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))],
+        &[
+            ("cu.dat", CU_XMU),
+            ("low.dat", &shifted(-2.0)),
+            ("far.dat", &shifted(6000.0)),
+        ],
     );
     let mut h = harness();
-    load(&mut h, &[dir.join("cu.dat"), dir.join("low.dat")]);
+    load(
+        &mut h,
+        &["cu.dat", "low.dat", "far.dat"].map(|n| dir.join(n)),
+    );
     let fallback = h.state().reduction.reduce_params();
     let merge = |h: &mut Harness<'static, XafsViewApp>, groups: &[&str]| {
         let app = h.state_mut();
@@ -16196,7 +16272,7 @@ fn a_failed_merge_leaves_no_old_report() {
     merge(&mut h, &["cu", "low"]).unwrap();
     let report = "data merged as μ(E): 2 scans, weighted by importance";
     h.get_by_label(report);
-    let e = merge(&mut h, &["cu"]).unwrap_err();
+    let e = merge(&mut h, &["cu", "far"]).unwrap_err();
     assert!(h.query_by_label(report).is_none());
     h.get_by_label(&e);
     std::fs::remove_dir_all(dir).unwrap();

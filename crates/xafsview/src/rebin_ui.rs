@@ -12,7 +12,7 @@ use rsplot::YAxis;
 
 use crate::failures::{Failures, reason};
 use crate::group_tools::{
-    GroupChange, Pick, Report, Said, e0_tail, e0_tails, has_mu, pick, pick_each, without,
+    GroupChange, Pick, Report, Said, e0_tail, e0_tails, has_mu, pick_each, pick_or_kept, without,
 };
 use crate::limit::Limit;
 use crate::plot::{BLUE, ORANGE, RED};
@@ -353,14 +353,11 @@ impl RebinWindow {
     ) -> Result<(Vec<usize>, RebinGrid), String> {
         let which: Vec<usize> = match (&a.group, &a.groups) {
             (Some(_), Some(_)) => return Err("give group or groups, not both".to_owned()),
-            (Some(l), None) => vec![pick(groups, l, has_mu, "μ(E)")?],
             (None, Some(_)) if !a.make_group.unwrap_or(false) => {
                 return Err("groups are each made a rebinned group: give make_group".to_owned());
             }
             (None, Some(ls)) => pick_each(groups, ls, has_mu, "μ(E)")?,
-            (None, None) => self
-                .settings
-                .target
+            (given, None) => pick_or_kept(groups, given, self.settings.target, has_mu, "μ(E)")?
                 .at(groups)
                 .or_else(|| groups.iter().position(has_mu))
                 .into_iter()

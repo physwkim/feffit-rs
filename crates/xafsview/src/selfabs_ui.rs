@@ -15,7 +15,9 @@ use rsplot::YAxis;
 use xraydb::XrayDb;
 
 use crate::edge::EDGES;
-use crate::group_tools::{GroupChange, Outcome, Pick, Said, e0_tails, has_chi, has_norm, pick};
+use crate::group_tools::{
+    GroupChange, Outcome, Pick, Said, e0_tails, has_chi, has_norm, pick_or_kept,
+};
 use crate::limit::Limit;
 use crate::plot::{BLUE, ORANGE};
 use crate::session::{Groups, Held};
@@ -128,12 +130,50 @@ struct Corrected {
 
 /// What of the sample was set by hand; the rest is guessed from the E0 the
 /// group has.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Given {
     of: Pick,
     /// The absorber and its edge, one guess.
     edge: Option<(String, String)>,
     formula: Option<String>,
+}
+
+impl Given {
+    /// Put the sample of the group picked in `settings`, as given, else as
+    /// guessed from its edge. What was given for another group stays unless
+    /// this one's guess speaks against it: another absorber, a formula without
+    /// the absorber.
+    fn describe(&mut self, db: &XrayDb, groups: &Groups, settings: &mut Settings) {
+        let target = settings.target;
+        let guess = target
+            .get(groups)
+            .and_then(|g| crate::edge::of_group(db, g).ok())
+            .map(|edge| (edge.element, edge.label.to_owned()));
+        if self.of != target {
+            self.of = target;
+            if let Some((absorber, _)) = &guess {
+                self.edge = None;
+                let given = self.formula.take();
+                self.formula = given.filter(|f| {
+                    crate::calc_ui::parse_formula(db, f).is_ok_and(|f| holds(&f, absorber))
+                });
+            }
+        }
+        let element = guess.as_ref().map(|(sym, _)| sym.clone());
+        settings.formula = self.formula.clone().or(element).unwrap_or_default();
+        (settings.absorber, settings.edge) = self
+            .edge
+            .clone()
+            .or(guess)
+            .unwrap_or_else(|| (String::new(), EDGES[0].to_owned()));
+    }
+}
+
+/// Each element of a sample with its amount.
+type Formula = Vec<(String, f64)>;
+
+fn holds(formula: &Formula, absorber: &str) -> bool {
+    formula.iter().any(|(el, n)| *n > 0.0 && el == absorber)
 }
 
 pub struct SelfAbsWindow {
@@ -149,6 +189,23 @@ pub struct SelfAbsWindow {
 }
 
 impl Settings {
+    /// The formula and the absorber, which it holds and the tables have the
+    /// edge of.
+    fn sample<'a>(&self, db: &'a XrayDb) -> Result<(Formula, &'a str), String> {
+        let formula = crate::calc_ui::parse_formula(db, &self.formula)?;
+        let absorber = db
+            .symbol(self.absorber.trim())
+            .map_err(|_| format!("no element {:?}", self.absorber))?;
+        if !holds(&formula, absorber) {
+            return Err(format!("the formula holds no {absorber}"));
+        }
+        let mut edges = Elam(db).edges(absorber).into_iter();
+        if !edges.any(|(edge, _)| edge.eq_ignore_ascii_case(&self.edge)) {
+            return Err(format!("{absorber} has no edge '{}'", self.edge));
+        }
+        Ok((formula, absorber))
+    }
+
     fn correct(
         &self,
         db: &XrayDb,
@@ -156,10 +213,7 @@ impl Settings {
         fallback: &ReduceParams,
     ) -> Result<Corrected, String> {
         let g = self.target.get(groups).ok_or("pick a group")?;
-        let formula = crate::calc_ui::parse_formula(db, &self.formula)?;
-        let absorber = db
-            .symbol(self.absorber.trim())
-            .map_err(|_| format!("no element {:?}", self.absorber))?;
+        let (formula, absorber) = self.sample(db)?;
         let sample = Sample {
             formula: &formula,
             absorber,
@@ -384,7 +438,7 @@ impl SelfAbsWindow {
         });
         let usable = self.settings.algorithm.usable();
         self.settings.target.combo(ui, "Group", groups, usable);
-        self.describe_sample(groups);
+        self.given.describe(&self.db, groups, &mut self.settings);
         ui.separator();
         ui.horizontal(|ui| {
             let l = ui.label("formula");
@@ -475,35 +529,6 @@ impl SelfAbsWindow {
         out
     }
 
-    /// The sample of the group picked, as given, else as guessed from its edge.
-    /// What was given for another group stays unless this one's guess speaks
-    /// against it: another absorber, a formula without the absorber.
-    fn describe_sample(&mut self, groups: &Groups) {
-        let target = self.settings.target;
-        let guess = target
-            .get(groups)
-            .and_then(|g| crate::edge::of_group(&self.db, g).ok())
-            .map(|edge| (edge.element, edge.label.to_owned()));
-        if self.given.of != target {
-            self.given.of = target;
-            if let Some((absorber, _)) = &guess {
-                self.given.edge = None;
-                let holds_it = |f: Vec<(String, f64)>| f.iter().any(|(sym, _)| sym == absorber);
-                let parsed = |f: &String| crate::calc_ui::parse_formula(&self.db, f);
-                let given = self.given.formula.take();
-                self.given.formula = given.filter(|f| parsed(f).is_ok_and(holds_it));
-            }
-        }
-        let element = guess.as_ref().map(|(sym, _)| sym.clone());
-        self.settings.formula = self.given.formula.clone().or(element).unwrap_or_default();
-        (self.settings.absorber, self.settings.edge) = self
-            .given
-            .edge
-            .clone()
-            .or(guess)
-            .unwrap_or_else(|| (String::new(), EDGES[0].to_owned()));
-    }
-
     fn correct(&mut self, groups: &Groups, fallback: &ReduceParams) {
         self.dirty = true;
         let result = self.settings.correct(&self.db, groups, fallback);
@@ -572,44 +597,14 @@ impl SelfAbsWindow {
         fallback: &ReduceParams,
         a: &crate::mcp::SelfAbsArgs,
     ) -> Result<(String, Vec<GroupChange>), String> {
-        let SelfAbsCall {
-            algorithm,
-            target,
-            edge,
-            angle_in,
-            angle_out,
-            density,
-            thickness,
-        } = self.check_mcp(groups, a)?;
+        (self.settings, self.given) = self.check_mcp(groups, a)?;
         self.open = true;
-        self.settings.algorithm = algorithm;
-        self.settings.target = target;
-        if a.group.is_some() {
-            // A pick guesses the absorber and edge, the same group's too.
-            self.given.of = Pick::default();
-        }
-        self.describe_sample(groups);
-        if let Some(f) = &a.formula {
-            self.given.formula = Some(f.clone());
-        }
-        if a.absorber.is_some() || edge.is_some() {
-            let shown = &self.settings;
-            self.given.edge = Some((
-                a.absorber.clone().unwrap_or(shown.absorber.clone()),
-                edge.unwrap_or(shown.edge.clone()),
-            ));
-        }
-        self.describe_sample(groups);
-        self.settings.angle_in = angle_in;
-        self.settings.angle_out = angle_out;
-        self.settings.density = density;
-        self.settings.thickness = thickness;
         self.correct(groups, fallback);
         let last = self.last(groups).ok_or("no correction")?;
         let c = last.result.as_ref().map_err(Clone::clone)?;
         let mut msg = format!(
             "{} on {} {} of {}: {}",
-            algorithm.label(),
+            self.settings.algorithm.label(),
             self.settings.absorber,
             self.settings.edge,
             self.settings.formula,
@@ -631,13 +626,13 @@ impl SelfAbsWindow {
         Ok((msg, out))
     }
 
-    /// Every argument of a `self_absorption` call checked, the window left as
-    /// it is.
+    /// Every argument of a `self_absorption` call checked and the sample they
+    /// come to, the window left as it is: the controls as the call leaves them.
     fn check_mcp(
         &self,
         groups: &Groups,
         a: &crate::mcp::SelfAbsArgs,
-    ) -> Result<SelfAbsCall, String> {
+    ) -> Result<(Settings, Given), String> {
         let algorithm = match &a.algorithm {
             Some(name) => Algorithm::ALL
                 .into_iter()
@@ -647,17 +642,13 @@ impl SelfAbsWindow {
                 })?,
             None => self.settings.algorithm,
         };
-        let target = match &a.group {
-            Some(l) => {
-                let what = if algorithm == Algorithm::Fluo {
-                    "normalized μ(E)"
-                } else {
-                    "χ(k)"
-                };
-                Pick::of(groups, Some(pick(groups, l, algorithm.usable(), what)?))
-            }
-            None => self.settings.target,
+        let what = if algorithm == Algorithm::Fluo {
+            "normalized μ(E)"
+        } else {
+            "χ(k)"
         };
+        let kept = self.settings.target;
+        let target = pick_or_kept(groups, &a.group, kept, algorithm.usable(), what)?;
         let edge = a.edge.as_ref().map(|e| e.to_ascii_uppercase());
         if let Some(e) = edge.as_ref().filter(|e| !EDGES.contains(&e.as_str())) {
             return Err(format!("unknown edge {e:?}; one of {EDGES:?}"));
@@ -673,34 +664,38 @@ impl SelfAbsWindow {
                 .symbol(v.trim())
                 .map_err(|_| format!("no element {v:?}"))?;
         }
-        Ok(SelfAbsCall {
-            algorithm,
+        let mut settings = Settings {
             target,
-            edge,
-            angle_in: ANGLE_IN
-                .check_opt(&a.angle_in)?
-                .unwrap_or(self.settings.angle_in),
-            angle_out: ANGLE_OUT
-                .check_opt(&a.angle_out)?
-                .unwrap_or(self.settings.angle_out),
-            density: DENSITY
-                .check_opt(&a.density)?
-                .unwrap_or(self.settings.density),
-            thickness: THICKNESS
-                .check_opt(&a.thickness)?
-                .unwrap_or(self.settings.thickness),
-        })
+            algorithm,
+            ..self.settings.clone()
+        };
+        for (v, given, limit) in [
+            (&mut settings.angle_in, &a.angle_in, ANGLE_IN),
+            (&mut settings.angle_out, &a.angle_out, ANGLE_OUT),
+            (&mut settings.density, &a.density, DENSITY),
+            (&mut settings.thickness, &a.thickness, THICKNESS),
+        ] {
+            if let Some(x) = limit.check_opt(given)? {
+                *v = x;
+            }
+        }
+        let mut given = self.given.clone();
+        if a.group.is_some() {
+            // A pick guesses the absorber and edge, the same group's too.
+            given.of = Pick::default();
+        }
+        given.describe(&self.db, groups, &mut settings);
+        if let Some(f) = &a.formula {
+            given.formula = Some(f.clone());
+        }
+        if a.absorber.is_some() || edge.is_some() {
+            given.edge = Some((
+                a.absorber.clone().unwrap_or(settings.absorber.clone()),
+                edge.unwrap_or(settings.edge.clone()),
+            ));
+        }
+        given.describe(&self.db, groups, &mut settings);
+        settings.sample(&self.db)?;
+        Ok((settings, given))
     }
-}
-
-/// A `self_absorption` call checked by [`SelfAbsWindow::check_mcp`]: the
-/// controls as it leaves them; an `edge` of `None` is the group's own.
-struct SelfAbsCall {
-    algorithm: Algorithm,
-    target: Pick,
-    edge: Option<String>,
-    angle_in: f64,
-    angle_out: f64,
-    density: f64,
-    thickness: f64,
 }
