@@ -137,6 +137,7 @@ impl From<io::Error> for ProjectError {
 /// Writes `root` to the file at `path`, for the program `creator` of version
 /// `creator_version`. An older file there is replaced only by a complete new
 /// one: when this fails, it is as it was and nothing else is left beside it.
+/// One that another program is writing is not replaced.
 /// A link that leads to no value and no group of `root` is refused.
 /// Where `path` is a symbolic link, the file it leads to is the one replaced.
 ///
@@ -174,30 +175,32 @@ pub fn save(
         ])
         .collect();
     let target = followed(path.as_ref())?;
-    let replaces = match fs::metadata(&target) {
+    let old = match fs::metadata(&target) {
         Ok(old) if !old.is_file() => {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a file").into());
         }
         Ok(_) => {
             // Only the folder has to allow a rename: ask the file as well.
-            fs::OpenOptions::new().write(true).open(&target)?;
-            true
+            let old = fs::File::options().read(true).write(true).open(&target)?;
+            file::hold(&old)?;
+            Some(old)
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.into()),
     };
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
-    if replaces {
+    if old.is_some() {
         access::private(&mut options);
     }
     let new = New::beside(&target, &options)?;
     file::write(&new.path, &head, root)?;
-    let note = if replaces {
-        access::share(&new.path, &target)
-    } else {
-        None
+    let note = match old {
+        Some(_) => access::share(&new.path, &target),
+        None => None,
     };
+    // Not every system replaces a file that is open.
+    drop(old);
     new.replace(&target)?;
     Ok(note)
 }

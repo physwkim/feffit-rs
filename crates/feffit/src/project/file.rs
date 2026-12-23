@@ -11,15 +11,16 @@
 use std::collections::BTreeSet;
 use std::collections::hash_map::{Entry, HashMap};
 use std::fmt::Display;
-use std::io;
 use std::path::Path;
+use std::time::Duration;
+use std::{fs, io, thread};
 
 use rust_hdf5::format::messages::filter::{
     FILTER_DEFLATE, FILTER_FLETCHER32, FILTER_SHUFFLE, Filter, FilterPipeline,
 };
 use rust_hdf5::{
     DatatypeMessage, FileLocking, H5Attribute, H5Dataset, H5File, H5Group, H5Type, HBool,
-    Hdf5Error, LinkClass, MAX_COMPACT_DATA, StorageLayout, VarLenUnicode,
+    LinkClass, MAX_COMPACT_DATA, StorageLayout, VarLenUnicode,
 };
 
 use super::ProjectError;
@@ -404,26 +405,40 @@ fn texts(to: &H5Group, name: &str, texts: &[String]) -> rust_hdf5::Result<H5Data
     Ok(made)
 }
 
+/// Has no other program write `file` for as long as it is open, if the file
+/// system has locks. Where one is writing it, it is refused.
+pub(super) fn hold(file: &fs::File) -> Done<()> {
+    // Where a lock was only just given back, it can be there a while longer.
+    for _ in 0..10 {
+        match file.try_lock_shared() {
+            Err(fs::TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(10)),
+            Ok(()) | Err(fs::TryLockError::Error(_)) => return Ok(()),
+        }
+    }
+    let kind = io::ErrorKind::WouldBlock;
+    Err(io::Error::new(kind, "another program is writing the file").into())
+}
+
 /// A file open for reading.
 pub(super) struct Project {
     file: H5File,
     length: u64,
+    _held: fs::File,
 }
 
 impl Project {
     pub(super) fn open(path: &Path) -> Done<Project> {
-        let length = std::fs::File::open(path)?.metadata()?.len();
-        let opened = |locking| H5File::options().locking(locking).open(path);
-        let file = match opened(FileLocking::Enabled) {
-            Err(Hdf5Error::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => {
-                return Err(io::Error::new(e.kind(), "another program is writing the file").into());
-            }
-            // A file system without locks.
-            Err(Hdf5Error::Io(_)) => opened(FileLocking::BestEffort),
-            opened => opened,
-        }
-        .map_err(|e| ProjectError::NotAProject(format!("it cannot be read as HDF5: {e}")))?;
-        Ok(Project { file, length })
+        let held = fs::File::open(path)?;
+        hold(&held)?;
+        let length = held.metadata()?.len();
+        let opened = H5File::options().no_locking().open(path);
+        let file = opened
+            .map_err(|e| ProjectError::NotAProject(format!("it cannot be read as HDF5: {e}")))?;
+        Ok(Project {
+            file,
+            length,
+            _held: held,
+        })
     }
 
     /// Those of the root's attributes `names` that can be read.

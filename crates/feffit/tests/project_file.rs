@@ -1053,6 +1053,30 @@ fn a_file_another_program_writes_is_not_read() {
     open(&path).unwrap();
 }
 
+#[test]
+fn a_file_another_program_writes_is_not_replaced() {
+    let folder = Folder::new("written");
+    let path = folder.join("a.h5");
+    write(&path, &small()).unwrap();
+    let old = fs::read(&path).unwrap();
+    let other = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    other.lock().unwrap();
+    let error = write(&path, &everything()).unwrap_err().to_string();
+    assert_eq!(error, "another program is writing the file");
+    assert_eq!(beside(&path), ["a.h5"]);
+    other.unlock().unwrap();
+    assert_eq!(fs::read(&path).unwrap(), old);
+
+    // One that reads it goes on with the old file.
+    other.lock_shared().unwrap();
+    write(&path, &everything()).unwrap();
+    assert_ne!(fs::read(&path).unwrap(), old);
+}
+
 #[cfg(unix)]
 mod unix {
     use super::*;
