@@ -217,8 +217,12 @@ mod tests {
     }
 
     impl Computed for Run {
-        fn inputs(&self) -> Vec<&Input> {
+        fn used(&self) -> Vec<&Input> {
             self.inputs.iter().collect()
+        }
+
+        fn skipped(&self) -> Vec<&Input> {
+            Vec::new()
         }
     }
 

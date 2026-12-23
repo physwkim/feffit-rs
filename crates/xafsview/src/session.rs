@@ -181,22 +181,22 @@ impl Groups {
         self.rev = fresh();
     }
 
-    fn since(&self, of: &[&Input]) -> Since {
+    fn since(&self, result: &impl Computed) -> Since {
         let mut since = Since::default();
         let mut seen = HashSet::new();
+        let used = result.used().into_iter().map(|of| (of, true));
+        let skipped = result.skipped().into_iter().map(|of| (of, false));
         // Most often the groups are still in the order they were taken in.
         let mut next = 0;
-        for of in of {
+        for (of, used) in used.chain(skipped) {
             if !seen.insert(of.stamp.id) {
                 continue;
             }
-            let same = |s: &Stamp| s.same_group(of.stamp);
-            let place = match self.stamps.get(next) {
-                Some(s) if same(s) => Some(next),
-                _ => self.stamps.iter().position(same),
-            };
-            let Some(i) = place else {
-                since.removed.push(one_line(&of.label));
+            let mut places = (next..self.stamps.len()).chain(0..next);
+            let Some(i) = places.find(|&i| self.stamps[i].same_group(of.stamp)) else {
+                if used {
+                    since.removed.push(one_line(&of.label));
+                }
                 continue;
             };
             next = i + 1;
@@ -265,11 +265,14 @@ fn holds(groups: &Groups, of: &[Stamp]) -> bool {
     of.iter().all(|s| groups.stamps.contains(s))
 }
 
-/// A result the user ran, which names the groups it was computed from.
+/// A result the user ran, which names the groups it was asked for.
 pub trait Computed {
-    /// Each group it was asked for, one it had to leave out too: once that
-    /// changes another run may take it in.
-    fn inputs(&self) -> Vec<&Input>;
+    /// Each group it was computed from.
+    fn used(&self) -> Vec<&Input>;
+
+    /// Each group it had to leave out. Once that changes another run may take
+    /// it in; without it another run gives the same.
+    fn skipped(&self) -> Vec<&Input>;
 }
 
 /// A result the user ran. Unlike a [`Held`] value it stays when a group it was
@@ -290,12 +293,12 @@ impl<T: Computed> Kept<T> {
 
     pub fn get(&self, groups: &Groups) -> Option<(&T, Since)> {
         let value = self.0.as_ref()?;
-        Some((value, groups.since(&value.inputs())))
+        Some((value, groups.since(value)))
     }
 
     pub fn get_mut(&mut self, groups: &Groups) -> Option<(&mut T, Since)> {
         let value = self.0.as_mut()?;
-        let since = groups.since(&value.inputs());
+        let since = groups.since(value);
         Some((value, since))
     }
 
@@ -607,17 +610,45 @@ mod tests {
         s.groups.iter().map(|g| g.label.as_str()).collect()
     }
 
-    struct Of(Vec<Input>);
+    struct Of {
+        used: Vec<Input>,
+        skipped: Vec<Input>,
+    }
 
     impl Computed for Of {
-        fn inputs(&self) -> Vec<&Input> {
-            self.0.iter().collect()
+        fn used(&self) -> Vec<&Input> {
+            self.used.iter().collect()
+        }
+
+        fn skipped(&self) -> Vec<&Input> {
+            self.skipped.iter().collect()
         }
     }
 
     /// A result of every group of `s`.
     fn result_of(s: &Session) -> Kept<Of> {
-        Kept::new(Of((0..s.groups.len()).map(|i| s.groups.input(i)).collect()))
+        Kept::new(Of {
+            used: (0..s.groups.len()).map(|i| s.groups.input(i)).collect(),
+            skipped: Vec::new(),
+        })
+    }
+
+    #[test]
+    fn a_group_a_result_skipped_marks_it_by_a_change_and_not_by_its_removal() {
+        let mut s = session(&["A", "B", "C", "D"]);
+        let kept = Kept::new(Of {
+            used: s.groups.inputs(&[3, 0]),
+            skipped: s.groups.inputs(&[1, 2, 0]),
+        });
+        let mark = |s: &Session| kept.get(&s.groups).unwrap().1.mark();
+        assert_eq!(mark(&s), None);
+        s.change(1, |_| ());
+        assert_eq!(mark(&s).unwrap(), "changed since the run: B");
+        let _ = s.remove_group(1);
+        let _ = s.remove_group(1);
+        assert_eq!((labels(&s), mark(&s)), (vec!["A", "D"], None));
+        let _ = s.remove_group(0);
+        assert_eq!(mark(&s).unwrap(), "removed since the run: A");
     }
 
     #[test]

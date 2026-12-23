@@ -217,8 +217,12 @@ struct Shown {
 }
 
 impl Computed for Shown {
-    fn inputs(&self) -> Vec<&Input> {
+    fn used(&self) -> Vec<&Input> {
         vec![&self.group]
+    }
+
+    fn skipped(&self) -> Vec<&Input> {
+        Vec::new()
     }
 }
 

@@ -329,11 +329,15 @@ struct LcfResult {
 }
 
 impl Computed for LcfResult {
-    fn inputs(&self) -> Vec<&Input> {
+    fn used(&self) -> Vec<&Input> {
         let LcfSettings {
             target, standards, ..
         } = &self.settings;
         target.iter().chain(standards).collect()
+    }
+
+    fn skipped(&self) -> Vec<&Input> {
+        Vec::new()
     }
 }
 
@@ -363,9 +367,13 @@ struct LcfSeries {
 }
 
 impl Computed for LcfSeries {
-    fn inputs(&self) -> Vec<&Input> {
+    fn used(&self) -> Vec<&Input> {
         let fitted = self.rows.iter().map(|row| &row.group);
         self.standards.iter().chain(fitted).collect()
+    }
+
+    fn skipped(&self) -> Vec<&Input> {
+        Vec::new()
     }
 }
 
@@ -1127,13 +1135,20 @@ fn series_table(ui: &mut egui::Ui, s: &LcfSeries) {
 // ===========================================================================
 
 /// What a training is made of and with.
-#[derive(PartialEq)]
 struct PcaSettings {
     training: Vec<Input>,
     /// The checked spectra that lack the array.
     left_out: Vec<Input>,
     use_flat: bool,
     range: (f64, f64),
+}
+
+impl PcaSettings {
+    /// Whether a training with `other` gives the same model.
+    fn trains_as(&self, other: &Self) -> bool {
+        let of = |s: &Self| (s.use_flat, s.range);
+        self.training == other.training && of(self) == of(other)
+    }
 }
 
 impl std::fmt::Display for PcaSettings {
@@ -1158,11 +1173,12 @@ struct PcaTrained {
 }
 
 impl Computed for PcaTrained {
-    fn inputs(&self) -> Vec<&Input> {
-        let PcaSettings {
-            training, left_out, ..
-        } = &self.settings;
-        training.iter().chain(left_out).collect()
+    fn used(&self) -> Vec<&Input> {
+        self.settings.training.iter().collect()
+    }
+
+    fn skipped(&self) -> Vec<&Input> {
+        self.settings.left_out.iter().collect()
     }
 }
 
@@ -1170,6 +1186,8 @@ impl Computed for PcaTrained {
 struct PcaReco {
     /// Those of the model.
     trained_on: Vec<Input>,
+    /// Those the model left out.
+    left_out: Vec<Input>,
     unknown: Input,
     /// The components it is built of.
     ncomps: usize,
@@ -1179,8 +1197,12 @@ struct PcaReco {
 }
 
 impl Computed for PcaReco {
-    fn inputs(&self) -> Vec<&Input> {
+    fn used(&self) -> Vec<&Input> {
         self.trained_on.iter().chain([&self.unknown]).collect()
+    }
+
+    fn skipped(&self) -> Vec<&Input> {
+        self.left_out.iter().collect()
     }
 }
 
@@ -1487,7 +1509,7 @@ impl PcaWindow {
         match self.trained.get(groups) {
             None => out.push("not trained".to_owned()),
             Some((t, since)) => {
-                if t.settings != now {
+                if !t.settings.trains_as(&now) {
                     out.push(format!(
                         "not trained; the last training, with {}:",
                         t.settings
@@ -1647,7 +1669,8 @@ impl PcaWindow {
             }
         };
         let reco = PcaReco {
-            trained_on: t.inputs().into_iter().cloned().collect(),
+            trained_on: t.settings.training.clone(),
+            left_out: t.settings.left_out.clone(),
             unknown: groups.input(ti),
             ncomps: self.ncomps,
             shared,

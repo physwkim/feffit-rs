@@ -69,6 +69,8 @@ struct Shown {
     group: Input,
     /// The groups fitted before it in turn, whose values it started from.
     before: Vec<Input>,
+    /// The other groups of that run, which gave no fit.
+    skipped: Vec<Input>,
     region: Region,
     fitted: bool,
     fit: PeakFit,
@@ -78,8 +80,12 @@ struct Shown {
 }
 
 impl Computed for Shown {
-    fn inputs(&self) -> Vec<&Input> {
+    fn used(&self) -> Vec<&Input> {
         self.before.iter().chain([&self.group]).collect()
+    }
+
+    fn skipped(&self) -> Vec<&Input> {
+        self.skipped.iter().collect()
     }
 }
 
@@ -97,6 +103,7 @@ impl Shown {
         Self {
             group: groups.input(i),
             before: Vec::new(),
+            skipped: Vec::new(),
             region,
             fitted,
             fit,
@@ -134,9 +141,12 @@ struct Sequence {
 }
 
 impl Computed for Sequence {
-    fn inputs(&self) -> Vec<&Input> {
-        let fitted = self.rows.iter().map(|row| &row.group);
-        fitted.chain(&self.left_out).collect()
+    fn used(&self) -> Vec<&Input> {
+        self.rows.iter().map(|row| &row.group).collect()
+    }
+
+    fn skipped(&self) -> Vec<&Input> {
+        self.left_out.iter().collect()
     }
 }
 
@@ -687,6 +697,18 @@ impl PeakFitWindow {
                 fit,
             });
         }
+        if let Some((n, out)) = last {
+            self.take_values(&at, &out);
+            self.target = Pick::of(groups, Some(which[n]));
+            let (before, failed): (Vec<_>, Vec<_>) = rows.iter().partition(|row| row.fit.is_ok());
+            let before = before[..before.len() - 1].iter();
+            let failed = failed.into_iter().map(|row| row.group.clone());
+            self.shown = Kept::new(Shown {
+                before: before.map(|row| row.group.clone()).collect(),
+                skipped: failed.chain(groups.inputs(&left_out)).collect(),
+                ..Shown::new(groups, which[n], self.region, true, out)
+            });
+        }
         let sequence = Sequence {
             region: self.region,
             rows,
@@ -694,14 +716,6 @@ impl PeakFitWindow {
             e0_notes: e0_notes(groups, which.iter().copied()),
         };
         self.sequence = Kept::new(sequence);
-        if let Some((n, out)) = last {
-            self.take_values(&at, &out);
-            self.target = Pick::of(groups, Some(which[n]));
-            self.shown = Kept::new(Shown {
-                before: groups.inputs(&which[..n]),
-                ..Shown::new(groups, which[n], self.region, true, out)
-            });
-        }
         let remarks = Remarks {
             warnings: Held::new(warnings, groups.stamps(which.iter().copied())),
             failures,

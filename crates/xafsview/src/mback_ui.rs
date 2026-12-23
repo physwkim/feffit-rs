@@ -81,8 +81,12 @@ struct MbackResult {
 }
 
 impl Computed for MbackResult {
-    fn inputs(&self) -> Vec<&Input> {
+    fn used(&self) -> Vec<&Input> {
         self.settings.spectrum.iter().collect()
+    }
+
+    fn skipped(&self) -> Vec<&Input> {
+        Vec::new()
     }
 }
 

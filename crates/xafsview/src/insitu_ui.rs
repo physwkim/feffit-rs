@@ -315,6 +315,8 @@ pub fn parse_series_dat(text: &str) -> Result<SeriesMap, String> {
 /// A map made of groups.
 struct FromGroups {
     map: SeriesMap,
+    /// The place of each row's group.
+    of: Vec<usize>,
     skipped: Skipped,
 }
 
@@ -363,9 +365,9 @@ fn map_from_groups_xanes(
 ) -> Result<FromGroups, String> {
     let mut skipped = Skipped::default();
     let mut spectra = Vec::new();
-    for g in groups {
+    for (i, g) in groups.iter().enumerate() {
         match xanes_spectrum(g, use_flat) {
-            Ok((y, span)) => spectra.push((g, y, span)),
+            Ok((y, span)) => spectra.push((i, y, span)),
             Err(why) => skipped.add(why, g.label.clone()),
         }
     }
@@ -379,7 +381,9 @@ fn map_from_groups_xanes(
     let x = linspace(start, stop, steps);
     let mut labels = Vec::new();
     let mut rows = Vec::new();
-    for (g, y, (first, last)) in spectra {
+    let mut of = Vec::new();
+    for (i, y, (first, last)) in spectra {
+        let g = &groups[i];
         let row = on_grid(&x, &g.energy, y);
         if row.iter().all(|v| v.is_nan()) {
             skipped.add(
@@ -390,6 +394,7 @@ fn map_from_groups_xanes(
         }
         labels.push(g.label.clone());
         rows.push(row);
+        of.push(i);
     }
     if rows.is_empty() {
         return Err(format!("no map from {start} to {stop} eV.{skipped}"));
@@ -401,6 +406,7 @@ fn map_from_groups_xanes(
             labels,
             rows,
         },
+        of,
         skipped,
     })
 }
@@ -411,8 +417,9 @@ fn map_from_groups_rdf(groups: &[XasGroup]) -> Result<FromGroups, String> {
     let mut x: Option<Vec<f64>> = None;
     let mut labels = Vec::new();
     let mut rows = Vec::new();
+    let mut of = Vec::new();
     let mut skipped = Skipped::default();
-    for g in groups {
+    for (i, g) in groups.iter().enumerate() {
         let (r, mag) = match (g.r.as_ref(), g.chir_mag.as_ref()) {
             (Some(r), Some(mag)) if r.len() >= 2 && mag.len() == r.len() => (r, mag),
             _ => {
@@ -422,6 +429,7 @@ fn map_from_groups_rdf(groups: &[XasGroup]) -> Result<FromGroups, String> {
         };
         let grid = x.get_or_insert_with(|| r.clone());
         labels.push(g.label.clone());
+        of.push(i);
         if grid == r {
             rows.push(mag.clone());
         } else {
@@ -438,6 +446,7 @@ fn map_from_groups_rdf(groups: &[XasGroup]) -> Result<FromGroups, String> {
             labels,
             rows,
         },
+        of,
         skipped,
     })
 }
@@ -522,11 +531,13 @@ struct ProfileFit {
     fit: crate::peakfit::PeakFit,
 }
 
-/// What a map of groups was built on: every group there was, as one skipped may
-/// have a row once it changes.
+/// What a map of groups was built on.
 struct BuiltOn {
     settings: Settings,
-    groups: Vec<Input>,
+    /// The groups with a row or a say in the grid.
+    used: Vec<Input>,
+    /// The others there were.
+    skipped: Vec<Input>,
 }
 
 /// A map on screen, with what was picked on it and drawn from it.
@@ -546,8 +557,12 @@ struct MapView {
 }
 
 impl Computed for MapView {
-    fn inputs(&self) -> Vec<&Input> {
-        self.built.iter().flat_map(|b| &b.groups).collect()
+    fn used(&self) -> Vec<&Input> {
+        self.built.iter().flat_map(|b| &b.used).collect()
+    }
+
+    fn skipped(&self) -> Vec<&Input> {
+        self.built.iter().flat_map(|b| &b.skipped).collect()
     }
 }
 
@@ -685,7 +700,11 @@ struct Grid {
 
 impl Grid {
     /// `(start, stop, steps)` for a map of `groups`.
-    fn of(&self, groups: &[XasGroup], use_flat: bool) -> (f64, f64, usize) {
+    fn of<'a>(
+        &self,
+        groups: impl IntoIterator<Item = &'a XasGroup>,
+        use_flat: bool,
+    ) -> (f64, f64, usize) {
         let (start, stop, steps) = seeded_grid(groups, use_flat).unwrap_or_default();
         (
             self.start.unwrap_or(start),
@@ -1018,7 +1037,7 @@ impl InsituWindow {
                 "norm: edge-step normalized μ(E); flat: the flattened spectrum \
                  (post-edge curvature removed), falling back to norm",
             );
-            let (mut start, mut stop, mut steps) = self.grid.of(groups, self.xanes_flat);
+            let (mut start, mut stop, mut steps) = self.grid.of(groups.iter(), self.xanes_flat);
             ui.horizontal(|ui| {
                 let name = ui.label("Start [eV]");
                 let field = ui.add(crate::widgets::number(&mut start).speed(1.0));
@@ -1436,9 +1455,12 @@ fn profile_axis_labels(
 /// The XANES grid seeded from those of `groups` with a [`xanes_spectrum`]: the
 /// intersection of their energy ranges, sampled at the largest group's point
 /// count; `None` where there is none.
-fn seeded_grid(groups: &[XasGroup], use_flat: bool) -> Option<(f64, f64, usize)> {
+fn seeded_grid<'a>(
+    groups: impl IntoIterator<Item = &'a XasGroup>,
+    use_flat: bool,
+) -> Option<(f64, f64, usize)> {
     let mapped: Vec<(usize, (f64, f64))> = groups
-        .iter()
+        .into_iter()
         .filter_map(|g| Some((g.energy.len(), xanes_spectrum(g, use_flat).ok()?.1)))
         .collect();
     let steps = mapped.iter().map(|&(n, _)| n).max()?;
@@ -1464,17 +1486,24 @@ type Settings = (SeriesKind, bool, Grid);
 
 fn build_map(groups: &Groups, settings: Settings) -> Result<Built, String> {
     let (channel, flat, grid) = settings;
-    let FromGroups { map, skipped } = match channel {
+    let FromGroups { map, of, skipped } = match channel {
         SeriesKind::Xanes => {
-            let (start, stop, steps) = grid.of(groups, flat);
+            let (start, stop, steps) = grid.of(groups.iter(), flat);
             map_from_groups_xanes(groups, start, stop, steps, flat)
         }
         SeriesKind::Rdf => map_from_groups_rdf(groups),
     }?;
     let status = format!("Built from {} group(s).{skipped}", map.rows.len());
+    let of_rows = of.iter().map(|&i| &groups[i]);
+    let others_seed =
+        channel == SeriesKind::Xanes && grid.of(of_rows, flat) != grid.of(groups.iter(), flat);
+    let (used, left_out): (Vec<_>, Vec<_>) = (0..groups.len()).partition(|i| {
+        of.binary_search(i).is_ok() || others_seed && xanes_spectrum(&groups[*i], flat).is_ok()
+    });
     let built = BuiltOn {
         settings,
-        groups: (0..groups.len()).map(|i| groups.input(i)).collect(),
+        used: groups.inputs(&used),
+        skipped: groups.inputs(&left_out),
     };
     Ok(Built {
         view: MapView::new(map, Some(built)),

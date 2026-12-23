@@ -14312,7 +14312,8 @@ mod held_results {
             // Its settings are those of the map above.
             parts: 0,
             tools: &["insitu_map"],
-            of: EVERY,
+            // "far" has no χ(R).
+            of: &["a", "b", "c", "other"],
             run: |h| {
                 let told = ask!(h, InsituMap, {"channel": "rdf", "scan": 1, "x": 2.2})?;
                 settle(h);
@@ -15184,6 +15185,143 @@ mod held_results {
             assert!(marks(h).is_empty(), "{:?}", marks(h));
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Run again as it was run, a result without a group it left out is the same:
+    /// only the change of that group marks it, and the removal of any other.
+    #[test]
+    fn a_result_is_not_marked_when_a_group_it_left_out_is_removed() {
+        fn lack(h: &mut App) {
+            let other = at(h, "other");
+            let s = &mut h.state_mut().session;
+            s.change(other, |g| (g.norm, g.flat) = (None, None));
+        }
+        /// Of more points than any other, so that they set the map's.
+        fn finer(h: &mut App) {
+            let far = at(h, "far");
+            h.state_mut().session.change(far, |g| {
+                let of = |v: &[f64]| v.iter().flat_map(|v| [*v; 4]).collect::<Vec<_>>();
+                (g.energy, g.mu) = (of(&g.energy), of(&g.mu));
+                g.norm = g.norm.as_deref().map(of);
+            });
+        }
+        fn map_without_far(h: &mut App) -> Result<String, String> {
+            ask!(h, InsituMap, {"channel": "xanes", "e_start": 8960.0, "e_stop": 9060.0})
+        }
+        fn peaks(h: &mut App) -> Result<String, String> {
+            ask!(h, PeakFit, {"group": "a", "space": "norm", "emin": -20.0, "emax": 20.0,
+                "lineshapes": [{"shape": "atan", "name": "edge"}]})?;
+            let of = ["a", "other", "c"].map(|l| at(h, l));
+            pick_at(h, &of);
+            settle(h);
+            let n = of
+                .iter()
+                .filter(|&&i| h.state().session.groups[i].norm.is_some());
+            let button = format!("Fit {} checked group(s)", n.count());
+            h.get_by_label(&button).click_accesskit();
+            settle(h);
+            Ok(String::new())
+        }
+        // Of the results on the screen, how many the removal of the one left out marks.
+        let cases: [(&str, &str, Call, usize); 7] = [
+            (
+                "insitu_map",
+                "other",
+                |h| {
+                    lack(h);
+                    ask!(h, InsituMap, {"channel": "xanes"})
+                },
+                0,
+            ),
+            ("insitu_map", "far", map_without_far, 0),
+            (
+                "insitu_map",
+                "far",
+                |h| {
+                    finer(h);
+                    map_without_far(h)
+                },
+                1,
+            ),
+            (
+                "insitu_map",
+                "far",
+                |h| {
+                    finer(h);
+                    ask!(h, InsituMap, {"channel": "xanes", "e_start": 8960.0,
+                        "e_stop": 9060.0, "e_steps": 101})
+                },
+                0,
+            ),
+            (
+                "pca",
+                "other",
+                |h| {
+                    ask!(h, Pca, {"training": ["a", "other", "c"], "unknown": "b"})?;
+                    lack(h);
+                    ask!(h, Pca, {"action": "train"})?;
+                    ask!(h, Pca, {"action": "fit"})
+                },
+                0,
+            ),
+            (
+                "peak_fit in turn",
+                "other",
+                |h| {
+                    lack(h);
+                    peaks(h)
+                },
+                0,
+            ),
+            // The table has a line for the group whose fit failed.
+            (
+                "peak_fit in turn",
+                "other",
+                |h| {
+                    let other = at(h, "other");
+                    let s = &mut h.state_mut().session;
+                    s.change(other, |g| g.norm.as_mut().unwrap().fill(f64::NAN));
+                    peaks(h)
+                },
+                1,
+            ),
+        ];
+        for (n, (name, out, run, left)) in cases.into_iter().enumerate() {
+            let (mut h, dir) = opened(the(name), "left out");
+            let h = &mut h;
+            let all = h.state().session.groups.to_vec();
+            let results = if name == "insitu_map" { 1 } else { 2 };
+            for (who, became, marked) in [
+                (out, "changed", results),
+                (out, "removed", left),
+                ("a", "removed", results),
+            ] {
+                run(h).unwrap();
+                settle(h);
+                assert!(marks(h).is_empty(), "{n} {name}: {:?}", marks(h));
+                let i = at(h, who);
+                if became == "changed" {
+                    h.state_mut().session.change(i, |_| ());
+                } else {
+                    h.state_mut().remove_group(i);
+                }
+                settle(h);
+                let mark = format!("⚠ {became} since the run: {who}");
+                let on_screen = marks(h);
+                assert_eq!(on_screen, vec![mark; marked], "{n} {name}: {who} {became}");
+                if name == "pca" {
+                    let told = ask!(h, Pca, {}).unwrap();
+                    assert_eq!(told.contains("not trained"), who == "a", "{told}");
+                    let fitted = ask!(h, Pca, {"action": "fit"});
+                    assert_eq!(fitted.is_ok(), marked == 0, "{who} {became}: {fitted:?}");
+                }
+                h.state_mut().clear_groups();
+                for g in &all {
+                    h.state_mut().session.add_group(g.clone());
+                }
+            }
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     /// Its reference and its cuts are of its own numbers.
