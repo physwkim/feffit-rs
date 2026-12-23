@@ -436,17 +436,14 @@ impl Default for LmConfig {
 /// Result of an [`lmdif`] fit.
 #[derive(Debug, Clone)]
 pub struct LmResult {
-    /// final parameter estimate.
-    pub x: Vec<f64>,
-    /// residuals at `x`.
+    pub(super) x: Vec<f64>,
+    /// residuals at the [`best`](Self::best) values.
     pub fvec: Vec<f64>,
     /// `enorm(fvec)`.
     pub fnorm: f64,
     /// number of `fcn` evaluations.
     pub nfev: i32,
-    /// MINPACK `info` termination code (1–4 are success). 0 is a setting or
-    /// start value no fit can use, a NaN one or an infinite start among them,
-    /// and leaves `x` at the start.
+    /// MINPACK `info` termination code, which [`best`](Self::best) reads.
     pub info: i32,
     /// permutation: `ipvt[j]` is the original column in pivot position `j`.
     pub ipvt: Vec<usize>,
@@ -459,10 +456,23 @@ impl LmResult {
         (1..=4).contains(&self.info)
     }
 
-    /// After how many evaluations it stopped at its limit of them, `x` the best
-    /// it had by then; `None` for every other end.
-    pub(crate) fn gave_up(&self) -> Option<i32> {
-        (self.info == 5).then_some(self.nfev)
+    /// The values the search ended at and, when it gave up at its limit of
+    /// evaluations (`info` 5), after how many: they are the best it had by then.
+    ///
+    /// Without that number it settled. `info` 1–3 are `ftol` and `xtol` met, 4 is
+    /// a residual that no value changes any more or an exact fit, and 6–8 are as
+    /// near as a double tells, for an `ftol`, `xtol` or `gtol` finer than that.
+    ///
+    /// `None` when it found nothing and is still where it could not go on:
+    /// `info` 0 is no value to find, fewer residuals than values, or a setting or
+    /// start that no search can use, a NaN one among them. A residual or slope
+    /// that is NaN or infinite is none either, though MINPACK gives most of them
+    /// `info` 4, their gradient being compared as 0.
+    pub fn best(&self) -> Option<(&[f64], Option<i32>)> {
+        let finite = |(j, r): (usize, &Vec<f64>)| r[..=j].iter().all(|v| v.is_finite());
+        let found =
+            self.info != 0 && self.fnorm.is_finite() && self.fjac.iter().enumerate().all(finite);
+        found.then(|| (&self.x[..], (self.info == 5).then_some(self.nfev)))
     }
 
     /// The same end with the variables `of` alone, whose Jacobian is `fjac`.

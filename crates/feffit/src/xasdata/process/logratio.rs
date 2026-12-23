@@ -130,7 +130,9 @@ fn labelled(
                 .collect(),
             _ => vec![None; start.len()],
         };
-        Ok::<_, ProcessError>((r.x, errors))
+        // The model is linear in its values, so no search for them gives up.
+        let (best, _) = r.best().ok_or(ProcessError::NonFinite)?;
+        Ok::<_, ProcessError>((best.to_vec(), errors))
     };
     let (pe, ee) = fit(&even_at, &ratio, &[1.0, 0.0, 0.0])?;
     let (po, eo) = fit(&odd_at, &phase, &[0.0, 0.0])?;

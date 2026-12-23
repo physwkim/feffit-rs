@@ -841,8 +841,14 @@ fn fit_with(
     };
     let result = &fitted.search;
 
-    // pin params + paths at the best-fit point (result.x is internal; map back)
-    params.set_var_internal(&result.x);
+    // pin params + paths at the best-fit point (which is internal; map back)
+    let at = match result.best() {
+        Some((found, _)) => found,
+        // no variable, or fewer points than variables
+        None if result.info == 0 => &x0,
+        None => return Err(nonfinite(params, &bkg_names)),
+    };
+    params.set_var_internal(at);
     apply_params(params, datasets, &compiled, defs, &bkg_names)?;
 
     // ---- statistics (larch feffit(): rescaled to n_idp) ----

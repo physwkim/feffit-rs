@@ -160,6 +160,8 @@ versioned independently.
   a scan that dwells on one energy could not be reduced, and energies
   doubled above the edge could make χ(k) many times too large. Plot Data
   draws μ(E) files the same way. Projects are read as before.
+- Library: `LmResult::x` is private. `LmResult::best` gives the values
+  with whether the search gave up, and none where it found none.
 
 ### Fixed
 

@@ -417,7 +417,7 @@ pub fn peak_fit(
         )));
     }
     let ndata = energy.len();
-    let (fitted, found) = if fit && !free.is_empty() {
+    let (fitted, gave_up, found) = if fit && !free.is_empty() {
         if ndata < free.len() {
             return Err(ProcessError::TooFewPoints {
                 what: "the fit range emin to emax",
@@ -442,9 +442,11 @@ pub fn peak_fit(
             &LmfitConfig::default(),
             || too_large(&tried.borrow()),
         )?;
-        (with(&out.search.x), Some(out))
+        let best = out.search.best();
+        let (best, gave_up) = best.ok_or_else(|| too_large(&tried.borrow()))?;
+        (with(best), gave_up, Some(out))
     } else {
-        (lineshapes.to_vec(), None)
+        (lineshapes.to_vec(), None, None)
     };
     let (components, model) = model_of(&fitted);
     let size: f64 = model.iter().map(|m| m * m).sum();
@@ -461,7 +463,6 @@ pub fn peak_fit(
     if !rfactor.is_finite() {
         return Err(with_start("the lineshapes add up to 0"));
     }
-    let gave_up = found.as_ref().and_then(|f| f.search.gave_up());
     let spread = found.and_then(|f| f.spread(chi_reduced, rfactor).ok());
     let spread = spread.unwrap_or_default();
     let of_free = |of: Vec<usize>| of.into_iter().map(|k| free[k]).collect();

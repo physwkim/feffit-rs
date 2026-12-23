@@ -311,7 +311,8 @@ pub fn align_spectra(
             let lm = lmfit_leastsq(resid, &[start, 1.0], &LmfitConfig::default(), || {
                 ProcessError::NonFinite
             })?;
-            shift = lm.x[0];
+            let (best, _) = lm.best().ok_or(ProcessError::NonFinite)?;
+            shift = best[0];
             let mut next = reached(shift);
             // Of ends the fit comes back to, the nearer ones.
             if tried.contains(&next) {
@@ -332,7 +333,7 @@ pub fn align_spectra(
     // The part of the standard's derivative in the range that a fit leaves:
     // all of it, and more, when it turns the data's upside down.
     let left = |(lm, rows, _): &(LmResult, Range<usize>, f64)| {
-        if lm.x[1] <= 0.0 {
+        if lm.best().is_none_or(|(best, _)| best[1] <= 0.0) {
             return f64::INFINITY;
         }
         let missed = power(i1..rows.start) + power(rows.end..i2);
@@ -379,12 +380,13 @@ pub fn align_spectra(
             why.join(" and ")
         )
     });
+    let (best, gave_up) = lm.best().ok_or(ProcessError::NonFinite)?;
     Ok(Alignment {
-        shift: lm.x[0],
+        shift: best[0],
         delta_shift,
-        scale: lm.x[1],
+        scale: best[1],
         cut,
-        gave_up: lm.gave_up(),
+        gave_up,
     })
 }
 

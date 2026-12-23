@@ -2280,7 +2280,7 @@ fn off_a_line(p: &[f64]) -> Vec<f64> {
 }
 
 fn solved(fit: LmResult) -> Vec<String> {
-    says!((fit.info != 0).then(|| (fit.x.clone(), fit.fnorm, fit.covar())))
+    says!(fit.best().map(|best| (best, fit.fnorm, fit.covar())))
 }
 
 fn lm_config(at: &At) -> LmConfig {
@@ -2773,7 +2773,7 @@ fn every_number_a_function_is_given_is_swept() {
 
 /// Public fields of types that keep state in private ones, and why none of it
 /// is wrong when one is given another value.
-const REPLACED_FREELY: [(&str, &[&str]); 2] = [
+const REPLACED_FREELY: [(&str, &[&str]); 3] = [
     (
         "read anew by each computation",
         &[
@@ -2786,6 +2786,17 @@ const REPLACED_FREELY: [(&str, &[&str]); 2] = [
     (
         "written by calc_chi, and read by no computation before that",
         &["FeffPath.chi", "FeffPath.chi_imag", "FeffPath.k"],
+    ),
+    (
+        "what a search found, which no function is given back",
+        &[
+            "LmResult.fjac",
+            "LmResult.fnorm",
+            "LmResult.fvec",
+            "LmResult.info",
+            "LmResult.ipvt",
+            "LmResult.nfev",
+        ],
     ),
 ];
 

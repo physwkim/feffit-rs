@@ -622,16 +622,15 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
         });
     }
     let result = lmdif(fcn, &vcoefs, &cfg);
-    // unscaled covariance (scipy leastsq `cov_x`) before consuming `result`
+    // unscaled covariance (scipy leastsq `cov_x`)
     let covar = result.covar();
-    let gave_up = result.gave_up();
-    let best = result.x;
+    let (best, gave_up) = result.best().ok_or(ReduceError::NonFinite)?;
 
     // chisqr / redchi exactly as larch: chisqr = sum(resid(best)^2),
     // redchi = chisqr / (2*irbkg + 2*nclamp - nspl), but, as lmfit, by 1 where
     // larch divides by 0
     let final_resid = resid(
-        &best, ncoefs, &kraw_fit, &mu_fit, chi_std_r, &knots, order, &kout, &ftwin, ft_grid, irbkg,
+        best, ncoefs, &kraw_fit, &mu_fit, chi_std_r, &knots, order, &kout, &ftwin, ft_grid, irbkg,
         p.nclamp, p.clamp_lo, p.clamp_hi,
     );
     let chisqr: f64 = final_resid.iter().map(|r| r * r).sum();
@@ -645,7 +644,7 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
 
     // assemble final coefficients (larch final_coefs[:nspl]=best; [nspl:]=best[-1])
     let mut final_coefs = coefs.clone();
-    final_coefs[..nspl].copy_from_slice(&best);
+    final_coefs[..nspl].copy_from_slice(best);
     let best_last = best[nspl - 1];
     for c in final_coefs.iter_mut().skip(nspl) {
         *c = best_last;

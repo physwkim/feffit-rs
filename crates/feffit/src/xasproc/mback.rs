@@ -395,9 +395,10 @@ pub fn mback(
         &mback_lmcfg(),
         || ReduceError::NonFinite,
     )?;
-    let s = result.x[0] * unit;
+    let (best, gave_up) = result.best().ok_or(ReduceError::NonFinite)?;
+    let s = best[0] * unit;
     require_scale(s)?;
-    let coefs: Vec<f64> = result.x[1..].to_vec();
+    let coefs: Vec<f64> = best[1..].to_vec();
 
     // norm_function = c0 + sum_{i=1..order} c_i * eoff^i  (a*erfc term = 0)
     let norm_function: Vec<f64> = (0..n)
@@ -432,7 +433,7 @@ pub fn mback(
         coefs,
         f2: f2.to_vec(),
         f1: f1.map(|a| a.to_vec()),
-        gave_up: result.gave_up(),
+        gave_up,
     })
 }
 

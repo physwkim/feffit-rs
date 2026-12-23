@@ -13,8 +13,9 @@
 //!     &[1.0, 0.5],
 //!     &LmConfig::default(),
 //! );
-//! assert!(res.info >= 1 && res.info <= 4);
-//! assert!((res.x[1] - 2.0_f64.ln()).abs() < 1e-6);
+//! let (best, gave_up) = res.best().expect("a finite residual");
+//! assert_eq!(gave_up, None);
+//! assert!((best[1] - 2.0_f64.ln()).abs() < 1e-6);
 //! ```
 
 mod bounded;

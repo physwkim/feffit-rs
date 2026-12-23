@@ -263,8 +263,8 @@ pub fn pca_fit(
             &cfg,
             || ReduceError::NonFinite,
         )?;
-        let found = result.search;
-        (bounds.to_external(found.x[0]), found.gave_up())
+        let (best, gave_up) = result.search.best().ok_or(ReduceError::NonFinite)?;
+        (bounds.to_external(best[0]), gave_up)
     } else {
         (1.0, None)
     };
