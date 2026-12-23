@@ -28,6 +28,9 @@ use crate::limit::Limit;
 use crate::scene3d::{Axes3d, Axis, Scene3d, grid_surface};
 use crate::session::{Computed, Groups, Held, Input, Kept, Since, Stamp};
 
+#[cfg(test)]
+mod saved;
+
 pub(crate) const KWEIGHT: Limit<i32> = Limit::new("kweight", 0..=3);
 pub(crate) const RMIN: Limit<f64> = Limit::new("rmin", 0.1..=4.0);
 pub(crate) const RMAX: Limit<f64> = Limit::new("rmax", 1.0..=10.0);

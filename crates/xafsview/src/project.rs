@@ -1,7 +1,14 @@
 //! What a project file holds beside the spectra: the parts of the program, each
 //! a member of the one group `project`.
 
+use std::fmt::Display;
+
 use feffit::project::{Group, Member, ProjectError, Stored, put, take};
+
+use crate::limit::Limit;
+
+#[cfg(test)]
+pub(crate) mod stage;
 
 const PROJECT: &str = "project";
 
@@ -52,6 +59,20 @@ pub fn take_value<T: Stored>(root: &mut Group, name: &str) -> Result<T, ProjectE
         _ => take(&mut Group::default(), name),
     };
     taken.map_err(|e| e.inside(PROJECT))
+}
+
+/// That the field `limit` is of can have the `value` found at `place`.
+pub fn within<T: PartialOrd + Display>(
+    limit: &Limit<T>,
+    value: &T,
+    place: &str,
+) -> Result<(), ProjectError> {
+    if limit.range.contains(value) {
+        return Ok(());
+    }
+    let (from, to) = (limit.range.start(), limit.range.end());
+    let problem = format!("is {value}, outside {from} to {to}");
+    Err(ProjectError::at(place, problem))
 }
 
 /// That nothing is left in `root` once every part is taken. Whatever is left
