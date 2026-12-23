@@ -79,8 +79,8 @@ impl EditXmuState {
     /// `of`, unless already seeded for that group and span. Called every frame
     /// the window is shown: repeated calls keep the user's typed values, while
     /// a group switch re-seeds — stale energies from another scan would
-    /// otherwise silently target the wrong points (the deglitch/trim actions
-    /// snap to the *nearest* point, so they never error out of range).
+    /// otherwise silently target the wrong points (the deglitch actions snap
+    /// to the *nearest* point).
     pub fn seed_span(&mut self, of: Stamp, lo: f64, hi: f64) {
         if self
             .seeded

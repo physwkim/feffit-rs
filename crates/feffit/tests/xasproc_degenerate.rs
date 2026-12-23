@@ -1430,7 +1430,7 @@ fn a_group_with_more_energies_than_mu_is_not_edited() {
     for refused in [
         deglitch_point(&mut g.clone(), 8955.0).err(),
         deglitch_range(&mut g.clone(), side, 8940.0, 0.0).err(),
-        find_glitches(&g, nsig).err(),
+        find_glitches(&g, nsig).err().map(Into::into),
         auto_deglitch(&mut g.clone(), nsig).err(),
         trim(&mut g.clone(), 8910.0, 8930.0).err(),
     ] {
@@ -1439,6 +1439,79 @@ fn a_group_with_more_energies_than_mu_is_not_edited() {
             "mu must be as long as the array it goes with"
         );
     }
+}
+
+/// An edit that would take every point is refused with what was asked for and
+/// what was measured, and the group stays whole.
+#[test]
+fn an_edit_that_would_leave_no_point_is_refused() {
+    type Edit = fn(&mut XasGroup) -> Result<usize, String>;
+    fn told<E: std::fmt::Display>(done: Result<usize, E>) -> Result<usize, String> {
+        done.map_err(|e| e.to_string())
+    }
+    let (e, mu) = edge(60, 1.0);
+    let (first, last) = (e[0], e[59]);
+    let mut whole = XasGroup::from_mu("g", e, mu);
+    whole.i0 = Some(vec![1.0; 60]);
+    whole.e0 = Some(first + 30.0);
+    let mut dead = whole.clone();
+    dead.mu.fill(f64::NAN);
+    let one = XasGroup::from_mu("one", vec![first], vec![1.0]);
+    let refused: [(&XasGroup, Edit, &str); 6] = [
+        (
+            &whole,
+            |g| told(trim(g, 1.0, 2.0)),
+            "trimming to 1.00 to 2.00 eV (lo to hi)",
+        ),
+        (
+            &whole,
+            |g| told(trim(g, 1e5, f64::INFINITY)),
+            "trimming to 100000.00 to inf eV (lo to hi)",
+        ),
+        (
+            &whole,
+            |g| told(trim(g, g.energy[7] + 0.25, g.energy[7] + 0.125)),
+            "trimming to ",
+        ),
+        (
+            &whole,
+            |g| told(deglitch_range(g, RangeSide::Above, 1.5, 0.0)),
+            "removing the points from 1.50 eV (e1) up",
+        ),
+        (
+            &one,
+            |g| told(deglitch_point(g, 3.0)),
+            "removing the point nearest 3.00 eV (e)",
+        ),
+        (
+            &dead,
+            |g| told(auto_deglitch(g, 10.0)),
+            "removing the glitches found at 10σ (nsig)",
+        ),
+    ];
+    for (of, edit, asked) in refused {
+        let mut g = of.clone();
+        let why = edit(&mut g).expect_err(asked);
+        assert!(why.starts_with(asked), "{why}");
+        let to = if std::ptr::eq(of, &one) { first } else { last };
+        let measured = format!(
+            " would leave no point of the spectrum, measured from {first:.2} to {to:.2} eV"
+        );
+        assert!(why.ends_with(&measured), "{why}");
+        assert_eq!(format!("{g:?}"), format!("{of:?}"), "{asked}");
+    }
+
+    // One point is enough, and a group without any has none to lose.
+    let mut g = whole.clone();
+    assert_eq!(trim(&mut g, first, first).unwrap(), 59);
+    assert_eq!((g.energy.len(), g.i0.unwrap().len()), (1, 1));
+    let mut g = whole.clone();
+    assert_eq!(
+        deglitch_range(&mut g, RangeSide::Below, 1e5, 0.0).unwrap(),
+        59
+    );
+    let mut none = XasGroup::from_mu("none", Vec::new(), Vec::new());
+    assert_eq!(trim(&mut none, 1.0, 2.0).unwrap(), 0);
 }
 
 /// numpy raises for both; arrays of unequal length have the points both have.

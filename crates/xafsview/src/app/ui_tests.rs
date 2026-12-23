@@ -844,6 +844,102 @@ fn an_e0_set_outside_the_data_is_told_by_group() {
     std::fs::remove_dir_all(&bench.dir).unwrap();
 }
 
+/// An edit that would take every point of a group is refused, by its button and
+/// by its tool alike, and what the group holds stays.
+#[test]
+fn an_edit_that_would_leave_no_point_is_refused() {
+    let mut bench = ToolBench::new("nonesleft");
+    let current = bench.h.state().session.current.unwrap();
+    let held = |bench: &ToolBench, i: usize| {
+        let g = &bench.h.state().session.groups[i];
+        (g.energy.clone(), g.e0, g.chi.clone())
+    };
+    let before = held(&bench, current);
+    let ev = |e: f64| feffit::digits::given(e, format!("{e:.2}"));
+    let (first, last) = (before.0[0], *before.0.last().unwrap());
+    let (from, to) = (ev(first), ev(last));
+    let measured = format!("would leave no point of the spectrum, measured from {from} to {to} eV");
+    let past = last + 100.0;
+    let edits = [
+        (
+            json!({"action": "trim", "lo": 1, "hi": 2}),
+            CleanAction::Trim(1.0, 2.0),
+            "trimming to 1.00 to 2.00 eV",
+        ),
+        (
+            json!({"action": "trim", "lo": past + 1.0, "hi": past}),
+            CleanAction::Trim(past + 1.0, past),
+            "trimming to ",
+        ),
+        (
+            json!({"action": "remove_range", "side": "above", "e1": 1}),
+            CleanAction::DeglitchRange(feffit::xasdata::RangeSide::Above, 1.0, 0.0),
+            "removing the points from 1.00 eV (e1) up",
+        ),
+    ];
+    for (args, pressed, asked) in edits {
+        let by_tool = bench.call("edit_mu", &args).expect_err("no point left");
+        assert!(by_tool.contains(asked), "{args}: {by_tool}");
+        assert!(by_tool.contains(&measured), "{args}: {by_tool}");
+        let app = bench.h.state_mut();
+        let by_button = app.dispatch_clean_action(pressed).0.unwrap_err();
+        assert_eq!(by_button, by_tool);
+        assert!(held(&bench, current) == before, "{args}: the group changed");
+        assert!(!bench.h.state().session.can_undo(current), "{args}");
+    }
+
+    let app = bench.h.state_mut();
+    app.edit_xmu.open = true;
+    bench.h.run();
+    let spin = egui::accesskit::Role::SpinButton;
+    for (bound, typed) in [(first, "1"), (last, "2")] {
+        let shows = move |v: String| {
+            let v = v.strip_suffix(" eV").and_then(|v| v.parse::<f64>().ok());
+            v.is_some_and(|v| (v - bound).abs() < 0.01)
+        };
+        bench
+            .h
+            .get_by(move |n| n.role() == spin && n.value().is_some_and(shows))
+            .focus();
+        bench.h.run();
+        let all = egui::Modifiers::COMMAND;
+        bench.h.key_press_modifiers(all, egui::Key::A);
+        bench.h.event(egui::Event::Text(typed.to_owned()));
+        bench.h.run();
+    }
+    click(&mut bench.h, "Trim to window");
+    let line = bench.h.state().status.line();
+    assert!(line.contains(&measured), "{line}");
+    assert!(held(&bench, current) == before, "the group changed");
+
+    // Every point of a scan that is not a number is a glitch.
+    let app = bench.h.state_mut();
+    app.session.change(1, |g| g.mu.fill(f64::NAN));
+    app.session.change(2, |g| g.mu[40] += 50.0);
+    app.session.selected = [0, 1, 2].into();
+    let dead = held(&bench, 1).0;
+    let many = held(&bench, 2).0.len();
+    let why = "cu_001: removing the glitches found at 10σ (nsig) would leave no point";
+    let reply = bench
+        .call("deglitch", &json!({"nsig": 10, "apply": true}))
+        .unwrap();
+    assert!(reply.contains(why), "{reply}");
+    assert!(reply.contains("across 1/3 group(s)"), "{reply}");
+    assert_eq!(held(&bench, 1).0, dead);
+    assert_eq!(held(&bench, 2).0.len(), many - 1);
+
+    bench.h.state_mut().session.change(2, |g| g.mu[40] += 50.0);
+    click(&mut bench.h, "Remove in 3 checked groups");
+    let line = bench.h.state().status.line();
+    assert!(
+        line.contains(&format!("; 1 failed (first: {why}")),
+        "{line}"
+    );
+    assert!(line.contains("across 1/3 group(s)"), "{line}");
+    assert_eq!(held(&bench, 1).0, dead);
+    std::fs::remove_dir_all(&bench.dir).unwrap();
+}
+
 /// After a tool replaced the current group, setting a field back to the
 /// value of the last refit runs the reduction again: the group no longer
 /// holds what that refit made.

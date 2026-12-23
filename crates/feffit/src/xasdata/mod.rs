@@ -31,8 +31,8 @@ pub use batch::{
     reduce_all, reduce_group, resample_matrix,
 };
 pub use clean::{
-    RangeSide, SmoothForm, auto_deglitch, deglitch_point, deglitch_range, find_glitches, smooth_mu,
-    trim,
+    EditError, RangeSide, SmoothForm, auto_deglitch, deglitch_point, deglitch_range, find_glitches,
+    smooth_mu, trim,
 };
 pub use group::{DataType, Folders, Reference, Session, XasGroup};
 pub use reader::{ColumnFile, ReadError, RoleGuess, is_data_row, read_chi_dat};

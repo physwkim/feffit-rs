@@ -8,6 +8,9 @@
 //! keeps every raw array the same length and resets derived results
 //! ([`XasGroup::clear_derived`]).
 
+use std::fmt;
+
+use crate::digits::given;
 use crate::number::{self, BadNumber};
 use crate::xasproc::ReduceError;
 use crate::xasproc::clean::{
@@ -21,13 +24,64 @@ use crate::xasdata::group::XasGroup;
 pub use crate::xasproc::clean::RangeSide;
 pub use crate::xasproc::mathutils::SmoothForm;
 
+/// Why an edit that takes points away refused a group, which it then left as
+/// it was.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EditError {
+    /// A parameter is a number the edit cannot compute with, or μ is not as
+    /// long as the energies.
+    BadNumber(BadNumber),
+    /// The edit `asked` for would take every point of a spectrum measured from
+    /// `from` to `to`.
+    NoneLeft { asked: String, from: f64, to: f64 },
+}
+
+impl fmt::Display for EditError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            EditError::BadNumber(e) => write!(f, "{e}"),
+            EditError::NoneLeft { asked, from, to } => write!(
+                f,
+                "{asked} would leave no point of the spectrum, measured from {} to {} eV",
+                energy(*from),
+                energy(*to)
+            ),
+        }
+    }
+}
+
+impl std::error::Error for EditError {}
+
+impl From<BadNumber> for EditError {
+    fn from(e: BadNumber) -> Self {
+        EditError::BadNumber(e)
+    }
+}
+
+fn energy(e: f64) -> String {
+    given(e, format!("{e:.2}"))
+}
+
 /// Filter every co-indexed array of `group` by `mask` (keeping the `true`
 /// entries), then clear the derived reduction stages. Returns the number of
-/// points removed; a no-op (`mask` keeps everything) leaves `group` untouched.
-fn apply_keep_mask(group: &mut XasGroup, mask: &[bool]) -> usize {
+/// points removed; a no-op (`mask` keeps everything) leaves `group` untouched,
+/// and so does a mask that keeps nothing, which is refused as what was `asked`.
+fn apply_keep_mask(
+    group: &mut XasGroup,
+    mask: &[bool],
+    asked: impl FnOnce() -> String,
+) -> Result<usize, EditError> {
     let removed = removed_count(mask);
     if removed == 0 {
-        return 0;
+        return Ok(0);
+    }
+    if removed == mask.len() {
+        let end = |of: fn(f64, f64) -> f64| group.energy.iter().copied().fold(f64::NAN, of);
+        return Err(EditError::NoneLeft {
+            asked: asked(),
+            from: end(f64::min),
+            to: end(f64::max),
+        });
     }
     group.energy = select(mask, &group.energy);
     group.mu = select(mask, &group.mu);
@@ -35,7 +89,7 @@ fn apply_keep_mask(group: &mut XasGroup, mask: &[bool]) -> usize {
         *y = select(mask, y);
         true
     });
-    removed
+    Ok(removed)
 }
 
 fn check(group: &XasGroup) -> Result<(), BadNumber> {
@@ -44,10 +98,12 @@ fn check(group: &XasGroup) -> Result<(), BadNumber> {
 
 /// Remove the single point whose energy is nearest `e` (larch deglitch "Remove
 /// point"). Returns the number of points removed (0 or 1).
-pub fn deglitch_point(group: &mut XasGroup, e: f64) -> Result<usize, BadNumber> {
+pub fn deglitch_point(group: &mut XasGroup, e: f64) -> Result<usize, EditError> {
     check(group)?;
     let mask = deglitch_point_mask(&group.energy, e)?;
-    Ok(apply_keep_mask(group, &mask))
+    apply_keep_mask(group, &mask, || {
+        format!("removing the point nearest {} eV (e)", energy(e))
+    })
 }
 
 /// Remove a range of points relative to `e1` (and `e2` for
@@ -58,10 +114,19 @@ pub fn deglitch_range(
     side: RangeSide,
     e1: f64,
     e2: f64,
-) -> Result<usize, BadNumber> {
+) -> Result<usize, EditError> {
     check(group)?;
     let mask = deglitch_range_mask(&group.energy, side, e1, e2)?;
-    Ok(apply_keep_mask(group, &mask))
+    apply_keep_mask(group, &mask, || {
+        let (e1, e2) = (energy(e1), energy(e2));
+        match side {
+            RangeSide::Above => format!("removing the points from {e1} eV (e1) up"),
+            RangeSide::Below => format!("removing the points below {e1} eV (e1)"),
+            RangeSide::Between => {
+                format!("removing the points between {e1} and {e2} eV (e1 and e2)")
+            }
+        }
+    })
 }
 
 /// The rolling-median window [`find_glitches`] / [`auto_deglitch`] detect with:
@@ -84,19 +149,24 @@ pub fn find_glitches(group: &XasGroup, nsig: f64) -> Result<Vec<f64>, BadNumber>
 /// Remove every automatic glitch candidate (the points [`find_glitches`]
 /// reports at the same `nsig`) from `group`. Returns the number of points
 /// removed; 0 leaves the group untouched.
-pub fn auto_deglitch(group: &mut XasGroup, nsig: f64) -> Result<usize, BadNumber> {
+pub fn auto_deglitch(group: &mut XasGroup, nsig: f64) -> Result<usize, EditError> {
     check(group)?;
     let drop = glitch_indices(&group.mu, nsig, GLITCH_WINDOW)?;
     let mask = drop_indices_mask(&group.energy, &drop);
-    Ok(apply_keep_mask(group, &mask))
+    apply_keep_mask(group, &mask, || {
+        format!("removing the glitches found at {nsig}σ (nsig)")
+    })
 }
 
 /// Trim the spectrum to the inclusive energy window `[lo, hi]` (XAFSView "Edit
-/// XMU" trim). Returns the number of points removed.
-pub fn trim(group: &mut XasGroup, lo: f64, hi: f64) -> Result<usize, BadNumber> {
+/// XMU" trim), its bounds in either order. Returns the number of points
+/// removed.
+pub fn trim(group: &mut XasGroup, lo: f64, hi: f64) -> Result<usize, EditError> {
     check(group)?;
     let mask = trim_mask(&group.energy, lo, hi)?;
-    Ok(apply_keep_mask(group, &mask))
+    apply_keep_mask(group, &mask, || {
+        format!("trimming to {} to {} eV (lo to hi)", energy(lo), energy(hi))
+    })
 }
 
 /// Smooth `mu(E)` in place with larch's convolution smoother
