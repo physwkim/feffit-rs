@@ -255,7 +255,7 @@ fn taken(g: &XasGroup, spectrum: AlignWith) -> Vec<E0BeforeShift> {
 
 /// The E0s from before an energy shift that this spectrum of `g` has, for a
 /// group made of it to say: its own, else those it was made with.
-pub(super) fn left_behind(g: &XasGroup, spectrum: AlignWith) -> Vec<E0BeforeShift> {
+pub(crate) fn left_behind(g: &XasGroup, spectrum: AlignWith) -> Vec<E0BeforeShift> {
     if spectrum == AlignWith::Mu && g.e0_outside().is_some() {
         return Vec::new();
     }

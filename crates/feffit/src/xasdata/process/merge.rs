@@ -82,10 +82,11 @@ pub struct Merge {
     pub foils_left_out: Vec<usize>,
     /// Why foils that could each be merged gave no foil.
     pub no_foil: Option<ProcessError>,
-    /// The scans whose normalization or edge step the merge took at an E0
-    /// outside their data or from before their energy shift, each with what is
-    /// wrong; but for the first and those of a χ(k), which the group tells of
-    /// ([`e0_note`](XasGroup::e0_note)) once [computed](super::compute_like).
+    /// The scans whose E0 the merge took, set outside their data or from before
+    /// their energy shift, each with what is wrong: the first, whose E0 a merge
+    /// of μ(E) is [computed](super::compute_like) at, and each whose
+    /// normalization, edge step or χ(k) it averages. The group, once computed,
+    /// [tells some of them itself](XasGroup::tells_e0_of).
     pub e0_notes: Vec<(usize, String)>,
     /// The scans whose foil the merge normalized at another E0 than the one set
     /// for it, or at one from before the energy shift, each with what is wrong.
@@ -230,10 +231,9 @@ pub fn merge_groups(
         .filter(|n| has_foil(n) && !in_foil.iter().any(|f| f.scan == *n))
         .map(|n| used[n])
         .collect();
-    let at_their_e0 =
-        space == MergeSpace::Norm || (space == MergeSpace::Mu && weight == MergeWeight::EdgeStep);
-    let e0_notes = (merged.iter().zip(&used).skip(1))
-        .filter(|_| at_their_e0)
+    let first_alone = space == MergeSpace::Mu && weight == MergeWeight::Importance;
+    let at_their_e0 = if first_alone { 1 } else { merged.len() };
+    let e0_notes = (merged.iter().zip(&used).take(at_their_e0))
         .filter_map(|(g, &i)| Some((i, g.e0_note()?)))
         .collect();
     let foil_notes = in_foil

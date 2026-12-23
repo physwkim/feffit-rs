@@ -84,8 +84,10 @@ struct Made {
     /// Why the merge has no reference foil where a scan has one.
     no_foil: Option<String>,
     /// A line on each scan and foil taken at an E0 with something wrong with
-    /// it, but the standard's, which the merge has.
+    /// it that neither the merge nor the window's picks tell of.
     e0_notes: Vec<String>,
+    /// The same that the picks tell of, for a reply alone.
+    e0_notes_at_picks: Vec<String>,
     label: String,
 }
 
@@ -230,11 +232,7 @@ impl MergeWindow {
             });
         });
         // Of the other scans' E0s, what the merge took is in its report.
-        let about = match self.space {
-            MergeSpace::Chi => order.len(),
-            _ => 1,
-        };
-        let about = order.iter().copied().take(about);
+        let about = order.iter().copied().take(told_at_picks(self.space));
         show_e0_notes(ui, "Standard", groups, about, AlignWith::Mu);
         ui.weak("The merge takes the standard's grid and settings.");
         ui.separator();
@@ -391,6 +389,15 @@ impl MergeWindow {
     }
 }
 
+/// How many of the scans, the standard first, the window tells what is wrong
+/// with the E0 of before they are merged.
+fn told_at_picks(space: MergeSpace) -> usize {
+    match space {
+        MergeSpace::Chi => usize::MAX,
+        MergeSpace::Mu | MergeSpace::Norm => 1,
+    }
+}
+
 /// What a reply adds on the marked groups a merge in `space` cannot read.
 fn left_out(groups: &Groups, picked: &Marks, space: MergeSpace) -> String {
     let usable = usable(space);
@@ -423,10 +430,12 @@ impl Settings {
         let (x, mean) = curve(&g, self.space)
             .map_or((Vec::new(), Vec::new()), |(x, y)| (x.to_vec(), y.to_vec()));
         let names = |idx: &[usize]| idx.iter().map(|&i| refs[i].label.clone()).collect();
-        let of_scans = (m.e0_notes.iter()).map(|(i, note)| format!("{}: {note}", refs[*i].label));
-        let of_foils = (m.foil_notes.iter())
-            .map(|(i, note)| format!("the foil of {}: {note}", refs[*i].label));
-        let e0_notes = of_scans.chain(of_foils).collect();
+        let line = |(i, note): &(usize, String)| format!("{}: {note}", refs[*i].label);
+        let of_scans = m.e0_notes.iter().filter(|(i, _)| !g.tells_e0_of(refs[*i]));
+        let (at_picks, others): (Vec<_>, Vec<_>) =
+            of_scans.partition(|(i, _)| *i < told_at_picks(self.space));
+        let of_foils = (m.foil_notes.iter()).map(|note| format!("the foil of {}", line(note)));
+        let e0_notes = others.into_iter().map(line).chain(of_foils).collect();
         let made = Made {
             x,
             mean,
@@ -438,6 +447,7 @@ impl Settings {
             foils_left_out: names(&m.foils_left_out),
             no_foil: m.no_foil.map(|e| e.to_string()),
             e0_notes,
+            e0_notes_at_picks: at_picks.into_iter().map(line).collect(),
             label: g.label.clone(),
         };
         Ok((g, made))
@@ -454,7 +464,7 @@ impl Made {
             space_name(space),
             self.used.first().map_or("", String::as_str),
         );
-        for line in self.notes(space) {
+        for line in (self.notes(space)).chain(self.e0_notes_at_picks.iter().cloned()) {
             msg.push_str("; ");
             msg.push_str(&line);
         }

@@ -672,7 +672,8 @@ fn an_e0_from_before_a_shift_is_told() {
 
 /// A group made of one whose E0 is from before its energy shift is computed at
 /// that E0 on energies that are the shifted ones, and tells so: also when it is
-/// saved and read again, until its E0 is another or it is moved back.
+/// saved and read again, until its E0 is another or it is moved back. Of an E0
+/// outside the data it was made of, which it did not take, it tells nothing.
 #[test]
 fn a_made_group_tells_the_e0_it_took_from_before_a_shift() {
     let p = ReduceParams::default();
@@ -744,6 +745,16 @@ fn a_made_group_tells_the_e0_it_took_from_before_a_shift() {
     assert_eq!(high.e0_note(), Some(left("", -2.0) + ", set E0 again"));
     let foil = AlignWith::Reference;
     let calibrate = ", calibrate by the foil from there";
+    let mut outside = cu.clone();
+    let mut set_outside = p.clone();
+    set_outside.pre.e0 = Some(5000.0);
+    Stages::Background.run(&mut outside, &set_outside).unwrap();
+    assert!(
+        outside
+            .e0_note()
+            .unwrap()
+            .contains(" is outside its energies: ")
+    );
     let of_foil = format!("the foil's {}{calibrate}", left("", -2.0));
     assert_eq!(foil.e0_note(&high), Some(of_foil));
     let foil_taken = format!(
@@ -765,6 +776,10 @@ fn a_made_group_tells_the_e0_it_took_from_before_a_shift() {
         let whole = made(how, &[&cu, &cu]);
         assert_eq!(whole.e0_note(), None, "{how:?} of cu");
         assert_eq!(foil.e0_note(&whole), None, "{how:?} of cu");
+        assert!(!whole.tells_e0_of(&cu), "{how:?} of cu");
+        let whole = made(how, &[&outside, &cu]);
+        assert_eq!(whole.e0_note(), None, "{how:?} of an E0 outside");
+        assert!(!whole.tells_e0_of(&outside), "{how:?} of an E0 outside");
         let mut g = made(how, &[&high, &cu]);
         let (note, of_foil) = match how {
             How::Rebin => (None, Some(&foil_taken)),
@@ -779,6 +794,7 @@ fn a_made_group_tells_the_e0_it_took_from_before_a_shift() {
         ] {
             assert_eq!(g.e0_note(), note, "{how:?}, {what}");
             assert_eq!(foil.e0_note(g).as_ref(), of_foil, "{how:?}, {what}");
+            assert_eq!(g.tells_e0_of(&high), note.is_some(), "{how:?}, {what}");
         }
         if g.mu.is_empty() || note.is_none() {
             continue;
@@ -795,12 +811,29 @@ fn a_made_group_tells_the_e0_it_took_from_before_a_shift() {
         assert_eq!(back.e0_note(), None, "{how:?}: moved back");
         set_e0(&mut g, E0Method::Tabulated(set - 1.0), &p).unwrap();
         assert_eq!(g.e0_note(), None, "{how:?}: set again");
+        assert!(!g.tells_e0_of(&high), "{how:?}: set again");
     }
 
     let of_second = made(How::Merge(MergeSpace::Chi), &[&cu, &high]);
     assert_eq!(of_second.e0_note(), Some(of_chi));
     let of_second = made(How::Merge(MergeSpace::Mu), &[&cu, &high]);
     assert_eq!(of_second.e0_note(), None, "computed at the first scan's E0");
+    assert!(!of_second.tells_e0_of(&high));
+    let of_both = made(How::Merge(MergeSpace::Chi), &[&outside, &high]);
+    assert!(of_both.tells_e0_of(&high) && !of_both.tells_e0_of(&outside));
+
+    // Of the points above the edge alone, whose E0 it did not take either.
+    let n = high.energy.iter().position(|e| *e > set + 5.0).unwrap();
+    let (e, y) = (high.energy[n..].to_vec(), high.mu[n..].to_vec());
+    let mut above = XasGroup::made(&high, &[], How::CorrectedMu, "above", e, y);
+    compute_like(&mut above, &high, How::CorrectedMu, &p).unwrap();
+    assert!(
+        above
+            .e0_note()
+            .unwrap()
+            .contains(" is outside its energies: ")
+    );
+    assert!(!above.tells_e0_of(&high));
 }
 
 /// A made group and its foil tell of an E0 from before a shift once saved and

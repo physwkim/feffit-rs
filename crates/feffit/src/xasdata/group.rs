@@ -22,7 +22,7 @@ use crate::digits::given;
 use crate::xasdata::athena::AthenaArgs;
 use crate::xasdata::batch::ReduceParams;
 use crate::xasdata::process::align::AlignWith;
-use crate::xasdata::process::e0::{E0BeforeShift, shift_note};
+use crate::xasdata::process::e0::{E0BeforeShift, left_behind, shift_note};
 use crate::xasdata::process::merge::MergeSpace;
 
 /// One XAS spectrum and every reduction stage computed from it.
@@ -275,6 +275,15 @@ impl XasGroup {
     pub fn e0_note(&self) -> Option<String> {
         self.e0_outside()
             .or_else(|| shift_note(self, AlignWith::Mu))
+    }
+
+    /// Whether its [`e0_note`](Self::e0_note) tells what that of `source`, a
+    /// group it was made of, does. An E0 outside `source`'s data it never
+    /// tells: it was made with the one found instead.
+    pub fn tells_e0_of(&self, source: &XasGroup) -> bool {
+        let told = left_behind(self, AlignWith::Mu);
+        let of_source = left_behind(source, AlignWith::Mu);
+        !of_source.is_empty() && of_source.iter().all(|e0| told.contains(e0))
     }
 
     pub(crate) fn e0_outside(&self) -> Option<String> {

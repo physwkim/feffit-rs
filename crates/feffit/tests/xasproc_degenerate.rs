@@ -349,7 +349,21 @@ fn an_e0_set_outside_the_data_is_told() {
             "E0 {outside:.2} eV is outside its energies: computed at {used:.2} eV, \
              the one found on its μ(E)"
         );
-        assert_eq!(g.e0_note(), Some(want));
+        assert_eq!(g.e0_note(), Some(want.clone()));
+        // A merge finds an E0 of its own, so it cannot tell.
+        for (space, weight, of_second) in [
+            (MergeSpace::Mu, MergeWeight::Importance, false),
+            (MergeSpace::Mu, MergeWeight::EdgeStep, true),
+            (MergeSpace::Norm, MergeWeight::Importance, true),
+            (MergeSpace::Chi, MergeWeight::Importance, true),
+        ] {
+            let notes =
+                |scans: [&XasGroup; 2]| merge_groups(&scans, space, weight).unwrap().e0_notes;
+            let case = format!("{space:?} by {weight:?}, {outside}");
+            assert_eq!(notes([&g, &own]), [(0, want.clone())], "{case}");
+            let second = of_second.then(|| (1, want.clone()));
+            assert_eq!(notes([&own, &g]), Vec::from_iter(second), "{case}");
+        }
         g.clear_derived();
         assert_eq!(g.e0_note(), None, "computed at none");
     }
@@ -396,13 +410,13 @@ fn a_foils_e0_from_before_a_shift_is_told() {
     )
     .unwrap();
     let own = scan.e0_note().unwrap();
+    let told = [(0, own.clone()), (1, own)];
     for (space, weight, told) in [
-        (MergeSpace::Mu, MergeWeight::Importance, None),
-        (MergeSpace::Mu, MergeWeight::EdgeStep, Some(own.clone())),
-        (MergeSpace::Norm, MergeWeight::Importance, Some(own)),
+        (MergeSpace::Mu, MergeWeight::Importance, &told[..1]),
+        (MergeSpace::Mu, MergeWeight::EdgeStep, &told),
+        (MergeSpace::Norm, MergeWeight::Importance, &told),
     ] {
         let merged = merge_groups(&[&scan, &scan], space, weight).unwrap();
-        let told: Vec<_> = told.into_iter().map(|note| (1, note)).collect();
         assert_eq!(merged.e0_notes, told, "{space:?} by {weight:?}");
     }
     for e0 in [None, Some(found + 5.0)] {
