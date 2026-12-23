@@ -779,7 +779,7 @@ fn length_at(root: &Group, place: &str) -> usize {
             value: Value::Reals(values),
             ..
         }) => values.len(),
-        Member::Link(to) => length_at(root, to),
+        Member::Link(link) => length_at(root, &link.target(place).unwrap()),
         other => panic!("{place}: {other:?}"),
     }
 }

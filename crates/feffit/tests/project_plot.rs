@@ -4,7 +4,7 @@
 #[path = "common/tree.rs"]
 mod tree;
 
-use feffit::project::{Attribute, Group, Member, ProjectError, open, put, save, take};
+use feffit::project::{Attribute, Group, Link, Member, ProjectError, Value, open, put, save, take};
 use tree::{Folder, Rng, contents};
 
 /// A sum of standards as a program keeps it, `misfit` against the axis of
@@ -101,7 +101,7 @@ fn a_program_says_what_to_draw_of_its_own_records() {
             .section("misfit")
             .unwrap()
             .members["energy"],
-        Member::Link("/mixture/sum/energy".into())
+        Member::Link(Link::new("/misfit/energy", "/sum/energy"))
     );
     assert_eq!(
         said(&root, "weights"),
@@ -122,6 +122,92 @@ fn a_programs_records_come_back_from_the_file() {
         let back: Mixture = take(&mut root, "mixture").unwrap();
         let again = tree_of(&back).unwrap();
         assert_eq!(contents(&again), contents(&tree), "seed {seed}");
+    }
+}
+
+/// The record in every place a record can have.
+#[derive(Debug, Clone, PartialEq)]
+struct Everywhere {
+    field: Mixture,
+    set: Option<Mixture>,
+    list: Vec<Mixture>,
+    done: Result<Mixture, String>,
+    way: Way,
+    within: Within,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Way {
+    Mixed(Mixture),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Within {
+    list: Vec<Mixture>,
+}
+
+feffit::record! {
+    struct Everywhere: "NXcollection" { field, set, list }
+    "section": "NXcollection" { done, way, within }
+}
+feffit::record! {
+    enum Way: "NXcollection" { "mixed" = Mixed(mixture) }
+}
+feffit::record! {
+    struct Within: "NXcollection" { list }
+}
+
+#[test]
+fn a_curve_finds_its_axis_wherever_its_record_is() {
+    let folder = Folder::new("plot_everywhere");
+    let path = folder.join("a.h5");
+    let of = |first: f64| Mixture {
+        energy: vec![first, first + 1.0, first + 2.0],
+        ..mixture()
+    };
+    let everywhere = Everywhere {
+        field: of(1.0),
+        set: Some(of(2.0)),
+        list: vec![of(3.0), of(4.0)],
+        done: Ok(of(5.0)),
+        way: Way::Mixed(of(6.0)),
+        within: Within {
+            list: vec![of(7.0), of(8.0)],
+        },
+    };
+    // A group below the top, as a program makes for its own parts.
+    let mut part = Group::default();
+    put(&mut part, "everywhere", &everywhere).unwrap();
+    let mut tree = tree_of(&of(0.0)).unwrap();
+    tree.members.insert("part".into(), part.into());
+    save(&path, &tree, "test", "1").unwrap();
+
+    let root = open(&path).unwrap();
+    let file = rust_hdf5::H5File::open(&path).unwrap();
+    let places = [
+        "/mixture",
+        "/part/everywhere/field",
+        "/part/everywhere/set",
+        "/part/everywhere/list/00001",
+        "/part/everywhere/list/00002",
+        "/part/everywhere/section/done",
+        "/part/everywhere/section/way/mixture",
+        "/part/everywhere/section/within/list/00001",
+        "/part/everywhere/section/within/list/00002",
+    ];
+    for (place, first) in places.iter().zip(0..) {
+        let axis = format!("{place}/misfit/energy");
+        let Some(Member::Link(link)) = root.member(&axis) else {
+            panic!("{axis}: {:?}", root.member(&axis));
+        };
+        let Some(Member::Data(energy)) = root.member(&link.target(&axis).unwrap()) else {
+            panic!("{axis} leads to {link}");
+        };
+        let wanted = of(f64::from(first)).energy;
+        assert_eq!(energy.value, Value::Reals(wanted.clone()), "{axis}");
+        // As a program that knows nothing but HDF5 finds it.
+        let read = file.dataset(&axis).unwrap().read_raw::<f64>().unwrap();
+        assert_eq!(read, wanted, "{axis}");
     }
 }
 

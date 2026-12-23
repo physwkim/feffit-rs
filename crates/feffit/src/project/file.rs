@@ -23,7 +23,7 @@ use rust_hdf5::{
 };
 
 use super::ProjectError;
-use super::tree::{Attribute, Attributes, Data, Grid, Group, Member, Value};
+use super::tree::{Attribute, Attributes, Data, Grid, Group, Link, Member, Value};
 
 type Done<T> = Result<T, ProjectError>;
 
@@ -46,15 +46,17 @@ const MOST_LINKED: usize = (LEAST_MEMBER * MOST_FROM_ONE) as usize;
 /// The deepest group. A hard link can make a group its own member.
 const DEEPEST: usize = 32;
 
-/// `target` as the place a link at `place` leads to.
-fn target(place: &str, target: &str) -> Done<()> {
-    if target.starts_with('/') && !target.contains('\0') {
-        return Ok(());
-    }
-    Err(ProjectError::at(
-        place,
-        format!("leads to {target:?}, which is not a place in a project"),
-    ))
+/// Where `link`, which is at `place` of `root`, leads to.
+fn target(root: &Group, place: &str, link: &Link) -> Done<String> {
+    let problem = match link.target(place) {
+        None => format!("leads to {link}, out of the project"),
+        Some(target) => match root.member(&target) {
+            Some(Member::Group(_) | Member::Data(_)) => return Ok(target),
+            Some(Member::Link(_)) => format!("leads to {target}, which is a link itself"),
+            None => format!("leads to {target}, where nothing is"),
+        },
+    };
+    Err(ProjectError::at(place, problem))
 }
 
 /// The place in the file of the member `name` of the group at `place`.
@@ -90,17 +92,26 @@ pub(super) fn write(path: &Path, head: &Attributes, root: &Group) -> Done<()> {
     for (name, attribute) in head {
         write_attribute(&top, "/", name, attribute)?;
     }
-    write_group(&top, "/", root, 0, &mut HashMap::new())?;
+    let mut written = Written {
+        root,
+        bytes_at: HashMap::new(),
+    };
+    write_group(&top, "/", root, 0, &mut written)?;
     file.close().at("/", "written")
 }
 
-/// `bytes_at` has the place of each array of bytes that is written.
+struct Written<'a> {
+    root: &'a Group,
+    /// The place of each array of bytes that is written.
+    bytes_at: HashMap<&'a [u8], String>,
+}
+
 fn write_group<'a>(
     to: &H5Group,
     place: &str,
     group: &'a Group,
     depth: usize,
-    bytes_at: &mut HashMap<&'a [u8], String>,
+    written: &mut Written<'a>,
 ) -> Done<()> {
     if depth > DEEPEST {
         return Err(ProjectError::at(place, "is too deep in the project"));
@@ -113,14 +124,14 @@ fn write_group<'a>(
         match of {
             Member::Group(group) => {
                 let made = to.create_group(name).at(&place, "written")?;
-                write_group(&made, &place, group, depth + 1, bytes_at)?;
+                write_group(&made, &place, group, depth + 1, written)?;
             }
             Member::Data(data) => {
                 let bytes = match &data.value {
                     Value::Bytes(bytes)
                         if data.attributes.is_empty() && bytes.len() <= MOST_LINKED =>
                     {
-                        Some(bytes_at.entry(bytes))
+                        Some(written.bytes_at.entry(bytes))
                     }
                     _ => None,
                 };
@@ -136,9 +147,9 @@ fn write_group<'a>(
                     }
                 }
             }
-            Member::Link(to_place) => {
-                target(&place, to_place)?;
-                to.create_soft_link(name, to_place).at(&place, "written")?;
+            Member::Link(link) => {
+                let target = target(written.root, &place, link)?;
+                to.create_soft_link(name, &target).at(&place, "written")?;
             }
         }
     }
@@ -438,9 +449,8 @@ impl Reader<'_> {
                 ProjectError::at(&place, "is one more object than the file can hold")
             })?;
             let found = match from.link_class(&name).at(&place, "read")? {
-                LinkClass::Soft { path } => {
-                    target(&place, &path)?;
-                    Member::Link(path)
+                LinkClass::Soft { path } if path.starts_with('/') => {
+                    Member::Link(Link::new(&place, &path))
                 }
                 LinkClass::Hard if groups.contains(&name) => {
                     let member = from.group(&name).at(&place, "read")?;

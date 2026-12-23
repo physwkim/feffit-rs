@@ -332,7 +332,7 @@ impl Member {
 
 /// Puts `value` into `root` as its member `name`.
 pub fn put<T: Stored>(root: &mut Group, name: &str, value: &T) -> Result<(), ProjectError> {
-    let member = placed(name, value)?;
+    let member = value.store().map_err(|e| e.inside(name))?;
     // Never a file that does not open again.
     read_whole::<T>(name, &member)?;
     match root.members.insert(name.to_owned(), member) {
@@ -350,22 +350,9 @@ pub fn take<T: Stored>(root: &mut Group, name: &str) -> Result<T, ProjectError> 
 
 fn read_whole<T: Stored>(name: &str, member: &Member) -> Done<T> {
     let value = T::read(member).map_err(|e| e.inside(name))?;
-    same(member, &placed(name, &value)?).map_err(|e| e.inside(name))?;
+    let again = value.store().and_then(|again| same(member, &again));
+    again.map_err(|e| e.inside(name))?;
     Ok(value)
-}
-
-/// The member of `value`, its links those of the member `name` of the root.
-fn placed<T: Stored>(name: &str, value: &T) -> Done<Member> {
-    fn place(member: &mut Member, name: &str) {
-        match member {
-            Member::Group(group) => group.members.values_mut().for_each(|m| place(m, name)),
-            Member::Link(to) if !to.starts_with('/') => *to = format!("/{name}/{to}"),
-            Member::Link(_) | Member::Data(_) => {}
-        }
-    }
-    let mut member = value.store().map_err(|e| e.inside(name))?;
-    place(&mut member, name);
-    Ok(member)
 }
 
 /// That `found` is what this program writes, `written`, to the last bit.
@@ -408,7 +395,7 @@ fn same(found: &Member, written: &Member) -> Done<()> {
         (Member::Link(found), Member::Link(written)) if found == written => Ok(()),
         (Member::Link(found), Member::Link(written)) => Err(ProjectError::at(
             "",
-            format!("leads to {found:?}, not to {written:?}"),
+            format!("leads to {found}, not to {written}"),
         )),
         _ => Err(other()),
     }

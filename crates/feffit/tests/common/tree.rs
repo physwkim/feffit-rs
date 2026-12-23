@@ -21,7 +21,7 @@ fn group(from: &Group, place: &str, found: &mut BTreeMap<String, String>) {
         match member {
             Member::Group(member) => group(member, &place, found),
             Member::Link(to) => {
-                found.insert(place, format!("a link to {to:?}"));
+                found.insert(place, format!("a link to {to}"));
             }
             Member::Data(data) => {
                 attributes(&data.attributes, &place, found);

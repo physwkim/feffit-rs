@@ -5,7 +5,9 @@
 #[path = "common/tree.rs"]
 mod tree;
 
-use feffit::project::{Data, Grid, Group, Member, ProjectError, Value, open, put, save, take};
+use feffit::project::{
+    Data, Grid, Group, Link, Member, ProjectError, Value, open, put, save, take,
+};
 use tree::{Folder, Rng, contents};
 
 #[derive(Debug)]
@@ -283,7 +285,7 @@ fn what_stands_for_no_value_is_refused_with_its_place() {
         ),
         (
             "fit",
-            Member::Link("/all".into()),
+            Member::Link(Link::new("/all/fit", "/all")),
             "is a link, not a group, or a text that says why there is none",
         ),
         ("fit", Group::default().into(), "/x: is not there"),

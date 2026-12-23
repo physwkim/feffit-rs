@@ -10,7 +10,9 @@ use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use feffit::project::{Attribute, Data, Grid, Group, Member, ProjectError, Value, open, save};
+use feffit::project::{
+    Attribute, Data, Grid, Group, Link, Member, ProjectError, Value, open, save,
+};
 use rust_hdf5::format::messages::filter::FilterPipeline;
 use rust_hdf5::{DatatypeMessage, H5Dataset, H5File, H5Group, HBool, StorageLayout};
 use tree::{Folder, Rng, contents};
@@ -178,8 +180,24 @@ fn everything() -> Group {
             Value::Whole(1).into(),
         ),
         ("..", Value::Whole(2).into()),
-        ("link", Member::Link("/described".into())),
-        ("link to nothing", Member::Link("/g00009/title".into())),
+        ("link", Member::Link(Link::new("/link", "/described"))),
+        (
+            "links",
+            group([
+                ("a", Value::Whole(3).into()),
+                (
+                    "beside",
+                    Member::Link(Link::new("/links/beside", "/links/a")),
+                ),
+                ("around", Member::Link(Link::new("/links/around", "/links"))),
+                ("out", Member::Link(Link::new("/links/out", "/.."))),
+                (
+                    "over",
+                    Member::Link(Link::new("/links/over", "/numbers/n1")),
+                ),
+            ])
+            .into(),
+        ),
     ]);
     root.attributes = [
         ("whole".to_owned(), Attribute::Whole(-7)),
@@ -236,9 +254,8 @@ impl Rng {
         let mut group = Group::default();
         for _ in 0..self.below(7) {
             let name = self.text().replace(['/', '\0'], "_") + "n";
-            let member = match self.below(5) {
+            let member = match self.below(4) {
                 0 if depth < 4 => Member::Group(self.group(depth + 1)),
-                1 => Member::Link(format!("/{}", self.text().replace('\0', ""))),
                 _ => Member::Data(Data::from(self.value())),
             };
             group.members.insert(name, member);
@@ -258,6 +275,32 @@ impl Rng {
         };
         group
     }
+
+    /// A tree with links from any group to any member.
+    fn tree(&mut self) -> Group {
+        let mut root = self.group(0);
+        let found = contents(&root);
+        let places: Vec<&String> = found.keys().filter(|place| !place.contains('@')).collect();
+        let homes: Vec<&&String> = places.iter().filter(|p| p.ends_with('/')).collect();
+        for n in 0..self.below(6) {
+            let target = places[self.below(places.len())];
+            if target == "/" {
+                continue;
+            }
+            let home = homes[self.below(homes.len())];
+            let place = format!("{home}link{n}");
+            let link = Member::Link(Link::new(&place, target));
+            let mut group = &mut root;
+            for name in home.split('/').filter(|name| !name.is_empty()) {
+                group = match group.members.get_mut(name) {
+                    Some(Member::Group(group)) => group,
+                    other => panic!("{home}: {other:?}"),
+                };
+            }
+            group.members.insert(format!("link{n}"), link);
+        }
+        root
+    }
 }
 
 #[test]
@@ -265,7 +308,7 @@ fn a_tree_made_at_random_comes_back_as_it_was() {
     let folder = Folder::new("random");
     let path = folder.join("a.h5");
     for seed in 1..=300 {
-        let root = Rng(seed).group(0);
+        let root = Rng(seed).tree();
         write(&path, &root).unwrap_or_else(|e| panic!("seed {seed}: {e}"));
         let back = open(&path).unwrap_or_else(|e| panic!("seed {seed}: {e}"));
         assert_eq!(contents(&back), contents(&root), "seed {seed}");
@@ -367,6 +410,7 @@ fn what_the_file_cannot_hold_is_refused_with_its_place() {
         .attributes
         .insert("format".into(), Attribute::Text("x".into()));
     let one = || Member::from(Value::Whole(1));
+    let link = |place: &str, target: &str| Member::Link(Link::new(place, target));
     for (root, message) in [
         (group([("", one())]), "/: has a member named \"\""),
         (group([(".", one())]), "/: has a member named \".\""),
@@ -381,12 +425,28 @@ fn what_the_file_cannot_hold_is_refused_with_its_place() {
             "/t@encoding: is written by the saving itself",
         ),
         (
-            group([("l", Member::Link("t".into()))]),
-            "/l: leads to \"t\"",
+            group([("g", group([("l", link("/g/l", "/t"))]).into())]),
+            "/g/l: leads to /t, where nothing is",
         ),
         (
-            group([("l", Member::Link("/a\0".into()))]),
-            "/l: leads to \"/a\\0\"",
+            group([("l", link("/l", "/"))]),
+            "/l: leads to /, where nothing is",
+        ),
+        (
+            group([("l", link("/g/l", "/t")), ("t", one())]),
+            "/l: leads to ../t, out of the project",
+        ),
+        (
+            group([("a", link("/a", "/b")), ("b", link("/b", "/a"))]),
+            "/a: leads to /b, which is a link itself",
+        ),
+        (
+            group([
+                ("a", link("/a", "/g")),
+                ("b", link("/b", "/a/x")),
+                ("g", group([("x", one())]).into()),
+            ]),
+            "/b: leads to /a/x, where nothing is",
         ),
         (nested, "/g/g/g"),
         (headed, "/@format: is written by the saving itself"),
@@ -682,7 +742,7 @@ fn small() -> Group {
         ),
         (
             "group",
-            group([("link", Member::Link("/real".into()))]).into(),
+            group([("link", Member::Link(Link::new("/group/link", "/real")))]).into(),
         ),
     ]);
     root.attributes

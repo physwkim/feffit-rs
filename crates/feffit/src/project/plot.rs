@@ -1,7 +1,7 @@
 //! Curves of a group as NeXus programs know them, to draw them.
 
 use super::ProjectError;
-use super::tree::{Attribute, Group, Member, Value};
+use super::tree::{Attribute, Group, Link, Member, Value};
 
 /// How many values the list of `group` at `place` has, if there is one.
 fn points(group: &Group, place: &str) -> Option<usize> {
@@ -50,7 +50,7 @@ pub(super) fn draw(group: &mut Group, section: &str, axis: &str, drawn: &[&str])
     };
     let (home, name) = axis.split_once('/').unwrap_or((section, axis));
     if home != section {
-        let link = Member::Link(axis.to_owned());
+        let link = Member::Link(Link::new(&format!("{section}/{name}"), axis));
         plot.members.insert(name.to_owned(), link);
     }
     plot.attributes.insert("signal".to_owned(), text(signal));

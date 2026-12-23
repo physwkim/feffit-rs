@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use feffit::project::{Attribute, Data, Grid, Group, Member, ProjectError, Value};
+use feffit::project::{Attribute, Data, Grid, Group, Link, Member, ProjectError, Value};
 use feffit::xafsft::Window;
 
 use crate::tree::{Rng, contents};
@@ -207,7 +207,7 @@ pub fn a_member_of_another_kind_is_refused(root: &Group, through: Through) {
     ];
     let mut kinds: Vec<Member> = values.map(Member::from).into();
     kinds.push(Member::Group(Group::default()));
-    kinds.push(Member::Link("/x".into()));
+    kinds.push(Member::Link(Link::new("/a/b", "/a/c")));
     let kind_of = |member: &Member| match member {
         Member::Data(Data { value, .. }) => {
             let text = format!("{value:?}");
@@ -244,7 +244,7 @@ pub fn what_is_not_known_is_refused(root: &Group, through: Through) {
         let mut more = root.clone();
         match member_at(&mut more, &place) {
             Member::Link(to) => {
-                *to += "x";
+                *to = Link::new(&place, "/elsewhere");
                 assert_eq!(refused(through, more).0, place);
                 continue;
             }

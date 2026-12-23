@@ -37,38 +37,21 @@ pub fn take_part<P: Part>(root: &mut Group) -> Result<P::Saved, ProjectError> {
 
 /// Puts `value` into the group of the parts, as its member `name`.
 pub fn put_value<T: Stored>(root: &mut Group, name: &str, value: &T) -> Result<(), ProjectError> {
-    // By its whole path, which the links in it start with.
-    let mut alone = Group::default();
-    put(&mut alone, &path(name), value)?;
     let project = (root.members.entry(PROJECT.to_owned()))
         .or_insert_with(|| Group::of_class("NXentry").into());
     let Member::Group(project) = project else {
         return Err(ProjectError::at(format!("/{PROJECT}"), "is no group"));
     };
-    for member in alone.members.into_values() {
-        if project.members.insert(name.to_owned(), member).is_some() {
-            return Err(ProjectError::at(
-                format!("/{}", path(name)),
-                "is there twice",
-            ));
-        }
-    }
-    Ok(())
+    put(project, name, value).map_err(|e| e.inside(PROJECT))
 }
 
 /// Takes what [`put_value`] put out of `root`.
 pub fn take_value<T: Stored>(root: &mut Group, name: &str) -> Result<T, ProjectError> {
-    let mut alone = Group::default();
-    if let Some(Member::Group(project)) = root.members.get_mut(PROJECT)
-        && let Some(member) = project.members.remove(name)
-    {
-        alone.members.insert(path(name), member);
-    }
-    take(&mut alone, &path(name))
-}
-
-fn path(name: &str) -> String {
-    format!("{PROJECT}/{name}")
+    let taken = match root.members.get_mut(PROJECT) {
+        Some(Member::Group(project)) => take(project, name),
+        _ => take(&mut Group::default(), name),
+    };
+    taken.map_err(|e| e.inside(PROJECT))
 }
 
 /// That nothing is left in `root` once every part is taken. Whatever is left
@@ -82,7 +65,7 @@ pub fn all_taken(root: &Group) -> Result<(), ProjectError> {
         match member {
             Member::Group(project) if name == PROJECT => {
                 if let Some(name) = project.members.keys().next() {
-                    return unknown(format!("/{}", path(name)));
+                    return unknown(format!("/{PROJECT}/{name}"));
                 }
                 if project.attributes != Group::of_class("NXentry").attributes {
                     return unknown(format!("/{PROJECT}@"));

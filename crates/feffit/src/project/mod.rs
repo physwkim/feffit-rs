@@ -24,7 +24,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub use crate::record;
 pub use groups::{put_groups, take_groups};
 pub use record::{Field, Record, Stored, put, take};
-pub use tree::{Attribute, Attributes, Data, Grid, Group, Member, Value};
+pub use tree::{Attribute, Attributes, Data, Grid, Group, Link, Member, Value};
 
 /// The version of the layout [`save`] writes. It is 0 until the layout is
 /// complete, and no later version reads a file of version 0.
@@ -121,6 +121,7 @@ impl From<io::Error> for ProjectError {
 /// Writes `root` to the file at `path`, for the program `creator` of version
 /// `creator_version`. An older file there is replaced only by a complete new
 /// one: when this fails, it is as it was and nothing else is left beside it.
+/// A link that leads to no value and no group of `root` is refused.
 /// Where `path` is a symbolic link, the file it leads to is the one replaced.
 pub fn save(
     path: impl AsRef<Path>,
