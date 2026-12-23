@@ -710,6 +710,10 @@ versioned independently.
   they have a gap because the energy was measured three times, or twice
   at an end. Plot Data drew a slope of 0 there, and its peak search,
   averages and saved tables took it as measured.
+- Two variables, or peaks, of which the data tell only the sum have no
+  uncertainty, and the fit names them and says to fix one. lmfit gives
+  each a number made of the error of its differences: ± 0.57 for a value
+  that may be anything.
 
 ## [0.4.1] - 2026-12-17
 

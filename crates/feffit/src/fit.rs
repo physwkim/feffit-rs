@@ -137,6 +137,12 @@ impl std::fmt::Display for NoErrors {
                 f,
                 "the search gave up after {nfev} evaluations; run it again from better values"
             ),
+            NoErrors::Flat(names) if names.len() > 1 => write!(
+                f,
+                "the fit does not change with {}, or with one only as with the others; fix one of \
+                 them",
+                names.join(", ")
+            ),
             NoErrors::Flat(names) => write!(
                 f,
                 "the fit does not change with {}, or only as it does with another variable; fix it",

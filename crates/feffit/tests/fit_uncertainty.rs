@@ -5,9 +5,12 @@ use std::path::PathBuf;
 
 use feffit::feffdat::FeffPath;
 use feffit::params::Parameters;
-use feffit::xasdata::Window;
+use feffit::xasdata::process::peakfit::{Lineshape, PeakSpace, Shape, peak_fit};
+use feffit::xasdata::{Window, XasGroup};
 use feffit::xasproc::{LincomboParams, lincombo_fit};
-use feffit::{DataSet, FeffitResult, FitDataSet, FitSpace, PathSpec, Spec, Transform, feffit};
+use feffit::{
+    DataSet, FeffitResult, FitDataSet, FitSpace, NoErrors, PathSpec, Spec, Transform, feffit,
+};
 
 /// A fit of one Cu path, `amp` = 0.9 and `σ²` = 0.004, over k from 3 to `kmax`
 /// with the variables and definitions of `params`, and `specs` for its e0,
@@ -237,6 +240,208 @@ fn variables_all_on_their_bounds_have_no_uncertainties() {
         let said = format!("{fit:?}");
         assert!(said.contains(r#"on_bound: ["amp"]"#), "{said}");
         assert_eq!(fit.best[0].stderr, None, "{said}");
+    }
+}
+
+/// The fit of `amp`, `ss` and two more, each with its start, min and max, to
+/// data of e0 and ΔR 0.
+fn with_two(two: [[f64; 3]; 2], e0: &str, deltar: &str) -> FeffitResult {
+    let mut params = variables(&[("amp", 0.8), ("ss", 0.003)]);
+    for (name, [start, min, max]) in ["e1", "e2"].into_iter().zip(two) {
+        params.add_var_bounded(name, start, min, max).unwrap();
+    }
+    fitted(&mut params, 13.0, [e0, deltar, "ss", "0*amp"])
+}
+
+fn flat(fit: &FeffitResult) -> bool {
+    fit.covar == Err(NoErrors::Flat(vec!["e1".to_owned(), "e2".to_owned()]))
+}
+
+/// Two variables of which the model takes a sum can be anywhere in their
+/// ranges, narrow or wide: neither is on an end, and neither has an uncertainty.
+#[test]
+fn variables_known_only_by_their_sum_are_named_and_on_no_bound() {
+    let [none, inf] = FREE;
+    let mut wrong = Vec::new();
+    for (two, best) in [
+        ([[0.35, 0.0, 1.0], [0.6, 0.0, 1.0]], [0.5, 0.4]),
+        ([[0.3, none, inf], [0.4, none, inf]], [0.0, 0.0]),
+        ([[0.3, -5.0, 5.0], [0.3, -5.0, 5.0]], [0.0, 0.0]),
+        ([[0.3, -5.0, 5.0], [0.4, -8.0, 9.0]], [0.0, 0.0]),
+        ([[0.3, -5.0, 1e4], [0.3, -5.0, 1e4]], [0.0, 0.0]),
+        ([[0.3, -5.0, 1e4], [0.4, -5.0, 1e4]], [0.0, 0.0]),
+        ([[0.3, -5.0, 1e3], [0.4, -5.0, 1e4]], [0.0, 0.0]),
+        ([[0.3, -5.0, 1e4], [0.4, -5.0, 5.0]], [0.0, 0.0]),
+        ([[0.3, -1e9, 1e9], [0.4, -1e9, 1e9]], [0.0, 0.0]),
+        ([[0.3, -5.0, inf], [0.4, -5.0, inf]], [0.0, 0.0]),
+        ([[0.3, -5.0, inf], [0.4, none, inf]], [0.0, 0.0]),
+        ([[0.3, -5.0, 5.0], [0.4, none, inf]], [0.0, 0.0]),
+        ([[-4.0, -5.0, 5.0], [0.4, -5.0, 0.4]], [0.0, 0.0]),
+        // The one can only leave its min when the other falls.
+        ([[0.3, 0.3, 5.0], [0.4, -5.0, 5.0]], [0.3, -0.3]),
+    ] {
+        for plus in ["+", "- 2*", "+ 1e-3*"] {
+            let e0 = format!("(e1 - {}) {plus} (e2 - {})", best[0], best[1]);
+            let fit = with_two(two, &e0, "0*amp");
+            let near = (fit.best[0].value - 0.9).abs() < 1e-4;
+            if !near || !fit.on_bound.is_empty() || !flat(&fit) {
+                let FeffitResult {
+                    on_bound, covar, ..
+                } = &fit;
+                wrong.push(format!(
+                    "{e0} {two:?}: on {on_bound:?}, {covar:?}, {:?}",
+                    fit.best
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Where both are at the end that keeps them from sliding they are on it, and the
+/// others have the uncertainties that they have with one variable for the sum.
+#[test]
+fn variables_known_by_their_sum_are_on_the_bounds_that_hold_both() {
+    let mut params = variables(&[("amp", 0.8), ("ss", 0.003)]);
+    params.add_var_bounded("e", 0.3, 0.0, 1.0).unwrap();
+    let alone = fitted(&mut params, 13.0, ["e", "0*amp", "ss", "0*amp"]);
+    for two in [
+        [[0.3, 0.0, 1.0], [0.4, 0.0, 1.0]],
+        [[0.3, 0.0, 1e4], [0.4, 0.0, FREE[1]]],
+    ] {
+        let fit = with_two(two, "e1 + e2", "0*amp");
+        let said = format!("{two:?} {fit:?}");
+        assert_eq!(fit.on_bound, ["e1", "e2"], "{said}");
+        for (got, want) in fit.best.iter().zip(&alone.best).take(2) {
+            let noise = fit.chi2_reduced.unwrap() / alone.chi2_reduced.unwrap();
+            let (got, want) = (got.stderr.unwrap(), want.stderr.unwrap() * noise.sqrt());
+            assert!((got / want - 1.0).abs() < 0.01, "{got}, not {want}: {said}");
+        }
+    }
+}
+
+/// What else tells the two apart, here ever less of ΔR, gives each the
+/// uncertainty that follows from the sum's and ΔR's own, or none.
+#[test]
+fn variables_all_but_known_by_their_sum_have_no_false_uncertainty() {
+    let of_two = with_two(
+        [[0.3, FREE[0], FREE[1]], [0.0, FREE[0], FREE[1]]],
+        "e1",
+        "e2",
+    );
+    let covar = of_two.covar.unwrap();
+    let of = |i: usize, j: usize| covar[i][j].unwrap();
+    let mut wrong = Vec::new();
+    for range in [FREE, [-1e3, 1e3], [-1e3, FREE[1]]] {
+        for tenths in 10..=100 {
+            let share = 10_f64.powf(-0.1 * f64::from(tenths));
+            let of_1 = of(2, 2) + of(3, 3) / share / share - 2.0 * of(2, 3) / share;
+            let want = [of_1.sqrt(), of(3, 3).sqrt() / share];
+            let two = [[0.3, range[0], range[1]], [0.4, range[0], range[1]]];
+            let fit = with_two(two, "e1 + e2", &format!("{share:e}*e2"));
+            let told = fit.best[2..]
+                .iter()
+                .zip(want)
+                .all(|(b, want)| b.stderr.is_some_and(|e| (e / want - 1.0).abs() < 0.1));
+            let known = tenths <= 40;
+            if !fit.on_bound.is_empty() || !(told || flat(&fit) && !known) {
+                let FeffitResult {
+                    on_bound, covar, ..
+                } = &fit;
+                let best = &fit.best[2..];
+                wrong.push(format!(
+                    "{share:e} {range:?}: {best:?}, not {want:?}, on {on_bound:?}, {:?}",
+                    covar.as_ref().err()
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// An uncertainty of ten thousand times the range brings neither end nearer.
+#[test]
+fn a_variable_that_the_data_hardly_tell_is_not_on_its_bound() {
+    let mut params = variables(&[("amp", 0.8), ("ss", 0.003), ("e", 0.0)]);
+    let known = fitted_with(5.0, &mut params, 13.0, ["e", "0*amp", "ss", "0*amp"]);
+    let e0 = format!("{} + 1e-5*(e - 0.35)", known.best[2].value);
+    for [min, max] in [[0.0, 1.0], [0.0, FREE[1]], [FREE[0], 1.0]] {
+        for start in [0.35, 0.6] {
+            let mut params = variables(&[("amp", 0.8), ("ss", 0.003)]);
+            params.add_var_bounded("e", start, min, max).unwrap();
+            let fit = fitted_with(5.0, &mut params, 13.0, [&e0, "0*amp", "ss", "0*amp"]);
+            let said = format!("{start} in {min}..{max}: {:?} {:?}", fit.best, fit.covar);
+            assert!(fit.on_bound.is_empty(), "{said}");
+            let e = fit.best[2].stderr.unwrap_or_else(|| panic!("{said}"));
+            assert!(e > 1e3, "{said}");
+        }
+    }
+}
+
+/// Two peaks at one place, of which only the sum of the heights is known.
+#[test]
+fn peaks_known_only_by_their_sum_have_no_error_and_are_on_no_end() {
+    let energy: Vec<f64> = (0..200).map(|i| 0.1 * f64::from(i)).collect();
+    let mut group = XasGroup::from_mu("g", energy.clone(), vec![0.0; 200]);
+    group.e0 = Some(10.0);
+    let peak = |e: f64| (-(e - 10.0).powi(2) / 2.0).exp();
+    group.flat = Some(
+        energy
+            .iter()
+            .map(|&e| peak(e) + 0.01 * (31.0 * e).cos())
+            .collect(),
+    );
+    let of = |name: &str, height: f64| Lineshape {
+        name: name.to_owned(),
+        shape: Shape::Gaussian,
+        values: [height, 10.0, 1.0, 0.0],
+        fixed: [false, true, true, true],
+    };
+    let of = [of("one", 0.7), of("two", 1.4)];
+    let fit = peak_fit(&group, PeakSpace::Flat, -10.0, 10.0, &of, true).unwrap();
+    assert!(fit.rfactor < 1e-3, "{fit:?}");
+    assert_eq!((fit.on_bound, fit.errors), (Vec::new(), vec![[None; 4]; 2]));
+}
+
+/// Two standards that differ by some millionths can stand for each other: where
+/// the data leave the weights inside their range they are on no end of it.
+#[test]
+fn weights_known_only_by_their_sum_are_on_no_bound() {
+    let points = |f: fn(f64) -> f64| (0..150).map(move |i| f(0.02 * f64::from(i)));
+    let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+    let one: Vec<f64> = points(|x| (3.0 * x).sin()).collect();
+    let apart: Vec<f64> = points(|x| (-x).exp()).collect();
+    let less = dot(&apart, &one) / dot(&one, &one);
+    let apart: Vec<f64> = apart.iter().zip(&one).map(|(a, b)| a - less * b).collect();
+    let mut noise: Vec<f64> = points(|x| 0.05 * (1550.0 * x).cos()).collect();
+    for of in [&one, &apart] {
+        let has = dot(&noise, of) / dot(of, of);
+        noise.iter_mut().zip(of).for_each(|(n, a)| *n -= has * a);
+    }
+    for (weights, sum_to_one) in [([0.35, 0.6], false), ([0.35, 0.65], true)] {
+        for share in [1e-3, 1e-5, 1e-7] {
+            let two: Vec<f64> = one.iter().zip(&apart).map(|(a, b)| a + share * b).collect();
+            let mix = one.iter().zip(&two).zip(&noise);
+            let mix: Vec<f64> = mix
+                .map(|((a, b), n)| weights[0] * a + weights[1] * b + n)
+                .collect();
+            let p = LincomboParams {
+                sum_to_one,
+                bounded: true,
+            };
+            let fit = lincombo_fit(&mix, &[one.clone(), two], &p).unwrap();
+            let said = format!("{share} {fit:?}");
+            assert!((fit.weights[0] - 0.35).abs() < 0.01, "{said}");
+            assert!(fit.on_bound.is_empty(), "{said}");
+            let within = 0.05 / 2_f64.sqrt() / dot(&apart, &apart).sqrt() / share;
+            assert!(
+                fit.stderr
+                    .iter()
+                    .flatten()
+                    .all(|e| (e / within - 1.0).abs() < 0.1),
+                "{within} {said}"
+            );
+        }
     }
 }
 

@@ -17,9 +17,17 @@ const TINY: f64 = 1.0e-15;
 /// variable gives no better distance.
 const INSIDE: f64 = 0.1;
 
-/// How near a bound, in uncertainties of the value, the value is on it. A
-/// search whose best is past the bound stops within some 1e-6 of it.
+/// How near a bound, in uncertainties of the value and in its range, the value is
+/// on it. A search whose best is past the bound stops within some 1e-6 of it.
 const ON: f64 = 1e-4;
+
+/// How many times the uncertainty that a value has with the others fixed its own
+/// may be, for lmfit's differences to tell it: they may be off by a hundredth.
+const APART: f64 = 100.0;
+
+/// How many times what its slopes are off by a mix of values must change the
+/// residual by, for them to tell the values apart.
+const TELLS: f64 = 10.0;
 
 /// How near a bound, in roundings of the value, the value is the bound's.
 const AT: f64 = 10.0;
@@ -172,9 +180,16 @@ impl Bounds {
         self.to_internal(if on_min { self.min } else { self.max })
     }
 
-    /// Whether `value`, known to `within`, is on its min or max.
+    /// Whether `value`, known to `within`, is on its min or max. That it is near
+    /// it by an uncertainty beyond its range, or beyond itself where that has one
+    /// side, tells nothing.
     pub(crate) fn on(self, value: f64, within: f64) -> bool {
-        (value - self.min).min(self.max - value) <= ON * within
+        let own = if self.two_sided() {
+            self.unit()
+        } else {
+            value.abs().max(self.unit())
+        };
+        (value - self.min).min(self.max - value) <= ON * within.min(own)
     }
 
     fn two_sided(self) -> bool {
@@ -239,6 +254,12 @@ impl BoundedFit {
     /// held at 0. On the bound such a value changes the residual by no more than
     /// its rounding, and is left out. The search has its result by now, so a step
     /// that the model refuses tells nothing either.
+    ///
+    /// Of values that do the same, as two of which the model takes the sum, any
+    /// difference is what the steps are off by. lmfit's covariance has one for
+    /// each, of no meaning, so the values are [asked](alike) whether they are told
+    /// apart; those that are not have none. Where bounds keep all of them from
+    /// moving together, one stands for them.
     fn ended<F, E>(
         search: LmResult,
         mut resid: F,
@@ -256,13 +277,19 @@ impl BoundedFit {
         let noise = search.fnorm / (freedom as f64).sqrt();
         let told = (0..n).all(|j| bounds[j].tells(u[j], cfg));
         let lmfits = search.covar();
+        let apart = lmfits.as_ref().is_some_and(|of| {
+            (search.ipvt.iter().zip(&search.fjac).enumerate())
+                .all(|(k, (&j, r))| of[j][j].sqrt() * enorm(&r[..=k]) < APART)
+        });
+        let mut stood_for = vec![false; n];
         let covar = loop {
             if n == 0 || !search.converged() {
                 break Err(Vec::new());
             }
             let none_held = !held.contains(&true);
             let mut covar = vec![vec![0.0; n]; n];
-            if let (Some(of), true) = (&lmfits, told && none_held) {
+            let mut flat = Vec::new();
+            if let (Some(of), true) = (&lmfits, told && apart && none_held) {
                 let slope = |j: usize| bounds[j].scale_gradient(u[j]);
                 for (i, row) in covar.iter_mut().enumerate() {
                     (row.iter_mut().enumerate())
@@ -272,23 +299,27 @@ impl BoundedFit {
                 let at = at(u, &held, bounds);
                 let there = resid(&at).ok().filter(|r| enorm(r).is_finite());
                 let end = there.map_or_else(|| (u.clone(), search.fvec.clone()), |r| (at, r));
-                let columns = columns(&mut resid, &end, bounds, cfg);
-                lost = columns.iter().map(Option::is_none).collect();
+                let rates = columns(&mut resid, &end, bounds, cfg);
+                lost = (rates.iter().zip(&stood_for))
+                    .map(|(rate, &other)| rate.is_none() || other)
+                    .collect();
                 let kept: Vec<usize> = (0..n).filter(|&j| !lost[j]).collect();
-                let end = search.of(
-                    &kept,
-                    columns
-                        .into_iter()
-                        .flatten()
-                        .map(|[once, _]| once)
-                        .collect(),
-                );
+                let slopes = rates.iter().zip(&lost).filter(|(_, lost)| !**lost);
+                let slopes = slopes.filter_map(|(rate, _)| Some(rate.as_ref()?.slope.clone()));
+                let mut end = search.of(&kept, slopes.collect());
+                for (k, r) in end.fjac.iter_mut().enumerate() {
+                    // Not even a rounding is left of it beside the others.
+                    if r[k] == 0.0 {
+                        r[k] = f64::EPSILON * enorm(&r[..k]);
+                    }
+                }
                 let Some(of) = end.covar() else {
                     break Err(end.flat().into_iter().map(|k| kept[k]).collect());
                 };
                 for (row, &i) in of.iter().zip(&kept) {
                     row.iter().zip(&kept).for_each(|(c, &j)| covar[i][j] = *c);
                 }
+                flat = alike(&covar, &rates);
             }
             let near = |&j: &usize| {
                 let within = noise * covar[j][j].sqrt();
@@ -297,13 +328,31 @@ impl BoundedFit {
             let near: Vec<usize> = (0..n).filter(near).collect();
             if !near.is_empty() {
                 near.into_iter().for_each(|j| held[j] = true);
-            } else if none_held && told && lmfits.is_none() {
-                break Err(search.flat());
-            } else if none_held && lost.contains(&true) {
-                break Err((0..n).filter(|&j| lost[j]).collect());
-            } else {
-                break Ok(covar);
+                continue;
             }
+            // Which way each of them can go: up from its min and down from its max.
+            let ways: Vec<f64> = (0..n)
+                .map(|j| match bounds[j].to_external(u[j]) {
+                    _ if !held[j] => 0.0,
+                    v if v - bounds[j].min <= bounds[j].max - v => 1.0,
+                    _ => -1.0,
+                })
+                .collect();
+            if let Some(&last) = flat.last()
+                && !moves(&covar, &flat, &ways)
+            {
+                stood_for[last] = true;
+                continue;
+            }
+            let untold = |j: &usize| flat.contains(j) || none_held && lost[*j];
+            let untold: Vec<usize> = (0..n).filter(untold).collect();
+            break if !untold.is_empty() {
+                Err(untold)
+            } else if none_held && told && lmfits.is_none() {
+                Err(search.flat())
+            } else {
+                Ok(covar)
+            };
         };
         BoundedFit {
             search,
@@ -367,6 +416,45 @@ where
     held
 }
 
+/// Which of the values do no more than others do: when one of them moves and the
+/// others follow, the residual changes by no more than their `rates` are off by.
+/// Each is taken by what it changes the residual by, so that one which only
+/// correlates with them is not among them.
+fn alike(covar: &[Vec<f64>], rates: &[Option<Rate>]) -> Vec<usize> {
+    let sizes: Vec<f64> = rates.iter().map(size).collect();
+    let flat = |&j: &usize| {
+        let alone = covar[j][j] * sizes[j];
+        let with = |(k, rate): (usize, &Option<Rate>)| {
+            let off = rate.as_ref().map_or(0.0, |rate| rate.off / sizes[k]);
+            off * (covar[k][j].abs() * sizes[k] / alone).min(1.0)
+        };
+        let off: f64 = rates.iter().enumerate().map(with).sum();
+        alone > 0.0 && 1.0 <= TELLS * covar[j][j].sqrt() * sizes[j] * off
+    };
+    (0..covar.len()).filter(flat).collect()
+}
+
+/// Whether some of the values that are `flat` can move with the others of them,
+/// when those on a bound go only their `ways` and the others, 0 there, go both.
+fn moves(covar: &[Vec<f64>], flat: &[usize], ways: &[f64]) -> bool {
+    let to = |j: usize, k: usize| covar[k][j] / (covar[j][j] * covar[k][k]).sqrt();
+    let open = |j: usize, way: f64| (flat.iter()).all(|&k| way * ways[k] * to(j, k) > -0.1);
+    (flat.iter()).any(|&j| ways[j] == 0.0 || open(j, 1.0) || open(j, -1.0))
+}
+
+/// How the residual changes with a value.
+struct Rate {
+    /// By a step and one twice as long: over one it is off by the bend, and two
+    /// values that do the same would seem to differ.
+    slope: Vec<f64>,
+    /// How far the slopes over the two are apart.
+    off: f64,
+}
+
+fn size(rate: &Option<Rate>) -> f64 {
+    rate.as_ref().map_or(0.0, |rate| enorm(&rate.slope))
+}
+
 /// How the residual changes with each value from `end`, as [`column()`]: over
 /// lmfit's step where that tells it, or else over one of the value itself. That
 /// of one without bounds is what lmfit takes at 0, beside which a share of the
@@ -376,7 +464,7 @@ fn columns<F, E>(
     end: &(Vec<f64>, Vec<f64>),
     bounds: &[Bounds],
     cfg: &LmfitConfig,
-) -> Vec<Option<[Vec<f64>; 2]>>
+) -> Vec<Option<Rate>>
 where
     F: FnMut(&[f64]) -> Result<Vec<f64>, E>,
 {
@@ -395,14 +483,13 @@ where
 /// its residual. Each of the `steps` is where the variable goes and how much the
 /// value changes by that, and the same of one twice as long: the first over
 /// which both have one slope is taken, or else the one that comes nearest.
-/// `None` where that is not near, as the slopes of rounding are not. Given are
-/// the slopes over it and over twice it.
+/// `None` where that is not near, as the slopes of rounding are not.
 fn column<F, E>(
     resid: &mut F,
     end: &(Vec<f64>, Vec<f64>),
     j: usize,
     steps: impl IntoIterator<Item = [(f64, f64); 2]>,
-) -> Option<[Vec<f64>; 2]>
+) -> Option<Rate>
 where
     F: FnMut(&[f64]) -> Result<Vec<f64>, E>,
 {
@@ -418,10 +505,13 @@ where
         let (Some(once), Some(twice)) = (rate(once), rate(twice)) else {
             continue;
         };
-        let apart: Vec<f64> = once.iter().zip(&twice).map(|(a, b)| a - b).collect();
-        let apart = enorm(&apart) / enorm(&once).max(enorm(&twice));
+        let bend: Vec<f64> = once.iter().zip(&twice).map(|(a, b)| a - b).collect();
+        let most = enorm(&once).max(enorm(&twice));
+        let off = enorm(&bend).max(f64::EPSILON * most);
+        let apart = off / most;
         if apart < nearest.0 {
-            nearest = (apart, Some([once, twice]));
+            let slope = once.iter().zip(&bend).map(|(a, b)| a + b).collect();
+            nearest = (apart, Some(Rate { slope, off }));
         }
         if apart < 0.01 {
             break;
@@ -507,13 +597,22 @@ impl Spread {
     }
 }
 
+/// A Gauss-Newton step of the values.
+struct Onward {
+    to: Vec<f64>,
+    /// The share of χ² that it takes if the residual is linear in the values.
+    share: f64,
+    /// How many times what the slopes and the rounding of the values are off by
+    /// it changes the residual.
+    told: f64,
+}
+
 /// A place in a search of the values themselves, with how the residual changes
-/// from there with each, over a step and over twice it, `None` where that is not
-/// told.
+/// from there with each, `None` where that is not told.
 struct Place {
     x: Vec<f64>,
     fvec: Vec<f64>,
-    rates: Vec<Option<[Vec<f64>; 2]>>,
+    rates: Vec<Option<Rate>>,
 }
 
 impl Place {
@@ -534,31 +633,32 @@ impl Place {
 
     /// How much the residual changes with each value.
     fn sizes(&self) -> Vec<f64> {
-        let size = |rate: &Option<[Vec<f64>; 2]>| rate.as_ref().map_or(0.0, |[r, _]| enorm(r));
         self.rates.iter().map(size).collect()
     }
 
-    /// Where a Gauss-Newton step of the values inside their `bounds` leads, and
-    /// the share of χ² that it takes if the residual is linear in them. `damp`
-    /// shortens it, as Levenberg and Marquardt do, by the `sizes` of the most that
-    /// each has changed the residual.
-    fn onward(&self, bounds: &[Bounds], damp: f64, sizes: &[f64]) -> (Vec<f64>, f64) {
+    /// A Gauss-Newton step of the values inside their `bounds`. `damp` shortens it,
+    /// as Levenberg and Marquardt do, by the `sizes` of the most that each has
+    /// changed the residual.
+    fn onward(&self, bounds: &[Bounds], damp: f64, sizes: &[f64]) -> Onward {
         let (n, misfit) = (bounds.len(), enorm(&self.fvec));
         if misfit == 0.0 {
-            return (self.x.clone(), 0.0);
+            return Onward {
+                to: self.x.clone(),
+                share: 0.0,
+                told: 0.0,
+            };
         }
         // In units of the misfit and, for a value, of what changes it by that.
-        let damp = damp.max(SEEN.powi(2));
         let unit: Vec<f64> = (sizes.iter())
             .map(|&s| if s > 0.0 { misfit / s } else { 1.0 })
             .collect();
-        // By both steps the slope at the place: over one it is off by the bend, and
-        // two values that do the same would seem to differ.
-        let slope = |[once, twice]: &[Vec<f64>; 2], i: usize| 2.0 * once[i] - twice[i];
+        let off = |j: usize| (self.rates[j].as_ref()).map_or(0.0, |r| r.off / misfit * unit[j]);
+        // The whole step tells what is left to go: not by a mix of values that does
+        // no more than their slopes are off by.
+        let trusted = |j: usize| if damp > 0.0 { 0.0 } else { TELLS * off(j) };
+        let damp = damp.max(SEEN.powi(2));
         let of = DMatrix::from_fn(self.fvec.len(), n + 1, |i, j| match self.rates.get(j) {
-            Some(rate) => rate
-                .as_ref()
-                .map_or(0.0, |r| slope(r, i) / misfit * unit[j]),
+            Some(rate) => rate.as_ref().map_or(0.0, |r| r.slope[i] / misfit * unit[j]),
             None => -self.fvec[i] / misfit,
         });
         let r = of.qr().r();
@@ -570,7 +670,7 @@ impl Place {
         let step = Linear {
             a: DMatrix::from_fn(m + n, n, |i, j| match i.checked_sub(m) {
                 None => a[(i, j)],
-                Some(i) if i == j => damp.sqrt(),
+                Some(i) if i == j => damp.sqrt().hypot(trusted(j)),
                 Some(_) => 0.0,
             }),
             y: DVector::from_fn(m + n, |i, _| if i < m { y[i] } else { 0.0 }),
@@ -584,26 +684,22 @@ impl Place {
         };
         let (step, _) = step.solve(DVector::zeros(n));
         let to = |j: usize| bounds[j].to_internal(value[j] + step[j] * unit[j]);
-        let left = (a * &step - y).norm_squared();
-        ((0..n).map(to).collect(), 1.0 - left)
-    }
-
-    /// What a whole step still changes: the share of χ² that it takes, and the
-    /// residual by so many times what the rounding of the values does.
-    fn left(&self, bounds: &[Bounds], sizes: &[f64]) -> (f64, f64) {
-        let (_, share) = self.onward(bounds, 0.0, sizes);
-        let each = self.sizes().into_iter().zip(self.x.iter().zip(bounds));
-        let rounding: f64 = each.map(|(size, (&u, b))| size * b.rounding(u)).sum();
-        let by = share.max(0.0).sqrt() * enorm(&self.fvec);
-        (share, if by > 0.0 { by / rounding } else { 0.0 })
+        let change = a * &step;
+        let rounding = |j: usize| bounds[j].rounding(self.x[j]) / unit[j];
+        let off = |j: usize| off(j) * step[j].abs() + a.column(j).norm() * rounding(j);
+        Onward {
+            to: (0..n).map(to).collect(),
+            share: 1.0 - (&change - y).norm_squared(),
+            told: change.norm() / (0..n).map(off).sum::<f64>().max(f64::MIN_POSITIVE),
+        }
     }
 }
 
 /// `search`, which ended or, with an error, began at `start`, led on to a minimum:
 /// to where a whole Gauss-Newton step of the values inside their `bounds` takes no
-/// more than [`LEFT`] of χ², or changes no more than their rounding does. lmfit's
-/// asks this only of the step it takes, which may be cut short. A search that does
-/// not get there has not converged.
+/// more than [`LEFT`] of χ², or changes no more than their slopes and rounding are
+/// off by. lmfit's asks this only of the step it takes, which may be cut short. A
+/// search that does not get there has not converged.
 fn to_a_minimum<F, E>(
     search: Result<LmResult, E>,
     start: &[f64],
@@ -644,26 +740,26 @@ where
     }
     let n = bounds.len();
     let mut place = Place::at(from, &mut resid, bounds, cfg);
-    let ended = |(share, roundings): (f64, f64), least| share <= least || roundings <= 1.0;
+    let ended = |step: &Onward, least| step.share <= least || step.told <= 1.0;
     let mut sizes = place.sizes();
-    let mut left = place.left(bounds, &sizes);
+    let mut left = place.onward(bounds, 0.0, &sizes);
     let widen = |sizes: &mut Vec<f64>, by: &Place| {
         let each = sizes.iter_mut().zip(by.sizes());
         each.for_each(|(most, size)| *most = size.max(*most));
     };
-    if !ended(left, LEFT)
+    if !ended(&left, LEFT)
         && let Ok(there) = resid(start)
     {
         let from = (start.to_vec(), there);
         widen(&mut sizes, &Place::at(from, &mut resid, bounds, cfg));
-        left = place.left(bounds, &sizes);
+        left = place.onward(bounds, 0.0, &sizes);
     }
-    if ended(left, LEFT) && search.as_ref().is_ok_and(LmResult::converged) {
+    if ended(&left, LEFT) && search.as_ref().is_ok_and(LmResult::converged) {
         return search;
     }
     let (mut damp, mut harder) = (1e-3, 2.0);
-    while !ended(left, cfg.ftol) && damp < 1e12 && nfev.get() < cfg.maxfev(n) {
-        let (to, share) = place.onward(bounds, damp, &sizes);
+    while !ended(&left, cfg.ftol) && damp < 1e12 && nfev.get() < cfg.maxfev(n) {
+        let Onward { to, share, .. } = place.onward(bounds, damp, &sizes);
         let took = |r: &Vec<f64>| 1.0 - (enorm(r) / enorm(&place.fvec)).powi(2);
         let there = resid(&to).ok().map(|r| (took(&r) / share, r));
         if let Some((kept, there)) = there.filter(|(kept, _)| *kept > 1e-4) {
@@ -671,16 +767,16 @@ where
             harder = 2.0;
             place = Place::at((to, there), &mut resid, bounds, cfg);
             widen(&mut sizes, &place);
-            left = place.left(bounds, &sizes);
+            left = place.onward(bounds, 0.0, &sizes);
         } else {
             damp *= harder;
             harder *= 2.0;
         }
     }
     let m = place.fvec.len();
-    let slope = |(j, rate): (usize, Option<[Vec<f64>; 2]>)| {
+    let slope = |(j, rate): (usize, Option<Rate>)| {
         let by = bounds[j].scale_gradient(place.x[j]);
-        rate.map_or(vec![0.0; m], |[r, _]| r.iter().map(|r| r * by).collect())
+        rate.map_or(vec![0.0; m], |r| r.slope.iter().map(|r| r * by).collect())
     };
     let fjac = place.rates.into_iter().enumerate().map(slope).collect();
     let end = LmResult {
@@ -688,7 +784,11 @@ where
         x: place.x,
         fvec: place.fvec,
         nfev: begun + nfev.get(),
-        info: if left.0 <= LEFT || left.1 <= AT { 1 } else { 5 },
+        info: if left.share <= LEFT || left.told <= TELLS {
+            1
+        } else {
+            5
+        },
         ipvt: Vec::new(),
         fjac: Vec::new(),
     };
@@ -861,6 +961,35 @@ mod tests {
         let x0 = [1.0, bounds.to_internal(start)];
         let found = by(&mut resid, &x0, &[free, bounds]);
         (found, evaluations)
+    }
+
+    /// Whatever its uncertainty, a value far from an end by the range, or by its
+    /// own size where there is no other, is not on it.
+    #[test]
+    fn a_value_is_on_a_bound_near_it_both_by_its_uncertainty_and_its_range() {
+        for (min, max, end, own) in [
+            (0.0, 1.0, 0.0, 1.0),
+            (0.0, 1.0, 1.0, 1.0),
+            (-5.0, 1e4, -5.0, 1e4),
+            (0.0, NONE, 0.0, 1.0),
+            (-NONE, 0.0, 0.0, 1.0),
+            (1e6, NONE, 1e6, 1e6),
+            (-NONE, -1e6, -1e6, 1e6),
+        ] {
+            let b = Bounds { min, max };
+            let into = if end == min { 1.0 } else { -1.0 };
+            for within in [1e-3 * own, 0.9 * own, own, 1e3 * own, 1e12 * own, NONE] {
+                let near = ON * within.min(own);
+                let on = |share: f64| b.on(end + into * share * near, within);
+                assert!(on(0.0) && on(0.99), "{b:?} {within}");
+                assert!(!on(1.01), "{b:?} {within}");
+            }
+        }
+        let free = Bounds {
+            min: -NONE,
+            max: NONE,
+        };
+        assert!(!free.on(0.0, 1.0) && !free.on(0.0, NONE));
     }
 
     #[test]
