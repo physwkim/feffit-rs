@@ -486,7 +486,7 @@ fn xdi_column(line: &str) -> Option<(usize, &str)> {
 }
 
 /// `words` with each one that opens with a bracket put to the word before it.
-fn with_brackets(words: &[&str]) -> Vec<String> {
+fn with_brackets(words: &[String]) -> Vec<String> {
     let mut labels: Vec<String> = Vec::new();
     for word in words {
         match labels.last_mut() {
@@ -494,10 +494,43 @@ fn with_brackets(words: &[&str]) -> Vec<String> {
                 label.push(' ');
                 label.push_str(word);
             }
-            _ => labels.push(word.to_string()),
+            _ => labels.push(word.clone()),
         }
     }
     labels
+}
+
+/// The labels on a header line, split the first way that gives `ncols` of them.
+/// Whitespace is not the first: a beamline label line is tab-separated and its
+/// labels contain spaces of their own (`Ch1 (I0)`), so splitting on whitespace
+/// shreds them into the wrong count. More than the one comment character, that
+/// is a second one or the `L` or `C` that SPEC and others put right after it, is
+/// dropped only when the line does not fit with it, as it may name a column.
+/// SPEC's labels are two spaces apart and may hold single ones
+/// (`#L Two Theta  Epoch`); in any other line two spaces say nothing.
+fn split_labels(line: &str, ncols: usize) -> Option<Vec<String>> {
+    fn owned<'a>(labels: impl Iterator<Item = &'a str>) -> Vec<String> {
+        labels.map(|label| label.trim().to_string()).collect()
+    }
+    let ways = |text: &str| {
+        let by = |delim| text.contains(delim).then(|| owned(text.split(delim)));
+        let words = owned(text.split_whitespace());
+        let joined = with_brackets(&words);
+        [by('\t'), by(','), Some(words), Some(joined)]
+    };
+    let line = line.trim();
+    let bare = line.trim_start_matches(|c: char| COMMENT_CHARS.contains(c) || c.is_whitespace());
+    let apart = line[..line.len() - bare.len()].ends_with(char::is_whitespace);
+    let marked = bare
+        .strip_prefix(['L', 'C'])
+        .filter(|rest| !apart && rest.starts_with(char::is_whitespace));
+    let spaced = marked.map(|text| owned(text.trim().split("  ").filter(|l| !l.is_empty())));
+    ways(strip_comment(line))
+        .into_iter()
+        .chain(ways(marked.unwrap_or(bare).trim()))
+        .chain([spaced])
+        .flatten()
+        .find(|labels| labels.len() == ncols)
 }
 
 /// Pick column labels from the header: XDI `Column.N:` tags first, then the last
@@ -520,37 +553,11 @@ fn guess_labels(header: &[String], ncols: usize) -> Vec<String> {
         return tagged.into_iter().map(|t| t.unwrap()).collect();
     }
 
-    // 2. Last header line that is not empty or a rule (`-----`), split into
-    //    `ncols` labels. The delimiter is whichever of tab / comma / whitespace
-    //    first yields exactly `ncols` tokens. Whitespace cannot be tried first: a
-    //    beamline label line is tab-separated and its labels contain spaces of
-    //    their own (`Ch1 (I0)`), so splitting on whitespace shreds them into the
-    //    wrong count and the whole line is discarded for the `col1..colN`
-    //    fallback. Between spaces, `Energy (keV) I0` is two labels when three do
-    //    not fit.
-    if let Some(last) = header
-        .iter()
-        .rev()
-        .find(|l| l.contains(char::is_alphanumeric))
-    {
-        let body = strip_comment(last);
-        for delim in ['\t', ','] {
-            if !body.contains(delim) {
-                continue;
-            }
-            let toks: Vec<&str> = body.split(delim).map(str::trim).collect();
-            if toks.len() == ncols {
-                return toks.into_iter().map(|s| s.to_string()).collect();
-            }
-        }
-        let toks: Vec<&str> = body.split_whitespace().collect();
-        if toks.len() == ncols {
-            return toks.into_iter().map(|s| s.to_string()).collect();
-        }
-        let labels = with_brackets(&toks);
-        if labels.len() == ncols {
-            return labels;
-        }
+    // 2. Last header line that is not empty or a rule (`-----`).
+    let mut lines = header.iter().rev();
+    let last = lines.find(|line| line.contains(char::is_alphanumeric));
+    if let Some(labels) = last.and_then(|line| split_labels(line, ncols)) {
+        return labels;
     }
 
     // 3. Fallback.

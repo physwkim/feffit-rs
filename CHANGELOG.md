@@ -747,9 +747,10 @@ versioned independently.
   column labelled as an angle is left as it is.
 - A file with one column beside its energies opens as Raw μ; I0 and It
   were both guessed on that column, so μ was 0 everywhere.
-- Column labels are read above a dashed line and with a unit after a
-  space ("Energy (keV) I0 It"); they were lost, and I0 and It guessed by
-  position.
+- Column labels are read above a dashed line, with a unit after a space
+  ("Energy (keV) I0 It") and behind "#L", "#C" or a second "#", as SPEC
+  and some APS and NSLS beamlines write them; they were lost, and I0 and
+  It guessed by position.
 
 ## [0.4.1] - 2026-12-17
 

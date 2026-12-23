@@ -283,16 +283,18 @@ fn energies_in_kev_are_read_as_the_same_file_in_ev() {
     assert_eq!(energies[2..], [8904.9, 8904.9]);
 }
 
+/// A file of `ncols` columns under `header`, the first a scan down in keV.
+fn under(header: &str, ncols: usize) -> ColumnFile {
+    let row = |e: &str| [e, "2", "3", "4", "5"][..ncols].join(" ") + "\n";
+    let rows: String = ["8.92", "8.918", "8.9"].into_iter().map(row).collect();
+    ColumnFile::from_text(&format!("{header}\n{rows}")).unwrap()
+}
+
 /// The columns are named by the last header line that names any, a unit put
 /// after a space being part of the name before it where the columns are too
 /// few for it.
 #[test]
 fn a_unit_after_a_space_and_a_line_of_dashes_leave_the_columns_their_labels() {
-    let under = |header: &str, ncols: usize| {
-        let row = |e: &str| [e, "2", "3", "4", "5"][..ncols].join(" ") + "\n";
-        let rows: String = ["8.92", "8.918", "8.9"].into_iter().map(row).collect();
-        ColumnFile::from_text(&format!("{header}\n{rows}")).unwrap()
-    };
     let cases: [(&str, &[&str]); 14] = [
         ("# Energy (keV) It I0", &["Energy (keV)", "It", "I0"]),
         ("# Energy [keV] It I0", &["Energy [keV]", "It", "I0"]),
@@ -316,6 +318,38 @@ fn a_unit_after_a_space_and_a_line_of_dashes_leave_the_columns_their_labels() {
         assert_eq!(under(header, labels.len()).labels, labels, "{header}");
     }
     for header in ["# Energy (keV) It I0", "# Energy(keV) It I0\n#-----"] {
+        let file = under(header, 3);
+        let roles = file.guess_roles();
+        let found = [roles.energy, roles.i0, roles.it];
+        assert_eq!(found, [Some(0), Some(2), Some(1)], "{header}");
+        assert_eq!(file.guess_energy_unit(0), EnergyUnit::Kev, "{header}");
+    }
+}
+
+/// What some programs put before the labels to mark their line is no label,
+/// unless the columns are as many as the words with it.
+#[test]
+fn a_mark_before_the_labels_is_no_label() {
+    let cases: [(&str, &[&str]); 14] = [
+        ("#L Energy It I0", &["Energy", "It", "I0"]),
+        ("#L\tEnergy It\tI0", &["Energy It", "I0"]),
+        ("#C 1_Energy (keV) 2_It", &["1_Energy (keV)", "2_It"]),
+        ("  C   ENERGY  TIME", &["ENERGY", "TIME"]),
+        ("# # Energy It I0", &["Energy", "It", "I0"]),
+        ("## Energy It I0", &["Energy", "It", "I0"]),
+        ("#C It I0", &["C", "It", "I0"]),
+        ("#L K H", &["L", "K", "H"]),
+        ("#L Two Theta  Epoch   I0", &["Two Theta", "Epoch", "I0"]),
+        ("#L Two Theta  Epoch", &["Two", "Theta", "Epoch"]),
+        ("# Two Theta  Epoch", &["col1", "col2"]),
+        ("# Labels:    energy counts", &["col1", "col2"]),
+        ("# C K-edge XANES", &["col1", "col2"]),
+        ("#Log It I0", &["col1", "col2"]),
+    ];
+    for (header, labels) in cases {
+        assert_eq!(under(header, labels.len()).labels, labels, "{header}");
+    }
+    for header in ["#L Energy  It  I0", "#C Energy (keV) It I0"] {
         let file = under(header, 3);
         let roles = file.guess_roles();
         let found = [roles.energy, roles.i0, roles.it];
