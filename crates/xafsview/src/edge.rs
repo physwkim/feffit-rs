@@ -6,6 +6,7 @@ use std::fmt;
 use feffit::xasdata::XasGroup;
 use feffit::xasdata::process::align::AlignWith;
 use feffit::xasdata::process::e0::recorded_edge;
+use rmcp::schemars::Schema;
 use xraydb::XrayDb;
 
 /// The edges a spectrum is taken for, and Self-absorption corrects at. Athena
@@ -37,6 +38,20 @@ const TAKEN_FOR: [[(&str, &str); 2]; 14] = [
     [("In", "L2"), ("Sn", "L3")],
     [("Nd", "L2"), ("Sm", "L3")],
 ];
+
+/// What [`told`] does, for the texts of every window and tool that takes its
+/// edge.
+pub const RULE: &str = "The absorber's edge is the one an Athena project names, where \
+     E0 is within 25 eV of it, or within 25 eV of no edge and the data reach it; or \
+     that element's edge within 25 eV of E0. Else it is the edge nearest E0, but for \
+     Athena's exceptions for edges rarely measured (7130 eV is Fe K, not Nd L1).";
+
+/// End the doc of an MCP argument with [`RULE`].
+pub fn rule(schema: &mut Schema) {
+    let doc = schema.get("description").and_then(|d| d.as_str());
+    let doc = format!("{} {RULE}", doc.unwrap_or_default());
+    schema.insert("description".to_owned(), doc.into());
+}
 
 /// A tabulated edge.
 #[derive(Clone, Debug, PartialEq)]

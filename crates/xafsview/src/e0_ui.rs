@@ -59,10 +59,7 @@ impl Method {
     fn hover(self) -> &'static str {
         match self {
             Method::Default => "larch's find_e0: the largest derivative, smoothed",
-            Method::Tabulated => {
-                "The absorber's edge energy: the edge an Athena project names, \
-                 where the group's E0 is at it, else the edge nearest that E0"
-            }
+            Method::Tabulated => edge::RULE,
             Method::Fraction => {
                 "Where μ(E) less the pre-edge line reaches this fraction of the \
                  edge step, normalized again until E0 moves less than 1 meV"

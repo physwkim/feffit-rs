@@ -742,11 +742,9 @@ pub struct XanesArgs {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct MbackArgs {
     /// The spectrum to normalize, by group label (needs μ(E)). Picking one,
-    /// the one picked too, re-guesses the element and edge: the edge nearest
-    /// the group's E0; of an Athena project, the edge it names where E0 is at
-    /// it, or at no edge and the data reach it, or that element's edge at E0.
-    /// Where that is an M5 edge, which MBACK does not take, a run needs `z`
-    /// and `edge`.
+    /// the one picked too, re-guesses the element and edge; where the guess is
+    /// an M5 edge, which MBACK does not take, a run needs `z` and `edge`.
+    #[schemars(transform = crate::edge::rule)]
     pub spectrum: Option<GroupRef>,
     /// Element atomic number Z, after the guess.
     #[schemars(transform = crate::mback_ui::Z.schema())]
@@ -827,8 +825,8 @@ pub struct AlignArgs {
     pub smooth: Option<bool>,
     /// calibrate: the group, by label. Picking one, the one picked too, sets
     /// `from` to the E0 of what `compare` names (the group's, or its foil's)
-    /// and `to` to the tabulated energy of its edge: the one an Athena project
-    /// names, where that E0 is at it, else the one nearest that E0.
+    /// and `to` to the tabulated energy of its edge, chosen by that E0.
+    #[schemars(transform = crate::edge::rule)]
     pub group: Option<GroupRef>,
     /// calibrate: the energy (eV) on that edge that moves.
     pub from: Option<Given<f64>>,
@@ -1001,11 +999,10 @@ pub struct DataTypeArgs {
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct SetE0Args {
-    /// "default" (larch's find_e0), "tabulated" (the absorber's edge energy:
-    /// the edge nearest the group's E0; of an Athena project, the edge it
-    /// names where E0 is at it, or at no edge and the data reach it, or that
-    /// element's edge at E0), "fraction" (of the edge step), "zero_crossing"
-    /// (of the second derivative) or "white_line" (its peak).
+    /// "default" (larch's find_e0), "tabulated" (the energy of the absorber's
+    /// edge), "fraction" (of the edge step), "zero_crossing" (of the second
+    /// derivative) or "white_line" (its peak).
+    #[schemars(transform = crate::edge::rule)]
     pub method: String,
     /// The fraction of the edge step for "fraction"; left out, the window's
     /// (0.5 in a new one).
@@ -1022,9 +1019,8 @@ pub struct SelfAbsArgs {
     /// "fluo" (flattened μ(E)), "booth", "troger" or "atoms" (χ(k)).
     pub algorithm: Option<String>,
     /// The group, by label. Picking one, the one picked too, guesses the
-    /// absorber and edge: the edge nearest the group's E0; of an Athena
-    /// project, the edge it names where E0 is at it, or at no edge and the
-    /// data reach it, or that element's edge at E0.
+    /// absorber and edge.
+    #[schemars(transform = crate::edge::rule)]
     pub group: Option<GroupRef>,
     /// The sample's formula, e.g. "CuO" or "Fe2O3"; left out, the window's,
     /// unless a picked group's absorber is not in it: then that element.
@@ -2486,6 +2482,25 @@ mod tests {
         // To a client it is a string.
         let schema = serde_json::to_value(schemars::schema_for!(McpPath)).unwrap();
         assert_eq!(schema["type"], "string");
+    }
+
+    /// Every argument that has an edge chosen states the one rule, after its
+    /// own doc.
+    #[test]
+    fn an_argument_that_chooses_an_edge_ends_with_the_rule() {
+        let of = |schema: schemars::Schema, name: &str| {
+            let doc = &serde_json::to_value(schema).unwrap()["properties"][name]["description"];
+            doc.as_str().unwrap().to_owned()
+        };
+        for doc in [
+            of(schemars::schema_for!(super::MbackArgs), "spectrum"),
+            of(schemars::schema_for!(super::AlignArgs), "group"),
+            of(schemars::schema_for!(super::SetE0Args), "method"),
+            of(schemars::schema_for!(super::SelfAbsArgs), "group"),
+        ] {
+            let own = doc.strip_suffix(crate::edge::RULE).expect(&doc);
+            assert!(own.ends_with(". ") && own.len() > 40, "{doc}");
+        }
     }
 
     /// `name` lists every window open_window opens.
