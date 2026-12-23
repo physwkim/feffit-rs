@@ -262,7 +262,8 @@ impl<T: Clone> FileBrowser<T> {
         }
     }
 
-    /// Render the two panes and the transfer buttons. `keep` is the same
+    /// Render the two panes under their headers and the transfer buttons
+    /// between them, in the width there is. `keep` is the same
     /// predicate [`refresh`](Self::refresh) takes — the lists are re-listed in
     /// place when a button changes them — and `=>` stages under `tag`. Returns
     /// whether the staged set changed.
@@ -280,18 +281,22 @@ impl<T: Clone> FileBrowser<T> {
         let mut do_clear = false;
         let mut do_delete = false;
 
-        let pane_w = ((ui.available_width() - 72.0) * 0.5).max(150.0);
+        // The buttons are as wide as their text and the right pane takes what
+        // they leave, so this only sets how even the two panes are.
+        let buttons_w = 76.0;
+        let left_w = ((ui.available_width() - buttons_w) * 0.5).max(0.0);
 
         ui.horizontal_top(|ui| {
             // LEFT — Available Data.
             ui.vertical(|ui| {
-                ui.set_width(pane_w);
+                ui.set_width(left_w);
+                ui.strong("Available Data");
                 egui::ScrollArea::vertical()
                     .id_salt(format!("{}_avail", self.id))
                     .max_height(list_h)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        ui.set_min_width(pane_w);
+                        ui.set_min_width(ui.available_width());
                         let avail = self.available.clone();
                         select_list(ui, &avail, &mut self.avail_hi, &mut self.avail_anchor);
                     });
@@ -299,7 +304,8 @@ impl<T: Clone> FileBrowser<T> {
 
             // MIDDLE — transfer buttons.
             ui.vertical(|ui| {
-                ui.add_space(8.0);
+                let header_h = ui.text_style_height(&egui::TextStyle::Body);
+                ui.add_space(header_h + ui.spacing().item_spacing.y + 8.0);
                 if ui
                     .button("=>")
                     .on_hover_text("Stage highlighted for loading")
@@ -332,23 +338,25 @@ impl<T: Clone> FileBrowser<T> {
 
             // RIGHT — Selected Data, with Sort / Clear all.
             ui.vertical(|ui| {
-                ui.set_width(pane_w);
-                ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.strong("Selected Data");
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                    egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true),
+                    |ui| {
                         if ui.button("Clear all").clicked() {
                             do_clear = true;
                         }
                         if ui.button("Sort").clicked() {
                             do_sort = true;
                         }
-                    });
-                });
+                    },
+                );
                 egui::ScrollArea::vertical()
                     .id_salt(format!("{}_sel", self.id))
                     .max_height(list_h)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        ui.set_min_width(pane_w);
+                        ui.set_min_width(ui.available_width());
                         let staged: Vec<PathBuf> =
                             self.staged.iter().map(|(p, _)| p.clone()).collect();
                         select_list(ui, &staged, &mut self.sel_hi, &mut self.sel_anchor);
@@ -494,23 +502,6 @@ impl<T: Clone> FileBrowser<T> {
         }
         told
     }
-}
-
-/// The header row above [`FileBrowser::panes`] — "Available Data" over the
-/// left pane, "Selected Data" over the right — with the same column widths,
-/// so every staging dialog carries the same two-pane chrome.
-pub fn pane_headers(ui: &mut egui::Ui) {
-    ui.horizontal_top(|ui| {
-        let pane_w = ((ui.available_width() - 72.0) * 0.5).max(150.0);
-        ui.vertical(|ui| {
-            ui.set_width(pane_w);
-            ui.strong("Available Data");
-        });
-        ui.add_space(72.0 - ui.spacing().item_spacing.x * 2.0);
-        ui.vertical(|ui| {
-            ui.strong("Selected Data");
-        });
-    });
 }
 
 #[cfg(test)]

@@ -190,7 +190,6 @@ impl OpenDataBrowser {
             self.browser.refresh(raw_scans);
         }
         ui.separator();
-        crate::file_browser::pane_headers(ui);
         let _ = self.browser.panes(ui, 180.0, (), raw_scans);
     }
 

@@ -1033,7 +1033,6 @@ impl PlotDataWindow {
                                 .labelled_by(name.id);
                         });
 
-                        crate::file_browser::pane_headers(ui);
                         // The pinned OK panel already took its height, so the
                         // panes get exactly what is left.
                         let list_h = ui.available_height().max(160.0);

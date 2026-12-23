@@ -751,6 +751,9 @@ versioned independently.
   ("Energy (keV) I0 It") and behind "#L", "#C" or a second "#", as SPEC
   and some APS and NSLS beamlines write them; they were lost, and I0 and
   It guessed by position.
+- Open data and Plot Data's file selection fit their windows: "Clear
+  all" and the scroll bars were cut off at the right edge, and more so
+  at a large font size.
 
 ## [0.4.1] - 2026-12-17
 

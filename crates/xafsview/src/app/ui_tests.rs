@@ -24747,3 +24747,136 @@ fn show_all_fits_of_the_feffit_tab_is_set_over_mcp() {
     assert_eq!((on, curves), (told, both), "the graph of q stays");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Open data and Plot Data's file picker over a folder where every list holds
+/// more files than it shows.
+fn file_windows(test: &str) -> (std::path::PathBuf, Harness<'static, XafsViewApp>) {
+    use serde_json::{from_value, json};
+    let scan = "Read-Energy(eV)\tCh1 (I0)\tCh2 (It)\n8900 1000 900\n8901 1000 800\n";
+    let dir = folder(test, &[]);
+    let write = |scans: std::ops::Range<i32>| {
+        for i in scans {
+            std::fs::write(dir.join(format!("Pt_{i:02}.000")), scan).unwrap();
+        }
+    };
+    write(0..40);
+
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    app.session.folders.data_dir = Some(dir.clone());
+    let raw = from_value(json!({"graph_item": "Transmission"})).unwrap();
+    app.apply_mcp_plot_data(&ctx, raw).unwrap();
+    h.run();
+    click(&mut h, "ADD or DEL Data Files…");
+    click(&mut h, "Pt_00.000");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    click(&mut h, "=>");
+    write(40..80);
+    click(&mut h, "Pt_00.000");
+    click(&mut h, "<=");
+
+    let staged = (0..40).map(|i| dir.join(format!("Pt_{i:02}.000")));
+    let staged = staged.collect();
+    let open_data = &mut h.state_mut().open_data;
+    open_data.open_on(Some(dir.clone()), staged);
+    h.run();
+    (dir, h)
+}
+
+/// The panes of the file windows take the width there is: a window no one
+/// drags stays as wide as it was opened.
+#[test]
+fn a_window_with_file_panes_keeps_its_width() {
+    let (dir, mut h) = file_windows("panewidth");
+    for font_size in [DEFAULT_UI_SCALE, 2.0] {
+        h.ctx.set_zoom_factor(font_size);
+        h.run();
+        let widths = |h: &Harness<'static, XafsViewApp>| {
+            ["Open data", "File selection"].map(|title| {
+                h.get_by_role_and_label(egui::accesskit::Role::Window, title)
+                    .rect()
+                    .width()
+            })
+        };
+        let opened = widths(&h);
+        for _ in 0..20 {
+            h.step();
+        }
+        assert_eq!(widths(&h), opened, "font size {font_size}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// In a window of the desktop, which does not grow with what is in it, nothing
+/// passes the right margin and each header stands over its list, also when the
+/// font size is raised with the window open.
+#[test]
+fn a_window_with_file_panes_shows_them_whole() {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::rc::Rc;
+    type Shown = Vec<(String, egui::Rect)>;
+
+    let (dir, mut h) = file_windows("panewhole");
+    let windows: Rc<RefCell<HashMap<String, (f32, Shown)>>> = Rc::default();
+    let seen = windows.clone();
+    egui::Context::set_immediate_viewport_renderer(move |ctx, viewport| {
+        let (ids, builder) = (viewport.ids, viewport.builder);
+        // Its size in pixels stays, so its size in points does not.
+        let size = builder.inner_size.unwrap() * DEFAULT_UI_SCALE / ctx.zoom_factor();
+        let mut input = egui::RawInput {
+            viewport_id: ids.this,
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        let info = egui::ViewportInfo {
+            parent: Some(ids.parent),
+            ..Default::default()
+        };
+        input.viewports.insert(ids.this, info);
+        let mut content = viewport.viewport_ui_cb;
+        let mut out = ctx.run_ui(input, |ui| content(ui));
+        out.textures_delta.clear();
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        let shown = nodes.iter().filter_map(|(_, node)| {
+            let b = node.bounds()?;
+            let min = egui::pos2(b.x0 as f32, b.y0 as f32);
+            let max = egui::pos2(b.x1 as f32, b.y1 as f32);
+            let name = match node.label().or(node.value()) {
+                Some(text) => text.to_owned(),
+                None => format!("{:?}", node.role()),
+            };
+            Some((name, egui::Rect::from_min_max(min, max)))
+        });
+        let shown = (size.x, shown.collect());
+        seen.borrow_mut().insert(builder.title.unwrap(), shown);
+    });
+    h.ctx.set_embed_viewports(false);
+    let margin = f32::from(h.ctx.global_style().spacing.window_margin.right);
+    for font_size in [DEFAULT_UI_SCALE, 2.0] {
+        h.ctx.set_zoom_factor(font_size);
+        for _ in 0..20 {
+            h.step();
+        }
+        for title in ["Open data", "File selection"] {
+            let case = format!("{title} at font size {font_size}");
+            let (width, shown) = &windows.borrow()[title];
+            let past = |rect: &egui::Rect| rect.right() > width - margin + 0.5;
+            let cut: Vec<_> = shown.iter().filter(|(_, rect)| past(rect)).collect();
+            assert!(cut.is_empty(), "{case}, {width} wide: {cut:?}");
+            let left = |name: &str| {
+                let of_name = shown.iter().find(|(n, _)| n == name);
+                of_name.unwrap_or_else(|| panic!("{case}: {name}")).1.left()
+            };
+            for (header, file) in [
+                ("Available Data", "Pt_40.000"),
+                ("Selected Data", "Pt_01.000"),
+            ] {
+                let (header, file) = (left(header), left(file));
+                assert!((header - file).abs() < 1.0, "{case}: {header}, {file}");
+            }
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

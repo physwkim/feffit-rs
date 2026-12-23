@@ -747,7 +747,7 @@ impl ImportState {
         });
         ui.add_space(4.0);
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let mut index = Some(energy.index);
             column_combo(ui, "imp_energy", "Energy", &mut index, labels);
             if let Some(index) = index {
