@@ -779,6 +779,9 @@ versioned independently.
 - Open data reads the energies of a file saved with Plot Data's Save in
   single file from their own column when a curve has a name such as
   `cu_xmu, 300 K`; before, it could take the energies for μ(E).
+- A `feffit.inp` that numbers a path below 0 or above 999999999 is
+  refused with its line; such a line was passed over, or the next path
+  added got the number 0.
 
 ## [0.4.1] - 2026-12-17
 

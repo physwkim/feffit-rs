@@ -1,6 +1,6 @@
 //! A fit in a project file: its setup, and what a run of it made.
 
-use feffit::project::{Group, Member, PlaceInList, ProjectError, Stored};
+use feffit::project::{Group, Member, Number, PlaceInList, ProjectError, Stored};
 use feffit::record;
 
 use super::*;
@@ -61,10 +61,22 @@ impl Stored for FeffData {
     }
 }
 
+impl Stored for PathNumber {
+    fn store(&self) -> Done<Member> {
+        Number(self.get()).store()
+    }
+
+    fn read(member: &Member) -> Done<PathNumber> {
+        let number = i64::read(member)?;
+        PathNumber::new(number)
+            .map_err(|problem| ProjectError::at("", format!("is {number}, and {problem}")))
+    }
+}
+
 record! {
     struct PathRow: "NXcollection" {
         label,
-        number: number,
+        number,
         enabled,
         feff as "file",
         degen,
@@ -502,7 +514,7 @@ mod tests {
         ui.user_funcs = "%set a/b = exp(1)\r\n\n%set é = a/b".to_owned();
         let path = &mut ui.paths[1];
         path.label = "/of a folder/χ.dat".to_owned();
-        path.number = 99;
+        path.number = PathNumber::new(99).unwrap();
         path.enabled = false;
         path.degen = "2 * n_1".to_owned();
         path.e0 = String::new();
@@ -715,11 +727,20 @@ mod tests {
         }
         for place in ["paths", "last_run/setup/model/paths"] {
             let number = format!("{place}/00002/number");
-            let told = refused(&ui, |tab| *value(tab, &number) = Value::Whole(1));
-            assert_eq!(
-                told,
-                format!("/project/feffit/{number}: is 1, as of a path before it")
-            );
+            for (is, problem) in [
+                (1, "as of a path before it"),
+                (-1, "and the number of a path goes from 0 to 999999999"),
+                (
+                    1_000_000_000,
+                    "and the number of a path goes from 0 to 999999999",
+                ),
+            ] {
+                let told = refused(&ui, |tab| *value(tab, &number) = Value::Whole(is));
+                assert_eq!(
+                    told,
+                    format!("/project/feffit/{number}: is {is}, {problem}")
+                );
+            }
         }
         for (place, problem) in [
             (

@@ -29,8 +29,11 @@ use crate::same::{same_value, same_values};
 use crate::session::{Groups, Stamp};
 use crate::widgets::{Numbered, keyed_row, when_some};
 
+mod path_number;
 #[cfg(test)]
 mod saved;
+
+pub use path_number::PathNumber;
 
 /// What the FEFFIT controls need the app to do this frame.
 pub enum FeffitAction {
@@ -305,9 +308,7 @@ impl PartialEq for FeffData {
 #[derive(Clone, PartialEq)]
 struct PathRow {
     label: String,
-    /// The path's number, fixed when it is added: its per-path variables are
-    /// `<base><number>`, so removing another path never renames them.
-    number: usize,
+    number: PathNumber,
     enabled: bool,
     feff: FeffData,
     /// Editable expressions for the shared path parameters: `degen` (from the
@@ -327,7 +328,7 @@ impl PathRow {
     /// Seed a freshly loaded path with the standard first-shell wiring: `degen`
     /// from the file, `e0`/`Δr` bound to the shared globals, the amplitude
     /// `amp·N`, and a refined per-path σ² — ready to fit.
-    fn new(label: String, path: FeffPath, number: usize) -> Self {
+    fn new(label: String, path: FeffPath, number: PathNumber) -> Self {
         let degen = format!("{}", path.feffdat().degen);
         Self {
             label,
@@ -348,7 +349,7 @@ impl PathRow {
     }
 
     /// What tells the path's widgets from those of another.
-    fn key(&self) -> (usize, String) {
+    fn key(&self) -> (PathNumber, String) {
         (self.number, self.label.clone())
     }
 
@@ -550,7 +551,7 @@ pub struct InpVar {
 /// Windows separators) and any per-parameter expression overrides.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct InpPath {
-    pub number: usize,
+    pub number: PathNumber,
     pub file: String,
     pub degen: Option<String>,
     pub s02: Option<String>,
@@ -580,6 +581,9 @@ pub struct FeffitInp {
     pub user_funcs: String,
     pub vars: Vec<InpVar>,
     pub paths: Vec<InpPath>,
+    /// Why [`FeffitUi::apply_inp`] refuses it: a line that numbers a path as
+    /// none can be.
+    pub refused: Option<String>,
 }
 
 /// Parse a UWXAFS `feffit.inp` into a [`FeffitInp`]. A line whose first
@@ -592,7 +596,7 @@ pub fn parse_feffit_inp(text: &str) -> FeffitInp {
     use std::collections::BTreeMap;
 
     let mut inp = FeffitInp::default();
-    let mut paths: BTreeMap<usize, InpPath> = BTreeMap::new();
+    let mut paths: BTreeMap<PathNumber, InpPath> = BTreeMap::new();
 
     for raw in text.lines() {
         let line = raw.trim();
@@ -620,6 +624,14 @@ pub fn parse_feffit_inp(text: &str) -> FeffitInp {
             continue;
         }
         let key = tok[0].to_ascii_lowercase();
+        let mut numbered = || match PathNumber::parse(tok[1])? {
+            Ok(number) => Some(number),
+            Err(problem) => {
+                let line = one_line(active);
+                (inp.refused).get_or_insert(format!("{problem}, and it has the line \"{line}\""));
+                None
+            }
+        };
         match key.as_str() {
             "set" | "guess" if tok.len() >= 4 && tok[2] == "=" => {
                 inp.vars.push(InpVar {
@@ -632,7 +644,7 @@ pub fn parse_feffit_inp(text: &str) -> FeffitInp {
                 inp.nofit = Some(tok[2].eq_ignore_ascii_case("true"));
             }
             "path" if tok.len() >= 3 => {
-                if let Ok(n) = tok[1].parse::<usize>() {
+                if let Some(n) = numbered() {
                     let p = paths.entry(n).or_default();
                     p.number = n;
                     p.file = tok[2..].join(" ");
@@ -641,7 +653,7 @@ pub fn parse_feffit_inp(text: &str) -> FeffitInp {
             "degen" | "e0" | "delr" | "s02" | "sigma2" | "third" | "fourth" | "ei"
                 if tok.len() >= 3 =>
             {
-                if let Ok(n) = tok[1].parse::<usize>() {
+                if let Some(n) = numbered() {
                     let expr = tok[2..].join(" ");
                     let p = paths.entry(n).or_default();
                     p.number = n;
@@ -1283,7 +1295,7 @@ impl FitInputs {
         let rows = self.paths();
         (rows.iter().enumerate())
             .map(|(pi, row)| SavedPath {
-                number: row.number,
+                number: row.number.get(),
                 file: row.told_from(&rows),
                 reff: row.file().reff,
                 params: res
@@ -1852,8 +1864,12 @@ impl FeffitUi {
     /// variables whose expression could not be evaluated (they start at 0).
     ///
     /// An input with no variables and no paths is refused, changing nothing: it
-    /// is not a `feffit.inp` (FEFF's `feff.inp` shares the extension).
+    /// is not a `feffit.inp` (FEFF's `feff.inp` shares the extension). So is one
+    /// that is [`refused`](FeffitInp::refused).
     pub fn apply_inp(&mut self, inp: &FeffitInp) -> Result<Vec<String>, String> {
+        if let Some(problem) = &inp.refused {
+            return Err(problem.clone());
+        }
         if inp.vars.is_empty() && inp.paths.is_empty() {
             return Err("it has no variables and no paths, so it is not a feffit.inp".to_owned());
         }
@@ -2031,15 +2047,15 @@ impl FeffitUi {
         })
     }
 
-    /// The number for a path added now: past every number in use, so no
-    /// variable of another path in the list is taken over.
-    fn next_path_number(&self) -> usize {
-        self.paths.iter().map(|p| p.number).max().unwrap_or(0) + 1
+    /// The number for a path added now: none in use, so no variable of another
+    /// path in the list is taken over.
+    fn next_path_number(&self) -> PathNumber {
+        PathNumber::unused(self.paths.iter().map(|p| p.number))
     }
 
     /// The row of a path to add, with one copy of its file's bytes for every
     /// path of that file.
-    fn new_row(&self, label: String, mut path: FeffPath, number: usize) -> PathRow {
+    fn new_row(&self, label: String, mut path: FeffPath, number: PathNumber) -> PathRow {
         for row in &self.paths {
             path.share_file_bytes(&row.feff.0);
         }
@@ -3333,7 +3349,7 @@ mod tests {
         let row = PathRow::new(
             "p".into(),
             FeffPath::new(FeffDatFile::parse(FEFF0001).unwrap()).unwrap(),
-            1,
+            PathNumber::new(1).unwrap(),
         );
         let spec = row.to_pathspec();
         // Amplitude is the shared `amp` times the per-path N (fixed at 1); e0/Δr
@@ -3355,7 +3371,7 @@ mod tests {
         let row = PathRow::new(
             "p".into(),
             FeffPath::new(FeffDatFile::parse(FEFF0001).unwrap()).unwrap(),
-            2,
+            PathNumber::new(2).unwrap(),
         );
         let spec1 = row.to_pathspec();
         assert!(matches!(spec1.sigma2, Spec::Expr(ref s) if s == "sig2"));
@@ -3367,7 +3383,7 @@ mod tests {
         let mut row = PathRow::new(
             "p".into(),
             FeffPath::new(FeffDatFile::parse(FEFF0001).unwrap()).unwrap(),
-            1,
+            PathNumber::new(1).unwrap(),
         );
         // Turn σ² off: it should fall back to its constant value, not `sig1`.
         row.locals[LOC_SIG].enabled = false;
@@ -3554,7 +3570,7 @@ mod tests {
             .unwrap()
             .bounds
             .max = amp_max;
-        let path1 = ui.paths.iter_mut().find(|p| p.number == 1).unwrap();
+        let path1 = ui.paths.iter_mut().find(|p| p.number.get() == 1).unwrap();
         assert_eq!(path1.local_name(LOC_SIG), "sig1");
         path1.locals[LOC_SIG].bounds.min = sig1_min;
         let said = ui.run(&k, &chi).expect("bounded fit");
@@ -3808,13 +3824,13 @@ mod tests {
 
         // Two path entries, sorted by number, with their expression overrides.
         assert_eq!(inp.paths.len(), 2);
-        assert_eq!(inp.paths[0].number, 1);
+        assert_eq!(inp.paths[0].number.get(), 1);
         assert!(inp.paths[0].file.contains("feff0001.dat"));
         assert_eq!(inp.paths[0].e0.as_deref(), Some("e1"));
         assert_eq!(inp.paths[0].deltar.as_deref(), Some("delr1"));
         assert_eq!(inp.paths[0].s02.as_deref(), Some("s02 * N1"));
         assert_eq!(inp.paths[0].sigma2.as_deref(), Some("sig1"));
-        assert_eq!(inp.paths[1].number, 2);
+        assert_eq!(inp.paths[1].number.get(), 2);
         assert!(inp.paths[1].file.contains("feff0002.dat"));
         assert_eq!(inp.paths[1].deltar.as_deref(), Some("delr2"));
     }
@@ -4126,7 +4142,7 @@ mod tests {
         let row = PathRow::new(
             "p".into(),
             FeffPath::new(FeffDatFile::parse(FEFF0001).unwrap()).unwrap(),
-            1,
+            PathNumber::new(1).unwrap(),
         );
         let spec = row.to_pathspec();
         let wiring = format!("{:?} {:?} {:?}", spec.s02, spec.e0, spec.deltar);

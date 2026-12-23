@@ -7,7 +7,9 @@ use serde_json::json;
 
 use super::super::project::{Project, Saved};
 use super::*;
+use crate::feffit_ui::{InpPath, PathNumber};
 use crate::project::Part as _;
+use feffit::feffdat::FeffPath;
 use feffit::project::{Group, Member, Stored as _};
 
 /// A program a project can be opened in.
@@ -363,16 +365,19 @@ fn nothing_is_left_of_the_session_before() {
 fn a_part_that_cannot_be_stored_is_left_out_and_named() {
     with_room(|| {
         let mut program = Program::full("projectleft");
-        let mut root = program.file();
-        *member(&mut root, "project/feffit/fit/paths/00001/number") = i64::MAX.store().unwrap();
-        program.open(&root);
-        let path = json!({"path": program.bench.dir.join("feff/feff0001.dat")});
-        program.bench.call("add_path", &path).unwrap();
+        // Nothing the program does gives two paths one number.
+        let path = FeffPath::from_path(program.bench.dir.join("feff/feff0001.dat")).unwrap();
+        let number = PathNumber::new(1).unwrap();
+        let again = InpPath {
+            number,
+            ..InpPath::default()
+        };
+        let feffit = &mut program.bench.h.state_mut().feffit;
+        feffit.add_inp_path("again".to_owned(), path, &again);
 
         let Saved { root, left_out } = program.app().put_project().unwrap();
         let left_out: Vec<String> = left_out.iter().map(|(n, e)| format!("{n}: {e}")).collect();
-        let why = "/project/feffit/fit/paths/00002/number: is 9223372036854775808, out of the \
-                   range of what it stands for";
+        let why = "/project/feffit/fit/paths/00002/number: is 1, as of a path before it";
         assert_eq!(left_out, [format!("feffit: {why}")]);
         let bare = Program::started(Folders::default()).file();
         let (all, there) = (project(&bare).keys(), project(&root));

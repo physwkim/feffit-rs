@@ -13246,6 +13246,83 @@ fn set_params_holds_a_value_to_its_fields_range() {
     }
 }
 
+#[test]
+fn a_feffit_inp_with_a_path_number_out_of_range_is_refused_with_its_line() {
+    let path = include_str!("../../../feffit/tests/data/feff0001.dat");
+    let dir = folder("inpnumbers", &[("feff0001.dat", path)]);
+    let inp = dir.join("fit.inp");
+    let mut h = harness();
+    let app = h.state_mut();
+    let mut load = |lines: &str| {
+        std::fs::write(&inp, lines).unwrap();
+        let said = app.load_feffit_inp_from(&inp);
+        let paths = 0..app.feffit.path_count();
+        (
+            said,
+            paths.map(|i| app.feffit.path_name(i)).collect::<Vec<_>>(),
+        )
+    };
+    let highest = "path 1 feff0001.dat\npath 999999999 feff0001.dat\n";
+    let there = [
+        "index 0: path 1 \"feff0001.dat\"",
+        "index 1: path 999999999 \"feff0001.dat\"",
+    ];
+    let (said, paths) = load(highest);
+    said.unwrap();
+    assert_eq!(paths, there);
+    for number in [
+        "-1",
+        "1000000000",
+        "9223372036854775808",
+        "18446744073709551615",
+        "18446744073709551616",
+    ] {
+        for line in [
+            format!("path {number} feff0001.dat"),
+            format!("e0 {number} 1.5"),
+        ] {
+            let (said, paths) = load(&format!("path 1 feff0001.dat\n  {line}  % more\n"));
+            let why = format!(
+                "Did not load {}: the number of a path goes from 0 to 999999999, and it has the \
+                 line \"{line}\".",
+                inp.display()
+            );
+            assert_eq!(said, Err(why));
+            assert_eq!(paths, there);
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_path_added_beside_the_highest_number_has_one_of_its_own() {
+    use serde_json::json;
+
+    let mut bench = ToolBench::new("highestnumber");
+    let inp = bench.dir.join("fit.inp");
+    let file = bench.dir.join("feff/feff0001.dat");
+    let path = |number: &str| format!("path {number} {}\n", file.display());
+    let mut numbers = |of_file: &[&str]| {
+        let lines: String = of_file.iter().map(|n| path(n)).collect();
+        std::fs::write(&inp, lines).unwrap();
+        let load = json!({"action": "load_inp", "path": inp});
+        bench.call("feffit_file", &load).unwrap();
+        for _ in 0..2 {
+            bench.call("add_path", &json!({"path": file})).unwrap();
+        }
+        let feffit = &bench.h.state().feffit;
+        let names = (0..feffit.path_count()).map(|i| feffit.path_name(i));
+        let number = |name: String| name.split(' ').nth(3).unwrap().to_owned();
+        names.map(number).collect::<Vec<_>>()
+    };
+    assert_eq!(numbers(&["7"]), ["7", "8", "9"]);
+    let last = "999999999";
+    assert_eq!(numbers(&["999999998"]), ["999999998", last, "1"]);
+    assert_eq!(numbers(&[last]), [last, "1", "2"]);
+    assert_eq!(numbers(&["1", "3", last]), ["1", "3", last, "4", "5"]);
+    std::fs::remove_dir_all(&bench.dir).unwrap();
+}
+
 /// A value outside its field's range that a project or a feffit.inp put there
 /// is no change, so a call that repeats it is taken; another one is not.
 #[test]
