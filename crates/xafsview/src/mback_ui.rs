@@ -22,7 +22,7 @@ use crate::failures::reason;
 use crate::group_tools::{Pick, Said, e0_tails, has_mu, pick_or_kept};
 use crate::limit::Limit;
 use crate::plot::{BLUE, ORANGE, RED};
-use crate::session::{Groups, Held};
+use crate::session::{Groups, Held, Input};
 
 /// Selectable absorption edges (those MBACK handles).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -61,10 +61,17 @@ impl EdgeSel {
     }
 }
 
+/// What a run is made of and with, each `None` where it is not set.
+#[derive(PartialEq)]
+struct MbackSettings {
+    spectrum: Option<Input>,
+    z: Option<u16>,
+    edge: Option<EdgeSel>,
+}
+
 /// One MBACK result on the (deduplicated) energy grid, ready to plot.
 struct MbackResult {
-    /// The settings it was run with ([`MbackWindow::settings`]).
-    settings: String,
+    settings: MbackSettings,
     norm: Vec<f64>,
     edge_step: f64,
     edge_step_poly: f64,
@@ -295,9 +302,18 @@ impl MbackWindow {
     }
 
     /// What a run uses, as the controls are now.
-    fn settings(&self, groups: &Groups) -> String {
-        let z = self.z.map(|z| format!("Z {z} ({})", self.symbol(z)));
-        let edge = self.edge.map(|e| format!("{} edge", e.label()));
+    fn settings(&self, groups: &Groups) -> MbackSettings {
+        MbackSettings {
+            spectrum: self.target.at(groups).map(|i| groups.input(i)),
+            z: self.z,
+            edge: self.edge,
+        }
+    }
+
+    /// The settings line.
+    fn told(&self, s: &MbackSettings) -> String {
+        let z = s.z.map(|z| format!("Z {z} ({})", self.symbol(z)));
+        let edge = s.edge.map(|e| format!("{} edge", e.label()));
         let of = match (z, edge) {
             (Some(z), Some(edge)) => format!("{z} {edge}"),
             (z, edge) => format!(
@@ -306,7 +322,7 @@ impl MbackWindow {
                 edge.as_deref().unwrap_or("edge not set")
             ),
         };
-        let spectrum = self.target.get(groups).map_or("none", |g| g.label.as_str());
+        let spectrum = s.spectrum.as_ref().map_or("none", |g| &g.label);
         format!("spectrum {spectrum}, {of}")
     }
 
@@ -328,7 +344,8 @@ impl MbackWindow {
         self.given |= z.is_some() || edge.is_some();
         self.z = z.or(self.z);
         self.edge = edge.or(self.edge);
-        let settings = self.settings(groups);
+        let now = self.settings(groups);
+        let settings = self.told(&now);
         let mut note = self
             .note(groups)
             .map(|note| format!("; {note}"))
@@ -347,10 +364,11 @@ impl MbackWindow {
                     statistic(r.edge_step, 5),
                     statistic(r.edge_step_poly, 5)
                 );
-                if r.settings == settings {
+                if r.settings == now {
                     steps
                 } else {
-                    format!("not run; the last run, with {}: {steps}", r.settings)
+                    let ran = self.told(&r.settings);
+                    format!("not run; the last run, with {ran}: {steps}")
                 }
             }
             None => "no result".to_owned(),
@@ -507,7 +525,7 @@ impl MbackWindow {
             ui.weak("Run MBACK to compare the atomic-data and polynomial steps.");
             return;
         };
-        ui.weak(&r.settings);
+        ui.weak(self.told(&r.settings));
         egui::Grid::new("mback_stats").striped(true).show(ui, |ui| {
             ui.label("MBACK edge step");
             ui.monospace(statistic(r.edge_step, 5));

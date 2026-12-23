@@ -25,7 +25,7 @@ use std::f64::consts::PI;
 
 use crate::limit::Limit;
 use crate::scene3d::{Axes3d, Axis, Scene3d, grid_surface};
-use crate::session::{Groups, Held, Stamp};
+use crate::session::{Groups, Held, Input, Stamp};
 
 pub(crate) const KWEIGHT: Limit<i32> = Limit::new("kweight", 0..=3);
 pub(crate) const RMIN: Limit<f64> = Limit::new("rmin", 0.1..=4.0);
@@ -203,12 +203,32 @@ pub enum WaveletAction {
     ExportCsv,
 }
 
-/// The last transform of a group's `χ(k)`, or why there is none; its surface
-/// is the window's scene.
+/// The last transform of a group's `χ(k)`; its surface is the window's scene.
 struct Shown {
-    wt: Option<WaveletTransform>,
+    group: Input,
+    params: WaveletParams,
+    wt: WaveletTransform,
     texture: Option<egui::TextureHandle>,
-    info: String,
+}
+
+impl Shown {
+    /// The line that says what the transform is of.
+    fn told(&self) -> String {
+        let wt = &self.wt;
+        format!(
+            "{}: {}, {} R × {} k samples, k-step {:.3} Å⁻¹{}",
+            self.group.label,
+            self.params,
+            wt.r.len(),
+            wt.k.len(),
+            wt.kstep,
+            if wt.interpolated {
+                " (χ(k) interpolated: its own steps are uneven)"
+            } else {
+                ""
+            }
+        )
+    }
 }
 
 /// The floating wavelet-transform window: parameters, a Compute button, and the
@@ -222,6 +242,8 @@ pub struct WaveletWindow {
     nr: usize,
     bandwidth: f64,
     shown: Held<Shown>,
+    /// Why the last Compute gave no transform.
+    failed: Held<String>,
     /// Show `|W(k,R)|` as a 3D surface instead of the heatmap.
     view3d: bool,
     scene: Scene3d,
@@ -237,6 +259,7 @@ impl WaveletWindow {
             nr: 256,
             bandwidth: 1.0,
             shown: Held::default(),
+            failed: Held::default(),
             view3d: false,
             scene: Scene3d::new(render_state, 1),
         }
@@ -284,28 +307,41 @@ impl WaveletWindow {
     /// `None` when nothing has been computed yet. The app calls this to fill the
     /// Export-CSV save dialog.
     pub fn result_csv(&self, groups: &Groups) -> Option<String> {
-        let wt = self.shown.get(groups)?.wt.as_ref()?;
-        Some(wt.to_csv())
+        Some(self.shown.get(groups)?.wt.to_csv())
     }
 
-    /// Store a freshly computed transform of the groups `of` (or `None` if it
-    /// could not be computed), redrawing the 3D surface.
-    pub fn set_result(&mut self, of: Vec<Stamp>, wt: Option<WaveletTransform>, info: String) {
-        match wt
-            .as_ref()
-            .and_then(|wt| surface_axes(wt).map(|axes| (surface(&axes, wt), axes)))
-        {
-            Some((surface, axes)) => self.scene.set_content(&axes, |s| {
-                s.add_item(surface);
+    /// Show a freshly computed transform of the group at `i`. Returns the line
+    /// that says what it is of.
+    pub fn set_result(
+        &mut self,
+        groups: &Groups,
+        i: usize,
+        params: WaveletParams,
+        wt: WaveletTransform,
+    ) -> String {
+        match surface_axes(&wt) {
+            Some(axes) => self.scene.set_content(&axes, |s| {
+                s.add_item(surface(&axes, &wt));
             }),
             None => self.scene.clear(),
         }
         let shown = Shown {
+            group: groups.input(i),
+            params,
             wt,
             texture: None,
-            info,
         };
-        self.shown = Held::new(shown, of);
+        let told = shown.told();
+        self.shown = Held::new(shown, groups.stamps([i]));
+        self.failed.clear();
+        told
+    }
+
+    /// Say why the groups `of` gave no transform, in the place of the last one.
+    pub fn set_failure(&mut self, of: Vec<Stamp>, why: String) {
+        self.scene.clear();
+        self.shown.clear();
+        self.failed = Held::new(why, of);
     }
 
     /// Render the window. Returns [`WaveletAction::Compute`] when the user asks
@@ -319,13 +355,12 @@ impl WaveletWindow {
         // (Re)build the heatmap texture from the current result if needed.
         if let Some(s) = self.shown.get_mut(groups)
             && s.texture.is_none()
-            && let Some(wt) = &s.wt
         {
-            let image = to_color_image(wt);
+            let image = to_color_image(&s.wt);
             s.texture = Some(ctx.load_texture("wavelet", image, egui::TextureOptions::LINEAR));
         }
         let shown = self.shown.get(groups);
-        let wt = shown.and_then(|s| s.wt.as_ref());
+        let failed = self.failed.get(groups);
 
         let mut action = None;
         let mut open = self.open;
@@ -358,27 +393,27 @@ impl WaveletWindow {
                         action = Some(WaveletAction::Compute);
                     }
                     if ui
-                        .add_enabled(wt.is_some(), egui::Button::new("Export CSV…"))
+                        .add_enabled(shown.is_some(), egui::Button::new("Export CSV…"))
                         .on_hover_text("Save |W(k,R)| as a CSV matrix (k columns, R rows)")
                         .clicked()
                     {
                         action = Some(WaveletAction::ExportCsv);
                     }
                 });
-                if let Some(s) = shown {
-                    ui.weak(&s.info);
+                if let Some(told) = shown.map(Shown::told).or_else(|| failed.cloned()) {
+                    ui.weak(told);
                 }
                 ui.separator();
 
-                if wt.is_some() {
+                if shown.is_some() {
                     ui.horizontal(|ui| {
                         ui.selectable_value(&mut self.view3d, false, "2D map");
                         ui.selectable_value(&mut self.view3d, true, "3D surface");
                     });
                 }
-                match (wt, shown.and_then(|s| s.texture.as_ref())) {
-                    (Some(_), _) if self.view3d => self.scene.show(ui),
-                    (Some(wt), Some(tex)) => {
+                match shown.map(|s| (&s.wt, &s.texture)) {
+                    Some(_) if self.view3d => self.scene.show(ui),
+                    Some((wt, Some(tex))) => {
                         ui.weak(format!(
                             "k: {:.1}…{:.1} Å⁻¹   (R increases upward: {:.1}…{:.1} Å)",
                             wt.k.first().copied().unwrap_or(0.0),

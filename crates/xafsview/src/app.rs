@@ -3669,50 +3669,35 @@ impl XafsViewApp {
     /// Returns the status message.
     fn run_wavelet(&mut self) -> Result<String, String> {
         let p = self.wavelet.params();
-        let of = self.session.groups.stamps(self.session.current);
-        let label = self
-            .session
-            .current_group()
-            .map_or_else(String::new, |g| g.label.clone());
-        let computed = self.wavelet_chi().map(|(k, chi)| morlet_cwt(k, chi, &p));
-        match computed {
-            Ok(Some(wt)) => {
-                let interpolated = if wt.interpolated {
-                    " (χ(k) interpolated: its own steps are uneven)"
-                } else {
-                    ""
-                };
-                let info = format!(
-                    "{label}: {p}, {} R × {} k samples, k-step {:.3} Å⁻¹{interpolated}",
-                    wt.r.len(),
-                    wt.k.len(),
-                    wt.kstep
-                );
-                self.wavelet.set_result(of, Some(wt), info.clone());
-                Ok(format!("Wavelet transform computed: {info}."))
-            }
-            Ok(None) => {
-                self.wavelet.set_result(
-                    of,
-                    None,
-                    format!("{label}: {p}: transform failed — check R range vs k-step (Nyquist)."),
-                );
-                Err("Wavelet transform failed (R range exceeds Nyquist?).".to_owned())
-            }
+        let groups = &self.session.groups;
+        let of = groups.stamps(self.session.current);
+        let (i, k, chi) = match self.wavelet_chi() {
+            Ok(of) => of,
             Err(e) => {
-                self.wavelet.set_result(of, None, format!("{label}: {e}"));
-                Err(e)
+                let label = self.session.current_group().map_or("", |g| &g.label);
+                self.wavelet.set_failure(of, format!("{label}: {e}"));
+                return Err(e);
             }
-        }
+        };
+        let Some(wt) = morlet_cwt(k, chi, &p) else {
+            let label = &groups[i].label;
+            let why =
+                format!("{label}: {p}: transform failed — check R range vs k-step (Nyquist).");
+            self.wavelet.set_failure(of, why);
+            return Err("Wavelet transform failed (R range exceeds Nyquist?).".to_owned());
+        };
+        let told = self.wavelet.set_result(groups, i, p, wt);
+        Ok(format!("Wavelet transform computed: {told}."))
     }
 
-    /// The current group's χ(k) the wavelet transform takes, or why there is
-    /// none.
-    fn wavelet_chi(&self) -> Result<(&[f64], &[f64]), String> {
-        match self.session.current_group().map(|g| (&g.k, &g.chi)) {
-            Some((Some(k), Some(chi))) if k.len() >= 2 => {
+    /// The place of the current group and its χ(k) the wavelet transform takes,
+    /// or why there is none.
+    fn wavelet_chi(&self) -> Result<(usize, &[f64], &[f64]), String> {
+        let current = self.session.current.zip(self.session.current_group());
+        match current.map(|(i, g)| (i, &g.k, &g.chi)) {
+            Some((i, Some(k), Some(chi))) if k.len() >= 2 => {
                 crate::chi_io::numbers("χ(k)", chi, ("k", k))?;
-                Ok((k, chi))
+                Ok((i, k, chi))
             }
             _ => Err("No χ(k) for the wavelet transform — run AUTOBK first.".to_owned()),
         }

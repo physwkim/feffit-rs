@@ -17,11 +17,11 @@ use xraydb::XrayDb;
 use crate::chi_io::one_line;
 use crate::failures::{Failures, reason};
 use crate::group_tools::{
-    Pick, Said, e0_lines, has_norm, pick_each, pick_or_kept, show_e0_notes, without,
+    Pick, Said, e0_lines, has_norm, pick_each, pick_or_kept, show_e0_notes, without_inputs,
 };
 use crate::limit::free;
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
-use crate::session::{Groups, Held, Stamp};
+use crate::session::{Groups, Held, Input};
 use crate::widgets::{Numbered, when_some};
 
 const COMPONENT_COLORS: [egui::Color32; 5] = [GREEN, PURPLE, CYAN, BROWN, PINK];
@@ -59,8 +59,7 @@ impl Region {
 /// The last fit (or sum) of one group, shown while its group and region are
 /// the ones on screen.
 struct Shown {
-    group: Stamp,
-    label: String,
+    group: Input,
     region: Region,
     fitted: bool,
     fit: PeakFit,
@@ -72,17 +71,17 @@ impl Shown {
         if self.fitted {
             format!(
                 "Performed peak fitting on {} using {n} lineshapes and {} variables",
-                self.label, self.fit.nvarys
+                self.group.label, self.fit.nvarys
             )
         } else {
-            format!("Summed {n} lineshapes on {}", self.label)
+            format!("Summed {n} lineshapes on {}", self.group.label)
         }
     }
 }
 
 /// One group of a fit of the checked groups.
 struct SeqRow {
-    label: String,
+    group: Input,
     fit: Result<PeakFit, String>,
 }
 
@@ -90,8 +89,8 @@ struct SeqRow {
 struct Sequence {
     region: Region,
     rows: Vec<SeqRow>,
-    /// Which of the checked groups are in no row, as `without` says it.
-    left_out: String,
+    /// The checked groups that are in no row, having no normalized μ(E).
+    left_out: Vec<Input>,
 }
 
 impl Sequence {
@@ -101,7 +100,7 @@ impl Sequence {
             self.rows.iter().filter(|r| r.fit.is_ok()).count(),
             self.rows.len(),
             self.region,
-            self.left_out
+            without_inputs(&self.left_out, "normalized μ(E)")
         )
     }
 }
@@ -270,7 +269,7 @@ impl PeakFitWindow {
             self.target = Pick::of(groups, groups.iter().position(has_norm));
         }
         if self.shown.get(groups).is_some_and(|s| {
-            self.target.at(groups) != groups.place(s.group) || s.region != self.region
+            self.target.at(groups) != groups.place_of(&s.group) || s.region != self.region
         }) {
             self.shown.clear();
             self.dirty = true;
@@ -595,8 +594,7 @@ impl PeakFitWindow {
                     self.take_values(&at, &out);
                 }
                 let shown = Shown {
-                    group: groups.stamp(i),
-                    label: g.label.clone(),
+                    group: groups.input(i),
                     region: self.region,
                     fitted: fit,
                     fit: out,
@@ -647,14 +645,14 @@ impl PeakFitWindow {
                 Err(e) => failures.add(format!("{}: {e} ({})", g.label, self.region), from(n)),
             }
             rows.push(SeqRow {
-                label: g.label.clone(),
+                group: groups.input(i),
                 fit,
             });
         }
         let sequence = Sequence {
             region: self.region,
             rows,
-            left_out: without(groups, &left_out, "normalized μ(E)"),
+            left_out: groups.inputs(&left_out),
         };
         let of_all = || groups.stamps(which.iter().copied());
         self.sequence = Held::new(sequence, of_all());
@@ -662,8 +660,7 @@ impl PeakFitWindow {
             self.take_values(&at, &out);
             self.target = Pick::of(groups, Some(i));
             let shown = Shown {
-                group: groups.stamp(i),
-                label: groups[i].label.clone(),
+                group: groups.input(i),
                 region: self.region,
                 fitted: true,
                 fit: out,
@@ -704,7 +701,12 @@ impl PeakFitWindow {
         let Some(s) = self.shown.get(groups) else {
             return;
         };
-        let name = s.label.split_whitespace().collect::<Vec<_>>().join("_");
+        let name = s
+            .group
+            .label
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join("_");
         if let Some(path) = crate::desktop::FileDialog::new()
             .add_filter("peak fit", &["peak"])
             .set_file_name(crate::outputs::plain_name(&format!("{name}.peak")))
@@ -719,13 +721,14 @@ impl PeakFitWindow {
         let Some(s) = self.shown.get(groups).filter(|s| s.fitted) else {
             return Err("no fit to save".to_owned());
         };
-        let mut text = format!("# peak fit of {}\n", one_line(&s.label));
+        let label = &s.group.label;
+        let mut text = format!("# peak fit of {}\n", one_line(label));
         for line in s.fit.report().lines() {
             text.push_str(&format!("# {line}\n"));
         }
         text.push_str(&s.fit.columns());
         crate::outputs::write_named(path, &text)
-            .map(|()| format!("Saved the peak fit of {} to {}", s.label, path.display()))
+            .map(|()| format!("Saved the peak fit of {label} to {}", path.display()))
             .map_err(|e| format!("cannot write {}: {e}", path.display()))
     }
 
@@ -735,7 +738,7 @@ impl PeakFitWindow {
             return;
         };
         let f = &s.fit;
-        let Some(g) = groups.place(s.group).map(|i| &groups[i]) else {
+        let Some(g) = groups.place_of(&s.group).map(|i| &groups[i]) else {
             return;
         };
         let y = match s.region.space {
@@ -1006,7 +1009,7 @@ fn sequence_cells(sequence: &[SeqRow]) -> (Vec<String>, Vec<Vec<String>>) {
     let rows = sequence
         .iter()
         .map(|r| {
-            let mut row = vec![r.label.clone()];
+            let mut row = vec![r.group.label.clone()];
             match &r.fit {
                 Ok(f) => {
                     row.push(statistic(f.rfactor, 6));

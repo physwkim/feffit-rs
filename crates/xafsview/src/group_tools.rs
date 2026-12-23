@@ -12,7 +12,7 @@ use crate::limit::Given;
 
 use crate::failures::Failures;
 use crate::plot::RED;
-use crate::session::{Groups, Stamp};
+use crate::session::{Groups, Input, Stamp};
 use crate::widgets::{keyed_row, keyed_rows, when_some};
 
 /// A change a tool window asks of the session's group list.
@@ -626,10 +626,20 @@ impl Scope {
 
 /// What a reply adds on the groups at `left_out`, which lack `what`.
 pub fn without(groups: &[XasGroup], left_out: &[usize], what: &str) -> String {
-    if left_out.is_empty() {
+    let labels: Vec<&str> = left_out.iter().map(|&i| &*groups[i].label).collect();
+    without_labels(&labels, what)
+}
+
+/// [`without`] of the groups a result left out.
+pub fn without_inputs(left_out: &[Input], what: &str) -> String {
+    let labels: Vec<&str> = left_out.iter().map(|g| &*g.label).collect();
+    without_labels(&labels, what)
+}
+
+fn without_labels(labels: &[&str], what: &str) -> String {
+    if labels.is_empty() {
         return String::new();
     }
-    let labels: Vec<&str> = left_out.iter().map(|&i| &*groups[i].label).collect();
     format!("; without {what}: {}", labels.join(", "))
 }
 

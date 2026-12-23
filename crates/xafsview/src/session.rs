@@ -34,6 +34,20 @@ pub(crate) fn fresh() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+/// A group a result was computed from, with the label it had then. Two are
+/// equal when they are of one group, changed since or not.
+#[derive(Clone, Debug)]
+pub struct Input {
+    stamp: Stamp,
+    pub label: String,
+}
+
+impl PartialEq for Input {
+    fn eq(&self, other: &Self) -> bool {
+        self.stamp.same_group(other.stamp)
+    }
+}
+
 /// Where the group of a [`Stamp`] is now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Found {
@@ -96,6 +110,24 @@ impl Groups {
             .into_iter()
             .filter_map(|i| self.stamps.get(i).copied())
             .collect()
+    }
+
+    /// The group at `i`, which must be in the list, as a result computed from
+    /// it now names it.
+    pub fn input(&self, i: usize) -> Input {
+        Input {
+            stamp: self.stamps[i],
+            label: self.list[i].label.clone(),
+        }
+    }
+
+    pub fn inputs(&self, places: &[usize]) -> Vec<Input> {
+        places.iter().map(|&i| self.input(i)).collect()
+    }
+
+    /// Where the group of `of` is; `None` once removed.
+    pub fn place_of(&self, of: &Input) -> Option<usize> {
+        self.place(of.stamp)
     }
 
     /// Whether the list was written since `seen`, which is then up to date.

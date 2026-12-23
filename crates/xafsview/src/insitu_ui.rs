@@ -520,8 +520,9 @@ struct ProfileFit {
 /// A map on screen, with what was picked on it and drawn from it.
 struct MapView {
     map: SeriesMap,
-    /// The array a XANES map built from groups was made of.
-    array: Option<&'static str>,
+    /// What a map built from the groups was built on; `None` for one opened
+    /// from a file.
+    built: Option<Settings>,
     /// Reference scan (row index) subtracted from every row, if any.
     reference: Option<usize>,
     /// The clicked map cell `(row, col)` the profile follows.
@@ -534,10 +535,10 @@ struct MapView {
 }
 
 impl MapView {
-    fn new(map: SeriesMap, array: Option<&'static str>) -> Self {
+    fn new(map: SeriesMap, built: Option<Settings>) -> Self {
         Self {
             map,
-            array,
+            built,
             reference: None,
             sel: None,
             fit: Said::default(),
@@ -551,9 +552,10 @@ impl MapView {
             SeriesKind::Xanes => "XANES",
             SeriesKind::Rdf => "RDF",
         };
-        match self.array {
-            Some(array) => format!("{kind} map ({array})"),
-            None => format!("{kind} map"),
+        match self.built {
+            Some((SeriesKind::Xanes, true, _)) => format!("{kind} map (flat)"),
+            Some((SeriesKind::Xanes, false, _)) => format!("{kind} map (norm)"),
+            _ => format!("{kind} map"),
         }
     }
 
@@ -747,10 +749,10 @@ impl InsituWindow {
 
     /// Put a map built or opened on screen.
     fn set_map(&mut self, b: Built) {
-        if let Some(settings) = b.settings {
+        if let Some(settings) = b.view.built {
             (self.channel, self.xanes_flat, self.grid) = settings;
         }
-        self.view = b.view;
+        self.view = Held::new(b.view, b.of);
         self.status = b.status;
         self.failed = Said::default();
         self.plot_dirty = true;
@@ -889,8 +891,11 @@ impl InsituWindow {
         } else {
             None
         };
-        let shown = built.as_ref().map_or(&self.view, |b| &b.view);
-        let Some(MapView { map, sel, .. }) = shown.get(groups) else {
+        let shown = match &built {
+            Some(b) => Some(&b.view),
+            None => self.view.get(groups),
+        };
+        let Some(MapView { map, sel, .. }) = shown else {
             return Err("no map".to_owned());
         };
         let (n, m) = (map.labels.len(), map.x.len());
@@ -1454,12 +1459,11 @@ fn build_map(groups: &Groups, settings: Settings) -> Result<Built, String> {
         }
         SeriesKind::Rdf => map_from_groups_rdf(groups),
     }?;
-    let array = (channel == SeriesKind::Xanes).then_some(if flat { "flat" } else { "norm" });
     let status = format!("Built from {} group(s).{skipped}", map.rows.len());
     Ok(Built {
-        view: Held::new(MapView::new(map, array), all_of(groups)),
+        view: MapView::new(map, Some(settings)),
+        of: all_of(groups),
         status: Held::new(status, all_of(groups)),
-        settings: Some(settings),
     })
 }
 
@@ -1470,12 +1474,12 @@ struct InsituCall {
     cell: Option<(usize, usize)>,
 }
 
-/// A map to put on screen, the line saying what was done, and what it was built
-/// on when built from the groups.
+/// A map to put on screen, the groups it is of and the line saying what was
+/// done.
 struct Built {
-    view: Held<MapView>,
+    view: MapView,
+    of: Vec<Stamp>,
     status: Held<String>,
-    settings: Option<Settings>,
 }
 
 impl Built {
@@ -1483,9 +1487,9 @@ impl Built {
     fn opened(map: SeriesMap, path: &std::path::Path) -> Self {
         let line = format!("Opened {}: {} scan(s).", path.display(), map.labels.len());
         Self {
-            view: Held::new(MapView::new(map, None), Vec::new()),
+            view: MapView::new(map, None),
+            of: Vec::new(),
             status: Held::new(line, Vec::new()),
-            settings: None,
         }
     }
 }
