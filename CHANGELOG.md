@@ -719,6 +719,9 @@ versioned independently.
 - A background, χ(R) or χ(q) behind a window that lets nothing through
   is told with its group, naming the setting to change. The curves were
   0, or a background fitted to nothing, without a word.
+- The In-situ window's fit of Gaussian peaks says when it gave up after
+  its 100 steps. Its values were shown like those of a fit that had
+  settled.
 
 ## [0.4.1] - 2026-12-17
 

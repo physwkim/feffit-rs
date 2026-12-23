@@ -1196,6 +1196,9 @@ impl InsituWindow {
                 f.fit.peaks.len()
             ));
             ui.monospace(told(&f.fit));
+            if let Some(note) = f.fit.note() {
+                ui.colored_label(ORANGE, note);
+            }
         });
 
         ui.separator();
@@ -1508,6 +1511,7 @@ mod tests {
             slope: 0.5,
             model: Vec::new(),
             chi2_reduced,
+            gave_up: None,
         };
         assert_eq!(
             told(&fit(Some(0.01), Some(0.002))),

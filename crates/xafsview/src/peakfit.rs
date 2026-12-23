@@ -98,6 +98,20 @@ pub struct PeakFit {
     /// the last trial step; the uncertainties are scaled by its square root.
     /// `None` for a curve so large or small that no number holds it.
     pub chi2_reduced: Option<f64>,
+    /// After how many steps the fit gave up, its values the best it had by then.
+    pub gave_up: Option<usize>,
+}
+
+impl PeakFit {
+    /// That the fit gave up before it settled.
+    pub fn note(&self) -> Option<String> {
+        self.gave_up.map(|steps| {
+            format!(
+                "the search for the peaks gave up after {steps} steps: \
+                 the values are the best it had by then"
+            )
+        })
+    }
 }
 
 /// Fit `y(x)` with up to `max_peaks` Gaussians (area form) on a linear
@@ -255,6 +269,7 @@ pub fn fit_area_gaussians(x: &[f64], y: &[f64], max_peaks: usize) -> Result<Peak
         slope: p[1] * unit,
         model: line_plus_agauss(x_in, p).iter().map(|v| v * unit).collect(),
         chi2_reduced,
+        gave_up: fit.gave_up,
     };
     let areas = fit.peaks.iter().flat_map(|p| [Some(p.area), p.area_err]);
     let mut values = areas.flatten().chain([fit.offset, fit.slope]);
@@ -551,6 +566,7 @@ struct LsqFit {
     /// Scaled by √(reduced χ²).
     sigma: Option<Vec<f64>>,
     chisq_reduced: f64,
+    gave_up: Option<usize>,
 }
 
 /// The normal equations at one parameter set (`ChisqAlphaBeta`).
@@ -735,14 +751,14 @@ fn invert(a: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
 }
 
 /// Gefit's `RestreinedLeastSquaresFit` for an unweighted fit: λ starts at
-/// 0.001, ×10 on a χ² increase (giving up past 1000), ÷10 on a decrease; a
+/// 0.001, ×10 on a χ² increase (ending past 1000), ÷10 on a decrease; a
 /// decrease under [`DELTACHI`] of the previous χ² ends the fit. The first
 /// iteration uses every second point when the points outnumber the
-/// parameters three to one; `max_iter` counts every trial step. The
-/// uncertainties come from the last linearisation, the reduced χ² from the
-/// last trial step (accepted or not), as there. Fails with the parameters it
-/// had reached where the normal matrix is singular, numpy's `LinAlgError`, or
-/// where they give no finite χ².
+/// parameters three to one; `max_iter` counts every trial step, and a fit it
+/// ends gave up. The uncertainties come from the last linearisation, the
+/// reduced χ² from the last trial step (accepted or not), as there. Fails with
+/// the parameters it had reached where the normal matrix is singular, numpy's
+/// `LinAlgError`, or where they give no finite χ².
 fn leastsq<M>(
     model: M,
     x: &[f64],
@@ -760,12 +776,13 @@ where
     let y_half: Vec<f64> = y.iter().step_by(2).copied().collect();
     let mut fittedpar = p0.to_vec();
     let mut flambda = 0.001;
-    let mut iiter = max_iter as i64;
+    let mut steps = 0;
+    let mut settled = false;
     let mut niter = 0usize;
     let mut alpha0: Vec<Vec<f64>> = Vec::new();
     // χ² and points of the last trial evaluation with a finite χ².
     let mut last = (f64::NAN, y);
-    while iiter > 0 {
+    while !settled && steps < max_iter {
         niter += 1;
         let (xw, yw) = if niter < 2 && n_param * 3 < n {
             (x_half.as_slice(), y_half.as_slice())
@@ -806,21 +823,16 @@ where
             let mut done = true;
             if !chisq.is_finite() || chisq > chisq0 {
                 flambda *= 10.0;
-                if flambda > 1000.0 {
-                    iiter = 0;
-                } else {
-                    done = false;
-                }
+                settled = flambda > 1000.0;
+                done = settled;
             } else {
                 fittedpar = newpar;
                 let lastdeltachi =
                     (chisq0 - chisq) / (chisq0 + if chisq0 == 0.0 { 1.0 } else { 0.0 });
-                if lastdeltachi < DELTACHI {
-                    iiter = 0;
-                }
+                settled = lastdeltachi < DELTACHI;
                 flambda /= 10.0;
             }
-            iiter -= 1;
+            steps += 1;
             if done {
                 break;
             }
@@ -842,6 +854,7 @@ where
         params: fittedpar,
         sigma,
         chisq_reduced,
+        gave_up: (!settled).then_some(steps),
     })
 }
 

@@ -3497,6 +3497,32 @@ fn an_insitu_failure_goes_with_what_it_was_of() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A profile's peak fit that came to the end of its steps says so; one that
+/// settled does not.
+#[test]
+fn a_profiles_peak_fit_says_that_it_gave_up() {
+    let dir = folder("insitugaveup", &[]);
+    let gives_up = [-3.67, -4.76, -5.26, -4.89, -3.78, -2.41, -1.26, -0.54];
+    let settles = [0.0, 0.1, 1.2, 4.1, 4.2, 1.1, 0.2, 0.0];
+    let rows = gives_up.iter().zip(&settles).enumerate();
+    let rows: Vec<String> = rows.map(|(x, (a, b))| format!("{x}\t{a}\t{b}")).collect();
+    let file = dir.join("map.dat");
+    std::fs::write(&file, format!("R\ta\tb\n{}\n", rows.join("\n"))).unwrap();
+    let mut h = harness();
+    for (scan, gave_up) in [(1, true), (2, false)] {
+        let call = serde_json::json!({"file": file, "scan": scan, "x": 2.0});
+        let args = serde_json::from_value(call).unwrap();
+        let app = h.state_mut();
+        app.insitu.apply_mcp(&app.session.groups, &args).unwrap();
+        h.run();
+        click(&mut h, "Fit peaks");
+        h.get_by_label_contains("Fitted 1 Gaussian(s)");
+        let note = h.query_by_label_contains("the search for the peaks gave up after 101 steps");
+        assert_eq!(note.is_some(), gave_up, "scan {scan}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The reason in a refused mback call, which its window shows apart from the
 /// element, the edge and how far that is from E0.
 fn mbacks_reason(said: String) -> String {
