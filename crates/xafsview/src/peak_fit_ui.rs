@@ -540,8 +540,8 @@ impl PeakFitWindow {
     }
 
     /// The same checks of the values a fit of `g` ended at, which Athena makes
-    /// when Fit is pressed again, those it left on an end of their range, and
-    /// those that change nothing beside them.
+    /// when Fit is pressed again, those it left on an end of their range, those
+    /// that change nothing beside them, and whether its search gave up.
     fn check_fitted(g: &XasGroup, out: &PeakFit) -> Vec<String> {
         let mut wrong =
             g.e0.map_or_else(Vec::new, |e0| Self::odd_values(e0, &out.lineshapes, true));
@@ -568,6 +568,7 @@ impl PeakFitWindow {
                 ls.name
             )
         }));
+        wrong.extend(out.note());
         let after = |w| format!("After the fit of {}: {w}", g.label);
         wrong.into_iter().map(after).collect()
     }

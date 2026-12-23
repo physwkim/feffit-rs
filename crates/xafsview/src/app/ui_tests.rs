@@ -3523,6 +3523,42 @@ fn a_profiles_peak_fit_says_that_it_gave_up() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Beside a peak at the end of the range, which the search runs off after.
+#[test]
+fn a_peak_fit_that_gave_up_is_told_by_group() {
+    use crate::mcp::McpRequest;
+    use feffit::xasdata::XasGroup;
+    use output_files::ask;
+    use serde_json::json;
+    let mut h = harness();
+    for (label, at) in [("off", 5.0), ("on", 0.0)] {
+        let x = || (-6..6).map(f64::from);
+        let bump = |x: f64| (-0.5 * ((x - at) / 0.7).powi(2)).exp() + 0.3;
+        let mut g = XasGroup::from_mu(label, x().map(|x| 9000.0 + x).collect(), vec![0.0; 12]);
+        (g.e0, g.norm) = (Some(9000.0), Some(x().map(bump).collect()));
+        h.state_mut().session.add_group(g);
+    }
+    for (groups, told) in [
+        (json!(["off"]), 1),
+        (json!(["on"]), 0),
+        (json!(["on", "off"]), 1),
+    ] {
+        let args = json!({"groups": groups, "space": "norm", "emin": -50, "emax": 50,
+            "lineshapes": [{"shape": "pvoigt", "height": 1, "center": 9001, "width": 1,
+                            "extra": 0.5, "fix": []}]});
+        let args = serde_json::from_value(args).unwrap();
+        let said = ask(&mut h, |reply| McpRequest::PeakFit { args, reply }).unwrap();
+        h.run();
+        let line = "After the fit of off: the search for the peaks gave up after ";
+        assert_eq!(said.matches(line).count(), told, "{groups}: {said}");
+        assert_eq!(
+            h.query_all_by_label_contains(line).count(),
+            told,
+            "{groups}"
+        );
+    }
+}
+
 /// The reason in a refused mback call, which its window shows apart from the
 /// element, the edge and how far that is from E0.
 fn mbacks_reason(said: String) -> String {
