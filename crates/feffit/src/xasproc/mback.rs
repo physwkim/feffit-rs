@@ -220,6 +220,25 @@ pub struct Mback {
     pub f2: Vec<f64>,
     /// echoed tabulated `f1` (if supplied).
     pub f1: Option<Vec<f64>>,
+    /// after how many evaluations the search gave up, with the best match it
+    /// had by then.
+    pub gave_up: Option<i32>,
+}
+
+impl Mback {
+    /// That the search for the match gave up, which larch does not tell.
+    pub fn note(&self) -> Option<String> {
+        note(self.gave_up)
+    }
+}
+
+pub(super) fn note(gave_up: Option<i32>) -> Option<String> {
+    gave_up.map(|nfev| {
+        format!(
+            "the search for the match to f2 gave up after {nfev} evaluations: \
+             the match is the best it had by then"
+        )
+    })
 }
 
 /// `larch.xafs.mback.mback` (default `fit_erfc=False`).
@@ -413,6 +432,7 @@ pub fn mback(
         coefs,
         f2: f2.to_vec(),
         f1: f1.map(|a| a.to_vec()),
+        gave_up: result.gave_up(),
     })
 }
 

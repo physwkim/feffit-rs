@@ -805,6 +805,35 @@ fn a_background_whose_search_gave_up_is_told() {
     assert_eq!(reduce(1.0), (None, true), "computed again");
 }
 
+/// The search for the match of a bent line without a step ends at its limit of
+/// evaluations; that of f2 itself does not.
+#[test]
+fn a_match_to_f2_whose_search_gave_up_is_told() {
+    let energy: Vec<f64> = (-4..10).map(|j| 9000.0 + 10.0 * f64::from(j)).collect();
+    let f2: Vec<f64> = (-4..10).map(|j| if j < 0 { 0.5 } else { 3.9 }).collect();
+    let p = MbackParams {
+        e0: Some(9000.0),
+        order: 1,
+        leexiang: true,
+        pre2: -10.0,
+        norm1: 10.0,
+        ..MbackParams::default()
+    };
+    let bent = [
+        1252.369, 1252.144, 1251.902, 1251.642, 1251.366, 1251.071, 1250.759, 1250.429, 1250.082,
+        1249.718, 1249.336, 1248.936, 1248.519, 1248.084,
+    ];
+    let edge = f2.iter().map(|f| 1.0 + f).collect();
+    for (mu, gave_up) in [(bent.to_vec(), true), (edge, false)] {
+        let matched = mback(&energy, &mu, &f2, None, &p).unwrap();
+        let after = "the search for the match to f2 gave up after 8000 evaluations";
+        let told = |note: Option<String>| note.map(|n| n.starts_with(after));
+        assert_eq!(told(matched.note()), gave_up.then_some(true));
+        let through = diffkk(&energy, &mu, &f2, &f2, &p).unwrap();
+        assert_eq!(through.note(), matched.note());
+    }
+}
+
 #[test]
 fn autobk_refuses_three_points_above_e0() {
     let (e, mu) = edge(31, 1.0);

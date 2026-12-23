@@ -96,6 +96,15 @@ pub struct DiffKK {
     pub grid: Vec<f64>,
     /// edge energy from the MBACK fit.
     pub e0: f64,
+    /// after how many evaluations the MBACK fit gave up.
+    pub gave_up: Option<i32>,
+}
+
+impl DiffKK {
+    /// That the MBACK fit gave up, as [`Mback::note`](super::Mback::note).
+    pub fn note(&self) -> Option<String> {
+        super::mback::note(self.gave_up)
+    }
 }
 
 /// `larch.xafs.diffkk` + `diffKKGroup.kk` (default `how='scalar'`).
@@ -154,5 +163,6 @@ pub fn diffkk(
         fp,
         grid,
         e0: matched.e0,
+        gave_up: matched.gave_up,
     })
 }

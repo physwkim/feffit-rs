@@ -722,6 +722,8 @@ versioned independently.
 - The In-situ window's fit of Gaussian peaks says when it gave up after
   its 100 steps. Its values were shown like those of a fit that had
   settled.
+- The library's `mback` and `diffkk` say when their search gave up
+  before it settled.
 
 ## [0.4.1] - 2026-12-17
 
