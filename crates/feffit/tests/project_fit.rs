@@ -2,6 +2,8 @@
 //! gave come back to the last bit, and a file with anything missing, added or
 //! changed is refused with the place.
 
+#[path = "project_fit/analyses.rs"]
+mod analyses;
 #[path = "common/record.rs"]
 mod record;
 #[path = "common/tree.rs"]

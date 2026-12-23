@@ -6,6 +6,7 @@
 //! beside the old one and then takes its place, and it is read whole and
 //! closed, so that nothing keeps it open.
 
+mod analyses;
 mod file;
 mod fits;
 mod groups;
