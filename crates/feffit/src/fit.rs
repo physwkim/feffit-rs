@@ -743,7 +743,8 @@ fn fit_with(
             );
             return Err(FitError::of_data_set(di, reason));
         }
-        r_window.map_err(|e| FitError::of_data_set(di, e))?;
+        (r_window.and_then(|()| fds.dataset.check_k_window()))
+            .map_err(|e| FitError::of_data_set(di, e))?;
         fds.dataset
             .check_epsilon()
             .map_err(|e| FitError::of_data_set(di, e))?;
@@ -870,11 +871,6 @@ fn fit_with(
         }
     }
     if dat_ss == 0.0 {
-        for (di, fds) in datasets.iter().enumerate() {
-            fds.dataset
-                .check_k_window()
-                .map_err(|e| FitError::of_data_set(di, e))?;
-        }
         return Err(FitError::Shape(
             "the data χ(k) are 0 all through the fit range, which leaves no R factor".to_owned(),
         ));

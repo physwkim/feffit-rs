@@ -701,9 +701,6 @@ versioned independently.
   at an infinite x.
 - A background whose search stops at its evaluation limit now says so
   for its group; it was shown and exported as if it had settled.
-- A fit in q space behind a Kaiser window without a taper is refused
-  with the taper as the reason. It "ran", with the start values, χ² 0
-  and no uncertainties.
 - A FEFF run in a folder with an earlier run's feffNNNN.dat lists only
   the paths it wrote itself, and says so when it wrote none.
 - The derivative graphs, Plot Data's included, say at which energies
@@ -714,6 +711,11 @@ versioned independently.
   uncertainty, and the fit names them and says to fix one. lmfit gives
   each a number made of the error of its differences: ± 0.57 for a value
   that may be anything.
+- A fit behind a window that lets nothing through, as a Kaiser window
+  without a taper, is refused with the taper or the range as the reason,
+  and the data set named. In q space it "ran", with the start values, χ²
+  0 and no uncertainties; of several data sets with their own
+  uncertainty of χ(k), it was a fit of the others alone.
 
 ## [0.4.1] - 2026-12-17
 

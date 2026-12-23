@@ -296,13 +296,27 @@ fn a_background_past_the_r_range_is_named_as_the_reason() {
     assert!(said.contains("rmax must be above where"), "{said}");
 }
 
-/// With an uncertainty given, data a k window lets nothing of through leave a
-/// fit to the other data sets.
+/// A blank k window is refused beside data that another lets through, too, where
+/// their fit would pass for one of both. A fit in k space reads none.
 #[test]
-fn a_window_that_lets_nothing_through_leaves_the_other_data_their_fit() {
-    for space in [FitSpace::R, FitSpace::Q, FitSpace::W] {
-        let sets = |dk| vec![kaiser(dk, 0.2, 0.0, space), kaiser(1.0, 0.2, 0.0, space)];
-        assert_eq!(refused(sets(0.0), Some(0.01)), None, "{space:?}");
+fn a_blank_window_is_named_with_its_data_set_beside_one_that_is_not() {
+    for epsilon_k in [None, Some(0.01)] {
+        for space in [FitSpace::K, FitSpace::R, FitSpace::Q, FitSpace::W] {
+            for blank in [0, 1] {
+                let taper = |i| if i == blank { 0.0 } else { 1.0 };
+                let sets = [0, 1].map(|i| kaiser(taper(i), 0.2, 0.0, space));
+                let said = refused(sets.into(), epsilon_k);
+                let what = format!("{space:?} {epsilon_k:?} {blank}: {said:?}");
+                if space == FitSpace::K && epsilon_k.is_some() {
+                    assert_eq!(said, None, "{what}");
+                    continue;
+                }
+                let said = said.unwrap_or_else(|| panic!("{what}"));
+                let of = format!("dataset {blank}: ");
+                assert!(said.contains(&of), "{what}");
+                assert!(said.contains("dk must be a wider taper"), "{what}");
+            }
+        }
     }
 }
 
