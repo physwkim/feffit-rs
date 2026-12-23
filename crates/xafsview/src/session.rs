@@ -8,12 +8,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use feffit::xasdata::{Folders, XasGroup};
 
-/// One state of one group: `id` is the group's for its life in the list, `rev`
-/// is new after each change to it. No two states share a stamp.
+use crate::chi_io::one_line;
+
+/// One state of one group: `id` is the group's for its life in the list, `name`
+/// is new after each [`Session::rename`] and `rev` after any other change to it.
+/// No two states share a stamp.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stamp {
     id: u64,
     rev: u64,
+    name: u64,
 }
 
 impl Stamp {
@@ -25,6 +29,12 @@ impl Stamp {
     /// Whether both are states of one group.
     pub fn same_group(self, other: Self) -> bool {
         self.id == other.id
+    }
+
+    /// Whether both are of one group with no change between them but of its
+    /// name.
+    pub fn same_but_name(self, other: Self) -> bool {
+        (self.id, self.rev) == (other.id, other.rev)
     }
 }
 
@@ -140,6 +150,7 @@ impl Groups {
         self.stamps.push(Stamp {
             id: fresh(),
             rev: fresh(),
+            name: fresh(),
         });
         self.rev = fresh();
         self.list.len() - 1
@@ -150,6 +161,43 @@ impl Groups {
         self.stamps[i].rev = fresh();
         self.rev = fresh();
         Some(f(g))
+    }
+
+    fn rename(&mut self, i: usize, label: String) {
+        self.list[i].label = label;
+        self.stamps[i].name = fresh();
+        self.rev = fresh();
+    }
+
+    fn since(&self, of: &[&Input]) -> Since {
+        let mut since = Since::default();
+        let mut seen = HashSet::new();
+        // Most often the groups are still in the order they were taken in.
+        let mut next = 0;
+        for of in of {
+            if !seen.insert(of.stamp.id) {
+                continue;
+            }
+            let same = |s: &Stamp| s.same_group(of.stamp);
+            let place = match self.stamps.get(next) {
+                Some(s) if same(s) => Some(next),
+                _ => self.stamps.iter().position(same),
+            };
+            let Some(i) = place else {
+                since.removed.push(one_line(&of.label));
+                continue;
+            };
+            next = i + 1;
+            if !self.stamps[i].same_but_name(of.stamp) {
+                let mut named = one_line(&of.label);
+                let now = &self.list[i].label;
+                if *now != of.label {
+                    named.push_str(&format!(" (now {})", one_line(now)));
+                }
+                since.changed.push(named);
+            }
+        }
+        since
     }
 }
 
@@ -205,6 +253,106 @@ fn holds(groups: &Groups, of: &[Stamp]) -> bool {
     of.iter().all(|s| groups.stamps.contains(s))
 }
 
+/// A result the user ran, which names the groups it was computed from.
+pub trait Computed {
+    /// Each group it was asked for, one it had to leave out too: once that
+    /// changes another run may take it in.
+    fn inputs(&self) -> Vec<&Input>;
+}
+
+/// A result the user ran. Unlike a [`Held`] value it stays when a group it was
+/// computed from changes or goes, and every reader is told so with the value.
+#[derive(Debug)]
+pub struct Kept<T>(Option<T>);
+
+impl<T> Default for Kept<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<T: Computed> Kept<T> {
+    pub fn new(value: T) -> Self {
+        Self(Some(value))
+    }
+
+    pub fn get(&self, groups: &Groups) -> Option<(&T, Since)> {
+        let value = self.0.as_ref()?;
+        Some((value, groups.since(&value.inputs())))
+    }
+
+    pub fn get_mut(&mut self, groups: &Groups) -> Option<(&mut T, Since)> {
+        let value = self.0.as_mut()?;
+        let since = groups.since(&value.inputs());
+        Some((value, since))
+    }
+
+    pub fn clear(&mut self) {
+        self.0 = None;
+    }
+}
+
+/// What became of the groups of a [`Kept`] result since it was run, each by its
+/// label then.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Since {
+    changed: Vec<String>,
+    removed: Vec<String>,
+}
+
+impl Since {
+    /// The most names of a kind on the screen, where a map may have a thousand.
+    const ON_SCREEN: usize = 4;
+
+    /// Whether every group is as it was, a new name aside.
+    pub fn is_current(&self) -> bool {
+        self.changed.is_empty() && self.removed.is_empty()
+    }
+
+    /// The mark of the result: which groups changed and which were removed.
+    /// `None` while it is current.
+    pub fn mark(&self) -> Option<String> {
+        self.naming(usize::MAX)
+    }
+
+    /// [`mark`](Self::mark) as the tail of a line on the result.
+    pub fn tail(&self) -> String {
+        self.mark()
+            .map_or_else(String::new, |mark| format!("; {mark}"))
+    }
+
+    /// [`mark`](Self::mark) with the first names only.
+    pub fn short_mark(&self) -> Option<String> {
+        self.naming(Self::ON_SCREEN)
+    }
+
+    /// `title` of a graph of the result, for the pictures saved of it.
+    pub fn titled(&self, title: &str) -> String {
+        if self.is_current() {
+            title.to_owned()
+        } else {
+            format!("{title} (groups changed)")
+        }
+    }
+
+    fn naming(&self, most: usize) -> Option<String> {
+        let part = |what: &str, names: &[String]| {
+            let shown = names.len().min(most);
+            let mut part = format!("{what} since the run: {}", names[..shown].join(", "));
+            if shown < names.len() {
+                part.push_str(&format!(" and {} more", names.len() - shown));
+            }
+            (!names.is_empty()).then_some(part)
+        };
+        let parts = [
+            part("changed", &self.changed),
+            part("removed", &self.removed),
+        ];
+        let said: Vec<String> = parts.into_iter().flatten().collect();
+        (!said.is_empty()).then(|| said.join("; "))
+    }
+}
+
 /// The data half of the application state: loaded groups, current selection,
 /// and configured folders.
 #[derive(Clone, Default)]
@@ -248,9 +396,20 @@ impl Session {
     /// earlier edit may take back, so the group's snapshots go.
     pub fn change<R>(&mut self, i: usize, f: impl FnOnce(&mut XasGroup) -> R) -> Option<R> {
         let r = self.groups.change(i, f)?;
+        self.drop_undo(i);
+        Some(r)
+    }
+
+    /// Name the group at `i`, which must be in the list. The undo of an earlier
+    /// edit would take the name back too, so it goes.
+    pub fn rename(&mut self, i: usize, label: String) {
+        self.groups.rename(i, label);
+        self.drop_undo(i);
+    }
+
+    fn drop_undo(&mut self, i: usize) {
         let id = self.groups.stamps[i].id;
         self.undo.retain(|(of, _)| *of != id);
-        Some(r)
     }
 
     /// Reduce the group at `i`, which the undo of an earlier edit takes back
@@ -436,6 +595,64 @@ mod tests {
         s.groups.iter().map(|g| g.label.as_str()).collect()
     }
 
+    struct Of(Vec<Input>);
+
+    impl Computed for Of {
+        fn inputs(&self) -> Vec<&Input> {
+            self.0.iter().collect()
+        }
+    }
+
+    /// A result of every group of `s`.
+    fn result_of(s: &Session) -> Kept<Of> {
+        Kept::new(Of((0..s.groups.len()).map(|i| s.groups.input(i)).collect()))
+    }
+
+    #[test]
+    fn a_result_kept_is_read_with_what_became_of_its_groups() {
+        let mut s = session(&["A", "B", "C"]);
+        let kept = result_of(&s);
+        let since = |s: &Session| kept.get(&s.groups).unwrap().1;
+
+        let _ = s.move_group(2, true);
+        s.rename(0, "A2".to_owned());
+        s.add_group(XasGroup::from_mu("D", vec![1.0], vec![0.1]));
+        assert_eq!(labels(&s), ["A2", "C", "B", "D"]);
+        assert!(since(&s).is_current());
+        assert_eq!((since(&s).mark(), since(&s).tail()), (None, String::new()));
+        assert_eq!(since(&s).titled("LCF"), "LCF");
+
+        s.change(1, |_| ());
+        assert_eq!(since(&s).tail(), "; changed since the run: C");
+        s.change(0, |_| ());
+        let _ = s.remove_group(2);
+        s.add_group(XasGroup::from_mu("B", vec![1.0], vec![0.1]));
+        assert!(!since(&s).is_current());
+        assert_eq!(
+            since(&s).mark().unwrap(),
+            "changed since the run: A (now A2), C; removed since the run: B"
+        );
+        assert_eq!(since(&s).titled("LCF"), "LCF (groups changed)");
+    }
+
+    #[test]
+    fn a_mark_on_the_screen_counts_the_groups_after_the_fourth() {
+        let mut s = session(&["A", "B", "C", "D", "E"]);
+        let kept = result_of(&s);
+        let since = |s: &Session| kept.get(&s.groups).unwrap().1;
+        for i in 0..4 {
+            s.change(i, |_| ());
+        }
+        let four = "changed since the run: A, B, C, D";
+        assert_eq!(since(&s).short_mark().unwrap(), four);
+        s.change(4, |_| ());
+        assert_eq!(
+            since(&s).short_mark().unwrap(),
+            format!("{four} and 1 more")
+        );
+        assert_eq!(since(&s).mark().unwrap(), format!("{four}, E"));
+    }
+
     #[test]
     fn a_stamp_follows_its_group_and_tells_a_change_from_a_removal() {
         let mut s = session(&["A", "B", "C"]);
@@ -475,7 +692,7 @@ mod tests {
         let _ = s.remove_group(1);
         let _ = s.move_group(0, false);
         assert_eq!(held.get(&s.groups), Some(&7), "C, A, D");
-        s.change(1, |g| g.label = "renamed".to_owned());
+        s.rename(1, "renamed".to_owned());
         assert_eq!(held.get(&s.groups), None);
         assert_eq!(held.get_mut(&s.groups), None);
 
@@ -547,7 +764,7 @@ mod tests {
         assert_eq!((s.groups[0].mu[0], s.groups[0].e0), (0.1, None));
 
         edit(&mut s, 0, 5.0);
-        s.change(0, |g| g.label = "renamed".to_owned());
+        s.rename(0, "renamed".to_owned());
         assert!(!s.undo_edit(0), "the undo would take the name back too");
         assert_eq!(labels(&s), ["renamed"]);
     }

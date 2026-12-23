@@ -21,6 +21,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::path::Path;
 
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
@@ -31,12 +32,12 @@ use feffit::xasproc::mathutils::{finite_span, interp_linear};
 use rsplot::{Colormap, ColormapMesh3D, YAxis};
 
 use crate::chi_io::one_line;
-use crate::group_tools::Said;
+use crate::group_tools::{Said, show_mark};
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, ORANGE, RED};
 use crate::plot_data::{decimals, x_heading};
 use crate::scene3d::{Axes3d, Axis, Scene3d, grid_surface};
-use crate::session::{Groups, Held, Stamp};
+use crate::session::{Computed, Groups, Held, Input, Kept, Since, Stamp};
 use crate::wavelet::plasma;
 use crate::widgets::{keyed_row, when_some};
 
@@ -137,10 +138,14 @@ impl SeriesMap {
     /// `x-label \t scan names…`, then one line per x with the x value and one
     /// column per scan. This is the BL10C `*_Sub_*.dat` layout, re-openable by
     /// [`parse_series_dat`] and directly importable in OriginPro (first row as
-    /// column long names; worksheet → matrix → contour for the image).
-    pub fn to_dat(&self, reference: Option<usize>) -> String {
+    /// column long names; worksheet → matrix → contour for the image). The
+    /// `mark` of a result stands after the x-label, as [`x_heading`]'s note does.
+    pub fn to_dat(&self, reference: Option<usize>, mark: Option<&str>) -> String {
         let missing = self.displayed(reference).any(f64::is_nan);
         let mut s = x_heading(self.kind.x_label(), missing);
+        if let Some(mark) = mark {
+            let _ = write!(s, ", {mark}");
+        }
         for l in &self.labels {
             s.push('\t');
             s.push_str(&one_line(l));
@@ -517,12 +522,18 @@ struct ProfileFit {
     fit: crate::peakfit::PeakFit,
 }
 
+/// What a map of groups was built on: every group there was, as one skipped may
+/// have a row once it changes.
+struct BuiltOn {
+    settings: Settings,
+    groups: Vec<Input>,
+}
+
 /// A map on screen, with what was picked on it and drawn from it.
 struct MapView {
     map: SeriesMap,
-    /// What a map built from the groups was built on; `None` for one opened
-    /// from a file.
-    built: Option<Settings>,
+    /// `None` for a map opened from a file.
+    built: Option<BuiltOn>,
     /// Reference scan (row index) subtracted from every row, if any.
     reference: Option<usize>,
     /// The clicked map cell `(row, col)` the profile follows.
@@ -534,8 +545,14 @@ struct MapView {
     texture: Option<egui::TextureHandle>,
 }
 
+impl Computed for MapView {
+    fn inputs(&self) -> Vec<&Input> {
+        self.built.iter().flat_map(|b| &b.groups).collect()
+    }
+}
+
 impl MapView {
-    fn new(map: SeriesMap, built: Option<Settings>) -> Self {
+    fn new(map: SeriesMap, built: Option<BuiltOn>) -> Self {
         Self {
             map,
             built,
@@ -552,11 +569,19 @@ impl MapView {
             SeriesKind::Xanes => "XANES",
             SeriesKind::Rdf => "RDF",
         };
-        match self.built {
+        match self.built.as_ref().map(|b| b.settings) {
             Some((SeriesKind::Xanes, true, _)) => format!("{kind} map (flat)"),
             Some((SeriesKind::Xanes, false, _)) => format!("{kind} map (norm)"),
             _ => format!("{kind} map"),
         }
+    }
+
+    /// Write the displayed map to `path`. Returns the line that says so.
+    fn save(&self, since: &Since, path: &Path) -> Result<String, String> {
+        let dat = self.map.to_dat(self.reference, since.mark().as_deref());
+        crate::outputs::write_named(path, &dat)
+            .map(|()| format!("Saved {}{}.", path.display(), since.tail()))
+            .map_err(|e| format!("save {}: {e}", path.display()))
     }
 
     /// Select map cell `c = (scan row, x column)` — what a click or drag on
@@ -673,9 +698,7 @@ impl Grid {
 /// The In-situ map window.
 pub struct InsituWindow {
     pub open: bool,
-    /// The map on screen, held on the groups its rows are of; one from a
-    /// series file is of none.
-    view: Held<MapView>,
+    view: Kept<MapView>,
     /// Channel for "Build from loaded groups".
     channel: SeriesKind,
     /// XANES rows from the flattened spectrum (`flat`, falling back to `norm`)
@@ -696,7 +719,7 @@ pub struct InsituWindow {
     fit_max_peaks: usize,
     plot: crate::plot::Plot,
     plot_dirty: bool,
-    /// The list's write the plot was last seen without a map after.
+    /// The list's write the plot was drawn after.
     drawn: u64,
     /// Show the map as a 3D surface instead of the image.
     view3d: bool,
@@ -726,7 +749,7 @@ impl InsituWindow {
         plot.set_empty_hint("Click or drag the map to extract a profile.");
         Self {
             open: false,
-            view: Held::default(),
+            view: Kept::default(),
             channel: SeriesKind::Rdf,
             xanes_flat: false,
             grid: Grid::default(),
@@ -749,10 +772,10 @@ impl InsituWindow {
 
     /// Put a map built or opened on screen.
     fn set_map(&mut self, b: Built) {
-        if let Some(settings) = b.view.built {
-            (self.channel, self.xanes_flat, self.grid) = settings;
+        if let Some(built) = &b.view.built {
+            (self.channel, self.xanes_flat, self.grid) = built.settings;
         }
-        self.view = Held::new(b.view, b.of);
+        self.view = Kept::new(b.view);
         self.status = b.status;
         self.failed = Said::default();
         self.plot_dirty = true;
@@ -774,7 +797,7 @@ impl InsituWindow {
         if let Some(b) = call.built {
             self.set_map(b);
         }
-        let Some(view) = self.view.get_mut(groups) else {
+        let Some((view, since)) = self.view.get_mut(groups) else {
             return Err("no map".to_owned());
         };
         if let Some(r) = call.reference {
@@ -814,25 +837,18 @@ impl InsituWindow {
                 map.value_text(view.reference, i, j)
             );
         }
-        let saved = args.save.as_ref().map(|path| {
-            let shown = path.display();
-            crate::outputs::write_named(path, &map.to_dat(view.reference))
-                .map(|()| shown.to_string())
-                .map_err(|e| format!("save {shown}: {e}"))
-        });
-        if let Some(Ok(shown)) = &saved {
-            let _ = write!(report, "; wrote {shown}");
+        report.push_str(&since.tail());
+        let saved = (args.save.as_ref()).map(|path| (path, view.save(&since, path)));
+        if let Some((path, Ok(_))) = &saved {
+            let _ = write!(report, "; wrote {}", path.display());
         }
         if let Some(built) = built {
             let _ = write!(report, " [{built}]");
         }
         self.open = true;
         // Shown as the window's own Save shows its outcome.
-        if let Some(saved) = saved {
-            let line = match &saved {
-                Ok(shown) => format!("Saved {shown}."),
-                Err(e) => e.clone(),
-            };
+        if let Some((_, saved)) = saved {
+            let (Ok(line) | Err(line)) = saved.clone();
             self.status = Held::new(line, Vec::new());
             saved.map_err(|e| format!("{e}\n{report}"))?;
         }
@@ -893,7 +909,7 @@ impl InsituWindow {
         };
         let shown = match &built {
             Some(b) => Some(&b.view),
-            None => self.view.get(groups),
+            None => self.view.get(groups).map(|(view, _)| view),
         };
         let Some(MapView { map, sel, .. }) = shown else {
             return Err("no map".to_owned());
@@ -1085,7 +1101,7 @@ impl InsituWindow {
             }
         }
 
-        let Some(view) = self.view.get_mut(groups) else {
+        let Some((view, since)) = self.view.get_mut(groups) else {
             if let Some(status) = self.status.get(groups) {
                 ui.separator();
                 ui.weak(status);
@@ -1219,11 +1235,7 @@ impl InsituWindow {
                 .set_file_name("insitu_map.dat")
                 .save_file()
         {
-            let dat = view.map.to_dat(view.reference);
-            let line = match crate::outputs::write_named(&path, &dat) {
-                Ok(()) => format!("Saved {}.", path.display()),
-                Err(e) => format!("save {}: {e}", path.display()),
-            };
+            let (Ok(line) | Err(line)) = view.save(&since, &path);
             self.status = Held::new(line, Vec::new());
         }
         if let Some(status) = self.status.get(groups) {
@@ -1235,13 +1247,12 @@ impl InsituWindow {
     /// The central pane: the map, as a clickable image or a 3D surface, above
     /// the profile plot.
     fn map_pane(&mut self, ui: &mut egui::Ui, groups: &Groups) {
-        let Some(view) = self.view.get_mut(groups) else {
+        self.plot_dirty |= groups.written_since(&mut self.drawn);
+        let Some((view, since)) = self.view.get_mut(groups) else {
             ui.weak("Build a map from the loaded groups, or open a series .dat file.");
-            if groups.written_since(&mut self.drawn) {
-                self.plot.clear();
-            }
             return;
         };
+        show_mark(ui, &since);
         let map = &view.map;
 
         // (Re)build the heatmap texture and the 3D surface when the data,
@@ -1383,9 +1394,10 @@ impl InsituWindow {
     /// to leave the previous map's x label ("R (angstrom)") on an empty plot.
     fn rebuild_profile(&mut self, groups: &Groups) {
         self.plot.clear();
-        let Some(view) = self.view.get(groups) else {
+        let Some((view, since)) = self.view.get(groups) else {
             return;
         };
+        self.plot.set_graph_title(since.titled("Profile"));
         let (x_label, y_label) = profile_axis_labels(view.map.kind, self.profile, view.reference);
         self.plot.set_graph_x_label(x_label);
         self.plot.set_graph_y_label(y_label, YAxis::Left);
@@ -1440,8 +1452,8 @@ fn seeded_grid(groups: &[XasGroup], use_flat: bool) -> Option<(f64, f64, usize)>
     Some((start, stop, steps.clamp(50, 2000)))
 }
 
-/// Every loaded group, for what depends on all of them: a map does on those left
-/// out of it too.
+/// Every loaded group, for what is told of all of them: a map is built of those
+/// it can take.
 fn all_of(groups: &Groups) -> Vec<Stamp> {
     groups.stamps(0..groups.len())
 }
@@ -1460,9 +1472,12 @@ fn build_map(groups: &Groups, settings: Settings) -> Result<Built, String> {
         SeriesKind::Rdf => map_from_groups_rdf(groups),
     }?;
     let status = format!("Built from {} group(s).{skipped}", map.rows.len());
+    let built = BuiltOn {
+        settings,
+        groups: (0..groups.len()).map(|i| groups.input(i)).collect(),
+    };
     Ok(Built {
-        view: MapView::new(map, Some(settings)),
-        of: all_of(groups),
+        view: MapView::new(map, Some(built)),
         status: Held::new(status, all_of(groups)),
     })
 }
@@ -1474,21 +1489,18 @@ struct InsituCall {
     cell: Option<(usize, usize)>,
 }
 
-/// A map to put on screen, the groups it is of and the line saying what was
-/// done.
+/// A map to put on screen and the line saying what was done.
 struct Built {
     view: MapView,
-    of: Vec<Stamp>,
     status: Held<String>,
 }
 
 impl Built {
     /// The series of the file at `path`, which is of no group.
-    fn opened(map: SeriesMap, path: &std::path::Path) -> Self {
+    fn opened(map: SeriesMap, path: &Path) -> Self {
         let line = format!("Opened {}: {} scan(s).", path.display(), map.labels.len());
         Self {
             view: MapView::new(map, None),
-            of: Vec::new(),
             status: Held::new(line, Vec::new()),
         }
     }
@@ -1606,7 +1618,7 @@ mod tests {
             for other in others {
                 let m = parse_series_dat(other).expect("any order");
                 assert_eq!((&m.x, &m.labels), (&up.x, &up.labels));
-                assert_eq!(m.to_dat(None), up.to_dat(None));
+                assert_eq!(m.to_dat(None, None), up.to_dat(None, None));
                 assert_eq!(m.cut_short(), up.cut_short());
             }
         };
@@ -1640,12 +1652,14 @@ mod tests {
             rows: vec![vec![1.0, 2.0, 3.0], vec![2.0, 2.75, 3.75]],
         };
         // The single-x XANES export must NOT re-parse as the pair layout.
-        let back = parse_series_dat(&m.to_dat(None)).expect("round trip");
-        assert!(matches!(back.kind, SeriesKind::Xanes));
-        assert_eq!(back.labels, m.labels);
-        assert_eq!(back.x, m.x);
-        for (a, b) in back.rows.iter().flatten().zip(m.rows.iter().flatten()) {
-            assert!((a - b).abs() < 1e-6);
+        for mark in [None, Some("changed since the run: a, b")] {
+            let back = parse_series_dat(&m.to_dat(None, mark)).expect("round trip");
+            assert!(matches!(back.kind, SeriesKind::Xanes));
+            assert_eq!(back.labels, m.labels);
+            assert_eq!(back.x, m.x);
+            for (a, b) in back.rows.iter().flatten().zip(m.rows.iter().flatten()) {
+                assert!((a - b).abs() < 1e-6);
+            }
         }
     }
 
@@ -1660,7 +1674,7 @@ mod tests {
             rows,
         };
         for reference in [None, Some(0)] {
-            let back = parse_series_dat(&m.to_dat(reference)).expect("round trip");
+            let back = parse_series_dat(&m.to_dat(reference, None)).expect("round trip");
             for (i, row) in back.rows.iter().enumerate() {
                 for (j, v) in row.iter().enumerate() {
                     let of = m.display(reference, i, j);
@@ -1684,19 +1698,19 @@ mod tests {
                 labels: vec!["s0".into(), "s1".into()],
                 rows: vec![vec![1.0, 2.0, 3.0], vec![2.0, 2.75, 3.75]],
             };
-            let whole = m.to_dat(None);
+            let whole = m.to_dat(None, None);
             assert!(
                 whole.starts_with(&format!("{heading}\ts0\ts1\n")),
                 "{whole}"
             );
             m.rows[0][2] = f64::NAN;
-            let text = m.to_dat(None);
+            let text = m.to_dat(None, None);
             let first = format!("{heading}, NaN = no value\ts0\ts1\n");
             assert!(text.starts_with(&first), "{text}");
             let back = parse_series_dat(&text).expect("round trip");
             assert!(back.kind == kind && back.x == m.x && back.labels == m.labels);
             assert!(back.rows[0][2].is_nan() && back.rows[1] == m.rows[1]);
-            assert_eq!(back.to_dat(None), text);
+            assert_eq!(back.to_dat(None, None), text);
         }
     }
 
@@ -1708,7 +1722,7 @@ mod tests {
             labels: vec!["a".into(), "b".into()],
             rows: vec![vec![1.0, 2.0], vec![1.5, 2.25]],
         };
-        let back = parse_series_dat(&m.to_dat(Some(0))).expect("round trip");
+        let back = parse_series_dat(&m.to_dat(Some(0), None)).expect("round trip");
         // Row a minus itself is zero; row b carries the difference — the
         // original's *_Sub_*.dat export.
         assert_eq!(back.rows[0], vec![0.0, 0.0]);
@@ -2085,7 +2099,7 @@ mod tests {
                 },
                 std::path::Path::new("series.dat"),
             ));
-            w.view.get_mut(&Groups::default()).unwrap().reference = reference;
+            w.view.get_mut(&Groups::default()).unwrap().0.reference = reference;
             w.autoscale = true;
             w.open = true;
             h.run();

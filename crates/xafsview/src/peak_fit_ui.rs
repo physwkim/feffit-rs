@@ -8,7 +8,6 @@ use eframe::egui;
 use eframe::egui_wgpu::RenderState;
 use feffit::digits::{statistic, value_and_error};
 use feffit::xasdata::XasGroup;
-use feffit::xasdata::process::align::AlignWith;
 use feffit::xasdata::process::peakfit::{Lineshape, PeakFit, PeakSpace, Shape, peak_fit};
 use feffit::xasproc::mathutils::interp_linear;
 use rsplot::YAxis;
@@ -17,11 +16,12 @@ use xraydb::XrayDb;
 use crate::chi_io::one_line;
 use crate::failures::{Failures, reason};
 use crate::group_tools::{
-    Pick, Said, e0_lines, has_norm, pick_each, pick_or_kept, show_e0_notes, without_inputs,
+    Pick, Said, e0_lines, e0_notes, has_norm, pick_each, pick_or_kept, show_kept_e0_notes,
+    show_mark, without_inputs,
 };
 use crate::limit::free;
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
-use crate::session::{Groups, Held, Input};
+use crate::session::{Computed, Groups, Held, Input, Kept};
 use crate::widgets::{Numbered, when_some};
 
 const COMPONENT_COLORS: [egui::Color32; 5] = [GREEN, PURPLE, CYAN, BROWN, PINK];
@@ -30,6 +30,13 @@ const COMPONENT_COLORS: [egui::Color32; 5] = [GREEN, PURPLE, CYAN, BROWN, PINK];
 struct Row {
     ls: Lineshape,
     exclude: bool,
+}
+
+fn spectrum(g: &XasGroup, space: PeakSpace) -> Option<&Vec<f64>> {
+    match space {
+        PeakSpace::Flat => g.flat.as_ref(),
+        PeakSpace::Norm => g.norm.as_ref(),
+    }
 }
 
 /// Which spectrum of a group a fit takes, over which energies from E0.
@@ -56,16 +63,48 @@ impl Region {
     }
 }
 
-/// The last fit (or sum) of one group, shown while its group and region are
-/// the ones on screen.
+/// The last fit (or sum) of one group, shown until another group or region is
+/// picked.
 struct Shown {
     group: Input,
+    /// The groups fitted before it in turn, whose values it started from.
+    before: Vec<Input>,
     region: Region,
     fitted: bool,
     fit: PeakFit,
+    /// The group's spectrum at the run, a little beyond the region.
+    around: (Vec<f64>, Vec<f64>),
+    e0: Option<f64>,
+}
+
+impl Computed for Shown {
+    fn inputs(&self) -> Vec<&Input> {
+        self.before.iter().chain([&self.group]).collect()
+    }
 }
 
 impl Shown {
+    fn new(groups: &Groups, i: usize, region: Region, fitted: bool, fit: PeakFit) -> Self {
+        let g = &groups[i];
+        let around = match (&fit.energy[..], spectrum(g, region.space)) {
+            ([lo, .., hi], Some(y)) => {
+                let shown = lo - 10.0..=hi + 10.0;
+                let xy = g.energy.iter().zip(y);
+                xy.filter(|(e, _)| shown.contains(*e)).unzip()
+            }
+            _ => Default::default(),
+        };
+        Self {
+            group: groups.input(i),
+            before: Vec::new(),
+            region,
+            fitted,
+            fit,
+            around,
+            e0: g.e0,
+        }
+    }
+
     fn note(&self) -> String {
         let n = self.fit.lineshapes.len();
         if self.fitted {
@@ -91,6 +130,14 @@ struct Sequence {
     rows: Vec<SeqRow>,
     /// The checked groups that are in no row, having no normalized μ(E).
     left_out: Vec<Input>,
+    e0_notes: Vec<(Input, String)>,
+}
+
+impl Computed for Sequence {
+    fn inputs(&self) -> Vec<&Input> {
+        let fitted = self.rows.iter().map(|row| &row.group);
+        fitted.chain(&self.left_out).collect()
+    }
 }
 
 impl Sequence {
@@ -133,9 +180,8 @@ pub struct PeakFitWindow {
     peak: Shape,
     components: bool,
     residual: bool,
-    shown: Held<Shown>,
-    /// Of every group fitted, as each fit starts from the one before.
-    sequence: Held<Sequence>,
+    shown: Kept<Shown>,
+    sequence: Kept<Sequence>,
     /// With the setup as the run left it, its lineshapes at their fitted
     /// values.
     remarks: Said<Setup, Remarks>,
@@ -184,8 +230,8 @@ impl PeakFitWindow {
             peak: Shape::Gaussian,
             components: false,
             residual: false,
-            shown: Held::default(),
-            sequence: Held::default(),
+            shown: Kept::default(),
+            sequence: Kept::default(),
             remarks: Said::default(),
             saved: None,
             dirty: true,
@@ -268,9 +314,7 @@ impl PeakFitWindow {
         if self.target.at(groups).is_none() {
             self.target = Pick::of(groups, groups.iter().position(has_norm));
         }
-        if self.shown.get(groups).is_some_and(|s| {
-            self.target.at(groups) != groups.place_of(&s.group) || s.region != self.region
-        }) {
+        if (self.shown.get(groups)).is_some_and(|(s, _)| s.region != self.region) {
             self.shown.clear();
             self.dirty = true;
         }
@@ -379,7 +423,7 @@ impl PeakFitWindow {
         {
             self.fit_sequence(groups, checked);
         }
-        let fitted = self.shown.get(groups).is_some_and(|s| s.fitted);
+        let fitted = self.shown.get(groups).is_some_and(|(s, _)| s.fitted);
         if ui
             .add_enabled(fitted, egui::Button::new("Save fit…"))
             .on_hover_text("Write the report and the data, fit, residual and each lineshape")
@@ -387,8 +431,8 @@ impl PeakFitWindow {
         {
             self.save_dialog(groups);
         }
-        let in_turn = self.sequence.get(groups).map(|s| s.note());
-        let note = in_turn.or_else(|| Some(self.shown.get(groups)?.note()));
+        let in_turn = self.sequence.get(groups).map(|(s, _)| s.note());
+        let note = in_turn.or_else(|| Some(self.shown.get(groups)?.0.note()));
         when_some(ui, note, |ui, note| ui.label(note));
         let warnings = Some(self.warnings(groups)).filter(|w| !w.is_empty());
         when_some(ui, warnings, |ui, warnings| {
@@ -593,13 +637,7 @@ impl PeakFitWindow {
                     warnings.extend(Self::check_fitted(g, &out));
                     self.take_values(&at, &out);
                 }
-                let shown = Shown {
-                    group: groups.input(i),
-                    region: self.region,
-                    fitted: fit,
-                    fit: out,
-                };
-                self.shown = Held::new(shown, groups.stamps([i]));
+                self.shown = Kept::new(Shown::new(groups, i, self.region, fit, out));
             }
             Err(e) => failures.add(format!("{}: {e}", g.label), groups.stamps([i])),
         }
@@ -640,7 +678,7 @@ impl PeakFitWindow {
                 Ok(out) => {
                     warnings.extend(Self::check_fitted(g, out));
                     start.clone_from(&out.lineshapes);
-                    last = Some((i, out.clone(), from(n)));
+                    last = Some((n, out.clone()));
                 }
                 Err(e) => failures.add(format!("{}: {e} ({})", g.label, self.region), from(n)),
             }
@@ -653,22 +691,19 @@ impl PeakFitWindow {
             region: self.region,
             rows,
             left_out: groups.inputs(&left_out),
+            e0_notes: e0_notes(groups, which.iter().copied()),
         };
-        let of_all = || groups.stamps(which.iter().copied());
-        self.sequence = Held::new(sequence, of_all());
-        if let Some((i, out, of)) = last {
+        self.sequence = Kept::new(sequence);
+        if let Some((n, out)) = last {
             self.take_values(&at, &out);
-            self.target = Pick::of(groups, Some(i));
-            let shown = Shown {
-                group: groups.input(i),
-                region: self.region,
-                fitted: true,
-                fit: out,
-            };
-            self.shown = Held::new(shown, of);
+            self.target = Pick::of(groups, Some(which[n]));
+            self.shown = Kept::new(Shown {
+                before: groups.inputs(&which[..n]),
+                ..Shown::new(groups, which[n], self.region, true, out)
+            });
         }
         let remarks = Remarks {
-            warnings: Held::new(warnings, of_all()),
+            warnings: Held::new(warnings, groups.stamps(which.iter().copied())),
             failures,
         };
         self.remarks = Said::new(self.setup(None), remarks);
@@ -681,10 +716,7 @@ impl PeakFitWindow {
         self.shown.clear();
         self.dirty = true;
         let g = self.target.get(groups);
-        let y = g.and_then(|g| match self.region.space {
-            PeakSpace::Flat => g.flat.as_ref(),
-            PeakSpace::Norm => g.norm.as_ref(),
-        });
+        let y = g.and_then(|g| spectrum(g, self.region.space));
         let step = self.step_width(g);
         for row in &mut self.rows {
             let ls = &mut row.ls;
@@ -698,7 +730,7 @@ impl PeakFitWindow {
     }
 
     fn save_dialog(&mut self, groups: &Groups) {
-        let Some(s) = self.shown.get(groups) else {
+        let Some((s, _)) = self.shown.get(groups) else {
             return;
         };
         let name = s
@@ -718,33 +750,33 @@ impl PeakFitWindow {
 
     /// The report as comments, then the columns.
     fn save_to(&self, groups: &Groups, path: &Path) -> Result<String, String> {
-        let Some(s) = self.shown.get(groups).filter(|s| s.fitted) else {
+        let Some((s, since)) = self.shown.get(groups).filter(|(s, _)| s.fitted) else {
             return Err("no fit to save".to_owned());
         };
         let label = &s.group.label;
         let mut text = format!("# peak fit of {}\n", one_line(label));
+        if let Some(mark) = since.mark() {
+            text.push_str(&format!("# {mark}\n"));
+        }
         for line in s.fit.report().lines() {
             text.push_str(&format!("# {line}\n"));
         }
         text.push_str(&s.fit.columns());
-        crate::outputs::write_named(path, &text)
-            .map(|()| format!("Saved the peak fit of {label} to {}", path.display()))
-            .map_err(|e| format!("cannot write {}: {e}", path.display()))
+        let written = crate::outputs::write_named(path, &text);
+        let (path, tail) = (path.display(), since.tail());
+        written
+            .map(|()| format!("Saved the peak fit of {label} to {path}{tail}"))
+            .map_err(|e| format!("cannot write {path}: {e}"))
     }
 
     fn rebuild_plot(&mut self, groups: &Groups) {
         self.plot.clear();
-        let Some(s) = self.shown.get(groups) else {
+        self.plot.set_graph_title("Peak fit");
+        let Some((s, since)) = self.shown.get(groups) else {
             return;
         };
+        self.plot.set_graph_title(since.titled("Peak fit"));
         let f = &s.fit;
-        let Some(g) = groups.place_of(&s.group).map(|i| &groups[i]) else {
-            return;
-        };
-        let y = match s.region.space {
-            PeakSpace::Flat => g.flat.as_ref(),
-            PeakSpace::Norm => g.norm.as_ref(),
-        };
         self.plot.set_graph_x_label("Energy (eV)");
         self.plot.set_graph_y_label(
             match s.region.space {
@@ -753,20 +785,8 @@ impl PeakFitWindow {
             },
             YAxis::Left,
         );
-        let (lo, hi) = match (f.energy.first(), f.energy.last()) {
-            (Some(&lo), Some(&hi)) => (lo - 10.0, hi + 10.0),
-            _ => return,
-        };
-        if let Some(y) = y {
-            let (e, v): (Vec<f64>, Vec<f64>) = g
-                .energy
-                .iter()
-                .zip(y)
-                .filter(|(e, _)| (lo..=hi).contains(*e))
-                .map(|(e, v)| (*e, *v))
-                .unzip();
-            self.plot.add_curve_with_legend(&e, &v, BLUE, &g.label);
-        }
+        let (e, v) = &s.around;
+        self.plot.add_curve_with_legend(e, v, BLUE, &s.group.label);
         let what = if s.fitted { "fit" } else { "sum" };
         self.plot
             .add_curve_with_legend(&f.energy, &f.model, ORANGE, what);
@@ -781,7 +801,7 @@ impl PeakFitWindow {
             self.plot
                 .add_curve_with_legend(&f.energy, &f.residual, RED, "residual");
         }
-        if let Some(e0) = g.e0 {
+        if let Some(e0) = s.e0 {
             self.plot
                 .set_x_markers(&[e0 + s.region.emin, e0 + s.region.emax], RED);
         }
@@ -790,18 +810,20 @@ impl PeakFitWindow {
     fn report(&mut self, ui: &mut egui::Ui, groups: &Groups) {
         ui.strong("Peak fit");
         match self.shown.get(groups) {
-            Some(s) => {
+            Some((s, since)) => {
+                show_mark(ui, &since);
                 ui.monospace(s.fit.report());
             }
             None => {
                 ui.weak("Add a step or a peak, then Fit.");
             }
         }
-        let Some(sequence) = self.sequence.get(groups) else {
+        let Some((sequence, since)) = self.sequence.get(groups) else {
             return;
         };
         ui.separator();
         ui.strong("Checked groups");
+        show_mark(ui, &since);
         let (head, rows) = sequence_cells(&sequence.rows);
         egui::ScrollArea::horizontal()
             .id_salt("peak_fit_sequence")
@@ -821,9 +843,8 @@ impl PeakFitWindow {
                         }
                     });
             });
-        let fitted = (self.sequence.of().iter()).filter_map(|&of| groups.place(of));
-        let fitted = fitted.filter(|&i| Some(i) != self.target.at(groups));
-        show_e0_notes(ui, "sequence", groups, fitted, AlignWith::Mu);
+        let target = |i| Some(i) == self.target.at(groups);
+        show_kept_e0_notes(ui, groups, &sequence.e0_notes, target);
     }
 
     /// MCP `peak_fit`: the range, space and lineshapes, then the fit (or sum)
@@ -856,7 +877,7 @@ impl PeakFitWindow {
         let mut none_fitted = false;
         if a.groups.is_some() {
             self.fit_sequence(groups, &which);
-            if let Some(s) = self.sequence.get(groups) {
+            if let Some((s, _)) = self.sequence.get(groups) {
                 msg = s.note();
                 if let Some(e) = self.failed(groups, "; ") {
                     msg.push_str(&format!("; not fitted: {e}"));
@@ -871,7 +892,7 @@ impl PeakFitWindow {
             if let Some(e) = self.failed(groups, "; ") {
                 return Err(e);
             }
-            if let Some(s) = self.shown.get(groups) {
+            if let Some((s, _)) = self.shown.get(groups) {
                 msg = format!("{}\n{}", s.note(), s.fit.report());
             }
         }

@@ -365,8 +365,8 @@ Tools › **In-situ map (scan series)…** 또는 Autobk 탭의 Analysis 묶음�
   회색으로 그리고(저장 파일에는 NaN, 뜻은 x 열 제목에 적힘) 그 스캔의 이름을 알려 줍니다. 정규화되지
   않은 group은 XANES 맵에서 빼고 이름을 알려 줍니다. **Build map**으로 그리고, Autobk 파라미터를 바꾼 뒤에는
   **Re-reduce & build**로 재처리와 맵 생성을 한 번에 합니다. 맵을 만든 group이
-  바뀌거나 지워지면 맵도 사라지므로 **Build map**을 다시 누르세요. 파일에서 연 맵은
-  그대로 남습니다.
+  바뀌거나 지워지면 맵은 남고, 그 group의 이름이 맵 위에 주황색으로 표시되며 저장
+  파일에도 적힙니다. 새 데이터로 보려면 **Build map**을 다시 누르세요.
 - **Open series file (.dat)…**: 예전 BL10C 프로그램이 내보낸 시리즈 파일
   (`RDF.dat`, `XANES.dat`, `*_Sub_*.dat`)과 이 창의 Save map 결과를 그대로 엽니다.
   에너지가 내려가는 순서로 기록된 파일도 올바르게 열립니다.
@@ -423,8 +423,10 @@ FWHM 공유, 최대 개수는 peaks max). 피크 위치·FWHM·면적과 오차�
 | In-situ map | 10장의 맵 창 |
 | Plot Sites | feff.inp 클러스터 3D 보기 |
 
-LCF, PCA, MBACK 등의 결과는 계산에 쓴 group이 바뀌거나 지워지면 사라집니다. 다시
-계산하세요.
+LCF, PCA, MBACK, 피크 맞춤, wavelet 결과는 계산에 쓴 group이 바뀌거나 지워져도
+남습니다. 그 group의 이름이 결과 위에 주황색으로 표시되고 저장 파일에도 적힙니다.
+새 데이터의 결과를 보려면 다시 계산하세요. PCA는 다시 학습해야 **Fit unknown**을
+쓸 수 있습니다.
 
 PCA의 E range는 직접 고치기 전에는 첫 학습 스펙트럼의 E₀ − 20 eV부터 E₀ + 80 eV까지이며
 (Athena의 기본값), 그 스펙트럼이 측정된 범위를 벗어나지 않습니다. 직접 입력한 끝값은

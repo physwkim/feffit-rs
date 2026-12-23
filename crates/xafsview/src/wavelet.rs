@@ -23,9 +23,10 @@ use feffit::xasproc::mathutils::{finite_span, interp_linear};
 use rsplot::{Colormap, ColormapMesh3D, ColormapName};
 use std::f64::consts::PI;
 
+use crate::group_tools::show_mark;
 use crate::limit::Limit;
 use crate::scene3d::{Axes3d, Axis, Scene3d, grid_surface};
-use crate::session::{Groups, Held, Input, Stamp};
+use crate::session::{Computed, Groups, Held, Input, Kept, Since, Stamp};
 
 pub(crate) const KWEIGHT: Limit<i32> = Limit::new("kweight", 0..=3);
 pub(crate) const RMIN: Limit<f64> = Limit::new("rmin", 0.1..=4.0);
@@ -62,9 +63,13 @@ impl WaveletTransform {
     /// ```
     ///
     /// Axis values use 4 decimals; magnitudes use scientific notation so the
-    /// map's full dynamic range survives the round-trip.
-    pub fn to_csv(&self) -> String {
-        let mut s = String::from("R\\k");
+    /// map's full dynamic range survives the round-trip. The `mark` of a result
+    /// goes into the first cell, the only one that names no column or row.
+    pub fn to_csv(&self, mark: Option<&str>) -> String {
+        let mut s = match mark {
+            None => "R\\k".to_owned(),
+            Some(mark) => format!("\"R\\k, {}\"", mark.replace('"', "\"\"")),
+        };
         for k in &self.k {
             s.push_str(&format!(",{k:.4}"));
         }
@@ -211,6 +216,12 @@ struct Shown {
     texture: Option<egui::TextureHandle>,
 }
 
+impl Computed for Shown {
+    fn inputs(&self) -> Vec<&Input> {
+        vec![&self.group]
+    }
+}
+
 impl Shown {
     /// The line that says what the transform is of.
     fn told(&self) -> String {
@@ -241,7 +252,7 @@ pub struct WaveletWindow {
     rmax: f64,
     nr: usize,
     bandwidth: f64,
-    shown: Held<Shown>,
+    shown: Kept<Shown>,
     /// Why the last Compute gave no transform.
     failed: Held<String>,
     /// Show `|W(k,R)|` as a 3D surface instead of the heatmap.
@@ -258,7 +269,7 @@ impl WaveletWindow {
             rmax: 6.0,
             nr: 256,
             bandwidth: 1.0,
-            shown: Held::default(),
+            shown: Kept::default(),
             failed: Held::default(),
             view3d: false,
             scene: Scene3d::new(render_state, 1),
@@ -306,8 +317,9 @@ impl WaveletWindow {
     /// The last result serialized as CSV (see [`WaveletTransform::to_csv`]), or
     /// `None` when nothing has been computed yet. The app calls this to fill the
     /// Export-CSV save dialog.
-    pub fn result_csv(&self, groups: &Groups) -> Option<String> {
-        Some(self.shown.get(groups)?.wt.to_csv())
+    pub fn result_csv(&self, groups: &Groups) -> Option<(String, Since)> {
+        let (shown, since) = self.shown.get(groups)?;
+        Some((shown.wt.to_csv(since.mark().as_deref()), since))
     }
 
     /// Show a freshly computed transform of the group at `i`. Returns the line
@@ -332,7 +344,7 @@ impl WaveletWindow {
             texture: None,
         };
         let told = shown.told();
-        self.shown = Held::new(shown, groups.stamps([i]));
+        self.shown = Kept::new(shown);
         self.failed.clear();
         told
     }
@@ -353,7 +365,7 @@ impl WaveletWindow {
         has_chi: bool,
     ) -> Option<WaveletAction> {
         // (Re)build the heatmap texture from the current result if needed.
-        if let Some(s) = self.shown.get_mut(groups)
+        if let Some((s, _)) = self.shown.get_mut(groups)
             && s.texture.is_none()
         {
             let image = to_color_image(&s.wt);
@@ -400,8 +412,11 @@ impl WaveletWindow {
                         action = Some(WaveletAction::ExportCsv);
                     }
                 });
-                if let Some(told) = shown.map(Shown::told).or_else(|| failed.cloned()) {
-                    ui.weak(told);
+                if let Some((shown, since)) = &shown {
+                    show_mark(ui, since);
+                    ui.weak(shown.told());
+                } else if let Some(failed) = failed {
+                    ui.weak(failed);
                 }
                 ui.separator();
 
@@ -411,7 +426,7 @@ impl WaveletWindow {
                         ui.selectable_value(&mut self.view3d, true, "3D surface");
                     });
                 }
-                match shown.map(|s| (&s.wt, &s.texture)) {
+                match shown.as_ref().map(|(s, _)| (&s.wt, &s.texture)) {
                     Some(_) if self.view3d => self.scene.show(ui),
                     Some((wt, Some(tex))) => {
                         ui.weak(format!(
@@ -648,7 +663,7 @@ mod tests {
             kstep: 0.05,
             interpolated: false,
         };
-        let csv = wt.to_csv();
+        let csv = wt.to_csv(None);
         let lines: Vec<&str> = csv.lines().collect();
         // Header + one row per R.
         assert_eq!(lines.len(), 3);
@@ -658,6 +673,14 @@ mod tests {
         assert!(lines[2].starts_with("1.0000,"));
         assert_eq!(lines[1].split(',').count(), 3);
         assert_eq!(lines[2].split(',').count(), 3);
+
+        let marked = wt.to_csv(Some("changed since the run: \"a\", b"));
+        let (heading, rows) = marked.split_once('\n').unwrap();
+        assert_eq!(
+            heading,
+            "\"R\\k, changed since the run: \"\"a\"\", b\",0.0000,0.0500"
+        );
+        assert_eq!(rows, csv.split_once('\n').unwrap().1);
     }
 
     #[test]

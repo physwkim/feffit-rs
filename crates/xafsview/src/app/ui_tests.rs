@@ -5546,7 +5546,7 @@ fn a_failed_run_leaves_no_older_result() {
 }
 
 /// A result of MBACK, LCF or PCA names the settings it was run with, not
-/// those picked since; MBACK's goes with its spectrum.
+/// those picked since, also once a group of it is gone.
 #[test]
 fn a_result_names_the_settings_it_was_run_with() {
     let dir = folder(
@@ -5575,15 +5575,13 @@ fn a_result_names_the_settings_it_was_run_with() {
         read.starts_with(&format!("{run}: MBACK edge step")),
         "{read}"
     );
+    let mback_run = format!("the last run, with {run}: MBACK");
     let read = mback(serde_json::json!({"z": 30, "run": false}));
     assert!(
         read.starts_with("spectrum cu, Z 30 (Zn) K edge: not run"),
         "{read}"
     );
-    assert!(
-        read.contains(&format!("the last run, with {run}: MBACK")),
-        "{read}"
-    );
+    assert!(read.contains(&mback_run), "{read}");
 
     let mut lcf = |v| app.lcf.apply_mcp(&groups, &[1, 2], &args(v)).unwrap();
     let read = lcf(serde_json::json!({"target": "mix", "standards": ["cu", "low"]}));
@@ -5630,7 +5628,10 @@ fn a_result_names_the_settings_it_was_run_with() {
         .mback
         .apply_mcp(&groups, &args(serde_json::json!({"run": false})))
         .unwrap();
-    assert!(read.ends_with("no result"), "{read}");
+    assert!(
+        read.contains(&mback_run) && read.ends_with("; removed since the run: cu"),
+        "{read}"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -9169,7 +9170,7 @@ mod output_files {
     #[test]
     fn no_file_holds_a_zero_for_a_missing_number() {
         /// Which files of the test each writer makes, or why it makes none.
-        const WRITERS: [(&str, &str); 17] = [
+        const WRITERS: [(&str, &str); 16] = [
             ("analysis_ui.rs save_series", "lcf.txt"),
             ("app.rs save_chi_outputs", "k.chi r.chi e.bkg k.bkg"),
             ("app.rs save_feffit_result_to", "fit.txt"),
@@ -9190,8 +9191,7 @@ mod output_files {
             ),
             ("atoms_ui.rs save_feff_inp", "a crystal's, of no group"),
             ("group_values_ui.rs save_to", "values.txt"),
-            ("insitu_ui.rs apply_mcp", "map.dat"),
-            ("insitu_ui.rs controls", "as apply_mcp"),
+            ("insitu_ui.rs save", "map.dat"),
             ("peak_fit_ui.rs save_to", "peaks.txt"),
             ("plot_data.rs write_composite", "plotdata.result"),
             ("plot_data.rs write_composite_table", "plotdata.dat"),
@@ -9329,7 +9329,7 @@ mod output_files {
                 bench.h.run();
             }
             let app = bench.h.state_mut();
-            if let Some(csv) = app.wavelet.result_csv(&app.session.groups) {
+            if let Some((csv, _)) = app.wavelet.result_csv(&app.session.groups) {
                 std::fs::write(out.join("wavelet.csv"), csv).unwrap();
             }
             files_under(&out)
@@ -12198,11 +12198,11 @@ fn an_insitu_reply_is_of_its_own_call() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// An in-situ map is of the groups as they are: once one changed or was
-/// removed it is off the screen, and a call asking for the map builds it again
-/// on the same channel. A map from a file stays.
+/// An in-situ map keeps its scans when their groups change or are removed, and
+/// says so on the screen and in its file; a call naming the channel builds it
+/// of the groups as they are. A map from a file came from no group.
 #[test]
-fn an_insitu_map_goes_with_the_groups_it_was_built_from() {
+fn an_insitu_map_says_which_of_its_groups_changed_until_built_again() {
     let dir = folder(
         "insitugone",
         &[
@@ -12223,24 +12223,30 @@ fn an_insitu_map_goes_with_the_groups_it_was_built_from() {
         h.run();
         r.unwrap()
     };
-    let hint = "Build a map from the loaded groups, or open a series .dat file.";
+    let marked =
+        |h: &Harness<'static, XafsViewApp>| h.query_by_label_contains("since the run").is_some();
     let file = dir.join("map.dat");
-    let r = call(
-        &mut h,
-        serde_json::json!({"channel": "xanes", "scan": 2, "save": file}),
-    );
-    assert!(r.contains("3 scan(s)"), "{r}");
-    assert!(h.query_by_label(hint).is_none());
+    let built = json!({"channel": "xanes", "save": file});
+    let r = call(&mut h, built.clone());
+    assert!(r.contains("3 scan(s)") && !r.contains("since"), "{r}");
+    assert!(!marked(&h));
     let text = std::fs::read_to_string(&file).unwrap();
 
     h.state_mut().session.change(0, |g| {
         g.label = "copper".into();
     });
     h.run();
-    h.get_by_label(hint);
-    let r = call(&mut h, serde_json::json!({"save": file}));
-    assert!(r.starts_with("XANES map") && r.contains("3 scan(s)"), "{r}");
-    assert!(!r.contains("selected scan"), "{r}");
+    let mark = "changed since the run: cu (now copper)";
+    h.get_by_label(&format!("⚠ {mark}"));
+    let r = call(&mut h, json!({"save": file}));
+    assert!(r.contains("3 scan(s)") && r.contains(mark), "{r}");
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        text.replacen("\tcu\t", &format!(", {mark}\tcu\t"), 1)
+    );
+    let r = call(&mut h, built);
+    assert!(r.contains("3 scan(s)") && !r.contains("since"), "{r}");
+    assert!(!marked(&h));
     assert_eq!(
         std::fs::read_to_string(&file).unwrap(),
         text.replacen("\tcu\t", "\tcopper\t", 1)
@@ -12248,16 +12254,21 @@ fn an_insitu_map_goes_with_the_groups_it_was_built_from() {
 
     h.state_mut().remove_group(1);
     h.run();
-    h.get_by_label(hint);
-    let r = call(&mut h, serde_json::json!({}));
-    assert!(r.contains("2 scan(s)"), "{r}");
+    h.get_by_label("⚠ removed since the run: low");
+    let r = call(&mut h, json!({}));
+    assert!(
+        r.contains("3 scan(s)") && r.contains("removed since the run: low"),
+        "{r}"
+    );
+    let r = call(&mut h, json!({"channel": "xanes"}));
+    assert!(r.contains("2 scan(s)") && !r.contains("since"), "{r}");
 
     call(&mut h, serde_json::json!({"file": file}));
     h.state_mut().remove_group(0);
     h.run();
-    assert!(h.query_by_label(hint).is_none());
-    let r = call(&mut h, serde_json::json!({}));
-    assert!(r.contains("3 scan(s)"), "{r}");
+    assert!(!marked(&h));
+    let r = call(&mut h, json!({}));
+    assert!(r.contains("3 scan(s)") && !r.contains("since"), "{r}");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -12981,47 +12992,6 @@ fn data_type_names_a_group_left_as_it_was_until_it_changes() {
     });
 }
 
-/// The wavelet map goes once its group is changed or removed, and stays when
-/// another one is.
-#[test]
-fn a_wavelet_map_goes_with_its_group() {
-    let dir = folder(
-        "waveletgone",
-        &[("cu.dat", CU_XMU), ("low.dat", &shifted(-2.0))],
-    );
-    let mut h = harness();
-    load(&mut h, &["cu.dat", "low.dat"].map(|n| dir.join(n)));
-    let compute = |h: &mut Harness<'static, XafsViewApp>| {
-        h.state_mut().session.current = Some(1);
-        h.state_mut().wavelet.open = true;
-        h.run();
-        click(h, "Compute");
-        assert!(h.query_by_label("2D map").is_some());
-    };
-    let touch = |h: &mut Harness<'static, XafsViewApp>, i: usize| {
-        let g = h.state().session.groups[i].clone();
-        h.state_mut()
-            .apply_group_changes(vec![GroupChange::Replace(i, g)]);
-        h.run();
-    };
-    compute(&mut h);
-    touch(&mut h, 0);
-    assert!(h.query_by_label("2D map").is_some(), "cu changed");
-    touch(&mut h, 1);
-    assert!(h.query_by_label("2D map").is_none(), "low changed");
-    let app = h.state();
-    assert_eq!(app.wavelet.result_csv(&app.session.groups), None);
-
-    compute(&mut h);
-    h.state_mut().remove_group(0);
-    h.run();
-    assert!(h.query_by_label("2D map").is_some(), "cu removed");
-    h.state_mut().remove_group(0);
-    h.run();
-    assert!(h.query_by_label("2D map").is_none(), "low removed");
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
 #[test]
 fn a_smoothing_width_is_held_to_its_fields_range() {
     let dir = folder("sigmarange", &[("cu.dat", CU_XMU)]);
@@ -13486,7 +13456,7 @@ fn an_insitu_map_leaves_out_and_names_a_group_that_is_not_normalized() {
         .session
         .change(1, |g| g.norm = Some(g.mu.clone()));
     h.run();
-    h.get_by_label("Build a map from the loaded groups, or open a series .dat file.");
+    h.get_by_label("⚠ changed since the run: raw");
     h.state_mut().session.change(1, |g| g.norm = None);
     h.state_mut().remove_group(0);
     let e = build(&mut h, false).unwrap_err();
@@ -13868,9 +13838,10 @@ fn a_tools_result_goes_with_a_change_of_its_groups() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// Whatever is computed from groups is shown, plotted and saved only while
-/// they are as they were: every tool computes on known groups, which then
-/// change in every way a user can change them.
+/// Whatever is computed from groups goes once they are not as they were, or
+/// names those that changed on the screen, to a client and in what it saves:
+/// every tool computes on known groups, which then change in every way a user
+/// can change them.
 mod held_results {
     use super::*;
     use crate::mcp::McpRequest;
@@ -13878,6 +13849,7 @@ mod held_results {
     use std::collections::BTreeSet;
 
     type App = Harness<'static, XafsViewApp>;
+    type Call = fn(&mut App) -> Result<String, String>;
 
     macro_rules! ask {
         ($h:expr, $request:ident { $($field:ident: $value:expr),* }) => {{
@@ -13903,11 +13875,13 @@ mod held_results {
         tools: &'static [&'static str],
         /// The groups it is computed from, the first of them the current one.
         of: &'static [&'static str],
-        run: fn(&mut App) -> Result<String, String>,
+        run: Call,
         /// Whether what it holds is a failure.
         fails: bool,
         save: Save,
-        /// How a result kept after its groups changed says so.
+        /// For results the user runs, which stay when their groups change.
+        stays: Option<Stays>,
+        /// How another result kept after its groups changed says so.
         badge: Option<&'static str>,
         /// Lines that are no result and stay: a record of what was done to
         /// groups or files, a hint.
@@ -13932,6 +13906,35 @@ mod held_results {
         Shown,
     }
 
+    impl Case {
+        fn badge(&self) -> Option<&'static str> {
+            self.badge.or(self.stays.map(|_| "since the run"))
+        }
+    }
+
+    /// Results in a [`Kept`](crate::session::Kept).
+    #[derive(Clone, Copy)]
+    struct Stays {
+        /// The files and types of them.
+        holds: &'static [&'static str],
+        /// The MCP call that tells of them and runs nothing.
+        read: Option<Call>,
+        /// The button that saves them.
+        saved_by: Option<&'static str>,
+    }
+
+    const PEAK_FIT_STAYS: Option<Stays> = Some(Stays {
+        holds: &["peak_fit_ui.rs Shown"],
+        read: None,
+        saved_by: Some("Save fit…"),
+    });
+
+    const INSITU_STAYS: Option<Stays> = Some(Stays {
+        holds: &["insitu_ui.rs MapView"],
+        read: Some(|h| ask!(h, InsituMap, {})),
+        saved_by: Some("Save map (.dat, Origin-ready)…"),
+    });
+
     const CASE: Case = Case {
         name: "",
         tools: &[],
@@ -13939,6 +13942,7 @@ mod held_results {
         run: |_| Ok(String::new()),
         fails: false,
         save: Save::None,
+        stays: None,
         badge: None,
         records: &[],
         press: &[],
@@ -13982,6 +13986,11 @@ mod held_results {
         },
         Case {
             name: "lcf fit",
+            stays: Some(Stays {
+                holds: &["analysis_ui.rs LcfResult"],
+                read: Some(|h| ask!(h, Lcf, {"run": false})),
+                saved_by: None,
+            }),
             save: Save::Shown,
             press: &["Run LCF"],
             says: &["E range ["],
@@ -13996,6 +14005,11 @@ mod held_results {
         },
         Case {
             name: "lcf series",
+            stays: Some(Stays {
+                holds: &["analysis_ui.rs LcfSeries"],
+                read: None,
+                saved_by: Some("Save series…"),
+            }),
             press: &["Fit 4 checked group(s) in turn"],
             says: &["E range [", "curve \"a\""],
             parts: 2,
@@ -14010,6 +14024,11 @@ mod held_results {
         },
         Case {
             name: "pca",
+            stays: Some(Stays {
+                holds: &["analysis_ui.rs PcaTrained", "analysis_ui.rs PcaReco"],
+                read: Some(|h| ask!(h, Pca, {})),
+                saved_by: None,
+            }),
             press: &["Train", "Fit unknown"],
             says: &["E range [", "curve \"b\""],
             parts: 2,
@@ -14038,6 +14057,11 @@ mod held_results {
         },
         Case {
             name: "mback",
+            stays: Some(Stays {
+                holds: &["mback_ui.rs MbackResult"],
+                read: Some(|h| ask!(h, Mback, {"run": false})),
+                saved_by: None,
+            }),
             press: &["Run MBACK"],
             says: &["spectrum a, Z 29"],
             tools: &["mback"],
@@ -14202,6 +14226,7 @@ mod held_results {
         },
         Case {
             name: "peak_fit",
+            stays: PEAK_FIT_STAYS,
             press: &["Fit"],
             says: &["edge (atan)"],
             parts: 2,
@@ -14215,6 +14240,7 @@ mod held_results {
         },
         Case {
             name: "peak_fit that warns",
+            stays: PEAK_FIT_STAYS,
             // Its settings are those of the fit above.
             parts: 0,
             tools: &["peak_fit"],
@@ -14230,6 +14256,11 @@ mod held_results {
         },
         Case {
             name: "peak_fit in turn",
+            stays: Some(Stays {
+                holds: &["peak_fit_ui.rs Shown", "peak_fit_ui.rs Sequence"],
+                read: None,
+                saved_by: Some("Save fit…"),
+            }),
             press: &["Fit 2 checked group(s)"],
             says: &["group(s) in turn, ", "edge (atan)"],
             parts: 2,
@@ -14244,18 +14275,24 @@ mod held_results {
         },
         Case {
             name: "wavelet",
+            stays: Some(Stays {
+                holds: &["wavelet.rs Shown"],
+                read: None,
+                saved_by: Some("Export CSV…"),
+            }),
             press: &["Compute"],
             says: &["a: k-weight 2"],
             tools: &["wavelet"],
             run: |h| ask!(h, Wavelet, {"nr": 32}),
             save: Save::Text(|h, _| {
                 let app = h.state();
-                app.wavelet.result_csv(&app.session.groups)
+                Some(app.wavelet.result_csv(&app.session.groups)?.0)
             }),
             ..CASE
         },
         Case {
             name: "insitu_map",
+            stays: INSITU_STAYS,
             press: &["Build map"],
             says: &["XANES map (", "Energy (eV): "],
             parts: 2,
@@ -14266,6 +14303,23 @@ mod held_results {
                 ask!(h, InsituMap, {"save": path}).ok()?;
                 std::fs::read_to_string(path).ok()
             }),
+            records: &["Saved "],
+            ..CASE
+        },
+        Case {
+            name: "insitu_map profile fit",
+            stays: INSITU_STAYS,
+            // Its settings are those of the map above.
+            parts: 0,
+            tools: &["insitu_map"],
+            of: EVERY,
+            run: |h| {
+                let told = ask!(h, InsituMap, {"channel": "rdf", "scan": 1, "x": 2.2})?;
+                settle(h);
+                click(h, "Fit peaks");
+                Ok(told)
+            },
+            save: Save::Shown,
             records: &["Saved "],
             ..CASE
         },
@@ -14757,9 +14811,11 @@ mod held_results {
                 .filter(|t| held && (!s2.contains(*t) || names_it(t)) && !blank.contains(*t))
                 .filter(|t| !state(t))
                 .collect();
-            let says =
-                |s: &BTreeSet<String>| case.badge.is_some_and(|b| s.iter().any(|t| t.contains(b)));
-            if !stale.is_empty() && (!says(&s1) || says(&s2)) {
+            let says = |s: &BTreeSet<String>| {
+                case.badge()
+                    .is_some_and(|b| s.iter().any(|t| t.contains(b)))
+            };
+            if !stale.is_empty() && (!says(&s1) || done && says(&s2)) {
                 found.push(format!("{}: {what}: stale {stale:.200?}", case.name));
             }
             let changed = s0.difference(&s2).next().is_some();
@@ -14804,7 +14860,7 @@ mod held_results {
             s0 = see(h);
         }
 
-        if case.of.len() < EVERY.len() {
+        if !case.of.contains(&"other") {
             // The standard keeps its file's name only while its group is current.
             let see = |h: &mut App| {
                 let mut s = see(h);
@@ -14841,6 +14897,390 @@ mod held_results {
         }
         std::fs::remove_dir_all(dir).unwrap();
         found
+    }
+
+    /// Something that happens to a group, or to `Every` one of them.
+    type Event = fn(&mut App, &str, &std::path::Path);
+
+    /// What happens to the groups of a result that stays, and what became of
+    /// them by its mark; `None` where nothing is to be marked.
+    const EVENTS: &[(&str, Option<&str>, Event)] = &[
+        ("edited", Some("changed"), |h, who, _| {
+            smooth(h, who).unwrap();
+        }),
+        ("shifted", Some("changed"), |h, who, _| {
+            let from = h.state().session.groups[at(h, who)].e0.unwrap();
+            on(h, who, |h| {
+                ask!(h, Align, {"mode": "calibrate", "group": who, "from": from,
+                    "to": from + 3.0})
+            })
+            .unwrap();
+        }),
+        ("reduced again", Some("changed"), |h, who, _| {
+            reduce(h, who).unwrap();
+        }),
+        ("renamed", None, |h, who, _| {
+            on(h, who, |h| {
+                settle(h);
+                h.get_by_label("Title").focus();
+                h.run();
+                h.key_press(egui::Key::End);
+                h.get_by_label("Title").type_text(" renamed");
+                settle(h);
+                Ok(String::new())
+            })
+            .unwrap();
+            assert!(
+                labels(h).contains(&format!("{who} renamed")),
+                "{:?}",
+                labels(h)
+            );
+        }),
+        ("moved", None, |h, who, _| {
+            let i = at(h, who);
+            assert!(h.state_mut().move_group(i, i > 0));
+        }),
+        ("removed", Some("removed"), |h, who, _| {
+            let indices = vec![at(h, who).into()];
+            ask!(h, RemoveGroups { indices: indices }).unwrap();
+        }),
+        (
+            "removed and loaded again",
+            Some("removed"),
+            |h, who, dir| {
+                let indices = vec![at(h, who).into()];
+                ask!(h, RemoveGroups { indices: indices }).unwrap();
+                load(h, &[dir.join(format!("{who}.dat"))]);
+                assert!(labels(h).iter().any(|l| l == who));
+            },
+        ),
+        (OF_ALL, Some("removed"), |h, _, _| {
+            h.state_mut().clear_groups();
+            ask!(h, Athena, {"action": "open", "path": ATHENA_PRJ}).unwrap();
+            assert!(!labels(h).is_empty());
+        }),
+    ];
+    const OF_ALL: &str = "replaced by a project opened";
+
+    /// The buttons and the picks of a group, which are no part of a result: one
+    /// may go when a group of it changes, as the unknown of a changed PCA model.
+    const CONTROLS: &[&str] = &[
+        "[",
+        "Group: ",
+        "Target: ",
+        "Spectrum: ",
+        "Unknown",
+        "components",
+    ];
+    /// What the last action said, which goes too; the shift opened Align.
+    const MESSAGES: &[&str] = &[
+        "Starting values: ",
+        "Built from ",
+        "Saved ",
+        "no edge found",
+    ];
+
+    /// The groups `text` says `became` what they are since the run.
+    fn named(text: &str, became: &str) -> BTreeSet<String> {
+        let start = format!("{became} since the run: ");
+        let parts = text.split(&start).skip(1);
+        let names = parts.flat_map(|p| p.split(['\n', '\t', '"', ';']).next().unwrap().split(", "));
+        names.map(|n| n.trim_end_matches('.').to_owned()).collect()
+    }
+
+    fn marks(h: &App) -> Vec<String> {
+        let labels = h.query_all_by(|n| n.role() == Role::Label);
+        let marks = labels.filter_map(|n| n.accesskit_node().value());
+        let marks = marks.filter(|t| t.starts_with("⚠ ") && t.contains("since the run"));
+        marks.collect()
+    }
+
+    /// Press `button` and name a file: its text, and the line that says so.
+    fn save_by(h: &mut App, button: &str, dir: &std::path::Path) -> (String, String) {
+        let path = dir.join("kept.txt");
+        let _ = std::fs::remove_file(&path);
+        crate::desktop::SAVE_TO.set(Some(path.clone()));
+        h.get_by_label(button).click_accesskit();
+        settle(h);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut said = h
+            .query_all_by(|n| n.role() == Role::Label)
+            .filter_map(|n| n.accesskit_node().value());
+        let said = said.find(|t| t.contains(path.to_str().unwrap()));
+        (text, said.unwrap())
+    }
+
+    /// A text of a result without its mark, and without the places its groups
+    /// have in the list now.
+    fn unmarked(text: &str, mark: Option<&str>) -> String {
+        let mut text = text.replace(" (groups changed)", "");
+        if let Some(mark) = mark {
+            text = text
+                .replace(&format!("# {mark}\n"), "")
+                .replace(&format!("\"R\\k, {mark}\""), "R\\k")
+                .replace(&format!(", {mark}"), "");
+        }
+        if !text.starts_with("# LCF series") {
+            return text;
+        }
+        let without_index = |line: &str| {
+            let cells = line.split('\t').enumerate().filter(|(i, _)| *i != 1);
+            cells.map(|(_, c)| c).collect::<Vec<_>>().join("\t")
+        };
+        text.lines()
+            .map(without_index)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn sweep_events(case: &Case, stays: Stays) -> Vec<String> {
+        let mut found = Vec::new();
+        let (mut h, dir) = opened(case, "stays");
+        let h = &mut h;
+        h.state_mut().tab = Tab::Autobk;
+        settle(h);
+        let blank = screen(h, case, &dir);
+        let all = h.state().session.groups.to_vec();
+        for (n, who) in case.of.iter().enumerate() {
+            for (what, became, event) in EVENTS {
+                if n > 0 && !matches!(*what, "edited" | "removed") {
+                    continue;
+                }
+                let of: BTreeSet<String> = match became {
+                    None => BTreeSet::new(),
+                    Some(_) if *what == OF_ALL => case.of.iter().map(|l| (*l).to_owned()).collect(),
+                    Some(_) => BTreeSet::from([(*who).to_owned()]),
+                };
+                let at = format!("{}: {who} {what}", case.name);
+                let mut wrong = |what: String| found.push(format!("{at}: {what}"));
+                // What the event names, and that it names nothing else.
+                let names = |text: &str| {
+                    ["changed", "removed"].into_iter().all(|b| {
+                        let of = if *became == Some(b) {
+                            of.clone()
+                        } else {
+                            BTreeSet::new()
+                        };
+                        named(text, b) == of
+                    })
+                };
+                let done = (case.run)(h);
+                assert!(done.is_ok(), "{at}: {done:?}");
+                settle(h);
+                let read = |h: &mut App| stays.read.map(|read| read(h).unwrap());
+                let save = |h: &mut App| stays.saved_by.map(|button| save_by(h, button, &dir));
+                let (told0, saved0) = (read(h), save(h));
+                let s0 = screen(h, case, &dir);
+                for text in marks(h).iter().chain(&told0) {
+                    if text.contains("since the run") {
+                        wrong(format!("marked before: {text}"));
+                    }
+                }
+
+                event(h, who, &dir);
+                settle(h);
+                let on_screen = marks(h);
+                let shown = on_screen.join("\n");
+                // More names than fit on the screen are counted there.
+                if !names(&shown) && !(of.len() > 4 && shown.contains(" and 1 more")) {
+                    wrong(format!("on the screen: {shown:?}"));
+                }
+                let (told1, saved1) = (read(h), save(h));
+                let mark = saved1.as_ref().and_then(|(_, said)| {
+                    let (_, mark) = said.split_once("; ")?;
+                    Some(mark.trim_end_matches('.'))
+                });
+                let s1 = screen(h, case, &dir);
+                let s1: BTreeSet<String> = s1
+                    .iter()
+                    .map(|t| match t.strip_prefix("saved ") {
+                        Some(text) => format!("saved {}", unmarked(text, mark)),
+                        None => unmarked(t, mark),
+                    })
+                    .collect();
+                for lost in s0.difference(&s1).filter(|t| !blank.contains(*t)) {
+                    let mut goes = CONTROLS.iter().chain(MESSAGES);
+                    if !goes.any(|start| lost.starts_with(start)) {
+                        wrong(format!("lost {lost:.200}"));
+                    }
+                }
+                if let (Some(was), Some(is)) = (told0, told1) {
+                    let is = is.replace(" renamed", "");
+                    if !names(&is) || !was.lines().all(|l| is.contains(l)) {
+                        wrong(format!("told {is}\n  before {was}"));
+                    }
+                }
+                if let (Some((was, _)), Some((is, said))) = (&saved0, &saved1)
+                    && (!names(said) || !names(is) || unmarked(is, mark) != unmarked(was, None))
+                {
+                    wrong(format!("said {said}, saved {is:.300}\n  before {was:.300}"));
+                }
+
+                h.state_mut().clear_groups();
+                for g in &all {
+                    h.state_mut().session.add_group(g.clone());
+                }
+                pick(h, case);
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+        found
+    }
+
+    #[test]
+    fn a_result_stays_and_names_the_groups_that_changed() {
+        let found: Vec<String> = std::thread::scope(|s| {
+            let kept = CASES.iter().filter_map(|case| Some((case, case.stays?)));
+            let runs: Vec<_> = kept
+                .map(|(case, stays)| s.spawn(move || sweep_events(case, stays)))
+                .collect();
+            runs.into_iter().flat_map(found_by).collect()
+        });
+        assert!(found.is_empty(), "{}", found.join("\n"));
+    }
+
+    fn the(name: &str) -> &'static Case {
+        CASES.iter().find(|c| c.name == name).unwrap()
+    }
+
+    #[test]
+    fn a_changed_pca_model_fits_no_unknown() {
+        let case = the("pca");
+        let (mut h, dir) = opened(case, "changed");
+        let h = &mut h;
+        // "other" is in the training set, and left out of it by what it lacks.
+        ask!(h, Pca, {"training": ["a", "c", "other"], "unknown": "b"}).unwrap();
+        let other = at(h, "other");
+        h.state_mut().session.change(other, |g| g.flat = None);
+        let trained = ask!(h, Pca, {"action": "train"}).unwrap();
+        assert!(
+            trained.contains("without flattened μ(E): other"),
+            "{trained}"
+        );
+        let fit = "[Fit unknown] None";
+        let again = "The training set changed: train again to fit an unknown.";
+
+        for who in ["a", "other"] {
+            ask!(h, Pca, {"action": "fit"}).unwrap();
+            settle(h);
+            let shown = screen(h, case, &dir);
+            assert!(shown.contains(fit) && !shown.contains(again), "{shown:?}");
+
+            let i = at(h, who);
+            h.state_mut().session.change(i, |_| ());
+            settle(h);
+            let shown = screen(h, case, &dir);
+            assert!(!shown.contains(fit) && shown.contains(again), "{shown:?}");
+            let told = ask!(h, Pca, {}).unwrap();
+            let why = format!("Train again (changed since the run: {who})");
+            for refused in [ask!(h, Pca, {"action": "fit"}), ask!(h, Pca, {"ncomps": 1})] {
+                let e = refused.unwrap_err();
+                assert!(e.starts_with(&why), "{e}");
+            }
+            assert_eq!(ask!(h, Pca, {}).unwrap(), told);
+
+            h.get_by_label("Train").click_accesskit();
+            settle(h);
+            assert!(marks(h).is_empty(), "{:?}", marks(h));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Its reference and its cuts are of its own numbers.
+    #[test]
+    fn a_changed_map_is_looked_at_with_its_mark() {
+        let (mut h, dir) = opened(the("insitu_map"), "changed");
+        let h = &mut h;
+        ask!(h, InsituMap, {"channel": "rdf"}).unwrap();
+        smooth(h, "b").unwrap();
+        let mark = "changed since the run: b";
+        let told = ask!(h, InsituMap, {"reference": 2, "scan": 1, "x": 2.2}).unwrap();
+        assert!(told.contains(mark), "{told}");
+        let told = ask!(h, InsituMap, {"channel": "rdf"}).unwrap();
+        assert!(!told.contains(mark), "{told}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// What goes when a group it came from changes, and why it is no result
+    /// to keep.
+    const HELD: &[(&str, &str)] = &[
+        ("align_ui.rs calibrated", "says what the last call did"),
+        (
+            "align_ui.rs row",
+            "previews the shift that Apply would make",
+        ),
+        ("analysis_ui.rs failed", "a failure"),
+        (
+            "app.rs glitches",
+            "previews the points that Delete would take",
+        ),
+        (
+            "difference_ui.rs last",
+            "previews the group that Make would add",
+        ),
+        ("failures.rs Failures", "failures"),
+        ("insitu_ui.rs failed", "a failure"),
+        (
+            "insitu_ui.rs status",
+            "says what the last build or save did",
+        ),
+        ("mback_ui.rs failed", "a failure"),
+        (
+            "merge_ui.rs last",
+            "previews the group that Merge would add",
+        ),
+        (
+            "peak_fit_ui.rs warnings",
+            "warns of the values a fit would start from",
+        ),
+        (
+            "rebin_ui.rs preview",
+            "previews the group that Rebin would add",
+        ),
+        (
+            "selfabs_ui.rs last",
+            "previews the group that Correct would add",
+        ),
+        ("wavelet.rs failed", "a failure"),
+        ("xanes_ui.rs readouts", "read again from the group as it is"),
+    ];
+
+    /// The fields in the source of the type `of`, each as its file with `what`
+    /// it finds in the field's line.
+    fn holders(of: &str, what: fn(&str) -> &str) -> BTreeSet<String> {
+        let found = outputs::found_outside("session.rs", &[of]);
+        let found = found.iter().map(|at| {
+            let (path, line) = at.split_once(':').unwrap();
+            let line = line.split_once(": ").unwrap().1;
+            let file = path.rsplit('/').next().unwrap();
+            format!("{file} {}", what(line))
+        });
+        found.collect()
+    }
+
+    #[test]
+    fn whatever_is_kept_of_groups_is_swept_or_goes_with_them() {
+        let kept = holders("Kept<", |line| {
+            let of = line.split_once("Kept<").unwrap().1;
+            of.split_once('>').unwrap().0
+        });
+        let swept = CASES.iter().filter_map(|case| case.stays);
+        let swept = swept.flat_map(|stays| stays.holds).map(|t| (*t).to_owned());
+        assert_eq!(
+            kept,
+            swept.collect(),
+            "a result kept and never swept, or none"
+        );
+        let held = holders("Held<", |line| {
+            let name = line.split([':', '(']).next().unwrap();
+            name.rsplit(' ').next().unwrap()
+        });
+        let known = HELD.iter().map(|(held, _)| (*held).to_owned());
+        assert_eq!(
+            held,
+            known.collect(),
+            "a preview or a message, and why it goes"
+        );
     }
 
     #[test]
@@ -15694,18 +16134,29 @@ mod held_results {
         settle(h);
     }
 
+    /// An app, its folder, its settings, the places of the case's groups, and
+    /// the screen before the result.
+    type Start = (
+        Box<App>,
+        std::path::PathBuf,
+        Settings,
+        Vec<usize>,
+        BTreeSet<String>,
+    );
+
     /// The app with the case's result computed for the settings on the screen.
-    fn computed(case: &Case, part: usize) -> (Box<App>, std::path::PathBuf, Settings, Vec<usize>) {
+    fn computed(case: &Case, part: usize) -> Start {
         let (h, dir) = opened(case, &format!("set {part}"));
         let mut h = Box::new(h);
         alone(&mut h, case);
         let settings = Settings::of(&mut h, case);
+        let blank = screen(&mut h, case, &dir);
         let r = (case.run)(&mut h);
         assert_eq!(r.is_err(), case.fails, "{}: {r:?}", case.name);
         settle(&mut h);
         let of: Vec<usize> = case.of.iter().map(|l| at(&h, l)).collect();
         assert!(press(&mut h, case, &settings, &of), "{}", case.name);
-        (h, dir, settings, of)
+        (h, dir, settings, of, blank)
     }
 
     /// Change each setting on the screen, and those that a change brings out,
@@ -15713,7 +16164,7 @@ mod held_results {
     /// computed again, or once its groups change where the settings leave
     /// nothing to compute, has to say what it was computed with.
     fn sweep_settings(case: &'static Case, part: usize, said: &Said) -> Vec<String> {
-        let (mut h, dir, settings, of) = computed(case, part);
+        let (mut h, dir, settings, of, blank) = computed(case, part);
         let h = &mut h;
         let once = screen(h, case, &dir);
         assert!(press(h, case, &settings, &of), "{}", case.name);
@@ -15732,6 +16183,7 @@ mod held_results {
             case,
             settings,
             dir,
+            blank,
             restless,
             of,
             seen: all.into_iter().map(|(s, _)| s).collect(),
@@ -15750,6 +16202,8 @@ mod held_results {
         case: &'static Case,
         settings: Settings,
         dir: std::path::PathBuf,
+        /// The screen before the result.
+        blank: BTreeSet<String>,
         /// What another run with nothing changed shows otherwise: a fit goes on
         /// from where the last one ended.
         restless: BTreeSet<String>,
@@ -15780,7 +16234,13 @@ mod held_results {
                     }
                     settle(h);
                 }
-                let s2 = screen(h, self.case, &self.dir);
+                let mut s2 = screen(h, self.case, &self.dir);
+                if !pressed && self.case.stays.is_some() {
+                    // The result stays, marked: what is left without it.
+                    let control = |t: &str| CONTROLS.iter().any(|c| t.starts_with(c));
+                    s2 = s1.clone();
+                    s2.retain(|t| self.blank.contains(t) || control(t) || t.contains(" titled "));
+                }
                 self.check(&s, &s0, &s1, &s2);
                 if pressed {
                     let new: Vec<Setting> = after
@@ -15830,7 +16290,7 @@ mod held_results {
                 let differs = |t: &&String| !self.restless.contains(without_hash(t));
                 if s0.symmetric_difference(&back).any(|t| differs(&t)) {
                     std::fs::remove_dir_all(&self.dir).unwrap();
-                    (*h, self.dir, self.settings, self.of) = computed(self.case, part);
+                    (*h, self.dir, self.settings, self.of, self.blank) = computed(self.case, part);
                     s0 = screen(h, self.case, &self.dir);
                 }
             }
@@ -15856,7 +16316,7 @@ mod held_results {
             }
             let badge = |s: &BTreeSet<String>| {
                 self.case
-                    .badge
+                    .badge()
                     .is_some_and(|b| s.iter().any(|t| t.contains(b)))
             };
             let says = self.case.says.iter().copied();
@@ -17724,7 +18184,7 @@ mod held_results {
     }
 
     #[test]
-    fn a_result_goes_with_a_change_of_its_groups() {
+    fn a_result_goes_or_is_marked_once_its_groups_change() {
         let found: Vec<String> = std::thread::scope(|s| {
             let runs: Vec<_> = CASES
                 .iter()

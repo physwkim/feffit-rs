@@ -1663,7 +1663,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Build and show the In-situ map (scan-series image, the BL10C IMAGE view): channel \"rdf\" (|χ(R)| rows) or \"xanes\" (normalized μ(E) on a common grid) from the loaded groups, or open a BL10C series .dat via `file`. `reference` (1-based) subtracts that scan (the Sub map); `save` writes the displayed map as an OriginPro-ready tab-separated matrix. Returns the map's size and value range and each scan not measured over all of it, also with the error of a failed save."
+        description = "Build and show the In-situ map (scan-series image, the BL10C IMAGE view): channel \"rdf\" (|χ(R)| rows) or \"xanes\" (normalized μ(E) on a common grid) from the loaded groups, or open a BL10C series .dat via `file`. `reference` (1-based) subtracts that scan (the Sub map); `save` writes the displayed map as an OriginPro-ready tab-separated matrix. Without channel and file a call acts on the map shown. Returns the map's size and value range and each scan not measured over all of it, also with the error of a failed save; and, as the saved file does, each group of the map changed or removed since it was built."
     )]
     async fn insitu_map(
         &self,
@@ -1770,7 +1770,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Drive the MBACK / NEXAFS normalization window (opens it): pick the spectrum, element Z and edge, and run MBACK. Returns the MBACK and polynomial edge steps."
+        description = "Drive the MBACK / NEXAFS normalization window (opens it): pick the spectrum, element Z and edge, and run MBACK. Returns the MBACK and polynomial edge steps, and the spectrum's name if it changed or was removed since the run."
     )]
     async fn mback(
         &self,
@@ -1781,7 +1781,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Drive the LCF window (opens it): pick the target, the standards, the array, the E range and whether weights stay between 0 and 1, and run the linear-combination fit, or with series fit each checked group in turn with the same standards (Athena's LCF sequence). Returns the weights with their uncertainties, their sum, the R-factor and reduced χ², or the series as tab-separated columns (index the group's index as shown by get_results, row its x on the graph), also with the error of a failed save; and the E range used when a spectrum ends inside the one asked for."
+        description = "Drive the LCF window (opens it): pick the target, the standards, the array, the E range and whether weights stay between 0 and 1, and run the linear-combination fit, or with series fit each checked group in turn with the same standards (Athena's LCF sequence). Returns the weights with their uncertainties, their sum, the R-factor and reduced χ², or the series as tab-separated columns (index the group's index as shown by get_results, row its x on the graph), also with the error of a failed save; the E range used when a spectrum ends inside the one asked for; and, as the saved file does, each group changed or removed since the run."
     )]
     async fn lcf(&self, Parameters(a): Parameters<LcfArgs>) -> Result<CallToolResult, ErrorData> {
         self.roundtrip(|reply| McpRequest::Lcf {
@@ -1923,7 +1923,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Drive the PCA window (opens it): pick the training set, the array and the E range, then action \"train\" (returns the suggested component count and the scree table) or \"fit\" (reconstruct `unknown` with `ncomps` components). Both name the E range used when a spectrum ends inside the one asked for."
+        description = "Drive the PCA window (opens it): pick the training set, the array and the E range, then action \"train\" (returns the suggested component count and the scree table) or \"fit\" (reconstruct `unknown` with `ncomps` components). Both name the E range used when a spectrum ends inside the one asked for, and each group changed or removed since the run; after a change of the training set train again before ncomps or fit."
     )]
     async fn pca(&self, Parameters(a): Parameters<PcaArgs>) -> Result<CallToolResult, ErrorData> {
         self.roundtrip(|reply| McpRequest::Pca {

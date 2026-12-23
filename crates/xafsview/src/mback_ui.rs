@@ -19,10 +19,10 @@ use rsplot::YAxis;
 use xraydb::XrayDb;
 
 use crate::failures::reason;
-use crate::group_tools::{Pick, Said, e0_tails, has_mu, pick_or_kept};
+use crate::group_tools::{Pick, Said, e0_tails, has_mu, pick_or_kept, show_mark};
 use crate::limit::Limit;
 use crate::plot::{BLUE, ORANGE, RED};
-use crate::session::{Groups, Held, Input};
+use crate::session::{Computed, Groups, Held, Input, Kept};
 
 /// Selectable absorption edges (those MBACK handles).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -72,9 +72,18 @@ struct MbackSettings {
 /// One MBACK result on the (deduplicated) energy grid, ready to plot.
 struct MbackResult {
     settings: MbackSettings,
+    /// The spectrum's energies and polynomial normalization at the run.
+    energy: Vec<f64>,
+    poly: Option<Vec<f64>>,
     norm: Vec<f64>,
     edge_step: f64,
     edge_step_poly: f64,
+}
+
+impl Computed for MbackResult {
+    fn inputs(&self) -> Vec<&Input> {
+        self.settings.spectrum.iter().collect()
+    }
 }
 
 pub(crate) const Z: Limit<u16> = Limit::new("z", 1..=98);
@@ -99,8 +108,7 @@ pub struct MbackWindow {
     /// Whether Z or the edge was set by hand for the target; else both are
     /// guessed from the E0 it has.
     given: bool,
-    /// Of the target.
-    result: Held<MbackResult>,
+    result: Kept<MbackResult>,
     /// Why the last run gave none.
     failed: Said<Run, Held<String>>,
     dirty: bool,
@@ -127,7 +135,7 @@ impl MbackWindow {
             z: Some(26),
             edge: Some(EdgeSel::K),
             given: false,
-            result: Held::default(),
+            result: Kept::default(),
             failed: Said::default(),
             dirty: true,
             drawn: 0,
@@ -358,11 +366,12 @@ impl MbackWindow {
             }
         }
         let steps = match self.result.get(groups) {
-            Some(r) => {
+            Some((r, since)) => {
                 let steps = format!(
-                    "MBACK edge step {}, polynomial edge step {}",
+                    "MBACK edge step {}, polynomial edge step {}{}",
                     statistic(r.edge_step, 5),
-                    statistic(r.edge_step_poly, 5)
+                    statistic(r.edge_step_poly, 5),
+                    since.tail()
                 );
                 if r.settings == now {
                     steps
@@ -471,11 +480,13 @@ impl MbackWindow {
         };
         let result = MbackResult {
             settings: self.settings(groups),
+            energy: g.energy.clone(),
+            poly: g.norm.clone(),
             norm: mb.norm,
             edge_step: mb.edge_step,
             edge_step_poly: g.edge_step.unwrap_or(mb.edge_step_poly),
         };
-        self.result = Held::new(result, of);
+        self.result = Kept::new(result);
     }
 
     /// Why the fit was refused and, where that can lie in the spectrum's E0 and
@@ -498,33 +509,33 @@ impl MbackWindow {
 
     fn rebuild_plot(&mut self, groups: &Groups) {
         self.plot.clear();
-        let Some(g) = self.target.get(groups) else {
+        self.plot.set_graph_title("MBACK");
+        let Some((r, since)) = self.result.get(groups) else {
             return;
         };
-        let Some(r) = self.result.get(groups) else {
-            return;
-        };
+        self.plot.set_graph_title(since.titled("MBACK"));
         self.plot.set_graph_x_label("Energy (eV)");
         self.plot.set_graph_y_label("normalized μ(E)", YAxis::Left);
         // mback_norm dedups the energy grid; plot only when lengths line up.
-        if r.norm.len() == g.energy.len() {
+        if r.norm.len() == r.energy.len() {
             self.plot
-                .add_curve_with_legend(&g.energy, &r.norm, BLUE, "MBACK norm");
+                .add_curve_with_legend(&r.energy, &r.norm, BLUE, "MBACK norm");
         }
-        if let Some(poly) = &g.norm
-            && poly.len() == g.energy.len()
+        if let Some(poly) = &r.poly
+            && poly.len() == r.energy.len()
         {
             self.plot
-                .add_curve_with_legend(&g.energy, poly, ORANGE, "polynomial norm");
+                .add_curve_with_legend(&r.energy, poly, ORANGE, "polynomial norm");
         }
     }
 
     fn stats(&mut self, ui: &mut egui::Ui, groups: &Groups) {
         ui.strong("Edge step");
-        let Some(r) = self.result.get(groups) else {
+        let Some((r, since)) = self.result.get(groups) else {
             ui.weak("Run MBACK to compare the atomic-data and polynomial steps.");
             return;
         };
+        show_mark(ui, &since);
         ui.weak(self.told(&r.settings));
         egui::Grid::new("mback_stats").striped(true).show(ui, |ui| {
             ui.label("MBACK edge step");

@@ -71,7 +71,7 @@ impl GroupRun {
     fn is_stale(&self, i: usize, groups: &Groups, editor: &FeffitUi) -> bool {
         let same_chi = match self.ui.plot() {
             Some(p) => p.is_of(&groups[i]),
-            None => groups.stamp(i) == self.of,
+            None => groups.stamp(i).same_but_name(self.of),
         };
         !same_chi || !self.ui.same_setup(editor)
     }

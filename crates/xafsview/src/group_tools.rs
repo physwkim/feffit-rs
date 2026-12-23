@@ -12,7 +12,7 @@ use crate::limit::Given;
 
 use crate::failures::Failures;
 use crate::plot::RED;
-use crate::session::{Groups, Input, Stamp};
+use crate::session::{Groups, Input, Since, Stamp};
 use crate::widgets::{keyed_row, keyed_rows, when_some};
 
 /// A change a tool window asks of the session's group list.
@@ -210,6 +210,41 @@ fn e0_lines_on<'a>(groups: impl Iterator<Item = (&'a XasGroup, AlignWith)>) -> V
         }
     }
     lines
+}
+
+/// The [`e0_lines`] of the groups at `places`, each with its group, for a
+/// result to keep as they were at its run.
+pub fn e0_notes(groups: &Groups, places: impl IntoIterator<Item = usize>) -> Vec<(Input, String)> {
+    let mut seen = HashSet::new();
+    let places = places.into_iter().filter(|&i| seen.insert(i));
+    let note = |i| Some((groups.input(i), e0_line(&groups[i], AlignWith::Mu)?));
+    places.filter_map(note).collect()
+}
+
+/// Those of a result's `notes` whose groups the window's controls do not show,
+/// as they tell of the E0s of theirs.
+pub fn show_kept_e0_notes(
+    ui: &mut egui::Ui,
+    groups: &Groups,
+    notes: &[(Input, String)],
+    in_controls: impl Fn(usize) -> bool,
+) {
+    let hidden = |of: &Input| !groups.place_of(of).is_some_and(&in_controls);
+    let lines: Vec<&str> = (notes.iter().filter(|(of, _)| hidden(of)))
+        .map(|(_, line)| line.as_str())
+        .collect();
+    if !lines.is_empty() {
+        ui.colored_label(ui.visuals().warn_fg_color, lines.join("\n"));
+    }
+}
+
+/// The mark of a result shown on the screen, which stands above it.
+pub fn show_mark(ui: &mut egui::Ui, since: &Since) {
+    let mark = since.short_mark().zip(since.mark());
+    crate::widgets::when_some(ui, mark, |ui, (short, all)| {
+        ui.colored_label(ui.visuals().warn_fg_color, format!("⚠ {short}"))
+            .on_hover_text(all);
+    });
 }
 
 /// [`e0_lines`] as a report's tail.

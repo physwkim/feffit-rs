@@ -3707,7 +3707,7 @@ impl XafsViewApp {
     /// reporting the outcome. No-op (with a status hint) when nothing has been
     /// computed yet or the user cancels the dialog.
     fn export_wavelet_csv(&mut self) {
-        let Some(csv) = self.wavelet.result_csv(&self.session.groups) else {
+        let Some((csv, since)) = self.wavelet.result_csv(&self.session.groups) else {
             self.status
                 .error("No wavelet result to export — Compute first.");
             return;
@@ -3728,9 +3728,11 @@ impl XafsViewApp {
             return;
         };
         match outputs::write_named(&path, &csv) {
-            Ok(()) => self
-                .status
-                .info(format!("Wavelet CSV saved to {}.", path.display())),
+            Ok(()) => self.status.info(format!(
+                "Wavelet CSV saved to {}{}.",
+                path.display(),
+                since.tail()
+            )),
             Err(e) => self.status.error(format!("Wavelet CSV save failed: {e}")),
         }
     }
@@ -5285,7 +5287,7 @@ impl XafsViewApp {
                             if let Some(label) = renamed
                                 && let Some(i) = self.session.current
                             {
-                                self.session.change(i, |g| g.label = label);
+                                self.session.rename(i, label);
                             }
                             ui.horizontal(|ui| {
                                 form::label(ui, INFO_LABEL_W, "Data File");

@@ -227,7 +227,6 @@ versioned independently.
   `_2`, `_3` instead.
 - The MCP replies of a Feffit batch and of AUTOBK name each group whose
   result was dropped, and the log names those of a Feffit batch.
-- The wavelet map is cleared once its group is changed or removed.
 - The MCP tools `set_params` and `edit_mu` refuse a value outside its
   field's range.
 - AUTOBK and FEFFIT outputs no longer replace a `.chi`, `.bkg`, `.dat`
@@ -288,15 +287,15 @@ versioned independently.
   χ(k); it blamed the variables.
 - A very wide convolution or smoothing no longer holds the window for
   minutes: it is computed through a transform, or refused.
-- Results of the LCF, PCA, MBACK and XANES windows go once a group they
-  were computed from changes or is removed; they stayed on the window as
-  if they were of the new data.
+- Results of the LCF, PCA, MBACK, peak fit, in-situ map and wavelet
+  windows stay once a group they were computed from changes or is
+  removed, marked with the groups' names on the screen, in the saved
+  file and in the MCP reply; they stayed as if they were of the new
+  data. The XANES window's readouts go.
 - Glitch markers are drawn only on the spectrum that was searched; they
   stayed on the graph of the next group.
 - Edit μ(E) takes the energy range of the group on screen also when two
   groups have the same name, and after a trim.
-- An in-situ map built from loaded groups goes once one of them changes
-  or is removed.
 - The Feffit tab, its graph and the batch table mark a fit as stale once
   its group was reduced again, and the files saved from it describe the
   reduction it was fitted on; they were written as fits of the new one.
