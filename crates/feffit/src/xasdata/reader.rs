@@ -315,7 +315,7 @@ impl ColumnFile {
 
     /// Index of the first column whose label names one of `keys`, comparing
     /// against the label's match forms — the label itself, the text inside its
-    /// parentheses, and the text before them (see the module notes on
+    /// brackets, and the text before them (see the module notes on
     /// `Ch2 (IT)` vs `itrans`). `keys` must be lowercase.
     ///
     /// This is the same lookup [`Self::guess_roles`] runs, exposed so a caller
@@ -386,19 +386,19 @@ pub struct RoleGuess {
 }
 
 /// The lowercased forms of a column label that role matching may key on: the
-/// label itself, the text inside its parentheses, and the text before them.
+/// label itself, the text inside its brackets, and the text before them.
 ///
-/// Beamlines name a channel by position and put the role in parentheses —
+/// Beamlines name a channel by position and put the role in brackets —
 /// `Ch2 (IT)` — while XDI names it outright — `itrans`. Reducing every label to
 /// this small set of forms lets one exact-match key list serve both, instead of
 /// a per-beamline branch or a substring test loose enough to match by accident.
 /// `Energy(eV)` is why the *before* form is kept as well as the *inside* one:
-/// there the parenthesised text is the unit, not the role.
+/// there the bracketed text is the unit, not the role.
 fn match_forms(label: &str) -> Vec<String> {
     let full = label.trim().to_ascii_lowercase();
     let mut forms = vec![full.clone()];
-    if let Some((before, rest)) = full.split_once('(')
-        && let Some((inside, _)) = rest.split_once(')')
+    if let Some((before, rest)) = full.split_once(['(', '['])
+        && let Some((inside, _)) = rest.split_once([')', ']'])
     {
         for part in [inside.trim(), before.trim()] {
             if !part.is_empty() {

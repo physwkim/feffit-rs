@@ -350,6 +350,23 @@ fn a_unit_after_a_space_and_a_line_of_dashes_leave_the_columns_their_labels() {
     }
 }
 
+/// A role is found beside a bracket of either form, and in one.
+#[test]
+fn a_role_is_read_beside_its_unit_and_after_its_channel() {
+    let headers = [
+        "# Energy (keV) I0 (V) Iref (V) It (V)",
+        "# Energy [keV] I0 [V] Iref [V] It [V]",
+        "# Energy[keV] I0[V] Iref[V] It[V]",
+        "# Mono (E)\tCh1 (I0)\tCh2 (Iref)\tCh3 (It)",
+        "# Mono [E]\tCh1 [I0]\tCh2 [Iref]\tCh3 [It]",
+    ];
+    for header in headers {
+        let roles = under(header, 4).guess_roles();
+        let found = [roles.energy, roles.i0, roles.iref, roles.it];
+        assert_eq!(found, [0, 1, 2, 3].map(Some), "{header}");
+    }
+}
+
 /// What some programs put before the labels to mark their line is no label,
 /// unless the columns are as many as the words with it.
 #[test]
