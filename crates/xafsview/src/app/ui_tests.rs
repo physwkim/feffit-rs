@@ -9664,7 +9664,7 @@ fn a_role_with_no_column_left_is_none() {
         ("# energy xmu", "0.5", "raw: energy 0:energy, mu 1:xmu"),
         (
             "# counts energy",
-            "9000",
+            "900#",
             "raw: energy 1:energy, mu 0:counts",
         ),
         (
@@ -9684,13 +9684,14 @@ fn a_role_with_no_column_left_is_none() {
         ),
         (
             "# monitor detector energy",
-            "0.5 9000",
+            "0.5 900#",
             "transmission: energy 2:energy, i0 1:detector, it 0:monitor",
         ),
         ("", "", "raw: energy 0:col1, mu none"),
     ];
     for (i, (header, row, mode)) in cases.into_iter().enumerate() {
-        let rows: String = (1..9).map(|i| format!("{i} {row}\n")).collect();
+        let row = |i: u32| format!("{i} {row}\n").replace('#', &i.to_string());
+        let rows: String = (1..9).map(row).collect();
         let name = format!("{i}.dat");
         let dir = folder("roleguess", &[(&name, &format!("{header}\n{rows}"))]);
         let staged = json!({"clear": true, "stage": [dir.join(name)]});

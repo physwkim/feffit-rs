@@ -367,6 +367,44 @@ fn a_role_is_read_beside_its_unit_and_after_its_channel() {
     }
 }
 
+/// The words of a title just above the numbers stay the labels, and give no
+/// column a role. A line that names the energy or a monitor does.
+#[test]
+fn the_words_of_a_title_give_no_column_a_role() {
+    let titles = [
+        ("# Cu transmission scan 3", 4),
+        ("# Cu transmission scan 3\n#-----", 4),
+        ("# Ir transmission scan 3", 4),
+        ("# mu-XANES transmission of NiO", 4),
+        ("# Cu transmission and fluorescence", 4),
+        ("# Step energy scan", 3),
+    ];
+    for (header, ncols) in titles {
+        let file = under(header, ncols);
+        let words = header[2..].lines().next().unwrap();
+        assert_eq!(file.labels.join(" "), words);
+        let r = file.guess_roles();
+        let roles = [r.energy, r.i0, r.it, r.iflu, r.iref, r.mu];
+        assert_eq!(roles, [None; 6], "{header}");
+        assert_eq!(file.role_index(&["it", "trans", "ir"]), None, "{header}");
+    }
+
+    let names = [
+        ("# Energy ref trans", [Some(0), None, Some(2)]),
+        ("# eV ref trans", [Some(0), None, Some(2)]),
+        ("# Mono_pos I0 trans", [None, Some(1), Some(2)]),
+        ("# Mono_pos det(I0) trans", [None, Some(1), Some(2)]),
+    ];
+    for (header, wanted) in names {
+        let roles = under(header, 3).guess_roles();
+        assert_eq!([roles.energy, roles.i0, roles.it], wanted, "{header}");
+    }
+    let rows = "0 8.92 5\n1 8.918 7\n2 8.916 6\n";
+    let file = ColumnFile::from_text(&format!("# point energy trans\n{rows}")).unwrap();
+    let roles = file.guess_roles();
+    assert_eq!([roles.energy, roles.it], [Some(1), Some(2)]);
+}
+
 /// What some programs put before the labels to mark their line is no label,
 /// unless the columns are as many as the words with it.
 #[test]

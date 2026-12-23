@@ -754,6 +754,9 @@ versioned independently.
   or in square brackets ("Energy (keV) I0 It [V]") and behind "#L", "#C"
   or a second "#", as SPEC and some APS and NSLS beamlines write them;
   they were lost, and I0 and It guessed by position.
+- A title line straight above the columns, such as "# Cu transmission
+  scan 3", no longer decides which column is I0 and which is It; μ could
+  come out negated.
 
 ## [0.4.1] - 2026-12-17
 

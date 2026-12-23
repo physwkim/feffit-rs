@@ -323,33 +323,60 @@ impl ColumnFile {
     /// fourth monitor, a multi-element detector's per-element column — resolves
     /// it under one matching rule rather than a second, divergent one.
     pub fn role_index(&self, keys: &[&str]) -> Option<usize> {
-        self.labels
-            .iter()
-            .position(|l| match_forms(l).iter().any(|f| keys.contains(&f.as_str())))
+        named(self.names(), keys, &[])
+    }
+
+    /// The labels where they name the columns, and none where they may be the
+    /// words of a title, whose "transmission" or "energy" stands above any
+    /// column. XDI tags name them, and so does a line that has an abbreviation
+    /// no title has, or that has its energy above the first column or above
+    /// one that goes one way, but for a step in twenty.
+    fn names(&self) -> &[String] {
+        const ABBREVIATIONS: [&str; 12] = [
+            "i0", "io", "i1", "i2", "itrans", "iflu", "ifluor", "iref", "iref2", "mu", "xmu",
+            "mutrans",
+        ];
+        let abbreviated = |label: &String| {
+            let label = label.to_ascii_lowercase();
+            // Ir is iridium, and the mu of mu-XANES is micro.
+            let mut words = label.split(|c: char| !c.is_ascii_alphanumeric() && c != '-');
+            words.any(|word| ABBREVIATIONS.contains(&word))
+        };
+        let one_way = |index: usize| {
+            let pairs = self.column(index).unwrap_or_default().windows(2);
+            let (up, down) = pairs.fold((0, 0), |(up, down), w| {
+                (up + u32::from(w[1] > w[0]), down + u32::from(w[1] < w[0]))
+            });
+            20 * up.min(down) < up.max(down)
+        };
+        if column_tags(&self.header, self.ncols()).is_some()
+            || self.labels.iter().any(abbreviated)
+            || energy_name(&self.labels).is_some_and(|index| index == 0 || one_way(index))
+        {
+            &self.labels
+        } else {
+            &[]
+        }
     }
 
     /// Best-guess role → column index assignments from the labels, for seeding
     /// the GUI's column chooser. Looks for energy, I0, transmission (It),
     /// fluorescence, reference, and a precomputed mu column. Absent roles are
-    /// left as `None`.
+    /// left as `None`, and so are all of them under a line that is more likely
+    /// a title than the names of the columns.
     pub fn guess_roles(&self) -> RoleGuess {
-        let find = |keys: &[&str]| self.role_index(keys);
-        let find_contains = |keys: &[&str]| -> Option<usize> {
-            self.labels.iter().position(|l| {
-                let l = l.to_ascii_lowercase();
-                keys.iter().any(|k| l.contains(k))
-            })
-        };
+        let labels = self.names();
         RoleGuess {
-            energy: find(&["energy", "e", "col1"]).or_else(|| find_contains(&["energy"])),
-            i0: find(&["i0", "io"]).or_else(|| find_contains(&["i0"])),
-            it: find(&["it", "itrans", "i1", "trans"])
-                .or_else(|| find_contains(&["itrans", "trans"])),
-            iflu: find(&["if", "iflu", "ifluor"])
-                .or_else(|| find_contains(&["fluor", "fluo", "iff"])),
-            iref: find(&["iref", "ir", "i2", "iref2"]).or_else(|| find_contains(&["iref"])),
-            mu: find(&["mu", "xmu", "mutrans", "norm"])
-                .or_else(|| find_contains(&["mutrans", "xmu"])),
+            energy: energy_name(labels),
+            i0: named(labels, &["i0", "io"], &["i0"]),
+            it: named(labels, &["it", "itrans", "i1", "trans"], &["trans"]),
+            iflu: named(labels, &["if", "iflu", "ifluor"], &["fluo", "iff"]),
+            iref: named(labels, &["iref", "ir", "i2", "iref2"], &["iref"]),
+            mu: named(
+                labels,
+                &["mu", "xmu", "mutrans", "norm"],
+                &["mutrans", "xmu"],
+            ),
         }
     }
 }
@@ -407,6 +434,27 @@ fn match_forms(label: &str) -> Vec<String> {
         }
     }
     forms
+}
+
+/// The first of `labels` that one of `forms` is a match form of, or else that
+/// has one of `parts` in it.
+fn named(labels: &[String], forms: &[&str], parts: &[&str]) -> Option<usize> {
+    let exact = |label: &String| {
+        match_forms(label)
+            .iter()
+            .any(|f| forms.contains(&f.as_str()))
+    };
+    let in_part = |label: &String| {
+        let label = label.to_ascii_lowercase();
+        parts.iter().any(|part| label.contains(part))
+    };
+    let exact = labels.iter().position(exact);
+    exact.or_else(|| labels.iter().position(in_part))
+}
+
+/// The first of `labels` that names its column the energy, or by its unit.
+fn energy_name(labels: &[String]) -> Option<usize> {
+    named(labels, &["energy", "e", "ev", "kev", "col1"], &["energy"])
 }
 
 /// Whether a label or an XDI tag names its column the energy. EPICS calls the
@@ -494,6 +542,20 @@ fn xdi_column(line: &str) -> Option<(usize, &str)> {
     Some((num.trim().parse().ok()?, text))
 }
 
+/// The names of the `ncols` columns from their XDI tags, the first word of
+/// each, when every column has one.
+fn column_tags(header: &[String], ncols: usize) -> Option<Vec<String>> {
+    let mut tags = vec![None; ncols];
+    for (n, text) in header.iter().filter_map(|line| xdi_column(line)) {
+        if (1..=ncols).contains(&n)
+            && let Some(name) = text.split_whitespace().next()
+        {
+            tags[n - 1] = Some(name.to_string());
+        }
+    }
+    tags.into_iter().collect()
+}
+
 /// `words` with each one that opens with a bracket put to the word before it.
 fn with_brackets(words: &[String]) -> Vec<String> {
     let mut labels: Vec<String> = Vec::new();
@@ -545,21 +607,9 @@ fn split_labels(line: &str, ncols: usize) -> Option<Vec<String>> {
 /// Pick column labels from the header: XDI `Column.N:` tags first, then the last
 /// header line with a letter or digit split on whitespace, then `col1..colN`.
 fn guess_labels(header: &[String], ncols: usize) -> Vec<String> {
-    // 1. XDI-style `Column.N: <name> …` tags (name is the first token after the
-    //    colon; an EPICS `|| PV` suffix and units are dropped).
-    let mut tagged: Vec<Option<String>> = vec![None; ncols];
-    let mut any_tag = false;
-    for line in header {
-        if let Some((n, name)) = xdi_column(line)
-            && (1..=ncols).contains(&n)
-            && let Some(first) = name.split_whitespace().next()
-        {
-            tagged[n - 1] = Some(first.to_string());
-            any_tag = true;
-        }
-    }
-    if any_tag && tagged.iter().all(|t| t.is_some()) {
-        return tagged.into_iter().map(|t| t.unwrap()).collect();
+    // 1. XDI-style `Column.N: <name> …` tags.
+    if let Some(tags) = column_tags(header, ncols) {
+        return tags;
     }
 
     // 2. Last header line that is not empty or a rule (`-----`).
