@@ -190,6 +190,29 @@ fn a_step_fixed_at_zero_is_the_fitted_one() {
     assert_eq!(read("1", "1.5").1, Some(1.5));
 }
 
+/// Beside a fixed edge step a save holds the fitted one, from which Athena
+/// flattens the spectrum: over the fixed one it is the height ours has there.
+#[test]
+fn a_save_holds_the_fitted_step_beside_a_fixed_one() {
+    let read = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+    let saved = |fix: &str, step: f64| {
+        let mut project = read.clone();
+        project.records.truncate(1);
+        project.records[0].set_arg("bkg_fixstep", fix);
+        project.records[0].set_arg("bkg_step", step);
+        let g = project.to_groups(&base()).reduce(|| {}).groups.remove(0).0;
+        let r = AthenaProject::from_groups([&g], &base(), "test").project;
+        let steps = ["bkg_step", "bkg_fitted_step"].map(|k| r.records[0].arg_f64(k).unwrap());
+        (steps, g)
+    };
+    let ([step, fitted], g) = saved("0", 0.0);
+    assert_eq!((Some(step), step), (g.edge_step, fitted));
+    let ([step, still], g) = saved("1", 1.5 * fitted);
+    assert_eq!((step, still), (1.5 * fitted, fitted));
+    let last = *g.flat.unwrap().last().unwrap();
+    assert!((last - still / step).abs() < 0.02, "{last}");
+}
+
 /// A setting of NaN or an infinity is read as not set.
 #[test]
 fn a_non_finite_setting_is_not_used() {

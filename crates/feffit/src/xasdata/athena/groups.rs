@@ -725,6 +725,19 @@ impl AthenaProject {
     }
 }
 
+/// The edge step `g`'s pre- and post-edge curves leave at its E0, where a
+/// fixed one is its `edge_step`.
+fn fitted_step(g: &XasGroup) -> Option<f64> {
+    let (Some(e0), Some(pre), Some(post)) = (g.e0, &g.pre_edge, &g.post_edge) else {
+        return g.edge_step;
+    };
+    (g.energy.iter().zip(pre.iter().zip(post)))
+        .map(|(e, (pre, post))| ((e - e0).abs(), (post - pre).abs()))
+        .filter(|(_, step)| step.is_finite())
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, step)| step)
+}
+
 /// `record` with its points in the order a column file's are read in; an
 /// array of another length is as it was, and all are where `y` is one.
 fn sorted(record: &AthenaRecord) -> AthenaRecord {
@@ -1368,7 +1381,7 @@ fn export(
         for (k, what, v) in [
             ("bkg_e0", "E0", set_e0.filter(|v| v.is_finite()).or(n.e0)),
             ("bkg_step", "edge step", n.edge_step),
-            ("bkg_fitted_step", "edge step", n.edge_step),
+            ("bkg_fitted_step", "fitted edge step", fitted_step(n)),
             ("bkg_pre1", "pre1", pre[0]),
             ("bkg_pre2", "pre2", pre[1]),
             ("bkg_nor1", "norm1", norm[0]),
