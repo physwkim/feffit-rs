@@ -35,7 +35,9 @@ use crate::plot_files::{FileType, GraphItem, LoadedTrace, derivative, load_resul
 use crate::scene3d::{Axes3d, Axis, Scene3d, finite_span, grid_surface, polyline};
 use crate::session::Groups;
 use crate::status_log::{LogEntry, StatusLog, with_items};
-use crate::widgets::{delete_box, file_name_of, keyed_row, keyed_rows, when_some};
+use crate::widgets::{
+    delete_box, extent, file_name_of, keyed_row, keyed_rows, signal_unit, when_some,
+};
 
 /// The "Items" of the Multiple peaks catching window: which feature to locate
 /// in the search range. (The original's derivative-based "Peak @ x" needs the
@@ -279,6 +281,8 @@ pub struct PlotDataWindow {
     pub open: bool,
     /// Vertical offset added to trace `i` (`i · stack`), in data units.
     stack: f64,
+    /// The size of the loaded curves, for what is set in their unit.
+    signal_unit: f64,
     /// "Same height": scale each curve to a common peak amplitude before
     /// stacking (the original's waterfall "Same height").
     same_height: bool,
@@ -372,6 +376,7 @@ impl PlotDataWindow {
             plot,
             open: false,
             stack: 0.0,
+            signal_unit: 1.0,
             same_height: false,
             unscaled: None,
             average_hidden: None,
@@ -590,8 +595,13 @@ impl PlotDataWindow {
         {
             self.set_kweight(kw);
         }
+        let unit = if self.same_height {
+            1.0
+        } else {
+            self.signal_unit
+        };
         if ui
-            .add(crate::widgets::slider(&mut self.stack, STACK.range).text("Stacking"))
+            .add(crate::widgets::signal_slider(&mut self.stack, STACK.range, unit).text("Stacking"))
             .changed()
         {
             self.dirty = true;
@@ -659,7 +669,8 @@ impl PlotDataWindow {
         when_some(ui, at_y.then_some(()), |ui, ()| {
             ui.horizontal(|ui| {
                 let name = ui.label("target y");
-                ui.add(crate::widgets::number(&mut self.peak_target).speed(0.01))
+                let speed = 0.01 * self.signal_unit;
+                ui.add(crate::widgets::number(&mut self.peak_target).speed(speed))
                     .labelled_by(name.id);
             });
         });
@@ -1553,6 +1564,8 @@ impl PlotDataWindow {
 
     fn rebuild(&mut self) {
         self.unscaled = self.left_unscaled();
+        let extents = self.loaded.curves().filter_map(|(_, _, y)| extent(y));
+        self.signal_unit = signal_unit(extents);
         let curves = self.drawn_curves();
         let averaged = curves.iter().any(|c| c.of == Some(CurveOf::Average));
         self.average_hidden = (self.show_average && !averaged).then_some(match self.view {

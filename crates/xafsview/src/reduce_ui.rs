@@ -22,6 +22,7 @@ use crate::group_tools::{E0Note, Pick};
 use crate::limit::Limit;
 use crate::outputs::{CHI, Stem};
 use crate::session::{Groups, Stamp};
+use crate::widgets::{extent, layout, signal_unit};
 
 /// Reduce `g` with `p` from the data it has: a group of χ(k) alone gets its
 /// Fourier transforms, any other every stage.
@@ -212,7 +213,7 @@ pub struct Edit {
 
 /// The fields' limits; those of the k- and R-window also bound a band drag on
 /// the graph.
-pub(crate) const EDGE_STEP: Limit<f64> = Limit::new("edge_step", 1e-6..=f64::MAX);
+pub(crate) const EDGE_STEP: Limit<f64> = Limit::new("edge_step", 1e-12..=f64::MAX);
 pub(crate) const RBKG: Limit<f64> = Limit::new("rbkg", 0.2..=2.5);
 pub(crate) const NNORM: Limit<usize> = Limit::new("nnorm", 0..=3);
 pub(crate) const NCLAMP: Limit<usize> = Limit::new("nclamp", 0..=20);
@@ -696,12 +697,12 @@ impl ReductionUi {
                                 )
                                 .labelled_by(name.id);
                             } else {
+                                let mu = found.and_then(|g| extent(g.mu.iter().copied()));
                                 ui.add(
                                     crate::widgets::bounded(&mut self.step, EDGE_STEP.range)
-                                        .speed(0.001)
+                                        .speed(0.001 * signal_unit(mu))
                                         .custom_formatter(|v, decimals| {
-                                            let layout = format_with_decimals_in_range(v, decimals);
-                                            digits::given(v, layout)
+                                            digits::given(v, layout(v, decimals))
                                         }),
                                 )
                                 .labelled_by(name.id);

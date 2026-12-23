@@ -11,9 +11,11 @@ use std::rc::Rc;
 #[cfg(test)]
 use std::{collections::BTreeSet, panic::Location, sync::Mutex};
 
-use eframe::egui::{self, Response, Vec2, emath::Numeric};
+use eframe::egui::emath::{Numeric, format_with_decimals_in_range};
+use eframe::egui::{self, Response, Vec2};
 
 use crate::group_tools::group_rows;
+use crate::scene3d::finite_span;
 use crate::session::{Groups, fresh};
 
 /// Uniform button size for a form's action row (Autobk / Feffit / Feff / Atoms).
@@ -106,6 +108,44 @@ pub fn slider<N: Numeric>(value: &mut N, range: RangeInclusive<N>) -> NumberSlid
         #[cfg(test)]
         made: Location::caller(),
     }
+}
+
+/// A slider for a value of a signal: over `range` for one near 1, and over as
+/// much of it as the signal's `unit` ([`signal_unit`]) for a weak one. A value
+/// past the rail's end stays, and any of `range` can be typed.
+#[cfg_attr(test, track_caller)]
+pub fn signal_slider(value: &mut f64, range: RangeInclusive<f64>, unit: f64) -> NumberSlider<'_> {
+    let (lo, hi) = range.into_inner();
+    let get_set = move |v: Option<f64>| {
+        if let Some(v) = v {
+            *value = v.clamp(lo, hi);
+        }
+        *value
+    };
+    NumberSlider {
+        slider: egui::Slider::from_get_set(lo * unit..=hi * unit, get_set)
+            .clamping(egui::SliderClamping::Never),
+        #[cfg(test)]
+        made: Location::caller(),
+    }
+}
+
+/// How far `values` reach: from the least to the greatest or, where they are
+/// one but for rounding, from zero. `None` without a value other than zero.
+pub fn extent(values: impl IntoIterator<Item = f64>) -> Option<f64> {
+    let (lo, hi) = finite_span(values)?;
+    let size = lo.abs().max(hi.abs());
+    let extent = if hi - lo > 1e-9 * size { hi - lo } else { size };
+    // The limits of a colour scale stand this far apart for zeros.
+    (extent > 2.0 * f64::MIN_POSITIVE).then_some(extent)
+}
+
+/// What to multiply a step or a rail made for a signal near 1 by, for curves
+/// of these [`extent`]s: 1 from 0.1 up, or the widest extent where all are
+/// weaker.
+pub fn signal_unit(extents: impl IntoIterator<Item = f64>) -> f64 {
+    let widest = extents.into_iter().reduce(f64::max);
+    widest.filter(|extent| *extent < 0.1).unwrap_or(1.0)
 }
 
 impl<'a> NumberField<'a> {
@@ -213,14 +253,14 @@ impl<'a> NumberText<'a> {
     /// `None` until it was typed in.
     fn gated(self, ui: &egui::Ui, number: Option<egui::Id>) -> (Write<'a>, Read<'a>) {
         let Self { write, read } = self;
-        let (ctx, egui_format) = (ui.ctx().clone(), ui.style().number_formatter.clone());
+        let ctx = ui.ctx().clone();
         let typed_in = Rc::new(Cell::new(false));
         let is_typed_in = typed_in.clone();
         let write = move |v, decimals| {
             typed_in.set(number.is_none_or(|id| ctx.memory(|m| m.has_focus(id))));
             match &write {
                 Some(write) => write(v, decimals),
-                None => egui_format.format(v, decimals),
+                None => layout(v, decimals),
             }
         };
         let read = move |text: &str| {
@@ -233,6 +273,18 @@ impl<'a> NumberText<'a> {
             }
         };
         (Box::new(write), Box::new(read))
+    }
+}
+
+/// egui's own text of a number, but by its digits, as 2.5e-8, where the step
+/// is that of a weak signal and the text would be mostly zeros.
+pub fn layout(v: f64, decimals: RangeInclusive<usize>) -> String {
+    let fine = *decimals.start() > 6;
+    let text = format_with_decimals_in_range(v, decimals);
+    match text.parse::<f64>() {
+        Ok(v) if fine && v != 0.0 && v.abs() < 1e-4 => format!("{v:e}"),
+        Ok(v) if fine => v.to_string(),
+        _ => text,
     }
 }
 
@@ -508,7 +560,8 @@ mod tests {
     const FIXED: Draw = |ui, v| ui.add(number(v).fixed_decimals(1));
     const WRITTEN: Draw = |ui, v| ui.add(number(v).custom_formatter(|v, _| format!("{v:.0e}")));
     const SLIDER: Draw = |ui, v| ui.add(slider(v, 0.0..=20.0).text("b"));
-    const FIELDS: [Draw; 5] = [NUMBER, BOUNDED, FIXED, WRITTEN, SLIDER];
+    const WEAK: Draw = |ui, v| ui.add(signal_slider(v, 0.0..=20.0, 1e-8).text("b"));
+    const FIELDS: [Draw; 6] = [NUMBER, BOUNDED, FIXED, WRITTEN, SLIDER, WEAK];
 
     /// `draw`'s field at `value`, with a button to focus instead.
     fn field(draw: Draw, value: f64) -> Harness<'static, f64> {
@@ -718,5 +771,46 @@ mod tests {
         }
         h.run();
         assert_eq!(*h.state(), 0.1);
+    }
+
+    #[test]
+    fn a_step_goes_by_the_widest_of_the_weak_curves() {
+        const NAN: f64 = f64::NAN;
+        for (curves, unit) in [
+            (&[&[0.0, 1.0][..]][..], 1.0),
+            (&[&[-4e4, 4e4]], 1.0),
+            (&[&[0.0, 0.1]], 1.0),
+            (&[&[0.0, 0.09]], 0.09),
+            (&[&[NAN, 1e-8, 3e-8]], 2e-8),
+            (&[&[0.0, 1e-8], &[0.0, 3e-8], &[0.0]], 3e-8),
+            (&[&[0.0, 1e-8], &[0.0, 2.0]], 1.0),
+            // All one value, but for rounding.
+            (&[&[-3e-8, -3e-8]], 3e-8),
+            (&[&[1.0, 1.0 + 1e-15]], 1.0),
+            (&[&[0.0, 0.0]], 1.0),
+            (&[&[-f64::MIN_POSITIVE, f64::MIN_POSITIVE]], 1.0),
+            (&[&[NAN]], 1.0),
+            (&[], 1.0),
+        ] {
+            let extents = curves.iter().filter_map(|y| extent(y.iter().copied()));
+            let got = signal_unit(extents);
+            assert!((got / unit - 1.0).abs() < 1e-12, "{curves:?}: {got:e}");
+        }
+    }
+
+    #[test]
+    fn a_fine_step_shows_a_number_by_its_digits() {
+        for (v, decimals, text) in [
+            (2.5, 2..=4, "2.50"),
+            (0.0, 2..=4, "0.00"),
+            (2.5e-6, 6..=8, "0.0000025"),
+            (2.5e-8, 10..=12, "2.5e-8"),
+            (-2.034e-8, 12..=14, "-2.034e-8"),
+            (0.5, 10..=12, "0.5"),
+            (0.0, 10..=12, "0"),
+            (f64::NAN, 10..=12, "NaN"),
+        ] {
+            assert_eq!(layout(v, decimals), text);
+        }
     }
 }

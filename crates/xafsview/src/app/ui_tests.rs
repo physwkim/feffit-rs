@@ -9411,6 +9411,133 @@ fn the_view_of_a_weak_signal_is_told_by_its_digits() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A field for a value of a signal, and a slider over it, go by the size of the
+/// signal: a current near 1e-8 is reached as a μ(E) of 2 is, and what was set
+/// is the same after the field was left.
+#[test]
+fn a_value_of_a_weak_signal_is_dragged_by_its_size() {
+    use egui::accesskit::Role;
+    use serde_json::json;
+    type App = Harness<'static, XafsViewApp>;
+    let number = |h: &App, role: Role, label: &str| {
+        let node = h.get_by_role_and_label(role, label);
+        node.accesskit_node().numeric_value().unwrap()
+    };
+    let press = |h: &mut App, at: egui::Pos2, by: f32| {
+        h.hover_at(at);
+        h.drag_at(at);
+        for part in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            h.hover_at(at + egui::vec2(by * part, 0.0));
+            h.run_steps(1);
+        }
+        h.drop_at(at + egui::vec2(by, 0.0));
+        h.run();
+    };
+    let field = |h: &App, label: &str| {
+        let node = h.get_by_role_and_label(Role::SpinButton, label);
+        node.rect().center()
+    };
+    let enter_and_leave = |h: &mut App, label: &str, typed: Option<f64>| {
+        let before = number(h, Role::SpinButton, label);
+        let at = field(h, label);
+        h.hover_at(at);
+        h.drag_at(at);
+        h.drop_at(at);
+        h.run();
+        let entered = h.get_by_role_and_label(Role::SpinButton, label);
+        assert!(entered.is_focused(), "{label}");
+        if let Some(v) = typed {
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            h.event(egui::Event::Text(format!("{v:e}")));
+            h.run();
+        }
+        h.key_press(egui::Key::Tab);
+        h.run();
+        let want = typed.unwrap_or(before);
+        assert_eq!(number(h, Role::SpinButton, label), want, "{label}");
+    };
+    // What a drag by 40 points adds, and what stays when the field is left.
+    let dragged = |h: &mut App, label: &str| {
+        let before = number(h, Role::SpinButton, label);
+        let at = field(h, label);
+        press(h, at, 40.0);
+        let by = number(h, Role::SpinButton, label) - before;
+        enter_and_leave(h, label, None);
+        by
+    };
+
+    let weak = weak_signal();
+    for (name, text, size, span) in [("cu", CU_XMU, 1.0, 1.0), ("weak", &weak, 1e-8, 2.46296e-8)] {
+        let dir = folder(name, &[("a.dat", text), ("b.dat", text)]);
+        let mut h = harness();
+        let h = &mut h;
+        load(h, &[dir.join("a.dat"), dir.join("b.dat")]);
+        let app = h.state_mut();
+        app.tab = Tab::Autobk;
+        app.reduction.graph = GraphType::MuBkg;
+        app.show_all_groups = true;
+        let mut found = Vec::new();
+        let mut near = |what: &str, got: f64, want: f64| {
+            if !(0.7..=1.3).contains(&(got / want)) {
+                found.push(format!("{name}, {what}: {got:e} for {want:e}"));
+            }
+        };
+
+        let args = serde_json::from_value(json!({"autobk": {"edge_step": 2.125 * size}}));
+        if let Err(e) = h.state_mut().apply_mcp_params(args.unwrap()) {
+            near(&e, f64::NAN, 2.0 * size);
+        }
+        h.state_mut().reduction.step_auto = false;
+        h.run();
+        near("step dragged", dragged(h, "step"), 0.04 * span);
+        enter_and_leave(h, "step", Some(2.0625 * size));
+        output_files::ask(h, |reply| crate::mcp::McpRequest::RunAutobk { reply }).unwrap();
+        let used = h.state().session.groups[0].edge_step.unwrap();
+        near("step used", used, 2.0625 * size);
+
+        let middle = |h: &App| {
+            let rail = h.get_by_role_and_label(Role::Slider, "Stacking").rect();
+            rail.center()
+        };
+        let at = middle(h);
+        press(h, at, 0.0);
+        near("overlays stacked", h.state().stack, 2.5 * span);
+        assert_eq!(number(h, Role::Slider, "Stacking"), h.state().stack);
+
+        h.state_mut().show_all_groups = false;
+        let args = json!({"graph_item": "f", "action": "add_groups", "stack": 1.5});
+        plot_data(h, args);
+        h.run();
+        // Set for other curves, it stays until it is moved.
+        assert_eq!(number(h, Role::Slider, "Stacking"), 1.5);
+        let at = middle(h);
+        press(h, at, 0.0);
+        let stacked = number(h, Role::Slider, "Stacking");
+        near("curves stacked", stacked, 2.5 * span);
+        enter_and_leave(h, "Stacking", None);
+        enter_and_leave(h, "Stacking", Some(1.0625 * size));
+        click(h, "Same height");
+        press(h, at, 0.0);
+        near(
+            "same height stacked",
+            number(h, Role::Slider, "Stacking"),
+            2.5,
+        );
+
+        h.get_by_role_and_label(Role::ComboBox, "Multiple peak catching")
+            .click();
+        h.run();
+        click(h, "x at y");
+        let target = h.get_by_role_and_label(Role::SpinButton, "target y");
+        target.scroll_to_me();
+        h.run();
+        enter_and_leave(h, "target y", Some(1.96875 * size));
+        near("target dragged", dragged(h, "target y"), 0.4 * span);
+        assert!(found.is_empty(), "{}", found.join("\n"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 /// A client of the tools goes between the views of Plot Data as the buttons do,
 /// and is told of the one it is in, whoever chose it.
 #[test]
@@ -10655,7 +10782,7 @@ fn set_params_holds_a_value_to_its_fields_range() {
             "autobk",
             "edge_step",
             vec![json!(-1.0), json!(0.0)],
-            vec![json!(1e-6)],
+            vec![json!(1e-12)],
         ),
         (
             "autobk",
@@ -12003,7 +12130,7 @@ mod held_results {
 
     fields! {
         "data": session, data_window_open, data_window_reveal, data_check_anchor;
-        "set_graph": plot, show_all_groups, show_bkg, stack, last_tab, drawn;
+        "set_graph": plot, show_all_groups, show_bkg, stack, stack_unit, last_tab, drawn;
         "set_params": reduction, own_chi_stems;
         "set_tab": tab;
         "run_fit": feffit, feffit_tab_run, feffit_show_all_fits;
@@ -14732,7 +14859,8 @@ mod held_results {
             runs.into_iter().flat_map(found_by).collect()
         });
         assert!(found.is_empty(), "{}", found.join("\n"));
-        let made = ["number(", "bounded(", "slider("].map(|f| format!("widgets::{f}"));
+        let made =
+            ["number(", "bounded(", "slider(", "signal_slider("].map(|f| format!("widgets::{f}"));
         let mut made = outputs::found_outside("widgets.rs", &made.each_ref().map(|f| &**f));
         for at in crate::widgets::ENTERED.lock().unwrap().iter() {
             let at = format!("{}:{}: ", at.file(), at.line());

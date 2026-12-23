@@ -7,6 +7,7 @@ use feffit::xasdata::XasGroup;
 use super::{GLITCH_MARKER, Tab, XafsViewApp, spans_overlap, unfocused_runs};
 use crate::feffit_ui::{FeffitPlot, PlotPart, PlotSpace};
 use crate::reduce_ui::GraphType;
+use crate::widgets::{extent, signal_unit};
 
 /// The writes to the group list and the settings the shared plot was last drawn
 /// from. A fit says itself when it is done: its curves are not compared.
@@ -127,13 +128,14 @@ impl XafsViewApp {
         // at 11.5 keV) squeezes both onto slivers of a 5 keV span, so only the
         // groups whose energy range overlaps the focused group's are compared.
         // k, R and q axes are shared by every group and need no such cut.
-        let cur_x: Option<Vec<f64>> = if graph.x_is_energy() {
-            cur.and_then(|i| self.session.groups.get(i))
-                .and_then(|g| Self::group_principal_curve(g, graph, kweight))
-                .map(|(x, _)| x)
-        } else {
-            None
-        };
+        let focused = cur
+            .and_then(|i| self.session.groups.get(i))
+            .and_then(|g| Self::group_principal_curve(g, graph, kweight));
+        let mut extents: Vec<f64> = focused
+            .iter()
+            .filter_map(|(_, y)| extent(y.iter().copied()))
+            .collect();
+        let cur_x = focused.map(|(x, _)| x).filter(|_| graph.x_is_energy());
         let mut j = 0usize;
         for (i, g) in self.session.groups.iter().enumerate() {
             if Some(i) == cur {
@@ -143,6 +145,7 @@ impl XafsViewApp {
                 if cur_x.as_deref().is_some_and(|cx| !spans_overlap(cx, &x)) {
                     continue;
                 }
+                extents.extend(extent(y.iter().copied()));
                 // Skip BLUE / ORANGE (the current group's colours) so a comparison
                 // curve never shares the focused group's colour.
                 let color = palette[2 + j % (palette.len() - 2)];
@@ -160,6 +163,7 @@ impl XafsViewApp {
                 j += 1;
             }
         }
+        self.stack_unit = signal_unit(extents);
     }
 
     /// Draw the Autobk tab's own base curves for the selected graph type into the

@@ -160,6 +160,8 @@ pub struct XafsViewApp {
     ///
     /// [`show_all_groups`]: Self::show_all_groups
     stack: f64,
+    /// The size of the curves the offset is between.
+    stack_unit: f64,
     /// FEFFIT tab state: paths, variables, transform, and last fit result.
     feffit: FeffitUi,
     /// The fits of the last Feffit tab "Run", so a multi-group run can overlay
@@ -570,6 +572,7 @@ impl XafsViewApp {
             show_all_groups: false,
             show_bkg: true,
             stack: 0.0,
+            stack_unit: 1.0,
             feffit: FeffitUi::default(),
             feffit_tab_run: TabRunFits::default(),
             feffit_show_all_fits: false,
@@ -5381,8 +5384,12 @@ impl XafsViewApp {
                             when_some(ui, overlays, |ui, ()| {
                                 change.replot |= ui
                                     .add(
-                                        crate::widgets::slider(&mut self.stack, 0.0..=5.0)
-                                            .text("Stacking"),
+                                        crate::widgets::signal_slider(
+                                            &mut self.stack,
+                                            0.0..=5.0,
+                                            self.stack_unit,
+                                        )
+                                        .text("Stacking"),
                                     )
                                     .on_hover_text(
                                         "Vertically offset each comparison overlay so \

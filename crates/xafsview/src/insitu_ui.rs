@@ -43,6 +43,9 @@ use crate::widgets::{keyed_row, when_some};
 /// The XANES grid's point count.
 pub(crate) const E_STEPS: Limit<usize> = Limit::new("e_steps", 2..=20000);
 
+/// The points of a drag that take a colour limit over the whole map.
+const LIMIT_STEPS: f64 = 200.0;
+
 /// Which physical axis a series map lives on.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SeriesKind {
@@ -682,6 +685,8 @@ pub struct InsituWindow {
     autoscale: bool,
     vmin: f64,
     vmax: f64,
+    /// How far a drag by one point moves them, by the size of the map.
+    limit_step: f64,
     profile: ProfileMode,
     /// Draw the white selection line on the map.
     show_marker: bool,
@@ -726,6 +731,7 @@ impl InsituWindow {
             autoscale: true,
             vmin: 0.0,
             vmax: 1.0,
+            limit_step: 1.0 / LIMIT_STEPS,
             profile: ProfileMode::Scan,
             show_marker: true,
             fit_max_peaks: 5,
@@ -1130,17 +1136,16 @@ impl InsituWindow {
             if ui.checkbox(&mut self.autoscale, "Autoscale").changed() {
                 view.texture = None;
             }
-            let step = ((self.vmax - self.vmin).abs() / 200.0).max(1e-6);
             let lo = ui.add_enabled(
                 !self.autoscale,
                 crate::widgets::number(&mut self.vmin)
-                    .speed(step)
+                    .speed(self.limit_step)
                     .prefix("min "),
             );
             let hi = ui.add_enabled(
                 !self.autoscale,
                 crate::widgets::number(&mut self.vmax)
-                    .speed(step)
+                    .speed(self.limit_step)
                     .prefix("max "),
             );
             if lo.changed() || hi.changed() {
@@ -1235,17 +1240,17 @@ impl InsituWindow {
         // reference, or scale changed. Autoscale writes the realized range
         // back into vmin/vmax so the manual fields start from it.
         if view.texture.is_none() {
+            let signed = view.reference.is_some();
+            let (mut lo, mut hi) = map.display_range(view.reference).unwrap_or((0.0, 1.0));
+            if signed {
+                // Signed Δ map: symmetric range so zero sits on white.
+                hi = lo.abs().max(hi.abs()).max(f64::MIN_POSITIVE);
+                lo = -hi;
+            }
+            self.limit_step = crate::widgets::extent([lo, hi]).unwrap_or(1.0) / LIMIT_STEPS;
             if self.autoscale {
-                let (lo, hi) = map.display_range(view.reference).unwrap_or((0.0, 1.0));
-                if view.reference.is_some() {
-                    // Signed Δ map: symmetric range so zero sits on white.
-                    let m = lo.abs().max(hi.abs()).max(f64::MIN_POSITIVE);
-                    self.vmin = -m;
-                    self.vmax = m;
-                } else {
-                    self.vmin = lo;
-                    self.vmax = hi;
-                }
+                self.vmin = lo;
+                self.vmax = hi;
             }
             let span = (self.vmax - self.vmin).max(f64::MIN_POSITIVE);
             let (cols, rows) = (map.x.len(), map.rows.len());
@@ -1253,7 +1258,6 @@ impl InsituWindow {
             // are read back for the pointer and the profiles.
             let side = ui.input(|i| i.max_texture_side);
             let (w, h) = (cols.min(side), rows.min(side));
-            let signed = view.reference.is_some();
             let mut pixels = Vec::with_capacity(w * h);
             for i in (0..h).map(|i| i * rows / h) {
                 for j in (0..w).map(|j| j * cols / w) {
@@ -1971,5 +1975,100 @@ mod tests {
         h.get_by_label("2D map").click();
         h.run();
         assert!(h.query_by_label("Reset view").is_none());
+    }
+
+    /// The colour limits move with a drag by as much of the map whatever its
+    /// size, and one typed or dragged is the same after the field was left.
+    #[test]
+    fn a_colour_limit_is_dragged_by_the_size_of_the_map() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        struct Shown(InsituWindow);
+        impl eframe::App for Shown {
+            fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+                self.0.show(ui.ctx(), &Groups::default());
+            }
+        }
+        let mut h = Harness::builder()
+            .wgpu()
+            .with_size(egui::vec2(1100.0, 760.0))
+            .build_eframe(|cc| Shown(InsituWindow::new(cc.wgpu_render_state.as_ref().unwrap())));
+        let role = egui::accesskit::Role::SpinButton;
+        let spread = |lo: f64, hi: f64| vec![vec![lo, hi], vec![hi, lo]];
+        for (what, rows, reference, step) in [
+            ("a map of 1", spread(0.0, 1.0), None, 0.005),
+            ("a map of 40000", spread(0.0, 4e4), None, 200.0),
+            ("a map of 1e-8", spread(0.0, 1e-8), None, 5e-11),
+            ("1e-8 on 1e-6", spread(1e-6, 1.01e-6), None, 5e-11),
+            ("a map of one weak value", spread(2e-8, 2e-8), None, 1e-10),
+            ("a map of ones", spread(1.0, 1.0 + 1e-15), None, 0.005),
+            ("a map of zeros", spread(0.0, 0.0), None, 0.005),
+            ("a weak difference", spread(0.0, 1e-8), Some(0), 1e-10),
+            ("no difference", vec![vec![1e-8, 2e-8]; 2], Some(0), 0.005),
+        ] {
+            let w = &mut h.state_mut().0;
+            w.set_map(Built::opened(
+                SeriesMap {
+                    kind: SeriesKind::Rdf,
+                    x: vec![0.0, 1.0],
+                    labels: vec!["a".into(), "b".into()],
+                    rows,
+                },
+                std::path::Path::new("series.dat"),
+            ));
+            w.view.get_mut(&Groups::default()).unwrap().reference = reference;
+            w.autoscale = true;
+            w.open = true;
+            h.run();
+            // The limits a user left narrow do not make the step so.
+            let w = &mut h.state_mut().0;
+            w.autoscale = false;
+            w.vmin = w.vmax;
+            h.run();
+            let limits = |h: &Harness<Shown>| (h.state().0.vmin, h.state().0.vmax);
+            let field = |h: &Harness<Shown>| {
+                let mut fields = h.get_all_by_role(role);
+                let max = fields.find(|n| n.value().unwrap().starts_with("max "));
+                max.unwrap().rect().center()
+            };
+            let left_alone = |h: &mut Harness<Shown>| {
+                let before = limits(h);
+                let at = field(h);
+                for (pos, focus) in [(at, true), (egui::pos2(700.0, 600.0), false)] {
+                    h.hover_at(pos);
+                    h.drag_at(pos);
+                    h.drop_at(pos);
+                    h.run();
+                    let focused = h.get_all_by_role(role).any(|n| n.is_focused());
+                    assert_eq!(focused, focus, "{what}");
+                }
+                assert_eq!(limits(h), before, "{what}: after the field was left");
+            };
+
+            let (before, at) = (limits(&h).1, field(&h));
+            h.hover_at(at);
+            h.drag_at(at);
+            for x in [0.0, 10.0, 20.0, 30.0, 40.0] {
+                h.hover_at(at + egui::vec2(x, 0.0));
+                h.run_steps(1);
+            }
+            h.drop_at(at + egui::vec2(40.0, 0.0));
+            h.run();
+            let steps = (limits(&h).1 - before) / step;
+            assert!((30.0..=45.0).contains(&steps), "{what}: {steps} steps");
+            left_alone(&mut h);
+
+            let typed = 123.456789 * step;
+            h.hover_at(field(&h));
+            h.drag_at(field(&h));
+            h.drop_at(field(&h));
+            h.run();
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            h.event(egui::Event::Text(format!("{typed:e}")));
+            h.run();
+            h.key_press(egui::Key::Enter);
+            h.run();
+            assert_eq!(limits(&h).1, typed, "{what}");
+            left_alone(&mut h);
+        }
     }
 }

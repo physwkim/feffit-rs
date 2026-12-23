@@ -646,6 +646,10 @@ versioned independently.
   Whether they do no longer depends on the last digit of the data or on
   the build: a value that stopped within a rounding of its bound could
   cost every value its ±.
+- The in-situ colour limits, the edge step, and Plot Data's target y and
+  Stacking can be dragged for a weak signal, such as a current near
+  1e-8: one point of a drag passed over all of it. The edge step can be
+  set down to 1e-12; it stopped at 1e-6.
 
 ## [0.4.1] - 2026-12-17
 
