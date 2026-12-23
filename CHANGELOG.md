@@ -155,11 +155,12 @@ versioned independently.
 - `reduce_group` refuses a background `ek0` or `edge_step` that is not the
   normalization's, by name; `autobk_group` still takes any.
 - A column file's points measured again at the same energy are left out
-  on reading, the first kept, as Athena does, and the log says how many
-  and at which energies. Until now they were kept and spread by 0.5 meV:
-  a scan that dwells on one energy could not be reduced, and energies
-  doubled above the edge could make χ(k) many times too large. Plot Data
-  draws μ(E) files the same way. Projects are read as before.
+  on reading, the first with a value kept (Athena keeps the first), and
+  the log says how many and at which energies. Until now they were kept
+  and spread by 0.5 meV: a scan that dwells on one energy could not be
+  reduced, and energies doubled above the edge could make χ(k) many
+  times too large. Plot Data draws μ(E) files the same way. Projects are
+  read as before.
 - Library: `LmResult::x` is private. `LmResult::best` gives the values
   with whether the search gave up, and none where it found none.
 
