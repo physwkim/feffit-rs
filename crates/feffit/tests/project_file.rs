@@ -1,0 +1,869 @@
+//! The project file as a user and other programs meet it: what comes back,
+//! what is refused and with which words, and what a failed save leaves.
+
+#[path = "common/tree.rs"]
+mod tree;
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use feffit::project::{Attribute, Data, Grid, Group, Member, ProjectError, Value, open, save};
+use rust_hdf5::format::messages::filter::FilterPipeline;
+use rust_hdf5::{DatatypeMessage, H5Dataset, H5File, H5Group, HBool, StorageLayout};
+use tree::{Folder, contents};
+
+/// Notes the largest single request for memory.
+struct Watched;
+
+static LARGEST: AtomicUsize = AtomicUsize::new(0);
+
+unsafe impl GlobalAlloc for Watched {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        LARGEST.fetch_max(layout.size(), Ordering::Relaxed);
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, memory: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(memory, layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        LARGEST.fetch_max(layout.size(), Ordering::Relaxed);
+        unsafe { System.alloc_zeroed(layout) }
+    }
+
+    unsafe fn realloc(&self, memory: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        LARGEST.fetch_max(size, Ordering::Relaxed);
+        unsafe { System.realloc(memory, layout, size) }
+    }
+}
+
+#[global_allocator]
+static MEMORY: Watched = Watched;
+
+/// Opens `path` and returns what was asked for in one piece at most, too.
+fn open_watched(path: &Path) -> (Result<Group, ProjectError>, usize) {
+    LARGEST.store(0, Ordering::Relaxed);
+    let opened = open(path);
+    (opened, LARGEST.load(Ordering::Relaxed))
+}
+
+fn write(path: &Path, root: &Group) -> Result<(), ProjectError> {
+    save(path, root, "a test", "1.2.3")
+}
+
+fn group<const N: usize>(members: [(&str, Member); N]) -> Group {
+    Group {
+        members: members
+            .map(|(name, member)| (name.to_owned(), member))
+            .into(),
+        ..Group::default()
+    }
+}
+
+fn text(text: &str) -> Value {
+    Value::Text(text.to_owned())
+}
+
+fn texts(texts: &[&str]) -> Value {
+    Value::Texts(texts.iter().map(|text| text.to_string()).collect())
+}
+
+/// Numbers that a text, a comparison or a careless conversion changes.
+fn odd_numbers() -> Vec<f64> {
+    vec![
+        0.0,
+        -0.0,
+        f64::NAN,
+        f64::from_bits(0xfff8_0000_0000_0001),
+        f64::from_bits(0x7ff0_0000_0000_0001),
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::from_bits(1),
+        -f64::MIN_POSITIVE / 3.0,
+        f64::MAX,
+        0.1 + 0.2,
+    ]
+}
+
+/// A little of everything a tree can hold.
+fn everything() -> Group {
+    let grid = |rows, columns, values| Value::Grid(Grid::new(rows, columns, values).unwrap());
+    let long = |n: usize| "가나다".chars().cycle().take(n).collect::<String>();
+    let mut described = Data::from(Value::Reals(vec![1.5, 2.5]));
+    described
+        .attributes
+        .insert("units".into(), Attribute::Text("eV".into()));
+    described
+        .attributes
+        .insert("empty".into(), Attribute::Text(String::new()));
+    let mut numbers = BTreeMap::new();
+    for (i, x) in odd_numbers().into_iter().enumerate() {
+        numbers.insert(format!("n{i}"), Value::Real(x).into());
+    }
+    let mut root = group([
+        (
+            "numbers",
+            Member::Group(Group {
+                members: numbers,
+                ..Group::default()
+            }),
+        ),
+        ("no", Value::Flag(false).into()),
+        ("yes", Value::Flag(true).into()),
+        ("least", Value::Whole(i64::MIN).into()),
+        ("most", Value::Whole(i64::MAX).into()),
+        ("reals", Value::Reals(odd_numbers()).into()),
+        ("reals none", Value::Reals(vec![]).into()),
+        ("reals all alike", Value::Reals(vec![0.0; 2_000_000]).into()),
+        (
+            "wholes",
+            Value::Wholes(vec![i64::MIN, -1, 0, i64::MAX]).into(),
+        ),
+        ("wholes none", Value::Wholes(vec![]).into()),
+        ("grid", grid(2, 5, odd_numbers()[..10].to_vec()).into()),
+        ("grid of one", grid(1, 1, vec![-0.0]).into()),
+        ("grid without rows", grid(0, 3, vec![]).into()),
+        ("grid without columns", grid(3, 0, vec![]).into()),
+        ("bytes", Value::Bytes((0..=255).collect()).into()),
+        ("bytes none", Value::Bytes(vec![]).into()),
+        ("text", text("Fe foil / 철 \"300 K\"\r\n\t").into()),
+        ("text none", text("").into()),
+        ("text blank", text("  ").into()),
+        ("text with a nul", text("a\0b").into()),
+        ("text ending in nul", text("a\0").into()),
+        ("text of one nul", text("\0").into()),
+        ("text that looks like json", text("[\"a\"]").into()),
+        (
+            "text at the limit",
+            text(&"x".repeat(rust_hdf5::MAX_COMPACT_DATA)).into(),
+        ),
+        (
+            "text over the limit",
+            text(&"x".repeat(rust_hdf5::MAX_COMPACT_DATA + 1)).into(),
+        ),
+        ("text long", text(&long(100_000)).into()),
+        ("text long with a nul", text(&(long(100_000) + "\0")).into()),
+        ("texts", texts(&["", "a", "철", "a", "", "/", "a/b"]).into()),
+        ("texts none", texts(&[]).into()),
+        ("texts of one empty", texts(&[""]).into()),
+        ("texts with a nul", texts(&["a", "b\0", ""]).into()),
+        (
+            "texts uneven",
+            Value::Texts(
+                (0..3000)
+                    .map(|i| if i == 7 { long(20_000) } else { i.to_string() })
+                    .collect(),
+            )
+            .into(),
+        ),
+        ("described", described.into()),
+        ("empty group", Group::default().into()),
+        (
+            "철 / foil".replace('/', "-").as_str(),
+            Value::Whole(1).into(),
+        ),
+        ("..", Value::Whole(2).into()),
+        ("link", Member::Link("/described".into())),
+        ("link to nothing", Member::Link("/g00009/title".into())),
+    ]);
+    root.attributes = [
+        ("whole".to_owned(), Attribute::Whole(-7)),
+        ("text".to_owned(), Attribute::Text("철".into())),
+        (
+            "texts".to_owned(),
+            Attribute::Texts(vec!["a".into(), "".into(), "a".into()]),
+        ),
+        ("texts none".to_owned(), Attribute::Texts(vec![])),
+    ]
+    .into();
+    root
+}
+
+#[test]
+fn everything_comes_back_as_it_was() {
+    let folder = Folder::new("everything");
+    let path = folder.join("a.h5");
+    let root = everything();
+    write(&path, &root).unwrap();
+    let back = contents(&open(&path).unwrap());
+    for (place, value) in contents(&root) {
+        assert_eq!(back.get(&place), Some(&value), "{place}");
+    }
+    assert_eq!(back.len(), contents(&root).len());
+}
+
+/// xorshift64*
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() >> 33) as usize % n
+    }
+
+    fn text(&mut self) -> String {
+        let signs = [
+            "a", "/", " ", "철", "\0", "\"", "\\", "\n", "é", "😀", "{", "0",
+        ];
+        (0..self.below(9))
+            .map(|_| signs[self.below(signs.len())])
+            .collect()
+    }
+
+    fn numbers(&mut self) -> Vec<f64> {
+        let n = [0, 1, 2, 3, 700][self.below(5)];
+        (0..n).map(|_| f64::from_bits(self.next())).collect()
+    }
+
+    fn value(&mut self) -> Value {
+        match self.below(9) {
+            0 => Value::Flag(self.below(2) == 1),
+            1 => Value::Whole(self.next() as i64),
+            2 => Value::Real(f64::from_bits(self.next())),
+            3 => Value::Text(self.text()),
+            4 => Value::Wholes((0..self.below(5)).map(|_| self.next() as i64).collect()),
+            5 => Value::Reals(self.numbers()),
+            6 => {
+                let (values, rows) = (self.numbers(), 1 + self.below(3));
+                let columns = values.len() / rows;
+                let values = values[..rows * columns].to_vec();
+                Value::Grid(Grid::new(rows, columns, values).unwrap())
+            }
+            7 => Value::Texts((0..self.below(5)).map(|_| self.text()).collect()),
+            _ => Value::Bytes((0..self.below(300)).map(|_| self.next() as u8).collect()),
+        }
+    }
+
+    fn group(&mut self, depth: usize) -> Group {
+        let mut group = Group::default();
+        for _ in 0..self.below(7) {
+            let name = self.text().replace(['/', '\0'], "_") + "n";
+            let member = match self.below(5) {
+                0 if depth < 4 => Member::Group(self.group(depth + 1)),
+                1 => Member::Link(format!("/{}", self.text().replace('\0', ""))),
+                _ => Member::Data(Data::from(self.value())),
+            };
+            group.members.insert(name, member);
+        }
+        let texts = [self.text(), self.text()].map(|text| text.replace('\0', ""));
+        match self.below(4) {
+            0 => group
+                .attributes
+                .insert("a".into(), Attribute::Whole(self.next() as i64)),
+            1 => group
+                .attributes
+                .insert("b".into(), Attribute::Texts(texts.into())),
+            2 => group
+                .attributes
+                .insert("c".into(), Attribute::Text(texts.concat())),
+            _ => None,
+        };
+        group
+    }
+}
+
+#[test]
+fn a_tree_made_at_random_comes_back_as_it_was() {
+    let folder = Folder::new("random");
+    let path = folder.join("a.h5");
+    for seed in 1..=300 {
+        let root = Rng(seed).group(0);
+        write(&path, &root).unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+        let back = open(&path).unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+        assert_eq!(contents(&back), contents(&root), "seed {seed}");
+    }
+}
+
+/// Every dataset below `from`.
+fn datasets(file: &H5File, from: &H5Group, place: &str, found: &mut Vec<(String, H5Dataset)>) {
+    for name in from.dataset_names().unwrap() {
+        let place = format!("{place}/{name}");
+        if let Ok(dataset) = file.dataset(&place) {
+            found.push((place, dataset));
+        }
+    }
+    for name in from.group_names().unwrap() {
+        datasets(
+            file,
+            &from.group(&name).unwrap(),
+            &format!("{place}/{name}"),
+            found,
+        );
+    }
+}
+
+#[test]
+fn every_value_lies_under_a_checksum() {
+    let folder = Folder::new("checksum");
+    let path = folder.join("a.h5");
+    write(&path, &everything()).unwrap();
+    let file = H5File::open(&path).unwrap();
+    let mut found = Vec::new();
+    datasets(&file, &file.root_group(), "", &mut found);
+    assert!(found.len() > 40, "{}", found.len());
+    for (place, dataset) in found {
+        let checked = match dataset.storage_layout().unwrap() {
+            StorageLayout::Compact => true,
+            StorageLayout::Chunked => dataset.filters().unwrap().iter().any(|f| f.id == 3),
+            _ => dataset.total_elements().unwrap() == 0,
+        };
+        assert!(checked, "{place}");
+    }
+}
+
+#[test]
+fn what_the_file_cannot_hold_is_refused_with_its_place() {
+    let folder = Folder::new("refused");
+    let path = folder.join("a.h5");
+    let mut encoded = Data::from(text("x"));
+    encoded
+        .attributes
+        .insert("encoding".into(), Attribute::Text("json".into()));
+    let mut noted = Group::default();
+    noted.attributes.insert(
+        "note".into(),
+        Attribute::Texts(vec!["a".into(), "a\0b".into()]),
+    );
+    let mut nested = Group::default();
+    for _ in 0..40 {
+        nested = group([("g", nested.into())]);
+    }
+    let mut headed = Group::default();
+    headed
+        .attributes
+        .insert("format".into(), Attribute::Text("x".into()));
+    let one = || Member::from(Value::Whole(1));
+    for (root, message) in [
+        (group([("", one())]), "/: has a member named \"\""),
+        (group([(".", one())]), "/: has a member named \".\""),
+        (
+            group([("g", group([("a/b", one())]).into())]),
+            "/g: has a member named \"a/b\"",
+        ),
+        (group([("a\0b", one())]), "/: has a member named \"a\\0b\""),
+        (group([("g", noted.into())]), "/g@note: has a NUL"),
+        (
+            group([("t", encoded.into())]),
+            "/t@encoding: is written by the saving itself",
+        ),
+        (
+            group([("l", Member::Link("t".into()))]),
+            "/l: leads to \"t\"",
+        ),
+        (
+            group([("l", Member::Link("/a\0".into()))]),
+            "/l: leads to \"/a\\0\"",
+        ),
+        (nested, "/g/g/g"),
+        (headed, "/@format: is written by the saving itself"),
+    ] {
+        let error = write(&path, &root).unwrap_err().to_string();
+        assert!(error.starts_with(message), "{error}");
+        assert!(!path.exists(), "{message}");
+    }
+}
+
+/// A file made by `fill` that says it is a project of `version`.
+fn foreign(path: &Path, version: i64, fill: impl FnOnce(&H5File)) {
+    let file = H5File::create(path).unwrap();
+    file.set_attr_string("format", "xafsview-project").unwrap();
+    file.set_attr_numeric("format_version", &version).unwrap();
+    file.set_attr_string("creator", "XAFSView").unwrap();
+    file.set_attr_string("creator_version", "9.8.7").unwrap();
+    fill(&file);
+    file.close().unwrap();
+}
+
+#[test]
+fn the_format_and_its_version_are_asked_before_the_rest() {
+    let folder = Folder::new("version");
+    let path = folder.join("a.h5");
+    // Nothing a project of this version can hold.
+    let unknown = |file: &H5File| {
+        file.new_dataset::<f32>().shape([3]).create("x").unwrap();
+    };
+    foreign(&path, 1, unknown);
+    assert_eq!(
+        open(&path).unwrap_err().to_string(),
+        "the project has format version 1, written by XAFSView 9.8.7; \
+         this program reads up to version 0"
+    );
+    foreign(&path, -1, unknown);
+    assert_eq!(
+        open(&path).unwrap_err().to_string(),
+        "/@format_version: is not a version number"
+    );
+
+    let file = H5File::create(&path).unwrap();
+    unknown(&file);
+    file.close().unwrap();
+    let not_ours = "not a project file: it does not say that its format is xafsview-project";
+    assert_eq!(open(&path).unwrap_err().to_string(), not_ours);
+    let file = H5File::create(&path).unwrap();
+    file.set_attr_string("format", "xafsview-projects").unwrap();
+    file.set_attr_numeric("format_version", &0i64).unwrap();
+    file.close().unwrap();
+    assert_eq!(open(&path).unwrap_err().to_string(), not_ours);
+
+    for bytes in [&b""[..], b"{\"version\": 1}", b"\x1f\x8b\x08", &[0; 5000]] {
+        fs::write(&path, bytes).unwrap();
+        let error = open(&path).unwrap_err().to_string();
+        assert!(
+            error.starts_with("not a project file: it cannot be read as HDF5"),
+            "{error}"
+        );
+    }
+    assert!(matches!(
+        open(folder.join("none.h5")),
+        Err(ProjectError::Io(_))
+    ));
+}
+
+/// What another program may put into a file.
+type Write = Box<dyn Fn(&H5File)>;
+
+#[test]
+fn a_foreign_value_is_refused_with_its_place() {
+    let folder = Folder::new("foreign");
+    let path = folder.join("a.h5");
+    let fixed = |size, padding, charset| DatatypeMessage::FixedString {
+        size,
+        padding,
+        charset,
+    };
+    let raw = |file: &H5File, kind: DatatypeMessage, bytes: &[u8]| {
+        file.new_dataset::<u8>()
+            .datatype(kind)
+            .scalar()
+            .compact()
+            .create("x")
+            .unwrap()
+            .write_raw_bytes(bytes)
+            .unwrap();
+    };
+    let cases: Vec<(&str, Write)> = vec![
+        (
+            "a real of four bytes",
+            Box::new(|file| {
+                file.new_dataset::<f32>()
+                    .scalar()
+                    .create("x")
+                    .unwrap()
+                    .write_raw(&[1f32])
+                    .unwrap();
+            }),
+        ),
+        (
+            "a whole number of four bytes",
+            Box::new(|file| {
+                file.new_dataset::<i32>()
+                    .shape([2])
+                    .create("x")
+                    .unwrap()
+                    .write_raw(&[1, 2])
+                    .unwrap();
+            }),
+        ),
+        (
+            "a cube",
+            Box::new(|file| {
+                file.new_dataset::<f64>()
+                    .shape([1, 1, 1])
+                    .create("x")
+                    .unwrap()
+                    .write_raw(&[1.0])
+                    .unwrap();
+            }),
+        ),
+        (
+            "a list of flags",
+            Box::new(|file| {
+                file.new_dataset::<HBool>()
+                    .shape([1])
+                    .create("x")
+                    .unwrap()
+                    .write_raw(&[HBool(1)])
+                    .unwrap();
+            }),
+        ),
+        (
+            "a flag of 2",
+            Box::new(|file| {
+                file.new_dataset::<HBool>()
+                    .scalar()
+                    .create("x")
+                    .unwrap()
+                    .write_raw(&[HBool(2)])
+                    .unwrap();
+            }),
+        ),
+        (
+            "a text that is not UTF-8",
+            Box::new(move |file| raw(file, fixed(2, 1, 1), b"\xb0\xa1")),
+        ),
+        (
+            "a text of the other padding",
+            Box::new(move |file| raw(file, fixed(2, 0, 1), b"a\0")),
+        ),
+        (
+            "a text of the other letters",
+            Box::new(move |file| raw(file, fixed(2, 1, 0), b"ab")),
+        ),
+        (
+            "a text that goes on after a NUL",
+            Box::new(move |file| raw(file, fixed(3, 1, 1), b"a\0b")),
+        ),
+        (
+            "a text of no fixed length",
+            Box::new(|file| {
+                file.write_vlen_strings("x", &["a"]).unwrap();
+            }),
+        ),
+        (
+            "a link that starts nowhere",
+            Box::new(|file| {
+                file.root_group()
+                    .create_soft_link("x", "elsewhere")
+                    .unwrap();
+            }),
+        ),
+        (
+            "a link into another file",
+            Box::new(|file| {
+                file.root_group()
+                    .create_external_link("x", "b.h5", "/y")
+                    .unwrap();
+            }),
+        ),
+        (
+            "a group within itself",
+            Box::new(|file| {
+                let group = file.root_group().create_group("x").unwrap();
+                group.link("x", "/x").unwrap();
+            }),
+        ),
+        (
+            "more pieces than one",
+            Box::new(|file| {
+                let made = file
+                    .new_dataset::<f64>()
+                    .shape([4])
+                    .chunk(&[2])
+                    .create("x")
+                    .unwrap();
+                made.write_raw(&[1.0; 4]).unwrap();
+            }),
+        ),
+        (
+            "packed another way",
+            Box::new(|file| {
+                let made = file
+                    .new_dataset::<f64>()
+                    .shape([4])
+                    .chunk(&[4])
+                    .filter_pipeline(FilterPipeline::nbit());
+                made.create("x").unwrap().write_raw(&[1.0; 4]).unwrap();
+            }),
+        ),
+        (
+            "an encoding without a text",
+            Box::new(|file| {
+                let made = file.new_dataset::<f64>().scalar().create("x").unwrap();
+                made.write_raw(&[1.0]).unwrap();
+                made.new_attr::<rust_hdf5::VarLenUnicode>()
+                    .shape(())
+                    .create("encoding")
+                    .unwrap()
+                    .write_string("json")
+                    .unwrap();
+            }),
+        ),
+        (
+            "an attribute of eight bytes, a real",
+            Box::new(|file| {
+                file.root_group()
+                    .create_group("x")
+                    .unwrap()
+                    .set_attr_numeric("r", &1.5f64)
+                    .unwrap();
+            }),
+        ),
+    ];
+    for (what, fill) in cases {
+        foreign(&path, 0, fill);
+        let error = open(&path).expect_err(what).to_string();
+        assert!(error.starts_with("/x"), "{what}: {error}");
+    }
+}
+
+#[test]
+fn a_size_the_file_does_not_hold_is_refused_before_it_is_asked_for() {
+    let folder = Folder::new("size");
+    let path = folder.join("a.h5");
+    // As large as a piece can be, and larger than any file.
+    for (what, count, piece) in [
+        ("in one piece that is not there", 1u64 << 28, true),
+        ("in one piece of a few bytes", 1 << 28, true),
+        ("without pieces", 1 << 50, false),
+    ] {
+        foreign(&path, 0, |file| {
+            let data = file.new_dataset::<f64>().shape([count]);
+            if !piece {
+                data.create("x").unwrap();
+                return;
+            }
+            let data = data.chunk(&[count]);
+            let data = data.filter_pipeline(FilterPipeline::deflate(4));
+            let data = data.create("x").unwrap();
+            if what.ends_with("bytes") {
+                data.write_chunk_raw(0, &[1; 100], 0).unwrap();
+            }
+        });
+        let (opened, largest) = open_watched(&path);
+        let error = opened.expect_err(what).to_string();
+        assert!(error.starts_with("/x: "), "{what}: {error}");
+        assert!(largest < 1 << 20, "{what}: {largest} bytes at once");
+    }
+}
+
+/// A small tree with one of each way to store a value.
+fn small() -> Group {
+    let mut root = group([
+        ("flag", Value::Flag(true).into()),
+        ("whole", Value::Whole(12).into()),
+        ("real", Value::Real(7112.5).into()),
+        ("text", text("Fe 철").into()),
+        ("nul", text("a\0b").into()),
+        ("texts", texts(&["a", "bc"]).into()),
+        (
+            "reals",
+            Value::Reals((0..40).map(|i| f64::from(i) * 0.1).collect()).into(),
+        ),
+        ("none", Value::Reals(vec![]).into()),
+        (
+            "grid",
+            Value::Grid(Grid::new(2, 2, vec![1.0, 2.0, 3.0, 4.0]).unwrap()).into(),
+        ),
+        (
+            "group",
+            group([("link", Member::Link("/real".into()))]).into(),
+        ),
+    ]);
+    root.attributes
+        .insert("a".into(), Attribute::Text("b".into()));
+    root
+}
+
+#[test]
+fn a_file_cut_anywhere_is_refused() {
+    let folder = Folder::new("cut");
+    let path = folder.join("a.h5");
+    write(&path, &small()).unwrap();
+    let whole = fs::read(&path).unwrap();
+    for length in 0..whole.len() {
+        fs::write(&path, &whole[..length]).unwrap();
+        let (opened, largest) = open_watched(&path);
+        assert!(opened.is_err(), "cut to {length} of {}", whole.len());
+        assert!(
+            largest < 1 << 26,
+            "cut to {length}: {largest} bytes at once"
+        );
+    }
+}
+
+#[test]
+fn a_wrong_byte_is_refused_or_changes_no_value() {
+    let folder = Folder::new("byte");
+    let path = folder.join("a.h5");
+    write(&path, &small()).unwrap();
+    let whole = fs::read(&path).unwrap();
+    let values = |root: &Group| {
+        let mut found = contents(root);
+        found.retain(|place, _| !place.contains('@'));
+        found
+    };
+    let right = values(&small());
+    for at in 0..whole.len() {
+        let mut bytes = whole.clone();
+        bytes[at] ^= [0x01, 0x80, 0xff][at % 3];
+        fs::write(&path, &bytes).unwrap();
+        let (opened, largest) = open_watched(&path);
+        if let Ok(root) = opened {
+            assert_eq!(values(&root), right, "byte {at}");
+        }
+        assert!(largest < 1 << 26, "byte {at}: {largest} bytes at once");
+    }
+}
+
+/// The names in the folder of `path`.
+fn beside(path: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_failed_save_leaves_the_folder_as_it_was() {
+    let folder = Folder::new("failed");
+    let path = folder.join("a.h5");
+    write(&path, &small()).unwrap();
+    let old = fs::read(&path).unwrap();
+    let bad = group([
+        ("a", Value::Reals(vec![1.0; 100_000]).into()),
+        ("b/c", Value::Whole(1).into()),
+    ]);
+    assert!(write(&path, &bad).is_err());
+    assert_eq!(fs::read(&path).unwrap(), old);
+    assert_eq!(beside(&path), ["a.h5"]);
+
+    fs::create_dir(folder.join("folder.h5")).unwrap();
+    let error = write(&folder.join("folder.h5"), &small()).unwrap_err();
+    assert!(matches!(error, ProjectError::Io(_)), "{error}");
+    let error = write(&folder.join("none").join("a.h5"), &small()).unwrap_err();
+    assert!(matches!(error, ProjectError::Io(_)), "{error}");
+    assert_eq!(beside(&path), ["a.h5", "folder.h5"]);
+}
+
+#[test]
+fn a_save_replaces_the_whole_file() {
+    let folder = Folder::new("replaced");
+    // As long as a name can be.
+    let path = folder.join("x".repeat(252) + ".h5");
+    write(&path, &everything()).unwrap();
+    write(&path, &group([("a", Value::Whole(1).into())])).unwrap();
+    assert_eq!(open(&path).unwrap().members.len(), 1);
+    assert_eq!(beside(&path).len(), 1);
+}
+
+#[test]
+fn a_file_that_must_not_be_written_is_not_replaced() {
+    let folder = Folder::new("read_only");
+    let path = folder.join("a.h5");
+    write(&path, &small()).unwrap();
+    let old = fs::read(&path).unwrap();
+    let writable = fs::metadata(&path).unwrap().permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(&path, read_only).unwrap();
+    // The administrator can write it all the same.
+    if fs::OpenOptions::new().write(true).open(&path).is_err() {
+        assert!(matches!(
+            write(&path, &everything()),
+            Err(ProjectError::Io(_))
+        ));
+        assert_eq!(fs::read(&path).unwrap(), old);
+        assert_eq!(beside(&path), ["a.h5"]);
+    }
+    fs::set_permissions(&path, writable).unwrap();
+}
+
+#[test]
+fn a_file_another_program_writes_is_not_read() {
+    let folder = Folder::new("held");
+    let path = folder.join("a.h5");
+    write(&path, &small()).unwrap();
+    let held = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    held.lock().unwrap();
+    let error = open(&path).unwrap_err().to_string();
+    assert_eq!(error, "another program is writing the file");
+    held.unlock().unwrap();
+    open(&path).unwrap();
+}
+
+#[cfg(unix)]
+mod unix {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn a_link_is_followed_to_the_file_it_leads_to() {
+        let folder = Folder::new("link");
+        fs::create_dir(folder.join("there")).unwrap();
+        let there = folder.join("there").join("a.h5");
+        let link = folder.join("a.h5");
+        symlink("b.h5", &link).unwrap();
+        symlink("there/a.h5", folder.join("b.h5")).unwrap();
+        // First to nothing yet, then to a file.
+        for n in [1, 2] {
+            write(&link, &group([("a", Value::Whole(n).into())])).unwrap();
+            assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+            assert!(fs::symlink_metadata(&there).unwrap().is_file());
+            let root = open(&there).unwrap();
+            assert_eq!(root.members["a"], Value::Whole(n).into());
+        }
+        assert_eq!(beside(&there), ["a.h5"]);
+        assert_eq!(beside(&link), ["a.h5", "b.h5", "there"]);
+
+        symlink("c.h5", folder.join("d.h5")).unwrap();
+        symlink("d.h5", folder.join("c.h5")).unwrap();
+        assert!(matches!(
+            write(&folder.join("c.h5"), &small()),
+            Err(ProjectError::Io(_))
+        ));
+    }
+
+    #[test]
+    fn the_new_file_keeps_who_may_read_the_old_one() {
+        let folder = Folder::new("mode");
+        let path = folder.join("a.h5");
+        write(&path, &small()).unwrap();
+        for mode in [0o600, 0o664] {
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            write(&path, &small()).unwrap();
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                mode
+            );
+        }
+    }
+
+    /// Runs itself again where a file cannot grow past 8 blocks, which looks
+    /// like a full disk to the save.
+    #[test]
+    fn a_full_disk_leaves_the_old_file() {
+        const PATH: &str = "FEFFIT_FULL_DISK_TEST";
+        let large = group([(
+            "a",
+            Value::Texts((0..9000).map(|i| i.to_string()).collect()).into(),
+        )]);
+        if let Some(path) = std::env::var_os(PATH) {
+            let error = write(path.as_ref(), &large).unwrap_err();
+            assert!(error.to_string().starts_with('/'), "{error}");
+            return;
+        }
+        let folder = Folder::new("full");
+        let path = folder.join("a.h5");
+        write(&path, &group([("a", Value::Whole(1).into())])).unwrap();
+        let old = fs::read(&path).unwrap();
+        let again = std::process::Command::new("sh")
+            .args(["-c", "trap '' XFSZ; ulimit -f 8; exec \"$0\" --exact unix::a_full_disk_leaves_the_old_file"])
+            .arg(std::env::current_exe().unwrap())
+            .env(PATH, &path)
+            .output()
+            .unwrap();
+        assert!(
+            again.status.success(),
+            "{}",
+            String::from_utf8_lossy(&again.stdout)
+        );
+        assert_eq!(fs::read(&path).unwrap(), old);
+        assert_eq!(beside(&path), ["a.h5"]);
+    }
+}

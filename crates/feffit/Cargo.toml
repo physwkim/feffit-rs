@@ -30,11 +30,15 @@ crystallographic-group = { version = "0.3.1", optional = true }
 # In-process FEFF10 backend for the `feffrun` module, behind the `feff10`
 # feature (on by default, matching the former standalone `feffrun` crate).
 feff10 = { version = "0.2.4", optional = true }
+# Reads and writes the HDF5 file of the `project` module, behind the `hdf5`
+# feature. Pure Rust, no libhdf5.
+rust-hdf5 = { version = "0.8.7", default-features = false, features = ["deflate"], optional = true }
 
 [features]
 default = ["feff10"]
 feff10 = ["dep:feff10"]
 spacegroup = ["dep:crystallographic-group"]
+hdf5 = ["dep:rust-hdf5"]
 
 [dev-dependencies]
 # Test protocol (`--list`, `--exact`, `--skip`, nextest's per-test processes)
@@ -42,6 +46,9 @@ spacegroup = ["dep:crystallographic-group"]
 libtest-mimic = "0.8.2"
 # The X-ray tables the self-absorption tests read, as XAFSView reads them.
 xraydb = { workspace = true }
+# This crate with the features that are off by default, so that a plain test or
+# lint run covers them.
+feffit = { path = ".", default-features = false, features = ["hdf5"] }
 
 # The FEFF10 end-to-end tests own their `main`: the stage-worker hook has to be
 # the first statement of the *test binary's* `main`, because feff10 re-executes

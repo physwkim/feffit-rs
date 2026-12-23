@@ -12,6 +12,7 @@ use feffit::feffdat::{FeffDatFile, FeffPath};
 use feffit::feffinp::FeffInp;
 use feffit::params::Parameters;
 use feffit::params::expr::{self, Expr};
+use feffit::project::{self, Group, Value};
 use feffit::xasdata::{AthenaProject, ColumnFile, Session, XasGroup, read_chi_dat};
 use feffit::{DataSet, FitDataSet, FitError, PathSpec, Spec, Transform, feffit_eval};
 
@@ -68,6 +69,12 @@ impl Found for AthenaProject {
     }
 }
 
+impl Found for Group {
+    fn found(&self) -> usize {
+        self.members.len()
+    }
+}
+
 trait Outcome {
     fn outcome(self) -> Result<usize, String>;
 }
@@ -114,6 +121,7 @@ enum Kind {
     JsonProject,
     Expression,
     Session,
+    Saved,
     Notes,
 }
 
@@ -169,6 +177,9 @@ fn readers() -> Vec<Reader> {
         reader("mod.rs parse", PROJECTS, |g| {
             AthenaProject::parse(&g.text()).outcome()
         }),
+        reader("mod.rs open", &[Kind::Saved], |g| {
+            project::open(&g.path).outcome()
+        }),
     ]
 }
 
@@ -178,6 +189,7 @@ const NO_READERS: &[(&str, &str)] = &[
     ("batch.rs group_name_from_path", "the name alone"),
     ("mod.rs run", "writes the input FEFF reads"),
     ("mod.rs run_in", "FEFF reads the input"),
+    ("mod.rs save", "writes"),
     ("mod.rs write", "writes"),
     ("textio.rs read_to_string_lenient", "takes any text"),
 ];
@@ -196,6 +208,18 @@ const JSON: &str = r##"{"_____header1": "# Athena project file -- Demeter versio
 const NOTES: &str = "Notes of the run\n\n  2 scans of the foil, 3 of the film.\n\
     Beam lost at 14:30.\n---- night shift ----\nk of it is in the log.\n";
 
+fn saved() -> Vec<u8> {
+    let name = format!("feffit_file_readers_{}.h5", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    let mut root = Group::default();
+    root.members
+        .insert("energy".to_owned(), Value::Reals(vec![1.0, 2.0]).into());
+    project::save(&path, &root, "feffit", "0").unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    bytes
+}
+
 fn good() -> Vec<(Kind, Vec<u8>)> {
     let project = data("athena_larch.prj");
     let mut plain = Vec::new();
@@ -213,6 +237,7 @@ fn good() -> Vec<(Kind, Vec<u8>)> {
         (Kind::Project, project),
         (Kind::PlainProject, plain),
         (Kind::JsonProject, JSON.as_bytes().to_vec()),
+        (Kind::Saved, saved()),
         (Kind::Notes, NOTES.as_bytes().to_vec()),
     ]
 }

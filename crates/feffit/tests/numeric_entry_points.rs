@@ -2708,6 +2708,7 @@ const WITHOUT_A_CASE: [(&str, &[&str]); 4] = [
             "ColumnFile::ncols",
             "ColumnFile::nrows",
             "ColumnFile::role_index",
+            "Grid::new",
             "PreEdgeParams::or_found",
             "Session::add_group",
             "Stages::of",
@@ -2729,6 +2730,7 @@ const WITHOUT_A_CASE: [(&str, &[&str]); 4] = [
             "XasGroup::standard_note",
             "XasGroup::tells_e0_of",
             "recorded_edge",
+            "save",
         ],
     ),
     (

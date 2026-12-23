@@ -51,6 +51,8 @@ mod linear;
 pub mod lm;
 mod number;
 pub mod params;
+#[cfg(feature = "hdf5")]
+pub mod project;
 pub mod textio;
 pub mod xafsft;
 pub mod xasdata;

@@ -1,0 +1,382 @@
+//! A project file: one HDF5 file that holds the work of a session.
+//!
+//! [`save`] and [`open`] take and give the content as a [`Group`], a tree in
+//! memory. The file is written whole beside the old one and then takes its
+//! place, and it is read whole and closed, so that nothing keeps it open.
+
+mod file;
+mod tree;
+
+use std::ffi::OsString;
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub use tree::{Attribute, Attributes, Data, Grid, Group, Member, Value};
+
+/// The version of the layout [`save`] writes. It is 0 until the layout is
+/// complete, and no later version reads a file of version 0.
+pub const FORMAT_VERSION: i64 = 0;
+
+const FORMAT: &str = "xafsview-project";
+
+/// The attributes of the root that say what the file is. [`save`] writes them
+/// and [`open`] takes them off again.
+const HEAD: [&str; 6] = [
+    "NX_class",
+    "format",
+    "format_version",
+    "creator",
+    "creator_version",
+    "file_time",
+];
+
+type Step = fn(&mut Group) -> Result<(), ProjectError>;
+
+/// What brings an older file to [`FORMAT_VERSION`]: `STEPS[0]` turns the
+/// layout of version 1 into that of version 2, and so on.
+const STEPS: &[Step] = &[];
+
+const _: () = assert!(
+    STEPS.len() as i64
+        == if FORMAT_VERSION > 1 {
+            FORMAT_VERSION - 1
+        } else {
+            0
+        }
+);
+
+/// Why a project was not saved or not opened.
+#[derive(Debug)]
+pub enum ProjectError {
+    /// The operating system would not write or read the file.
+    Io(io::Error),
+    /// The file is something else, for the reason given.
+    NotAProject(String),
+    /// A later version of the program wrote the file.
+    Newer { version: i64, creator: String },
+    /// The file is of a version from before the layout was complete.
+    Trial { version: i64 },
+    /// Something in the project is damaged, missing or not as it has to be.
+    /// `place` is its path in the file.
+    At { place: String, problem: String },
+}
+
+impl ProjectError {
+    pub fn at(place: impl Into<String>, problem: impl Into<String>) -> ProjectError {
+        ProjectError::At {
+            place: place.into(),
+            problem: problem.into(),
+        }
+    }
+}
+
+impl fmt::Display for ProjectError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ProjectError::Io(e) => write!(f, "{e}"),
+            ProjectError::NotAProject(why) => write!(f, "not a project file: {why}"),
+            ProjectError::Newer { version, creator } => write!(
+                f,
+                "the project has format version {version}, written by {creator}; \
+                 this program reads up to version {FORMAT_VERSION}"
+            ),
+            ProjectError::Trial { version } => write!(
+                f,
+                "the project has format version {version}, from before the format was \
+                 complete; this program reads version {FORMAT_VERSION}"
+            ),
+            ProjectError::At { place, problem } => write!(f, "{place}: {problem}"),
+        }
+    }
+}
+
+impl std::error::Error for ProjectError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            ProjectError::Io(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<io::Error> for ProjectError {
+    fn from(e: io::Error) -> ProjectError {
+        ProjectError::Io(e)
+    }
+}
+
+/// Writes `root` to the file at `path`, for the program `creator` of version
+/// `creator_version`. An older file there is replaced only by a complete new
+/// one: when this fails, it is as it was and nothing else is left beside it.
+/// Where `path` is a symbolic link, the file it leads to is the one replaced.
+pub fn save(
+    path: impl AsRef<Path>,
+    root: &Group,
+    creator: &str,
+    creator_version: &str,
+) -> Result<(), ProjectError> {
+    if let Some(name) = HEAD
+        .iter()
+        .find(|name| root.attributes.contains_key(**name))
+    {
+        return Err(ProjectError::at(
+            format!("/@{name}"),
+            "is written by the saving itself",
+        ));
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let text = |s: &str| Attribute::Text(s.to_owned());
+    let head: Attributes = HEAD
+        .into_iter()
+        .map(str::to_owned)
+        .zip([
+            text("NXroot"),
+            text(FORMAT),
+            Attribute::Whole(FORMAT_VERSION),
+            text(creator),
+            text(creator_version),
+            text(&utc(now)),
+        ])
+        .collect();
+    let target = followed(path.as_ref())?;
+    let old = match fs::metadata(&target) {
+        Ok(old) if !old.is_file() => {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a file").into());
+        }
+        Ok(old) => {
+            // Only the folder has to allow a rename: ask the file as well.
+            fs::OpenOptions::new().write(true).open(&target)?;
+            Some(old)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    let new = New::beside(&target)?;
+    if let Some(old) = old {
+        fs::set_permissions(&new.path, old.permissions())?;
+    }
+    file::write(&new.path, &head, root)?;
+    new.replace(&target)?;
+    Ok(())
+}
+
+/// Reads the project at `path` whole and closes the file.
+pub fn open(path: impl AsRef<Path>) -> Result<Group, ProjectError> {
+    let file = file::Project::open(path.as_ref())?;
+    let version = version(&file.head(&HEAD), FORMAT_VERSION)?;
+    let mut root = file.read()?;
+    root.attributes
+        .retain(|name, _| !HEAD.contains(&name.as_str()));
+    upgrade(&mut root, version, STEPS)?;
+    Ok(root)
+}
+
+/// Brings `root` from the layout of `version` to that after the last of `steps`.
+fn upgrade(root: &mut Group, version: i64, steps: &[Step]) -> Result<(), ProjectError> {
+    let done = usize::try_from(version - 1).unwrap_or(0);
+    steps.iter().skip(done).try_for_each(|step| step(root))
+}
+
+/// The format version of a file with `head` at its root, once it is one that
+/// a program whose own is `latest` reads.
+fn version(head: &Attributes, latest: i64) -> Result<i64, ProjectError> {
+    match head.get("format") {
+        Some(Attribute::Text(format)) if format == FORMAT => {}
+        _ => {
+            return Err(ProjectError::NotAProject(format!(
+                "it does not say that its format is {FORMAT}"
+            )));
+        }
+    }
+    let version = match head.get("format_version") {
+        Some(&Attribute::Whole(version)) if version >= 0 => version,
+        _ => {
+            return Err(ProjectError::at(
+                "/@format_version",
+                "is not a version number",
+            ));
+        }
+    };
+    if version > latest {
+        let text = |name| match head.get(name) {
+            Some(Attribute::Text(text)) => Some(text.as_str()),
+            _ => None,
+        };
+        let creator = [text("creator"), text("creator_version")];
+        let creator: Vec<&str> = creator.into_iter().flatten().collect();
+        return Err(ProjectError::Newer {
+            version,
+            creator: if creator.is_empty() {
+                "another program".to_owned()
+            } else {
+                creator.join(" ")
+            },
+        });
+    }
+    if version == 0 && latest > 0 {
+        return Err(ProjectError::Trial { version });
+    }
+    Ok(version)
+}
+
+/// `path`, or what it leads to where it is a symbolic link, whether or not
+/// there is a file yet.
+fn followed(path: &Path) -> io::Result<PathBuf> {
+    let mut path = path.to_path_buf();
+    // As many links as Linux follows.
+    for _ in 0..40 {
+        match fs::read_link(&path) {
+            Ok(to) => path = path.parent().unwrap_or(Path::new("")).join(to),
+            Err(_) => return Ok(path),
+        }
+    }
+    Err(io::Error::other("too many symbolic links"))
+}
+
+/// A new file on its way to a place, removed again unless it gets there.
+struct New {
+    path: PathBuf,
+    arrived: bool,
+}
+
+impl New {
+    /// An empty file of a name not in use, in the folder of `target`: only
+    /// within one folder does a rename replace a file in one step.
+    fn beside(target: &Path) -> io::Result<New> {
+        static MADE: AtomicU64 = AtomicU64::new(0);
+        let folder = target.parent().unwrap_or(Path::new(""));
+        loop {
+            let n = MADE.fetch_add(1, Ordering::Relaxed);
+            let name = OsString::from(format!(".xafsview-{}-{n}.saving", std::process::id()));
+            let path = folder.join(name);
+            match fs::File::create_new(&path) {
+                Ok(_) => {
+                    return Ok(New {
+                        path,
+                        arrived: false,
+                    });
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    fn replace(mut self, target: &Path) -> io::Result<()> {
+        fs::rename(&self.path, target)?;
+        self.arrived = true;
+        Ok(())
+    }
+}
+
+impl Drop for New {
+    fn drop(&mut self) {
+        if !self.arrived {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// `seconds` since 1970 as ISO 8601 writes them, in UTC.
+fn utc(seconds: u64) -> String {
+    let (days, second) = ((seconds / 86_400) as i64, seconds % 86_400);
+    // Years counted from a 1 March, which puts the leap day at their end.
+    let day = days + 719_468;
+    let (era, of_era) = (day / 146_097, day % 146_097);
+    let year = (of_era - of_era / 1_460 + of_era / 36_524 - of_era / 146_096) / 365;
+    let of_year = of_era - (365 * year + year / 4 - year / 100);
+    let month = (5 * of_year + 2) / 153;
+    let date = of_year - (153 * month + 2) / 5 + 1;
+    let (month, next) = if month < 10 {
+        (month + 3, 0)
+    } else {
+        (month - 9, 1)
+    };
+    format!(
+        "{:04}-{month:02}-{date:02}T{:02}:{:02}:{:02}Z",
+        era * 400 + year + next,
+        second / 3_600,
+        second / 60 % 60,
+        second % 60
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_version_is_read_from_one_to_the_programs_own() {
+        let ask = |version, latest| {
+            let head = Attributes::from([
+                ("format".to_owned(), Attribute::Text(FORMAT.to_owned())),
+                ("format_version".to_owned(), Attribute::Whole(version)),
+            ]);
+            super::version(&head, latest)
+        };
+        for (version, latest) in [(0, 0), (1, 1), (1, 3), (3, 3)] {
+            assert_eq!(ask(version, latest).unwrap(), version);
+        }
+        for (version, latest) in [(1, 0), (4, 3), (i64::MAX, 3)] {
+            let newer = ask(version, latest).unwrap_err();
+            assert!(matches!(newer, ProjectError::Newer { version: v, .. } if v == version));
+        }
+        for latest in [1, 3] {
+            let trial = ask(0, latest).unwrap_err();
+            assert!(matches!(trial, ProjectError::Trial { version: 0 }));
+        }
+        for version in [-1, i64::MIN] {
+            let damaged = ask(version, 3).unwrap_err();
+            assert!(matches!(damaged, ProjectError::At { .. }));
+        }
+    }
+
+    #[test]
+    fn an_older_layout_goes_through_every_later_step_in_turn() {
+        fn note(root: &mut Group, step: &str) -> Result<(), ProjectError> {
+            let name = format!("{}{step}", root.members.len());
+            root.members.insert(name, Value::Flag(true).into());
+            Ok(())
+        }
+        let steps: &[Step] = &[
+            |root| note(root, " to 2"),
+            |root| note(root, " to 3"),
+            |root| note(root, " to 4"),
+        ];
+        for (version, taken) in [
+            (1, &["0 to 2", "1 to 3", "2 to 4"][..]),
+            (2, &["0 to 3", "1 to 4"]),
+            (4, &[]),
+        ] {
+            let mut root = Group::default();
+            upgrade(&mut root, version, steps).unwrap();
+            assert!(
+                root.members.keys().eq(taken),
+                "{version}: {:?}",
+                root.members
+            );
+        }
+        let failing: &[Step] = &[|_| Err(ProjectError::at("/a", "is not there"))];
+        assert!(upgrade(&mut Group::default(), 1, failing).is_err());
+    }
+
+    #[test]
+    fn a_time_is_written_in_utc() {
+        for (seconds, text) in [
+            (0, "1970-01-01T00:00:00Z"),
+            (951_782_399, "2000-02-28T23:59:59Z"),
+            (951_782_400, "2000-02-29T00:00:00Z"),
+            (951_868_800, "2000-03-01T00:00:00Z"),
+            (1_798_761_599, "2026-12-31T23:59:59Z"),
+            (4_107_542_400, "2100-03-01T00:00:00Z"),
+        ] {
+            assert_eq!(utc(seconds), text);
+        }
+    }
+}

@@ -1436,11 +1436,13 @@ dependencies = [
  "crystallographic-group",
  "encoding_rs",
  "feff10",
+ "feffit",
  "flate2",
  "libtest-mimic",
  "nalgebra 0.35.0",
  "num-complex 0.4.6",
  "rayon",
+ "rust-hdf5",
  "rustfft",
  "rusty-fitpack",
  "serde",
@@ -3787,9 +3789,9 @@ dependencies = [
 
 [[package]]
 name = "rust-hdf5"
-version = "0.8.5"
+version = "0.8.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff274992b6904ce37ecaee6093937806fab8c6b686f833ff8a47953e5bb91595"
+checksum = "378fc293e308396c94f64223ed0dfc58f206f2e8a509e4d87d5263f196e5b40a"
 dependencies = [
  "fearless_simd",
  "fearless_simd_macros",
