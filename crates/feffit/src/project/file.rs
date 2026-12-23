@@ -405,6 +405,15 @@ fn texts(to: &H5Group, name: &str, texts: &[String]) -> rust_hdf5::Result<H5Data
     Ok(made)
 }
 
+/// Refuses what is not a regular file, such as a named pipe, where opening can
+/// wait for ever.
+pub(super) fn is_regular(path: &Path) -> io::Result<()> {
+    match fs::metadata(path)?.is_file() {
+        true => Ok(()),
+        false => Err(io::Error::new(io::ErrorKind::InvalidInput, "not a file")),
+    }
+}
+
 /// Has no other program write `file` for as long as it is open, if the file
 /// system has locks. Where one is writing it, it is refused.
 pub(super) fn hold(file: &fs::File) -> Done<()> {
@@ -428,6 +437,7 @@ pub(super) struct Project {
 
 impl Project {
     pub(super) fn open(path: &Path) -> Done<Project> {
+        is_regular(path)?;
         let held = fs::File::open(path)?;
         hold(&held)?;
         let length = held.metadata()?.len();

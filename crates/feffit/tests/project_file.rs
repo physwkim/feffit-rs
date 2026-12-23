@@ -1081,6 +1081,31 @@ fn a_file_another_program_writes_is_not_replaced() {
 mod unix {
     use super::*;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, chown, symlink};
+    use std::process::Command;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    #[test]
+    fn what_is_not_a_file_is_neither_read_nor_replaced() {
+        let folder = Folder::new("kind");
+        let [pipe, inner] = ["pipe.h5", "folder.h5"].map(|name| folder.join(name));
+        let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
+        assert!(made.success());
+        fs::create_dir(&inner).unwrap();
+        for path in [pipe, inner] {
+            let (told, hears) = mpsc::channel();
+            let of = path.clone();
+            // To open a pipe waits for another program to write into it.
+            thread::spawn(move || {
+                let errors = [write(&of, &small()).err(), open(&of).err()];
+                told.send(errors.map(|error| error.unwrap().to_string()))
+            });
+            let errors = hears.recv_timeout(Duration::from_secs(5));
+            assert_eq!(errors.unwrap(), ["not a file"; 2], "{}", path.display());
+        }
+        assert_eq!(beside(&folder.join("a.h5")), ["folder.h5", "pipe.h5"]);
+    }
 
     #[test]
     fn a_link_is_followed_to_the_file_it_leads_to() {
@@ -1130,7 +1155,7 @@ mod unix {
         let path = folder.join("a.h5");
         write(&path, &small()).unwrap();
         let own = fs::metadata(&path).unwrap().gid();
-        let groups = std::process::Command::new("id").arg("-G").output().unwrap();
+        let groups = Command::new("id").arg("-G").output().unwrap();
         let groups = String::from_utf8(groups.stdout).unwrap();
         let mut groups = groups.split_whitespace().map(|id| id.parse().unwrap());
         let Some(other) = groups.find(|id| *id != own) else {
@@ -1162,7 +1187,7 @@ mod unix {
         let path = folder.join("a.h5");
         write(&path, &group([("a", Value::Whole(1).into())])).unwrap();
         let old = fs::read(&path).unwrap();
-        let again = std::process::Command::new("sh")
+        let again = Command::new("sh")
             .args(["-c", "trap '' XFSZ; ulimit -f 8; exec \"$0\" --exact unix::a_full_disk_leaves_the_old_file"])
             .arg(std::env::current_exe().unwrap())
             .env(PATH, &path)

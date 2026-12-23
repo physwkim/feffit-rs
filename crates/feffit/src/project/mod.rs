@@ -175,11 +175,8 @@ pub fn save(
         ])
         .collect();
     let target = followed(path.as_ref())?;
-    let old = match fs::metadata(&target) {
-        Ok(old) if !old.is_file() => {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a file").into());
-        }
-        Ok(_) => {
+    let old = match file::is_regular(&target) {
+        Ok(()) => {
             // Only the folder has to allow a rename: ask the file as well.
             let old = fs::File::options().read(true).write(true).open(&target)?;
             file::hold(&old)?;
