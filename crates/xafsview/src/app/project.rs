@@ -18,7 +18,6 @@ use crate::mback_ui::MbackWindow;
 use crate::mcp;
 use crate::peak_fit_ui::PeakFitWindow;
 use crate::project::{Part, all_taken, put_value, take_if_there};
-use crate::reduce_ui::ReductionUi;
 use crate::session::Session;
 use crate::watcher_ui::WatcherWindow;
 use crate::wavelet::WaveletWindow;
@@ -59,7 +58,6 @@ impl Saved {
 /// All a project file holds. What of the program it is without is `None`.
 pub(super) struct Project {
     session: Session,
-    reduction: Option<<ReductionUi as Part>::Saved>,
     feffit: Option<FeffitTab>,
     feffit_batch: Option<<FeffitBatch as Part>::Saved>,
     wavelet: Option<<WaveletWindow as Part>::Saved>,
@@ -82,7 +80,6 @@ impl Project {
         let root = &mut root;
         let project = Project {
             session: Session::take(root, Folders::default())?,
-            reduction: part::<ReductionUi>(root)?,
             feffit: take_if_there(root, FEFFIT_TAB)?,
             feffit_batch: part::<FeffitBatch>(root)?,
             wavelet: part::<WaveletWindow>(root)?,
@@ -113,7 +110,6 @@ impl XafsViewApp {
     pub(super) fn put_project(&self) -> Result<Saved, ProjectError> {
         let Self {
             session,
-            reduction,
             feffit,
             feffit_tab_run,
             feffit_show_all_fits,
@@ -128,6 +124,9 @@ impl XafsViewApp {
             atoms_tab,
             feff_tab,
             feff_inp,
+
+            // What a group was reduced with is in the group.
+            reduction: _,
 
             // What they made is in the groups; the rest is a preview.
             edit_xmu: _,
@@ -197,7 +196,6 @@ impl XafsViewApp {
             left_out: Vec::new(),
         };
         session.put(&mut saved.root)?;
-        saved.part(reduction);
         let tab = FeffitTab {
             fit: feffit.saved(),
             of_groups: feffit_tab_run.saved(),
@@ -254,7 +252,6 @@ impl XafsViewApp {
 
         let Project {
             session,
-            reduction,
             feffit,
             feffit_batch,
             wavelet,
@@ -270,7 +267,6 @@ impl XafsViewApp {
         } = project;
         self.session = session;
         self.session.folders = old.session.folders;
-        restore(&mut self.reduction, reduction);
         if let Some(FeffitTab {
             fit,
             of_groups,

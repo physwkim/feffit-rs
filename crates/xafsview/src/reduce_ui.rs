@@ -25,9 +25,6 @@ use crate::outputs::{CHI, Stem};
 use crate::session::{Groups, Stamp};
 use crate::widgets::{extent, layout, signal_unit};
 
-#[cfg(test)]
-mod saved;
-
 /// Reduce `g` with `p` from the data it has: a group of χ(k) alone gets its
 /// Fourier transforms, any other every stage.
 pub fn reduce(g: &mut XasGroup, p: &ReduceParams) -> Result<(), ReduceError> {
@@ -997,7 +994,7 @@ mod tests {
     }
 
     /// Fields unlike the defaults everywhere, the spline apart from the FT.
-    pub(super) fn edited() -> ReductionUi {
+    fn edited() -> ReductionUi {
         ReductionUi {
             e0_auto: false,
             e0: 8979.0,

@@ -62,6 +62,8 @@ impl Program {
             bench.call(tool, &args).unwrap();
         }
         bench.set_windows(false);
+        // A group does not keep the name of the file its standard came from.
+        bench.h.state_mut().reduction = Default::default();
         let gpu = gpu.unwrap();
         Self { bench, gpu }
     }
@@ -220,6 +222,50 @@ fn a_project_opens_as_it_was_saved() {
         other.bench.call("wavelet", &json!({})).unwrap();
         assert_same(&mut program, &mut other, &DRAWN);
         std::fs::remove_dir_all(&program.bench.dir).unwrap();
+    });
+}
+
+/// What the tab has that no group was reduced with is not in the file.
+#[test]
+fn the_autobk_tab_opens_with_the_settings_of_the_current_group() {
+    with_room(|| {
+        let mut program = Program::full("projectautobk");
+        let dir = program.bench.dir.clone();
+        put_files(&dir, &[("cu.003", CU_XMU)]);
+        for (tool, args) in [
+            ("load_data", json!({"paths": [dir.join("cu.003")]})),
+            ("select_groups", json!({"indices": [1]})),
+            ("theory", json!({"clear": true})),
+            ("set_params", json!({"autobk": {"rbkg": 1.3}})),
+            ("run_autobk", json!({})),
+        ] {
+            program.bench.call(tool, &args).unwrap();
+        }
+        let not_reduced = ReductionUi::default().reduce_params();
+        let mut other = Program::started(Folders::default());
+        for (current, standard, rbkg) in [(0, Some(4), 1.0), (1, None, 1.3), (3, None, 1.0)] {
+            let current = json!({"indices": [current]});
+            program.bench.call("select_groups", &current).unwrap();
+            let root = program.file();
+            for (tool, args) in [
+                ("theory", json!({"path": dir.join("theory.chi")})),
+                ("set_params", json!({"autobk": {"rbkg": 0.7}})),
+            ] {
+                program.bench.call(tool, &args).unwrap();
+            }
+            assert_eq!(difference(&program.file(), &root), None);
+
+            other.open(&root);
+            other.bench.everything();
+            let app = other.app();
+            let fields = app.reduction.reduce_params();
+            let points = fields.autobk.k_std.as_ref().map(Vec::len);
+            assert_eq!((points, fields.autobk.rbkg), (standard, rbkg), "{current}");
+            let own = app.session.current_group().unwrap().reduced_with.as_ref();
+            let own = own.unwrap_or(&not_reduced);
+            assert_eq!(*own, fields, "{current}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     });
 }
 
