@@ -20,7 +20,7 @@ use std::fmt;
 use std::ops::Range;
 
 use crate::linear::{Outside, interp};
-use crate::number::BadNumber;
+use crate::number::{self, BadNumber};
 use crate::xasdata::athena::Stages;
 use crate::xasdata::batch::ReduceParams;
 use crate::xasdata::{DataType, XasGroup};
@@ -117,6 +117,28 @@ impl NoSlope {
             })
         })
     }
+
+    /// Those at `rows`, each once, as what the group labelled `label` has.
+    fn told(label: &str, energy: &[f64], rows: impl IntoIterator<Item = usize>) -> Option<String> {
+        let mut found = Vec::new();
+        for row in rows {
+            found.extend(NoSlope::find(energy, row..row + 1).filter(|n| !found.contains(n)));
+        }
+        let more = match found.len() {
+            0 => return None,
+            1 => String::new(),
+            n => format!(", nor at {} more measured so often", n - 1),
+        };
+        Some(format!("'{label}' has {}{more}", found[0]))
+    }
+}
+
+/// The energies measured so often that the derivative of `mu`, of the group
+/// labelled `label`, has no value there: what to say beside a graph of it,
+/// which has a gap at each.
+pub fn derivative_gaps(label: &str, energy: &[f64], mu: &[f64]) -> Option<String> {
+    let energy = energy.get(number::measured(mu))?;
+    NoSlope::told(label, energy, 0..energy.len())
 }
 
 impl fmt::Display for NoSlope {

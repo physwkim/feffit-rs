@@ -109,20 +109,12 @@ pub struct Difference {
 /// The energies of `g` that leave its `form` without a value at `missing`.
 fn gaps(g: &XasGroup, form: DiffForm, missing: impl Iterator<Item = f64>) -> Option<String> {
     let (e, reach) = (&g.energy, form.order());
-    let mut found = Vec::new();
-    for at in missing.filter(|_| reach > 0) {
+    let rows = missing.filter(|_| reach > 0).flat_map(|at| {
         let from = e.partition_point(|x| *x < at);
         let to = e.partition_point(|x| *x <= at);
-        for row in from.saturating_sub(reach)..(to + reach).min(e.len()) {
-            found.extend(NoSlope::find(e, row..row + 1).filter(|n| !found.contains(n)));
-        }
-    }
-    let more = match found.len() {
-        0 => return None,
-        1 => String::new(),
-        n => format!(", nor at {} more measured so often", n - 1),
-    };
-    Some(format!("'{}' has {}{more}", g.label, found[0]))
+        from.saturating_sub(reach)..(to + reach).min(e.len())
+    });
+    NoSlope::told(&g.label, e, rows)
 }
 
 /// `data` less `multiplier` times `standard`, both in `form`, on the

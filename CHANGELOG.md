@@ -704,6 +704,8 @@ versioned independently.
   and no uncertainties.
 - A FEFF run in a folder with an earlier run's feffNNNN.dat lists only
   the paths it wrote itself, and says so when it wrote none.
+- The derivative graphs say at which energies they have a gap because
+  the energy was measured three times, or twice at an end.
 
 ## [0.4.1] - 2026-12-17
 

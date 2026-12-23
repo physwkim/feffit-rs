@@ -47,7 +47,7 @@ use feffit::xasdata::process::peakfit::{Lineshape, PeakSpace, Shape, peak_fit};
 use feffit::xasdata::process::rebin::{RebinGrid, rebin_and_compute, rebin_group};
 use feffit::xasdata::process::selfabs::{Sample, XrayTables, atoms, booth, fluo, troger};
 use feffit::xasdata::process::whiteline::{white_line, white_line_of};
-use feffit::xasdata::process::{How, change_data_type, compute_like};
+use feffit::xasdata::process::{How, change_data_type, compute_like, derivative_gaps};
 use feffit::xasdata::xmu::{
     MonitorPolicy, MuSpec, ReferenceColumns, XmuError, build_mu, fluorescence_mu, sum_channels,
     transmission_mu,
@@ -1190,6 +1190,13 @@ fn smoothed() -> Vec<Case> {
         ("dmude", |at| {
             let (energy, mu) = spectrum(at);
             each!(energy.len(), dmude(&mu, &energy))
+        }),
+        ("derivative_gaps", |at| {
+            let (mut energy, mu) = edge(at);
+            let thrice = energy.iter_mut().skip(79).take(3);
+            thrice.for_each(|e| *e = 8979.0);
+            let (energy, mu) = (at.array("energy", energy), at.array("mu", mu));
+            says!(derivative_gaps("cu", &energy, &mu))
         }),
         ("AlignFit::derivative", |at| {
             let (energy, mu) = spectrum(at);
@@ -3127,6 +3134,7 @@ const UNPAIRED: [(&str, &[&str]); 5] = [
             "XasGroup::e0_or_find",
             "centroid",
             "complex_phase",
+            "derivative_gaps",
             "dmude",
             "energy_rows",
             "find_e0",

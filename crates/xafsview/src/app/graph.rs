@@ -3,6 +3,7 @@
 //! while the other is shown can only redraw the one shown.
 
 use feffit::xasdata::XasGroup;
+use feffit::xasdata::process::derivative_gaps;
 
 use super::{GLITCH_MARKER, Tab, XafsViewApp, spans_overlap, unfocused_runs};
 use crate::feffit_ui::{FeffitPlot, PlotPart, PlotSpace};
@@ -22,6 +23,21 @@ pub(super) struct DrawnFrom {
     stack: f64,
     fit: (PlotSpace, PlotPart),
     show_all_fits: bool,
+}
+
+/// Why the derivative `graph` draws of `g` has gaps.
+fn gaps(g: &XasGroup, graph: GraphType) -> Option<String> {
+    let y = match graph {
+        GraphType::MuDeriv | GraphType::MuBkgEDeriv => &g.mu,
+        GraphType::BkgEDeriv | GraphType::BkgEDeriv2 => g.bkg.as_ref()?,
+        GraphType::MuBkg
+        | GraphType::KChi
+        | GraphType::ChiR
+        | GraphType::ChiQ
+        | GraphType::BkgKDeriv
+        | GraphType::Norm => return None,
+    };
+    derivative_gaps(&g.label, &g.energy, y)
 }
 
 impl XafsViewApp {
@@ -85,6 +101,11 @@ impl XafsViewApp {
         // the cost of every interaction; the declare diff touches only the
         // curves that actually changed.
         self.plot.begin_declare();
+        let shown = self.session.current_group();
+        self.gaps = shown
+            .and_then(|g| gaps(g, self.reduction.graph))
+            .into_iter()
+            .collect();
         self.replot_graph_base();
         if self.show_all_groups {
             self.overlay_other_groups();
@@ -146,6 +167,7 @@ impl XafsViewApp {
                     continue;
                 }
                 extents.extend(extent(y.iter().copied()));
+                self.gaps.extend(gaps(g, graph));
                 // Skip BLUE / ORANGE (the current group's colours) so a comparison
                 // curve never shares the focused group's colour.
                 let color = palette[2 + j % (palette.len() - 2)];

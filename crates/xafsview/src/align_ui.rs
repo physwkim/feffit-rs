@@ -11,6 +11,7 @@ use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::align::{
     AlignFit, AlignWith, Alignment, align_groups, apply_alignment, calibrate_group,
 };
+use feffit::xasdata::process::derivative_gaps;
 use feffit::xasproc::mathutils::dmude;
 use rsplot::YAxis;
 use xraydb::XrayDb;
@@ -98,6 +99,8 @@ pub struct AlignWindow {
     given: Said<(AlignWith, Pick), Given>,
     /// With the settings as the calibration left them.
     calibrated: Said<Calibration, Result<String, Held<String>>>,
+    /// Why the curves drawn have gaps.
+    gaps: Vec<String>,
     dirty: bool,
     /// The list's write the plot was drawn after.
     drawn: u64,
@@ -143,6 +146,7 @@ impl AlignWindow {
             target: Pick::default(),
             given: Said::default(),
             calibrated: Said::default(),
+            gaps: Vec::new(),
             dirty: true,
             drawn: 0,
         }
@@ -249,12 +253,12 @@ impl AlignWindow {
                     ui,
                     "align",
                     self,
-                    |s, ui| s.report(ui, groups),
                     |s, ui| {
-                        if s.dirty {
-                            s.rebuild_plot(groups);
-                            s.dirty = false;
-                        }
+                        s.redraw(groups);
+                        s.report(ui, groups);
+                    },
+                    |s, ui| {
+                        s.redraw(groups);
                         crate::plot::show(&mut s.plot, ui);
                     },
                 );
@@ -529,7 +533,15 @@ impl AlignWindow {
         }
     }
 
+    fn redraw(&mut self, groups: &Groups) {
+        if self.dirty {
+            self.rebuild_plot(groups);
+            self.dirty = false;
+        }
+    }
+
     fn rebuild_plot(&mut self, groups: &Groups) {
+        self.gaps.clear();
         self.plot.clear();
         self.plot.set_x_markers(&[], RED);
         self.plot.set_graph_x_label("Energy (eV)");
@@ -537,7 +549,8 @@ impl AlignWindow {
         let deriv = |g: &XasGroup, with: AlignWith, shift: f64| {
             let mu = with.spectrum(g)?;
             let x: Vec<f64> = g.energy.iter().map(|e| e + shift).collect();
-            Some((x, fit.derivative(&mu, &g.energy).ok()?))
+            let gaps = derivative_gaps(&g.label, &g.energy, &mu);
+            Some((x, fit.derivative(&mu, &g.energy).ok()?, gaps))
         };
         match self.mode {
             Mode::Align => {
@@ -551,8 +564,9 @@ impl AlignWindow {
                     YAxis::Left,
                 );
                 if let Some(s) = self.standard.get(groups)
-                    && let Some((x, y)) = deriv(s, self.with, 0.0)
+                    && let Some((x, y, gaps)) = deriv(s, self.with, 0.0)
                 {
+                    self.gaps.extend(gaps);
                     self.plot
                         .add_curve_with_legend(&x, &y, BLUE, s.label.clone());
                     if let Ok((_, e0)) = self.with.edge(s) {
@@ -568,7 +582,8 @@ impl AlignWindow {
                 for (n, i) in self.data_groups(groups).into_iter().enumerate() {
                     let shift = shifts.iter().find(|(at, _)| *at == i);
                     let shift = shift.map_or(0.0, |(_, shift)| *shift);
-                    if let Some((x, y)) = deriv(&groups[i], self.with, shift) {
+                    if let Some((x, y, gaps)) = deriv(&groups[i], self.with, shift) {
+                        self.gaps.extend(gaps);
                         let label = if shift == 0.0 {
                             groups[i].label.clone()
                         } else {
@@ -585,6 +600,7 @@ impl AlignWindow {
                 if let Some(g) = self.target.get(groups)
                     && let Some(mu) = self.with.spectrum(g)
                 {
+                    self.gaps.extend(derivative_gaps(&g.label, &g.energy, &mu));
                     let (x, y) = (g.energy.clone(), dmude(&mu, &g.energy));
                     self.plot
                         .add_curve_with_legend(&x, &y, BLUE, g.label.clone());
@@ -597,6 +613,9 @@ impl AlignWindow {
     }
 
     fn report(&mut self, ui: &mut egui::Ui, groups: &Groups) {
+        if let Some(gaps) = crate::plot::gaps_line(&self.gaps) {
+            ui.colored_label(ORANGE, gaps);
+        }
         if self.mode == Mode::Calibrate {
             ui.weak("The red lines mark the point moved and where it goes.");
             return;

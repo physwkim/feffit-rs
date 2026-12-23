@@ -4440,6 +4440,117 @@ fn a_difference_of_derivatives_names_the_repeated_energies_it_leaves_out() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Group `i` measured `times` times at `row`.
+fn measure_again(h: &mut Harness<'static, XafsViewApp>, i: usize, row: usize, times: usize) {
+    h.state_mut().session.change(i, |g| {
+        for n in 1..times {
+            for y in [Some(&mut g.energy), Some(&mut g.mu), g.bkg.as_mut()] {
+                y.into_iter().for_each(|y| y.insert(row, y[row]));
+            }
+            g.mu[row] += 1e-3 * n as f64;
+        }
+    });
+    h.run();
+}
+
+/// A graph of a derivative names the energies it has gaps at, of each group it
+/// draws, on the tab and to the client.
+#[test]
+fn a_derivative_graph_names_the_repeated_energies_it_has_gaps_at() {
+    let names = ["cu.dat", "over.dat", "third.dat"];
+    let dir = folder("graphgaps", &names.map(|name| (name, CU_XMU)));
+    let mut h = harness();
+    load(&mut h, &names.map(|name| dir.join(name)));
+    h.state_mut().session.current = Some(1);
+    assert!(h.state_mut().run_reduction());
+    settle(&mut h);
+    show_tab(&mut h, Tab::Autobk);
+    let draw = |h: &mut Harness<'static, XafsViewApp>, graph: &str, all: bool| {
+        let args = serde_json::json!({"graph": graph, "show_all_groups": all});
+        let args = serde_json::from_value(args).unwrap();
+        let told = output_files::ask(h, |reply| crate::mcp::McpRequest::SetGraph { args, reply });
+        h.run();
+        let told = told.unwrap();
+        let note = told.split_once("range = false").unwrap().1.to_owned();
+        let shown = h.query_all_by_label_contains("no derivative at").count();
+        assert_eq!(shown, usize::from(!note.is_empty()), "{told}");
+        note.strip_prefix("; ").map(|note| {
+            h.get_by_label(note);
+            note.to_owned()
+        })
+    };
+    let derivatives = ["XMU' + XMU''", "XMU' + BKG(E)'", "BKG(E)'", "BKG(E)''"];
+    let row = 110;
+    let at = h.state().session.groups[1].energy[row];
+
+    measure_again(&mut h, 1, row, 2);
+    for graph in derivatives {
+        assert_eq!(draw(&mut h, graph, false), None, "{graph}");
+    }
+    measure_again(&mut h, 1, row, 2);
+    let said = format!("'over' has no derivative at {at} eV, measured 3 times");
+    for graph in derivatives {
+        assert_eq!(draw(&mut h, graph, false).as_ref(), Some(&said), "{graph}");
+    }
+    for graph in ["XMU + BKG", "*K.CHI", "BKG(k)'"] {
+        assert_eq!(draw(&mut h, graph, false), None, "{graph}");
+    }
+
+    let last = h.state().session.groups[2].energy.len() - 1;
+    let end = h.state().session.groups[2].energy[last];
+    measure_again(&mut h, 2, last, 2);
+    let graph = derivatives[0];
+    assert_eq!(draw(&mut h, graph, false).as_ref(), Some(&said));
+    let both = format!("{said}; 1 more group drawn has such gaps");
+    assert_eq!(draw(&mut h, graph, true), Some(both));
+    h.state_mut().session.current = Some(0);
+    let first = draw(&mut h, graph, true).unwrap();
+    assert!(first.starts_with(&said), "{first}");
+    h.state_mut().session.current = Some(2);
+    let third =
+        format!("'third' has no derivative at {end} eV, the last energy used, measured twice");
+    assert_eq!(draw(&mut h, graph, false), Some(third));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The derivatives the Align window draws have the same gaps, and it says so
+/// while it draws them.
+#[test]
+fn the_align_window_names_the_repeated_energies_its_curves_have_gaps_at() {
+    use crate::mcp::McpRequest as Ask;
+    let dir = folder("aligngaps", &[("cu.dat", CU_XMU), ("over.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("over.dat")]);
+    let draw = |h: &mut Harness<'static, XafsViewApp>, args: serde_json::Value| -> usize {
+        let args = serde_json::from_value(args).unwrap();
+        let _ = output_files::ask(h, |reply| Ask::Align { args, reply });
+        h.run();
+        let at = "'over' has no derivative at ";
+        h.query_all_by_label_contains(at).count()
+    };
+    let align = serde_json::json!({"standard": "cu", "data": ["over"], "apply": false});
+    let over = serde_json::json!({"mode": "calibrate", "group": "over"});
+    let cu = serde_json::json!({"mode": "calibrate", "group": "cu"});
+
+    let row = 110;
+    measure_again(&mut h, 1, row, 2);
+    assert_eq!(draw(&mut h, align.clone()), 0);
+    assert_eq!(draw(&mut h, over.clone()), 0);
+    measure_again(&mut h, 1, row, 2);
+    let at = h.state().session.groups[1].energy[row];
+    let said = format!("'over' has no derivative at {at} eV, measured 3 times");
+    for args in [align.clone(), over] {
+        assert_eq!(draw(&mut h, args), 1);
+        h.get_by_label(&said);
+    }
+    assert_eq!(draw(&mut h, cu), 0);
+    measure_again(&mut h, 0, row, 3);
+    draw(&mut h, align);
+    let first = said.replace("over", "cu");
+    h.get_by_label(&format!("{first}; 1 more group drawn has such gaps"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A difference is made of the energies both groups were measured at, and has
 /// no area beyond them.
 #[test]
@@ -12601,7 +12712,7 @@ mod held_results {
 
     fields! {
         "data": session, data_window_open, data_window_reveal, data_check_anchor;
-        "set_graph": plot, show_all_groups, show_bkg, stack, stack_unit, last_tab, drawn;
+        "set_graph": plot, show_all_groups, show_bkg, stack, stack_unit, gaps, last_tab, drawn;
         "set_params": reduction, own_chi_stems;
         "set_tab": tab;
         "run_fit": feffit, feffit_tab_run, feffit_show_all_fits;

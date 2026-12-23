@@ -163,6 +163,8 @@ pub struct XafsViewApp {
     stack: f64,
     /// The size of the curves the offset is between.
     stack_unit: f64,
+    /// Why the curves of the Autobk tab's graph have gaps, one per group.
+    gaps: Vec<String>,
     /// FEFFIT tab state: paths, variables, transform, and last fit result.
     feffit: FeffitUi,
     /// The fits of the last Feffit tab "Run", so a multi-group run can overlay
@@ -585,6 +587,7 @@ impl XafsViewApp {
             show_bkg: true,
             stack: 0.0,
             stack_unit: 1.0,
+            gaps: Vec::new(),
             feffit: FeffitUi::default(),
             feffit_tab_run: TabRunFits::default(),
             feffit_show_all_fits: false,
@@ -2014,11 +2017,16 @@ impl XafsViewApp {
             self.reduction.show_range = show;
         }
         self.replot_active_tab();
+        let drawn = (self.tab == Tab::Autobk).then_some(&self.gaps[..]);
+        let gaps = drawn
+            .and_then(crate::plot::gaps_line)
+            .map(|gaps| format!("; {gaps}"));
         Ok(format!(
-            "graph = {:?}; show all groups = {}; show k/R range = {}{}",
+            "graph = {:?}; show all groups = {}; show k/R range = {}{}{}",
             self.reduction.graph.label(),
             self.show_all_groups,
             self.reduction.show_range,
+            gaps.unwrap_or_default(),
             self.behind_note(Tab::Autobk)
         ))
     }
@@ -5390,6 +5398,9 @@ impl XafsViewApp {
                                     })
                                     .response
                                     .labelled_by(name.id);
+                            });
+                            when_some(ui, crate::plot::gaps_line(&self.gaps), |ui, gaps| {
+                                ui.colored_label(ui.visuals().warn_fg_color, gaps)
                             });
                             // Overlay every loaded group's curve for this graph type.
                             let many = (n > 1).then_some(());

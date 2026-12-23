@@ -834,6 +834,17 @@ pub fn set_window(plot: &mut Plot, window: AxisWindow) {
     }
 }
 
+/// The line beside a graph of derivatives whose curves have `gaps`, one text
+/// per group.
+pub fn gaps_line(gaps: &[String]) -> Option<String> {
+    let (first, more) = gaps.split_first()?;
+    Some(match more.len() {
+        0 => first.clone(),
+        1 => format!("{first}; 1 more group drawn has such gaps"),
+        n => format!("{first}; {n} more groups drawn have such gaps"),
+    })
+}
+
 /// `label`, or `label [n]` with the smallest `n ≥ 2` that `taken` does not
 /// hold.
 pub fn unique_label(label: String, taken: impl Fn(&str) -> bool) -> String {
