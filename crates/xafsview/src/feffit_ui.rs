@@ -29,6 +29,9 @@ use crate::same::{same_value, same_values};
 use crate::session::{Groups, Stamp};
 use crate::widgets::{Numbered, keyed_row, when_some};
 
+#[cfg(test)]
+mod saved;
+
 /// What the FEFFIT controls need the app to do this frame.
 pub enum FeffitAction {
     /// Open a file dialog and add the chosen Feff path file(s).
@@ -287,7 +290,12 @@ impl PartialEq for FeffData {
             };
             format!("{file:?}")
         };
-        Arc::ptr_eq(&self.0, &other.0) || said(self) == said(other)
+        // Quick where one was read from a project file, so that a run is told
+        // from the setup on the screen in every frame.
+        let same_file = |a: &FeffPath, b: &FeffPath| {
+            (a.file_bytes().zip(b.file_bytes())).is_some_and(|(a, b)| a == b)
+        };
+        Arc::ptr_eq(&self.0, &other.0) || same_file(&self.0, &other.0) || said(self) == said(other)
     }
 }
 
@@ -1161,6 +1169,7 @@ struct FreeVar {
 }
 
 /// What [`FitInputs::run`] made.
+#[derive(Clone)]
 pub(crate) struct Ran {
     /// The one-line status.
     summary: String,
@@ -1170,6 +1179,7 @@ pub(crate) struct Ran {
 }
 
 /// What the last run made, and of what.
+#[derive(Clone)]
 struct LastRun {
     inputs: FitInputs,
     ran: Ran,
@@ -3045,11 +3055,11 @@ mod tests {
 
     // Workspace fixtures: a real Cu mu(E) and the two first-shell Cu Feff paths.
     const CU_XMU: &str = include_str!("../../feffit/tests/data/cu.xmu");
-    const FEFF0001: &str = include_str!("../../feffit/tests/data/feff0001.dat");
-    const FEFF0002: &str = include_str!("../../feffit/tests/data/feff0002.dat");
+    pub(super) const FEFF0001: &str = include_str!("../../feffit/tests/data/feff0001.dat");
+    pub(super) const FEFF0002: &str = include_str!("../../feffit/tests/data/feff0002.dat");
 
     /// Reduce cu.xmu to (k, chi) the same way the Autobk tab does.
-    fn cu_kchi() -> (Vec<f64>, Vec<f64>) {
+    pub(super) fn cu_kchi() -> (Vec<f64>, Vec<f64>) {
         let cf = ColumnFile::from_text(CU_XMU).expect("parse cu.xmu");
         let (energy, mu) = build_mu(
             &cf,
