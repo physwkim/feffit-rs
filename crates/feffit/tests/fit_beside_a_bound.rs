@@ -125,6 +125,15 @@ fn normal(seed: &mut u64) -> f64 {
     draws.sum::<f64>() - 6.0
 }
 
+/// The script's data `noise{run}`.
+fn noise(run: usize) -> Vec<f64> {
+    let (mut chi, mut seed) = (shells(0.0), 12345);
+    (0..run * POINTS).for_each(|_| _ = normal(&mut seed));
+    chi.iter_mut()
+        .for_each(|chi| *chi += 1e-3 * normal(&mut seed));
+    chi
+}
+
 /// `chi` with the script's sine.
 fn with_sine(mut chi: Vec<f64>) -> Vec<f64> {
     for (i, chi) in chi.iter_mut().enumerate() {
@@ -218,6 +227,35 @@ fn a_value_that_acts_only_through_one_on_its_bound_costs_the_others_nothing() {
     }
 }
 
+/// Where the search stops beside the bound follows the last digit of the data,
+/// and so the library of the elementary functions that is linked.
+#[test]
+fn the_last_digit_of_the_data_costs_no_uncertainty() {
+    let (chi, own) = (noise(4), ["ss2", "c42"].map(str::to_owned));
+    let mut seed = 7;
+    let mut last_digits = || {
+        let round = |chi: &f64| chi * (1.0 + 0.5 * f64::EPSILON * normal(&mut seed));
+        fitted(
+            chi.iter().map(round).collect(),
+            [0.5, 0.0, f64::INFINITY],
+            &own,
+            free,
+        )
+        .unwrap()
+    };
+    let errors = |fit: &FeffitResult| {
+        assert_eq!(fit.on_bound, ["amp2"], "{:?}", fit.covar);
+        assert_eq!(fit.without_effect, own);
+        SHELL.map(|(name, _)| error(fit, name).unwrap())
+    };
+    let first = errors(&last_digits());
+    for _ in 0..40 {
+        for (got, want) in errors(&last_digits()).iter().zip(&first) {
+            assert!((got / want - 1.0).abs() < 1e-3, "{got} {want}");
+        }
+    }
+}
+
 /// `fit` against larch's `line`: whether larch has uncertainties to compare
 /// with.
 fn as_larch(chi: Vec<f64>, line: &Line) -> bool {
@@ -266,18 +304,10 @@ fn a_shell_of_negative_amplitude_leaves_the_others_larchs_uncertainties() {
 #[test]
 fn a_shell_of_noise_leaves_the_others_larchs_uncertainties() {
     let mut any = Vec::new();
-    let (absent, mut seed) = (shells(0.0), 12345);
-    let (mut chi, mut of) = (Vec::new(), String::new());
     for line in lines() {
-        if !line.data.starts_with("noise") {
-            continue;
+        if let Some(run) = line.data.strip_prefix("noise") {
+            any.push(as_larch(noise(run.parse().unwrap()), &line));
         }
-        if line.data != of {
-            of.clone_from(&line.data);
-            let noisy = absent.iter().map(|chi| chi + 1e-3 * normal(&mut seed));
-            chi = noisy.collect();
-        }
-        any.push(as_larch(chi.clone(), &line));
     }
     let compared = any.iter().filter(|&&any| any).count();
     assert!(2 * compared > any.len(), "{compared} of {}", any.len());

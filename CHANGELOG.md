@@ -610,9 +610,6 @@ versioned independently.
   its points were in order, which bent it.
 - Plot Data sorts a file by its x when it is read; one with rows out of
   order gave a wrong f′ and f″. A raw scan stays as it was recorded.
-- A value that a fit leaves on its min or max shows no ± and says that
-  it is on its bound. One that acts only through it, as the σ² of a path
-  whose amplitude ended at 0, shows none either; the others keep theirs.
 - A Plot Data file with NaN in place of a missing value says what it
   means, in the heading of its x column.
 - MBACK guesses the element of a spectrum not computed yet; it kept that
@@ -643,6 +640,12 @@ versioned independently.
   The y values of a `.result` file are now in exponent form.
 - An `.xmu` or `.bkg` file with a point that has no number says in its
   header what NaN means; a `.bkg` held a zero there.
+- A value that a fit leaves on its min or max shows no ± and says that
+  it is on its bound. One that acts only through it, as the σ² of a path
+  whose amplitude ended at 0, shows none either; the others keep theirs.
+  Whether they do no longer depends on the last digit of the data or on
+  the build: a value that stopped within a rounding of its bound could
+  cost every value its ±.
 
 ## [0.4.1] - 2026-12-17
 

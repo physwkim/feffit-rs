@@ -19,8 +19,8 @@ const INSIDE: f64 = 0.1;
 /// search whose best is past the bound stops within some 1e-6 of it.
 const ON: f64 = 1e-4;
 
-/// How far in the internal coordinate a value on its bound is moved to see what
-/// it does to the residual.
+/// How far in the internal coordinate a value on or beside its bound is moved
+/// to see what it does to the residual.
 const OFF: f64 = 1e-3;
 
 /// A value's `[min, max]`, with lmfit's MINUIT transform between the value
@@ -85,10 +85,23 @@ impl Bounds {
     }
 
     /// Whether the value at `u` is on a bound as far as a search with `cfg`
-    /// can tell: the difference it takes there is not the transform's slope.
+    /// can tell: the difference it takes there is not the transform's slope, or
+    /// is that only by its rounding.
     fn holds(self, u: f64, cfg: &LmfitConfig) -> bool {
         let slope = self.scale_gradient(u);
-        (self.taken(u, cfg.step(u)) - slope).abs() >= 0.1 * slope.abs()
+        let h = cfg.step(u);
+        let summed = match (self.min.is_finite(), self.max.is_finite()) {
+            (true, true) => self.max - self.min,
+            (false, false) => 0.0,
+            _ => 1.0,
+        };
+        let rounding = f64::EPSILON * self.to_external(u).abs().max(summed) / h;
+        (self.taken(u, h) - slope).abs().max(rounding) >= 0.1 * slope.abs()
+    }
+
+    /// Whether the value at `u` is nearer to a bound than the step [`OFF`] it.
+    fn beside(self, u: f64) -> bool {
+        self.scale_gradient(u).abs() < self.scale_gradient(self.inside(u, OFF)).abs()
     }
 
     /// The slope that a difference by the step `h` takes for the transform's.
@@ -173,14 +186,16 @@ impl BoundedFit {
     /// The covariance is lmfit's, which takes a value for free however near its
     /// bound it is. On the bound itself, where the transform is flat, lmfit's
     /// own sets a slope of nearly 0 against a difference that is not, and what
-    /// follows from a value held there gets an uncertainty of any size; the
-    /// difference is therefore taken over a longer step, and set against the
-    /// value's own change. All differences are taken with it on the bound itself:
-    /// where the search stopped, a rounding beside it, would decide what a value
-    /// does that acts only through it, as the σ² of a path whose amplitude is
-    /// held at 0. On the bound such a value changes the residual by no more than
-    /// its rounding, and is left out. The search has its result by now, so a
-    /// step that the model refuses tells nothing either.
+    /// follows from a value held there gets an uncertainty of any size; beside
+    /// it, lmfit's step may change the residual by no more than its rounding.
+    /// The difference is therefore taken over a longer step there, and set
+    /// against the value's own change. All differences are taken with a held
+    /// value on the bound itself: where the search stopped, a rounding beside
+    /// it, would decide what a value does that acts only through it, as the σ²
+    /// of a path whose amplitude is held at 0. On the bound such a value changes
+    /// the residual by no more than its rounding, and is left out. The search
+    /// has its result by now, so a step that the model refuses tells nothing
+    /// either.
     fn ended<F, E>(
         search: LmResult,
         mut resid: F,
@@ -221,7 +236,7 @@ impl BoundedFit {
                 let there = resid(&at).ok().filter(|r| enorm(r).is_finite());
                 let end = there.map_or_else(|| (u.clone(), search.fvec.clone()), |r| (at, r));
                 let mut column = |j: usize| {
-                    if !held[j] {
+                    if !held[j] && !bounds[j].beside(u[j]) {
                         return column(&mut resid, &end, j, cfg.step(u[j]), |h| slope(j) * h);
                     }
                     let by = |h: f64| bounds[j].taken(end.0[j], h) * h;
@@ -642,9 +657,26 @@ mod tests {
         }
     }
 
-    /// A level and a decay whose amplitude is on its bound of 0 or a rounding
-    /// from it, where its rate is nothing: the level has the uncertainty it has
-    /// with the rate fixed. The model may refuse a rate, and even the one there.
+    #[test]
+    fn a_value_is_on_its_bound_up_to_one_distance_from_it() {
+        let cfg = LmfitConfig::default();
+        for at in [0.0, 3.0] {
+            for (min, max) in [(at, NONE), (at, at + 5.0), (-NONE, at), (at - 5.0, at)] {
+                let bounds = Bounds { min, max };
+                let on: Vec<bool> = (0..2000)
+                    .map(|i| 10f64.powf(-12.0 + f64::from(i) / 200.0))
+                    .map(|d| bounds.holds(bounds.inside(bounds.to_internal(at), d), &cfg))
+                    .collect();
+                assert!(on[0] && !on[1999], "{bounds:?}");
+                assert!(on.is_sorted_by(|a, b| a >= b), "{bounds:?}");
+            }
+        }
+    }
+
+    /// A level and a decay whose amplitude is on its bound of 0, or as far from
+    /// it as a search stops, where its rate is nothing: the level has the
+    /// uncertainty it has with the rate fixed, however the misfit is rounded.
+    /// The model may refuse a rate, and even the one there.
     #[test]
     fn a_value_that_acts_only_through_one_on_its_bound_is_lost() {
         let free = Bounds {
@@ -656,15 +688,21 @@ mod tests {
             (0.5..=0.5, [false, true, false]),
             (1.0..=2.0, [true; 3]),
         ];
-        for (min, max) in [(0.0, NONE), (0.0, 1.0), (-NONE, 0.0), (-1.0, 0.0)] {
+        let bounds = [(0.0, NONE), (0.0, 1.0), (-NONE, 0.0), (-1.0, 0.0)];
+        let summed = [0.0, 1000.0].map(|summed| bounds.map(|b| (b, summed)));
+        let stops: Vec<f64> = (0..200)
+            .map(|i| 10f64.powf(-16.0 + f64::from(i) / 20.0))
+            .collect();
+        for ((min, max), summed) in summed.concat() {
             let of = [free, free, Bounds { min, max }];
             let toward = if min == 0.0 { 1.0 } else { -1.0 };
             let model = |u: &[f64]| {
                 let [level, rate, amp] = [0, 1, 2].map(|j| of[j].to_external(u[j]));
                 let miss = |i: u32| {
                     let t = 0.1 * f64::from(i);
-                    level + amp * (-rate * t).exp() + 0.2 * toward * (-t).exp()
+                    summed + level + amp * (-rate * t).exp() + 0.2 * toward * (-t).exp()
                         - 0.1 * (1.7 * f64::from(i)).sin()
+                        - summed
                 };
                 (0..40).map(miss).collect::<Vec<f64>>()
             };
@@ -676,13 +714,22 @@ mod tests {
             let squares = decays.iter().map(|d| d * d).sum::<f64>();
             let want = squares / (40.0 * squares - sum * sum);
             let search = fit.unwrap().search;
-            for beside in [0.0, 1e-12] {
-                let mut search = search.clone();
-                search.x[1] = 0.5;
-                search.x[2] = of[2].to_internal(beside * toward);
-                search.fvec = model(&search.x);
-                for (taken, lost) in &rates {
-                    let what = format!("{min} {max} {beside} {taken:?}");
+            for &beside in [0.0].iter().chain(&stops) {
+                let mut x = vec![search.x[0], 0.5, of[2].to_internal(beside * toward)];
+                let fvec = model(&x);
+                let rates_there = (0..3).map(|j| {
+                    let (at, h) = (x[j], cfg.step(x[j]));
+                    x[j] += h;
+                    let moved = model(&x);
+                    x[j] = at;
+                    moved.iter().zip(&fvec).map(|(a, b)| (a - b) / h).collect()
+                });
+                let there = search.of(&[0, 1, 2], rates_there.collect());
+                let search = LmResult { x, fvec, ..there };
+                // of a model that refuses all, only the search tells
+                let told = |lost: &[bool; 3]| !lost[0] || beside <= 1e-12;
+                for (taken, lost) in rates.iter().filter(|r| told(&r.1)) {
+                    let what = format!("{min} {max} {summed} {beside} {taken:?}");
                     let resid = |u: &[f64]| taken.contains(&u[1]).then(|| model(u)).ok_or(());
                     let fit = BoundedFit::ended(search.clone(), resid, &of, &cfg);
                     assert_eq!(fit.held, [false, false, true], "{what}");
