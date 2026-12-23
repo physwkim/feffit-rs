@@ -27,6 +27,9 @@ use crate::outputs::{Row, made_id};
 use crate::plot::RED;
 use crate::session::{Groups, Stamp};
 
+#[cfg(test)]
+mod saved;
+
 /// The path indices the save-items files can hold.
 const PATHS: std::ops::RangeInclusive<usize> = 1..=99;
 pub(crate) const PATH_FROM: Limit<usize> = Limit::new("path_from", PATHS);
@@ -57,11 +60,13 @@ pub(crate) fn items_row_label(label: &str) -> String {
 
 /// What "Run all" made: the setup every group was fitted with, and each
 /// group's fit.
+#[derive(Clone)]
 pub(crate) struct BatchRuns {
     inputs: FitInputs,
     runs: Vec<GroupRun>,
 }
 
+#[derive(Clone)]
 struct GroupRun {
     /// The group as it was fitted.
     of: Stamp,
@@ -736,7 +741,7 @@ mod tests {
 
     /// One loaded group per label, each with the same synthetic χ(k): enough
     /// for the default "Only FT" transform, which needs no Feff paths.
-    fn loaded(labels: &[&str]) -> crate::session::Session {
+    pub(super) fn loaded(labels: &[&str]) -> crate::session::Session {
         let k: Vec<f64> = (0..400).map(|i| i as f64 * 0.05).collect();
         let chi: Vec<f64> = k.iter().map(|&k| 0.1 * (2.0 * k).sin()).collect();
         let mut s = crate::session::Session::new();
