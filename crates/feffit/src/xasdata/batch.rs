@@ -17,6 +17,7 @@ use rayon::prelude::*;
 
 use crate::number::require;
 use crate::xasdata::group::{DataType, Reference, XasGroup};
+use crate::xasdata::process::needs_mu;
 use crate::xasdata::reader::ColumnFile;
 use crate::xasdata::reduce::{
     FtParams, XftrParams, autobk_group, normalize, xftf_group, xftr_group,
@@ -137,10 +138,11 @@ impl ReduceParams {
 /// which it records in [`XasGroup::reduced_with`]. The background is at the
 /// normalization's E0 and edge step, and an `ek0` or `edge_step` of `bk` that
 /// is another is refused; [`autobk_group`] computes one there. A XANES group
-/// ([`DataType::Xanes`]) is normalized only. No result from earlier parameters
-/// is left beside the new ones, whatever fails: a group that cannot be
-/// normalized keeps no derived stage and the settings it had, and one that can
-/// keeps the normalization when a later stage fails, with `pre` in its
+/// ([`DataType::Xanes`]) is normalized only. A group of χ(k) alone is refused
+/// and left as it was. In any other no result from earlier parameters is left
+/// beside the new ones, whatever fails: a group that cannot be normalized
+/// keeps no derived stage and the settings it had, and one that can keeps the
+/// normalization when a later stage fails, with `pre` in its
 /// [`settings`](XasGroup::settings).
 pub fn reduce_group(
     group: &mut XasGroup,
@@ -150,6 +152,7 @@ pub fn reduce_group(
     xr: &XftrParams,
     err_sigma: f64,
 ) -> Result<(), ReduceError> {
+    needs_mu(group)?;
     let settings = group.reduced_with.clone();
     group.clear_derived();
     normalize(group, pre)?;

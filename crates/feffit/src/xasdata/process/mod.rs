@@ -99,7 +99,7 @@ fn change_whole<T, E>(
 
 /// Fails for a group of χ(k) alone: that χ(k) is its data, which
 /// [`XasGroup::clear_derived`] drops.
-fn needs_mu(group: &XasGroup) -> Result<(), ReduceError> {
+pub(crate) fn needs_mu(group: &XasGroup) -> Result<(), ReduceError> {
     if group.mu.is_empty() {
         return Err(ReduceError::NoMu);
     }

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use feffit::xasdata::process::align::{
     ALIGN_RANGE, AlignFit, AlignWith, Spectrum, align_groups, align_spectra, apply_alignment,
-    calibrate_group, shift_group,
+    shift_group,
 };
 use feffit::xasdata::process::difference::{DiffForm, difference, spline_area};
 use feffit::xasdata::process::e0::{E0Method, e0_by, set_e0};
@@ -17,10 +17,10 @@ use feffit::xasdata::process::peakfit::{Lineshape, PeakFit, PeakSpace, Shape, pe
 use feffit::xasdata::process::rebin::{RebinGrid, rebin_group};
 use feffit::xasdata::process::selfabs::{Sample, XrayTables, atoms, booth, fluo, troger};
 use feffit::xasdata::process::whiteline::white_line;
-use feffit::xasdata::process::{How, change_data_type, compute_like};
+use feffit::xasdata::process::{How, compute_like};
 use feffit::xasdata::{
-    AthenaArgs, AthenaProject, DataType, FtParams, PreEdgeParams, ReduceParams, Reference, Stages,
-    XasGroup, XftrParams, normalize,
+    AthenaArgs, AthenaProject, FtParams, PreEdgeParams, ReduceParams, Reference, Stages, XasGroup,
+    XftrParams, normalize,
 };
 use feffit::xasproc::mathutils::interp_linear;
 use feffit::xasproc::{RebinParams, find_e0, rebin_xafs};
@@ -801,51 +801,6 @@ fn a_made_group_tells_the_e0_it_took_from_before_a_shift() {
     assert_eq!(of_second.e0_note(), Some(of_chi));
     let of_second = made(How::Merge(MergeSpace::Mu), &[&cu, &high]);
     assert_eq!(of_second.e0_note(), None, "computed at the first scan's E0");
-}
-
-/// A group of χ(k) alone has no μ(E) to move or compute again, and its χ(k)
-/// comes from nowhere else: a tool of μ(E) refuses it and leaves it whole.
-#[test]
-fn a_tool_of_mu_leaves_a_chi_as_it_was() {
-    let k: Vec<f64> = (0..200).map(|i| 0.05 * f64::from(i)).collect();
-    let chi = k.iter().map(|k| (4.4 * k).sin() * (-0.02 * k * k).exp());
-    let chi = XasGroup::from_chi("chi", k.clone(), chi.collect());
-    let (energy, mu) = cu();
-    let cu = XasGroup::from_mu("cu", energy, mu);
-    let p = ReduceParams::default();
-    let whole = |g: &XasGroup| serde_json::to_value(g).unwrap();
-    type Tool = Box<dyn Fn(&mut XasGroup, &ReduceParams) -> Result<(), String>>;
-    fn tool<E: std::fmt::Display>(
-        run: impl Fn(&mut XasGroup, &ReduceParams) -> Result<(), E> + 'static,
-    ) -> Tool {
-        Box::new(move |g, p| run(g, p).map_err(|e| e.to_string()))
-    }
-    let of_mu = [
-        tool(|g, p| shift_group(g, 1.0, Some(8980.0), p)),
-        tool(|g, p| apply_alignment(g, 1.0, None, p)),
-        tool(|g, p| change_data_type(g, DataType::Mu, true, p)),
-        tool(|g, p| change_data_type(g, DataType::Xanes, false, p)),
-    ];
-    let others = [
-        tool(move |g, p| compute_like(g, &cu, How::Rebin, p)),
-        tool(|g, p| calibrate_group(g, 8979.0, 8980.0, AlignWith::Mu, p)),
-        tool(|g, p| calibrate_group(g, 8979.0, 8980.0, AlignWith::Reference, p)),
-        tool(|g, p| set_e0(g, E0Method::Default, p).map(|_| ())),
-        tool(|g, p| set_e0(g, E0Method::Tabulated(8979.0), p).map(|_| ())),
-    ];
-    for (i, run) in of_mu.iter().chain(&others).enumerate() {
-        for stages in [Stages::Raw, Stages::Transform] {
-            let case = format!("tool {i} on {stages:?}");
-            let mut g = chi.clone();
-            stages.run(&mut g, &p).unwrap();
-            let before = whole(&g);
-            let refused = run(&mut g, &p).expect_err(&case);
-            assert_eq!(whole(&g), before, "{case}: {refused}");
-            if i < of_mu.len() {
-                assert_eq!(refused, "the group has no μ(E)", "{case}");
-            }
-        }
-    }
 }
 
 fn f_std(e: f64) -> f64 {

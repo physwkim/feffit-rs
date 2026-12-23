@@ -73,7 +73,11 @@ fn every_short_or_disordered_spectrum_reduces_or_is_refused() {
             1.0,
         );
         if outcome.is_err() {
-            assert!(g.norm.is_none_or(|n| n.len() == e.len()) && g.k.is_none() && g.r.is_none());
+            // What a group without μ(E) holds is its data, which it keeps.
+            assert!(
+                mu.is_empty()
+                    || g.norm.is_none_or(|n| n.len() == e.len()) && g.k.is_none() && g.r.is_none()
+            );
             let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
             assert_eq!((bits(&g.energy), bits(&g.mu)), (bits(e), bits(mu)));
         }

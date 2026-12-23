@@ -654,6 +654,8 @@ versioned independently.
   can be set down to 1e-12; it stopped at 1e-6.
 - The ion chamber's sensitivity is dragged by a hundredth of its value;
   a fixed step of 1e-8 passed over all of 1e-9.
+- `reduce_group` refuses a group that holds only χ(k), saying that it
+  has no μ(E), and leaves it as it was; the group lost its χ(k).
 
 ## [0.4.1] - 2026-12-17
 

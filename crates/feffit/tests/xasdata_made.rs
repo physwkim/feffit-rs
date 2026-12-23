@@ -664,6 +664,13 @@ fn every_function_that_edits_a_group_is_swept() {
         .map(|e| e.name.split([' ', ',']).next().unwrap())
         .chain(elsewhere.map(|(name, _)| name))
         .collect();
+    let found = editors();
+    let found: BTreeSet<&str> = found.iter().map(String::as_str).collect();
+    assert_eq!(found, swept, "the functions, and those with a case");
+}
+
+/// The public functions that take a group to change, as the sources have them.
+fn editors() -> BTreeSet<String> {
     let mut dirs = vec![PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")];
     let mut found = BTreeSet::new();
     while let Some(dir) = dirs.pop() {
@@ -686,6 +693,201 @@ fn every_function_that_edits_a_group_is_swept() {
             }
         }
     }
+    found
+}
+
+/// What a function that edits a group does to one of χ(k) alone.
+enum OnChi {
+    /// Fails so, and leaves it as it was.
+    Refuses(&'static str),
+    /// Finds nothing to do, and leaves it as it was.
+    Nothing,
+    Transforms,
+}
+
+type Run = fn(&mut XasGroup) -> Result<(), String>;
+
+/// By the function's name before anything else.
+fn on_chi() -> Vec<(&'static str, Run, OnChi)> {
+    use OnChi::{Nothing, Refuses, Transforms};
+    fn told<T, E: std::fmt::Display>(done: Result<T, E>) -> Result<(), String> {
+        done.map(|_| ()).map_err(|e| e.to_string())
+    }
+    const NO_MU: OnChi = Refuses("the group has no μ(E)");
+    const NO_POINTS: OnChi = Refuses("the spectrum has 0 usable point(s); 14 needed");
+    vec![
+        (
+            "normalize",
+            |g| told(normalize(g, &settings().pre)),
+            NO_POINTS,
+        ),
+        (
+            "autobk_group",
+            |g| told(autobk_group(g, &settings().autobk, 1.0)),
+            NO_POINTS,
+        ),
+        (
+            "xftf_group",
+            |g| told(xftf_group(g, &settings().ft)),
+            Transforms,
+        ),
+        (
+            "xftr_group",
+            |g| told(xftr_group(g, &settings().xftr)),
+            Transforms,
+        ),
+        (
+            "reduce_group",
+            |g| {
+                let p = settings();
+                told(reduce_group(g, &p.pre, &p.autobk, &p.ft, &p.xftr, 1.0))
+            },
+            NO_MU,
+        ),
+        (
+            "reduce_all",
+            |g| {
+                let (p, gs) = (settings(), std::slice::from_mut(g));
+                let done = reduce_all(gs, &p.pre, &p.autobk, &p.ft, &p.xftr, 1.0);
+                done.into_iter().try_for_each(|(_, r)| told(r))
+            },
+            Nothing,
+        ),
+        (
+            "run of Stages::Background",
+            |g| told(Stages::Background.run(g, &settings())),
+            NO_MU,
+        ),
+        (
+            "run of Stages::Normalize",
+            |g| told(Stages::Normalize.run(g, &settings())),
+            NO_POINTS,
+        ),
+        (
+            "run of Stages::Transform",
+            |g| told(Stages::Transform.run(g, &settings())),
+            Transforms,
+        ),
+        (
+            "shift_group",
+            |g| told(shift_group(g, 1.0, Some(8980.0), &settings())),
+            NO_MU,
+        ),
+        (
+            "apply_alignment",
+            |g| told(apply_alignment(g, 1.0, None, &settings())),
+            NO_MU,
+        ),
+        (
+            "calibrate_group",
+            |g| {
+                let with = AlignWith::Mu;
+                told(calibrate_group(g, 8979.0, 8980.0, with, &settings()))
+            },
+            Refuses("'chi': the spectrum has 0 usable point(s); 3 needed"),
+        ),
+        (
+            "calibrate_group by the foil",
+            |g| {
+                let with = AlignWith::Reference;
+                told(calibrate_group(g, 8979.0, 8980.0, with, &settings()))
+            },
+            Refuses("'chi' has no reference foil"),
+        ),
+        (
+            "set_e0",
+            |g| told(set_e0(g, E0Method::Default, &settings())),
+            Refuses("'chi' has no μ(E)"),
+        ),
+        (
+            "set_e0 to a tabulated one",
+            |g| told(set_e0(g, E0Method::Tabulated(8979.0), &settings())),
+            Refuses("'chi' has no μ(E)"),
+        ),
+        (
+            "change_data_type",
+            |g| told(change_data_type(g, DataType::Mu, true, &settings())),
+            NO_MU,
+        ),
+        (
+            "change_data_type to XANES",
+            |g| told(change_data_type(g, DataType::Xanes, false, &settings())),
+            NO_MU,
+        ),
+        (
+            "compute_like, as μ(E)",
+            |g| told(compute_like(g, &mu_group(), How::Rebin, &settings())),
+            NO_MU,
+        ),
+        (
+            "compute_like, as χ(k)",
+            |g| {
+                let how = How::Merge(MergeSpace::Chi);
+                told(compute_like(g, &mu_group(), how, &settings()))
+            },
+            Transforms,
+        ),
+        (
+            "deglitch_point",
+            |g| told(deglitch_point(g, 9100.0)),
+            Nothing,
+        ),
+        (
+            "deglitch_range",
+            |g| told(deglitch_range(g, RangeSide::Between, 9100.0, 9110.0)),
+            Nothing,
+        ),
+        ("auto_deglitch", |g| told(auto_deglitch(g, 3.0)), Nothing),
+        ("trim", |g| told(trim(g, 8800.0, 9500.0)), Nothing),
+        (
+            "smooth_mu",
+            |g| told(smooth_mu(g, 1.0, SmoothForm::Gaussian)),
+            Refuses("the energies do not increase"),
+        ),
+    ]
+}
+
+/// The χ(k) of a group without μ(E) is its data and comes from nowhere else:
+/// every public function that takes a group to change keeps it, and one that
+/// cannot do its work without μ(E) leaves the whole group as it was.
+#[test]
+fn a_chi_alone_is_kept_by_every_edit() {
+    let k: Vec<f64> = (0..200).map(|i| 0.05 * f64::from(i)).collect();
+    let chi = k.iter().map(|k| (4.4 * k).sin() * (-0.02 * k * k).exp());
+    let chi = XasGroup::from_chi("chi", k.clone(), chi.collect());
+    let mut wrong = Vec::new();
+    for (name, run, does) in on_chi() {
+        for stages in [Stages::Raw, Stages::Transform] {
+            let mut g = chi.clone();
+            stages.run(&mut g, &settings()).unwrap();
+            let before = fields(&g);
+            let said = run(&mut g);
+            let refusal = match does {
+                OnChi::Refuses(why) => Err(why.to_owned()),
+                OnChi::Nothing | OnChi::Transforms => Ok(()),
+            };
+            if said != refusal {
+                wrong.push(format!("{name} on {stages:?} says {said:?}"));
+            }
+            let after = fields(&g);
+            let kept = |f: &str| !matches!(does, OnChi::Transforms) || ["k", "chi"].contains(&f);
+            let changed: BTreeSet<&String> = before
+                .keys()
+                .chain(after.keys())
+                .filter(|f| kept(f) && before.get(*f) != after.get(*f))
+                .collect();
+            if !changed.is_empty() {
+                wrong.push(format!("{name} on {stages:?} changes {changed:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    let cases = on_chi();
+    let swept: BTreeSet<&str> = cases
+        .iter()
+        .map(|(name, ..)| name.split([' ', ',']).next().unwrap())
+        .collect();
+    let found = editors();
     let found: BTreeSet<&str> = found.iter().map(String::as_str).collect();
     assert_eq!(found, swept, "the functions, and those with a case");
 }
