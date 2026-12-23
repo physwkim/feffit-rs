@@ -485,7 +485,7 @@ fn the_manual_values_are_those_a_project_saves() {
     };
     let mut wrong = Vec::new();
     for (case, g) in range_cases::range_cases() {
-        let groups = Groups::from(vec![g]);
+        let groups = crate::session::Groups::from(vec![g]);
         let g = &groups[0];
         let mut tab = ReductionUi::default();
         tab.follow_group(Some((Pick::of(&groups, Some(0)), g)));

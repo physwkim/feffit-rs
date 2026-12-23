@@ -20,7 +20,7 @@ use crate::data_type_ui::DataTypeWindow;
 use crate::difference_ui::DifferenceWindow;
 use crate::e0_ui::SetE0Window;
 use crate::feffit_batch::{BatchAction, FeffitBatch};
-use crate::feffit_ui::{FeffitAction, FeffitPlot, FeffitUi, FitMode};
+use crate::feffit_ui::{FeffitAction, FeffitPlot, FeffitUi, FitMode, TabRunFits};
 use crate::group_tools::{GroupChange, Pick, group_rows, note_counts, note_line, note_tail};
 use crate::group_values_ui::GroupValuesWindow;
 use crate::import::{BatchSetup, ImportState, ReadingFormat, file_left_out, read_columns};
@@ -36,7 +36,7 @@ use crate::plot_data::{PlotDataWindow, STACK, STACK_RAIL};
 use crate::rebin_ui::RebinWindow;
 use crate::reduce_ui::{ControlsChange, GraphType, ReductionUi, TheoryStd};
 use crate::selfabs_ui::SelfAbsWindow;
-use crate::session::{Found, Groups, Held, Session, Stamp};
+use crate::session::{Found, Held, Session, Stamp};
 use crate::status_log::LogEntry;
 use crate::timeres_ui::TimeResolvedWindow;
 use crate::watcher_ui::WatcherWindow;
@@ -326,35 +326,6 @@ fn unfocused_runs<'a>(
 ) -> impl Iterator<Item = (&'a XasGroup, &'a FeffitPlot)> {
     runs.filter(move |(idx, ..)| Some(*idx) != focused)
         .map(|(_, g, p)| (g, p))
-}
-
-/// The fits of the last Feffit tab "Run", each tied to its group by the stamp
-/// it was fitted under: labels can repeat, and places change.
-#[derive(Default)]
-struct TabRunFits {
-    /// The group whose fit [`FeffitUi`] holds in detail; its base curves are
-    /// drawn prominently and it is skipped in the overlay.
-    focused: Option<Stamp>,
-    /// Every fitted group: `(stamp, plot)`.
-    fits: Vec<(Stamp, FeffitPlot)>,
-}
-
-impl TabRunFits {
-    /// Where the focused fit's group is now.
-    fn focused_place(&self, groups: &Groups) -> Option<usize> {
-        groups.place(self.focused?)
-    }
-
-    /// The fits whose groups are loaded, as `(group index, group, plot)`.
-    fn placed<'a>(
-        &'a self,
-        groups: &'a Groups,
-    ) -> impl Iterator<Item = (usize, &'a XasGroup, &'a FeffitPlot)> {
-        self.fits.iter().filter_map(|(of, p)| {
-            let i = groups.place(*of)?;
-            Some((i, &groups[i], p))
-        })
-    }
 }
 
 /// What survives a restart, through eframe's storage (written on exit and on
