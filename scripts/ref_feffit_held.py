@@ -7,11 +7,16 @@ and, but for `none`, values of its own. `amp2` then ends on its min in most
 fits, where those values change nothing.
 
 A line is one fit: the data, the values of the second shell's own, the max of
-`amp2`, the R factor, and for each variable two uncertainties: that of the fit,
-and that of a second fit from there with the second shell's own values fixed,
-scaled to the points and variables of the first. `-` is an uncertainty that
-larch does not give, or takes from the rounding of the residual: twice lmfit's
-step then changes it another way.
+`amp2`, the R factor, and for each variable its value and two uncertainties.
+The value and the first uncertainty are those of the least misfit, to which the
+fit is continued: a second shell that follows the noise has a long flat valley
+of `amp2`, and where larch's own tolerance ends the fit there, that uncertainty
+is up to 57 % off. The second uncertainty is that of a fit from larch's own end
+with the second shell's own values fixed, scaled to the points and variables of
+the first. `-` is an uncertainty that larch does not give, or takes from the
+rounding of the residual: twice lmfit's step then changes it another way. It is
+also that of a least misfit with `amp2` on its min, where the second shell's own
+values run off.
 
 The noise is a sine or a sum of 12 numbers of a linear congruential generator,
 so that the test makes the same data.
@@ -123,10 +128,21 @@ def fit(of):
         epsilon_k=1e-3,
     )
     found = feffit(param_group(**start), dataset)
-    here = {name: float(found.params[name].value) for name in start}
-    free = {name: guess(here[name]) for name in SHELL}
-    free["amp2"] = guess(here["amp2"], min=0.0, max=most)
-    beside = feffit(param_group(**free, **{n: param(here[n], vary=False) for n in own}), dataset)
+
+    def there(result, fixed=()):
+        at = {name: float(result.params[name].value) for name in start}
+        of = {name: guess(value) for name, value in at.items()}
+        of |= {name: param(at[name], vary=False) for name in fixed}
+        of["amp2"] = guess(at["amp2"], min=0.0, max=most)
+        return param_group(**of)
+
+    beside = feffit(there(found, own), dataset)
+    least, runs_off = found, False
+    try:
+        for _ in range(3):
+            least = feffit(there(least), dataset, tol=1e-13)
+    except ValueError:
+        runs_off = True
     count = found.n_independent - found.nvarys
     scale = np.sqrt((count + len(own)) / count)
 
@@ -134,12 +150,12 @@ def fit(of):
         error = result.params[name].stderr
         return "-" if error is None else f"{by * float(error):.6e}"
 
-    rounded = rounds(found, dataset), rounds(beside, dataset)
+    rounded = runs_off or rounds(least, dataset), rounds(beside, dataset)
     line = [data, "+".join(own) or "none", f"{most}", f"{float(found.rfactor):.6e}"]
     for name in start:
-        both = told(found, name), "-" if name in own else told(beside, name, scale)
+        both = told(least, name), "-" if name in own else told(beside, name, scale)
         both = ["-" if of_rounding else error for error, of_rounding in zip(both, rounded)]
-        line += [name, *both]
+        line += [name, f"{float(least.params[name].value):.10e}", *both]
     return " ".join(line)
 
 
