@@ -1810,6 +1810,44 @@ fn a_value_starting_on_the_end_of_its_range_is_fitted() {
     }
 }
 
+/// The middle of a range is where lmfit's search has no scale for a value that is
+/// fitted alone.
+#[test]
+fn a_value_starting_beside_the_middle_of_its_range_is_fitted() {
+    let energy: Vec<f64> = (0..101).map(|i| 8960.0 + 0.5 * f64::from(i)).collect();
+    let mut g = XasGroup::from_mu("made", energy.clone(), vec![0.0; energy.len()]);
+    g.e0 = Some(8980.0);
+    for (shape, i, truth, middle) in [
+        (Shape::PseudoVoigt, 3, 0.3, 0.5),
+        (Shape::StudentsT, 2, 30.0, 50.0),
+        (Shape::Pearson7, 3, 20.0, 50.25),
+    ] {
+        let mut ls = sound(shape);
+        ls.values[i] = truth;
+        g.flat = Some(vec![0.0; energy.len()]);
+        let made = peak_fit(&g, PeakSpace::Flat, -20.5, 40.0, &[ls.clone()], false).unwrap();
+        let wiggle = |(i, v): (usize, &f64)| v + 1e-4 * (i as f64).sin();
+        g.flat = Some(made.model.iter().enumerate().map(wiggle).collect());
+        ls.fixed = [true; 4];
+        ls.fixed[i] = false;
+        let mut fit = |start: f64| {
+            ls.values[i] = start;
+            let out = peak_fit(&g, PeakSpace::Flat, -15.0, 15.0, &[ls.clone()], true).unwrap();
+            (out.lineshapes[0].values[i], out.errors[0][i].unwrap())
+        };
+        let (best, error) = fit(1.3 * middle);
+        assert!((best - truth).abs() < 0.1 * truth, "{shape:?}: {best}");
+        for beside in [0.0, 1e-15, 1e-14, 1e-13, 1e-12, 1e-11, 1e-9] {
+            let (v, e) = fit(middle * (1.0 + beside));
+            let same = (v - best).abs() < 0.01 * error && (e / error - 1.0).abs() < 0.01;
+            assert!(
+                same,
+                "{shape:?} {beside:e}: {v} +- {e}, not {best} +- {error}"
+            );
+        }
+    }
+}
+
 /// A step sharper than the points has no center: anywhere between two of them
 /// it is the same curve. Its height is that of the data all the same.
 #[test]

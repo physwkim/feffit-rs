@@ -1,7 +1,8 @@
 //! A range with the best value inside it changes nothing of a fit, wherever the
 //! fit starts and however wide the range is: the misfit, the values and the
 //! uncertainties are those of the fit without it, and nothing is told as on its
-//! min or max.
+//! min or max. With the best value past a bound they are those of the fit with the
+//! value held there.
 
 use std::path::PathBuf;
 
@@ -76,15 +77,19 @@ fn data(truth: [f64; 4], more: f64) -> Vec<f64> {
     chi.iter().enumerate().map(|(i, c)| c + wave(i)).collect()
 }
 
-/// A variable's start, min and max.
+/// A variable's start, min and max, all the same where its value is held.
 type From = (f64, f64, f64);
 
 fn fit(chi: &[f64], of: [From; 4]) -> Result<FeffitResult, FitError> {
     let mut params = Parameters::new();
-    for ((name, ..), (start, min, max)) in OF.iter().zip(of) {
-        params.add_var_bounded(name, start, min, max).unwrap();
-    }
-    let specs = ["amp", "e", "ss", "r - reff"].map(|def| Spec::Expr(def.to_owned()));
+    let specs = [0, 1, 2, 3].map(|j| {
+        let (start, min, max) = of[j];
+        if min == max {
+            return Spec::Const(start - [0.0, 0.0, 0.0, REFF][j]);
+        }
+        params.add_var_bounded(OF[j].0, start, min, max).unwrap();
+        Spec::Expr(["amp", "e", "ss", "r - reff"][j].to_owned())
+    });
     feffit(&mut params, &mut set(chi.to_vec(), specs))
 }
 
@@ -197,6 +202,88 @@ fn a_distance_from_the_middle_of_its_range_ends_where_larchs_does() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// lmfit's search has no scale for its first step where every variable is in the
+/// middle of its range or at 0, whether the others have a range or are held.
+#[test]
+fn any_variables_in_the_middle_of_their_ranges_change_nothing() {
+    let ranges = [(1.0, 0.5), (0.0, 10.0), (0.005, 0.005), (2.55, 0.05)];
+    let mut wrong = Vec::new();
+    for mut of in all() {
+        let best = [0, 1, 2, 3].map(|j| of.best(j));
+        for which in 1..16 {
+            let is = |j: usize| which & (1 << j) != 0;
+            let mut held = best.map(|best| (best, best, best));
+            (0..4).filter(|&j| is(j)).for_each(|j| held[j] = free()[j]);
+            of.free = fit(&of.chi, free()).unwrap();
+            let least = [0, 1, 2, 3].map(|j| (free()[j].0, best[j] - 0.5 * OF[j].2, NONE));
+            for others in [least, free(), held] {
+                of.free = fit(&of.chi, if others == held { held } else { free() }).unwrap();
+                for beside in [0.0, 1e-15, 1e-12] {
+                    let start = [0, 1, 2, 3].map(|j| match is(j) {
+                        true => {
+                            let (middle, half) = ranges[j];
+                            (middle + beside * half, middle - half, middle + half)
+                        }
+                        false => others[j],
+                    });
+                    if let Some(said) = of.differs(fit(&of.chi, start), 0.02) {
+                        wrong.push(format!("{start:?}: {said}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+}
+
+#[test]
+fn a_distance_alone_in_the_middle_of_its_range_changes_nothing() {
+    let mut wrong = Vec::new();
+    for mut of in all() {
+        let best = [0, 1, 2, 3].map(|j| of.best(j));
+        let mut alone = best.map(|best| (best, best, best));
+        alone[3] = free()[3];
+        of.free = fit(&of.chi, alone).unwrap();
+        // As they are typed: the middle of these is off them by rounding.
+        let typed = |v: f64| (v * 1e2).round() / 1e2;
+        for middle in (250..262).map(|r| typed(0.01 * f64::from(r))) {
+            for half in [0.02, 0.05, 0.1, 0.15, 0.2] {
+                if (best[3] - middle).abs() < 0.9 * half {
+                    alone[3] = (middle, typed(middle - half), typed(middle + half));
+                    if let Some(said) = of.differs(fit(&of.chi, alone), 0.02) {
+                        wrong.push(format!("{middle} +- {half}: {said}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+}
+
+/// Nothing but rounding is left of data that the model gives exactly.
+#[test]
+fn exact_data_are_matched_from_the_middle_of_any_ranges() {
+    let ranges = [(1.0, 0.5), (0.0, 10.0), (0.005, 0.005), (2.55, 0.05)];
+    let mut wrong = Vec::new();
+    for truth in TRUTHS {
+        let [amp, e, ss, r] = truth;
+        let mut model = set(vec![0.0; 300], [amp, e, ss, r - REFF].map(Spec::Const));
+        feffit_eval(&mut Parameters::new(), &mut model).unwrap();
+        let chi = model[0].dataset.model_chi_sum().unwrap();
+        for beside in [0.0, 1e-15, 1e-12, 1e-3] {
+            let start = ranges.map(|(m, h)| (m + beside * h, m - h, m + h));
+            let fit = fit(&chi, start).unwrap();
+            let off = |(b, (truth, of)): (&Best, (f64, (&str, f64, f64)))| {
+                (b.value - truth).abs() > 1e-6 * of.2 || b.stderr.is_some()
+            };
+            if fit.best.iter().zip(truth.into_iter().zip(OF)).any(off) {
+                wrong.push(format!("{truth:?} from {start:?}: {:?}", fit.best));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// Runs a case for each of the data and variables, and names those that differ.
 fn sweep(cases: impl Fn(&Of, usize, &mut dyn FnMut(&str, From, f64)) + Sync) {
     let all = all();
@@ -291,11 +378,11 @@ fn a_range_of_any_width_changes_nothing() {
                 if !(min < best - 0.1 * half && best + 0.1 * half < max) {
                     continue;
                 }
-                // In a range that is so much wider than its value, lmfit's own
-                // search from elsewhere ends beside the least misfit, and by
-                // more yet the value has as few digits as is said here.
-                let from = if decade < 6 { start + off } else { best };
-                let most = if decade < 10 { 0.05 } else { 0.1 };
+                // The widest leave the value hardly more digits than are asked
+                // for here, and a search over them as few.
+                let coarse = width * f64::EPSILON > 0.01 * of.free.best[j].stderr.unwrap();
+                let from = if coarse { best } else { start + off };
+                let most = if coarse { 0.1 } else { 0.05 };
                 run(&format!("in 1e{decade} times"), (from, min, max), most);
             }
         }
@@ -393,4 +480,196 @@ fn a_start_anywhere_in_a_range_changes_nothing() {
             }
         }
     });
+}
+
+/// The misfit of the values `of`, which are held.
+fn misfit(chi: &[f64], of: [f64; 4]) -> f64 {
+    let [amp, e, ss, r] = of;
+    let mut set = set(chi.to_vec(), [amp, e, ss, r - REFF].map(Spec::Const));
+    feffit_eval(&mut Parameters::new(), &mut set).unwrap();
+    let left = set[0].dataset.residual(false).unwrap();
+    left.iter().map(|v| v * v).sum()
+}
+
+/// The values of `fit`, and those that `of` holds.
+fn values(fit: &FeffitResult, of: [From; 4]) -> [f64; 4] {
+    let mut best = fit.best.iter().map(|b| b.value);
+    of.map(|(held, min, max)| {
+        if min == max {
+            held
+        } else {
+            best.next().unwrap()
+        }
+    })
+}
+
+/// The least misfit inside the ranges `of` that searches without any reach from
+/// `start`, and the variables on a bound there: where a search ends past bounds,
+/// one of these values is on its own.
+fn least(chi: &[f64], start: [f64; 4], of: [From; 4]) -> (f64, Vec<&'static str>) {
+    let held = |j: usize| of[j].1 == of[j].2;
+    let free = [0, 1, 2, 3].map(|j| {
+        if held(j) {
+            of[j]
+        } else {
+            (start[j], -NONE, NONE)
+        }
+    });
+    if (0..4).all(held) {
+        return (misfit(chi, of.map(|o| o.0)), Vec::new());
+    }
+    let ends = values(&fit(chi, free).unwrap(), free);
+    let past = |j: &usize| ends[*j] < of[*j].1 || of[*j].2 < ends[*j];
+    let on = |j: usize| {
+        let bound = ends[j].clamp(of[j].1, of[j].2);
+        let mut of = of;
+        of[j] = (bound, bound, bound);
+        let (least, mut on) = least(chi, start, of);
+        on.push(OF[j].0);
+        (least, on)
+    };
+    let past = (0..4).filter(past).map(on);
+    past.min_by(|a, b| a.0.total_cmp(&b.0))
+        .unwrap_or_else(|| (misfit(chi, ends), Vec::new()))
+}
+
+/// A fit of some of the variables, the others held at the truth, in random ranges
+/// and from starts of every kind that a range has.
+struct Random {
+    chi: Vec<f64>,
+    truth: [f64; 4],
+    of: [From; 4],
+    kinds: Vec<&'static str>,
+}
+
+impl Random {
+    fn new(seed: &mut u64) -> Random {
+        let mut truth = [0.0; 4];
+        for (truth, (least, most)) in truth.iter_mut().zip([
+            (0.6, 1.1),
+            (-4.0, 4.0),
+            (0.002, 0.012),
+            (REFF - 0.03, REFF + 0.03),
+        ]) {
+            *truth = least + next(seed) * (most - least);
+        }
+        let chi = data(truth, 1e-4 + 1e-3 * next(seed));
+        let two_sided = (4.0 * next(seed)) as usize;
+        let (mut of, mut kinds) = (truth.map(|v| (v, v, v)), Vec::new());
+        for j in 0..4 {
+            if j != two_sided && next(seed) < 0.3 {
+                continue;
+            }
+            let (min, max) = Random::range(truth[j], j, j == two_sided, seed);
+            let (start, kind) = Random::start(truth[j], (min, max), j, seed);
+            of[j] = (start, min, max);
+            kinds.push(kind);
+        }
+        Random {
+            chi,
+            truth,
+            of,
+            kinds,
+        }
+    }
+
+    /// A range of few digits about `truth`, in one of 4 cases beside it.
+    fn range(truth: f64, j: usize, two_sided: bool, seed: &mut u64) -> (f64, f64) {
+        let half = OF[j].2;
+        let digits = [1e3, 1e2, 1e4, 1e3][j];
+        let round = |v: f64| (v * digits).round() / digits;
+        let (below, above) = (next(seed), next(seed));
+        let by = match next(seed) {
+            ..0.12 => 1.1 * below,
+            ..0.24 => -1.1 * above,
+            _ => 0.0,
+        };
+        let mut min = round(truth + (by - below) * half);
+        let mut max = round(truth + (by + above) * half).max(min + 2.0 / digits);
+        if j != 1 && j != 3 && (min < 0.0 || next(seed) < 0.3) {
+            (min, max) = (0.0, if max > 0.0 { max } else { half });
+        }
+        if j == 1 && next(seed) < 0.3 {
+            max = max.abs().max(min.abs());
+            min = -max;
+        }
+        match next(seed) {
+            _ if two_sided => (min, max),
+            ..0.2 => (-NONE, max),
+            ..0.4 => (min, NONE),
+            ..0.55 => (-NONE, NONE),
+            _ => (min, max),
+        }
+    }
+
+    fn start(truth: f64, (min, max): (f64, f64), j: usize, seed: &mut u64) -> (f64, &'static str) {
+        let (half, middle) = (OF[j].2, 0.5 * (min + max));
+        let (two, one) = (middle.is_finite(), min.is_finite() || max.is_finite());
+        // a distance of 0 has no χ(k)
+        let zero = j != 3 && (min..=max).contains(&0.0);
+        let beside = 10f64.powf(-6.0 - 11.0 * next(seed)) * (next(seed) - 0.5).signum();
+        let inside = |by: f64| match max.is_finite() && (!min.is_finite() || beside > 0.0) {
+            true => (max - by).max(min),
+            false => (min + by).min(max),
+        };
+        match (7.0 * next(seed)) as usize {
+            0 | 1 if two => (middle, "the middle"),
+            2 | 3 if two => (middle + beside * (max - min), "beside the middle"),
+            4 if one => (inside(0.0), "a bound"),
+            5 if one => (inside(1e3 * beside.abs() * half), "beside a bound"),
+            0 | 6 if zero => (0.0, "0"),
+            1 | 5 if zero => ((beside * half).clamp(min, max), "beside 0"),
+            _ if two => (min + next(seed) * (max - min), "anywhere"),
+            _ => {
+                let start = truth + half * (next(seed) - 0.5);
+                (start.clamp(min, max), "anywhere")
+            }
+        }
+    }
+}
+
+/// Random data, variables, ranges and starts: a fit ends at the least misfit in
+/// its ranges, or tells that it has no uncertainties. A start as far off as these
+/// may lie nearer to another minimum, but none of these cases ends in one.
+#[test]
+fn a_fit_from_anywhere_in_any_ranges_ends_at_the_least_misfit() {
+    let case = |i: u64| {
+        let mut seed = 1000 + i;
+        (0..5).for_each(|_| _ = next(&mut seed));
+        let Random {
+            chi,
+            truth,
+            of,
+            kinds,
+        } = Random::new(&mut seed);
+        let what = format!("{i}: {of:?} from {kinds:?}");
+        let fit = match fit(&chi, of) {
+            Ok(fit) => fit,
+            Err(e) => return Some((true, format!("{what}: {e}"))),
+        };
+        let (least, on) = least(&chi, truth, of);
+        let over = misfit(&chi, values(&fit, of)) / least - 1.0;
+        let more = format!("{what}: {over:e} more misfit, on {:?}", fit.on_bound);
+        if let Err(why) = &fit.covar {
+            return (over > 1e-3).then(|| (false, format!("{more}, {why}")));
+        }
+        // The last step to a bound may be one that takes next to nothing.
+        let same = on.len() == fit.on_bound.len()
+            && on.iter().all(|n| fit.on_bound.contains(&n.to_string()));
+        let without: Vec<_> = fit.best.iter().filter(|b| b.stderr.is_none()).collect();
+        let sound = without.len() == fit.on_bound.len();
+        let ended = over < 1e-3 && sound && (same || over > 1e-6);
+        (!ended).then(|| (true, format!("{more}, not {on:?}")))
+    };
+    let cases: Vec<u64> = (0..400).collect();
+    let each: Vec<_> = std::thread::scope(|s| {
+        let some = cases
+            .chunks(25)
+            .map(|some| s.spawn(move || some.iter().filter_map(|&i| case(i)).collect::<Vec<_>>()));
+        let some: Vec<_> = some.collect();
+        some.into_iter().flat_map(|s| s.join().unwrap()).collect()
+    });
+    let (wrong, elsewhere): (Vec<_>, Vec<_>) = each.into_iter().partition(|(wrong, _)| *wrong);
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+    assert!(elsewhere.len() <= 4, "{elsewhere:#?}");
 }

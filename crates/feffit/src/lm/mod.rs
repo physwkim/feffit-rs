@@ -18,9 +18,11 @@
 //! ```
 
 mod bounded;
+mod linear;
 mod lmdif;
 
 pub(crate) use bounded::{Bounds, NoSpread, Spread, bounded_leastsq};
+pub(crate) use linear::Linear;
 
 /// The misfit, Σ residual² over Σ data², up to which a fit matches its data
 /// exactly: 1e-7 of them, as a file in single precision rounds them and about

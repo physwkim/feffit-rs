@@ -678,9 +678,10 @@ versioned independently.
 - A theory standard with a point that is no number is refused when it is
   loaded, and the one before stays, instead of giving an unfitted
   background without a word.
-- Feffit: a variable that starts in the middle of its min–max range is
-  fitted. Rounding could leave it at its start, as in larch, with the
-  other values off and all uncertainties missing.
+- A fit whose values start in the middle of their min–max ranges, or next
+  to it, no longer stays at its start, as in larch: a bounded fit is
+  searched on until no step inside the ranges makes it better, and says
+  so when it gives up before that. Peak fits and the PCA scale too.
 - Feffit: a definition such as `b + 0.001*sqrt(dT)` with dT fixed at 0
   has the uncertainty of b, as in larch, and not ± 0.
 - **Scans with a missing or infinite energy**: Edit μ(E) opens with the

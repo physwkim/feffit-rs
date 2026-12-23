@@ -193,3 +193,27 @@ fn pca_fit_matches_larch() {
         (fit.chi_square - chisq).abs()
     );
 }
+
+/// The scale is as good for data in any unit.
+#[test]
+fn pca_fit_scales_a_spectrum_of_any_size() {
+    let r = load_ref();
+    let model = pca_train(&r.ydat).expect("train");
+    let scaled = |by: f64| {
+        let unknown: Vec<f64> = r.unknown.iter().map(|v| v * by).collect();
+        let fit = pca_fit(&unknown, &model, r.ncomps, true).expect("fit");
+        (fit.data_scale * by, fit.chi_square)
+    };
+    let (scale, chisq) = scaled(1.0);
+    for decade in -12..=8 {
+        let (of, left) = scaled(10f64.powi(decade));
+        assert!(
+            (of / scale - 1.0).abs() < 1e-5,
+            "1e{decade}: {of}, not {scale}"
+        );
+        assert!(
+            (left / chisq - 1.0).abs() < 1e-5,
+            "1e{decade}: {left}, not {chisq}"
+        );
+    }
+}

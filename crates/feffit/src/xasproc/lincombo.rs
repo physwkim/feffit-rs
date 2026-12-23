@@ -22,7 +22,7 @@
 //! `vary_e0` would need an energy-shift cubic re-interpolation and is not
 //! ported.
 
-use crate::lm::{Bounds, Spread};
+use crate::lm::{Bounds, Linear, Spread};
 use crate::number;
 use nalgebra::{DMatrix, DVector};
 
@@ -205,7 +205,7 @@ pub fn lincombo_fit(
         &rates,
         &weights[..nvary],
         bounds,
-        ROUNDING * a.norm(),
+        Linear::ROUNDING * a.norm(),
         redchi,
         rfactor,
     );
@@ -235,9 +235,6 @@ pub fn lincombo_fit(
     })
 }
 
-/// The part of the standards that is only their rounding.
-const ROUNDING: f64 = 1e-12;
-
 /// The weights of the columns of `a` with the least misfit to `y`, and whether
 /// the last is 0 because the others sum to more than 1. Where several have it,
 /// as with two standards alike, those near equal weights are taken.
@@ -251,7 +248,7 @@ fn least_misfit(a: &DMatrix<f64>, y: &[f64], sum_to_one: bool, bounds: Bounds) -
     let of = |k: usize, bounds: Bounds, whole: bool| Linear {
         a: r.columns(0, k).into_owned(),
         y: r.column(n).into_owned(),
-        bounds,
+        bounds: vec![bounds; k],
         whole,
     };
     let equal = DVector::from_element(n, 1.0 / n as f64);
@@ -269,103 +266,6 @@ fn least_misfit(a: &DMatrix<f64>, y: &[f64], sum_to_one: bool, bounds: Bounds) -
         }
     }
     (whole.iter().map(|w| w.min(bounds.max)).collect(), false)
-}
-
-/// The least misfit of `a w` to `y` with every weight in `bounds` and, for
-/// `whole`, their sum 1.
-struct Linear {
-    a: DMatrix<f64>,
-    y: DVector<f64>,
-    bounds: Bounds,
-    whole: bool,
-}
-
-impl Linear {
-    /// The weights, from `w` by the active-set method, and their misfit.
-    ///
-    /// The problem is convex: where no weight on a bound lowers the misfit by
-    /// leaving it, the misfit is the least there is. Each round lowers it, so
-    /// no set of weights on bounds comes twice.
-    fn solve(&self, mut w: DVector<f64>) -> (DVector<f64>, f64) {
-        let mut free: Vec<usize> = (0..w.len()).collect();
-        self.settle(&mut w, &mut free);
-        let mut misfit = self.misfit(&w);
-        while let Some(next) = self.released(&w, &free, misfit) {
-            (w, free, misfit) = next;
-        }
-        (w, misfit)
-    }
-
-    fn misfit(&self, w: &DVector<f64>) -> f64 {
-        (&self.a * w - &self.y).norm()
-    }
-
-    /// Take the `free` weights to their least misfit, leaving on its bound, and
-    /// out of `free`, each that meets one on the way.
-    fn settle(&self, w: &mut DVector<f64>, free: &mut Vec<usize>) {
-        loop {
-            let mut a = self.a.select_columns(&*free);
-            if self.whole {
-                let mean = a.column_mean();
-                a.column_iter_mut().for_each(|mut c| c -= &mean);
-            }
-            let rounding = ROUNDING * self.a.norm() / a.norm();
-            let step = lstsq(&a, &(&self.y - &self.a * &*w), Some(rounding)).x;
-            let part = |k: usize| {
-                let end = match step[k] {
-                    s if s < 0.0 => self.bounds.min,
-                    s if s > 0.0 => self.bounds.max,
-                    _ => return f64::INFINITY,
-                };
-                (end - w[free[k]]) / step[k]
-            };
-            let first = (0..free.len()).min_by(|&i, &j| part(i).total_cmp(&part(j)));
-            let first = first.map(|k| (k, part(k))).filter(|f| f.1 < 1.0);
-            let by = first.map_or(1.0, |f| f.1);
-            for (&i, s) in free.iter().zip(&step) {
-                w[i] = (w[i] + by * s).clamp(self.bounds.min, self.bounds.max);
-            }
-            let Some((k, _)) = first else { return };
-            let i = free.remove(k);
-            w[i] = if step[k] < 0.0 {
-                self.bounds.min
-            } else {
-                self.bounds.max
-            };
-        }
-    }
-
-    /// The weights, those free and their misfit after one now on its bound was
-    /// let go, if that lowers the `misfit`.
-    fn released(
-        &self,
-        w: &DVector<f64>,
-        free: &[usize],
-        misfit: f64,
-    ) -> Option<(DVector<f64>, Vec<usize>, f64)> {
-        let slopes = self.a.tr_mul(&(&self.a * w - &self.y));
-        let level = if self.whole {
-            free.iter().map(|&i| slopes[i]).sum::<f64>() / free.len() as f64
-        } else {
-            0.0
-        };
-        let mut inward: Vec<(f64, usize)> = (0..w.len())
-            .filter(|i| !free.contains(i))
-            .map(|i| match slopes[i] - level {
-                s if w[i] == self.bounds.min => (-s, i),
-                s => (s, i),
-            })
-            .filter(|&(gain, _)| gain > 0.0)
-            .collect();
-        inward.sort_by(|a, b| b.0.total_cmp(&a.0));
-        inward.into_iter().find_map(|(_, i)| {
-            let (mut w, mut free) = (w.clone(), free.to_vec());
-            free.push(i);
-            self.settle(&mut w, &mut free);
-            let less = self.misfit(&w);
-            (less < misfit).then_some((w, free, less))
-        })
-    }
 }
 
 #[cfg(test)]
