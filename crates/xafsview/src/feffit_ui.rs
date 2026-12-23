@@ -1688,7 +1688,7 @@ impl FeffitUi {
                 }
                 pairs.sort_by(|a, b| b.2.abs().total_cmp(&a.2.abs()));
                 if pairs.is_empty() {
-                    s.push_str("  (fewer than two free variables off their bounds)\n");
+                    s.push_str("  (fewer than two free variables with an uncertainty)\n");
                 }
                 for (i, j, c) in pairs {
                     s.push_str(&format!(
@@ -2816,13 +2816,20 @@ pub fn no_errors(res: &FeffitResult) -> Option<String> {
     if let Err(why) = &res.covar {
         return Some(format!("no uncertainties: {why}"));
     }
-    let on = (!res.on_bound.is_empty()).then(|| res.on_bound.join(", "));
-    on.map(|on| {
-        format!(
-            "no uncertainty for {on}: ended on the min or max; widen or clear it, or fix the \
-             variable"
-        )
-    })
+    if res.on_bound.is_empty() {
+        return None;
+    }
+    let on = res.on_bound.join(", ");
+    let mut why = format!(
+        "no uncertainty for {on}: ended on the min or max; widen or clear it, or fix the variable"
+    );
+    if !res.without_effect.is_empty() {
+        let lost = res.without_effect.join(", ");
+        why.push_str(&format!(
+            "; no uncertainty for {lost}: no effect with {on} on the min or max"
+        ));
+    }
+    Some(why)
 }
 
 /// A statistics grid row.

@@ -7515,6 +7515,101 @@ mod output_files {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// The fourth cumulant of a path whose amplitude ended at 0 changes nothing:
+    /// each text with a dash for it says so.
+    #[test]
+    fn a_fit_says_which_variables_changed_nothing() {
+        use crate::feffit_ui::ReportKind;
+        use crate::mcp::McpRequest as Ask;
+        use serde_json::{from_value, json};
+
+        let dir = sweep_folder("withouteffect");
+        let mut h = app_on(&dir, "project", |h, dir| load(h, &[dir.join("cu.dat")]));
+        let data = concat!(env!("CARGO_MANIFEST_DIR"), "/../feffit/tests/data");
+        for file in ["feff0001.dat", "feff0002.dat"] {
+            let path = from_value(json!({ "path": format!("{data}/{file}") })).unwrap();
+            h.state_mut().mcp_add_path(path).unwrap();
+        }
+        let vary = json!({ "feffit": { "params": [
+            { "name": "amp2", "kind": "vary", "value": 0.5 },
+        ] } });
+        h.state_mut()
+            .apply_mcp_params(from_value(vary).unwrap())
+            .unwrap();
+        h.state_mut().tab = Tab::Feffit;
+        let name = "feffit_batch".to_owned();
+        ask(&mut h, |reply| Ask::OpenWindow { name, reply }).unwrap();
+        let set_second = |h: &mut Harness<'static, XafsViewApp>, args: serde_json::Value| {
+            let args = from_value(args).unwrap();
+            ask(h, |reply| Ask::SetPath { args, reply }).unwrap();
+        };
+        let run = |h: &mut Harness<'static, XafsViewApp>, mode: &str| {
+            let mode = Some(mode.to_owned());
+            ask(h, |reply| Ask::RunFit { mode, reply }).unwrap()
+        };
+
+        let sigma2 = json!({ "enabled": true, "kind": "expr", "expr": "sig1" });
+        set_second(
+            &mut h,
+            json!({ "index": 1, "s02": "-0.1", "sigma2": sigma2 }),
+        );
+        run(&mut h, "nofit");
+        let model = h.state().feffit.plot().unwrap().model_chi.iter();
+        let model = model
+            .enumerate()
+            .map(|(i, v)| v + 1e-3 * (1.7 * i as f64).sin());
+        let model = model.collect();
+        h.state_mut().session.change(0, |g| g.chi = Some(model));
+        let fourth = json!({ "enabled": true, "kind": "guess", "value": 0.0 });
+        set_second(
+            &mut h,
+            json!({ "index": 1, "s02": "amp2", "fourth": fourth }),
+        );
+        h.run();
+        type_in(&mut h, "amp2 min; clear it for no bound", "0");
+
+        let why = "no uncertainty for fourth2: no effect with amp2 on the min or max";
+        let said = run(&mut h, "fit");
+        let args = from_value(json!({ "action": "run_all" })).unwrap();
+        let batch_said = ask(&mut h, |reply| Ask::FeffitBatch { args, reply }).unwrap();
+        let log = dir.join("log.txt");
+        let args = from_value(json!({ "action": "save_result", "path": log })).unwrap();
+        ask(&mut h, |reply| Ask::FeffitFile { args, reply }).unwrap();
+        let results = ask(&mut h, |reply| Ask::GetResults { reply }).unwrap();
+        h.run();
+        let shown: Vec<String> = h
+            .query_all_by(|n| n.role() == egui::accesskit::Role::Label)
+            .map(|n| n.accesskit_node().value().unwrap_or_default())
+            .collect();
+        let feffit = &h.state().feffit;
+        for (what, text) in [
+            ("run_fit", said),
+            ("feffit_batch", batch_said),
+            ("get_results", results),
+            ("the saved result", std::fs::read_to_string(&log).unwrap()),
+            ("the window", shown.join("\n")),
+            ("Fit values", feffit.report_for(ReportKind::FitValues)),
+            ("Correlations", feffit.report_for(ReportKind::Correlations)),
+        ] {
+            assert!(text.contains(why), "{what} does not say why: {text}");
+        }
+
+        let hold = json!({ "feffit": { "params": [
+            { "name": "del_e0", "kind": "fixed" },
+            { "name": "alpha", "kind": "fixed" },
+        ] } });
+        h.state_mut()
+            .apply_mcp_params(from_value(hold).unwrap())
+            .unwrap();
+        let sigma2 = json!({ "enabled": true, "kind": "set" });
+        set_second(&mut h, json!({ "index": 0, "sigma2": sigma2 }));
+        run(&mut h, "fit");
+        let pairs = h.state().feffit.report_for(ReportKind::Correlations);
+        let none = "(fewer than two free variables with an uncertainty)";
+        assert!(pairs.contains(why) && pairs.contains(none), "{pairs}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// The header of an AUTOBK or a Feffit file tells the settings it was made with
     /// to their last digit, and in the original's decimals where those hold them.
     #[test]
