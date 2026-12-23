@@ -1056,7 +1056,7 @@ fn a_file_another_program_writes_is_not_read() {
 #[cfg(unix)]
 mod unix {
     use super::*;
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, chown, symlink};
 
     #[test]
     fn a_link_is_followed_to_the_file_it_leads_to() {
@@ -1098,6 +1098,26 @@ mod unix {
                 mode
             );
         }
+    }
+
+    #[test]
+    fn the_new_file_keeps_the_group_of_the_old_one() {
+        let folder = Folder::new("group");
+        let path = folder.join("a.h5");
+        write(&path, &small()).unwrap();
+        let own = fs::metadata(&path).unwrap().gid();
+        let groups = std::process::Command::new("id").arg("-G").output().unwrap();
+        let groups = String::from_utf8(groups.stdout).unwrap();
+        let mut groups = groups.split_whitespace().map(|id| id.parse().unwrap());
+        let Some(other) = groups.find(|id| *id != own) else {
+            eprintln!("in one group alone");
+            return;
+        };
+        chown(&path, None, Some(other)).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o660)).unwrap();
+        assert_eq!(write(&path, &small()).unwrap(), None);
+        let new = fs::metadata(&path).unwrap();
+        assert_eq!((new.gid(), new.mode() & 0o777), (other, 0o660));
     }
 
     /// Runs itself again where a file cannot grow past 8 blocks, which looks

@@ -1444,6 +1444,7 @@ dependencies = [
  "rayon",
  "rust-hdf5",
  "rustfft",
+ "rustix 1.1.4",
  "rusty-fitpack",
  "serde",
  "serde_json",

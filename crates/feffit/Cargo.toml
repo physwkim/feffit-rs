@@ -34,11 +34,15 @@ feff10 = { version = "0.2.4", optional = true }
 # feature. Pure Rust, no libhdf5.
 rust-hdf5 = { version = "0.8.7", default-features = false, features = ["deflate"], optional = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Gives a project file the access list of the one it replaces.
+rustix = { version = "1", features = ["fs"], optional = true }
+
 [features]
 default = ["feff10"]
 feff10 = ["dep:feff10"]
 spacegroup = ["dep:crystallographic-group"]
-hdf5 = ["dep:rust-hdf5"]
+hdf5 = ["dep:rust-hdf5", "dep:rustix"]
 
 [dev-dependencies]
 # Test protocol (`--list`, `--exact`, `--skip`, nextest's per-test processes)

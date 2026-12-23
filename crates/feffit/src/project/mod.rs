@@ -140,8 +140,8 @@ impl From<io::Error> for ProjectError {
 /// A link that leads to no value and no group of `root` is refused.
 /// Where `path` is a symbolic link, the file it leads to is the one replaced.
 ///
-/// The new file gets the permissions of the old one. Where the system does not
-/// let it, it is open to its owner alone, and the text returned says so.
+/// The new file is open to those the old one was open to. Where the system does
+/// not let it be, it is open to fewer, and the text returned says so.
 pub fn save(
     path: impl AsRef<Path>,
     root: &Group,
