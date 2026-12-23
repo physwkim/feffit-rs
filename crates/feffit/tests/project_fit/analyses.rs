@@ -98,6 +98,7 @@ fn full() -> Analyses {
     let mut all = run();
     all.peaks.on_bound = vec![(0, 2), (1, 3)];
     all.peaks.without_effect = vec![(0, 1)];
+    all.peaks.errors = vec![[Some(0.01), Some(0.02), Some(0.03), Some(0.04)]; 2];
     all.peaks.gave_up = Some(400);
     all.fit.gave_up = Some(17);
     all
@@ -107,6 +108,7 @@ fn full() -> Analyses {
 fn bare() -> Analyses {
     let mut all = full();
     all.peaks.gave_up = None;
+    all.peaks.errors = vec![[None; 4]; 2];
     all.fit.gave_up = None;
     all
 }
@@ -138,14 +140,15 @@ impl Rng {
     fn peaks(&mut self) -> PeakFit {
         let lineshapes = self.list(Rng::lineshape);
         let (n, shapes) = (self.below(4), lineshapes.len());
-        let error = |rng: &mut Rng| rng.maybe(Rng::number).filter(|e| !e.is_nan());
         PeakFit {
             energy: self.curve(n),
             data: self.curve(n),
             model: self.curve(n),
             residual: self.curve(n),
             components: self.table(shapes, n),
-            errors: (0..shapes).map(|_| [(); 4].map(|()| error(self))).collect(),
+            errors: (0..shapes)
+                .map(|_| [(); 4].map(|()| self.maybe(Rng::number)))
+                .collect(),
             on_bound: self.some_of(&lineshapes),
             without_effect: self.some_of(&lineshapes),
             lineshapes,
@@ -231,6 +234,61 @@ fn a_shape_is_stored_by_its_name() {
 }
 
 #[test]
+fn a_value_of_a_lineshape_is_stored_by_the_name_it_is_shown_with() {
+    use Shape::*;
+    let of_steps = ["center", "height", "name", "shape", "unused", "width"];
+    let of_peaks = ["e0", "height", "name", "shape", "sigma", "unused"];
+    for (shape, names, last) in [
+        (Atan, of_steps, "unused"),
+        (Erf, of_steps, "unused"),
+        (Logistic, of_steps, "unused"),
+        (Gaussian, of_peaks, "unused"),
+        (Lorentzian, of_peaks, "unused"),
+        (StudentsT, of_peaks, "unused"),
+        (Voigt, of_peaks, "gamma"),
+        (PseudoVoigt, of_peaks, "fraction"),
+        (Pearson7, of_peaks, "exponent"),
+    ] {
+        let mut names = names.map(|name| if name == "unused" { last } else { name });
+        names.sort();
+        let mut all = full();
+        let peaks = &mut all.peaks;
+        peaks.lineshapes[1].shape = shape;
+        peaks.lineshapes[1].values = [0.1, 0.2, 0.3, 0.4];
+        peaks.lineshapes[1].fixed = [false, false, false, true];
+        peaks.errors[1] = [None, Some(0.02), None, None];
+        peaks.on_bound = vec![(1, 2)];
+        peaks.without_effect = vec![(1, 0)];
+
+        let mut root = root_of(&all).unwrap();
+        let Member::Group(lineshape) = member_at(&mut root, "/all/peaks/lineshapes/00002") else {
+            panic!("{shape:?}");
+        };
+        assert!(lineshape.members.keys().eq(&names), "{lineshape:?}");
+        let of = |name: &str| {
+            let of = lineshape.section(name).unwrap();
+            let is = |what: &str| of.members[what] == Value::Flag(true).into();
+            (
+                f64::read(&of.members["value"]).unwrap(),
+                (of.members.get("stderr")).map(|stderr| f64::read(stderr).unwrap()),
+                ["fixed", "on_bound", "without_effect"].map(is),
+            )
+        };
+        let (at, wide) = match shape.is_step() {
+            true => ("center", "width"),
+            false => ("e0", "sigma"),
+        };
+        assert_eq!(of("height"), (0.1, None, [false, false, true]));
+        assert_eq!(of(at), (0.2, Some(0.02), [false; 3]));
+        assert_eq!(of(wide), (0.3, None, [false, true, false]));
+        assert_eq!(of(last), (0.4, None, [true, false, false]));
+
+        let back = all_of(root).unwrap().peaks;
+        assert_eq!(format!("{back:?}"), format!("{:?}", all.peaks));
+    }
+}
+
+#[test]
 fn a_damaged_analysis_is_refused_at_its_place() {
     let root = root_of(&full()).unwrap();
     a_member_gone_is_missed(&root, &[root_of(&bare()).unwrap()], &again);
@@ -292,8 +350,6 @@ fn lists_that_belong_together_are_of_one_length() {
     for of in [
         "/all/peaks/curves/data: has 49 points and curves/energy 50",
         "/all/peaks/curves/components: has 1 rows for 2 lineshapes",
-        "/all/peaks/stderr: has 1 rows for 2 lineshapes",
-        "/all/peaks/stderr: has 3 values, not four",
         "/all/model/curves/training: has 59 points and curves/mean 60",
         "/all/model/ind: has 2 rows for 3 spectra",
         "/all/fit/curves/fit: has 59 points and curves/data 60",
@@ -308,24 +364,23 @@ fn what_an_analysis_counts_is_there() {
     let changes: [(Change, &str); 9] = [
         (
             |all| all.peaks.on_bound = vec![(2, 0)],
-            "/all/peaks/on_bound: has value 0 of lineshape 2, counted from 0, which is not there",
+            "/all/peaks/lineshapes/00003: is not there, and on_bound is said of it",
         ),
         (
-            // An error function has three values.
             |all| all.peaks.on_bound = vec![(0, 3)],
-            "/all/peaks/on_bound: has value 3 of lineshape 0, counted from 0, which is not there",
+            "/all/peaks/lineshapes/00001/unused: is not of its shape, and on_bound is said of it",
         ),
         (
-            |all| all.peaks.without_effect = vec![(1, 3), (1, 4)],
-            "/all/peaks/without_effect: has value 4 of lineshape 1, counted from 0, which is not there",
+            |all| all.peaks.without_effect = vec![(1, 3), (0, 3)],
+            "/all/peaks/lineshapes/00001/unused: is not of its shape, and without_effect is said of it",
         ),
         (
             |all| all.peaks.ndata = 3,
             "/all/peaks/ndata: is 3, and curves/energy has 50",
         ),
         (
-            |all| all.peaks.errors[1][0] = Some(f64::NAN),
-            "/all/peaks/stderr: has a NaN, which stands for a value that is not known",
+            |all| all.peaks.errors.truncate(1),
+            "/all/peaks/lineshapes: has errors for 1, of 2",
         ),
         (
             |all| all.model.nsig = 3,

@@ -551,24 +551,6 @@ impl Stored for (f64, f64) {
     }
 }
 
-/// As one list, pair after pair.
-impl Stored for Vec<(usize, usize)> {
-    fn store(&self) -> Done<Member> {
-        let numbers = self.iter().flat_map(|&(first, last)| [first, last]);
-        numbers.collect::<Vec<usize>>().store()
-    }
-
-    fn read(member: &Member) -> Done<Vec<(usize, usize)>> {
-        let numbers = Vec::<usize>::read(member)?;
-        let (pairs, rest) = numbers.as_chunks::<2>();
-        if !rest.is_empty() {
-            let problem = format!("has {} numbers, which are not pairs", numbers.len());
-            return Err(ProjectError::at("", problem));
-        }
-        Ok(pairs.iter().map(|&[first, last]| (first, last)).collect())
-    }
-}
-
 /// NaN stands in the file for a value that is not known.
 pub(super) fn known(value: &Option<f64>) -> Done<f64> {
     match value {

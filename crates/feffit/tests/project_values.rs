@@ -18,7 +18,7 @@ struct Inner {
 #[derive(Debug)]
 struct All {
     range: (f64, f64),
-    pairs: Vec<(usize, usize)>,
+    places: Vec<usize>,
     known: Vec<Option<f64>>,
     table: Vec<Vec<f64>>,
     small: u16,
@@ -34,14 +34,14 @@ feffit::record! {
 
 feffit::record! {
     struct All: "NXcollection" {
-        range in "eV", pairs, known, table, small, smalls, wide, wides, fit,
+        range in "eV", places, known, table, small, smalls, wide, wides, fit,
     }
 }
 
 fn plain() -> All {
     All {
         range: (-20.0, 30.0),
-        pairs: vec![(0, 3), (2, 1)],
+        places: vec![0, 3],
         known: vec![Some(0.5), None],
         table: vec![vec![1.0, 2.0, 3.0], vec![4.0, 5.0, 6.0]],
         small: 1,
@@ -69,7 +69,7 @@ fn text(all: &All) -> String {
     let fit = all.fit.as_ref().map(|inner| bits(inner.x));
     let All {
         range,
-        pairs,
+        places,
         small,
         smalls,
         wide,
@@ -77,7 +77,7 @@ fn text(all: &All) -> String {
         ..
     } = all;
     let range = (bits(range.0), bits(range.1));
-    format!("{range:?} {pairs:?} {known:?} {table:?} {small} {smalls:?} {wide} {wides:?} {fit:?}")
+    format!("{range:?} {places:?} {known:?} {table:?} {small} {smalls:?} {wide} {wides:?} {fit:?}")
 }
 
 fn edges() -> Vec<All> {
@@ -87,7 +87,7 @@ fn edges() -> Vec<All> {
         plain(),
         All {
             range: (-0.0, other_nan),
-            pairs: Vec::new(),
+            places: Vec::new(),
             known: Vec::new(),
             table: Vec::new(),
             small: 0,
@@ -98,7 +98,7 @@ fn edges() -> Vec<All> {
         },
         All {
             range: (f64::NEG_INFINITY, f64::INFINITY),
-            pairs: vec![(0, i64::MAX as usize)],
+            places: vec![0, i64::MAX as usize],
             known: vec![None, None, Some(-0.0), Some(f64::INFINITY)],
             table: vec![none.clone(), none.clone(), none],
             small: u16::MAX,
@@ -119,8 +119,8 @@ fn some(rng: &mut Rng) -> All {
     let columns = rng.below(4);
     All {
         range: (f64::from_bits(rng.next()), f64::from_bits(rng.next())),
-        pairs: (0..rng.below(4))
-            .map(|_| (rng.next() as usize >> 1, rng.below(5)))
+        places: (0..rng.below(4))
+            .map(|_| rng.next() as usize >> 1)
             .collect(),
         known: (0..rng.below(5))
             .map(|_| Some(f64::from_bits(rng.next())).filter(|x| !x.is_nan() && rng.below(3) > 0))
@@ -200,10 +200,10 @@ fn what_has_no_form_in_the_file_is_not_saved() {
         ),
         (
             All {
-                pairs: vec![(1, far)],
+                places: vec![1, far],
                 ..plain()
             },
-            "/all/pairs: is 9223372036854775808, out of the range of what it stands for",
+            "/all/places: is 9223372036854775808, out of the range of what it stands for",
         ),
     ];
     for (all, wanted) in cases {
@@ -217,7 +217,7 @@ fn what_has_no_form_in_the_file_is_not_saved() {
 fn what_stands_for_no_value_is_refused_with_its_place() {
     let other_nan = f64::from_bits(0xfff8_0000_0000_0123);
     let table = |rows, columns, values| Value::Grid(Grid::new(rows, columns, values).unwrap());
-    let cases: [(&str, Member, &str); 15] = [
+    let cases: [(&str, Member, &str); 14] = [
         (
             "range",
             Value::Reals(vec![1.0]).into(),
@@ -229,12 +229,7 @@ fn what_stands_for_no_value_is_refused_with_its_place() {
             "has 3 numbers, not two",
         ),
         (
-            "pairs",
-            Value::Wholes(vec![1, 2, 3]).into(),
-            "has 3 numbers, which are not pairs",
-        ),
-        (
-            "pairs",
+            "places",
             Value::Wholes(vec![1, -2]).into(),
             "is -2, out of the range of what it stands for",
         ),
