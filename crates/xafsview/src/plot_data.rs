@@ -40,6 +40,7 @@ use crate::status_log::{LogEntry, StatusLog, with_items};
 use crate::widgets::{
     delete_box, extent, file_name_of, keyed_row, keyed_rows, signal_unit, when_some,
 };
+use crate::work::{Made, Work};
 
 /// The "Items" of the Multiple peaks catching window: which feature to locate
 /// in the search range. (The original's derivative-based "Peak @ x" needs the
@@ -361,6 +362,16 @@ pub struct PlotDataWindow {
 
     /// Set whenever the overlay needs rebuilding (control change or new files).
     dirty: bool,
+}
+
+impl Work for PlotDataWindow {
+    /// The files are where they were read from.
+    fn work(&self, _: &Groups) -> Vec<Made> {
+        let fit = self.overlay.as_ref();
+        let fit = fit.map(|_| Made::One("the Feffit fit in Plot Data"));
+        let curves = Made::OfGroups("the Plot Data curves", self.loaded.groups().len());
+        fit.into_iter().chain([curves]).collect()
+    }
 }
 
 impl PlotDataWindow {

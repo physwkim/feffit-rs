@@ -123,6 +123,8 @@ impl XafsViewApp {
             atoms_tab,
             feff_tab,
             feff_inp,
+            // Not in the file yet.
+            plot_data: _,
         } = self.parts();
         let mut saved = Saved {
             root: Group::default(),

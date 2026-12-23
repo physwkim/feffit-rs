@@ -32,7 +32,9 @@ versioned independently.
   as that group's reference foil, and a group's foil is written back
   as a reference record tied to it. Each record names the file its
   group was read from. What cannot be carried over is named in the
-  log. The MCP tool `athena` does both.
+  log, and the save message names what else of the session the file
+  does not hold: groups not checked, fits, FEFF paths, results of the
+  windows. The MCP tool `athena` does both.
 - **Athena's group tools** (Tools menu, MCP `merge`, `align`, `difference`,
   `self_absorption`), each computing as Demeter does:
   - **Merge** of μ(E), normalized μ(E) or χ(k) on the standard's grid,

@@ -138,7 +138,9 @@ auto이면 파일마다 숫자와 열 이름을 보고 단위를 정하며, 괄�
   빠진 점은 그대로 적어 다시 열 때도 빠진 점이 되지만, Athena는 그런 group을
   잘못 계산하거나 계산하지 못하므로 어느 group인지 Log에 적습니다. 상태
   표시줄의 "N note(s) on the save"는 Log에 남긴 이런 알림의 수이며, 저장하지
-  못한 group의 수가 아닙니다.
+  못한 group의 수가 아닙니다. `.prj`에는 group만 들어가므로, 체크하지 않은
+  group이나 피팅·FEFF 경로·LCF·PCA 같은 나머지 작업이 있으면 저장 메시지 끝에
+  "Not in the file: …"로 적습니다.
 - JSON 형식으로 저장된 `.prj`도 엽니다. LCF·PCA 같은 분석 설정은 읽지 않고,
   저장은 늘 Perl 형식으로 합니다.
 

@@ -8,6 +8,7 @@ use crate::feffit_ui::{FeffitPlot, FeffitUi, TabRunFits};
 use crate::insitu_ui::InsituWindow;
 use crate::mback_ui::MbackWindow;
 use crate::peak_fit_ui::PeakFitWindow;
+use crate::plot_data::PlotDataWindow;
 use crate::session::{Groups, Session};
 use crate::watcher_ui::WatcherWindow;
 use crate::wavelet::WaveletWindow;
@@ -30,6 +31,7 @@ pub(super) struct Parts<'a> {
     pub(super) atoms_tab: &'a AtomsTab,
     pub(super) feff_tab: &'a FeffTab,
     pub(super) feff_inp: &'a String,
+    pub(super) plot_data: &'a PlotDataWindow,
 }
 
 impl XafsViewApp {
@@ -50,6 +52,7 @@ impl XafsViewApp {
             atoms_tab,
             feff_tab,
             feff_inp,
+            plot_data,
 
             // What a group was reduced with is in the group.
             reduction: _,
@@ -69,7 +72,6 @@ impl XafsViewApp {
             // Of files, which are read again.
             import: _,
             open_data: _,
-            plot_data: _,
             time_resolved: _,
 
             // Of nothing but the numbers typed into them.
@@ -131,6 +133,7 @@ impl XafsViewApp {
             atoms_tab,
             feff_tab,
             feff_inp,
+            plot_data,
         }
     }
 
@@ -150,6 +153,7 @@ impl XafsViewApp {
             atoms_tab,
             feff_tab,
             feff_inp,
+            plot_data,
         } = self.parts();
         let groups = &session.groups;
         let mut found = Vec::new();
@@ -157,7 +161,7 @@ impl XafsViewApp {
         if others > 0 {
             found.push(format!("{} not checked", Made::Many(others, "other group")));
         }
-        let parts: [&dyn Work; 12] = [
+        let parts: [&dyn Work; 13] = [
             feffit,
             tab_run,
             feffit_batch,
@@ -170,6 +174,7 @@ impl XafsViewApp {
             watcher,
             atoms_tab,
             feff_tab,
+            plot_data,
         ];
         let mut all: Vec<Made> = Vec::new();
         for made in parts.iter().flat_map(|part| part.work(groups)) {

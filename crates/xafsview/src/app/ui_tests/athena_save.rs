@@ -69,6 +69,7 @@ fn cases(path: &std::path::Path) -> Vec<(&'static str, Calls, &'static str)> {
                 ("open_window", json!({"name": "peak_fit"})),
                 ("open_window", json!({"name": "wavelet"})),
                 ("open_window", json!({"name": "insitu_map"})),
+                ("plot_data", json!({"graph_item": "k.chi", "kweight": 2})),
                 ("set_tab", json!({"tab": "Atoms"})),
             ],
             "",
@@ -162,6 +163,24 @@ fn cases(path: &std::path::Path) -> Vec<(&'static str, Calls, &'static str)> {
             "cell",
             vec![("build_feff_inp", copper)],
             "the cell of the Atoms tab, the feff.inp text",
+        ),
+        (
+            "curves",
+            vec![(
+                "plot_data",
+                json!({"graph_item": "k.chi", "action": "add_groups"}),
+            )],
+            "the Plot Data curves of 3 groups",
+        ),
+        (
+            "sent fit",
+            vec![
+                add.clone(),
+                fit.clone(),
+                ("remove_paths", json!({"indices": [0]})),
+                ("plot_data", json!({"action": "send_fit"})),
+            ],
+            "the fit of 3 groups, the Feffit fit in Plot Data",
         ),
         (
             "one checked",
