@@ -1228,9 +1228,9 @@ pub struct OpenDataArgs {
     pub mode: Option<String>,
     /// Energy column: a 0-based index or the column label.
     pub energy: Option<String>,
-    /// The unit that column has the energies in: "eV", "keV", or "auto" for
-    /// what each staged file's own numbers show. Another energy column starts
-    /// with "auto".
+    /// The unit that column has the energies in: "eV", "keV", or "auto" to go
+    /// by each staged file's own numbers and the column's label or XDI unit.
+    /// Another energy column starts with "auto".
     pub energy_unit: Option<String>,
     /// I₀ column (transmission / fluorescence).
     pub i0: Option<String>,

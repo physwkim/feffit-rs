@@ -765,8 +765,8 @@ impl ImportState {
                 .response
                 .labelled_by(name.id)
                 .on_hover_text(
-                    "The unit the files have their energies in; auto goes by the numbers \
-                     of each file",
+                    "The unit the files have their energies in; auto goes by each file's \
+                     numbers and the column's label or XDI unit",
                 );
         });
         ui.scope(|ui| match self.mode {
