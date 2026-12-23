@@ -4439,7 +4439,9 @@ impl XafsViewApp {
                                 first_err.get_or_insert((label.clone(), m));
                             }
                         }
-                        self.feffit_tab_run.fits.push((of, plot));
+                        if of != focused {
+                            self.feffit_tab_run.others.push((of, plot));
+                        }
                     }
                     told.push(if report.is_empty() {
                         format!("{label}: {msg}")
@@ -6450,7 +6452,7 @@ mod tests {
         let stamp = |i| session.groups.stamp(i);
         let t = TabRunFits {
             focused: Some(stamp(1)),
-            fits: (0..3).map(|i| (stamp(i), empty_fit_plot())).collect(),
+            others: vec![(stamp(0), empty_fit_plot()), (stamp(2), empty_fit_plot())],
         };
         let places = |s: &Session| {
             t.placed(&s.groups)
@@ -6460,7 +6462,7 @@ mod tests {
 
         let _ = session.remove_group(0);
         assert_eq!(t.focused_place(&session.groups), Some(0));
-        assert_eq!(places(&session), vec![(0, "g1".into()), (1, "g2".into())]);
+        assert_eq!(places(&session), vec![(1, "g2".into())]);
 
         let _ = session.remove_group(0);
         assert_eq!(t.focused_place(&session.groups), None);

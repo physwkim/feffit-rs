@@ -1009,11 +1009,10 @@ impl FeffitPlot {
 /// it was fitted under: labels can repeat, and places change.
 #[derive(Default)]
 pub struct TabRunFits {
-    /// The group whose fit [`FeffitUi`] holds in detail; its base curves are
-    /// drawn prominently and it is skipped in the overlay.
+    /// The group whose fit [`FeffitUi`] holds in detail.
     pub focused: Option<Stamp>,
-    /// Every fitted group: `(stamp, plot)`.
-    pub fits: Vec<(Stamp, FeffitPlot)>,
+    /// Every other fitted group: `(stamp, plot)`.
+    pub others: Vec<(Stamp, FeffitPlot)>,
 }
 
 impl TabRunFits {
@@ -1022,12 +1021,12 @@ impl TabRunFits {
         groups.place(self.focused?)
     }
 
-    /// The fits whose groups are loaded, as `(group index, group, plot)`.
+    /// The other fits whose groups are loaded, as `(group index, group, plot)`.
     pub fn placed<'a>(
         &'a self,
         groups: &'a Groups,
     ) -> impl Iterator<Item = (usize, &'a XasGroup, &'a FeffitPlot)> {
-        self.fits.iter().filter_map(|(of, p)| {
+        self.others.iter().filter_map(|(of, p)| {
             let i = groups.place(*of)?;
             Some((i, &groups[i], p))
         })
