@@ -4804,7 +4804,25 @@ fn a_derivative_graph_names_the_repeated_energies_it_has_gaps_at() {
     h.state_mut().session.current = Some(2);
     let third =
         format!("'third' has no derivative at {end} eV, the last energy used, measured twice");
-    assert_eq!(draw(&mut h, graph, false), Some(third));
+    assert_eq!(draw(&mut h, graph, false).as_ref(), Some(&third));
+
+    let turn = |h: &mut Harness<'static, XafsViewApp>, tab: &str| {
+        let tab = tab.to_owned();
+        output_files::ask(h, |reply| crate::mcp::McpRequest::SetTab { tab, reply }).unwrap()
+    };
+    assert_eq!(turn(&mut h, "Feffit"), "tab = \"Feffit\"");
+    let args = serde_json::from_value(json!({"graph": graph})).unwrap();
+    let behind = output_files::ask(&mut h, |reply| crate::mcp::McpRequest::SetGraph {
+        args,
+        reply,
+    });
+    let behind = behind.unwrap();
+    assert!(behind.contains("; not on screen: "), "{behind}");
+    assert!(!behind.contains("no derivative"), "{behind}");
+    let front = turn(&mut h, "Autobk");
+    assert_eq!(front, format!("tab = \"Autobk\"; {third}"));
+    h.run();
+    h.get_by_label(&third);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -4887,41 +4905,83 @@ fn a_loaded_groups_derivative_has_gaps_in_plot_data_and_names_them() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// The derivatives the Align window draws have the same gaps, and it says so
-/// while it draws them.
+/// The derivatives the Align window draws have the same gaps. It says so while
+/// it draws them and to the client, by the energies the groups have once they
+/// are shifted, and to the client as of the graph: the shift is found all the
+/// same.
 #[test]
-fn the_align_window_names_the_repeated_energies_its_curves_have_gaps_at() {
+fn an_alignment_names_the_repeated_energies_its_curves_have_gaps_at() {
     use crate::mcp::McpRequest as Ask;
-    let dir = folder("aligngaps", &[("cu.dat", CU_XMU), ("over.dat", CU_XMU)]);
+    let files = [("cu.dat", CU_XMU), ("over.dat", &*shifted(-2.0))];
+    let dir = folder("aligngaps", &files);
     let mut h = harness();
-    load(&mut h, &[dir.join("cu.dat"), dir.join("over.dat")]);
-    let draw = |h: &mut Harness<'static, XafsViewApp>, args: serde_json::Value| -> usize {
-        let args = serde_json::from_value(args).unwrap();
-        let _ = output_files::ask(h, |reply| Ask::Align { args, reply });
-        h.run();
-        let at = "'over' has no derivative at ";
-        h.query_all_by_label_contains(at).count()
+    load(&mut h, &files.map(|(name, _)| dir.join(name)));
+    let energy = |h: &Harness<'static, XafsViewApp>, i: usize, row: usize| {
+        h.state().session.groups[i].energy[row]
     };
-    let align = serde_json::json!({"standard": "cu", "data": ["over"], "apply": false});
-    let over = serde_json::json!({"mode": "calibrate", "group": "over"});
-    let cu = serde_json::json!({"mode": "calibrate", "group": "cu"});
+    let align = |h: &mut Harness<'static, XafsViewApp>, args: serde_json::Value| {
+        let args = serde_json::from_value(args).unwrap();
+        let told = output_files::ask(h, |reply| Ask::Align { args, reply });
+        h.run();
+        let shown = h.query_all_by_label_contains("' has no derivative at ");
+        let text = told.as_ref().unwrap_or_else(|failed| failed);
+        let named = text.matches("; in the graph '").count();
+        assert_eq!(shown.count(), named, "{text}");
+        assert!(named < 2, "{text}");
+        told
+    };
+    let says = |h: &Harness<'static, XafsViewApp>, text: &str, gaps: &str| {
+        h.get_by_label(gaps);
+        assert!(text.contains(&format!("; in the graph {gaps}")), "{text}");
+    };
+    let fit = json!({"standard": "cu", "data": ["over"], "apply": false});
+    let shift = json!({"standard": "cu", "data": ["over"]});
+    let over = json!({"mode": "calibrate", "group": "over", "to": 8979});
+    let cu = json!({"mode": "calibrate", "group": "cu"});
+    let beyond = json!({"mode": "calibrate", "group": "over", "from": 1, "to": 8979});
+    let gap =
+        |label: &str, at: f64| format!("'{label}' has no derivative at {at} eV, measured 3 times");
 
     let row = 110;
     measure_again(&mut h, 1, row, 2);
-    assert_eq!(draw(&mut h, align.clone()), 0);
-    assert_eq!(draw(&mut h, over.clone()), 0);
+    let told = align(&mut h, fit.clone()).unwrap();
+    assert!(!told.contains("no derivative"), "{told}");
     measure_again(&mut h, 1, row, 2);
-    let at = h.state().session.groups[1].energy[row];
-    let said = format!("'over' has no derivative at {at} eV, measured 3 times");
-    for args in [align.clone(), over] {
-        assert_eq!(draw(&mut h, args), 1);
-        h.get_by_label(&said);
+    let at = energy(&h, 1, row);
+    let told = align(&mut h, fit.clone()).unwrap();
+    assert!(told.starts_with("over: shift "), "{told}");
+    says(&h, &told, &gap("over", at));
+    let failed = align(&mut h, beyond).unwrap_err();
+    says(&h, &failed, &gap("over", at));
+    let mut before = at;
+    for args in [&shift, &over] {
+        let told = align(&mut h, args.clone()).unwrap();
+        let now = energy(&h, 1, row);
+        assert!((now - before).abs() > 0.1, "{before} {now}");
+        says(&h, &told, &gap("over", now));
+        before = now;
     }
-    assert_eq!(draw(&mut h, cu), 0);
+    let told = align(&mut h, cu).unwrap();
+    assert!(!told.contains("no derivative"), "{told}");
+
+    // Beyond the range fitted, then in it, where the standard gives no shift.
+    let end = h.state().session.groups[0].energy.len() - 5;
+    measure_again(&mut h, 0, end, 3);
+    let also = "; 1 more group drawn has such gaps";
+    let told = align(&mut h, fit.clone()).unwrap();
+    assert!(told.starts_with("over: shift "), "{told}");
+    says(&h, &told, &(gap("cu", energy(&h, 0, end)) + also));
+    h.state_mut().session.change(0, |g| {
+        g.energy.drain(end..end + 2);
+        g.mu.drain(end..end + 2);
+    });
     measure_again(&mut h, 0, row, 3);
-    draw(&mut h, align);
-    let first = said.replace("over", "cu");
-    h.get_by_label(&format!("{first}; 1 more group drawn has such gaps"));
+    let failed = align(&mut h, fit).unwrap_err();
+    assert!(
+        failed.contains("the standard has no derivative"),
+        "{failed}"
+    );
+    says(&h, &failed, &(gap("cu", energy(&h, 0, row)) + also));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

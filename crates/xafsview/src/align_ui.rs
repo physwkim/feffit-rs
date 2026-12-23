@@ -23,7 +23,7 @@ use crate::group_tools::{
     pick_each, pick_or_kept, show_e0_notes, tails, without,
 };
 use crate::limit::free;
-use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
+use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED, gaps_line};
 use crate::session::{Groups, Held};
 use crate::widgets::when_some;
 
@@ -533,6 +533,36 @@ impl AlignWindow {
         }
     }
 
+    /// The curve drawn of `g`, and where it has gaps.
+    fn curve(&self, g: &XasGroup) -> Option<(Vec<f64>, Option<String>)> {
+        let mu = self.with.spectrum(g)?;
+        let y = match self.mode {
+            Mode::Align => self.fit.derivative(&mu, &g.energy).ok()?,
+            Mode::Calibrate => dmude(&mu, &g.energy),
+        };
+        Some((y, derivative_gaps(&g.label, &g.energy, &mu)))
+    }
+
+    /// What a reply adds on the gaps the graph has once `changes` are made. It
+    /// says that they are the graph's: no shift is found from a curve with one.
+    fn gaps_after(&self, groups: &Groups, changes: &[GroupChange]) -> String {
+        let (first, data) = match self.mode {
+            Mode::Align => (self.standard, self.data_groups(groups)),
+            Mode::Calibrate => (self.target, Vec::new()),
+        };
+        let gaps = first.at(groups).into_iter().chain(data).filter_map(|i| {
+            let changed = changes.iter().find_map(|c| match c {
+                GroupChange::Replace(at, g) if *at == i => Some(g),
+                _ => None,
+            });
+            self.curve(changed.unwrap_or(&groups[i]))?.1
+        });
+        let line = gaps_line(&gaps.collect::<Vec<_>>());
+        tails(Vec::from_iter(
+            line.map(|gaps| format!("in the graph {gaps}")),
+        ))
+    }
+
     fn redraw(&mut self, groups: &Groups) {
         if self.dirty {
             self.rebuild_plot(groups);
@@ -546,12 +576,6 @@ impl AlignWindow {
         self.plot.set_x_markers(&[], RED);
         self.plot.set_graph_x_label("Energy (eV)");
         let fit = self.fit;
-        let deriv = |g: &XasGroup, with: AlignWith, shift: f64| {
-            let mu = with.spectrum(g)?;
-            let x: Vec<f64> = g.energy.iter().map(|e| e + shift).collect();
-            let gaps = derivative_gaps(&g.label, &g.energy, &mu);
-            Some((x, fit.derivative(&mu, &g.energy).ok()?, gaps))
-        };
         match self.mode {
             Mode::Align => {
                 self.plot.set_graph_title("Align");
@@ -564,11 +588,11 @@ impl AlignWindow {
                     YAxis::Left,
                 );
                 if let Some(s) = self.standard.get(groups)
-                    && let Some((x, y, gaps)) = deriv(s, self.with, 0.0)
+                    && let Some((y, gaps)) = self.curve(s)
                 {
                     self.gaps.extend(gaps);
                     self.plot
-                        .add_curve_with_legend(&x, &y, BLUE, s.label.clone());
+                        .add_curve_with_legend(&s.energy, &y, BLUE, s.label.clone());
                     if let Ok((_, e0)) = self.with.edge(s) {
                         self.plot
                             .set_x_markers(&[e0 + fit.range.0, e0 + fit.range.1], RED);
@@ -582,8 +606,9 @@ impl AlignWindow {
                 for (n, i) in self.data_groups(groups).into_iter().enumerate() {
                     let shift = shifts.iter().find(|(at, _)| *at == i);
                     let shift = shift.map_or(0.0, |(_, shift)| *shift);
-                    if let Some((x, y, gaps)) = deriv(&groups[i], self.with, shift) {
+                    if let Some((y, gaps)) = self.curve(&groups[i]) {
                         self.gaps.extend(gaps);
+                        let x: Vec<f64> = groups[i].energy.iter().map(|e| e + shift).collect();
                         let label = if shift == 0.0 {
                             groups[i].label.clone()
                         } else {
@@ -598,12 +623,11 @@ impl AlignWindow {
                 self.plot.set_graph_title("Calibrate");
                 self.plot.set_graph_y_label("dμ/dE", YAxis::Left);
                 if let Some(g) = self.target.get(groups)
-                    && let Some(mu) = self.with.spectrum(g)
+                    && let Some((y, gaps)) = self.curve(g)
                 {
-                    self.gaps.extend(derivative_gaps(&g.label, &g.energy, &mu));
-                    let (x, y) = (g.energy.clone(), dmude(&mu, &g.energy));
+                    self.gaps.extend(gaps);
                     self.plot
-                        .add_curve_with_legend(&x, &y, BLUE, g.label.clone());
+                        .add_curve_with_legend(&g.energy, &y, BLUE, g.label.clone());
                     if let Ok(c) = self.calibration(g) {
                         self.plot.set_x_markers(&[c.from, c.to], RED);
                     }
@@ -613,7 +637,7 @@ impl AlignWindow {
     }
 
     fn report(&mut self, ui: &mut egui::Ui, groups: &Groups) {
-        if let Some(gaps) = crate::plot::gaps_line(&self.gaps) {
+        if let Some(gaps) = gaps_line(&self.gaps) {
             ui.colored_label(ORANGE, gaps);
         }
         if self.mode == Mode::Calibrate {
@@ -722,18 +746,22 @@ impl AlignWindow {
                     msg.push_str(&format!("; not aligned: {}", failed.join("\n")));
                 }
                 msg += &left_out(groups, with, &self.data, self.standard);
-                let standard = standard.get(groups);
-                if table.is_empty() {
-                    return Worked::on(msg, with, standard).with_changes(Vec::new());
-                }
-                if !a.apply.unwrap_or(true) {
-                    return Ok(Worked::on(msg, with, standard).alone());
-                }
-                let (out, failed) = self.apply(groups, fallback);
+                let found = !table.is_empty();
+                let apply = a.apply.unwrap_or(true);
+                let (out, failed) = if found && apply {
+                    self.apply(groups, fallback)
+                } else {
+                    (Vec::new(), None)
+                };
                 if let Some(e) = failed {
                     msg.push_str(&format!("; {e}"));
                 }
-                Worked::on(msg, with, standard).with_changes(out)
+                msg += &self.gaps_after(groups, &out);
+                let worked = Worked::on(msg, with, standard.get(groups));
+                if found && !apply {
+                    return Ok(worked.alone());
+                }
+                worked.with_changes(out)
             }
             Mode::Calibrate => {
                 self.target = target;
@@ -750,8 +778,12 @@ impl AlignWindow {
                     given.to = Some(v);
                 }
                 let from_e0 = target.get(groups).filter(|_| given.from.is_none());
-                let (note, g) = self.calibrate(groups, fallback)?;
-                Worked::on(note, with, from_e0).with_changes(vec![g])
+                let (note, g) = self
+                    .calibrate(groups, fallback)
+                    .map_err(|e| e + &self.gaps_after(groups, &[]))?;
+                let changes = vec![g];
+                let note = note + &self.gaps_after(groups, &changes);
+                Worked::on(note, with, from_e0).with_changes(changes)
             }
         }
     }

@@ -21,7 +21,7 @@ use crate::difference_ui::DifferenceWindow;
 use crate::e0_ui::SetE0Window;
 use crate::feffit_batch::{BatchAction, FeffitBatch};
 use crate::feffit_ui::{FeffitAction, FeffitPlot, FeffitUi, FitMode};
-use crate::group_tools::{GroupChange, Pick, group_rows, note_counts, note_line, note_tail};
+use crate::group_tools::{GroupChange, Pick, group_rows, note_counts, note_line, note_tail, tails};
 use crate::group_values_ui::GroupValuesWindow;
 use crate::import::{BatchSetup, ImportState, ReadingFormat, file_left_out, read_columns};
 use crate::insitu_ui::{InsituAction, InsituWindow};
@@ -830,7 +830,8 @@ impl XafsViewApp {
                 let _ = reply.send(match found {
                     Some(t) => {
                         self.tab = t;
-                        Ok(format!("tab = {:?}", t.label()))
+                        self.redraw_graph();
+                        Ok(format!("tab = {:?}{}", t.label(), self.graph_gaps()))
                     }
                     None => {
                         let labels: Vec<&str> = Tab::ALL.iter().map(|t| t.label()).collect();
@@ -2017,18 +2018,20 @@ impl XafsViewApp {
             self.reduction.show_range = show;
         }
         self.replot_active_tab();
-        let drawn = (self.tab == Tab::Autobk).then_some(&self.gaps[..]);
-        let gaps = drawn
-            .and_then(crate::plot::gaps_line)
-            .map(|gaps| format!("; {gaps}"));
         Ok(format!(
             "graph = {:?}; show all groups = {}; show k/R range = {}{}{}",
             self.reduction.graph.label(),
             self.show_all_groups,
             self.reduction.show_range,
-            gaps.unwrap_or_default(),
+            self.graph_gaps(),
             self.behind_note(Tab::Autobk)
         ))
+    }
+
+    /// What a reply adds on the gaps of the Autobk graph when that is in front.
+    fn graph_gaps(&self) -> String {
+        let shown = (self.tab == Tab::Autobk).then_some(&self.gaps[..]);
+        tails(Vec::from_iter(shown.and_then(crate::plot::gaps_line)))
     }
 
     fn mcp_call(&self, reply: mcp::TextReply) -> McpCall {
