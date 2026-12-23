@@ -214,6 +214,16 @@ pub fn e0_tails<'a>(groups: impl IntoIterator<Item = &'a XasGroup>) -> String {
     lines.iter().map(|line| format!("; {line}")).collect()
 }
 
+/// [`e0_tails`] of the groups `made`, where one is, was made of: what it tells
+/// itself once it is added is left out.
+pub fn e0_tails_beside<'a>(
+    made: Option<&XasGroup>,
+    sources: impl IntoIterator<Item = &'a XasGroup>,
+) -> String {
+    let told = |g: &XasGroup| made.is_some_and(|made| made.tells_e0_of(g));
+    e0_tails(sources.into_iter().filter(|g| !told(g)))
+}
+
 /// A report's tail on the E0 set for `g` where something is wrong with it.
 pub fn e0_tail(g: &XasGroup) -> String {
     e0_tail_about(g, AlignWith::Mu)

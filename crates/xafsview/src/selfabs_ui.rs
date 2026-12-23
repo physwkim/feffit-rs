@@ -16,7 +16,7 @@ use xraydb::XrayDb;
 
 use crate::edge::EDGES;
 use crate::group_tools::{
-    GroupChange, Outcome, Pick, Said, e0_tails, has_chi, has_norm, pick_or_kept,
+    GroupChange, Outcome, Pick, Said, e0_tails_beside, has_chi, has_norm, pick_or_kept,
 };
 use crate::limit::Limit;
 use crate::plot::{BLUE, ORANGE};
@@ -613,17 +613,16 @@ impl SelfAbsWindow {
         if let Some(w) = &c.warning {
             msg.push_str(&format!("; {w}"));
         }
-        let mut out = Vec::new();
+        let mut made = None;
         if a.make_group.unwrap_or(false) {
-            let made = self.make_group(groups, fallback).ok_or("no correction")?;
-            let g = made.map_err(|e| format!("{e}\n{msg}"))?;
+            let g = self.make_group(groups, fallback).ok_or("no correction")?;
+            let g = g.map_err(|e| format!("{e}\n{msg}"))?;
             msg.push_str(&format!("; made {:?}", g.label));
-            out.push(GroupChange::Add(g));
-        } else {
-            // The group made tells of the E0 it took.
-            msg.push_str(&e0_tails(self.settings.target.get(groups)));
+            made = Some(g);
         }
-        Ok((msg, out))
+        let of = self.settings.target.get(groups);
+        msg.push_str(&e0_tails_beside(made.as_ref(), of));
+        Ok((msg, made.map(GroupChange::Add).into_iter().collect()))
     }
 
     /// Every argument of a `self_absorption` call checked and the sample they

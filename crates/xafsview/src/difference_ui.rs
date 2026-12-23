@@ -14,7 +14,7 @@ use feffit::xasdata::process::{How, compute_like};
 use rsplot::YAxis;
 
 use crate::group_tools::{
-    GroupChange, Outcome, Pick, Said, e0_tails, has_chi, has_mu, pick_or_kept,
+    GroupChange, Outcome, Pick, Said, e0_tails, e0_tails_beside, has_chi, has_mu, pick_or_kept,
 };
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, GREEN, ORANGE, RED};
@@ -535,19 +535,16 @@ impl DifferenceWindow {
                 if let Some(cut) = &diff.cut {
                     msg.push_str(&format!("; {cut}"));
                 }
-                let mut out = Vec::new();
-                let pair = [standard.get(groups), data.get(groups)];
-                let mut told = pair.into_iter().flatten();
+                let mut made = None;
                 if a.make_group.unwrap_or(false) {
-                    let made = self.make_group(groups, fallback);
-                    let g = made.map_err(|e| format!("{e}\n{msg}"))?;
+                    let g = self.make_group(groups, fallback);
+                    let g = g.map_err(|e| format!("{e}\n{msg}"))?;
                     msg.push_str(&format!("; made {:?}", g.label));
-                    out.push(GroupChange::Add(g));
-                    // The group made tells of the data's E0, which it took.
-                    told.next_back();
+                    made = Some(g);
                 }
-                msg.push_str(&e0_tails(told));
-                Ok((msg, out))
+                let pair = [standard.get(groups), data.get(groups)];
+                msg.push_str(&e0_tails_beside(made.as_ref(), pair.into_iter().flatten()));
+                Ok((msg, made.map(GroupChange::Add).into_iter().collect()))
             }
             Made::LogRatio(lr) => {
                 let table: Vec<String> = CUMULANTS

@@ -12886,15 +12886,50 @@ mod held_results {
     /// set again.
     #[test]
     fn what_works_about_an_e0_left_behind_by_a_shift_says_so() {
+        use serde_json::json;
+        let left_behind = [
+            (
+                "align",
+                json!({"standard": "cu", "data": ["left", "again"]}),
+            ),
+            ("set_e0", json!({"method": "default", "groups": ["again"]})),
+        ];
+        let note = " is from before its energy shift of ";
+        what_works_about_the_e0_of_left_says_so("leftbehind", note, &left_behind, false);
+    }
+
+    /// The same of an E0 set outside the data, in place of which one is found:
+    /// a group made has that one, so its note cannot stand for its source's.
+    #[test]
+    fn what_works_about_an_e0_outside_the_data_says_so() {
+        use serde_json::json;
+        let outside = [
+            ("select_groups", json!({"indices": [2]})),
+            ("set_params", json!({"autobk": {"e0": 5000}})),
+            ("run_autobk", json!({})),
+        ];
+        let note = " is outside its energies: ";
+        what_works_about_the_e0_of_left_says_so("outside", note, &outside, true);
+    }
+
+    /// Runs each tool on the group `left`, whose E0 is one to say `note` of
+    /// once `setup` is done, and on `again`, whose E0 is not. One set `outside`
+    /// the data is that of each group a run reduces with it, and no E0 to align
+    /// foils at.
+    fn what_works_about_the_e0_of_left_says_so(
+        name: &str,
+        note: &str,
+        setup: &[(&str, serde_json::Value)],
+        outside: bool,
+    ) {
         use serde_json::{Value, json};
-        const BEFORE: &str = " is from before its energy shift of ";
-        fn told<'t>(texts: impl IntoIterator<Item = &'t str>) -> Vec<String> {
+        let told = |texts: &[&str]| -> Vec<String> {
             let parts = texts
-                .into_iter()
-                .flat_map(str::lines)
+                .iter()
+                .flat_map(|text| text.lines())
                 .flat_map(|line| line.split("; "));
             let of = |part: &str| {
-                let (before, _) = part.split_once(BEFORE)?;
+                let (before, _) = part.split_once(note)?;
                 let taken = [", taken from ", ", of "];
                 let taken = taken.iter().find_map(|t| before.split_once(t));
                 let who = match taken {
@@ -12907,11 +12942,11 @@ mod held_results {
                 Some(who.trim_start_matches("# ").to_owned())
             };
             parts.filter_map(of).collect()
-        }
+        };
 
         let shapes = json!([{"shape": "atan"}]);
         let dir = folder(
-            "leftbehind",
+            name,
             &[
                 ("cu.dat", CU_XMU),
                 ("b.dat", &cu_mixture(0.4)),
@@ -13108,17 +13143,13 @@ mod held_results {
         );
         let client = crate::mcp::TestClient::new(h.ctx.clone());
         let mut bench = ToolBench { h, client, dir };
-        for (tool, args) in [
+        let computed = [
             ("run_multi_autobk", json!({})),
             ("set_e0", json!({"method": "default", "scope": "all"})),
-            (
-                "align",
-                json!({"standard": "cu", "data": ["left", "again"]}),
-            ),
-            ("set_e0", json!({"method": "default", "groups": ["again"]})),
-            ("set_tab", json!({"tab": "Atoms"})),
-        ] {
-            bench.call(tool, &args).unwrap();
+        ];
+        let away = [("set_tab", json!({"tab": "Atoms"}))];
+        for (tool, args) in computed.iter().chain(setup).chain(&away) {
+            bench.call(tool, args).unwrap();
         }
         let start = bench.h.state().session.clone();
 
@@ -13146,7 +13177,8 @@ mod held_results {
                 if args["compare"] == "reference" {
                     for i in 0..3 {
                         session.change(i, |g| {
-                            let (mu, e0, athena) = (g.mu.clone(), g.e0, None);
+                            let e0 = g.reduced_with.as_ref().unwrap().pre.e0;
+                            let (mu, athena) = (g.mu.clone(), None);
                             g.reference = Some(feffit::xasdata::Reference { mu, e0, athena });
                         });
                     }
@@ -13156,11 +13188,22 @@ mod held_results {
                     bench.call(tool, &train).unwrap();
                 }
                 let reply = bench.call(tool, &args);
+                if outside && x == "left" && args["compare"] == "reference" {
+                    let refused = reply.unwrap_err();
+                    let why = "fewer than 2 points about the standard's E0";
+                    assert!(refused.contains(why), "{tool} {args}: {refused}");
+                    continue;
+                }
                 let reply = reply.unwrap_or_else(|e| panic!("{tool} {args}: {e}"));
                 settle(&mut bench.h);
 
-                let want = if x == "left" { vec![x] } else { Vec::new() };
-                let answer = told([&*reply]);
+                let want = match *tool {
+                    _ if x != "left" => vec![],
+                    "run_autobk" if outside => vec!["cu", x],
+                    "run_multi_autobk" if outside => vec!["cu", "b", x],
+                    _ => vec![x],
+                };
+                let answer = told(&[&reply]);
                 if answer != want {
                     wrong.push(format!("{tool} {args}: answer {answer:?}: {reply}"));
                 }
@@ -13173,7 +13216,7 @@ mod held_results {
                     .filter_map(|n| n.accesskit_node().value())
                     .filter(|text| *text != line)
                     .collect();
-                let shown = told(labels.iter().map(String::as_str));
+                let shown = told(&labels.iter().map(String::as_str).collect::<Vec<_>>());
                 // The calibration sets E0 where it puts the edge.
                 let want = if args["mode"] == "calibrate" {
                     Vec::new()
