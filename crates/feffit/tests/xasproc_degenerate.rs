@@ -12,7 +12,7 @@ use feffit::xasdata::{
     xftf_group, xftr_group,
 };
 use feffit::xasproc::mathutils::{interp_cubic, interp_linear, polyfit, smooth};
-use feffit::xasproc::rebin::sort_xafs;
+use feffit::xasproc::rebin::{RebinMethod, sort_xafs};
 use feffit::xasproc::xanes::{centroid, peak, valley, x_at_y};
 use feffit::xasproc::{
     Autobk, AutobkParams, ConvParams, DeconvParams, MbackNormParams, MbackParams, PreEdgeParams,
@@ -1412,6 +1412,26 @@ fn rebin_takes_one_point_as_larch_does_and_refuses_none() {
     assert!(one.energy.is_empty() && one.mu.is_empty());
     let two = rebin_xafs(&[8900.0, 9000.0], &[0.0, 1.0], &p).expect("two points");
     assert_eq!(two.energy.len(), 159);
+}
+
+#[test]
+fn a_spline_rebin_refuses_a_repeated_energy_as_larch_does() {
+    let (mut energy, mu) = edge(1000, 0.5);
+    let e0 = energy[500];
+    energy[201] = energy[200];
+    let rebinned = |method| {
+        let mut p = RebinParams::new(e0);
+        p.method = method;
+        rebin_xafs(&energy, &mu, &p)
+    };
+    for method in [RebinMethod::Boxcar, RebinMethod::Centroid] {
+        let done = rebinned(method).unwrap();
+        assert!(done.mu.iter().all(|v| v.is_finite()), "{method:?}");
+    }
+    assert_eq!(
+        rebinned(RebinMethod::Spline).err(),
+        Some(ReduceError::NotIncreasing)
+    );
 }
 
 #[test]

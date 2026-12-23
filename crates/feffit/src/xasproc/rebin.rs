@@ -205,8 +205,9 @@ fn std_pop(s: &[f64]) -> f64 {
 
 /// `larch.xafs.rebin_xafs.rebin_xafs`: rebin `mu(E)` onto a standard 3-region
 /// (pre-edge / XANES / EXAFS) grid relative to `e0`. Fails, as larch does, on an
-/// empty spectrum; a single point rebins to an empty grid, as in larch. A `mu`
-/// that is no number leaves its own bin one.
+/// empty spectrum, and in [`RebinMethod::Spline`] on energies that do not
+/// increase within a bin; a single point rebins to an empty grid, as in larch. A
+/// `mu` that is no number leaves its own bin one.
 pub fn rebin_xafs(energy: &[f64], mu: &[f64], p: &RebinParams) -> Result<Rebinned, ReduceError> {
     if energy.len() != mu.len() {
         return Err(ReduceError::LengthMismatch {
@@ -356,7 +357,13 @@ pub fn rebin_xafs(energy: &[f64], mu: &[f64], p: &RebinParams) -> Result<Rebinne
                     );
                     num / mean(&energy[j0..j1])
                 }
-                RebinMethod::Spline => cubic_spline_at(&energy[j0..j1], &mu[j0..j1], en[i]),
+                RebinMethod::Spline => {
+                    let held = &energy[j0..j1];
+                    if !held.is_sorted_by(|a, b| a < b) {
+                        return Err(ReduceError::NotIncreasing);
+                    }
+                    cubic_spline_at(held, &mu[j0..j1], en[i])
+                }
             }
         };
         mu_out.push(val);

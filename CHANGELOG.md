@@ -729,6 +729,8 @@ versioned independently.
 - The library's `smooth` with an `npad` of 0 carries the curve on past
   the end of its grid, as larch does. The last point had the value of
   the grid's end.
+- The library's `rebin_xafs` with a spline refuses energies that do not
+  increase within a bin, as larch does; its μ(E) had a NaN there.
 
 ## [0.4.1] - 2026-12-17
 
