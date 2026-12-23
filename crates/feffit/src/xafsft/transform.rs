@@ -37,7 +37,7 @@ impl FtGrid {
     }
 
     /// The grid whose R points are as far apart as those of `r`.
-    fn of_r(nfft: usize, r: &[f64]) -> Result<Self, BadNumber> {
+    pub(crate) fn of_r(nfft: usize, r: &[f64]) -> Result<Self, BadNumber> {
         let rstep = if r.len() < 2 { f64::NAN } else { r[1] - r[0] };
         Self::new(nfft, PI / (rstep * nfft as f64)).map_err(|e| match e.name {
             "kstep" => BadNumber {
@@ -175,23 +175,37 @@ fn prepare(
     chi: &[f64],
     taper: &Taper,
     kweight: i32,
-    FtGrid { nfft, kstep }: FtGrid,
+    grid: FtGrid,
 ) -> Result<(Vec<f64>, Vec<f64>), BadNumber> {
     number::weight("kweight", kweight)?;
+    let (at, win) = k_window(k, taper, grid);
+    let weighted = (at.iter())
+        .map(|&kq| interp(kq, k, chi, Outside::Held) * kq.powi(kweight))
+        .collect();
+    Ok((weighted, win))
+}
+
+/// The points of `grid` up to the last `k`, and the window over them.
+pub(crate) fn k_window(
+    k: &[f64],
+    taper: &Taper,
+    FtGrid { nfft, kstep }: FtGrid,
+) -> (Vec<f64>, Vec<f64>) {
     let kmaxv = max_of(k);
     let npts = ((1.01 + kmaxv / kstep) as usize).min(nfft);
     // the window's shape depends on the grid it ends on, which reaches kmax + dk2
     let k_max = kmaxv.max(taper.end());
     let nk = (1.01 + k_max / kstep) as usize;
-    let win = taper.over(&uniform(kstep, nk, npts));
+    let at = (0..npts).map(|i| kstep * i as f64).collect();
+    (at, taper.over(&uniform(kstep, nk, npts)))
+}
 
-    let weighted: Vec<f64> = (0..npts)
-        .map(|i| {
-            let kq = kstep * i as f64;
-            interp(kq, k, chi, Outside::Held) * kq.powi(kweight)
-        })
-        .collect();
-    Ok((weighted, win))
+/// `nfft` points as far apart as those of `r`, and the window over them.
+pub(crate) fn r_window(r: &[f64], taper: &Taper, nfft: usize) -> (Vec<f64>, Vec<f64>) {
+    let rstep = r[1] - r[0];
+    let at: Vec<f64> = (0..nfft).map(|i| rstep * i as f64).collect();
+    let win = taper.over(&listed(&at));
+    (at, win)
 }
 
 /// Output of a forward transform `xftf`.
@@ -290,7 +304,6 @@ pub fn xftr(
     number::whole("chir", chir)?;
     let grid = FtGrid::of_r(nfft, r)?;
     let kstep = grid.kstep();
-    let rstep = r[1] - r[0];
     number::extent("qmax_out", qmax_out)?;
     number::weight("rw", rw)?;
     let taper = Taper::new(
@@ -300,8 +313,7 @@ pub fn xftr(
     )?;
     let scale = 0.5; // complex chir branch
 
-    let r_: Vec<f64> = (0..nfft).map(|i| rstep * i as f64).collect();
-    let win = taper.over(&listed(&r_));
+    let (r_, win) = r_window(r, &taper, nfft);
 
     let m = chir.len().min(nfft);
     let prepped: Vec<Complex64> = (0..nfft)

@@ -6,9 +6,10 @@ use feffit::xasdata::process::align::{AlignWith, apply_alignment, calibrate_grou
 use feffit::xasdata::process::e0::{E0Method, check_e0, set_e0};
 use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
 use feffit::xasdata::{
-    ColumnFile, FtParams, MonitorPolicy, MuSpec, RangeSide, ReduceParams, Reference, SmoothForm,
-    XasGroup, XftrParams, auto_deglitch, build_mu, deglitch_point, deglitch_range, find_glitches,
-    normalize, read_chi_dat, reduce_group, smooth_mu, trim, xftf_group, xftr_group,
+    ColumnFile, FtParams, MonitorPolicy, MuSpec, RangeSide, ReduceParams, Reference, Session,
+    SmoothForm, Stages, XasGroup, XftrParams, auto_deglitch, build_mu, deglitch_point,
+    deglitch_range, find_glitches, normalize, read_chi_dat, reduce_group, smooth_mu, trim,
+    xftf_group, xftr_group,
 };
 use feffit::xasproc::mathutils::{interp_cubic, interp_linear, polyfit, smooth};
 use feffit::xasproc::rebin::sort_xafs;
@@ -677,6 +678,102 @@ fn a_standard_shorter_than_the_background_is_told() {
     assert_eq!(g.standard_note(), Some(want));
     g.clear_derived();
     assert_eq!(g.standard_note(), None, "no background");
+}
+
+/// A window that is 0 at every point leaves χ(R) or χ(q) 0, and the background
+/// to its clamps. The group tells which and why, from a saved session as well.
+#[test]
+fn a_window_that_lets_nothing_through_is_told() {
+    type Change = fn(&mut ReduceParams);
+    const TAPER: &str = "a wider taper: with this one the window is 0 at every point, \
+                         as a Kaiser window without a taper is";
+    const RANGE: &str = "above where the window starts, with a point of the curve between them";
+    let bkg = "the background was not fitted to χ(R) below rbkg: its";
+    let [ft, back] = ["R", "q"].map(|x| format!("χ({x}) is 0 at every point: its"));
+    let (energy, mu) = edge(400, 1.0);
+    let cases: [(&str, Change, Vec<String>); 10] = [
+        ("defaults", |_| {}, vec![]),
+        (
+            "background",
+            |p| (p.autobk.win, p.autobk.dk) = (Window::Kaiser, 0.0),
+            vec![format!("{bkg} dk must be {TAPER}")],
+        ),
+        (
+            "background, tapered",
+            |p| (p.autobk.win, p.autobk.dk) = (Window::Kaiser, 0.1),
+            vec![],
+        ),
+        (
+            "FT",
+            |p| (p.ft.window, p.ft.dk) = (Window::Kaiser, 0.0),
+            vec![format!("{ft} dk must be {TAPER}")],
+        ),
+        (
+            "FT, tapered",
+            |p| (p.ft.window, p.ft.dk) = (Window::Kaiser, 0.1),
+            vec![],
+        ),
+        (
+            "FT, above the data",
+            |p| (p.ft.kmin, p.ft.kmax) = (9.0, 12.0),
+            vec![format!("{ft} kmax must be {RANGE}")],
+        ),
+        (
+            "back FT",
+            |p| (p.xftr.window, p.xftr.dr) = (Window::Kaiser, 0.0),
+            vec![format!("{back} dr must be {TAPER}")],
+        ),
+        (
+            "back FT, tapered",
+            |p| (p.xftr.window, p.xftr.dr) = (Window::Kaiser, 0.1),
+            vec![],
+        ),
+        (
+            "back FT, above the end of χ(R)",
+            |p| (p.xftr.rmin, p.xftr.rmax) = (12.0, 14.0),
+            vec![format!("{back} rmax must be {RANGE}")],
+        ),
+        (
+            "all three",
+            |p| {
+                (p.autobk.win, p.autobk.dk) = (Window::Kaiser, 0.0);
+                (p.ft.window, p.ft.dk) = (Window::Kaiser, 0.0);
+                (p.xftr.window, p.xftr.dr) = (Window::Kaiser, 0.0);
+            },
+            vec![
+                format!("{bkg} dk must be {TAPER}"),
+                format!("{ft} dk must be {TAPER}"),
+                format!("{back} dr must be {TAPER}"),
+            ],
+        ),
+    ];
+    let mut session = Session::default();
+    for (label, change, _) in &cases {
+        let mut p = ReduceParams::default();
+        change(&mut p);
+        let mut g = XasGroup::from_mu(*label, energy.clone(), mu.clone());
+        reduce_group(&mut g, &p.pre, &p.autobk, &p.ft, &p.xftr, 1.0).unwrap();
+        session.groups.push(g);
+    }
+    let read = Session::from_json(&session.to_json().unwrap()).unwrap();
+    for ((label, _, want), (g, read)) in cases.iter().zip(session.groups.iter().zip(&read.groups)) {
+        assert_eq!(&g.notes(), want, "{label}");
+        assert_eq!(&read.notes(), want, "{label}, read back");
+        let blank = |mag: &Option<Vec<f64>>| mag.iter().flatten().all(|m| *m == 0.0);
+        let told = |of: &str| want.iter().any(|note| note.starts_with(of));
+        assert_eq!(blank(&g.chir_mag), told(&ft), "{label}");
+        assert_eq!(blank(&g.chiq_mag), told(&ft) || told(&back), "{label}");
+    }
+}
+
+/// A χ(k) that is 0 has transforms that are 0 behind any window.
+#[test]
+fn a_transform_of_nothing_is_not_laid_on_its_window() {
+    let k: Vec<f64> = (0..200).map(|i| 0.05 * i as f64).collect();
+    let mut g = XasGroup::from_chi("flat", k, vec![0.0; 200]);
+    (Stages::Transform.run(&mut g, &ReduceParams::default())).unwrap();
+    assert!(g.chiq_mag.as_ref().unwrap().iter().all(|m| *m == 0.0));
+    assert_eq!(g.notes(), [""; 0]);
 }
 
 /// The background AUTOBK had at its limit of evaluations is kept, and the group

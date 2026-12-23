@@ -118,6 +118,17 @@ impl AutobkParams {
             (None, Some(_)) => require(false, "k_std", "given with chi_std"),
         }
     }
+
+    fn taper(&self, kmax: f64) -> Result<Taper, BadNumber> {
+        let range = [self.kmin, kmax, self.dk, self.dk];
+        Taper::new(["kmin", "kmax", "dk", "dk"], range, self.win)
+    }
+
+    /// Refuses a window that lets nothing through of the χ(k) over `k` it gave.
+    pub(crate) fn check_window(&self, k: &[f64]) -> Result<(), BadNumber> {
+        let taper = self.taper(k.last().copied().unwrap_or(0.0))?;
+        taper.lets_through(k, &taper.over(&listed(k)))
+    }
 }
 
 /// What [`autobk`] refuses of a standard given as
@@ -518,12 +529,7 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
         .map(|(k, chi)| interp_linear(&kout, k, chi));
 
     // FT window times k-weighting
-    let taper = Taper::new(
-        ["kmin", "kmax", "dk", "dk"],
-        [kmin, kmax, p.dk, p.dk],
-        p.win,
-    )?;
-    let win = taper.over(&listed(&kout));
+    let win = p.taper(kmax)?.over(&listed(&kout));
     let ftwin: Vec<f64> = kout
         .iter()
         .zip(&win)

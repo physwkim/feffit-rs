@@ -328,14 +328,51 @@ impl XasGroup {
         })
     }
 
+    /// That the window of its background lets nothing of χ(k) through, and why:
+    /// AUTOBK then has only the clamps on the ends of χ(k) to go by.
+    pub fn background_window_note(&self) -> Option<String> {
+        let (settings, k) = (self.reduced_with.as_ref()?, self.k.as_ref()?);
+        self.bkg.as_ref()?;
+        let e = settings.autobk.check_window(k).err()?;
+        Some(format!(
+            "the background was not fitted to χ(R) below rbkg: its {e}"
+        ))
+    }
+
+    /// That the window of its Fourier transform left nothing of it, and why.
+    pub fn ft_window_note(&self) -> Option<String> {
+        let (settings, k) = (self.reduced_with.as_ref()?, self.k.as_ref()?);
+        self.chir_mag.as_ref().filter(|mag| all_zero(mag))?;
+        let e = settings.ft.check_window(k).err()?;
+        Some(format!("χ(R) is 0 at every point: its {e}"))
+    }
+
+    /// That the window of its back transform left nothing of it, and why.
+    pub fn back_ft_window_note(&self) -> Option<String> {
+        let (settings, r) = (self.reduced_with.as_ref()?, self.r.as_ref()?);
+        self.chiq_mag.as_ref().filter(|mag| all_zero(mag))?;
+        let e = settings.xftr.check_window(r).err()?;
+        Some(format!("χ(q) is 0 at every point: its {e}"))
+    }
+
     /// Everything to tell of how it was reduced: its [`e0_note`](Self::e0_note),
-    /// [`standard_note`](Self::standard_note) and
-    /// [`background_note`](Self::background_note).
+    /// [`standard_note`](Self::standard_note),
+    /// [`background_note`](Self::background_note),
+    /// [`background_window_note`](Self::background_window_note),
+    /// [`ft_window_note`](Self::ft_window_note) and
+    /// [`back_ft_window_note`](Self::back_ft_window_note).
     pub fn notes(&self) -> Vec<String> {
-        [self.e0_note(), self.standard_note(), self.background_note()]
-            .into_iter()
-            .flatten()
-            .collect()
+        [
+            self.e0_note(),
+            self.standard_note(),
+            self.background_note(),
+            self.background_window_note(),
+            self.ft_window_note(),
+            self.back_ft_window_note(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     }
 
     /// Number of points in the raw spectrum.
@@ -492,6 +529,10 @@ pub struct Session {
     pub folders: Folders,
 }
 
+fn all_zero(curve: &[f64]) -> bool {
+    curve.iter().all(|v| *v == 0.0)
+}
+
 impl Session {
     /// An empty session.
     pub fn new() -> Self {
@@ -646,6 +687,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::xafsft::Window;
 
     #[test]
     fn every_note_is_told_until_its_stage_is_dropped() {
@@ -653,13 +695,18 @@ mod tests {
         let mut settings = ReduceParams::default();
         settings.pre.e0 = Some(5.0);
         settings.autobk.k_std = Some(vec![0.0, 1.0]);
+        (settings.autobk.win, settings.autobk.dk) = (Window::Kaiser, 0.0);
+        (settings.ft.window, settings.ft.dk) = (Window::Kaiser, 0.0);
+        (settings.xftr.window, settings.xftr.dr) = (Window::Kaiser, 0.0);
         g.reduced_with = Some(settings);
         assert!(g.notes().is_empty());
         g.e0 = Some(1.0);
         (g.k, g.bkg) = (Some(vec![0.0, 2.0]), Some(vec![0.1, 0.2]));
         g.bkg_gave_up = Some(26_003);
+        (g.r, g.chir_mag) = (Some(vec![0.0, 0.1]), Some(vec![0.0; 2]));
+        g.chiq_mag = Some(vec![0.0; 2]);
         let notes = g.notes();
-        assert_eq!(notes.len(), 3, "{notes:?}");
+        assert_eq!(notes.len(), 6, "{notes:?}");
         assert!(notes[0].starts_with("E0 5.00 eV is outside its energies"));
         assert!(notes[1].starts_with("the χ(k) standard of the background covers"));
         assert_eq!(
@@ -667,6 +714,9 @@ mod tests {
             "the search for the background gave up after 26003 evaluations: \
              the background and χ(k) are the best it had by then"
         );
+        assert!(notes[3].starts_with("the background was not fitted to χ(R) below rbkg"));
+        assert!(notes[4].starts_with("χ(R) is 0 at every point: its dk must be"));
+        assert!(notes[5].starts_with("χ(q) is 0 at every point: its rmax must be"));
         g.clear_derived();
         assert!(g.notes().is_empty());
     }

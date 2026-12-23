@@ -9,7 +9,7 @@
 use num_complex::Complex64;
 
 use crate::number::{BadNumber, require};
-use crate::xafsft::{Window, xftf, xftr};
+use crate::xafsft::{FtGrid, Taper, Window, k_window, r_window, xftf, xftr};
 use crate::xasproc::e0::resolve_e0;
 use crate::xasproc::mathutils::dmude;
 use crate::xasproc::{
@@ -201,6 +201,16 @@ impl Default for FtParams {
     }
 }
 
+impl FtParams {
+    /// Refuses a window that lets nothing of a χ(k) over `k` through.
+    pub(crate) fn check_window(&self, k: &[f64]) -> Result<(), BadNumber> {
+        let range = [self.kmin, self.kmax, self.dk, self.dk];
+        let taper = Taper::new(["kmin", "kmax", "dk", "dk2"], range, self.window)?;
+        let (k, window) = k_window(k, &taper, FtGrid::new(self.nfft, self.kstep)?);
+        taper.lets_through(&k, &window)
+    }
+}
+
 /// Forward FT of `chi(k)` into `chi(R)`.
 ///
 /// Fills `r`, `chir_mag`, `chir_re`, `chir_im`. Does nothing (returns `false`)
@@ -264,6 +274,17 @@ impl Default for XftrParams {
             qmax_out: 14.0,
             nfft: 2048,
         }
+    }
+}
+
+impl XftrParams {
+    /// Refuses a window that lets nothing of a χ(R) over `r` through.
+    pub(crate) fn check_window(&self, r: &[f64]) -> Result<(), BadNumber> {
+        FtGrid::of_r(self.nfft, r)?;
+        let range = [self.rmin, self.rmax, self.dr, self.dr];
+        let taper = Taper::new(["rmin", "rmax", "dr", "dr2"], range, self.window)?;
+        let (_, window) = r_window(r, &taper, self.nfft);
+        taper.lets_through(r, &window[..r.len().min(self.nfft)])
     }
 }
 

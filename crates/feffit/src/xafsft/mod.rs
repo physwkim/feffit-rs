@@ -11,7 +11,7 @@ pub mod transform;
 pub mod window;
 
 pub use bessel::i0;
-pub(crate) use transform::{FtGrid, MAX_NFFT};
+pub(crate) use transform::{FtGrid, MAX_NFFT, k_window, r_window};
 pub use transform::{
     XftfOut, XftrOut, fft_padded, ifft_padded, xftf, xftf_fast, xftf_prep, xftr, xftr_fast,
 };

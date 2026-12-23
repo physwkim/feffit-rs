@@ -716,6 +716,9 @@ versioned independently.
   and the data set named. In q space it "ran", with the start values, χ²
   0 and no uncertainties; of several data sets with their own
   uncertainty of χ(k), it was a fit of the others alone.
+- A background, χ(R) or χ(q) behind a window that lets nothing through
+  is told with its group, naming the setting to change. The curves were
+  0, or a background fitted to nothing, without a word.
 
 ## [0.4.1] - 2026-12-17
 
