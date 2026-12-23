@@ -235,6 +235,165 @@ fn field(h: &Harness<'static, XafsViewApp>, name: &str) -> f64 {
     shown.split(' ').next().unwrap().parse().unwrap()
 }
 
+/// A Run with nothing changed gives a group again, whatever ranges were set for
+/// it: the fields hold what was set, and what was found only where that is auto,
+/// also when "auto" is taken off, in the window or by the tools.
+#[test]
+fn a_run_with_nothing_changed_gives_the_group_again() {
+    use feffit::xasdata::PreEdgeParams;
+    use serde_json::json;
+    type Ui = Harness<'static, XafsViewApp>;
+    type Way<'a> = (&'a str, &'a dyn Fn(&mut Ui));
+    // Dense at its end, for each eV of a range there to tell.
+    let mut scan = CU_XMU.trim_end().to_owned();
+    let last = scan.lines().next_back().unwrap().split_whitespace();
+    let last: Vec<f64> = last.map(|v| v.parse().unwrap()).collect();
+    for i in 1..=40 {
+        let i = f64::from(i);
+        scan += &format!("\n{} {}", last[0] + 0.25 * i, last[1] + 0.01 * i.sin());
+    }
+    let dir = folder("ownranges", &[("a.dat", &scan), ("b.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("a.dat"), dir.join("b.dat")]);
+    h.state_mut().tab = Tab::Autobk;
+    h.state_mut().session.selected.clear();
+    settle(&mut h);
+    let g = &h.state().session.groups[0];
+    let auto = g.reduced_with.clone().unwrap();
+    let e0 = g.e0.unwrap();
+    let (start, end) = ((g.energy[0] - e0).round(), g.energy.last().unwrap() - e0);
+    let end = end.round();
+    let ranges = |pre1, pre2, norm1, norm2| PreEdgeParams {
+        pre1: Some(pre1),
+        pre2: Some(pre2),
+        norm1: Some(norm1),
+        norm2: Some(norm2),
+        nnorm: Some(2),
+        ..auto.pre.clone()
+    };
+    let cases = [
+        ("auto", auto.pre.clone()),
+        ("inside", ranges(-150.0, -30.0, 100.0, end - 100.0)),
+        ("an end past", ranges(start - 9.0, -30.0, 100.0, end + 9.0)),
+        ("before", ranges(start - 90.0, start - 40.0, 100.0, end)),
+        ("past", ranges(-150.0, -30.0, end + 74.0, end + 121.0)),
+        ("reversed", ranges(-30.0, -150.0, 500.0, 100.0)),
+        (
+            "past, reversed",
+            ranges(-30.0, -150.0, end + 121.0, end + 74.0),
+        ),
+        (
+            "one end set",
+            PreEdgeParams {
+                norm1: Some(200.0),
+                ..auto.pre.clone()
+            },
+        ),
+        (
+            "one end set, the wrong way round",
+            PreEdgeParams {
+                pre1: Some(10.0),
+                norm1: Some(end + 74.0),
+                ..auto.pre.clone()
+            },
+        ),
+        (
+            "the order set",
+            PreEdgeParams {
+                nnorm: Some(3),
+                ..auto.pre.clone()
+            },
+        ),
+    ];
+    let set = |h: &mut Ui, autobk: serde_json::Value| {
+        let args = serde_json::from_value(json!({ "autobk": autobk })).unwrap();
+        h.state_mut().apply_mcp_params(args).unwrap();
+        h.run();
+    };
+    let run = |h: &mut Ui| {
+        output_files::ask(h, |reply| crate::mcp::McpRequest::RunAutobk { reply }).unwrap();
+    };
+    let start = |h: &mut Ui| {
+        h.get_by_label("Autobk Start").click();
+        settle(h);
+    };
+    let by_tools = |h: &mut Ui| {
+        for auto in [true, false] {
+            let all = json!({"e0_auto": auto, "edge_step_auto": auto, "pre_norm_auto": auto});
+            set(h, all);
+        }
+        run(h);
+    };
+    let by_hand = |h: &mut Ui| {
+        set(h, json!({"pre_norm_auto": true}));
+        h.get_by_label("auto pre/norm").click();
+        settle(h);
+        start(h);
+    };
+    let ways: [Way; 4] = [
+        ("run_autobk", &run),
+        ("Autobk Start", &start),
+        ("auto taken off by set_params", &by_tools),
+        ("auto taken off by hand", &by_hand),
+    ];
+    let made = |h: &Ui| {
+        let g = &h.state().session.groups[0];
+        let curves = [
+            &g.pre_edge,
+            &g.post_edge,
+            &g.norm,
+            &g.flat,
+            &g.bkg,
+            &g.chi,
+            &g.chir_mag,
+        ];
+        let curves = curves.map(|c| c.clone().unwrap());
+        ([g.e0, g.edge_step].map(Option::unwrap), curves)
+    };
+    let mut wrong = Vec::new();
+    let mut shown = Vec::new();
+    for (case, pre) in &cases {
+        for (way, rerun) in ways {
+            let p = feffit::xasdata::ReduceParams {
+                pre: pre.clone(),
+                ..auto.clone()
+            };
+            let again = |g: &mut _| crate::reduce_ui::reduce(g, &p).unwrap();
+            h.state_mut().session.current = Some(1);
+            h.state_mut().session.reduce(0, again).unwrap();
+            settle(&mut h);
+            h.state_mut().session.current = Some(0);
+            settle(&mut h);
+            let before = made(&h);
+            shown.push((
+                *case,
+                ["Pre1", "Pre2", "Nor1", "Nor2"].map(|name| field(&h, name)),
+                ["before the data", "past the data"]
+                    .map(|note| h.query_all_by_label_contains(note).count()),
+            ));
+            rerun(&mut h);
+            let after = made(&h);
+            if after != before {
+                let ([_, was], [_, is]) = (before.0, after.0);
+                wrong.push(format!("{case}, {way}: edge step {was} is {is}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    for (case, fields, notes) in shown {
+        let (_, set) = cases.iter().find(|(c, _)| *c == case).unwrap();
+        for (field, set) in fields
+            .iter()
+            .zip([set.pre1, set.pre2, set.norm1, set.norm2])
+        {
+            assert!(set.is_none_or(|set| set == *field), "{case}: {fields:?}");
+        }
+        let past = usize::from(case.starts_with("past"));
+        assert_eq!(notes, [usize::from(case == "before"), past], "{case}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A group of an Athena project shows its own settings when it is picked,
 /// whatever its kind and whichever group the fields showed before.
 #[test]
@@ -19403,6 +19562,23 @@ const FOUND: &[(&str, &[&str], &str)] = &[
     ),
 ];
 
+/// The switches that start number fields at the current group's values when they
+/// go off, as they do by hand, and these fields.
+const STARTS: &[(&str, &[&str])] = &[
+    ("autobk.e0_auto", &["Autobk eV"]),
+    ("autobk.edge_step_auto", &["Autobk step"]),
+    (
+        "autobk.pre_norm_auto",
+        &[
+            "Autobk Pre1",
+            "Autobk Pre2",
+            "Autobk Nor1",
+            "Autobk Nor2",
+            "Autobk Nnorm",
+        ],
+    ),
+];
+
 /// Another value than `v` for a text or a list, `None` when none is known.
 fn another_text(tool: &str, path: &str, v: &serde_json::Value) -> Option<serde_json::Value> {
     if is_free(tool, path) {
@@ -19670,7 +19846,11 @@ impl ToolBench {
                 continue;
             }
             let now = self.inputs(tool);
-            let changed = entered(&mut seen, now);
+            let mut changed = entered(&mut seen, now);
+            let starts = STARTS.iter().find(|(path, _)| *path == f.path);
+            if let Some((_, labels)) = starts.filter(|_| *v == json!(false)) {
+                changed.retain(|line| !labels.iter().any(|l| line.starts_with(&format!("{l:?} "))));
+            }
             if changed.len() != 1 {
                 let what = changed.join("\n    ");
                 wrong.push(format!(

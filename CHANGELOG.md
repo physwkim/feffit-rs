@@ -626,6 +626,11 @@ versioned independently.
 - A small edge step, as of a current measured in amperes, shows its
   digits on the Autobk tab and in the headers of the saved files, not
   0.000.
+- Taking auto off for E₀, the edge step or the pre/norm ranges starts
+  the fields at the values set for the group, and at those found only
+  where they are on auto. A range set past the data came back cut to it,
+  and the next Run gave another edge step. The Autobk tab says when a
+  range lies wholly outside the data.
 
 ## [0.4.1] - 2026-12-17
 

@@ -2189,6 +2189,7 @@ impl XafsViewApp {
         // checked.
         let mut reduction = self.reduction.clone();
         if let Some(a) = &args.autobk {
+            let manual = reduction.manual_of(self.session.current_group());
             let r = &mut reduction;
             if let Some(v) = free(&a.e0, "the E₀ field takes any energy") {
                 r.e0 = v;
@@ -2196,7 +2197,7 @@ impl XafsViewApp {
                 set.push(format!("e0={v}"));
             }
             if let Some(v) = a.e0_auto {
-                r.e0_auto = v;
+                r.set_e0_auto(v, &manual);
                 set.push(format!("e0_auto={v}"));
             }
             if let Some(v) = reduce_ui::EDGE_STEP.check_change(&a.edge_step, r.step)? {
@@ -2205,7 +2206,7 @@ impl XafsViewApp {
                 set.push(format!("edge_step={v}"));
             }
             if let Some(v) = a.edge_step_auto {
-                r.step_auto = v;
+                r.set_step_auto(v, &manual);
                 set.push(format!("edge_step_auto={v}"));
             }
             if let Some(v) = reduce_ui::RBKG.check_change(&a.rbkg, r.rbkg)? {
@@ -2262,8 +2263,10 @@ impl XafsViewApp {
             }
             // Any explicit pre/norm range turns auto-ranging off, like typing
             // in the GUI fields would take effect only with Auto unchecked.
-            let manual_prenorm =
-                a.pre1.is_some() || a.pre2.is_some() || a.norm1.is_some() || a.norm2.is_some();
+            let ranges = [&a.pre1, &a.pre2, &a.norm1, &a.norm2];
+            if ranges.iter().any(|v| v.is_some()) || a.nnorm.is_some() {
+                r.set_pre_norm_auto(false, &manual);
+            }
             if let Some(v) = free(&a.pre1, "the range fields take any energy") {
                 r.pre1 = v;
                 set.push(format!("pre1={v}"));
@@ -2284,11 +2287,8 @@ impl XafsViewApp {
                 r.nnorm = v;
                 set.push(format!("nnorm={v}"));
             }
-            if manual_prenorm || a.nnorm.is_some() {
-                r.pre_norm_auto = false;
-            }
             if let Some(v) = a.pre_norm_auto {
-                r.pre_norm_auto = v;
+                r.set_pre_norm_auto(v, &manual);
                 set.push(format!("pre_norm_auto={v}"));
             }
         }

@@ -9,6 +9,8 @@
 //! Open / Start / Edit button cluster live in the app (they need session
 //! and file-dialog access).
 
+use std::borrow::Cow;
+
 use eframe::egui::{self, emath::format_with_decimals_in_range};
 use feffit::digits;
 use feffit::xasdata::{
@@ -413,21 +415,8 @@ impl ReductionUi {
         if let Some(step) = p.pre.step {
             self.step = step;
         }
-        let ranges = [p.pre.pre1, p.pre.pre2, p.pre.norm1, p.pre.norm2];
-        self.pre_norm_auto = ranges.iter().all(Option::is_none);
-        for (field, value) in [
-            (&mut self.pre1, p.pre.pre1),
-            (&mut self.pre2, p.pre.pre2),
-            (&mut self.norm1, p.pre.norm1),
-            (&mut self.norm2, p.pre.norm2),
-        ] {
-            if let Some(v) = value {
-                *field = v;
-            }
-        }
-        if let Some(n) = p.pre.nnorm {
-            self.nnorm = n;
-        }
+        self.pre_norm_auto = ranges(&p.pre) == [None; 4];
+        self.take_ranges(&p.pre);
         self.rbkg = p.autobk.rbkg;
         self.spl_kmin = p.autobk.kmin;
         if let Some(kmax) = p.autobk.kmax {
@@ -460,8 +449,19 @@ impl ReductionUi {
             self.followed = None;
             return;
         };
-        let has_own = g.reduced_with.is_some() || g.athena.is_some();
-        let own = has_own.then(|| g.settings(&self.loaded).into_owned());
+        let own = self.own_settings(g).map(|p| {
+            let mut p = p.into_owned();
+            // One "auto" is for all of these.
+            if ranges(&p.pre) != [None; 4] || p.pre.nnorm.is_some() {
+                let (e0, step) = (p.pre.e0, p.pre.step);
+                p.pre = PreEdgeParams {
+                    e0,
+                    step,
+                    ..set_or_found(p.pre, g)
+                };
+            }
+            p
+        });
         if self
             .followed
             .as_ref()
@@ -541,61 +541,64 @@ impl ReductionUi {
         }
     }
 
-    /// Leaving "auto": start the manual E0 at the value the reduction found for
-    /// the current group (`detected_e0`), not at whatever the field last held
-    /// (0.0 on a fresh session), so the next Run does not silently fit with
-    /// E0 = 0. A group without a detected E0 keeps the field as is.
-    fn seed_manual_e0(&mut self, detected_e0: Option<f64>) {
-        if !self.e0_auto
-            && let Some(e0) = detected_e0
-        {
-            self.e0 = e0;
-        }
+    /// The settings `g` has of its own: those it was reduced with, or its
+    /// Athena record's.
+    fn own_settings<'a>(&'a self, g: &'a XasGroup) -> Option<Cow<'a, ReduceParams>> {
+        let has_own = g.reduced_with.is_some() || g.athena.is_some();
+        has_own.then(|| g.settings(&self.loaded))
     }
 
-    /// Leaving "auto" for the edge step: start the fixed step at the one the
-    /// reduction fitted for the current group, as [`seed_manual_e0`] does.
-    ///
-    /// [`seed_manual_e0`]: Self::seed_manual_e0
-    fn seed_manual_step(&mut self, fitted: Option<f64>) {
-        if !self.step_auto
-            && let Some(step) = fitted
-        {
-            self.step = step;
-        }
+    /// The manual values that give the reduction of `g` again: what was set
+    /// for it, and what the reduction found where that is auto. A range it found
+    /// for one set past the data gives another.
+    pub fn manual_of(&self, g: Option<&XasGroup>) -> PreEdgeParams {
+        let set = g.and_then(|g| self.own_settings(g));
+        let set = set.map_or_else(PreEdgeParams::default, |p| p.pre.clone());
+        g.map_or_else(PreEdgeParams::default, |g| set_or_found(set, g))
     }
 
-    /// Leaving "auto pre/norm": start the manual ranges (and Nnorm) at the
-    /// values the reduction resolved for the current group, not at whatever the
-    /// fields last held, so the first manual Run reproduces the auto result and
-    /// the user edits from there. Values the group has not recorded stay as is.
-    fn seed_manual_ranges(&mut self, found: Option<&feffit::xasdata::XasGroup>) {
-        if self.pre_norm_auto {
-            return;
+    /// Put E0 on "auto" or take it off: the manual value then starts at that
+    /// of the current group ([`manual_of`](Self::manual_of)), not at whatever
+    /// the field last held. A group without one keeps the field as is.
+    pub fn set_e0_auto(&mut self, auto: bool, manual: &PreEdgeParams) {
+        if self.e0_auto && !auto {
+            self.e0 = manual.e0.unwrap_or(self.e0);
         }
-        let Some(g) = found else {
-            return;
-        };
+        self.e0_auto = auto;
+    }
+
+    /// [`set_e0_auto`](Self::set_e0_auto) of the edge step.
+    pub fn set_step_auto(&mut self, auto: bool, manual: &PreEdgeParams) {
+        if self.step_auto && !auto {
+            self.step = manual.step.unwrap_or(self.step);
+        }
+        self.step_auto = auto;
+    }
+
+    /// [`set_e0_auto`](Self::set_e0_auto) of the ranges and Nnorm.
+    pub fn set_pre_norm_auto(&mut self, auto: bool, manual: &PreEdgeParams) {
+        if self.pre_norm_auto && !auto {
+            self.take_ranges(manual);
+        }
+        self.pre_norm_auto = auto;
+    }
+
+    fn take_ranges(&mut self, p: &PreEdgeParams) {
         for (field, value) in [
-            (&mut self.pre1, g.pre1),
-            (&mut self.pre2, g.pre2),
-            (&mut self.norm1, g.norm1),
-            (&mut self.norm2, g.norm2),
+            (&mut self.pre1, p.pre1),
+            (&mut self.pre2, p.pre2),
+            (&mut self.norm1, p.norm1),
+            (&mut self.norm2, p.norm2),
         ] {
-            if let Some(v) = value {
-                *field = v;
-            }
+            *field = value.unwrap_or(*field);
         }
-        if let Some(n) = g.nnorm {
-            self.nnorm = n;
-        }
+        self.nnorm = p.nnorm.unwrap_or(self.nnorm);
     }
 
     /// Render the "Autobk parameters" grid plus the graph-type selector,
-    /// mirroring the original 3-column layout. The `current` group is as the
-    /// reduction left it: its E0, pre/norm ranges and Nnorm are shown in the
-    /// disabled fields while the matching "auto" is on, and copied into the
-    /// manual fields when that "auto" is unchecked.
+    /// mirroring the original 3-column layout. While an "auto" is on, its
+    /// disabled fields show the values of the `current` group that unchecking
+    /// it copies into the manual fields ([`manual_of`](Self::manual_of)).
     pub fn controls(
         &mut self,
         ui: &mut egui::Ui,
@@ -604,7 +607,7 @@ impl ReductionUi {
     ) -> ControlsChange {
         let found = current.and_then(|i| groups.get(i));
         let mut change = ControlsChange::default();
-        let detected_e0 = found.and_then(|g| g.e0);
+        let manual = self.manual_of(found);
         let chi_only = found.is_some_and(|g| Stages::of(g) == Stages::Transform);
         rsplot::widget::form::group(ui, |ui| {
             ui.strong("Autobk parameters");
@@ -623,6 +626,9 @@ impl ReductionUi {
             };
             crate::widgets::when_some(ui, skips, |ui, skips| ui.weak(skips));
             self.e0_note.show(ui, groups, current, AlignWith::Mu);
+            crate::widgets::when_some(ui, found.and_then(range_note), |ui, note| {
+                ui.colored_label(ui.visuals().warn_fg_color, note)
+            });
             ui.horizontal_top(|ui| {
                 if chi_only {
                     ui.disable();
@@ -639,12 +645,12 @@ impl ReductionUi {
                             .on_hover_text("Right-click: set E0 as Athena does");
                         let mut menus = vec![name];
                         ui.horizontal(|ui| {
-                            if ui.checkbox(&mut self.e0_auto, "auto").changed() {
-                                self.seed_manual_e0(detected_e0);
+                            let mut auto = self.e0_auto;
+                            if ui.checkbox(&mut auto, "auto").changed() {
+                                self.set_e0_auto(auto, &manual);
                             }
                             if self.e0_auto {
-                                // Read-only: the value the reduction found.
-                                let mut shown = detected_e0.unwrap_or(self.e0);
+                                let mut shown = manual.e0.unwrap_or(self.e0);
                                 ui.add_enabled(
                                     false,
                                     crate::widgets::number(&mut shown).speed(0.1).suffix(" eV"),
@@ -671,14 +677,14 @@ impl ReductionUi {
                         }
                         ui.end_row();
 
-                        let fitted_step = found.and_then(|g| g.edge_step);
                         let name = ui.label("step");
                         ui.horizontal(|ui| {
-                            if ui.checkbox(&mut self.step_auto, "auto").changed() {
-                                self.seed_manual_step(fitted_step);
+                            let mut auto = self.step_auto;
+                            if ui.checkbox(&mut auto, "auto").changed() {
+                                self.set_step_auto(auto, &manual);
                             }
                             if self.step_auto {
-                                let mut shown = fitted_step.unwrap_or(self.step);
+                                let mut shown = manual.step.unwrap_or(self.step);
                                 ui.add_enabled(
                                     false,
                                     crate::widgets::number(&mut shown)
@@ -713,31 +719,24 @@ impl ReductionUi {
                         ui.end_row();
 
                         ui.label("ranges");
-                        if ui
-                            .checkbox(&mut self.pre_norm_auto, "auto pre/norm")
-                            .changed()
-                        {
-                            self.seed_manual_ranges(found);
+                        let mut auto = self.pre_norm_auto;
+                        if ui.checkbox(&mut auto, "auto pre/norm").changed() {
+                            self.set_pre_norm_auto(auto, &manual);
                         }
                         ui.end_row();
 
-                        // While "auto" is on the disabled fields show the ranges
-                        // the reduction resolved for this group (not the manual
-                        // values, which would be stale); without a reduction yet
-                        // they fall back to the manual values.
-                        let manual = !self.pre_norm_auto;
-                        for (label, value, resolved) in [
-                            ("Pre1", &mut self.pre1, found.and_then(|g| g.pre1)),
-                            ("Pre2", &mut self.pre2, found.and_then(|g| g.pre2)),
-                            ("Nor1", &mut self.norm1, found.and_then(|g| g.norm1)),
-                            ("Nor2", &mut self.norm2, found.and_then(|g| g.norm2)),
+                        for (label, value, of_group) in [
+                            ("Pre1", &mut self.pre1, manual.pre1),
+                            ("Pre2", &mut self.pre2, manual.pre2),
+                            ("Nor1", &mut self.norm1, manual.norm1),
+                            ("Nor2", &mut self.norm2, manual.norm2),
                         ] {
                             let name = ui.label(label);
-                            if manual {
+                            if !self.pre_norm_auto {
                                 ui.add(crate::widgets::number(value).speed(1.0).suffix(" eV"))
                                     .labelled_by(name.id);
                             } else {
-                                let mut shown = resolved.unwrap_or(*value);
+                                let mut shown = of_group.unwrap_or(*value);
                                 ui.add_enabled(
                                     false,
                                     crate::widgets::number(&mut shown).speed(1.0).suffix(" eV"),
@@ -750,12 +749,12 @@ impl ReductionUi {
                         let name = ui.label("Nnorm");
                         let hover = "post-edge normalization order (0=const … 3=cubic); \
                                      XAFSView uses 2";
-                        if manual {
+                        if !self.pre_norm_auto {
                             ui.add(crate::widgets::bounded(&mut self.nnorm, NNORM.range))
                                 .labelled_by(name.id)
                                 .on_hover_text(hover);
                         } else {
-                            let mut shown = found.and_then(|g| g.nnorm).unwrap_or(self.nnorm);
+                            let mut shown = manual.nnorm.unwrap_or(self.nnorm);
                             ui.add_enabled(false, crate::widgets::bounded(&mut shown, NNORM.range))
                                 .labelled_by(name.id)
                                 .on_hover_text(hover);
@@ -886,6 +885,63 @@ impl ReductionUi {
         });
         change
     }
+}
+
+fn ranges(p: &PreEdgeParams) -> [Option<f64>; 4] {
+    [p.pre1, p.pre2, p.norm1, p.norm2]
+}
+
+/// `set`, with what the reduction of `g` found where it is auto.
+fn set_or_found(set: PreEdgeParams, g: &XasGroup) -> PreEdgeParams {
+    // The fit swaps the ends of a range given the wrong way round: the end set
+    // may be the other one of those found.
+    let ends = |set: [Option<f64>; 2], [a, b]: [Option<f64>; 2]| match set {
+        [Some(v), None] if b == Some(v) => [Some(v), a],
+        [None, Some(v)] if a == Some(v) => [b, Some(v)],
+        [first, last] => [first.or(a), last.or(b)],
+    };
+    let [pre1, pre2] = ends([set.pre1, set.pre2], [g.pre1, g.pre2]);
+    let [norm1, norm2] = ends([set.norm1, set.norm2], [g.norm1, g.norm2]);
+    PreEdgeParams {
+        e0: set.e0.or(g.e0),
+        step: set.step.or(g.edge_step),
+        pre1,
+        pre2,
+        norm1,
+        norm2,
+        nnorm: set.nnorm.or(g.nnorm),
+        ..set
+    }
+}
+
+/// What the reduction of `g` made of a range set wholly outside its data.
+fn range_note(g: &XasGroup) -> Option<String> {
+    let set = &g.reduced_with.as_ref()?.pre;
+    // A group normalized already has no ranges.
+    let e0 = g.norm1.and(g.e0)?;
+    let measured = g.energy.iter().zip(&g.mu);
+    let (first, last) = measured
+        .filter(|(e, m)| e.is_finite() && m.is_finite())
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), (e, _)| {
+            (lo.min(e - e0), hi.max(e - e0))
+        });
+    let told = |v: f64| digits::given(v, format!("{v:.1}"));
+    let note = |names, (a, b): (f64, f64), end, at, used| {
+        format!(
+            "{names}, {} to {} eV, lie {end} {} eV: the {used} points are fitted",
+            told(a),
+            told(b),
+            told(at),
+        )
+    };
+    let before = (set.pre1.zip(set.pre2))
+        .filter(|(a, b)| a.max(*b) < first)
+        .map(|r| note("Pre1 and Pre2", r, "before the data, from", first, "first"));
+    let past = (set.norm1.zip(set.norm2))
+        .filter(|(a, b)| a.min(*b) > last)
+        .map(|r| note("Nor1 and Nor2", r, "past the data, to", last, "last"));
+    let notes: Vec<String> = before.into_iter().chain(past).collect();
+    (!notes.is_empty()).then(|| notes.join("; "))
 }
 
 /// The text field being typed in, while its window is the one in use.
@@ -1140,52 +1196,46 @@ mod tests {
         assert_eq!(r.typed_stem(own), Ok(None), "a blank name is none");
     }
 
-    /// Unchecking "auto pre/norm" seeds the manual ranges and Nnorm from what the
-    /// reduction resolved for the group; checking it back, or a group without a
-    /// reduction, leaves the fields alone.
+    /// Taking "auto" off starts the manual values at those set for the group,
+    /// or found where that was auto; putting it on, or a group without a
+    /// reduction, leaves them alone.
     #[test]
-    fn manual_ranges_seed_from_the_resolved_values() {
-        let mut g = feffit::xasdata::XasGroup::from_mu("g", vec![], vec![]);
+    fn manual_values_start_at_those_of_the_group() {
+        let mut g = XasGroup::from_mu("g", vec![], vec![]);
         let mut r = ReductionUi::default();
-        let before = (r.pre1, r.pre2, r.norm1, r.norm2, r.nnorm);
-        // No reduction recorded on the group: nothing to seed from.
-        r.pre_norm_auto = false;
-        r.seed_manual_ranges(Some(&g));
-        assert_eq!((r.pre1, r.pre2, r.norm1, r.norm2, r.nnorm), before);
-        (g.pre1, g.pre2, g.norm1, g.norm2, g.nnorm) =
-            (Some(-150.0), Some(-40.0), Some(120.0), Some(600.0), Some(1));
-        r.seed_manual_ranges(Some(&g));
-        assert_eq!(
-            (r.pre1, r.pre2, r.norm1, r.norm2, r.nnorm),
-            (-150.0, -40.0, 120.0, 600.0, 1)
+        let ranges = |r: &ReductionUi| (r.pre1, r.pre2, r.norm1, r.norm2, r.nnorm);
+        let off_and_on = |r: &mut ReductionUi, g: Option<&XasGroup>| {
+            let manual = r.manual_of(g);
+            r.set_e0_auto(false, &manual);
+            r.set_step_auto(false, &manual);
+            r.set_pre_norm_auto(false, &manual);
+            let made = (r.e0, r.step, ranges(r));
+            r.set_e0_auto(true, &manual);
+            r.set_step_auto(true, &manual);
+            r.set_pre_norm_auto(true, &manual);
+            assert_eq!(r.pre_params(), PreEdgeParams::default());
+            assert_eq!((r.e0, r.step, ranges(r)), made);
+            made
+        };
+        let before = (r.e0, r.step, ranges(&r));
+        assert_eq!(off_and_on(&mut r, Some(&g)), before);
+        assert_eq!(off_and_on(&mut r, None), before);
+        (g.e0, g.edge_step) = (Some(6551.2), Some(0.7));
+        (g.pre1, g.pre2, g.norm1, g.norm2, g.nnorm) = (
+            Some(-150.0),
+            Some(-40.0),
+            Some(14.87),
+            Some(88.881),
+            Some(1),
         );
-        // Going back to "auto" keeps the manual values for the next time.
-        r.pre_norm_auto = true;
-        g.pre1 = Some(-99.0);
-        r.seed_manual_ranges(Some(&g));
-        assert_eq!(r.pre1, -150.0);
-        r.pre_norm_auto = false;
-        r.seed_manual_ranges(None);
-        assert_eq!(r.pre1, -150.0);
-    }
-
-    /// Unchecking "auto" seeds the manual E0 from the detected value; checking
-    /// it back, or a group without a detected E0, leaves the field alone.
-    #[test]
-    fn manual_e0_seeds_from_the_detected_value() {
-        let mut r = ReductionUi::default();
-        assert!(r.e0_auto);
-        r.e0_auto = false;
-        r.seed_manual_e0(Some(6551.2));
-        assert_eq!(r.e0, 6551.2);
-        r.seed_manual_e0(None);
-        assert_eq!(r.e0, 6551.2);
-        r.e0_auto = true;
-        r.seed_manual_e0(Some(11564.3));
-        assert_eq!(r.e0, 6551.2);
-        assert_eq!(r.pre_params().e0, None);
-        r.e0_auto = false;
-        assert_eq!(r.pre_params().e0, Some(6551.2));
+        let found = (6551.2, 0.7, (-150.0, -40.0, 14.87, 88.881, 1));
+        assert_eq!(off_and_on(&mut r, Some(&g)), found);
+        let mut set = ReductionUi::default().reduce_params();
+        (set.pre.norm1, set.pre.norm2) = (Some(88.881), Some(136.341));
+        g.reduced_with = Some(set);
+        let set = (6551.2, 0.7, (-150.0, -40.0, 88.881, 136.341, 1));
+        assert_eq!(off_and_on(&mut r, Some(&g)), set);
+        assert_eq!(off_and_on(&mut r, None), set);
     }
 
     /// The Graph-type selector must mirror the original XAFSView list: the nine
