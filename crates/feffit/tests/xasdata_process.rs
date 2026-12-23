@@ -835,6 +835,38 @@ fn takes_differences_and_their_areas_as_athena_does() {
     }
 }
 
+/// The area under a curve times c is c times the area: to rounding where the
+/// curve stays below 1, and to Athena's stop, a change of 1e-5, above.
+#[test]
+fn an_area_is_as_good_in_any_unit() {
+    let r = reference("ref_diff.txt");
+    let xs: Vec<f64> = (0..401).map(|i| 8900.0 + 0.5 * f64::from(i)).collect();
+    let smooth = xs.iter().map(|x| (-((x - 8980.0) / 20.0).powi(2)).exp());
+    let smooth: Vec<f64> = smooth.collect();
+    let curves = [
+        ("plain", &r["plain.diff"]),
+        ("scaled_inverted", &r["scaled_inverted.diff"]),
+        ("smooth", &smooth),
+    ];
+    let mut wrong = Vec::new();
+    for (name, y) in curves {
+        for (lo, hi) in [(8960.0, 9010.0), (9010.0, 8960.0), (8979.1, 8979.4)] {
+            let area = |c: f64| {
+                let y: Vec<f64> = y.iter().map(|y| c * y).collect();
+                spline_area(&xs, &y, lo, hi).unwrap() / c
+            };
+            let whole = area(1.0);
+            for n in -12..=6 {
+                let off = area(10f64.powi(n)) / whole - 1.0;
+                if off.abs() > if n > 0 { 1e-6 } else { 1e-12 } {
+                    wrong.push(format!("{name}, {lo} to {hi}, times 1e{n}: {off:.1e} off"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Where only one of two spectra was measured they have no difference, and a
 /// difference no area; the range used and the one that ends there are told.
 #[test]

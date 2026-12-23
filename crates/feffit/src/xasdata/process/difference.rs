@@ -134,7 +134,9 @@ pub fn difference(
 /// The area under `(x, y)` from `lo` to `hi`, as Athena integrates a
 /// difference spectrum: Romberg's method, to six halvings or a change below
 /// 1e-5, on the natural cubic spline through the points (Math::Spline), which
-/// both must be among.
+/// both must be among. That 1e-5 shrinks with a signal whose largest value
+/// from `lo` to `hi` is below 1, so its area is as good in any unit of μ(E);
+/// Athena's stops at the first halving of a small one.
 pub fn spline_area(x: &[f64], y: &[f64], lo: f64, hi: f64) -> Result<f64, ProcessError> {
     number::size("lo", lo)?;
     number::size("hi", hi)?;
@@ -164,6 +166,10 @@ pub fn spline_area(x: &[f64], y: &[f64], lo: f64, hi: f64) -> Result<f64, Proces
     let spline = NaturalSpline::new(x, y);
     const STEPS: usize = 6;
     const EPSILON: f64 = 1e-5;
+    let (from, to) = (lo.min(hi), lo.max(hi));
+    let within = x.iter().zip(y).filter(|(x, _)| (from..=to).contains(*x));
+    let size = within.fold(0.0, |size: f64, (_, y)| size.max(y.abs()));
+    let stop = EPSILON * size.min(1.0);
     let mut h = hi - lo;
     let mut est = [[0.0f64; STEPS + 1]; STEPS + 1];
     est[0][0] = h / 2.0 * (spline.at(lo) + spline.at(hi));
@@ -178,7 +184,7 @@ pub fn spline_area(x: &[f64], y: &[f64], lo: f64, hi: f64) -> Result<f64, Proces
             est[i][j] =
                 (est[i][j - 1] - est[i - 1][j - 1]) / (4f64.powi(j as i32) - 1.0) + est[i][j - 1];
         }
-        if (est[i][i] - est[i - 1][i - 1]).abs() <= EPSILON {
+        if (est[i][i] - est[i - 1][i - 1]).abs() <= stop {
             return Ok(est[i][i]);
         }
     }
