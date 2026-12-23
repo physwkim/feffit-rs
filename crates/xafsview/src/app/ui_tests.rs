@@ -7416,6 +7416,53 @@ mod output_files {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// The edge step of a weak signal is told by its digits, in the header of its
+    /// files and in the Autobk field, whether it was fitted or set.
+    #[test]
+    fn a_small_edge_step_is_told_by_its_digits() {
+        use serde_json::json;
+        let weak = |factor: f64| {
+            let line = |l: &str| match l.split_whitespace().collect::<Vec<_>>()[..] {
+                [e, m] if !l.starts_with('#') => {
+                    format!("{e} {:e}\n", m.parse::<f64>().unwrap() * factor)
+                }
+                _ => format!("{l}\n"),
+            };
+            CU_XMU.lines().map(line).collect::<String>()
+        };
+        let scans = [("tenth.dat", weak(2e-4)), ("current.dat", weak(1e-8))];
+        let scans = scans.each_ref().map(|(name, text)| (*name, text.as_str()));
+        let dir = folder("smallstep", &scans);
+        for (stem, set) in [("tenth", 5.4321e-4), ("current", 1.2345678e-6)] {
+            let mut h = app_on(&dir, stem, |_, _| ());
+            load(&mut h, &[dir.join(stem).with_extension("dat")]);
+            for step in [None, Some(set)] {
+                let autobk = match step {
+                    Some(step) => json!({ "edge_step": step }),
+                    None => json!({ "edge_step_auto": true }),
+                };
+                let args = serde_json::from_value(json!({ "autobk": autobk }));
+                h.state_mut().apply_mcp_params(args.unwrap()).unwrap();
+                ask(&mut h, |reply| crate::mcp::McpRequest::RunAutobk { reply }).unwrap();
+                h.state_mut().tab = Tab::Autobk;
+                h.run();
+                let used = h.state().session.groups[0].edge_step.unwrap();
+                let file = dir.join(stem).join("Autobk").join(format!("{stem}k.chi"));
+                let text = std::fs::read_to_string(file).unwrap();
+                let (_, header) = text.split_once("edge step = ").unwrap();
+                let header = header.lines().next().unwrap().to_owned();
+                let role = egui::accesskit::Role::SpinButton;
+                let field = h.get_by_role_and_label(role, "step").value().unwrap();
+                for (place, told) in [("header", header), ("field", field)] {
+                    let case = format!("{stem}, {step:?}, {place}: {told} for {used:e}");
+                    let off = (told.parse::<f64>().unwrap() / used - 1.0).abs();
+                    assert!(off < if step.is_some() { 1e-9 } else { 1e-3 }, "{case}");
+                }
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// "Only FT" makes no .fit files. Those of a fit before it stay, and so do their
     /// .dat files: a run of one group, of several and of the batch window puts data
     /// that differ under the next number, and a full fit takes the first name again.

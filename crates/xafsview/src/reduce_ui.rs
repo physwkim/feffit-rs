@@ -9,7 +9,8 @@
 //! Open / Start / Edit button cluster live in the app (they need session
 //! and file-dialog access).
 
-use eframe::egui;
+use eframe::egui::{self, emath::format_with_decimals_in_range};
+use feffit::digits;
 use feffit::xasdata::{
     AutobkParams, FtParams, PreEdgeParams, ReduceError, ReduceParams, Stages, Window, XasGroup,
     XftrParams, process::align::AlignWith,
@@ -680,13 +681,22 @@ impl ReductionUi {
                                 let mut shown = fitted_step.unwrap_or(self.step);
                                 ui.add_enabled(
                                     false,
-                                    crate::widgets::number(&mut shown).speed(0.001),
+                                    crate::widgets::number(&mut shown)
+                                        .speed(0.001)
+                                        .custom_formatter(|v, decimals| {
+                                            let layout = format_with_decimals_in_range(v, decimals);
+                                            digits::found(v, v, layout)
+                                        }),
                                 )
                                 .labelled_by(name.id);
                             } else {
                                 ui.add(
                                     crate::widgets::bounded(&mut self.step, EDGE_STEP.range)
-                                        .speed(0.001),
+                                        .speed(0.001)
+                                        .custom_formatter(|v, decimals| {
+                                            let layout = format_with_decimals_in_range(v, decimals);
+                                            digits::given(v, layout)
+                                        }),
                                 )
                                 .labelled_by(name.id);
                             }

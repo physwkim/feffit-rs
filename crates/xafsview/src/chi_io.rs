@@ -12,6 +12,7 @@
 //! reduction parameters and the raw source header it embeds live on the
 //! [`XasGroup`], not on the transform output.
 
+use feffit::digits::{given, statistic};
 use feffit::xasdata::XasGroup;
 
 /// `text`, such as a group's label or a file's name, for a line of a file: its
@@ -95,8 +96,8 @@ pub(crate) fn provenance_reduction(
         let e0 = stated(e0, 2);
         // A fitted step is a result, a fixed one a setting.
         let step = match &g.reduced_with {
-            Some(p) if p.pre.step.is_some() => stated(step, 3),
-            _ => format!("{step:.3}"),
+            Some(p) if p.pre.step.is_some() => given(step, format!("{step:.3}")),
+            _ => statistic(step, 3),
         };
         push_crlf(&mut s, &format!("# e0 = {e0}; {range}edge step = {step}"));
     }

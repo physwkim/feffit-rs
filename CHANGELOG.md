@@ -623,6 +623,9 @@ versioned independently.
   a curve of the graph item, and keeps the curves it had.
 - MCP `ion_chamber` refuses a gas listed twice; it computed with the
   first of the two alone.
+- A small edge step, as of a current measured in amperes, shows its
+  digits on the Autobk tab and in the headers of the saved files, not
+  0.000.
 
 ## [0.4.1] - 2026-12-17
 
