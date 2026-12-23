@@ -41,8 +41,14 @@ use crate::session::{Computed, GROUPS_CHANGED, Groups, Held, Input, Kept, Since,
 use crate::wavelet::plasma;
 use crate::widgets::{keyed_row, when_some};
 
+#[cfg(test)]
+mod saved;
+
 /// The XANES grid's point count.
 pub(crate) const E_STEPS: Limit<usize> = Limit::new("e_steps", 2..=20000);
+
+/// The Gaussians "Fit peaks" estimates at most.
+const FIT_PEAKS: Limit<usize> = Limit::new("peaks max", 1..=10);
 
 /// The points of a drag that take a colour limit over the whole map.
 const LIMIT_STEPS: f64 = 200.0;
@@ -70,6 +76,7 @@ impl SeriesKind {
 /// A scan series on a common x grid: `rows[i][j]` is scan `i` (series order) at
 /// `x[j]`, NaN where the scan was not measured; `labels[i]` names scan `i`.
 /// Every row has `x.len()` values.
+#[derive(Clone)]
 pub struct SeriesMap {
     pub kind: SeriesKind,
     pub x: Vec<f64>,
@@ -530,17 +537,28 @@ enum ProfileMode {
 
 /// What a peak fit was asked for: the profile (mode, map cell, reference) and
 /// the most peaks.
-type FitOf = (ProfileMode, (usize, usize), Option<usize>, usize);
+#[derive(Clone, PartialEq)]
+struct FitOf {
+    mode: ProfileMode,
+    scan: usize,
+    point: usize,
+    reference: Option<usize>,
+    max_peaks: usize,
+}
 
 /// A peak fit of one extracted profile.
+#[derive(Clone)]
 struct ProfileFit {
     x: Vec<f64>,
     fit: crate::peakfit::PeakFit,
 }
 
 /// What a map of groups was built on.
+#[derive(Clone)]
 struct BuiltOn {
-    settings: Settings,
+    /// These two are of a XANES map.
+    flat: bool,
+    grid: Grid,
     /// The groups with a row or a say in the grid.
     used: Vec<Input>,
     /// The others there were.
@@ -548,6 +566,7 @@ struct BuiltOn {
 }
 
 /// What a map was made from.
+#[derive(Clone)]
 enum Source {
     Groups(BuiltOn),
     /// A series file, which says whether the map in it was marked.
@@ -557,6 +576,7 @@ enum Source {
 }
 
 /// A map on screen, with what was picked on it and drawn from it.
+#[derive(Clone)]
 struct MapView {
     map: SeriesMap,
     source: Source,
@@ -613,9 +633,9 @@ impl MapView {
             SeriesKind::Xanes => "XANES",
             SeriesKind::Rdf => "RDF",
         };
-        match self.built().map(|b| b.settings) {
-            Some((SeriesKind::Xanes, true, _)) => format!("{kind} map (flat)"),
-            Some((SeriesKind::Xanes, false, _)) => format!("{kind} map (norm)"),
+        match (self.map.kind, self.built().map(|b| b.flat)) {
+            (SeriesKind::Xanes, Some(true)) => format!("{kind} map (flat)"),
+            (SeriesKind::Xanes, Some(false)) => format!("{kind} map (norm)"),
             _ => format!("{kind} map"),
         }
     }
@@ -664,19 +684,30 @@ impl MapView {
         mode: ProfileMode,
         max_peaks: usize,
     ) -> Option<&Result<ProfileFit, String>> {
-        self.fit.get(&(mode, self.sel?, self.reference, max_peaks))
+        self.fit.get(&self.fit_of(mode, max_peaks)?)
+    }
+
+    fn fit_of(&self, mode: ProfileMode, max_peaks: usize) -> Option<FitOf> {
+        let (scan, point) = self.sel?;
+        Some(FitOf {
+            mode,
+            scan,
+            point,
+            reference: self.reference,
+            max_peaks,
+        })
     }
 
     /// "Fit peaks": fit the shown profile (up to `max_peaks` Gaussians on a
     /// linear background). Nothing without a clicked cell.
     fn fit_profile(&mut self, mode: ProfileMode, max_peaks: usize) {
-        let (Some(sel), Some((x, y, _))) = (self.sel, self.profile_xy(mode)) else {
+        let (Some(of), Some((x, y, _))) = (self.fit_of(mode, max_peaks), self.profile_xy(mode))
+        else {
             return;
         };
         let measured = x.into_iter().zip(y).filter(|(_, y)| !y.is_nan());
         let (x, y): (Vec<f64>, Vec<f64>) = measured.unzip();
         let fit = crate::peakfit::fit_area_gaussians(&x, &y, max_peaks);
-        let of = (mode, sel, self.reference, max_peaks);
         self.fit = Said::new(of, fit.map(|fit| ProfileFit { x, fit }));
     }
 }
@@ -820,8 +851,8 @@ impl InsituWindow {
 
     /// Put a map built or opened on screen.
     fn set_map(&mut self, b: Built) {
-        if let Some(built) = b.view.built() {
-            (self.channel, self.xanes_flat, self.grid) = built.settings;
+        if let Some(&BuiltOn { flat, grid, .. }) = b.view.built() {
+            (self.channel, self.xanes_flat, self.grid) = (b.view.map.kind, flat, grid);
         }
         self.view = Kept::new(b.view);
         self.status = b.status;
@@ -1251,7 +1282,10 @@ impl InsituWindow {
                 view.fit_profile(self.profile, self.fit_max_peaks);
                 self.plot_dirty = true;
             }
-            let field = ui.add(crate::widgets::bounded(&mut self.fit_max_peaks, 1..=10));
+            let field = ui.add(crate::widgets::bounded(
+                &mut self.fit_max_peaks,
+                FIT_PEAKS.range,
+            ));
             let name = ui.label("peaks max");
             self.plot_dirty |= field.labelled_by(name.id).changed();
         });
@@ -1534,7 +1568,8 @@ fn build_map(groups: &Groups, settings: Settings) -> Result<Built, String> {
         of.binary_search(i).is_ok() || others_seed && xanes_spectrum(&groups[*i], flat).is_ok()
     });
     let built = BuiltOn {
-        settings,
+        flat,
+        grid,
         used: groups.inputs(&used),
         skipped: groups.inputs(&left_out),
     };
