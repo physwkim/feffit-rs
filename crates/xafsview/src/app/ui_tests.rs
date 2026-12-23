@@ -9109,6 +9109,49 @@ fn weak_signal() -> String {
     CU_XMU.lines().map(line).collect()
 }
 
+/// "Add feff path…" with a damaged file among those picked says so on the status
+/// line, and names the file.
+#[test]
+fn a_feff_path_that_is_not_added_is_told_on_the_status_line() {
+    let good = include_str!("../../../feffit/tests/data/feff0001.dat");
+    let files = [
+        ("feff0001.dat", good),
+        ("feff0002.dat", "no path\n"),
+        ("feff0003.dat", good),
+    ];
+    let dir = folder("addpaths", &files);
+    let mut h = harness();
+    h.state_mut().tab = Tab::Feffit;
+    h.run();
+    for (names, line) in [
+        (
+            &["feff0001.dat", "feff0003.dat"][..],
+            "Added 2 Feff path(s).",
+        ),
+        (
+            &["feff0001.dat", "feff0002.dat", "feff0003.dat"],
+            "Added 2 Feff path(s); 1 failed (first: feff0002.dat: ",
+        ),
+        (
+            &["feff0002.dat"],
+            "Added 0 Feff path(s); 1 failed (first: feff0002.dat: ",
+        ),
+    ] {
+        let picked = names.iter().map(|name| dir.join(name)).collect();
+        crate::desktop::PICKED_ALL.set(Some(picked));
+        let before = h.state().status.error_count();
+        h.get_by_label("Add feff path…").click();
+        h.run();
+        let status = &h.state().status;
+        assert!(status.line().starts_with(line), "{}", status.line());
+        assert_eq!(
+            status.error_count() > before,
+            names.contains(&"feff0002.dat")
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The `.xmu` of a current near 1e-8 holds its digits.
 #[test]
 fn the_xmu_of_a_weak_signal_holds_its_digits() {

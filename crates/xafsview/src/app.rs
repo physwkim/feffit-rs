@@ -4241,22 +4241,21 @@ impl XafsViewApp {
             return;
         };
         let mut added = 0usize;
+        let mut failed = Vec::new();
         for path in paths {
+            let name = file_name_of(&path);
             match feffit::feffdat::FeffPath::from_path(&path) {
                 Ok(fp) => {
-                    let label = path
-                        .file_name()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| "path".to_owned());
-                    self.feffit.add_path(label, fp);
+                    self.feffit.add_path(name, fp);
                     added += 1;
                 }
-                Err(e) => self.status.error(format!("Path load failed: {e}")),
+                Err(e) => failed.push(format!("{name}: {e}")),
             }
         }
-        if added > 0 {
-            self.status.info(format!("Added {added} Feff path(s)."));
-        }
+        let msg = format!("Added {added} Feff path(s){}.", failed_note(&failed));
+        let outcome = if failed.is_empty() { Ok(msg) } else { Err(msg) };
+        let items = failed.into_iter().map(LogEntry::error).collect();
+        let _ = self.status.report(outcome, items);
     }
 
     /// Write the batch "Save Items" files to the Results folder (the original's
