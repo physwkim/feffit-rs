@@ -6,7 +6,7 @@
 //! Demeter takes it on their unshifted energies and trims the shifted grid
 //! to it; with no shift the two are the same.
 
-use super::align::AlignWith;
+use super::align::{AlignWith, LEAST_POINTS};
 use super::e0::{left_behind, shift_note};
 use super::{How, ProcessError, interp_extrapolated};
 use crate::number;
@@ -76,9 +76,12 @@ pub struct Merge {
     /// The indices of the scans merged without a number at some of them.
     pub scans_with_gaps: Vec<usize>,
     /// The indices of the scans merged whose foil is not in the merge's: one
-    /// with no finite value, no edge to normalize it by or no weight, or each
-    /// when the first scan has none. A merge of χ(k) has no foil, and names none here.
+    /// with too few finite values to align by, no edge to normalize it by or no
+    /// weight, or each when the first scan has none or the merge has no foil.
+    /// A merge of χ(k) has no foil, and names none here.
     pub foils_left_out: Vec<usize>,
+    /// Why foils that could each be merged gave no foil.
+    pub no_foil: Option<ProcessError>,
     /// The scans whose normalization or edge step the merge took at an E0
     /// outside their data or from before their energy shift, each with what is
     /// wrong; but for the first and those of a χ(k), which the group tells of
@@ -209,7 +212,11 @@ pub fn merge_groups(
     let label = format!("data merged as {}", space.what());
     let merged: Vec<_> = used.iter().map(|&i| groups[i]).collect();
     let how = How::Merge(space);
-    let (foil, in_foil) = merge_foils(&merged, space, weight, &grid).unzip();
+    let (foil, no_foil) = match merge_foils(&merged, space, weight, &grid) {
+        Ok(foil) => (foil, None),
+        Err(why) => (None, Some(why)),
+    };
+    let (foil, in_foil) = foil.unzip();
     let mut group = XasGroup::made(merged[0], &merged[1..], how, label, grid, mean);
     group.stddev = Some(stddev);
     group.reference = foil;
@@ -240,6 +247,7 @@ pub fn merge_groups(
         points_left_out,
         scans_with_gaps,
         foils_left_out,
+        no_foil,
         e0_notes,
         foil_notes,
     })
@@ -290,22 +298,23 @@ struct FoilMerged {
 /// The foils of the scans merged, merged the same way on their grid, as
 /// Athena merges the references of the groups it merges (`UI/Athena.pm`
 /// `merge`): when the first scan has one, the foils of those that do, weighed
-/// by their own importance or edge step. One with no finite value or no edge to
-/// normalize or weigh it by is left out, and a merge of χ(k) has none: Athena's is the
-/// foils' χ(k), which has no μ(E) to align by. With it, the foils
-/// it holds.
+/// by their own importance or edge step. One with too few finite values there to
+/// align by, or no edge to normalize or weigh it by, is left out, and a merge of
+/// χ(k) has none: Athena's is the foils' χ(k), which has no μ(E) to align by.
+/// With it, the foils it holds; fails where they have too few finite values in
+/// common.
 fn merge_foils(
     scans: &[&XasGroup],
     space: MergeSpace,
     weight: MergeWeight,
     grid: &[f64],
-) -> Option<(Reference, Vec<FoilMerged>)> {
-    if space == MergeSpace::Chi {
-        return None;
+) -> Result<Option<(Reference, Vec<FoilMerged>)>, ProcessError> {
+    if space == MergeSpace::Chi || scans[0].reference.is_none() {
+        return Ok(None);
     }
-    scans[0].reference.as_ref()?;
+    let too_few = |mu: &[f64]| mu.iter().filter(|v| v.is_finite()).count() < LEAST_POINTS;
     let defaults = ReduceParams::default();
-    let foils: Vec<(usize, &Reference, XasGroup, f64)> = scans
+    let foils: Vec<_> = scans
         .iter()
         .enumerate()
         .filter_map(|(n, g)| {
@@ -319,33 +328,39 @@ fn merge_foils(
                 own.reduced_with = (!own.normalized).then_some(at);
             }
             let w = weight.of(&own).ok()?;
-            space.read(&own)?;
-            Some((n, foil, own, w))
+            let on_grid = on(grid, &[space.read(&own)?]).remove(0);
+            (!too_few(&on_grid)).then_some(((n, foil, own), (w, on_grid)))
         })
         .collect();
-    let weights: Vec<f64> = foils.iter().map(|(_, _, _, w)| *w).collect();
-    let shares = shares(&weights).ok()?;
-    let spectra: Vec<_> = foils
-        .iter()
-        .filter_map(|(_, _, own, _)| space.read(own))
-        .collect();
-    let mut foil = foils.first()?.1.clone();
-    foil.mu = mean(&on(grid, &spectra), &shares);
+    let (foils, (weights, on_grid)): (Vec<_>, (Vec<f64>, Vec<_>)) = foils.into_iter().unzip();
+    let (Some((_, first, _)), Ok(shares)) = (foils.first(), shares(&weights)) else {
+        return Ok(None);
+    };
+    let mut foil = Reference::clone(first);
+    foil.mu = mean(&on_grid, &shares);
+    if too_few(&foil.mu) {
+        return Err(ProcessError::TooFewPoints {
+            what: "the part of the range where every reference foil has a number",
+            need: LEAST_POINTS,
+        });
+    }
     if let (MergeSpace::Norm, Some(record)) = (space, &mut foil.athena) {
         record.free_step();
     }
-    let held = foils.iter().map(|(n, _, own, _)| FoilMerged {
+    let held = foils.iter().map(|(n, _, own)| FoilMerged {
         scan: *n,
         note: own.e0_outside().or_else(|| {
             own.reduced_with.as_ref()?;
             shift_note(scans[*n], AlignWith::Reference)
         }),
     });
-    Some((foil, held.collect()))
+    Ok(Some((foil, held.collect())))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::ops::Range;
+
     use super::*;
 
     fn scan(label: &str, x: &[f64], y: &[f64]) -> XasGroup {
@@ -393,6 +408,32 @@ mod tests {
             refused.to_string(),
             "the part of the range where every scan has a number holds fewer than 2 points"
         );
+    }
+
+    #[test]
+    fn it_tells_why_foils_gave_none() {
+        let x: Vec<f64> = (0..40).map(f64::from).collect();
+        let foil = |points: Range<usize>| {
+            let mut g = scan("a", &x, &[1.0; 40]);
+            let mu = (0..40).map(|i| if points.contains(&i) { 1.0 } else { f64::NAN });
+            g.reference = Some(Reference {
+                mu: mu.collect(),
+                e0: None,
+                athena: None,
+            });
+            g
+        };
+        let why = |a: &XasGroup, b: &XasGroup| {
+            let m = merge_groups(&[a, b], MergeSpace::Mu, MergeWeight::Importance).unwrap();
+            m.no_foil.map(|why| why.to_string())
+        };
+        let few = "the part of the range where every reference foil has a number holds fewer than \
+                   16 points";
+        assert_eq!(why(&foil(0..20), &foil(20..40)).as_deref(), Some(few));
+        assert_eq!(why(&foil(0..27), &foil(12..40)).as_deref(), Some(few));
+        assert_eq!(why(&foil(0..28), &foil(12..40)), None);
+        assert_eq!(why(&foil(0..40), &foil(0..3)), None, "the other one's");
+        assert_eq!(why(&foil(0..3), &foil(0..3)), None, "each is left out");
     }
 
     /// Each scan weighs its Athena importance, 1 when it has none; weights

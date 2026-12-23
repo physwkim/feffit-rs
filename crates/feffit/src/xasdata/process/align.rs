@@ -26,6 +26,10 @@ pub const ALIGN_RANGE: (f64, f64) = (-20.0, 50.0);
 /// Athena's Savitzky–Golay window and order (`smooth.sg_size`, `sg_order`).
 const SMOOTHING: (usize, usize) = (31, 4);
 
+/// The points a smoothed fit needs of a spectrum, more than
+/// [`find_e0`] does.
+pub(super) const LEAST_POINTS: usize = SMOOTHING.0 / 2 + 1;
+
 /// How [`align_spectra`] fits.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AlignFit {
@@ -57,7 +61,7 @@ impl AlignFit {
             d = savitzky_golay(&d, SMOOTHING.0, SMOOTHING.1).map_err(|_| {
                 ProcessError::TooFewPoints {
                     what: "the smoothed derivative",
-                    need: SMOOTHING.0 / 2 + 1,
+                    need: LEAST_POINTS,
                 }
             })?;
         }

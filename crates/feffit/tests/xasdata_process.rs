@@ -2,6 +2,7 @@
 //! `scripts/ref_athena_tools.py` on the same inputs these tests rebuild.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::PathBuf;
 
 use feffit::xasdata::process::align::{
@@ -253,6 +254,53 @@ fn a_merge_names_the_foils_it_leaves_out() {
     }
     let m = merge_groups(&[&chis[0], &chis[1]], chi, importance).unwrap();
     assert_eq!((m.group.reference, m.foils_left_out), (None, Vec::new()));
+}
+
+/// A merge has a foil only where Align can compare it with that of a scan: a
+/// foil of a few numbers is left out of it, and foils that share too few give
+/// the merge none.
+#[test]
+fn a_merges_foil_can_be_aligned_by() {
+    let (e, mu) = cu();
+    let part = |label: &str, of: Range<usize>| {
+        let mut g = XasGroup::from_mu(label, e.clone(), mu.clone());
+        let foil = (0..e.len()).map(|i| if of.contains(&i) { mu[i] } else { f64::NAN });
+        g.reference = Some(Reference {
+            mu: foil.collect(),
+            e0: None,
+            athena: None,
+        });
+        g
+    };
+    let edge = (e.iter().position(|e| *e > 8970.0)).unwrap();
+    let whole = part("whole", 0..e.len());
+    let below = |n: usize| part("below", 0..edge + n);
+    let above = part("above", edge..e.len());
+    let (importance, mu) = (MergeWeight::Importance, MergeSpace::Mu);
+    let none = &[0, 1][..];
+    for (a, b, left_out) in [
+        (&whole, &above, Some(&[][..])),
+        (&below(0), &above, None),
+        (&below(15), &above, None),
+        (&below(16), &above, Some(&[])),
+        (&whole, &part("few", edge..edge + 15), Some(&[1])),
+        (&part("few", edge..edge + 15), &whole, Some(&[0])),
+        (&whole, &part("enough", edge..edge + 16), Some(&[])),
+    ] {
+        let case = format!("{:?}, {:?}", a.label, b.label);
+        let m = merge_groups(&[a, b], mu, importance).unwrap();
+        assert_eq!(m.foils_left_out, left_out.unwrap_or(none), "{case}");
+        assert_eq!(m.group.reference.is_some(), left_out.is_some(), "{case}");
+        if left_out.is_some() {
+            let fit = AlignFit {
+                range: (0.0, 5.0),
+                ..AlignFit::default()
+            };
+            let by = AlignWith::Reference;
+            let foil = align_groups(&m.group, &m.group, by, &fit);
+            assert!(foil.unwrap().shift.abs() < 1e-6, "{case}");
+        }
+    }
 }
 
 /// A foil whose E0 is set outside its data is normalized at the one found: the
