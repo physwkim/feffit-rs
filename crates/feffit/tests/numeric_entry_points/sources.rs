@@ -61,6 +61,24 @@ pub fn numbers(filled: &[&str], data: &[&str]) -> BTreeMap<String, BTreeSet<Stri
     found
 }
 
+/// A source file's text without its tests, whichever line ends git gave it.
+fn code_of(text: &str) -> String {
+    let text = text.replace("\r\n", "\n");
+    let mut modules = text.match_indices("#[cfg(test)]\nmod ");
+    // One in a file of its own may be declared above the code.
+    let tests = modules.find(|(at, _)| text[*at..].lines().nth(1).unwrap().ends_with('{'));
+    let end = tests.map_or(text.len(), |(at, _)| at);
+    text[..end].to_owned()
+}
+
+#[test]
+fn a_module_declared_for_tests_does_not_end_the_code() {
+    let code = "#[cfg(test)]\nmod checks;\n\npub fn shipped() {}\n\n";
+    let text = format!("{code}#[cfg(test)]\nmod tests {{\n    use super::*;\n}}\n");
+    assert_eq!(code_of(&text), code);
+    assert_eq!(code_of(&text.replace('\n', "\r\n")), code);
+}
+
 impl Sources {
     fn read() -> Sources {
         let mut read = Sources {
@@ -78,11 +96,9 @@ impl Sources {
                 if cfg!(not(feature = "spacegroup")) && path.ends_with("spacegroup.rs") {
                     continue;
                 }
-                let text = std::fs::read_to_string(&path).unwrap();
-                let text = text.replace("\r\n", "\n");
-                let text = text.split("\n#[cfg(test)]\nmod ").next().unwrap();
-                read.types(text);
-                read.functions(text);
+                let text = code_of(&std::fs::read_to_string(&path).unwrap());
+                read.types(&text);
+                read.functions(&text);
             }
         }
         read
