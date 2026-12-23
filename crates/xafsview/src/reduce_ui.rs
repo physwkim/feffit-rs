@@ -21,6 +21,7 @@ use feffit::xasdata::{
 use crate::group_tools::{E0Note, Pick};
 use crate::limit::Limit;
 use crate::outputs::{CHI, Stem};
+use crate::same::same_values;
 use crate::session::{Groups, Stamp};
 use crate::widgets::{extent, layout, signal_unit};
 
@@ -32,6 +33,23 @@ pub fn reduce(g: &mut XasGroup, p: &ReduceParams) -> Result<(), ReduceError> {
         _ => Stages::Background,
     };
     stages.run(g, p)
+}
+
+/// Whether `a` and `b` reduce a group alike. A theory file can give NaN in the
+/// standard, the only one of their numbers that can be.
+pub fn same_params(a: &ReduceParams, b: &ReduceParams) -> bool {
+    let parts = |p: &ReduceParams| {
+        let mut p = p.clone();
+        let standard = [p.autobk.k_std.take(), p.autobk.chi_std.take()];
+        (p, standard)
+    };
+    let ((a, a_standard), (b, b_standard)) = (parts(a), parts(b));
+    let mut standards = a_standard.iter().zip(&b_standard);
+    a == b
+        && standards.all(|(a, b)| match (a, b) {
+            (Some(a), Some(b)) => same_values(a, b),
+            _ => a.is_none() && b.is_none(),
+        })
 }
 
 /// Which reduction stage to display on the plot.
@@ -399,7 +417,7 @@ impl ReductionUi {
     pub fn load(&mut self, p: &ReduceParams) {
         self.theory = match (&p.autobk.k_std, &p.autobk.chi_std) {
             (Some(k), Some(chi)) => match self.theory.take() {
-                Some(t) if t.k == *k && t.chi == *chi => Some(t),
+                Some(t) if same_values(&t.k, k) && same_values(&t.chi, chi) => Some(t),
                 _ => Some(TheoryStd {
                     name: "(the group's standard)".to_owned(),
                     k: k.clone(),
@@ -463,17 +481,19 @@ impl ReductionUi {
             }
             p
         });
-        if self
-            .followed
-            .as_ref()
-            .is_some_and(|(of, seen)| *of == pick && *seen == own)
-        {
+        if self.followed.as_ref().is_some_and(|(of, seen)| {
+            *of == pick
+                && match (seen, &own) {
+                    (Some(seen), Some(own)) => same_params(seen, own),
+                    (seen, own) => seen.is_none() && own.is_none(),
+                }
+        }) {
             return;
         }
         if let Some(p) = &own {
             let fields = self.reduce_params();
-            let unapplied = self.loaded != fields;
-            if !unapplied || fields == *p {
+            let applied = same_params(&self.loaded, &fields);
+            if applied || same_params(&fields, p) {
                 self.load(p);
                 // What the fields show of `p`: a setting they have no field
                 // for must not read as an edit.
@@ -491,7 +511,7 @@ impl ReductionUi {
     /// Note what the tab's widgets made of the fields this frame, which showed
     /// `before` for the group `of`.
     pub fn edited(&mut self, ctx: &egui::Context, of: Stamp, before: ReduceParams) {
-        if self.reduce_params() == before {
+        if same_params(&self.reduce_params(), &before) {
             return;
         }
         let typed_in = typed_in(ctx);

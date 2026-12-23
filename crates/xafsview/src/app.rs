@@ -33,7 +33,7 @@ use crate::outputs::{self, Owner, Places, Sources, Stem, Written};
 use crate::peak_fit_ui::PeakFitWindow;
 use crate::plot_data::{PlotDataWindow, STACK, STACK_RAIL};
 use crate::rebin_ui::RebinWindow;
-use crate::reduce_ui::{ControlsChange, GraphType, ReductionUi, TheoryStd};
+use crate::reduce_ui::{ControlsChange, GraphType, ReductionUi, TheoryStd, same_params};
 use crate::selfabs_ui::SelfAbsWindow;
 use crate::session::{Found, Groups, Held, Session, Stamp};
 use crate::status_log::LogEntry;
@@ -2947,7 +2947,7 @@ impl XafsViewApp {
             return;
         };
         match self.session.groups.place(edit.of) {
-            Some(at) if self.reduction.reduce_params() != edit.from => {
+            Some(at) if !same_params(&self.reduction.reduce_params(), &edit.from) => {
                 self.recompute_reduction(at);
             }
             Some(_) => {}

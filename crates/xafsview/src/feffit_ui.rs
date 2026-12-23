@@ -25,6 +25,7 @@ use rsplot::widget::form;
 use crate::chi_io::one_line;
 use crate::limit::{Limit, free};
 use crate::plot_files::GraphItem;
+use crate::same::{same_value, same_values};
 use crate::widgets::{Numbered, keyed_row, when_some};
 
 /// What the FEFFIT controls need the app to do this frame.
@@ -72,13 +73,28 @@ impl Bounds {
 }
 
 /// One global fit variable / constraint row.
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 struct ParamRow {
     name: String,
     kind: ParamKind,
     value: f64,
     expr: String,
     bounds: Bounds,
+}
+
+/// A `feffit.inp` can give NaN for the value.
+impl PartialEq for ParamRow {
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            name,
+            kind,
+            value,
+            expr,
+            bounds,
+        } = other;
+        same_value(self.value, *value)
+            && (&self.name, &self.kind, &self.expr, &self.bounds) == (name, kind, expr, bounds)
+    }
 }
 
 impl ParamRow {
@@ -669,7 +685,7 @@ pub fn parse_feffit_inp(text: &str) -> FeffitInp {
 /// Fit-transform (k/R window) settings for the FEFFIT fit. Public (with its
 /// fields) so the MCP `set_params` handler can patch it through
 /// [`FeffitUi::ft_mut`] exactly as the Transform box edits it.
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 pub struct FtSettings {
     pub kmin: f64,
     pub kmax: f64,
@@ -681,6 +697,32 @@ pub struct FtSettings {
     pub dr: f64,
     pub rwindow: Window,
     pub fitspace: FitSpace,
+}
+
+/// A `feffit.inp` can give NaN for a range.
+impl PartialEq for FtSettings {
+    fn eq(&self, other: &Self) -> bool {
+        let parts = |s: &Self| {
+            let Self {
+                kmin,
+                kmax,
+                kweight,
+                dk,
+                kwindow,
+                rmin,
+                rmax,
+                dr,
+                rwindow,
+                fitspace,
+            } = *s;
+            (
+                [kmin, kmax, dk, rmin, rmax, dr],
+                (kweight, kwindow, rwindow, fitspace),
+            )
+        };
+        let ((ranges, rest), (other_ranges, other_rest)) = (parts(self), parts(other));
+        same_values(&ranges, &other_ranges) && rest == other_rest
+    }
 }
 
 impl Default for FtSettings {
@@ -853,7 +895,10 @@ pub type OutputFiles = Result<[Option<String>; 6], String>;
 impl FeffitPlot {
     /// Whether `g`'s χ(k) is still the one fitted.
     pub fn is_of(&self, g: &XasGroup) -> bool {
-        g.k.as_ref() == Some(&self.data_k) && g.chi.as_ref() == Some(&self.data_chi)
+        let same = |now: &Option<Vec<f64>>, fitted: &[f64]| {
+            now.as_ref().is_some_and(|now| same_values(now, fitted))
+        };
+        same(&g.k, &self.data_k) && same(&g.chi, &self.data_chi)
     }
 
     /// `g`'s label for these curves, marked once its χ(k) is another.

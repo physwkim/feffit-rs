@@ -14,6 +14,7 @@ use eframe::egui;
 use eframe::egui_wgpu::RenderState;
 use rsplot::{CurveSpec, DataMargins, ErrorBars, ItemHandle, Plot1D, PlotId, Roi, Symbol, YAxis};
 
+use crate::same::same_value;
 use crate::widgets::{keyed_rows, when_some};
 
 /// Fraction of the data range left blank on each side of the data extent, so
@@ -685,7 +686,7 @@ impl Plot {
                         && old_points
                             .iter()
                             .zip(d.x.iter().zip(&d.y))
-                            .all(|(p, (&x, &y))| p.0 == x && p.1 == y);
+                            .all(|(p, (&x, &y))| same_value(p.0, x) && same_value(p.1, y));
                     let handle = old_handles[j];
                     if !(same_style && same_data) {
                         let mut spec = CurveSpec::new(&d.x, &d.y, d.color);

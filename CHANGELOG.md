@@ -668,6 +668,9 @@ versioned independently.
   it left the group empty.
 - A number sent over MCP, and a session read from JSON by the library,
   keep their last digit.
+- A zoomed graph keeps its zoom when it is drawn again with nothing
+  changed and a curve has a missing value; it went back to the whole
+  range.
 
 ## [0.4.1] - 2026-12-17
 

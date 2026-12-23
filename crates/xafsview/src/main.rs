@@ -40,6 +40,7 @@ mod plot_data;
 mod plot_files;
 mod rebin_ui;
 mod reduce_ui;
+mod same;
 mod scene3d;
 mod selfabs_ui;
 mod session;

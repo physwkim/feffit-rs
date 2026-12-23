@@ -22423,6 +22423,201 @@ fn a_zoomed_fit_stays_so_while_groups_are_reduced() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// `text` with NaN for the value of row `row` in column `column`.
+fn with_a_gap(text: &str, column: usize, row: usize) -> String {
+    let mut data = 0;
+    let line = |l: &str| {
+        let mut words: Vec<&str> = l.split_whitespace().collect();
+        if !l.starts_with('#') && !words.is_empty() {
+            data += 1;
+            if data == row {
+                words[column] = "NaN";
+            }
+        }
+        words.join(" ") + "\n"
+    };
+    text.lines().map(line).collect()
+}
+
+/// A scan with a missing reading, or a project's χ(k) with one, overlaid.
+#[test]
+fn a_zoomed_graph_with_a_missing_value_stays_so_when_nothing_changed() {
+    let gap = with_a_gap(&shifted(0.5), 1, 20);
+    let dir = folder("gapzoom", &[("a.dat", CU_XMU), ("b.dat", &gap)]);
+    let prj = dir.join("kinds.prj");
+    write_kinds_project(&prj);
+    let mut project = feffit::xasdata::AthenaProject::read(&prj).unwrap();
+    project.records[1].y[50] = f64::NAN;
+    project.write(&prj).unwrap();
+    let mut h = harness();
+    load(&mut h, &[dir.join("a.dat"), dir.join("b.dat")]);
+    assert!(h.state_mut().load_athena(prj));
+    settle(&mut h);
+    let gaps = |v: Option<&Vec<f64>>| v.is_some_and(|v| v.iter().any(|v| v.is_nan()));
+    let groups = &h.state().session.groups;
+    assert!(gaps(groups[1].norm.as_ref()) && gaps(groups[3].chi.as_ref()));
+
+    let app = h.state_mut();
+    app.tab = Tab::Autobk;
+    app.show_all_groups = true;
+    app.session.current = Some(0);
+    app.session.selected.clear();
+    for graph in GraphType::ALL {
+        h.state_mut().reduction.graph = graph;
+        h.run();
+        h.get_by_label("Autobk Start").click_accesskit();
+        settle(&mut h);
+        let limits = |h: &Harness<'static, XafsViewApp>| {
+            let plot = &h.state().plot;
+            (plot.x_limits(), plot.y_limits(YAxis::Left).unwrap())
+        };
+        let ((x0, x1), (y0, y1)) = limits(&h);
+        let part = |lo: f64, hi: f64| (lo + 0.4 * (hi - lo), lo + 0.6 * (hi - lo));
+        let (x, y) = (part(x0, x1), part(y0, y1));
+        let plot = &mut h.state_mut().plot;
+        plot.set_graph_x_limits(x.0, x.1);
+        plot.set_graph_y_limits(y.0, y.1, YAxis::Left);
+        h.run();
+        let zoomed = limits(&h);
+        assert_ne!(zoomed, ((x0, x1), (y0, y1)));
+        h.get_by_label("Autobk Start").click_accesskit();
+        settle(&mut h);
+        h.run();
+        assert_eq!(limits(&h), zoomed, "{}", graph.label());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// AUTOBK refuses such a standard, once it is asked to run with it.
+#[test]
+fn a_theory_with_a_missing_value_is_no_edit_of_the_settings() {
+    let theory: String = (0..=400)
+        .map(|i| 0.05 * f64::from(i))
+        .map(|k| format!("{k} {}\n", (4.4 * k).sin() / (1.0 + k)))
+        .collect();
+    let theory = with_a_gap(&theory, 1, 50);
+    let dir = folder("gaptheory", &[("a.dat", CU_XMU), ("std.chi", &theory)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("a.dat")]);
+    h.state_mut().tab = Tab::Autobk;
+    h.run();
+    let args = serde_json::json!({ "path": dir.join("std.chi") });
+    let args = serde_json::from_value(args).unwrap();
+    h.state_mut().apply_mcp_theory(&args).unwrap();
+    let log = h.state().status.text(None);
+    for _ in 0..3 {
+        h.step();
+    }
+    let app = h.state();
+    let gap = app.reduction.theory.as_ref().unwrap();
+    assert!(gap.chi.iter().any(|v| v.is_nan()));
+    assert_eq!(app.status.text(None), log);
+    let g = &app.session.groups[0];
+    assert!(g.bkg.is_some() && g.chi.is_some());
+
+    h.get_by_label("Autobk Start").click_accesskit();
+    settle(&mut h);
+    let tried = h.state().status.text(None);
+    assert!(tried.contains("chi_std"), "{tried}");
+    for _ in 0..3 {
+        h.step();
+    }
+    assert_eq!(h.state().status.text(None), tried);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_scan_with_a_missing_energy_keeps_what_is_typed_in_edit_mu() {
+    let dir = folder("gapenergy", &[("a.dat", &with_a_gap(CU_XMU, 0, 20))]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("a.dat")]);
+    assert!(h.state().session.groups[0].energy.last().unwrap().is_nan());
+    h.state_mut().open_edit_xmu();
+    h.run();
+    h.get_by_value("8786.2 eV").focus();
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("8800".to_owned()));
+    for _ in 0..3 {
+        h.step();
+    }
+    h.key_press(egui::Key::Enter);
+    h.run();
+    h.get_by_value("8800.0 eV");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A χ(k) finer than the transform's grid can be missing a point the transform
+/// does not use.
+#[test]
+fn a_run_with_a_missing_value_is_stale_only_once_its_data_changed() {
+    use feffit::xasdata::XasGroup;
+    let k: Vec<f64> = (0..=1600).map(|i| 0.01 * f64::from(i)).collect();
+    let mut chi: Vec<f64> = k.iter().map(|k| (4.4 * k).sin() / (1.0 + k)).collect();
+    chi[202] = f64::NAN;
+    let mut h = harness();
+    let groups = &mut h.state_mut().session;
+    groups.add_group(XasGroup::from_chi("fine", k, chi));
+    groups.current = Some(0);
+    h.state_mut().feffit.set_fit_mode(FitMode::OnlyFt);
+    h.state_mut().run_feffit();
+    settle(&mut h);
+    let stale = |h: &Harness<'static, XafsViewApp>| {
+        let app = h.state();
+        !app.feffit.plot().unwrap().is_of(&app.session.groups[0])
+    };
+    assert!(!stale(&h));
+    for (at, now) in [(203, f64::NAN), (202, 0.5)] {
+        let was = h.state().session.groups[0].clone();
+        let changed = |g: &mut XasGroup| g.chi.as_mut().unwrap()[at] = now;
+        h.state_mut().session.change(0, changed);
+        assert!(stale(&h), "{at}");
+        h.state_mut().session.change(0, |g| *g = was);
+        assert!(!stale(&h), "{at} put back");
+    }
+}
+
+/// A refused run of all groups with NaN in the `feffit.inp` read is the newest
+/// there is, until the setup is changed.
+#[test]
+fn a_run_of_a_feffit_inp_with_a_missing_number_is_not_stale() {
+    use crate::mcp::McpRequest;
+    use serde_json::{from_value, json};
+    let feff = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../feffit/tests/data/feff0001.dat"
+    );
+    for (n, head) in [
+        "kmin = nan kmax = 12\nguess amp = 1\n",
+        "kmin = 3 kmax = 12\nguess amp = nan\n",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let inp = format!("{head}path 1 {feff}\ns02 1 amp\n");
+        let files = [("a.dat", CU_XMU), ("fit.inp", &inp)];
+        let dir = folder(&format!("gapinp{n}"), &files);
+        let mut h = harness();
+        load(&mut h, &[dir.join("a.dat")]);
+        let args = from_value(json!({ "action": "load_inp", "path": dir.join("fit.inp") }));
+        let args = args.unwrap();
+        output_files::ask(&mut h, |reply| McpRequest::FeffitFile { args, reply }).unwrap();
+        h.state_mut().feffit.set_fit_mode(FitMode::Fit);
+        let batch = |h: &mut Harness<'static, XafsViewApp>, args: serde_json::Value| {
+            let args = from_value(args).unwrap();
+            let told = output_files::ask(h, |reply| McpRequest::FeffitBatch { args, reply });
+            told.unwrap_or_else(|e| e)
+        };
+        let ran = batch(&mut h, json!({ "action": "run_all" }));
+        assert!(ran.contains("a: error: "), "{ran}");
+        assert!(!ran.contains("stale"), "{ran}");
+        h.state_mut().feffit.ft_mut().kmax = 11.0;
+        let told = batch(&mut h, json!({}));
+        assert!(told.contains("stale"), "{told}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 #[test]
 fn a_fit_refused_for_a_path_names_it_as_the_tab_does() {
     use crate::mcp::McpRequest;

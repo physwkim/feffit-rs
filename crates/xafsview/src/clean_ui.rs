@@ -10,6 +10,7 @@ use eframe::egui;
 use feffit::xasdata::{RangeSide, SmoothForm};
 
 use crate::limit::Limit;
+use crate::same::same_values;
 use crate::session::Stamp;
 
 /// The spike threshold (robust σ) and the smoothing width (eV).
@@ -84,7 +85,7 @@ impl EditXmuState {
     pub fn seed_span(&mut self, of: Stamp, lo: f64, hi: f64) {
         if self
             .seeded
-            .is_some_and(|(s, l, h)| s.same_group(of) && (l, h) == (lo, hi))
+            .is_some_and(|(s, l, h)| s.same_group(of) && same_values(&[l, h], &[lo, hi]))
         {
             return;
         }
