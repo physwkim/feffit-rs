@@ -7,14 +7,12 @@ use eframe::egui;
 use eframe::egui_wgpu::RenderState;
 use feffit::xasdata::XasGroup;
 use feffit::xasdata::batch::ReduceParams;
-use feffit::xasdata::process::align::AlignWith;
 use feffit::xasdata::process::rebin::{RebinGrid, rebin_and_compute, rebin_group};
 use rsplot::YAxis;
 
 use crate::failures::{Failures, reason};
 use crate::group_tools::{
-    E0Note, GroupChange, Pick, Report, Said, e0_count_note, e0_tail, has_mu, pick, pick_each,
-    without,
+    GroupChange, Pick, Report, Said, e0_tail, e0_tails, has_mu, pick, pick_each, without,
 };
 use crate::limit::Limit;
 use crate::plot::{BLUE, ORANGE, RED};
@@ -44,7 +42,6 @@ pub struct RebinWindow {
     pub open: bool,
     plot: crate::plot::Plot,
     settings: Settings,
-    e0_note: E0Note,
     /// The last rebinning of the target, made or refused.
     preview: Said<Settings, Held<Result<Shown, String>>>,
     made: Said<Settings, Report>,
@@ -71,7 +68,6 @@ impl RebinWindow {
                 target: Pick::default(),
                 grid: RebinGrid::default(),
             },
-            e0_note: E0Note::default(),
             preview: Said::default(),
             made: Said::default(),
             dirty: true,
@@ -136,8 +132,6 @@ impl RebinWindow {
         self.settings.target.combo(ui, "Group", groups, has_mu);
         let e0 = self.settings.target.get(groups).and_then(edge);
         when_some(ui, e0, |ui, e0| ui.label(format!("Edge energy {e0:.2} eV")));
-        let at = self.settings.target.at(groups);
-        self.e0_note.show(ui, groups, at, AlignWith::Mu);
         ui.separator();
         let g = &mut self.settings.grid;
         egui::Grid::new("rebin_grid")
@@ -228,7 +222,8 @@ impl RebinWindow {
 
     /// Rebinned groups of those of `which` with μ(E), each computed as Athena
     /// computes one, and what happened, the others named, with what is wrong
-    /// with the E0 each was rebinned about.
+    /// with the E0 each was rebinned about. The window's report leaves that of
+    /// the group previewed to the note under it.
     fn make(
         &mut self,
         groups: &Groups,
@@ -239,6 +234,8 @@ impl RebinWindow {
             which.into_iter().partition(|&i| has_mu(&groups[i]));
         let mut out = Vec::new();
         let mut from = Vec::new();
+        let mut previewed = None;
+        let shown = self.settings.target.at(groups);
         let mut failures = Failures::default();
         let mut taken: Vec<String> = groups.iter().map(|g| g.label.clone()).collect();
         for i in which {
@@ -248,7 +245,11 @@ impl RebinWindow {
                     g.label = crate::plot::unique_label(g.label, |l| taken.iter().any(|t| t == l));
                     taken.push(g.label.clone());
                     out.push(GroupChange::Add(g));
-                    from.push(src);
+                    if Some(i) == shown {
+                        previewed = Some(src);
+                    } else {
+                        from.push(src);
+                    }
                 }
                 Err(e) => failures.add(
                     format!("{}: {}", src.label, reason(&src.label, &e)),
@@ -258,18 +259,14 @@ impl RebinWindow {
         }
         let done = match &out[..] {
             [GroupChange::Add(g)] => format!("made {:?}", g.label),
-            _ => {
-                let note = e0_count_note(from.iter().copied());
-                format!("made {} rebinned group(s){note}", out.len())
-            }
+            _ => format!("made {} rebinned group(s)", out.len()),
         };
         let report = Report {
-            done: Some(done + &without(groups, &left_out, "μ(E)")),
+            done: Some(done + &without(groups, &left_out, "μ(E)") + &e0_tails(from)),
             undone: "not rebinned",
             failures,
         };
-        let mut msg = report.text(groups);
-        msg.extend(from.into_iter().map(e0_tail));
+        let msg = report.text(groups) + &e0_tails(previewed);
         self.made = Said::new(self.settings, report);
         (out, msg)
     }

@@ -8,6 +8,7 @@ use eframe::egui;
 use eframe::egui_wgpu::RenderState;
 use feffit::digits::{statistic, value_and_error};
 use feffit::xasdata::XasGroup;
+use feffit::xasdata::process::align::AlignWith;
 use feffit::xasdata::process::peakfit::{Lineshape, PeakFit, PeakSpace, Shape, peak_fit};
 use feffit::xasproc::mathutils::interp_linear;
 use rsplot::YAxis;
@@ -15,7 +16,7 @@ use xraydb::XrayDb;
 
 use crate::chi_io::one_line;
 use crate::failures::{Failures, reason};
-use crate::group_tools::{Pick, Said, has_norm, pick, pick_each, without};
+use crate::group_tools::{Pick, Said, e0_lines, has_norm, pick, pick_each, show_e0_notes, without};
 use crate::limit::free;
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
 use crate::session::{Groups, Held, Stamp};
@@ -814,6 +815,9 @@ impl PeakFitWindow {
                         }
                     });
             });
+        let fitted = (self.sequence.of().iter()).filter_map(|&of| groups.place(of));
+        let fitted = fitted.filter(|&i| Some(i) != self.target.at(groups));
+        show_e0_notes(ui, "sequence", groups, fitted, AlignWith::Mu);
     }
 
     /// MCP `peak_fit`: the range, space and lineshapes, then the fit (or sum)
@@ -867,6 +871,9 @@ impl PeakFitWindow {
         }
         for w in self.warnings(groups) {
             msg.push_str(&format!("\nwarning: {w}"));
+        }
+        for line in e0_lines(which.iter().map(|&i| &groups[i])) {
+            msg.push_str(&format!("\n{line}"));
         }
         if let Some(p) = &a.save {
             let saved = self.save_to(groups, p);

@@ -17,7 +17,7 @@ use feffit::xasdata::{arctan_step, centroid, peak, valley, x_at_y};
 use rsplot::YAxis;
 
 use crate::analysis_ui::array_xy;
-use crate::group_tools::{Pick, Said, pick};
+use crate::group_tools::{Pick, Said, e0_lines, pick};
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, GREEN, ORANGE, PURPLE};
 use crate::session::{Groups, Held};
@@ -406,6 +406,7 @@ impl XanesWindow {
             at.lo,
             at.hi
         )];
+        out.extend(e0_lines(self.target.get(groups)));
         if self.arc_on && self.target_xy(groups).is_some() {
             out.push(match self.arc_centroid(groups) {
                 Some(c) => format!("arctangent on, peak centroid {c:.3} eV"),

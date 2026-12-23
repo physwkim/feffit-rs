@@ -15,7 +15,7 @@ use rsplot::YAxis;
 use xraydb::XrayDb;
 
 use crate::edge::EDGES;
-use crate::group_tools::{GroupChange, Outcome, Pick, Said, has_chi, has_norm, pick};
+use crate::group_tools::{GroupChange, Outcome, Pick, Said, e0_tails, has_chi, has_norm, pick};
 use crate::limit::Limit;
 use crate::plot::{BLUE, ORANGE};
 use crate::session::{Groups, Held};
@@ -624,6 +624,9 @@ impl SelfAbsWindow {
             let g = made.map_err(|e| format!("{e}\n{msg}"))?;
             msg.push_str(&format!("; made {:?}", g.label));
             out.push(GroupChange::Add(g));
+        } else {
+            // The group made tells of the E0 it took.
+            msg.push_str(&e0_tails(self.settings.target.get(groups)));
         }
         Ok((msg, out))
     }

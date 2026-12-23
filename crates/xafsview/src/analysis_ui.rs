@@ -15,13 +15,17 @@ use eframe::egui;
 use eframe::egui_wgpu::RenderState;
 use egui::Color32;
 use feffit::digits::{statistic, value_and_error};
+use feffit::xasdata::process::align::AlignWith;
 use feffit::xasdata::{PcaModel, XasGroup, lincombo_fit, pca_fit, pca_train};
 use feffit::xasproc::LincomboParams;
 use feffit::xasproc::energy_rows;
 use rsplot::YAxis;
 
 use crate::chi_io::one_line;
-use crate::group_tools::{GroupRef, Marks, Pick, Said, group_checkboxes, pick, pick_each, without};
+use crate::group_tools::{
+    GroupRef, Marks, Pick, Said, e0_lines, group_checkboxes, pick, pick_each, show_e0_notes,
+    without,
+};
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, CYAN, GREEN, ORANGE, PURPLE, RED};
 use crate::session::{Groups, Held};
@@ -59,11 +63,23 @@ fn default_range(g: &XasGroup, use_flat: bool, from_e0: (f64, f64)) -> Option<(f
     Some((measured(e0 + from_e0.0), measured(e0 + from_e0.1)))
 }
 
-/// Check boxes over the groups the analyses can take. Returns whether a mark
+/// Check boxes over the groups the analyses can take, with what is wrong with
+/// the E0s of those checked, but of `told`, under them. Returns whether a mark
 /// changed.
-fn normalized_checkboxes(ui: &mut egui::Ui, groups: &Groups, marks: &mut Marks) -> bool {
+fn normalized_checkboxes(
+    ui: &mut egui::Ui,
+    groups: &Groups,
+    marks: &mut Marks,
+    told: Option<usize>,
+) -> bool {
     let why = "normalize this group first";
-    group_checkboxes(ui, groups, marks, |g| g.norm.is_some(), why)
+    let changed = group_checkboxes(ui, groups, marks, |g| g.norm.is_some(), why);
+    let marked = marks
+        .places(groups)
+        .into_iter()
+        .filter(|&i| Some(i) != told);
+    show_e0_notes(ui, "checked", groups, marked, AlignWith::Mu);
+    changed
 }
 
 /// [`pick`] among what the selector combos and checkboxes offer.
@@ -429,7 +445,8 @@ impl LcfWindow {
 
         ui.separator();
         ui.strong("Standards");
-        if normalized_checkboxes(ui, groups, &mut self.components) {
+        let target = self.target.at(groups);
+        if normalized_checkboxes(ui, groups, &mut self.components, target) {
             self.dirty = true;
         }
 
@@ -641,6 +658,8 @@ impl LcfWindow {
         } else {
             out.push("no fit".to_owned());
         }
+        let used = self.target.at(groups).into_iter().chain(comps);
+        out.extend(e0_lines(used.map(|i| &groups[i])));
         Ok(out.join("\n"))
     }
 
@@ -855,6 +874,10 @@ impl LcfWindow {
                 }
             }
         }
+        let of = (self.series.of().iter()).filter_map(|&of| groups.place(of));
+        for line in e0_lines(of.map(|i| &groups[i])) {
+            let _ = writeln!(t, "# {}", one_line(&line));
+        }
         t
     }
 
@@ -937,6 +960,11 @@ impl LcfWindow {
             && let Some(s) = self.series.get(groups)
         {
             series_table(ui, s);
+            let shown = self.selected_components(groups);
+            let shown = |i| shown.contains(&i) || Some(i) == self.target.at(groups);
+            let fitted = s.rows.iter().filter_map(|row| row.group.at(groups));
+            let fitted = fitted.filter(|&i| !shown(i));
+            show_e0_notes(ui, "series", groups, fitted, AlignWith::Mu);
             return;
         }
         ui.strong("Weights");
@@ -1173,7 +1201,7 @@ impl PcaWindow {
 
         ui.separator();
         ui.strong("Training set");
-        if normalized_checkboxes(ui, groups, &mut self.training) {
+        if normalized_checkboxes(ui, groups, &mut self.training, None) {
             self.dirty = true;
         }
 
@@ -1194,8 +1222,11 @@ impl PcaWindow {
                 crate::widgets::slider(&mut self.ncomps, 1..=fittable(&t.model)).text("components"),
             );
             self.target
-                .combo(ui, "Unknown", groups, |g| g.norm.is_some());
-            let picked = self.target.at(groups).is_some();
+                .combo_about(ui, "Unknown", groups, |g| g.norm.is_some(), None);
+            let unknown = self.target.at(groups);
+            let untold = unknown.filter(|&i| !self.training.has(groups, i));
+            show_e0_notes(ui, "unknown", groups, untold, AlignWith::Mu);
+            let picked = unknown.is_some();
             if ui
                 .add_enabled(picked, egui::Button::new("Fit unknown"))
                 .clicked()
@@ -1365,6 +1396,9 @@ impl PcaWindow {
             ));
             out.extend(r.shared.cut());
         }
+        let used = self.training.places(groups).into_iter();
+        let used = used.chain(self.target.at(groups));
+        out.extend(e0_lines(used.map(|i| &groups[i])));
         Ok(out.join("\n"))
     }
 

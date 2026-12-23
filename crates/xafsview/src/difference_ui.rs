@@ -13,7 +13,9 @@ use feffit::xasdata::process::logratio::{LogRatio, log_ratio_groups};
 use feffit::xasdata::process::{How, compute_like};
 use rsplot::YAxis;
 
-use crate::group_tools::{GroupChange, GroupRef, Outcome, Pick, Said, has_chi, has_mu, pick};
+use crate::group_tools::{
+    GroupChange, GroupRef, Outcome, Pick, Said, e0_tails, has_chi, has_mu, pick,
+};
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, GREEN, ORANGE, RED};
 use crate::session::{Groups, Held};
@@ -560,12 +562,17 @@ impl DifferenceWindow {
                     msg.push_str(&format!("; {cut}"));
                 }
                 let mut out = Vec::new();
+                let pair = [standard.get(groups), data.get(groups)];
+                let mut told = pair.into_iter().flatten();
                 if a.make_group.unwrap_or(false) {
                     let made = self.make_group(groups, fallback);
                     let g = made.map_err(|e| format!("{e}\n{msg}"))?;
                     msg.push_str(&format!("; made {:?}", g.label));
                     out.push(GroupChange::Add(g));
+                    // The group made tells of the data's E0, which it took.
+                    told.next_back();
                 }
+                msg.push_str(&e0_tails(told));
                 Ok((msg, out))
             }
             Made::LogRatio(lr) => {
@@ -577,7 +584,9 @@ impl DifferenceWindow {
                         format!("{n} {v} ± {e}")
                     })
                     .collect();
-                Ok((table.join(", "), Vec::new()))
+                let pair = [standard.get(groups), data.get(groups)];
+                let e0_tails = e0_tails(pair.into_iter().flatten());
+                Ok((table.join(", ") + &e0_tails, Vec::new()))
             }
         }
     }

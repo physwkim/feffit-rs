@@ -18,8 +18,8 @@ use xraydb::XrayDb;
 use crate::edge;
 use crate::failures::{Failures, reason};
 use crate::group_tools::{
-    E0Note, GroupChange, Marks, Pick, Report, Said, checked, group_checkboxes, group_row,
-    note_tail, pick, pick_each, without,
+    GroupChange, Marks, Pick, Report, Said, checked, e0_tail_about, group_checkboxes, group_row,
+    pick, pick_each, show_e0_notes, without,
 };
 use crate::limit::free;
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
@@ -96,7 +96,6 @@ pub struct AlignWindow {
     shifts: Said<Fitting, Shifts>,
     target: Pick,
     given: Said<(AlignWith, Pick), Given>,
-    e0_note: E0Note,
     /// With the settings as the calibration left them.
     calibrated: Said<Calibration, Result<String, Held<String>>>,
     dirty: bool,
@@ -143,7 +142,6 @@ impl AlignWindow {
             shifts: Said::default(),
             target: Pick::default(),
             given: Said::default(),
-            e0_note: E0Note::default(),
             calibrated: Said::default(),
             dirty: true,
             drawn: 0,
@@ -304,7 +302,10 @@ impl AlignWindow {
                      over the range about the standard's E₀.",
                 );
                 self.dirty |= self.fit_controls(ui);
-                self.dirty |= self.standard.combo(ui, "Standard", groups, &usable);
+                let about = Some(self.with);
+                self.dirty |= self
+                    .standard
+                    .combo_about(ui, "Standard", groups, &usable, about);
                 ui.label("Align:");
                 let why = match self.with {
                     AlignWith::Mu => "no μ(E)",
@@ -351,9 +352,7 @@ impl AlignWindow {
                          E₀ setting."
                     }
                 });
-                if self.target.combo(ui, "Group", groups, &usable) {
-                    self.dirty = true;
-                }
+                self.dirty |= self.target.combo_about(ui, "Group", groups, &usable, None);
                 let target = self.target.get(groups);
                 let edge = target.and_then(|g| Some((g, self.calibration(g).ok()?)));
                 let given = self.given.at((self.with, self.target));
@@ -373,7 +372,7 @@ impl AlignWindow {
                     }
                 });
                 let at = self.target.at(groups).filter(|_| given.from.is_none());
-                self.e0_note.show(ui, groups, at, self.with);
+                show_e0_notes(ui, "from", groups, at, self.with);
                 when_some(ui, edge, |ui, (g, Calibration { mut to, .. })| {
                     ui.horizontal(|ui| {
                         let l = ui.label("to (eV)");
@@ -706,6 +705,9 @@ impl AlignWindow {
                     msg.push_str(&format!("; not aligned: {}", failed.join("\n")));
                 }
                 msg += &left_out(groups, with, &self.data, self.standard);
+                if let Some(s) = self.standard.get(groups) {
+                    msg += &e0_tail_about(s, with);
+                }
                 if table.is_empty() {
                     return Err(msg);
                 }
@@ -736,7 +738,7 @@ impl AlignWindow {
                     given.to = Some(v);
                 }
                 let from_e0 = target.get(groups).filter(|_| given.from.is_none());
-                let e0_tail = from_e0.map_or(String::new(), |g| note_tail(g, with.e0_note(g)));
+                let e0_tail = from_e0.map_or(String::new(), |g| e0_tail_about(g, with));
                 let (note, g) = self.calibrate(groups, fallback)?;
                 Ok((note + &e0_tail, vec![g]))
             }

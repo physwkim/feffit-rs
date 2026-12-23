@@ -6,13 +6,14 @@ use eframe::egui;
 use eframe::egui_wgpu::RenderState;
 use feffit::xasdata::XasGroup;
 use feffit::xasdata::batch::ReduceParams;
+use feffit::xasdata::process::align::AlignWith;
 use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
 use feffit::xasdata::process::{How, compute_like};
 use rsplot::YAxis;
 
 use crate::group_tools::{
     GroupChange, Marks, Pick, Said, checked, group_checkboxes, group_rows, has_chi, has_mu,
-    has_norm, pick, pick_each, without,
+    has_norm, pick, pick_each, show_e0_notes, without,
 };
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
 use crate::session::{Groups, Held};
@@ -80,8 +81,9 @@ struct Made {
     points_left_out: Vec<f64>,
     scans_with_gaps: Vec<String>,
     foils_left_out: Vec<String>,
-    /// A line on each foil whose E0 is not the one set for it.
-    foil_notes: Vec<String>,
+    /// A line on each scan and foil taken at an E0 with something wrong with
+    /// it, but the standard's, which the merge has.
+    e0_notes: Vec<String>,
     label: String,
 }
 
@@ -225,6 +227,13 @@ impl MergeWindow {
                     .clicked();
             });
         });
+        // Of the other scans' E0s, what the merge took is in its report.
+        let about = match self.space {
+            MergeSpace::Chi => order.len(),
+            _ => 1,
+        };
+        let about = order.iter().copied().take(about);
+        show_e0_notes(ui, "Standard", groups, about, AlignWith::Mu);
         ui.weak("The merge takes the standard's grid and settings.");
         ui.separator();
         let pressed = ui
@@ -402,9 +411,10 @@ impl Settings {
         let (x, mean) = curve(&g, self.space)
             .map_or((Vec::new(), Vec::new()), |(x, y)| (x.to_vec(), y.to_vec()));
         let names = |idx: &[usize]| idx.iter().map(|&i| refs[i].label.clone()).collect();
-        let foil_notes = (m.foil_notes.iter())
-            .map(|(i, note)| format!("the foil of {}: {note}", refs[*i].label))
-            .collect();
+        let of_scans = (m.e0_notes.iter()).map(|(i, note)| format!("{}: {note}", refs[*i].label));
+        let of_foils = (m.foil_notes.iter())
+            .map(|(i, note)| format!("the foil of {}: {note}", refs[*i].label));
+        let e0_notes = of_scans.chain(of_foils).collect();
         let made = Made {
             x,
             mean,
@@ -414,7 +424,7 @@ impl Settings {
             points_left_out: m.points_left_out,
             scans_with_gaps: names(&m.scans_with_gaps),
             foils_left_out: names(&m.foils_left_out),
-            foil_notes,
+            e0_notes,
             label: g.label.clone(),
         };
         Ok((g, made))
@@ -438,8 +448,8 @@ impl Made {
         msg
     }
 
-    /// What of the scans picked is not in the merge, and the foils it took at
-    /// another E0 than theirs, a line each.
+    /// What of the scans picked is not in the merge, and what is wrong with the
+    /// E0s it took them at, a line each.
     fn notes(&self, space: MergeSpace) -> impl Iterator<Item = String> {
         let at = |x: f64| match space {
             MergeSpace::Chi => format!("{x:.2} Å⁻¹"),
@@ -463,6 +473,6 @@ impl Made {
         .into_iter()
         .filter(|(_, names)| !names.is_empty())
         .map(|(what, names)| format!("{what}: {}", names.join(", ")))
-        .chain(self.foil_notes.iter().cloned())
+        .chain(self.e0_notes.iter().cloned())
     }
 }

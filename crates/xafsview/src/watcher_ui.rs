@@ -11,11 +11,12 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui;
+use feffit::xasdata::XasGroup;
 use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::align::{AlignFit, AlignWith, align_groups, apply_alignment};
 
 use crate::failures::reason;
-use crate::group_tools::{GroupChange, Pick, has_mu, pick};
+use crate::group_tools::{GroupChange, Pick, e0_line, has_mu, pick};
 use crate::import::{BatchSetup, ImportState};
 use crate::limit::{Limit, free};
 use crate::plot::RED;
@@ -218,8 +219,11 @@ pub struct WatcherWindow {
     /// Scans of this watch that became groups.
     count: usize,
     /// What the imports of this watch skipped, failed or did not read whole or
-    /// align over the whole range, newest first; the log has each too.
+    /// align over the whole range, or about which E0, newest first; the log has
+    /// each too.
     left_out: Vec<LogEntry>,
+    /// What this watch told of the E0 of a group it aligns to.
+    e0_told: Vec<String>,
     messages: Vec<String>,
     error: Option<String>,
 }
@@ -242,6 +246,7 @@ impl WatcherWindow {
             importing: Vec::new(),
             count: 0,
             left_out: Vec::new(),
+            e0_told: Vec::new(),
             messages: Vec::new(),
             error: None,
         }
@@ -275,6 +280,14 @@ impl WatcherWindow {
         self.standard.at(groups)
     }
 
+    /// What is wrong with the E0 scans are aligned to `standard` about, unless
+    /// this watch told it before.
+    fn e0_news(&mut self, standard: &XasGroup, with: AlignWith) -> Option<String> {
+        let line = e0_line(standard, with).filter(|line| !self.e0_told.contains(line))?;
+        self.e0_told.push(line.clone());
+        Some(line)
+    }
+
     /// The status-line messages since the last call.
     pub fn take_messages(&mut self) -> Vec<String> {
         std::mem::take(&mut self.messages)
@@ -286,7 +299,7 @@ impl WatcherWindow {
     fn start(&mut self, groups: &Groups, import: Option<&ImportState>) -> Result<String, String> {
         let (dir, pattern, setup) = self.ready(import, &self.dir, &self.pattern, self.interval)?;
         let seen = listing(&dir, self.kind, &pattern).map_err(|e| e.to_string())?;
-        self.standard_of(groups);
+        let standard = self.standard_of(groups).filter(|_| self.align);
         let interval = Duration::from_secs(self.interval);
         let run = Running {
             dir,
@@ -297,7 +310,7 @@ impl WatcherWindow {
             failed: None,
             watch: Watch::new(seen),
         };
-        let msg = format!(
+        let mut msg = format!(
             "Started watching for {} in {} (checking every {} seconds)",
             run.what(),
             run.dir.display(),
@@ -305,6 +318,10 @@ impl WatcherWindow {
         );
         self.count = 0;
         self.left_out.clear();
+        self.e0_told.clear();
+        if let Some(line) = standard.and_then(|i| self.e0_news(&groups[i], AlignWith::Mu)) {
+            msg += &format!("; {line}");
+        }
         self.error = None;
         self.running = Some(run);
         self.setup = Some(setup);
@@ -477,6 +494,9 @@ impl WatcherWindow {
         for i in imported.into_iter().filter(|&i| i != si) {
             let mut g = groups[i].clone();
             let with = AlignWith::for_pair(s, &g);
+            if let Some(line) = self.e0_news(s, with) {
+                self.leave_out(line);
+            }
             let aligned = align_groups(s, &g, with, &self.fit)
                 .map_err(|e| reason(&g.label, &e))
                 .and_then(|fit| {

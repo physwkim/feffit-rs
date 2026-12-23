@@ -45,7 +45,8 @@ impl Pick {
         self.at(groups).map(|i| &groups[i])
     }
 
-    /// [`group_combo`] over this pick.
+    /// [`group_combo`] over this pick, with what is wrong with the E0 of the
+    /// group picked under it.
     pub fn combo(
         &mut self,
         ui: &mut egui::Ui,
@@ -53,11 +54,26 @@ impl Pick {
         groups: &Groups,
         ok: impl Fn(&XasGroup) -> bool,
     ) -> bool {
+        self.combo_about(ui, label, groups, ok, Some(AlignWith::Mu))
+    }
+
+    /// [`combo`](Self::combo) of a group worked about the E0 of its spectrum
+    /// `about`; `None` where the window itself says when it is.
+    pub fn combo_about(
+        &mut self,
+        ui: &mut egui::Ui,
+        label: &str,
+        groups: &Groups,
+        ok: impl Fn(&XasGroup) -> bool,
+        about: Option<AlignWith>,
+    ) -> bool {
         let mut at = self.at(groups);
         let changed = group_combo(ui, label, groups, &mut at, ok);
         if changed {
             *self = Self::of(groups, at);
         }
+        let with = about.unwrap_or(AlignWith::Mu);
+        show_e0_notes(ui, label, groups, about.and(at), with);
         changed
     }
 }
@@ -128,34 +144,84 @@ impl<S: PartialEq, T> Said<S, T> {
     }
 }
 
-/// What is wrong with the E0 a shown group is worked about, found again only
-/// once the group changed: finding it normalizes the group, too slow for each
-/// frame.
+/// What is wrong with the E0s the shown groups are worked about, each found
+/// again only once its group changed: finding it normalizes the group, too slow
+/// for each frame.
 #[derive(Clone, Default)]
-pub struct E0Note(Said<(Stamp, AlignWith), Option<String>>);
+pub struct E0Note(Vec<((Stamp, AlignWith), Option<String>)>);
 
 impl E0Note {
-    pub fn show(&mut self, ui: &mut egui::Ui, groups: &Groups, at: Option<usize>, with: AlignWith) {
-        let note = at.and_then(|i| {
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        groups: &Groups,
+        at: impl IntoIterator<Item = usize>,
+        with: AlignWith,
+    ) {
+        let held = std::mem::take(&mut self.0);
+        for (n, i) in at.into_iter().enumerate() {
             let now = (groups.stamp(i), with);
-            if self.0.get(&now).is_none() {
-                self.0 = Said::new(now, with.e0_note(&groups[i]));
-            }
-            self.0.get(&now)?.as_deref()
-        });
-        when_some(ui, note, |ui, note| {
-            ui.colored_label(ui.visuals().warn_fg_color, note)
+            // Mostly the one that was in its place.
+            let mut held = held.iter().skip(n).chain(&held);
+            let note = match held.find(|(of, _)| *of == now) {
+                Some((_, note)) => note.clone(),
+                None => e0_line(&groups[i], with),
+            };
+            self.0.push((now, note));
+        }
+        let notes: Vec<&str> = self.0.iter().filter_map(|(_, n)| n.as_deref()).collect();
+        when_some(ui, (!notes.is_empty()).then_some(notes), |ui, notes| {
+            ui.colored_label(ui.visuals().warn_fg_color, notes.join("\n"))
         });
     }
 }
 
-/// A report's tail on the E0 set for `g` where something is wrong with it.
-pub fn e0_tail(g: &XasGroup) -> String {
-    note_tail(g, g.e0_note())
+/// [`E0Note::show`] of the groups `picker` has picked, by a note egui holds.
+pub fn show_e0_notes(
+    ui: &mut egui::Ui,
+    picker: &str,
+    groups: &Groups,
+    at: impl IntoIterator<Item = usize>,
+    with: AlignWith,
+) {
+    let id = ui.scope_id().with(("e0_note", picker));
+    let mut note: E0Note = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    note.show(ui, groups, at, with);
+    ui.data_mut(|d| d.insert_temp(id, note));
 }
 
-pub fn note_tail(g: &XasGroup, note: Option<String>) -> String {
-    note.map_or_else(String::new, |note| format!("; {}: {note}", g.label))
+/// What is wrong with the E0 set for the spectrum `with` of `g`, by its name.
+pub fn e0_line(g: &XasGroup, with: AlignWith) -> Option<String> {
+    let note = with.e0_note(g)?;
+    Some(format!("{}: {note}", g.label))
+}
+
+/// A line on each of `groups` with something wrong with the E0 set for it, a
+/// group there twice once.
+pub fn e0_lines<'a>(groups: impl IntoIterator<Item = &'a XasGroup>) -> Vec<String> {
+    let mut lines = Vec::new();
+    for line in groups.into_iter().filter_map(|g| e0_line(g, AlignWith::Mu)) {
+        if !lines.contains(&line) {
+            lines.push(line);
+        }
+    }
+    lines
+}
+
+/// [`e0_lines`] as a report's tail.
+pub fn e0_tails<'a>(groups: impl IntoIterator<Item = &'a XasGroup>) -> String {
+    let lines = e0_lines(groups);
+    lines.iter().map(|line| format!("; {line}")).collect()
+}
+
+/// A report's tail on the E0 set for `g` where something is wrong with it.
+pub fn e0_tail(g: &XasGroup) -> String {
+    e0_tail_about(g, AlignWith::Mu)
+}
+
+/// [`e0_tail`] on the spectrum `with` of `g`.
+pub fn e0_tail_about(g: &XasGroup, with: AlignWith) -> String {
+    e0_line(g, with).map_or_else(String::new, |line| format!("; {line}"))
 }
 
 /// A report's tail counting those of `groups` with something wrong with

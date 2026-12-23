@@ -11,11 +11,14 @@ use eframe::egui;
 use eframe::egui_wgpu::RenderState;
 use feffit::digits::statistic;
 use feffit::xasdata::XasGroup;
+use feffit::xasdata::process::align::AlignWith;
 use feffit::xasdata::process::whiteline::white_line_of;
 use rsplot::YAxis;
 
 use crate::chi_io::one_line;
+use crate::group_tools::{e0_lines, show_e0_notes};
 use crate::plot::{BLUE, RED};
+use crate::session::Groups;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Which {
@@ -147,7 +150,7 @@ impl GroupValuesWindow {
         &mut self.plot
     }
 
-    fn refresh(&mut self, groups: &[XasGroup], checked: &[usize]) {
+    fn refresh(&mut self, groups: &Groups, checked: &[usize]) {
         let listed = match self.which {
             Which::All => (0..groups.len()).collect(),
             Which::Checked => checked.to_vec(),
@@ -158,7 +161,7 @@ impl GroupValuesWindow {
             .collect();
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, groups: &[XasGroup], checked: &[usize]) {
+    pub fn show(&mut self, ctx: &egui::Context, groups: &Groups, checked: &[usize]) {
         if !self.open {
             return;
         }
@@ -198,7 +201,7 @@ impl GroupValuesWindow {
         self.open = open;
     }
 
-    fn controls(&mut self, ui: &mut egui::Ui, groups: &[XasGroup], checked: &[usize]) {
+    fn controls(&mut self, ui: &mut egui::Ui, groups: &Groups, checked: &[usize]) {
         ui.label("Groups:");
         let mut changed = ui
             .radio_value(&mut self.which, Which::Checked, "checked")
@@ -207,6 +210,8 @@ impl GroupValuesWindow {
         if changed {
             self.refresh(groups, checked);
         }
+        let listed = self.rows.iter().map(|&(i, _)| i);
+        show_e0_notes(ui, "listed", groups, listed, AlignWith::Mu);
         ui.separator();
         ui.label("Plot against the groups' order:");
         for q in Quantity::ALL {
@@ -222,7 +227,7 @@ impl GroupValuesWindow {
                 .set_file_name("group_values.txt")
                 .save_file()
         {
-            self.saved = Some(self.save_to(&path));
+            self.saved = Some(self.save_to(groups, &path));
         }
         ui.weak(
             "The shift's ± is the uncertainty of the alignment that set it; a shift \
@@ -331,10 +336,10 @@ impl GroupValuesWindow {
     }
 
     /// The table as tab-separated columns, its averages, its standard
-    /// deviations and why a group has no white line as comments; a missing
-    /// value is `nan`. `row` is the graph's x, `index` the group's in the
-    /// session.
-    fn text(&self) -> String {
+    /// deviations, why a group has no white line and what is wrong with its E0
+    /// as comments; a missing value is `nan`. `row` is the graph's x, `index`
+    /// the group's in the session.
+    fn text(&self, groups: &Groups) -> String {
         let num = |v: Option<f64>, q: Quantity| v.map_or("nan".to_owned(), |v| text_of(v, q));
         let mut t = String::from(
             "# group values: E0, edge step, energy shift (± from the alignment that set it), \
@@ -369,11 +374,14 @@ impl GroupValuesWindow {
                 let _ = writeln!(t, "# no white line for group {i}: {}", one_line(why));
             }
         }
+        for line in e0_lines(self.rows.iter().filter_map(|&(i, _)| groups.get(i))) {
+            let _ = writeln!(t, "# {}", one_line(&line));
+        }
         t
     }
 
-    fn save_to(&self, path: &Path) -> Result<String, String> {
-        crate::outputs::write_named(path, &self.text())
+    fn save_to(&self, groups: &Groups, path: &Path) -> Result<String, String> {
+        crate::outputs::write_named(path, &self.text(groups))
             .map(|()| format!("Saved {} group(s) to {}", self.rows.len(), path.display()))
             .map_err(|e| format!("{}: {e}", path.display()))
     }
@@ -382,7 +390,7 @@ impl GroupValuesWindow {
     /// (and with `save` the table written).
     pub fn apply_mcp(
         &mut self,
-        groups: &[XasGroup],
+        groups: &Groups,
         checked: &[usize],
         a: &crate::mcp::GroupValuesArgs,
     ) -> Result<String, String> {
@@ -391,9 +399,9 @@ impl GroupValuesWindow {
         self.which = which;
         self.plot_what = plot_what;
         self.refresh(groups, checked);
-        let mut text = self.text();
+        let mut text = self.text(groups);
         if let Some(path) = &a.save {
-            let saved = self.save_to(path);
+            let saved = self.save_to(groups, path);
             self.saved = Some(saved.clone());
             text.push_str(&saved.map_err(|e| format!("{e}\n{text}"))?);
         }

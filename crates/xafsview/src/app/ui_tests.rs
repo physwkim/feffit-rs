@@ -754,6 +754,7 @@ fn an_e0_set_outside_the_data_is_told_by_group() {
         let want = format!(", {n} with an E₀ set outside the data");
         assert!(first.contains(&want), "{reply}");
     };
+    bench.set_windows(false);
     let on_panel = |bench: &ToolBench| {
         let note = OUTSIDE.trim_start_matches(": ");
         bench.h.query_all_by_label_contains(note).count()
@@ -12579,6 +12580,335 @@ mod held_results {
         }
     }
 
+    /// What takes a group for something other than its E0, with the reason.
+    const E0_NOT_USED: &[(&str, &str)] = &[
+        ("set_e0", "it sets E0 again"),
+        (
+            "align data",
+            "their E0 only starts the search for the shift",
+        ),
+        ("set_graph", "it draws what run_autobk made and told"),
+        ("deglitch", "it takes points away by energy"),
+        ("get_results", "it lists what is set"),
+        ("insitu_map", "its range is in energy"),
+        ("run_fit", "it fits the χ(k) run_autobk made and told"),
+        ("feffit_graph", "it draws what run_fit fitted"),
+        ("feffit_file", "it writes what run_fit fitted"),
+        ("feffit_batch", "it fits the χ(k) run_autobk made and told"),
+        ("wavelet", "it transforms the χ(k) run_autobk made and told"),
+        ("data", "it lists the groups"),
+    ];
+
+    /// The E0 of a group stays when its energies move, so what then works about
+    /// it, or makes a group of it, says so by the group's name, once in its
+    /// answer and once in its window. Nothing is said of a group whose E0 was
+    /// set again.
+    #[test]
+    fn what_works_about_an_e0_left_behind_by_a_shift_says_so() {
+        use serde_json::{Value, json};
+        const BEFORE: &str = " is from before its energy shift of ";
+        fn told<'t>(texts: impl IntoIterator<Item = &'t str>) -> Vec<String> {
+            let parts = texts
+                .into_iter()
+                .flat_map(str::lines)
+                .flat_map(|line| line.split("; "));
+            let of = |part: &str| {
+                let (before, _) = part.split_once(BEFORE)?;
+                let taken = [", taken from ", ", of "];
+                let taken = taken.iter().find_map(|t| before.split_once(t));
+                let who = match taken {
+                    Some((_, who)) => who.trim_end_matches(','),
+                    None => {
+                        let who = before.rsplit_once(": ")?.0;
+                        who.rsplit_once(": ").map_or(who, |(_, who)| who)
+                    }
+                };
+                Some(who.trim_start_matches("# ").to_owned())
+            };
+            parts.filter_map(of).collect()
+        }
+
+        let shapes = json!([{"shape": "atan"}]);
+        let dir = folder(
+            "leftbehind",
+            &[
+                ("cu.dat", CU_XMU),
+                ("b.dat", &cu_mixture(0.4)),
+                ("left.dat", &shifted(2.0)),
+                ("again.dat", &shifted(2.0)),
+            ],
+        );
+        // What takes the group X, and by which argument. By no argument: the
+        // current group X, or X and `cu` checked.
+        let cases: Vec<(&str, &str, Value)> = vec![
+            ("run_autobk", "", json!({})),
+            ("run_multi_autobk", "", json!({})),
+            (
+                "edit_mu",
+                "",
+                json!({"action": "trim", "lo": 8800, "hi": 9800}),
+            ),
+            ("group_values", "", json!({"groups": "checked"})),
+            ("data_type", "", json!({"to": "xanes", "scope": "current"})),
+            ("data_type", "", json!({"to": "xanes", "scope": "checked"})),
+            (
+                "lcf",
+                "",
+                json!({"target": "cu", "standards": ["cu", "b"], "series": true}),
+            ),
+            ("xanes", "spectrum", json!({"spectrum": "X"})),
+            ("mback", "spectrum", json!({"spectrum": "X"})),
+            (
+                "lcf",
+                "target",
+                json!({"target": "X", "standards": ["cu", "b"]}),
+            ),
+            (
+                "lcf",
+                "standards",
+                json!({"target": "cu", "standards": ["X", "b"]}),
+            ),
+            (
+                "pca",
+                "training",
+                json!({"action": "train", "training": ["X", "cu", "b"]}),
+            ),
+            ("pca", "unknown", json!({"action": "fit", "unknown": "X"})),
+            (
+                "merge",
+                "standard",
+                json!({"space": "mu", "groups": ["cu", "X"], "standard": "X"}),
+            ),
+            (
+                "merge",
+                "standard",
+                json!({"space": "norm", "groups": ["cu", "b", "X"], "standard": "X"}),
+            ),
+            (
+                "merge",
+                "groups",
+                json!({"space": "norm", "groups": ["cu", "X"], "standard": "cu"}),
+            ),
+            (
+                "merge",
+                "groups",
+                json!({"space": "chi", "groups": ["cu", "b", "X"], "standard": "cu"}),
+            ),
+            (
+                "align",
+                "standard",
+                json!({"standard": "X", "data": ["cu"]}),
+            ),
+            (
+                "align",
+                "standard",
+                json!({"standard": "X", "data": ["cu", "b"], "apply": false}),
+            ),
+            (
+                "align",
+                "standard",
+                json!({"standard": "X", "data": ["cu"], "compare": "reference"}),
+            ),
+            (
+                "align",
+                "group",
+                json!({"mode": "calibrate", "group": "X", "compare": "mu"}),
+            ),
+            (
+                "difference",
+                "standard",
+                json!({"standard": "X", "data": "cu"}),
+            ),
+            (
+                "difference",
+                "standard",
+                json!({"standard": "X", "data": "cu", "make_group": true}),
+            ),
+            ("difference", "data", json!({"standard": "cu", "data": "X"})),
+            (
+                "difference",
+                "data",
+                json!({"standard": "cu", "data": "X", "make_group": true}),
+            ),
+            (
+                "difference",
+                "data",
+                json!({"mode": "log_ratio", "standard": "cu", "data": "X"}),
+            ),
+            (
+                "self_absorption",
+                "group",
+                json!({"group": "X", "formula": "CuO"}),
+            ),
+            (
+                "self_absorption",
+                "group",
+                json!({"group": "X", "formula": "CuO", "make_group": true}),
+            ),
+            (
+                "self_absorption",
+                "group",
+                json!({"group": "X", "formula": "CuO", "algorithm": "booth", "make_group": true}),
+            ),
+            ("rebin", "group", json!({"group": "X"})),
+            (
+                "rebin",
+                "groups",
+                json!({"groups": ["X"], "make_group": true}),
+            ),
+            (
+                "rebin",
+                "groups",
+                json!({"groups": ["X", "cu"], "make_group": true}),
+            ),
+            (
+                "peak_fit",
+                "group",
+                json!({"group": "X", "lineshapes": shapes}),
+            ),
+            (
+                "peak_fit",
+                "groups",
+                json!({"groups": ["X"], "lineshapes": shapes}),
+            ),
+            (
+                "peak_fit",
+                "groups",
+                json!({"groups": ["cu", "X"], "lineshapes": shapes}),
+            ),
+            (
+                "data_type",
+                "groups",
+                json!({"to": "xanes", "groups": ["X"]}),
+            ),
+            (
+                "data_type",
+                "groups",
+                json!({"to": "norm", "groups": ["X", "cu"]}),
+            ),
+            (
+                "watcher",
+                "standard",
+                json!({"action": "start", "dir": dir, "pattern": "none", "standard": "X"}),
+            ),
+        ];
+
+        let names = |tool: &str, arg: &str| format!("{tool} {arg}").trim_end().to_owned();
+        let swept: BTreeSet<String> = cases.iter().map(|(t, a, _)| names(t, a)).collect();
+        let free: BTreeSet<String> = E0_NOT_USED.iter().map(|(t, _)| (*t).to_owned()).collect();
+        for tool in crate::mcp::XafsMcp::tool_router().list_all() {
+            let args = tool
+                .input_schema
+                .get("properties")
+                .and_then(Value::as_object);
+            let takes: Vec<String> = args
+                .into_iter()
+                .flatten()
+                .filter(|(_, schema)| schema.to_string().contains("GroupRef"))
+                .map(|(arg, _)| names(&tool.name, arg))
+                .collect();
+            let computes = !HOLD_NOTHING.iter().any(|(t, _)| *t == tool.name);
+            let of_none = (takes.is_empty() && computes).then(|| tool.name.to_string());
+            for t in takes.into_iter().chain(of_none) {
+                let whole = free.contains(&*tool.name);
+                assert!(
+                    swept.contains(&t) != (whole || free.contains(&t)),
+                    "{t} needs a case, or a reason why no E0 matters to it"
+                );
+            }
+        }
+
+        let mut h = harness();
+        load(
+            &mut h,
+            &["cu.dat", "b.dat", "left.dat", "again.dat"].map(|f| dir.join(f)),
+        );
+        let client = crate::mcp::TestClient::new(h.ctx.clone());
+        let mut bench = ToolBench { h, client, dir };
+        for (tool, args) in [
+            ("run_multi_autobk", json!({})),
+            ("set_e0", json!({"method": "default", "scope": "all"})),
+            (
+                "align",
+                json!({"standard": "cu", "data": ["left", "again"]}),
+            ),
+            ("set_e0", json!({"method": "default", "groups": ["again"]})),
+            ("set_tab", json!({"tab": "Atoms"})),
+        ] {
+            bench.call(tool, &args).unwrap();
+        }
+        let start = bench.h.state().session.clone();
+
+        let mut wrong = Vec::new();
+        for (x, other) in [("left", 3), ("again", 2)] {
+            let app = bench.h.state_mut();
+            app.session = start.clone();
+            let gone = json!({"indices": [other]});
+            bench.call("remove_groups", &gone).unwrap();
+            let start = bench.h.state().session.clone();
+            for (tool, arg, args) in &cases {
+                let args = args.to_string().replace("\"X\"", &format!("\"{x}\""));
+                let args: Value = serde_json::from_str(&args).unwrap();
+                bench.set_windows(false);
+                let session = &mut bench.h.state_mut().session;
+                *session = start.clone();
+                // The Data type window lists what is current or checked.
+                let at = if arg.is_empty() || *tool == "data_type" {
+                    2
+                } else {
+                    1
+                };
+                session.current = Some(at);
+                session.selected = [0, at].into();
+                if args["compare"] == "reference" {
+                    for i in 0..3 {
+                        session.change(i, |g| {
+                            let (mu, e0, athena) = (g.mu.clone(), g.e0, None);
+                            g.reference = Some(feffit::xasdata::Reference { mu, e0, athena });
+                        });
+                    }
+                }
+                if *tool == "pca" {
+                    let train = json!({"action": "train", "training": ["cu", "b"]});
+                    bench.call(tool, &train).unwrap();
+                }
+                let reply = bench.call(tool, &args);
+                let reply = reply.unwrap_or_else(|e| panic!("{tool} {args}: {e}"));
+                settle(&mut bench.h);
+
+                let want = if x == "left" { vec![x] } else { Vec::new() };
+                let answer = told([&*reply]);
+                if answer != want {
+                    wrong.push(format!("{tool} {args}: answer {answer:?}: {reply}"));
+                }
+                let app = bench.h.state_mut();
+                let open = app.mcp_window_slot(tool).is_ok_and(|(open, _)| *open);
+                let line = app.status.line().to_owned();
+                let labels: Vec<String> = bench
+                    .h
+                    .query_all_by(|n| n.role() == Role::Label)
+                    .filter_map(|n| n.accesskit_node().value())
+                    .filter(|text| *text != line)
+                    .collect();
+                let shown = told(labels.iter().map(String::as_str));
+                // The calibration sets E0 where it puts the edge.
+                let want = if args["mode"] == "calibrate" {
+                    Vec::new()
+                } else {
+                    want
+                };
+                if open && shown != want {
+                    wrong.push(format!("{tool} {args}: window {shown:?}"));
+                }
+                if *tool == "watcher" {
+                    bench.call(tool, &json!({"action": "stop"})).unwrap();
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        std::fs::remove_dir_all(&bench.dir).unwrap();
+    }
+
     /// A setting on the screen: its kind and label, and which of those alike.
     type Setting = (String, usize);
 
@@ -15774,7 +16104,8 @@ fn an_e0_from_before_a_shift_is_told_where_it_is_used() {
 }
 
 /// As an alignment asked for: the E0 the Autobk tab sets for a watched scan is
-/// from before the watcher aligns it.
+/// from before the watcher aligns it, and the standard's may be from before a
+/// shift of its own.
 #[test]
 fn a_watched_scans_e0_from_before_its_alignment_is_told() {
     use crate::mcp::McpRequest as Ask;
@@ -15796,20 +16127,42 @@ fn a_watched_scans_e0_from_before_its_alignment_is_told() {
         let args = from_value(args).unwrap();
         ask(h, |reply| Ask::Watcher { args, reply }).unwrap()
     };
+    // The last of the scans a watch has seen is under way still.
+    let import = |h: &mut App, scan: &str, n: usize| {
+        std::fs::write(dir.join(scan), &high).unwrap();
+        watcher(h, "check");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        loop {
+            let status = watcher(h, "status");
+            if status.contains(&format!(": {n} scan(s) imported")) {
+                return status;
+            }
+            assert!(std::time::Instant::now() < deadline, "{status}");
+        }
+    };
     watcher(&mut h, "start");
-    for name in ["w.001", "w.002"] {
-        std::fs::write(dir.join(name), &high).unwrap();
-        watcher(&mut h, "check");
-    }
-    let mut status = watcher(&mut h, "status");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
-    while !status.contains(": 1 scan(s) imported") {
-        assert!(std::time::Instant::now() < deadline, "{status}");
-        status = watcher(&mut h, "status");
-    }
+    import(&mut h, "w.001", 0);
+    let status = import(&mut h, "w.002", 1);
     let note = format!("w_001: E0 {e0:.2} eV is from before its energy shift of -15.00 eV");
     assert_eq!(status.matches(&note).count(), 1, "{status}");
     assert!(h.state().status.text(None).contains(&note));
+
+    // The standard moves while the watch runs: the next scan is aligned about
+    // the E0 it leaves behind.
+    let of_cu = |status: &str| {
+        let of_cu =
+            |l: &&str| l.contains("cu: E0") && l.contains("is from before its energy shift");
+        status.lines().filter(of_cu).count()
+    };
+    assert_eq!(of_cu(&status), 0, "{status}");
+    let args = from_value(json!({ "method": "default", "groups": ["cu"] })).unwrap();
+    ask(&mut h, |reply| Ask::SetE0 { args, reply }).unwrap();
+    let args = from_value(json!({ "standard": "high", "data": ["cu"] })).unwrap();
+    ask(&mut h, |reply| Ask::Align { args, reply }).unwrap();
+    for (scan, n) in [("w.003", 2), ("w.004", 3)] {
+        let status = import(&mut h, scan, n);
+        assert_eq!(of_cu(&status), 1, "{scan}: {status}");
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 

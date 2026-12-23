@@ -19,7 +19,7 @@ use rsplot::YAxis;
 use xraydb::XrayDb;
 
 use crate::failures::reason;
-use crate::group_tools::{Pick, Said, pick};
+use crate::group_tools::{Pick, Said, e0_tails, pick};
 use crate::limit::Limit;
 use crate::plot::{BLUE, ORANGE, RED};
 use crate::session::{Groups, Held};
@@ -329,10 +329,11 @@ impl MbackWindow {
         self.z = z.or(self.z);
         self.edge = edge.or(self.edge);
         let settings = self.settings(groups);
-        let note = self
+        let mut note = self
             .note(groups)
             .map(|note| format!("; {note}"))
             .unwrap_or_default();
+        note.push_str(&e0_tails(self.target.get(groups)));
         if a.run.unwrap_or(true) {
             self.run(groups);
             if let Some(e) = self.failure(groups) {

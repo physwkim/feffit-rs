@@ -4,11 +4,12 @@
 
 use eframe::egui;
 use feffit::xasdata::batch::ReduceParams;
+use feffit::xasdata::process::align::AlignWith;
 use feffit::xasdata::process::change_data_type;
 use feffit::xasdata::{DataType, XasGroup};
 
 use crate::failures::Failures;
-use crate::group_tools::{GroupChange, Report, Said, Scope, has_mu};
+use crate::group_tools::{GroupChange, Report, Said, Scope, e0_tails, has_mu, show_e0_notes};
 use crate::session::Groups;
 
 /// Athena's three choices of data type.
@@ -108,6 +109,7 @@ impl DataTypeWindow {
         let mut out = Vec::new();
         let mut already = Vec::new();
         let mut failures = Failures::default();
+        let mut e0_told = Vec::new();
         for &i in targets {
             let mut g = groups[i].clone();
             if (g.data_type, g.normalized) == (data_type, normalized) {
@@ -115,7 +117,13 @@ impl DataTypeWindow {
                 continue;
             }
             match change_data_type(&mut g, data_type, normalized, fallback) {
-                Ok(()) => out.push(GroupChange::Replace(i, g)),
+                Ok(()) => {
+                    // One that is new is told once the group is in the session.
+                    if g.e0_note() == groups[i].e0_note() {
+                        e0_told.push(&groups[i]);
+                    }
+                    out.push(GroupChange::Replace(i, g));
+                }
                 Err(e) => failures.add(format!("{}: {e}", groups[i].label), groups.stamps([i])),
             }
         }
@@ -129,7 +137,7 @@ impl DataTypeWindow {
             undone: "not changed, as they failed to compute",
             failures,
         };
-        let msg = report.text(groups);
+        let msg = report.text(groups) + &e0_tails(e0_told);
         let failed = report.failed(groups).is_some();
         self.said = Said::new(self.settings, report);
         if failed && out.is_empty() {
@@ -180,6 +188,8 @@ impl DataTypeWindow {
                 if picked.is_empty() {
                     ui.weak("No group with μ(E) here.");
                 }
+                let changed = picked.iter().copied();
+                show_e0_notes(ui, "picked", groups, changed, AlignWith::Mu);
             },
             |ui| {
                 clicked |= ui
