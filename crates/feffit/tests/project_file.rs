@@ -1108,6 +1108,37 @@ mod unix {
     }
 
     #[test]
+    fn a_file_replaced_while_it_is_opened_is_read_as_the_new_one() {
+        let folder = Folder::new("overtaken");
+        let [path, next] = ["a.h5", "b.h5"].map(|name| folder.join(name));
+        let mut new = small();
+        let long = Attribute::Text("x".repeat(100_000));
+        new.attributes.insert("note".into(), long);
+        let opened = || {
+            write(&path, &small()).unwrap();
+            write(&next, &new).unwrap();
+            let old = fs::File::options().read(true).write(true).open(&path);
+            let old = old.unwrap();
+            old.lock().unwrap();
+            let of = path.clone();
+            let reader = thread::spawn(move || open(&of));
+            // It has opened the old file by now and waits to be let read it.
+            thread::sleep(Duration::from_millis(30));
+            fs::rename(&next, &path).unwrap();
+            old.unlock().unwrap();
+            reader.join().unwrap()
+        };
+        // On a busy computer it can have given up before.
+        let given_up = |opened: &Result<Group, ProjectError>| match opened {
+            Err(e) => e.to_string() == "another program is writing the file",
+            Ok(_) => false,
+        };
+        let mut tries = std::iter::repeat_with(opened).take(20);
+        let opened = tries.find(|opened| !given_up(opened)).unwrap();
+        assert_eq!(contents(&opened.unwrap()), contents(&new));
+    }
+
+    #[test]
     fn a_link_is_followed_to_the_file_it_leads_to() {
         let folder = Folder::new("link");
         fs::create_dir(folder.join("there")).unwrap();

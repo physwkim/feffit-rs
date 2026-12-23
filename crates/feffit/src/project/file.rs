@@ -414,6 +414,30 @@ pub(super) fn is_regular(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Whether `file` is the one at `path`, where another can have come since it
+/// was opened.
+pub(super) fn is_at(file: &fs::File, path: &Path) -> io::Result<bool> {
+    match fs::metadata(path) {
+        Ok(found) => Ok(which(&file.metadata()?) == which(&found)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// What a file that is open shares with no other.
+#[cfg(unix)]
+fn which(file: &fs::Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    (file.dev(), file.ino())
+}
+
+/// What a new file does not share with the one it replaces. A number for each
+/// file is not to be had everywhere.
+#[cfg(not(unix))]
+fn which(file: &fs::Metadata) -> (u64, Option<std::time::SystemTime>) {
+    (file.len(), file.modified().ok())
+}
+
 /// Has no other program write `file` for as long as it is open, if the file
 /// system has locks. Where one is writing it, it is refused.
 pub(super) fn hold(file: &fs::File) -> Done<()> {
@@ -437,18 +461,25 @@ pub(super) struct Project {
 
 impl Project {
     pub(super) fn open(path: &Path) -> Done<Project> {
-        is_regular(path)?;
-        let held = fs::File::open(path)?;
-        hold(&held)?;
-        let length = held.metadata()?.len();
-        let opened = H5File::options().no_locking().open(path);
-        let file = opened
-            .map_err(|e| ProjectError::NotAProject(format!("it cannot be read as HDF5: {e}")))?;
-        Ok(Project {
-            file,
-            length,
-            _held: held,
-        })
+        // A file is opened as HDF5 by its name alone, under which a save can
+        // have put another one since it was held.
+        for _ in 0..10 {
+            is_regular(path)?;
+            let held = fs::File::open(path)?;
+            hold(&held)?;
+            let opened = H5File::options().no_locking().open(path);
+            if !is_at(&held, path)? {
+                continue;
+            }
+            let unreadable = |e| format!("it cannot be read as HDF5: {e}");
+            return Ok(Project {
+                file: opened.map_err(|e| ProjectError::NotAProject(unreadable(e)))?,
+                length: held.metadata()?.len(),
+                _held: held,
+            });
+        }
+        let kind = io::ErrorKind::WouldBlock;
+        Err(io::Error::new(kind, "other programs keep replacing the file").into())
     }
 
     /// Those of the root's attributes `names` that can be read.
