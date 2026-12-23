@@ -16,7 +16,7 @@ use crate::xasdata::process::merge::MergeSpace;
 use crate::xasdata::reader::ColumnFile;
 use crate::xasdata::reduce::{FtParams, XftrParams, normalize, xftf_group, xftr_group};
 use crate::xasproc::mathutils::{KTOE, etok, interp_linear};
-use crate::xasproc::{AutobkParams, PreEdgeParams, ReduceError};
+use crate::xasproc::{AutobkParams, PreEdgeParams, ReduceError, check_standard};
 
 /// What Athena computes for a record of its kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -212,32 +212,33 @@ impl Imported {
                 };
                 let (standard, done) = &items[s];
                 let found = match (&standard.group.k, &standard.group.chi, done) {
-                    (Some(k), Some(chi), Some(Ok(()))) => Some((k.clone(), chi.clone())),
-                    _ => None,
+                    _ if computed_with_it && serves[i] => {
+                        Err("is not used: it is itself another group's standard".to_owned())
+                    }
+                    (Some(k), Some(chi), Some(Ok(()))) => check_standard(k, chi)
+                        .map(|()| (k.clone(), chi.clone()))
+                        .map_err(|e| format!("is not used: {e}")),
+                    _ => Err("has no χ(k), so it is not used".to_owned()),
                 };
                 let label = standard.group.label.clone();
                 let item = &mut items[i].0;
-                if computed_with_it && serves[i] {
-                    standards[i] = Standard::Lost;
-                    notes.push(format!(
-                        "'{}': its background standard '{label}' is not used: \
-                         it is itself another group's standard",
-                        item.group.label
-                    ));
-                } else if let Some((k, chi)) = found {
-                    if let Some(record) = &mut item.group.athena {
-                        record.standard = Some((k.clone(), chi.clone()));
+                match found {
+                    Ok((k, chi)) => {
+                        if let Some(record) = &mut item.group.athena {
+                            record.standard = Some((k.clone(), chi.clone()));
+                        }
+                        let made_with = item.group.reduced_with.as_mut();
+                        let autobk = &mut made_with.unwrap_or(&mut item.params).autobk;
+                        autobk.k_std = Some(k);
+                        autobk.chi_std = Some(chi);
                     }
-                    let made_with = item.group.reduced_with.as_mut();
-                    let autobk = &mut made_with.unwrap_or(&mut item.params).autobk;
-                    autobk.k_std = Some(k);
-                    autobk.chi_std = Some(chi);
-                } else {
-                    standards[i] = Standard::Lost;
-                    notes.push(format!(
-                        "'{}': its background standard '{label}' has no χ(k), so it is not used",
-                        item.group.label
-                    ));
+                    Err(why) => {
+                        standards[i] = Standard::Lost;
+                        notes.push(format!(
+                            "'{}': its background standard '{label}' {why}",
+                            item.group.label
+                        ));
+                    }
                 }
             }
         };

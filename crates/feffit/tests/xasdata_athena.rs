@@ -1744,6 +1744,65 @@ fn a_record_made_mu_is_computed_with_its_standard() {
     assert_eq!(out.records[2].arg_str("bkg_stan"), Some("mu"));
 }
 
+/// A standard AUTOBK would refuse costs no group its background, nor does it
+/// wait in the settings of a XANES record for the day that is made μ(E).
+#[test]
+fn a_standard_no_background_can_be_computed_with_is_not_used() {
+    let mut project = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+    let mut mu = project.records.swap_remove(0);
+    mu.set_arg("label", "mu");
+    let mut xanes = mu.clone();
+    xanes.key = "xanes".to_owned();
+    xanes.set_arg("label", "xanes");
+    xanes.set_arg("is_xanes", "1");
+    let mut chi = mu.clone();
+    chi.key = "chi".to_owned();
+    chi.set_arg("label", "chi");
+    chi.set_arg("is_xmu", "0");
+    chi.set_arg("is_chi", "1");
+    chi.x = (0..300).map(|i| 0.05 * f64::from(i)).collect();
+    chi.y = chi.x.iter().map(|k| (4.0 * k).sin()).collect();
+    (chi.i0, chi.signal, chi.stddev) = (None, None, None);
+    let reduce = |standard: &str, at_50: f64| {
+        let mut records = vec![mu.clone(), xanes.clone(), chi.clone()];
+        for r in &mut records[..2] {
+            r.set_arg("bkg_stan", standard);
+        }
+        records[2].y[50] = at_50;
+        let project = AthenaProject {
+            records,
+            ..project.clone()
+        };
+        let mut reduced = project.to_groups(&base()).reduce(|| {});
+        reduced.groups.truncate(2);
+        let groups = reduced.groups.into_iter().map(|(mut g, done)| {
+            done.unwrap();
+            change_data_type(&mut g, DataType::Mu, false, &base()).unwrap();
+            let bk = &g.reduced_with.as_ref().unwrap().autobk;
+            (bk.k_std.is_some(), g.chi.unwrap())
+        });
+        (groups.collect::<Vec<_>>(), reduced.notes)
+    };
+    let (plain, notes) = reduce("None", 0.0);
+    assert_eq!(notes, [""; 0]);
+    let (with_it, notes) = reduce("chi", 0.0);
+    assert_eq!(notes, [""; 0]);
+    assert!(with_it.iter().zip(&plain).all(|(w, p)| w.0 && w.1 != p.1));
+    for (value, why) in [
+        (f64::NAN, "has no χ(k), so it is not used"),
+        (
+            1e200,
+            "is not used: chi_std at k_std 2.5, 1e200, must be between -1e140 and 1e140: \
+             look for a wrong unit or a wrong column",
+        ),
+    ] {
+        let (without, notes) = reduce("chi", value);
+        assert!(without == plain, "{value}");
+        let told = |g| format!("'{g}': its background standard 'chi' {why}");
+        assert_eq!(notes, ["mu", "xanes"].map(told));
+    }
+}
+
 /// A record with no background computed here keeps its link to its standard
 /// when a tool computes it again; one computed without a standard names none.
 #[test]
