@@ -329,9 +329,17 @@ impl LcfResult {
                 format!("{w} ± {e}")
             }
             None if self.on_bound.contains(&k) => format!("{w:.4} (on its bound)"),
-            None => statistic(w, 4),
+            None => bare_weight(w, 4),
         }
     }
+}
+
+/// A weight with no uncertainty. The weights sum to 1, so what is left below the
+/// decimals of one is rounding.
+fn bare_weight(w: f64, decimals: i32) -> String {
+    let unit = 10f64.powi(decimals);
+    let w = (w * unit).round() / unit + 0.0;
+    format!("{w:.*}", decimals as usize)
 }
 
 /// The settings of a fit of the target.
@@ -858,8 +866,10 @@ impl LcfWindow {
                 Ok(r) => {
                     let _ = write!(t, "{row}\t{index}\t{}", one_line(label));
                     for (k, (_, w)) in r.weights.iter().enumerate() {
-                        let err = r.stderr[k].unwrap_or(f64::NAN);
-                        let (w, err) = value_and_error(*w, err, 6);
+                        let (w, err) = match r.stderr[k] {
+                            Some(e) => value_and_error(*w, e, 6),
+                            None => (bare_weight(*w, 6), "NaN".to_owned()),
+                        };
                         let _ = write!(t, "\t{w}\t{err}");
                     }
                     let (lo, hi) = r.shared.range();

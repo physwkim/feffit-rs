@@ -1932,6 +1932,40 @@ fn the_lcf_series_fits_each_checked_group_with_the_standards() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A standard fitted with itself among the standards has the others at 0, not at
+/// what rounding leaves of them.
+#[test]
+fn an_lcf_of_a_standard_says_0_for_the_others() {
+    let (cu, other, own) = (CU_XMU.to_owned(), shifted(3.0), cu_mixture(0.3));
+    let files = [("cu.dat", &cu[..]), ("up.dat", &other), ("own.dat", &own)];
+    let dir = folder("lcf_own", &files);
+    let mut h = harness();
+    load(&mut h, &files.map(|(n, _)| dir.join(n)));
+    let checked = [0, 1, 2];
+    h.state_mut().session.selected = checked.into_iter().collect();
+    let app = h.state_mut();
+    for bounded in [true, false] {
+        let args = json!({
+            "standards": ["cu", "up", "own"], "array": "norm", "emin": 8960.0, "emax": 9060.0,
+            "series": true, "bounded": bounded
+        });
+        let args = serde_json::from_value(args).unwrap();
+        let saved = app
+            .lcf
+            .apply_mcp(&app.session.groups, &checked, &args)
+            .unwrap();
+        for (i, label) in ["cu", "up", "own"].into_iter().enumerate() {
+            let line = saved.lines().find(|l| l.split('\t').nth(2) == Some(label));
+            let cols: Vec<&str> = line.unwrap().split('\t').collect();
+            for k in 0..3 {
+                let want = if k == i { "1.000000" } else { "0.000000" };
+                assert_eq!(cols[3 + 2 * k], want, "{label}: {saved}");
+            }
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The weights of a group are the same whichever standard is listed last, and
 /// sum to 1 in the window's answer and in the saved series.
 #[test]
