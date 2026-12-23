@@ -236,7 +236,7 @@ impl MbackWindow {
     fn far_edge(&self, groups: &Groups) -> Option<String> {
         /// The right edge stood within 22 eV of E0 on 379 measured spectra.
         const FAR: f64 = 50.0;
-        let e0 = self.target.get(groups)?.e0_or_setting()?;
+        let e0 = self.target.get(groups)?.e0_or_find().ok()?;
         let z = self.z.to_string();
         let tabulated = self.db.xray_edge(&z, self.edge.label()).ok()?.energy;
         let off = tabulated - e0;

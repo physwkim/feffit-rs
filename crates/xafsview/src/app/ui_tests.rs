@@ -2772,6 +2772,22 @@ fn mback_says_when_its_edge_is_far_from_e0() {
     assert!(!said.contains("tabulated"), "{said}");
     assert!(h.query_by_label_contains("is tabulated at").is_none());
 
+    // Not computed yet and no E0 set, as an edit of μ(E) leaves a group.
+    let computed = h.state().session.groups[0].clone();
+    let mut g = computed.clone();
+    (g.e0, g.reduced_with) = (None, None);
+    let replace = |h: &mut Harness<'static, XafsViewApp>, g| {
+        let app = h.state_mut();
+        app.apply_group_changes(vec![GroupChange::Replace(0, g)]);
+    };
+    replace(&mut h, g);
+    let said = run(&mut h, 67, "L1").unwrap();
+    assert!(said.contains("MBACK edge step 1.32723"), "{said}");
+    let far = "Ho L1 is tabulated at 9394 eV, 416 eV above E0: check the element, the edge and E0";
+    assert!(said.ends_with(far), "{said}");
+    h.get_by_label(far);
+    replace(&mut h, computed);
+
     let why = run(&mut h, 32, "K").unwrap_err();
     assert!(
         why.starts_with("spectrum cu, Z 32 (Ge) K edge: MBACK: f2 matches the spectrum"),
