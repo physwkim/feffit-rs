@@ -49,8 +49,8 @@ use feffit::xasdata::process::selfabs::{Sample, XrayTables, atoms, booth, fluo, 
 use feffit::xasdata::process::whiteline::{white_line, white_line_of};
 use feffit::xasdata::process::{How, change_data_type, compute_like, derivative_gaps};
 use feffit::xasdata::xmu::{
-    MonitorPolicy, MuSpec, ReferenceColumns, XmuError, build_mu, fluorescence_mu, sum_channels,
-    transmission_mu,
+    EnergyColumn, MonitorPolicy, MuSpec, ReferenceColumns, XmuError, build_mu, fluorescence_mu,
+    sum_channels, transmission_mu,
 };
 use feffit::xasdata::{
     AthenaProject, ColumnFile, DataType, FtParams, RangeSide, Reference, Session, SmoothForm,
@@ -2124,22 +2124,22 @@ fn channels(at: &At) -> [Vec<f64>; 5] {
 fn mu_specs(at: &At) -> [MuSpec; 4] {
     [
         MuSpec::Transmission {
-            energy: at.count("MuSpec::Transmission.energy", 0),
+            energy: EnergyColumn::guessed(at.count("MuSpec::Transmission.energy", 0)),
             i0: at.count("MuSpec::Transmission.i0", 1),
             it: at.count("MuSpec::Transmission.it", 2),
         },
         MuSpec::Fluorescence {
-            energy: at.count("MuSpec::Fluorescence.energy", 0),
+            energy: EnergyColumn::guessed(at.count("MuSpec::Fluorescence.energy", 0)),
             i0: at.count("MuSpec::Fluorescence.i0", 1),
             channels: vec![4, at.count("MuSpec::Fluorescence.channels", 4)],
         },
         MuSpec::Reference {
-            energy: at.count("MuSpec::Reference.energy", 0),
+            energy: EnergyColumn::guessed(at.count("MuSpec::Reference.energy", 0)),
             it: at.count("MuSpec::Reference.it", 2),
             iref: at.count("MuSpec::Reference.iref", 3),
         },
         MuSpec::Raw {
-            energy: at.count("MuSpec::Raw.energy", 0),
+            energy: EnergyColumn::guessed(at.count("MuSpec::Raw.energy", 0)),
             mu: at.count("MuSpec::Raw.mu", 4),
         },
     ]
@@ -2162,6 +2162,13 @@ fn columns() -> Vec<Case> {
     vec![
         ("ColumnFile::column", |at| {
             says!(columns_of(at).column(at.count("index", 2)))
+        }),
+        ("ColumnFile::guess_energy_unit", |at| {
+            says!(columns_of(at).guess_energy_unit(at.count("index", 0)))
+        }),
+        ("EnergyColumn::read", |at| {
+            let column = EnergyColumn::guessed(at.count("EnergyColumn.index", 0));
+            says!(column.read(&columns_of(at)))
         }),
         ("ColumnFile::sorted_by", |at| {
             says!(&columns_of(at).sorted_by(at.count("key", 2)).columns)
@@ -2657,6 +2664,7 @@ const WITHOUT_A_CASE: [(&str, &[&str]); 4] = [
     (
         "keeps the number for the function that uses it",
         &[
+            "EnergyColumn::guessed",
             "FeffPath::with_params",
             "PathParams::defaults",
             "PathSpec::defaults",
@@ -3066,6 +3074,7 @@ const GAPS: [(&str, usize, &[&str]); 8] = [
             "AlignWith::edge",
             "ColumnFile::column",
             "DiffForm::of",
+            "EnergyColumn::read",
             "MonitorPolicy::apply",
             "arctan_step",
             "auto_deglitch",
@@ -3183,7 +3192,9 @@ const UNPAIRED: [(&str, &[&str]); 5] = [
         "takes the columns as they are: the reader gives all the same rows",
         &[
             "ColumnFile::column",
+            "ColumnFile::guess_energy_unit",
             "ColumnFile::sorted_by",
+            "EnergyColumn::read",
             "build_group",
             "build_mu",
             "make_xmu_batch",

@@ -3,7 +3,10 @@
 //! own precomputed `mutrans` column, so building transmission `mu` from `i0`/
 //! `itrans` is checked directly against it — a self-contained parity test.
 
-use feffit::xasdata::{ColumnFile, MonitorPolicy, MuSpec, build_mu};
+use feffit::xasdata::{
+    ColumnFile, EnergyColumn, EnergyUnit, MonitorPolicy, MuSpec, build_group, build_mu,
+    make_xmu_batch,
+};
 
 const XDI: &str = include_str!("data/cu_metal_rt.xdi");
 
@@ -37,7 +40,7 @@ fn parses_xdi_columns_and_labels() {
 fn transmission_mu_reproduces_file_mutrans_column() {
     let cf = ColumnFile::from_text(XDI).expect("parse XDI");
     let spec = MuSpec::Transmission {
-        energy: 0,
+        energy: EnergyColumn::guessed(0),
         i0: 1,
         it: 2,
     };
@@ -64,7 +67,10 @@ fn raw_mode_returns_mutrans_unchanged() {
     let cf = ColumnFile::from_text(XDI).expect("parse XDI");
     let (_e, mu) = build_mu(
         &cf,
-        &MuSpec::Raw { energy: 0, mu: 3 },
+        &MuSpec::Raw {
+            energy: EnergyColumn::guessed(0),
+            mu: 3,
+        },
         MonitorPolicy::AsRecorded,
     )
     .expect("raw mu");
@@ -96,7 +102,7 @@ fn a_number_that_was_not_printed_leaves_the_rest_of_the_scan() {
             let want: &[usize] = if also_first { &[0, 8] } else { &[8] };
             assert_eq!(lost, want, "{bad}");
             let spec = MuSpec::Transmission {
-                energy: 0,
+                energy: EnergyColumn::guessed(0),
                 i0: 1,
                 it: 2,
             };
@@ -115,4 +121,150 @@ fn a_number_that_was_not_printed_leaves_the_rest_of_the_scan() {
         let text = format!("# e i0 it\n1 2 3\n2 3 4\n{footer}\n");
         assert_eq!(ColumnFile::from_text(&text).unwrap().nrows(), 2, "{footer}");
     }
+}
+
+/// A file of one scan over `energies`, the energy column under `label`.
+fn over(label: &str, energies: &[f64]) -> ColumnFile {
+    let row = |(i, e): (usize, &f64)| format!("{e} {}\n", 0.5 + 0.1 * i as f64);
+    let rows: String = energies.iter().enumerate().map(row).collect();
+    ColumnFile::from_text(&format!("# {label} mu\n{rows}")).unwrap()
+}
+
+/// The unit a file has its energies in is read off its numbers, the label of
+/// the column deciding only where they leave it open.
+#[test]
+fn the_unit_of_the_energies_is_guessed_from_the_numbers() {
+    use EnergyUnit::{Ev, Kev};
+    let nan = f64::NAN;
+    let up = [8.9, 8.91, 8.9149, 8.92];
+    let down = [8.92, 8.9149, 8.91, 8.9];
+    let coarse = [8.9, 8.91, 8.92, 8.93];
+    let high = [69.0, 69.01, 69.0149, 69.02];
+    let cases: [(&str, &[f64], EnergyUnit); 27] = [
+        ("e", &up, Kev),
+        ("x", &up, Kev),
+        ("x", &[119.0, 119.99, 119.9949], Kev),
+        ("x", &[119.0, 119.9951, 120.0], Ev),
+        ("x", &[8.9, 8.9049, 8.92], Kev),
+        ("x", &[8.9, 8.9051, 8.92], Ev),
+        ("x", &[8.9, 8.9, 8.91, 8.91, 8.92], Ev),
+        ("x", &[8.9, 8.9, 8.91, 8.9149], Kev),
+        ("x", &[nan, 8.9, 8.91, nan, 8.9149], Kev),
+        ("x", &[nan, nan], Ev),
+        ("x", &[0.0, 0.002, 0.004], Ev),
+        ("x", &[-0.002, 0.002, 0.004], Ev),
+        ("x", &down, Ev),
+        ("angle", &down, Ev),
+        ("e", &down, Kev),
+        ("mono_energy", &down, Kev),
+        ("x", &[8.9, 8.91, 8.9149, 8.91, 8.9], Kev),
+        ("e(keV)", &coarse, Kev),
+        ("Enkev", &coarse, Kev),
+        ("energy_keV", &[8.93, 8.92, 8.91], Kev),
+        ("e(keV)", &[120.0, 121.0], Ev),
+        ("e(keV)", &[0.0, 0.01], Ev),
+        ("e(eV)", &up, Kev),
+        ("e(eV)", &[29.98, 29.99, 29.9949], Kev),
+        ("e(eV)", &high, Ev),
+        ("e", &high, Kev),
+        ("e", &coarse, Ev),
+    ];
+    for (label, energies, unit) in cases {
+        let file = over(label, energies);
+        assert_eq!(file.guess_energy_unit(0), unit, "{label} {energies:?}");
+    }
+    let tagged = |unit: &str| {
+        let text = format!("# Column.1: energy {unit} || ch\n# Column.2: mu\n# ---\n");
+        ColumnFile::from_text(&format!("{text}8.9 1\n8.91 2\n8.92 3\n")).unwrap()
+    };
+    for (unit, guess) in [("keV", Kev), ("eV", Ev), ("", Ev)] {
+        assert_eq!(tagged(unit).guess_energy_unit(0), guess, "{unit}");
+    }
+    // The other columns are not asked, nor one the file does not have.
+    let two = over("Energy", &up);
+    assert_eq!(two.guess_energy_unit(1), Ev);
+    assert_eq!(two.guess_energy_unit(2), Ev);
+}
+
+/// Energies in keV come out as if the file had them in eV, to the bit, and
+/// those in eV as they are.
+#[test]
+fn energies_in_kev_are_read_as_the_same_file_in_ev() {
+    let points: Vec<u32> = (0..6000).map(|i| 89_000 + 7 * i).collect();
+    let kev = |p: &u32| format!("{}.{:04} 1\n", p / 10_000, p % 10_000);
+    let ev = |p: &u32| format!("{}.{} 1\n", p / 10, p % 10);
+    let read = |text: String, unit| {
+        let file = ColumnFile::from_text(&text).unwrap();
+        let (energies, told) = EnergyColumn { index: 0, unit }.read(&file).unwrap();
+        let bits: Vec<u64> = energies.iter().map(|e| e.to_bits()).collect();
+        (bits, told)
+    };
+    let in_ev = read(points.iter().map(ev).collect(), None);
+    assert_eq!(in_ev.1, None);
+    let told = "energies guessed to be in keV, converted to eV".to_owned();
+    let in_kev: String = points.iter().map(kev).collect();
+    assert_eq!(read(in_kev.clone(), None), (in_ev.0.clone(), Some(told)));
+    assert_eq!(read(in_kev, Some(EnergyUnit::Kev)), (in_ev.0, None));
+
+    let file = ColumnFile::from_text("1 8.9\n2 *****\n3 8.9049\n4 8.9049\n").unwrap();
+    let (energies, _) = EnergyColumn::guessed(1).read(&file).unwrap();
+    assert!(energies[1].is_nan());
+    assert_eq!(energies[0], 8900.0);
+    assert_eq!(energies[2..], [8904.9, 8904.9]);
+}
+
+/// Each file of a batch is read in the unit its own numbers show, in the
+/// order the file has them, unless one is chosen for all.
+#[test]
+fn a_batch_reads_each_file_in_its_own_unit() {
+    let files = || {
+        [
+            over("energy", &[8900.0, 8904.9, 8910.0]),
+            over("energy", &[8.9, 8.9049, 8.91]),
+            over("energy", &[8.91, 8.9049, 8.9]),
+            over("x", &[8.91, 8.9049, 8.9]),
+        ]
+    };
+    let batch = |unit| {
+        let energy = EnergyColumn { index: 0, unit };
+        let spec = MuSpec::Raw { energy, mu: 1 };
+        let read = make_xmu_batch(&files(), &spec, None, MonitorPolicy::AsRecorded);
+        let read = read.into_iter().map(Result::unwrap);
+        read.map(|(g, told)| (g.energy, told)).collect::<Vec<_>>()
+    };
+    let told = || Some("energies guessed to be in keV, converted to eV".to_owned());
+    let ev = vec![8900.0, 8904.9, 8910.0];
+    let as_is = vec![8.9, 8.9049, 8.91];
+    let own = [
+        (ev.clone(), None),
+        (ev.clone(), told()),
+        (ev.clone(), told()),
+        (as_is.clone(), None),
+    ];
+    assert_eq!(batch(None), own);
+    let chosen = |unit| {
+        batch(Some(unit))
+            .into_iter()
+            .unzip::<_, _, Vec<_>, Vec<_>>()
+    };
+    let quiet = || vec![None; 4];
+    let first = vec![8_900_000.0, 8_904_900.0, 8_910_000.0];
+    let in_kev = vec![first, ev.clone(), ev.clone(), ev.clone()];
+    assert_eq!(chosen(EnergyUnit::Kev), (in_kev, quiet()));
+    let in_ev = vec![ev, as_is.clone(), as_is.clone(), as_is];
+    assert_eq!(chosen(EnergyUnit::Ev), (in_ev, quiet()));
+}
+
+/// Points measured again are told in eV too, beside the unit that was guessed.
+#[test]
+fn a_repeated_energy_in_kev_is_told_in_ev() {
+    let file = over("energy", &[8.9, 8.9806, 8.9806, 8.9807]);
+    let energy = EnergyColumn::guessed(0);
+    let spec = MuSpec::Raw { energy, mu: 1 };
+    let (group, told) = build_group(&file, &spec, None, MonitorPolicy::AsRecorded).unwrap();
+    assert_eq!(group.energy, [8900.0, 8980.6, 8980.7]);
+    assert_eq!(group.mu, [0.5, 0.6, 0.8]);
+    let words = "energies guessed to be in keV, converted to eV; \
+                 left out 1 point measured again at the same energy: 8980.6 eV";
+    assert_eq!(told.as_deref(), Some(words));
 }

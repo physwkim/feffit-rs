@@ -13,7 +13,9 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 use feffit::digits::statistic;
-use feffit::xasdata::{ColumnFile, MonitorPolicy, MuSpec, ReadError, ReferenceColumns};
+use feffit::xasdata::{
+    ColumnFile, EnergyColumn, MonitorPolicy, MuSpec, ReadError, ReferenceColumns,
+};
 
 use crate::group_tools::only;
 use crate::limit::Limit;
@@ -74,7 +76,7 @@ fn left_out(file: &ColumnFile, used: &[usize]) -> Option<String> {
 
 /// The columns a group is built from.
 fn columns_used(spec: &MuSpec, reference: Option<ReferenceColumns>) -> Vec<usize> {
-    let mut used = vec![spec.energy_col()];
+    let mut used = vec![spec.energy().index];
     match spec {
         MuSpec::Transmission { i0, it, .. } => used.extend([*i0, *it]),
         MuSpec::Fluorescence { i0, channels, .. } => {
@@ -217,7 +219,7 @@ struct Reading {
     skip: Option<usize>,
     /// The header lines auto-detection finds, whatever `skip` is.
     detected: usize,
-    energy: usize,
+    energy: EnergyColumn,
     i0: usize,
     it: usize,
     /// The reference foil's column, when the file has one.
@@ -236,7 +238,7 @@ impl Reading {
         let roles = file.guess_roles();
         let last = file.ncols().saturating_sub(1);
         Self {
-            energy: roles.energy.unwrap_or(0),
+            energy: EnergyColumn::guessed(roles.energy.unwrap_or(0)),
             i0: roles.i0.unwrap_or(1).min(last),
             it: roles.it.or(roles.mu).unwrap_or(2).min(last),
             iref: roles.iref,
@@ -268,7 +270,11 @@ impl Reading {
         let new = Self::new(file);
         let keep = |pick: usize, new: usize| if has.contains(&pick) { pick } else { new };
         Ok(Self {
-            energy: keep(self.energy, new.energy),
+            energy: if has.contains(&self.energy.index) {
+                self.energy
+            } else {
+                new.energy
+            },
             i0: keep(self.i0, new.i0),
             it: keep(self.it, new.it),
             iref: match self.iref {
@@ -471,7 +477,7 @@ impl ImportState {
             if let Some(col) = arg {
                 let idx = self.column_index(col, name)?;
                 match name {
-                    "energy" => self.read.energy = idx,
+                    "energy" => self.read.energy.index = idx,
                     "i0" => self.read.i0 = idx,
                     "it" => self.read.it = idx,
                     _ => self.read.mu = idx,
@@ -541,7 +547,7 @@ impl ImportState {
         let roles = match self.mode {
             ImportMode::Transmission => format!(
                 "transmission: energy {}, i0 {}, it {}",
-                col(read.energy),
+                col(read.energy.index),
                 col(read.i0),
                 col(read.it)
             ),
@@ -549,18 +555,22 @@ impl ImportState {
                 let chs: Vec<String> = read.channels.iter().map(|&i| col(i)).collect();
                 format!(
                     "fluorescence: energy {}, i0 {}, channels [{}]",
-                    col(read.energy),
+                    col(read.energy.index),
                     col(read.i0),
                     chs.join(", ")
                 )
             }
             ImportMode::Reference => format!(
                 "reference: energy {}, it {}, iref {}",
-                col(read.energy),
+                col(read.energy.index),
                 col(read.it),
                 read.iref.map_or("none".to_owned(), col)
             ),
-            ImportMode::Raw => format!("raw: energy {}, mu {}", col(read.energy), col(read.mu)),
+            ImportMode::Raw => format!(
+                "raw: energy {}, mu {}",
+                col(read.energy.index),
+                col(read.mu)
+            ),
         };
         let foil = match self.reference() {
             Some(r) => format!("it {}, iref {}", col(r.it), col(r.iref)),
@@ -696,7 +706,7 @@ impl ImportState {
         });
         ui.add_space(4.0);
 
-        column_combo(ui, "imp_energy", "Energy", energy, labels);
+        column_combo(ui, "imp_energy", "Energy", &mut energy.index, labels);
         ui.scope(|ui| match self.mode {
             ImportMode::Transmission => {
                 column_combo(ui, "imp_i0", "I₀", i0, labels);
@@ -816,7 +826,7 @@ mod tests {
         assert!(matches!(st.mode, ImportMode::Transmission));
         match st.to_spec().unwrap() {
             MuSpec::Transmission { energy, i0, it } => {
-                assert_eq!((energy, i0, it), (0, 1, 2));
+                assert_eq!((energy.index, i0, it), (0, 1, 2));
             }
             _ => panic!("expected Transmission spec"),
         }
@@ -831,7 +841,7 @@ mod tests {
         assert!(matches!(st.mode, ImportMode::Transmission));
         match st.to_spec().unwrap() {
             MuSpec::Transmission { energy, i0, it } => {
-                assert_eq!((energy, i0, it), (0, 1, 2));
+                assert_eq!((energy.index, i0, it), (0, 1, 2));
             }
             _ => panic!("expected Transmission spec"),
         }
@@ -843,7 +853,7 @@ mod tests {
         let st = ImportState::new(cf);
         assert!(matches!(st.mode, ImportMode::Raw));
         match st.to_spec().unwrap() {
-            MuSpec::Raw { energy, mu } => assert_eq!((energy, mu), (0, 1)),
+            MuSpec::Raw { energy, mu } => assert_eq!((energy.index, mu), (0, 1)),
             _ => panic!("expected Raw spec"),
         }
     }
@@ -876,7 +886,7 @@ mod tests {
                 energy,
                 i0,
                 channels,
-            } => assert_eq!((energy, i0, channels), (0, 1, vec![2, 4])),
+            } => assert_eq!((energy.index, i0, channels), (0, 1, vec![2, 4])),
             _ => panic!("expected Fluorescence spec"),
         }
         assert!(st.number_outputs);
@@ -955,7 +965,7 @@ mod tests {
                 i0,
                 channels,
             } => {
-                assert_eq!((energy, i0), (0, 1));
+                assert_eq!((energy.index, i0), (0, 1));
                 assert_eq!(channels, vec![2, 4]);
             }
             _ => panic!("expected Fluorescence spec"),

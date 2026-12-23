@@ -70,6 +70,38 @@ impl From<std::io::Error> for ReadError {
     }
 }
 
+/// The unit a file has its energies in. Everywhere but in the file they are
+/// in eV.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnergyUnit {
+    Ev,
+    Kev,
+}
+
+impl EnergyUnit {
+    /// The energies `values`, given in this unit, in eV.
+    pub(crate) fn to_ev(self, values: &[f64]) -> Vec<f64> {
+        match self {
+            EnergyUnit::Ev => values.to_vec(),
+            // The decimals of the file with the point moved: 8.9806 × 1000
+            // is 8980.600000000002.
+            EnergyUnit::Kev => values
+                .iter()
+                .map(|&v| format!("{v}e3").parse().unwrap_or(v))
+                .collect(),
+        }
+    }
+}
+
+impl std::fmt::Display for EnergyUnit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.pad(match self {
+            EnergyUnit::Ev => "eV",
+            EnergyUnit::Kev => "keV",
+        })
+    }
+}
+
 impl ColumnFile {
     /// Read and parse a column file from disk (header auto-detected).
     pub fn from_path(path: impl AsRef<Path>) -> Result<Self, ReadError> {
@@ -206,6 +238,65 @@ impl ColumnFile {
             }
         }
         Cow::Owned(sorted)
+    }
+
+    /// The unit of the energies in column `index`, from its numbers in the
+    /// order the file has them. They are in keV when all are above 0 and below
+    /// 120 with a step below 0.005 somewhere. A column that falls may be the
+    /// angle of a monochromator, so its label must name it the energy too.
+    ///
+    /// A unit in the column's label or XDI tag settles what numbers above 0
+    /// and below 120 leave open: keV whatever their steps and order, and eV
+    /// when they reach 30, where both units have edges.
+    pub fn guess_energy_unit(&self, index: usize) -> EnergyUnit {
+        let values = self.column(index).unwrap_or_default().iter().copied();
+        let values: Vec<f64> = values.filter(|e| e.is_finite()).collect();
+        let lowest = values.iter().copied().fold(f64::INFINITY, f64::min);
+        let highest = values.iter().copied().fold(0.0, f64::max);
+        if lowest <= 0.0 || highest >= 120.0 {
+            return EnergyUnit::Ev;
+        }
+        match self.stated_unit(index) {
+            Some(EnergyUnit::Kev) => return EnergyUnit::Kev,
+            Some(EnergyUnit::Ev) if highest >= 30.0 => return EnergyUnit::Ev,
+            _ => {}
+        }
+        let fine = values.windows(2).any(|w| {
+            let step = (w[1] - w[0]).abs();
+            step > 0.0 && step < 0.005
+        });
+        let falls = values
+            .first()
+            .is_some_and(|&e| e > (lowest + highest) / 2.0);
+        let named = || {
+            self.labels.get(index).is_some_and(|label| {
+                label.to_ascii_lowercase().contains("energy")
+                    || match_forms(label).iter().any(|form| form == "e")
+            })
+        };
+        if fine && (!falls || named()) {
+            EnergyUnit::Kev
+        } else {
+            EnergyUnit::Ev
+        }
+    }
+
+    /// The unit the label of column `index` gives, or else its XDI tag.
+    fn stated_unit(&self, index: usize) -> Option<EnergyUnit> {
+        let mut tags = self.header.iter().filter_map(|line| xdi_column(line));
+        let tag = tags
+            .find(|&(n, _)| n.checked_sub(1) == Some(index))
+            .map(|(_, text)| text);
+        let label = self.labels.get(index).map(String::as_str);
+        label.into_iter().chain(tag).find_map(|text| {
+            text.to_ascii_lowercase()
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .find_map(|word| match word {
+                    "ev" => Some(EnergyUnit::Ev),
+                    word if word.ends_with("kev") => Some(EnergyUnit::Kev),
+                    _ => None,
+                })
+        })
     }
 
     /// Index of the first column whose label equals `name` (case-insensitive).
@@ -364,6 +455,16 @@ fn strip_comment(line: &str) -> &str {
     t.trim()
 }
 
+/// The column an XDI header line `Column.N: <name> <unit> || <PV>` is about,
+/// counted from 1, and its name and unit.
+fn xdi_column(line: &str) -> Option<(usize, &str)> {
+    let (num, after) = strip_comment(line)
+        .strip_prefix("Column.")?
+        .split_once(':')?;
+    let text = after.split("||").next().unwrap_or("").trim();
+    Some((num.trim().parse().ok()?, text))
+}
+
 /// Pick column labels from the header: XDI `Column.N:` tags first, then the last
 /// non-empty header line split on whitespace, then `col1..colN`.
 fn guess_labels(header: &[String], ncols: usize) -> Vec<String> {
@@ -372,17 +473,12 @@ fn guess_labels(header: &[String], ncols: usize) -> Vec<String> {
     let mut tagged: Vec<Option<String>> = vec![None; ncols];
     let mut any_tag = false;
     for line in header {
-        let body = strip_comment(line);
-        if let Some(rest) = body.strip_prefix("Column.")
-            && let Some((num, after)) = rest.split_once(':')
-            && let Ok(n) = num.trim().parse::<usize>()
+        if let Some((n, name)) = xdi_column(line)
             && (1..=ncols).contains(&n)
+            && let Some(first) = name.split_whitespace().next()
         {
-            let name = after.split("||").next().unwrap_or("").trim();
-            if let Some(first) = name.split_whitespace().next() {
-                tagged[n - 1] = Some(first.to_string());
-                any_tag = true;
-            }
+            tagged[n - 1] = Some(first.to_string());
+            any_tag = true;
         }
     }
     if any_tag && tagged.iter().all(|t| t.is_some()) {

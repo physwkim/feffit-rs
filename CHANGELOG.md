@@ -165,6 +165,8 @@ versioned independently.
   read as before.
 - Library: `LmResult::x` is private. `LmResult::best` gives the values
   with whether the search gave up, and none where it found none.
+- Library: the energy of a `MuSpec` is an `EnergyColumn`, a column with
+  its unit; `EnergyColumn::guessed(index)` goes by the file.
 
 ### Fixed
 
@@ -733,6 +735,11 @@ versioned independently.
   the grid's end.
 - The library's `rebin_xafs` with a spline refuses energies that do not
   increase within a bin, as larch does; its μ(E) had a NaN there.
+- A column file with its energies in keV is read as such and converted
+  to eV, and the log, the windows and the MCP replies say so. It was
+  read as if it were in eV, so E₀, the normalization and the background
+  were wrong or failed. A few bad rows do not change the guess, and a
+  column labelled as an angle is left as it is.
 
 ## [0.4.1] - 2026-12-17
 

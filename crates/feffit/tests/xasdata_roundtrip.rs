@@ -11,9 +11,9 @@ use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
 use feffit::xasdata::process::rebin::{RebinGrid, rebin_and_compute};
 use feffit::xasdata::process::{How, change_data_type, compute_like};
 use feffit::xasdata::{
-    AthenaProject, AutobkParams, ColumnFile, DataType, FtParams, MonitorPolicy, MuSpec,
-    PreEdgeParams, ReduceParams, Reference, SmoothForm, Stages, Window, XasGroup, XftrParams,
-    build_mu, deglitch_point, reduce_group, smooth_mu, trim,
+    AthenaProject, AutobkParams, ColumnFile, DataType, EnergyColumn, FtParams, MonitorPolicy,
+    MuSpec, PreEdgeParams, ReduceParams, Reference, SmoothForm, Stages, Window, XasGroup,
+    XftrParams, build_mu, deglitch_point, reduce_group, smooth_mu, trim,
 };
 
 struct Rng(u64);
@@ -124,7 +124,10 @@ struct Made {
 
 fn cu() -> XasGroup {
     let file = ColumnFile::from_text(include_str!("data/cu.xmu")).unwrap();
-    let spec = MuSpec::Raw { energy: 0, mu: 1 };
+    let spec = MuSpec::Raw {
+        energy: EnergyColumn::guessed(0),
+        mu: 1,
+    };
     let (energy, mu) = build_mu(&file, &spec, MonitorPolicy::AsRecorded).unwrap();
     XasGroup::from_mu("cu", energy, mu)
 }

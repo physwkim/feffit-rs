@@ -351,7 +351,10 @@ mod tests {
             crate::xasdata::ColumnFile::from_text(include_str!("../../tests/data/cu.xmu")).unwrap();
         let (energy, mu) = crate::xasdata::build_mu(
             &cf,
-            &crate::xasdata::MuSpec::Raw { energy: 0, mu: 1 },
+            &crate::xasdata::MuSpec::Raw {
+                energy: crate::xasdata::EnergyColumn::guessed(0),
+                mu: 1,
+            },
             crate::xasdata::MonitorPolicy::AsRecorded,
         )
         .unwrap();

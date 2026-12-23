@@ -3006,8 +3006,8 @@ mod tests {
 
     use feffit::feffdat::FeffDatFile;
     use feffit::xasdata::{
-        AutobkParams, ColumnFile, MonitorPolicy, MuSpec, PreEdgeParams, XasGroup, autobk_group,
-        build_mu, normalize,
+        AutobkParams, ColumnFile, EnergyColumn, MonitorPolicy, MuSpec, PreEdgeParams, XasGroup,
+        autobk_group, build_mu, normalize,
     };
 
     // Workspace fixtures: a real Cu mu(E) and the two first-shell Cu Feff paths.
@@ -3020,7 +3020,10 @@ mod tests {
         let cf = ColumnFile::from_text(CU_XMU).expect("parse cu.xmu");
         let (energy, mu) = build_mu(
             &cf,
-            &MuSpec::Raw { energy: 0, mu: 1 },
+            &MuSpec::Raw {
+                energy: EnergyColumn::guessed(0),
+                mu: 1,
+            },
             MonitorPolicy::AsRecorded,
         )
         .unwrap();

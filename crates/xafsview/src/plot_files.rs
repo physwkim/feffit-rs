@@ -14,7 +14,7 @@
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
-use feffit::xasdata::{ColumnFile, MonitorPolicy, MuSpec, build_group};
+use feffit::xasdata::{ColumnFile, EnergyColumn, MonitorPolicy, MuSpec, build_group};
 use feffit::xasproc::mathutils::dmude;
 use feffit::xasproc::{PreEdgeParams, pre_edge};
 
@@ -584,7 +584,7 @@ fn curve(
     let mut again = None;
     if FileType::Xmu.items().contains(&item) {
         let columns = MuSpec::Raw {
-            energy: 0,
+            energy: EnergyColumn::guessed(0),
             mu: vcol,
         };
         let group = build_group(cf, &columns, None, monitors).map_err(|e| e.to_string())?;

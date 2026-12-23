@@ -6,8 +6,8 @@ use feffit::xasdata::process::align::{AlignWith, apply_alignment, calibrate_grou
 use feffit::xasdata::process::e0::{E0Method, check_e0, set_e0};
 use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
 use feffit::xasdata::{
-    ColumnFile, FtParams, MonitorPolicy, MuSpec, RangeSide, ReduceParams, Reference, Session,
-    SmoothForm, Stages, XasGroup, XftrParams, auto_deglitch, build_mu, deglitch_point,
+    ColumnFile, EnergyColumn, FtParams, MonitorPolicy, MuSpec, RangeSide, ReduceParams, Reference,
+    Session, SmoothForm, Stages, XasGroup, XftrParams, auto_deglitch, build_mu, deglitch_point,
     deglitch_range, find_glitches, normalize, read_chi_dat, reduce_group, smooth_mu, trim,
     xftf_group, xftr_group,
 };
@@ -409,7 +409,10 @@ fn a_flat_spectrum_is_normalized_by_the_step_given_alone() {
 #[test]
 fn a_dead_point_above_the_edge_costs_the_background_alone() {
     let cf = ColumnFile::from_text(include_str!("data/cu.xmu")).unwrap();
-    let columns = MuSpec::Raw { energy: 0, mu: 1 };
+    let columns = MuSpec::Raw {
+        energy: EnergyColumn::guessed(0),
+        mu: 1,
+    };
     let (energy, mu) = build_mu(&cf, &columns, MonitorPolicy::AsRecorded).unwrap();
     let reduced = |energy: &[f64], mu: &[f64], e0: Option<f64>, kmax: Option<f64>| {
         let mut p = ReduceParams::default();
@@ -546,7 +549,10 @@ fn an_e0_set_outside_the_data_is_told() {
 #[test]
 fn a_foils_e0_from_before_a_shift_is_told() {
     let file = ColumnFile::from_text(include_str!("data/cu.xmu")).unwrap();
-    let spec = MuSpec::Raw { energy: 0, mu: 1 };
+    let spec = MuSpec::Raw {
+        energy: EnergyColumn::guessed(0),
+        mu: 1,
+    };
     let (energy, mu) = build_mu(&file, &spec, MonitorPolicy::AsRecorded).unwrap();
     let found = find_e0(&energy, &mu).unwrap();
     let mut g = XasGroup::from_mu("cu", energy, mu.clone());

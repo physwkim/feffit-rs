@@ -23,7 +23,7 @@ use crate::xasdata::reduce::{
     FtParams, XftrParams, autobk_group, normalize, xftf_group, xftr_group,
 };
 use crate::xasdata::xmu::{
-    MonitorPolicy, MuSpec, ReferenceColumns, XmuError, build_mu, col, transmission_mu,
+    MonitorPolicy, MuSpec, ReferenceColumns, XmuError, col, mu_of, transmission_mu,
 };
 use crate::xasproc::{AutobkParams, PreEdgeParams, ReduceError};
 
@@ -53,36 +53,48 @@ pub fn group_name_from_path(path: &Path) -> Option<String> {
     }
 }
 
-/// The μ(E) group of one file: [`build_mu`] with `spec`, named for its file
+/// The μ(E) group of one file: [`super::build_mu`] with `spec`, named for its file
 /// ([`group_name_from_path`], else "group"), with its source path and header,
 /// and with the reference foil, ln(Iₜ/I_ref) read under `monitors`, when
 /// `reference` names its columns. Its points run in ascending energy, one at
 /// each (the first with a number for μ(E)), as Athena sorts a file it reads,
 /// whatever order the file has them in; beside the group is what to tell of
-/// the points left out for that.
+/// the points left out for that, and of energies guessed not to be in eV.
 pub fn build_group(
     cf: &ColumnFile,
     spec: &MuSpec,
     reference: Option<ReferenceColumns>,
     monitors: MonitorPolicy,
 ) -> Result<(XasGroup, Option<String>), XmuError> {
-    let cf = &*cf.sorted_by(spec.energy_col());
-    let (mut energy, mut mu) = build_mu(cf, spec, monitors)?;
-    let mut foil = None;
+    // Read before the rows are sorted: the guess of the unit takes the order
+    // of the file into account.
+    let (energy, guessed) = spec.energy().read(cf)?;
+    let mut columns = vec![energy, mu_of(cf, spec, monitors)?];
     if let Some(r) = reference {
         let it = monitors.apply(col(cf, "reference it", r.it)?);
         let iref = monitors.apply(col(cf, "reference iref", r.iref)?);
-        foil = Some(transmission_mu(&it, &iref));
+        columns.push(transmission_mu(&it, &iref));
     }
-    let (kept, left_out) = one_per_energy(&energy, &mu);
+    let measured = ColumnFile {
+        columns,
+        ..Default::default()
+    };
+    let mut columns = measured.sorted_by(0).into_owned().columns;
+    let (kept, left_out) = one_per_energy(&columns[0], &columns[1]);
     if left_out.is_some() {
-        for column in [&mut energy, &mut mu].into_iter().chain(&mut foil) {
+        for column in &mut columns {
             *column = kept
                 .iter()
                 .filter_map(|&i| column.get(i).copied())
                 .collect();
         }
     }
+    let mut columns = columns.into_iter();
+    let (energy, mu) = (
+        columns.next().unwrap_or_default(),
+        columns.next().unwrap_or_default(),
+    );
+    let foil = columns.next();
     let label = cf
         .path
         .as_deref()
@@ -98,7 +110,8 @@ pub fn build_group(
     // Keep the raw source header so the output writers can echo the
     // original beamline metadata into their provenance block.
     g.source_header = cf.header.clone();
-    Ok((g, left_out))
+    let told = guessed.into_iter().chain(left_out);
+    Ok((g, told.reduce(|a, b| format!("{a}; {b}"))))
 }
 
 /// The point to keep at each energy of the ascending `energy`, the first with
@@ -398,7 +411,7 @@ mod tests {
     use super::*;
     use crate::xasdata::Stages;
     use crate::xasdata::reader::ColumnFile;
-    use crate::xasdata::xmu::MuSpec;
+    use crate::xasdata::xmu::{EnergyColumn, MuSpec, build_mu};
 
     /// The PLS-II `sample.NNN` scan-index naming must survive into the group name
     /// (so a batch of `.000`/`.001`/… scans does not collapse to one output file),
@@ -427,7 +440,10 @@ mod tests {
         let a = ColumnFile::from_text("# e mu\n1 0.5\n2 1.5\n").unwrap();
         let b = ColumnFile::from_text("# e mu\n1 0.7\n2 1.1\n").unwrap();
         let one_col = ColumnFile::from_text("# e\n1\n2\n").unwrap();
-        let spec = MuSpec::Raw { energy: 0, mu: 1 };
+        let spec = MuSpec::Raw {
+            energy: EnergyColumn::guessed(0),
+            mu: 1,
+        };
         let out = make_xmu_batch(&[a, b, one_col], &spec, None, MonitorPolicy::AsRecorded);
         assert_eq!(out.len(), 3);
         assert_eq!(out[0].as_ref().unwrap().0.mu, vec![0.5, 1.5]);
@@ -444,7 +460,10 @@ mod tests {
     #[test]
     fn a_group_runs_in_ascending_energy() {
         let cf = ColumnFile::from_text("# e mu iref\n3 0.3 1\n1 0.1 4\n2 0.2 2\n").unwrap();
-        let spec = MuSpec::Raw { energy: 0, mu: 1 };
+        let spec = MuSpec::Raw {
+            energy: EnergyColumn::guessed(0),
+            mu: 1,
+        };
         let reference = Some(ReferenceColumns { it: 1, iref: 2 });
         let (g, left_out) = build_group(&cf, &spec, reference, MonitorPolicy::AsRecorded).unwrap();
         assert_eq!(left_out, None);
@@ -464,7 +483,10 @@ mod tests {
     fn a_group_has_one_point_at_an_energy() {
         let build = |rows: &str| {
             let cf = ColumnFile::from_text(&format!("# e mu iref\n{rows}")).unwrap();
-            let spec = MuSpec::Raw { energy: 0, mu: 1 };
+            let spec = MuSpec::Raw {
+                energy: EnergyColumn::guessed(0),
+                mu: 1,
+            };
             let reference = Some(ReferenceColumns { it: 1, iref: 2 });
             let (g, told) = build_group(&cf, &spec, reference, MonitorPolicy::AsRecorded).unwrap();
             let foil = g.reference.unwrap().mu;
@@ -498,7 +520,7 @@ mod tests {
             [0.2, 0.4],
             "the first with a number"
         );
-        assert_eq!(build("1 0.1 1\n1.0000001 0.2 2\n2 0.3 3\n").3, None);
+        assert_eq!(build("201 0.1 1\n201.0000001 0.2 2\n202 0.3 3\n").3, None);
         let twice = |n: usize| {
             let rows = (1..=n).map(|e| format!("{e} 0.1 1\n{e} 0.2 2\n"));
             build(&rows.collect::<String>()).3
@@ -512,7 +534,10 @@ mod tests {
     #[test]
     fn a_file_without_a_repeated_energy_is_kept_as_it_is() {
         let cf = ColumnFile::from_text(include_str!("../../tests/data/cu.xmu")).unwrap();
-        let spec = MuSpec::Raw { energy: 0, mu: 1 };
+        let spec = MuSpec::Raw {
+            energy: EnergyColumn::guessed(0),
+            mu: 1,
+        };
         let reference = Some(ReferenceColumns { it: 1, iref: 0 });
         let (g, left_out) = build_group(&cf, &spec, reference, MonitorPolicy::AsRecorded).unwrap();
         assert_eq!(left_out, None);
@@ -531,7 +556,7 @@ mod tests {
     fn a_group_keeps_its_reference_foil() {
         let cf = ColumnFile::from_text("# e i0 it iref\n1 10 5 -1\n2 10 4 2\n").unwrap();
         let spec = MuSpec::Transmission {
-            energy: 0,
+            energy: EnergyColumn::guessed(0),
             i0: 1,
             it: 2,
         };
@@ -556,7 +581,10 @@ mod tests {
         let cf = ColumnFile::from_text(include_str!("../../tests/data/cu.xmu")).unwrap();
         let (energy, mu) = build_mu(
             &cf,
-            &MuSpec::Raw { energy: 0, mu: 1 },
+            &MuSpec::Raw {
+                energy: EnergyColumn::guessed(0),
+                mu: 1,
+            },
             MonitorPolicy::AsRecorded,
         )
         .unwrap();
@@ -586,7 +614,10 @@ mod tests {
 
     fn cu_group() -> XasGroup {
         let cf = ColumnFile::from_text(include_str!("../../tests/data/cu.xmu")).unwrap();
-        let spec = MuSpec::Raw { energy: 0, mu: 1 };
+        let spec = MuSpec::Raw {
+            energy: EnergyColumn::guessed(0),
+            mu: 1,
+        };
         let (energy, mu) = build_mu(&cf, &spec, MonitorPolicy::AsRecorded).unwrap();
         XasGroup::from_mu("cu", energy, mu)
     }

@@ -17,7 +17,7 @@
 
 use std::borrow::Cow;
 
-use crate::xasdata::reader::ColumnFile;
+use crate::xasdata::reader::{ColumnFile, EnergyUnit};
 
 /// The floor a monitor channel is raised to under
 /// [`MonitorPolicy::ClampNonPositive`].
@@ -57,13 +57,40 @@ impl MonitorPolicy {
     }
 }
 
+/// The column a file's energies are read from, and the unit it has them in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EnergyColumn {
+    pub index: usize,
+    /// The unit chosen for every file read; `None` for what each file's own
+    /// numbers show ([`ColumnFile::guess_energy_unit`]).
+    pub unit: Option<EnergyUnit>,
+}
+
+impl EnergyColumn {
+    /// Column `index`, in the unit each file's own numbers show.
+    pub fn guessed(index: usize) -> Self {
+        Self { index, unit: None }
+    }
+
+    /// The energies of `cf` in eV, its rows in the order the file has them,
+    /// and what to tell of a unit other than eV that was guessed.
+    pub fn read(self, cf: &ColumnFile) -> Result<(Vec<f64>, Option<String>), XmuError> {
+        let values = col(cf, "energy", self.index)?;
+        let unit = self
+            .unit
+            .unwrap_or_else(|| cf.guess_energy_unit(self.index));
+        let told = (self.unit.is_none() && unit != EnergyUnit::Ev)
+            .then(|| format!("energies guessed to be in {unit}, converted to eV"));
+        Ok((unit.to_ev(values), told))
+    }
+}
+
 /// How to turn the monitor columns into `mu(E)`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MuSpec {
     /// Transmission: `mu = ln(i0 / it)`.
     Transmission {
-        /// Energy column index.
-        energy: usize,
+        energy: EnergyColumn,
         /// Incident-monitor (I0) column index.
         i0: usize,
         /// Transmitted-monitor (It) column index.
@@ -71,8 +98,7 @@ pub enum MuSpec {
     },
     /// Fluorescence: `mu = sum(channels) / i0`. List only the good channels.
     Fluorescence {
-        /// Energy column index.
-        energy: usize,
+        energy: EnergyColumn,
         /// Incident-monitor (I0) column index.
         i0: usize,
         /// Fluorescence signal column indices to sum (e.g. the live array pixels).
@@ -80,8 +106,7 @@ pub enum MuSpec {
     },
     /// Reference channel: `mu = ln(it / iref)`.
     Reference {
-        /// Energy column index.
-        energy: usize,
+        energy: EnergyColumn,
         /// Transmitted-monitor (It) column index — the incident beam on the foil.
         it: usize,
         /// Reference-foil transmitted-monitor (Iref) column index.
@@ -89,8 +114,7 @@ pub enum MuSpec {
     },
     /// Use a precomputed `mu` column directly.
     Raw {
-        /// Energy column index.
-        energy: usize,
+        energy: EnergyColumn,
         /// Precomputed-mu column index.
         mu: usize,
     },
@@ -141,8 +165,8 @@ pub(crate) fn col<'a>(
 }
 
 impl MuSpec {
-    /// The energy column index this spec reads.
-    pub fn energy_col(&self) -> usize {
+    /// The column this spec reads the energies from.
+    pub fn energy(&self) -> EnergyColumn {
         match *self {
             MuSpec::Transmission { energy, .. }
             | MuSpec::Fluorescence { energy, .. }
@@ -153,7 +177,7 @@ impl MuSpec {
 }
 
 /// Build `(energy, mu)` from `cf` per `spec`, reading the monitor channels under
-/// `monitors`.
+/// `monitors`. The energies are in eV, whatever unit the file has them in.
 ///
 /// Under [`MonitorPolicy::AsRecorded`] non-positive inputs to a logarithm or a
 /// zero denominator yield non-finite values (`NaN`/`inf`) for those points
@@ -169,8 +193,17 @@ pub fn build_mu(
     spec: &MuSpec,
     monitors: MonitorPolicy,
 ) -> Result<(Vec<f64>, Vec<f64>), XmuError> {
-    let energy = col(cf, "energy", spec.energy_col())?.to_vec();
-    let mu = match spec {
+    let (energy, _) = spec.energy().read(cf)?;
+    Ok((energy, mu_of(cf, spec, monitors)?))
+}
+
+/// The `mu` of [`build_mu`].
+pub(crate) fn mu_of(
+    cf: &ColumnFile,
+    spec: &MuSpec,
+    monitors: MonitorPolicy,
+) -> Result<Vec<f64>, XmuError> {
+    Ok(match spec {
         MuSpec::Transmission { i0, it, .. } => {
             let i0 = monitors.apply(col(cf, "i0", *i0)?);
             let it = monitors.apply(col(cf, "it", *it)?);
@@ -194,8 +227,7 @@ pub fn build_mu(
             transmission_mu(&it, &iref)
         }
         MuSpec::Raw { mu, .. } => col(cf, "mu", *mu)?.to_vec(),
-    };
-    Ok((energy, mu))
+    })
 }
 
 /// `mu = ln(num / den)` element-wise (transmission / reference).
@@ -236,7 +268,7 @@ mod tests {
     fn transmission_matches_ln_ratio() {
         let cf = cf3();
         let spec = MuSpec::Transmission {
-            energy: 0,
+            energy: EnergyColumn::guessed(0),
             i0: 1,
             it: 2,
         };
@@ -251,7 +283,7 @@ mod tests {
         // energy, i0, ch1, ch2
         let cf = ColumnFile::from_text("# e i0 c1 c2\n1 100 3 4\n2 200 6 8\n").unwrap();
         let spec = MuSpec::Fluorescence {
-            energy: 0,
+            energy: EnergyColumn::guessed(0),
             i0: 1,
             channels: vec![2, 3],
         };
@@ -265,7 +297,7 @@ mod tests {
         // energy, i0, it — the second row's It is a dropped point.
         let cf = ColumnFile::from_text("# energy i0 it\n100 10 5\n200 20 0\n").unwrap();
         let spec = MuSpec::Transmission {
-            energy: 0,
+            energy: EnergyColumn::guessed(0),
             i0: 1,
             it: 2,
         };
@@ -278,7 +310,7 @@ mod tests {
     fn clamp_floors_the_monitor_and_leaves_the_good_point_alone() {
         let cf = ColumnFile::from_text("# energy i0 it\n100 10 5\n200 20 0\n").unwrap();
         let spec = MuSpec::Transmission {
-            energy: 0,
+            energy: EnergyColumn::guessed(0),
             i0: 1,
             it: 2,
         };
@@ -295,7 +327,7 @@ mod tests {
         // A negative I0 (over-subtracted baseline) and a negative signal sum.
         let cf = ColumnFile::from_text("# e i0 c1 c2\n1 -4 -3 -2\n2 200 6 8\n").unwrap();
         let spec = MuSpec::Fluorescence {
-            energy: 0,
+            energy: EnergyColumn::guessed(0),
             i0: 1,
             channels: vec![2, 3],
         };
@@ -315,7 +347,10 @@ mod tests {
     fn raw_ignores_the_monitor_policy() {
         // Raw reads a precomputed mu, which is signed: clamping it would be wrong.
         let cf = ColumnFile::from_text("# e mu\n1 -0.5\n2 1.5\n").unwrap();
-        let spec = MuSpec::Raw { energy: 0, mu: 1 };
+        let spec = MuSpec::Raw {
+            energy: EnergyColumn::guessed(0),
+            mu: 1,
+        };
         let clamped = build_mu(&cf, &spec, MonitorPolicy::ClampNonPositive)
             .unwrap()
             .1;
@@ -325,7 +360,10 @@ mod tests {
     #[test]
     fn raw_passes_column_through() {
         let cf = ColumnFile::from_text("# e mu\n1 0.5\n2 1.5\n").unwrap();
-        let spec = MuSpec::Raw { energy: 0, mu: 1 };
+        let spec = MuSpec::Raw {
+            energy: EnergyColumn::guessed(0),
+            mu: 1,
+        };
         let (_e, mu) = build_mu(&cf, &spec, MonitorPolicy::AsRecorded).unwrap();
         assert_eq!(mu, vec![0.5, 1.5]);
     }
@@ -334,7 +372,7 @@ mod tests {
     fn bad_column_errors() {
         let cf = cf3();
         let spec = MuSpec::Transmission {
-            energy: 0,
+            energy: EnergyColumn::guessed(0),
             i0: 1,
             it: 9,
         };
@@ -351,7 +389,7 @@ mod tests {
     fn empty_channels_error() {
         let cf = cf3();
         let spec = MuSpec::Fluorescence {
-            energy: 0,
+            energy: EnergyColumn::guessed(0),
             i0: 1,
             channels: vec![],
         };

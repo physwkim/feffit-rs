@@ -5,8 +5,8 @@
 //! guards the field wiring.
 
 use feffit::xasdata::{
-    ColumnFile, FtParams, MonitorPolicy, MuSpec, XasGroup, autobk_group, build_mu, normalize,
-    xftf_group,
+    ColumnFile, EnergyColumn, FtParams, MonitorPolicy, MuSpec, XasGroup, autobk_group, build_mu,
+    normalize, xftf_group,
 };
 use feffit::xasproc::{AutobkParams, PreEdgeParams};
 
@@ -17,7 +17,10 @@ fn cu_group() -> XasGroup {
     // cu.xmu is a two-column energy/mu file.
     let (energy, mu) = build_mu(
         &cf,
-        &MuSpec::Raw { energy: 0, mu: 1 },
+        &MuSpec::Raw {
+            energy: EnergyColumn::guessed(0),
+            mu: 1,
+        },
         MonitorPolicy::AsRecorded,
     )
     .unwrap();

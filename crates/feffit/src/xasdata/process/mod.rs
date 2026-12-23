@@ -204,7 +204,7 @@ mod tests {
     use super::merge::MergeSpace;
     use super::*;
     use crate::xasdata::reduce::{FtParams, XftrParams};
-    use crate::xasdata::{ColumnFile, MonitorPolicy, MuSpec, build_mu};
+    use crate::xasdata::{ColumnFile, EnergyColumn, MonitorPolicy, MuSpec, build_mu};
     use crate::xasproc::{AutobkParams, PreEdgeParams};
 
     fn params() -> ReduceParams {
@@ -218,7 +218,10 @@ mod tests {
 
     fn cu() -> XasGroup {
         let cf = ColumnFile::from_text(include_str!("../../../tests/data/cu.xmu")).unwrap();
-        let spec = MuSpec::Raw { energy: 0, mu: 1 };
+        let spec = MuSpec::Raw {
+            energy: EnergyColumn::guessed(0),
+            mu: 1,
+        };
         let (energy, mu) = build_mu(&cf, &spec, MonitorPolicy::AsRecorded).unwrap();
         XasGroup::from_mu("cu", energy, mu)
     }

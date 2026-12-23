@@ -9527,6 +9527,84 @@ fn a_scan_read_in_part_is_told_where_it_is_loaded() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// `scan` with its energies written in keV.
+fn in_kev(scan: &str) -> String {
+    let line = |l: &str| match l.split_once(' ') {
+        Some((e, rest)) if !l.starts_with('#') => {
+            let e: f64 = format!("{e}e-3").parse().unwrap();
+            format!("{e} {rest}\n")
+        }
+        _ => format!("{l}\n"),
+    };
+    scan.lines().map(line).collect()
+}
+
+/// A scan with its energies in keV makes the group the same scan in eV does,
+/// and is told of, wherever it is loaded and whatever is loaded beside it.
+#[test]
+fn a_scan_in_kev_is_the_one_in_ev_where_it_is_loaded() {
+    use crate::mcp::McpRequest;
+    let ev = foil_scan(0.0, 0.0);
+    let kev = in_kev(&ev);
+    let files = [("ev.dat", &*ev), ("kev.dat", &kev)];
+    let told = "kev.dat: energies guessed to be in keV, converted to eV";
+    let check = |h: &Harness<'static, XafsViewApp>, reply: &str, by: &str| {
+        let groups = &h.state().session.groups;
+        assert_eq!(labels(h), ["ev", "kev"], "{by}");
+        assert_eq!(groups[0].energy, groups[1].energy, "{by}");
+        assert_eq!(groups[0].mu, groups[1].mu, "{by}");
+        assert_eq!(groups[0].e0, groups[1].e0, "{by}");
+        for text in [&*h.state().status.text(None), reply] {
+            assert_eq!(text.matches("guessed").count(), 1, "{by}: {text}");
+            assert!(text.contains(told), "{by}: {text}");
+        }
+    };
+    let load_data = |h: &mut Harness<'static, XafsViewApp>, paths: Vec<std::path::PathBuf>| {
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let ctx = h.ctx.clone();
+        h.state_mut()
+            .handle_mcp_request(McpRequest::LoadData { paths, reply: tx }, &ctx);
+        settle(h);
+        rx.try_recv().unwrap().unwrap()
+    };
+    for by in ["load_data one by one", "load_data at once", "Autobk Start"] {
+        let dir = folder("kevload", &files);
+        let paths = files.map(|(name, _)| dir.join(name));
+        let mut h = harness();
+        let reply = match by {
+            "Autobk Start" => {
+                load(&mut h, &paths);
+                told.to_owned()
+            }
+            "load_data at once" => load_data(&mut h, paths.to_vec()),
+            _ => paths.map(|p| load_data(&mut h, vec![p])).join("\n"),
+        };
+        check(&h, &reply, by);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    let dir = folder("kevwatch", &files[..1]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("ev.dat")]);
+    let mut watch = |action: &str| {
+        let args = json!({"action": action, "dir": dir, "pattern": "kev", "interval": 3600});
+        let args = serde_json::from_value(args).unwrap();
+        let app = h.state_mut();
+        let told = app
+            .watcher
+            .apply_mcp(&app.session.groups, app.import.as_ref(), &args);
+        settle(&mut h);
+        told.unwrap()
+    };
+    watch("start");
+    std::fs::write(dir.join("kev.dat"), &kev).unwrap();
+    watch("check");
+    watch("stop");
+    let status = watch("status");
+    check(&h, &status, "watcher");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// What of a plotted file is not on the graph is told in the file list, the
 /// log and the tool's reply, for as long as it is so.
 #[test]
