@@ -2072,6 +2072,33 @@ fn a_peak_fit_tells_its_fixed_values_whole() {
     }
 }
 
+/// A peak at the end of the range fits the better the further it runs off.
+#[test]
+fn a_peak_fit_says_that_it_gave_up() {
+    for (at, gives_up) in [(5.0, true), (0.0, false)] {
+        let x: Vec<f64> = (-6..6).map(f64::from).collect();
+        let bump = |x: &f64| (-0.5 * ((x - at) / 0.7).powi(2)).exp() + 0.3;
+        let mut g = XasGroup::from_mu("g", x.iter().map(|x| 9000.0 + x).collect(), vec![0.0; 12]);
+        g.e0 = Some(9000.0);
+        g.norm = Some(x.iter().map(bump).collect());
+        let peak = Lineshape {
+            name: "peak".into(),
+            shape: Shape::PseudoVoigt,
+            values: [1.0, 9001.0, 1.0, 0.5],
+            fixed: [false; 4],
+        };
+        let out = peak_fit(&g, PeakSpace::Norm, -50.0, 50.0, &[peak], true).unwrap();
+        let said = out.report();
+        let told = said.contains("12 data points, 4 varied; the search gave up after ");
+        assert_eq!(told, gives_up, "{at}: {said}");
+        assert_eq!(
+            out.errors[0].iter().all(Option::is_none),
+            gives_up,
+            "{said}"
+        );
+    }
+}
+
 /// A number the fit found shows two digits at least, however small, and the
 /// value it has as far as its error.
 #[test]

@@ -301,6 +301,9 @@ pub struct PeakFit {
     pub chi_reduced: f64,
     pub ndata: usize,
     pub nvarys: usize,
+    /// After how many evaluations the search gave up, its values the best it
+    /// had by then and without errors.
+    pub gave_up: Option<i32>,
 }
 
 /// Fit `lineshapes` to `group` over E0 + `emin` < E ≤ E0 + `emax`, or with
@@ -458,6 +461,7 @@ pub fn peak_fit(
     if !rfactor.is_finite() {
         return Err(with_start("the lineshapes add up to 0"));
     }
+    let gave_up = found.as_ref().and_then(|f| f.search.gave_up());
     let spread = found.and_then(|f| f.spread(chi_reduced, rfactor).ok());
     let spread = spread.unwrap_or_default();
     let of_free = |of: Vec<usize>| of.into_iter().map(|k| free[k]).collect();
@@ -480,10 +484,21 @@ pub fn peak_fit(
         chi_reduced,
         ndata,
         nvarys,
+        gave_up,
     })
 }
 
 impl PeakFit {
+    /// That the search for the peaks gave up.
+    pub fn note(&self) -> Option<String> {
+        self.gave_up.map(|nfev| {
+            format!(
+                "the search for the peaks gave up after {nfev} evaluations: \
+                 the values are the best it had by then and have no errors"
+            )
+        })
+    }
+
     /// The values [`on_bound`](Self::on_bound), and the free ones next to an
     /// end of their range, where the misfit may still fall and an error says
     /// little.
@@ -504,9 +519,12 @@ impl PeakFit {
     /// Athena's report: the statistics, then each lineshape's values and
     /// errors, and a peak's area.
     pub fn report(&self) -> String {
+        let gave_up = self.gave_up.map_or_else(String::new, |nfev| {
+            format!("; the search gave up after {nfev} evaluations")
+        });
         let mut s = format!(
             "R-factor = {}\nchi-square = {}\nreduced chi-square = {}\n\
-             {} data points, {} varied\n",
+             {} data points, {} varied{gave_up}\n",
             statistic(self.rfactor, 7),
             statistic(self.chi_square, 5),
             statistic(self.chi_reduced, 7),
