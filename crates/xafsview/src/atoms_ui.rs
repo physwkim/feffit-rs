@@ -30,6 +30,9 @@ use crate::outputs::FailedRun;
 use crate::plot::{GREEN, ORANGE, RED};
 use crate::widgets::Numbered;
 
+#[cfg(test)]
+mod saved;
+
 /// The lattice lengths (Å) and angles (°) the cell fields take.
 const LENGTH: std::ops::RangeInclusive<f64> = 0.1..=100.0;
 const ANGLE: std::ops::RangeInclusive<f64> = 1.0..=179.0;
@@ -640,6 +643,7 @@ fn bundled_feff8l_bindir() -> Option<PathBuf> {
 }
 
 /// A finished run's summary (the bits we display).
+#[derive(Clone)]
 pub struct RunSummary {
     workdir: PathBuf,
     dat_names: Vec<String>,
@@ -891,12 +895,17 @@ impl FeffTab {
         }
     }
 
-    /// Spawn the FEFF run on a worker thread so the UI stays responsive.
-    fn start_run(&mut self, feff_inp: &str, work_dir: Option<&Path>) {
-        // Its folder is named until now by what the tab says of that run.
+    /// Say no more of the last run. Until now that named the folder of one that
+    /// failed.
+    fn forget_last(&mut self) {
         if let Some(Err(failed)) = self.last.take() {
             failed.clear();
         }
+    }
+
+    /// Spawn the FEFF run on a worker thread so the UI stays responsive.
+    fn start_run(&mut self, feff_inp: &str, work_dir: Option<&Path>) {
+        self.forget_last();
         let dir = work_dir
             .map(Path::to_path_buf)
             .unwrap_or_else(|| std::env::temp_dir().join("xafsview_feff"));
