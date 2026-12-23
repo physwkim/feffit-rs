@@ -15,7 +15,7 @@ use rustfft::FftDirection;
 use rusty_fitpack::{splev, splrep};
 
 pub use crate::feffdat::constants::{ETOK, KTOE};
-use crate::linear::{Outside, interp};
+use crate::linear::{Outside, interp, interp_extrapolated};
 use crate::number::{self, BadNumber, require};
 use crate::xafsft::transform::{dft, inverse};
 use crate::xasproc::error::{ReduceError, Region};
@@ -585,7 +585,9 @@ const SMOOTHS: &str = "a number above 0 that leaves a window to smooth by";
 
 /// `larch.math.smooth`: smooth `y(x)` by convolving with a Lorentzian or
 /// Gaussian of width `sigma` (in x-units), on a uniform grid of step `xstep`
-/// with `npad` padding points, then interpolate back onto the input `x`.
+/// with `npad` padding points, then interpolate back onto the input `x`. With
+/// an `npad` of 0 the grid can end short of `x`: a point beyond it is on the
+/// line through the grid's two end points, or NaN if `x` does not ascend.
 /// A `sigma` far below `xstep` gives `y` back.
 ///
 /// Fails, as larch does, on an empty `x` or an `xstep` below `1e-12` or NaN;
@@ -656,8 +658,7 @@ pub fn smooth(
         let nex = (y2.len() - x0.len()) / 2;
         y2 = y2[nex..nex + x0.len()].to_vec();
     }
-    // interp back to x (in-range -> linear)
-    Ok(interp_linear(x, &x0, &y2))
+    Ok(interp_extrapolated(&x0, &y2, x, f64::NAN))
 }
 
 #[cfg(test)]

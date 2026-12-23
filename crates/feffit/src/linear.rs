@@ -46,6 +46,19 @@ pub(crate) fn interp(xq: f64, x: &[f64], y: &[f64], outside: Outside) -> f64 {
     line([x[i], x[i + 1]], [y[i], y[i + 1]], xq)
 }
 
+/// larch's `interp(x, y, xnew, kind='linear', fill_value=fill)` for an
+/// ascending `x`: beyond the ends along the line through the two end points
+/// when `xnew` ascends too, and otherwise `fill`. Beyond two end points at one
+/// energy it is their mean, as larch's fit of a line gives.
+pub(crate) fn interp_extrapolated(x: &[f64], y: &[f64], xnew: &[f64], fill: f64) -> Vec<f64> {
+    let outside = if xnew.windows(2).all(|w| w[1] >= w[0]) {
+        Outside::Line
+    } else {
+        Outside::Fill(fill)
+    };
+    xnew.iter().map(|&v| interp(v, x, y, outside)).collect()
+}
+
 /// numpy's order of operations, which decides the last bit; from the second
 /// point where the first gives NaN, as it does for an infinite value.
 #[inline]
@@ -61,7 +74,7 @@ fn line([x0, x1]: [f64; 2], [y0, y1]: [f64; 2], xq: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Outside, interp};
+    use super::{Outside, interp, interp_extrapolated};
 
     #[test]
     fn beyond_the_ends_the_caller_says_what_a_curve_is_worth() {
@@ -86,5 +99,32 @@ mod tests {
             assert!(interp(1.0, &[], &[], outside).is_nan());
             assert!(interp(f64::NAN, &[1.0], &[2.0], outside).is_nan());
         }
+    }
+
+    /// The values larch's interp gives for the same points (larch 2026.3).
+    #[test]
+    fn interpolates_as_larch_does_and_extends_the_end_lines() {
+        let x = [1.0, 2.0, 3.0, 4.0];
+        let y = [1.0, 3.0, 4.0, 8.0];
+        let out = interp_extrapolated(&x, &y, &[0.0, 0.5, 2.5, 4.0, 5.0, 6.0], 0.0);
+        assert_eq!(out, vec![-1.0, 0.0, 3.5, 8.0, 12.0, 16.0]);
+        assert_eq!(
+            interp_extrapolated(&x, &y, &[6.0, 2.5], 0.0),
+            vec![0.0, 3.5]
+        );
+        let last = interp_extrapolated(
+            &[1.0, 2.0, 3.0, 4.0, 4.0],
+            &[1.0, 3.0, 4.0, 8.0, 9.0],
+            &[2.5, 4.0, 5.0, 6.0],
+            0.0,
+        );
+        assert_eq!(last, vec![3.5, 9.0, 8.5, 8.5]);
+        let first = interp_extrapolated(
+            &[1.0, 1.0, 2.0, 3.0],
+            &[1.0, 2.0, 3.0, 4.0],
+            &[-1.0, 0.0, 1.0, 2.5],
+            0.0,
+        );
+        assert_eq!(first, vec![1.5, 1.5, 2.0, 3.5]);
     }
 }

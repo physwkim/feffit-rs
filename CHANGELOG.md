@@ -726,6 +726,9 @@ versioned independently.
   settled.
 - The library's `mback` and `diffkk` say when their search gave up
   before it settled.
+- The library's `smooth` with an `npad` of 0 carries the curve on past
+  the end of its grid, as larch does. The last point had the value of
+  the grid's end.
 
 ## [0.4.1] - 2026-12-17
 
