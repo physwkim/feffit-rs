@@ -768,6 +768,10 @@ versioned independently.
   file with energy, mutrans (or mu_trans) and i0 opens with its μ
   instead of ln(I0/μ), and a column such as roi0, diff or translation is
   not taken for I0, the fluorescence or It.
+- An energy column named only by its unit, as in "# Point keV I0 It", is
+  found in Open data and Plot Data, which took the first column.
+- Open data no longer guesses I0 or It on a column labelled as a time, a
+  point number or another signal; the role is then "none".
 
 ## [0.4.1] - 2026-12-17
 

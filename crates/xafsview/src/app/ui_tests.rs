@@ -9902,6 +9902,68 @@ fn a_guess_makes_way_for_a_pick() {
     }
 }
 
+/// A guess by place does not go to a column whose label says something else, the
+/// energies only if no other is left, and a foil that is not kept for want of an
+/// It says so.
+#[test]
+fn a_guess_by_place_passes_over_a_column_of_something_else() {
+    let cases = [
+        (
+            "# Energy I0 time",
+            json!({}),
+            "transmission: energy 0:Energy, i0 1:I0, it none\nreference foil kept: none",
+        ),
+        (
+            "# Energy time I0 x",
+            json!({}),
+            "transmission: energy 0:Energy, i0 2:I0, it 3:x\nreference foil kept: none",
+        ),
+        (
+            "# time point x y mu",
+            json!({"mode": "transmission"}),
+            "transmission: energy 2:x, i0 3:y, it none\nreference foil kept: none",
+        ),
+        (
+            "# time I0 It",
+            json!({}),
+            "transmission: energy 0:time, i0 1:I0, it 2:It\nreference foil kept: none",
+        ),
+        (
+            "# energy time I0 signal",
+            json!({"mode": "raw"}),
+            "raw: energy 0:energy, mu 3:signal\nreference foil kept: none",
+        ),
+        (
+            "# energy i0 if ion1 ion2",
+            json!({"iref": "ion2"}),
+            "fluorescence: energy 0:energy, i0 1:i0, channels [2:if]\n\
+             reference foil kept: none, iref 4:ion2 needs an it column",
+        ),
+        (
+            "# energy i0 if ion1 ion2",
+            json!({"iref": "ion2", "it": "ion1"}),
+            "fluorescence: energy 0:energy, i0 1:i0, channels [2:if]\n\
+             reference foil kept: it 3:ion1, iref 4:ion2",
+        ),
+    ];
+    let mut h = harness();
+    for (i, (header, picks, mode)) in cases.into_iter().enumerate() {
+        let ncols = header.split(' ').count() - 1;
+        let row = |i: usize| format!("{}{}\n", 8900 + i, " 5".repeat(ncols - 1));
+        let text = format!("{header}\n{}", (0..9).map(row).collect::<String>());
+        let name = format!("{i}.dat");
+        let dir = folder("byplace", &[(&name, &text)]);
+        let staged = json!({"clear": true, "stage": [dir.join(name)]});
+        open_data(&mut h, staged).unwrap();
+        let reply = open_data(&mut h, picks).unwrap();
+        assert!(
+            reply.contains(&format!("\nmode: {mode}\n")),
+            "{header}: {reply}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 /// What a file opens with by its label line: the column of the energies, those
 /// the labels name for I0, It, If, Iref and mu, and the mode, then the number of
 /// columns and the line, "|" for a tab. A change of the rule is judged against
@@ -9975,10 +10037,10 @@ fn a_label_line_gives_its_columns_their_roles() {
          albaem02_ch2 albaem02_ch3 albaem02_ch4 dt",
         "0 5 6 3 7 2 transmission 9 # energy mufluor mutrans ifluor ifluor_raw i0 itrans irefer \
          counttime",
-        "0 5 - - - - transmission 11 # Epoch_float Epoch m8 m8_user_setpoint \
+        "2 5 - - - - transmission 11 # Epoch_float Epoch m8 m8_user_setpoint \
          incremental_timebase incremental_I0 incremental_scint incremental_diode \
          incremental_I000 incremental_I00 incremental_scaler1_time",
-        "0 7 - - - - transmission 14 # Epoch_float|Epoch|m_stage_r|m_stage_r_user_setpoint|\
+        "2 7 - - - - transmission 14 # Epoch_float|Epoch|m_stage_r|m_stage_r_user_setpoint|\
          m_stage_r_soft_limit_lo|m_stage_r_soft_limit_hi|seconds|I0_USAXS|I00_USAXS|PD_USAXS|TR \
          diode|I000|scaler0_time|scaler0_display_rate",
         "0 - - - - - transmission 15 # E pb-foil_ave3 pb3o4_ave2 pbcl2_ave2 pbs_ave2 pbco3_ave4 \

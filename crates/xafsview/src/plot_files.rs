@@ -18,7 +18,7 @@ use feffit::xasdata::{ColumnFile, EnergyColumn, MonitorPolicy, MuSpec, build_gro
 use feffit::xasproc::mathutils::dmude;
 use feffit::xasproc::{PreEdgeParams, pre_edge};
 
-use crate::import::{file_left_out, read_columns, read_text_columns};
+use crate::import::{energy_column, file_left_out, read_columns, read_text_columns};
 use crate::open_data::raw_scans;
 use crate::status_log::LogEntry;
 use crate::widgets::file_name_of;
@@ -99,11 +99,10 @@ impl FileType {
 /// A channel or intensity ratio read straight from a raw beamline scan, under
 /// [`FileType::Raw`].
 ///
-/// The columns are found by *label*, through
-/// [`ColumnFile::role_index`](feffit::xasdata::ColumnFile::role_index), so the
-/// same lookup that seeds the Autobk column chooser serves here — a scan whose
-/// channels the importer resolves is a scan this plots, with no second naming
-/// convention to keep in sync.
+/// The columns are found by *label*, the monitors by
+/// [`ColumnFile::guess_roles`](feffit::xasdata::ColumnFile::guess_roles), which
+/// seeds the Autobk column chooser too: a scan whose channels the importer
+/// resolves is a scan this plots.
 ///
 /// The per-element entries cover a 4-element detector (the ME-4 the beamline
 /// runs). A wider array's extra elements are not selectable here; its summed
@@ -142,14 +141,15 @@ pub enum Monitor {
 }
 
 impl Monitor {
-    /// The label keys this monitor's column may carry.
-    fn keys(self) -> &'static [&'static str] {
+    /// This monitor's column by the labels of `cf`.
+    fn column(self, cf: &ColumnFile) -> Option<usize> {
+        let roles = cf.guess_roles();
         match self {
-            Monitor::I0 => &["i0", "io"],
-            Monitor::It => &["it", "itrans", "i1", "trans"],
-            Monitor::If => &["if", "iflu", "ifluor"],
-            Monitor::Ir => &["iref", "ir", "i2"],
-            Monitor::Im => &["im", "i3"],
+            Monitor::I0 => roles.i0,
+            Monitor::It => roles.it,
+            Monitor::If => roles.iflu,
+            Monitor::Ir => roles.iref,
+            Monitor::Im => cf.role_index(&["im", "i3"]),
         }
     }
 
@@ -228,7 +228,7 @@ impl RawChannel {
     /// carry it — a transmission-only scan has no SDD columns.
     fn column(self, cf: &ColumnFile) -> Option<usize> {
         match self {
-            RawChannel::Monitor(m) => cf.role_index(m.keys()),
+            RawChannel::Monitor(m) => m.column(cf),
             RawChannel::SddSum => cf.role_index(SDD_SUM_KEYS),
             RawChannel::SddElement(n) => {
                 // `Ch #-01` is what the beamline writes; `mca1` is the XDI
@@ -556,10 +556,9 @@ pub fn load_trace(
     }
 }
 
-/// A raw scan's energy column is found by label like every other channel;
-/// column 0 is the fallback for a scan whose labels don't name it.
+/// A raw scan's energy column, as Open data guesses it.
 fn energy_col(cf: &ColumnFile) -> usize {
-    cf.guess_roles().energy.unwrap_or(0)
+    energy_column(cf, |_| true).unwrap_or(0)
 }
 
 /// The x and y of a curve, and what to tell of its energies: a unit guessed,
@@ -1112,6 +1111,27 @@ mod tests {
         let t = load_trace(&p, item, 0, MonitorPolicy::AsRecorded).expect("I0");
         assert_eq!(t.x, [8900.0, 8901.0, 8902.0, 8901.0, 8900.0]);
         assert_eq!(t.y, [100.0, 110.0, 120.0, 130.0, 140.0]);
+        std::fs::remove_file(&p).ok();
+    }
+
+    /// The energies and the monitors are the columns Open data guesses.
+    #[test]
+    fn a_raw_scan_is_read_by_the_columns_open_data_guesses() {
+        let p = tmp("byunit.000");
+        let cases = [
+            ("# I0 It eV", "5 3 E"),
+            ("# time x I0 It", "1 E 5 3"),
+            ("# energy ch1_i0 ch3_itrans2 SumFluo", "E 5 3 2"),
+            ("# energy mu_trans sddfluo itrans i0", "E 9 2 3 5"),
+        ];
+        for (labels, row) in cases {
+            let rows = (0..4).map(|i| row.replace('E', &(8900 + i).to_string()) + "\n");
+            let text = format!("{labels}\n{}", rows.collect::<String>());
+            std::fs::write(&p, text).expect("write scan");
+            let item = GraphItem::Raw(RawChannel::Monitor(Monitor::It));
+            let t = load_trace(&p, item, 0, MonitorPolicy::AsRecorded).expect(labels);
+            assert_eq!((t.x[1], t.y[1]), (8901.0, 3.0), "{labels}");
+        }
         std::fs::remove_file(&p).ok();
     }
 }

@@ -14,7 +14,8 @@ use std::path::{Path, PathBuf};
 use eframe::egui;
 use feffit::digits::statistic;
 use feffit::xasdata::{
-    ColumnFile, EnergyColumn, EnergyUnit, MonitorPolicy, MuSpec, ReadError, ReferenceColumns,
+    ColumnFile, EnergyColumn, EnergyUnit, LabelRole, MonitorPolicy, MuSpec, ReadError,
+    ReferenceColumns,
 };
 
 use crate::group_tools::only;
@@ -250,13 +251,28 @@ struct Roles {
     channels: BTreeSet<usize>,
 }
 
+/// The column of the energies among those that are `free`: the one the labels
+/// name, or else the first, but one that a label gives to a time or a point
+/// number only when none is left, and one it gives to a monitor or mu last.
+pub(crate) fn energy_column(file: &ColumnFile, free: impl Fn(&usize) -> bool) -> Option<usize> {
+    let labels = file.label_roles();
+    let unlikely = |c: &usize| match labels.get(*c).copied().flatten() {
+        None | Some(LabelRole::Energy | LabelRole::Axis) => 0,
+        Some(LabelRole::Other) => 1,
+        Some(_) => 2,
+    };
+    let named = file.guess_roles().energy.filter(&free);
+    named.or_else(|| (0..file.ncols()).filter(free).min_by_key(unlikely))
+}
+
 impl Roles {
-    /// A role not picked goes to the column the labels name for it, and the
-    /// energy, I0 and It else to their place in the canonical transmission
-    /// layout (Energy=col1, I0=col2, It=col3) or to any column left; It only in
-    /// a mode that reads it, not for the reference foil. No guess is a column
-    /// picked for a role the mode reads, nor one another guess has; mu, which
-    /// is read without monitors, is only kept off the energies.
+    /// A role not picked goes to the column the labels name for it, and I0 and
+    /// It else to their place in the canonical transmission layout (Energy=col1,
+    /// I0=col2, It=col3) or to any column left, unless its label says it is
+    /// something else; It only in a mode that reads it, not for the reference
+    /// foil. No guess is a column picked for a role the mode reads, nor one
+    /// another guess has; mu, which is read without monitors, is only kept off
+    /// the energies.
     fn of(file: &ColumnFile, picks: &Picks) -> Self {
         let named = file.guess_roles();
         let ncols = file.ncols();
@@ -292,14 +308,8 @@ impl Roles {
         let spare = |c: &usize| mode != ImportMode::Fluorescence || !foil.contains(&Some(*c));
 
         let free = |c: &usize| spare(c) && !taken.contains(c);
-        let labelled = [named.i0, named.it, named.iref, named.iflu];
         let energy = there(picks.energy)
-            .or(named.energy.filter(free))
-            .or_else(|| {
-                let mut left = (0..ncols).filter(free);
-                let first = left.clone().next();
-                left.find(|&c| !labelled.contains(&Some(c))).or(first)
-            })
+            .or(energy_column(file, free))
             .unwrap_or(0);
         taken.insert(energy);
 
@@ -308,19 +318,26 @@ impl Roles {
         let it = it.or_else(|| by_name(named.it.filter(spare)));
         let iref = iref.unwrap_or_else(|| by_name(named.iref.filter(spare)));
         let channels = channels.unwrap_or_else(|| by_name(named.iflu).into_iter().collect());
-        let place = |canonical: usize| [canonical].into_iter().chain(0..ncols);
-        let mut by_place = |canonical| {
-            let mut columns = place(canonical).filter(|c| *c < ncols && spare(c));
-            columns.find(|&c| taken.insert(c))
+        let labels = file.label_roles();
+        let may_be = |c: usize, role| {
+            let said = labels.get(c).copied().flatten();
+            said.is_none_or(|said| said == role)
         };
-        let i0 = i0.or_else(|| by_place(1));
+        let place = |canonical: usize| [canonical].into_iter().chain(0..ncols);
+        let mut by_place = |canonical, role| {
+            let mut columns = place(canonical).filter(|c| *c < ncols && spare(c));
+            columns.find(|&c| may_be(c, role) && taken.insert(c))
+        };
+        let i0 = i0.or_else(|| by_place(1, LabelRole::I0));
         let it = match mode {
-            ImportMode::Transmission | ImportMode::Reference => it.or_else(|| by_place(2)),
+            ImportMode::Transmission | ImportMode::Reference => {
+                it.or_else(|| by_place(2, LabelRole::It))
+            }
             ImportMode::Fluorescence | ImportMode::Raw => it,
         };
-        let mu = mu.or_else(|| {
-            let mut columns = named.mu.into_iter().chain(place(1));
-            columns.find(|&c| c < ncols && c != energy)
+        let mu = mu.or(named.mu.filter(|&c| c != energy)).or_else(|| {
+            let columns = place(1).filter(|&c| c < ncols && c != energy);
+            columns.min_by_key(|&c| !may_be(c, LabelRole::Mu))
         });
 
         let unit = picks.unit.filter(|&(index, _)| index == energy);
@@ -686,7 +703,12 @@ impl ImportState {
         };
         let foil = match self.reference() {
             Some(r) => format!("it {}, iref {}", col(r.it), col(r.iref)),
-            None => "none".to_owned(),
+            None => match (roles.iref, roles.mode) {
+                (Some(iref), mode) if mode != ImportMode::Raw => {
+                    format!("none, iref {} needs an it column", col(iref))
+                }
+                _ => "none".to_owned(),
+            },
         };
         let header = match self.read.skip {
             Some(n) => format!("{n} (forced; auto {})", self.read.detected),
