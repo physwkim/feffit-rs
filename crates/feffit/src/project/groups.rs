@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 
 use super::ProjectError;
-use super::plot::{as_long_as, draw};
 use super::record::{Stored, numbered, put, take};
 use super::tree::{Attribute, Group, Member};
 use crate::record;
@@ -372,9 +371,9 @@ fn plots(group: &XasGroup, entry: &mut Group) -> Result<(), ProjectError> {
             } else {
                 axis
             };
-            as_long_as(entry, &place, axis)?;
+            entry.check_length(&place, axis)?;
         }
-        draw(entry, section, axis, drawn);
+        entry.plot(section, axis, drawn);
     }
     let shown = Attribute::Text(if only_chi { "chi_k" } else { "raw" }.to_owned());
     entry.attributes.insert(DEFAULT.to_owned(), shown);

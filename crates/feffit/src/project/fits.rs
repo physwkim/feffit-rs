@@ -2,7 +2,6 @@
 //! program's own, a [`record!`](crate::record) there.
 
 use super::ProjectError;
-use super::plot::{as_long_as, draw};
 use super::record::{Field, Stored, if_known, known};
 use super::tree::{Data, Grid, Group, Member, Value};
 use crate::feffdat::{FeffPath, PathParams};
@@ -239,9 +238,9 @@ fn transforms(_: &XafsOutput, group: &mut Group) -> Done<()> {
     let drawn = ["magnitude", "real", "imaginary"];
     for (section, axis) in [("chi_r", "chi_r/r"), ("chi_q", "chi_q/q")] {
         for name in drawn.into_iter().chain(["phase"]) {
-            as_long_as(group, &format!("{section}/{name}"), axis)?;
+            group.check_length(&format!("{section}/{name}"), axis)?;
         }
-        draw(group, section, axis, &drawn);
+        group.plot(section, axis, &drawn);
     }
     Ok(())
 }
