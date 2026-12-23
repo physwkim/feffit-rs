@@ -37,6 +37,8 @@ pub enum Region {
 /// raises on these inputs; the port reports them instead of panicking.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ReduceError {
+    /// The group holds no μ(E), as one of χ(k) alone.
+    NoMu,
     /// `region` holds `got` points where the step needs `need`.
     TooFewPoints {
         region: Region,
@@ -106,6 +108,7 @@ impl fmt::Display for Region {
 impl fmt::Display for ReduceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            ReduceError::NoMu => f.write_str("the group has no μ(E)"),
             ReduceError::TooFewPoints { region, need, got } => {
                 write!(f, "{region} has {got} usable point(s); {need} needed")
             }

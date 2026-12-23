@@ -97,16 +97,26 @@ fn change_whole<T, E>(
     Ok(done)
 }
 
+/// Fails for a group of χ(k) alone: that χ(k) is its data, which
+/// [`XasGroup::clear_derived`] drops.
+fn needs_mu(group: &XasGroup) -> Result<(), ReduceError> {
+    if group.mu.is_empty() {
+        return Err(ReduceError::NoMu);
+    }
+    Ok(())
+}
+
 /// Give a μ(E) group Athena's data type `data_type`, normalized already or
 /// not, and compute again what it had for its new type, with its settings
 /// (else `fallback`'s), as Athena does on changing a group's data type. On
-/// failure `group` is left as it was.
+/// failure, as of a group without μ(E), `group` is left as it was.
 pub fn change_data_type(
     group: &mut XasGroup,
     data_type: DataType,
     normalized: bool,
     fallback: &ReduceParams,
 ) -> Result<(), ReduceError> {
+    needs_mu(group)?;
     let had = Stages::of(group);
     let params = group.settings(fallback).into_owned();
     change_whole(group, |group| {

@@ -370,7 +370,7 @@ pub fn align_groups(
 /// new one, as a calibration does. Settings that find E0 find it again on the
 /// moved energies, where Athena keeps the number it found when it read the
 /// data; a group read from a project holds that number as its setting. On
-/// failure `group` is left as it was.
+/// failure, as of a group without μ(E), `group` is left as it was.
 pub fn shift_group(
     group: &mut XasGroup,
     delta: f64,
@@ -388,6 +388,7 @@ fn move_by(
     e0: Option<f64>,
     fallback: &ReduceParams,
 ) -> Result<(), ReduceError> {
+    super::needs_mu(group)?;
     let params = super::with_e0(group.settings(fallback).into_owned(), e0);
     let stages = Stages::of(group);
     for e in &mut group.energy {
