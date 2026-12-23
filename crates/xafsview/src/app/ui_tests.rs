@@ -9109,6 +9109,28 @@ fn weak_signal() -> String {
     CU_XMU.lines().map(line).collect()
 }
 
+/// The `.xmu` of a current near 1e-8 holds its digits.
+#[test]
+fn the_xmu_of_a_weak_signal_holds_its_digits() {
+    let dir = folder("weakxmu", &[("current.dat", &weak_signal())]);
+    let mut h = harness();
+    let paths = vec![dir.join("current.dat")];
+    output_files::ask(&mut h, |reply| crate::mcp::McpRequest::LoadData {
+        paths,
+        reply,
+    })
+    .unwrap();
+    let g = &h.state().session.groups[0];
+    let xmu = feffit::xasdata::ColumnFile::from_path(dir.join("current.xmu")).unwrap();
+    let (energy, mu) = (xmu.column(0).unwrap(), xmu.column(1).unwrap());
+    assert_eq!((energy.len(), mu.len()), (g.energy.len(), g.mu.len()));
+    for ((e, m), (e_was, m_was)) in energy.iter().zip(mu).zip(g.energy.iter().zip(&g.mu)) {
+        assert!((e - e_was).abs() < 1e-6, "{e} for {e_was}");
+        assert!((m / m_was - 1.0).abs() < 1e-9, "{m:e} for {m_was:e} at {e}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The limits of a view and the point pinned in it are told by their digits, of
 /// currents near 1e-8 too, and those of a zoom of 0.01 eV are told apart.
 #[test]

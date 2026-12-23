@@ -215,7 +215,7 @@ pub(crate) fn xmu_string(label: &str, source: Option<&str>, energy: &[f64], mu: 
     }
     let _ = writeln!(s, "{XMU_COLUMNS}");
     for (&e, &m) in energy.iter().zip(mu) {
-        let _ = writeln!(s, "{e:14.6}  {m:18.10}");
+        let _ = writeln!(s, "{e:14.6}  {m:18.10e}");
     }
     s
 }

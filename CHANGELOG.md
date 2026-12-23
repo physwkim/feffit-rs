@@ -633,6 +633,8 @@ versioned independently.
   range lies wholly outside the data.
 - The axis limits and the pinned point of a weak signal are told by
   their digits, not as 0.000000.
+- An `.xmu` file keeps eleven digits of μ whatever its size; for a
+  current near 1e-8 it held two or three.
 
 ## [0.4.1] - 2026-12-17
 
