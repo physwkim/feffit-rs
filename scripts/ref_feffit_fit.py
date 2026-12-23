@@ -12,6 +12,9 @@ Unbounded variables are used deliberately so lmfit's internal<->external
 parameter transform is the identity and the fit reduces to a plain
 scipy/MINPACK leastsq on the variables — matching the Rust `lm` port directly.
 
+The same fit is also made of the wavelet at k-weight 0, through a Kaiser window
+without a taper: 0 at every k, which larch reads there only at other k-weights.
+
 Run from the repo root with the project venv (xraylarch installed):
     .venv/bin/python scripts/ref_feffit_fit.py
 """
@@ -54,6 +57,11 @@ TRANSFORM = dict(
     nfft=2048, kstep=KSTEP, fitspace="r",
 )
 
+FITS = {
+    "ref_feffit_fit.txt": TRANSFORM,
+    "ref_feffit_w0.txt": dict(TRANSFORM, kweight=0, dk=0.0, fitspace="w"),
+}
+
 
 def synth_data():
     k = KSTEP * np.arange(NPTS)
@@ -62,8 +70,8 @@ def synth_data():
     return k, g.chi
 
 
-def run_fit(k, chi):
-    trans = feffit_transform(**TRANSFORM)
+def run_fit(k, chi, transform):
+    trans = feffit_transform(**transform)
     data = Group(k=k, chi=chi)
     paths = [feffpath(f"{DATADIR}/{f}", **w) for f, w in zip(PATHFILES, PATH_WIRING)]
     ds = feffit_dataset(data=data, paths=paths, transform=trans, epsilon_k=EPSILON_K)
@@ -81,13 +89,13 @@ def fmt(v):
     return repr(float(v))
 
 
-def write_ref(k, chi, result):
+def write_ref(file, transform, k, chi, result):
     var_names = list(VAR_INIT.keys())
     lines = []
-    lines.append(f"#fitspace {TRANSFORM['fitspace']}")
+    lines.append(f"#fitspace {transform['fitspace']}")
     for key in ("kmin", "kmax", "kweight", "dk", "window",
                 "rmin", "rmax", "dr", "rwindow", "nfft", "kstep"):
-        lines.append(f"#transform {key} {TRANSFORM[key]}")
+        lines.append(f"#transform {key} {transform[key]}")
     lines.append(f"#epsilon_k {fmt(EPSILON_K)}")
     for name, val in VAR_INIT.items():
         lines.append(f"#var {name} {fmt(val)}")
@@ -133,9 +141,9 @@ def write_ref(k, chi, result):
     lines.extend(fmt(v) for v in chi)
     lines.append("#end")
 
-    with open(f"{DATADIR}/ref_feffit_fit.txt", "w") as fh:
+    with open(f"{DATADIR}/{file}", "w") as fh:
         fh.write("\n".join(lines) + "\n")
-    print(f"wrote ref_feffit_fit.txt")
+    print(f"wrote {file}")
     print(f"  nfev={result.nfev} nvarys={result.nvarys} ndata={result.ndata} "
           f"n_idp={result.n_independent:.4f}")
     print(f"  chi_square={result.chi_square:.6g} reduced={result.chi2_reduced:.6g} "
@@ -148,8 +156,8 @@ def write_ref(k, chi, result):
 
 def main():
     k, chi = synth_data()
-    result = run_fit(k, chi)
-    write_ref(k, chi, result)
+    for file, transform in FITS.items():
+        write_ref(file, transform, k, chi, run_fit(k, chi, transform))
 
 
 if __name__ == "__main__":

@@ -393,13 +393,15 @@ impl DataSet {
         )
     }
 
-    /// Whether the fit's k window, where its space has one, lets some of the
-    /// data through.
+    /// Whether the k window lets some of the data through, for a fit that reads
+    /// it at one of its k-weights or more.
     pub(crate) fn check_k_window(&self) -> Result<(), BadNumber> {
-        match self.transform.fitspace() {
-            FitSpace::K => Ok(()),
-            _ => self.transform.check_k_window(self.chi_interp.len()),
+        let trans = &self.transform;
+        let reads = |kw: &i32| trans.fitspace().reads_k_window(*kw);
+        if !trans.kweight().iter().any(reads) {
+            return Ok(());
         }
+        trans.check_k_window(self.chi_interp.len())
     }
 
     /// Compute the fit residual (port of `_residual`).

@@ -691,7 +691,7 @@ fn a_window_that_lets_nothing_through_is_told() {
     let bkg = "the background was not fitted to χ(R) below rbkg: its";
     let [ft, back] = ["R", "q"].map(|x| format!("χ({x}) is 0 at every point: its"));
     let (energy, mu) = edge(400, 1.0);
-    let cases: [(&str, Change, Vec<String>); 10] = [
+    let cases: [(&str, Change, Vec<String>); 11] = [
         ("defaults", |_| {}, vec![]),
         (
             "background",
@@ -739,6 +739,20 @@ fn a_window_that_lets_nothing_through_is_told() {
                 (p.autobk.win, p.autobk.dk) = (Window::Kaiser, 0.0);
                 (p.ft.window, p.ft.dk) = (Window::Kaiser, 0.0);
                 (p.xftr.window, p.xftr.dr) = (Window::Kaiser, 0.0);
+            },
+            vec![
+                format!("{bkg} dk must be {TAPER}"),
+                format!("{ft} dk must be {TAPER}"),
+                format!("{back} dr must be {TAPER}"),
+            ],
+        ),
+        (
+            "all three, at weight 0",
+            |p| {
+                (p.autobk.win, p.autobk.dk) = (Window::Kaiser, 0.0);
+                (p.ft.window, p.ft.dk) = (Window::Kaiser, 0.0);
+                (p.xftr.window, p.xftr.dr) = (Window::Kaiser, 0.0);
+                (p.autobk.kweight, p.ft.kweight, p.xftr.rweight) = (0, 0, 0);
             },
             vec![
                 format!("{bkg} dk must be {TAPER}"),

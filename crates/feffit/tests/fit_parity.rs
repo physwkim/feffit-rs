@@ -391,6 +391,15 @@ fn feffit_multikw_matches_larch() {
     assert_two_path_parity(&r, &res);
 }
 
+/// The same fit of the wavelet at k-weight 0, which reads no k window: the
+/// reference's is 0 at every k.
+#[test]
+fn feffit_of_a_wavelet_at_k_weight_0_matches_larch() {
+    let (r, res) = build_and_fit("ref_feffit_w0.txt");
+    assert_eq!((r.tf("dk"), r.ti("kweight")), (0.0, 0));
+    assert_two_path_parity(&r, &res);
+}
+
 /// Same two-path Cu fit, but three of the five variables (`amp`, `sig2_1`,
 /// `sig2_2`) carry min/max bounds while `del_e0`/`alpha` stay unbounded. lmfit
 /// optimises in internal (unbounded) coordinates and maps back through the

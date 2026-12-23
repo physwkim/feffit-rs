@@ -234,8 +234,12 @@ fn an_r_range_without_a_point_is_an_error() {
 
 /// Kaiser windows in k and R with the tapers `dk` and `dr`.
 fn kaiser(dk: f64, dr: f64, rbkg: f64, space: FitSpace) -> Transform {
+    kaiser_at(vec![2], dk, dr, rbkg, space)
+}
+
+fn kaiser_at(kweight: Vec<i32>, dk: f64, dr: f64, rbkg: f64, space: FitSpace) -> Transform {
     let kaiser = Window::Kaiser;
-    let (kweight, k, r) = (vec![2], (3.0, 10.0), (1.36, 4.58));
+    let (k, r) = ((3.0, 10.0), (1.36, 4.58));
     Transform::new(
         k.0, k.1, kweight, dk, None, kaiser, 2048, 0.05, r.0, r.1, dr, None, kaiser, rbkg, space,
     )
@@ -284,6 +288,34 @@ fn a_window_that_lets_nothing_through_is_named_as_the_reason() {
                 let said = refused(vec![kaiser(dk, dr, 0.0, space)], epsilon_k);
                 assert_eq!(said, None, "{what} dk {dk} dr {dr}");
             }
+        }
+    }
+}
+
+/// At k-weight 0 a wavelet reads no k window; the other transforms, and the
+/// noise estimate, read theirs at every k-weight.
+#[test]
+fn a_blank_window_is_refused_at_the_k_weights_that_read_it() {
+    use FitSpace::{K, Q, R, W};
+    for epsilon_k in [None, Some(0.01)] {
+        for space in [K, R, Q, W] {
+            let told = |kweight: &[i32], dk, dr, taper: &str, reads: bool| {
+                let trans = kaiser_at(kweight.to_vec(), dk, dr, 0.0, space);
+                let said = refused(vec![trans], epsilon_k);
+                let reason = format!("{taper} must be a wider taper");
+                let named = said.as_ref().is_some_and(|e| e.contains(&reason));
+                let what = format!("{space:?} {kweight:?} {epsilon_k:?}: {said:?}");
+                assert_eq!((named, said.is_some()), (reads, reads), "{what}");
+            };
+            for kweight in [&[0][..], &[2], &[0, 2], &[2, 0]] {
+                let fit_reads = match space {
+                    K => false,
+                    R | Q => true,
+                    W => kweight.contains(&2),
+                };
+                told(kweight, 0.0, 0.2, "dk", fit_reads || epsilon_k.is_none());
+            }
+            told(&[0], 1.0, 0.0, "dr", space == Q);
         }
     }
 }

@@ -25,6 +25,18 @@ pub enum FitSpace {
     W,
 }
 
+impl FitSpace {
+    /// Whether a fit at `kweight` reads the data through the k window: larch
+    /// takes χ(k) as it is for a wavelet at k-weight 0.
+    pub(crate) fn reads_k_window(self, kweight: i32) -> bool {
+        match self {
+            FitSpace::K => false,
+            FitSpace::R | FitSpace::Q => true,
+            FitSpace::W => kweight != 0,
+        }
+    }
+}
+
 /// FT parameters plus cached k/R windows (`TransformGroup`). The windows are
 /// built from the parameters, so a change of one is a new transform.
 #[derive(Debug, Clone)]
@@ -315,8 +327,7 @@ impl Transform {
         let kstep = self.kstep();
         let rstep = self.rstep();
 
-        // apply k-weighting + window (larch: chi*kwin*k**kweight when kweight!=0)
-        let weighted: Vec<f64> = if kweight != 0 {
+        let weighted: Vec<f64> = if FitSpace::W.reads_k_window(kweight) {
             (0..nkpts)
                 .map(|i| chi[i] * self.kwin[i] * self.k_[i].powi(kweight))
                 .collect()
