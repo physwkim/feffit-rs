@@ -80,7 +80,7 @@ pub struct ImportedGroup {
     pub stages: Stages,
     /// The group whose χ(k) is this one's background standard (`bkg_stan`):
     /// its place in [`Imported::groups`] followed by [`Imported::foils`].
-    pub standard: Option<usize>,
+    pub standard: Standard,
 }
 
 pub struct Imported {
@@ -101,12 +101,12 @@ pub struct Reduced {
 }
 
 /// The background standard of one of a project's groups.
-#[derive(Clone, Copy, PartialEq)]
-enum Standard {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standard {
     Unset,
     /// The χ(k) of the group in this place.
     Group(usize),
-    /// One the group is computed without.
+    /// One the group is computed without, as a note tells.
     Lost,
 }
 
@@ -125,21 +125,28 @@ impl Standard {
         let g = groups[at];
         let p = Source::of(g).params(fallback);
         let set = (p.autobk.k_std.as_ref(), p.autobk.chi_std.as_ref());
-        let named = || {
-            let a = g.athena.as_ref()?;
-            let own = a.standard.as_ref().map(|(k, chi)| (k, chi)).unzip();
-            named(a).filter(|_| set == own)
-        };
+        let record = g
+            .athena
+            .as_ref()
+            .filter(|a| set == a.standard.as_ref().map(|(k, chi)| (k, chi)).unzip());
+        let named = record.and_then(named).filter(|&s| s != at);
         let project = |g: &XasGroup| g.athena.as_ref().map_or(0, |a| a.project);
         let (Some(_), Some(_)) = set else {
-            return named().map_or(Standard::Unset, Standard::Group);
+            // One reduced here was computed with none, as its settings say, and
+            // Athena computes no background of a χ(k).
+            let by_record = g.reduced_with.is_none() && !g.energy.is_empty();
+            return match (named, record.and_then(AthenaArgs::standard_key)) {
+                (Some(s), _) => Standard::Group(s),
+                (None, Some(_)) if by_record => Standard::Lost,
+                (None, _) => Standard::Unset,
+            };
         };
         (groups.iter().enumerate())
             .filter(|&(i, s)| i != at && (s.k.as_ref(), s.chi.as_ref()) == set)
             // A twin from another reading of the project has the same χ.
             .min_by_key(|(_, s)| project(s) != project(g))
             .map(|(i, _)| i)
-            .or_else(|| named().filter(|s| g.chi.is_none() || foils.contains(s)))
+            .or(named.filter(|s| g.chi.is_none() || foils.contains(s)))
             .map_or(Standard::Lost, Standard::Group)
     }
 
@@ -168,7 +175,7 @@ impl Imported {
     /// standard before the groups it serves; `progress` hears of each group
     /// done.
     pub fn reduce(self, progress: impl Fn() + Sync) -> Reduced {
-        type Item = (ImportedGroup, Option<Result<(), ReduceError>>);
+        type Done = Option<Result<(), ReduceError>>;
         let Imported {
             mut groups,
             foils,
@@ -179,39 +186,29 @@ impl Imported {
         let background = |g: &ImportedGroup| g.stages == Stages::Background;
         let serves: Vec<bool> = (0..groups.len())
             .map(|i| {
-                let served = |g: &ImportedGroup| background(g) && g.standard == Some(i);
+                let served = |g: &ImportedGroup| background(g) && g.standard == Standard::Group(i);
                 groups.iter().any(served)
             })
             .collect();
-        let mut standards: Vec<Standard> = groups
-            .iter()
-            .map(|g| {
-                let named = g.group.athena.as_ref().and_then(AthenaArgs::standard_key);
-                match (g.standard, named) {
-                    (Some(s), _) => Standard::Group(s),
-                    (None, Some(_)) => Standard::Lost,
-                    (None, None) => Standard::Unset,
-                }
-            })
-            .collect();
-        let mut items: Vec<Item> = groups.into_iter().map(|g| (g, None)).collect();
-        let run = |(i, (item, done)): (usize, &mut Item)| {
+        let mut done: Vec<Done> = groups.iter().map(|_| None).collect();
+        let run = |(i, (item, done)): (usize, (&mut ImportedGroup, &mut Done))| {
             *done = Some(item.stages.run(&mut item.group, &item.params));
             if i < read {
                 progress();
             }
         };
-        let mut hand_standards = |items: &mut [Item], computed_with_it: bool| {
-            for i in 0..items.len() {
-                let item = &items[i].0;
+        let mut hand_standards = |groups: &mut [ImportedGroup], done: &[Done], computed_with_it| {
+            for i in 0..groups.len() {
+                let item = &groups[i];
                 let Some(s) = item
                     .standard
+                    .group()
                     .filter(|_| background(item) == computed_with_it)
                 else {
                     continue;
                 };
-                let (standard, done) = &items[s];
-                let found = match (&standard.group.k, &standard.group.chi, done) {
+                let standard = &groups[s];
+                let found = match (&standard.group.k, &standard.group.chi, &done[s]) {
                     _ if computed_with_it && serves[i] => {
                         Err("is not used: it is itself another group's standard".to_owned())
                     }
@@ -221,9 +218,9 @@ impl Imported {
                     _ => Err("has no χ(k), so it is not used".to_owned()),
                 };
                 let label = standard.group.label.clone();
-                let item = &mut items[i].0;
                 match found {
                     Ok((k, chi)) => {
+                        let item = &mut groups[i];
                         if let Some(record) = &mut item.group.athena {
                             record.standard = Some((k.clone(), chi.clone()));
                         }
@@ -232,39 +229,31 @@ impl Imported {
                         autobk.k_std = Some(k);
                         autobk.chi_std = Some(chi);
                     }
-                    Err(why) => {
-                        standards[i] = Standard::Lost;
-                        notes.push(format!(
-                            "'{}': its background standard '{label}' {why}",
-                            item.group.label
-                        ));
-                    }
+                    Err(why) => notes.push(lose_standard(groups, i, &label, &why)),
                 }
             }
         };
-        items
-            .par_iter_mut()
+        (groups.par_iter_mut().zip(&mut done))
             .enumerate()
             .filter(|(i, _)| serves[*i])
             .for_each(run);
-        hand_standards(&mut items, true);
-        items
-            .par_iter_mut()
+        hand_standards(&mut groups, &done, true);
+        (groups.par_iter_mut().zip(&mut done))
             .enumerate()
             .filter(|(_, (_, done))| done.is_none())
             .for_each(run);
-        hand_standards(&mut items, false);
-        for ((item, _), standard) in items.iter().zip(&standards) {
-            if let Some(s) = standard.changed(&standards, |i| background(&items[i].0)) {
+        hand_standards(&mut groups, &done, false);
+        let standards: Vec<Standard> = groups.iter().map(|g| g.standard).collect();
+        for item in &groups {
+            if let Some(s) = (item.standard).changed(&standards, |i| background(&groups[i])) {
                 notes.push(format!(
                     "'{}': its background standard '{}' may have another χ(k) than when saved: \
                      it depends on a standard that is not used",
-                    item.group.label, items[s].0.group.label
+                    item.group.label, groups[s].group.label
                 ));
             }
         }
-        let groups = items
-            .into_iter()
+        let groups = (groups.into_iter().zip(done))
             .take(read)
             .map(|(item, done)| (item.group, done.unwrap_or(Ok(()))))
             .collect();
@@ -472,6 +461,28 @@ fn standard_named(item: &ImportedGroup) -> Option<&str> {
         .filter(|_| item.stages != Stages::Transform)
 }
 
+/// Have the group in the place `at` computed without the background standard
+/// `named`, and say `why` in the note returned. Its record names none from here
+/// on, nor does the copy a foil's partner holds, so the group is saved as it
+/// was computed.
+fn lose_standard(groups: &mut [ImportedGroup], at: usize, named: &str, why: &str) -> String {
+    let item = &mut groups[at];
+    item.standard = Standard::Lost;
+    let note = format!(
+        "'{}': its background standard '{named}' {why}",
+        item.group.label
+    );
+    if let Some(record) = &mut item.group.athena {
+        record.name_no_standard();
+        let key = record.key.clone();
+        (groups.iter_mut())
+            .filter_map(|g| g.group.reference.as_mut()?.athena.as_mut())
+            .filter(|foil| foil.key == key)
+            .for_each(AthenaArgs::name_no_standard);
+    }
+    note
+}
+
 /// `foil`, measured with `g`, as the group Athena has it as: as its record
 /// says, else of its data's type, as Athena types a foil read from columns.
 /// Its E0 is the caller's to normalize it at.
@@ -534,20 +545,23 @@ impl AthenaProject {
             .enumerate()
             .map(|(i, (r, _))| (r.key.as_str(), i))
             .collect();
-        let mut groups = Vec::with_capacity(read.len());
-        for (i, (_, mut item)) in read.into_iter().enumerate() {
-            if let Some(stan) = standard_named(&item) {
-                let standard = index.get(stan).copied().filter(|&s| s != i);
-                if standard.is_none() {
-                    notes.push(format!(
-                        "'{}': its background standard '{stan}' is not a record of the project, \
-                         so it is not used",
-                        item.group.label
-                    ));
+        let mut groups: Vec<ImportedGroup> = read.into_iter().map(|(_, item)| item).collect();
+        for i in 0..groups.len() {
+            let Some(stan) = standard_named(&groups[i]).map(str::to_owned) else {
+                continue;
+            };
+            let why = match index.get(stan.as_str()) {
+                Some(&s) if s != i => {
+                    groups[i].standard = Standard::Group(s);
+                    continue;
                 }
-                item.standard = standard;
-            }
-            groups.push(item);
+                Some(_) => "is this record itself, so it is not used",
+                None if self.records.iter().any(|r| r.key == stan) => {
+                    "is a record that is not read, so it is not used"
+                }
+                None => "is not a record of the project, so it is not used",
+            };
+            notes.push(lose_standard(&mut groups, i, &stan, why));
         }
         let foils = groups.split_off(folded);
         Imported {
@@ -887,7 +901,7 @@ fn import(
         group,
         params,
         stages,
-        standard: None,
+        standard: Standard::Unset,
     })
 }
 

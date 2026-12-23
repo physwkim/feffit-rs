@@ -11,7 +11,7 @@
 mod groups;
 mod perl;
 
-pub use groups::{Exported, Imported, ImportedGroup, Reduced, Stages};
+pub use groups::{Exported, Imported, ImportedGroup, Reduced, Stages, Standard};
 pub(crate) use groups::{foil_group, for_any_group, group_settings, settings_e0};
 use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
@@ -73,7 +73,7 @@ pub struct AthenaArgs {
     #[serde(default)]
     pub project: u64,
     /// The k and χ(k) of the record its `bkg_stan` names. The record names
-    /// none once a background is computed without them.
+    /// none once a background is computed without them, or they are of no use.
     #[serde(default)]
     pub standard: Option<(Vec<f64>, Vec<f64>)>,
     /// The journal of the project it came with, saved again with it.
@@ -203,6 +203,10 @@ impl AthenaArgs {
         if own.is_some_and(|(k, chi)| set == (Some(k), Some(chi))) {
             return;
         }
+        self.name_no_standard();
+    }
+
+    pub(crate) fn name_no_standard(&mut self) {
         self.standard = None;
         if self.standard_key().is_some() {
             set_arg(&mut self.args, "bkg_stan", "None".into());

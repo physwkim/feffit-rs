@@ -1161,7 +1161,7 @@ fn a_standard_is_named_from_its_own_reading() {
 
 /// The χ(k) of a record that is a group's reference foil serves as a
 /// background standard as any record's does, from its own settings, and the
-/// save names it again.
+/// save names it again. While it does, it has no standard of its own.
 #[test]
 fn a_reference_foil_is_a_background_standard() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1210,7 +1210,7 @@ fn a_reference_foil_is_a_background_standard() {
         (bk.k_std.clone(), bk.chi_std.clone())
     };
 
-    for foil_standard in ["None", "extra"] {
+    for foil_standard in ["None", "extra", "gone"] {
         // Named as no foil is, it stays a group, whose χ(k) is the one to use.
         let (apart, told) = reduce(&project("foil", foil_standard));
         let (groups, notes) = reduce(&project("  Ref data", foil_standard));
@@ -1236,13 +1236,15 @@ fn a_reference_foil_is_a_background_standard() {
             stans,
             [
                 ("data", "foil"),
-                ("foil", foil_standard),
+                ("foil", "None"),
                 ("other", "foil"),
                 ("xanes", "foil"),
                 ("extra", "None")
             ]
         );
-        for (g, again) in groups.iter().zip(reduce(&saved.project).0) {
+        let (again, notes) = reduce(&saved.project);
+        assert_eq!(notes, [""; 0]);
+        for (g, again) in groups.iter().zip(again) {
             assert_eq!(g.chi, again.chi, "{}", g.label);
         }
     }
@@ -1328,6 +1330,7 @@ fn a_record_never_computed_has_the_e0_it_holds() {
 #[test]
 fn each_record_is_computed_as_athena_does_for_its_kind() {
     use feffit::xasdata::Stages;
+    use feffit::xasdata::athena::Standard;
     let mut project = AthenaProject::read(&data("athena_larch.prj")).unwrap();
     let key = project.records[0].key.clone();
     project.records[1].set_arg("bkg_stan", key.as_str());
@@ -1347,7 +1350,7 @@ fn each_record_is_computed_as_athena_does_for_its_kind() {
     project.records.push(raw);
 
     let imported = project.to_groups(&base());
-    let kinds: Vec<(Stages, Option<usize>)> = imported
+    let kinds: Vec<(Stages, Standard)> = imported
         .groups
         .iter()
         .map(|g| (g.stages, g.standard))
@@ -1355,10 +1358,10 @@ fn each_record_is_computed_as_athena_does_for_its_kind() {
     assert_eq!(
         kinds,
         [
-            (Stages::Background, None),
-            (Stages::Background, Some(0)),
-            (Stages::Normalize, Some(0)),
-            (Stages::Raw, Some(0)),
+            (Stages::Background, Standard::Unset),
+            (Stages::Background, Standard::Group(0)),
+            (Stages::Normalize, Standard::Group(0)),
+            (Stages::Raw, Standard::Group(0)),
         ]
     );
     let reduced = imported.reduce(|| {});
@@ -1801,6 +1804,129 @@ fn a_standard_no_background_can_be_computed_with_is_not_used() {
         let told = |g| format!("'{g}': its background standard 'chi' {why}");
         assert_eq!(notes, ["mu", "xanes"].map(told));
     }
+}
+
+/// A group whose standard is not used is saved naming none, whatever its kind
+/// and whatever is wrong with the standard: read again, the project gives what
+/// it gave, with nothing more to tell.
+#[test]
+fn a_standard_not_used_is_not_saved() {
+    let read = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+    let record = |key: &str, stan: &str, args: &[(&str, &str)]| {
+        let mut r = read.records[0].clone();
+        r.key = key.to_owned();
+        (r.i0, r.signal, r.stddev) = (None, None, None);
+        for (k, v) in [("label", key), ("bkg_stan", stan)].iter().chain(args) {
+            r.set_arg(k, *v);
+        }
+        r
+    };
+    let chi = |key: &str, stan: &str, at_50: f64| {
+        let mut r = record(key, stan, &[("is_xmu", "0"), ("is_chi", "1")]);
+        r.x = (0..300).map(|i| 0.05 * f64::from(i)).collect();
+        r.y = r.x.iter().map(|k| (4.0 * k).sin()).collect();
+        r.y[50] = at_50;
+        r
+    };
+    let project = |records: &[AthenaRecord]| AthenaProject {
+        records: records.to_vec(),
+        ..read.clone()
+    };
+    let save = |groups: &[XasGroup]| {
+        let saved = AthenaProject::from_groups(groups, &base(), "test");
+        let link = |r: &AthenaRecord| r.arg_str("bkg_stan").unwrap().to_owned();
+        let links: Vec<String> = saved.project.records.iter().map(link).collect();
+        (links, saved)
+    };
+    let reduce = |p: &AthenaProject| {
+        let reduced = p.to_groups(&base()).reduce(|| {});
+        let groups: Vec<XasGroup> = reduced.groups.into_iter().map(|(g, _)| g).collect();
+        (groups, reduced.notes)
+    };
+    let told = |notes: &[String]| -> Vec<String> {
+        let of_a_standard = |n: &&String| n.contains("standard");
+        notes.iter().filter(of_a_standard).cloned().collect()
+    };
+
+    // With whether a background is computed.
+    let kinds: [(&[(&str, &str)], bool); 5] = [
+        (&[("is_xanes", "1")], false),
+        (&[("is_xmu", "0")], false),
+        (&[], true),
+        (&[("is_nor", "1")], true),
+        (&[("bkg_spl1", "30"), ("bkg_spl2", "31")], false),
+    ];
+    let ways = [
+        (
+            None,
+            "s",
+            "is not a record of the project, so it is not used",
+        ),
+        (None, "g", "is this record itself, so it is not used"),
+        (
+            Some(record("s", "None", &[("is_rsp", "1")])),
+            "s",
+            "is a record that is not read, so it is not used",
+        ),
+        (
+            Some(record("s", "None", &[("is_xanes", "1")])),
+            "s",
+            "has no χ(k), so it is not used",
+        ),
+        (
+            Some(chi("s", "None", 1e200)),
+            "s",
+            "is not used: chi_std at k_std 2.5, 1e200, must be between -1e140 and 1e140: \
+             look for a wrong unit or a wrong column",
+        ),
+    ];
+    for (kind, computed) in kinds {
+        for (standard, named, why) in &ways {
+            let g = record("g", named, kind);
+            let p = project(&[&[g][..], standard.as_slice()].concat());
+            let (groups, notes) = reduce(&p);
+            assert_eq!(groups[0].chi.is_some(), computed, "{kind:?}: {why}");
+            let (links, saved) = save(&groups);
+            assert_eq!(links[0], "None", "{kind:?}: {why}");
+            let note = format!("'g': its background standard '{named}' {why}");
+            assert_eq!(told(&notes), [note], "{kind:?}");
+            assert_eq!(told(&saved.notes), [""; 0], "{kind:?}: {why}");
+            let (again, notes) = reduce(&saved.project);
+            assert_eq!(told(&notes), [""; 0], "{kind:?}: {why}");
+            assert!(again[0].chi == groups[0].chi, "{kind:?}: {why}");
+        }
+    }
+
+    // One the import leaves out already, for a group saved as it was read.
+    for named in ["s", "g"] {
+        let read = project(&[record("g", named, &[("is_xanes", "1")])]).to_groups(&base());
+        assert_eq!(read.notes.len(), 1, "{:?}", read.notes);
+        let (links, saved) = save(&[read.groups[0].group.clone()]);
+        assert_eq!(
+            (&links[..], &saved.notes[..]),
+            (&["None".to_owned()][..], &[][..])
+        );
+    }
+
+    // A foil that serves no group and a χ(k) have no background computed here,
+    // so each keeps the name it was read with. Saved without that standard, the
+    // foil alone has another χ(k) in Athena.
+    let foil = record("foil", "s", &[("label", "  Ref g"), ("reference", "g")]);
+    let (groups, notes) = reduce(&project(&[
+        record("g", "None", &[("reference", "foil")]),
+        foil,
+        chi("chi", "s", 0.0),
+        chi("s", "None", 1e200),
+    ]));
+    assert_eq!(told(&notes), [""; 0]);
+    let (links, saved) = save(&groups);
+    assert_eq!(links, ["None", "s", "s", "None"]);
+    assert_eq!(told(&saved.notes), [""; 0]);
+    let (links, saved) = save(&groups[..2]);
+    assert_eq!(links, ["None"; 3]);
+    let lost = "'  Ref g': its χ(k) background standard is not a group saved with it, \
+                so Athena will not use it";
+    assert_eq!(told(&saved.notes), [lost]);
 }
 
 /// A record with no background computed here keeps its link to its standard
