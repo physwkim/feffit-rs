@@ -858,6 +858,30 @@ fn other_programs_find_the_curves_to_draw() {
 }
 
 #[test]
+fn other_programs_find_the_errors_of_the_curve() {
+    let mut without = [full(), only_chi(), XasGroup::default()];
+    without[0].stddev = None;
+    without[1].stddev = None;
+    without[2].stddev = Some(Vec::new());
+    let [mu, chi] = [full(), only_chi()];
+    let mut groups = vec![mu.clone(), chi.clone()];
+    groups.extend(without);
+    let folder = Folder::new("errors");
+    let path = folder.join("a.h5");
+    save(&path, &tree_of(&groups), "a test", "1.2.3").unwrap();
+
+    let file = rust_hdf5::H5File::open(&path).unwrap();
+    let errors = |place: &str| file.dataset(place).ok()?.read_raw::<f64>().ok();
+    assert_eq!(errors("g00001/raw/mu_errors"), mu.stddev);
+    assert_eq!(errors("g00002/chi_k/errors"), chi.stddev);
+    let found = [1, 2, 3, 4, 5].map(|n| {
+        ["raw/mu_errors", "chi_k/errors"].map(|place| errors(&format!("g{n:05}/{place}")).is_some())
+    });
+    let none = [false, false];
+    assert_eq!(found, [[true, false], [false, true], none, none, none]);
+}
+
+#[test]
 fn an_athena_project_is_exported_as_it_was_after_a_project_file() {
     let folder = Folder::new("athena");
     let path = folder.join("a.h5");

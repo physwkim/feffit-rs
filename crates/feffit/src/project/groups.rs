@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use super::ProjectError;
 use super::record::{Stored, numbered, put, take};
-use super::tree::{Attribute, Group, Member};
+use super::tree::{Attribute, Group, Link, Member};
 use crate::record;
 use crate::xafsft::Window;
 use crate::xasdata::athena::{AthenaArgs, AthenaStatement, PerlValue, reading};
@@ -359,7 +359,7 @@ const PLOTS: [(&str, &str, &[&str], &[&str]); 7] = [
 ];
 
 /// Makes the sections of `entry` plots, once each curve is as long as what it
-/// is drawn against.
+/// is drawn against, with the spread of the scans as the errors of its curve.
 fn plots(group: &XasGroup, entry: &mut Group) -> Result<(), ProjectError> {
     // A group of χ(k) alone.
     let only_chi = group.energy.is_empty() && group.chi.is_some();
@@ -374,6 +374,23 @@ fn plots(group: &XasGroup, entry: &mut Group) -> Result<(), ProjectError> {
             entry.check_length(&place, axis)?;
         }
         entry.plot(section, axis, drawn);
+    }
+    if group
+        .stddev
+        .as_ref()
+        .is_some_and(|spread| !spread.is_empty())
+    {
+        // NeXus finds the errors of a curve as <curve>_errors. chi_errors is
+        // delta_chi, so that the spread of χ(k) has the older name.
+        let (section, name) = if only_chi {
+            ("chi_k", "errors")
+        } else {
+            ("raw", "mu_errors")
+        };
+        let link = Link::new(&format!("{section}/{name}"), "raw/stddev");
+        if let Some(Member::Group(plot)) = entry.members.get_mut(section) {
+            plot.members.insert(name.to_owned(), Member::Link(link));
+        }
     }
     let shown = Attribute::Text(if only_chi { "chi_k" } else { "raw" }.to_owned());
     entry.attributes.insert(DEFAULT.to_owned(), shown);

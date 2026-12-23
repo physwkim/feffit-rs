@@ -168,11 +168,17 @@ pub fn a_member_gone_is_missed(root: &Group, bare: &[Group], through: Through) {
         } else if let Ok(back) = through(cut.clone()) {
             assert_eq!(contents(&back), contents(&cut), "{place}");
         } else {
-            // A curve goes with its axis, and what draws it with the curve.
-            let (at, problem) = refused(through, cut);
+            // A curve goes with its axis, and what draws it with the curve, as
+            // does a link that leads to it.
+            let (at, problem) = refused(through, cut.clone());
+            let led_to = match cut.member(&at) {
+                Some(Member::Link(link)) => link.target(&at),
+                _ => None,
+            };
             assert!(
                 at.starts_with(&format!("{group}@"))
-                    || at.starts_with(group) && problem.starts_with("is there without "),
+                    || at.starts_with(group) && problem.starts_with("is there without ")
+                    || led_to.as_ref() == Some(&place),
                 "{place}: {at}: {problem}"
             );
         }
