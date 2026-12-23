@@ -9373,7 +9373,7 @@ fn told_of<'a>(text: &'a str, path: &std::path::Path) -> Vec<&'a str> {
     let head = format!("{}: ", path.display());
     let lines = text.lines().filter_map(|l| l.split_once(&head));
     let words = lines.map(|(_, words)| words);
-    let left_out = ["not read", "left out", "finite number"];
+    let left_out = ["not read", "left out", "finite number", "guessed"];
     words
         .filter(|words| left_out.iter().any(|w| words.contains(w)))
         .collect()
@@ -9825,6 +9825,95 @@ fn a_plotted_file_read_in_part_is_told() {
     assert!(told_of(&reply, &dir.join("cutk.chi")).is_empty(), "{reply}");
     assert!(h.query_by_label(cut).is_none());
     h.get_by_label(&it);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A plotted file with its energies in keV draws the curve the same file in eV
+/// does, from the first energy up or from the last down, and is told of. Going
+/// down with no name for its energies it shows no unit and is drawn as written.
+#[test]
+fn a_file_in_kev_is_plotted_as_the_same_file_in_ev() {
+    use crate::plot_files::{GraphItem, Monitor, RawChannel, load_trace};
+    let policy = feffit::xasdata::MonitorPolicy::AsRecorded;
+    let note = "energies guessed to be in keV, converted to eV";
+    let scan = foil_scan(0.0, 0.0);
+    let rows = scan.lines().skip(1).map(|l| {
+        let of: Vec<f64> = l.split(' ').map(|n| n.parse().unwrap()).collect();
+        format!("{} {}\n", of[0], (of[1] / of[2]).ln())
+    });
+    let mu = format!("# energy mu\n{}", rows.collect::<String>());
+    let falling = |scan: &str| {
+        let (head, rows) = scan.split_once('\n').unwrap();
+        let rows: Vec<&str> = rows.lines().rev().collect();
+        format!("{head}\n{}\n", rows.join("\n"))
+    };
+    let raw = |ch| GraphItem::Raw(ch);
+    let of_scan = [
+        raw(RawChannel::Monitor(Monitor::I0)),
+        raw(RawChannel::Transmission),
+    ];
+    let of_mu = [
+        GraphItem::XmuF,
+        GraphItem::XmuNorm,
+        GraphItem::XmuD1,
+        GraphItem::XmuD2,
+    ];
+    for (ev, items) in [(&scan, &of_scan[..]), (&mu, &of_mu)] {
+        for ev in [ev.clone(), falling(ev)] {
+            let kev = in_kev(&ev);
+            let bare = |scan: &str| scan.replacen("energy", "col1", 1);
+            let files = [
+                ("ev", &*ev),
+                ("kev", &kev),
+                ("barekev", &bare(&kev)),
+                ("bareev", &bare(&ev)),
+            ];
+            let dir = folder("kevcurves", &files);
+            let falls = ev != scan && ev != mu;
+            for &item in items {
+                let read = |name: &str| load_trace(&dir.join(name), item, 0, policy);
+                let of = |name: &str| {
+                    let t = read(name).unwrap();
+                    ((t.x, t.y), t.left_out)
+                };
+                let (of_ev, told) = of("ev");
+                let by = format!("{}, falling: {falls}", item.label());
+                assert_eq!(told, None, "{by}");
+                assert_eq!(of("kev"), (of_ev.clone(), Some(note.to_owned())), "{by}");
+                assert_eq!(of("bareev"), (of_ev.clone(), None), "{by}");
+                if !falls {
+                    let of_bare = of("barekev");
+                    assert_eq!(of_bare, (of_ev, Some(note.to_owned())), "{by}");
+                } else if item != GraphItem::XmuNorm {
+                    let of_bare = of("barekev");
+                    assert_eq!(of_bare.1, None, "{by}");
+                    assert!(of_bare.0.0.iter().all(|e| *e < 100.0), "{by}");
+                }
+            }
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    let dir = folder("kevplot", &[("kev.000", &*in_kev(&scan))]);
+    let mut h = harness();
+    h.state_mut().session.folders.data_dir = Some(dir.clone());
+    let ask = |h: &mut Harness<'static, XafsViewApp>, args: serde_json::Value| {
+        let ctx = h.ctx.clone();
+        let args = serde_json::from_value(args).unwrap();
+        let told = h.state_mut().apply_mcp_plot_data(&ctx, args).unwrap();
+        h.run();
+        told
+    };
+    ask(&mut h, json!({"graph_item": "Transmission"}));
+    click(&mut h, "ADD or DEL Data Files…");
+    for name in ["kev.000", "=>", "OK"] {
+        click(&mut h, name);
+    }
+    h.get_by_label(note);
+    let path = dir.join("kev.000");
+    assert_eq!(told_of(&h.state().status.text(None), &path), [note]);
+    let reply = ask(&mut h, json!({}));
+    assert_eq!(told_of(&reply.replace("; ", "\n"), &path), [note]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

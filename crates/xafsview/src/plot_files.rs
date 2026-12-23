@@ -487,7 +487,8 @@ pub struct LoadedTrace {
     pub x: Vec<f64>,
     /// y curve, with k-weighting / derivative already applied.
     pub y: Vec<f64>,
-    /// What of the file did not reach the curve.
+    /// What of the file did not reach the curve, and a unit guessed for its
+    /// energies.
     pub left_out: Option<String>,
 }
 
@@ -530,10 +531,12 @@ pub fn load_trace(
     let (cf, left_out) = read_columns(path, None, used).map_err(|e| format!("{name}: {e}"))?;
     let cf = match item {
         GraphItem::Raw(_) => Cow::Borrowed(&cf),
+        // The unit of the energies is guessed from their order in the file.
+        _ if FileType::Xmu.items().contains(&item) => Cow::Borrowed(&cf),
         _ => cf.sorted_by(0),
     };
     match curve(&cf, item, kweight, monitors) {
-        Ok((x, y, again)) => Ok(LoadedTrace {
+        Ok((x, y, told)) => Ok(LoadedTrace {
             path: path.to_path_buf(),
             label: name,
             item,
@@ -543,7 +546,7 @@ pub fn load_trace(
             y,
             left_out: left_out
                 .into_iter()
-                .chain(again)
+                .chain(told)
                 .reduce(|a, b| format!("{a}; {b}")),
         }),
         Err(e) => Err(match left_out {
@@ -559,8 +562,8 @@ fn energy_col(cf: &ColumnFile) -> usize {
     cf.guess_roles().energy.unwrap_or(0)
 }
 
-/// The x and y of a curve, and what to tell of the points measured again at an
-/// energy.
+/// The x and y of a curve, and what to tell of its energies: a unit guessed,
+/// points measured again at one.
 type Curve = (Vec<f64>, Vec<f64>, Option<String>);
 
 /// What [`load_trace`] draws of `cf`.
@@ -570,38 +573,38 @@ fn curve(
     kweight: i32,
     monitors: MonitorPolicy,
 ) -> Result<Curve, String> {
-    let column = |i| cf.column(i).ok_or("no data columns");
     if let GraphItem::Raw(ch) = item {
-        let energy = column(energy_col(cf))?.to_vec();
-        return Ok((energy, ch.values(cf, monitors)?, None));
+        let energy = EnergyColumn::guessed(energy_col(cf));
+        let (energy, told) = energy.read(cf).map_err(|e| e.to_string())?;
+        return Ok((energy, ch.values(cf, monitors)?, told));
     }
-    let mut x = column(0)?.to_vec();
+    let mut x = cf.column(0).ok_or("no data columns")?.to_vec();
     let vcol = item.value_col(cf.ncols());
     let mut v = cf
         .column(vcol)
         .ok_or_else(|| format!("needs at least {} columns", vcol + 1))?
         .to_vec();
-    let mut again = None;
+    let mut told = None;
     if FileType::Xmu.items().contains(&item) {
         let columns = MuSpec::Raw {
             energy: EnergyColumn::guessed(0),
             mu: vcol,
         };
         let group = build_group(cf, &columns, None, monitors).map_err(|e| e.to_string())?;
-        (x, v, again) = (group.0.energy, group.0.mu, group.1);
+        (x, v, told) = (group.0.energy, group.0.mu, group.1);
     }
     // Normalized μ(E) is not a column transform — it runs the pre-edge / edge-step
     // normalization (larch auto parameters) to reproduce the original's XANES.dat.
     if item == GraphItem::XmuNorm {
         let pe = pre_edge(&x, &v, &PreEdgeParams::default()).map_err(|e| e.to_string())?;
-        return Ok((pe.energy, pe.norm, again));
+        return Ok((pe.energy, pe.norm, told));
     }
     let y = if item.applies_kweight() {
         x.iter().zip(v).map(|(&k, c)| c * k.powi(kweight)).collect()
     } else {
         item.differentiated(&x, v)
     };
-    Ok((x, y, again))
+    Ok((x, y, told))
 }
 
 /// The runs of lines between blank lines (blank after trimming, so a CRLF file
