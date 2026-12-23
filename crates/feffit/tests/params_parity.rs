@@ -210,7 +210,7 @@ fn the_longest_expression_is_evaluated_and_a_longer_one_refused() {
 /// definition of its value for `u` and `v`.
 fn forms() -> Vec<String> {
     let of = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/params/expr.rs");
-    let source = std::fs::read_to_string(of).unwrap();
+    let source = std::fs::read_to_string(of).unwrap().replace("\r\n", "\n");
     let body = |from: &str| {
         let body = source.split_once(from).expect(from).1;
         body.split_once("\n}\n").unwrap().0.to_owned()
