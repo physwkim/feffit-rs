@@ -23,6 +23,9 @@ use crate::plot::RED;
 use crate::session::Groups;
 use crate::status_log::{LogEntry, LogLevel, with_items};
 
+#[cfg(test)]
+mod saved;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PatternKind {
     /// Athena's "File basename": `<pattern>.*`.
