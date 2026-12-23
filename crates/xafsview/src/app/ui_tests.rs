@@ -3559,6 +3559,46 @@ fn a_peak_fit_that_gave_up_is_told_by_group() {
     }
 }
 
+/// The unknown is next to nothing beside the spectra, whose misfit then moves
+/// by its rounding only.
+#[test]
+fn a_pca_fit_that_gave_up_on_the_scale_is_told() {
+    use crate::mcp::McpRequest;
+    use feffit::xasdata::XasGroup;
+    use output_files::ask;
+    use serde_json::json;
+    let mut h = harness();
+    let unknown = |size: f64| [1.0, -2.0, 4.0, -8.0, -9.0].map(|v| v * size).to_vec();
+    for (label, norm) in [
+        ("a", vec![-0.6, -0.8, -1.4, -1.1, -0.8]),
+        ("b", vec![0.1, 1.4, 1.0, 1.3, 0.5]),
+        ("blank", unknown(2.1e-17)),
+        ("sample", unknown(1.0)),
+    ] {
+        let energy = (0..5).map(|j| 9000.0 + f64::from(j)).collect();
+        let mut g = XasGroup::from_mu(label, energy, vec![0.0; 5]);
+        (g.e0, g.norm) = (Some(9001.0), Some(norm));
+        h.state_mut().session.add_group(g);
+    }
+    let mut pca = |args: serde_json::Value| {
+        let args = serde_json::from_value(args).unwrap();
+        let said = ask(&mut h, |reply| McpRequest::Pca { args, reply }).unwrap();
+        h.run();
+        let gave_up = "the search for the scale of the unknown gave up after ";
+        let shown = format!("reconstruction of blank: {gave_up}");
+        let told = said.matches(gave_up).count();
+        assert_eq!(
+            h.query_all_by_label_contains(&shown).count(),
+            told,
+            "{said}"
+        );
+        told
+    };
+    pca(json!({"training": ["a", "b"], "array": "norm", "action": "train"}));
+    assert_eq!(pca(json!({"unknown": "blank", "action": "fit"})), 1);
+    assert_eq!(pca(json!({"unknown": "sample", "action": "fit"})), 0);
+}
+
 /// The reason in a refused mback call, which its window shows apart from the
 /// element, the edge and how far that is from E0.
 fn mbacks_reason(said: String) -> String {

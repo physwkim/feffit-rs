@@ -16,7 +16,7 @@ use eframe::egui_wgpu::RenderState;
 use egui::Color32;
 use feffit::digits::{statistic, value_and_error};
 use feffit::xasdata::process::align::AlignWith;
-use feffit::xasdata::{PcaModel, XasGroup, lincombo_fit, pca_fit, pca_train};
+use feffit::xasdata::{PcaFit, PcaModel, XasGroup, lincombo_fit, pca_fit, pca_train};
 use feffit::xasproc::LincomboParams;
 use feffit::xasproc::energy_rows;
 use rsplot::YAxis;
@@ -1068,8 +1068,14 @@ struct PcaReco {
     ncomps: usize,
     /// The model's mean and the unknown.
     shared: Shared,
-    ydat: Vec<f64>,
-    yfit: Vec<f64>,
+    fit: PcaFit,
+}
+
+impl PcaReco {
+    /// The range used, where it was cut short, and that the search gave up.
+    fn notes(&self) -> impl Iterator<Item = String> {
+        self.shared.cut().into_iter().chain(self.fit.note())
+    }
 }
 
 /// The settings of a training, or of the fit of an unknown.
@@ -1382,11 +1388,12 @@ impl PcaWindow {
             }
         }
         if let Some(r) = self.reco.get(groups) {
-            let n = r.ydat.len();
+            let n = r.fit.ydat.len();
             let rms = (r
+                .fit
                 .ydat
                 .iter()
-                .zip(&r.yfit)
+                .zip(&r.fit.yfit)
                 .map(|(d, f)| (d - f) * (d - f))
                 .sum::<f64>()
                 / n.max(1) as f64)
@@ -1397,7 +1404,7 @@ impl PcaWindow {
                 r.ncomps,
                 statistic(rms, 5)
             ));
-            out.extend(r.shared.cut());
+            out.extend(r.notes());
         }
         let used = self.training.places(groups).into_iter();
         let used = used.chain(self.target.at(groups));
@@ -1519,8 +1526,7 @@ impl PcaWindow {
             label: groups[ti].label.clone(),
             ncomps: self.ncomps,
             shared,
-            ydat: fit.ydat,
-            yfit: fit.yfit,
+            fit,
         };
         self.reco = Held::new(reco, of);
     }
@@ -1547,10 +1553,10 @@ impl PcaWindow {
             // Unknown vs reconstruction.
             self.plot.set_graph_y_label("PCA fit", YAxis::Left);
             self.plot
-                .add_curve_with_legend(r.shared.grid(), &r.ydat, BLUE, r.label.as_str());
+                .add_curve_with_legend(r.shared.grid(), &r.fit.ydat, BLUE, r.label.as_str());
             self.plot.add_curve_with_legend(
                 r.shared.grid(),
-                &r.yfit,
+                &r.fit.yfit,
                 RED,
                 format!("reconstruction, {} component(s)", r.ncomps),
             );
@@ -1579,12 +1585,10 @@ impl PcaWindow {
         if let Some(cut) = t.shared.cut() {
             ui.colored_label(ORANGE, cut);
         }
-        if let Some((label, cut)) = self
-            .reco
-            .get(groups)
-            .and_then(|r| Some((&r.label, r.shared.cut()?)))
-        {
-            ui.colored_label(ORANGE, format!("reconstruction of {label}: {cut}"));
+        if let Some(r) = self.reco.get(groups) {
+            for note in r.notes() {
+                ui.colored_label(ORANGE, format!("reconstruction of {}: {note}", r.label));
+            }
         }
         ui.monospace(format!(
             "suggested significant components: {}",
