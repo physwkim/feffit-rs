@@ -10210,6 +10210,11 @@ fn an_energy_unit_is_chosen_for_one_column_of_one_file() {
         pick(&mut h, "Energy unit", unit);
         check(&mut h, unit, "picked");
     }
+    // The energies make way for an I0 picked on them, and come back.
+    pick(&mut h, "I₀", "energy_kev");
+    check(&mut h, "auto (eV)", "the energies moved by a guess");
+    pick(&mut h, "I₀", "i0");
+    check(&mut h, "eV", "the energies back");
     pick(&mut h, "Energy", "energy_kev");
     check(&mut h, "eV", "the same column picked");
     ask(&mut h, json!({"header_lines": 3, "energy": "0"})).unwrap();

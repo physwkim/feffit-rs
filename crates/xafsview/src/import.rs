@@ -213,7 +213,8 @@ impl ReadingFormat {
 struct Picks {
     mode: Option<ImportMode>,
     energy: Option<usize>,
-    /// The unit of the energies, and the column it was picked for.
+    /// The unit of the energies, and the column it was picked for. It is what
+    /// they are read in whenever they are that column.
     unit: Option<(usize, EnergyUnit)>,
     i0: Option<usize>,
     it: Option<usize>,
@@ -221,6 +222,14 @@ struct Picks {
     iref: Option<Option<usize>>,
     mu: Option<usize>,
     channels: Option<BTreeSet<usize>>,
+}
+
+impl Picks {
+    /// The unit is forgotten with a pick of another column than its own.
+    fn pick_energy(&mut self, column: usize) {
+        self.energy = Some(column);
+        self.unit = self.unit.filter(|&(of, _)| of == column);
+    }
 }
 
 /// What a file is read with: the picks, and a guess for the rest.
@@ -355,14 +364,9 @@ impl Reading {
         }
     }
 
-    /// A unit goes with the energy column it was picked for: another one, and
-    /// that one when picked again, starts with what its numbers show.
     fn pick(&mut self, picks: Picks) {
         self.roles = Roles::of(&self.file, &picks);
-        self.picks = Picks {
-            unit: picks.unit.filter(|_| self.roles.energy.unit.is_some()),
-            ..picks
-        };
+        self.picks = picks;
     }
 
     /// The file read again with `skip` header lines, with the same picks.
@@ -559,8 +563,10 @@ impl ImportState {
                 }
             });
         }
+        if let Some(col) = &a.energy {
+            picks.pick_energy(self.column_index(col, "energy")?);
+        }
         for (arg, name, pick) in [
-            (&a.energy, "energy", &mut picks.energy),
             (&a.i0, "i0", &mut picks.i0),
             (&a.it, "it", &mut picks.it),
             (&a.mu, "mu", &mut picks.mu),
@@ -809,15 +815,12 @@ impl ImportState {
         ui.add_space(4.0);
 
         ui.horizontal_wrapped(|ui| {
-            let energy = Some(roles.energy.index);
-            column_combo(
-                ui,
-                "imp_energy",
-                "Energy",
-                energy,
-                &mut picks.energy,
-                labels,
-            );
+            let mut energy = None;
+            let current = Some(roles.energy.index);
+            column_combo(ui, "imp_energy", "Energy", current, &mut energy, labels);
+            if let Some(column) = energy {
+                picks.pick_energy(column);
+            }
             let name = ui.label("Energy unit");
             egui::ComboBox::from_id_salt("imp_energy_unit")
                 .selected_text(unit_name(roles.energy.unit, roles.unit_guess))
