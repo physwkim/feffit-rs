@@ -16,13 +16,11 @@ mod plot;
 mod record;
 mod tree;
 
-use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Who may open a file is for its folder to say here.
 #[cfg(not(unix))]
@@ -138,6 +136,12 @@ impl From<io::Error> for ProjectError {
 /// `creator_version`. An older file there is replaced only by a complete new
 /// one: when this fails, it is as it was and nothing else is left beside it.
 /// One that another program is writing is not replaced.
+///
+/// The new file is a hidden one in the same folder until it is complete. A
+/// program that is stopped while it writes leaves that one, and the next save
+/// removes it. Of two saves to one place at a time the later one is refused,
+/// or, on a file system without locks, the earlier one when it is done.
+///
 /// A link that leads to no value and no group of `root` is refused.
 /// Where `path` is a symbolic link, the file it leads to is the one replaced.
 ///
@@ -186,20 +190,30 @@ pub fn save(
         Err(e) => return Err(e.into()),
     };
     let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
+    options.read(true).write(true).create_new(true);
     if old.is_some() {
         access::private(&mut options);
     }
     let new = New::beside(&target, &options)?;
-    file::write(&new.path, &head, root)?;
-    let note = match old {
-        Some(_) => access::share(&new.path, &target),
-        None => None,
-    };
-    // Not every system replaces a file that is open.
-    drop(old);
-    new.replace(&target)?;
-    Ok(note)
+    let written = file::write(&new.path, &new.file, &head, root);
+    // From here on no other save takes its place.
+    if let Err(lost) = new.own() {
+        return written.and(Err(lost.into()));
+    }
+    let arrived = written.and_then(|()| {
+        let note = match old {
+            Some(_) => access::share(&new.path, &target),
+            None => None,
+        };
+        // Not every system replaces a file that is open.
+        drop(old);
+        fs::rename(&new.path, &target)?;
+        Ok(note)
+    });
+    if arrived.is_err() {
+        let _ = fs::remove_file(&new.path);
+    }
+    arrived
 }
 
 /// Reads the project at `path` whole and closes the file.
@@ -275,47 +289,72 @@ fn followed(path: &Path) -> io::Result<PathBuf> {
     Err(io::Error::other("too many symbolic links"))
 }
 
-/// A new file on its way to a place, removed again unless it gets there.
+/// The new file of a save. Every save to one place gives it the same name, so
+/// that no more than one is ever left there.
 struct New {
     path: PathBuf,
-    arrived: bool,
+    file: fs::File,
 }
 
 impl New {
-    /// An empty file of a name not in use, made with `options` in the folder
-    /// of `target`: only within one folder does a rename replace a file in one
-    /// step.
+    /// An empty file made with `options` in the folder of `target`: only within
+    /// one folder does a rename replace a file in one step.
     fn beside(target: &Path, options: &fs::OpenOptions) -> io::Result<New> {
-        static MADE: AtomicU64 = AtomicU64::new(0);
+        let name = target.file_name().unwrap_or_default();
+        let mut name = name.to_string_lossy().into_owned();
+        // It can be as long as the system allows without the rest.
+        while name.len() > 128 {
+            name.pop();
+        }
         let folder = target.parent().unwrap_or(Path::new(""));
-        loop {
-            let n = MADE.fetch_add(1, Ordering::Relaxed);
-            let name = OsString::from(format!(".xafsview-{}-{n}.saving", std::process::id()));
-            let path = folder.join(name);
+        let path = folder.join(format!(".{name}.saving"));
+        for _ in 0..10 {
             match options.open(&path) {
-                Ok(_) => {
-                    return Ok(New {
-                        path,
-                        arrived: false,
-                    });
-                }
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Ok(file) => return Ok(New { path, file }),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => New::clear(&path)?,
                 Err(e) => return Err(e),
             }
         }
+        Err(file::busy())
     }
 
-    fn replace(mut self, target: &Path) -> io::Result<()> {
-        fs::rename(&self.path, target)?;
-        self.arrived = true;
-        Ok(())
+    /// Removes the file that a save left at `path` when it was stopped. What is
+    /// being written or is not of a save is refused.
+    fn clear(path: &Path) -> io::Result<()> {
+        let clear = || {
+            if !fs::symlink_metadata(path)?.is_file() {
+                return Err(io::Error::other("this is not a file"));
+            }
+            let left = fs::File::options().read(true).write(true).open(path)?;
+            file::own(&left, file::SOON)?;
+            if !file::is_left(&left)? {
+                return Err(io::Error::other("this file is not of a save"));
+            }
+            match file::is_at(&left, path)? {
+                true => fs::remove_file(path),
+                false => Ok(()),
+            }
+        };
+        clear().or_else(|e| match e.kind() {
+            // Another save was there first.
+            io::ErrorKind::NotFound => Ok(()),
+            io::ErrorKind::WouldBlock => Err(e),
+            kind => {
+                let place = path.display();
+                let problem = format!("{place}, where the new file is written first: {e}");
+                Err(io::Error::new(kind, problem))
+            }
+        })
     }
-}
 
-impl Drop for New {
-    fn drop(&mut self) {
-        if !self.arrived {
-            let _ = fs::remove_file(&self.path);
+    /// Keeps the file, once it is written, from other saves for as long as it
+    /// is open. Where one has put its own in its place, this is refused.
+    fn own(&self) -> io::Result<()> {
+        // A program that is being started here shares the lock until it runs.
+        file::own(&self.file, Duration::from_secs(5))?;
+        match file::is_at(&self.file, &self.path)? {
+            true => Ok(()),
+            false => Err(file::busy()),
         }
     }
 }

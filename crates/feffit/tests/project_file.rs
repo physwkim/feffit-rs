@@ -7,8 +7,11 @@ mod tree;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, SystemTime};
+use std::{env, thread};
 
 use feffit::project::{
     Attribute, Attributes, Data, Grid, Group, Link, Member, ProjectError, Value, open, save,
@@ -1129,14 +1132,164 @@ fn a_file_another_program_writes_is_not_replaced() {
     assert_ne!(fs::read(&path).unwrap(), old);
 }
 
+/// Where the program that [`Saver`] starts saves to.
+const SAVE_TO: &str = "FEFFIT_TEST_SAVE_TO";
+
+/// What [`Saver`] starts. Without a place to save to it does nothing.
+#[test]
+fn a_program_that_saves() {
+    if let Some(path) = env::var_os(SAVE_TO) {
+        let value = Data::from(Value::Whole(1));
+        let members = (0..3_000).map(|i| (i.to_string(), Member::Data(value.clone())));
+        let root = Group {
+            members: members.collect(),
+            ..Group::default()
+        };
+        write(Path::new(&path), &root).unwrap();
+    }
+}
+
+/// Another program in the middle of a save.
+struct Saver {
+    program: Child,
+    /// The file it writes first.
+    new: PathBuf,
+}
+
+impl Saver {
+    fn to(path: &Path) -> Saver {
+        let begun = SystemTime::now();
+        let mut program = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "a_program_that_saves"])
+            .env(SAVE_TO, path)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let written = |new: &PathBuf| {
+            let new = fs::metadata(new);
+            new.is_ok_and(|new| new.len() > 0 && new.modified().unwrap() > begun)
+        };
+        while program.try_wait().unwrap().is_none() {
+            let names = beside(path)
+                .into_iter()
+                .filter(|name| name.starts_with('.'));
+            if let Some(new) = names.map(|name| path.with_file_name(name)).find(written) {
+                return Saver { program, new };
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        panic!("it saved without a file beside {}", path.display());
+    }
+
+    /// Stops it, and returns the file it leaves.
+    fn stop(mut self) -> PathBuf {
+        self.program.kill().unwrap();
+        self.program.wait().unwrap();
+        self.new
+    }
+}
+
+#[test]
+fn a_save_that_is_stopped_leaves_one_file_until_the_next() {
+    let folder = Folder::new("stopped");
+    let path = folder.join("a.h5");
+    write(&path, &small()).unwrap();
+    let old = fs::read(&path).unwrap();
+    for _ in 0..2 {
+        Saver::to(&path).stop();
+        assert_eq!(beside(&path).len(), 2, "{:?}", beside(&path));
+        assert_eq!(fs::read(&path).unwrap(), old);
+    }
+    let last = group([("a", Value::Whole(1).into())]);
+    write(&path, &last).unwrap();
+    assert_eq!(beside(&path), ["a.h5"]);
+    assert_eq!(contents(&open(&path).unwrap()), contents(&last));
+}
+
+#[test]
+fn a_save_beside_another_is_refused_and_does_not_disturb_it() {
+    let folder = Folder::new("two");
+    let path = folder.join("a.h5");
+    write(&path, &small()).unwrap();
+    let other = Saver::to(&path);
+    let error = write(&path, &small()).unwrap_err().to_string();
+    assert_eq!(error, "another program is writing the file");
+    let Saver { mut program, new } = other;
+    let new = fs::File::open(new).unwrap();
+    // It comes to this when the other one has written it.
+    new.lock_shared().unwrap();
+    thread::sleep(Duration::from_millis(300));
+    drop(new);
+    assert!(program.wait().unwrap().success());
+    assert_eq!(open(&path).unwrap().members.len(), 3_000);
+    assert_eq!(beside(&path), ["a.h5"]);
+}
+
+#[test]
+fn of_saves_at_the_same_time_each_is_whole_or_refused() {
+    let folder = Folder::new("many");
+    let path = folder.join("a.h5");
+    let roots = [small(), group([("a", Value::Whole(1).into())])];
+    let saved = thread::scope(|scope| {
+        let savers = roots.each_ref().map(|root| {
+            scope.spawn(|| {
+                let saves = (0..40).map(|_| write(&path, root));
+                let refused = saves.filter_map(Result::err).map(|e| e.to_string());
+                refused.collect::<Vec<_>>()
+            })
+        });
+        savers.map(|saver| saver.join().unwrap())
+    });
+    for error in saved.iter().flatten() {
+        assert_eq!(error, "another program is writing the file");
+    }
+    assert!(saved.iter().map(Vec::len).sum::<usize>() < 80);
+    let last = contents(&open(&path).unwrap());
+    assert!(roots.iter().any(|root| contents(root) == last));
+    assert_eq!(beside(&path), ["a.h5"]);
+}
+
+#[test]
+fn what_no_save_left_is_not_removed() {
+    let folder = Folder::new("foreign beside");
+    let path = folder.join("a.h5");
+    let new = Saver::to(&path).stop();
+    let refused = || {
+        let names = beside(&path);
+        let error = write(&path, &small()).unwrap_err().to_string();
+        let name = new.file_name().unwrap().to_str().unwrap();
+        assert!(error.contains(name), "{error}");
+        assert_eq!(beside(&path), names);
+    };
+    fs::write(&new, "notes of mine").unwrap();
+    refused();
+    assert_eq!(fs::read_to_string(&new).unwrap(), "notes of mine");
+
+    fs::remove_file(&new).unwrap();
+    fs::create_dir(&new).unwrap();
+    refused();
+    fs::remove_dir(&new).unwrap();
+
+    #[cfg(unix)]
+    {
+        let project = folder.join("another.h5");
+        write(&project, &small()).unwrap();
+        std::os::unix::fs::symlink(&project, &new).unwrap();
+        refused();
+        assert!(fs::symlink_metadata(&new).unwrap().is_symlink());
+        assert_eq!(contents(&open(&project).unwrap()), contents(&small()));
+        fs::remove_file(&new).unwrap();
+    }
+
+    write(&path, &small()).unwrap();
+    assert!(!new.exists());
+}
+
 #[cfg(unix)]
 mod unix {
     use super::*;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, chown, symlink};
-    use std::process::Command;
     use std::sync::mpsc;
-    use std::thread;
-    use std::time::Duration;
 
     #[test]
     fn what_is_not_a_file_is_neither_read_nor_replaced() {
@@ -1250,6 +1403,33 @@ mod unix {
         assert_eq!(write(&path, &small()).unwrap(), None);
         let new = fs::metadata(&path).unwrap();
         assert_eq!((new.gid(), new.mode() & 0o777), (other, 0o660));
+    }
+
+    /// As another save does it where the file system has no locks.
+    #[test]
+    fn a_save_that_loses_its_new_file_to_another_changes_nothing() {
+        let folder = Folder::new("lost");
+        let path = folder.join("a.h5");
+        write(&path, &small()).unwrap();
+        let old = fs::read(&path).unwrap();
+        let Saver { mut program, new } = Saver::to(&path);
+        fs::remove_file(&new).unwrap();
+        fs::write(&new, "of another").unwrap();
+        assert!(!program.wait().unwrap().success());
+        assert_eq!(fs::read(&path).unwrap(), old);
+        assert_eq!(fs::read_to_string(&new).unwrap(), "of another");
+    }
+
+    /// Whoever could open what a stopped save left can be anybody.
+    #[test]
+    fn who_has_what_a_save_left_open_does_not_see_the_next_one() {
+        let folder = Folder::new("open left");
+        let path = folder.join("a.h5");
+        let left = fs::File::open(Saver::to(&path).stop()).unwrap();
+        let length = left.metadata().unwrap().len();
+        write(&path, &small()).unwrap();
+        assert_eq!(left.metadata().unwrap().len(), length);
+        assert_eq!(left.metadata().unwrap().nlink(), 0);
     }
 
     /// Runs itself again where a file cannot grow past 8 blocks, which looks
