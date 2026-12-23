@@ -69,6 +69,8 @@ struct Diff {
     area: Result<f64, String>,
     /// The range used, when it is less than the standard's.
     cut: Option<String>,
+    /// The energies left out for want of a derivative.
+    gaps: Option<String>,
 }
 
 pub struct DifferenceWindow {
@@ -110,6 +112,7 @@ impl Settings {
             e0: e0.ok(),
             area,
             cut: made.cut,
+            gaps: made.gaps,
         })
     }
 
@@ -481,8 +484,8 @@ impl DifferenceWindow {
                         ui.weak("The area under the difference between the red lines.");
                     }
                 }
-                if let Some(cut) = made.and_then(|d| d.cut.as_ref()) {
-                    ui.colored_label(ORANGE, cut);
+                for said in made.iter().flat_map(|d| [&d.cut, &d.gaps]).flatten() {
+                    ui.colored_label(ORANGE, said);
                 }
             }
             Mode::LogRatio => {
@@ -533,8 +536,8 @@ impl DifferenceWindow {
                     Err(e) => format!("no area: {e}"),
                 };
                 let mut msg = format!("{} difference: {area}", form.label());
-                if let Some(cut) = &diff.cut {
-                    msg.push_str(&format!("; {cut}"));
+                for said in [&diff.cut, &diff.gaps].into_iter().flatten() {
+                    msg.push_str(&format!("; {said}"));
                 }
                 let worked = Worked::new(msg, pair);
                 if a.make_group.unwrap_or(false) {

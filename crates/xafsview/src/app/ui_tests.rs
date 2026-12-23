@@ -4326,6 +4326,67 @@ fn a_difference_area_is_about_the_e0_found() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A derivative has no value at an energy measured three times: the difference
+/// of two says which energies it leaves out, in the window and to the client.
+#[test]
+fn a_difference_of_derivatives_names_the_repeated_energies_it_leaves_out() {
+    use crate::mcp::McpRequest as Ask;
+    use output_files::ask;
+    let dir = folder("diffgaps", &[("cu.dat", CU_XMU), ("over.dat", CU_XMU)]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("over.dat")]);
+    let measure = |h: &mut Harness<'static, XafsViewApp>, row: usize, times: usize| {
+        h.state_mut().session.change(1, |g| {
+            let (e, mu) = (g.energy[row], g.mu[row]);
+            for n in 1..times {
+                g.energy.insert(row, e);
+                g.mu.insert(row, mu + 1e-3 * n as f64);
+            }
+        });
+    };
+    let differ = |h: &mut Harness<'static, XafsViewApp>, standard: &str, data: &str, form: &str| {
+        let args = serde_json::json!({"standard": standard, "data": data, "form": form});
+        let args = serde_json::from_value(args).unwrap();
+        let told = ask(h, |reply| Ask::Difference { args, reply }).unwrap();
+        h.run();
+        let shown = h.query_all_by_label_contains("no derivative at").count();
+        assert_eq!(
+            shown,
+            usize::from(told.contains("no derivative at")),
+            "{told}"
+        );
+        told
+    };
+    let row = 110;
+    let at = h.state().session.groups[1].energy[row];
+
+    measure(&mut h, row, 2);
+    for form in ["deriv", "second_deriv"] {
+        let told = differ(&mut h, "cu", "over", form);
+        assert!(!told.contains("no derivative"), "{told}");
+    }
+    measure(&mut h, row, 2);
+    let said = format!("'over' has no derivative at {at} eV, measured 3 times");
+    for (standard, data, form) in [
+        ("over", "cu", "deriv"),
+        ("over", "cu", "second_deriv"),
+        ("cu", "over", "second_deriv"),
+    ] {
+        let told = differ(&mut h, standard, data, form);
+        assert!(told.ends_with(&format!("; {said}")), "{told}");
+    }
+    // The slope at the data's last reading there is a number.
+    for form in ["mu", "deriv"] {
+        let told = differ(&mut h, "cu", "over", form);
+        assert!(!told.contains("no derivative"), "{told}");
+    }
+    measure(&mut h, row + 20, 4);
+    let told = differ(&mut h, "over", "cu", "deriv");
+    let more = format!("; {said}, nor at 1 more measured so often");
+    assert!(told.ends_with(&more), "{told}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A difference is made of the energies both groups were measured at, and has
 /// no area beyond them.
 #[test]

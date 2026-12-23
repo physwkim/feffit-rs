@@ -10,7 +10,7 @@
 //! data ends, along the line through its last two points, and its area past
 //! the ends of the difference, along the spline.
 
-use super::{ProcessError, interp_extrapolated};
+use super::{NoSlope, ProcessError, interp_extrapolated};
 use crate::number;
 use crate::xasdata::XasGroup;
 use crate::xasproc::mathutils::dmude;
@@ -47,6 +47,15 @@ impl DiffForm {
             DiffForm::NormDeriv => "derivative of normalized μ(E)",
             DiffForm::SecondDeriv => "second derivative of μ(E)",
             DiffForm::NormSecondDeriv => "second derivative of normalized μ(E)",
+        }
+    }
+
+    /// How many times over it is a derivative.
+    fn order(self) -> usize {
+        match self {
+            DiffForm::Mu | DiffForm::Norm | DiffForm::Flat => 0,
+            DiffForm::Deriv | DiffForm::NormDeriv => 1,
+            DiffForm::SecondDeriv | DiffForm::NormSecondDeriv => 2,
         }
     }
 
@@ -92,6 +101,28 @@ pub struct Difference {
     /// The range used and that of the data, when it does not cover the
     /// standard's.
     pub cut: Option<String>,
+    /// The energies measured so often that the form has no value there, when
+    /// the difference is without one for them.
+    pub gaps: Option<String>,
+}
+
+/// The energies of `g` that leave its `form` without a value at `missing`.
+fn gaps(g: &XasGroup, form: DiffForm, missing: impl Iterator<Item = f64>) -> Option<String> {
+    let (e, reach) = (&g.energy, form.order());
+    let mut found = Vec::new();
+    for at in missing.filter(|_| reach > 0) {
+        let from = e.partition_point(|x| *x < at);
+        let to = e.partition_point(|x| *x <= at);
+        for row in from.saturating_sub(reach)..(to + reach).min(e.len()) {
+            found.extend(NoSlope::find(e, row..row + 1).filter(|n| !found.contains(n)));
+        }
+    }
+    let more = match found.len() {
+        0 => return None,
+        1 => String::new(),
+        n => format!(", nor at {} more measured so often", n - 1),
+    };
+    Some(format!("'{}' has {}{more}", g.label, found[0]))
 }
 
 /// `data` less `multiplier` times `standard`, both in `form`, on the
@@ -113,14 +144,22 @@ pub fn difference(
     let (lo, hi) = (s0.max(d0), s1.min(d1));
     let span = format!("'{}' was measured from {d0:?} to {d1:?} eV", data.label);
     let sign = if invert { -1.0 } else { 1.0 };
-    let (energy, diff): (Vec<f64>, Vec<f64>) =
-        interp_extrapolated(&data.energy, &yd, &standard.energy, f64::NAN)
-            .into_iter()
-            .zip(ys)
-            .zip(&standard.energy)
-            .filter(|(_, e)| (lo..=hi).contains(*e))
-            .map(|((d, s), e)| (*e, sign * (d - multiplier * s)))
-            .unzip();
+    let yd = interp_extrapolated(&data.energy, &yd, &standard.energy, f64::NAN);
+    let gaps: Vec<String> = [(standard, &ys), (data, &yd)]
+        .into_iter()
+        .filter_map(|(g, y)| {
+            let at = standard.energy.iter().zip(y);
+            let missing = at.filter(|(e, v)| (lo..=hi).contains(*e) && !v.is_finite());
+            gaps(g, form, missing.map(|(e, _)| *e))
+        })
+        .collect();
+    let (energy, diff): (Vec<f64>, Vec<f64>) = yd
+        .into_iter()
+        .zip(ys)
+        .zip(&standard.energy)
+        .filter(|(_, e)| (lo..=hi).contains(*e))
+        .map(|((d, s), e)| (*e, sign * (d - multiplier * s)))
+        .unzip();
     if energy.is_empty() {
         return Err(ProcessError::Invalid(format!(
             "no energy of '{}', {s0:?} to {s1:?} eV, was measured in both: {span}",
@@ -128,7 +167,12 @@ pub fn difference(
         )));
     }
     let cut = (d0 > s0 || d1 < s1).then(|| format!("E range used [{lo:?}, {hi:?}] eV: {span}"));
-    Ok(Difference { energy, diff, cut })
+    Ok(Difference {
+        energy,
+        diff,
+        cut,
+        gaps: (!gaps.is_empty()).then(|| gaps.join("; ")),
+    })
 }
 
 /// The area under `(x, y)` from `lo` to `hi`, as Athena integrates a
