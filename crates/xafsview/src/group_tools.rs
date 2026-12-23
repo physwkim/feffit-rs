@@ -385,11 +385,13 @@ fn having(
 }
 
 /// The group `given` names, as [`pick`] finds it, else the one `kept` from
-/// before: what it was picked for may have read something else than `what`.
+/// before. That one may have lost `what` since, or have been picked for
+/// something else, which a call that `reads` it refuses.
 pub fn pick_or_kept(
     groups: &Groups,
     given: &Option<GroupRef>,
     kept: Pick,
+    reads: bool,
     ok: impl Fn(&XasGroup) -> bool,
     what: &str,
 ) -> Result<Pick, String> {
@@ -397,10 +399,29 @@ pub fn pick_or_kept(
         Some(given) => Some(pick(groups, given, ok, what)?),
         None => {
             let kept = kept.at(groups);
-            kept.map(|i| having(groups, i, ok, what)).transpose()?
+            kept.map(|i| having(groups, i, |g| !reads || ok(g), what))
+                .transpose()?
         }
     };
     Ok(Pick::of(groups, i))
+}
+
+/// [`pick_or_kept`] of the groups with a check mark.
+pub fn marks_or_kept(
+    groups: &Groups,
+    given: &Option<Vec<GroupRef>>,
+    kept: &Marks,
+    reads: bool,
+    ok: impl Fn(&XasGroup) -> bool,
+    what: &str,
+) -> Result<Marks, String> {
+    if let Some(given) = given {
+        return Ok(Marks::of(groups, pick_each(groups, given, ok, what)?));
+    }
+    for i in kept.places(groups) {
+        having(groups, i, |g| !reads || ok(g), what)?;
+    }
+    Ok(kept.clone())
 }
 
 /// The one index in `labelled`, the `things` with this label.

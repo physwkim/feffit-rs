@@ -16,7 +16,7 @@ use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::align::{AlignFit, AlignWith, align_groups, apply_alignment};
 
 use crate::failures::reason;
-use crate::group_tools::{GroupChange, Pick, e0_line, has_mu, pick};
+use crate::group_tools::{GroupChange, Pick, e0_line, has_mu, pick_or_kept};
 use crate::import::{BatchSetup, ImportState};
 use crate::limit::{Limit, free};
 use crate::plot::RED;
@@ -752,10 +752,6 @@ impl WatcherWindow {
         {
             return Err("stop the watch to change its folder, pattern or interval".to_owned());
         }
-        let standard = match &a.standard {
-            Some(l) => Pick::of(groups, Some(pick(groups, l, has_mu, "μ(E)")?)),
-            None => self.standard,
-        };
         let action = match a.action.as_str() {
             "start" => {
                 let dir = a.dir.as_ref().map(|d| d.display().to_string());
@@ -779,6 +775,9 @@ impl WatcherWindow {
                 ));
             }
         };
+        let aligns = matches!(action, WatchAction::Start | WatchAction::Check)
+            && a.align.unwrap_or(self.align);
+        let standard = pick_or_kept(groups, &a.standard, self.standard, aligns, has_mu, "μ(E)")?;
         Ok(WatcherCall {
             kind,
             interval,

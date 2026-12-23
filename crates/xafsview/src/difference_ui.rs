@@ -582,8 +582,8 @@ impl DifferenceWindow {
             Mode::LogRatio => (has_chi as fn(&XasGroup) -> bool, "χ(k)"),
         };
         let kept = &self.settings;
-        let standard = pick_or_kept(groups, &a.standard, kept.standard, usable, what)?;
-        let data = pick_or_kept(groups, &a.data, kept.data, usable, what)?;
+        let standard = pick_or_kept(groups, &a.standard, kept.standard, true, usable, what)?;
+        let data = pick_or_kept(groups, &a.data, kept.data, true, usable, what)?;
         if standard.at(groups).is_none() || data.at(groups).is_none() {
             return Err("pick a standard and data".to_owned());
         }

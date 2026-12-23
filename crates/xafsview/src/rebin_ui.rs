@@ -357,11 +357,13 @@ impl RebinWindow {
                 return Err("groups are each made a rebinned group: give make_group".to_owned());
             }
             (None, Some(ls)) => pick_each(groups, ls, has_mu, "μ(E)")?,
-            (given, None) => pick_or_kept(groups, given, self.settings.target, has_mu, "μ(E)")?
-                .at(groups)
-                .or_else(|| groups.iter().position(has_mu))
-                .into_iter()
-                .collect(),
+            (given, None) => {
+                pick_or_kept(groups, given, self.settings.target, true, has_mu, "μ(E)")?
+                    .at(groups)
+                    .or_else(|| groups.iter().position(has_mu))
+                    .into_iter()
+                    .collect()
+            }
         };
         if which.is_empty() {
             return Err("pick a group with μ(E)".to_owned());

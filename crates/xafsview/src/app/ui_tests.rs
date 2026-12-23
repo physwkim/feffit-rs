@@ -4728,13 +4728,16 @@ fn a_saved_series_counts_the_fits_it_holds() {
     assert!(read.ends_with(&end), "{read}");
 
     let path = dir.join("none.txt");
-    let args = serde_json::from_value(json!({"series": true, "save": path})).unwrap();
-    let none = app.lcf.apply_mcp(&groups, &[3], &args).unwrap_err();
+    let outside = json!({"series": true, "save": path, "emin": 7000, "emax": 7100});
+    let outside = serde_json::from_value(outside).unwrap();
+    let refused = app.lcf.apply_mcp(&groups, &[3], &outside).unwrap_err();
+    assert_eq!(refused, "no checked group has normalized μ(E)");
+    let none = app.lcf.apply_mcp(&groups, &[2], &outside).unwrap_err();
     assert!(
         none.starts_with("no group was fitted: nothing to save\n"),
         "{none}"
     );
-    assert!(none.contains("\n# 0\t3\traw: "), "{none}");
+    assert!(none.contains("\n# 0\t2\tmix: "), "{none}");
     assert!(!path.exists());
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -10608,9 +10611,12 @@ fn a_training_names_the_spectra_it_leaves_out() {
 
     h.state_mut().session.change(1, |g| g.norm = None);
     let refused = train(&mut h, again("norm")).unwrap_err();
-    let why = "1 component(s) given; 2 needed; without normalized μ(E): low, high";
-    assert!(refused.contains(why), "{refused}");
-    h.get_by_label_contains(why);
+    let left_out = "; without normalized μ(E): low, high";
+    assert_eq!(refused, format!("Select ≥2 training spectra{left_out}."));
+    let why = format!("1 component(s) given; 2 needed{left_out}");
+    assert!(h.query_by_label_contains(&why).is_none());
+    click(&mut h, "Train");
+    h.get_by_label_contains(&why);
 
     h.state_mut()
         .session
@@ -20081,19 +20087,6 @@ impl ToolBench {
     /// [`settings`](Self::settings), the groups' data, and all that every tab
     /// and window shows but the log, the windows closed again.
     fn everything(&mut self) -> Vec<String> {
-        fn walk(node: egui_kittest::Node<'_>, out: &mut Vec<String>) {
-            let n = node.accesskit_node();
-            out.push(format!(
-                "{:?} {:?} {:?} {:?} {:?} {:?}",
-                n.role(),
-                n.label(),
-                n.value(),
-                n.numeric_value(),
-                n.toggled(),
-                n.is_selected()
-            ));
-            node.children().for_each(|c| walk(c, out));
-        }
         let mut out = self.settings();
         let app = self.h.state_mut();
         out.extend(
@@ -20108,14 +20101,112 @@ impl ToolBench {
         for t in Tab::ALL {
             self.h.state_mut().tab = t;
             self.h.step();
-            walk(self.h.root(), &mut out);
+            self.shown(&mut out);
         }
         self.h.state_mut().tab = tab;
         self.set_windows(true);
         self.h.step();
-        walk(self.h.root(), &mut out);
+        self.shown(&mut out);
         self.set_windows(false);
         out
+    }
+
+    /// [`settings`](Self::settings), and all that the tool's window shows.
+    fn window_of(&mut self, tool: &str) -> Vec<String> {
+        let mut out = self.settings();
+        self.h.state_mut().status = Default::default();
+        self.set_windows(false);
+        if let Ok((open, _)) = self.h.state_mut().mcp_window_slot(tool) {
+            *open = true;
+        }
+        self.h.step();
+        self.shown(&mut out);
+        self.set_windows(false);
+        out
+    }
+
+    /// All that is drawn, a line a widget.
+    fn shown(&self, out: &mut Vec<String>) {
+        fn walk(node: egui_kittest::Node<'_>, out: &mut Vec<String>) {
+            let n = node.accesskit_node();
+            out.push(format!(
+                "{:?} {:?} {:?} {:?} {:?} {:?}",
+                n.role(),
+                n.label(),
+                n.value(),
+                n.numeric_value(),
+                n.toggled(),
+                n.is_selected()
+            ));
+            node.children().for_each(|c| walk(c, out));
+        }
+        walk(self.h.root(), out);
+    }
+
+    /// What is wrong with the answer to the call `then` made after `first`
+    /// and after the groups `first` gives as `arg` went through `lose`.
+    fn kept_group(
+        &mut self,
+        tool: &str,
+        first: &serde_json::Value,
+        arg: &str,
+        then: &serde_json::Value,
+        lose: fn(&mut XasGroup),
+    ) -> Option<String> {
+        let app = self.h.state();
+        let start = (app.session.clone(), app.reduction.clone());
+        let named = &first[arg];
+        let prepare = |bench: &mut Self, lose: Option<fn(&mut XasGroup)>| {
+            let app = bench.h.state_mut();
+            (app.session, app.reduction) = start.clone();
+            if tool == "pca" {
+                let train = json!({"action": "train", "training": ["cu_000", "cu_002"]});
+                bench.call(tool, &train).unwrap();
+            }
+            if tool == "watcher" {
+                let _ = bench.call(tool, &json!({"action": "stop"}));
+            }
+            bench.call(tool, first).unwrap();
+            bench.set_windows(false);
+            let session = &mut bench.h.state_mut().session;
+            for i in 0..session.groups.len() {
+                let label = json!(session.groups[i].label);
+                let is_named = *named == label;
+                let is_named = is_named || named.as_array().is_some_and(|n| n.contains(&label));
+                if let Some(lose) = lose.filter(|_| is_named) {
+                    session.change(i, lose);
+                }
+            }
+        };
+        prepare(self, Some(lose));
+        let wrong = match self.call(tool, then) {
+            Err(_) => {
+                let mut change = |frames: usize| {
+                    prepare(self, Some(lose));
+                    let before = (0..frames).map(|_| self.window_of(tool)).last().unwrap();
+                    let refused = self.call(tool, then).unwrap_err();
+                    let now = self.window_of(tool);
+                    (now != before).then(|| format!("{refused}\n  {}", changed(&before, &now)))
+                };
+                // The window finds its place over a few frames.
+                change(1).and_then(|_| change(4))
+            }
+            Ok(said) => {
+                prepare(self, None);
+                let whole = self.call(tool, then);
+                let refused = (whole.as_ref() != Ok(&said)).then(|| {
+                    let mut given = then.clone();
+                    given[arg] = named.clone();
+                    prepare(self, Some(lose));
+                    self.call(tool, &given).err()
+                });
+                let refused = refused.flatten();
+                refused.map(|why| format!("{said}\n  given: {why}\n  whole: {whole:?}"))
+            }
+        };
+        let app = self.h.state_mut();
+        (app.session, app.reduction) = start;
+        wrong
     }
 
     fn set_windows(&mut self, open: bool) {
@@ -20333,6 +20424,129 @@ fn sweep_refuses_a_label_two_groups_share() {
         }
     }
     assert_refused(&mut bench, calls);
+    std::fs::remove_dir_all(&bench.dir).unwrap();
+}
+
+/// Each argument of each tool that names groups, left out of a call after one
+/// that gave it and after its groups lost their norm, χ and E0, or their μ(E)
+/// too: a refusal leaves the tool's window as it was, and a call refused with
+/// the groups given is refused with them kept, unless it reads nothing of
+/// what they lost and so answers as before.
+#[test]
+fn sweep_checks_a_group_kept_from_a_call_before() {
+    type Lose = fn(&mut XasGroup);
+    let lost: [(&str, Lose); 2] = [
+        ("all but μ(E)", XasGroup::clear_derived),
+        ("all", |g| {
+            g.clear_derived();
+            (g.energy, g.mu, g.reference) = (Vec::new(), Vec::new(), None);
+        }),
+    ];
+    // (tool, the call that gives the groups, their argument, the calls after)
+    type Kept = (String, serde_json::Value, String, Vec<serde_json::Value>);
+    let kept = |bench: &ToolBench| -> Vec<Kept> {
+        let mut out = Vec::new();
+        for tool in crate::mcp::XafsMcp::tool_router().list_all() {
+            let properties = tool.input_schema.get("properties");
+            let properties = properties.and_then(serde_json::Value::as_object);
+            let of_groups = (properties.into_iter().flatten())
+                .filter(|(_, schema)| schema.to_string().contains("GroupRef"));
+            let examples = bench.examples();
+            let examples = examples.iter().filter(|(t, _)| *t == tool.name);
+            for (arg, _) in of_groups {
+                let mut after: Vec<serde_json::Value> = Vec::new();
+                for (_, example) in examples.clone() {
+                    let mut then = example.clone();
+                    let args = then.as_object_mut().unwrap();
+                    args.remove(arg);
+                    let mut on = args.clone();
+                    // A switch left out does what it does by itself.
+                    on.retain(|_, v| *v != json!(false));
+                    for then in [then, on.into()] {
+                        if !after.contains(&then) {
+                            after.push(then);
+                        }
+                    }
+                }
+                let before = out.len();
+                for (_, first) in examples.clone().filter(|(_, e)| e.get(arg).is_some()) {
+                    let tool = tool.name.to_string();
+                    out.push((tool, first.clone(), arg.clone(), after.clone()));
+                }
+                assert!(out.len() > before, "{}: no example gives {arg}", tool.name);
+            }
+        }
+        out
+    };
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let wrong: Vec<String> = std::thread::scope(|s| {
+        let runs: Vec<_> = (0..3)
+            .map(|n| {
+                let (next, kept) = (&next, &kept);
+                s.spawn(move || {
+                    let mut bench = ToolBench::new(&format!("sweepkept{n}"));
+                    let mut wrong = Vec::new();
+                    let kept = kept(&bench);
+                    while let Some((tool, first, arg, after)) =
+                        kept.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                    {
+                        for (what, lose) in lost {
+                            for then in after {
+                                let why = bench.kept_group(tool, first, arg, then, lose);
+                                wrong.extend(why.map(|why| {
+                                    format!("{tool} {first}, {arg} lost {what}, then {then}: {why}")
+                                }));
+                            }
+                        }
+                    }
+                    std::fs::remove_dir_all(&bench.dir).unwrap();
+                    wrong
+                })
+            })
+            .collect();
+        runs.into_iter().flat_map(|r| r.join().unwrap()).collect()
+    });
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// A watch that aligns is neither started nor made to look for scans while the
+/// standard picked before has no μ(E).
+#[test]
+fn a_watch_checks_the_standard_kept_from_a_call_before() {
+    let mut bench = ToolBench::new("watchkept");
+    let watch = |action: &str, align: bool| {
+        json!({
+            "action": action, "dir": bench.dir, "pattern": "cu", "interval": 3600,
+            "align": align,
+        })
+    };
+    let [start, start_alone, check, check_alone] = [
+        ("start", true),
+        ("start", false),
+        ("check", true),
+        ("check", false),
+    ]
+    .map(|(action, align)| watch(action, align));
+    let pick = json!({"action": "status", "standard": "cu_000"});
+    bench.call("watcher", &pick).unwrap();
+    bench.h.state_mut().session.change(0, |g| {
+        g.clear_derived();
+        (g.energy, g.mu) = (Vec::new(), Vec::new());
+    });
+    let why = "group 0 \"cu_000\" has no μ(E)";
+    assert_eq!(bench.call("watcher", &start).unwrap_err(), why);
+    assert_eq!(
+        bench.call("watcher", &json!({"action": "status"})).unwrap(),
+        "not watching"
+    );
+    bench.call("watcher", &start_alone).unwrap();
+    assert_eq!(bench.call("watcher", &check).unwrap_err(), why);
+    bench.call("watcher", &check_alone).unwrap();
     std::fs::remove_dir_all(&bench.dir).unwrap();
 }
 

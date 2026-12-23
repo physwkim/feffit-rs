@@ -648,7 +648,7 @@ impl SelfAbsWindow {
             "χ(k)"
         };
         let kept = self.settings.target;
-        let target = pick_or_kept(groups, &a.group, kept, algorithm.usable(), what)?;
+        let target = pick_or_kept(groups, &a.group, kept, true, algorithm.usable(), what)?;
         let edge = a.edge.as_ref().map(|e| e.to_ascii_uppercase());
         if let Some(e) = edge.as_ref().filter(|e| !EDGES.contains(&e.as_str())) {
             return Err(format!("unknown edge {e:?}; one of {EDGES:?}"));

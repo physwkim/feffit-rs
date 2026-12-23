@@ -16,7 +16,9 @@ use xraydb::XrayDb;
 
 use crate::chi_io::one_line;
 use crate::failures::{Failures, reason};
-use crate::group_tools::{Pick, Said, e0_lines, has_norm, pick, pick_each, show_e0_notes, without};
+use crate::group_tools::{
+    Pick, Said, e0_lines, has_norm, pick_each, pick_or_kept, show_e0_notes, without,
+};
 use crate::limit::free;
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
 use crate::session::{Groups, Held, Stamp};
@@ -895,10 +897,8 @@ impl PeakFitWindow {
         };
         let which: Vec<usize> = match (&a.group, &a.groups) {
             (Some(_), Some(_)) => return Err("give group or groups, not both".to_owned()),
-            (Some(l), None) => vec![pick(groups, l, has_norm, "normalized μ(E)")?],
             (None, Some(ls)) => pick_each(groups, ls, has_norm, "normalized μ(E)")?,
-            (None, None) => self
-                .target
+            (l, None) => pick_or_kept(groups, l, self.target, true, has_norm, "normalized μ(E)")?
                 .at(groups)
                 .or_else(|| groups.iter().position(has_norm))
                 .into_iter()

@@ -23,7 +23,7 @@ use rsplot::YAxis;
 
 use crate::chi_io::one_line;
 use crate::group_tools::{
-    GroupRef, Marks, Pick, Said, e0_lines, group_checkboxes, pick, pick_each, show_e0_notes,
+    Marks, Pick, Said, e0_lines, group_checkboxes, marks_or_kept, pick_or_kept, show_e0_notes,
     without,
 };
 use crate::limit::{Limit, free};
@@ -82,14 +82,27 @@ fn normalized_checkboxes(
     changed
 }
 
-/// [`pick`] among what the selector combos and checkboxes offer.
-fn normalized_index(groups: &[XasGroup], given: &GroupRef) -> Result<usize, String> {
-    pick(groups, given, |g| g.norm.is_some(), "normalized μ(E)")
+/// What the selector combos and checkboxes offer.
+fn normalized(g: &XasGroup) -> bool {
+    g.norm.is_some()
 }
 
-/// [`pick_each`] among the same.
-fn normalized_indices(groups: &[XasGroup], given: &[GroupRef]) -> Result<Vec<usize>, String> {
-    pick_each(groups, given, |g| g.norm.is_some(), "normalized μ(E)")
+/// What a group [`normalized`] has.
+const NORMALIZED: &str = "normalized μ(E)";
+
+/// The checked spectra that have the array, which a training uses, and what
+/// is said of the others.
+fn training_set(groups: &Groups, checked: &Marks, use_flat: bool) -> (Vec<usize>, String) {
+    let (used, left_out): (Vec<_>, Vec<_>) = checked
+        .places(groups)
+        .into_iter()
+        .partition(|&i| array_xy(&groups[i], use_flat).is_some());
+    let what = if use_flat {
+        "flattened μ(E)"
+    } else {
+        NORMALIZED
+    };
+    (used, without(groups, &left_out, what))
 }
 
 /// The labels of the groups `at`, for a settings line.
@@ -610,10 +623,8 @@ impl LcfWindow {
         }
         self.range.emin = emin.or(self.range.emin);
         self.range.emax = emax.or(self.range.emax);
-        if let Some(picked) = standards {
-            self.components = Marks::of(groups, picked);
-            self.dirty = true;
-        }
+        self.dirty |= standards != self.components;
+        self.components = standards;
         if let Some(b) = a.bounded {
             self.bounded = b;
         }
@@ -671,40 +682,36 @@ impl LcfWindow {
         checked: &[usize],
         a: &crate::mcp::LcfArgs,
     ) -> Result<LcfCall, String> {
-        let target = match &a.target {
-            Some(label) => Pick::of(groups, Some(normalized_index(groups, label)?)),
-            None => self.target,
-        };
+        let series = a.series == Some(true);
+        let runs = !series && a.run.unwrap_or(true);
+        let target = pick_or_kept(groups, &a.target, self.target, runs, normalized, NORMALIZED)?;
         let use_flat = a.array.as_deref().map(parse_array).transpose()?;
-        let standards = a
-            .standards
-            .as_ref()
-            .map(|labels| normalized_indices(groups, labels))
-            .transpose()?;
+        let kept = &self.components;
+        let reads = runs || series;
+        let standards = marks_or_kept(groups, &a.standards, kept, reads, normalized, NORMALIZED)?;
         let emin = free(&a.emin, ANY_ENERGY);
         let emax = free(&a.emax, ANY_ENERGY);
-        // The standards checked once the call is applied, but `except`.
-        let counted = |except: Option<usize>| match &standards {
-            Some(picked) => picked.iter().filter(|&&i| Some(i) != except).count(),
-            None => self.standards(groups, except).len(),
-        };
-        if a.save.is_some() && a.series != Some(true) {
+        if a.save.is_some() && !series {
             return Err("save writes the series table: give series true".to_owned());
         }
         if let Some(p) = &a.save {
             p.check_save()?;
         }
-        if a.series == Some(true) {
-            if checked.is_empty() || counted(None) < 2 {
+        if series {
+            if checked.is_empty() || standards.places(groups).len() < 2 {
                 return Err("Check groups to fit and pick ≥2 standards.".to_owned());
+            }
+            if !checked.iter().any(|&i| normalized(&groups[i])) {
+                return Err(format!("no checked group has {NORMALIZED}"));
             }
             let (lo, hi) = self.seeded_range(groups, target, a.target.is_some()).ends();
             if emin.unwrap_or(lo) >= emax.unwrap_or(hi) {
                 return Err("Set the E range, emin below emax.".to_owned());
             }
-        } else if a.run.unwrap_or(true) {
+        } else if runs {
             let at = target.at(groups);
-            if at.is_none() || counted(at) < 2 {
+            let standards = standards.places(groups).into_iter();
+            if at.is_none() || standards.filter(|&i| Some(i) != at).count() < 2 {
                 return Err("Pick a target and ≥2 standards.".to_owned());
             }
         }
@@ -1257,22 +1264,25 @@ impl PcaWindow {
     /// the window left as it is: the training set, the array, the unknown
     /// and the action.
     fn check_mcp(&self, groups: &Groups, a: &crate::mcp::PcaArgs) -> Result<PcaCall, String> {
-        let training = a
-            .training
-            .as_ref()
-            .map(|labels| normalized_indices(groups, labels))
-            .transpose()?;
+        // A training leaves out those that lost the array, and says so.
+        let kept = &self.training;
+        let training = marks_or_kept(groups, &a.training, kept, false, normalized, NORMALIZED)?;
         let use_flat = a.array.as_deref().map(parse_array).transpose()?;
-        let target = match &a.unknown {
-            Some(label) => Pick::of(groups, Some(normalized_index(groups, label)?)),
-            None => self.target,
-        };
         let action = match a.action.as_deref().map(str::to_ascii_lowercase).as_deref() {
             None => None,
             Some("train") => Some(PcaAction::Train),
             Some("fit") => Some(PcaAction::Fit),
             Some(other) => return Err(format!("unknown action {other:?}; train or fit")),
         };
+        let fits = matches!(action, Some(PcaAction::Fit));
+        let target = pick_or_kept(
+            groups,
+            &a.unknown,
+            self.target,
+            fits,
+            normalized,
+            NORMALIZED,
+        )?;
         // The slider offers the components of the model trained, which a
         // training sets afresh.
         let ncomps = if let Some(n) = &a.ncomps {
@@ -1287,15 +1297,10 @@ impl PcaWindow {
         } else {
             None
         };
-        let ntrain = match &training {
-            Some(picked) => Marks::of(groups, picked.iter().copied())
-                .places(groups)
-                .len(),
-            None => self.training.places(groups).len(),
-        };
+        let (used, left_out) = training_set(groups, &training, use_flat.unwrap_or(self.use_flat));
         match action {
-            Some(PcaAction::Train) if ntrain < 2 => {
-                return Err("Select ≥2 training spectra.".to_owned());
+            Some(PcaAction::Train) if used.len() < 2 => {
+                return Err(format!("Select ≥2 training spectra{left_out}."));
             }
             Some(PcaAction::Fit) if self.trained.get(groups).is_none() => {
                 return Err("Train first.".to_owned());
@@ -1330,10 +1335,8 @@ impl PcaWindow {
             ncomps,
         } = self.check_mcp(groups, a)?;
         self.open = true;
-        if let Some(picked) = training {
-            self.training = Marks::of(groups, picked);
-            self.dirty = true;
-        }
+        self.dirty |= training != self.training;
+        self.training = training;
         if let Some(flat) = use_flat {
             self.use_flat = flat;
             self.dirty = true;
@@ -1402,26 +1405,10 @@ impl PcaWindow {
         Ok(out.join("\n"))
     }
 
-    /// The checked spectra that have the array, which a training uses, and
-    /// what is said of the others.
-    fn training_set(&self, groups: &Groups) -> (Vec<usize>, String) {
-        let (used, left_out): (Vec<_>, Vec<_>) = self
-            .training
-            .places(groups)
-            .into_iter()
-            .partition(|&i| array_xy(&groups[i], self.use_flat).is_some());
-        let what = if self.use_flat {
-            "flattened μ(E)"
-        } else {
-            "normalized μ(E)"
-        };
-        (used, without(groups, &left_out, what))
-    }
-
     /// What a training uses, as the controls are now.
     fn settings(&self, groups: &Groups) -> String {
         let (emin, emax) = self.range(groups);
-        let (used, left_out) = self.training_set(groups);
+        let (used, left_out) = training_set(groups, &self.training, self.use_flat);
         format!(
             "training {}, array {}, E range [{emin:?}, {emax:?}] eV{left_out}",
             names(groups, &used),
@@ -1450,7 +1437,7 @@ impl PcaWindow {
         self.trained.clear();
         self.reco.clear();
         self.dirty = true;
-        let (used, left_out) = self.training_set(groups);
+        let (used, left_out) = training_set(groups, &self.training, self.use_flat);
         // A group checked but without the array is why a training fails too.
         let checked = groups.stamps(self.training.places(groups));
         let curves: Vec<_> = used
@@ -1627,7 +1614,7 @@ impl PcaWindow {
 struct LcfCall {
     target: Pick,
     use_flat: Option<bool>,
-    standards: Option<Vec<usize>>,
+    standards: Marks,
     emin: Option<f64>,
     emax: Option<f64>,
 }
@@ -1635,7 +1622,7 @@ struct LcfCall {
 /// A `pca` call checked by [`PcaWindow::check_mcp`]: the training set, the
 /// array, the unknown and the action; a field left `None` keeps the window's.
 struct PcaCall {
-    training: Option<Vec<usize>>,
+    training: Marks,
     use_flat: Option<bool>,
     target: Pick,
     action: Option<PcaAction>,

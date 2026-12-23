@@ -19,7 +19,7 @@ use rsplot::YAxis;
 use xraydb::XrayDb;
 
 use crate::failures::reason;
-use crate::group_tools::{Pick, Said, e0_tails, pick};
+use crate::group_tools::{Pick, Said, e0_tails, has_mu, pick_or_kept};
 use crate::limit::Limit;
 use crate::plot::{BLUE, ORANGE, RED};
 use crate::session::{Groups, Held};
@@ -361,13 +361,8 @@ impl MbackWindow {
     /// Every argument of an `mback` call checked, and what its run needs,
     /// the window left as it is: the spectrum, Z and the edge.
     fn check_mcp(&self, groups: &Groups, a: &crate::mcp::MbackArgs) -> Result<MbackCall, String> {
-        let target = match &a.spectrum {
-            Some(g) => {
-                let place = pick(groups, g, |g| !g.mu.is_empty(), "μ(E)")?;
-                Pick::of(groups, Some(place))
-            }
-            None => self.target,
-        };
+        let runs = a.run.unwrap_or(true);
+        let target = pick_or_kept(groups, &a.spectrum, self.target, runs, has_mu, "μ(E)")?;
         let z = Z.check_opt(&a.z)?;
         let edge = match a.edge.as_deref().map(str::to_ascii_uppercase).as_deref() {
             None => None,
@@ -377,7 +372,7 @@ impl MbackWindow {
             Some("L3") => Some(EdgeSel::L3),
             Some(other) => return Err(format!("unknown edge {other:?}; one of K, L1, L2, L3")),
         };
-        if a.run.unwrap_or(true) {
+        if runs {
             let g = target.get(groups);
             let g = g.ok_or("Pick a spectrum with μ(E).")?;
             let held = self.held(Some(g), self.given && a.spectrum.is_none());

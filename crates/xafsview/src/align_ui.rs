@@ -766,7 +766,8 @@ impl AlignWindow {
         );
         let (standard, data, target) = match mode {
             Mode::Align => {
-                let standard = pick_or_kept(groups, &a.standard, self.standard, usable, what)?;
+                let standard =
+                    pick_or_kept(groups, &a.standard, self.standard, true, usable, what)?;
                 let data = match &a.data {
                     Some(labels) => Marks::of(groups, pick_each(groups, labels, usable, what)?),
                     None => self.data.clone(),
@@ -784,7 +785,7 @@ impl AlignWindow {
                 (standard, data, self.target)
             }
             Mode::Calibrate => {
-                let target = pick_or_kept(groups, &a.group, self.target, usable, what)?;
+                let target = pick_or_kept(groups, &a.group, self.target, true, usable, what)?;
                 let Some(g) = target.get(groups) else {
                     return Err("pick a group to calibrate".to_owned());
                 };
