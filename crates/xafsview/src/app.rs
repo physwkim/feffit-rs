@@ -5350,8 +5350,14 @@ impl XafsViewApp {
                                 }
                             });
                             if let Some(g) = self.session.current_group() {
-                                let of_background = [g.standard_note(), g.background_note()];
-                                for note in of_background.into_iter().flatten() {
+                                let of_curves = [
+                                    g.standard_note(),
+                                    g.background_note(),
+                                    g.background_window_note(),
+                                    g.ft_window_note(),
+                                    g.back_ft_window_note(),
+                                ];
+                                for note in of_curves.into_iter().flatten() {
                                     ui.colored_label(ui.visuals().warn_fg_color, note);
                                 }
                             }

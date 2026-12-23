@@ -307,22 +307,35 @@ impl<'g> Worked<'g> {
 /// A report's tail counting those of `groups` that have each note of
 /// [`XasGroup::notes`].
 pub fn note_counts<'a>(groups: impl Iterator<Item = &'a XasGroup> + Clone) -> String {
-    let count = |has: fn(&XasGroup) -> Option<String>, what: &str| match groups
-        .clone()
-        .filter(|g| has(g).is_some())
-        .count()
-    {
-        0 => String::new(),
-        n => format!(", {n} {what}"),
-    };
-    count(
-        XasGroup::e0_note,
-        "with an E₀ set outside the data or before a shift",
-    ) + &count(XasGroup::standard_note, "with a short χ(k) standard")
-        + &count(
+    type Note = fn(&XasGroup) -> Option<String>;
+    let notes: [(Note, &str); 6] = [
+        (
+            XasGroup::e0_note,
+            "with an E₀ set outside the data or before a shift",
+        ),
+        (XasGroup::standard_note, "with a short χ(k) standard"),
+        (
             XasGroup::background_note,
             "with a background whose search gave up",
-        )
+        ),
+        (
+            XasGroup::background_window_note,
+            "with a background window that lets nothing through",
+        ),
+        (
+            XasGroup::ft_window_note,
+            "with a k window that leaves χ(R) at 0",
+        ),
+        (
+            XasGroup::back_ft_window_note,
+            "with an R window that leaves χ(q) at 0",
+        ),
+    ];
+    let count = |(note, what): (Note, &str)| {
+        let with = groups.clone().filter(|g| note(g).is_some()).count();
+        (with > 0).then(|| format!(", {with} {what}"))
+    };
+    notes.into_iter().filter_map(count).collect()
 }
 
 /// What a run over several groups did, and on which of them it failed.

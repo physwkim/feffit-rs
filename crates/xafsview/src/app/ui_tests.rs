@@ -795,6 +795,133 @@ fn a_background_whose_search_gave_up_is_told_by_group() {
     assert_eq!([0, 1].map(on_panel), [1, 0]);
 }
 
+/// A window that lets nothing through is told with each group reduced behind it,
+/// by every reduction and beside its curves, until it is reduced behind another.
+#[test]
+fn a_window_that_lets_nothing_through_is_told_by_group() {
+    use crate::mcp::McpRequest as Ask;
+    use feffit::xasdata::Window;
+    use output_files::ask;
+    use serde_json::{from_value, json};
+    type App = Harness<'static, XafsViewApp>;
+    const NOTES: [&str; 3] = [
+        "the background was not fitted to χ(R) below rbkg: its dk must be",
+        "χ(R) is 0 at every point: its dk must be",
+        "χ(q) is 0 at every point: its dr must be",
+    ];
+    const COUNTED: [&str; 3] = [
+        "with a background window that lets nothing through",
+        "with a k window that leaves χ(R) at 0",
+        "with an R window that leaves χ(q) at 0",
+    ];
+    fn told(text: &str, of: &[&str]) {
+        for note in NOTES {
+            let lines = text.lines().filter(|l| l.contains(note));
+            let of_group = |(line, group): (&str, &&str)| line.contains(*group);
+            assert!(lines.clone().zip(of).all(of_group), "{of:?}: {text}");
+            assert_eq!(lines.count(), of.len(), "{note}: {text}");
+        }
+    }
+    fn counted(text: &str, n: usize) {
+        for what in COUNTED {
+            assert!(text.contains(&format!(", {n} {what}")), "{what}: {text}");
+        }
+    }
+    let texts = [0.0, 1.0, 2.0].map(shifted);
+    let names = ["a.dat", "b.dat", "c.dat"];
+    let files: Vec<_> = names.into_iter().zip(texts.iter().map(|t| &**t)).collect();
+    let dir = folder("blankwindow", &files);
+    let mut h = harness();
+    load(&mut h, &[dir.join("a.dat"), dir.join("b.dat")]);
+    h.state_mut().tab = Tab::Autobk;
+    h.state_mut().session.folders.autobk_dir = Some(dir.clone());
+    h.state_mut().session.current = Some(0);
+    h.state_mut().session.selected.clear();
+    h.run();
+    let taper = |h: &mut App, width: f64| {
+        let r = &mut h.state_mut().reduction;
+        [r.spl_window, r.window, r.rwindow] = [Window::Kaiser; 3];
+        [r.spl_dk, r.dk, r.dr] = [width; 3];
+    };
+    let by_hand = |h: &mut App, rbkg: &str| {
+        type_in(h, "Rbkg", rbkg);
+        h.key_press(egui::Key::Enter);
+        h.run();
+        let line = h.state().status.line().to_owned();
+        assert!(line.starts_with("AUTOBK preview: "), "{line}");
+        let beside = |note| {
+            h.query_all_by_label_contains(note).any(|n| {
+                let n = n.accesskit_node();
+                n.label().or_else(|| n.value()).unwrap().starts_with(note)
+            })
+        };
+        (line, NOTES.map(beside))
+    };
+    taper(&mut h, 0.1);
+    let (line, beside) = by_hand(&mut h, "1.1");
+    told(&line, &[]);
+    assert_eq!(beside, [false; 3]);
+    taper(&mut h, 0.0);
+    let (line, beside) = by_hand(&mut h, "1.2");
+    told(&line, &["a: "]);
+    assert_eq!(beside, [true; 3]);
+
+    let reply = ask(&mut h, |reply| Ask::RunAutobk { reply }).unwrap();
+    told(&reply, &["a: "]);
+    let (_, saved) = reply.split_once("saved ").unwrap();
+    let chi = saved.split(" + ").next().unwrap();
+    told(&std::fs::read_to_string(dir.join(chi)).unwrap(), &["# "]);
+
+    let reply = ask(&mut h, |reply| Ask::RunMultiAutobk { reply }).unwrap();
+    told(&reply, &["a: ", "b: "]);
+    counted(&reply, 2);
+
+    let args = json!({"stage": [dir.join("c.dat")], "start": true});
+    let args = from_value(args).unwrap();
+    let reply = ask(&mut h, |reply| Ask::OpenData { args, reply }).unwrap();
+    told(&reply, &["c: "]);
+    counted(&reply, 1);
+
+    let watcher = |h: &mut App, action: &str| {
+        let args = json!({"action": action, "dir": dir, "pattern": "w", "interval": 3600});
+        let args = from_value(args).unwrap();
+        ask(h, |reply| Ask::Watcher { args, reply }).unwrap()
+    };
+    watcher(&mut h, "start");
+    for name in ["w.001", "w.002"] {
+        std::fs::write(dir.join(name), CU_XMU).unwrap();
+        watcher(&mut h, "check");
+    }
+    let mut status = watcher(&mut h, "status");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while !status.contains(": 1 scan(s) imported") {
+        assert!(std::time::Instant::now() < deadline, "{status}");
+        status = watcher(&mut h, "status");
+    }
+    told(&status, &["w_001: "]);
+    watcher(&mut h, "stop");
+    settle(&mut h);
+
+    // Athena computes these windows with a taper of 0.1: a save tells so, and a
+    // project read has it.
+    let project = |h: &mut App, action: &str| {
+        let args = json!({"action": action, "path": dir.join("blank.prj")});
+        let args = from_value(args).unwrap();
+        ask(h, |reply| Ask::Athena { args, reply }).unwrap()
+    };
+    let reply = project(&mut h, "save");
+    assert!(reply.contains("which Athena computes a Kaiser window with"));
+    told(&project(&mut h, "open"), &[]);
+
+    h.state_mut().session.current = Some(0);
+    h.run();
+    taper(&mut h, 0.1);
+    let (line, beside) = by_hand(&mut h, "1.3");
+    told(&line, &[]);
+    assert_eq!(beside, [false; 3]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// An E0 set outside the data stays set, as in larch, and whatever finds its
 /// own in its place says so, once for each group, with both.
 #[test]
