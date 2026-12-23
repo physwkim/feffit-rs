@@ -213,14 +213,19 @@ impl Imported {
                         Err("is not used: it is itself another group's standard".to_owned())
                     }
                     (Some(k), Some(chi), Some(Ok(()))) => check_standard(k, chi)
-                        .map(|()| (k.clone(), chi.clone()))
+                        .map(|()| (k.clone(), chi.clone(), standard.group.chi_notes()))
                         .map_err(|e| format!("is not used: {e}")),
+                    (.., Some(Err(e))) => Err(format!("has no χ(k), so it is not used: {e}")),
                     _ => Err("has no χ(k), so it is not used".to_owned()),
                 };
                 let label = standard.group.label.clone();
                 match found {
-                    Ok((k, chi)) => {
+                    Ok((k, chi, known)) => {
                         let item = &mut groups[i];
+                        notes.extend(known.into_iter().map(|note| {
+                            let of = &item.group.label;
+                            format!("'{of}': its background standard '{label}': {note}")
+                        }));
                         if let Some(record) = &mut item.group.athena {
                             record.standard = Some((k.clone(), chi.clone()));
                         }

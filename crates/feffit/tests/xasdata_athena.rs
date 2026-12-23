@@ -1359,6 +1359,125 @@ fn a_reference_foil_is_a_background_standard() {
     assert_eq!(none, ("None".to_owned(), vec![]));
 }
 
+/// Whoever opens a project is told what is known of the χ(k) of a standard with
+/// each group it serves: a foil taken into its group has nobody else to say it.
+#[test]
+fn what_is_known_of_a_standard_is_told_with_the_groups_it_serves() {
+    let read = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+    let above = |i: i32| f64::from(if i < 9 { 10 * i - 100 } else { 4 * i - 46 });
+    let mu = |e: f64| {
+        let k = (0.2624683 * e.max(0.0)).sqrt();
+        let wave = 3.0 * (4.4 * k + 0.5).sin() * (-0.1 * k).exp() / (1.0 + k);
+        0.2 + 1.0 / (1.0 + (-e / 1.5).exp()) + wave - 0.0005 * e.max(0.0)
+    };
+    let mut few = read.records[0].clone();
+    few.x = (0..27).map(|i| 8979.0 + above(i)).collect();
+    few.y = (0..27).map(|i| mu(above(i))).collect();
+    few.stddev = None;
+    let gives_up = [
+        ("bkg_e0", "8979"),
+        ("bkg_step", "1"),
+        ("bkg_fixstep", "1"),
+        ("bkg_clamp1", "0"),
+        ("bkg_clamp2", "1000"),
+        ("bkg_rbkg", "1"),
+        ("bkg_spl1", "0"),
+        ("bkg_spl2", "20"),
+        ("bkg_kw", "1"),
+        ("bkg_kwindow", "hanning"),
+        ("bkg_dk", "0.1"),
+    ];
+    let mut base = base();
+    base.autobk.nfft = 512;
+
+    type Args<'a> = &'a [(&'a str, &'a str)];
+    let notes = |foil: &AthenaRecord, args: Args, label: &str| {
+        let record = |of: &AthenaRecord, key: &str, label: &str, standard: &str| {
+            let mut r = of.clone();
+            r.key = key.to_owned();
+            (r.i0, r.signal) = (None, None);
+            r.set_arg("label", label);
+            r.set_arg("bkg_stan", standard);
+            r
+        };
+        let served = |key: &str| record(&read.records[1], key, key, "foil");
+        let mut records = vec![
+            record(foil, "foil", label, "None"),
+            served("data"),
+            served("other"),
+            served("xanes"),
+        ];
+        for (key, value) in args {
+            records[0].set_arg(key, *value);
+        }
+        records[0].set_arg("reference", "data");
+        records[1].set_arg("reference", "foil");
+        records[3].set_arg("is_xanes", "1");
+        let project = AthenaProject {
+            records,
+            ..read.clone()
+        };
+        let reduced = project.to_groups(&base).reduce(|| {});
+        for (g, done) in &reduced.groups {
+            assert!(done.is_ok(), "{args:?}: {}: {done:?}", g.label);
+        }
+        let labels = reduced.groups.iter().map(|(g, _)| g.label.clone());
+        let labels: Vec<String> = labels.collect();
+        let mut told = reduced.notes;
+        told.retain(|note| note.contains("standard"));
+        (labels, told)
+    };
+
+    let cases: [(&AthenaRecord, Args, Option<&str>); 5] = [
+        (&read.records[0], &[], None),
+        (
+            &read.records[0],
+            &[("bkg_e0", "5000")],
+            Some("E0 5000.00 eV is outside its energies: computed at "),
+        ),
+        // A peak between two points of the k grid.
+        (
+            &read.records[0],
+            &[
+                ("bkg_kwindow", "gaussian"),
+                ("bkg_dk", "0.0005"),
+                ("bkg_spl1", "0"),
+                ("bkg_spl2", "10.05"),
+                ("bkg_clamp1", "0"),
+                ("bkg_clamp2", "0"),
+            ],
+            Some("the background was not fitted to χ(R) below rbkg: its "),
+        ),
+        // Its transform serves nobody.
+        (
+            &read.records[0],
+            &[("fft_kmin", "90"), ("fft_kmax", "99")],
+            None,
+        ),
+        (
+            &few,
+            &gives_up,
+            Some("the search for the background gave up after "),
+        ),
+    ];
+    for (foil, args, said) in cases {
+        for (label, stays) in [("foil", true), ("  Ref data", false)] {
+            let (labels, told) = notes(foil, args, label);
+            assert_eq!(labels.contains(&label.to_owned()), stays);
+            let want: Vec<String> = (said.iter())
+                .flat_map(|said| {
+                    ["data", "other", "xanes"]
+                        .map(|g| format!("'{g}': its background standard '{label}': {said}"))
+                })
+                .collect();
+            assert_eq!(told.len(), want.len(), "{args:?}: {told:?}");
+            for (told, want) in told.iter().zip(&want) {
+                assert!(told.starts_with(want), "{told}\n{want}");
+            }
+        }
+    }
+}
+
 /// A group whose standard's χ(k) has been computed anew is not saved as if
 /// its background had been computed with that.
 #[test]
@@ -1878,7 +1997,10 @@ fn a_standard_no_background_can_be_computed_with_is_not_used() {
     assert_eq!(notes, [""; 0]);
     assert!(with_it.iter().zip(&plain).all(|(w, p)| w.0 && w.1 != p.1));
     for (value, why) in [
-        (f64::NAN, "has no χ(k), so it is not used"),
+        (
+            f64::NAN,
+            "has no χ(k), so it is not used: chi at k 2.5 must be a finite number",
+        ),
         (
             1e200,
             "is not used: chi_std at k_std 2.5, 1e200, must be between -1e140 and 1e140: \

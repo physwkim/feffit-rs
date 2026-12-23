@@ -362,13 +362,19 @@ impl XasGroup {
     /// [`ft_window_note`](Self::ft_window_note) and
     /// [`back_ft_window_note`](Self::back_ft_window_note).
     pub fn notes(&self) -> Vec<String> {
+        let transforms = [self.ft_window_note(), self.back_ft_window_note()];
+        let mut notes = self.chi_notes();
+        notes.extend(transforms.into_iter().flatten());
+        notes
+    }
+
+    /// Those of its [`notes`](Self::notes) that are of its χ(k).
+    pub(crate) fn chi_notes(&self) -> Vec<String> {
         [
             self.e0_note(),
             self.standard_note(),
             self.background_note(),
             self.background_window_note(),
-            self.ft_window_note(),
-            self.back_ft_window_note(),
         ]
         .into_iter()
         .flatten()
