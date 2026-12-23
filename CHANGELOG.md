@@ -621,6 +621,8 @@ versioned independently.
   they are.
 - MCP `plot_data` with `add_groups` is an error when no loaded group has
   a curve of the graph item, and keeps the curves it had.
+- MCP `ion_chamber` refuses a gas listed twice; it computed with the
+  first of the two alone.
 
 ## [0.4.1] - 2026-12-17
 

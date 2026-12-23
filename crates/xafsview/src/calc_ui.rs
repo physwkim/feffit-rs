@@ -518,6 +518,9 @@ impl IonChamberWindow {
             let frac = FRAC
                 .check(&g.frac)
                 .map_err(|e| format!("gas {}: {e}", g.name))?;
+            if mix.iter().any(|(name, _)| *name == &g.name) {
+                return Err(format!("gas {} is listed twice", g.name));
+            }
             mix.push((&g.name, frac));
         }
         let energy = ENERGY.check_opt(&a.energy)?;
@@ -1045,6 +1048,21 @@ mod tests {
             both_carriers: None,
         };
         assert!(w.apply_mcp(&bad).unwrap_err().contains("unknown gas"));
+        let gas = |frac: f64| crate::mcp::GasArg {
+            name: "argon".into(),
+            frac: frac.into(),
+        };
+        let twice = crate::mcp::IonChamberArgs {
+            gases: Some(vec![gas(0.3), gas(0.7)]),
+            ..bad
+        };
+        let why = w.apply_mcp(&twice).unwrap_err();
+        assert_eq!(why, "gas argon is listed twice");
+        let none = crate::mcp::IonChamberArgs {
+            gases: None,
+            ..twice
+        };
+        assert_eq!(w.apply_mcp(&none).unwrap(), text);
     }
 
     #[test]
