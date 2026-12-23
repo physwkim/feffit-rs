@@ -72,7 +72,8 @@ fn step(epsfcn: f64, x: f64) -> f64 {
 }
 
 /// MINPACK `fdjac2`: forward-difference Jacobian. `fjac[j]` (column `j`) receives
-/// `(fcn(x + h e_j) - fvec) / h`. Returns the number of `fcn` calls made (`n`).
+/// `(fcn(x + h e_j) - fvec) / h`, with `h` the `step(j, x[j])`. Returns the
+/// number of `fcn` calls made (`n`).
 fn fdjac2<F, E>(
     fcn: &mut F,
     m: usize,
@@ -80,14 +81,14 @@ fn fdjac2<F, E>(
     x: &mut [f64],
     fvec: &[f64],
     fjac: &mut [Vec<f64>],
-    epsfcn: f64,
+    step: &mut impl FnMut(usize, f64) -> f64,
 ) -> Result<i32, E>
 where
     F: FnMut(&[f64]) -> Result<Vec<f64>, E>,
 {
     for j in 0..n {
         let temp = x[j];
-        let h = step(epsfcn, temp);
+        let h = step(j, temp);
         x[j] = temp + h;
         let wa = fcn(x);
         x[j] = temp;
@@ -552,7 +553,20 @@ where
 
 /// [`lmdif`] with a residual that can fail: the first `Err` from `fcn` ends
 /// the fit and is returned, as a MINPACK `fcn` that sets `iflag < 0` does.
-pub fn try_lmdif<F, E>(mut fcn: F, x0: &[f64], cfg: &LmConfig) -> Result<LmResult, E>
+pub fn try_lmdif<F, E>(fcn: F, x0: &[f64], cfg: &LmConfig) -> Result<LmResult, E>
+where
+    F: FnMut(&[f64]) -> Result<Vec<f64>, E>,
+{
+    lmdif_by(fcn, x0, cfg, |_, x| step(cfg.epsfcn, x))
+}
+
+/// [`try_lmdif`] with differences of the variable `j` at `x` over `step(j, x)`.
+fn lmdif_by<F, E>(
+    mut fcn: F,
+    x0: &[f64],
+    cfg: &LmConfig,
+    mut step: impl FnMut(usize, f64) -> f64,
+) -> Result<LmResult, E>
 where
     F: FnMut(&[f64]) -> Result<Vec<f64>, E>,
 {
@@ -608,7 +622,7 @@ where
 
         loop {
             // Jacobian
-            nfev += fdjac2(&mut fcn, m, n, &mut x, &fvec, &mut fjac, cfg.epsfcn)?;
+            nfev += fdjac2(&mut fcn, m, n, &mut x, &fvec, &mut fjac, &mut step)?;
 
             // QR factorization (rdiag -> wa1, acnorm -> wa2, wa -> wa3)
             qrfac(m, n, &mut fjac, &mut ipvt, &mut wa1, &mut wa2, &mut wa3);
@@ -839,10 +853,25 @@ impl LmfitConfig {
 /// mid-iteration with its last trial point and no covariance, where MINPACK
 /// here finishes the iteration and keeps its best point (`info` 5).
 pub fn lmfit_leastsq<F, E>(
+    resid: F,
+    x0: &[f64],
+    cfg: &LmfitConfig,
+    nonfinite: impl Fn() -> E,
+) -> Result<LmResult, E>
+where
+    F: FnMut(&[f64]) -> Result<Vec<f64>, E>,
+{
+    lmfit_leastsq_by(resid, x0, cfg, nonfinite, |_, u| cfg.step(u))
+}
+
+/// [`lmfit_leastsq`] with differences of the variable `j` at `u` over
+/// `step(j, u)`.
+pub(crate) fn lmfit_leastsq_by<F, E>(
     mut resid: F,
     x0: &[f64],
     cfg: &LmfitConfig,
     nonfinite: impl Fn() -> E,
+    step: impl FnMut(usize, f64) -> f64,
 ) -> Result<LmResult, E>
 where
     F: FnMut(&[f64]) -> Result<Vec<f64>, E>,
@@ -855,7 +884,7 @@ where
         epsfcn: cfg.epsfcn,
         factor: 100.0,
     };
-    try_lmdif(
+    lmdif_by(
         |x| {
             let r = resid(x)?;
             if r.iter().sum::<f64>().is_finite() {
@@ -866,6 +895,7 @@ where
         },
         x0,
         &cfg,
+        step,
     )
 }
 

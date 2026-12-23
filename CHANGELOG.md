@@ -677,6 +677,9 @@ versioned independently.
 - A theory standard with a point that is no number is refused when it is
   loaded, and the one before stays, instead of giving an unfitted
   background without a word.
+- Feffit: a variable that starts in the middle of its min–max range is
+  fitted. Rounding could leave it at its start, as in larch, with the
+  other values off and all uncertainties missing.
 
 ## [0.4.1] - 2026-12-17
 
