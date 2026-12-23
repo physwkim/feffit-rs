@@ -757,6 +757,12 @@ versioned independently.
 - A title line straight above the columns, such as "# Cu transmission
   scan 3", no longer decides which column is I0 and which is It; μ could
   come out negated.
+- A column guessed in Open data makes way for the ones chosen by hand.
+  Choosing the second column as the energy left I0 on it, and choosing
+  only It could put I0 and It on one column, giving μ = 0. A changed
+  header line count works out the mode and the columns again and keeps
+  what was chosen, and a file with only energy, I0 and fluorescence
+  columns opens in Fluorescence.
 
 ## [0.4.1] - 2026-12-17
 

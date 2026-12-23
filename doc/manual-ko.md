@@ -60,7 +60,8 @@ Autobk 탭에서 **Open New file**을 누르면 아래 창이 뜹니다.
 2. 아래쪽: 읽기 형식입니다. 헤더 줄 수, 열 수, 데이터 미리보기, **Mode**
    (Transmission / Fluorescence / Reference / Raw μ)와 열 역할(에너지, I0, IT …)이
    파일 헤더에서 자동으로 채워집니다. 10C 파일은 보통 그대로 두면 됩니다. 에너지와
-   μ 두 열뿐인 파일은 Raw μ로 엽니다.
+   μ 두 열뿐인 파일은 Raw μ로 엽니다. 열을 하나 직접 고르면, 고르지 않은 나머지
+   열은 그 열과 겹치지 않게 다시 정해집니다.
    Raw μ가 아니면 기준 포일 ln(IT/I_ref)(10C의 IR)도 group 안에 함께 남아
    Align / Calibrate의 기준 포일 정렬에 쓰입니다. 포일이 없으면 I_ref를 none으로
    둡니다.

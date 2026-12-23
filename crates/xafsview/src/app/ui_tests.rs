@@ -9738,6 +9738,191 @@ fn a_column_taken_away_is_not_guessed_onto_the_other_pick() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Only what was picked by hand holds a column: a guess makes way for it, for
+/// the energies and for the guess before it, whichever call or list the pick
+/// came by, and two picks may share a column.
+#[test]
+fn a_guess_makes_way_for_a_pick() {
+    let row = |i: i32| format!("{}", 8900 + i);
+    let table = |header: &str, row: &dyn Fn(i32) -> String| {
+        let rows: String = (0..9).map(|i| row(i) + "\n").collect();
+        format!("{header}{rows}")
+    };
+    let middle = table("", &|i| format!("5 {} 3", row(i)));
+    let mu_first = table("", &|i| format!("0.5 {}", row(i)));
+    let plain = table("", &|i| format!("{} 5 3", row(i)));
+    let foil = table("# energy i0 it iref if\n", &|i| {
+        format!("{} 5 3 2 1", row(i))
+    });
+    let foil_only = table("# energy i0 iref\n", &|i| format!("{} 5 2", row(i)));
+    let fluo = table("# Energy I0 If\n", &|i| format!("{} 5 1", row(i)));
+    let cases: [(&str, serde_json::Value, &str); 21] = [
+        (
+            &middle,
+            json!({"energy": "1"}),
+            "transmission: energy 1:col2, i0 0:col1, it 2:col3",
+        ),
+        (
+            &middle,
+            json!({"i0": "0"}),
+            "transmission: energy 1:col2, i0 0:col1, it 2:col3",
+        ),
+        (
+            &mu_first,
+            json!({"energy": "1"}),
+            "raw: energy 1:col2, mu 0:col1",
+        ),
+        (
+            &mu_first,
+            json!({"mu": "0"}),
+            "raw: energy 1:col2, mu 0:col1",
+        ),
+        (
+            &plain,
+            json!({"channels": ["2"], "mu": "1"}),
+            "transmission: energy 0:col1, i0 1:col2, it 2:col3",
+        ),
+        (
+            &plain,
+            json!({"it": "1"}),
+            "transmission: energy 0:col1, i0 2:col3, it 1:col2",
+        ),
+        (
+            &plain,
+            json!({"i0": "2"}),
+            "transmission: energy 0:col1, i0 2:col3, it 1:col2",
+        ),
+        (
+            &plain,
+            json!({"iref": "2"}),
+            "transmission: energy 0:col1, i0 1:col2, it none",
+        ),
+        (
+            &plain,
+            json!({"i0": "1", "it": "1"}),
+            "transmission: energy 0:col1, i0 1:col2, it 1:col2",
+        ),
+        (
+            &plain,
+            json!({"energy": "1", "i0": "1"}),
+            "transmission: energy 1:col2, i0 1:col2, it 2:col3",
+        ),
+        (
+            &plain,
+            json!({"mode": "fluorescence", "channels": ["1"]}),
+            "fluorescence: energy 0:col1, i0 2:col3, channels [1:col2]",
+        ),
+        (
+            &foil,
+            json!({"mode": "reference"}),
+            "reference: energy 0:energy, it 2:it, iref 3:iref",
+        ),
+        (
+            &foil,
+            json!({"mode": "reference", "it": "iref"}),
+            "reference: energy 0:energy, it 3:iref, iref none",
+        ),
+        (
+            &foil,
+            json!({"mode": "reference", "energy": "iref"}),
+            "reference: energy 3:iref, it 2:it, iref none",
+        ),
+        (
+            &foil,
+            json!({"mode": "reference", "it": "iref", "iref": "iref"}),
+            "reference: energy 0:energy, it 3:iref, iref 3:iref",
+        ),
+        (
+            &foil,
+            json!({"mode": "fluorescence"}),
+            "fluorescence: energy 0:energy, i0 1:i0, channels [4:if]",
+        ),
+        (
+            &foil,
+            json!({"mode": "fluorescence", "i0": "if"}),
+            "fluorescence: energy 0:energy, i0 4:if, channels []",
+        ),
+        (
+            &foil,
+            json!({"mode": "fluorescence", "i0": "if", "channels": ["if"]}),
+            "fluorescence: energy 0:energy, i0 4:if, channels [4:if]",
+        ),
+        (
+            &foil_only,
+            json!({}),
+            "transmission: energy 0:energy, i0 1:i0, it none",
+        ),
+        (
+            &fluo,
+            json!({}),
+            "fluorescence: energy 0:Energy, i0 1:I0, channels [2:If]",
+        ),
+        (
+            &fluo,
+            json!({"mode": "transmission"}),
+            "transmission: energy 0:Energy, i0 1:I0, it none",
+        ),
+    ];
+    let mut h = harness();
+    for (i, (text, picks, mode)) in cases.into_iter().enumerate() {
+        let name = format!("{i}.dat");
+        let dir = folder("makeway", &[(&name, text)]);
+        let staged = json!({"clear": true, "stage": [dir.join(name)]});
+        open_data(&mut h, staged).unwrap();
+        let reply = open_data(&mut h, picks.clone()).unwrap();
+        let line = format!("\nmode: {mode}\n");
+        assert!(reply.contains(&line), "{i} {picks}: {reply}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// The columns picked in the window hold through another header count, and the
+/// rest, the mode too, is what the labels then read say.
+#[test]
+fn a_header_count_changes_the_guesses_and_not_the_picks() {
+    use egui::accesskit::Role::ComboBox;
+    let scan = |head: &str| {
+        let rows: String = (0..9).map(|i| format!("5 {} 3 2 1\n", 8900 + i)).collect();
+        format!("{head}{rows}")
+    };
+    let counted = scan("573\n# i0 energy it iref if\n");
+    let labelled = scan("1 2 3 4 5\n# i0 energy it iref if\n");
+    let files = [("counted.dat", &*counted), ("labelled.dat", &labelled)];
+    let dir = folder("headerpicks", &files);
+    let mut h = harness();
+    let mode = |reply: &str| {
+        let line = reply.lines().find_map(|l| l.strip_prefix("mode: "));
+        line.unwrap().to_owned()
+    };
+    let wanted = "transmission: energy 1:energy, i0 0:i0, it 2:it";
+    let staged = json!({"stage": [dir.join("counted.dat")]});
+    let opened = mode(&open_data(&mut h, staged).unwrap());
+    assert_eq!(opened, "raw: energy 0:col1, mu none");
+    let read = open_data(&mut h, json!({"header_lines": 1})).unwrap();
+    assert_eq!(mode(&read), wanted);
+
+    let staged = json!({"clear": true, "stage": [dir.join("labelled.dat")]});
+    open_data(&mut h, staged).unwrap();
+    let mut pick = |list: &str, entry: &str| {
+        h.get_by_role_and_label(ComboBox, list).scroll_to_me();
+        h.run();
+        h.get_by_role_and_label(ComboBox, list).click();
+        h.run();
+        h.get_all_by_label(entry).last().unwrap().click();
+        h.run();
+        mode(&open_data(&mut h, json!({})).unwrap())
+    };
+    let picked = pick("Iₜ", "col4");
+    assert_eq!(picked, "transmission: energy 0:col1, i0 1:col2, it 3:col4");
+    let picked = pick("Energy", "col2");
+    assert_eq!(picked, "transmission: energy 1:col2, i0 0:col1, it 3:col4");
+    let read = open_data(&mut h, json!({"header_lines": 1})).unwrap();
+    let kept = "transmission: energy 1:energy, i0 0:i0, it 3:iref";
+    assert_eq!(mode(&read), kept);
+    assert!(read.contains("\nreference foil kept: none\n"), "{read}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The reply to an `open_data` call.
 fn open_data(
     h: &mut Harness<'static, XafsViewApp>,
@@ -21539,7 +21724,7 @@ impl ToolBench {
                 "open_data",
                 json!({
                     "dir": self.dir, "clear": true, "stage": ["raw.dat"], "mode": "fluorescence", "energy": "0",
-                    "channels": ["2"],
+                    "i0": "1", "it": "2", "iref": "3", "channels": ["2"],
                 }),
             ),
             (

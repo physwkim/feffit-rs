@@ -207,19 +207,29 @@ impl ReadingFormat {
     }
 }
 
-/// A file as read with one header count, and the columns picked on it. Every
-/// pick is a column the file has: reading it again makes a new one.
+/// What was picked by hand; `None` is what was not. A pick holds while the
+/// file has its column.
+#[derive(Clone, Default, PartialEq)]
+struct Picks {
+    mode: Option<ImportMode>,
+    energy: Option<usize>,
+    /// The unit of the energies, and the column it was picked for.
+    unit: Option<(usize, EnergyUnit)>,
+    i0: Option<usize>,
+    it: Option<usize>,
+    /// `Some(None)` is the "none" of a file without a reference foil.
+    iref: Option<Option<usize>>,
+    mu: Option<usize>,
+    channels: Option<BTreeSet<usize>>,
+}
+
+/// What a file is read with: the picks, and a guess for the rest.
 #[derive(Clone)]
-struct Reading {
-    file: ColumnFile,
-    /// The forced header-line count `file` was read with. `None` = auto-detect
-    /// (per file, so a batch with varying header counts is handled);
-    /// `Some(n)` = treat the first `n` lines as header for this file *and*
-    /// every batch file, the escape hatch for mis-detected headers.
-    skip: Option<usize>,
-    /// The header lines auto-detection finds, whatever `skip` is.
-    detected: usize,
+struct Roles {
+    mode: ImportMode,
     energy: EnergyColumn,
+    /// The unit the numbers of the energy column show.
+    unit_guess: EnergyUnit,
     /// `None`, as for `it` and `mu`, when the file has no column for it.
     i0: Option<usize>,
     it: Option<usize>,
@@ -231,46 +241,129 @@ struct Reading {
     channels: BTreeSet<usize>,
 }
 
+impl Roles {
+    /// A role not picked goes to the column the labels name for it, and the
+    /// energy, I0 and It else to their place in the canonical transmission
+    /// layout (Energy=col1, I0=col2, It=col3) or to any column left. No guess
+    /// is a column picked for a role the mode reads, nor one another guess has;
+    /// mu, which is read without monitors, is only kept off the energies.
+    fn of(file: &ColumnFile, picks: &Picks) -> Self {
+        let named = file.guess_roles();
+        let ncols = file.ncols();
+        // Raw when the file carries a mu column and no transmission monitor,
+        // or has no two columns for the monitors; fluorescence when its labels
+        // leave no column for a transmission monitor. The picks do not matter:
+        // choosing a column must not change the mode it is chosen in.
+        let without_it = 3 + usize::from(named.iref.is_some());
+        let guess = if ncols < 3 || (named.mu.is_some() && named.it.is_none()) {
+            ImportMode::Raw
+        } else if named.iflu.is_some() && named.it.is_none() && ncols <= without_it {
+            ImportMode::Fluorescence
+        } else {
+            ImportMode::Transmission
+        };
+        let mode = picks.mode.unwrap_or(guess);
+
+        let there = |pick: Option<usize>| pick.filter(|&c| c < ncols);
+        let (i0, it, mu) = (there(picks.i0), there(picks.it), there(picks.mu));
+        let iref = picks.iref.filter(|&pick| there(pick) == pick);
+        let channels = picks.channels.as_ref().and_then(|picks| {
+            let left: BTreeSet<usize> = picks.range(..ncols).copied().collect();
+            (picks.is_empty() || !left.is_empty()).then_some(left)
+        });
+        let monitors = [i0, it, iref.flatten()];
+        let mut taken: BTreeSet<usize> = match mode {
+            ImportMode::Raw => mu.into_iter().collect(),
+            ImportMode::Reference => monitors[1..].iter().flatten().copied().collect(),
+            ImportMode::Transmission | ImportMode::Fluorescence => {
+                monitors.into_iter().flatten().collect()
+            }
+        };
+        if mode == ImportMode::Fluorescence {
+            taken.extend(channels.iter().flatten());
+        }
+
+        let labelled = [named.i0, named.it, named.iref, named.iflu];
+        let energy = there(picks.energy)
+            .or(named.energy.filter(|c| !taken.contains(c)))
+            .or_else(|| {
+                let mut left = (0..ncols).filter(|c| !taken.contains(c));
+                let first = left.clone().next();
+                left.find(|&c| !labelled.contains(&Some(c))).or(first)
+            })
+            .unwrap_or(0);
+        taken.insert(energy);
+
+        let mut by_name = |name: Option<usize>| name.filter(|&c| taken.insert(c));
+        let i0 = i0.or_else(|| by_name(named.i0));
+        let it = it.or_else(|| by_name(named.it));
+        let iref = iref.unwrap_or_else(|| by_name(named.iref));
+        let channels = channels.unwrap_or_else(|| by_name(named.iflu).into_iter().collect());
+        let place = |canonical: usize| [canonical].into_iter().chain(0..ncols);
+        let mut by_place = |canonical| place(canonical).find(|&c| c < ncols && taken.insert(c));
+        let i0 = i0.or_else(|| by_place(1));
+        let it = it.or_else(|| by_place(2));
+        let mu = mu.or_else(|| {
+            let mut columns = named.mu.into_iter().chain(place(1));
+            columns.find(|&c| c < ncols && c != energy)
+        });
+
+        let unit = picks.unit.filter(|&(index, _)| index == energy);
+        Self {
+            mode,
+            energy: EnergyColumn {
+                index: energy,
+                unit: unit.map(|(_, unit)| unit),
+            },
+            unit_guess: file.guess_energy_unit(energy),
+            i0,
+            it,
+            iref,
+            mu,
+            channels,
+        }
+    }
+}
+
+/// A file as read with one header count, what was picked on it, and the roles
+/// its columns have by that.
+#[derive(Clone)]
+struct Reading {
+    file: ColumnFile,
+    /// The forced header-line count `file` was read with. `None` = auto-detect
+    /// (per file, so a batch with varying header counts is handled);
+    /// `Some(n)` = treat the first `n` lines as header for this file *and*
+    /// every batch file, the escape hatch for mis-detected headers.
+    skip: Option<usize>,
+    /// The header lines auto-detection finds, whatever `skip` is.
+    detected: usize,
+    picks: Picks,
+    roles: Roles,
+}
+
 impl Reading {
     fn new(file: ColumnFile) -> Self {
-        let roles = file.guess_roles();
-        let mut new = Self {
-            energy: EnergyColumn::guessed(roles.energy.unwrap_or(0)),
-            i0: None,
-            it: None,
-            iref: roles.iref,
-            mu: None,
-            channels: roles.iflu.into_iter().collect(),
+        let picks = Picks::default();
+        Self {
             skip: None,
             detected: file.header.len(),
+            roles: Roles::of(&file, &picks),
+            picks,
             file,
-        };
-        new.guess_unpicked();
-        new
+        }
     }
 
-    /// A column for each of I0, It and mu that has none: the one the labels
-    /// name, else its place in the canonical transmission layout — Energy=col1,
-    /// I0=col2, It=col3 — else any. None is the energy column, and It is not
-    /// I0's: a file too narrow for that leaves the role without a column.
-    fn guess_unpicked(&mut self) {
-        let roles = self.file.guess_roles();
-        let ncols = self.file.ncols();
-        let energy = self.energy.index;
-        let free = |named: Option<usize>, canonical: usize, taken: Option<usize>| {
-            named
-                .into_iter()
-                .chain([canonical])
-                .chain(0..ncols)
-                .find(|&c| c < ncols && c != energy && Some(c) != taken)
+    /// A unit goes with the energy column it was picked for: another one, and
+    /// that one when picked again, starts with what its numbers show.
+    fn pick(&mut self, picks: Picks) {
+        self.roles = Roles::of(&self.file, &picks);
+        self.picks = Picks {
+            unit: picks.unit.filter(|_| self.roles.energy.unit.is_some()),
+            ..picks
         };
-        self.i0 = self.i0.or_else(|| free(roles.i0, 1, self.it.or(roles.it)));
-        self.it = self.it.or_else(|| free(roles.it.or(roles.mu), 2, self.i0));
-        self.mu = self.mu.or_else(|| free(roles.mu, 1, None));
     }
 
-    /// The file read again with `skip` header lines. A pick stays while its
-    /// column is there, else it is what a file just opened gets.
+    /// The file read again with `skip` header lines, with the same picks.
     fn again(&self, skip: Option<usize>) -> Result<Self, String> {
         let path = self
             .file
@@ -285,29 +378,13 @@ impl Reading {
                 .len(),
             None => file.header.len(),
         };
-        let has = 0..file.ncols();
-        let new = Self::new(file);
-        let keep = |pick: Option<usize>| pick.filter(|c| has.contains(c));
-        let mut again = Self {
-            energy: if has.contains(&self.energy.index) {
-                self.energy
-            } else {
-                new.energy
-            },
-            i0: keep(self.i0),
-            it: keep(self.it),
-            iref: match self.iref {
-                Some(pick) if !has.contains(&pick) => new.iref,
-                pick => pick,
-            },
-            mu: keep(self.mu),
-            channels: self.channels.range(has.clone()).copied().collect(),
+        Ok(Self {
             skip,
             detected,
-            file: new.file,
-        };
-        again.guess_unpicked();
-        Ok(again)
+            roles: Roles::of(&file, &self.picks),
+            picks: self.picks.clone(),
+            file,
+        })
     }
 }
 
@@ -315,8 +392,6 @@ impl Reading {
 #[derive(Clone)]
 pub struct ImportState {
     read: Reading,
-    /// Selected measurement mode.
-    pub mode: ImportMode,
     /// "Output file numbering": when batching several files into μ(E), append a
     /// sequential number to each written `.xmu` so the outputs stay distinct.
     pub number_outputs: bool,
@@ -339,20 +414,8 @@ impl ImportState {
 
     /// Seed a chooser from a freshly-read file, guessing roles from its labels.
     pub fn new(file: ColumnFile) -> Self {
-        let roles = file.guess_roles();
-        let read = Reading::new(file);
-        // Default to Raw when the file already carries a mu column and no
-        // transmission monitor, or has no two columns for the monitors;
-        // otherwise transmission.
-        let labelled_mu = roles.mu.is_some() && roles.it.is_none();
-        let mode = if labelled_mu || read.i0.is_none() || read.it.is_none() {
-            ImportMode::Raw
-        } else {
-            ImportMode::Transmission
-        };
         Self {
-            read,
-            mode,
+            read: Reading::new(file),
             number_outputs: false,
             clamp_monitors: false,
             skip_error: None,
@@ -378,8 +441,8 @@ impl ImportState {
     }
 
     /// Re-read the source file with `skip` header lines (`None` = auto-detect),
-    /// keeping the picks whose columns are still there. When the file cannot
-    /// be read that way nothing changes.
+    /// keeping the picks. When the file cannot be read that way nothing
+    /// changes.
     pub fn set_header_skip(&mut self, skip: Option<usize>) -> Result<(), String> {
         self.read = self.read.again(skip)?;
         Ok(())
@@ -412,26 +475,26 @@ impl ImportState {
 
     /// Turn the current selection into a [`MuSpec`].
     pub fn to_spec(&self) -> Result<MuSpec, String> {
-        let read = &self.read;
-        Ok(match self.mode {
+        let roles = &self.read.roles;
+        Ok(match roles.mode {
             ImportMode::Transmission => MuSpec::Transmission {
-                energy: read.energy,
-                i0: read.i0.ok_or("Transmission mode needs an I0 column")?,
-                it: read.it.ok_or("Transmission mode needs an It column")?,
+                energy: roles.energy,
+                i0: roles.i0.ok_or("Transmission mode needs an I0 column")?,
+                it: roles.it.ok_or("Transmission mode needs an It column")?,
             },
             ImportMode::Fluorescence => MuSpec::Fluorescence {
-                energy: read.energy,
-                i0: read.i0.ok_or("Fluorescence mode needs an I0 column")?,
-                channels: read.channels.iter().copied().collect(),
+                energy: roles.energy,
+                i0: roles.i0.ok_or("Fluorescence mode needs an I0 column")?,
+                channels: roles.channels.iter().copied().collect(),
             },
             ImportMode::Reference => MuSpec::Reference {
-                energy: read.energy,
-                iref: read.iref.ok_or("Reference mode needs an I_ref column")?,
-                it: read.it.ok_or("Reference mode needs an It column")?,
+                energy: roles.energy,
+                iref: roles.iref.ok_or("Reference mode needs an I_ref column")?,
+                it: roles.it.ok_or("Reference mode needs an It column")?,
             },
             ImportMode::Raw => MuSpec::Raw {
-                energy: read.energy,
-                mu: read.mu.ok_or("Raw mode needs a μ column")?,
+                energy: roles.energy,
+                mu: roles.mu.ok_or("Raw mode needs a μ column")?,
             },
         })
     }
@@ -452,9 +515,10 @@ impl ImportState {
     /// Iₜ and I_ref when both have a column. A Raw μ file reads no monitors, so
     /// it keeps none.
     pub fn reference(&self) -> Option<ReferenceColumns> {
-        let iref = self.read.iref.filter(|_| self.mode != ImportMode::Raw)?;
+        let roles = &self.read.roles;
+        let iref = roles.iref.filter(|_| roles.mode != ImportMode::Raw)?;
         Some(ReferenceColumns {
-            it: self.read.it?,
+            it: roles.it?,
             iref,
         })
     }
@@ -479,8 +543,9 @@ impl ImportState {
                 .map_err(|e| format!("header_lines {n}: {e}"))?;
             self.skip_error = None;
         }
+        let mut picks = self.read.picks.clone();
         if let Some(m) = &a.mode {
-            self.mode = match m.to_ascii_lowercase().as_str() {
+            picks.mode = Some(match m.to_ascii_lowercase().as_str() {
                 "transmission" => ImportMode::Transmission,
                 "fluorescence" => ImportMode::Fluorescence,
                 "reference" => ImportMode::Reference,
@@ -490,26 +555,31 @@ impl ImportState {
                         "unknown mode {other:?}; one of transmission, fluorescence, reference, raw"
                     ));
                 }
-            };
+            });
         }
-        for (arg, name) in [
-            (&a.energy, "energy"),
-            (&a.i0, "i0"),
-            (&a.it, "it"),
-            (&a.mu, "mu"),
+        for (arg, name, pick) in [
+            (&a.energy, "energy", &mut picks.energy),
+            (&a.i0, "i0", &mut picks.i0),
+            (&a.it, "it", &mut picks.it),
+            (&a.mu, "mu", &mut picks.mu),
         ] {
             if let Some(col) = arg {
-                let idx = self.column_index(col, name)?;
-                match name {
-                    "energy" => pick_energy(&mut self.read.energy, idx),
-                    "i0" => self.read.i0 = Some(idx),
-                    "it" => self.read.it = Some(idx),
-                    _ => self.read.mu = Some(idx),
-                }
+                *pick = Some(self.column_index(col, name)?);
             }
         }
+        if let Some(col) = &a.iref {
+            picks.iref = Some(match col.as_str() {
+                "none" => None,
+                c => Some(self.column_index(c, "iref")?),
+            });
+        }
+        if let Some(chs) = &a.channels {
+            let channels = chs.iter().map(|c| self.column_index(c, "channels"));
+            picks.channels = Some(channels.collect::<Result<_, _>>()?);
+        }
+        self.read.pick(picks);
         if let Some(unit) = &a.energy_unit {
-            self.read.energy.unit = match unit.to_ascii_lowercase().as_str() {
+            let unit = match unit.to_ascii_lowercase().as_str() {
                 "auto" => None,
                 "ev" => Some(EnergyUnit::Ev),
                 "kev" => Some(EnergyUnit::Kev),
@@ -519,18 +589,11 @@ impl ImportState {
                     ));
                 }
             };
-        }
-        if let Some(col) = &a.iref {
-            self.read.iref = match col.as_str() {
-                "none" => None,
-                c => Some(self.column_index(c, "iref")?),
-            };
-        }
-        if let Some(chs) = &a.channels {
-            self.read.channels = chs
-                .iter()
-                .map(|c| self.column_index(c, "channels"))
-                .collect::<Result<_, _>>()?;
+            let index = self.read.roles.energy.index;
+            self.read.pick(Picks {
+                unit: unit.map(|unit| (index, unit)),
+                ..self.read.picks.clone()
+            });
         }
         if let Some(v) = a.number_outputs {
             self.number_outputs = v;
@@ -573,65 +636,61 @@ impl ImportState {
     /// The chooser's state as text: file, header lines, shape, Mode, the role
     /// columns as `index:label`, the unit of the energies, and the two flags.
     pub fn summary(&self) -> String {
-        let read = &self.read;
+        let Reading { file, roles, .. } = &self.read;
         let col = |i: usize| -> String {
             format!(
                 "{i}:{}",
-                read.file.labels.get(i).map(String::as_str).unwrap_or("?")
+                file.labels.get(i).map(String::as_str).unwrap_or("?")
             )
         };
         let pick = |i: Option<usize>| i.map_or_else(|| "none".to_owned(), col);
-        let roles = match self.mode {
+        let mode = match roles.mode {
             ImportMode::Transmission => format!(
                 "transmission: energy {}, i0 {}, it {}",
-                col(read.energy.index),
-                pick(read.i0),
-                pick(read.it)
+                col(roles.energy.index),
+                pick(roles.i0),
+                pick(roles.it)
             ),
             ImportMode::Fluorescence => {
-                let chs: Vec<String> = read.channels.iter().map(|&i| col(i)).collect();
+                let chs: Vec<String> = roles.channels.iter().map(|&i| col(i)).collect();
                 format!(
                     "fluorescence: energy {}, i0 {}, channels [{}]",
-                    col(read.energy.index),
-                    pick(read.i0),
+                    col(roles.energy.index),
+                    pick(roles.i0),
                     chs.join(", ")
                 )
             }
             ImportMode::Reference => format!(
                 "reference: energy {}, it {}, iref {}",
-                col(read.energy.index),
-                pick(read.it),
-                pick(read.iref)
+                col(roles.energy.index),
+                pick(roles.it),
+                pick(roles.iref)
             ),
             ImportMode::Raw => format!(
                 "raw: energy {}, mu {}",
-                col(read.energy.index),
-                pick(read.mu)
+                col(roles.energy.index),
+                pick(roles.mu)
             ),
         };
         let foil = match self.reference() {
             Some(r) => format!("it {}, iref {}", col(r.it), col(r.iref)),
             None => "none".to_owned(),
         };
-        let header = match read.skip {
-            Some(n) => format!("{n} (forced; auto {})", read.detected),
-            None => format!("{} (auto)", read.detected),
+        let header = match self.read.skip {
+            Some(n) => format!("{n} (forced; auto {})", self.read.detected),
+            None => format!("{} (auto)", self.read.detected),
         };
         let left_out = self
             .left_out()
             .map_or_else(String::new, |s| format!("\n{s}"));
         format!(
-            "file: {}\nheader lines: {header}; {} columns × {} data points{left_out}\nmode: {roles}\nreference foil kept: {foil}\nenergy unit: {}\nnumber outputs = {}; clamp monitors = {}",
-            read.file
-                .path
+            "file: {}\nheader lines: {header}; {} columns × {} data points{left_out}\nmode: {mode}\nreference foil kept: {foil}\nenergy unit: {}\nnumber outputs = {}; clamp monitors = {}",
+            file.path
                 .as_ref()
                 .map_or_else(|| "(text)".to_owned(), |p| p.display().to_string()),
-            read.file.ncols(),
-            read.file.nrows(),
-            unit_name(
-                read.energy.unit,
-                read.file.guess_energy_unit(read.energy.index)
-            ),
+            file.ncols(),
+            file.nrows(),
+            unit_name(roles.energy.unit, roles.unit_guess),
             self.number_outputs,
             self.clamp_monitors
         )
@@ -685,15 +744,9 @@ impl ImportState {
         });
         let left_out = self.left_out();
         let Reading {
-            file,
-            energy,
-            i0,
-            it,
-            iref,
-            mu,
-            channels,
-            ..
-        } = &mut self.read;
+            file, picks, roles, ..
+        } = &self.read;
+        let mut picks = picks.clone();
         let labels = &file.labels;
         ui.weak(format!(
             "{} columns × {} data points",
@@ -740,26 +793,41 @@ impl ImportState {
 
         ui.horizontal_wrapped(|ui| {
             ui.label("Mode:");
-            ui.radio_value(&mut self.mode, ImportMode::Transmission, "Transmission");
-            ui.radio_value(&mut self.mode, ImportMode::Fluorescence, "Fluorescence");
-            ui.radio_value(&mut self.mode, ImportMode::Reference, "Reference");
-            ui.radio_value(&mut self.mode, ImportMode::Raw, "Raw μ");
+            for (mode, name) in [
+                (ImportMode::Transmission, "Transmission"),
+                (ImportMode::Fluorescence, "Fluorescence"),
+                (ImportMode::Reference, "Reference"),
+                (ImportMode::Raw, "Raw μ"),
+            ] {
+                if ui.radio(roles.mode == mode, name).clicked() {
+                    picks.mode = Some(mode);
+                }
+            }
         });
         ui.add_space(4.0);
 
         ui.horizontal_wrapped(|ui| {
-            let mut index = Some(energy.index);
-            column_combo(ui, "imp_energy", "Energy", &mut index, labels);
-            if let Some(index) = index {
-                pick_energy(energy, index);
-            }
-            let guess = file.guess_energy_unit(energy.index);
+            let energy = Some(roles.energy.index);
+            column_combo(
+                ui,
+                "imp_energy",
+                "Energy",
+                energy,
+                &mut picks.energy,
+                labels,
+            );
             let name = ui.label("Energy unit");
             egui::ComboBox::from_id_salt("imp_energy_unit")
-                .selected_text(unit_name(energy.unit, guess))
+                .selected_text(unit_name(roles.energy.unit, roles.unit_guess))
                 .show_ui(ui, |ui| {
                     for unit in [None, Some(EnergyUnit::Ev), Some(EnergyUnit::Kev)] {
-                        ui.selectable_value(&mut energy.unit, unit, unit_name(unit, guess));
+                        let name = unit_name(unit, roles.unit_guess);
+                        if ui
+                            .selectable_label(roles.energy.unit == unit, name)
+                            .clicked()
+                        {
+                            picks.unit = unit.map(|unit| (roles.energy.index, unit));
+                        }
                     }
                 })
                 .response
@@ -769,47 +837,53 @@ impl ImportState {
                      numbers and the column's label or XDI unit",
                 );
         });
-        ui.scope(|ui| match self.mode {
+        ui.scope(|ui| match roles.mode {
             ImportMode::Transmission => {
-                column_combo(ui, "imp_i0", "I₀", i0, labels);
-                column_combo(ui, "imp_it", "Iₜ", it, labels);
+                column_combo(ui, "imp_i0", "I₀", roles.i0, &mut picks.i0, labels);
+                column_combo(ui, "imp_it", "Iₜ", roles.it, &mut picks.it, labels);
                 ui.weak("Reference foil, kept for Align (Iₜ above):");
-                optional_column_combo(ui, "imp_iref", "I_ref", iref, labels);
+                iref_combo(ui, roles.iref, &mut picks.iref, labels);
             }
             ImportMode::Fluorescence => {
-                column_combo(ui, "imp_i0", "I₀", i0, labels);
+                column_combo(ui, "imp_i0", "I₀", roles.i0, &mut picks.i0, labels);
                 ui.label("Fluorescence channels (summed):");
                 egui::ScrollArea::vertical()
                     .max_height(140.0)
                     .show(ui, |ui| {
                         for (i, lbl) in labels.iter().enumerate() {
-                            let mut on = channels.contains(&i);
+                            let mut on = roles.channels.contains(&i);
                             if ui.checkbox(&mut on, lbl.as_str()).changed() {
+                                let mut channels = roles.channels.clone();
                                 if on {
                                     channels.insert(i);
                                 } else {
                                     channels.remove(&i);
                                 }
+                                picks.channels = Some(channels);
                             }
                         }
                     });
                 ui.weak("Reference foil, kept for Align:");
-                column_combo(ui, "imp_it", "Iₜ", it, labels);
-                optional_column_combo(ui, "imp_iref", "I_ref", iref, labels);
+                column_combo(ui, "imp_it", "Iₜ", roles.it, &mut picks.it, labels);
+                iref_combo(ui, roles.iref, &mut picks.iref, labels);
             }
             ImportMode::Reference => {
-                column_combo(ui, "imp_it", "Iₜ", it, labels);
-                optional_column_combo(ui, "imp_iref", "I_ref", iref, labels);
+                column_combo(ui, "imp_it", "Iₜ", roles.it, &mut picks.it, labels);
+                iref_combo(ui, roles.iref, &mut picks.iref, labels);
             }
             ImportMode::Raw => {
-                column_combo(ui, "imp_mu", "μ column", mu, labels);
+                column_combo(ui, "imp_mu", "μ column", roles.mu, &mut picks.mu, labels);
             }
         });
+
+        if picks != self.read.picks {
+            self.read.pick(picks);
+        }
 
         // Raw μ reads a precomputed column and never divides by a monitor, so the
         // policy has nothing to act on there — don't offer a control that does
         // nothing.
-        if self.mode != ImportMode::Raw {
+        if self.read.roles.mode != ImportMode::Raw {
             ui.add_space(4.0);
             ui.checkbox(&mut self.clamp_monitors, "Clamp non-positive counts to 1")
                 .on_hover_text(
@@ -822,14 +896,6 @@ impl ImportState {
     }
 }
 
-/// The energies are in column `index`: another column than before is read in
-/// the unit its own numbers show, whatever was chosen for that one.
-fn pick_energy(energy: &mut EnergyColumn, index: usize) {
-    if index != energy.index {
-        *energy = EnergyColumn::guessed(index);
-    }
-}
-
 /// The unit chosen, or what `guess` gives for the file shown.
 fn unit_name(unit: Option<EnergyUnit>, guess: EnergyUnit) -> String {
     match unit {
@@ -838,56 +904,64 @@ fn unit_name(unit: Option<EnergyUnit>, guess: EnergyUnit) -> String {
     }
 }
 
-/// [`column_combo`] with a "none" entry, for a column a file may lack.
-fn optional_column_combo(
-    ui: &mut egui::Ui,
-    id_salt: &str,
-    label: &str,
-    current: &mut Option<usize>,
-    labels: &[String],
-) {
-    ui.horizontal(|ui| {
-        let name = ui.label(label);
-        let selected = current
-            .and_then(|i| labels.get(i).cloned())
-            .unwrap_or_else(|| "none".to_owned());
-        egui::ComboBox::from_id_salt(id_salt)
-            .selected_text(selected)
-            .show_ui(ui, |ui| {
-                ui.selectable_value(current, None, "none");
-                for (i, l) in labels.iter().enumerate() {
-                    ui.selectable_value(current, Some(i), l.as_str());
-                }
-            })
-            .response
-            .labelled_by(name.id);
-    });
-}
-
-/// A labelled combo box that selects a column index by its label; "none"
-/// stands while the file has no column for it.
+/// A labelled combo box that picks a column by its label; "none" stands while
+/// the file has no column for it.
 fn column_combo(
     ui: &mut egui::Ui,
     id_salt: &str,
     label: &str,
-    current: &mut Option<usize>,
+    current: Option<usize>,
+    pick: &mut Option<usize>,
     labels: &[String],
 ) {
+    let entries = (0..labels.len()).map(Some);
+    if let Some(column) = clicked_column(ui, id_salt, label, current, entries, labels) {
+        *pick = column;
+    }
+}
+
+/// [`column_combo`] of the reference foil, which has a "none" to pick for a
+/// file without one.
+fn iref_combo(
+    ui: &mut egui::Ui,
+    current: Option<usize>,
+    pick: &mut Option<Option<usize>>,
+    labels: &[String],
+) {
+    let entries = [None].into_iter().chain((0..labels.len()).map(Some));
+    if let Some(column) = clicked_column(ui, "imp_iref", "I_ref", current, entries, labels) {
+        *pick = Some(column);
+    }
+}
+
+fn clicked_column(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    label: &str,
+    current: Option<usize>,
+    entries: impl Iterator<Item = Option<usize>>,
+    labels: &[String],
+) -> Option<Option<usize>> {
+    let name = |column: Option<usize>| match column.and_then(|i| labels.get(i)) {
+        Some(label) => label.as_str(),
+        None => "none",
+    };
+    let mut clicked = None;
     ui.horizontal(|ui| {
-        let name = ui.label(label);
-        let selected = current
-            .and_then(|i| labels.get(i).cloned())
-            .unwrap_or_else(|| "none".to_owned());
+        let label = ui.label(label);
         egui::ComboBox::from_id_salt(id_salt)
-            .selected_text(selected)
+            .selected_text(name(current))
             .show_ui(ui, |ui| {
-                for (i, l) in labels.iter().enumerate() {
-                    ui.selectable_value(current, Some(i), l.as_str());
+                for entry in entries {
+                    if ui.selectable_label(current == entry, name(entry)).clicked() {
+                        clicked = Some(entry);
+                    }
                 }
             })
             .response
-            .labelled_by(name.id);
+            .labelled_by(label.id);
     });
+    clicked
 }
 
 #[cfg(test)]
@@ -904,7 +978,7 @@ mod tests {
         )
         .unwrap();
         let st = ImportState::new(cf);
-        assert!(matches!(st.mode, ImportMode::Transmission));
+        assert!(matches!(st.read.roles.mode, ImportMode::Transmission));
         match st.to_spec().unwrap() {
             MuSpec::Transmission { energy, i0, it } => {
                 assert_eq!((energy.index, i0, it), (0, 1, 2));
@@ -919,7 +993,7 @@ mod tests {
         // canonical transmission layout: Energy=col1, I0=col2, It=col3.
         let cf = ColumnFile::from_text("# a b c\n10 1 0.5\n20 2 0.9\n").unwrap();
         let st = ImportState::new(cf);
-        assert!(matches!(st.mode, ImportMode::Transmission));
+        assert!(matches!(st.read.roles.mode, ImportMode::Transmission));
         match st.to_spec().unwrap() {
             MuSpec::Transmission { energy, i0, it } => {
                 assert_eq!((energy.index, i0, it), (0, 1, 2));
@@ -932,7 +1006,7 @@ mod tests {
     fn mu_only_file_seeds_raw_spec() {
         let cf = ColumnFile::from_text("# energy xmu\n10 0.1\n20 0.2\n").unwrap();
         let st = ImportState::new(cf);
-        assert!(matches!(st.mode, ImportMode::Raw));
+        assert!(matches!(st.read.roles.mode, ImportMode::Raw));
         match st.to_spec().unwrap() {
             MuSpec::Raw { energy, mu } => assert_eq!((energy.index, mu), (0, 1)),
             _ => panic!("expected Raw spec"),
@@ -1002,9 +1076,10 @@ mod tests {
         let mut st = ImportState::new(cf);
         let foil = Some(ReferenceColumns { it: 2, iref: 3 });
         assert_eq!(st.reference(), foil);
-        st.mode = ImportMode::Fluorescence;
+        let mode = |mode: &str| serde_json::from_value(serde_json::json!({ "mode": mode }));
+        st.apply_mcp(&mode("fluorescence").unwrap()).unwrap();
         assert_eq!(st.reference(), foil);
-        st.mode = ImportMode::Raw;
+        st.apply_mcp(&mode("raw").unwrap()).unwrap();
         assert_eq!(st.reference(), None);
         let iref = |c: &str| crate::mcp::OpenDataArgs {
             dir: None,
@@ -1039,9 +1114,12 @@ mod tests {
     fn fluorescence_spec_collects_checked_channels() {
         let cf = ColumnFile::from_text("# e i0 c1 c2 c3\n1 100 1 2 3\n2 200 4 5 6\n").unwrap();
         let mut st = ImportState::new(cf);
-        st.mode = ImportMode::Fluorescence;
-        st.read.i0 = Some(1);
-        st.read.channels = [2, 4].into(); // c1 and c3
+        st.read.pick(Picks {
+            mode: Some(ImportMode::Fluorescence),
+            i0: Some(1),
+            channels: Some([2, 4].into()), // c1 and c3
+            ..Picks::default()
+        });
         match st.to_spec().unwrap() {
             MuSpec::Fluorescence {
                 energy,

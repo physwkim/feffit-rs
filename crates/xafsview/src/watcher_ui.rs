@@ -843,7 +843,9 @@ mod tests {
         w.dir = dir.display().to_string();
         w.pattern = "scan".to_owned();
         let mut bad = two_columns();
-        bad.mode = crate::import::ImportMode::Reference;
+        let args = serde_json::json!({"mode": "reference"});
+        bad.apply_mcp(&serde_json::from_value(args).unwrap())
+            .unwrap();
         assert!(w.start(&Groups::default(), Some(&bad)).is_err());
         assert!(w.running.is_none());
 
