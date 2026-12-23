@@ -9883,7 +9883,7 @@ fn a_guess_makes_way_for_a_pick() {
 /// as an I0 may.
 #[test]
 fn a_label_line_gives_its_columns_their_roles() {
-    const LINES: [&str; 119] = [
+    const LINES: [&str; 124] = [
         // The labels of files met.
         "0 - - - - - raw 2 # Au Au",
         "0 - - - - - raw 2 # Column 1|Column 2",
@@ -10037,6 +10037,12 @@ fn a_label_line_gives_its_columns_their_roles() {
         "0 1 3 - 2 - transmission 4 # Energy[keV] I0[V] Iref[V] It[V]",
         "0 1 3 - 2 - transmission 4 # Mono (E)|Ch1 (I0)|Ch2 (Iref)|Ch3 (It)",
         "0 1 3 - 2 - transmission 4 # Mono [E]|Ch1 [I0]|Ch2 [Iref]|Ch3 [It]",
+        // An If and no It.
+        "0 1 - 2 - - fluorescence 4 # energy i0 if time",
+        "0 1 - 2 - - fluorescence 4 # energy i0 fluo seconds",
+        "0 2 - 3 - - fluorescence 4 # energy time i0 if",
+        "0 1 - 2 - - fluorescence 6 # energy i0 fluo1 fluo2 fluo3 fluo4",
+        "0 1 - 2 3 - fluorescence 5 # Energy(eV)|Ch1 (I0)|Ch3 (IF)|Ch4 (IR)|Ch5 (IM)",
         // A role inside another word.
         "0 2 - - - 1 raw 3 # energy mufluor i0",
         "0 1 - - - - transmission 4 # energy i0 mon diff",

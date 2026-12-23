@@ -244,20 +244,19 @@ struct Roles {
 impl Roles {
     /// A role not picked goes to the column the labels name for it, and the
     /// energy, I0 and It else to their place in the canonical transmission
-    /// layout (Energy=col1, I0=col2, It=col3) or to any column left. No guess
-    /// is a column picked for a role the mode reads, nor one another guess has;
-    /// mu, which is read without monitors, is only kept off the energies.
+    /// layout (Energy=col1, I0=col2, It=col3) or to any column left; It only in
+    /// a mode that reads it, not for the reference foil. No guess is a column
+    /// picked for a role the mode reads, nor one another guess has; mu, which
+    /// is read without monitors, is only kept off the energies.
     fn of(file: &ColumnFile, picks: &Picks) -> Self {
         let named = file.guess_roles();
         let ncols = file.ncols();
-        // Raw when the file carries a mu column and no transmission monitor,
-        // or has no two columns for the monitors; fluorescence when its labels
-        // leave no column for a transmission monitor. The picks do not matter:
+        // Without an It, what the labels name instead: mu or If. Raw too when
+        // there are no two columns for the monitors. The picks do not matter:
         // choosing a column must not change the mode it is chosen in.
-        let without_it = 3 + usize::from(named.iref.is_some());
         let guess = if ncols < 3 || (named.mu.is_some() && named.it.is_none()) {
             ImportMode::Raw
-        } else if named.iflu.is_some() && named.it.is_none() && ncols <= without_it {
+        } else if named.iflu.is_some() && named.it.is_none() {
             ImportMode::Fluorescence
         } else {
             ImportMode::Transmission
@@ -302,7 +301,10 @@ impl Roles {
         let place = |canonical: usize| [canonical].into_iter().chain(0..ncols);
         let mut by_place = |canonical| place(canonical).find(|&c| c < ncols && taken.insert(c));
         let i0 = i0.or_else(|| by_place(1));
-        let it = it.or_else(|| by_place(2));
+        let it = match mode {
+            ImportMode::Transmission | ImportMode::Reference => it.or_else(|| by_place(2)),
+            ImportMode::Fluorescence | ImportMode::Raw => it,
+        };
         let mu = mu.or_else(|| {
             let mut columns = named.mu.into_iter().chain(place(1));
             columns.find(|&c| c < ncols && c != energy)
@@ -1108,6 +1110,15 @@ mod tests {
         assert!(st.to_spec().is_ok());
         let none = ColumnFile::from_text("# e i0 it\n1 100 50\n2 100 40\n").unwrap();
         assert_eq!(ImportState::new(none).reference(), None);
+
+        // An It in a fluorescence file is one named or picked, not a time.
+        let rows = "1 9 100 25 50\n2 9 100 20 40\n";
+        let time = ColumnFile::from_text(&format!("# e time i0 if iref\n{rows}")).unwrap();
+        let mut st = ImportState::new(time);
+        assert_eq!(st.reference(), None);
+        let picked = serde_json::from_value(serde_json::json!({"it": "time"}));
+        st.apply_mcp(&picked.unwrap()).unwrap();
+        assert_eq!(st.reference(), Some(ReferenceColumns { it: 1, iref: 4 }));
     }
 
     #[test]
