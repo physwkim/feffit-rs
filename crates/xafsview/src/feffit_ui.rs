@@ -1139,7 +1139,7 @@ impl SavedPath {
 /// staleness is *computed* by comparing it against the current inputs
 /// ([`FeffitUi::result_is_stale`]), so no edit path can forget to flag it.
 #[derive(Clone, PartialEq)]
-struct FitInputs {
+pub(crate) struct FitInputs {
     ft: FtSettings,
     /// None for "Only FT", which transforms the data alone.
     model: Option<ModelInputs>,
@@ -1162,25 +1162,18 @@ struct FreeVar {
 }
 
 /// What [`FitInputs::run`] made.
-struct Ran {
+pub(crate) struct Ran {
     /// The one-line status.
     summary: String,
-    plot: FeffitPlot,
+    pub plot: FeffitPlot,
     /// None when nothing was fitted.
-    result: Option<FeffitResult>,
+    pub result: Option<FeffitResult>,
 }
 
 /// What the last run made, and of what.
 struct LastRun {
     inputs: FitInputs,
     ran: Ran,
-}
-
-impl LastRun {
-    /// The paths fitted, by their place in it ([`feffit::PathParam::path`]).
-    fn paths(&self) -> Vec<&PathRow> {
-        (self.inputs.model.as_ref()).map_or_else(Vec::new, ModelInputs::fitted)
-    }
 }
 
 impl ModelInputs {
@@ -1259,6 +1252,33 @@ impl ModelInputs {
 }
 
 impl FitInputs {
+    /// The paths fitted, by their place in it ([`feffit::PathParam::path`]).
+    fn paths(&self) -> Vec<&PathRow> {
+        (self.model.as_ref()).map_or_else(Vec::new, ModelInputs::fitted)
+    }
+
+    /// What a fit of these gave for each of its paths, in their order there:
+    /// what the batch's "Save Items" are of. Empty where nothing was fitted.
+    pub fn saved_paths(&self, ran: &Ran) -> Vec<SavedPath> {
+        let Some(res) = &ran.result else {
+            return Vec::new();
+        };
+        let rows = self.paths();
+        (rows.iter().enumerate())
+            .map(|(pi, row)| SavedPath {
+                number: row.number,
+                file: row.told_from(&rows),
+                reff: row.file().reff,
+                params: res
+                    .path_params
+                    .iter()
+                    .filter(|pp| pp.path == pi)
+                    .map(|pp| (pp.name.clone(), pp.value, pp.stderr))
+                    .collect(),
+            })
+            .collect()
+    }
+
     /// The group's own χ(k) against `dataset`'s paths at their current values,
     /// and the transforms of both.
     fn model_plot(
@@ -1294,7 +1314,7 @@ impl FitInputs {
     /// - [`FitMode::NoFit`]: forward-evaluate the model at the current guess
     ///   values and overlay it — no optimisation, no statistics.
     /// - [`FitMode::Fit`]: full least-squares fit, then overlay the best-fit model.
-    fn run(&self, g: &XasGroup) -> Result<Ran, String> {
+    pub fn run(&self, g: &XasGroup) -> Result<Ran, String> {
         let (Some(data_k), Some(data_chi)) = (&g.k, &g.chi) else {
             return Err("no chi(k) — run AUTOBK on this group first".to_owned());
         };
@@ -1488,7 +1508,7 @@ impl FeffitUi {
     }
 
     /// What a run started now would read.
-    fn fit_inputs(&self) -> FitInputs {
+    pub(crate) fn fit_inputs(&self) -> FitInputs {
         FitInputs {
             ft: self.ft.clone(),
             model: match self.fit_mode {
@@ -1526,11 +1546,6 @@ impl FeffitUi {
         self.last_run.as_ref().map(|last| last.ran.summary.as_str())
     }
 
-    /// Whether `other` would fit a group the same way.
-    pub fn same_setup(&self, other: &FeffitUi) -> bool {
-        self.fit_inputs() == other.fit_inputs()
-    }
-
     /// The FT-window bounds `(min, max)` to draw as a draggable band for the
     /// current graph: the forward k-window (kmin/kmax) on the k / q / K+Q graphs,
     /// the reverse R-window (rmin/rmax) on the R graph. Paired with
@@ -1562,7 +1577,7 @@ impl FeffitUi {
         }
     }
 
-    /// The last fit result, if a fit has been run (for the batch result table).
+    /// The last fit result, if a fit has been run.
     pub fn result(&self) -> Option<&FeffitResult> {
         Some(self.last_fit()?.1)
     }
@@ -1590,31 +1605,6 @@ impl FeffitUi {
     /// MCP `set_params`: what "Run" does (fit / no-fit / only FT).
     pub fn set_fit_mode(&mut self, mode: FitMode) {
         self.fit_mode = mode;
-    }
-
-    /// Per-path fitted data for the batch "Save Items", in the order the paths
-    /// were fitted (the enabled rows). Empty until a fit has been run. The
-    /// `path` index of each [`PathParam`](feffit::PathParam) matches the enabled
-    /// path position, since [`run_group`](Self::run_group) builds the fit's path list from
-    /// exactly those rows in order.
-    pub fn saved_paths(&self) -> Vec<SavedPath> {
-        let Some((last, res)) = self.last_fit() else {
-            return Vec::new();
-        };
-        let rows = last.paths();
-        (rows.iter().enumerate())
-            .map(|(pi, row)| SavedPath {
-                number: row.number,
-                file: row.told_from(&rows),
-                reff: row.file().reff,
-                params: res
-                    .path_params
-                    .iter()
-                    .filter(|pp| pp.path == pi)
-                    .map(|pp| (pp.name.clone(), pp.value, pp.stderr))
-                    .collect(),
-            })
-            .collect()
     }
 
     /// The last fit's plot arrays, if a fit has been run.
@@ -1683,7 +1673,7 @@ impl FeffitUi {
         }
 
         s.push_str("\n=== Path parameters ===\n");
-        let paths = last.paths();
+        let paths = last.inputs.paths();
         for row in &paths {
             s.push_str(&format!(
                 "  path{}: {}\n",
@@ -1773,7 +1763,7 @@ impl FeffitUi {
             }
             ReportKind::PathSumm => {
                 let mut s = String::from("=== Path parameters ===\n");
-                let paths = last.paths();
+                let paths = last.inputs.paths();
                 let mut told = usize::MAX;
                 for pp in &res.path_params {
                     if pp.path != told {
@@ -4146,7 +4136,8 @@ mod tests {
         let mut ui = feffit_ui_with_paths();
         ui.run(&k, &chi).expect("fit should run");
 
-        let saved = ui.saved_paths();
+        let last = ui.last_run.as_ref().unwrap();
+        let saved = last.inputs.saved_paths(&last.ran);
         assert_eq!(saved.len(), 2, "both enabled paths are saved");
         assert_eq!(saved[0].number, 1);
         assert_eq!(saved[1].number, 2);
