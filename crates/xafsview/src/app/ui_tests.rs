@@ -12706,7 +12706,6 @@ mod held_results {
         ),
         ("set_graph", "it draws what run_autobk made and told"),
         ("deglitch", "it takes points away by energy"),
-        ("get_results", "it lists what is set"),
         ("insitu_map", "its range is in energy"),
         ("run_fit", "it fits the χ(k) run_autobk made and told"),
         ("feffit_graph", "it draws what run_fit fitted"),
@@ -12765,6 +12764,7 @@ mod held_results {
                 "",
                 json!({"action": "trim", "lo": 8800, "hi": 9800}),
             ),
+            ("get_results", "", json!({})),
             ("group_values", "", json!({"groups": "checked"})),
             ("data_type", "", json!({"to": "xanes", "scope": "current"})),
             ("data_type", "", json!({"to": "xanes", "scope": "checked"})),
@@ -13023,6 +13023,44 @@ mod held_results {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        std::fs::remove_dir_all(&bench.dir).unwrap();
+    }
+
+    /// The Set E0 window lists the E0 of its groups, and says which is from
+    /// before a shift until it is set again.
+    #[test]
+    fn the_set_e0_window_tells_of_an_e0_left_behind_by_a_shift() {
+        use serde_json::json;
+        let files = [("cu.dat", CU_XMU), ("left.dat", &*shifted(2.0))];
+        let dir = folder("sete0left", &files);
+        let mut h = harness();
+        load(&mut h, &["cu.dat", "left.dat"].map(|f| dir.join(f)));
+        let client = crate::mcp::TestClient::new(h.ctx.clone());
+        let mut bench = ToolBench { h, client, dir };
+        for (tool, args) in [
+            ("run_multi_autobk", json!({})),
+            ("set_e0", json!({"method": "default", "scope": "all"})),
+            ("align", json!({"standard": "cu", "data": ["left"]})),
+        ] {
+            bench.call(tool, &args).unwrap();
+        }
+        bench.set_windows(false);
+        bench.h.state_mut().set_e0.open = true;
+        settle(&mut bench.h);
+        bench.h.get_by_label_contains("left — E0 ");
+        let note = " is from before its energy shift of ";
+        let told = |bench: &ToolBench| -> Vec<String> {
+            let labels = bench.h.query_all_by_label_contains(note);
+            labels.filter_map(|n| n.accesskit_node().value()).collect()
+        };
+        let before = told(&bench);
+        assert!(
+            matches!(&before[..], [line] if line.starts_with("left: E0 ")),
+            "{before:?}"
+        );
+        click(&mut bench.h, "Set");
+        settle(&mut bench.h);
+        assert_eq!(told(&bench), [""; 0]);
         std::fs::remove_dir_all(&bench.dir).unwrap();
     }
 
@@ -16149,6 +16187,7 @@ fn an_e0_from_before_a_shift_is_told_where_it_is_used() {
     fn set_e0(h: &mut App) {
         let args = from_value(json!({ "method": "default", "groups": ["high"] })).unwrap();
         ask(h, |reply| Ask::SetE0 { args, reply }).unwrap();
+        h.state_mut().set_e0.open = false;
         h.run();
     }
     let shown = |h: &App| h.query_all_by_label_contains(BEFORE).count();

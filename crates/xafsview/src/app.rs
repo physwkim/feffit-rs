@@ -2394,9 +2394,10 @@ impl XafsViewApp {
                 "no"
             };
             out.push_str(&format!(
-                "{cur}{chk} [{i}] {}: {} points, E0 = {e0}, chi(k): {chi}\n",
+                "{cur}{chk} [{i}] {}: {} points, E0 = {e0}, chi(k): {chi}{}\n",
                 g.label,
-                g.len()
+                g.len(),
+                e0_tail(g)
             ));
         }
         match self.feffit.last_summary() {

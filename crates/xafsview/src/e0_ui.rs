@@ -5,12 +5,13 @@
 use eframe::egui;
 use feffit::xasdata::XasGroup;
 use feffit::xasdata::batch::ReduceParams;
+use feffit::xasdata::process::align::AlignWith;
 use feffit::xasdata::process::e0::{E0Method, check_e0, set_e0};
 use xraydb::XrayDb;
 
 use crate::edge;
 use crate::failures::{Failures, reason};
-use crate::group_tools::{GroupChange, Report, Said, Scope, has_mu};
+use crate::group_tools::{GroupChange, Report, Said, Scope, has_mu, show_e0_notes};
 use crate::limit::Limit;
 use crate::session::Groups;
 
@@ -201,6 +202,7 @@ impl SetE0Window {
                     .labelled_by(l.id);
                 });
                 ui.separator();
+                show_e0_notes(ui, "listed", groups, picked.iter().copied(), AlignWith::Mu);
                 for &i in &picked {
                     let g = &groups[i];
                     let now = g.e0.map_or("—".to_owned(), |e0| format!("{e0:.2} eV"));
