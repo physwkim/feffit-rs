@@ -491,6 +491,92 @@ fn a_foil_has_no_value_where_it_was_not_measured() {
     );
 }
 
+/// A foil's points without an energy are none of it: it reaches from its first
+/// energy to its last, and is a group of its own only where it has none.
+#[test]
+fn a_foil_with_a_missing_energy_reaches_where_it_has_one() {
+    let project = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+    let mut scan = project.to_groups(&base()).groups.remove(0).group;
+    scan.label = "scan".to_owned();
+    scan.reference = Some(Foil {
+        mu: scan.mu.iter().map(|m| 2.0 * m).collect(),
+        e0: None,
+        athena: None,
+    });
+    let whole = AthenaProject::from_groups([&scan], &base(), "test").project;
+    let n = scan.energy.len();
+    for (kept, none) in [
+        (0..n - 1, f64::NAN),
+        (0..n - 1, f64::INFINITY),
+        (1..n, f64::NEG_INFINITY),
+        (1..n, -f64::NAN),
+        (100..101, f64::NAN),
+        (100..101, f64::NEG_INFINITY),
+        (0..0, f64::NAN),
+    ] {
+        let what = format!("{none} but at {kept:?}");
+        let mut project = whole.clone();
+        for (i, e) in project.records[1].x.iter_mut().enumerate() {
+            if !kept.contains(&i) {
+                *e = none;
+            }
+        }
+        let read = project.to_groups(&base());
+        let foil = read.groups[0].group.reference.as_ref();
+        let Some(foil) = foil else {
+            assert!(kept.is_empty(), "{what}: {:?}", read.notes);
+            assert_eq!(read.groups.len(), 2);
+            continue;
+        };
+        for (i, v) in foil.mu.iter().enumerate() {
+            assert_eq!(v.is_finite(), kept.contains(&i), "{what}: point {i}");
+        }
+        let (from, to) = (scan.energy[kept.start], scan.energy[kept.end - 1]);
+        let outside = format!("with no value outside {from:.1} to {to:.1} eV");
+        assert!(
+            read.notes[0].ends_with(&outside),
+            "{what}: {:?}",
+            read.notes
+        );
+    }
+}
+
+/// Athena's range of a record, and the end of its background found from that,
+/// are of the energies that are numbers.
+#[test]
+fn a_record_is_saved_with_the_range_of_the_energies_it_has() {
+    let read = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+    let whole = read.to_groups(&base()).groups.remove(0).group;
+    let args = |energy: &[f64], mu: &[f64]| {
+        let g = XasGroup::from_mu("cu", energy.to_vec(), mu.to_vec());
+        let saved = AthenaProject::from_groups([&g], &base(), "test");
+        let r = &saved.project.records[0];
+        ["xmin", "xmax", "bkg_spl2"].map(|k| r.arg_f64(k))
+    };
+    let n = whole.energy.len();
+    let (first, last) = (whole.energy[0], whole.energy[n - 1]);
+    let own = args(&whole.energy, &whole.mu);
+    assert_eq!(own[..2], [Some(first), Some(last)]);
+    assert!(own[2].unwrap() > 1.0);
+    for (at, none) in [
+        (n, f64::NAN),
+        (n, f64::INFINITY),
+        (0, f64::NEG_INFINITY),
+        (0, -f64::NAN),
+    ] {
+        let (mut energy, mut mu) = (whole.energy.clone(), whole.mu.clone());
+        energy.insert(at, none);
+        mu.insert(at, 0.5);
+        assert_eq!(args(&energy, &mu), own, "{none} at {at}");
+    }
+
+    let one = [f64::NEG_INFINITY, first, f64::NAN];
+    assert_eq!(args(&one, &[0.5; 3])[..2], [Some(first); 2]);
+    let [lo, hi, spl2] = args(&[f64::NAN; 3], &[0.5; 3]);
+    assert_eq!((lo, hi), (None, None));
+    assert!(spl2.is_none_or(f64::is_finite), "{spl2:?}");
+}
+
 /// A foil measured from its group's second point on, with a point missing
 /// farther in, is saved and read again with these two missing and no other.
 #[test]

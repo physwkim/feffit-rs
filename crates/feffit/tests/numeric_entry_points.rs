@@ -62,8 +62,8 @@ use feffit::xasproc::clean::{
 };
 use feffit::xasproc::lincombo::{LincomboParams, groups2matrix, lincombo_fit};
 use feffit::xasproc::mathutils::{
-    self, convolve_full, convolve_valid, dmude, gradient, index_nearest, index_of, polyfit,
-    remove_nans2, smooth,
+    self, convolve_full, convolve_valid, dmude, finite_span, gradient, index_nearest, index_of,
+    polyfit, remove_nans2, smooth,
 };
 use feffit::xasproc::pca::{pca_fit, pca_train};
 use feffit::xasproc::special::{erf, erfc, t_ppf};
@@ -2419,6 +2419,9 @@ fn lookups() -> Vec<Case> {
                 &at.array("array", edge(at).0),
                 at.num("value", 9000.0)
             ))
+        }),
+        ("finite_span", |at| {
+            says!(finite_span(at.array("vs", edge(at).0)))
         }),
         ("index_nearest", |at| {
             says!(index_nearest(

@@ -52,6 +52,17 @@ pub fn ktoe(k: f64) -> f64 {
     k * k * KTOE
 }
 
+/// The smallest and largest finite value, if there is one: what a column of
+/// energies, k or x spans, in any order and with some of it missing.
+pub fn finite_span(vs: impl IntoIterator<Item = f64>) -> Option<(f64, f64)> {
+    vs.into_iter()
+        .filter(|v| v.is_finite())
+        .fold(None, |span, v| match span {
+            None => Some((v, v)),
+            Some((lo, hi)) => Some((f64::min(lo, v), f64::max(hi, v))),
+        })
+}
+
 /// The indices Python's `seq[start:stop]` takes from a sequence of `len` items:
 /// a negative bound counts from the end, bounds clamp to the sequence, and a
 /// stop at or before the start takes nothing.
@@ -652,6 +663,16 @@ pub fn smooth(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_span_skips_values_that_are_not_finite() {
+        let (nan, inf) = (f64::NAN, f64::INFINITY);
+        assert_eq!(finite_span([2.0, nan, -1.0, inf]), Some((-1.0, 2.0)));
+        assert_eq!(finite_span([-inf, 1.0, 2.0, nan]), Some((1.0, 2.0)));
+        assert_eq!(finite_span([-nan, 1.0, inf]), Some((1.0, 1.0)));
+        assert_eq!(finite_span([-inf, nan]), None);
+        assert_eq!(finite_span([]), None);
+    }
 
     #[test]
     fn gradient_unit_spacing() {

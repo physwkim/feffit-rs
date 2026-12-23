@@ -15,7 +15,7 @@ use crate::xasdata::group::{DataType, Reference, XasGroup};
 use crate::xasdata::process::merge::MergeSpace;
 use crate::xasdata::reader::ColumnFile;
 use crate::xasdata::reduce::{FtParams, XftrParams, normalize, xftf_group, xftr_group};
-use crate::xasproc::mathutils::{KTOE, etok, interp_linear};
+use crate::xasproc::mathutils::{KTOE, etok, finite_span, interp_linear};
 use crate::xasproc::{AutobkParams, PreEdgeParams, ReduceError, check_standard};
 
 /// What Athena computes for a record of its kind.
@@ -341,7 +341,7 @@ fn fold_references<'a>(
     let mut told = HashSet::new();
     let ends = |i: usize| {
         let e = &read[i].1.group.energy;
-        (e[0], e[e.len() - 1])
+        finite_span(e.iter().copied()).unwrap_or((f64::NAN, f64::NAN))
     };
     for i in 0..read.len() {
         let Some(j) = tied(i) else {
@@ -1358,7 +1358,7 @@ fn export(
         }
     }
     r.set_arg("npts", r.x.len().to_string());
-    if let (Some(lo), Some(hi)) = (r.x.first().copied(), r.x.last().copied()) {
+    if let Some((lo, hi)) = finite_span(r.x.iter().copied()) {
         r.set_arg("xmin", lo);
         r.set_arg("xmax", hi);
     }
@@ -1445,8 +1445,8 @@ fn export(
         r.set_arg("is_nor", flag(*normalized));
         r.set_arg("bkg_fixstep", flag(step.is_some()));
         let e0 = n.e0.unwrap_or(0.0);
-        let emax = energy.iter().copied().fold(f64::NAN, f64::max) - e0;
-        let spl2 = spl2.unwrap_or_else(|| etok(emax));
+        let emax = finite_span(energy.iter().copied()).map_or(f64::NAN, |(_, hi)| hi);
+        let spl2 = spl2.unwrap_or_else(|| etok(emax - e0));
         let rbkg = reduced_with.as_ref().map(|r| r.autobk.rbkg).or(*rbkg);
         for (k, what, v) in [
             ("bkg_eshift", "energy shift", *energy_shift),

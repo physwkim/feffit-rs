@@ -17,7 +17,7 @@ use crate::xasproc::clean::{
     deglitch_point_mask, deglitch_range_mask, drop_indices_mask, glitch_indices, removed_count,
     select, trim_mask,
 };
-use crate::xasproc::mathutils::smooth;
+use crate::xasproc::mathutils::{finite_span, smooth};
 
 use crate::xasdata::group::XasGroup;
 
@@ -76,11 +76,11 @@ fn apply_keep_mask(
         return Ok(0);
     }
     if removed == mask.len() {
-        let end = |of: fn(f64, f64) -> f64| group.energy.iter().copied().fold(f64::NAN, of);
+        let (from, to) = finite_span(group.energy.iter().copied()).unwrap_or((f64::NAN, f64::NAN));
         return Err(EditError::NoneLeft {
             asked: asked(),
-            from: end(f64::min),
-            to: end(f64::max),
+            from,
+            to,
         });
     }
     group.energy = select(mask, &group.energy);
@@ -244,6 +244,24 @@ mod tests {
         assert_eq!(removed, 6); // indices 0,1,2,7,8,9 dropped
         assert_eq!(g.energy, vec![3.0, 4.0, 5.0, 6.0]);
         assert_eq!(g.i0.as_ref().unwrap(), &vec![103.0, 104.0, 105.0, 106.0]);
+    }
+
+    #[test]
+    fn a_refusal_speaks_of_the_energies_there_are() {
+        let refused = |ends: [f64; 2], middle: [f64; 2]| {
+            let energy = [ends[0], middle[0], middle[1], ends[1]];
+            let mut g = XasGroup::from_mu("g", energy.to_vec(), vec![0.5; 4]);
+            trim(&mut g, 100.0, 200.0).unwrap_err().to_string()
+        };
+        let (nan, inf) = (f64::NAN, f64::INFINITY);
+        for ends in [[-inf, inf], [-inf, nan], [-nan, nan]] {
+            let why = refused(ends, [3.0, 4.0]);
+            assert!(why.ends_with("measured from 3.00 to 4.00 eV"), "{why}");
+            let why = refused(ends, [3.0, nan]);
+            assert!(why.ends_with("measured from 3.00 to 3.00 eV"), "{why}");
+        }
+        let why = refused([nan; 2], [nan; 2]);
+        assert!(why.ends_with("measured from NaN to NaN eV"), "{why}");
     }
 
     #[test]

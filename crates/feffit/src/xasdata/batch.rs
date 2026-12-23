@@ -224,15 +224,16 @@ pub fn reduce_all(
 }
 
 /// `curves` with each one's points in ascending x, as scipy's `interp1d`
-/// (larch `interp`) sorts them; `None` if any is mis-shaped or shorter than two.
+/// (larch `interp`) sorts them, without those that have no finite x; `None` if
+/// any is mis-shaped or left with fewer than two.
 fn ascending(curves: &[(&[f64], &[f64])]) -> Option<Vec<(Vec<f64>, Vec<f64>)>> {
     curves
         .iter()
         .map(|&(x, y)| {
-            if x.len() != y.len() || x.len() < 2 {
+            let mut idx: Vec<usize> = (0..x.len()).filter(|&i| x[i].is_finite()).collect();
+            if x.len() != y.len() || idx.len() < 2 {
                 return None;
             }
-            let mut idx: Vec<usize> = (0..x.len()).collect();
             idx.sort_by(|&i, &j| x[i].total_cmp(&x[j]));
             Some((
                 idx.iter().map(|&i| x[i]).collect(),
@@ -247,9 +248,10 @@ fn ascending(curves: &[(&[f64], &[f64])]) -> Option<Vec<(Vec<f64>, Vec<f64>)>> {
 /// The shared grid is the first curve's x samples restricted to the overlap
 /// `[max of all x-mins, min of all x-maxes]`; every curve is linearly
 /// interpolated onto it (XAFSView / larch `merge_groups` semantics) and averaged.
-/// The curves may run in any x order. Returns `None` if there are no curves,
-/// any curve is mis-shaped or shorter than two points, the x ranges don't
-/// overlap, or the overlap grid is degenerate.
+/// The curves may run in any x order, and a point without a finite x is none of
+/// theirs. Returns `None` if there are no curves, any curve is mis-shaped or
+/// shorter than two points, the x ranges don't overlap, or the overlap grid is
+/// degenerate.
 pub fn average_curves(curves: &[(&[f64], &[f64])]) -> Option<(Vec<f64>, Vec<f64>)> {
     if curves.is_empty() {
         return None;
@@ -297,10 +299,11 @@ pub fn average_curves(curves: &[(&[f64], &[f64])]) -> Option<(Vec<f64>, Vec<f64>
 /// Each curve is linearly interpolated onto the shared grid (endpoints held
 /// outside its range; see [`interp_linear`](crate::xasproc::mathutils::interp_linear)),
 /// giving a matrix whose rows are directly comparable — the common-grid step LCF
-/// and PCA need before fitting. The curves may run in any x order. Returns
-/// `(grid, rows)` with `rows[i]` curve `i` on `grid`, or `None` if there are no
-/// curves, `npts` is not 2 to 1048576, a bound is NaN, the overlap is empty, or
-/// any curve is mis-shaped / shorter than two.
+/// and PCA need before fitting. The curves may run in any x order, and a point
+/// without a finite x is none of theirs. Returns `(grid, rows)` with `rows[i]`
+/// curve `i` on `grid`, or `None` if there are no curves, `npts` is not 2 to
+/// 1048576, a bound is NaN, the overlap is empty, or any curve is mis-shaped /
+/// shorter than two.
 pub fn resample_matrix(
     curves: &[(&[f64], &[f64])],
     xmin: f64,
@@ -660,6 +663,32 @@ mod tests {
             );
             assert_eq!(average_curves(&[(&xa, &ya), (x, y)]), Some(mean.clone()));
             assert_eq!(average_curves(&[(x, y), (&xa, &ya)]), Some(mean.clone()));
+        }
+    }
+
+    #[test]
+    fn a_point_without_an_x_is_not_on_its_curve() {
+        let (x, y) = ([0.0, 1.0, 2.0, 4.0], [0.0, 10.0, 20.0, 40.0]);
+        let mean = average_curves(&[(&x, &y), (&x, &y)]);
+        let rows = resample_matrix(&[(&x, &y), (&x, &y)], -9.0, 9.0, 5);
+        assert!(mean.is_some() && rows.is_some());
+        for none in [f64::NAN, -f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            for at in [0, 2, 4] {
+                let (mut xs, mut ys) = (x.to_vec(), y.to_vec());
+                xs.insert(at, none);
+                ys.insert(at, 7.0);
+                let curves: [(&[f64], &[f64]); 2] = [(&xs, &ys), (&xs, &ys)];
+                assert_eq!(average_curves(&curves), mean, "{none} at {at}");
+                assert_eq!(
+                    resample_matrix(&curves, -9.0, 9.0, 5),
+                    rows,
+                    "{none} at {at}"
+                );
+            }
+            for few in [[1.0, none, none], [none; 3]] {
+                assert!(average_curves(&[(&few, &y[..3])]).is_none());
+                assert!(resample_matrix(&[(&few, &y[..3])], -9.0, 9.0, 5).is_none());
+            }
         }
     }
 
