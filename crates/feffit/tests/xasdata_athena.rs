@@ -173,6 +173,23 @@ fn an_unfixed_step_is_not_the_bases() {
     }
 }
 
+/// A record that fixes its step at 0 is normalized with the fitted one, as
+/// Demeter does.
+#[test]
+fn a_step_fixed_at_zero_is_the_fitted_one() {
+    let read = |fixed: &str, step: &str| {
+        let mut project = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+        project.records[0].set_arg("bkg_fixstep", fixed);
+        project.records[0].set_arg("bkg_step", step);
+        let read = project.to_groups(&base()).reduce(|| {}).groups.remove(0).0;
+        computed(&read)
+    };
+    let fitted = read("0", "0");
+    assert_eq!(read("1", "0"), fitted);
+    assert_eq!(read("1", "0.0"), fitted);
+    assert_eq!(read("1", "1.5").1, Some(1.5));
+}
+
 /// A setting of NaN or an infinity is read as not set.
 #[test]
 fn a_non_finite_setting_is_not_used() {

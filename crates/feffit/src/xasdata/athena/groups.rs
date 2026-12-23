@@ -854,11 +854,8 @@ fn record_params(
         ));
     }
     pre.nnorm = Some(terms as usize - 1);
-    pre.step = if record.arg_flag("bkg_fixstep") {
-        f("bkg_step").or(pre.step)
-    } else {
-        None
-    };
+    // Demeter takes a fixed step of 0 as none, and the fitted one is used.
+    pre.step = f("bkg_step").filter(|v| record.arg_flag("bkg_fixstep") && *v != 0.0);
 
     let mut autobk = base.autobk.clone();
     autobk.rbkg = f("bkg_rbkg").unwrap_or(autobk.rbkg);
