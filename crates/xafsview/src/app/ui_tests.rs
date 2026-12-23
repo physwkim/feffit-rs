@@ -9483,6 +9483,56 @@ fn the_view_of_a_weak_signal_is_told_by_its_digits() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The number at `label`, as a reader of the screen is told it.
+fn number(h: &Harness<'static, XafsViewApp>, role: egui::accesskit::Role, label: &str) -> f64 {
+    let node = h.get_by_role_and_label(role, label);
+    node.accesskit_node().numeric_value().unwrap()
+}
+
+/// Presses at `at` and lets go `by` points to the right.
+fn press(h: &mut Harness<'static, XafsViewApp>, at: egui::Pos2, by: f32) {
+    h.hover_at(at);
+    h.drag_at(at);
+    for part in [0.0, 0.25, 0.5, 0.75, 1.0] {
+        h.hover_at(at + egui::vec2(by * part, 0.0));
+        h.run_steps(1);
+    }
+    h.drop_at(at + egui::vec2(by, 0.0));
+    h.run();
+}
+
+/// Clicks into a field, types there if told to, and leaves it: it holds what
+/// was typed, or what it held.
+fn enter_and_leave(h: &mut Harness<'static, XafsViewApp>, label: &str, typed: Option<f64>) {
+    let spin = egui::accesskit::Role::SpinButton;
+    let before = number(h, spin, label);
+    let at = h.get_by_role_and_label(spin, label).rect().center();
+    h.hover_at(at);
+    h.drag_at(at);
+    h.drop_at(at);
+    h.run();
+    assert!(h.get_by_role_and_label(spin, label).is_focused(), "{label}");
+    if let Some(v) = typed {
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text(format!("{v:e}")));
+        h.run();
+    }
+    h.key_press(egui::Key::Tab);
+    h.run();
+    assert_eq!(number(h, spin, label), typed.unwrap_or(before), "{label}");
+}
+
+/// What a drag of a field `by` points adds, which stays when the field is left.
+fn dragged(h: &mut Harness<'static, XafsViewApp>, label: &str, by: f32) -> f64 {
+    let spin = egui::accesskit::Role::SpinButton;
+    let before = number(h, spin, label);
+    let at = h.get_by_role_and_label(spin, label).rect().center();
+    press(h, at, by);
+    let added = number(h, spin, label) - before;
+    enter_and_leave(h, label, None);
+    added
+}
+
 /// A field for a value of a signal, and a slider over it, go by the size of the
 /// signal: a current near 1e-8 and a count of 1e6 are reached as a μ(E) of 2
 /// is, and what was set is the same after the field was left.
@@ -9491,53 +9541,6 @@ fn a_value_of_a_signal_is_dragged_by_its_size() {
     use egui::accesskit::Role;
     use serde_json::json;
     type App = Harness<'static, XafsViewApp>;
-    let number = |h: &App, role: Role, label: &str| {
-        let node = h.get_by_role_and_label(role, label);
-        node.accesskit_node().numeric_value().unwrap()
-    };
-    let press = |h: &mut App, at: egui::Pos2, by: f32| {
-        h.hover_at(at);
-        h.drag_at(at);
-        for part in [0.0, 0.25, 0.5, 0.75, 1.0] {
-            h.hover_at(at + egui::vec2(by * part, 0.0));
-            h.run_steps(1);
-        }
-        h.drop_at(at + egui::vec2(by, 0.0));
-        h.run();
-    };
-    let field = |h: &App, label: &str| {
-        let node = h.get_by_role_and_label(Role::SpinButton, label);
-        node.rect().center()
-    };
-    let enter_and_leave = |h: &mut App, label: &str, typed: Option<f64>| {
-        let before = number(h, Role::SpinButton, label);
-        let at = field(h, label);
-        h.hover_at(at);
-        h.drag_at(at);
-        h.drop_at(at);
-        h.run();
-        let entered = h.get_by_role_and_label(Role::SpinButton, label);
-        assert!(entered.is_focused(), "{label}");
-        if let Some(v) = typed {
-            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-            h.event(egui::Event::Text(format!("{v:e}")));
-            h.run();
-        }
-        h.key_press(egui::Key::Tab);
-        h.run();
-        let want = typed.unwrap_or(before);
-        assert_eq!(number(h, Role::SpinButton, label), want, "{label}");
-    };
-    // What a drag by 40 points adds, and what stays when the field is left.
-    let dragged = |h: &mut App, label: &str| {
-        let before = number(h, Role::SpinButton, label);
-        let at = field(h, label);
-        press(h, at, 40.0);
-        let by = number(h, Role::SpinButton, label) - before;
-        enter_and_leave(h, label, None);
-        by
-    };
-
     for (name, size, span) in [
         ("cu", 1.0, 1.0),
         ("weak", 1e-8, 2.46296e-8),
@@ -9565,7 +9568,7 @@ fn a_value_of_a_signal_is_dragged_by_its_size() {
         }
         h.state_mut().reduction.step_auto = false;
         h.run();
-        near("step dragged", dragged(h, "step"), 0.04 * span);
+        near("step dragged", dragged(h, "step", 40.0), 0.04 * span);
         enter_and_leave(h, "step", Some(2.0625 * size));
         output_files::ask(h, |reply| crate::mcp::McpRequest::RunAutobk { reply }).unwrap();
         let used = h.state().session.groups[0].edge_step.unwrap();
@@ -9610,10 +9613,39 @@ fn a_value_of_a_signal_is_dragged_by_its_size() {
         target.scroll_to_me();
         h.run();
         enter_and_leave(h, "target y", Some(1.96875 * size));
-        near("target dragged", dragged(h, "target y"), 0.4 * span);
+        near("target dragged", dragged(h, "target y", 40.0), 0.4 * span);
         assert!(found.is_empty(), "{}", found.join("\n"));
         std::fs::remove_dir_all(dir).unwrap();
     }
+}
+
+/// The ion chamber's sensitivity is one of a scale of decades, and a drag goes by
+/// a hundredth of it at each of them.
+#[test]
+fn a_sensitivity_is_dragged_at_any_decade() {
+    let mut h = harness();
+    let h = &mut h;
+    h.state_mut().ion_chamber.open = true;
+    h.run();
+    let label = "sensitivity (A/V)";
+    let mut found = Vec::new();
+    for (from, up, down) in [
+        (1e-6, 0.4, -0.3),
+        (1.234e-9, 0.4, -0.3),
+        (1e-3, 0.4, -0.3),
+        (1e-12, 0.4, 0.0),
+        (1.0, 0.0, -0.3),
+    ] {
+        for (by, want) in [(40.0, up), (-40.0, down)] {
+            enter_and_leave(h, label, Some(from));
+            enter_and_leave(h, label, None);
+            let got = dragged(h, label, by) / from;
+            if (got - want).abs() > 0.08 {
+                found.push(format!("{from:e} by {by}: {got:.3} for {want}"));
+            }
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
 /// A client of the tools goes between the views of Plot Data as the buttons do,

@@ -427,9 +427,10 @@ impl IonChamberWindow {
                 .labelled_by(name.id);
             ui.end_row();
             let name = ui.label("sensitivity (A/V)");
+            let step = 0.01 * self.sensitivity;
             ui.add(
                 crate::widgets::bounded(&mut self.sensitivity, SENSITIVITY.range)
-                    .speed(1e-8)
+                    .speed(step)
                     .custom_formatter(|n, _| format!("{n:.2e}")),
             )
             .labelled_by(name.id);

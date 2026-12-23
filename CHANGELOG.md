@@ -652,6 +652,8 @@ versioned independently.
   target y and Stacking can be for raw counts too, where a drag hardly
   moved them. Stacking, also in Autobk, takes more than 5. The edge step
   can be set down to 1e-12; it stopped at 1e-6.
+- The ion chamber's sensitivity is dragged by a hundredth of its value;
+  a fixed step of 1e-8 passed over all of 1e-9.
 
 ## [0.4.1] - 2026-12-17
 
