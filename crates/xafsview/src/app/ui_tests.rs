@@ -9876,6 +9876,218 @@ fn a_guess_makes_way_for_a_pick() {
     }
 }
 
+/// What a file opens with by its label line: the column of the energies, those
+/// the labels name for I0, It, If, Iref and mu, and the mode, then the number of
+/// columns and the line, "|" for a tab. A change of the rule is judged against
+/// every line here. The first column that is not the energies goes one way too,
+/// as an I0 may.
+#[test]
+fn a_label_line_gives_its_columns_their_roles() {
+    const LINES: [&str; 113] = [
+        // The labels of files met.
+        "0 - - - - - raw 2 # Au Au",
+        "0 - - - - - raw 2 # Column 1|Column 2",
+        "0 - - - - 1 raw 2 # E mu",
+        "0 - - - - - raw 2 # E_eV mt_Step",
+        "0 - - - - - raw 2 # Energy <xanes>",
+        "0 - - - - - raw 2 # energy bkg",
+        "0 - - - - 1 raw 2 # energy mu",
+        "0 - - - - 1 raw 2 # energy xmu",
+        "0 - - - - 1 raw 2 # eV Norm",
+        "0 - - - - - raw 2 # k BFT",
+        "0 - - - - - raw 2 # k bkg",
+        "0 - - - - - raw 2 # k chi",
+        "0 - - - - - raw 2 # k chi(k)",
+        "0 - - - - - raw 2 # x|gamma(x) (scipy.special.gamma)",
+        "0 - - - - - transmission 3 # <SUP>&nbsp;</SUP>(MeV) (cm<sup>2</sup>/g) (cm<sup>2</sup>/g)",
+        "0 - - - - - transmission 3 # E(eV) f1 f2",
+        "0 1 - - - - transmission 3 # Energy I0 I",
+        "0 1 - 2 - - fluorescence 3 # Energy I0 If",
+        "0 1 2 - - - transmission 3 # Energy I0 It",
+        "0 2 - - - 1 raw 3 # energy mu i0",
+        "0 - - - - 1 raw 3 # energy mu mu_ref",
+        "0 - - - - 1 raw 3 # energy xmu bkg",
+        "0 2 - - - 1 raw 3 # energy xmu i0",
+        "0 - - - - - transmission 3 # ie em(ie)*hart xk(ie)",
+        "0 - - - - - transmission 3 # k chi win",
+        "0 - - - - - transmission 3 # X Y Z",
+        "0 1 2 - - 3 transmission 4 # angle i0 itrans mutrans",
+        "0 1 2 - - 3 transmission 4 # Energie i0 itrans mutrans",
+        "0 2 3 - - - transmission 4 # Energy Enkev I0 It",
+        "0 1 - - 3 - transmission 4 # Energy I0 I Ir",
+        "0 1 2 - 3 - transmission 4 # Energy I0 It Ir",
+        "0 1 2 - - 3 transmission 4 # energy i0 itrans mutrans",
+        "0 2 3 - - - transmission 4 # energy scaler_count_time i0 i1",
+        "0 2 3 - - - transmission 4 # energy time i0 itrans",
+        "0 3 2 - - - transmission 4 # energy time itrans i0",
+        "0 - - - - - transmission 4 # OFFSETS 51284 50016 48319",
+        "0 - - - - - transmission 4 # P1 P2 D1 D2",
+        "0 1 2 - - 3 transmission 4 # x i0 itrans mutrans",
+        "0 - - - - - transmission 4 # x y z iph",
+        "0 - - - - 1 raw 5 # ee xmu bkg preline postline",
+        "0 1 2 4 3 - transmission 5 # Energy I0 It Ir If",
+        "0 1 2 - 3 - transmission 5 # Energy I0 It Ir IntTime",
+        "0 1 2 4 3 - transmission 5 # energy Io It Iref If",
+        "0 - - - - - transmission 5 # energy mcs3 mcs4 mcs5 mcs6",
+        "0 - - - - - transmission 5 # energy mcs3 mcs4 mcs6 mcs5",
+        "0 - - - - - transmission 5 # OFFSETS 49166 53328 49352 468",
+        "0 - - - - - transmission 5 # r real[chi(r)] imag[chi(r)] ampl[chi(r)] phase[chi(r)]",
+        "0 - - - - - transmission 6 # Block Init-Eng final-Eng Step/eV Time/s Num",
+        "0 - - - - - transmission 6 # Block Init-Eng Final-Eng Step/eV Time/s Num",
+        "0 3 - - - 1 raw 6 # ee xmu bkg i0 preline postline",
+        "0 1 3 4 2 - transmission 6 # energy i0 ir it iff pba2_adc7",
+        "0 2 3 4 5 - transmission 6 # energy joerger_timer Io It If Iref",
+        "0 1 2 3 4 - transmission 6 # Energy(eV)|Ch1 (I0)|Ch2 (IT)|Ch3 (IF)|Ch4 (IR)|Ch5 (IM)",
+        "0 1 - - - 3 raw 7 # eBraggEnergy I0_EH1 I1_EH1 mu I1_EH2 IR_EH2 mu_ref",
+        "0 4 5 - 6 3 transmission 7 # energy requested_energy measurement_time xmu I0 It Ir",
+        "0 - - - - - transmission 7 # ENERGY TIME REFER SIGNAL1 SIGNAL2 SIGNAL3 ENCODER",
+        "0 - - - - - transmission 7 # L EPOCH Phi CESR IC1 IC2 DIODE",
+        "0 - - - - - transmission 8 # keV e/atom e/atom cm2/g cm2/g cm2/g cm2/g nm",
+        "1 - - - - - transmission 8 # Pt_No mono1_energy_acs albaem02_ti albaem02_ch1 \
+         albaem02_ch2 albaem02_ch3 albaem02_ch4 dt",
+        "0 5 6 3 7 2 transmission 9 # energy mufluor mutrans ifluor ifluor_raw i0 itrans irefer \
+         counttime",
+        "0 5 - - - - transmission 11 # Epoch_float Epoch m8 m8_user_setpoint \
+         incremental_timebase incremental_I0 incremental_scint incremental_diode \
+         incremental_I000 incremental_I00 incremental_scaler1_time",
+        "0 7 - - - - transmission 14 # Epoch_float|Epoch|m_stage_r|m_stage_r_user_setpoint|\
+         m_stage_r_soft_limit_lo|m_stage_r_soft_limit_hi|seconds|I0_USAXS|I00_USAXS|PD_USAXS|TR \
+         diode|I000|scaler0_time|scaler0_display_rate",
+        "0 - - - - - transmission 15 # E pb-foil_ave3 pb3o4_ave2 pbcl2_ave2 pbs_ave2 pbco3_ave4 \
+         pbo_ave3 pb-white-lead_08 pbso4_04 pb-foil_ave5 pbso4_ave2 pbo_ave2 pb-whitelead_ave2 \
+         mix1 mix2",
+        "0 - - - - - transmission 16 # E zn-foil_ave3 znfe2o4_ave5 zn-hemimorphite_ave3 \
+         zn3(po4)2.4h2o_ave2 zns_ave4 znso4h2o_ave2 znal2o4_ave5 zno_ave4 znco3_ave2 \
+         zn-foil_ave2 zn-foilt_ave2 zn5(co3)2(oh)6_ave2 zncl2_ave2 mix1 mix2",
+        "0 - - - - - transmission 16 # enc_energy mono_energy mono_bragg Step_Pos mono_X1vert \
+         undulator_energy undulator_gap bragg_enc enc_raw time_pp VFC01 VFC02 VFC03 VFC04 T1 T2",
+        "0 1 2 - - - transmission 16 # Energy I0 It If1 If2 If3 If4 Islow1 Islow2 Islow3 Islow4 \
+         Ifast1 Ifast2 Ifast3 Ifast4 IntTime",
+        "15 17 - - - - transmission 18 # Mon Det1 Det2 Det3 Det4 Det5 Det6 Ion1 MonEx Ion2 Htime \
+         MusstEnc1 MusstEnc3 MusstEnc4 TwoTheta ZapEnergy ZCryo xmap_roi00",
+        "0 - - - - - transmission 19 # igrec H K Epoch Kth15 Kth16 Kth17 ringc TempSample \
+         TempControl TempSet HeaterSet psd psdI EngEpcs Time EngEth Kth14 Kth14",
+        "0 - - - - - transmission 20 # E cu-foil_ave1 cusio3h2o_08 cuso45h2o_06 cuoh2_ave4 \
+         cufe2o4_ave4 cucl2_ave2 cucl_ave3 cuco36h2o_ave3 cu2s cus_ave2 cu2o_ave2 cuo_ave2 \
+         cu-foil_ave5 cusio3xh2o_ave3 cucl2x2h2o_ave1 cu3o8p2_ave4 cucl_w_ave2 mix1 mix2",
+        "0 2 3 - 4 - transmission 21 # Energy TSCALER I0 I1 I2 Mn_Ka_mca1 Mn_Ka_mca2 Mn_Ka_mca3 \
+         Mn_Ka_mca4 OutputCounts_mca1 OutputCounts_mca2 OutputCounts_mca3 OutputCounts_mca4 \
+         Clock_mca1 Clock_mca2 Clock_mca3 Clock_mca4 DTFactor_mca1 DTFactor_mca2 DTFactor_mca3 \
+         DTFactor_mca4",
+        "0 4 5 - 6 3 transmission 23 # energy requested_energy measurement_time xmu I0 It Ir \
+         DTC1 DTC2 DTC3 DTC4 ROI1 ICR1 OCR1 ROI2 ICR2 OCR2 ROI3 ICR3 OCR3 ROI4 ICR4 OCR4",
+        "0 - - - - - transmission 23 # Pt_No phi exp_t01 exp_c01 exp_vfc01 exp_vfc02 \
+         sumvfcs_counts petra_beamcurrent abs_position abs_attenfactor \
+         dettimesattenfactor_counts lks336_outputchannela lks336_outputchannelb \
+         lks336_outputchannelc lks336_outputchanneld h_position k_position l_position \
+         psi_position del_position th_position exp_vfc03 dt",
+        "0 - - - - - transmission 25 # dummy Time DelTime Index Dropped H K L DegK_reg \
+         DegK_sample Epoch Seconds RingCurrent moa mob coa cob MCA_Detector MCA_Total \
+         AD_ROI1_Total AD_ROI1_Max scu0_cur MCA_Compton Monitor Detector",
+        "0 2 3 - 4 - transmission 25 # Energy TSCALER I0 I1 I2 OutputCounts_mca1 \
+         OutputCounts_mca2 OutputCounts_mca3 OutputCounts_mca4 Ca_Ka_mca1 Ca_Ka_mca2 Ca_Ka_mca3 \
+         Ca_Ka_mca4 V_Ka_mca1 V_Ka_mca2 V_Ka_mca3 V_Ka_mca4 Clock_mca1 Clock_mca2 Clock_mca3 \
+         Clock_mca4 DTFactor_mca1 DTFactor_mca2 DTFactor_mca3 DTFactor_mca4",
+        "0 6 7 - 8 - transmission 36 # energy|H|K|L|Epoch|current|i0|i1|i2|Lytle|i0off|i1off|\
+         i2off|Lytleoff|Lytlenorm|logi0i2|IY1|IY2|IX1|IX2|i0norm|hor|wbs_T|mca1|mca2|mca3|mca4|\
+         mca5|mca6|mca7|mca8|Counter 27|Counter 28|Counter 29|Seconds|Seconds",
+        "0 3 - - - - transmission 55 # Energy_c1 MgKa_sum_cps_c2 AlKa_sum_cps_c3 I0_KEITHLEY1_c4 \
+         KEITHLEY1_GAIN_c5 I1_KEITHLEY2_c6 KEITHLEY2_GAIN_c7 KEITHLEY3_c8 KEITHLEY3_GAIN_c9 \
+         KEITHLEY4_TEY_c10 KEITHLEY4_GAIN_c11 D1_MgKa_corr_c12 D1_AlKa_corr_c13 D2_MgKa_corr_c14 \
+         D2_AlKa_corr_c15 D3_MgKa_corr_c16 D3_AlKa_corr_c17 D4_MgKa_corr_c18 D4_AlKa_corr_c19 \
+         D1_MgKa_c20 D1_MgKa_dxp_c21 D1_AlKa_c22 D1_AlKa_dxp_c23 D1_ICR_c24 D1_OCR_c25 \
+         D1_TrueICR_c26 D2_MgKa_c27 D2_MgKa_dxp_c28 D2_AlKa_c29 D2_AlKa_dxp_c30 D2_ICR_c31 \
+         D2_OCR_c32 D2_TrueICR_c33 D3_MgKa_c34 D3_MgKa_dxp_c35 D3_AlKa_c36 D3_AlKa_dxp_c37 \
+         D3_ICR_c38 D3_OCR_c39 D3_TrueICR_c40 D4_MgKa_c41 D4_MgKa_dxp_c42 D4_AlKa_c43 \
+         D4_AlKa_dxp_c44 D4_ICR_c45 D4_OCR_c46 D4_TrueICR_c47 DD1_ERTM_c48 DD2_ERTM_c49 \
+         DD3_ERTM_c50 DD4_ERTM_c51 DD1_ELTM_c52 DD2_ELTM_c53 DD3_ELTM_c54 DD4_ELTM_c55",
+        "0 35 - - - - transmission 55 # HerixE H K L T_control_LS340 T_sample_LS340 HRMpzt1 \
+         HRMTh3_enc HRMTh2_enc HRMTh1_enc HRMth1 HRMth2 HRMTemp1 HRMTemp2 HRMTemp3 HRMTemp4 \
+         HRMTemp5 HRMTemp6 fdbk_hhl fdbk_hrm NRS_keV An9_Temp An8_Temp An7_Temp An6_Temp \
+         An5_Temp An4_Temp An3_Temp An2_Temp An1_Temp Epoch HM_IC1 HM_IC2 PIN-B HM_IC3 APD1A_I0 \
+         APD4 Ana9 Ana8 Ana7 Ana6 Ana5 Ana4 Ana3 Ana2 Ana1 ICO-C PIN-D PIN-C IN-P IN-D FWD-P \
+         FWD-D Seconds Seconds",
+        // Such labels of which the guess does not know every name.
+        "0 1 - - - - raw 2 # energy log(i0/it)",
+        "1 3 - - - - transmission 10 # pointInd energy mud_tr I0 Itr I0t I0b Itrl Itrr inttime",
+        "0 1 - - 9 - transmission 12 # Energy I0 I02 I03 I04 It1 It2 It3 It4 Iref temp IntTime",
+        "0 1 2 11 15 - transmission 17 # Energy I0 It Ifch1 Ifch2 Ifch3 Ifch4 Ifslow1 Ifslow2 \
+         Ifslow3 Ifslow4 Iffast1 Iffast2 Iffast3 Iffast4 Iref IntTime",
+        "0 1 2 11 - - transmission 20 # Mot_pos I0 It Ifch1 Ifch2 Ifch3 Ifch4 Ifslow1 Ifslow2 \
+         Ifslow3 Ifslow4 Iffast1 Iffast2 Iffast3 Iffast4 S34 S35 S36 S37 IntTime",
+        "0 3 - - - - transmission 26 # 1_Energy (keV)|2_sec|3_mononrg|4_i0|5_i1|6_i2|7_i3|8_mu01|\
+         9_mu12|10_mu23|11_flatot|12_fla01|13_fla02|14_fla03|15_fla04|16_fla05|17_fla06|18_fla07|\
+         19_fla08|20_fla09|21_fla10|22_fla11|23_fla12|24_fla13|25_dt|26_TC1",
+        // Forms of such labels.
+        "0 - - - - - transmission 3 #",
+        "0 - - - - - raw 2 #",
+        "0 - 2 - - - transmission 3 # Energy ref trans",
+        "0 - 2 - - - transmission 3 # eV ref trans",
+        "0 1 2 - - - transmission 3 # Mono_pos I0 trans",
+        "0 1 2 - - - transmission 3 # Mono_pos det(I0) trans",
+        "1 - 2 - - - transmission 3 # point energy trans",
+        "0 1 2 - - - transmission 3 # BraggEAO I0 It",
+        "0 2 1 - - - transmission 3 # Bragg_E It I0",
+        "0 2 3 - - - transmission 4 # energy bragg_enc I0 It",
+        "0 2 1 - - - transmission 3 # Energy (keV) It I0",
+        "0 1 3 - 2 - transmission 4 # Energy (keV) I0 (V) Iref (V) It (V)",
+        "0 1 3 - 2 - transmission 4 # Energy [keV] I0 [V] Iref [V] It [V]",
+        "0 1 3 - 2 - transmission 4 # Energy[keV] I0[V] Iref[V] It[V]",
+        "0 1 3 - 2 - transmission 4 # Mono (E)|Ch1 (I0)|Ch2 (Iref)|Ch3 (It)",
+        "0 1 3 - 2 - transmission 4 # Mono [E]|Ch1 [I0]|Ch2 [Iref]|Ch3 [It]",
+        // A unit in eV that is not the energy's.
+        "1 - - - - 2 raw 3 # E-E0 (eV),Energy (eV),mu",
+        "1 2 3 - - - transmission 4 # dE (eV)  Energy (eV)  I0  It",
+        "0 - - - - 2 raw 3 # Photon Energy, E-E0 (eV), mu",
+        "0 2 3 - - - transmission 4 # energy_enc dE(eV) i0 it",
+        "0 2 3 - - - transmission 4 # mono_energy  gap(eV)  i0  it",
+        // Titles, of which no word names a column.
+        "0 - - - - - transmission 3 # 10 keV scan",
+        "0 - - - - - transmission 3 # Step energy scan",
+        "0 - - - - - transmission 3 # Energy scan transmission",
+        "0 - - - - - transmission 4 # Cu transmission scan 3",
+        "0 - - - - - transmission 4 # Cu transmission scan 3\n#-----",
+        "0 - - - - - transmission 4 # Ir transmission scan 3",
+        "0 - - - - - transmission 4 # mu-XANES transmission of NiO",
+        "0 - - - - - transmission 4 # Cu transmission and fluorescence",
+        "0 - - - - - transmission 4 # 10 keV transmission scan",
+    ];
+    let wrong = LINES.iter().filter_map(|line| {
+        let (wanted, labels) = line.split_once(" #").unwrap();
+        let (wanted, ncols) = wanted.rsplit_once(' ').unwrap();
+        let ncols: usize = ncols.parse().unwrap();
+        let energy: usize = wanted.split(' ').next().unwrap().parse().unwrap();
+        let steady = usize::from(energy == 0);
+        let value = |row: usize, column: usize| match column {
+            c if c == energy => 8900 + row,
+            c if c == steady => 9000 - row,
+            c => 5 + row * c % 3,
+        };
+        let rows = (0..40).map(|row| {
+            let values = (0..ncols).map(|column| value(row, column).to_string());
+            values.collect::<Vec<_>>().join(" ") + "\n"
+        });
+        let text = format!(
+            "#{}\n{}",
+            labels.replace('|', "\t"),
+            rows.collect::<String>()
+        );
+        let file = feffit::xasdata::ColumnFile::from_text(&text).unwrap();
+        let r = file.guess_roles();
+        let roles = [r.i0, r.it, r.iflu, r.iref, r.mu]
+            .map(|role| role.map_or_else(|| "-".to_owned(), |column| column.to_string()))
+            .join(" ");
+        let reply = crate::import::ImportState::new(file).summary();
+        let mode = reply.lines().find_map(|l| l.strip_prefix("mode: "));
+        let (mode, columns) = mode.unwrap().split_once(": energy ").unwrap();
+        let energy = columns.split(':').next().unwrap();
+        let read = format!("{energy} {roles} {mode}");
+        (read != wanted).then(|| format!("read {read} {ncols} #{labels}"))
+    });
+    let wrong: Vec<String> = wrong.collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// The columns picked in the window hold through another header count, and the
 /// rest, the mode too, is what the labels then read say.
 #[test]

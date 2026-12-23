@@ -330,7 +330,8 @@ impl ColumnFile {
     /// words of a title, whose "transmission" or "energy" stands above any
     /// column. XDI tags name them, and so does a line that has an abbreviation
     /// no title has, or that has its energy above the first column or above
-    /// one that goes one way, but for a step in twenty.
+    /// one that goes one way, but for a step in twenty. The I0 under a "Step
+    /// energy scan" may go one way too, so a line with "scan" needs more.
     fn names(&self) -> &[String] {
         const ABBREVIATIONS: [&str; 12] = [
             "i0", "io", "i1", "i2", "itrans", "iflu", "ifluor", "iref", "iref2", "mu", "xmu",
@@ -349,9 +350,14 @@ impl ColumnFile {
             });
             20 * up.min(down) < up.max(down)
         };
+        let first = self.labels.first().map(|label| label.to_ascii_lowercase());
+        let energy = matches!(first.as_deref(), Some("ev" | "kev"))
+            || energy_name(&self.labels).is_some_and(|index| index == 0 || one_way(index));
+        let mut labels = self.labels.iter();
+        let scan = labels.any(|label| label.eq_ignore_ascii_case("scan"));
         if column_tags(&self.header, self.ncols()).is_some()
             || self.labels.iter().any(abbreviated)
-            || energy_name(&self.labels).is_some_and(|index| index == 0 || one_way(index))
+            || (energy && !scan)
         {
             &self.labels
         } else {
@@ -452,9 +458,10 @@ fn named(labels: &[String], forms: &[&str], parts: &[&str]) -> Option<usize> {
     exact.or_else(|| labels.iter().position(in_part))
 }
 
-/// The first of `labels` that names its column the energy, or by its unit.
+/// The first of `labels` that names its column the energy. A unit does not:
+/// `E-E0 (eV)` and the gap of an undulator in eV have it as well.
 fn energy_name(labels: &[String]) -> Option<usize> {
-    named(labels, &["energy", "e", "ev", "kev", "col1"], &["energy"])
+    named(labels, &["energy", "e", "col1"], &["energy"])
 }
 
 /// Whether a label or an XDI tag names its column the energy. EPICS calls the

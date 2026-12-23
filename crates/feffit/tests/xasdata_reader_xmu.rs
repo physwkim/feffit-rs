@@ -350,37 +350,16 @@ fn a_unit_after_a_space_and_a_line_of_dashes_leave_the_columns_their_labels() {
     }
 }
 
-/// A role is found beside a bracket of either form, and in one.
-#[test]
-fn a_role_is_read_beside_its_unit_and_after_its_channel() {
-    let headers = [
-        "# Energy (keV) I0 (V) Iref (V) It (V)",
-        "# Energy [keV] I0 [V] Iref [V] It [V]",
-        "# Energy[keV] I0[V] Iref[V] It[V]",
-        "# Mono (E)\tCh1 (I0)\tCh2 (Iref)\tCh3 (It)",
-        "# Mono [E]\tCh1 [I0]\tCh2 [Iref]\tCh3 [It]",
-    ];
-    for header in headers {
-        let roles = under(header, 4).guess_roles();
-        let found = [roles.energy, roles.i0, roles.iref, roles.it];
-        assert_eq!(found, [0, 1, 2, 3].map(Some), "{header}");
-    }
-}
-
 /// The words of a title just above the numbers stay the labels, and give no
-/// column a role. A line that names the energy or a monitor does.
+/// column a role. The app's `a_label_line_gives_its_columns_their_roles` has the
+/// lines that do, and more titles.
 #[test]
 fn the_words_of_a_title_give_no_column_a_role() {
-    let titles = [
-        ("# Cu transmission scan 3", 4),
-        ("# Cu transmission scan 3\n#-----", 4),
-        ("# Ir transmission scan 3", 4),
-        ("# mu-XANES transmission of NiO", 4),
-        ("# Cu transmission and fluorescence", 4),
-        ("# Step energy scan", 3),
-    ];
-    for (header, ncols) in titles {
-        let file = under(header, ncols);
+    for header in [
+        "# Ir transmission scan 3",
+        "# Cu transmission scan 3\n#-----",
+    ] {
+        let file = under(header, 4);
         let words = header[2..].lines().next().unwrap();
         assert_eq!(file.labels.join(" "), words);
         let r = file.guess_roles();
@@ -388,21 +367,6 @@ fn the_words_of_a_title_give_no_column_a_role() {
         assert_eq!(roles, [None; 6], "{header}");
         assert_eq!(file.role_index(&["it", "trans", "ir"]), None, "{header}");
     }
-
-    let names = [
-        ("# Energy ref trans", [Some(0), None, Some(2)]),
-        ("# eV ref trans", [Some(0), None, Some(2)]),
-        ("# Mono_pos I0 trans", [None, Some(1), Some(2)]),
-        ("# Mono_pos det(I0) trans", [None, Some(1), Some(2)]),
-    ];
-    for (header, wanted) in names {
-        let roles = under(header, 3).guess_roles();
-        assert_eq!([roles.energy, roles.i0, roles.it], wanted, "{header}");
-    }
-    let rows = "0 8.92 5\n1 8.918 7\n2 8.916 6\n";
-    let file = ColumnFile::from_text(&format!("# point energy trans\n{rows}")).unwrap();
-    let roles = file.guess_roles();
-    assert_eq!([roles.energy, roles.it], [Some(1), Some(2)]);
 }
 
 /// What some programs put before the labels to mark their line is no label,
