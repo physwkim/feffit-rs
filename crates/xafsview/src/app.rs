@@ -33,7 +33,7 @@ use crate::outputs::{self, Owner, Places, Sources, Stem, Written};
 use crate::peak_fit_ui::PeakFitWindow;
 use crate::plot_data::{PlotDataWindow, STACK, STACK_RAIL};
 use crate::rebin_ui::RebinWindow;
-use crate::reduce_ui::{ControlsChange, GraphType, ReductionUi, TheoryStd, same_params};
+use crate::reduce_ui::{ControlsChange, GraphType, ReductionUi, TheoryStd};
 use crate::selfabs_ui::SelfAbsWindow;
 use crate::session::{Found, Groups, Held, Session, Stamp};
 use crate::status_log::LogEntry;
@@ -2797,13 +2797,18 @@ impl XafsViewApp {
         }) {
             Ok((k, chi, left_out)) => {
                 items.extend(left_out.map(|s| file_left_out(&path, s)));
-                let n = k.len();
-                let name = path.file_name().map_or_else(
-                    || path.display().to_string(),
-                    |n| n.to_string_lossy().into_owned(),
-                );
-                self.reduction.theory = Some(TheoryStd { name, k, chi });
-                Ok(format!("Loaded theory χ(k) standard: {n} points"))
+                match feffit::xasproc::check_standard(&k, &chi) {
+                    Ok(()) => {
+                        let n = k.len();
+                        let name = path.file_name().map_or_else(
+                            || path.display().to_string(),
+                            |n| n.to_string_lossy().into_owned(),
+                        );
+                        self.reduction.theory = Some(TheoryStd { name, k, chi });
+                        Ok(format!("Loaded theory χ(k) standard: {n} points"))
+                    }
+                    Err(e) => Err(format!("Theory open failed: {e}")),
+                }
             }
             Err(e) => Err(format!("Theory open failed: {e}")),
         };
@@ -2947,7 +2952,7 @@ impl XafsViewApp {
             return;
         };
         match self.session.groups.place(edit.of) {
-            Some(at) if !same_params(&self.reduction.reduce_params(), &edit.from) => {
+            Some(at) if self.reduction.reduce_params() != edit.from => {
                 self.recompute_reduction(at);
             }
             Some(_) => {}

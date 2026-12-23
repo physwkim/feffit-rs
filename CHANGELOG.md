@@ -388,8 +388,6 @@ versioned independently.
   to remove, instead of an empty χ(k).
 - A χ(k) that could not be computed is no longer saved as a column of
   zeros; the file is not written and the reason is shown.
-- A theory standard with a point that is no number is refused, instead
-  of giving an unfitted background without a word.
 - Library: transforms and convolutions refuse an array that is too short
   or holds a value that is no number, instead of panicking or returning
   NaN.
@@ -676,6 +674,9 @@ versioned independently.
   by the same energies as larch's, 0.5 meV apart instead of 1 meV, and
   `diffkk` transforms on the energies given. Edge step and normalized
   μ(E) were not affected.
+- A theory standard with a point that is no number is refused when it is
+  loaded, and the one before stays, instead of giving an unfitted
+  background without a word.
 
 ## [0.4.1] - 2026-12-17
 

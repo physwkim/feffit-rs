@@ -22568,41 +22568,76 @@ fn a_zoomed_graph_with_a_missing_value_stays_so_when_nothing_changed() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// AUTOBK refuses such a standard, once it is asked to run with it.
+/// The library takes a standard of one point, and one with a k twice.
 #[test]
-fn a_theory_with_a_missing_value_is_no_edit_of_the_settings() {
-    let theory: String = (0..=400)
+fn a_theory_no_background_can_be_computed_with_leaves_the_one_before() {
+    use crate::mcp::McpRequest;
+    let good: String = (0..=400)
         .map(|i| 0.05 * f64::from(i))
         .map(|k| format!("{k} {}\n", (4.4 * k).sin() / (1.0 + k)))
         .collect();
-    let theory = with_a_gap(&theory, 1, 50);
-    let dir = folder("gaptheory", &[("a.dat", CU_XMU), ("std.chi", &theory)]);
-    let mut h = harness();
-    load(&mut h, &[dir.join("a.dat")]);
-    h.state_mut().tab = Tab::Autobk;
-    h.run();
-    let args = serde_json::json!({ "path": dir.join("std.chi") });
-    let args = serde_json::from_value(args).unwrap();
-    h.state_mut().apply_mcp_theory(&args).unwrap();
-    let log = h.state().status.text(None);
-    for _ in 0..3 {
-        h.step();
+    let refused = [
+        ("chi.chi", "chi_std at k_std 2.45 must be a finite number"),
+        ("k.chi", "k_std[400] must be a finite number"),
+        ("size.chi", "chi_std at k_std 5, 1e200, must be between"),
+    ];
+    let files = [
+        ("a.dat", CU_XMU),
+        ("good.chi", &good),
+        (refused[0].0, &with_a_gap(&good, 1, 50)),
+        (refused[1].0, &with_a_gap(&good, 0, 50)),
+        (refused[2].0, "0 0\n5 1e200\n20 0\n"),
+        ("one.chi", "0 0.1\n"),
+        ("twice.chi", "0 0\n5 0.1\n5 0.2\n20 0\n"),
+    ];
+    let dir = folder("badtheory", &files);
+    for by_hand in [true, false] {
+        let mut h = harness();
+        load(&mut h, &[dir.join("a.dat")]);
+        h.state_mut().tab = Tab::Autobk;
+        h.run();
+        let pick = |h: &mut Harness<'static, XafsViewApp>, name: &str| {
+            let path = dir.join(name);
+            if by_hand {
+                crate::desktop::PICKED.set(Some(path));
+                click(h, "Load…");
+            } else {
+                let args = serde_json::from_value(serde_json::json!({ "path": path })).unwrap();
+                let told = h.state_mut().apply_mcp_theory(&args);
+                assert_eq!(told.is_err(), refused.iter().any(|(bad, _)| *bad == name));
+                h.run();
+            }
+        };
+        let theory = |h: &Harness<'static, XafsViewApp>| {
+            let t = h.state().reduction.theory.as_ref().unwrap();
+            (t.name.clone(), t.k.clone(), t.chi.clone())
+        };
+        let run = |h: &mut Harness<'static, XafsViewApp>| {
+            output_files::ask(h, |reply| McpRequest::RunAutobk { reply }).unwrap();
+            let g = &h.state().session.groups[0];
+            (g.bkg.clone().unwrap(), g.chi.clone().unwrap())
+        };
+        pick(&mut h, "good.chi");
+        let (before, made) = (theory(&h), run(&mut h));
+        for (name, why) in refused {
+            pick(&mut h, name);
+            let line = h.state().status.line();
+            assert!(
+                line.starts_with(&format!("Theory open failed: {why}")),
+                "{line}"
+            );
+            assert_eq!(theory(&h), before, "{name}");
+            let g = &h.state().session.groups[0];
+            assert_eq!(g.bkg.as_ref(), Some(&made.0), "{name}");
+            assert_eq!(g.chi.as_ref(), Some(&made.1), "{name}");
+        }
+        assert_eq!(run(&mut h), made);
+        for name in ["one.chi", "twice.chi"] {
+            pick(&mut h, name);
+            assert_eq!(theory(&h).0, name);
+            assert_ne!(run(&mut h), made, "{name}");
+        }
     }
-    let app = h.state();
-    let gap = app.reduction.theory.as_ref().unwrap();
-    assert!(gap.chi.iter().any(|v| v.is_nan()));
-    assert_eq!(app.status.text(None), log);
-    let g = &app.session.groups[0];
-    assert!(g.bkg.is_some() && g.chi.is_some());
-
-    h.get_by_label("Autobk Start").click_accesskit();
-    settle(&mut h);
-    let tried = h.state().status.text(None);
-    assert!(tried.contains("chi_std"), "{tried}");
-    for _ in 0..3 {
-        h.step();
-    }
-    assert_eq!(h.state().status.text(None), tried);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
