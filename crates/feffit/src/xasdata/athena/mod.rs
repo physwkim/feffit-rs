@@ -79,6 +79,21 @@ pub struct AthenaArgs {
     /// The journal of the project it came with, saved again with it.
     #[serde(default)]
     pub journal: Vec<String>,
+    /// The other statements of that project, saved again with it.
+    #[serde(default)]
+    pub statements: Vec<AthenaStatement>,
+}
+
+/// A statement of a project beside its records and journal, such as
+/// `%plot_features` or the state of a fit window, `@LCF`.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AthenaStatement {
+    /// The statement, verbatim without its `;`.
+    pub text: String,
+    /// The keys of the project's records that it names. It is saved only with
+    /// all of them: Athena 0.9.25 and 0.9.26 look each one up on opening the
+    /// project and fail on one that is not there.
+    pub names: Vec<String>,
 }
 
 /// One spectrum of a project.

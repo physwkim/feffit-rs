@@ -1995,6 +1995,68 @@ fn a_journal_is_saved_with_the_groups_of_its_project() {
     assert!(saved(&[&here, &blank[0]]).is_empty());
 }
 
+/// The groups' projects' other statements are saved with them as they were,
+/// one project's after another's and none twice. One that names groups is saved
+/// only where each of them is, under the key it gives.
+#[test]
+fn a_projects_statements_are_saved_with_its_groups() {
+    const PLOT: &str = "%plot_features = ('e_mu' => 'm','kmin' => '0')";
+    const LINE: &str = "@lineshape = ('function','Gaussian')";
+    let first = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+    let keys: Vec<&str> = first.records.iter().map(|r| r.key.as_str()).collect();
+    let fit = format!(
+        "%lcf_data = ('gone' => {{'order' => ['{}','away'],'results' => [['{0},{}']]}})",
+        keys[0], keys[1]
+    );
+    let read = |project: &AthenaProject, extra: &[&str]| -> Vec<XasGroup> {
+        let mut project = project.clone();
+        project.extra = extra.iter().map(|&s| s.to_owned()).collect();
+        let imported = project.to_groups(&base());
+        imported.groups.into_iter().map(|g| g.group).collect()
+    };
+    let saved = |groups: &[&XasGroup]| {
+        let saved = AthenaProject::from_groups(groups.iter().copied(), &base(), "test");
+        let again = AthenaProject::parse(&saved.project.to_text()).unwrap();
+        let told = (saved.notes.iter()).filter(|n| n.starts_with("Athena's "));
+        (again.extra, told.cloned().collect::<Vec<_>>())
+    };
+    let own = read(&first, &[PLOT, &fit, LINE, LINE]);
+    let all: Vec<&XasGroup> = own.iter().collect();
+    let none: Vec<String> = Vec::new();
+    assert_eq!(
+        saved(&all),
+        (
+            [PLOT, &fit, LINE, LINE].map(str::to_owned).to_vec(),
+            none.clone()
+        )
+    );
+
+    let lost = "Athena's %lcf_data is not saved: a group it names is not in the file, \
+                or not under its key";
+    let without = [PLOT, LINE, LINE].map(str::to_owned).to_vec();
+    assert_eq!(saved(&all[1..]), (without, vec![lost.to_owned()]));
+
+    let mut second = first.clone();
+    second.records.truncate(1);
+    let other = read(&second, &["%plot_features = ('e_mu' => 'n')", LINE]);
+    let here = XasGroup::from_mu("here", own[0].energy.clone(), own[0].mu.clone());
+    let both = [&[&here], &all[..], &[&other[0]]].concat();
+    let joined = [PLOT, &fit, LINE, LINE, "%plot_features = ('e_mu' => 'n')"];
+    assert_eq!(
+        saved(&both),
+        (joined.map(str::to_owned).to_vec(), none.clone())
+    );
+
+    // The key the statement gives is the other project's group in this file.
+    let joined = ["%plot_features = ('e_mu' => 'n')", LINE, PLOT];
+    let both = [&[&other[0]], &all[..]].concat();
+    assert_eq!(
+        saved(&both),
+        (joined.map(str::to_owned).to_vec(), vec![lost.to_owned()])
+    );
+    assert_eq!(saved(&[&here]), (none.clone(), none));
+}
+
 /// A record normalized only has its background computed with its record's
 /// standard when it is made μ(E), as Athena does, whatever became of the
 /// standard meanwhile; the standard's own standard is still used.

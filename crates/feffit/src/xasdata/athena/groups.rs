@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use rayon::prelude::*;
 
-use super::{AthenaArgs, AthenaProject, AthenaRecord, PerlValue};
+use super::{AthenaArgs, AthenaProject, AthenaRecord, AthenaStatement, PerlValue};
 use crate::digits::given;
 use crate::number;
 use crate::xafsft::Window;
@@ -536,14 +536,19 @@ impl AthenaProject {
     pub fn to_groups(&self, base: &ReduceParams) -> Imported {
         use std::hash::{BuildHasher, Hasher};
         let mut notes = Vec::new();
-        // Distinct for every reading, in this process and the next.
-        let project = std::collections::hash_map::RandomState::new()
-            .build_hasher()
-            .finish();
+        let origin = AthenaArgs {
+            // Distinct for every reading, in this process and the next.
+            project: std::collections::hash_map::RandomState::new()
+                .build_hasher()
+                .finish(),
+            journal: self.journal.clone(),
+            statements: self.statements(),
+            ..Default::default()
+        };
         let mut read: Vec<(&AthenaRecord, ImportedGroup)> = self
             .records
             .iter()
-            .filter_map(|r| Some((r, import(r, project, &self.journal, base, &mut notes)?)))
+            .filter_map(|r| Some((r, import(r, &origin, base, &mut notes)?)))
             .collect();
         let mut foils = fold_references(&mut read, &mut notes);
         let folded = read.len();
@@ -586,12 +591,31 @@ impl AthenaProject {
         }
     }
 
+    /// Its [`extra`](Self::extra) statements with the records each one names, by
+    /// a string or an item of one that lists several (`'rmbb,fdqt'`).
+    fn statements(&self) -> Vec<AthenaStatement> {
+        let statement = |text: &String| {
+            let strings: HashSet<&str> = text.split(['\'', '"', ',']).map(str::trim).collect();
+            let keys = self.records.iter().map(|r| &r.key);
+            AthenaStatement {
+                text: text.clone(),
+                names: keys
+                    .filter(|k| !k.is_empty() && strings.contains(k.as_str()))
+                    .cloned()
+                    .collect(),
+            }
+        };
+        self.extra.iter().map(statement).collect()
+    }
+
     /// `groups` as a new project, a group's foil as the reference record
     /// tied to it. A group's own [`reduced_with`](XasGroup::reduced_with)
     /// gives its settings, else the record it was read from, else
     /// `fallback` less its E0, fixed step and background standard, which
     /// are another group's; `program` names the writer in the header. The
-    /// journal is those of the projects the groups were read from, in turn.
+    /// journal is those of the projects the groups were read from, in turn,
+    /// and so are the other statements, but for one whose groups are not all
+    /// saved under their keys.
     pub fn from_groups<'a>(
         groups: impl IntoIterator<Item = &'a XasGroup>,
         fallback: &ReduceParams,
@@ -753,6 +777,31 @@ impl AthenaProject {
                 journals.push(&a.journal);
             }
         }
+        let mut projects = HashSet::new();
+        let mut extra: Vec<String> = Vec::new();
+        for a in groups.iter().filter_map(|g| g.athena.as_ref()) {
+            if !projects.insert(a.project) {
+                continue;
+            }
+            let of_others = extra.len();
+            for AthenaStatement { text, names } in &a.statements {
+                let kept = |key: &String| {
+                    (places.get(&(a.project, key.as_str()))).is_some_and(|&i| keys[i] == *key)
+                };
+                if extra[..of_others].contains(text) {
+                    continue;
+                }
+                if names.iter().all(kept) {
+                    extra.push(text.clone());
+                } else {
+                    let what = text.split(['=', ' ']).next().unwrap_or_default();
+                    notes.push(format!(
+                        "Athena's {what} is not saved: a group it names is not in the file, \
+                         or not under its key"
+                    ));
+                }
+            }
+        }
         Exported {
             project: AthenaProject {
                 header: vec![
@@ -761,7 +810,7 @@ impl AthenaProject {
                 ],
                 records,
                 journal: journals.concat(),
-                ..Default::default()
+                extra,
             },
             notes,
         }
@@ -837,10 +886,10 @@ fn sorted(record: &AthenaRecord) -> AthenaRecord {
 /// one it does not know, and leaves it out when it saves the project.
 const E0_BEFORE_SHIFT: &str = "xafsview_e0_before_shift";
 
+/// `record` as a group, its [`AthenaArgs`] those of `origin` for the project.
 fn import(
     record: &AthenaRecord,
-    project: u64,
-    journal: &[String],
+    origin: &AthenaArgs,
     base: &ReduceParams,
     notes: &mut Vec<String>,
 ) -> Option<ImportedGroup> {
@@ -924,9 +973,7 @@ fn import(
         key: key.clone(),
         args: args.clone(),
         other: other.clone(),
-        project,
-        standard: None,
-        journal: journal.to_vec(),
+        ..origin.clone()
     };
     group.importance = athena.importance();
     group.absorber = athena.absorber();

@@ -24,8 +24,8 @@ pub mod reduce;
 pub mod xmu;
 
 pub use athena::{
-    AthenaArgs, AthenaError, AthenaProject, AthenaRecord, Exported, Imported, ImportedGroup,
-    PerlValue, Reduced, Stages,
+    AthenaArgs, AthenaError, AthenaProject, AthenaRecord, AthenaStatement, Exported, Imported,
+    ImportedGroup, PerlValue, Reduced, Stages,
 };
 pub use batch::{
     ReduceParams, average_curves, build_group, group_name_from_path, make_xmu_batch, peak_in_range,

@@ -238,6 +238,41 @@ fn an_athena_project_opens_with_each_records_settings_and_saves_them_back() {
     assert_eq!(rbkg, [Some(1.0), Some(1.2)]);
 }
 
+/// What an Athena project holds beside its groups and journal is saved with
+/// them, also when a second project is opened after it; Athena's linear
+/// combination fit is left out, with a note, once a group it names is.
+#[test]
+fn a_projects_other_statements_are_saved_again() {
+    use feffit::xasdata::AthenaProject;
+    let dir = folder("statements", &[]);
+    let (one, two, out) = (dir.join("1.prj"), dir.join("2.prj"), dir.join("3.prj"));
+    let mut project = AthenaProject::read(ATHENA_PRJ.as_ref()).unwrap();
+    let plot = "%plot_features = ('e_mu' => 'm')".to_owned();
+    let fit = format!("%lcf_data = ('{}' => {{}})", project.records[0].key);
+    project.extra = vec![plot.clone(), fit.clone()];
+    project.write(&one).unwrap();
+    let indicator = "@indicator = (0,['','E','8980'])".to_owned();
+    project.records.truncate(1);
+    project.records[0].key = "other".to_owned();
+    project.extra = vec![plot.clone(), indicator.clone()];
+    project.write(&two).unwrap();
+
+    let mut h = harness();
+    for path in [one, two] {
+        assert!(h.state_mut().load_athena(path));
+        settle(&mut h);
+    }
+    h.state_mut().save_athena(&out).unwrap();
+    let saved = || AthenaProject::read(&out).unwrap().extra;
+    assert_eq!(saved(), [plot.clone(), fit, indicator.clone()]);
+    assert_eq!(h.state().status.error_count(), 0);
+
+    h.state_mut().session.remove_group(0);
+    let said = h.state_mut().save_athena(&out).unwrap();
+    assert_eq!(saved(), [plot, indicator]);
+    assert!(said.contains("Athena's %lcf_data is not saved"), "{said}");
+}
+
 /// An Athena project of a spectrum, its χ(k) alone, its XANES and a record of
 /// no kind, each with a kmax, an rmax and an Rbkg of its own.
 fn write_kinds_project(path: &std::path::Path) {

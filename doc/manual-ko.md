@@ -125,7 +125,9 @@ auto이면 파일마다 숫자와 열 이름을 보고 단위를 정하며, 괄�
   저장할 때만 Athena의 배경 표준으로 남고, 아니면 그 group과 그 group을 다시
   표준으로 쓰는 group이 Log에 적힙니다. Athena에서
   가져온 group은 원래 레코드의 나머지 항목과 그 프로젝트의 journal(메모)도
-  그대로 다시 씁니다. 레코드에는
+  그대로 다시 씁니다. 프로젝트의 그 밖의 설정(플롯 설정, 피팅 구간 등)도 다시
+  씁니다. 다만 저장하는 파일에 없는 group을 가리키는 설정은 빼고 Log에
+  적습니다. 레코드에는
   μ(E)와 I0(Athena에서 가져온 group이면 signal과 stddev도)만 들어가므로
   It·If·Iref는 저장되지 않습니다. group 안의 기준 포일은 Athena처럼 그 group과
   짝지은 'Ref …' 레코드로 저장됩니다. 그 밖의 참조(reference) 짝은 두 group을

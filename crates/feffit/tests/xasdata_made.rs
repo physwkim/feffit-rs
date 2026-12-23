@@ -12,10 +12,10 @@ use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
 use feffit::xasdata::process::rebin::{RebinGrid, rebin_group};
 use feffit::xasdata::process::{How, change_data_type, compute_like};
 use feffit::xasdata::{
-    AthenaArgs, AthenaProject, AutobkParams, DataType, FtParams, PreEdgeParams, RangeSide,
-    ReduceParams, Reference, SmoothForm, Stages, Window, XasGroup, XftrParams, auto_deglitch,
-    autobk_group, deglitch_point, deglitch_range, normalize, reduce_all, reduce_group, smooth_mu,
-    trim, xftf_group, xftr_group,
+    AthenaArgs, AthenaProject, AthenaStatement, AutobkParams, DataType, FtParams, PreEdgeParams,
+    RangeSide, ReduceParams, Reference, SmoothForm, Stages, Window, XasGroup, XftrParams,
+    auto_deglitch, autobk_group, deglitch_point, deglitch_range, normalize, reduce_all,
+    reduce_group, smooth_mu, trim, xftf_group, xftr_group,
 };
 use serde_json::Value;
 
@@ -123,6 +123,10 @@ fn record(key: &str) -> AthenaArgs {
         project: 7,
         standard: Some((vec![0.0, 1.0], vec![0.1, 0.2])),
         journal: vec!["a line".to_owned()],
+        statements: vec![AthenaStatement {
+            text: "%plot_features = ('e_mu' => 'm')".to_owned(),
+            names: Vec::new(),
+        }],
     }
 }
 

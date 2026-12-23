@@ -16,22 +16,23 @@ versioned independently.
   Larch `.prj` (gzipped or plain) and reduces each record with the
   settings it holds; File → Save as Athena project writes the checked
   groups, each with the settings it was reduced with, keeping an
-  imported record's other entries and its project's journal. Settings
-  are read as Athena reduces with them: Nnorm counts terms (order + 1),
-  clamp words take Athena's values, and nclamp is Athena's 5. Each
-  record is computed as Athena does for its kind: XANES records are
-  normalized only, a record of no kind is left as read, and a background
-  standard naming another record of the project is reduced first and its
-  χ(k) used, for a XANES record once it is made μ(E); it is saved as
-  that link when its group is saved too. A group with no background of
-  its own (XANES, χ(k)) is saved with its record's settings and kind. An
-  I0, signal or stddev that Athena left at another length than its cut
-  spectrum is not read. Both the Perl and the JSON form are read;
-  projects are written in the Perl form. A reference record ('Ref …') is
-  read into its partner as that group's reference foil, and a group's
-  foil is written back as a reference record tied to it. Each record names
-  the file its group was read from. What cannot be carried over is named in
-  the log. The MCP tool `athena` does both.
+  imported record's other entries and its project's journal and other
+  statements. Settings are read as Athena reduces with them: Nnorm
+  counts terms (order + 1), clamp words take Athena's values, and
+  nclamp is Athena's 5. Each record is computed as Athena does for its
+  kind: XANES records are normalized only, a record of no kind is left
+  as read, and a background standard naming another record of the
+  project is reduced first and its χ(k) used, for a XANES record once
+  it is made μ(E); it is saved as that link when its group is saved
+  too. A group with no background of its own (XANES, χ(k)) is saved
+  with its record's settings and kind. An I0, signal or stddev that
+  Athena left at another length than its cut spectrum is not read.
+  Both the Perl and the JSON form are read; projects are written in
+  the Perl form. A reference record ('Ref …') is read into its partner
+  as that group's reference foil, and a group's foil is written back
+  as a reference record tied to it. Each record names the file its
+  group was read from. What cannot be carried over is named in the
+  log. The MCP tool `athena` does both.
 - **Athena's group tools** (Tools menu, MCP `merge`, `align`, `difference`,
   `self_absorption`), each computing as Demeter does:
   - **Merge** of μ(E), normalized μ(E) or χ(k) on the standard's grid,
