@@ -217,7 +217,7 @@ pub fn e0_tails<'a>(groups: impl IntoIterator<Item = &'a XasGroup>) -> String {
     tails(e0_lines(groups))
 }
 
-fn tails(lines: Vec<String>) -> String {
+pub fn tails(lines: Vec<String>) -> String {
     lines.iter().map(|line| format!("; {line}")).collect()
 }
 

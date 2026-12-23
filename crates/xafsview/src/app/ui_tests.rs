@@ -9680,6 +9680,67 @@ fn a_scan_watched_and_aligned_over_less_than_the_range_is_told() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A search for a shift that gave up is told of beside the shift, in the
+/// alignment window and its reply and by the watcher.
+#[test]
+fn a_shift_whose_search_gave_up_is_told() {
+    use crate::mcp::McpRequest;
+    use output_files::ask;
+    let scan = |at: f64, width: f64, tilt: f64| -> String {
+        let row = |x: f64| {
+            let mu = 1.0 / (1.0 + (-(x - at) / width).exp()) + tilt * x;
+            format!("{} {mu:.3}\n", 9000.0 + x)
+        };
+        let rows: String = (-20..40).map(|x| row(f64::from(x))).collect();
+        format!("# energy mu\n{rows}")
+    };
+    let standard = scan(-1.4, 0.8, 0.0);
+    let (wide, near) = (scan(-10.9, 6.6, 0.03), scan(-3.4, 0.8, 0.0));
+    let files = [
+        ("s.000", &*standard),
+        ("wide.dat", &wide),
+        ("near.dat", &near),
+    ];
+    let dir = folder("gaveup", &files);
+    let mut h = harness();
+    load(&mut h, &files.map(|(name, _)| dir.join(name)));
+    let gave_up = "the search for the shift gave up after ";
+    let args = json!({"standard": "s_000", "data": ["wide", "near"], "apply": false});
+    let args = serde_json::from_value(args).unwrap();
+    let said = ask(&mut h, |reply| McpRequest::Align { args, reply }).unwrap();
+    h.run();
+    let of_wide = said.split("near: ").next().unwrap();
+    assert!(of_wide.contains(gave_up), "{said}");
+    assert_eq!(said.matches(gave_up).count(), 1, "{said}");
+    let shown = |of: &str| h.query_all_by_label_contains(of).count();
+    assert_eq!(shown(gave_up), 1);
+    assert_eq!(shown(&format!("wide: {gave_up}")), 1);
+
+    let call = |h: &mut Harness<'static, XafsViewApp>, action: &str| {
+        let app = h.state_mut();
+        let args = json!({"action": action, "dir": dir, "pattern": "s", "interval": 3600});
+        let args = serde_json::from_value(args).unwrap();
+        let reply = app
+            .watcher
+            .apply_mcp(&app.session.groups, app.import.as_ref(), &args)
+            .unwrap();
+        settle(h);
+        reply
+    };
+    for (scan, mu, told) in [("s.001", &wide, 1), ("s.002", &near, 0)] {
+        call(&mut h, "start");
+        std::fs::write(dir.join(scan), mu).unwrap();
+        call(&mut h, "check");
+        call(&mut h, "stop");
+        let aligned = format!("Aligned {} to s_000 by ", scan.replace('.', "_"));
+        let log = h.state().status.text(None);
+        let line = log.lines().find(|l| l.contains(&aligned)).unwrap();
+        assert_eq!(line.matches(gave_up).count(), told, "{line}");
+        assert_eq!(call(&mut h, "status").matches(gave_up).count(), told);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Whether a sent fit is drawn, and why not, is told alike in the window and in
 /// the reply; the average the 3D views leave out is told of under its box.
 #[test]

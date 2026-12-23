@@ -20,7 +20,7 @@ use crate::edge;
 use crate::failures::{Failures, reason};
 use crate::group_tools::{
     GroupChange, Marks, Pick, Reply, Report, Said, Worked, checked, group_checkboxes, group_row,
-    pick_each, pick_or_kept, show_e0_notes, without,
+    pick_each, pick_or_kept, show_e0_notes, tails, without,
 };
 use crate::limit::free;
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
@@ -632,7 +632,7 @@ impl AlignWindow {
             return;
         };
         let mut edited = false;
-        let mut cuts = Vec::new();
+        let mut notes = Vec::new();
         egui::Grid::new("align_rows").striped(true).show(ui, |ui| {
             ui.label("group");
             ui.label("shift (eV)");
@@ -661,14 +661,14 @@ impl AlignWindow {
                 let fit = r.fit_kept();
                 ui.monospace(statistic(fit.and_then(|f| f.delta_shift), 4));
                 ui.monospace(fit.map_or("—".to_owned(), |f| statistic(f.scale, 4)));
-                if let Some(cut) = fit.and_then(|f| f.cut.as_ref()) {
-                    cuts.push(format!("{}: {cut}", groups[i].label));
+                for note in fit.map_or_else(Vec::new, Alignment::notes) {
+                    notes.push(format!("{}: {note}", groups[i].label));
                 }
                 ui.end_row();
             }
         });
-        for cut in cuts {
-            ui.colored_label(ORANGE, cut);
+        for note in notes {
+            ui.colored_label(ORANGE, note);
         }
         self.dirty |= edited;
     }
@@ -706,14 +706,13 @@ impl AlignWindow {
                     .into_iter()
                     .map(|(i, r)| {
                         let f = r.fit.as_ref();
-                        let cut = f.and_then(|f| f.cut.as_ref());
                         format!(
                             "{}: shift {:+.4} ± {} eV, scale {}{}",
                             groups[i].label,
                             r.shift,
                             statistic(f.and_then(|f| f.delta_shift), 4),
                             f.map_or("—".to_owned(), |f| statistic(f.scale, 4)),
-                            cut.map_or(String::new(), |c| format!("; {c}")),
+                            tails(f.map_or_else(Vec::new, Alignment::notes)),
                         )
                     })
                     .collect();

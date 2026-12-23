@@ -16,7 +16,7 @@ use feffit::xasdata::batch::ReduceParams;
 use feffit::xasdata::process::align::{AlignFit, AlignWith, align_groups, apply_alignment};
 
 use crate::failures::reason;
-use crate::group_tools::{GroupChange, Pick, e0_line, has_mu, pick_or_kept};
+use crate::group_tools::{GroupChange, Pick, e0_line, has_mu, pick_or_kept, tails};
 use crate::import::{BatchSetup, ImportState};
 use crate::limit::{Limit, free};
 use crate::plot::RED;
@@ -515,9 +515,11 @@ impl WatcherWindow {
                         "Aligned {} to {} by {shift:+.3} eV, by {by}",
                         g.label, s.label
                     );
-                    match fit.cut {
-                        Some(cut) => self.leave_out(format!("{aligned}; {cut}")),
-                        None => self.say(aligned),
+                    let notes = fit.notes();
+                    if notes.is_empty() {
+                        self.say(aligned);
+                    } else {
+                        self.leave_out(aligned + &tails(notes));
                     }
                     out.push(GroupChange::Replace(i, g));
                 }
