@@ -40,6 +40,7 @@ use crate::scene3d::{Axes3d, Axis, Scene3d, grid_surface};
 use crate::session::{Computed, GROUPS_CHANGED, Groups, Held, Input, Kept, Since, Stamp};
 use crate::wavelet::plasma;
 use crate::widgets::{keyed_row, when_some};
+use crate::work::{Made, Work};
 
 #[cfg(test)]
 mod saved;
@@ -808,6 +809,13 @@ pub struct InsituWindow {
     status: Held<String>,
     /// Why the last build from the groups gave no map.
     failed: Said<Settings, Held<String>>,
+}
+
+impl Work for InsituWindow {
+    fn work(&self, groups: &Groups) -> Vec<Made> {
+        let map = self.view.get(groups).map(|_| Made::One("the in-situ map"));
+        map.into_iter().collect()
+    }
 }
 
 impl InsituWindow {

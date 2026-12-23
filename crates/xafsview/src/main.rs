@@ -52,6 +52,7 @@ mod watcher_ui;
 mod wavelet;
 mod widgets;
 mod window;
+mod work;
 mod xanes_ui;
 
 use std::sync::Arc;

@@ -23,6 +23,7 @@ use crate::limit::free;
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
 use crate::session::{Computed, Groups, Held, Input, Kept};
 use crate::widgets::{Numbered, when_some};
+use crate::work::{Made, Work};
 
 #[cfg(test)]
 mod saved;
@@ -233,6 +234,19 @@ fn parse_shape(s: &str) -> Result<Shape, String> {
             let names: Vec<&str> = Shape::ALL.iter().map(|x| x.name()).collect();
             format!("no lineshape {s:?}; lineshapes: {}", names.join(", "))
         })
+}
+
+impl Work for PeakFitWindow {
+    fn work(&self, groups: &Groups) -> Vec<Made> {
+        let fitted = match self.sequence.get(groups) {
+            Some((s, _)) => s.rows.iter().filter(|row| row.fit.is_ok()).count(),
+            None => usize::from(self.shown.get(groups).is_some_and(|(s, _)| s.fitted)),
+        };
+        vec![
+            Made::Many(self.rows.len(), "peak-fit lineshape"),
+            Made::OfGroups("the peak fit", fitted),
+        ]
+    }
 }
 
 impl PeakFitWindow {

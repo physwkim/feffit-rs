@@ -6,6 +6,7 @@ use std::fmt::Display;
 use feffit::project::{Group, Member, ProjectError, Stored, put, take};
 
 use crate::limit::Limit;
+use crate::work::Work;
 
 #[cfg(test)]
 pub(crate) mod stage;
@@ -17,7 +18,7 @@ const PROJECT: &str = "project";
 /// [`saved`](Self::saved) and [`restore`](Self::restore) take the part and its
 /// saved form apart by patterns without `..`: a new field does not compile
 /// until it is decided whether the file has it.
-pub trait Part {
+pub trait Part: Work {
     /// Its name in the group of the parts.
     const PLACE: &'static str;
 
@@ -155,6 +156,8 @@ pub(crate) fn refused<P: Part>(part: &P, damage: impl FnOnce(&mut Group)) -> Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::Groups;
+    use crate::work::Made;
 
     /// A window with a setting, a result and a job.
     #[derive(Default)]
@@ -172,6 +175,12 @@ mod tests {
 
     feffit::record! {
         struct Saved: "NXcollection" { setting, result }
+    }
+
+    impl Work for Window {
+        fn work(&self, _: &Groups) -> Vec<Made> {
+            Vec::new()
+        }
     }
 
     impl Part for Window {

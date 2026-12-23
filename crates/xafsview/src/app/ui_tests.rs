@@ -487,6 +487,7 @@ fn a_run_with_nothing_changed_gives_the_group_again() {
 #[path = "../../../feffit/tests/common/range_cases.rs"]
 mod range_cases;
 
+mod athena_save;
 mod project_file;
 
 /// The Autobk tab with "auto" taken off holds the values a saved project does,
@@ -12134,8 +12135,10 @@ fn the_athena_reply_lists_what_was_not_carried_over() {
     });
     let m = ask(&mut h, "save", &dir.join("saved.prj")).unwrap();
     let notes = m.lines().filter(|l| l.starts_with("saved.prj: ")).count();
-    let first =
-        format!("Saved 1 group(s) to saved.prj; {notes} note(s) on the save (see the log).");
+    let first = format!(
+        "Saved 1 group(s) to saved.prj; {notes} note(s) on the save (see the log). \
+         Not in the file: 1 other group not checked."
+    );
     assert_eq!(m.lines().next(), Some(first.as_str()), "{m}");
     assert!(m.contains("\nsaved.prj: 'cu_foil': bkg_clamp1 2.5"), "{m}");
     let line = h.state().status.line();

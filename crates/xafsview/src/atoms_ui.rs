@@ -28,7 +28,9 @@ use crate::group_tools::Said;
 use crate::limit::Limit;
 use crate::outputs::FailedRun;
 use crate::plot::{GREEN, ORANGE, RED};
+use crate::session::Groups;
 use crate::widgets::Numbered;
+use crate::work::{Made, Work};
 
 #[cfg(test)]
 mod saved;
@@ -135,6 +137,14 @@ impl Default for AtomsTab {
             preview_key: String::new(),
             preview: Ok(String::new()),
         }
+    }
+}
+
+impl Work for AtomsTab {
+    fn work(&self, _: &Groups) -> Vec<Made> {
+        let typed = self.input_key() != Self::default().input_key();
+        let cell = typed.then_some(Made::One("the cell of the Atoms tab"));
+        cell.into_iter().collect()
     }
 }
 
@@ -685,6 +695,13 @@ impl Default for FeffTab {
             rx: None,
             last: None,
         }
+    }
+}
+
+impl Work for FeffTab {
+    fn work(&self, _: &Groups) -> Vec<Made> {
+        let run = self.last_run().map(|_| Made::One("the FEFF run"));
+        run.into_iter().collect()
     }
 }
 

@@ -22,6 +22,7 @@ use crate::limit::{Limit, free};
 use crate::plot::RED;
 use crate::session::Groups;
 use crate::status_log::{LogEntry, LogLevel, with_items};
+use crate::work::{Made, Work};
 
 #[cfg(test)]
 mod saved;
@@ -229,6 +230,13 @@ pub struct WatcherWindow {
     e0_told: Vec<String>,
     messages: Vec<String>,
     error: Option<String>,
+}
+
+impl Work for WatcherWindow {
+    /// What a watch brought in are groups.
+    fn work(&self, _: &Groups) -> Vec<Made> {
+        Vec::new()
+    }
 }
 
 impl WatcherWindow {

@@ -30,6 +30,7 @@ use crate::limit::{Limit, free};
 use crate::plot::{BLUE, CYAN, GREEN, ORANGE, PURPLE, RED};
 use crate::session::{Computed, Groups, Held, Input, Kept};
 use crate::widgets::when_some;
+use crate::work::{Made, Work};
 use shared::{Shared, Spectrum};
 
 #[cfg(test)]
@@ -462,6 +463,16 @@ pub struct LcfWindow {
     dirty: bool,
     /// The list's write the plot was drawn after.
     drawn: u64,
+}
+
+impl Work for LcfWindow {
+    fn work(&self, groups: &Groups) -> Vec<Made> {
+        let fit = self.result.get(groups);
+        let fit = fit.map(|_| Made::One("the LCF fit"));
+        let series = self.series.get(groups);
+        let series = series.map(|(s, _)| Made::OfGroups("the LCF series", s.rows.len()));
+        fit.into_iter().chain(series).collect()
+    }
 }
 
 impl LcfWindow {
@@ -1274,6 +1285,16 @@ fn end_field(ui: &mut egui::Ui, end: &mut Option<f64>, value: f64) -> egui::Resp
         *end = Some(new);
     }
     r
+}
+
+impl Work for PcaWindow {
+    fn work(&self, groups: &Groups) -> Vec<Made> {
+        let trained = self.trained.get(groups);
+        let trained = trained.map(|(t, _)| Made::OfGroups("the PCA", t.settings.training.len()));
+        let reco = self.reco.get(groups);
+        let reco = reco.map(|_| Made::One("the PCA reconstruction"));
+        trained.into_iter().chain(reco).collect()
+    }
 }
 
 impl PcaWindow {

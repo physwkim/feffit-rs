@@ -23,6 +23,7 @@ use crate::group_tools::{Pick, Said, e0_tails, has_mu, pick_or_kept, show_mark};
 use crate::limit::Limit;
 use crate::plot::{BLUE, ORANGE, RED};
 use crate::session::{Computed, Groups, Held, Input, Kept};
+use crate::work::{Made, Work};
 
 #[cfg(test)]
 mod saved;
@@ -122,6 +123,14 @@ pub struct MbackWindow {
     dirty: bool,
     /// The list's write the plot was drawn after.
     drawn: u64,
+}
+
+impl Work for MbackWindow {
+    fn work(&self, groups: &Groups) -> Vec<Made> {
+        let result = self.result.get(groups);
+        let result = result.map(|_| Made::One("the MBACK normalization"));
+        result.into_iter().collect()
+    }
 }
 
 impl MbackWindow {

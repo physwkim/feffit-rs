@@ -3,6 +3,7 @@
 //! Phase 0 wires the skeleton and makes the **Folders** tab functional.
 
 mod graph;
+mod parts;
 #[cfg(test)]
 mod project;
 
@@ -2742,8 +2743,12 @@ impl XafsViewApp {
         } else {
             String::new()
         };
+        let beside = match self.work_beside(saved.len()).join(", ") {
+            none if none.is_empty() => none,
+            work => format!(" Not in the file: {work}."),
+        };
         let msg = format!(
-            "Saved {} group(s){with} to {}{}.",
+            "Saved {} group(s){with} to {}{}.{beside}",
             saved.len(),
             file_name_of(path),
             notes_note(exported.notes.len(), "save")

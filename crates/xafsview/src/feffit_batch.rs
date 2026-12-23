@@ -26,6 +26,7 @@ use crate::limit::Limit;
 use crate::outputs::{Row, made_id};
 use crate::plot::RED;
 use crate::session::{Groups, Stamp};
+use crate::work::{Made, Work};
 
 #[cfg(test)]
 mod saved;
@@ -727,6 +728,14 @@ impl FeffitBatch {
                     ui.end_row();
                 }
             });
+    }
+}
+
+impl Work for FeffitBatch {
+    fn work(&self, groups: &Groups) -> Vec<Made> {
+        let fits = self.runs_with_plots(groups);
+        let fits = fits.filter(|(.., plot)| plot.has_model).count();
+        vec![Made::OfGroups("the batch fit", fits)]
     }
 }
 

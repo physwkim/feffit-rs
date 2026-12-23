@@ -9,6 +9,7 @@ use feffit::xasdata::Folders;
 use rsplot::render::backend_wgpu::WgpuResources;
 
 use super::XafsViewApp;
+use super::parts::Parts;
 use crate::analysis_ui::{LcfWindow, PcaWindow};
 use crate::atoms_ui::{AtomsTab, FeffTab};
 use crate::feffit_batch::FeffitBatch;
@@ -108,11 +109,9 @@ impl XafsViewApp {
     /// The session for a project file. A group that cannot be stored is an
     /// error; any other part that cannot is left out.
     pub(super) fn put_project(&self) -> Result<Saved, ProjectError> {
-        let Self {
+        let Parts {
             session,
-            feffit,
-            feffit_tab_run,
-            feffit_show_all_fits,
+            feffit: (feffit, feffit_tab_run, show_all),
             feffit_batch,
             wavelet,
             mback,
@@ -124,73 +123,7 @@ impl XafsViewApp {
             atoms_tab,
             feff_tab,
             feff_inp,
-
-            // What a group was reduced with is in the group.
-            reduction: _,
-
-            // What they made is in the groups; the rest is a preview.
-            edit_xmu: _,
-            merge: _,
-            align: _,
-            difference: _,
-            selfabs: _,
-            rebin: _,
-            data_type: _,
-            set_e0: _,
-            group_values: _,
-            xanes: _,
-
-            // Of files, which are read again.
-            import: _,
-            open_data: _,
-            plot_data: _,
-            time_resolved: _,
-
-            // Of nothing but the numbers typed into them.
-            periodic: _,
-            ion_chamber: _,
-            powder: _,
-            ke_convert: _,
-
-            // How the screen looks.
-            tab: _,
-            plot: _,
-            show_all_groups: _,
-            show_bkg: _,
-            stack: _,
-            plot_sites: _,
-            glitches: _,
-            data_window_open: _,
-            data_window_reveal: _,
-            data_check_anchor: _,
-            feffit_batch_open: _,
-            about_open: _,
-
-            // Worked out from the rest again.
-            own_chi_stems: _,
-            stack_unit: _,
-            gaps: _,
-            last_tab: _,
-            drawn: _,
-
-            // Of the program, whatever it has open.
-            sub_base_draft: _,
-            ui_scale: _,
-            ui_scale_edited: _,
-            dark_mode: _,
-            mcp: _,
-            mcp_port: _,
-            mcp_shot_replies: _,
-            mcp_shot_tx: _,
-            mcp_shot_rx: _,
-
-            // What was said and what is under way end with the session.
-            status: _,
-            jobs: _,
-            mcp_job_reply: _,
-            mcp_feff_reply: _,
-            insitu_rebuild_after_reduce: _,
-        } = self;
+        } = self.parts();
         let mut saved = Saved {
             root: Group::default(),
             left_out: Vec::new(),
@@ -199,7 +132,7 @@ impl XafsViewApp {
         let tab = FeffitTab {
             fit: feffit.saved(),
             of_groups: feffit_tab_run.saved(),
-            show_all: *feffit_show_all_fits,
+            show_all,
         };
         saved.put(FEFFIT_TAB, &tab);
         saved.part(feffit_batch);

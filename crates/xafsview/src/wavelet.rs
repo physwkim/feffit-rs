@@ -27,6 +27,7 @@ use crate::group_tools::show_mark;
 use crate::limit::Limit;
 use crate::scene3d::{Axes3d, Axis, Scene3d, grid_surface};
 use crate::session::{Computed, GROUPS_CHANGED, Groups, Held, Input, Kept, Since, Stamp};
+use crate::work::{Made, Work};
 
 #[cfg(test)]
 mod saved;
@@ -265,6 +266,14 @@ pub struct WaveletWindow {
     /// Show `|W(k,R)|` as a 3D surface instead of the heatmap.
     view3d: bool,
     scene: Scene3d,
+}
+
+impl Work for WaveletWindow {
+    fn work(&self, groups: &Groups) -> Vec<Made> {
+        let shown = self.shown.get(groups);
+        let shown = shown.map(|_| Made::One("the wavelet transform"));
+        shown.into_iter().collect()
+    }
 }
 
 impl WaveletWindow {
