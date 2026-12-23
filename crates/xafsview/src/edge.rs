@@ -43,8 +43,9 @@ const TAKEN_FOR: [[(&str, &str); 2]; 14] = [
 /// edge.
 pub const RULE: &str = "The absorber's edge is the one an Athena project names, where \
      E0 is within 25 eV of it, or within 25 eV of no edge and the data reach it; or \
-     that element's edge within 25 eV of E0. Else it is the edge nearest E0, but for \
-     Athena's exceptions for edges rarely measured (7130 eV is Fe K, not Nd L1).";
+     that element's edge within 25 eV of E0. Else it is the K or L edge nearest E0, \
+     or a nearer M5 edge where none of those is within 25 eV, but for Athena's \
+     exceptions for edges rarely measured (7130 eV is Fe K, not Nd L1).";
 
 /// End the doc of an MCP argument with [`RULE`].
 pub fn rule(schema: &mut Schema) {
