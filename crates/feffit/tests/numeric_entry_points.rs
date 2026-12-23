@@ -2630,7 +2630,7 @@ fn cases() -> Vec<Case> {
 
 /// Types the crate fills from a file or from numbers it has checked: their own
 /// functions are no way in for a number.
-const FILLED: [&str; 14] = [
+const FILLED: [&str; 15] = [
     "Alignment",
     "AthenaRecord",
     "Autobk",
@@ -2642,6 +2642,7 @@ const FILLED: [&str; 14] = [
     "LmResult",
     "Mback",
     "MuSpec",
+    "PcaFit",
     "PcaModel",
     "PeakFit",
     "Session",

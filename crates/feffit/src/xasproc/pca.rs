@@ -21,7 +21,7 @@
 //!   * `pca_fit(rescale=true)` fits a `scale` parameter bounded `min=0` through
 //!     lmfit's MINUIT lower-bound transform.
 
-use crate::lm::{Bounds, LmfitConfig, bounded_leastsq};
+use crate::lm::{Bounds, LmfitConfig, bounded_leastsq, exact_fit};
 use crate::number;
 use nalgebra::{DMatrix, DVector, SymmetricEigen};
 
@@ -62,6 +62,21 @@ pub struct PcaFit {
     pub chi_square: f64,
     /// the fitted `scale` (1.0 when `rescale = false`).
     pub data_scale: f64,
+    /// after how many evaluations the search for the scale gave up, with a
+    /// misfit left and the best scale it had by then.
+    pub gave_up: Option<i32>,
+}
+
+impl PcaFit {
+    /// That the search for the scale gave up.
+    pub fn note(&self) -> Option<String> {
+        self.gave_up.map(|nfev| {
+            format!(
+                "the search for the scale of the unknown gave up after {nfev} evaluations: \
+                 the scale and the weights are the best it had by then"
+            )
+        })
+    }
 }
 
 /// `larch.math.pca.pca_train` (default numpy path).
@@ -222,7 +237,7 @@ pub fn pca_fit(
     let mean = DVector::from_row_slice(&model.mean);
     let unk = DVector::from_row_slice(unknown);
 
-    let scale = if rescale {
+    let (scale, gave_up) = if rescale {
         let bounds = Bounds {
             min: 0.0,
             max: f64::INFINITY,
@@ -248,9 +263,10 @@ pub fn pca_fit(
             &cfg,
             || ReduceError::NonFinite,
         )?;
-        bounds.to_external(result.search.x[0])
+        let found = result.search;
+        (bounds.to_external(found.x[0]), found.gave_up())
     } else {
-        1.0
+        (1.0, None)
     };
 
     let ydat_scaled = &unk * scale;
@@ -270,6 +286,7 @@ pub fn pca_fit(
         ReduceError::DependentComponents { rank, ncomps }
     })?;
     let yfit = &comps * &w + &mean;
+    let misfit = chi_square / ydat_scaled.norm_squared();
 
     Ok(PcaFit {
         weights: w.iter().copied().collect(),
@@ -277,5 +294,6 @@ pub fn pca_fit(
         ydat: ydat_scaled.iter().copied().collect(),
         chi_square,
         data_scale: scale,
+        gave_up: gave_up.filter(|_| !exact_fit(misfit)),
     })
 }

@@ -805,6 +805,34 @@ fn a_background_whose_search_gave_up_is_told() {
     assert_eq!(reduce(1.0), (None, true), "computed again");
 }
 
+/// An unknown of next to nothing beside the spectra moves the misfit by its
+/// rounding only, whatever its scale. One that all the spectra make up exactly
+/// leaves nothing else either, but has its scale.
+#[test]
+fn a_pca_fit_whose_search_gave_up_is_told() {
+    let fit = |spectra: &[&[f64]], unknown: &[f64], ncomps: usize| {
+        let spectra: Vec<Vec<f64>> = spectra.iter().map(|s| s.to_vec()).collect();
+        pca_fit(unknown, &pca_train(&spectra).unwrap(), ncomps, true).unwrap()
+    };
+    let spectra: [&[f64]; 2] = [&[-0.6, -0.8, -1.4, -1.1, -0.8], &[0.1, 1.4, 1.0, 1.3, 0.5]];
+    let shape = [1.0, -2.0, 4.0, -8.0, -9.0];
+    for (size, gave_up) in [(1e-13, true), (1e-6, false), (1.0, false)] {
+        let fit = fit(&spectra, &shape.map(|v| v * size), 1);
+        let said = "the search for the scale of the unknown gave up after ";
+        let told = fit.note().map(|note| note.starts_with(said));
+        assert_eq!(told, gave_up.then_some(true), "{size}: {fit:?}");
+    }
+    let spectra: [&[f64]; 4] = [
+        &[0.67, 0.2, 0.46, 0.39],
+        &[0.61, -0.8, -0.71, -0.18],
+        &[0.53, -0.03, -0.01, 0.14],
+        &[-0.38, 0.04, -0.26, -0.35],
+    ];
+    let fit = fit(&spectra, &[0.11, -0.81, 0.96, -0.22], 3);
+    assert!((fit.data_scale - 2.0).abs() < 1e-9, "{fit:?}");
+    assert_eq!(fit.note(), None);
+}
+
 /// The search for the match of a bent line without a step ends at its limit of
 /// evaluations; that of f2 itself does not.
 #[test]
