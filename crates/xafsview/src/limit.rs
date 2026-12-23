@@ -170,4 +170,16 @@ mod tests {
         assert!(serde_json::from_str::<Given<f64>>("1e999").is_err());
         assert!(serde_json::from_str::<Given<f64>>("\"5\"").is_err());
     }
+
+    /// A value a file set outside the limit, sent back as the call showed it,
+    /// is no change.
+    #[test]
+    fn a_value_sent_back_is_the_one_held() {
+        const KMAX: Limit<f64> = Limit::new("kmax", 0.0..=100.0);
+        for i in 0..200 {
+            let held = 12658.0 + 0.37 / 7.0 * f64::from(i);
+            let sent = serde_json::from_str(&serde_json::to_string(&held).unwrap()).unwrap();
+            assert_eq!(KMAX.check_change(&Some(sent), held), Ok(Some(held)));
+        }
+    }
 }

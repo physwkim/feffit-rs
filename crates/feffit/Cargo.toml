@@ -12,7 +12,9 @@ num-complex = { workspace = true }
 rustfft = { workspace = true }
 rayon = { workspace = true }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# Without `float_roundtrip` a number can be read one last digit off the one
+# written, and is then another E0.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 rusty-fitpack = "0.1.2"
 nalgebra = "0.35"
 # Lenient text decoding for beamline files. Korean-facility raw files (and a

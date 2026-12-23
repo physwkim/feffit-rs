@@ -10,8 +10,8 @@ use std::path::PathBuf;
 
 use feffit::xasdata::process::change_data_type;
 use feffit::xasdata::{
-    AthenaProject, AthenaRecord, DataType, ReduceParams, Reference as Foil, Window, XasGroup,
-    normalize, reduce_group,
+    AthenaProject, AthenaRecord, DataType, ReduceParams, Reference as Foil, Session, Window,
+    XasGroup, normalize, reduce_group,
 };
 use feffit::xasdata::{AutobkParams, FtParams, PreEdgeParams, ReduceError, XftrParams};
 
@@ -1801,4 +1801,35 @@ fn a_record_keeps_its_standard_until_a_background_is_computed() {
     let xanes = feffit::xasdata::DataType::Xanes;
     change_data_type(&mut groups[3], xanes, false, &base()).unwrap();
     assert_eq!(saved(&groups)[2], "None");
+}
+
+/// A session and a project in JSON are read as they were written, to the last
+/// digit of each number.
+#[test]
+fn a_number_written_in_json_is_the_one_read() {
+    let numbers: Vec<f64> = [7112.0, 8979.0, 9659.0, 12658.0, 17998.0]
+        .iter()
+        .flat_map(|edge| (0..200).map(move |i| edge + 0.37 / 7.0 * f64::from(i)))
+        .chain((0..200).map(|i| (0.37 / 7.0 * f64::from(i)).sin()))
+        .collect();
+
+    let mut session = Session::new();
+    session.add_group(XasGroup::from_mu("a", numbers.clone(), numbers.clone()));
+    let read = Session::from_json(&session.to_json().unwrap()).unwrap();
+    assert!(read.groups[0].energy == numbers, "a session's");
+
+    let list = format!("{numbers:?}");
+    let args: Vec<String> = (numbers.iter().enumerate())
+        .map(|(i, v)| format!("\"a{i}\": {v:?}"))
+        .collect();
+    let text = format!(
+        "{{\"_____header1\": \"# Athena project file -- Demeter version 0.9.26\",
+\"abcde\": {{\"args\": {{{}}}, \"x\": {list}, \"y\": {list}}}}}",
+        args.join(", ")
+    );
+    let record = &AthenaProject::parse(&text).unwrap().records[0];
+    assert!(record.x == numbers && record.y == numbers, "a project's");
+    for (i, v) in numbers.iter().enumerate() {
+        assert_eq!(record.arg_f64(&format!("a{i}")), Some(*v));
+    }
 }

@@ -803,6 +803,76 @@ fn a_made_group_tells_the_e0_it_took_from_before_a_shift() {
     assert_eq!(of_second.e0_note(), None, "computed at the first scan's E0");
 }
 
+/// A made group and its foil tell of an E0 from before a shift once saved and
+/// read, whatever the digits of that E0: some above 9007 eV take 17.
+#[test]
+fn an_e0_of_all_digits_is_told_of_once_read() {
+    let p = ReduceParams::default();
+    let (mut energy, mut mu) = cu();
+    energy.retain(|e| *e < 9430.0);
+    mu.truncate(energy.len());
+    let scan = |label: &str, moved: f64, method: E0Method| {
+        let e: Vec<f64> = energy.iter().map(|e| e + moved).collect();
+        let foil = XasGroup::from_mu("foil", e.clone(), mu.clone());
+        let mut g = XasGroup::from_mu(label, e, mu.clone());
+        g.reference = Some(Reference {
+            mu: mu.clone(),
+            e0: Some(e0_by(&foil, method, &p).unwrap()),
+            athena: None,
+        });
+        Stages::Normalize.run(&mut g, &p).unwrap();
+        set_e0(&mut g, method, &p).unwrap();
+        g
+    };
+    let notes = |g: &XasGroup| [AlignWith::Mu, AlignWith::Reference].map(|with| with.e0_note(g));
+    let mut lost = Vec::new();
+    for (edge, at) in [
+        ("Zn K", 9659.0),
+        ("Pt L3", 11564.0),
+        ("Se K", 12658.0),
+        ("Pb L3", 13035.0),
+    ] {
+        for method in [
+            E0Method::Default,
+            E0Method::Fraction(0.5),
+            E0Method::ZeroCrossing,
+            E0Method::WhiteLine,
+        ] {
+            for i in 0..2 {
+                let moved = at - 8979.0 + 0.37 * f64::from(i);
+                let mut before = scan("before", moved, method);
+                apply_alignment(&mut before, -5.0, None, &p).unwrap();
+                let after = scan("after", moved - 5.0, method);
+                let how = How::Merge(MergeSpace::Mu);
+                let merged =
+                    merge_groups(&[&before, &after], MergeSpace::Mu, MergeWeight::Importance);
+                let mut g = merged.unwrap().group;
+                compute_like(&mut g, &before, how, &p).unwrap();
+                let told = notes(&g);
+                assert!(
+                    told.iter().all(Option::is_some),
+                    "{edge}, {method:?}: {told:?}"
+                );
+
+                let text = AthenaProject::from_groups([&g], &p, "test")
+                    .project
+                    .to_text();
+                let read = AthenaProject::parse(&text).unwrap();
+                let read = read.to_groups(&p).reduce(|| {}).groups.remove(0).0;
+                if notes(&read) != told || read.e0_before_shift != g.e0_before_shift {
+                    lost.push(format!("{edge}, {method:?}, {i}: {:?}", notes(&read)));
+                }
+            }
+        }
+    }
+    assert!(
+        lost.is_empty(),
+        "{} of 32:\n{}",
+        lost.len(),
+        lost.join("\n")
+    );
+}
+
 fn f_std(e: f64) -> f64 {
     0.5 + ((e - 8980.0) / 3.0).atan() / std::f64::consts::PI
         + 0.10 * (-((e - 8992.0) / 4.0).powi(2)).exp()

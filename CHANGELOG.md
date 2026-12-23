@@ -666,6 +666,8 @@ versioned independently.
 - An edit of μ(E) that would remove every point, such as a trim window
   beside the measured range, is refused with the range measured; before,
   it left the group empty.
+- A number sent over MCP, and a session read from JSON by the library,
+  keep their last digit.
 
 ## [0.4.1] - 2026-12-17
 
