@@ -10,7 +10,7 @@ use crate::number::{self, BadNumber, require};
 use crate::xasproc::e0::resolve_e0;
 use crate::xasproc::error::{ReduceError, Region};
 use crate::xasproc::mathutils::{
-    gradient, index_nearest, index_of, nudge_repeats, polyfit, py_slice, remove_nans2,
+    dmude, index_nearest, index_of, nudge_repeats, polyfit, py_slice, remove_nans2,
 };
 
 const MAX_NNORM: usize = 5;
@@ -415,16 +415,8 @@ pub fn pre_edge(
         flat[..ie0].copy_from_slice(&core.norm[..ie0]);
     }
 
-    let dmude = {
-        let gn = gradient(&core.norm);
-        let ge = gradient(&energy);
-        gn.iter().zip(&ge).map(|(a, b)| a / b).collect::<Vec<_>>()
-    };
-    let d2mude = {
-        let gd = gradient(&dmude);
-        let ge = gradient(&energy);
-        gd.iter().zip(&ge).map(|(a, b)| a / b).collect::<Vec<_>>()
-    };
+    let slope = dmude(&core.norm, &energy);
+    let d2mude = dmude(&slope, &energy);
 
     Ok(PreEdge {
         energy,
@@ -435,7 +427,7 @@ pub fn pre_edge(
         flat,
         pre_edge: core.pre_edge,
         post_edge: core.post_edge,
-        dmude,
+        dmude: slope,
         d2mude,
         norm_coefs: core.norm_coefs,
         precoefs: core.precoefs,

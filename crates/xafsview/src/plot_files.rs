@@ -15,7 +15,7 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use feffit::xasdata::{ColumnFile, MonitorPolicy, MuSpec, build_group};
-use feffit::xasproc::mathutils::{dmude, gradient};
+use feffit::xasproc::mathutils::dmude;
 use feffit::xasproc::{PreEdgeParams, pre_edge};
 
 use crate::import::{file_left_out, read_columns, read_text_columns};
@@ -466,20 +466,9 @@ impl GraphItem {
         }
     }
 
-    /// `mu` at `energy`, differentiated as often as this item asks. [`dmude`]
-    /// divides by 0 at an energy without a slope: that is no value here, not an
-    /// infinite one.
+    /// `mu` at `energy`, differentiated as often as this item asks.
     pub(crate) fn differentiated(self, energy: &[f64], mu: Vec<f64>) -> Vec<f64> {
-        let steps = gradient(energy);
-        (0..self.deriv_order()).fold(mu, |y, _| {
-            let mut slopes = dmude(&y, energy);
-            for (slope, step) in slopes.iter_mut().zip(&steps) {
-                if slope.is_infinite() && *step == 0.0 {
-                    *slope = f64::NAN;
-                }
-            }
-            slopes
-        })
+        (0..self.deriv_order()).fold(mu, |y, _| dmude(&y, energy))
     }
 }
 

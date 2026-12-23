@@ -135,9 +135,9 @@ fn fraction_point(n: &XasGroup, fraction: f64) -> Option<f64> {
 
 /// The zero crossing of d²μ/dE² nearest the first point above `e0`, the
 /// nearer side found first, above before below at equal distance; linear
-/// between the points about it. Beside an energy without a derivative the
-/// second one is infinite, of either sign whatever the edge does: a crossing
-/// told by a point there, or by none in a scan with one, fails by that energy.
+/// between the points about it. Beside an energy without a derivative it is
+/// not known whether the second one changes sign, so the search goes no
+/// further than such a point and fails by that energy.
 fn zero_crossing(energy: &[f64], mu: &[f64], e0: f64) -> Result<Option<f64>, NoSlope> {
     let second = dmude(&dmude(mu, energy), energy);
     let value = |row: usize| {
@@ -154,9 +154,9 @@ fn zero_crossing(energy: &[f64], mu: &[f64], e0: f64) -> Result<Option<f64>, NoS
         return Ok(None);
     }
     let crossing = |above: usize, below: usize| {
-        let (sa, sb) = (value(above)?, value(below)?);
+        let (sa, sb) = (second[above], second[below]);
         let e = energy[below] - sb / (sa - sb) * (energy[above] - energy[below]);
-        Ok(Some(e).filter(|e| e.is_finite()))
+        Some(e).filter(|e| e.is_finite())
     };
     for i in 1..energy.len() {
         let up = at + i;
@@ -164,16 +164,16 @@ fn zero_crossing(energy: &[f64], mu: &[f64], e0: f64) -> Result<Option<f64>, NoS
         if up >= energy.len() && down.is_none() {
             break;
         }
-        if up < energy.len() && second[up] / s0 < 0.0 {
-            return crossing(up, up - 1);
+        if up < energy.len() && value(up)? / s0 < 0.0 {
+            return Ok(crossing(up, up - 1));
         }
         if let Some(d) = down
-            && second[d] / s0 < 0.0
+            && value(d)? / s0 < 0.0
         {
-            return crossing(d + 1, d);
+            return Ok(crossing(d + 1, d));
         }
     }
-    NoSlope::find(energy, 0..energy.len()).map_or(Ok(None), Err)
+    Ok(None)
 }
 
 /// The [absorber](XasGroup::absorber) and edge Athena looks `g`'s tabulated

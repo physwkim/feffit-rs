@@ -80,7 +80,9 @@ versioned independently.
     it, or of no edge and the data reach it, or that element's edge within
     25 eV), a fraction of the edge step, the zero crossing of the second
     derivative or the white line's peak, and each group computed again with
-    it. An E0 outside its data is refused.
+    it. An E0 outside its data is refused, and so is a zero crossing whose
+    search meets an energy measured three times, or twice at an end: the
+    energy is named.
   - **Data type** (MCP `data_type`): the current, checked or every group
     made μ(E), XANES (normalized only) or norm(E) (normalized already: its
     μ(E) is its normalization, edge step 1), and computed again as it; saved

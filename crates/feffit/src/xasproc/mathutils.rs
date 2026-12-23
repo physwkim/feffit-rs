@@ -127,14 +127,16 @@ pub fn gradient(f: &[f64]) -> Vec<f64> {
 
 /// `d(mu)/d(energy)` the way larch computes it: `np.gradient(mu)/np.gradient(energy)`
 /// (the unit-spacing index gradients divide out, leaving the chain-rule derivative).
-/// A lone point has a slope of 0.
+/// A lone point has a slope of 0. Unlike larch's, it is NaN, never infinite,
+/// where the energy does not change from the point before to the one after.
 pub fn dmude(mu: &[f64], energy: &[f64]) -> Vec<f64> {
     if energy.len() == 1 {
         return gradient(energy);
     }
     let gm = gradient(mu);
     let ge = gradient(energy);
-    gm.iter().zip(&ge).map(|(a, b)| a / b).collect()
+    let slope = |(rise, step): (&f64, &f64)| if *step == 0.0 { f64::NAN } else { rise / step };
+    gm.iter().zip(&ge).map(slope).collect()
 }
 
 /// `larch.math.remove_dups`: nudge repeated/too-close successive values of a

@@ -1,8 +1,10 @@
 //! A scan that measured an energy more than once.
 
 use feffit::xasdata::process::align::{ALIGN_RANGE, AlignFit, Alignment, Spectrum, align_spectra};
+use feffit::xasdata::process::difference::{DiffForm, difference};
 use feffit::xasdata::process::e0::{E0Method, e0_by};
 use feffit::xasdata::{ReduceParams, XasGroup};
+use feffit::xasproc::mathutils::dmude;
 
 const E0: f64 = 8980.0;
 
@@ -132,8 +134,8 @@ fn crossing(again: &[(f64, &[f64])], e0: f64) -> Result<f64, String> {
 }
 
 /// Looked for from 8 eV below the edge, the zero crossing was put at a
-/// repeated energy 6 eV below it: beside one, the second derivative is
-/// infinite, and of the other sign on one side.
+/// repeated energy 6 eV below it: beside one, the second derivative has no
+/// value, and was read as infinite, of the other sign on one side.
 #[test]
 fn no_zero_crossing_is_taken_from_a_repeated_energy() {
     let edge = crossing(&[], 0.0).unwrap();
@@ -166,8 +168,7 @@ fn no_zero_crossing_is_taken_from_a_repeated_energy() {
     }
 }
 
-/// An energy the zero crossing is not read from leaves it as it is, though
-/// the search goes past it.
+/// A repeated energy the search ends before leaves the zero crossing as it is.
 #[test]
 fn a_zero_crossing_away_from_a_repeated_energy_stands() {
     let edge = crossing(&[], 0.0).unwrap();
@@ -182,22 +183,20 @@ fn a_zero_crossing_away_from_a_repeated_energy_stands() {
             assert_eq!(crossing(&[(at, readings(times))], from), Ok(edge), "{at}");
         }
     }
-    for times in 2..=4 {
-        let same = &[0.0; 3][..times - 1];
-        assert_eq!(crossing(&[(-6.0, same)], -8.0), Ok(edge));
-    }
+    assert_eq!(crossing(&[(-6.0, &[0.0])], -8.0), Ok(edge));
 }
 
-/// Beside the point the search starts at, it matters which side of the repeated
-/// energy turns: it hides nothing, or stands in for the crossing.
+/// Whether the second derivative turns there cannot be told, whatever was read:
+/// equal readings and falling ones gave an E0.
 #[test]
-fn a_repeated_energy_the_search_meets_first_is_named_where_it_turns() {
-    let edge = crossing(&[], 0.0).unwrap();
-    let falling = crossing(&[(1.0, &[-1e-4, -3e-4])], 0.0).unwrap();
-    assert!((falling - edge).abs() < 0.01, "{falling}");
-    let rising = crossing(&[(1.0, &[1e-4, 3e-4])], 0.0);
-    let why = "it has no derivative at 8981 eV, measured 3 times";
-    assert_eq!(rising, Err(why.to_owned()));
+fn a_repeated_energy_the_search_passes_is_named_whatever_was_read() {
+    for (from, at) in [(0.0, 1.0), (-8.0, -6.0), (8.0, 6.0)] {
+        for more in [[0.0, 0.0], [-1e-4, -3e-4], [1e-4, 3e-4]] {
+            let why = format!("it has no derivative at {} eV, measured 3 times", E0 + at);
+            let found = crossing(&[(at, &more)], from);
+            assert_eq!(found, Err(why), "from {from}: {more:?}");
+        }
+    }
 }
 
 /// At the first energy of a scan two readings are enough.
@@ -211,4 +210,23 @@ fn a_zero_crossing_beside_a_first_energy_measured_twice_is_refused() {
         found.map_err(|e| e.to_string()),
         Err("it has no derivative at 8979.5 eV, the first energy used, measured twice".to_owned())
     );
+}
+
+/// It was infinite where the readings differ, and so was the difference. An
+/// infinite reading's slope is as it was.
+#[test]
+fn a_derivative_has_no_value_at_an_energy_measured_three_times() {
+    let missing = |y: &[f64]| y.iter().filter(|y| y.is_nan()).count();
+    let group = |(energy, mu)| XasGroup::from_mu("scan", energy, mu);
+    let plain = group(scan(-60.0, 90.0, &[]));
+    for more in [[0.0, 0.0], [1e-4, 3e-4]] {
+        let repeated = group(scan(-60.0, 90.0, &[(5.0, &more)]));
+        for (form, gap) in [(DiffForm::Deriv, 1), (DiffForm::SecondDeriv, 3)] {
+            let made = difference(&repeated, &plain, form, 1.0, false).unwrap();
+            assert!(made.diff.iter().all(|d| !d.is_infinite()), "{form:?}");
+            assert_eq!(missing(&made.diff), gap, "{form:?} {more:?}");
+        }
+    }
+    let slope = dmude(&[0.0, 1.0, f64::INFINITY, 1.0], &[1.0, 2.0, 3.0, 4.0]);
+    assert_eq!(slope, [1.0, f64::INFINITY, 0.0, f64::NEG_INFINITY]);
 }
