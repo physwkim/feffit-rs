@@ -1727,7 +1727,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "Drive the Plot Data window (opens it): `action` add_groups / clear / clear_fit / send_fit, `graph_item` by combo label (k.chi, r.chi, norm, …), and the display controls view (2D, 3D lines, 3D surface), show_fit, swap_bg, kweight, stack, same_height. Only the given fields change. Returns what is displayed and in which view, why a sent fit is not drawn, what of a loaded file was not read, and each curve same_height leaves as it is."
+        description = "Drive the Plot Data window (opens it): `action` add_groups / clear / clear_fit / send_fit, `graph_item` by combo label (k.chi, r.chi, norm, …), and the display controls view (2D, 3D lines, 3D surface), show_fit, swap_bg, kweight, stack, same_height. Only the given fields change. Returns what is displayed and in which view, why a sent fit is not drawn, what of a loaded file was not read, the energies a group's derivative has gaps at, and each curve same_height leaves as it is."
     )]
     async fn plot_data(
         &self,

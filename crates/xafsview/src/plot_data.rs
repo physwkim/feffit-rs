@@ -23,6 +23,7 @@ use eframe::egui;
 use eframe::egui_wgpu::RenderState;
 use egui::Color32;
 use feffit::digits::statistic;
+use feffit::xasdata::process::derivative_gaps;
 use feffit::xasdata::{MonitorPolicy, average_curves, peak_in_range, resample_matrix, x_at_y};
 use feffit::xasproc::mathutils::finite_span;
 use rsplot::{Colormap, ColormapName};
@@ -31,8 +32,8 @@ use crate::chi_io::{NO_VALUE, one_line};
 use crate::file_browser::FileBrowser;
 use crate::limit::Limit;
 use crate::outputs::write_named;
-use crate::plot::{CurveOf, unique_label};
-use crate::plot_files::{FileType, GraphItem, LoadedTrace, derivative, load_result, load_trace};
+use crate::plot::{CurveOf, gaps_line, unique_label};
+use crate::plot_files::{FileType, GraphItem, LoadedTrace, load_result, load_trace};
 use crate::scene3d::{Axes3d, Axis, Scene3d, grid_surface, polyline};
 use crate::session::Groups;
 use crate::status_log::{LogEntry, StatusLog, with_items};
@@ -164,6 +165,8 @@ struct GroupTrace {
     item: GraphItem,
     x: Vec<f64>,
     y: Vec<f64>,
+    /// Why a derivative has gaps.
+    gaps: Option<String>,
 }
 
 /// Derive `item`'s curve from a session group: `None` when the group lacks
@@ -172,13 +175,14 @@ struct GroupTrace {
 /// Mirrors what [`load_trace`] reads from the corresponding file.
 fn group_trace(groups: &Groups, i: usize, item: GraphItem) -> Option<GroupTrace> {
     let g = &groups[i];
+    let mut gaps = None;
     let (x, y) = match item {
         GraphItem::XmuF => (g.energy.clone(), g.mu.clone()),
         GraphItem::XmuNorm => (g.energy.clone(), g.norm.clone()?),
-        GraphItem::XmuD1 => (g.energy.clone(), derivative(&g.energy, &g.mu)),
-        GraphItem::XmuD2 => {
-            let d1 = derivative(&g.energy, &g.mu);
-            (g.energy.clone(), derivative(&g.energy, &d1))
+        GraphItem::XmuD1 | GraphItem::XmuD2 => {
+            gaps = derivative_gaps(&g.label, &g.energy, &g.mu);
+            let slopes = item.differentiated(&g.energy, g.mu.clone());
+            (g.energy.clone(), slopes)
         }
         GraphItem::ChiK => (g.k.clone()?, g.chi.clone()?),
         GraphItem::ChiR => (g.r.clone()?, g.chir_mag.clone()?),
@@ -193,6 +197,7 @@ fn group_trace(groups: &Groups, i: usize, item: GraphItem) -> Option<GroupTrace>
         item,
         x,
         y,
+        gaps,
     })
 }
 
@@ -879,6 +884,9 @@ impl PlotDataWindow {
                                     }
                                     ui.label(&t.label).on_hover_text(t.item.label());
                                 });
+                                if let Some(gaps) = &t.gaps {
+                                    ui.colored_label(ui.visuals().warn_fg_color, gaps);
+                                }
                             },
                         );
                     });
@@ -1192,6 +1200,8 @@ impl PlotDataWindow {
         ));
         let left_out = self.loaded.files().iter().filter_map(LoadedTrace::told);
         done.extend(left_out.map(|e| e.message));
+        let gaps = self.loaded.groups().iter().filter_map(|t| t.gaps.clone());
+        done.extend(gaps_line(&gaps.collect::<Vec<_>>()));
         done.extend(self.left_unscaled());
         Ok(done.join("; "))
     }
@@ -2273,6 +2283,7 @@ mod tests {
             item: GraphItem::ChiK,
             x: vec![0.0],
             y: vec![0.0],
+            gaps: None,
         }]);
         loaded.set_files(vec![
             trace("a_k.chi", "a_k.chi"),
@@ -2889,6 +2900,7 @@ mod tests {
             item: GraphItem::XmuNorm,
             x: e.x,
             y: e.y,
+            gaps: None,
         }]);
         w.toggle_highlight(CurveOf::Trace("g".to_owned()));
         h.run();

@@ -706,8 +706,10 @@ versioned independently.
   and no uncertainties.
 - A FEFF run in a folder with an earlier run's feffNNNN.dat lists only
   the paths it wrote itself, and says so when it wrote none.
-- The derivative graphs say at which energies they have a gap because
-  the energy was measured three times, or twice at an end.
+- The derivative graphs, Plot Data's included, say at which energies
+  they have a gap because the energy was measured three times, or twice
+  at an end. Plot Data drew a slope of 0 there, and its peak search,
+  averages and saved tables took it as measured.
 
 ## [0.4.1] - 2026-12-17
 

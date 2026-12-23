@@ -4556,6 +4556,85 @@ fn a_derivative_graph_names_the_repeated_energies_it_has_gaps_at() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Plot Data draws the derivative of a loaded group with the same gaps, says
+/// so at the group and to the client, and saves no value there; elsewhere its
+/// derivatives are the central differences to the bit.
+#[test]
+fn a_loaded_groups_derivative_has_gaps_in_plot_data_and_names_them() {
+    use crate::plot_files::{GraphItem, load_trace};
+    let dir = folder("plotgaps", &[("cu.dat", CU_XMU), ("over.dat", CU_XMU)]);
+    let slopes = |x: &[f64], y: &[f64]| -> Vec<f64> {
+        let end = x.len() - 1;
+        let about = (0..=end).map(|i| (i.saturating_sub(1), (i + 1).min(end)));
+        about.map(|(a, b)| (y[b] - y[a]) / (x[b] - x[a])).collect()
+    };
+    let policy = feffit::xasdata::MonitorPolicy::AsRecorded;
+    let read = |item| load_trace(&dir.join("cu.dat"), item, 0, policy).unwrap();
+    let mu = read(GraphItem::XmuF);
+    let d1 = slopes(&mu.x, &mu.y);
+    let d2 = slopes(&mu.x, &d1);
+    for (item, want) in [(GraphItem::XmuD1, &d1), (GraphItem::XmuD2, &d2)] {
+        let got = read(item).y;
+        let same = got
+            .iter()
+            .zip(want)
+            .all(|(g, w)| g.to_bits() == w.to_bits());
+        assert!(same && got.len() == want.len(), "{item:?}");
+    }
+
+    let mut h = harness();
+    load(&mut h, &[dir.join("cu.dat"), dir.join("over.dat")]);
+    let draw = |h: &mut Harness<'static, XafsViewApp>, item: &str| {
+        let args = json!({"graph_item": item, "action": "add_groups", "same_height": true});
+        let told = plot_data(h, args);
+        assert!(!told.contains("Left unscaled"), "{told}");
+        let shown = h.query_all_by_label_contains("no derivative at").count();
+        assert_eq!(shown, told.matches("no derivative at").count(), "{told}");
+        let [table, blocks] = ["all.dat", "all.result"].map(|name| {
+            crate::desktop::SAVE_TO.set(Some(dir.join(name)));
+            h.get_by_label("Save in single file…").click_accesskit();
+            h.run();
+            std::fs::read_to_string(dir.join(name)).unwrap()
+        });
+        let missing: Vec<usize> = blocks
+            .split("# curve ")
+            .skip(1)
+            .map(|block| {
+                let y = block
+                    .lines()
+                    .skip(1)
+                    .filter_map(|l| l.split_whitespace().nth(1));
+                y.filter(|y| !y.parse::<f64>().unwrap().is_finite()).count()
+            })
+            .collect();
+        for text in [&table, &blocks] {
+            assert!(!text.contains("inf"), "{item}");
+            let says = text.contains("NaN = no value");
+            assert_eq!(says, missing.iter().sum::<usize>() > 0, "{item}");
+        }
+        (told, missing)
+    };
+    let row = 110;
+    let at = h.state().session.groups[1].energy[row];
+
+    measure_again(&mut h, 1, row, 2);
+    for item in ["f", "f'", "f''"] {
+        let (told, missing) = draw(&mut h, item);
+        assert!(!told.contains("no derivative"), "{told}");
+        assert_eq!(missing, [0, 0], "{item}");
+    }
+    measure_again(&mut h, 1, row, 2);
+    let said = format!("'over' has no derivative at {at} eV, measured 3 times");
+    for (item, gap) in [("f'", 1), ("f''", 3)] {
+        let (told, missing) = draw(&mut h, item);
+        assert!(told.contains(&said), "{told}");
+        h.get_by_label(&said);
+        assert_eq!(missing, [0, gap], "{item}");
+    }
+    assert_eq!(draw(&mut h, "f").1, [0, 0]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The derivatives the Align window draws have the same gaps, and it says so
 /// while it draws them.
 #[test]

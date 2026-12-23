@@ -15,6 +15,7 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use feffit::xasdata::{ColumnFile, MonitorPolicy, MuSpec, build_group};
+use feffit::xasproc::mathutils::{dmude, gradient};
 use feffit::xasproc::{PreEdgeParams, pre_edge};
 
 use crate::import::{file_left_out, read_columns, read_text_columns};
@@ -464,6 +465,22 @@ impl GraphItem {
             _ => 0,
         }
     }
+
+    /// `mu` at `energy`, differentiated as often as this item asks. [`dmude`]
+    /// divides by 0 at an energy without a slope: that is no value here, not an
+    /// infinite one.
+    pub(crate) fn differentiated(self, energy: &[f64], mu: Vec<f64>) -> Vec<f64> {
+        let steps = gradient(energy);
+        (0..self.deriv_order()).fold(mu, |y, _| {
+            let mut slopes = dmude(&y, energy);
+            for (slope, step) in slopes.iter_mut().zip(&steps) {
+                if slope.is_infinite() && *step == 0.0 {
+                    *slope = f64::NAN;
+                }
+            }
+            slopes
+        })
+    }
 }
 
 /// One file loaded for overlay: its `(x, y)` curve and the item it came from.
@@ -590,11 +607,10 @@ fn curve(
         let pe = pre_edge(&x, &v, &PreEdgeParams::default()).map_err(|e| e.to_string())?;
         return Ok((pe.energy, pe.norm, again));
     }
-    let y = match item.deriv_order() {
-        1 => derivative(&x, &v),
-        2 => derivative(&x, &derivative(&x, &v)),
-        _ if item.applies_kweight() => x.iter().zip(v).map(|(&k, c)| c * k.powi(kweight)).collect(),
-        _ => v,
+    let y = if item.applies_kweight() {
+        x.iter().zip(v).map(|(&k, c)| c * k.powi(kweight)).collect()
+    } else {
+        item.differentiated(&x, v)
     };
     Ok((x, y, again))
 }
@@ -695,26 +711,6 @@ fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default()
-}
-
-/// Central-difference derivative `dy/dx`, one-sided at the ends. Returns zeros
-/// for fewer than two points or where the x step collapses (duplicate x).
-pub(crate) fn derivative(x: &[f64], y: &[f64]) -> Vec<f64> {
-    let n = x.len().min(y.len());
-    if n < 2 {
-        return vec![0.0; n];
-    }
-    (0..n)
-        .map(|i| {
-            let (a, b) = match i {
-                0 => (0, 1),
-                i if i == n - 1 => (n - 2, n - 1),
-                i => (i - 1, i + 1),
-            };
-            let dx = x[b] - x[a];
-            if dx == 0.0 { 0.0 } else { (y[b] - y[a]) / dx }
-        })
-        .collect()
 }
 
 #[cfg(test)]
