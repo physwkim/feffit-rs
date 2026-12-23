@@ -10,8 +10,8 @@
 //!   may have marks where its writer had no number to print (`*****`, `---`):
 //!   those are NaN.
 //! - Column **labels** come from `# Column.N: <name> …` tags when present,
-//!   otherwise from the last header line before the data block, split on
-//!   whitespace; failing that, `col1, col2, …`.
+//!   otherwise from the last header line before the data block that has a
+//!   letter or digit, split on whitespace; failing that, `col1, col2, …`.
 //! - Comment characters are `#;%*!$` (a header line is one whose first
 //!   non-space character is one of these, or any non-data line before the data).
 //!
@@ -485,8 +485,23 @@ fn xdi_column(line: &str) -> Option<(usize, &str)> {
     Some((num.trim().parse().ok()?, text))
 }
 
+/// `words` with each one that opens with a bracket put to the word before it.
+fn with_brackets(words: &[&str]) -> Vec<String> {
+    let mut labels: Vec<String> = Vec::new();
+    for word in words {
+        match labels.last_mut() {
+            Some(label) if word.starts_with(['(', '[']) => {
+                label.push(' ');
+                label.push_str(word);
+            }
+            _ => labels.push(word.to_string()),
+        }
+    }
+    labels
+}
+
 /// Pick column labels from the header: XDI `Column.N:` tags first, then the last
-/// non-empty header line split on whitespace, then `col1..colN`.
+/// header line with a letter or digit split on whitespace, then `col1..colN`.
 fn guess_labels(header: &[String], ncols: usize) -> Vec<String> {
     // 1. XDI-style `Column.N: <name> …` tags (name is the first token after the
     //    colon; an EPICS `|| PV` suffix and units are dropped).
@@ -505,13 +520,19 @@ fn guess_labels(header: &[String], ncols: usize) -> Vec<String> {
         return tagged.into_iter().map(|t| t.unwrap()).collect();
     }
 
-    // 2. Last non-empty header line, split into `ncols` labels. The delimiter is
-    //    whichever of tab / comma / whitespace first yields exactly `ncols`
-    //    tokens. Whitespace cannot be tried first: a beamline label line is
-    //    tab-separated and its labels contain spaces of their own (`Ch1 (I0)`),
-    //    so splitting on whitespace shreds them into the wrong count and the
-    //    whole line is discarded for the `col1..colN` fallback.
-    if let Some(last) = header.iter().rev().find(|l| !strip_comment(l).is_empty()) {
+    // 2. Last header line that is not empty or a rule (`-----`), split into
+    //    `ncols` labels. The delimiter is whichever of tab / comma / whitespace
+    //    first yields exactly `ncols` tokens. Whitespace cannot be tried first: a
+    //    beamline label line is tab-separated and its labels contain spaces of
+    //    their own (`Ch1 (I0)`), so splitting on whitespace shreds them into the
+    //    wrong count and the whole line is discarded for the `col1..colN`
+    //    fallback. Between spaces, `Energy (keV) I0` is two labels when three do
+    //    not fit.
+    if let Some(last) = header
+        .iter()
+        .rev()
+        .find(|l| l.contains(char::is_alphanumeric))
+    {
         let body = strip_comment(last);
         for delim in ['\t', ','] {
             if !body.contains(delim) {
@@ -525,6 +546,10 @@ fn guess_labels(header: &[String], ncols: usize) -> Vec<String> {
         let toks: Vec<&str> = body.split_whitespace().collect();
         if toks.len() == ncols {
             return toks.into_iter().map(|s| s.to_string()).collect();
+        }
+        let labels = with_brackets(&toks);
+        if labels.len() == ncols {
+            return labels;
         }
     }
 

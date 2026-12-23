@@ -283,6 +283,47 @@ fn energies_in_kev_are_read_as_the_same_file_in_ev() {
     assert_eq!(energies[2..], [8904.9, 8904.9]);
 }
 
+/// The columns are named by the last header line that names any, a unit put
+/// after a space being part of the name before it where the columns are too
+/// few for it.
+#[test]
+fn a_unit_after_a_space_and_a_line_of_dashes_leave_the_columns_their_labels() {
+    let under = |header: &str, ncols: usize| {
+        let row = |e: &str| [e, "2", "3", "4", "5"][..ncols].join(" ") + "\n";
+        let rows: String = ["8.92", "8.918", "8.9"].into_iter().map(row).collect();
+        ColumnFile::from_text(&format!("{header}\n{rows}")).unwrap()
+    };
+    let cases: [(&str, &[&str]); 14] = [
+        ("# Energy (keV) It I0", &["Energy (keV)", "It", "I0"]),
+        ("# Energy [keV] It I0", &["Energy [keV]", "It", "I0"]),
+        ("# E (keV) It (V) I0 (V)", &["E (keV)", "It (V)", "I0 (V)"]),
+        ("# Energy (keV) It", &["Energy", "(keV)", "It"]),
+        ("# (keV) (V) (V)", &["(keV)", "(V)", "(V)"]),
+        (
+            "# Energy (keV) It I0 (V)",
+            &["col1", "col2", "col3", "col4"],
+        ),
+        ("# Energy (keV) It I0", &["col1", "col2"]),
+        ("# Energy(keV) It I0\n#-----", &["Energy(keV)", "It", "I0"]),
+        ("# a b c\n# --- --- ---\n#", &["a", "b", "c"]),
+        ("a b c\n=====\n_____", &["a", "b", "c"]),
+        ("# a (V) b c\n# -----", &["a (V)", "b", "c"]),
+        ("# a foil\n# -----\n# a b c", &["a", "b", "c"]),
+        ("# a scan of a foil\n# -----", &["col1", "col2", "col3"]),
+        ("# -----", &["col1", "col2", "col3"]),
+    ];
+    for (header, labels) in cases {
+        assert_eq!(under(header, labels.len()).labels, labels, "{header}");
+    }
+    for header in ["# Energy (keV) It I0", "# Energy(keV) It I0\n#-----"] {
+        let file = under(header, 3);
+        let roles = file.guess_roles();
+        let found = [roles.energy, roles.i0, roles.it];
+        assert_eq!(found, [Some(0), Some(2), Some(1)], "{header}");
+        assert_eq!(file.guess_energy_unit(0), EnergyUnit::Kev, "{header}");
+    }
+}
+
 /// Each file of a batch is read in the unit its own numbers show, in the
 /// order the file has them, unless one is chosen for all.
 #[test]
