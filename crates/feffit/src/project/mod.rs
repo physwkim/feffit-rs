@@ -6,6 +6,8 @@
 //! beside the old one and then takes its place, and it is read whole and
 //! closed, so that nothing keeps it open.
 
+#[cfg(unix)]
+mod access;
 mod analyses;
 mod file;
 mod fits;
@@ -21,6 +23,19 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Who may open a file is for its folder to say here.
+#[cfg(not(unix))]
+mod access {
+    use std::fs::OpenOptions;
+    use std::path::Path;
+
+    pub(super) fn private(_: &mut OpenOptions) {}
+
+    pub(super) fn share(_: &Path, _: &Path) -> Option<String> {
+        None
+    }
+}
 
 pub use crate::record;
 pub use groups::{put_groups, take_groups};
@@ -124,12 +139,15 @@ impl From<io::Error> for ProjectError {
 /// one: when this fails, it is as it was and nothing else is left beside it.
 /// A link that leads to no value and no group of `root` is refused.
 /// Where `path` is a symbolic link, the file it leads to is the one replaced.
+///
+/// The new file gets the permissions of the old one. Where the system does not
+/// let it, it is open to its owner alone, and the text returned says so.
 pub fn save(
     path: impl AsRef<Path>,
     root: &Group,
     creator: &str,
     creator_version: &str,
-) -> Result<(), ProjectError> {
+) -> Result<Option<String>, ProjectError> {
     if let Some(name) = HEAD
         .iter()
         .find(|name| root.attributes.contains_key(**name))
@@ -156,25 +174,32 @@ pub fn save(
         ])
         .collect();
     let target = followed(path.as_ref())?;
-    let old = match fs::metadata(&target) {
+    let replaces = match fs::metadata(&target) {
         Ok(old) if !old.is_file() => {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a file").into());
         }
-        Ok(old) => {
+        Ok(_) => {
             // Only the folder has to allow a rename: ask the file as well.
             fs::OpenOptions::new().write(true).open(&target)?;
-            Some(old)
+            true
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
         Err(e) => return Err(e.into()),
     };
-    let new = New::beside(&target)?;
-    if let Some(old) = old {
-        fs::set_permissions(&new.path, old.permissions())?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    if replaces {
+        access::private(&mut options);
     }
+    let new = New::beside(&target, &options)?;
     file::write(&new.path, &head, root)?;
+    let note = if replaces {
+        access::share(&new.path, &target)
+    } else {
+        None
+    };
     new.replace(&target)?;
-    Ok(())
+    Ok(note)
 }
 
 /// Reads the project at `path` whole and closes the file.
@@ -257,16 +282,17 @@ struct New {
 }
 
 impl New {
-    /// An empty file of a name not in use, in the folder of `target`: only
-    /// within one folder does a rename replace a file in one step.
-    fn beside(target: &Path) -> io::Result<New> {
+    /// An empty file of a name not in use, made with `options` in the folder
+    /// of `target`: only within one folder does a rename replace a file in one
+    /// step.
+    fn beside(target: &Path, options: &fs::OpenOptions) -> io::Result<New> {
         static MADE: AtomicU64 = AtomicU64::new(0);
         let folder = target.parent().unwrap_or(Path::new(""));
         loop {
             let n = MADE.fetch_add(1, Ordering::Relaxed);
             let name = OsString::from(format!(".xafsview-{}-{n}.saving", std::process::id()));
             let path = folder.join(name);
-            match fs::File::create_new(&path) {
+            match options.open(&path) {
                 Ok(_) => {
                     return Ok(New {
                         path,

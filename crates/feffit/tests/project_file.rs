@@ -74,7 +74,7 @@ fn open_held(path: &Path) -> (Result<Group, ProjectError>, usize) {
     (opened, MOST_HELD.load(Ordering::Relaxed) - before)
 }
 
-fn write(path: &Path, root: &Group) -> Result<(), ProjectError> {
+fn write(path: &Path, root: &Group) -> Result<Option<String>, ProjectError> {
     save(path, root, "a test", "1.2.3")
 }
 
