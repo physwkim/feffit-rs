@@ -7,8 +7,9 @@
 
 use super::ProcessError;
 use crate::lm::{LmfitConfig, lmfit_leastsq, uncertainty};
-use crate::number;
+use crate::number::{self, BadNumber};
 use crate::outputs::complex_phase;
+use crate::transform::{FitSpace, Transform};
 use crate::xasdata::XasGroup;
 use crate::xasdata::reduce::{FtParams, XftrParams, xftf_group, xftr_group};
 use crate::xasproc::mathutils::index_of;
@@ -145,6 +146,31 @@ fn labelled(
     })
 }
 
+/// Refuses the window of either transform that lets nothing of `t` through.
+fn check_windows(t: &XasGroup, ft: &FtParams, xftr: &XftrParams) -> Result<(), BadNumber> {
+    let windows = Transform::new(
+        ft.kmin,
+        ft.kmax,
+        vec![ft.kweight],
+        ft.dk,
+        None,
+        ft.window,
+        ft.nfft,
+        ft.kstep,
+        xftr.rmin,
+        xftr.rmax,
+        xftr.dr,
+        None,
+        xftr.window,
+        xftr.rmin,
+        FitSpace::Q,
+    )?;
+    let last_k = t.k.iter().flatten().fold(0.0, |a: f64, k| a.max(*k));
+    let last = (last_k / ft.kstep).round().min(ft.nfft as f64 - 1.0);
+    windows.check_k_window(last as usize + 1)?;
+    windows.check_r_window(t.r.as_ref().map_or(0, Vec::len))
+}
+
 /// [`log_ratio`] of two groups' χ(k), each transformed with `ft` and `xftr`
 /// first, as Athena gives the data the standard's transform settings.
 pub fn log_ratio_groups(
@@ -170,8 +196,14 @@ pub fn log_ratio_groups(
                 label: g.label.clone(),
                 error: e.into(),
             })?;
+        let windows = check_windows(&t, ft, xftr);
         match (t.q, t.chiq_re, t.chiq_im) {
-            (Some(q), Some(re), Some(im)) if q.len() > 2 => Ok((q, re, im)),
+            (Some(q), Some(re), Some(im)) if q.len() > 2 => {
+                if re.iter().chain(&im).all(|c| *c == 0.0) {
+                    windows?;
+                }
+                Ok((q, re, im))
+            }
             (Some(_), ..) => Err(ProcessError::TooFewPoints {
                 what: "χ(q) up to qmax_out, at a q step set by kstep,",
                 need: 3,

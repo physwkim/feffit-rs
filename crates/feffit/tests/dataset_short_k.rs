@@ -232,6 +232,80 @@ fn an_r_range_without_a_point_is_an_error() {
     }
 }
 
+/// Kaiser windows in k and R with the tapers `dk` and `dr`.
+fn kaiser(dk: f64, dr: f64, rbkg: f64, space: FitSpace) -> Transform {
+    let kaiser = Window::Kaiser;
+    let (kweight, k, r) = (vec![2], (3.0, 10.0), (1.36, 4.58));
+    Transform::new(
+        k.0, k.1, kweight, dk, None, kaiser, 2048, 0.05, r.0, r.1, dr, None, kaiser, rbkg, space,
+    )
+    .expect("a transform")
+}
+
+/// The fits of the first shell through each of `trans`, together: what they are
+/// refused for.
+fn refused(trans: Vec<Transform>, epsilon_k: Option<f64>) -> Option<String> {
+    let mut sets: Vec<FitDataSet> = trans
+        .into_iter()
+        .map(|trans| {
+            let (data_k, data_chi, degen) = short_data(10.0);
+            let mut set = fit_dataset(data_k, data_chi, degen, trans, false);
+            set.epsilon_k = epsilon_k;
+            set
+        })
+        .collect();
+    let mut p = Parameters::new();
+    p.add_var("amp", 1.0);
+    p.add_var("sig2", 0.003);
+    feffit(&mut p, &mut sets).err().map(|e| e.to_string())
+}
+
+/// A Kaiser window without a taper is 0 at every point, those of its range too.
+#[test]
+fn a_window_that_lets_nothing_through_is_named_as_the_reason() {
+    let every = [FitSpace::K, FitSpace::R, FitSpace::Q, FitSpace::W];
+    for epsilon_k in [None, Some(0.01)] {
+        for space in every {
+            let what = format!("{space:?} {epsilon_k:?}");
+            let blank = |taper: &str, dk, dr| {
+                let said = refused(vec![kaiser(dk, dr, 0.0, space)], epsilon_k);
+                let said = said.unwrap_or_else(|| panic!("{what}: fit ran"));
+                let reason = format!("{taper} must be a wider taper");
+                assert!(said.contains(&reason), "{what}: {said}");
+            };
+            // the noise of the data is read through the k window
+            if space != FitSpace::K || epsilon_k.is_none() {
+                blank("dk", 0.0, 0.2);
+            }
+            if space == FitSpace::Q {
+                blank("dr", 1.0, 0.0);
+            }
+            for (dk, dr) in [(1e-6, 0.2), (1.0, 1e-6), (1.0, 0.2)] {
+                let said = refused(vec![kaiser(dk, dr, 0.0, space)], epsilon_k);
+                assert_eq!(said, None, "{what} dk {dk} dr {dr}");
+            }
+        }
+    }
+}
+
+/// The R window starts at `rbkg` where that is above `rmin`.
+#[test]
+fn a_background_past_the_r_range_is_named_as_the_reason() {
+    let said = refused(vec![kaiser(1.0, 0.0, 5.0, FitSpace::Q)], None);
+    let said = said.expect("a refusal");
+    assert!(said.contains("rmax must be above where"), "{said}");
+}
+
+/// With an uncertainty given, data a k window lets nothing of through leave a
+/// fit to the other data sets.
+#[test]
+fn a_window_that_lets_nothing_through_leaves_the_other_data_their_fit() {
+    for space in [FitSpace::R, FitSpace::Q, FitSpace::W] {
+        let sets = |dk| vec![kaiser(dk, 0.2, 0.0, space), kaiser(1.0, 0.2, 0.0, space)];
+        assert_eq!(refused(sets(0.0), Some(0.01)), None, "{space:?}");
+    }
+}
+
 /// Two data points in the fit range (k = 4.00, 4.05) for three variables:
 /// MINPACK refuses the problem, which must surface as an error, not as a
 /// result pinned at the start values.

@@ -1396,6 +1396,38 @@ fn a_log_ratio_without_a_misfit_has_no_uncertainty() {
     assert_eq!(errors(chi("dat", 1.0), 4.16), odd);
 }
 
+/// No range of χ(q) has an amplitude behind a window that is 0 everywhere.
+#[test]
+fn a_log_ratio_behind_a_window_that_is_0_everywhere_names_the_window() {
+    let k: Vec<f64> = (0..401).map(|i| 0.05 * f64::from(i)).collect();
+    let chi: Vec<f64> = k.iter().map(|k| (5.0 * k).sin()).collect();
+    let shell = XasGroup::from_chi("shell", k, chi);
+    let window = feffit::xasdata::Window::Kaiser;
+    let said = |dk: f64, dr: f64, rmin: f64| {
+        let ft = FtParams {
+            dk,
+            window,
+            ..FtParams::default()
+        };
+        let xftr = XftrParams {
+            dr,
+            rmin,
+            rmax: rmin + 2.0,
+            window,
+            ..XftrParams::default()
+        };
+        let refused = log_ratio_groups(&shell, &shell, &ft, &xftr, 4.0, 12.0, 0);
+        refused.map_or_else(|e| e.to_string(), |_| String::new())
+    };
+    assert_eq!(said(1.0, 0.2, 1.0), "");
+    let (dk, dr) = (said(0.0, 0.2, 1.0), said(1.0, 0.0, 1.0));
+    assert!(dk.contains("dk must be a wider taper"), "{dk}");
+    assert!(dr.contains("dr must be a wider taper"), "{dr}");
+    // Past rmax_out there is no χ(R) for it.
+    let past = said(1.0, 0.2, 12.0);
+    assert!(past.contains("rmax must be above"), "{past}");
+}
+
 /// ln 0 is no number to fit: the refusal says whose χ(q) it is and where.
 #[test]
 fn a_log_ratio_of_a_chi_of_0_says_whose_it_is_and_where() {

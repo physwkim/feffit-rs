@@ -724,12 +724,12 @@ fn fit_with(
             return Err(FitError::of_data_set(di, reason));
         }
         let t = fds.dataset.transform();
-        let none_in_r = match t.fitspace() {
-            FitSpace::K => false,
-            FitSpace::R | FitSpace::W => fds.dataset.fit_r_range().is_empty(),
-            FitSpace::Q => t.rwin()[..t.nfft() / 2].iter().all(|w| *w == 0.0),
+        let r_window = match t.fitspace() {
+            FitSpace::Q => t.check_r_window(t.nfft() / 2),
+            FitSpace::K | FitSpace::R | FitSpace::W => Ok(()),
         };
-        if none_in_r {
+        let reads_r = matches!(t.fitspace(), FitSpace::R | FitSpace::W) || r_window.is_err();
+        if reads_r && fds.dataset.fit_r_range().is_empty() {
             let reason = format!(
                 "no point of χ(R) in the fit R-range, rmin {:.2} to rmax {:.2} Å",
                 t.rmin(),
@@ -737,6 +737,7 @@ fn fit_with(
             );
             return Err(FitError::of_data_set(di, reason));
         }
+        r_window.map_err(|e| FitError::of_data_set(di, e))?;
         fds.dataset
             .check_epsilon()
             .map_err(|e| FitError::of_data_set(di, e))?;
@@ -863,6 +864,11 @@ fn fit_with(
         }
     }
     if dat_ss == 0.0 {
+        for (di, fds) in datasets.iter().enumerate() {
+            fds.dataset
+                .check_k_window()
+                .map_err(|e| FitError::of_data_set(di, e))?;
+        }
         return Err(FitError::Shape(
             "the data χ(k) are 0 all through the fit range, which leaves no R factor".to_owned(),
         ));

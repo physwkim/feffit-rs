@@ -314,12 +314,8 @@ impl DataSet {
 
         // kwin_ave: mean window value scaled into the (kmax-kmin) range. The
         // window is k-weight-independent, so this is shared across k-weights.
+        self.transform.check_k_window(self.transform.nfft())?;
         let kwin_sum: f64 = self.transform.kwin().iter().sum();
-        require(
-            kwin_sum > 0.0,
-            "dk",
-            "a taper that leaves the k window some weight",
-        )?;
         let kwin_ave = kwin_sum * kstep / (kmax - kmin);
 
         let mut ek = Vec::with_capacity(kweights.len());
@@ -395,6 +391,15 @@ impl DataSet {
             "given for data whose χ(k) is 0 all through the k window, \
              which hold no noise to estimate it from",
         )
+    }
+
+    /// Whether the fit's k window, where its space has one, lets some of the
+    /// data through.
+    pub(crate) fn check_k_window(&self) -> Result<(), BadNumber> {
+        match self.transform.fitspace() {
+            FitSpace::K => Ok(()),
+            _ => self.transform.check_k_window(self.chi_interp.len()),
+        }
     }
 
     /// Compute the fit residual (port of `_residual`).

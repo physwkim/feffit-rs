@@ -693,6 +693,9 @@ versioned independently.
   at an infinite x.
 - A background whose search stops at its evaluation limit now says so
   for its group; it was shown and exported as if it had settled.
+- A fit in q space behind a Kaiser window without a taper is refused
+  with the taper as the reason. It "ran", with the start values, χ² 0
+  and no uncertainties.
 
 ## [0.4.1] - 2026-12-17
 

@@ -93,6 +93,8 @@ pub(crate) struct Taper {
     pub(crate) dx: f64,
     pub(crate) dx2: f64,
     pub(crate) window: Window,
+    /// The caller's names for the four, in their order.
+    names: [&'static str; 4],
 }
 
 /// Build a Fourier-transform window over `x` (port of `ftwindow`).
@@ -135,7 +137,26 @@ impl Taper {
             dx,
             dx2,
             window,
+            names,
         })
+    }
+
+    /// Refuses the window `built` over `x` if it lets nothing through, and
+    /// names what makes it so: the range, or else the taper.
+    pub(crate) fn lets_through(&self, x: &[f64], built: &[f64]) -> Result<(), BadNumber> {
+        let open = built.iter().sum::<f64>() > 0.0;
+        let reached = open || x.iter().any(|x| (self.xmin..=self.xmax).contains(x));
+        require(
+            reached,
+            self.names[1],
+            "above where the window starts, with a point of the curve between them",
+        )?;
+        require(
+            open,
+            self.names[2],
+            "a wider taper: with this one the window is 0 at every point, \
+             as a Kaiser window without a taper is",
+        )
     }
 
     /// Where the upper taper would end.
@@ -151,6 +172,7 @@ impl Taper {
             dx,
             mut dx2,
             window,
+            ..
         } = *self;
         let Points { n, wanted, .. } = *points;
         let x = &points.at;

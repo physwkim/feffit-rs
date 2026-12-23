@@ -241,6 +241,17 @@ impl Transform {
         &self.rwin
     }
 
+    /// Whether the k window lets some of the first `n` points through.
+    pub(crate) fn check_k_window(&self, n: usize) -> Result<(), BadNumber> {
+        self.k_taper.lets_through(&self.k_[..n], &self.kwin[..n])
+    }
+
+    /// Whether the R window lets some of the first `n` points of χ(R) through.
+    pub(crate) fn check_r_window(&self, n: usize) -> Result<(), BadNumber> {
+        self.r_taper
+            .lets_through(&r_grid(self.grid)[..n], &self.rwin[..n])
+    }
+
     /// Forward FT of `chi` (on the `k_` grid), windowed and k-weighted:
     /// `xftf_fast(chi * kwin * k_**kweight)`. Port of `TransformGroup.fftf`.
     pub fn fftf(&self, chi: &[f64], kweight: i32) -> Result<Vec<Complex64>, BadNumber> {
@@ -369,8 +380,10 @@ impl Transform {
     }
 }
 
+fn r_grid(grid: FtGrid) -> Vec<f64> {
+    (0..grid.nfft()).map(|i| grid.rstep() * i as f64).collect()
+}
+
 fn r_window(grid: FtGrid, taper: &Taper) -> Vec<f64> {
-    let rstep = grid.rstep();
-    let r_: Vec<f64> = (0..grid.nfft()).map(|i| rstep * i as f64).collect();
-    taper.over(&listed(&r_))
+    taper.over(&listed(&r_grid(grid)))
 }
