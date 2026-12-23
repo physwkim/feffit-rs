@@ -67,6 +67,7 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The six FEFF8L modules, in pipeline order.
 pub const MODULES: [&str; 6] = [
@@ -93,7 +94,8 @@ pub struct Feff8l {
 pub struct RunOutput {
     /// The directory the pipeline ran in (holds `feff.inp` and all outputs).
     pub workdir: PathBuf,
-    /// `feffNNNN.dat` paths, sorted by file name.
+    /// The `feffNNNN.dat` that this run wrote, sorted by file name. One of an
+    /// earlier run in `workdir` stays there and is not among them.
     pub dat_files: Vec<PathBuf>,
 }
 
@@ -113,7 +115,7 @@ pub enum FeffError {
         code: Option<i32>,
         stderr: String,
     },
-    /// The pipeline finished but produced no `feffNNNN.dat`.
+    /// The pipeline finished but wrote no `feffNNNN.dat`.
     NoOutput(PathBuf),
     /// A non-FEFF8L backend pipeline (e.g. FEFF10) failed.
     #[cfg(feature = "feff10")]
@@ -224,26 +226,23 @@ impl Feff8l {
             return Err(FeffError::NoFeffInp(inp));
         }
 
-        for module in MODULES {
-            let mut cmd = self.command_for(module)?;
-            cmd.current_dir(workdir);
-            let output = cmd.output().map_err(|e| FeffError::Io {
-                action: format!("spawn {module}"),
-                source: e,
-            })?;
-            if !output.status.success() {
-                return Err(FeffError::Module {
-                    module: module.to_string(),
-                    code: output.status.code(),
-                    stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-                });
+        written_by(workdir, || {
+            for module in MODULES {
+                let mut cmd = self.command_for(module)?;
+                cmd.current_dir(workdir);
+                let output = cmd.output().map_err(|e| FeffError::Io {
+                    action: format!("spawn {module}"),
+                    source: e,
+                })?;
+                if !output.status.success() {
+                    return Err(FeffError::Module {
+                        module: module.to_string(),
+                        code: output.status.code(),
+                        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+                    });
+                }
             }
-        }
-
-        let dat_files = collect_dat_files(workdir)?;
-        Ok(RunOutput {
-            workdir: workdir.to_path_buf(),
-            dat_files,
+            Ok(())
         })
     }
 
@@ -315,14 +314,12 @@ impl Feff10 {
         // normalize the input so this runner's contract (the feffNNNN.dat
         // interface) holds for any feff.inp.
         let content = ensure_path_output(&content);
-        feff10::run_str(&content, workdir).map_err(|e| FeffError::Backend {
-            backend: "feff10",
-            message: e.to_string(),
-        })?;
-        let dat_files = collect_dat_files(workdir)?;
-        Ok(RunOutput {
-            workdir: workdir.to_path_buf(),
-            dat_files,
+        written_by(workdir, || {
+            let run = feff10::run_str(&content, workdir);
+            run.map(|_| ()).map_err(|e| FeffError::Backend {
+                backend: "feff10",
+                message: e.to_string(),
+            })
         })
     }
 
@@ -413,8 +410,82 @@ fn ensure_path_output(inp: &str) -> String {
     if changed { out } else { inp.to_string() }
 }
 
-/// Collect and sort the `feffNNNN.dat` files a pipeline left in `workdir`.
-fn collect_dat_files(workdir: &Path) -> Result<Vec<PathBuf>, FeffError> {
+/// The `feffNNNN.dat` that `pipeline` writes in `workdir`.
+fn written_by(
+    workdir: &Path,
+    pipeline: impl FnOnce() -> Result<(), FeffError>,
+) -> Result<RunOutput, FeffError> {
+    let earlier = Earlier::in_dir(workdir)?;
+    pipeline()?;
+    let mut dat_files = dat_files_in(workdir)?;
+    dat_files.retain(|file| !earlier.kept(file));
+    if dat_files.is_empty() {
+        return Err(FeffError::NoOutput(workdir.to_path_buf()));
+    }
+    Ok(RunOutput {
+        workdir: workdir.to_path_buf(),
+        dat_files,
+    })
+}
+
+/// The `feffNNNN.dat` that are in a folder before a run, which are to stay. Each
+/// is dated back by a minute or two until the run is over: by its own date one
+/// that is written again within what the clock tells apart would look the same.
+struct Earlier(Vec<Dated>);
+
+struct Dated {
+    file: PathBuf,
+    own: Option<SystemTime>,
+    during: Option<SystemTime>,
+}
+
+fn date(file: &Path) -> Option<SystemTime> {
+    std::fs::metadata(file).and_then(|m| m.modified()).ok()
+}
+
+fn set_date(file: &Path, to: SystemTime) -> std::io::Result<()> {
+    let file = std::fs::File::options().append(true).open(file)?;
+    file.set_modified(to)
+}
+
+impl Earlier {
+    fn in_dir(workdir: &Path) -> Result<Earlier, FeffError> {
+        let now = SystemTime::now();
+        let dated = |file: PathBuf| {
+            let own = date(&file);
+            let since = own.and_then(|own| own.min(now).duration_since(UNIX_EPOCH).ok());
+            // A whole minute is one that every file system keeps as it is.
+            if let Some(minutes) = since.and_then(|d| (d.as_secs() / 60).checked_sub(1)) {
+                // Without leave to write it, it keeps its own.
+                let _ = set_date(&file, UNIX_EPOCH + Duration::from_secs(60 * minutes));
+            }
+            let during = date(&file);
+            Dated { file, own, during }
+        };
+        Ok(Earlier(
+            dat_files_in(workdir)?.into_iter().map(dated).collect(),
+        ))
+    }
+
+    /// Whether `file` is one of these and was not written since.
+    fn kept(&self, file: &Path) -> bool {
+        let mut these = self.0.iter();
+        these.any(|e| e.file == file && e.during == date(file))
+    }
+}
+
+impl Drop for Earlier {
+    fn drop(&mut self) {
+        for e in self.0.iter().filter(|e| e.during == date(&e.file)) {
+            if let Some(own) = e.own {
+                let _ = set_date(&e.file, own);
+            }
+        }
+    }
+}
+
+/// The `feffNNNN.dat` in `workdir`, sorted.
+fn dat_files_in(workdir: &Path) -> Result<Vec<PathBuf>, FeffError> {
     let mut dat_files: Vec<PathBuf> = std::fs::read_dir(workdir)
         .map_err(|e| FeffError::Io {
             action: format!("read_dir {}", workdir.display()),
@@ -428,9 +499,6 @@ fn collect_dat_files(workdir: &Path) -> Result<Vec<PathBuf>, FeffError> {
         })
         .collect();
     dat_files.sort();
-    if dat_files.is_empty() {
-        return Err(FeffError::NoOutput(workdir.to_path_buf()));
-    }
     Ok(dat_files)
 }
 
@@ -495,5 +563,69 @@ mod tests {
         assert!(!is_feff_dat("chi.dat"));
         assert!(!is_feff_dat("feff0001.txt"));
         assert!(!is_feff_dat("xfeff0001.dat")); // wrong prefix
+    }
+
+    /// What a run lists that writes `again` where `earlier` are, and what is then
+    /// in the folder with the dates that the files have had since before.
+    #[test]
+    fn a_run_lists_what_it_wrote() {
+        use super::{FeffError, dat_files_in, date, set_date, written_by};
+        use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+        let dir = std::env::temp_dir().join(format!("feffrun-wrote-{}", std::process::id()));
+        let now = SystemTime::now();
+        let old = UNIX_EPOCH + Duration::from_millis(1_700_000_000_500);
+        let ahead = now + Duration::from_secs(86_400);
+        for own in [old, now, ahead, UNIX_EPOCH + Duration::from_secs(86_400)] {
+            for (earlier, again) in [
+                (vec![], vec![1]),
+                (vec![1, 2], vec![1]),
+                (vec![2, 3], vec![1, 2]),
+                (vec![1, 2], vec![1, 2]),
+                (vec![1, 2], vec![]),
+                (vec![], vec![]),
+            ] {
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                let file = |n: &i32| dir.join(format!("feff{n:04}.dat"));
+                for n in &earlier {
+                    std::fs::write(file(n), "path").unwrap();
+                    set_date(&file(n), own).unwrap();
+                }
+                let dates = || earlier.iter().map(|n| date(&file(n))).collect::<Vec<_>>();
+                let before = dates();
+                // Dated as it was: a clock may not tell more apart.
+                let write = || {
+                    for n in &again {
+                        std::fs::write(file(n), "path").unwrap();
+                        set_date(&file(n), own).unwrap();
+                    }
+                };
+                let run = written_by(&dir, || {
+                    write();
+                    Ok(())
+                });
+                let case = format!("{own:?} {earlier:?} {again:?}");
+                let wrote: Vec<_> = again.iter().map(file).collect();
+                match run {
+                    Ok(out) => assert_eq!(out.dat_files, wrote, "{case}"),
+                    Err(FeffError::NoOutput(at)) => {
+                        assert!(wrote.is_empty() && at == dir, "{case}");
+                    }
+                    Err(e) => panic!("{case}: {e}"),
+                }
+                assert_eq!(dates(), before, "{case}");
+
+                let failed = written_by(&dir, || Err(FeffError::NoFeffInp(dir.clone())));
+                assert!(matches!(failed, Err(FeffError::NoFeffInp(_))), "{case}");
+                assert_eq!(dates(), before, "{case}");
+                let mut all = [earlier.clone(), again.clone()].concat();
+                all.sort_unstable();
+                all.dedup();
+                let all: Vec<_> = all.iter().map(file).collect();
+                assert_eq!(dat_files_in(&dir).unwrap(), all, "{case}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

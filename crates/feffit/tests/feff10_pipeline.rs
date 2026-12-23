@@ -9,7 +9,7 @@
 //! so this binary's `main` is ours and `feffit::feffrun::init_worker()` is its
 //! first statement; libtest-mimic then supplies the usual test protocol.
 //!
-//! Two cases, one per isolation mode the hook has to serve:
+//! Two of the cases are one per isolation mode the hook has to serve:
 //! - `Auto` through [`feffit::feffrun::Backend::Feff10`] — the shipped path
 //!   (fork on Linux/macOS, worker on Windows);
 //! - `Worker` forced through the `feff10` pipeline — exercises the re-exec of
@@ -33,6 +33,10 @@ fn main() {
         }),
         Trial::test("feff10_worker_isolation_generates_cu_paths", || {
             feff10_worker_isolation_generates_cu_paths();
+            Ok(())
+        }),
+        Trial::test("feff10_second_run_lists_what_it_wrote", || {
+            feff10_second_run_lists_what_it_wrote();
             Ok(())
         }),
     ];
@@ -142,6 +146,26 @@ fn feff10_worker_isolation_generates_cu_paths() {
     );
 
     eprintln!("RAN feff10 pipeline (worker isolation): {n_dat} feffNNNN.dat");
+
+    std::fs::remove_dir_all(&workdir).ok();
+}
+
+/// A second run in the same folder with an RPATH that leaves only the first
+/// shell: the paths of the first run stay there and are not told as its own.
+fn feff10_second_run_lists_what_it_wrote() {
+    let workdir = workdir("feff10-again");
+    let backend = feffit::feffrun::Backend::Feff10;
+    let run = |inp: &str| backend.run(inp, &workdir).expect("FEFF10 pipeline failed");
+
+    let first = run(CU_FEFF_INP).dat_files;
+    let content = |file: &std::path::PathBuf| std::fs::read(file).expect("read a path file");
+    let last = first.last().expect("a path");
+    let before = content(last);
+
+    let near = CU_FEFF_INP.replace("RPATH     5.2", "RPATH     2.7");
+    assert_ne!(near, CU_FEFF_INP);
+    assert_eq!(run(&near).dat_files, first[..1]);
+    assert_eq!(content(last), before);
 
     std::fs::remove_dir_all(&workdir).ok();
 }

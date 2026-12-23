@@ -696,6 +696,8 @@ versioned independently.
 - A fit in q space behind a Kaiser window without a taper is refused
   with the taper as the reason. It "ran", with the start values, χ² 0
   and no uncertainties.
+- A FEFF run in a folder with an earlier run's feffNNNN.dat lists only
+  the paths it wrote itself, and says so when it wrote none.
 
 ## [0.4.1] - 2026-12-17
 
