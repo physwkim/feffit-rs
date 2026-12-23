@@ -15822,6 +15822,46 @@ fn a_peak_fit_warns_of_the_values_it_ended_at() {
     std::fs::remove_dir_all(&bench.dir).unwrap();
 }
 
+/// A step sharper than the points is the same curve anywhere between two of
+/// them: its center has no error, and the fit says why, of one group and of
+/// several in turn.
+#[test]
+fn a_peak_fit_names_a_value_without_effect() {
+    let mut bench = ToolBench::new("noeffect");
+    let mut center = 0.0;
+    for i in 0..2 {
+        bench.h.state_mut().session.change(i, |g| {
+            let at = g.energy.partition_point(|e| *e < 8985.0);
+            center = (g.energy[at - 1] + g.energy[at]) / 2.0;
+            // Past the step on both sides, where a width would fall short of it.
+            let step = |e: &f64| {
+                let past = 0.01 * (-(e - center).abs() / 3.0).exp();
+                if *e > center { 1.0 + past } else { -past }
+            };
+            g.flat = Some(g.energy.iter().map(step).collect());
+        });
+    }
+    for of in [
+        json!({"group": "cu_000"}),
+        json!({"groups": ["cu_000", "cu_001"]}),
+    ] {
+        let mut args = of;
+        args["space"] = json!("flat");
+        args["emin"] = json!(-15);
+        args["emax"] = json!(25);
+        args["lineshapes"] = json!([
+            {"shape": "atan", "name": "edge", "center": center, "width": 0, "fix": []},
+        ]);
+        let told = bench.call("peak_fit", &args).unwrap();
+        let said = "After the fit of cu_000: The center of edge changes nothing in the fit \
+                    beside a value at the end of its range: it has no error.";
+        assert!(told.contains(&format!("\nwarning: {said}")), "{told}");
+        bench.h.run();
+        bench.h.get_by_label(said);
+    }
+    std::fs::remove_dir_all(&bench.dir).unwrap();
+}
+
 /// The starts from which a search for a Voigt went to widths below 0, where
 /// it overflowed or stayed: each is fitted now, and what a value ends at that
 /// the data ask past is told by name.
