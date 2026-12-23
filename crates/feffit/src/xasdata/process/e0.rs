@@ -2,7 +2,7 @@
 //! menus of Athena's main window and its Group menu).
 
 use super::align::AlignWith;
-use super::{ProcessError, change_whole, with_e0};
+use super::{NoSlope, ProcessError, change_whole, with_e0};
 use crate::number;
 use crate::xasdata::XasGroup;
 use crate::xasdata::athena::{Stages, foil_group, settings_e0};
@@ -84,6 +84,7 @@ pub fn e0_by(g: &XasGroup, method: E0Method, params: &ReduceParams) -> Result<f6
             Ok(e0)
         }
         E0Method::ZeroCrossing => zero_crossing(&g.energy, &g.mu, current()?)
+            .map_err(|repeat| ProcessError::Invalid(format!("it has {repeat}")))?
             .ok_or_else(|| fail("zero crossing of the second derivative")),
         E0Method::WhiteLine => super::whiteline::white_line_of(&normalized_at(current()?)?),
     }
@@ -105,19 +106,28 @@ fn fraction_point(n: &XasGroup, fraction: f64) -> Option<f64> {
 
 /// The zero crossing of d²μ/dE² nearest the first point above `e0`, the
 /// nearer side found first, above before below at equal distance; linear
-/// between the points about it.
-fn zero_crossing(energy: &[f64], mu: &[f64], e0: f64) -> Option<f64> {
+/// between the points about it. Beside an energy without a derivative the
+/// second one is infinite, of either sign whatever the edge does: a crossing
+/// told by a point there, or by none in a scan with one, fails by that energy.
+fn zero_crossing(energy: &[f64], mu: &[f64], e0: f64) -> Result<Option<f64>, NoSlope> {
     let second = dmude(&dmude(mu, energy), energy);
+    let value = |row: usize| {
+        let made_of = row.saturating_sub(1)..(row + 2).min(energy.len());
+        NoSlope::find(energy, made_of).map_or(Ok(second[row]), Err)
+    };
     // Demeter's count, past an energy that is not a number.
     let at = energy.iter().position(|&e| e > e0).unwrap_or(energy.len());
-    let s0 = *second.get(at)?;
+    if at == energy.len() {
+        return Ok(None);
+    }
+    let s0 = value(at)?;
     if s0 == 0.0 {
-        return None;
+        return Ok(None);
     }
     let crossing = |above: usize, below: usize| {
-        let (sa, sb) = (second[above], second[below]);
-        Some(energy[below] - sb / (sa - sb) * (energy[above] - energy[below]))
-            .filter(|e| e.is_finite())
+        let (sa, sb) = (value(above)?, value(below)?);
+        let e = energy[below] - sb / (sa - sb) * (energy[above] - energy[below]);
+        Ok(Some(e).filter(|e| e.is_finite()))
     };
     for i in 1..energy.len() {
         let up = at + i;
@@ -134,7 +144,7 @@ fn zero_crossing(energy: &[f64], mu: &[f64], e0: f64) -> Option<f64> {
             return crossing(d + 1, d);
         }
     }
-    None
+    NoSlope::find(energy, 0..energy.len()).map_or(Ok(None), Err)
 }
 
 /// The [absorber](XasGroup::absorber) and edge Athena looks `g`'s tabulated
@@ -379,7 +389,7 @@ mod tests {
         let mut energy: Vec<f64> = (0..60).map(|i| 8950.0 + f64::from(i)).collect();
         let mu = step(&energy, 8980.0);
         energy[5] = f64::NAN;
-        let e = zero_crossing(&energy, &mu, 8980.0).unwrap();
+        let e = zero_crossing(&energy, &mu, 8980.0).unwrap().unwrap();
         assert!((e - 8980.0).abs() < 1.0, "{e}");
     }
 
@@ -389,10 +399,10 @@ mod tests {
         let energy: Vec<f64> = (0..400).map(|i| 8900.0 + 0.5 * i as f64).collect();
         let mu = step(&energy, 8980.25);
         for start in [8975.0, 8980.0, 8986.0] {
-            let e0 = zero_crossing(&energy, &mu, start).unwrap();
+            let e0 = zero_crossing(&energy, &mu, start).unwrap().unwrap();
             assert!((e0 - 8980.25).abs() < 1e-9, "from {start}: {e0}");
         }
-        assert_eq!(zero_crossing(&energy, &vec![1.0; 400], 8980.0), None);
+        assert_eq!(zero_crossing(&energy, &vec![1.0; 400], 8980.0), Ok(None));
     }
 
     /// Set, E0 holds and every stage is computed with it; a fraction out of

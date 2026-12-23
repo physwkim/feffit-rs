@@ -10,7 +10,7 @@
 use std::ops::Range;
 
 use super::e0::{check_e0, shift_note};
-use super::{ProcessError, change_whole, interp_extrapolated};
+use super::{NoSlope, ProcessError, change_whole, interp_extrapolated};
 use crate::lm::{LmResult, LmfitConfig, lmfit_leastsq, uncertainty};
 use crate::number;
 use crate::xasdata::XasGroup;
@@ -68,6 +68,42 @@ impl AlignFit {
         let mut whole = vec![f64::NAN; mu.len()];
         whole[span].copy_from_slice(&d);
         Ok(whole)
+    }
+
+    /// The [`derivative`](Self::derivative) of `mu` on the standard's
+    /// `energy`, which a fit compares at `rows`. Where it has no value there it
+    /// fails by the point that has none before the smoothing, which leaves
+    /// those of half a window about it without.
+    fn compared(
+        &self,
+        name: &'static str,
+        mu: &[f64],
+        energy: &[f64],
+        rows: Range<usize>,
+    ) -> Result<Vec<f64>, ProcessError> {
+        let (reach, needs) = if self.smooth {
+            let needs = "a finite number in the alignment range and in the smoothing about it";
+            (SMOOTHING.0 / 2, needs)
+        } else {
+            (0, "a finite number in the alignment range")
+        };
+        let check = |d: &[f64], rows| {
+            number::finite_at(("energy", energy), (name, d), rows, number::squared(needs))
+        };
+        let d = self.derivative(mu, energy)?;
+        let Err(e) = check(&d, rows.clone()) else {
+            return Ok(d);
+        };
+        let made_of = rows.start.saturating_sub(reach)..(rows.end + reach).min(energy.len());
+        if let Some(repeat) = NoSlope::find(energy, made_of.clone()) {
+            return Err(ProcessError::Invalid(format!("the standard has {repeat}")));
+        }
+        let smooth = false;
+        check(
+            &AlignFit { smooth, ..*self }.derivative(mu, energy)?,
+            made_of,
+        )?;
+        Err(e.into())
     }
 }
 
@@ -242,21 +278,16 @@ pub fn align_spectra(
             // Each derivative of what both cover: at an end it is made of the
             // points on one side, for the one spectrum as for the other.
             let xs = &xs[both.clone()];
-            let target = fit.derivative(&standard.mu[both.clone()], xs)?;
             let shifted_by = |shift: f64| {
                 let shifted: Vec<f64> = data.energy.iter().map(|e| e + shift).collect();
-                fit.derivative(&interp_extrapolated(&shifted, data.mu, xs, 0.0), xs)
+                interp_extrapolated(&shifted, data.mu, xs, 0.0)
             };
             let within = rows.start - both.start..rows.end - both.start;
-            for (name, d) in [
-                ("the derivative of the standard", &target),
-                ("the derivative of the data", &shifted_by(shift)?),
-            ] {
-                let needs = number::squared("a finite number in the alignment range");
-                number::finite_at(("energy", xs), (name, d), within.clone(), needs)?;
-            }
+            let compared = |name, mu: &[f64]| fit.compared(name, mu, xs, within.clone());
+            let target = compared("the derivative of the standard", &standard.mu[both.clone()])?;
+            compared("the derivative of the data", &shifted_by(shift))?;
             let resid = |p: &[f64]| {
-                let d = shifted_by(p[0])?;
+                let d = fit.derivative(&shifted_by(p[0]), xs)?;
                 let rows = within.clone();
                 Ok(rows.map(|i| target[i] - p[1] * d[i]).collect())
             };

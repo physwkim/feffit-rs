@@ -17,6 +17,7 @@ pub mod selfabs;
 pub mod whiteline;
 
 use std::fmt;
+use std::ops::Range;
 
 use crate::linear::{Outside, interp};
 use crate::number::BadNumber;
@@ -83,6 +84,49 @@ impl std::error::Error for ProcessError {}
 impl From<BadNumber> for ProcessError {
     fn from(e: BadNumber) -> Self {
         ProcessError::BadNumber(e)
+    }
+}
+
+/// An energy measured so often that no derivative by the energies as given has
+/// a value there: three times or more, or twice where no point lies beyond.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct NoSlope {
+    energy: f64,
+    times: usize,
+    end: &'static str,
+}
+
+impl NoSlope {
+    /// The first at one of `rows`.
+    fn find(energy: &[f64], mut rows: Range<usize>) -> Option<Self> {
+        let last = energy.len().checked_sub(1)?;
+        rows.find_map(|i| {
+            let at = energy[i];
+            let same = |e: &&f64| **e == at;
+            let before = energy[..i].iter().rev().take_while(same).count();
+            let times = before + energy[i..].iter().take_while(same).count();
+            let flat = energy[(i + 1).min(last)] == energy[i.saturating_sub(1)];
+            (flat && times > 1).then_some(NoSlope {
+                energy: at,
+                times,
+                end: match i {
+                    _ if times > 2 => "",
+                    0 => "the first energy used, ",
+                    _ => "the last energy used, ",
+                },
+            })
+        })
+    }
+}
+
+impl fmt::Display for NoSlope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let NoSlope { energy, times, end } = self;
+        write!(f, "no derivative at {energy} eV, {end}measured ")?;
+        match times {
+            2 => f.write_str("twice"),
+            _ => write!(f, "{times} times"),
+        }
     }
 }
 
