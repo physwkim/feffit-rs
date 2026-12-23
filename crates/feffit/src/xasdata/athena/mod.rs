@@ -60,6 +60,13 @@ impl From<f64> for PerlValue {
     }
 }
 
+/// A number for [`AthenaArgs::project`], distinct for every reading of a
+/// project, in this process and the next.
+pub(crate) fn reading() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    std::hash::RandomState::new().build_hasher().finish()
+}
+
 /// A record's key, settings and other statements (its `$xdi`), kept with
 /// the group read from it.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]

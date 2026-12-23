@@ -1,10 +1,14 @@
 //! A project file: one HDF5 file that holds the work of a session.
 //!
 //! [`save`] and [`open`] take and give the content as a [`Group`], a tree in
-//! memory. The file is written whole beside the old one and then takes its
-//! place, and it is read whole and closed, so that nothing keeps it open.
+//! memory. [`put`] and [`take`] turn a value into a part of the tree and back,
+//! [`put_groups`] and [`take_groups`] the spectra. The file is written whole
+//! beside the old one and then takes its place, and it is read whole and
+//! closed, so that nothing keeps it open.
 
 mod file;
+mod groups;
+mod record;
 mod tree;
 
 use std::ffi::OsString;
@@ -15,6 +19,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub use crate::record;
+pub use groups::{put_groups, take_groups};
+pub use record::{Field, Record, Stored, put, take};
 pub use tree::{Attribute, Attributes, Data, Grid, Group, Member, Value};
 
 /// The version of the layout [`save`] writes. It is 0 until the layout is

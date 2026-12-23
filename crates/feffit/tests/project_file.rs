@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use feffit::project::{Attribute, Data, Grid, Group, Member, ProjectError, Value, open, save};
 use rust_hdf5::format::messages::filter::FilterPipeline;
 use rust_hdf5::{DatatypeMessage, H5Dataset, H5File, H5Group, HBool, StorageLayout};
-use tree::{Folder, contents};
+use tree::{Folder, Rng, contents};
 
 /// Notes the largest single request for memory.
 struct Watched;
@@ -196,33 +196,10 @@ fn everything_comes_back_as_it_was() {
     assert_eq!(back.len(), contents(&root).len());
 }
 
-/// xorshift64*
-struct Rng(u64);
-
 impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
-    }
-
-    fn below(&mut self, n: usize) -> usize {
-        (self.next() >> 33) as usize % n
-    }
-
-    fn text(&mut self) -> String {
-        let signs = [
-            "a", "/", " ", "철", "\0", "\"", "\\", "\n", "é", "😀", "{", "0",
-        ];
-        (0..self.below(9))
-            .map(|_| signs[self.below(signs.len())])
-            .collect()
-    }
-
-    fn numbers(&mut self) -> Vec<f64> {
+    fn some_numbers(&mut self) -> Vec<f64> {
         let n = [0, 1, 2, 3, 700][self.below(5)];
-        (0..n).map(|_| f64::from_bits(self.next())).collect()
+        self.numbers(n)
     }
 
     fn value(&mut self) -> Value {
@@ -232,9 +209,9 @@ impl Rng {
             2 => Value::Real(f64::from_bits(self.next())),
             3 => Value::Text(self.text()),
             4 => Value::Wholes((0..self.below(5)).map(|_| self.next() as i64).collect()),
-            5 => Value::Reals(self.numbers()),
+            5 => Value::Reals(self.some_numbers()),
             6 => {
-                let (values, rows) = (self.numbers(), 1 + self.below(3));
+                let (values, rows) = (self.some_numbers(), 1 + self.below(3));
                 let columns = values.len() / rows;
                 let values = values[..rows * columns].to_vec();
                 Value::Grid(Grid::new(rows, columns, values).unwrap())

@@ -1,4 +1,5 @@
-//! Project trees to compare, and a folder to keep their files in.
+//! Project trees to compare, chance to make them of, and a folder to keep
+//! their files in.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -64,6 +65,35 @@ fn value(value: &Value) -> String {
         ),
         Value::Texts(texts) => format!("texts {texts:?}"),
         Value::Bytes(bytes) => format!("bytes {bytes:?}"),
+    }
+}
+
+/// xorshift64*
+pub struct Rng(pub u64);
+
+impl Rng {
+    pub fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    pub fn below(&mut self, n: usize) -> usize {
+        (self.next() >> 33) as usize % n
+    }
+
+    pub fn text(&mut self) -> String {
+        let signs = [
+            "a", "/", " ", "철", "\0", "\"", "\\", "\n", "é", "😀", "{", "0",
+        ];
+        (0..self.below(9))
+            .map(|_| signs[self.below(signs.len())])
+            .collect()
+    }
+
+    pub fn numbers(&mut self, n: usize) -> Vec<f64> {
+        (0..n).map(|_| f64::from_bits(self.next())).collect()
     }
 }
 

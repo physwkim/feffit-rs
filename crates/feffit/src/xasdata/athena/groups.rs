@@ -534,13 +534,9 @@ impl AthenaProject {
     /// output grids, any missing setting but an E0, a fixed step or a
     /// background standard, which are found or left unset.
     pub fn to_groups(&self, base: &ReduceParams) -> Imported {
-        use std::hash::{BuildHasher, Hasher};
         let mut notes = Vec::new();
         let origin = AthenaArgs {
-            // Distinct for every reading, in this process and the next.
-            project: std::collections::hash_map::RandomState::new()
-                .build_hasher()
-                .finish(),
+            project: super::reading(),
             journal: self.journal.clone(),
             statements: self.statements(),
             ..Default::default()
