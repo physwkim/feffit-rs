@@ -680,6 +680,8 @@ versioned independently.
 - Feffit: a variable that starts in the middle of its min–max range is
   fitted. Rounding could leave it at its start, as in larch, with the
   other values off and all uncertainties missing.
+- Feffit: a definition such as `b + 0.001*sqrt(dT)` with dT fixed at 0
+  has the uncertainty of b, as in larch, and not ± 0.
 
 ## [0.4.1] - 2026-12-17
 

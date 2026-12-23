@@ -354,3 +354,37 @@ fn a_definition_without_a_slope_has_no_uncertainty() {
     assert_eq!(said.matches("stderr: None").count(), 2, "{said}");
     assert!(said.contains("covar: Ok("), "{said}");
 }
+
+/// larch's uncertainties, for a temperature difference `dT` that is fixed at 0.
+#[test]
+fn a_fixed_parameter_adds_nothing_to_an_uncertainty() {
+    let (of_amp, of_b) = (3.2053e-6, 2.3196495599e-8);
+    for (amp, ss, amp_error, ss_error) in [
+        ("a", "b + 0.001*sqrt(dT)", of_amp, of_b),
+        ("a*(1 + sqrt(dT*b))", "b + sqrt(a*dT)", of_amp, of_b),
+        ("a + b*sqrt(dT)", "b", of_amp, of_b),
+        ("a*(1 + dT**0.5)", "b*exp(0.1*sqrt(dT))", of_amp, of_b),
+        (
+            "a*(1 + acos(1 + dT))",
+            "b*(1 + asin(1 + dT) - pi/2)",
+            of_amp,
+            of_b,
+        ),
+    ] {
+        let mut params = variables(&[("a", 0.8), ("b", 0.003)]);
+        params.add_fixed("dT", 0.0);
+        params.add_expr("amp", amp);
+        params.add_expr("ss", ss);
+        let fit = fitted(&mut params, 13.0, ["0", "0", ss, "0"]);
+        let of_path = |name: &str| fit.path_params.iter().find(|p| p.name == name).unwrap();
+        for (got, want) in [
+            (fit.derived[0].stderr, amp_error),
+            (fit.derived[1].stderr, ss_error),
+            (of_path("s02").stderr, amp_error),
+            (of_path("sigma2").stderr, ss_error),
+        ] {
+            let near = got.is_some_and(|e| (e / want - 1.0).abs() < 1e-3);
+            assert!(near, "{got:?}, not {want}: {amp}, {ss}");
+        }
+    }
+}

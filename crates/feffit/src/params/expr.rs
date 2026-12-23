@@ -11,7 +11,7 @@
 //! indexing, attribute access, and the EXAFS `sigma2_debye`/`sigma2_eins`
 //! helpers (those need their own port).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::{E, PI};
 use std::fmt;
 
@@ -410,20 +410,21 @@ impl Expr {
         grads: &HashMap<String, Vec<f64>>,
         ctx: &dyn FuncCtx,
     ) -> Result<(f64, Vec<f64>), ExprError> {
-        let nvar = grads.values().map(Vec::len).max().unwrap_or(0);
-        self.dual(sym, grads, nvar, ctx)
+        let (v, g) = self.dual(sym, grads, ctx)?;
+        let mut all = vec![0.0; grads.values().map(Vec::len).max().unwrap_or(0)];
+        g.into_iter().for_each(|(i, d)| all[i] = d);
+        Ok((v, all))
     }
 
-    /// [`Expr::eval_dual_ctx`] with gradients of `nvar` numbers.
+    /// [`Expr::eval_dual_ctx`] with the slopes for the variables it depends on.
     fn dual(
         &self,
         sym: &HashMap<String, f64>,
         grads: &HashMap<String, Vec<f64>>,
-        nvar: usize,
         ctx: &dyn FuncCtx,
-    ) -> Result<(f64, Vec<f64>), ExprError> {
+    ) -> Result<(f64, Slopes), ExprError> {
         match self {
-            Expr::Num(v) => Ok((*v, vec![0.0; nvar])),
+            Expr::Num(v) => Ok((*v, Slopes::new())),
             Expr::Var(n) => {
                 let v = if let Some(v) = sym.get(n) {
                     *v
@@ -434,45 +435,27 @@ impl Expr {
                         _ => return Err(ExprError::UnknownVar(n.clone())),
                     }
                 };
-                let mut g = grads.get(n).cloned().unwrap_or_default();
-                g.resize(nvar, 0.0);
-                Ok((v, g))
+                let g = grads.get(n).into_iter().flatten().copied().enumerate();
+                Ok((v, g.filter(|(_, d)| *d != 0.0).collect()))
             }
             Expr::Neg(e) => {
-                let (v, g) = e.dual(sym, grads, nvar, ctx)?;
-                Ok((-v, g.iter().map(|x| -x).collect()))
+                let (v, g) = e.dual(sym, grads, ctx)?;
+                Ok((-v, chain([(-1.0, &g)])))
             }
             Expr::Bin(op, a, b) => {
-                let (x, xg) = a.dual(sym, grads, nvar, ctx)?;
-                let (y, yg) = b.dual(sym, grads, nvar, ctx)?;
-                let g: Vec<f64> = match op {
-                    BinOp::Add => (0..nvar).map(|i| xg[i] + yg[i]).collect(),
-                    BinOp::Sub => (0..nvar).map(|i| xg[i] - yg[i]).collect(),
-                    BinOp::Mul => (0..nvar).map(|i| x * yg[i] + y * xg[i]).collect(),
-                    BinOp::Div => (0..nvar)
-                        .map(|i| (xg[i] * y - x * yg[i]) / (y * y))
-                        .collect(),
+                let (x, xg) = a.dual(sym, grads, ctx)?;
+                let (y, yg) = b.dual(sym, grads, ctx)?;
+                let fixed_0 = |v: f64, g: &Slopes| v == 0.0 && g.is_empty();
+                let g = match op {
+                    BinOp::Add => chain([(1.0, &xg), (1.0, &yg)]),
+                    BinOp::Sub => chain([(1.0, &xg), (-1.0, &yg)]),
+                    BinOp::Mul | BinOp::Div if fixed_0(x, &xg) => Slopes::new(),
+                    BinOp::Mul if fixed_0(y, &yg) => Slopes::new(),
+                    BinOp::Mul => chain([(y, &xg), (x, &yg)]),
+                    BinOp::Div => chain([(1.0 / y, &xg), (-(x / y) / y, &yg)]),
                     // d/d of (x - y*floor(x/y)): floor is locally constant
-                    BinOp::Rem => {
-                        let fl = (x / y).floor();
-                        (0..nvar).map(|i| xg[i] - fl * yg[i]).collect()
-                    }
-                    // d(x^y) = y*x^(y-1) dx + x^y*ln(x) dy; the ln term only
-                    // applies where the exponent itself varies (yg != 0)
-                    BinOp::Pow => {
-                        let val = x.powf(y);
-                        let d_dx = y * x.powf(y - 1.0);
-                        let lnx = if x > 0.0 { x.ln() } else { 0.0 };
-                        (0..nvar)
-                            .map(|i| {
-                                let mut gi = d_dx * xg[i];
-                                if yg[i] != 0.0 {
-                                    gi += val * lnx * yg[i];
-                                }
-                                gi
-                            })
-                            .collect()
-                    }
+                    BinOp::Rem => chain([(1.0, &xg), (-(x / y).floor(), &yg)]),
+                    BinOp::Pow => pow_slopes(x, &xg, y, &yg),
                 };
                 let v = match op {
                     BinOp::Add => x + y,
@@ -485,8 +468,8 @@ impl Expr {
                 Ok((v, g))
             }
             Expr::Call(name, args) => {
-                let evaled: Result<Vec<(f64, Vec<f64>)>, _> =
-                    args.iter().map(|a| a.dual(sym, grads, nvar, ctx)).collect();
+                let evaled: Result<Vec<(f64, Slopes)>, _> =
+                    args.iter().map(|a| a.dual(sym, grads, ctx)).collect();
                 let evaled = evaled?;
                 let vals: Vec<f64> = evaled.iter().map(|(v, _)| *v).collect();
                 if let Some(r) = ctx.call(name, &vals) {
@@ -495,9 +478,9 @@ impl Expr {
                     // central difference, then chain through each argument's
                     // gradient. Mirrors larch's `uncertainties` propagation
                     // through `sigma2_eins`/`sigma2_debye`.
-                    let mut g = vec![0.0; nvar];
+                    let mut by = Vec::new();
                     for (i, (ai, ai_grad)) in evaled.iter().enumerate() {
-                        if ai_grad.iter().all(|&d| d == 0.0) {
+                        if ai_grad.values().all(|&d| d == 0.0) {
                             continue; // argument does not vary -> no contribution
                         }
                         let h = 1.0e-6 * ai.abs().max(1.0);
@@ -508,14 +491,11 @@ impl Expr {
                         let unknown = || ExprError::UnknownFunc(name.clone());
                         let fp = ctx.call(name, &ap).ok_or_else(unknown)??;
                         let fm = ctx.call(name, &am).ok_or_else(unknown)??;
-                        let dfi = (fp - fm) / (2.0 * h);
-                        for (gk, &gik) in g.iter_mut().zip(ai_grad.iter()) {
-                            *gk += dfi * gik;
-                        }
+                        by.push(((fp - fm) / (2.0 * h), ai_grad));
                     }
-                    return Ok((fval, g));
+                    return Ok((fval, chain(by)));
                 }
-                call_func_dual(name, &evaled, nvar)
+                call_func_dual(name, &evaled)
             }
         }
     }
@@ -577,18 +557,38 @@ fn call_func(name: &str, a: &[f64]) -> Result<f64, ExprError> {
     })
 }
 
+/// The slope for each variable a value depends on. One it does not depend on is
+/// absent, and one it does not change with at this point has a slope of 0.
+type Slopes = BTreeMap<usize, f64>;
+
+/// The chain rule, for what changes by a slope with each argument. A variable
+/// that an argument does not depend on gets nothing through it, however steep
+/// the slope: 0 of an infinite one would be NaN.
+fn chain<'a>(by: impl IntoIterator<Item = (f64, &'a Slopes)>) -> Slopes {
+    let mut sum = Slopes::new();
+    for (slope, of) in by {
+        for (&i, d) in of {
+            *sum.entry(i).or_insert(0.0) += slope * d;
+        }
+    }
+    sum
+}
+
+/// The slopes of x^y: y*x^(y-1) with x and x^y*ln(x) with y. x^0 is 1 for any x.
+fn pow_slopes(x: f64, xg: &Slopes, y: f64, yg: &Slopes) -> Slopes {
+    if y == 0.0 && yg.is_empty() {
+        return Slopes::new();
+    }
+    let lnx = if x > 0.0 { x.ln() } else { 0.0 };
+    chain([(y * x.powf(y - 1.0), xg), (x.powf(y) * lnx, yg)])
+}
+
 /// Forward-mode AD companion to [`call_func`]: returns the function value and
 /// its gradient given each argument's `(value, gradient)`.
-fn call_func_dual(
-    name: &str,
-    a: &[(f64, Vec<f64>)],
-    nvar: usize,
-) -> Result<(f64, Vec<f64>), ExprError> {
+fn call_func_dual(name: &str, a: &[(f64, Slopes)]) -> Result<(f64, Slopes), ExprError> {
     // chain rule for a single-argument function f: g = f'(u) * ug
-    let unary = |fval: f64, fprime: f64, ug: &[f64]| -> (f64, Vec<f64>) {
-        (fval, ug.iter().map(|d| fprime * d).collect())
-    };
-    let need1 = || -> Result<(f64, &Vec<f64>), ExprError> {
+    let unary = |fval: f64, fprime: f64, ug: &Slopes| (fval, chain([(fprime, ug)]));
+    let need1 = || -> Result<(f64, &Slopes), ExprError> {
         if a.len() == 1 {
             Ok((a[0].0, &a[0].1))
         } else {
@@ -671,8 +671,7 @@ fn call_func_dual(
             let (y, yg) = (a[0].0, &a[0].1);
             let (x, xg) = (a[1].0, &a[1].1);
             let denom = x * x + y * y;
-            let g = (0..nvar).map(|i| (x * yg[i] - y * xg[i]) / denom).collect();
-            (y.atan2(x), g)
+            (y.atan2(x), chain([(x / denom, yg), (-y / denom, xg)]))
         }
         "pow" => {
             if a.len() != 2 {
@@ -680,19 +679,7 @@ fn call_func_dual(
             }
             let (x, xg) = (a[0].0, &a[0].1);
             let (y, yg) = (a[1].0, &a[1].1);
-            let val = x.powf(y);
-            let d_dx = y * x.powf(y - 1.0);
-            let lnx = if x > 0.0 { x.ln() } else { 0.0 };
-            let g = (0..nvar)
-                .map(|i| {
-                    let mut gi = d_dx * xg[i];
-                    if yg[i] != 0.0 {
-                        gi += val * lnx * yg[i];
-                    }
-                    gi
-                })
-                .collect();
-            (val, g)
+            (x.powf(y), pow_slopes(x, xg, y, yg))
         }
         "min" | "max" => {
             if a.is_empty() {
