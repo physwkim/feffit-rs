@@ -114,7 +114,13 @@ impl Marks {
 /// while the window's settings are those it was for: a change of one needs to
 /// tell no holder, as with [`Held`](crate::session::Held) and the groups.
 #[derive(Clone, Debug)]
-pub struct Said<S, T>(Option<(S, T)>);
+pub struct Said<S, T>(Option<Saying<S, T>>);
+
+#[derive(Clone, Debug)]
+struct Saying<S, T> {
+    with: S,
+    said: T,
+}
 
 impl<S, T> Default for Said<S, T> {
     fn default() -> Self {
@@ -124,16 +130,16 @@ impl<S, T> Default for Said<S, T> {
 
 impl<S: PartialEq, T> Said<S, T> {
     pub fn new(with: S, said: T) -> Self {
-        Self(Some((with, said)))
+        Self(Some(Saying { with, said }))
     }
 
     pub fn get(&self, now: &S) -> Option<&T> {
-        let (with, said) = self.0.as_ref()?;
+        let Saying { with, said } = self.0.as_ref()?;
         (with == now).then_some(said)
     }
 
     pub fn get_mut(&mut self, now: &S) -> Option<&mut T> {
-        let (with, said) = self.0.as_mut()?;
+        let Saying { with, said } = self.0.as_mut()?;
         (with == now).then_some(said)
     }
 
@@ -142,8 +148,12 @@ impl<S: PartialEq, T> Said<S, T> {
     where
         T: Default,
     {
-        self.0 = self.0.take().filter(|(with, _)| *with == now);
-        &mut self.0.get_or_insert_with(|| (now, T::default())).1
+        self.0 = self.0.take().filter(|saying| saying.with == now);
+        let new = || Saying {
+            with: now,
+            said: T::default(),
+        };
+        &mut self.0.get_or_insert_with(new).said
     }
 }
 

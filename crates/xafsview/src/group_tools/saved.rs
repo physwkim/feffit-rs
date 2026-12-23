@@ -1,10 +1,10 @@
 //! Picked and marked groups in a project file: each by its
 //! [`Stamp::id`](crate::session::Stamp::id), which the group opened from the
-//! same file has too.
+//! same file has too. What was said, with the settings it was said for.
 
 use feffit::project::{Field, Group, Member, ProjectError, Stored};
 
-use super::{Marks, Pick};
+use super::{Marks, Pick, Said, Saying};
 
 impl Field for Pick {
     fn put(&self, name: &str, units: Option<&str>, group: &mut Group) -> Result<(), ProjectError> {
@@ -28,6 +28,34 @@ impl Stored for Marks {
         let ids = Vec::<String>::read(member)?;
         let ids = ids.iter().map(|id| u64::read(&id.store()?));
         ids.collect::<Result<_, _>>().map(Self)
+    }
+}
+
+impl<S: Field, T: Field> Stored for Saying<S, T> {
+    fn store(&self) -> Result<Member, ProjectError> {
+        let Saying { with, said } = self;
+        let mut group = Group::of_class("NXcollection");
+        with.put("settings", None, &mut group)?;
+        said.put("result", None, &mut group)?;
+        Ok(group.into())
+    }
+
+    fn read(member: &Member) -> Result<Self, ProjectError> {
+        let group = member.as_group()?;
+        Ok(Saying {
+            with: Field::take("settings", group)?,
+            said: Field::take("result", group)?,
+        })
+    }
+}
+
+impl<S: Field, T: Field> Field for Said<S, T> {
+    fn put(&self, name: &str, units: Option<&str>, group: &mut Group) -> Result<(), ProjectError> {
+        self.0.put(name, units, group)
+    }
+
+    fn take(name: &str, group: &Group) -> Result<Self, ProjectError> {
+        Field::take(name, group).map(Self)
     }
 }
 
@@ -67,6 +95,59 @@ mod tests {
         assert_eq!(picked.none, Pick::default());
         assert_eq!(picked.some.places(&groups), [0, 2]);
         assert_eq!(picked.nothing, Marks::default());
+    }
+
+    struct Sayings {
+        value: Said<String, f64>,
+        none: Said<String, f64>,
+        without: Said<Option<f64>, Option<f64>>,
+    }
+
+    feffit::record! {
+        struct Sayings: "NXcollection" { value, none, without }
+    }
+
+    fn sayings() -> Sayings {
+        Sayings {
+            value: Said::new("settings".to_owned(), 1.5),
+            none: Said::default(),
+            without: Said::new(None, None),
+        }
+    }
+
+    #[test]
+    fn what_was_said_is_said_for_the_same_settings_once_opened() {
+        let mut root = Group::default();
+        put(&mut root, "sayings", &sayings()).unwrap();
+        let Sayings {
+            value,
+            none,
+            without,
+        } = take(&mut reopened(&root), "sayings").unwrap();
+        assert_eq!(value.get(&"settings".to_owned()), Some(&1.5));
+        assert_eq!(value.get(&"others".to_owned()), None);
+        assert!(none.0.is_none());
+        assert_eq!(without.get(&None), Some(&None));
+        assert_eq!(without.get(&Some(1.0)), None);
+    }
+
+    #[test]
+    fn a_saying_without_its_settings_or_what_was_said_is_refused_with_its_place() {
+        for gone in ["settings", "result"] {
+            let mut root = Group::default();
+            put(&mut root, "sayings", &sayings()).unwrap();
+            let Some(Member::Group(group)) = root.members.get_mut("sayings") else {
+                panic!("no sayings");
+            };
+            let Some(Member::Group(value)) = group.members.get_mut("value") else {
+                panic!("no value");
+            };
+            value.members.remove(gone).unwrap();
+            assert_eq!(
+                (take::<Sayings>(&mut root, "sayings").err().unwrap()).to_string(),
+                format!("/sayings/value/{gone}: is not there")
+            );
+        }
     }
 
     #[test]
