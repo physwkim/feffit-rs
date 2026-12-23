@@ -75,6 +75,9 @@ pub struct FluoCorrection {
 struct Tables<'a, T: XrayTables + ?Sized> {
     t: &'a T,
     sample: Sample<'a>,
+    /// The elements of the formula in an amount above 0, which alone are in the
+    /// sample. (Demeter's Atoms also ends its range at an edge of one at 0.)
+    elements: Vec<(&'a str, f64)>,
     /// The energy of the absorber's edge, eV.
     edge: f64,
 }
@@ -92,13 +95,14 @@ fn sprintf6(v: f64) -> f64 {
 
 impl<'a, T: XrayTables + ?Sized> Tables<'a, T> {
     fn of(t: &'a T, sample: Sample<'a>) -> Result<Self, ProcessError> {
-        check(&sample)?;
+        let elements = elements(&sample)?;
         let (abs, edge) = (sample.absorber, sample.edge);
         let energy = edge_energy(t, abs, edge)
             .ok_or_else(|| ProcessError::Invalid(format!("{abs} has no edge '{edge}'")))?;
         Ok(Tables {
             t,
             sample,
+            elements,
             edge: energy,
         })
     }
@@ -173,16 +177,14 @@ impl<'a, T: XrayTables + ?Sized> Tables<'a, T> {
     }
 
     fn amu(&self) -> Result<f64, ProcessError> {
-        self.sample
-            .formula
+        self.elements
             .iter()
             .map(|(el, n)| Ok(self.weight(el)? * n))
             .sum()
     }
 
     fn absorber_count(&self) -> f64 {
-        self.sample
-            .formula
+        self.elements
             .iter()
             .filter(|(el, _)| el.eq_ignore_ascii_case(self.sample.absorber))
             .map(|(_, n)| n)
@@ -192,8 +194,7 @@ impl<'a, T: XrayTables + ?Sized> Tables<'a, T> {
     /// μ of the sample at `e`, cm²/g.
     fn mass_mu(&self, e: f64, amu: f64) -> f64 {
         let barns: f64 = self
-            .sample
-            .formula
+            .elements
             .iter()
             .map(|(el, n)| self.barn(el, e) * n)
             .sum();
@@ -233,7 +234,8 @@ fn check_finite(y: &[f64], x: &[f64], of: &str, set_by: &str) -> Result<(), Proc
     }
 }
 
-fn check(sample: &Sample) -> Result<(), ProcessError> {
+/// The elements `sample` holds, the absorber among them.
+fn elements<'a>(sample: &Sample<'a>) -> Result<Vec<(&'a str, f64)>, ProcessError> {
     for (name, angle) in [
         ("angle_in", sample.angle_in),
         ("angle_out", sample.angle_out),
@@ -251,22 +253,23 @@ fn check(sample: &Sample) -> Result<(), ProcessError> {
             "0 or a number between 1e-12 and 1e12",
         )?;
     }
-    if sample.formula.is_empty() {
+    let held = sample.formula.iter().filter(|(_, n)| *n > 0.0);
+    let held: Vec<_> = held.map(|(el, n)| (el.as_str(), *n)).collect();
+    if held.is_empty() {
         return Err(ProcessError::Invalid(
             "the formula holds no element".to_owned(),
         ));
     }
-    if !sample
-        .formula
+    if !held
         .iter()
-        .any(|(el, n)| *n > 0.0 && el.eq_ignore_ascii_case(sample.absorber))
+        .any(|(el, _)| el.eq_ignore_ascii_case(sample.absorber))
     {
         return Err(ProcessError::Invalid(format!(
             "the formula holds no {}",
             sample.absorber
         )));
     }
-    Ok(())
+    Ok(held)
 }
 
 /// Fluo, on the normalized μ(E) `norm` at `energy`: the group's E0, the start
@@ -293,7 +296,7 @@ pub fn fluo<T: XrayTables + ?Sized>(
         eplus = t.edge + 10.0;
     }
     let (mut fluo_barns, mut plus_barns, mut absorber_plus) = (0.0, 0.0, 0.0);
-    for (el, n) in sample.formula {
+    for &(el, n) in &t.elements {
         fluo_barns += n * t.barn(el, efluo);
         if el.eq_ignore_ascii_case(abs) {
             absorber_plus += n * t.barn(el, eplus);
@@ -307,7 +310,7 @@ pub fn fluo<T: XrayTables + ?Sized>(
         )));
     }
     let mut mub = vec![0.0; energy.len()];
-    for (el, n) in sample.formula {
+    for &(el, n) in &t.elements {
         if !el.eq_ignore_ascii_case(abs) {
             for (m, s) in mub.iter_mut().zip(t.barns(el, energy)) {
                 *m += s * n;
@@ -541,12 +544,7 @@ impl<'a, T: XrayTables + ?Sized> Tables<'a, T> {
     /// `self`: the amplitude and σ² of self-absorption.
     fn self_absorption(&self) -> Result<(f64, f64), ProcessError> {
         let (abs, edge) = (self.sample.absorber, self.sample.edge);
-        let elements: Vec<&str> = self
-            .sample
-            .formula
-            .iter()
-            .map(|(e, _)| e.as_str())
-            .collect();
+        let elements: Vec<&str> = self.elements.iter().map(|(el, _)| *el).collect();
         let (emin, emax) = self.post_range(800.0, &elements);
         let shell = edge.chars().next().map_or('K', |c| c.to_ascii_uppercase());
         let e_fluor = match shell {
@@ -555,15 +553,14 @@ impl<'a, T: XrayTables + ?Sized> Tables<'a, T> {
         }
         .ok_or_else(|| ProcessError::Invalid(format!("{abs} has no {shell}α line")))?;
         let xmuf: f64 = self
-            .sample
-            .formula
+            .elements
             .iter()
             .map(|(el, n)| self.barn(el, e_fluor) * n)
             .sum();
         let energies = span(emin, emax, 20);
         let mut core = vec![0.0; energies.len()];
         let mut other = vec![0.0; energies.len()];
-        for (el, n) in self.sample.formula {
+        for &(el, n) in &self.elements {
             let into = if el.eq_ignore_ascii_case(abs) {
                 &mut core
             } else {

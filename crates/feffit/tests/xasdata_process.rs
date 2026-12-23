@@ -1679,9 +1679,10 @@ fn corrects_self_absorption_as_athena_does() {
     assert!(atoms(&t, sample(&cuo, 45.0, 45.0), k, short).is_err());
 }
 
-/// A formula may name an element more than once, as CH3CH2OH does.
+/// A formula may name an element more than once, as CH3CH2OH does, or at 0,
+/// as the undoped end of a series. Zn's edge is in Atoms' range above Cu's.
 #[test]
-fn an_element_listed_twice_counts_with_both_its_amounts() {
+fn an_element_counts_with_the_sum_of_its_amounts() {
     let r = reference("ref_selfabs.txt");
     let t = Elam(xraydb::XrayDb::new());
     let (energy, _) = cu();
@@ -1709,13 +1710,45 @@ fn an_element_listed_twice_counts_with_both_its_amounts() {
         ]
     };
     let once = corrected(&[("Cu", 2.0), ("O", 40.0)]);
-    for twice in [
+    for same in [
         [("Cu", 0.5), ("O", 40.0), ("Cu", 1.5)].as_slice(),
         &[("O", 25.0), ("Cu", 2.0), ("O", 15.0), ("Cu", 0.0)],
+        &[("Cu", 2.0), ("O", 40.0), ("Zn", 0.0)],
     ] {
-        for ((name, got), (_, want)) in corrected(twice).iter().zip(&once) {
+        for ((name, got), (_, want)) in corrected(same).iter().zip(&once) {
             assert_close(name, got, want, 1e-12);
         }
+    }
+}
+
+#[test]
+fn an_absorber_at_amount_0_is_not_in_the_sample() {
+    let t = Elam(xraydb::XrayDb::new());
+    let formula = [("Cu".to_owned(), 0.0), ("O".to_owned(), 1.0)];
+    let s = Sample {
+        formula: &formula,
+        absorber: "Cu",
+        edge: "K",
+        angle_in: 45.0,
+        angle_out: 45.0,
+    };
+    let (k, chi) = ([2.0, 3.0, 4.0], [0.1, -0.1, 0.1]);
+    let (energy, norm) = ([8900.0, 9000.0, 9100.0], [0.0, 1.0, 1.0]);
+    for (name, refused) in [
+        (
+            "fluo",
+            fluo(&t, s, &energy, &norm, 8979.0, 100.0, 0.0).err(),
+        ),
+        ("booth", booth(&t, s, &k, &chi, 4.0, 1e5).err()),
+        ("troger", troger(&t, s, &k, &chi).err()),
+        ("atoms", atoms(&t, s, &k, &chi).err()),
+    ] {
+        let said = refused.map(|e| e.to_string());
+        assert!(
+            said.as_ref()
+                .is_some_and(|e| e.contains("the formula holds no Cu")),
+            "{name}: {said:?}"
+        );
     }
 }
 
