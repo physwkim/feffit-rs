@@ -16,7 +16,7 @@ pub fn reason(label: &str, e: &ProcessError) -> String {
 
 /// What a window could not do, a line each, read only while the groups it was
 /// met on are as they were.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Failures(Vec<Held<String>>);
 
 impl Failures {

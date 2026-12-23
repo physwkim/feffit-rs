@@ -230,8 +230,14 @@ impl From<Vec<XasGroup>> for Groups {
 
 /// A value computed from groups, readable only while each of them is in the
 /// list as it was then: a change or a removal needs to tell no holder.
-#[derive(Debug)]
-pub struct Held<T>(Option<(T, Vec<Stamp>)>);
+#[derive(Clone, Debug)]
+pub struct Held<T>(Option<Holding<T>>);
+
+#[derive(Clone, Debug)]
+struct Holding<T> {
+    value: T,
+    of: Vec<Stamp>,
+}
 
 impl<T> Default for Held<T> {
     fn default() -> Self {
@@ -241,22 +247,22 @@ impl<T> Default for Held<T> {
 
 impl<T> Held<T> {
     pub fn new(value: T, of: Vec<Stamp>) -> Self {
-        Self(Some((value, of)))
+        Self(Some(Holding { value, of }))
     }
 
     pub fn get(&self, groups: &Groups) -> Option<&T> {
-        let (value, of) = self.0.as_ref()?;
+        let Holding { value, of } = self.0.as_ref()?;
         holds(groups, of).then_some(value)
     }
 
     pub fn get_mut(&mut self, groups: &Groups) -> Option<&mut T> {
-        let (value, of) = self.0.as_mut()?;
+        let Holding { value, of } = self.0.as_mut()?;
         holds(groups, of).then_some(value)
     }
 
     /// The groups the value was computed from; none when nothing is held.
     pub fn of(&self) -> &[Stamp] {
-        self.0.as_ref().map_or(&[], |(_, of)| of)
+        self.0.as_ref().map_or(&[], |held| &held.of)
     }
 
     pub fn clear(&mut self) {

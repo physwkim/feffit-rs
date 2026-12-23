@@ -10,7 +10,7 @@ use feffit::project::{
 };
 use feffit::xasdata::Folders;
 
-use super::{Groups, Input, Kept, Session, Stamp, fresh};
+use super::{Groups, Held, Holding, Input, Kept, Session, Stamp, fresh};
 use crate::project::{put_value, take_value};
 
 /// As its three numbers.
@@ -45,6 +45,35 @@ impl<T> Kept<T> {
 }
 
 impl<T: Stored> Field for Kept<T> {
+    fn put(&self, name: &str, units: Option<&str>, group: &mut Group) -> Result<(), ProjectError> {
+        self.0.put(name, units, group)
+    }
+
+    fn take(name: &str, group: &Group) -> Result<Self, ProjectError> {
+        Field::take(name, group).map(Self)
+    }
+}
+
+impl<T: Field> Stored for Holding<T> {
+    fn store(&self) -> Result<Member, ProjectError> {
+        let Holding { value, of } = self;
+        let mut group = Group::of_class("NXcollection");
+        value.put("value", None, &mut group)?;
+        Stamps(of.clone()).put("stamps", None, &mut group)?;
+        Ok(group.into())
+    }
+
+    fn read(member: &Member) -> Result<Self, ProjectError> {
+        let group = member.as_group()?;
+        let Stamps(of) = Field::take("stamps", group)?;
+        Ok(Holding {
+            value: Field::take("value", group)?,
+            of,
+        })
+    }
+}
+
+impl<T: Field> Field for Held<T> {
     fn put(&self, name: &str, units: Option<&str>, group: &mut Group) -> Result<(), ProjectError> {
         self.0.put(name, units, group)
     }

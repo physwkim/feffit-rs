@@ -24,9 +24,13 @@ use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
 use crate::session::{Computed, Groups, Held, Input, Kept};
 use crate::widgets::{Numbered, when_some};
 
+#[cfg(test)]
+mod saved;
+
 const COMPONENT_COLORS: [egui::Color32; 5] = [GREEN, PURPLE, CYAN, BROWN, PINK];
 
 /// A lineshape of the window, and whether it is left out of the fit.
+#[derive(Clone)]
 struct Row {
     ls: Lineshape,
     exclude: bool,
@@ -65,6 +69,7 @@ impl Region {
 
 /// The last fit (or sum) of one group, shown until another group or region is
 /// picked.
+#[derive(Clone)]
 struct Shown {
     group: Input,
     /// The groups fitted before it in turn, whose values it started from.
@@ -74,9 +79,10 @@ struct Shown {
     region: Region,
     fitted: bool,
     fit: PeakFit,
-    /// The group's spectrum at the run, a little beyond the region.
-    around: (Vec<f64>, Vec<f64>),
     e0: Option<f64>,
+    /// The group's spectrum at the run, a little beyond the region.
+    energy: Vec<f64>,
+    mu: Vec<f64>,
 }
 
 impl Computed for Shown {
@@ -92,7 +98,7 @@ impl Computed for Shown {
 impl Shown {
     fn new(groups: &Groups, i: usize, region: Region, fitted: bool, fit: PeakFit) -> Self {
         let g = &groups[i];
-        let around = match (&fit.energy[..], spectrum(g, region.space)) {
+        let (energy, mu) = match (&fit.energy[..], spectrum(g, region.space)) {
             ([lo, .., hi], Some(y)) => {
                 let shown = lo - 10.0..=hi + 10.0;
                 let xy = g.energy.iter().zip(y);
@@ -107,8 +113,9 @@ impl Shown {
             region,
             fitted,
             fit,
-            around,
             e0: g.e0,
+            energy,
+            mu,
         }
     }
 
@@ -126,12 +133,14 @@ impl Shown {
 }
 
 /// One group of a fit of the checked groups.
+#[derive(Clone)]
 struct SeqRow {
     group: Input,
     fit: Result<PeakFit, String>,
 }
 
 /// The last fit of the checked groups in turn.
+#[derive(Clone)]
 struct Sequence {
     region: Region,
     rows: Vec<SeqRow>,
@@ -163,15 +172,23 @@ impl Sequence {
 }
 
 /// What a run is of.
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Setup {
-    /// None where the checked groups were fitted in turn.
-    target: Option<Pick>,
+    fitted: Fitted,
     region: Region,
     lineshapes: Vec<Lineshape>,
 }
 
+/// The groups of a run.
+#[derive(Clone, PartialEq)]
+enum Fitted {
+    Target(Pick),
+    /// The checked groups in turn.
+    Checked,
+}
+
 /// What a run warned of, and why it failed.
+#[derive(Clone)]
 struct Remarks {
     warnings: Held<Vec<String>>,
     /// Each of the group it is of and those fitted before it.
@@ -249,18 +266,18 @@ impl PeakFitWindow {
         }
     }
 
-    fn setup(&self, target: Option<Pick>) -> Setup {
+    fn setup(&self, fitted: Fitted) -> Setup {
         Setup {
-            target,
+            fitted,
             region: self.region,
             lineshapes: self.included().1,
         }
     }
 
     fn remarks(&self) -> Option<&Remarks> {
-        [Some(self.target), None]
+        [Fitted::Target(self.target), Fitted::Checked]
             .into_iter()
-            .find_map(|target| self.remarks.get(&self.setup(target)))
+            .find_map(|fitted| self.remarks.get(&self.setup(fitted)))
     }
 
     fn warnings(&self, groups: &Groups) -> &[String] {
@@ -655,7 +672,7 @@ impl PeakFitWindow {
             warnings: Held::new(warnings, groups.stamps([i])),
             failures,
         };
-        self.remarks = Said::new(self.setup(Some(self.target)), remarks);
+        self.remarks = Said::new(self.setup(Fitted::Target(self.target)), remarks);
     }
 
     /// A fit's values back into the rows it came from, as Athena shows them.
@@ -720,7 +737,7 @@ impl PeakFitWindow {
             warnings: Held::new(warnings, groups.stamps(which.iter().copied())),
             failures,
         };
-        self.remarks = Said::new(self.setup(None), remarks);
+        self.remarks = Said::new(self.setup(Fitted::Checked), remarks);
     }
 
     /// Athena's Reset: each height the data at its centre, a step as wide as
@@ -799,8 +816,8 @@ impl PeakFitWindow {
             },
             YAxis::Left,
         );
-        let (e, v) = &s.around;
-        self.plot.add_curve_with_legend(e, v, BLUE, &s.group.label);
+        self.plot
+            .add_curve_with_legend(&s.energy, &s.mu, BLUE, &s.group.label);
         let what = if s.fitted { "fit" } else { "sum" };
         self.plot
             .add_curve_with_legend(&f.energy, &f.model, ORANGE, what);
