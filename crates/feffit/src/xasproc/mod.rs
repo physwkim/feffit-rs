@@ -21,7 +21,7 @@ pub mod rebin;
 pub mod special;
 pub mod xanes;
 
-pub use autobk::{Autobk, AutobkDelta, AutobkParams, autobk, autobk_delta_chi};
+pub use autobk::{Autobk, AutobkDelta, AutobkParams, autobk, autobk_delta_chi, check_standard};
 pub use clean::{
     RangeSide, deglitch_point_mask, deglitch_range_mask, removed_count, select, trim_mask,
 };

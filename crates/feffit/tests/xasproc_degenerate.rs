@@ -1486,7 +1486,12 @@ fn a_standard_that_cannot_be_read_by_its_k_is_refused_by_name() {
             chi_std: chi.map(<[f64]>::to_vec),
             ..AutobkParams::default()
         };
-        autobk(&e, &mu, &p).map(|_| ()).map_err(|e| e.to_string())
+        let told = autobk(&e, &mu, &p).map(|_| ()).map_err(|e| e.to_string());
+        if let (Some(k), Some(chi)) = (k, chi) {
+            let alone = feffit::xasproc::check_standard(k, chi).map_err(|e| e.to_string());
+            assert_eq!(alone, told);
+        }
+        told
     };
     let chi = [0.0, 0.1, 0.0];
     for (k, at) in [([20.0, 5.0, 0.0], 1), ([0.0, 20.0, 5.0], 2)] {

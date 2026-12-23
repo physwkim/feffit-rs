@@ -112,7 +112,7 @@ impl AutobkParams {
         number::size("clamp_lo", self.clamp_lo)?;
         number::size("clamp_hi", self.clamp_hi)?;
         match (&self.k_std, &self.chi_std) {
-            (Some(k), Some(chi)) => standard(k, chi),
+            (Some(k), Some(chi)) => check_standard(k, chi),
             (None, None) => Ok(()),
             (Some(_), None) => require(false, "chi_std", "given with k_std"),
             (None, Some(_)) => require(false, "k_std", "given with chi_std"),
@@ -120,9 +120,11 @@ impl AutobkParams {
     }
 }
 
-/// Whether χ(k) can be read off a standard at any k: `np.interp` answers for
-/// one that does not rise too, with values the standard does not have.
-fn standard(k: &[f64], chi: &[f64]) -> Result<(), BadNumber> {
+/// What [`autobk`] refuses of a standard given as
+/// [`k_std`](AutobkParams::k_std) and [`chi_std`](AutobkParams::chi_std): χ(k)
+/// must be readable off it at any k. `np.interp` answers for one that does not
+/// rise too, with values the standard does not have.
+pub fn check_standard(k: &[f64], chi: &[f64]) -> Result<(), BadNumber> {
     require(!k.is_empty(), "k_std", "one k or more")?;
     number::paired(k, ("chi_std", chi))?;
     let needs = "a finite number, as every point of the χ(k) standard";

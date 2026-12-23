@@ -69,8 +69,8 @@ use feffit::xasproc::pca::{pca_fit, pca_train};
 use feffit::xasproc::special::{erf, erfc, t_ppf};
 use feffit::xasproc::{
     AutobkParams, ConvParams, DeconvForm, DeconvParams, Edge, MbackNormParams, MbackParams,
-    PreEdgeParams, autobk, autobk_delta_chi, diffkk, energy_rows, find_e0, mback, mback_norm,
-    pre_edge, preedge::norm_range, xas_convolve, xas_deconvolve,
+    PreEdgeParams, autobk, autobk_delta_chi, check_standard, diffkk, energy_rows, find_e0, mback,
+    mback_norm, pre_edge, preedge::norm_range, xas_convolve, xas_deconvolve,
 };
 use feffit::{
     DataSet, FitDataSet, FitSpace, PathSpec, Spec, Transform, feffit, feffit_eval, xafsft,
@@ -1159,6 +1159,11 @@ fn backgrounds() -> Vec<Case> {
         ("autobk", |at| {
             let (energy, mu) = spectrum(at);
             says!(autobk(&energy, &mu, &autobk_params(at)))
+        }),
+        ("check_standard", |at| {
+            let (k, chi) = oscillation(at);
+            let (k, chi) = (at.array("k", k), at.array("chi", chi));
+            says!(check_standard(&k, &chi).map(|()| Vec::<f64>::new()))
         }),
         ("autobk_delta_chi", |at| {
             let (energy, mu) = spectrum(&At::default());
