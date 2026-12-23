@@ -3,7 +3,7 @@
 //! to do so: these come from a file as well as from a run.
 
 use super::ProjectError;
-use super::record::{Field, Record, Stored, numbered};
+use super::record::{Field, PlaceInList, Record, Stored};
 use super::tree::{Group, Member};
 use crate::feffinp::Edge;
 use crate::record;
@@ -155,8 +155,8 @@ record! {
         rfactor,
         chi_square,
         chi_reduced as "reduced_chi_square",
-        ndata,
-        nvarys,
+        ndata: number,
+        nvarys: number,
         gave_up,
     }
     "curves": "NXdata" { energy in "eV", data, model, residual, components }
@@ -188,13 +188,12 @@ impl Stored for PeakFit {
         }
         for (what, places) in [("on_bound", &on_bound), ("without_effect", &without_effect)] {
             for &(l, i) in places {
-                let name = numbered("").nth(l).unwrap_or_default();
                 let (place, problem) = match lineshapes.get(l) {
                     Some(ls) if i < ls.shape.nparams() => continue,
                     Some(_) => ("/unused", "is not of its shape"),
                     None => ("", "is not there"),
                 };
-                let place = format!("/lineshapes/{name}{place}");
+                let place = format!("/lineshapes/{}{place}", PlaceInList(l).member());
                 let problem = format!("{problem}, and {what} is said of it");
                 return Err(ProjectError::at(place, problem));
             }
@@ -307,7 +306,7 @@ fn one_curve_for_each_lineshape(fit: &Fit, group: &mut Group) -> Done<()> {
 // Its curves have no axis of their own: whoever has one with the energies
 // draws them against it.
 record! {
-    struct PcaModel: "NXcollection" { eigenvalues, variances, ind, nsig }
+    struct PcaModel: "NXcollection" { eigenvalues, variances, ind, nsig: number }
     "curves": "NXcollection" { ydat as "training", mean, components }
     with one_component_for_each_spectrum
 }

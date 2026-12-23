@@ -39,7 +39,7 @@ mod access {
 
 pub use crate::record;
 pub use groups::{put_groups, take_groups};
-pub use record::{Field, Record, Stored, put, take};
+pub use record::{Field, Number, PlaceInList, Record, Stored, put, take};
 pub use tree::{Attribute, Attributes, Data, Grid, Group, Link, Member, Value};
 
 /// The version of the layout [`save`] writes. It is 0 until the layout is

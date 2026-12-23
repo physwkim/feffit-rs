@@ -24,7 +24,7 @@ feffit::record! {
     struct Mixture: "NXprocess" {}
     "sum": "NXdata" { energy in "eV", data, fitted }
     "misfit": "NXdata" { misfit as "difference" }
-    "weights": "NXcollection" { standards as "standard", places as "place", weights as "weight" }
+    "weights": "NXcollection" { standards as "standard", places: place as "place", weights as "weight" }
     with plots
 }
 

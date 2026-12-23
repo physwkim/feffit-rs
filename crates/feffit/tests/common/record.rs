@@ -48,8 +48,9 @@ impl Rng {
         }
     }
 
+    /// The last is the most a place can be, which a file counts from 1.
     pub fn index(&mut self) -> usize {
-        self.of(&[0, 1, 7, i64::MAX as usize])
+        self.of(&[0, 1, 7, i64::MAX as usize - 1])
     }
 
     pub fn whole(&mut self) -> i32 {
@@ -318,7 +319,8 @@ pub fn a_value_that_stands_for_nothing_is_refused(root: &Group, through: Through
                 attributes,
             }) => {
                 assert!(attributes.is_empty(), "{place}");
-                // An index is not below 0, and an `i32` not beyond its own.
+                // A count is not below 0, a place not below 1, and an `i32`
+                // not beyond its own.
                 let below = with(Value::Whole(-1));
                 let (at, problem) = if through(below.clone()).is_err() {
                     refused(through, below)
@@ -326,10 +328,16 @@ pub fn a_value_that_stands_for_nothing_is_refused(root: &Group, through: Through
                     refused(through, with(Value::Whole(i64::MAX)))
                 };
                 assert_eq!(at, place);
-                assert!(
-                    problem.ends_with("out of the range of what it stands for"),
-                    "{problem}"
-                );
+                if problem.ends_with("counted from 1") {
+                    let (at, problem) = refused(through, with(Value::Whole(0)));
+                    assert_eq!(at, place);
+                    assert_eq!(problem, "is 0, and a place in a list is counted from 1");
+                } else {
+                    assert!(
+                        problem.ends_with("out of the range of what it stands for"),
+                        "{problem}"
+                    );
+                }
             }
             _ => {}
         }

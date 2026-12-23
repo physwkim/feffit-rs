@@ -19,6 +19,7 @@ struct Inner {
 struct All {
     range: (f64, f64),
     places: Vec<usize>,
+    count: usize,
     known: Vec<Option<f64>>,
     table: Vec<Vec<f64>>,
     small: u16,
@@ -34,7 +35,7 @@ feffit::record! {
 
 feffit::record! {
     struct All: "NXcollection" {
-        range in "eV", places, known, table, small, smalls, wide, wides, fit,
+        range in "eV", places: place, count: number, known, table, small, smalls, wide, wides, fit,
     }
 }
 
@@ -42,6 +43,7 @@ fn plain() -> All {
     All {
         range: (-20.0, 30.0),
         places: vec![0, 3],
+        count: 3,
         known: vec![Some(0.5), None],
         table: vec![vec![1.0, 2.0, 3.0], vec![4.0, 5.0, 6.0]],
         small: 1,
@@ -70,6 +72,7 @@ fn text(all: &All) -> String {
     let All {
         range,
         places,
+        count,
         small,
         smalls,
         wide,
@@ -77,7 +80,9 @@ fn text(all: &All) -> String {
         ..
     } = all;
     let range = (bits(range.0), bits(range.1));
-    format!("{range:?} {places:?} {known:?} {table:?} {small} {smalls:?} {wide} {wides:?} {fit:?}")
+    format!(
+        "{range:?} {places:?} {count} {known:?} {table:?} {small} {smalls:?} {wide} {wides:?} {fit:?}"
+    )
 }
 
 fn edges() -> Vec<All> {
@@ -88,6 +93,7 @@ fn edges() -> Vec<All> {
         All {
             range: (-0.0, other_nan),
             places: Vec::new(),
+            count: 0,
             known: Vec::new(),
             table: Vec::new(),
             small: 0,
@@ -98,7 +104,8 @@ fn edges() -> Vec<All> {
         },
         All {
             range: (f64::NEG_INFINITY, f64::INFINITY),
-            places: vec![0, i64::MAX as usize],
+            places: vec![0, i64::MAX as usize - 1],
+            count: i64::MAX as usize,
             known: vec![None, None, Some(-0.0), Some(f64::INFINITY)],
             table: vec![none.clone(), none.clone(), none],
             small: u16::MAX,
@@ -120,8 +127,9 @@ fn some(rng: &mut Rng) -> All {
     All {
         range: (f64::from_bits(rng.next()), f64::from_bits(rng.next())),
         places: (0..rng.below(4))
-            .map(|_| rng.next() as usize >> 1)
+            .map(|_| rng.next() as usize >> 2)
             .collect(),
+        count: rng.next() as usize >> 1,
         known: (0..rng.below(5))
             .map(|_| Some(f64::from_bits(rng.next())).filter(|x| !x.is_nan() && rng.below(3) > 0))
             .collect(),
@@ -159,6 +167,69 @@ fn every_value_comes_back_as_it_was() {
     }
 }
 
+#[derive(Debug, PartialEq)]
+struct Picked {
+    current: Option<usize>,
+    of: usize,
+    left: Vec<usize>,
+    points: Option<usize>,
+}
+
+feffit::record! {
+    struct Picked: "NXcollection" {
+        current: place, of: place as "group", left: place, points: number,
+    }
+}
+
+#[test]
+fn a_place_in_a_list_is_stored_as_the_number_of_the_member_there() {
+    let picked = Picked {
+        current: Some(1),
+        of: 0,
+        left: vec![4, 2],
+        points: Some(2),
+    };
+    let mut root = Group::default();
+    put(&mut root, "picked", &picked).unwrap();
+    let Some(Member::Group(stored)) = root.members.get("picked") else {
+        panic!("{root:?}");
+    };
+    for (name, wanted) in [
+        ("current", Value::Whole(2)),
+        ("group", Value::Whole(1)),
+        ("left", Value::Wholes(vec![5, 3])),
+        ("points", Value::Whole(2)),
+    ] {
+        match stored.members.get(name) {
+            Some(Member::Data(data)) => assert_eq!(data.value, wanted, "{name}"),
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+    assert_eq!(take::<Picked>(&mut root, "picked").unwrap(), picked);
+
+    for name in ["current", "group"] {
+        let mut root = Group::default();
+        put(&mut root, "picked", &picked).unwrap();
+        let Some(Member::Group(stored)) = root.members.get_mut("picked") else {
+            unreachable!("it was put there");
+        };
+        stored.members.insert(name.into(), Value::Whole(0).into());
+        assert_eq!(
+            message(take::<Picked>(&mut root, "picked")),
+            format!("/picked/{name}: is 0, and a place in a list is counted from 1")
+        );
+    }
+
+    let nothing = Picked {
+        current: None,
+        points: None,
+        ..picked
+    };
+    let mut root = Group::default();
+    put(&mut root, "picked", &nothing).unwrap();
+    assert_eq!(take::<Picked>(&mut root, "picked").unwrap(), nothing);
+}
+
 fn message(done: Result<impl Sized, ProjectError>) -> String {
     match done {
         Ok(_) => panic!("is not refused"),
@@ -168,7 +239,7 @@ fn message(done: Result<impl Sized, ProjectError>) -> String {
 
 #[test]
 fn what_has_no_form_in_the_file_is_not_saved() {
-    let far = i64::MAX as usize + 1;
+    let far = i64::MAX as usize;
     let cases = [
         (
             All {
@@ -205,6 +276,13 @@ fn what_has_no_form_in_the_file_is_not_saved() {
             },
             "/all/places: is 9223372036854775808, out of the range of what it stands for",
         ),
+        (
+            All {
+                count: far + 1,
+                ..plain()
+            },
+            "/all/count: is 9223372036854775808, out of the range of what it stands for",
+        ),
     ];
     for (all, wanted) in cases {
         let mut root = Group::default();
@@ -217,7 +295,7 @@ fn what_has_no_form_in_the_file_is_not_saved() {
 fn what_stands_for_no_value_is_refused_with_its_place() {
     let other_nan = f64::from_bits(0xfff8_0000_0000_0123);
     let table = |rows, columns, values| Value::Grid(Grid::new(rows, columns, values).unwrap());
-    let cases: [(&str, Member, &str); 14] = [
+    let cases: [(&str, Member, &str); 15] = [
         (
             "range",
             Value::Reals(vec![1.0]).into(),
@@ -230,7 +308,12 @@ fn what_stands_for_no_value_is_refused_with_its_place() {
         ),
         (
             "places",
-            Value::Wholes(vec![1, -2]).into(),
+            Value::Wholes(vec![1, 0]).into(),
+            "is 0, and a place in a list is counted from 1",
+        ),
+        (
+            "count",
+            Value::Whole(-2).into(),
             "is -2, out of the range of what it stands for",
         ),
         (

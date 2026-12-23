@@ -2,7 +2,7 @@
 //! program's own, a [`record!`](crate::record) there.
 
 use super::ProjectError;
-use super::record::{Field, Stored, if_known, known};
+use super::record::{Field, PlaceInList, Stored, if_known, known};
 use super::tree::{Data, Grid, Group, Member, Value};
 use crate::feffdat::{FeffPath, PathParams};
 use crate::fit::{Best, FeffitResult, NoErrors, PathParam};
@@ -62,9 +62,9 @@ record! {
         covar as "covariance",
         on_bound,
         without_effect,
-        nvarys,
-        nfree,
-        ndata,
+        nvarys: number,
+        nfree: number,
+        ndata: number,
         n_idp,
         nfev,
         info,
@@ -88,7 +88,7 @@ fn one_covariance_each(result: &FeffitResult, _: &mut Group) -> Done<()> {
 
 record! {
     enum NoErrors: "NXcollection" {
-        "too few points" = Points { n_idp, nvarys },
+        "too few points" = Points { n_idp, nvarys: number },
         "no misfit" = NoMisfit,
         "search gave up" = Search { nfev },
         "no effect" = Flat(variables),
@@ -140,7 +140,16 @@ fn column<T>(name: &str, count: usize, group: &Group) -> Done<Vec<T>>
 where
     Vec<T>: Stored,
 {
-    let column = Vec::<T>::take(name, group)?;
+    of_every_row(name, count, Vec::take(name, group)?)
+}
+
+/// The same of places.
+fn column_of_places(name: &str, count: usize, group: &Group) -> Done<Vec<usize>> {
+    let PlaceInList(column) = PlaceInList::take(name, group)?;
+    of_every_row(name, count, column)
+}
+
+fn of_every_row<T>(name: &str, count: usize, column: Vec<T>) -> Done<Vec<T>> {
     if column.len() == count {
         return Ok(column);
     }
@@ -190,9 +199,9 @@ impl Stored for Vec<PathParam> {
         let mut member = values.collect::<Vec<Best>>().store()?;
         if let Member::Group(group) = &mut member {
             let datasets: Vec<usize> = self.iter().map(|param| param.dataset).collect();
-            datasets.put("dataset", None, group)?;
+            PlaceInList(datasets).put("dataset", None, group)?;
             let paths: Vec<usize> = self.iter().map(|param| param.path).collect();
-            paths.put("path", None, group)?;
+            PlaceInList(paths).put("path", None, group)?;
         }
         Ok(member)
     }
@@ -200,8 +209,8 @@ impl Stored for Vec<PathParam> {
     fn read(member: &Member) -> Done<Vec<PathParam>> {
         let values = Vec::<Best>::read(member)?;
         let group = member.as_group()?;
-        let datasets: Vec<usize> = column("dataset", values.len(), group)?;
-        let paths: Vec<usize> = column("path", values.len(), group)?;
+        let datasets = column_of_places("dataset", values.len(), group)?;
+        let paths = column_of_places("path", values.len(), group)?;
         let rows = values.into_iter().zip(datasets).zip(paths);
         Ok(rows
             .map(|((best, dataset), path)| PathParam {

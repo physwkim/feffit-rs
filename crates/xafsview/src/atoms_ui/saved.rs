@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use feffit::feffinp::Edge;
-use feffit::project::{Group, ProjectError, record};
+use feffit::project::{Group, PlaceInList, ProjectError, record};
 
 use super::{
     A, ALPHA, AtomsTab, B, BETA, BackendSel, C, CLUSTER_SIZE, FeffTab, GAMMA, RunSummary,
@@ -45,7 +45,7 @@ record! {
         edge,
         space_group,
         cluster_size in "angstrom",
-        absorber,
+        absorber: place,
     } "sites": "NXcollection" {
         element,
         x,
@@ -77,7 +77,7 @@ fn a_cell_the_fields_take(cell: &AtomsSaved, group: &mut Group) -> Result<(), Pr
     let sites = cell.element.len();
     // Without a site the tab has it at the first, which is still to be added.
     if cell.absorber >= sites.max(1) {
-        let problem = format!("is {}, and there are {sites} sites", cell.absorber);
+        let problem = format!("is {}, of {sites} sites", PlaceInList(cell.absorber));
         return Err(ProjectError::at("/absorber", problem));
     }
     Ok(())
@@ -307,7 +307,7 @@ mod tests {
         for (name, value, problem) in [
             ("alpha", 180.0.store(), "is 180, outside 1 to 179"),
             ("space_group", 231.store(), "is 231, outside 1 to 230"),
-            ("absorber", 2.store(), "is 2, and there are 2 sites"),
+            ("absorber", 3.store(), "is 3, of 2 sites"),
         ] {
             assert_eq!(
                 set(name, value),

@@ -122,7 +122,7 @@ feffit::record! { struct Model: "NXcollection" { paths, params, user_funcs, fit 
 feffit::record! {
     struct Row: "NXcollection" {
         label,
-        number,
+        number: number,
         reff in "angstrom",
         enabled,
         feff as "file",

@@ -1,6 +1,6 @@
 //! The peak-fit window in a project file.
 
-use feffit::project::{Field, Group, Member, ProjectError, Stored, record};
+use feffit::project::{Field, Group, Member, PlaceInList, ProjectError, Stored, record};
 use feffit::xasdata::process::peakfit::Shape;
 
 use super::{Fitted, PeakFitWindow, Region, Remarks, Row, SeqRow, Sequence, Setup, Shown};
@@ -29,7 +29,7 @@ record! {
         target,
         region,
         lineshapes,
-        added,
+        added: number,
         step,
         peak,
         components as "show_components",
@@ -125,8 +125,11 @@ fn the_same_lineshapes_for_each_group(
         let same = fit.lineshapes.len() == with.lineshapes.len()
             && pairs.all(|(a, b)| (&a.name, a.shape, a.fixed) == (&b.name, b.shape, b.fixed));
         if !same {
-            let problem = format!("has other lineshapes at {i} than at {first}, counted from 0");
-            return Err(ProjectError::at("/rows", problem));
+            let problem = format!("has other lineshapes than {}", PlaceInList(first).member());
+            return Err(ProjectError::at(
+                format!("/rows/{}", PlaceInList(i).member()),
+                problem,
+            ));
         }
     }
     Ok(())

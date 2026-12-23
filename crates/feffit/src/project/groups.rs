@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use super::ProjectError;
-use super::record::{Stored, numbered, put, take};
+use super::record::{PlaceInList, Stored, numbered, put, take};
 use super::tree::{Attribute, Group, Link, Member};
 use crate::record;
 use crate::xafsft::Window;
@@ -55,7 +55,7 @@ record! {
         pre2 in "eV",
         norm1 in "eV",
         norm2 in "eV",
-        nnorm,
+        nnorm: number,
         rbkg in "angstrom",
         bkg_gave_up,
     }
@@ -102,7 +102,7 @@ record! {
     struct PreEdgeParams: "NXparameters" {
         e0 in "eV",
         step,
-        nnorm,
+        nnorm: number,
         nvict,
         npre,
         pre1 in "eV",
@@ -116,7 +116,7 @@ record! {
 record! {
     struct AutobkParams: "NXparameters" {
         rbkg in "angstrom",
-        nknots,
+        nknots: number,
         ek0 in "eV",
         edge_step,
         kmin in "1/angstrom",
@@ -124,9 +124,9 @@ record! {
         kweight,
         dk in "1/angstrom",
         win as "window",
-        nfft,
+        nfft: number,
         kstep in "1/angstrom",
-        nclamp,
+        nclamp: number,
         clamp_lo,
         clamp_hi,
         k_std in "1/angstrom",
@@ -142,7 +142,7 @@ record! {
         dk in "1/angstrom",
         window,
         rmax_out in "angstrom",
-        nfft,
+        nfft: number,
         kstep in "1/angstrom",
     }
 }
@@ -155,29 +155,29 @@ record! {
         rweight,
         window,
         qmax_out in "1/angstrom",
-        nfft,
+        nfft: number,
     }
 }
 
 record! {
-    struct ColumnsRead: "NXparameters" { spec as "mu", unit, reference, monitors, skip, labels }
+    struct ColumnsRead: "NXparameters" { spec as "mu", unit, reference, monitors, skip: number, labels }
 }
 
 record! {
     enum MuSpec: "NXparameters" {
-        "transmission" = Transmission { energy, i0, it },
-        "fluorescence" = Fluorescence { energy, i0, channels },
-        "reference" = Reference { energy, it, iref },
-        "mu" = Raw { energy, mu },
+        "transmission" = Transmission { energy, i0: place, it: place },
+        "fluorescence" = Fluorescence { energy, i0: place, channels: place },
+        "reference" = Reference { energy, it: place, iref: place },
+        "mu" = Raw { energy, mu: place },
     }
 }
 
 record! {
-    struct EnergyColumn: "NXparameters" { index, unit }
+    struct EnergyColumn: "NXparameters" { index: place, unit }
 }
 
 record! {
-    struct ReferenceColumns: "NXparameters" { it, iref }
+    struct ReferenceColumns: "NXparameters" { it: place, iref: place }
 }
 
 record! {
@@ -239,20 +239,22 @@ record! {
     enum MonitorPolicy { AsRecorded = "as recorded", ClampNonPositive = "clamped above 0" }
 }
 
-/// The labels of columns, by index.
+/// The labels of columns, by their places.
 impl Stored for BTreeMap<usize, String> {
     fn store(&self) -> Result<Member, ProjectError> {
         let mut group = Group::of_class("NXcollection");
         let (columns, labels): (Vec<usize>, Vec<String>) =
             self.iter().map(|(&i, label)| (i, label.clone())).unzip();
-        group.members.insert("columns".to_owned(), columns.store()?);
+        group
+            .members
+            .insert("columns".to_owned(), PlaceInList(columns).store()?);
         group.members.insert("labels".to_owned(), labels.store()?);
         Ok(group.into())
     }
 
     fn read(member: &Member) -> Result<Self, ProjectError> {
         let group = member.as_group()?;
-        let columns: Vec<usize> = super::Field::take("columns", group)?;
+        let PlaceInList(columns): PlaceInList<Vec<usize>> = super::Field::take("columns", group)?;
         let labels: Vec<String> = super::Field::take("labels", group)?;
         Ok(columns.into_iter().zip(labels).collect())
     }

@@ -1,6 +1,6 @@
 //! The batch window in a project file.
 
-use feffit::project::{Group, Member, ProjectError, Stored};
+use feffit::project::{Group, Member, PlaceInList, ProjectError, Stored};
 use feffit::record;
 
 use super::*;
@@ -10,21 +10,44 @@ record! {
     struct GroupRun: "NXcollection" { of as "group", label, ran as "run" }
 }
 
-record! {
-    struct BatchRuns: "NXcollection" { inputs as "setup", runs } with own_runs
+/// [`BatchRuns`] with their paths as [`FitInputs::in_file`] has them.
+struct RunsInFile {
+    inputs: FitInputs,
+    runs: Vec<GroupRun>,
 }
 
-fn own_runs(all: &BatchRuns, _: &mut Group) -> Result<(), ProjectError> {
-    for (i, run) in all.runs.iter().enumerate() {
-        if let Ok(ran) = &run.ran {
+record! {
+    struct RunsInFile: "NXcollection" { inputs as "setup", runs }
+}
+
+fn each_ran(
+    mut runs: Vec<GroupRun>,
+    of: impl Fn(Ran) -> Result<Ran, ProjectError>,
+) -> Result<Vec<GroupRun>, ProjectError> {
+    for (i, run) in runs.iter_mut().enumerate() {
+        if let Ok(ran) = &mut run.ran {
             let of_run = |e: ProjectError| {
-                let run = e.inside("run").inside(&format!("{:05}", i + 1));
+                let run = e.inside("run").inside(&PlaceInList(i).member());
                 run.inside("runs")
             };
-            all.inputs.made(ran).map_err(of_run)?;
+            *ran = of(ran.clone()).map_err(of_run)?;
         }
     }
-    Ok(())
+    Ok(runs)
+}
+
+impl Stored for BatchRuns {
+    fn store(&self) -> Result<Member, ProjectError> {
+        let BatchRuns { inputs, runs } = self.clone();
+        let runs = each_ran(runs, |ran| inputs.in_file(ran))?;
+        RunsInFile { inputs, runs }.store()
+    }
+
+    fn read(member: &Member) -> Result<Self, ProjectError> {
+        let RunsInFile { inputs, runs } = RunsInFile::read(member)?;
+        let runs = each_ran(runs, |ran| inputs.out_of_file(ran))?;
+        Ok(BatchRuns { inputs, runs })
+    }
 }
 
 /// Which of [`SAVE_ITEMS`] are to be saved, by their names there.
@@ -60,7 +83,7 @@ pub struct Batch {
 }
 
 record! {
-    struct Batch: "NXcollection" { runs as "last_run", items, path_from, path_to, show_all_fits }
+    struct Batch: "NXcollection" { runs as "last_run", items, path_from: number, path_to: number, show_all_fits }
     with within_limits
 }
 
@@ -233,8 +256,8 @@ mod tests {
         for (place, to, problem) in [
             (
                 path,
-                Value::Wholes(vec![1; 8]),
-                "has 1, and the setup has 1, from 0",
+                Value::Wholes(vec![2; 8]),
+                "has 2, and that is no fitted path of the setup",
             ),
             ("path_from", Value::Whole(0), "is 0, not in 1 to 99"),
             ("path_to", Value::Whole(100), "is 100, not in 1 to 99"),

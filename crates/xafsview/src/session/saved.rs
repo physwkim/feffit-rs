@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 
 use feffit::project::{
-    Field, Group, Member, ProjectError, Stored, put_groups, record, take_groups,
+    Field, Group, Member, PlaceInList, ProjectError, Stored, put_groups, record, take_groups,
 };
 use feffit::xasdata::Folders;
 
@@ -94,7 +94,7 @@ struct Selection {
 struct Stamps(Vec<Stamp>);
 
 record! {
-    struct Selection: "NXparameters" { stamps, current, checked } with of_its_groups
+    struct Selection: "NXparameters" { stamps, current: place, checked: place } with of_its_groups
 }
 
 impl Stored for Stamps {
@@ -121,16 +121,16 @@ fn of_its_groups(selection: &Selection, _: &mut Group) -> Result<(), ProjectErro
     } = selection;
     let mut seen = HashSet::new();
     if let Some(i) = stamps.iter().position(|stamp| !seen.insert(stamp.id)) {
-        let problem = format!("has the group at {i} twice");
+        let problem = format!("has the group at {} twice", PlaceInList(i));
         return Err(ProjectError::at("/stamps", problem));
     }
     let count = stamps.len();
     if let Some(i) = current.filter(|&i| i >= count) {
-        let problem = format!("is {i}, of {count} groups counted from 0");
+        let problem = format!("is {}, of {count} groups", PlaceInList(i));
         return Err(ProjectError::at("/current", problem));
     }
-    if let Some(i) = checked.iter().find(|&&i| i >= count) {
-        let problem = format!("has {i}, of {count} groups counted from 0");
+    if let Some(&i) = checked.iter().find(|&&i| i >= count) {
+        let problem = format!("has {}, of {count} groups", PlaceInList(i));
         return Err(ProjectError::at("/checked", problem));
     }
     if !checked.is_sorted_by(|a, b| a < b) {
@@ -373,12 +373,12 @@ mod tests {
             let texts: Vec<String> = texts.iter().map(|text| text.to_string()).collect();
             texts.store().unwrap()
         };
-        let places = |places: &[usize]| places.to_vec().store().unwrap();
+        let places = |places: &[i64]| places.to_vec().store().unwrap();
         for (field, value, problem) in [
             (
                 "stamps",
                 stamps(&["1 2 3", "1 4 5"]),
-                "has the group at 1 twice",
+                "has the group at 2 twice",
             ),
             (
                 "stamps",
@@ -390,19 +390,16 @@ mod tests {
                 stamps(&["1 2 3", "02 4 5"]),
                 "is not as this program writes it",
             ),
+            ("current", 3_i64.store().unwrap(), "is 3, of 2 groups"),
             (
                 "current",
-                2_usize.store().unwrap(),
-                "is 2, of 2 groups counted from 0",
+                0_i64.store().unwrap(),
+                "is 0, and a place in a list is counted from 1",
             ),
+            ("checked", places(&[1, 3]), "has 3, of 2 groups"),
             (
                 "checked",
-                places(&[0, 2]),
-                "has 2, of 2 groups counted from 0",
-            ),
-            (
-                "checked",
-                places(&[1, 0]),
+                places(&[2, 1]),
                 "is not in the order of the groups, each once",
             ),
             (

@@ -1,7 +1,7 @@
 //! The windows of the linear combinations and of the component analysis in a
 //! project file.
 
-use feffit::project::{Field, Group, Member, ProjectError};
+use feffit::project::{Field, Group, Member, PlaceInList, ProjectError};
 
 use super::shared::saved::ENERGY;
 use super::{
@@ -54,7 +54,7 @@ feffit::record! {
         shared,
         weights,
         stderr,
-        on_bound,
+        on_bound: place,
         total,
         rfactor,
         redchi as "reduced_chi_square",
@@ -92,8 +92,8 @@ fn a_weight_for_each_spectrum(fit: &LcfFit, group: &mut Group) -> Result<(), Pro
         return Err(ProjectError::at("/weights", problem));
     }
     group.check_length("stderr", "weights")?;
-    if let Some(k) = fit.on_bound.iter().find(|&&k| k >= weights) {
-        let problem = format!("has {k}, of {weights} weights counted from 0");
+    if let Some(&k) = fit.on_bound.iter().find(|&&k| k >= weights) {
+        let problem = format!("has {}, of {weights} weights", PlaceInList(k));
         return Err(ProjectError::at("/on_bound", problem));
     }
     group.check_length("curves/fit", ENERGY)?;
@@ -113,9 +113,11 @@ fn the_same_standards_for_each_group(
     for (i, row) in series.rows.iter().enumerate() {
         let found = row.fit.as_ref().map_or(wanted, |fit| fit.weights.len());
         if found != wanted {
-            let problem =
-                format!("has {found} weights for {wanted} standards at {i}, counted from 0");
-            return Err(ProjectError::at("/rows", problem));
+            let problem = format!("has {found} weights for {wanted} standards");
+            return Err(ProjectError::at(
+                format!("/rows/{}", PlaceInList(i).member()),
+                problem,
+            ));
         }
     }
     Ok(())
@@ -204,7 +206,7 @@ feffit::record! {
         use_flat,
         emin in "eV",
         emax in "eV",
-        ncomps as "components",
+        ncomps: number as "components",
         unknown,
         trained,
         reconstruction,
@@ -225,7 +227,7 @@ feffit::record! {
         trained_on,
         left_out,
         unknown,
-        ncomps as "components",
+        ncomps: number as "components",
         shared,
         fit,
     }

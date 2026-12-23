@@ -732,6 +732,62 @@ fn a_word_or_a_number_that_stands_for_nothing_is_refused_at_its_place() {
     );
 }
 
+/// As the lists of a project number their members.
+#[test]
+fn the_columns_of_a_group_are_counted_from_1() {
+    let mut foil = full();
+    foil.columns_read.as_mut().unwrap().spec = MuSpec::Reference {
+        energy: EnergyColumn {
+            index: 0,
+            unit: None,
+        },
+        it: 2,
+        iref: 3,
+    };
+    let mut raw = foil.clone();
+    raw.columns_read.as_mut().unwrap().spec = MuSpec::Raw {
+        energy: EnergyColumn {
+            index: 0,
+            unit: None,
+        },
+        mu: 1,
+    };
+    let root = tree_of(&[full(), foil, raw]);
+    for (place, counted) in [
+        ("/g00001/source/columns/mu/energy/index", vec![2]),
+        ("/g00001/source/columns/mu/i0", vec![3]),
+        ("/g00001/source/columns/mu/channels", vec![8, 4, 6]),
+        ("/g00001/source/columns/reference/it", vec![5]),
+        ("/g00001/source/columns/reference/iref", vec![7]),
+        ("/g00001/source/columns/labels/columns", vec![2, 8]),
+        ("/g00002/source/columns/mu/energy/index", vec![1]),
+        ("/g00002/source/columns/mu/it", vec![3]),
+        ("/g00002/source/columns/mu/iref", vec![4]),
+        ("/g00003/source/columns/mu/mu", vec![2]),
+    ] {
+        let with = |numbers: &[i64]| {
+            let mut root = root.clone();
+            let Member::Data(data) = member_at(&mut root, place) else {
+                panic!("{place}");
+            };
+            let single = matches!(data.value, Value::Whole(_));
+            data.value = match numbers {
+                &[number] if single => Value::Whole(number),
+                _ => Value::Wholes(numbers.to_vec()),
+            };
+            root
+        };
+        assert!(with(&counted) == root, "{place}");
+
+        let last = counted.len() - 1;
+        let mut from_zero = counted;
+        from_zero[last] = 0;
+        let (at, problem) = refused(&again, with(&from_zero));
+        assert_eq!(at, place);
+        assert!(problem.starts_with("is 0, "), "{place}: {problem}");
+    }
+}
+
 #[test]
 fn the_groups_of_a_project_are_numbered_without_a_gap() {
     let root = tree_of(&[full(), only_chi(), XasGroup::default()]);

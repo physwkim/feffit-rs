@@ -16,6 +16,9 @@ type Done<T> = Result<T, ProjectError>;
 const UNSET: &str = "unset";
 
 /// A value that is one member of the tree.
+#[diagnostic::on_unimplemented(
+    note = "a field that is a `usize` is marked `place` or `number` in `record!`"
+)]
 pub trait Stored: Sized {
     /// The member that holds it.
     fn store(&self) -> Result<Member, ProjectError>;
@@ -37,6 +40,16 @@ pub trait Field: Sized {
 
     fn take(name: &str, group: &Group) -> Result<Self, ProjectError>;
 }
+
+/// A place in a list, or places in it. The program counts it from 0 and a file
+/// from 1, as the names of the members of a list are, so that it is the number
+/// in the name of the member it stands for. It is shown as the file has it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlaceInList<T>(pub T);
+
+/// A whole number that is no [`PlaceInList`]: a count, or one that a user typed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Number<T>(pub T);
 
 fn is_unset(name: &str, group: &Group) -> bool {
     matches!(group.attributes.get(UNSET), Some(Attribute::Texts(names)) if names.iter().any(|n| n == name))
@@ -62,6 +75,34 @@ impl<T: Stored> Field for T {
     fn take(name: &str, group: &Group) -> Done<T> {
         let member = group.members.get(name).ok_or_else(|| not_there(name))?;
         T::read(member).map_err(|e| e.inside(name))
+    }
+}
+
+impl<T: Clone> Field for PlaceInList<Option<T>>
+where
+    PlaceInList<T>: Stored,
+{
+    fn put(&self, name: &str, units: Option<&str>, group: &mut Group) -> Done<()> {
+        self.0.clone().map(PlaceInList).put(name, units, group)
+    }
+
+    fn take(name: &str, group: &Group) -> Done<PlaceInList<Option<T>>> {
+        let place: Option<PlaceInList<T>> = Field::take(name, group)?;
+        Ok(PlaceInList(place.map(|PlaceInList(place)| place)))
+    }
+}
+
+impl<T: Clone> Field for Number<Option<T>>
+where
+    Number<T>: Stored,
+{
+    fn put(&self, name: &str, units: Option<&str>, group: &mut Group) -> Done<()> {
+        self.0.clone().map(Number).put(name, units, group)
+    }
+
+    fn take(name: &str, group: &Group) -> Done<Number<Option<T>>> {
+        let number: Option<Number<T>> = Field::take(name, group)?;
+        Ok(Number(number.map(|Number(number)| number)))
     }
 }
 
@@ -127,6 +168,11 @@ impl<T: Stored> Field for Option<T> {
 /// # Ok::<(), feffit::project::ProjectError>(())
 /// ```
 ///
+/// A field that is a `usize`, or a list of them, says which it is: `at: place`
+/// is a [`PlaceInList`](crate::project::PlaceInList), counted from 1 in the
+/// file, and `points: number` a [`Number`](crate::project::Number) as it is. It
+/// does not compile without.
+///
 /// Sections after the fields put the fields they list in a group of their
 /// own. `with` names a function that is given the value and its group after
 /// them all, to refuse what does not fit together ([`Group::check_length`])
@@ -139,16 +185,17 @@ impl<T: Stored> Field for Option<T> {
 #[macro_export]
 macro_rules! record {
     (struct $of:ident: $class:literal {
-        $($field:ident $(as $name:literal)? $(in $units:literal)?),* $(,)?
+        $($field:ident $(: $mark:ident)? $(as $name:literal)? $(in $units:literal)?),* $(,)?
     } $($section:literal: $section_class:literal {
-        $($inner:ident $(as $inner_name:literal)? $(in $inner_units:literal)?),* $(,)?
+        $($inner:ident $(: $inner_mark:ident)? $(as $inner_name:literal)?
+            $(in $inner_units:literal)?),* $(,)?
     })* $(with $finish:path)?) => {
         impl $crate::project::Stored for $of {
             fn store(&self) -> Result<$crate::project::Member, $crate::project::ProjectError> {
                 let $of { $($field,)* $($($inner,)*)* } = self;
                 let mut group = $crate::project::Group::of_class($class);
                 $($crate::project::Field::put(
-                    $field,
+                    $crate::record!(@put [$($mark)?] $field),
                     $crate::record!(@name $field $($name)?),
                     $crate::record!(@units $($units)?),
                     &mut group,
@@ -156,7 +203,7 @@ macro_rules! record {
                 $(
                     let mut section = $crate::project::Group::of_class($section_class);
                     $($crate::project::Field::put(
-                        $inner,
+                        $crate::record!(@put [$($inner_mark)?] $inner),
                         $crate::record!(@name $inner $($inner_name)?),
                         $crate::record!(@units $($inner_units)?),
                         &mut section,
@@ -172,14 +219,14 @@ macro_rules! record {
             ) -> Result<Self, $crate::project::ProjectError> {
                 let group = member.as_group()?;
                 Ok($of {
-                    $($field: $crate::project::Field::take(
+                    $($field: $crate::record!(@take [$($mark)?] $crate::project::Field::take(
                         $crate::record!(@name $field $($name)?),
                         group,
-                    )?,)*
-                    $($($inner: $crate::project::Field::take(
+                    )?),)*
+                    $($($inner: $crate::record!(@take [$($inner_mark)?] $crate::project::Field::take(
                         $crate::record!(@name $inner $($inner_name)?),
                         group.section($section)?,
-                    ).map_err(|e| e.inside($section))?,)*)*
+                    ).map_err(|e| e.inside($section))?),)*)*
                 })
             }
         }
@@ -189,7 +236,7 @@ macro_rules! record {
 
     (enum $of:ident: $class:literal {
         $($word:literal = $variant:ident $({
-            $($field:ident $(as $name:literal)? $(in $units:literal)?),* $(,)?
+            $($field:ident $(: $mark:ident)? $(as $name:literal)? $(in $units:literal)?),* $(,)?
         })? $(($($part:ident),*))?),* $(,)?
     }) => {
         impl $crate::project::Stored for $of {
@@ -198,7 +245,7 @@ macro_rules! record {
                 let kind = match self {
                     $($of::$variant $({ $($field),* })? $(($($part),*))? => {
                         $($($crate::project::Field::put(
-                            $field,
+                            $crate::record!(@put [$($mark)?] $field),
                             $crate::record!(@name $field $($name)?),
                             $crate::record!(@units $($units)?),
                             &mut group,
@@ -223,10 +270,10 @@ macro_rules! record {
                 let kind: String = $crate::project::Field::take("kind", group)?;
                 match kind.as_str() {
                     $($word => Ok($of::$variant $({
-                        $($field: $crate::project::Field::take(
+                        $($field: $crate::record!(@take [$($mark)?] $crate::project::Field::take(
                             $crate::record!(@name $field $($name)?),
                             group,
-                        )?,)*
+                        )?),)*
                     })? $((
                         $($crate::project::Field::take(stringify!($part), group)?,)*
                     ))?),)*
@@ -262,6 +309,12 @@ macro_rules! record {
 
     (@name $field:ident) => { stringify!($field) };
     (@name $field:ident $name:literal) => { $name };
+    (@put [] $value:ident) => { $value };
+    (@put [place] $value:ident) => { &$crate::project::PlaceInList($value.clone()) };
+    (@put [number] $value:ident) => { &$crate::project::Number($value.clone()) };
+    (@take [] $taken:expr) => { $taken };
+    (@take [place] $taken:expr) => {{ let $crate::project::PlaceInList(value) = $taken; value }};
+    (@take [number] $taken:expr) => {{ let $crate::project::Number(value) = $taken; value }};
     (@units) => { None };
     (@units $units:literal) => { Some($units) };
 }
@@ -479,11 +532,69 @@ macro_rules! whole {
     )*};
 }
 
-whole!(i32, usize, u16, u32);
+whole!(i32, u16, u32);
+
+impl Stored for Number<usize> {
+    fn store(&self) -> Done<Member> {
+        whole::<_, i64>(self.0)?.store()
+    }
+
+    fn read(member: &Member) -> Done<Number<usize>> {
+        whole(i64::read(member)?).map(Number)
+    }
+}
+
+impl PlaceInList<usize> {
+    /// The name of the member of a list at this place.
+    pub fn member(self) -> String {
+        format!("{self:05}")
+    }
+
+    fn counted(self) -> u128 {
+        self.0 as u128 + 1
+    }
+
+    fn from_counted(counted: i64) -> Done<usize> {
+        if counted < 1 {
+            let problem = format!("is {counted}, and a place in a list is counted from 1");
+            return Err(ProjectError::at("", problem));
+        }
+        whole(counted - 1)
+    }
+}
+
+impl std::fmt::Display for PlaceInList<usize> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.counted().fmt(f)
+    }
+}
+
+impl Stored for PlaceInList<usize> {
+    fn store(&self) -> Done<Member> {
+        whole::<_, i64>(self.counted())?.store()
+    }
+
+    fn read(member: &Member) -> Done<PlaceInList<usize>> {
+        PlaceInList::from_counted(i64::read(member)?).map(PlaceInList)
+    }
+}
+
+impl Stored for PlaceInList<Vec<usize>> {
+    fn store(&self) -> Done<Member> {
+        let counted = self.0.iter().map(|&at| whole(PlaceInList(at).counted()));
+        counted.collect::<Done<Vec<i64>>>()?.store()
+    }
+
+    fn read(member: &Member) -> Done<PlaceInList<Vec<usize>>> {
+        let counted = Vec::<i64>::read(member)?.into_iter();
+        let places: Done<_> = counted.map(PlaceInList::from_counted).collect();
+        places.map(PlaceInList)
+    }
+}
 
 /// The names of the members of a list, in its order.
 pub(super) fn numbered(prefix: &'static str) -> impl Iterator<Item = String> {
-    (1..).map(move |n| format!("{prefix}{n:05}"))
+    (0..).map(move |at| format!("{prefix}{}", PlaceInList(at).member()))
 }
 
 /// As its digits: a number of the file has a sign.

@@ -1,6 +1,6 @@
 //! A fit in a project file: its setup, and what a run of it made.
 
-use feffit::project::{Group, Member, ProjectError, Stored};
+use feffit::project::{Group, Member, PlaceInList, ProjectError, Stored};
 use feffit::record;
 
 use super::*;
@@ -64,7 +64,7 @@ impl Stored for FeffData {
 record! {
     struct PathRow: "NXcollection" {
         label,
-        number,
+        number: number,
         enabled,
         feff as "file",
         degen,
@@ -84,7 +84,7 @@ fn own_numbers(paths: &[PathRow]) -> Done<()> {
         Some(i) => {
             let problem = format!("is {}, as of a path before it", paths[i].number);
             let number = ProjectError::at("/number", problem);
-            Err(number.inside(&format!("{:05}", i + 1)).inside("paths"))
+            Err(number.inside(&PlaceInList(i).member()).inside("paths"))
         }
     }
 }
@@ -195,9 +195,30 @@ record! {
 }
 
 impl FitInputs {
-    /// That `ran` is of these: it has a model if they do and a result if they
-    /// were fitted, and what it gave for a path is of a path of theirs.
-    pub(crate) fn made(&self, ran: &Ran) -> Done<()> {
+    /// `ran`, made of these, with the paths of its result by their places in
+    /// the list of all the paths, which is the one a file has, instead of in
+    /// that of the fitted ones.
+    pub(crate) fn in_file(&self, ran: Ran) -> Done<Ran> {
+        let fitted = self.fitted_at();
+        self.made(ran, |path| fitted.get(path).copied())
+    }
+
+    /// The other way round.
+    pub(crate) fn out_of_file(&self, ran: Ran) -> Done<Ran> {
+        let fitted = self.fitted_at();
+        self.made(ran, |path| fitted.iter().position(|&at| at == path))
+    }
+
+    fn fitted_at(&self) -> Vec<usize> {
+        let paths = self.model.iter().flat_map(|model| &model.paths);
+        let fitted = paths.enumerate().filter(|(_, path)| path.enabled);
+        fitted.map(|(at, _)| at).collect()
+    }
+
+    /// `ran` with its paths put `to` other places, if it is of these: it has a
+    /// model if they do and a result if they were fitted, and what it gave for
+    /// a path is of a path of theirs.
+    fn made(&self, mut ran: Ran, to: impl Fn(usize) -> Option<usize>) -> Done<Ran> {
         let model = self.model.as_ref();
         let fitted = model.is_some_and(|model| model.fit);
         for (place, there, wanted, what) in [
@@ -216,26 +237,45 @@ impl FitInputs {
                 return Err(ProjectError::at(place, problem));
             }
         }
-        let paths = self.paths().len();
-        for of in ran.result.iter().flat_map(|result| &result.path_params) {
-            for (name, index, count) in [("path", of.path, paths), ("dataset", of.dataset, 1)] {
-                if index >= count {
-                    let place = format!("/result/path_parameters/{name}");
-                    let problem = format!("has {index}, and the setup has {count}, from 0");
-                    return Err(ProjectError::at(place, problem));
-                }
+        let params = ran.result.iter_mut().flat_map(|r| &mut r.path_params);
+        for of in params {
+            let has = |at, but: &str| format!("has {}, and {but}", PlaceInList(at));
+            if of.dataset > 0 {
+                let problem = has(of.dataset, "the setup is of one data set");
+                let place = "/result/path_parameters/dataset";
+                return Err(ProjectError::at(place, problem));
             }
+            of.path = to(of.path).ok_or_else(|| {
+                let problem = has(of.path, "that is no fitted path of the setup");
+                ProjectError::at("/result/path_parameters/path", problem)
+            })?;
         }
-        Ok(())
+        Ok(ran)
     }
 }
 
-record! {
-    struct LastRun: "NXcollection" { inputs as "setup", ran as "run" } with own_run
+/// A [`LastRun`] with its paths as [`FitInputs::in_file`] has them.
+struct RunInFile {
+    inputs: FitInputs,
+    ran: Ran,
 }
 
-fn own_run(last: &LastRun, _: &mut Group) -> Done<()> {
-    last.inputs.made(&last.ran).map_err(|e| e.inside("run"))
+record! {
+    struct RunInFile: "NXcollection" { inputs as "setup", ran as "run" }
+}
+
+impl Stored for LastRun {
+    fn store(&self) -> Done<Member> {
+        let LastRun { inputs, ran } = self.clone();
+        let ran = inputs.in_file(ran).map_err(|e| e.inside("run"))?;
+        RunInFile { inputs, ran }.store()
+    }
+
+    fn read(member: &Member) -> Done<LastRun> {
+        let RunInFile { inputs, ran } = RunInFile::read(member)?;
+        let ran = inputs.out_of_file(ran).map_err(|e| e.inside("run"))?;
+        Ok(LastRun { inputs, ran })
+    }
 }
 
 /// What a project keeps of [`FeffitUi`].
@@ -662,9 +702,9 @@ mod tests {
         };
         let paths = "last_run/run/result/path_parameters";
         for (place, to, problem) in [
-            ("path", 2, "has 2, and the setup has 2, from 0"),
-            ("path", -1, ""),
-            ("dataset", 1, "has 1, and the setup has 1, from 0"),
+            ("path", 3, "has 3, and that is no fitted path of the setup"),
+            ("path", 0, "is 0, and a place in a list is counted from 1"),
+            ("dataset", 2, "has 2, and the setup is of one data set"),
         ] {
             let place = format!("{paths}/{place}");
             let told = refused(&ui, |tab| first(to)(value(tab, &place)));
@@ -694,6 +734,50 @@ mod tests {
             let told = refused(&ui, |tab| unset(tab, place));
             assert!(told.contains(problem), "{told}");
         }
+    }
+
+    #[test]
+    fn a_fitted_value_is_stored_with_the_number_of_its_path_in_the_setup() {
+        let mut ui = fitting();
+        ui.paths[0].enabled = false;
+        ui.run_group(&copper()).unwrap();
+        let of_paths = |ui: &FeffitUi| {
+            let last = ui.last_run.as_ref().unwrap();
+            let saved = last.inputs.saved_paths(&last.ran);
+            let told = saved
+                .iter()
+                .map(|p| (p.number, p.file.clone(), p.params.clone()));
+            told.collect::<Vec<_>>()
+        };
+        let before = of_paths(&ui);
+        assert!(!before[0].2.is_empty(), "{before:?}");
+
+        let mut root = Group::default();
+        put_part(&mut root, &ui).unwrap();
+        let place = "project/feffit/last_run/run/result/path_parameters/path";
+        let Value::Wholes(paths) = value(&mut root, place) else {
+            panic!("no places");
+        };
+        assert!(paths.iter().all(|&at| at == 2), "{paths:?}");
+        let label = "project/feffit/last_run/setup/model/paths/00002/label";
+        assert_eq!(
+            *value(&mut root, label),
+            Value::Text("feff0002.dat".to_owned())
+        );
+
+        let mut opened = FeffitUi::default();
+        restored(&ui, &mut opened);
+        assert_eq!(of_paths(&opened), before);
+
+        let place = place.trim_start_matches("project/feffit/");
+        let told = refused(&ui, |tab| {
+            let Value::Wholes(paths) = value(tab, place) else {
+                panic!("no places");
+            };
+            paths[0] = 1;
+        });
+        let wanted = "has 1, and that is no fitted path of the setup";
+        assert_eq!(told, format!("/project/feffit/{place}: {wanted}"));
     }
 
     /// The places of the members of `group`, at any depth.

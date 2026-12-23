@@ -11,7 +11,7 @@ record! {
         kweight,
         rmin in "angstrom",
         rmax in "angstrom",
-        nr,
+        nr: number,
         bandwidth,
     } with as_the_fields_take_them
 }

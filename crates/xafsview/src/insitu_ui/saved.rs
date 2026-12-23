@@ -2,7 +2,7 @@
 //! from, with every value of it: the groups it was built of may have changed
 //! since, and its file may be gone.
 
-use feffit::project::{Attribute, Group, Member, ProjectError, Stored};
+use feffit::project::{Attribute, Group, Member, PlaceInList, ProjectError, Stored};
 
 use super::{
     BuiltOn, E_STEPS, FIT_PEAKS, FitOf, Grid, InsituWindow, LIMIT_STEPS, MapView, ProfileFit,
@@ -36,7 +36,7 @@ feffit::record! {
         vmax,
         profile,
         show_marker as "marker",
-        fit_max_peaks as "max_peaks",
+        fit_max_peaks: number as "max_peaks",
         view as "result",
     }
     with as_the_fields_take
@@ -51,7 +51,7 @@ feffit::record! {
 }
 
 feffit::record! {
-    struct Grid: "NXparameters" { start in "eV", stop in "eV", steps } with of_a_length
+    struct Grid: "NXparameters" { start in "eV", stop in "eV", steps: number } with of_a_length
 }
 
 /// A [`MapView`] without its rendering.
@@ -69,11 +69,11 @@ struct Cell {
 }
 
 feffit::record! {
-    struct MapSaved: "NXprocess" { map, source, reference, picked, fit } with on_the_map
+    struct MapSaved: "NXprocess" { map, source, reference: place, picked, fit } with on_the_map
 }
 
 feffit::record! {
-    struct Cell: "NXparameters" { scan, point }
+    struct Cell: "NXparameters" { scan: place, point: place }
 }
 
 feffit::record! {
@@ -89,7 +89,7 @@ feffit::record! {
 }
 
 feffit::record! {
-    struct FitOf: "NXparameters" { mode, scan, point, reference, max_peaks }
+    struct FitOf: "NXparameters" { mode, scan: place, point: place, reference: place, max_peaks: number }
 }
 
 feffit::record! {
@@ -103,7 +103,7 @@ feffit::record! {
         slope,
         model,
         chi2_reduced as "reduced_chi_square",
-        gave_up,
+        gave_up: number,
     }
 }
 
@@ -165,7 +165,7 @@ fn on_the_map(saved: &MapSaved, group: &mut Group) -> Result<(), ProjectError> {
         ),
     ] {
         if let Some(i) = found.filter(|&i| i >= count) {
-            let problem = format!("is {i}, of {count} {what} counted from 0");
+            let problem = format!("is {}, of {count} {what}", PlaceInList(i));
             return Err(ProjectError::at(place, problem));
         }
     }
@@ -458,20 +458,17 @@ mod tests {
                 Value::Texts(vec!["a".to_owned()]),
                 "has 1 names for 3 scans",
             ),
-            (
-                "result/reference",
-                Value::Whole(3),
-                "is 3, of 3 scans counted from 0",
-            ),
-            (
-                "result/picked/scan",
-                Value::Whole(3),
-                "is 3, of 3 scans counted from 0",
-            ),
+            ("result/reference", Value::Whole(4), "is 4, of 3 scans"),
+            ("result/picked/scan", Value::Whole(4), "is 4, of 3 scans"),
             (
                 "result/picked/point",
-                Value::Whole(50),
-                "is 50, of 50 points counted from 0",
+                Value::Whole(51),
+                "is 51, of 50 points",
+            ),
+            (
+                "result/fit/settings/scan",
+                Value::Whole(0),
+                "is 0, and a place in a list is counted from 1",
             ),
             (
                 "result/fit/result/curve/model",
