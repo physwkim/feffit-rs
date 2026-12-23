@@ -260,3 +260,143 @@ fn a_list_of_another_length_is_refused_at_its_place() {
         }
     }
 }
+
+/// Spectra on one axis, which stands outside the section that is drawn.
+#[derive(Debug, Clone, PartialEq)]
+struct Stack {
+    energy: Vec<f64>,
+    mean: Vec<f64>,
+    spectra: Vec<Vec<f64>>,
+}
+
+feffit::record! {
+    struct Stack: "NXprocess" { energy in "eV", mean }
+    "map": "NXdata" { spectra }
+    with map
+}
+
+fn map(_: &Stack, group: &mut Group) -> Result<(), ProjectError> {
+    group.check_length("mean", "energy")?;
+    group.check_length("map/spectra", "energy")?;
+    group.plot("map", "energy", &["spectra"]);
+    Ok(())
+}
+
+fn stack() -> Stack {
+    Stack {
+        energy: vec![7112.0, 7113.0, 7114.5],
+        mean: vec![0.0, 0.5, 1.0],
+        spectra: vec![vec![0.0, 0.4, 1.0], vec![0.0, 0.6, 1.0]],
+    }
+}
+
+#[test]
+fn a_table_is_drawn_as_a_map_against_its_axis() {
+    let folder = Folder::new("plot_map");
+    let path = folder.join("a.h5");
+    let mut tree = Group::default();
+    put(&mut tree, "stack", &stack()).unwrap();
+    save(&path, &tree, "test", "1").unwrap();
+    let mut root = open(&path).unwrap();
+
+    let drawn = root.section("stack").unwrap().section("map").unwrap();
+    let axes = Attribute::Texts(vec![".".into(), "energy".into()]);
+    assert_eq!(drawn.attributes["signal"], text("spectra").unwrap());
+    assert_eq!(drawn.attributes["axes"], axes);
+    let axis = Member::Link(Link::new("/map/energy", "/energy"));
+    assert_eq!(drawn.members["energy"], axis);
+    assert_eq!(take::<Stack>(&mut root, "stack").unwrap(), stack());
+
+    let empty = Stack {
+        spectra: vec![],
+        ..stack()
+    };
+    let mut root = Group::default();
+    put(&mut root, "stack", &empty).unwrap();
+    let drawn = root.section("stack").unwrap().section("map").unwrap();
+    assert_eq!(drawn.attributes["NX_class"], text("NXcollection").unwrap());
+    assert_eq!(take::<Stack>(&mut root, "stack").unwrap(), empty);
+}
+
+/// Its axis belongs to the whole and its curves to a part.
+#[derive(Debug, Clone, PartialEq)]
+struct Whole {
+    energy: Vec<f64>,
+    part: Part,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Part {
+    data: Vec<f64>,
+    fit: Vec<f64>,
+}
+
+feffit::record! {
+    struct Whole: "NXprocess" {}
+    "axis": "NXcollection" { energy }
+    "parts": "NXcollection" { part }
+    with against_its_own_axis
+}
+
+feffit::record! {
+    struct Part: "NXcollection" {}
+    "curves": "NXcollection" { data, fit }
+}
+
+fn against_its_own_axis(_: &Whole, group: &mut Group) -> Result<(), ProjectError> {
+    for curve in ["parts/part/curves/data", "parts/part/curves/fit"] {
+        group.check_length(curve, "axis/energy")?;
+    }
+    group.plot("parts/part/curves", "axis/energy", &["data", "fit"]);
+    Ok(())
+}
+
+#[test]
+fn the_curves_of_a_part_are_drawn_against_the_axis_of_the_whole() {
+    let mut whole = Whole {
+        energy: vec![1.0, 2.0],
+        part: Part {
+            data: vec![0.0, 1.0],
+            fit: vec![0.1, 0.9],
+        },
+    };
+    let mut root = Group::default();
+    put(&mut root, "whole", &whole).unwrap();
+    let Some(Member::Group(curves)) = root.member("whole/parts/part/curves") else {
+        panic!("no curves");
+    };
+    assert_eq!(curves.attributes["NX_class"], text("NXdata").unwrap());
+    assert_eq!(curves.attributes["signal"], text("data").unwrap());
+    let link = Link::new("/parts/part/curves/energy", "/axis/energy");
+    assert_eq!(curves.members["energy"], Member::Link(link));
+    assert_eq!(take::<Whole>(&mut root, "whole").unwrap(), whole);
+
+    whole.part.fit.push(1.0);
+    let wrong = put(&mut Group::default(), "whole", &whole).unwrap_err();
+    assert_eq!(
+        wrong.to_string(),
+        "/whole/parts/part/curves/fit: has 3 points and axis/energy 2"
+    );
+}
+
+#[test]
+fn a_table_and_a_list_outside_a_section_are_refused_at_their_place() {
+    type Change = fn(&mut Stack);
+    let changes: [(&str, Change); 4] = [
+        ("mean", |s| s.mean.push(0.0)),
+        ("mean", |s| s.energy.truncate(1)),
+        ("map/spectra", |s| s.spectra = vec![vec![0.0; 2]; 3]),
+        ("map/spectra", |s| s.spectra = vec![vec![]]),
+    ];
+    for (place, change) in changes {
+        let mut wrong = stack();
+        change(&mut wrong);
+        match put(&mut Group::default(), "stack", &wrong) {
+            Err(ProjectError::At { place: at, problem }) => {
+                assert_eq!(at, format!("/stack/{place}"));
+                assert!(problem.contains(" points and energy "), "{problem}");
+            }
+            other => panic!("{place}: {other:?}"),
+        }
+    }
+}

@@ -17,8 +17,7 @@ const UNSET: &str = "unset";
 
 /// A value that is one member of the tree.
 pub trait Stored: Sized {
-    /// The member that holds it. A link in it is a place in the member that
-    /// [`put`] makes of the whole value, or in the root if it starts with `/`.
+    /// The member that holds it.
     fn store(&self) -> Result<Member, ProjectError>;
 
     /// The value `member` holds. Whether `member` holds anything else is for
@@ -129,10 +128,11 @@ impl<T: Stored> Field for Option<T> {
 /// ```
 ///
 /// Sections after the fields put the fields they list in a group of their
-/// own, and `with` names a function that is given the value and its group
-/// after them all. An enum whose variants have fields is a group as well,
-/// with the word of the variant in `kind`; a field without a name of its own
-/// is given one, as in `"flat" = Flat(names)`.
+/// own. `with` names a function that is given the value and its group after
+/// them all, to refuse what does not fit together ([`Group::check_length`])
+/// or to say what is a plot ([`Group::plot`]). An enum whose variants have
+/// fields is a group as well, with the word of the variant in `kind`; a field
+/// without a name of its own is given one, as in `"flat" = Flat(names)`.
 ///
 /// Every field and variant has to be listed: a new one does not compile until
 /// it is.

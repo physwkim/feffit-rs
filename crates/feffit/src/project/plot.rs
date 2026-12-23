@@ -3,80 +3,102 @@
 use super::ProjectError;
 use super::tree::{Attribute, Group, Link, Member, Value};
 
-/// How many values the list of `group` at `place` has, if there is one.
+fn group_at<'a>(mut group: &'a mut Group, place: &str) -> Option<&'a mut Group> {
+    for name in place.split('/') {
+        let Some(Member::Group(inner)) = group.members.get_mut(name) else {
+            return None;
+        };
+        group = inner;
+    }
+    Some(group)
+}
+
+fn value<'a>(group: &'a Group, place: &str) -> Option<&'a Value> {
+    match group.member(place)? {
+        Member::Data(data) => Some(&data.value),
+        Member::Group(_) | Member::Link(_) => None,
+    }
+}
+
+/// How many values the list of `group` at `place` has, or each row of the
+/// table there, if there is one.
 fn points(group: &Group, place: &str) -> Option<usize> {
-    let (section, name) = place.split_once('/')?;
-    match group.section(section).ok()?.members.get(name)? {
-        Member::Data(data) => match &data.value {
-            Value::Reals(values) => Some(values.len()),
-            Value::Wholes(values) => Some(values.len()),
-            Value::Texts(values) => Some(values.len()),
-            _ => None,
-        },
+    match value(group, place)? {
+        Value::Reals(values) => Some(values.len()),
+        Value::Wholes(values) => Some(values.len()),
+        Value::Texts(values) => Some(values.len()),
+        Value::Grid(table) if table.rows() > 0 => Some(table.columns()),
         _ => None,
     }
 }
 
-/// That what `group` has at `place` is as long as `axis`, what it is drawn
-/// against.
-pub(super) fn as_long_as(group: &Group, place: &str, axis: &str) -> Result<(), ProjectError> {
-    let (Some(found), wanted) = (points(group, place), points(group, axis)) else {
-        return Ok(());
-    };
-    let problem = match wanted {
-        Some(wanted) if wanted == found => return Ok(()),
-        Some(wanted) => format!("has {found} points and {axis} {wanted}"),
-        None => format!("is there without {axis}"),
-    };
-    Err(ProjectError::at(format!("/{place}"), problem))
-}
-
-/// Makes the section of `group` a plot of those of `drawn` that have a point,
-/// the first of them the main one, against `axis`. Without any it is none.
-pub(super) fn draw(group: &mut Group, section: &str, axis: &str, drawn: &[&str]) {
-    let text = |text: &str| Attribute::Text(text.to_owned());
-    let drawn: Vec<String> = drawn
-        .iter()
-        .filter(|name| points(group, &format!("{section}/{name}")) > Some(0))
-        .map(|name| name.to_string())
-        .collect();
-    let Some(Member::Group(plot)) = group.members.get_mut(section) else {
-        return;
-    };
-    let Some((signal, beside)) = drawn.split_first() else {
-        let class = text("NXcollection");
-        plot.attributes.insert("NX_class".to_owned(), class);
-        return;
-    };
-    let (home, name) = axis.split_once('/').unwrap_or((section, axis));
-    if home != section {
-        let link = Member::Link(Link::new(&format!("{section}/{name}"), axis));
-        plot.members.insert(name.to_owned(), link);
-    }
-    plot.attributes.insert("signal".to_owned(), text(signal));
-    plot.attributes.insert("axes".to_owned(), text(name));
-    if !beside.is_empty() {
-        let beside = Attribute::Texts(beside.to_vec());
-        plot.attributes
-            .insert("auxiliary_signals".to_owned(), beside);
-    }
-}
-
 /// For the function a [`record!`](crate::record) names after `with`. A place
-/// is a section and a name, as in `"chi_k/chi"`.
+/// is the way to a member from the record's group, as in `"chi_k/chi"`, or
+/// `"fit/chi_k/chi"` for one of the record in the field `fit`.
 impl Group {
-    /// Refuses the list at `place` unless it is as long as the one at `axis`,
-    /// what it is drawn against or stands beside. Where there is none, as of a
-    /// field that is not set, nothing is refused.
+    /// Refuses the list at `place`, or a table with its rows, unless it is as
+    /// long as the list at `axis`, what it is drawn against or stands beside.
+    /// Where there is none, as of a field that is not set, nothing is refused.
     pub fn check_length(&self, place: &str, axis: &str) -> Result<(), ProjectError> {
-        as_long_as(self, place, axis)
+        let (Some(found), wanted) = (points(self, place), points(self, axis)) else {
+            return Ok(());
+        };
+        let problem = match wanted {
+            Some(wanted) if wanted == found => return Ok(()),
+            Some(wanted) => format!("has {found} points and {axis} {wanted}"),
+            None => format!("is there without {axis}"),
+        };
+        Err(ProjectError::at(format!("/{place}"), problem))
     }
 
-    /// Says to other programs that `section`, an NXdata, is a plot of its
-    /// members `drawn`, the main one first, against the list at `axis`,
-    /// which can be in another section. A curve without a point is left out,
-    /// and a section without a curve becomes an NXcollection.
+    /// Makes `section` an NXdata, a plot to other programs, of its members
+    /// `drawn`, the main one first, against the list at `axis`, wherever that
+    /// is. A main one that is a table is a map, each row a line of it. A curve
+    /// without a point is left out, and a section without a curve becomes an
+    /// NXcollection.
     pub fn plot(&mut self, section: &str, axis: &str, drawn: &[&str]) {
-        draw(self, section, axis, drawn);
+        let text = |text: &str| Attribute::Text(text.to_owned());
+        let drawn: Vec<String> = drawn
+            .iter()
+            .filter(|name| points(self, &format!("{section}/{name}")) > Some(0))
+            .map(|name| name.to_string())
+            .collect();
+        let table = drawn.first().is_some_and(|main| {
+            matches!(
+                value(self, &format!("{section}/{main}")),
+                Some(Value::Grid(_))
+            )
+        });
+        let Some(plot) = group_at(self, section) else {
+            return;
+        };
+        let Some((signal, beside)) = drawn.split_first() else {
+            let class = text("NXcollection");
+            plot.attributes.insert("NX_class".to_owned(), class);
+            return;
+        };
+        let (home, name) = match axis.rsplit_once('/') {
+            Some((home, name)) => (Some(home), name),
+            None => (None, axis),
+        };
+        if home != Some(section) {
+            let link = Member::Link(Link::new(&format!("{section}/{name}"), axis));
+            plot.members.insert(name.to_owned(), link);
+        }
+        let class = text("NXdata");
+        plot.attributes.insert("NX_class".to_owned(), class);
+        plot.attributes.insert("signal".to_owned(), text(signal));
+        // The rows of a table have no axis, which is said with a point.
+        let axes = if table {
+            Attribute::Texts(vec![".".to_owned(), name.to_owned()])
+        } else {
+            text(name)
+        };
+        plot.attributes.insert("axes".to_owned(), axes);
+        if !beside.is_empty() {
+            let beside = Attribute::Texts(beside.to_vec());
+            plot.attributes
+                .insert("auxiliary_signals".to_owned(), beside);
+        }
     }
 }
