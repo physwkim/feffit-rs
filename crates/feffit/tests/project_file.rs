@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use feffit::project::{
-    Attribute, Data, Grid, Group, Link, Member, ProjectError, Value, open, save,
+    Attribute, Attributes, Data, Grid, Group, Link, Member, ProjectError, Value, open, save,
 };
 use rust_hdf5::format::messages::filter::FilterPipeline;
 use rust_hdf5::{DatatypeMessage, H5Dataset, H5File, H5Group, HBool, StorageLayout};
@@ -483,6 +483,58 @@ fn what_the_file_cannot_hold_is_refused_with_its_place() {
         assert!(error.starts_with(message), "{error}");
         assert!(!path.exists(), "{message}");
     }
+}
+
+#[test]
+fn a_name_longer_than_the_file_can_keep_is_refused() {
+    let folder = Folder::new("names");
+    let path = folder.join("a.h5");
+    let noted = |length: usize| {
+        let name = "é".repeat(length / 2) + &"x".repeat(length % 2);
+        Attributes::from([(name, Attribute::Whole(1))])
+    };
+    let on_group = |length| {
+        let attributes = noted(length);
+        let members = BTreeMap::new();
+        group([(
+            "g",
+            Member::Group(Group {
+                attributes,
+                members,
+            }),
+        )])
+    };
+    let on_value = |length| {
+        let mut value = Data::from(text("x"));
+        value.attributes = noted(length);
+        group([("t", value.into())])
+    };
+    let led_to = |length: usize| {
+        let name = "x".repeat(length - 1);
+        let link = Member::Link(Link::new("/l", &format!("/{name}")));
+        group([("l", link), (&name, Value::Whole(1).into())])
+    };
+    let check = |most: usize, root: &dyn Fn(usize) -> Group, message| {
+        write(&path, &root(most)).unwrap();
+        assert_eq!(contents(&open(&path).unwrap()), contents(&root(most)));
+        let error = write(&path, &root(most + 1)).unwrap_err().to_string();
+        assert!(error.starts_with(message), "{error}");
+    };
+    check(
+        65_534,
+        &on_group,
+        "/g: has an attribute with a name of 65535 bytes",
+    );
+    check(
+        65_534,
+        &on_value,
+        "/t: has an attribute with a name of 65535 bytes",
+    );
+    check(
+        65_535,
+        &led_to,
+        "/l: leads to a place with a name of 65536 bytes",
+    );
 }
 
 /// A file made by `fill` that says it is a project of `version`.

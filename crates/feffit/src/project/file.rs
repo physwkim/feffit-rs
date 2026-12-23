@@ -47,6 +47,13 @@ const MOST_LINKED: usize = (LEAST_LINK * MOST_FROM_ONE) as usize;
 /// takes besides its letters.
 const LEAST_ENTRY: usize = 10;
 
+/// The most bytes of the name of an attribute. HDF5 counts them, and a NUL
+/// character after them, in 16 bits.
+const MOST_NAME: usize = u16::MAX as usize - 1;
+
+/// The most bytes of the place a link leads to, which HDF5 counts so as well.
+const MOST_TARGET: usize = u16::MAX as usize;
+
 /// The most texts of an attribute. HDF5 gives all of them at once, each as
 /// long as the file at most, whatever length the file says it has.
 const MOST_WORDS: usize = 256;
@@ -64,7 +71,13 @@ fn target(root: &Group, place: &str, link: &Link) -> Done<String> {
     let problem = match link.target(place) {
         None => format!("leads to {link}, out of the project"),
         Some(target) => match root.member(&target) {
-            Some(Member::Group(_) | Member::Data(_)) => return Ok(target),
+            Some(Member::Group(_) | Member::Data(_)) if target.len() <= MOST_TARGET => {
+                return Ok(target);
+            }
+            Some(Member::Group(_) | Member::Data(_)) => {
+                let length = target.len();
+                format!("leads to a place with a name of {length} bytes, over {MOST_TARGET}")
+            }
             Some(Member::Link(_)) => format!("leads to {target}, which is a link itself"),
             None => format!("leads to {target}, where nothing is"),
         },
@@ -214,6 +227,11 @@ impl Named for H5Dataset {
 }
 
 fn write_attribute(to: &impl Named, place: &str, name: &str, attribute: &Attribute) -> Done<()> {
+    if name.len() > MOST_NAME {
+        let length = name.len();
+        let problem = format!("has an attribute with a name of {length} bytes, over {MOST_NAME}");
+        return Err(ProjectError::at(place, problem));
+    }
     let at = format!("{place}@{name}");
     let texts = match attribute {
         Attribute::Whole(_) => &[][..],
