@@ -6173,6 +6173,64 @@ fn a_groups_files_go_only_over_its_own() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The χ and FEFFIT files of a group whose E0 was left behind by a shift say so
+/// in a header line of their own, and read as they would without it. The files
+/// of a group with nothing to say have no line for it.
+#[test]
+fn the_files_of_a_group_tell_of_an_e0_left_behind_by_a_shift() {
+    use feffit::xasdata::ColumnFile;
+    use serde_json::json;
+    let files = [("cu.dat", CU_XMU), ("left.dat", &*shifted(2.0))];
+    let dir = folder("e0header", &files);
+    let out = dir.join("out");
+    std::fs::create_dir(&out).unwrap();
+    let mut h = harness();
+    let folders = &mut h.state_mut().session.folders;
+    folders.autobk_dir = Some(out.clone());
+    folders.feffit_dir = Some(out.clone());
+    load(&mut h, &["cu.dat", "left.dat"].map(|f| dir.join(f)));
+    let client = crate::mcp::TestClient::new(h.ctx.clone());
+    let mut bench = ToolBench { h, client, dir };
+    for (tool, args) in [
+        ("run_multi_autobk", json!({})),
+        ("set_e0", json!({"method": "default", "scope": "all"})),
+        ("align", json!({"standard": "cu", "data": ["left"]})),
+        ("run_multi_autobk", json!({})),
+    ] {
+        bench.call(tool, &args).unwrap();
+    }
+    bench.h.state_mut().session.selected = [0, 1].into();
+    bench.h.state_mut().run_feffit();
+    settle(&mut bench.h);
+
+    let [cu, left] = [0, 1].map(|i| bench.h.state().session.groups[i].e0_note());
+    assert_eq!(cu, None);
+    let note = format!("# {}\r\n", left.unwrap());
+    for suffix in [
+        "e.bkg", "k.bkg", "k.chi", "r.chi", "k.dat", "r.dat", "q.dat",
+    ] {
+        let read = |stem: &str| std::fs::read_to_string(out.join(format!("{stem}{suffix}")));
+        let header = |text: &str| -> Vec<String> {
+            let lines = text.split_inclusive('\n');
+            let lines = lines.take_while(|l| l.starts_with('#'));
+            lines.map(str::to_owned).collect()
+        };
+        let [cu, left] = ["cu", "left"].map(|stem| read(stem).unwrap());
+        let told = header(&left);
+        let at = told.iter().position(|l| l.starts_with("# e0 = ")).unwrap();
+        assert_eq!(told[at + 1], note, "{suffix}");
+        assert_eq!(header(&cu).len(), told.len() - 1, "{suffix}: {cu:.900}");
+
+        let columns = |text: &str| {
+            let file = ColumnFile::from_text(text).unwrap();
+            (file.labels, file.columns, file.notes)
+        };
+        let without = left.replacen(&note, "", 1);
+        assert_eq!(columns(&left), columns(&without), "{suffix}");
+    }
+    std::fs::remove_dir_all(&bench.dir).unwrap();
+}
+
 /// A Save Items table goes over one of the same groups, or of some of them, that
 /// this release or 0.4.1 wrote; a table with a row of another group and a file
 /// of the user's keep their names.
