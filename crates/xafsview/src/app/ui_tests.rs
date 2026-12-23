@@ -23398,6 +23398,8 @@ impl ToolBench {
         }
         self.h.state_mut().tab = tab;
         self.set_windows(true);
+        // A window that opens is empty for a frame.
+        self.h.step();
         self.h.step();
         self.shown(&mut out);
         self.set_windows(false);
