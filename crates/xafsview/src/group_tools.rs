@@ -1,6 +1,9 @@
 //! What the Athena tool windows share: the group changes they hand back to
 //! the app, which alone writes the session, and their group pickers.
 
+#[cfg(test)]
+mod saved;
+
 use std::collections::HashSet;
 
 use eframe::egui;

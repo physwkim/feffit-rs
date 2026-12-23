@@ -15246,10 +15246,12 @@ mod held_results {
     ];
 
     /// The fields in the source of the type `of`, each as its file with `what`
-    /// it finds in the field's line.
+    /// it finds in the field's line. Those in a `saved.rs` are what a project
+    /// file has of a window, which holds them itself.
     fn holders(of: &str, what: fn(&str) -> &str) -> BTreeSet<String> {
         let found = outputs::found_outside("session.rs", &[of]);
-        let found = found.iter().map(|at| {
+        let held = found.iter().filter(|at| !at.contains("/saved.rs:"));
+        let found = held.map(|at| {
             let (path, line) = at.split_once(':').unwrap();
             let line = line.split_once(": ").unwrap().1;
             let file = path.rsplit('/').next().unwrap();

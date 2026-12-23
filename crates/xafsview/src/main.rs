@@ -38,6 +38,8 @@ mod peakfit;
 mod plot;
 mod plot_data;
 mod plot_files;
+#[cfg(test)]
+mod project;
 mod rebin_ui;
 mod reduce_ui;
 mod same;

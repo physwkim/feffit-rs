@@ -2,8 +2,13 @@
 //! write to a group stamped: what was computed from a group can tell by the
 //! stamp whether the group is still as it was.
 
+#[cfg(test)]
+mod saved;
+
 use std::collections::HashSet;
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::ops::Deref;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use feffit::xasdata::{Folders, XasGroup};
@@ -12,7 +17,8 @@ use crate::chi_io::one_line;
 
 /// One state of one group: `id` is the group's for its life in the list, `name`
 /// is new after each [`Session::rename`] and `rev` after any other change to it.
-/// No two states share a stamp.
+/// No two states share a stamp, of one run or of two: a project file has the
+/// stamps as they are, and one read back is still of the state it was given to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stamp {
     id: u64,
@@ -21,7 +27,7 @@ pub struct Stamp {
 }
 
 impl Stamp {
-    /// Of the group, whatever changes it: no group of the process had it before.
+    /// Of the group, whatever changes it: no group had it before.
     pub fn id(self) -> u64 {
         self.id
     }
@@ -38,10 +44,16 @@ impl Stamp {
     }
 }
 
-/// A number never given before.
+/// A number never given before, by this run or an earlier one. It is not 0.
 pub(crate) fn fresh() -> u64 {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
+    static NEXT: LazyLock<AtomicU64> = LazyLock::new(|| AtomicU64::new(first()));
     NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Where the numbers of a run start, at random: of 2⁶³ places, so that those
+/// of two runs do not meet, and with as many left to count on to.
+fn first() -> u64 {
+    (RandomState::new().build_hasher().finish() >> 1) + 1
 }
 
 /// A group a result was computed from, with the label it had then. Two are
@@ -262,7 +274,7 @@ pub trait Computed {
 
 /// A result the user ran. Unlike a [`Held`] value it stays when a group it was
 /// computed from changes or goes, and every reader is told so with the value.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Kept<T>(Option<T>);
 
 impl<T> Default for Kept<T> {
