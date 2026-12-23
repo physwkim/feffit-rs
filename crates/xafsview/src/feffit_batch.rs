@@ -206,6 +206,14 @@ impl FeffitBatch {
             .filter_map(|run| Some((groups.place(run.of)?, run)))
     }
 
+    /// Forgets the runs of groups that were removed.
+    pub fn drop_removed(&mut self, groups: &Groups) {
+        self.runs.take_if(|all| {
+            all.runs.retain(|run| groups.place(run.of).is_some());
+            all.runs.is_empty()
+        });
+    }
+
     /// Whether the runs were made with the setup `editor` has now.
     fn same_setup(&self, editor: &FeffitUi) -> bool {
         (self.runs.as_ref()).is_some_and(|all| all.inputs == editor.fit_inputs())
@@ -564,7 +572,7 @@ impl FeffitBatch {
             .filter_map(|r| Some(format!("{}: {}", r.label, r.ran.as_ref().err()?)))
             .collect();
         let total = kept.len();
-        self.runs = Some(BatchRuns { inputs, runs: kept });
+        self.runs = (!kept.is_empty()).then_some(BatchRuns { inputs, runs: kept });
         // The run list changed, so the shared Feffit graph's batch overlay is
         // stale — the app replots when it next reads `take_graph_dirty`.
         self.graph_dirty = true;

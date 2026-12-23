@@ -3726,15 +3726,14 @@ impl XafsViewApp {
         self.session.move_group(idx, up)
     }
 
-    /// The Feffit form shows the focused fit in full, so that goes with the
-    /// group fitted.
+    /// A removed group does not come back, so its fits go with it: held unseen
+    /// they would go into a project file.
     fn drop_fit_of_no_group(&mut self) {
-        if let Some(of) = self.feffit_tab_run.focused
-            && self.session.groups.place(of).is_none()
-        {
-            self.feffit_tab_run.focused = None;
+        let groups = &self.session.groups;
+        if self.feffit_tab_run.drop_removed(groups) {
             self.feffit.clear_outcome();
         }
+        self.feffit_batch.drop_removed(groups);
     }
 
     /// Where a job's result for the group it started from as `of` goes: the

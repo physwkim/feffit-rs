@@ -6527,6 +6527,59 @@ fn a_feffit_batch_with_a_group_removed_while_it_runs_fails() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A removed group does not come back, and its fits go with it: held unseen,
+/// they would be saved with the project.
+#[test]
+fn a_project_has_no_fit_of_a_removed_group() {
+    use crate::project::put_part;
+    use feffit::project::{Group, Member};
+    use serde_json::json;
+    /// How many fits a project would have of the Feffit tab, of the other
+    /// groups it fitted and of the batch, and whether the batch's name `group`.
+    fn kept(app: &XafsViewApp, group: &str) -> ([usize; 3], bool) {
+        let mut root = Group::default();
+        put_part(&mut root, &app.feffit).unwrap();
+        put_part(&mut root, &app.feffit_tab_run).unwrap();
+        put_part(&mut root, &app.feffit_batch).unwrap();
+        let fits = |place: &str| match root.member(place) {
+            Some(Member::Group(fits)) => fits.members.len(),
+            Some(other) => panic!("{place}: {other:?}"),
+            None => 0,
+        };
+        let fits = [
+            fits("project/feffit/last_run").min(1),
+            fits("project/feffit_groups/others"),
+            fits("project/feffit_batch/last_run/runs"),
+        ];
+        let names = format!("{root:?}").contains(&format!("{group:?}"));
+        (fits, names)
+    }
+    let mut bench = ToolBench::new("removedfits");
+    for (tool, args) in [
+        ("select_groups", json!({"indices": [0, 1, 2]})),
+        ("run_fit", json!({"mode": "fit"})),
+        ("feffit_batch", json!({"action": "run_all"})),
+    ] {
+        bench.call(tool, &args).unwrap();
+    }
+    assert_eq!(kept(bench.h.state(), "cu_001"), ([1, 2, 3], true));
+
+    bench
+        .call("remove_groups", &json!({"indices": [1]}))
+        .unwrap();
+    assert_eq!(kept(bench.h.state(), "cu_001"), ([1, 1, 2], false));
+    bench.h.state_mut().remove_group(0);
+    assert_eq!(kept(bench.h.state(), "cu_000"), ([0, 1, 1], false));
+
+    let app = bench.h.state_mut();
+    assert!(app.start_feffit_batch());
+    app.clear_groups();
+    assert_eq!(kept(app, "cu_002"), ([0; 3], false));
+    settle(&mut bench.h);
+    assert_eq!(kept(bench.h.state(), "cu_002"), ([0; 3], false));
+    std::fs::remove_dir_all(&bench.dir).unwrap();
+}
+
 /// A run over several groups says which of them could not be fit, and why: on
 /// the status line, in the log and in the MCP reply.
 #[test]

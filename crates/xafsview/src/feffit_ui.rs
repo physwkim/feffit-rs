@@ -1029,6 +1029,14 @@ impl TabRunFits {
         groups.place(self.focused?)
     }
 
+    /// Forgets the fits of groups that were removed; whether the focused one's
+    /// is among them.
+    pub fn drop_removed(&mut self, groups: &Groups) -> bool {
+        let removed = |of: &Stamp| groups.place(*of).is_none();
+        self.others.retain(|(of, _)| !removed(of));
+        self.focused.take_if(|of| removed(of)).is_some()
+    }
+
     /// The other fits whose groups are loaded, as `(group index, group, plot)`.
     pub fn placed<'a>(
         &'a self,
