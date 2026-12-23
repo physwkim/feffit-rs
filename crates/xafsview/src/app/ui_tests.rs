@@ -15343,6 +15343,38 @@ mod held_results {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A saved peak fit is read the same whatever its peaks are called.
+    #[test]
+    fn a_saved_peak_fit_is_read_as_one_whose_peaks_have_plain_names() {
+        let (mut h, dir) = opened(the("peak_fit"), "peaks");
+        let h = &mut h;
+        let mut read = |name: &str, file: &str| {
+            let file = dir.join(file);
+            ask!(h, PeakFit, {"group": "a", "space": "norm", "emin": -20.0, "emax": 20.0,
+                "lineshapes": [{"shape": "atan", "name": name}]})
+            .unwrap();
+            settle(h);
+            crate::desktop::SAVE_TO.set(Some(file.clone()));
+            h.get_by_label("Save fit…").click_accesskit();
+            settle(h);
+            let groups = energies(h, &file);
+            let item = crate::plot_files::GraphItem::XmuF;
+            let policy = feffit::xasdata::MonitorPolicy::AsRecorded;
+            let trace = crate::plot_files::load_trace(&file, item, 0, policy);
+            (groups, trace.map(|t| (t.x, t.y, t.left_out)))
+        };
+        let plain = read("edge", "plain.peak");
+        assert!(plain.0.0[0].iter().all(|e| (8900.0..9100.0).contains(e)));
+        for (i, name) in ["edge, 1st", "cu_xmu,a,b,c,d", "energy (keV)"]
+            .into_iter()
+            .enumerate()
+        {
+            let named = read(name, &format!("named{i}.peak"));
+            assert_eq!(named, plain, "{name}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     fn the(name: &str) -> &'static Case {
         CASES.iter().find(|c| c.name == name).unwrap()
     }
@@ -21302,7 +21334,7 @@ fn peak_fit_fits_steps_and_peaks_as_athena_does() {
         text.starts_with("# peak fit of cu\n# R-factor = "),
         "{text}"
     );
-    assert!(text.contains("\n# energy data fit residual edge pseudo-voigt_"));
+    assert!(text.contains("\n# energy\tdata\tfit\tresidual\tedge\tpseudo-voigt_"));
     // The rows keep the fitted values: their sum is the fit.
     let again = app
         .peak_fit

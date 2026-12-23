@@ -567,12 +567,13 @@ impl PeakFit {
     }
 
     /// The fit as columns: energy, data, fit, residual and each lineshape,
-    /// headed by its name, else its shape and place.
+    /// headed by its name, else its shape and place. Tabs part them, which no
+    /// name has: a comma in one is no end of a heading.
     pub fn columns(&self) -> String {
-        let mut s = String::from("# energy data fit residual");
+        let mut s = String::from("# energy\tdata\tfit\tresidual");
         for (i, ls) in self.lineshapes.iter().enumerate() {
             let word = ls.name.split_whitespace().collect::<Vec<_>>().join("_");
-            s.push(' ');
+            s.push('\t');
             if word.is_empty() {
                 s.push_str(&format!("{}{}", ls.shape.name(), i + 1));
             } else {
@@ -582,11 +583,11 @@ impl PeakFit {
         s.push('\n');
         for j in 0..self.energy.len() {
             s.push_str(&format!(
-                "{:.4} {:.8e} {:.8e} {:.8e}",
+                "{:.4}\t{:.8e}\t{:.8e}\t{:.8e}",
                 self.energy[j], self.data[j], self.model[j], self.residual[j]
             ));
             for c in &self.components {
-                s.push_str(&format!(" {:.8e}", c[j]));
+                s.push_str(&format!("\t{:.8e}", c[j]));
             }
             s.push('\n');
         }
@@ -824,7 +825,10 @@ mod tests {
         .unwrap();
         let text = out.columns();
         let mut lines = text.lines();
-        assert_eq!(lines.next(), Some("# energy data fit residual atan1 a_b"));
-        assert_eq!(lines.next().unwrap().split_whitespace().count(), 6);
+        assert_eq!(
+            lines.next(),
+            Some("# energy\tdata\tfit\tresidual\tatan1\ta_b")
+        );
+        assert_eq!(lines.next().unwrap().split('\t').count(), 6);
     }
 }
