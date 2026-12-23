@@ -14,7 +14,7 @@
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
-use feffit::xasdata::{ColumnFile, MonitorPolicy};
+use feffit::xasdata::{ColumnFile, MonitorPolicy, MuSpec, build_group};
 use feffit::xasproc::{PreEdgeParams, pre_edge};
 
 use crate::import::{file_left_out, read_columns, read_text_columns};
@@ -502,7 +502,8 @@ impl LoadedTrace {
 /// scans' monitors under `monitors`. The x grid is column 0, sorted, and the
 /// value is [`GraphItem::value_col`] (column 1 for most files, column 3 — `ampl` — for
 /// five-column R/q-space files); `*.xmu` `f'`/`f''` differentiate the value
-/// against the energy grid. A [`GraphItem::Raw`] item instead resolves its
+/// against the energy grid. A `*.xmu` item has one point at an energy, as the
+/// file's group has. A [`GraphItem::Raw`] item instead resolves its
 /// columns by label — see [`RawChannel`] — and keeps its rows in file order: a
 /// scan taken up and back down is two passes.
 pub fn load_trace(
@@ -526,7 +527,7 @@ pub fn load_trace(
         _ => cf.sorted_by(0),
     };
     match curve(&cf, item, kweight, monitors) {
-        Ok((x, y)) => Ok(LoadedTrace {
+        Ok((x, y, again)) => Ok(LoadedTrace {
             path: path.to_path_buf(),
             label: name,
             item,
@@ -534,7 +535,10 @@ pub fn load_trace(
             y_label: item.y_label(),
             x,
             y,
-            left_out,
+            left_out: left_out
+                .into_iter()
+                .chain(again)
+                .reduce(|a, b| format!("{a}; {b}")),
         }),
         Err(e) => Err(match left_out {
             Some(left_out) => format!("{name}: {e}; {left_out}"),
@@ -549,39 +553,50 @@ fn energy_col(cf: &ColumnFile) -> usize {
     cf.guess_roles().energy.unwrap_or(0)
 }
 
-/// The x and y [`load_trace`] draws of `cf`.
+/// The x and y of a curve, and what to tell of the points measured again at an
+/// energy.
+type Curve = (Vec<f64>, Vec<f64>, Option<String>);
+
+/// What [`load_trace`] draws of `cf`.
 fn curve(
     cf: &ColumnFile,
     item: GraphItem,
     kweight: i32,
     monitors: MonitorPolicy,
-) -> Result<(Vec<f64>, Vec<f64>), String> {
+) -> Result<Curve, String> {
     let column = |i| cf.column(i).ok_or("no data columns");
     if let GraphItem::Raw(ch) = item {
-        return Ok((column(energy_col(cf))?.to_vec(), ch.values(cf, monitors)?));
+        let energy = column(energy_col(cf))?.to_vec();
+        return Ok((energy, ch.values(cf, monitors)?, None));
     }
-    let x = column(0)?.to_vec();
+    let mut x = column(0)?.to_vec();
     let vcol = item.value_col(cf.ncols());
-    let v = cf
+    let mut v = cf
         .column(vcol)
-        .ok_or_else(|| format!("needs at least {} columns", vcol + 1))?;
+        .ok_or_else(|| format!("needs at least {} columns", vcol + 1))?
+        .to_vec();
+    let mut again = None;
+    if FileType::Xmu.items().contains(&item) {
+        let columns = MuSpec::Raw {
+            energy: 0,
+            mu: vcol,
+        };
+        let group = build_group(cf, &columns, None, monitors).map_err(|e| e.to_string())?;
+        (x, v, again) = (group.0.energy, group.0.mu, group.1);
+    }
     // Normalized μ(E) is not a column transform — it runs the pre-edge / edge-step
     // normalization (larch auto parameters) to reproduce the original's XANES.dat.
     if item == GraphItem::XmuNorm {
-        let pe = pre_edge(&x, v, &PreEdgeParams::default()).map_err(|e| e.to_string())?;
-        return Ok((pe.energy, pe.norm));
+        let pe = pre_edge(&x, &v, &PreEdgeParams::default()).map_err(|e| e.to_string())?;
+        return Ok((pe.energy, pe.norm, again));
     }
     let y = match item.deriv_order() {
-        1 => derivative(&x, v),
-        2 => derivative(&x, &derivative(&x, v)),
-        _ if item.applies_kweight() => x
-            .iter()
-            .zip(v)
-            .map(|(&k, &c)| c * k.powi(kweight))
-            .collect(),
-        _ => v.to_vec(),
+        1 => derivative(&x, &v),
+        2 => derivative(&x, &derivative(&x, &v)),
+        _ if item.applies_kweight() => x.iter().zip(v).map(|(&k, c)| c * k.powi(kweight)).collect(),
+        _ => v,
     };
-    Ok((x, y))
+    Ok((x, y, again))
 }
 
 /// The runs of lines between blank lines (blank after trimming, so a CRLF file
@@ -1089,8 +1104,11 @@ mod tests {
             assert_eq!(read(&falling, item), want, "{item:?}, falling");
             assert_eq!(read(&mixed, item), want, "{item:?}, mixed");
         }
-        let (x, y) = read(&[(3.0, 5.0), (1.0, 7.0), (3.0, 4.0)], GraphItem::XmuF);
+        let twice = [(3.0, 5.0), (1.0, 7.0), (3.0, 4.0)];
+        let (x, y) = read(&twice, GraphItem::BkgE);
         assert_eq!((x, y), (vec![1.0, 3.0, 3.0], vec![7.0, 5.0, 4.0]));
+        let (x, y) = read(&twice, GraphItem::XmuF);
+        assert_eq!((x, y), (vec![1.0, 3.0], vec![7.0, 5.0]));
         std::fs::remove_file(&p).ok();
     }
 

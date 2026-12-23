@@ -4326,6 +4326,59 @@ fn a_difference_area_is_about_the_e0_found() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A μ(E) file is plotted with the points the group read from it has, and says
+/// which it leaves out; a raw channel is plotted as it was recorded.
+#[test]
+fn a_plotted_scan_has_the_points_of_its_group() {
+    use crate::plot_files::{GraphItem, Monitor, RawChannel, load_trace};
+    let policy = feffit::xasdata::MonitorPolicy::AsRecorded;
+    let first = CU_XMU.lines().position(|l| !l.starts_with('#')).unwrap();
+    let thrice = |text: &str, line: usize| {
+        let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+        let mut columns = lines[line].split_whitespace();
+        let energy = columns.next().unwrap().to_owned();
+        let again = columns.map(|c| format!(" {}", 1.01 * c.parse::<f64>().unwrap()));
+        let again = format!("{energy}{}", again.collect::<String>());
+        lines.splice(line + 1..line + 1, [again.clone(), again]);
+        (lines.join("\n"), energy.parse::<f64>().unwrap())
+    };
+    let (dwelt, energy) = thrice(CU_XMU, first + 110);
+    let raw = foil_scan(0.0, 0.0);
+    let (raw_dwelt, _) = thrice(&raw, 150);
+    let dir = folder(
+        "plotdwelt",
+        &[
+            ("once.dat", CU_XMU),
+            ("dwelt.dat", &dwelt),
+            ("raw.dat", &raw),
+            ("raw_dwelt.dat", &raw_dwelt),
+        ],
+    );
+    let plotted = |name: &str, item| load_trace(&dir.join(name), item, 0, policy).unwrap();
+
+    let mut h = harness();
+    load(&mut h, &[dir.join("dwelt.dat")]);
+    let group = &h.state().session.groups[0];
+    for item in [
+        GraphItem::XmuF,
+        GraphItem::XmuNorm,
+        GraphItem::XmuD1,
+        GraphItem::XmuD2,
+    ] {
+        let (once, dwelt) = (plotted("once.dat", item), plotted("dwelt.dat", item));
+        assert_eq!(dwelt.x.len(), group.energy.len(), "{}", item.y_label());
+        assert_eq!((&dwelt.x, &dwelt.y), (&once.x, &once.y));
+        assert_eq!(once.left_out, None);
+        let told = format!("left out 2 points measured again at the same energy: {energy} eV");
+        assert_eq!(dwelt.left_out, Some(told));
+    }
+    let i0 = GraphItem::Raw(RawChannel::Monitor(Monitor::I0));
+    let (once, dwelt) = (plotted("raw.dat", i0), plotted("raw_dwelt.dat", i0));
+    assert_eq!(dwelt.x.len(), once.x.len() + 2);
+    assert_eq!(dwelt.left_out, None);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A derivative has no value at an energy measured three times: the difference
 /// of two says which energies it leaves out, in the window and to the client.
 #[test]
