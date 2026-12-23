@@ -5,6 +5,23 @@ use nalgebra::{DMatrix, DVector};
 use super::Bounds;
 use crate::xasproc::mathutils::lstsq;
 
+/// The ways `n` values go, of length 1 and at right angles: each its own or,
+/// for `whole`, those that leave their sum as it is.
+pub(crate) fn ways(n: usize, whole: bool) -> DMatrix<f64> {
+    if !whole {
+        return DMatrix::identity(n, n);
+    }
+    DMatrix::from_fn(n, n - 1, |i, j| {
+        let k = (j + 1) as f64;
+        let part = match i {
+            i if i <= j => 1.0,
+            i if i == j + 1 => -k,
+            _ => 0.0,
+        };
+        part / (k * (k + 1.0)).sqrt()
+    })
+}
+
 /// The least misfit of `a w` to `y` with every one of `w` in its `bounds` and, for
 /// `whole`, their sum 1.
 pub(crate) struct Linear {
@@ -41,13 +58,10 @@ impl Linear {
     /// out of `free`, each that meets one on the way.
     fn settle(&self, w: &mut DVector<f64>, free: &mut Vec<usize>) {
         loop {
-            let mut a = self.a.select_columns(&*free);
-            if self.whole {
-                let mean = a.column_mean();
-                a.column_iter_mut().for_each(|mut c| c -= &mean);
-            }
+            let ways = ways(free.len(), self.whole);
+            let a = self.a.select_columns(&*free) * &ways;
             let rounding = Self::ROUNDING * self.a.norm() / a.norm();
-            let step = lstsq(&a, &(&self.y - &self.a * &*w), Some(rounding)).x;
+            let step = ways * lstsq(&a, &(&self.y - &self.a * &*w), Some(rounding)).x;
             let part = |k: usize| {
                 let end = match step[k] {
                     s if s < 0.0 => self.bounds[free[k]].min,

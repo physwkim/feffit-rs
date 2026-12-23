@@ -237,9 +237,10 @@ fn least_squares_are_the_same_in_any_unit() {
 /// Weights, their stderr and the fit statistics with and without sum_to_one
 /// and Athena's 0..1 bounds, against larch's lincombo_fit with minvals /
 /// maxvals from Athena's equal starting weights; two targets' free weights
-/// fall outside 0..1, and under sum_to_one a bounded last weight is clipped,
-/// so the weights may not sum to 1. A weight that ends on a bound only
-/// approaches it, to within lmfit's tolerance, and has no stderr of its own:
+/// fall outside 0..1. In one, under sum_to_one, larch clips the last weight to 0
+/// and lets the others sum to more than 1; here they do not. A weight that ends
+/// on a bound only approaches it, to within lmfit's tolerance, and has no stderr
+/// of its own:
 /// lmfit's is the ratio of the transform's vanishing slope to its
 /// finite-difference one, and so depends on how near the bound the fit stopped.
 /// That ratio also enters lmfit's stderr of a last weight that follows from a
@@ -275,6 +276,14 @@ fn bounded_lincombo_matches_larch() {
                 },
             )
             .unwrap();
+            if key == "t3_unity_bounded" {
+                let larch = &r[&format!("{key}.weights")];
+                close(&key, larch, &[1.0, 0.0114992, 0.0], 1e-6);
+                close(&key, &fit.weights, &[1.0, 0.0, 0.0], 1e-12);
+                close(&key, &[fit.chisqr, fit.total], &[0.0989428, 1.0], 1e-6);
+                assert_eq!(fit.on_bound, [0, 1, 2], "{key}");
+                continue;
+            }
             close(&key, &fit.weights, &r[&format!("{key}.weights")], 1e-6);
             let at = |w: f64| bounded && w.min(1.0 - w) < 1e-5;
             let on_bound: Vec<usize> = (0..3).filter(|&k| at(fit.weights[k])).collect();

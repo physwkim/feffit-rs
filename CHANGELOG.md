@@ -113,13 +113,13 @@ versioned independently.
   saved Athena project says what a tool made a group of ("merge of a, b"), as
   the record's source, and so do the group's output files, which
   only the same group in the same session replaces.
-- **LCF uncertainties and series** (MCP `lcf` `bounded`, `series`, `save`):
-  each weight's uncertainty, lmfit's stderr, the derived last weight's
-  propagated from the covariance exactly (lmfit's numerical derivative steps
+- **LCF uncertainties and series** (MCP `lcf` `bounded`, `series`,
+  `save`): each weight's uncertainty, lmfit's stderr, the last weight's
+  taken from the covariance exactly (lmfit's numerical derivative steps
   below rounding for a weight near 0); and Athena's LCF sequence, each
-  checked group fit alone with the same standards over the same range, the
-  weights plotted against the groups' order with error bars, saved as
-  tab-separated text.
+  checked group fit alone with the same standards over the same range,
+  the weights plotted against the groups' order with error bars, saved
+  as tab-separated text.
 - Autobk's fixed edge step (step: auto or a value) and clamp count
   (nclamp) fields, also MCP `set_params` `edge_step`, `edge_step_auto` and
   `nclamp`.
@@ -128,8 +128,10 @@ versioned independently.
 
 - LCF keeps every weight between 0 and 1 by default, as Athena does, and
   solves for the weights of least misfit, where larch's search can stop
-  short of them; the last weight, 1 minus the others, is clipped to 0..1
-  as larch clips it. "Weights between 0 and 1" turns it off.
+  short of them. The weights always sum to 1, so the order of the
+  standards does not matter: larch clips the last weight, 1 minus the
+  others, and its sum can pass 1; Athena leaves that weight free to be
+  negative. "Weights between 0 and 1" turns the bounds off.
 - Every fit that follows lmfit stops after lmfit's 2000·(variables + 1)
   evaluations: the EXAFS fit ran to 4000·(n + 1), and LCF, MBACK, Align,
   Log-ratio and Peak fit to 200 000. A fit that converges is unchanged. At

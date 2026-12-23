@@ -6,23 +6,23 @@
 //! Given a target spectrum `ydat` and `ncomps` component spectra `ycomps[i]`
 //! (all already on the target's energy grid — `groups2matrix`'s cubic
 //! interpolation onto a common grid is the caller's job), find weights `c_i`
-//! minimizing `|| sum_i c_i*ycomps[i] - ydat ||`. Under `sum_to_one` the last
-//! weight is derived, `c_{n-1} = 1 - sum(c_0..c_{n-2})`, so only `n-1` vary.
+//! minimizing `|| sum_i c_i*ycomps[i] - ydat ||`. Under `sum_to_one` one weight
+//! follows from the others, so only `n-1` vary.
 //!
 //! larch searches with `lmfit.minimize` from an unconstrained least-squares
 //! seed. The model is linear, so the weights of least misfit are solved for
 //! here instead: lmfit's search agrees to ~1e-9 where it gets there, but with
 //! bounds it can stop at a weight on 0 that the least misfit has not.
 //!
-//! Under `sum_to_one` the last weight of a bounded fit is clipped to the bounds
-//! as lmfit clips a constrained parameter, so the weights may sum to more than
-//! 1; Athena's own template leaves that weight unbounded. The least misfit is
-//! then the lesser of two: of weights that sum to 1, and of others that sum to
-//! more while the last is 0.
+//! larch derives the last weight, 1 minus the others, and lmfit clips it to its
+//! bounds: where the others pass 1 it is 0, the sum is more than 1, and the
+//! answer changes with the standard listed last. Here every weight is bounded
+//! and the sum kept, so the order of the standards changes nothing.
+//!
 //! `vary_e0` would need an energy-shift cubic re-interpolation and is not
 //! ported.
 
-use crate::lm::{Bounds, Linear, Spread};
+use crate::lm::{Bounds, Linear, Spread, ways};
 use crate::number;
 use nalgebra::{DMatrix, DVector};
 
@@ -87,7 +87,7 @@ pub fn groups2matrix(
 /// Tunable inputs to [`lincombo_fit`].
 #[derive(Debug, Clone)]
 pub struct LincomboParams {
-    /// force the weights to sum to 1 via a derived last weight. Default true.
+    /// force the weights to sum to 1. Default true.
     pub sum_to_one: bool,
     /// keep every weight between 0 and 1, Athena's default (larch's default
     /// leaves them free). Default false.
@@ -109,7 +109,7 @@ pub struct Lincombo {
     /// fitted component weights `c_i`.
     pub weights: Vec<f64>,
     /// each weight's uncertainty, lmfit's `stderr` (the covariance scaled by
-    /// the reduced chi-square, the derived last weight's propagated): `None`
+    /// the reduced chi-square, all weights taken as free of their bounds): `None`
     /// for a weight [`on_bound`](Self::on_bound), and for every weight where
     /// lmfit gives none, no weight varies or the covariance is singular, and
     /// where the fit leaves no misfit to take them from.
@@ -148,8 +148,8 @@ pub fn lincombo_fit(
     }
     number::finite("ydat", ydat, 0..npts, number::squared("a finite number"))?;
     number::rows("ycomps", ycomps, npts)?;
-    // varying weights: all of them, or all-but-last under sum_to_one
-    let nvary = if p.sum_to_one { ncomps - 1 } else { ncomps };
+    let ways = ways(ncomps, p.sum_to_one);
+    let nvary = ways.ncols();
     let need = nvary.max(1);
     if npts < need {
         return Err(ReduceError::TooFewPoints {
@@ -173,15 +173,12 @@ pub fn lincombo_fit(
     let bounds = if p.bounded {
         Bounds { min: 0.0, max: 1.0 }
     } else {
-        Bounds {
-            min: f64::NEG_INFINITY,
-            max: f64::INFINITY,
-        }
+        FREE
     };
-    let (weights, clipped) = if p.bounded || p.sum_to_one {
+    let weights = if p.bounded || p.sum_to_one {
         least_misfit(&a, ydat, p.sum_to_one, bounds)
     } else {
-        (ls_vals.clone(), false)
+        ls_vals.clone()
     };
     let yfit: Vec<f64> = (0..npts)
         .map(|j| weights.iter().zip(ycomps).map(|(w, y)| w * y[j]).sum())
@@ -197,30 +194,21 @@ pub fn lincombo_fit(
         return Err(ReduceError::NonFinite);
     }
 
-    let mut rates = a.columns(0, nvary).into_owned();
-    if p.sum_to_one && !clipped {
-        (rates.column_iter_mut()).for_each(|mut rate| rate -= a.column(nvary));
-    }
-    let spread = Spread::linear(
-        &rates,
-        &weights[..nvary],
-        bounds,
-        Linear::ROUNDING * a.norm(),
-        redchi,
-        rfactor,
-    );
-    let mut on_bound = spread.as_ref().map_or_else(Vec::new, Spread::held);
-    let mut stderr = (spread.as_ref()).map_or_else(|| vec![None; nvary], Spread::each);
-    if p.sum_to_one {
-        // lmfit propagates by a numerical derivative whose step, relative to
-        // each weight, falls below rounding for a weight near 0; this is exact.
-        let last = spread.as_ref().and_then(|s| s.of(&vec![1.0; nvary]));
-        let on = |s: f64| bounds.on(weights[nvary], s);
-        if p.bounded && spread.is_some() && last.is_none_or(on) {
-            on_bound.push(nvary);
-        }
-        stderr.push(last.filter(|_| !on_bound.contains(&nvary)));
-    }
+    // Only the last way moves the last weight, so each is put last in turn. From
+    // a sum over the ways, beside two standards nearly alike, rounding is left.
+    let error = |k: usize| {
+        let others = (0..ncomps).filter(|&i| i != k);
+        let order: Vec<usize> = others.chain([k]).collect();
+        let rates = a.select_columns(&order) * &ways;
+        let slopes: Vec<f64> = ways.row(ncomps - 1).iter().copied().collect();
+        let (from, rounding) = (vec![0.0; nvary], Linear::ROUNDING * a.norm());
+        Spread::linear(&rates, &from, FREE, rounding, redchi, rfactor)?.of(&slopes)
+    };
+    let errors: Option<Vec<f64>> = (0..ncomps).map(error).collect();
+    let on = |k: usize| (errors.as_ref()).is_some_and(|e| bounds.on(weights[k], e[k]));
+    let on_bound: Vec<usize> = (0..ncomps).filter(|&k| on(k)).collect();
+    let told = |k: usize| errors.as_ref().filter(|_| !on(k)).map(|e| e[k]);
+    let stderr = (0..ncomps).map(told).collect();
 
     Ok(Lincombo {
         weights,
@@ -235,37 +223,31 @@ pub fn lincombo_fit(
     })
 }
 
-/// The weights of the columns of `a` with the least misfit to `y`, and whether
-/// the last is 0 because the others sum to more than 1. Where several have it,
-/// as with two standards alike, those near equal weights are taken.
-fn least_misfit(a: &DMatrix<f64>, y: &[f64], sum_to_one: bool, bounds: Bounds) -> (Vec<f64>, bool) {
+const FREE: Bounds = Bounds {
+    min: f64::NEG_INFINITY,
+    max: f64::INFINITY,
+};
+
+/// The weights of the columns of `a` with the least misfit to `y`. Where
+/// several have it, as with two standards alike, those near equal weights are
+/// taken.
+fn least_misfit(a: &DMatrix<f64>, y: &[f64], whole: bool, bounds: Bounds) -> Vec<f64> {
     let n = a.ncols();
     let mut with_y = a.clone().insert_column(n, 0.0);
     with_y.column_mut(n).copy_from_slice(y);
     let unit = with_y.amax();
     with_y.unscale_mut(unit);
     let r = with_y.qr().r();
-    let of = |k: usize, bounds: Bounds, whole: bool| Linear {
-        a: r.columns(0, k).into_owned(),
+    // The sum keeps each to 1; one of them is always off 0.
+    let max = if whole { f64::INFINITY } else { bounds.max };
+    let fit = Linear {
+        a: r.columns(0, n).into_owned(),
         y: r.column(n).into_owned(),
-        bounds: vec![bounds; k],
+        bounds: vec![Bounds { max, ..bounds }; n],
         whole,
     };
-    let equal = DVector::from_element(n, 1.0 / n as f64);
-    if !sum_to_one {
-        let (each, _) = of(n, bounds, false).solve(equal);
-        return (each.iter().copied().collect(), false);
-    }
-    // The sum keeps each to 1; one of them is always off 0.
-    let max = f64::INFINITY;
-    let (whole, misfit) = of(n, Bounds { max, ..bounds }, true).solve(equal.clone());
-    if bounds.max.is_finite() {
-        let (others, less) = of(n - 1, bounds, false).solve(equal.rows(0, n - 1).into_owned());
-        if others.sum() > 1.0 && less < misfit {
-            return (others.iter().copied().chain([0.0]).collect(), true);
-        }
-    }
-    (whole.iter().map(|w| w.min(bounds.max)).collect(), false)
+    let (weights, _) = fit.solve(DVector::from_element(n, 1.0 / n as f64));
+    weights.iter().map(|w| w.min(bounds.max)).collect()
 }
 
 #[cfg(test)]
