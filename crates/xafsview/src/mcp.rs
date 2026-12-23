@@ -1228,6 +1228,10 @@ pub struct OpenDataArgs {
     pub mode: Option<String>,
     /// Energy column: a 0-based index or the column label.
     pub energy: Option<String>,
+    /// The unit that column has the energies in: "eV", "keV", or "auto" for
+    /// what each staged file's own numbers show. Another energy column starts
+    /// with "auto".
+    pub energy_unit: Option<String>,
     /// I₀ column (transmission / fluorescence).
     pub i0: Option<String>,
     /// Iₜ column (transmission / reference).
@@ -2034,7 +2038,7 @@ impl XafsMcp {
     }
 
     #[tool(
-        description = "The Open data window: browse a folder, stage / unstage raw scan files, set the reading format (mode, columns, header lines, numbering, clamping) on the first staged file, and press Autobk Start; returns the browser and reading-format state, or with start the job's summary, each file skipped or failed, and what of a file was not read."
+        description = "The Open data window: browse a folder, stage / unstage raw scan files, set the reading format (mode, columns, energy unit, header lines, numbering, clamping) on the first staged file, and press Autobk Start; returns the browser and reading-format state, or with start the job's summary, each file skipped or failed, and what of a file was not read."
     )]
     async fn open_data(
         &self,

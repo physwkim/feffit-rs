@@ -9605,6 +9605,155 @@ fn a_scan_in_kev_is_the_one_in_ev_where_it_is_loaded() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The unit chosen for the energies stays with the column it was chosen for:
+/// another column, and another file, starts with what its own numbers show.
+#[test]
+fn an_energy_unit_is_chosen_for_one_column_of_one_file() {
+    use egui::accesskit::Role::ComboBox;
+    // A scan with its energies in both units.
+    let both = |unit: &str| -> String {
+        let rows = foil_scan(0.0, 0.0);
+        let rows = rows.lines().skip(1).map(|l| {
+            let (e, rest) = l.split_once(' ').unwrap();
+            let e: f64 = e.parse().unwrap();
+            format!("{} {e} {rest}\n", e / 1000.0)
+        });
+        format!(
+            "# title\n# energy_{unit} set i0 it iref\n{}",
+            rows.collect::<String>()
+        )
+    };
+    let files = [("a.dat", &*both("kev")), ("b.dat", &both("kev"))];
+    let dir = folder("energyunit", &files);
+    let mut h = harness();
+    let ask = |h: &mut Harness<'static, XafsViewApp>, args: serde_json::Value| {
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let args = serde_json::from_value(args).unwrap();
+        h.state_mut().apply_mcp_open_data(args, tx);
+        h.run();
+        rx.try_recv().unwrap()
+    };
+    let check = |h: &mut Harness<'static, XafsViewApp>, unit: &str, by: &str| {
+        let reply = ask(h, json!({})).unwrap();
+        let line = format!("\nenergy unit: {unit}\n");
+        assert!(reply.contains(&line), "{by}: {reply}");
+        let shown = h.get_by_role_and_label(ComboBox, "Energy unit").value();
+        assert_eq!(shown.as_deref(), Some(unit), "{by}");
+    };
+    let pick = |h: &mut Harness<'static, XafsViewApp>, list: &str, entry: &str| {
+        h.get_by_role_and_label(ComboBox, list).scroll_to_me();
+        h.run();
+        h.get_by_role_and_label(ComboBox, list).click();
+        h.run();
+        h.get_all_by_label(entry).last().unwrap().click();
+        h.run();
+    };
+    ask(
+        &mut h,
+        json!({"stage": [dir.join("a.dat"), dir.join("b.dat")]}),
+    )
+    .unwrap();
+    check(&mut h, "auto (keV)", "staged");
+    for unit in ["eV", "keV", "auto (keV)", "eV"] {
+        pick(&mut h, "Energy unit", unit);
+        check(&mut h, unit, "picked");
+    }
+    pick(&mut h, "Energy", "energy_kev");
+    check(&mut h, "eV", "the same column picked");
+    ask(&mut h, json!({"header_lines": 3, "energy": "0"})).unwrap();
+    check(&mut h, "eV", "another header count");
+    ask(&mut h, json!({"header_lines": -1})).unwrap();
+    pick(&mut h, "Energy", "set");
+    check(&mut h, "auto (eV)", "another column picked");
+
+    for (given, unit) in [
+        (json!({"energy_unit": "KEV"}), "keV"),
+        (json!({"energy": "set"}), "keV"),
+        (json!({"energy": "energy_kev"}), "auto (keV)"),
+        (json!({"energy": "set", "energy_unit": "keV"}), "keV"),
+        (json!({"energy_unit": "auto"}), "auto (eV)"),
+        (json!({"energy_unit": "ev"}), "eV"),
+    ] {
+        ask(&mut h, given.clone()).unwrap();
+        check(&mut h, unit, &given.to_string());
+    }
+    let wrong = json!({"energy": "energy_kev", "energy_unit": "MeV", "mode": "raw"});
+    let refused = ask(&mut h, wrong).unwrap_err();
+    assert_eq!(refused, "unknown energy_unit \"MeV\"; one of auto, eV, keV");
+    check(&mut h, "eV", "refused");
+    let kept = ask(&mut h, json!({})).unwrap();
+    assert!(kept.contains("mode: transmission: energy 1:set"), "{kept}");
+
+    ask(&mut h, json!({"unstage": [dir.join("a.dat")]})).unwrap();
+    check(&mut h, "auto (keV)", "another file");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A unit chosen by hand holds for every file read with that format, whatever
+/// their numbers show, and is no guess to tell of.
+#[test]
+fn an_energy_unit_chosen_holds_for_every_file() {
+    let ev = foil_scan(0.0, 0.0);
+    // Steps too coarse, and an order the numbers alone do not explain.
+    let head = "# col1 i0 it iref";
+    let kev = in_kev(&ev);
+    let rows: Vec<&str> = kev.lines().skip(1).collect();
+    let falling = |head: &str| {
+        let rows: Vec<&str> = rows.iter().rev().copied().collect();
+        format!("{head}\n{}\n", rows.join("\n"))
+    };
+    let falling = falling(head);
+    let rising = format!("{head}\n{}\n", rows.join("\n"));
+    let files = [("a.dat", &*falling), ("b.dat", &rising)];
+    let energies = |h: &Harness<'static, XafsViewApp>, name: &str| {
+        let groups = &h.state().session.groups;
+        groups.iter().find(|g| g.label == name).unwrap().energy[0]
+    };
+    let first = 1000.0 * rows[0].split(' ').next().unwrap().parse::<f64>().unwrap();
+    for (unit, [a, b, c], guesses) in [
+        ("auto", [first / 1000.0, first, first], 2),
+        ("eV", [first / 1000.0; 3], 0),
+        ("keV", [first; 3], 0),
+    ] {
+        let dir = folder("unitforall", &files);
+        let mut h = harness();
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        let args = json!({
+            "stage": [dir.join("a.dat"), dir.join("b.dat")], "energy_unit": unit,
+            "mode": "transmission", "i0": "1", "it": "2", "start": true,
+        });
+        let args = serde_json::from_value(args).unwrap();
+        h.state_mut().apply_mcp_open_data(args, tx);
+        settle(&mut h);
+        let mut watch = |action: &str| {
+            let args = json!({
+                "action": action, "dir": dir, "pattern": "c", "interval": 3600, "align": false,
+            });
+            let args = serde_json::from_value(args).unwrap();
+            let app = h.state_mut();
+            let told = app
+                .watcher
+                .apply_mcp(&app.session.groups, app.import.as_ref(), &args);
+            settle(&mut h);
+            told.unwrap()
+        };
+        watch("start");
+        std::fs::write(dir.join("c.dat"), &rising).unwrap();
+        watch("check");
+        watch("stop");
+        for (name, own) in [("a", a), ("b", b), ("c", c)] {
+            let read = energies(&h, name);
+            assert!(
+                (read - own).abs() < 1e-9 * own,
+                "{unit} {name}: {read} {own}"
+            );
+        }
+        let log = h.state().status.text(None);
+        assert_eq!(log.matches("guessed").count(), guesses, "{unit}: {log}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 /// What of a plotted file is not on the graph is told in the file list, the
 /// log and the tool's reply, for as long as it is so.
 #[test]
@@ -21152,7 +21301,7 @@ impl ToolBench {
                 "open_data",
                 json!({
                     "dir": self.dir, "clear": true, "stage": ["raw.dat"], "mode": "transmission", "energy": "0",
-                    "i0": "1", "it": "2", "iref": "3", "header_lines": 1,
+                    "energy_unit": "eV", "i0": "1", "it": "2", "iref": "3", "header_lines": 1,
                 }),
             ),
             (
@@ -22150,6 +22299,7 @@ const NO_FIELD: &[(&str, &[&str], &str)] = {
         ("mback", &["spectrum"], PICKS),
         ("open_data", &["clear", "stage", "start", "unstage"], DOES),
         ("open_data", &["dir"], "the folder shown, which is no input"),
+        ("open_data", &["energy"], PICKS),
         (
             "open_data",
             &["header_lines"],
@@ -22285,6 +22435,7 @@ fn another_text(tool: &str, path: &str, v: &serde_json::Value) -> Option<serde_j
         ("set_e0", "method", _) => json!("default"),
         ("open_data", "iref", _) => json!("none"),
         ("open_data", "energy" | "i0" | "it" | "mu", _) => json!("3"),
+        ("open_data", "energy_unit", _) => json!("keV"),
         ("open_data", "mode", Some("transmission")) => json!("raw"),
         ("open_data", "mode", _) => json!("transmission"),
         (_, _, Some("cu_000" | "cu_001")) => json!("cu_002"),

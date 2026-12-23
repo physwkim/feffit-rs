@@ -1789,6 +1789,7 @@ impl XafsViewApp {
         import.follow(loader.representative())?;
         let wants_columns = a.mode.is_some()
             || a.energy.is_some()
+            || a.energy_unit.is_some()
             || a.i0.is_some()
             || a.it.is_some()
             || a.iref.is_some()

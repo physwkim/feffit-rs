@@ -125,6 +125,11 @@ versioned independently.
 - Autobk's fixed edge step (step: auto or a value) and clamp count
   (nclamp) fields, also MCP `set_params` `edge_step`, `edge_step_auto` and
   `nclamp`.
+- Open data has an **Energy unit** beside the energy column (MCP
+  `open_data` `energy_unit`): auto, which goes by each file's own
+  numbers and labels and shows what it takes the file for, eV or keV. A
+  unit chosen by hand holds for every file read with that format, the
+  watcher's too.
 
 ### Changed
 

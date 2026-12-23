@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui;
 use feffit::digits::statistic;
 use feffit::xasdata::{
-    ColumnFile, EnergyColumn, MonitorPolicy, MuSpec, ReadError, ReferenceColumns,
+    ColumnFile, EnergyColumn, EnergyUnit, MonitorPolicy, MuSpec, ReadError, ReferenceColumns,
 };
 
 use crate::group_tools::only;
@@ -477,12 +477,24 @@ impl ImportState {
             if let Some(col) = arg {
                 let idx = self.column_index(col, name)?;
                 match name {
-                    "energy" => self.read.energy.index = idx,
+                    "energy" => pick_energy(&mut self.read.energy, idx),
                     "i0" => self.read.i0 = idx,
                     "it" => self.read.it = idx,
                     _ => self.read.mu = idx,
                 }
             }
+        }
+        if let Some(unit) = &a.energy_unit {
+            self.read.energy.unit = match unit.to_ascii_lowercase().as_str() {
+                "auto" => None,
+                "ev" => Some(EnergyUnit::Ev),
+                "kev" => Some(EnergyUnit::Kev),
+                _ => {
+                    return Err(format!(
+                        "unknown energy_unit {unit:?}; one of auto, eV, keV"
+                    ));
+                }
+            };
         }
         if let Some(col) = &a.iref {
             self.read.iref = match col.as_str() {
@@ -535,7 +547,7 @@ impl ImportState {
     }
 
     /// The chooser's state as text: file, header lines, shape, Mode, the role
-    /// columns as `index:label`, and the two flags.
+    /// columns as `index:label`, the unit of the energies, and the two flags.
     pub fn summary(&self) -> String {
         let read = &self.read;
         let col = |i: usize| -> String {
@@ -584,13 +596,17 @@ impl ImportState {
             .left_out()
             .map_or_else(String::new, |s| format!("\n{s}"));
         format!(
-            "file: {}\nheader lines: {header}; {} columns × {} data points{left_out}\nmode: {roles}\nreference foil kept: {foil}\nnumber outputs = {}; clamp monitors = {}",
+            "file: {}\nheader lines: {header}; {} columns × {} data points{left_out}\nmode: {roles}\nreference foil kept: {foil}\nenergy unit: {}\nnumber outputs = {}; clamp monitors = {}",
             read.file
                 .path
                 .as_ref()
                 .map_or_else(|| "(text)".to_owned(), |p| p.display().to_string()),
             read.file.ncols(),
             read.file.nrows(),
+            unit_name(
+                read.energy.unit,
+                read.file.guess_energy_unit(read.energy.index)
+            ),
             self.number_outputs,
             self.clamp_monitors
         )
@@ -706,7 +722,26 @@ impl ImportState {
         });
         ui.add_space(4.0);
 
-        column_combo(ui, "imp_energy", "Energy", &mut energy.index, labels);
+        ui.horizontal(|ui| {
+            let mut index = energy.index;
+            column_combo(ui, "imp_energy", "Energy", &mut index, labels);
+            pick_energy(energy, index);
+            let guess = file.guess_energy_unit(index);
+            let name = ui.label("Energy unit");
+            egui::ComboBox::from_id_salt("imp_energy_unit")
+                .selected_text(unit_name(energy.unit, guess))
+                .show_ui(ui, |ui| {
+                    for unit in [None, Some(EnergyUnit::Ev), Some(EnergyUnit::Kev)] {
+                        ui.selectable_value(&mut energy.unit, unit, unit_name(unit, guess));
+                    }
+                })
+                .response
+                .labelled_by(name.id)
+                .on_hover_text(
+                    "The unit the files have their energies in; auto goes by the numbers \
+                     of each file",
+                );
+        });
         ui.scope(|ui| match self.mode {
             ImportMode::Transmission => {
                 column_combo(ui, "imp_i0", "I₀", i0, labels);
@@ -757,6 +792,22 @@ impl ImportState {
                  recorded data, so leave it off unless the plot needs it.",
                 );
         }
+    }
+}
+
+/// The energies are in column `index`: another column than before is read in
+/// the unit its own numbers show, whatever was chosen for that one.
+fn pick_energy(energy: &mut EnergyColumn, index: usize) {
+    if index != energy.index {
+        *energy = EnergyColumn::guessed(index);
+    }
+}
+
+/// The unit chosen, or what `guess` gives for the file shown.
+fn unit_name(unit: Option<EnergyUnit>, guess: EnergyUnit) -> String {
+    match unit {
+        Some(unit) => unit.to_string(),
+        None => format!("auto ({guess})"),
     }
 }
 
@@ -869,6 +920,7 @@ mod tests {
             clear: None,
             mode: Some(mode.into()),
             energy: Some(energy.into()),
+            energy_unit: None,
             i0: Some("I0".into()),
             it: None,
             iref: None,
@@ -931,6 +983,7 @@ mod tests {
             clear: None,
             mode: Some("reference".into()),
             energy: None,
+            energy_unit: None,
             i0: None,
             it: None,
             iref: Some(c.into()),
