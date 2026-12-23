@@ -9707,6 +9707,80 @@ fn a_scan_in_kev_is_the_one_in_ev_where_it_is_loaded() {
     }
 }
 
+/// How each group was read from the columns of its file.
+fn columns_read(h: &Harness<'static, XafsViewApp>) -> Vec<serde_json::Value> {
+    let groups = h.state().session.groups.iter();
+    groups.map(|g| json!(g)["columns_read"].clone()).collect()
+}
+
+/// Each way a scan comes in leaves with its group how its columns were read,
+/// in the unit of its own energies.
+#[test]
+fn a_group_knows_how_it_was_read_where_it_is_loaded() {
+    let ev = foil_scan(0.0, 0.0);
+    let kev = in_kev(&ev);
+    let files = [("ev.dat", &*ev), ("kev.dat", &kev)];
+    loaded_each_way("howread", files, |h, _, by| {
+        let read = |unit: &str| {
+            json!({
+                "spec": {"Transmission": {
+                    "energy": {"index": 0, "unit": null}, "i0": 1, "it": 2,
+                }},
+                "unit": unit,
+                "reference": {"it": 2, "iref": 3},
+                "monitors": "AsRecorded",
+                "skip": null,
+                "labels": {"0": "energy", "1": "i0", "2": "it", "3": "iref"},
+            })
+        };
+        assert_eq!(columns_read(h), [read("Ev"), read("Kev")], "{by}");
+    });
+}
+
+/// What Open data was told is kept with each group read by it. A group merged
+/// from those was read from no file, and one of an Athena project from no
+/// columns.
+#[test]
+fn what_open_data_was_told_is_kept_with_each_group() {
+    use crate::mcp::MergeArgs;
+    let scan = foil_scan(0.0, 0.0);
+    let dir = folder("toldread", &[("a.dat", &scan), ("b.dat", &scan)]);
+    let mut h = harness();
+    let told = json!({
+        "stage": [dir.join("a.dat"), dir.join("b.dat")],
+        "header_lines": 1, "mode": "fluorescence", "energy_unit": "eV",
+        "channels": ["it"], "iref": "none", "clamp_monitors": true, "start": true,
+    });
+    open_data(&mut h, told).unwrap();
+    let app = h.state_mut();
+    let fallback = app.reduction.reduce_params();
+    let merged = MergeArgs {
+        space: Some("mu".into()),
+        weight: None,
+        groups: Some(vec!["a".into(), "b".into()]),
+        standard: None,
+    };
+    let r = app.merge.apply_mcp(&app.session.groups, &fallback, &merged);
+    app.apply_group_tool(r).unwrap();
+    assert!(app.load_athena(ATHENA_PRJ.into()));
+    settle(&mut h);
+    let read = json!({
+        "spec": {"Fluorescence": {
+            "energy": {"index": 0, "unit": "Ev"}, "i0": 1, "channels": [2],
+        }},
+        "unit": "Ev",
+        "reference": null,
+        "monitors": "ClampNonPositive",
+        "skip": 1,
+        "labels": {"0": "energy", "1": "i0", "2": "it"},
+    });
+    let all = columns_read(&h);
+    assert!(all.len() > 3, "{:?}", labels(&h));
+    assert_eq!(all[..2], [read.clone(), read]);
+    assert!(all[2..].iter().all(|r| r.is_null()), "{all:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A file with one column beside its energies, whatever that is called, is
 /// read as a μ(E) wherever it is loaded.
 #[test]

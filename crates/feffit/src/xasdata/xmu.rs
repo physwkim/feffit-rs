@@ -16,6 +16,9 @@
 //! the `mutrans` column of an XDI file to round-off — see the crate tests).
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
 
 use crate::xasdata::reader::{ColumnFile, EnergyUnit};
 
@@ -32,7 +35,7 @@ pub const MONITOR_FLOOR: f64 = 1.0;
 /// such counts at 1 so the rest of the scan stays visible. That is a deliberate
 /// edit of the recorded data, so it is opt-in and named at every call site
 /// rather than passed as a bare `bool`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MonitorPolicy {
     /// Use the counts as recorded. Non-positive values propagate as `NaN`/`inf`.
     #[default]
@@ -58,7 +61,7 @@ impl MonitorPolicy {
 }
 
 /// The column a file's energies are read from, and the unit it has them in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnergyColumn {
     pub index: usize,
     /// The unit chosen for every file read; `None` for what each file's own
@@ -75,18 +78,26 @@ impl EnergyColumn {
     /// The energies of `cf` in eV, its rows in the order the file has them,
     /// and what to tell of a unit other than eV that was guessed.
     pub fn read(self, cf: &ColumnFile) -> Result<(Vec<f64>, Option<String>), XmuError> {
+        self.read_in(cf).map(|(energy, _, told)| (energy, told))
+    }
+
+    /// [`read`](Self::read), with the unit the file has them in.
+    pub(crate) fn read_in(
+        self,
+        cf: &ColumnFile,
+    ) -> Result<(Vec<f64>, EnergyUnit, Option<String>), XmuError> {
         let values = col(cf, "energy", self.index)?;
         let unit = self
             .unit
             .unwrap_or_else(|| cf.guess_energy_unit(self.index));
         let told = (self.unit.is_none() && unit != EnergyUnit::Ev)
             .then(|| format!("energies guessed to be in {unit}, converted to eV"));
-        Ok((unit.to_ev(values), told))
+        Ok((unit.to_ev(values), unit, told))
     }
 }
 
 /// How to turn the monitor columns into `mu(E)`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum MuSpec {
     /// Transmission: `mu = ln(i0 / it)`.
     Transmission {
@@ -123,10 +134,27 @@ pub enum MuSpec {
 /// The columns of the reference foil measured with the sample: Iₜ, the beam
 /// past the sample and onto the foil, and I_ref, the beam past the foil. A
 /// group keeps them to be aligned by its reference, ln(Iₜ/I_ref).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReferenceColumns {
     pub it: usize,
     pub iref: usize,
+}
+
+/// How a group was read from the columns of a file, as
+/// [`build_group`](crate::xasdata::build_group) was told to and did.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ColumnsRead {
+    pub spec: MuSpec,
+    /// The unit the file has its energies in: the one chosen in `spec`, else
+    /// the one guessed.
+    pub unit: EnergyUnit,
+    pub reference: Option<ReferenceColumns>,
+    pub monitors: MonitorPolicy,
+    /// The header lines, where a number was given ([`ColumnFile::skip`]).
+    pub skip: Option<usize>,
+    /// Of the file's labels ([`ColumnFile::labels`]) those of the columns
+    /// read, by index.
+    pub labels: BTreeMap<usize, String>,
 }
 
 /// Why a `mu` build failed.
@@ -173,6 +201,21 @@ impl MuSpec {
             | MuSpec::Reference { energy, .. }
             | MuSpec::Raw { energy, .. } => energy,
         }
+    }
+
+    /// Every column this spec reads.
+    pub fn columns(&self) -> Vec<usize> {
+        let mut used = vec![self.energy().index];
+        match self {
+            MuSpec::Transmission { i0, it, .. } => used.extend([*i0, *it]),
+            MuSpec::Fluorescence { i0, channels, .. } => {
+                used.push(*i0);
+                used.extend(channels);
+            }
+            MuSpec::Reference { it, iref, .. } => used.extend([*it, *iref]),
+            MuSpec::Raw { mu, .. } => used.push(*mu),
+        }
+        used
     }
 }
 

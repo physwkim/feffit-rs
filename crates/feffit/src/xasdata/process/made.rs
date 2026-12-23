@@ -69,6 +69,7 @@ impl XasGroup {
             chi: _,
             // It is read from no file and no Athena record, and made anew.
             filename: _,
+            columns_read: _,
             athena: _,
             made_from: _,
             // `compute_like` gives it its settings and what they make of it.

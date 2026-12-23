@@ -12,10 +12,11 @@ use feffit::xasdata::process::merge::{MergeSpace, MergeWeight, merge_groups};
 use feffit::xasdata::process::rebin::{RebinGrid, rebin_group};
 use feffit::xasdata::process::{How, change_data_type, compute_like};
 use feffit::xasdata::{
-    AthenaArgs, AthenaProject, AthenaStatement, AutobkParams, DataType, FtParams, PreEdgeParams,
-    RangeSide, ReduceParams, Reference, SmoothForm, Stages, Window, XasGroup, XftrParams,
-    auto_deglitch, autobk_group, deglitch_point, deglitch_range, normalize, reduce_all,
-    reduce_group, smooth_mu, trim, xftf_group, xftr_group,
+    AthenaArgs, AthenaProject, AthenaStatement, AutobkParams, ColumnFile, ColumnsRead, DataType,
+    EnergyColumn, EnergyUnit, FtParams, MonitorPolicy, MuSpec, PreEdgeParams, RangeSide,
+    ReduceParams, Reference, ReferenceColumns, SmoothForm, Stages, Window, XasGroup, XftrParams,
+    auto_deglitch, autobk_group, build_group, deglitch_point, deglitch_range, normalize,
+    reduce_all, reduce_group, smooth_mu, trim, xftf_group, xftr_group,
 };
 use serde_json::Value;
 
@@ -130,6 +131,23 @@ fn record(key: &str) -> AthenaArgs {
     }
 }
 
+/// How a fluorescence scan with a foil was read, by every choice there is.
+fn columns_read() -> Option<ColumnsRead> {
+    let text = "8.98 1 2 3 4 5\n8.99 1 2 3 4 5\n9.00 1 2 3 4 5\n";
+    let file = ColumnFile::from_text_skip(text, Some(1)).unwrap();
+    let spec = MuSpec::Fluorescence {
+        energy: EnergyColumn {
+            index: 0,
+            unit: Some(EnergyUnit::Kev),
+        },
+        i0: 1,
+        channels: vec![2, 3],
+    };
+    let foil = Some(ReferenceColumns { it: 4, iref: 5 });
+    let read = build_group(&file, &spec, foil, MonitorPolicy::ClampNonPositive);
+    read.unwrap().0.columns_read
+}
+
 /// The Cu foil with a value of its own in every field, but for the data type
 /// a μ(E) has.
 fn mu_group() -> XasGroup {
@@ -146,6 +164,7 @@ fn mu_group() -> XasGroup {
     let ramp = |a: f64| Some((0..mu.len()).map(|i| a + 1e-3 * i as f64).collect());
     let mut g = XasGroup {
         filename: Some("cu.xmu".into()),
+        columns_read: columns_read(),
         made_from: Some("merge of a, b".to_owned()),
         source_header: vec!["# Beamline: 13-BM-D".to_owned()],
         energy_shift: 0.5,
@@ -371,7 +390,7 @@ const MADE: Table = &[
     ),
     ("it iflu iref", "........", "columns μ(E) was made of"),
     (
-        "filename athena.*",
+        "filename columns_read.* athena.*",
         "........",
         "it is of no file and no record",
     ),
@@ -901,6 +920,7 @@ fn a_chi_alone_is_kept_by_every_edit() {
 /// kind of the group: `M` μ(E), `X` XANES, `C` χ(k); and why.
 const NOT_IN_A_PROJECT: &[(&str, &str, &str)] = &[
     ("filename", "MXC", "the project is its file"),
+    ("columns_read.*", "MX", "a record has no columns of a file"),
     (
         "made_from",
         "MXC",

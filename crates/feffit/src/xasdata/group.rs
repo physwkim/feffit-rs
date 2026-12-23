@@ -24,6 +24,7 @@ use crate::xasdata::batch::ReduceParams;
 use crate::xasdata::process::align::AlignWith;
 use crate::xasdata::process::e0::{E0BeforeShift, left_behind, shift_note};
 use crate::xasdata::process::merge::MergeSpace;
+use crate::xasdata::xmu::ColumnsRead;
 
 /// One XAS spectrum and every reduction stage computed from it.
 ///
@@ -37,6 +38,10 @@ pub struct XasGroup {
     pub label: String,
     /// Source file this group was read from, if any.
     pub filename: Option<PathBuf>,
+    /// How it was read from the columns of that file; `None` of a group from
+    /// anything but a file of columns with μ(E) or its monitors.
+    #[serde(default)]
+    pub columns_read: Option<ColumnsRead>,
     /// The tool that made it and the labels its sources had then, as `merge of
     /// a, b`; `None` of a group read from a file, and one read from an Athena
     /// project keeps what its record says of that in `athena`.
@@ -407,6 +412,7 @@ impl XasGroup {
             // Whose spectrum it is, and its settings.
             label: _,
             filename: _,
+            columns_read: _,
             made_from: _,
             energy_shift: _,
             energy_shift_error: _,

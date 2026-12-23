@@ -23,7 +23,7 @@ use crate::xasdata::reduce::{
     FtParams, XftrParams, autobk_group, normalize, xftf_group, xftr_group,
 };
 use crate::xasdata::xmu::{
-    MonitorPolicy, MuSpec, ReferenceColumns, XmuError, col, mu_of, transmission_mu,
+    ColumnsRead, MonitorPolicy, MuSpec, ReferenceColumns, XmuError, col, mu_of, transmission_mu,
 };
 use crate::xasproc::{AutobkParams, PreEdgeParams, ReduceError};
 
@@ -68,7 +68,7 @@ pub fn build_group(
 ) -> Result<(XasGroup, Option<String>), XmuError> {
     // Read before the rows are sorted: the guess of the unit takes the order
     // of the file into account.
-    let (energy, guessed) = spec.energy().read(cf)?;
+    let (energy, unit, guessed) = spec.energy().read_in(cf)?;
     let mut columns = vec![energy, mu_of(cf, spec, monitors)?];
     if let Some(r) = reference {
         let it = monitors.apply(col(cf, "reference it", r.it)?);
@@ -110,6 +110,18 @@ pub fn build_group(
     // Keep the raw source header so the output writers can echo the
     // original beamline metadata into their provenance block.
     g.source_header = cf.header.clone();
+    let foil_columns = reference.into_iter().flat_map(|r| [r.it, r.iref]);
+    let used = spec.columns().into_iter().chain(foil_columns);
+    g.columns_read = Some(ColumnsRead {
+        spec: spec.clone(),
+        unit,
+        reference,
+        monitors,
+        skip: cf.skip,
+        labels: used
+            .filter_map(|c| Some((c, cf.labels.get(c)?.clone())))
+            .collect(),
+    });
     let told = guessed.into_iter().chain(left_out);
     Ok((g, told.reduce(|a, b| format!("{a}; {b}"))))
 }

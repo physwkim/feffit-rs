@@ -40,8 +40,8 @@ pub use label::LabelRole;
 pub use reader::{ColumnFile, EnergyUnit, ReadError, RoleGuess, is_data_row, read_chi_dat};
 pub use reduce::{FtParams, XftrParams, autobk_group, normalize, xftf_group, xftr_group};
 pub use xmu::{
-    EnergyColumn, MONITOR_FLOOR, MonitorPolicy, MuSpec, ReferenceColumns, XmuError, build_mu,
-    fluorescence_mu, transmission_mu,
+    ColumnsRead, EnergyColumn, MONITOR_FLOOR, MonitorPolicy, MuSpec, ReferenceColumns, XmuError,
+    build_mu, fluorescence_mu, transmission_mu,
 };
 
 // Re-export the engine parameter/window types so downstream crates (the GUI,

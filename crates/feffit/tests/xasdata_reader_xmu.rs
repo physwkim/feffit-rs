@@ -4,9 +4,11 @@
 //! `itrans` is checked directly against it — a self-contained parity test.
 
 use feffit::xasdata::{
-    ColumnFile, EnergyColumn, EnergyUnit, LabelRole, MonitorPolicy, MuSpec, build_group, build_mu,
-    make_xmu_batch,
+    ColumnFile, EnergyColumn, EnergyUnit, LabelRole, MonitorPolicy, MuSpec, ReferenceColumns,
+    build_group, build_mu, make_xmu_batch,
 };
+
+use serde_json::json;
 
 const XDI: &str = include_str!("data/cu_metal_rt.xdi");
 
@@ -631,6 +633,73 @@ fn a_batch_reads_each_file_in_its_own_unit() {
     assert_eq!(chosen(EnergyUnit::Kev), (in_kev, quiet()));
     let in_ev = vec![ev, as_is.clone(), as_is.clone(), as_is];
     assert_eq!(chosen(EnergyUnit::Ev), (in_ev, quiet()));
+}
+
+/// A group has with it how its file was read: the columns by index and label,
+/// the choices made, and the unit its energies were found to be in.
+#[test]
+fn a_group_knows_how_its_columns_were_read() {
+    let scan = |unit: f64, skip| {
+        let row = |i: u32| format!("{} 9 1 2 5 4\n", f64::from(8900 + i) * unit);
+        let rows: String = (0..20).map(row).collect();
+        let text = format!("# energy i0 det1 det2 it iref\n{rows}");
+        ColumnFile::from_text_skip(&text, skip).unwrap()
+    };
+    let files = [scan(1.0, Some(1)), scan(1e-3, None)];
+    let read = |spec: MuSpec, foil, monitors| {
+        make_xmu_batch(&files, &spec, foil, monitors)
+            .into_iter()
+            .map(|read| json!(read.unwrap().0)["columns_read"].clone())
+            .collect::<Vec<_>>()
+    };
+
+    let spec = MuSpec::Fluorescence {
+        energy: EnergyColumn::guessed(0),
+        i0: 1,
+        channels: vec![2, 3],
+    };
+    let foil = Some(ReferenceColumns { it: 4, iref: 5 });
+    let guessed = |unit: &str, skip: Option<usize>| {
+        json!({
+            "spec": {"Fluorescence": {
+                "energy": {"index": 0, "unit": null}, "i0": 1, "channels": [2, 3],
+            }},
+            "unit": unit,
+            "reference": {"it": 4, "iref": 5},
+            "monitors": "ClampNonPositive",
+            "skip": skip,
+            "labels": {
+                "0": "energy", "1": "i0", "2": "det1", "3": "det2", "4": "it", "5": "iref",
+            },
+        })
+    };
+    assert_eq!(
+        read(spec, foil, MonitorPolicy::ClampNonPositive),
+        [guessed("Ev", Some(1)), guessed("Kev", None)]
+    );
+
+    let energy = EnergyColumn {
+        index: 0,
+        unit: Some(EnergyUnit::Kev),
+    };
+    let chosen = |skip: Option<usize>| {
+        json!({
+            "spec": {"Raw": {"energy": {"index": 0, "unit": "Kev"}, "mu": 2}},
+            "unit": "Kev",
+            "reference": null,
+            "monitors": "AsRecorded",
+            "skip": skip,
+            "labels": {"0": "energy", "2": "det1"},
+        })
+    };
+    assert_eq!(
+        read(
+            MuSpec::Raw { energy, mu: 2 },
+            None,
+            MonitorPolicy::AsRecorded
+        ),
+        [chosen(Some(1)), chosen(None)]
+    );
 }
 
 /// Points measured again are told in eV too, beside the unit that was guessed.

@@ -77,16 +77,7 @@ fn left_out(file: &ColumnFile, used: &[usize]) -> Option<String> {
 
 /// The columns a group is built from.
 fn columns_used(spec: &MuSpec, reference: Option<ReferenceColumns>) -> Vec<usize> {
-    let mut used = vec![spec.energy().index];
-    match spec {
-        MuSpec::Transmission { i0, it, .. } => used.extend([*i0, *it]),
-        MuSpec::Fluorescence { i0, channels, .. } => {
-            used.push(*i0);
-            used.extend(channels);
-        }
-        MuSpec::Reference { it, iref, .. } => used.extend([*it, *iref]),
-        MuSpec::Raw { mu, .. } => used.push(*mu),
-    }
+    let mut used = spec.columns();
     used.extend(reference.into_iter().flat_map(|r| [r.it, r.iref]));
     used
 }
@@ -361,13 +352,11 @@ impl Roles {
 /// its columns have by that.
 #[derive(Clone)]
 struct Reading {
+    /// Its forced header-line count, `file.skip`, is every batch file's too,
+    /// the escape hatch for mis-detected headers; `None` = auto-detect (per
+    /// file, so a batch with varying header counts is handled).
     file: ColumnFile,
-    /// The forced header-line count `file` was read with. `None` = auto-detect
-    /// (per file, so a batch with varying header counts is handled);
-    /// `Some(n)` = treat the first `n` lines as header for this file *and*
-    /// every batch file, the escape hatch for mis-detected headers.
-    skip: Option<usize>,
-    /// The header lines auto-detection finds, whatever `skip` is.
+    /// The header lines auto-detection finds, whatever `file.skip` is.
     detected: usize,
     picks: Picks,
     roles: Roles,
@@ -377,7 +366,6 @@ impl Reading {
     fn new(file: ColumnFile) -> Self {
         let picks = Picks::default();
         Self {
-            skip: None,
             detected: file.header.len(),
             roles: Roles::of(&file, &picks),
             picks,
@@ -406,7 +394,6 @@ impl Reading {
             None => file.header.len(),
         };
         Ok(Self {
-            skip,
             detected,
             roles: Roles::of(&file, &self.picks),
             picks: self.picks.clone(),
@@ -464,7 +451,7 @@ impl ImportState {
     }
 
     pub fn header_skip(&self) -> Option<usize> {
-        self.read.skip
+        self.read.file.skip
     }
 
     /// Re-read the source file with `skip` header lines (`None` = auto-detect),
@@ -710,7 +697,7 @@ impl ImportState {
                 _ => "none".to_owned(),
             },
         };
-        let header = match self.read.skip {
+        let header = match self.header_skip() {
             Some(n) => format!("{n} (forced; auto {})", self.read.detected),
             None => format!("{} (auto)", self.read.detected),
         };
@@ -747,7 +734,7 @@ impl ImportState {
         let mut new_skip = None;
         ui.horizontal(|ui| {
             ui.label("Header lines:");
-            let mut n = self.skip_edit.or(self.read.skip).unwrap_or(auto);
+            let mut n = self.skip_edit.or(self.header_skip()).unwrap_or(auto);
             let max = self.read.file.header.len() + self.read.file.nrows();
             let r = ui
                 .add(crate::widgets::number(&mut n).range(0..=max))
@@ -758,7 +745,7 @@ impl ImportState {
             if !r.has_focus() && !r.dragged() {
                 new_skip = self.skip_edit.take().map(Some);
             }
-            match self.read.skip {
+            match self.header_skip() {
                 Some(_) => {
                     ui.weak(format!("(auto: {auto})"));
                     if ui.small_button("auto").on_hover_text("Re-detect").clicked() {

@@ -20,6 +20,8 @@
 
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
 use super::label::{LabelRole, Said, Shows, Surely, energy_unit, said};
 
 /// Characters that begin a header/comment line (matches larch `COMMENTCHARS`).
@@ -38,6 +40,9 @@ pub struct ColumnFile {
     pub columns: Vec<Vec<f64>>,
     /// Which of the file's numbers are not in the columns, a line each.
     pub notes: Vec<String>,
+    /// The number of header lines it was read with, where the caller gave one
+    /// ([`from_text_skip`](Self::from_text_skip)).
+    pub skip: Option<usize>,
 }
 
 /// What went wrong reading a column file.
@@ -74,7 +79,7 @@ impl From<std::io::Error> for ReadError {
 
 /// The unit a file has its energies in. Everywhere but in the file they are
 /// in eV.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EnergyUnit {
     Ev,
     Kev,
@@ -202,6 +207,7 @@ impl ColumnFile {
             labels,
             columns,
             notes,
+            skip,
         })
     }
 
