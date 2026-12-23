@@ -300,8 +300,6 @@ struct PathRow {
     /// The path's number, fixed when it is added: its per-path variables are
     /// `<base><number>`, so removing another path never renames them.
     number: usize,
-    reff: f64,
-    nleg: usize,
     enabled: bool,
     feff: FeffData,
     /// Editable expressions for the shared path parameters: `degen` (from the
@@ -322,14 +320,10 @@ impl PathRow {
     /// from the file, `e0`/`Δr` bound to the shared globals, the amplitude
     /// `amp·N`, and a refined per-path σ² — ready to fit.
     fn new(label: String, path: FeffPath, number: usize) -> Self {
-        let reff = path.feffdat().reff;
-        let nleg = path.feffdat().nleg;
         let degen = format!("{}", path.feffdat().degen);
         Self {
             label,
             number,
-            reff,
-            nleg,
             enabled: true,
             feff: FeffData(Arc::new(path)),
             degen,
@@ -341,6 +335,10 @@ impl PathRow {
         }
     }
 
+    fn file(&self) -> &FeffDatFile {
+        self.feff.0.feffdat()
+    }
+
     /// What tells the path's widgets from those of another.
     fn key(&self) -> (usize, String) {
         (self.number, self.label.clone())
@@ -349,7 +347,7 @@ impl PathRow {
     /// Reset this path's parameters to the standard first-shell starter wiring
     /// (the original "Init" button for the selected path).
     fn reset_specs(&mut self) {
-        self.degen = format!("{}", self.feff.0.feffdat().degen);
+        self.degen = format!("{}", self.file().degen);
         self.e0 = "del_e0".to_owned();
         self.ei = "0".to_owned();
         self.deltar = "alpha*reff".to_owned();
@@ -360,7 +358,7 @@ impl PathRow {
     /// Its label, with its folder where another of `rows` has the same.
     fn told_from(&self, rows: &[&PathRow]) -> String {
         let label = one_line(&self.label);
-        let file = self.feff.0.feffdat().filename.as_deref();
+        let file = self.file().filename.as_deref();
         match file.and_then(|f| Path::new(f).parent()) {
             Some(folder) if rows.iter().filter(|p| p.label == self.label).count() > 1 => {
                 format!("{label} in {}", one_line(&folder.display().to_string()))
@@ -1608,7 +1606,7 @@ impl FeffitUi {
             .map(|(pi, row)| SavedPath {
                 number: row.number,
                 file: row.told_from(&rows),
-                reff: row.reff,
+                reff: row.file().reff,
                 params: res
                     .path_params
                     .iter()
@@ -2202,8 +2200,8 @@ impl FeffitUi {
         let mut s = format!(
             "{}: reff = {:.4} Å, nleg = {}, enabled = {}, selected = {}\n",
             self.path_name(idx),
-            p.reff,
-            p.nleg,
+            p.file().reff,
+            p.file().nleg,
             p.enabled,
             idx == self.selected_path
         );
@@ -2368,8 +2366,12 @@ impl FeffitUi {
                                 ui.checkbox(&mut p.enabled, "")
                                     .on_hover_text("include this path in the fit");
                                 let selected = i == self.selected_path;
-                                let text =
-                                    format!("{}  (path {}, reff={:.3})", p.label, p.number, p.reff);
+                                let text = format!(
+                                    "{}  (path {}, reff={:.3})",
+                                    p.label,
+                                    p.number,
+                                    p.file().reff
+                                );
                                 if ui.selectable_label(selected, text).clicked() {
                                     self.selected_path = i;
                                 }
@@ -2408,7 +2410,10 @@ impl FeffitUi {
                 crate::widgets::keyed_row(ui, p.key(), |ui| {
                     ui.weak(format!(
                         "{}  (path {}, reff={:.3}, nleg={})",
-                        p.label, p.number, p.reff, p.nleg
+                        p.label,
+                        p.number,
+                        p.file().reff,
+                        p.file().nleg
                     ));
                     // Per-path fit parameters (the original's per-path Guess/Set
                     // block): N, σ², 3rd/4th cumulant, each the variable
