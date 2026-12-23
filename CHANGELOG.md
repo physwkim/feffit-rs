@@ -547,8 +547,7 @@ versioned independently.
   zoom of its graph.
 - A Feffit variable that starts at its min or max is fitted. It could
   stay there, run off or stop the fit. The fit is now also tried from
-  inside the range, and the better result is kept. The same holds for
-  LCF weights and the values of Fit peaks.
+  inside the range, and the better result is kept.
 - The reply of the MCP tool `set_path` gives the path's index, which the
   tools take, and its number, which its variables end in; it called the
   index "path 1".
@@ -691,7 +690,7 @@ versioned independently.
 - A fit whose values start in the middle of their min–max ranges, or next
   to it, no longer stays at its start, as in larch: a bounded fit is
   searched on until no step inside the ranges makes it better, and says
-  so when it gives up before that. Peak fits and the PCA scale too.
+  so when it gives up before that. The PCA scale too.
 - Feffit: a definition such as `b + 0.001*sqrt(dT)` with dT fixed at 0
   has the uncertainty of b, as in larch, and not ± 0.
 - **Scans with a missing or infinite energy**: Edit μ(E) opens with the
