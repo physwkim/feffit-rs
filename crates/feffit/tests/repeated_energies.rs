@@ -128,7 +128,7 @@ fn crossing(again: &[(f64, &[f64])], e0: f64) -> Result<f64, String> {
     let mut g = XasGroup::from_mu("scan", energy, mu);
     g.e0 = Some(E0 + e0);
     let found = e0_by(&g, E0Method::ZeroCrossing, &ReduceParams::default());
-    found.map_err(|e| e.to_string())
+    found.map(|by| by.e0).map_err(|e| e.to_string())
 }
 
 /// Looked for from 8 eV below the edge, the zero crossing was put at a

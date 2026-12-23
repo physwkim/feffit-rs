@@ -595,7 +595,7 @@ fn sets_e0_as_athena_does() {
         let mut g = XasGroup::from_mu(case, w[&key("energy")].clone(), w[&key("mu")].clone());
         feffit::xasdata::normalize(&mut g, &params.pre).unwrap();
         assert_eq!(g.e0, Some(r[&key("e0")][0]), "{case}");
-        let by = |m| e0_by(&g, m, &params).unwrap();
+        let by = |m| e0_by(&g, m, &params).unwrap().e0;
         for f in ["0.5", "0.3", "1"] {
             let e0 = by(E0Method::Fraction(f.parse().unwrap()));
             let want = r[&key(&format!("fraction.{f}"))][0];
@@ -606,6 +606,37 @@ fn sets_e0_as_athena_does() {
         assert_eq!(by(E0Method::Default), r[&key("e0")][0]);
         let wl = by(E0Method::WhiteLine);
         assert!((wl - w[&key("wl")][0]).abs() < 1e-9, "{case}: {wl}");
+    }
+}
+
+/// Each normalization of the fraction method moves E0, and E0 the ranges of the
+/// next: over a wavy scan the last may still move it.
+#[test]
+fn an_e0_by_a_fraction_says_that_it_did_not_settle() {
+    let p = ReduceParams::default();
+    for (wave, at, last) in [
+        (0.0, 0.0, None),
+        (0.05, 2.35, None),
+        (0.2, 1.95, Some("0.03")),
+        (1.0, 1.15, Some("0.12")),
+    ] {
+        let x = (-13..27).map(|j| 5.0 * f64::from(j));
+        let mu = |x: f64| 1.0 / (1.0 + (at - x).exp()) + wave * (x / 50.0).sin();
+        let mu = x.clone().map(|x| (mu(x) * 1e3).round() / 1e3).collect();
+        let mut g = XasGroup::from_mu("g", x.map(|x| 9000.0 + x).collect(), mu);
+        Stages::Normalize.run(&mut g, &p).unwrap();
+        for method in [E0Method::Default, E0Method::ZeroCrossing] {
+            assert_eq!(e0_by(&g, method, &p).unwrap().note(), None);
+        }
+        let by = set_e0(&mut g, E0Method::Fraction(0.5), &p).unwrap();
+        assert_eq!(g.e0, Some(by.e0));
+        let want = last.map(|last| {
+            format!(
+                "the E0 at that fraction of the edge step did not settle in \
+                 5 normalizations: the last moved it by {last} eV"
+            )
+        });
+        assert_eq!(by.note(), want, "{wave}: {by:?}");
     }
 }
 
@@ -640,7 +671,7 @@ fn an_e0_from_before_a_shift_is_told() {
         E0Method::WhiteLine,
     ] {
         let mut g = cu.clone();
-        let set = set_e0(&mut g, method, &p).unwrap();
+        let set = set_e0(&mut g, method, &p).unwrap().e0;
         assert_eq!(g.e0_note(), None, "{method:?}: not shifted");
         for shift in [-40.0, -1.0, 0.6, 5.0] {
             let case = format!("{method:?}, {shift} eV");
@@ -850,7 +881,7 @@ fn an_e0_of_all_digits_is_told_of_once_read() {
         let mut g = XasGroup::from_mu(label, e, mu.clone());
         g.reference = Some(Reference {
             mu: mu.clone(),
-            e0: Some(e0_by(&foil, method, &p).unwrap()),
+            e0: Some(e0_by(&foil, method, &p).unwrap().e0),
             athena: None,
         });
         Stages::Normalize.run(&mut g, &p).unwrap();

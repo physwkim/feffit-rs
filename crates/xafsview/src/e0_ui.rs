@@ -11,7 +11,7 @@ use xraydb::XrayDb;
 
 use crate::edge;
 use crate::failures::{Failures, reason};
-use crate::group_tools::{GroupChange, Report, Said, Scope, has_mu, show_e0_notes};
+use crate::group_tools::{GroupChange, Report, Said, Scope, has_mu, show_e0_notes, tails};
 use crate::limit::Limit;
 use crate::session::Groups;
 
@@ -122,6 +122,7 @@ impl SetE0Window {
     ) -> (Vec<GroupChange>, String) {
         let mut out = Vec::new();
         let mut done = Vec::new();
+        let mut notes = Vec::new();
         let mut failures = Failures::default();
         for &i in targets {
             let mut g = groups[i].clone();
@@ -129,8 +130,9 @@ impl SetE0Window {
                 .method_of(&g)
                 .and_then(|m| set_e0(&mut g, m, fallback).map_err(|e| reason(&g.label, &e)));
             match set {
-                Ok(e0) => {
-                    done.push(format!("{} {e0:.2} eV", g.label));
+                Ok(by) => {
+                    done.push(format!("{} {:.2} eV", g.label, by.e0));
+                    notes.extend(by.note().map(|note| format!("{}: {note}", g.label)));
                     out.push(GroupChange::Replace(i, g));
                 }
                 Err(e) => failures.add(format!("{}: {e}", groups[i].label), groups.stamps([i])),
@@ -144,6 +146,7 @@ impl SetE0Window {
         if !done.is_empty() {
             msg.push_str(&format!(": {}", done.join(", ")));
         }
+        msg.push_str(&tails(notes));
         let report = Report {
             done: Some(msg),
             undone: "not set",

@@ -18578,7 +18578,8 @@ fn the_set_e0_window_sets_e0_as_athena_does() {
         E0Method::Fraction(0.5),
         &before.settings(&fallback),
     )
-    .unwrap();
+    .unwrap()
+    .e0;
     h.state_mut().set_e0.open = true;
     h.run();
     click(&mut h, "a fraction of the edge step");
@@ -18599,6 +18600,35 @@ fn the_set_e0_window_sets_e0_as_athena_does() {
     click(&mut h, "Set");
     assert_eq!(h.state().session.groups[0].e0, Some(8979.0));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// An E0 at a fraction of the edge step that the last normalization still moved
+/// is told of with its group, in the window and in the reply.
+#[test]
+fn an_e0_that_did_not_settle_is_told() {
+    use crate::mcp::McpRequest;
+    use feffit::xasdata::{ReduceParams, Stages, XasGroup};
+    use output_files::ask;
+    let mut h = harness();
+    for (label, wave) in [("even", 0.0), ("wavy", 1.0)] {
+        let x = (-13..27).map(|j| 5.0 * f64::from(j));
+        let mu = |x: f64| 1.0 / (1.0 + (1.15 - x).exp()) + wave * (x / 50.0).sin();
+        let mu = x.clone().map(|x| (mu(x) * 1e3).round() / 1e3).collect();
+        let mut g = XasGroup::from_mu(label, x.map(|x| 9000.0 + x).collect(), mu);
+        Stages::Normalize
+            .run(&mut g, &ReduceParams::default())
+            .unwrap();
+        h.state_mut().session.add_group(g);
+    }
+    let args = serde_json::json!({"method": "fraction", "scope": "all"});
+    let args = serde_json::from_value(args).unwrap();
+    let said = ask(&mut h, |reply| McpRequest::SetE0 { args, reply }).unwrap();
+    h.run();
+    let note = "; wavy: the E0 at that fraction of the edge step did not settle in \
+                5 normalizations: the last moved it by 0.12 eV";
+    assert_eq!(said.matches("did not settle").count(), 1, "{said}");
+    assert!(said.contains(note), "{said}");
+    h.get_by_label_contains(note);
 }
 
 /// A right-click on the Autobk tab's Eo sets the current group's E0, as

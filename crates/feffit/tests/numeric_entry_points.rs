@@ -2630,12 +2630,13 @@ fn cases() -> Vec<Case> {
 
 /// Types the crate fills from a file or from numbers it has checked: their own
 /// functions are no way in for a number.
-const FILLED: [&str; 15] = [
+const FILLED: [&str; 16] = [
     "Alignment",
     "AthenaRecord",
     "Autobk",
     "Cluster",
     "DiffKK",
+    "E0By",
     "Expr",
     "FeffDatFile",
     "FeffInp",

@@ -436,7 +436,7 @@ fn a_dead_point_above_the_edge_costs_the_background_alone() {
             let fallback = ReduceParams::default();
             assert_eq!(g.settings(&fallback).pre.e0, e0, "{dead} at {i}");
             let e0 = e0.unwrap() + 1.0;
-            assert_eq!(set_e0(&mut g, E0Method::Tabulated(e0), &fallback), Ok(e0));
+            set_e0(&mut g, E0Method::Tabulated(e0), &fallback).unwrap();
             assert_eq!((g.e0, finite(&g.norm)), (Some(e0), n - 1));
 
             let mut bad = energy.clone();

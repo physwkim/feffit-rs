@@ -37,9 +37,34 @@ const CONVERGED: f64 = 1e-3;
 /// Demeter normalizes at most this many times for the fraction method.
 const FRACTION_ROUNDS: usize = 5;
 
+/// An E0 as a method gave it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct E0By {
+    pub e0: f64,
+    /// How far, in eV, the last normalization of [`E0Method::Fraction`] still
+    /// moved it, when it had not settled by then.
+    pub moved: Option<f64>,
+}
+
+impl E0By {
+    fn settled(e0: f64) -> Self {
+        Self { e0, moved: None }
+    }
+
+    /// That the E0 had not settled.
+    pub fn note(&self) -> Option<String> {
+        self.moved.map(|moved| {
+            format!(
+                "the E0 at that fraction of the edge step did not settle in \
+                 {FRACTION_ROUNDS} normalizations: the last moved it by {moved:.2} eV"
+            )
+        })
+    }
+}
+
 /// The E0 `method` gives for `g`, a group of μ(E) computed with `params`.
 /// The methods that start from an E0 start from the group's, else larch's.
-pub fn e0_by(g: &XasGroup, method: E0Method, params: &ReduceParams) -> Result<f64, ProcessError> {
+pub fn e0_by(g: &XasGroup, method: E0Method, params: &ReduceParams) -> Result<E0By, ProcessError> {
     let fail = |what: &'static str| ProcessError::Missing {
         label: g.label.clone(),
         what,
@@ -57,11 +82,11 @@ pub fn e0_by(g: &XasGroup, method: E0Method, params: &ReduceParams) -> Result<f6
         normalize(&mut n, &with_e0(params.clone(), Some(e0)).pre).map_err(reduce)?;
         Ok::<_, ProcessError>(n)
     };
-    match method {
-        E0Method::Default => find_e0(&g.energy, &g.mu).map_err(reduce),
+    let e0 = match method {
+        E0Method::Default => find_e0(&g.energy, &g.mu).map_err(reduce)?,
         E0Method::Tabulated(e0) => {
             number::size("the tabulated E0", e0)?;
-            Ok(e0)
+            e0
         }
         E0Method::Fraction(fraction) => {
             number::end("the fraction of the edge step", fraction)?;
@@ -70,24 +95,28 @@ pub fn e0_by(g: &XasGroup, method: E0Method, params: &ReduceParams) -> Result<f6
             } else {
                 fraction.min(1.0)
             };
-            let mut e0 = current()?;
+            let (mut e0, mut moved) = (current()?, 0.0);
             for _ in 0..FRACTION_ROUNDS {
                 let n = normalized_at(e0)?;
                 let next = fraction_point(&n, fraction)
                     .ok_or_else(|| fail("point at that fraction of the edge step"))?;
-                let done = (next - e0).abs() <= CONVERGED;
+                moved = (next - e0).abs();
                 e0 = next;
-                if done {
+                if moved <= CONVERGED {
                     break;
                 }
             }
-            Ok(e0)
+            return Ok(E0By {
+                e0,
+                moved: (moved >= SAME).then_some(moved),
+            });
         }
         E0Method::ZeroCrossing => zero_crossing(&g.energy, &g.mu, current()?)
             .map_err(|repeat| ProcessError::Invalid(format!("it has {repeat}")))?
-            .ok_or_else(|| fail("zero crossing of the second derivative")),
-        E0Method::WhiteLine => super::whiteline::white_line_of(&normalized_at(current()?)?),
-    }
+            .ok_or_else(|| fail("zero crossing of the second derivative"))?,
+        E0Method::WhiteLine => super::whiteline::white_line_of(&normalized_at(current()?)?)?,
+    };
+    Ok(E0By::settled(e0))
 }
 
 /// Where `n`'s μ(E) less its pre-edge line first reaches `fraction` of its
@@ -218,7 +247,7 @@ fn before_shift(g: &XasGroup, spectrum: AlignWith) -> Option<E0BeforeShift> {
     };
     let fallback = ReduceParams::default();
     let params = g.settings(&fallback);
-    let found = e0_by(g, E0Method::Default, &params).ok()?;
+    let found = e0_by(g, E0Method::Default, &params).ok()?.e0;
     let mut at_edge = g.clone();
     at_edge.e0 = Some(found);
     let mut before = false;
@@ -228,7 +257,7 @@ fn before_shift(g: &XasGroup, spectrum: AlignWith) -> Option<E0BeforeShift> {
         E0Method::ZeroCrossing,
         E0Method::WhiteLine,
     ] {
-        let Ok(e0) = e0_by(&at_edge, method, &params) else {
+        let Ok(E0By { e0, .. }) = e0_by(&at_edge, method, &params) else {
             continue;
         };
         if (set - e0).abs() < SAME {
@@ -338,17 +367,17 @@ pub fn check_e0(g: &XasGroup, e0: f64) -> Result<(), ProcessError> {
 /// Set `g`'s E0 by `method` and compute it again with that E0 and its
 /// settings (else `fallback`'s), as Athena normalizes a group again once its
 /// E0 is set; one only normalized, as a spectrum no background can be fitted
-/// to is, is normalized alone. Returns the E0 set; on failure, as of one
+/// to is, is normalized alone. Returns what the method gave; on failure, as of one
 /// [outside the data](check_e0), `g` is left as it was.
 pub fn set_e0(
     g: &mut XasGroup,
     method: E0Method,
     fallback: &ReduceParams,
-) -> Result<f64, ProcessError> {
+) -> Result<E0By, ProcessError> {
     let params = g.settings(fallback).into_owned();
-    let e0 = e0_by(g, method, &params)?;
-    check_e0(g, e0)?;
-    let params = with_e0(params, Some(e0));
+    let by = e0_by(g, method, &params)?;
+    check_e0(g, by.e0)?;
+    let params = with_e0(params, Some(by.e0));
     let stages = match Stages::of(g) {
         Stages::Normalize => Stages::Normalize,
         _ => Stages::Background,
@@ -357,7 +386,7 @@ pub fn set_e0(
         label: g.label.clone(),
         error,
     })?;
-    Ok(e0)
+    Ok(by)
 }
 
 #[cfg(test)]
@@ -413,15 +442,15 @@ mod tests {
         let mu = step(&energy, 8980.0);
         let mut g = XasGroup::from_mu("step", energy, mu);
         let p = params();
-        let e0 = set_e0(&mut g, E0Method::Tabulated(8979.0), &p).unwrap();
-        assert_eq!(e0, 8979.0);
+        let by = set_e0(&mut g, E0Method::Tabulated(8979.0), &p).unwrap();
+        assert_eq!(by, E0By::settled(8979.0));
         assert_eq!(g.e0, Some(8979.0));
         assert_eq!(g.reduced_with.as_ref().unwrap().pre.e0, Some(8979.0));
         assert!(g.chi.is_some());
 
         let by = |m| e0_by(&g, m, &p);
         let half = by(E0Method::Fraction(0.5)).unwrap();
-        assert!((half - 8980.0).abs() < 0.5, "{half}");
+        assert!((half.e0 - 8980.0).abs() < 0.5, "{half:?}");
         assert_eq!(by(E0Method::Fraction(-1.0)), Ok(half));
         assert_eq!(by(E0Method::Fraction(2.0)), by(E0Method::Fraction(1.0)));
 
