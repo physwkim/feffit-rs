@@ -12,7 +12,8 @@ use rsplot::YAxis;
 
 use crate::failures::{Failures, reason};
 use crate::group_tools::{
-    GroupChange, Pick, Report, Said, e0_tail, e0_tails, has_mu, pick_each, pick_or_kept, without,
+    GroupChange, Pick, Reply, Report, Said, Worked, e0_tails, has_mu, pick_each, pick_or_kept,
+    without,
 };
 use crate::limit::Limit;
 use crate::plot::{BLUE, ORANGE, RED};
@@ -221,35 +222,27 @@ impl RebinWindow {
     }
 
     /// Rebinned groups of those of `which` with μ(E), each computed as Athena
-    /// computes one, and what happened, the others named, with what is wrong
-    /// with the E0 each was rebinned about. The window's report leaves that of
-    /// the group previewed to the note under it.
-    fn make(
+    /// computes one, and what happened, the others named. The window's report
+    /// tells what is wrong with the E0 of each but the group previewed, which
+    /// has a note under it.
+    fn make<'g>(
         &mut self,
-        groups: &Groups,
+        groups: &'g Groups,
         which: Vec<usize>,
         fallback: &ReduceParams,
-    ) -> (Vec<GroupChange>, String) {
+    ) -> (Vec<GroupChange>, Worked<'g>) {
         let (which, left_out): (Vec<_>, Vec<_>) =
             which.into_iter().partition(|&i| has_mu(&groups[i]));
         let mut out = Vec::new();
-        let mut from = Vec::new();
-        let mut previewed = None;
-        let shown = self.settings.target.at(groups);
         let mut failures = Failures::default();
         let mut taken: Vec<String> = groups.iter().map(|g| g.label.clone()).collect();
-        for i in which {
-            let Some(src) = groups.get(i) else { continue };
+        for &i in &which {
+            let src = &groups[i];
             match rebin_and_compute(src, &self.settings.grid, fallback) {
                 Ok(mut g) => {
                     g.label = crate::plot::unique_label(g.label, |l| taken.iter().any(|t| t == l));
                     taken.push(g.label.clone());
                     out.push(GroupChange::Add(g));
-                    if Some(i) == shown {
-                        previewed = Some(src);
-                    } else {
-                        from.push(src);
-                    }
                 }
                 Err(e) => failures.add(
                     format!("{}: {}", src.label, reason(&src.label, &e)),
@@ -261,14 +254,18 @@ impl RebinWindow {
             [GroupChange::Add(g)] => format!("made {:?}", g.label),
             _ => format!("made {} rebinned group(s)", out.len()),
         };
-        let report = Report {
-            done: Some(done + &without(groups, &left_out, "μ(E)") + &e0_tails(from)),
+        let done = done + &without(groups, &left_out, "μ(E)");
+        let mut report = Report {
+            done: Some(done.clone()),
             undone: "not rebinned",
             failures,
         };
-        let msg = report.text(groups) + &e0_tails(previewed);
+        let worked = Worked::new(report.text(groups), which.iter().map(|&i| &groups[i]));
+        let shown = self.settings.target.at(groups);
+        let beside = which.iter().filter(|&&i| Some(i) != shown);
+        report.done = Some(done + &e0_tails(beside.map(|&i| &groups[i])));
         self.made = Said::new(self.settings, report);
-        (out, msg)
+        (out, worked)
     }
 
     fn rebuild_plot(&mut self, groups: &Groups) {
@@ -310,7 +307,7 @@ impl RebinWindow {
         groups: &Groups,
         fallback: &ReduceParams,
         a: &crate::mcp::RebinArgs,
-    ) -> Result<(String, Vec<GroupChange>), String> {
+    ) -> Reply {
         let (which, grid) = self.check_mcp(groups, a)?;
         let first = which[0];
         self.open = true;
@@ -319,29 +316,26 @@ impl RebinWindow {
             grid,
         };
         self.rebin_target(groups);
+        let g = &groups[first];
         let shown = match self.preview(groups) {
-            Some(Ok(s)) => Ok(format!(
-                "{}: from {} points to {} points",
-                groups[first].label,
-                s.from,
-                s.energy.len()
-            )),
+            Some(Ok(s)) => {
+                let (from, to) = (s.from, s.energy.len());
+                let text = format!("{}: from {from} points to {to} points", g.label);
+                Ok(Worked::new(text, [g]))
+            }
             Some(Err(e)) => Err(e.clone()),
             None => Err("nothing rebinned".to_owned()),
         };
         if !a.make_group.unwrap_or(false) {
-            return shown.map(|msg| (msg + &e0_tail(&groups[first]), Vec::new()));
+            return shown.map(Worked::alone);
         }
         // As "Rebin N checked": each group that can be is made, the rest named.
-        let (out, note) = self.make(groups, which, fallback);
-        let msg = match shown {
-            Ok(msg) => format!("{msg}; {note}"),
-            Err(_) => note,
+        let (out, made) = self.make(groups, which, fallback);
+        let worked = match shown {
+            Ok(shown) => shown.then(made),
+            Err(_) => made,
         };
-        if out.is_empty() {
-            return Err(msg);
-        }
-        Ok((msg, out))
+        worked.with_changes(out)
     }
 
     /// Every argument of a `rebin` call checked, the window left as it is:

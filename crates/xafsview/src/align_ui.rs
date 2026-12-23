@@ -18,7 +18,7 @@ use xraydb::XrayDb;
 use crate::edge;
 use crate::failures::{Failures, reason};
 use crate::group_tools::{
-    GroupChange, Marks, Pick, Report, Said, checked, e0_tail_about, group_checkboxes, group_row,
+    GroupChange, Marks, Pick, Reply, Report, Said, Worked, checked, group_checkboxes, group_row,
     pick_each, pick_or_kept, show_e0_notes, without,
 };
 use crate::limit::free;
@@ -662,7 +662,7 @@ impl AlignWindow {
         groups: &Groups,
         fallback: &ReduceParams,
         a: &crate::mcp::AlignArgs,
-    ) -> Result<(String, Vec<GroupChange>), String> {
+    ) -> Reply {
         let AlignCall {
             with,
             range,
@@ -704,23 +704,18 @@ impl AlignWindow {
                     msg.push_str(&format!("; not aligned: {}", failed.join("\n")));
                 }
                 msg += &left_out(groups, with, &self.data, self.standard);
-                if let Some(s) = self.standard.get(groups) {
-                    msg += &e0_tail_about(s, with);
-                }
+                let standard = standard.get(groups);
                 if table.is_empty() {
-                    return Err(msg);
+                    return Worked::on(msg, with, standard).with_changes(Vec::new());
                 }
                 if !a.apply.unwrap_or(true) {
-                    return Ok((msg, Vec::new()));
+                    return Ok(Worked::on(msg, with, standard).alone());
                 }
                 let (out, failed) = self.apply(groups, fallback);
                 if let Some(e) = failed {
                     msg.push_str(&format!("; {e}"));
                 }
-                if out.is_empty() {
-                    return Err(msg);
-                }
-                Ok((msg, out))
+                Worked::on(msg, with, standard).with_changes(out)
             }
             Mode::Calibrate => {
                 self.target = target;
@@ -737,9 +732,8 @@ impl AlignWindow {
                     given.to = Some(v);
                 }
                 let from_e0 = target.get(groups).filter(|_| given.from.is_none());
-                let e0_tail = from_e0.map_or(String::new(), |g| e0_tail_about(g, with));
                 let (note, g) = self.calibrate(groups, fallback)?;
-                Ok((note + &e0_tail, vec![g]))
+                Worked::on(note, with, from_e0).with_changes(vec![g])
             }
         }
     }

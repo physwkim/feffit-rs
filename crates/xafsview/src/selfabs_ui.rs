@@ -17,7 +17,7 @@ use xraydb::XrayDb;
 
 use crate::edge::EDGES;
 use crate::group_tools::{
-    GroupChange, Outcome, Pick, Said, e0_tails_beside, has_chi, has_norm, pick_or_kept,
+    GroupChange, Outcome, Pick, Reply, Said, Worked, has_chi, has_norm, pick_or_kept,
 };
 use crate::limit::Limit;
 use crate::plot::{BLUE, ORANGE};
@@ -598,7 +598,7 @@ impl SelfAbsWindow {
         groups: &Groups,
         fallback: &ReduceParams,
         a: &crate::mcp::SelfAbsArgs,
-    ) -> Result<(String, Vec<GroupChange>), String> {
+    ) -> Reply {
         (self.settings, self.given) = self.check_mcp(groups, a)?;
         self.open = true;
         self.correct(groups, fallback);
@@ -615,16 +615,12 @@ impl SelfAbsWindow {
         if let Some(w) = &c.warning {
             msg.push_str(&format!("; {w}"));
         }
-        let mut made = None;
+        let worked = Worked::new(msg, self.settings.target.get(groups));
         if a.make_group.unwrap_or(false) {
-            let g = self.make_group(groups, fallback).ok_or("no correction")?;
-            let g = g.map_err(|e| format!("{e}\n{msg}"))?;
-            msg.push_str(&format!("; made {:?}", g.label));
-            made = Some(g);
+            worked.with_group(self.make_group(groups, fallback).ok_or("no correction")?)
+        } else {
+            Ok(worked.alone())
         }
-        let of = self.settings.target.get(groups);
-        msg.push_str(&e0_tails_beside(made.as_ref(), of));
-        Ok((msg, made.map(GroupChange::Add).into_iter().collect()))
     }
 
     /// Every argument of a `self_absorption` call checked and the sample they

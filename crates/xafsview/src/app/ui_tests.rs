@@ -13039,13 +13039,13 @@ mod held_results {
             (
                 "difference",
                 "standard",
-                json!({"standard": "X", "data": "cu", "make_group": true}),
+                json!({"standard": "X", "data": "cu", "form": "flat", "make_group": true}),
             ),
             ("difference", "data", json!({"standard": "cu", "data": "X"})),
             (
                 "difference",
                 "data",
-                json!({"standard": "cu", "data": "X", "make_group": true}),
+                json!({"standard": "cu", "data": "X", "form": "flat", "make_group": true}),
             ),
             (
                 "difference",
@@ -13111,6 +13111,46 @@ mod held_results {
             ),
         ];
 
+        // What makes a group beside its result, where no group can be made of
+        // it: the refusal gives that result.
+        let unmade: Vec<(&str, &str, Value)> = vec![
+            (
+                "align",
+                "standard",
+                json!({"standard": "X", "data": ["cu", "b"]}),
+            ),
+            (
+                "difference",
+                "standard",
+                json!({"standard": "X", "data": "cu", "form": "mu", "make_group": true}),
+            ),
+            (
+                "difference",
+                "data",
+                json!({"standard": "cu", "data": "X", "form": "mu", "make_group": true}),
+            ),
+            (
+                "self_absorption",
+                "group",
+                json!({"group": "X", "formula": "CuO", "algorithm": "fluo", "make_group": true}),
+            ),
+            (
+                "self_absorption",
+                "group",
+                json!({"group": "X", "formula": "CuO", "algorithm": "booth", "make_group": true}),
+            ),
+            (
+                "rebin",
+                "groups",
+                json!({"groups": ["X"], "make_group": true}),
+            ),
+            (
+                "rebin",
+                "groups",
+                json!({"groups": ["cu", "X"], "make_group": true}),
+            ),
+        ];
+
         let names = |tool: &str, arg: &str| format!("{tool} {arg}").trim_end().to_owned();
         let swept: BTreeSet<String> = cases.iter().map(|(t, a, _)| names(t, a)).collect();
         let free: BTreeSet<String> = E0_NOT_USED.iter().map(|(t, _)| (*t).to_owned()).collect();
@@ -13125,6 +13165,12 @@ mod held_results {
                 .filter(|(_, schema)| schema.to_string().contains("GroupRef"))
                 .map(|(arg, _)| names(&tool.name, arg))
                 .collect();
+            let makes = args.is_some_and(|args| args.contains_key("make_group"));
+            assert!(
+                !makes || unmade.iter().any(|(t, _, _)| *t == tool.name),
+                "{} needs a case where no group is made",
+                tool.name
+            );
             let computes = !HOLD_NOTHING.iter().any(|(t, _)| *t == tool.name);
             let of_none = (takes.is_empty() && computes).then(|| tool.name.to_string());
             for t in takes.into_iter().chain(of_none) {
@@ -13160,7 +13206,9 @@ mod held_results {
             let gone = json!({"indices": [other]});
             bench.call("remove_groups", &gone).unwrap();
             let start = bench.h.state().session.clone();
-            for (tool, arg, args) in &cases {
+            let runs = cases.iter().map(|case| (case, false));
+            let runs = runs.chain(unmade.iter().map(|case| (case, true)));
+            for ((tool, arg, args), fails) in runs {
                 let args = args.to_string().replace("\"X\"", &format!("\"{x}\""));
                 let args: Value = serde_json::from_str(&args).unwrap();
                 bench.set_windows(false);
@@ -13183,6 +13231,14 @@ mod held_results {
                         });
                     }
                 }
+                if fails {
+                    for i in 0..3 {
+                        session.change(i, |g| {
+                            let with = g.reduced_with.as_mut().unwrap();
+                            (with.autobk.kmin, with.ft.kstep) = (90.0, 0.0);
+                        });
+                    }
+                }
                 if *tool == "pca" {
                     let train = json!({"action": "train", "training": ["cu", "b"]});
                     bench.call(tool, &train).unwrap();
@@ -13194,7 +13250,12 @@ mod held_results {
                     assert!(refused.contains(why), "{tool} {args}: {refused}");
                     continue;
                 }
-                let reply = reply.unwrap_or_else(|e| panic!("{tool} {args}: {e}"));
+                let args = format!("{args}{}", if fails { ", which fails" } else { "" });
+                let reply = match reply {
+                    Err(e) if fails => e,
+                    Ok(reply) if !fails => reply,
+                    other => panic!("{tool} {args}: {other:?}"),
+                };
                 settle(&mut bench.h);
 
                 let want = match *tool {
@@ -13218,7 +13279,7 @@ mod held_results {
                     .collect();
                 let shown = told(&labels.iter().map(String::as_str).collect::<Vec<_>>());
                 // The calibration sets E0 where it puts the edge.
-                let want = if args["mode"] == "calibrate" {
+                let want = if args.contains("calibrate") {
                     Vec::new()
                 } else {
                     want

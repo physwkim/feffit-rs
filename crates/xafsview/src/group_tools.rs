@@ -199,8 +199,12 @@ pub fn e0_line(g: &XasGroup, with: AlignWith) -> Option<String> {
 /// A line on each of `groups` with something wrong with the E0 set for it, a
 /// group there twice once.
 pub fn e0_lines<'a>(groups: impl IntoIterator<Item = &'a XasGroup>) -> Vec<String> {
+    e0_lines_on(groups.into_iter().map(|g| (g, AlignWith::Mu)))
+}
+
+fn e0_lines_on<'a>(groups: impl Iterator<Item = (&'a XasGroup, AlignWith)>) -> Vec<String> {
     let mut lines = Vec::new();
-    for line in groups.into_iter().filter_map(|g| e0_line(g, AlignWith::Mu)) {
+    for line in groups.filter_map(|(g, with)| e0_line(g, with)) {
         if !lines.contains(&line) {
             lines.push(line);
         }
@@ -210,28 +214,86 @@ pub fn e0_lines<'a>(groups: impl IntoIterator<Item = &'a XasGroup>) -> Vec<Strin
 
 /// [`e0_lines`] as a report's tail.
 pub fn e0_tails<'a>(groups: impl IntoIterator<Item = &'a XasGroup>) -> String {
-    let lines = e0_lines(groups);
-    lines.iter().map(|line| format!("; {line}")).collect()
+    tails(e0_lines(groups))
 }
 
-/// [`e0_tails`] of the groups `made`, where one is, was made of: what it tells
-/// itself once it is added is left out.
-pub fn e0_tails_beside<'a>(
-    made: Option<&XasGroup>,
-    sources: impl IntoIterator<Item = &'a XasGroup>,
-) -> String {
-    let told = |g: &XasGroup| made.is_some_and(|made| made.tells_e0_of(g));
-    e0_tails(sources.into_iter().filter(|g| !told(g)))
+fn tails(lines: Vec<String>) -> String {
+    lines.iter().map(|line| format!("; {line}")).collect()
 }
 
 /// A report's tail on the E0 set for `g` where something is wrong with it.
 pub fn e0_tail(g: &XasGroup) -> String {
-    e0_tail_about(g, AlignWith::Mu)
+    e0_tails([g])
 }
 
-/// [`e0_tail`] on the spectrum `with` of `g`.
-pub fn e0_tail_about(g: &XasGroup, with: AlignWith) -> String {
-    e0_line(g, with).map_or_else(String::new, |line| format!("; {line}"))
+/// What a tool replies: its report and the changes it asks for.
+pub type Reply = Result<(String, Vec<GroupChange>), String>;
+
+/// A result worked about the E0 of some groups. It is replied with what is
+/// wrong with those E0s, whatever became of the groups made of it.
+pub struct Worked<'g> {
+    text: String,
+    about: Vec<(&'g XasGroup, AlignWith)>,
+}
+
+impl<'g> Worked<'g> {
+    pub fn new(text: String, about: impl IntoIterator<Item = &'g XasGroup>) -> Self {
+        Self::on(text, AlignWith::Mu, about)
+    }
+
+    /// [`new`](Self::new) of the E0 of the spectrum `with` of each group.
+    pub fn on(
+        text: String,
+        with: AlignWith,
+        about: impl IntoIterator<Item = &'g XasGroup>,
+    ) -> Self {
+        let about = about.into_iter().map(|g| (g, with)).collect();
+        Self { text, about }
+    }
+
+    /// This result, then `more`.
+    pub fn then(mut self, more: Self) -> Self {
+        self.text.push_str(&format!("; {}", more.text));
+        self.about.extend(more.about);
+        self
+    }
+
+    /// The reply where nothing was to be made of it.
+    pub fn alone(self) -> (String, Vec<GroupChange>) {
+        (self.told(&[]), Vec::new())
+    }
+
+    /// The reply with the group made of it, or with why there is none.
+    pub fn with_group(mut self, made: Result<XasGroup, String>) -> Reply {
+        match made {
+            Ok(g) => {
+                self.text.push_str(&format!("; made {:?}", g.label));
+                self.with_changes(vec![GroupChange::Add(g)])
+            }
+            Err(e) => Err(format!("{e}\n{}", self.told(&[]))),
+        }
+    }
+
+    /// The reply with the changes it came to: none is a failure its text gives
+    /// the reason of.
+    pub fn with_changes(self, changes: Vec<GroupChange>) -> Reply {
+        let text = self.told(&changes);
+        if changes.is_empty() {
+            return Err(text);
+        }
+        Ok((text, changes))
+    }
+
+    /// Its text and the notes, less those a group added tells itself.
+    fn told(&self, changes: &[GroupChange]) -> String {
+        let told = |g: &XasGroup| {
+            changes
+                .iter()
+                .any(|c| matches!(c, GroupChange::Add(made) if made.tells_e0_of(g)))
+        };
+        let about = self.about.iter().copied().filter(|(g, _)| !told(g));
+        self.text.clone() + &tails(e0_lines_on(about))
+    }
 }
 
 /// A report's tail counting those of `groups` with something wrong with

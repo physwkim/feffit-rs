@@ -14,7 +14,7 @@ use feffit::xasdata::process::{How, compute_like};
 use rsplot::YAxis;
 
 use crate::group_tools::{
-    GroupChange, Outcome, Pick, Said, e0_tails, e0_tails_beside, has_chi, has_mu, pick_or_kept,
+    GroupChange, Outcome, Pick, Reply, Said, Worked, has_chi, has_mu, pick_or_kept,
 };
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, GREEN, ORANGE, RED};
@@ -514,7 +514,7 @@ impl DifferenceWindow {
         groups: &Groups,
         fallback: &ReduceParams,
         a: &crate::mcp::DifferenceArgs,
-    ) -> Result<(String, Vec<GroupChange>), String> {
+    ) -> Reply {
         self.settings = self.check_mcp(groups, a)?;
         self.open = true;
         let Settings {
@@ -524,6 +524,7 @@ impl DifferenceWindow {
             ..
         } = self.settings;
         self.compute(groups, fallback);
+        let pair = [standard, data].into_iter().filter_map(|p| p.get(groups));
         let last = self.last(groups).ok_or("pick a standard and data")?;
         match last.result.as_ref().map_err(Clone::clone)? {
             Made::Difference(diff) => {
@@ -535,16 +536,12 @@ impl DifferenceWindow {
                 if let Some(cut) = &diff.cut {
                     msg.push_str(&format!("; {cut}"));
                 }
-                let mut made = None;
+                let worked = Worked::new(msg, pair);
                 if a.make_group.unwrap_or(false) {
-                    let g = self.make_group(groups, fallback);
-                    let g = g.map_err(|e| format!("{e}\n{msg}"))?;
-                    msg.push_str(&format!("; made {:?}", g.label));
-                    made = Some(g);
+                    worked.with_group(self.make_group(groups, fallback))
+                } else {
+                    Ok(worked.alone())
                 }
-                let pair = [standard.get(groups), data.get(groups)];
-                msg.push_str(&e0_tails_beside(made.as_ref(), pair.into_iter().flatten()));
-                Ok((msg, made.map(GroupChange::Add).into_iter().collect()))
             }
             Made::LogRatio(lr) => {
                 let table: Vec<String> = CUMULANTS
@@ -555,9 +552,7 @@ impl DifferenceWindow {
                         format!("{n} {v} ± {e}")
                     })
                     .collect();
-                let pair = [standard.get(groups), data.get(groups)];
-                let e0_tails = e0_tails(pair.into_iter().flatten());
-                Ok((table.join(", ") + &e0_tails, Vec::new()))
+                Ok(Worked::new(table.join(", "), pair).alone())
             }
         }
     }
