@@ -63,8 +63,8 @@ pub enum ReduceError {
     /// `ncomps` PCA components were chosen but only `rank` of them are
     /// linearly independent over the fit range.
     DependentComponents { rank: usize, ncomps: usize },
-    /// `curve`, the μ(E) or the f2 MBACK matches to each other, does not step up
-    /// at `e0`: its edge step there is `step`.
+    /// `curve`, a μ(E) or what MBACK matches to it, has no edge at `e0`: the
+    /// `step` there is lost in rounding or, for MBACK, down.
     NoEdge {
         curve: &'static str,
         e0: f64,
@@ -136,11 +136,16 @@ impl fmt::Display for ReduceError {
                 step,
                 check,
             } => {
+                let lost = if *step > 0.0 {
+                    ", lost in rounding"
+                } else {
+                    ""
+                };
                 let step = statistic(*step, 3);
                 write!(
                     f,
                     "{curve} does not step up at E0 = {e0:.1} eV from the pre-edge range (pre1 to \
-                     pre2) to the normalization range (norm1 to norm2): its edge step is {step}; \
+                     pre2) to the normalization range (norm1 to norm2): its edge step is {step}{lost}; \
                      check {check}"
                 )
             }

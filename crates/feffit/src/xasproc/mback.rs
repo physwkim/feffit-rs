@@ -32,7 +32,10 @@ use crate::number::{self, require};
 use crate::xasproc::e0::resolve_e0;
 use crate::xasproc::error::{ReduceError, Region};
 use crate::xasproc::mathutils::{index_nearest, index_of, py_slice, remove_dups};
-use crate::xasproc::preedge::{PreEdgeParams, PreedgeCore, check_edge, pre_edge, preedge_core};
+use crate::xasproc::preedge::{
+    Curve, MU, PreEdgeParams, PreedgeCore, check_edge, no_edge, pre_edge, preedge_core,
+    require_step,
+};
 
 /// smallest tolerated energy step, in eV (`larch` `TINY_ENERGY`).
 const TINY_ENERGY: f64 = 0.00050;
@@ -78,39 +81,22 @@ fn require_points(weights: &[f64], variables: usize) -> Result<(), ReduceError> 
     }
 }
 
-/// A curve that has to step up at E0, and what to check where it does not.
-type Curve = (&'static str, &'static str);
-const MU: Curve = ("μ(E)", "E0 and the ranges");
 const F2: Curve = ("f2", "the element, the edge, E0 and the ranges");
 const FITTED: Curve = ("the fitted f2", "the element, the edge and the ranges");
 
-/// [`preedge_core`] of a curve that steps up at E0.
+/// [`preedge_core`] of a curve that steps up at E0, not down.
 fn stepped(
     curve: Curve,
     energy: &[f64],
     y: &[f64],
     p: &PreEdgeParams,
 ) -> Result<PreedgeCore, ReduceError> {
-    let found = preedge_core(energy, y, p)?;
+    let found = preedge_core(curve, energy, y, p)?;
     let step = found.post_edge[found.ie0] - found.pre_edge[found.ie0];
-    require_step(curve, y, found.e0, step)?;
-    Ok(found)
-}
-
-/// Refuses a `step` of `y` that is one down or lost in rounding: larch takes
-/// the size of the one, and puts 1e-12 for the other.
-fn require_step((curve, check): Curve, y: &[f64], e0: f64, step: f64) -> Result<(), ReduceError> {
-    let top = y.iter().fold(0.0f64, |m, v| m.max(v.abs()));
-    if step > 1.0e-12 && step > 1.0e-9 * top {
-        Ok(())
-    } else {
-        Err(ReduceError::NoEdge {
-            curve,
-            e0,
-            step,
-            check,
-        })
+    if step < 0.0 {
+        return Err(no_edge(curve, found.e0, step));
     }
+    Ok(found)
 }
 
 /// What of `y`, times the `weights` of the fit, no polynomial of `order` in the
@@ -118,7 +104,7 @@ fn require_step((curve, check): Curve, y: &[f64], e0: f64, step: f64) -> Result<
 /// the sign of the product of the two. A line or parabola carried from a short range
 /// to E0 instead follows the noise and the oscillations in the range.
 fn above_background(
-    (curve, check): Curve,
+    curve: Curve,
     e0: f64,
     energy: &[f64],
     y: &[f64],
@@ -148,12 +134,7 @@ fn above_background(
         basis.extend(across(&basis, power(i)).map(|v| v.normalize()));
     }
     let y = DVector::from_fn(y.len(), |j, _| weighted(j, y[j]));
-    across(&basis, y).ok_or(ReduceError::NoEdge {
-        curve,
-        e0,
-        step: 0.0,
-        check,
-    })
+    across(&basis, y).ok_or(no_edge(curve, e0, 0.0))
 }
 
 /// The slope and the value at 0 of the line nearest to `y`, each point times its
@@ -620,7 +601,7 @@ pub fn mback_norm(
     let (of_mu, of_f2) = (edge_of(MU, &mu_pre)?, edge_of(F2, f2)?);
     let scale = of_mu.dot(&of_f2) / of_f2.norm_squared();
     let step = scale * f2_step;
-    require_step(MU, mu, e0, step.abs())?;
+    require_step(MU, mu, e0, step)?;
     require_scale(scale)?;
 
     // The rest of (offset + slope*E + f2) * scale, fitted to mu_pre
@@ -776,7 +757,7 @@ mod tests {
                     norm2: Some(end.into()),
                     ..Default::default()
                 };
-                let found = preedge_core(&energy, &mu, &edge).unwrap();
+                let found = preedge_core(MU, &energy, &mu, &edge).unwrap();
                 lowest = lowest.min(found.post_edge[found.ie0] - found.pre_edge[found.ie0]);
                 for step in steps(&energy, &mu, &f2) {
                     let told = format!("{step} to {end} eV with noise {noise}");

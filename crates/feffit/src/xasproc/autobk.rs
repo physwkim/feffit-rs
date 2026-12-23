@@ -437,7 +437,11 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
     let (ek0, edge_step) = match (p.ek0.filter(|&e| e >= emin && e <= emax), p.edge_step) {
         (Some(ek0), Some(edge_step)) => (ek0, edge_step),
         (ek0, edge_step) => {
-            let pe = pre_edge(&energy, &mu, &PreEdgeParams::default())?;
+            let pre = PreEdgeParams {
+                step: edge_step,
+                ..Default::default()
+            };
+            let pe = pre_edge(&energy, &mu, &pre)?;
             (ek0.unwrap_or(pe.e0), edge_step.unwrap_or(pe.edge_step))
         }
     };

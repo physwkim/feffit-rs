@@ -75,7 +75,7 @@ impl PreEdgeParams {
     fn check(&self) -> Result<(), BadNumber> {
         check_edge(self.e0, self.pre1, self.pre2, self.norm1, self.norm2)?;
         if let Some(step) = self.step {
-            number::size("step", step)?;
+            number::divisor("step", step)?;
         }
         require(
             (-10..=10).contains(&self.nvict),
@@ -189,8 +189,39 @@ pub fn norm_range(
     Ok((norm1.min(norm2 - 2.0), norm2))
 }
 
+/// A curve that has to have an edge at E0, and what to check where it does not.
+pub(crate) type Curve = (&'static str, &'static str);
+pub(crate) const MU: Curve = ("μ(E)", "E0 and the ranges");
+
+pub(crate) fn no_edge((curve, check): Curve, e0: f64, step: f64) -> ReduceError {
+    ReduceError::NoEdge {
+        curve,
+        e0,
+        step,
+        check,
+    }
+}
+
+/// The size of the `step`, up or down, found from the `fitted` points; fails on
+/// one lost in their rounding, for which larch puts 1e-12.
+pub(crate) fn require_step<'a>(
+    curve: Curve,
+    fitted: impl IntoIterator<Item = &'a f64>,
+    e0: f64,
+    step: f64,
+) -> Result<f64, ReduceError> {
+    let top = fitted.into_iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    let size = step.abs();
+    if size > 1.0e-12 && size > 1.0e-9 * top {
+        Ok(size)
+    } else {
+        Err(no_edge(curve, e0, step))
+    }
+}
+
 /// `larch.xafs.pre_edge.preedge`: the pure-numeric pre/post-edge fit.
 pub(crate) fn preedge_core(
+    curve: Curve,
     energy_in: &[f64],
     mu_in: &[f64],
     p: &PreEdgeParams,
@@ -282,6 +313,8 @@ pub(crate) fn preedge_core(
             .collect()
     };
 
+    let pre = py_slice(n, p1, p2);
+
     // ---- normalization (post-edge) fit ----
     p1 = index_of(&energy, norm1 + e0) as i64;
     p2 = index_nearest(&energy, norm2 + e0) as i64;
@@ -306,7 +339,7 @@ pub(crate) fn preedge_core(
     // numpy picks one of the polynomials too few points leave open.
     nnorm = nnorm.min(post.len() - 1);
     let presub: Vec<f64> = post.clone().map(|i| mu[i] - pre_edge[i]).collect();
-    let coefs = polyfit(&energy[post], &presub, nnorm)?;
+    let coefs = polyfit(&energy[post.clone()], &presub, nnorm)?;
 
     let mut post_edge = pre_edge.clone();
     for (deg, &c) in coefs.iter().enumerate() {
@@ -314,11 +347,13 @@ pub(crate) fn preedge_core(
             *pe += c * e.powi(deg as i32);
         }
     }
-    let edge_step = p
-        .step
-        .unwrap_or(post_edge[ie0] - pre_edge[ie0])
-        .abs()
-        .max(1.0e-12);
+    let edge_step = match p.step {
+        Some(step) => step.abs(),
+        None => {
+            let fitted = mu[pre].iter().chain(&mu[post]);
+            require_step(curve, fitted, e0, post_edge[ie0] - pre_edge[ie0])?
+        }
+    };
     let norm: Vec<f64> = mu
         .iter()
         .zip(&pre_edge)
@@ -348,7 +383,9 @@ pub(crate) fn preedge_core(
 /// adding the flattened spectrum and first/second derivatives.
 ///
 /// Fails on too few points to find E0 or to fit the post-edge, as larch's own
-/// step would, and on a parameter it cannot compute with, which the error names.
+/// step would, on a parameter it cannot compute with, which the error names, and
+/// where no `step` is given and the one found, up or down, is lost in rounding:
+/// larch takes 1e-12 for it.
 pub fn pre_edge(
     energy_in: &[f64],
     mu_in: &[f64],
@@ -357,7 +394,7 @@ pub fn pre_edge(
     let (rows, energy) = energy_rows(energy_in, mu_in);
     let mu: Vec<f64> = rows.iter().map(|&i| mu_in[i]).collect();
 
-    let core = preedge_core(&energy, &mu, p)?;
+    let core = preedge_core(MU, &energy, &mu, p)?;
     let ie0 = core.ie0;
 
     // flattened spectrum: subtract (post_edge - pre_edge)/edge_step, pinned at ie0

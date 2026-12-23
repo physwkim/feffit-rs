@@ -347,6 +347,7 @@ pub fn peak_in_range(x: &[f64], y: &[f64], lo: f64, hi: f64) -> Option<(f64, f64
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::xasdata::Stages;
     use crate::xasdata::reader::ColumnFile;
     use crate::xasdata::xmu::MuSpec;
 
@@ -547,6 +548,41 @@ mod tests {
         assert!(reduce_group(&mut g, &bad, &bk, &ft, &xr, 0.0).is_err());
         assert!(g.norm.is_none() && g.chi.is_none());
         assert_eq!(g.reduced_with, had);
+    }
+
+    /// A flat scan keeps its μ(E) and its settings, and costs the others of its
+    /// batch nothing.
+    #[test]
+    fn a_flat_scan_is_refused_alone() {
+        let mut p = ReduceParams::default();
+        p.pre.step = Some(1.0);
+        p.autobk.rbkg = 1.3;
+        let run = |groups: &mut [XasGroup], p: &ReduceParams| {
+            reduce_all(groups, &p.pre, &p.autobk, &p.ft, &p.xftr, 1.0)
+        };
+        let cu = cu_group();
+        let flat = XasGroup::from_mu("flat", cu.energy.clone(), vec![0.5; cu.mu.len()]);
+        let mut groups = [flat, cu];
+        assert_eq!(run(&mut groups, &p), [(0, Ok(())), (1, Ok(()))]);
+        let had = groups[0].reduced_with.clone();
+        assert!(had.is_some());
+
+        p.pre.step = None;
+        let left = |g: &XasGroup| {
+            assert_eq!(Stages::of(g), Stages::Raw);
+            assert!(g.norm.is_none() && g.edge_step.is_none() && g.chi.is_none());
+            assert_eq!(g.mu, vec![0.5; g.energy.len()]);
+            assert_eq!(g.reduced_with, had);
+        };
+        let done = run(&mut groups, &p);
+        assert!(matches!(done[0].1, Err(ReduceError::NoEdge { .. })));
+        assert_eq!(done[1], (1, Ok(())));
+        left(&groups[0]);
+        assert!(groups[1].chi.is_some());
+
+        let done = Stages::Normalize.run(&mut groups[0], &p);
+        assert!(matches!(done, Err(ReduceError::NoEdge { .. })));
+        left(&groups[0]);
     }
 
     #[test]

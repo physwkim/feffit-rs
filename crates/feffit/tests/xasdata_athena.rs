@@ -13,7 +13,7 @@ use feffit::xasdata::{
     AthenaProject, AthenaRecord, DataType, ReduceParams, Reference as Foil, Window, XasGroup,
     normalize, reduce_group,
 };
-use feffit::xasdata::{AutobkParams, FtParams, PreEdgeParams, XftrParams};
+use feffit::xasdata::{AutobkParams, FtParams, PreEdgeParams, ReduceError, XftrParams};
 
 #[path = "common/range_cases.rs"]
 mod range_cases;
@@ -1609,6 +1609,37 @@ fn a_saved_project_reads_back_with_its_settings_and_unknown_args() {
         assert_eq!(h.label, g.label);
         assert_eq!(h.reduced_with, g.reduced_with);
     }
+}
+
+/// A flat scan is saved and read with its μ(E) and its settings, and computed
+/// where one of them is the edge step.
+#[test]
+fn a_flat_scan_keeps_its_place_in_a_project() {
+    let mut own = base();
+    own.pre.step = Some(1.0);
+    own.autobk.rbkg = 1.3;
+    let energy: Vec<f64> = (0..400).map(|i| 8800.0 + 2.0 * i as f64).collect();
+    let mut flat = XasGroup::from_mu("flat", energy, vec![0.5; 400]);
+    reduce_group(&mut flat, &own.pre, &own.autobk, &own.ft, &own.xftr, 1.0).unwrap();
+    let again = |g: &XasGroup| {
+        let saved = AthenaProject::from_groups([g], &base(), "test");
+        let mut read = saved.project.to_groups(&base()).reduce(|| {});
+        let (h, done) = read.groups.remove(0);
+        assert_eq!((&h.energy, &h.mu), (&g.energy, &g.mu));
+        assert_eq!(h.settings(&base()).autobk.rbkg, 1.3);
+        (h, done, saved.notes.join("; "))
+    };
+    let (mut read, done, _) = again(&flat);
+    assert_eq!((done, read.edge_step), (Ok(()), Some(1.0)));
+
+    own.pre.step = None;
+    let run = |g: &mut XasGroup| reduce_group(g, &own.pre, &own.autobk, &own.ft, &own.xftr, 1.0);
+    assert!(run(&mut read).is_err());
+    read.reduced_with.as_mut().unwrap().pre.step = None;
+    let (read, done, notes) = again(&read);
+    assert!(matches!(done, Err(ReduceError::NoEdge { .. })), "{done:?}");
+    assert!(read.norm.is_none() && read.chi.is_none());
+    assert!(notes.contains("'flat': its edge was not found"), "{notes}");
 }
 
 /// A record names the data file its group or foil was read from, and still

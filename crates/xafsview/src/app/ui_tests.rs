@@ -4185,7 +4185,7 @@ fn a_difference_ends_where_its_data_ends() {
     let fallback = h.state().reduction.reduce_params();
     let app = h.state_mut();
     let args: crate::mcp::DifferenceArgs = serde_json::from_value(serde_json::json!({
-        "standard": "cu", "data": "short", "form": "mu", "make_group": true
+        "standard": "cu", "data": "short", "form": "mu", "multiplier": 0.5, "make_group": true
     }))
     .unwrap();
     let groups = &app.session.groups;

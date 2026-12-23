@@ -659,6 +659,9 @@ versioned independently.
 - Over MCP, `lcf`, `pca` and `mback` refuse a group picked in an earlier
   call that has since lost the data they read, and change no setting;
   `mback` answered "no result".
+- A spectrum without an edge step (a flat one, or a step below 1e-12 or
+  1e-9 of its μ) is refused with the reason; it was normalized by a step
+  of 1e-12. With an edge step set it still normalizes.
 
 ## [0.4.1] - 2026-12-17
 

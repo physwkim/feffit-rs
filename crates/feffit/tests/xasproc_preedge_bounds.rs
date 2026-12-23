@@ -55,8 +55,10 @@ fn norm_range_starting_below_the_third_point_is_an_error() {
 fn norm_range_starting_at_the_third_point_widens_like_larch() {
     let (energy, mu) = step_spectrum();
     // p1 = 2, p2 = 3: larch fits a constant to [p1 - 2, p2) = the first three
-    // points.
-    let pe = pre_edge(&energy, &mu, &params(energy[3], -2.0, 0.0)).unwrap();
+    // points, the pre-edge line's own.
+    let mut p = params(energy[3], -2.0, 0.0);
+    p.step = Some(0.9);
+    let pe = pre_edge(&energy, &mu, &p).unwrap();
     assert_eq!(pe.nnorm, 0);
     assert_eq!(pe.norm1, -2.0);
     assert!(pe.norm.iter().all(|v| v.is_finite()));

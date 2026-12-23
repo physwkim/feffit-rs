@@ -142,10 +142,93 @@ fn points_nudged_out_of_order_reduce_as_in_larch() {
 fn autobk_needs_increasing_energies_above_e0() {
     // Steps at the 0.5 meV duplicate tolerance, which nudging leaves out of order.
     let (e, _) = edge(200, 0.0005);
+    let p = AutobkParams {
+        edge_step: Some(1.0),
+        ..Default::default()
+    };
     assert_eq!(
-        autobk(&e, &[1.0; 200], &AutobkParams::default()).err(),
+        autobk(&e, &[1.0; 200], &p).err(),
         Some(ReduceError::NotIncreasing)
     );
+}
+
+/// Boundaries on the size of a step, up or down: 1e-12, and 1e-9 of the largest
+/// μ the two lines are fitted to.
+#[test]
+fn an_edge_step_lost_in_rounding_is_refused() {
+    let energy: Vec<f64> = (0..400).map(|i| 8800.0 + 2.0 * i as f64).collect();
+    let p = PreEdgeParams {
+        e0: Some(9000.0),
+        ..Default::default()
+    };
+    let of = |mu: &dyn Fn(f64) -> f64| {
+        let mu: Vec<f64> = energy.iter().map(|&e| mu(e)).collect();
+        match pre_edge(&energy, &mu, &p) {
+            Ok(pe) => Some(pe.edge_step),
+            Err(ReduceError::NoEdge { e0: 9000.0, .. }) => None,
+            Err(e) => panic!("{e}"),
+        }
+    };
+    let step = |base: f64, h: f64| of(&|e| if e < 9000.0 { base } else { base + h });
+    for (base, least) in [(0.0, 1e-12), (1.0, 1e-9), (-1e6, 1e-3)] {
+        for h in [least, -least] {
+            assert_eq!(step(base, 0.98 * h), None, "{base} {h}");
+            let found = step(base, 1.02 * h).unwrap();
+            assert!((found / least - 1.02).abs() < 1e-3, "{base} {h}: {found}");
+        }
+    }
+    assert_eq!(of(&|_| 0.0), None);
+    assert_eq!(of(&|_| 0.5), None);
+    assert_eq!(of(&|e| 0.5 + 1e-4 * (e - 9000.0)), None);
+    // No line is fitted to a point between the ranges.
+    let glitch = |e| {
+        if e == 9010.0 {
+            1e12
+        } else {
+            f64::from(e >= 9000.0)
+        }
+    };
+    assert!((of(&glitch).unwrap() - 1.0).abs() < 1e-9);
+}
+
+#[test]
+fn a_flat_spectrum_is_normalized_by_the_step_given_alone() {
+    let (energy, mu) = (edge(400, 2.0).0, vec![1.0; 400]);
+    let refused =
+        |e: ReduceError| matches!(e, ReduceError::NoEdge { step, .. } if step.abs() < 1e-9);
+    let normalized = |step| {
+        let p = PreEdgeParams {
+            step,
+            ..Default::default()
+        };
+        pre_edge(&energy, &mu, &p)
+    };
+    assert!(refused(normalized(None).unwrap_err()));
+    for step in [0.5, -0.5, 1e-12] {
+        let pe = normalized(Some(step)).unwrap();
+        assert_eq!(pe.edge_step, step.abs());
+        assert!(pe.norm.iter().all(|v| v.abs() < 1e-14 / step.abs()));
+    }
+    for step in [0.0, 0.9e-12] {
+        let told = normalized(Some(step)).unwrap_err().to_string();
+        assert!(told.starts_with("step must be"), "{told}");
+    }
+    let background = |ek0, edge_step| {
+        let p = AutobkParams {
+            ek0,
+            edge_step,
+            ..Default::default()
+        };
+        autobk(&energy, &mu, &p)
+    };
+    let e0 = Some(9000.0);
+    assert!(refused(background(None, None).unwrap_err()));
+    assert!(refused(background(e0, None).unwrap_err()));
+    for ek0 in [None, e0] {
+        let bk = background(ek0, Some(0.5)).unwrap();
+        assert_eq!(bk.edge_step, 0.5);
+        assert!(bk.chi.iter().all(|v| v.abs() < 1e-12), "{ek0:?}");
+    }
 }
 
 /// A point without a number from E0 up (no counts in It make μ infinite)
