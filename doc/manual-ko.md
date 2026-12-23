@@ -122,11 +122,11 @@ Autobk 탭에서 **Open New file**을 누르면 아래 창이 뜹니다.
   함께 저장할 때만 이어지고, 하나만 저장하면 연결을 지웁니다. Athena에 없는
   창 함수 Fha, Bes는 hanning, kaiser-bessel로, 3차 정규화는 Athena의 최고인
   2차로 적습니다. 정수가 아닌 clamp(Athena는 정수로 읽음)와 nclamp가 5가 아닌
-  group(Athena는 5로 처리)도 이런 내용과 함께 Log에 남습니다. 값이 빠진
-  점은 NaN으로 적어 다시 열 때 그대로 빠진 점이 되지만, Athena는 그런 group을
-  처리하지 못하므로 어느 group인지 Log에 적습니다. 상태 표시줄의 "N note(s)
-  on the save"는 Log에 남긴 이런 알림의 수이며, 저장하지 못한 group의 수가
-  아닙니다.
+  group(Athena는 5로 처리)도 이런 내용과 함께 Log에 남습니다. 에너지나 값이
+  빠진 점은 그대로 적어 다시 열 때도 빠진 점이 되지만, Athena는 그런 group을
+  잘못 계산하거나 계산하지 못하므로 어느 group인지 Log에 적습니다. 상태
+  표시줄의 "N note(s) on the save"는 Log에 남긴 이런 알림의 수이며, 저장하지
+  못한 group의 수가 아닙니다.
 - JSON 형식으로 저장된 `.prj`도 엽니다. LCF·PCA 같은 분석 설정은 읽지 않고,
   저장은 늘 Perl 형식으로 합니다.
 

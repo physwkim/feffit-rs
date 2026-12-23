@@ -10867,9 +10867,9 @@ fn the_athena_reply_lists_what_was_not_carried_over() {
 }
 
 /// A scan with a point that has no μ is saved whole: the reply and the log
-/// both tell that Athena cannot process it, and neither counts it as lost.
+/// both tell that Athena computes it wrong, and neither counts it as lost.
 #[test]
-fn a_save_tells_which_group_athena_cannot_process() {
+fn a_save_tells_which_group_athena_computes_wrong() {
     let scan = foil_scan(0.0, 0.0);
     let dead: Vec<String> = scan
         .lines()
@@ -10894,7 +10894,7 @@ fn a_save_tells_which_group_athena_cannot_process() {
     );
     settle(&mut h);
     let told = rx.try_recv().unwrap().unwrap();
-    let note = format!("saved.prj: 'dead': no value at 1 of its {n} points, saved as NaN");
+    let note = format!("saved.prj: 'dead': no value at 1 of its {n} points, saved as they are");
     let notes = told
         .lines()
         .filter(|l| l.starts_with("saved.prj: "))

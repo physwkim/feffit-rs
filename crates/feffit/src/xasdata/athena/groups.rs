@@ -157,16 +157,21 @@ impl Standard {
         }
     }
 
-    /// This standard's group, where its χ(k) will not be what it was: it, or
-    /// one further along the chain of `standards`, has its background
-    /// `computed` without its own.
-    fn changed(self, standards: &[Self], computed: impl Fn(usize) -> bool) -> Option<usize> {
+    /// This standard's group, where its χ(k) will not be what it was, and
+    /// `why`: it, or one further along the chain of `standards`, has a
+    /// background `computed` from other than what it was.
+    fn changed(
+        self,
+        standards: &[Self],
+        computed: impl Fn(usize) -> bool,
+        why: impl Fn(usize) -> Option<String>,
+    ) -> Option<(usize, String)> {
         let of = self.group()?;
         std::iter::successors(Some(of), |&s| standards[s].group())
             .take(standards.len())
             .take_while(|&s| computed(s))
-            .any(|s| standards[s] == Standard::Lost)
-            .then_some(of)
+            .find_map(why)
+            .map(|why| (of, why))
     }
 }
 
@@ -250,10 +255,15 @@ impl Imported {
         hand_standards(&mut groups, &done, false);
         let standards: Vec<Standard> = groups.iter().map(|g| g.standard).collect();
         for item in &groups {
-            if let Some(s) = (item.standard).changed(&standards, |i| background(&groups[i])) {
+            let without = |i: usize| {
+                (standards[i] == Standard::Lost)
+                    .then(|| "it depends on a standard that is not used".to_owned())
+            };
+            let computed = |i: usize| background(&groups[i]);
+            if let Some((s, why)) = item.standard.changed(&standards, computed, without) {
                 notes.push(format!(
                     "'{}': its background standard '{}' may have another χ(k) than when saved: \
-                     it depends on a standard that is not used",
+                     {why}",
                     item.group.label, groups[s].group.label
                 ));
             }
@@ -269,7 +279,7 @@ impl Imported {
 pub struct Exported {
     pub project: AthenaProject,
     /// What the project does not carry as it was, and which groups Athena cannot
-    /// process, a line each.
+    /// compute as they were, a line each.
     pub notes: Vec<String>,
 }
 
@@ -657,19 +667,32 @@ impl AthenaProject {
         let mut records = Vec::with_capacity(groups.len());
         let mut export = |at: usize, set_e0: Option<f64>| {
             let (g, standard) = (saved[at], standards[at]);
-            let computed = |g: &XasGroup| !g.energy.is_empty() && g.data_type != DataType::Xanes;
+            let computed =
+                |i: usize| !saved[i].energy.is_empty() && saved[i].data_type != DataType::Xanes;
+            let why = |i: usize| match standards[i] {
+                Standard::Lost => Some(
+                    "will have another χ(k) in Athena: it depends on a standard Athena \
+                     will not use"
+                        .to_owned(),
+                ),
+                _ => gaps(saved[i]).map(|gaps| {
+                    format!(
+                        "may have another χ(k) in Athena: '{}' has {gaps}",
+                        saved[i].label
+                    )
+                }),
+            };
             if standard == Standard::Lost {
                 notes.push(format!(
                     "'{}': its χ(k) background standard is not a group saved with it, \
                      so Athena will not use it",
                     g.label
                 ));
-            } else if let Some(s) = standard.changed(&standards, |i| computed(saved[i]))
+            } else if let Some((s, why)) = standard.changed(&standards, computed, why)
                 && !g.energy.is_empty()
             {
                 notes.push(format!(
-                    "'{}': its χ(k) background standard '{}' will have another χ(k) in Athena: \
-                     it depends on a standard Athena will not use",
+                    "'{}': its χ(k) background standard '{}' {why}",
                     g.label, saved[s].label
                 ));
             }
@@ -743,6 +766,27 @@ impl AthenaProject {
             notes,
         }
     }
+}
+
+/// How many points of the curve `g` is saved as have no number on either axis.
+/// Athena computes with those too, where a reduction here leaves them out or
+/// refuses them.
+fn gaps(g: &XasGroup) -> Option<String> {
+    let axes = if g.energy.is_empty() {
+        [
+            ("k", g.k.as_deref().unwrap_or_default()),
+            ("value", g.chi.as_deref().unwrap_or_default()),
+        ]
+    } else {
+        [("energy", &g.energy[..]), ("value", &g.mu[..])]
+    };
+    let missing: Vec<String> = (axes.iter())
+        .map(|(what, axis)| (what, axis.iter().filter(|v| !v.is_finite()).count()))
+        .filter(|(_, n)| *n > 0)
+        .map(|(what, n)| format!("no {what} at {n}"))
+        .collect();
+    let of = axes[1].1.len();
+    (!missing.is_empty()).then(|| format!("{} of its {of} points", missing.join(" and ")))
 }
 
 /// The edge step `g`'s pre- and post-edge curves leave at its E0, where a
@@ -1347,11 +1391,9 @@ fn export(
         r.signal = signal.clone();
     }
     r.stddev = stddev.clone();
-    let missing = r.y.iter().filter(|v| !v.is_finite()).count();
-    if missing > 0 {
+    if let Some(gaps) = gaps(g) {
         note(format!(
-            "no value at {missing} of its {} points, saved as NaN; Athena cannot process the group",
-            r.y.len()
+            "{gaps}, saved as they are; Athena computes the group wrong or not at all"
         ));
     }
     if !matches!(source, Source::Record(_)) || *data_type == DataType::Xanes {

@@ -598,8 +598,8 @@ fn a_foil_loses_no_point_beside_a_missing_one() {
     assert_eq!(missing, [0, 50]);
 }
 
-/// Athena cannot process a record with a point that has no value: each group,
-/// foil and χ(k) with one is named, and the points come back missing.
+/// Athena computes a record with a point that has no value wrong or not at all:
+/// each group, foil and χ(k) with one is named, and the points come back missing.
 #[test]
 fn a_group_with_missing_points_is_named_in_a_save() {
     let project = AthenaProject::read(&data("athena_larch.prj")).unwrap();
@@ -625,8 +625,8 @@ fn a_group_with_missing_points_is_named_in_a_save() {
     let saved = AthenaProject::from_groups([&scan, &wave], &base(), "test");
     let note = |label: &str, missing: usize, of: usize| {
         format!(
-            "'{label}': no value at {missing} of its {of} points, saved as NaN; Athena cannot \
-             process the group"
+            "'{label}': no value at {missing} of its {of} points, saved as they are; Athena \
+             computes the group wrong or not at all"
         )
     };
     assert_eq!(
@@ -646,6 +646,88 @@ fn a_group_with_missing_points_is_named_in_a_save() {
     };
     assert_eq!(missing(&back.group.mu), gaps);
     assert_eq!(missing(chi.group.chi.as_ref().unwrap()), [1]);
+}
+
+/// So is one with a point that has no energy, or no k, and each group whose
+/// background standard it is: one below the edge leaves it a χ(k) here. The
+/// arrays Athena computes nothing from are not looked at.
+#[test]
+fn a_group_with_points_without_an_energy_is_named_in_a_save() {
+    let mut project = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+    project.records.push(project.records[1].clone());
+    project.records[2].key = "xanes".to_owned();
+    let key = project.records[0].key.clone();
+    for (r, label) in project.records.iter_mut().zip(["scan", "served", "xanes"]) {
+        r.set_arg("label", label);
+        (r.i0, r.signal) = (Some(r.y.clone()), Some(r.y.clone()));
+        r.stddev = Some(vec![0.1; r.y.len()]);
+    }
+    project.records[1].set_arg("bkg_stan", key.as_str());
+    project.records[2].set_arg("bkg_stan", key.as_str());
+    project.records[2].set_arg("is_xanes", "1");
+    let foil = project.records[0].y.clone();
+    let n = foil.len();
+    let save = |at: usize, energy: f64, mu: f64, others: f64| {
+        let mut project = project.clone();
+        let r = &mut project.records[0];
+        (r.x[at], r.y[at]) = (energy, mu);
+        for array in [&mut r.i0, &mut r.signal, &mut r.stddev] {
+            array.as_mut().unwrap()[at] = others;
+        }
+        let reduced = project.to_groups(&base()).reduce(|| {}).groups;
+        let mut groups: Vec<XasGroup> = reduced.into_iter().map(|(g, _)| g).collect();
+        groups[0].reference = Some(Foil {
+            mu: foil.clone(),
+            e0: None,
+            athena: None,
+        });
+        AthenaProject::from_groups(&groups, &base(), "test")
+    };
+    let (e, mu) = (project.records[0].x[n - 1], project.records[0].y[n - 1]);
+    for others in [1.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(save(n - 1, e, mu, others).notes, [""; 0], "{others}");
+    }
+    let wrong = |label: &str, gaps: &str| {
+        format!(
+            "'{label}': {gaps}, saved as they are; Athena computes the group wrong or not at all"
+        )
+    };
+    let served = |label: &str, gaps: &str| {
+        format!(
+            "'{label}': its χ(k) background standard 'scan' may have another χ(k) in Athena: \
+             'scan' has {gaps}"
+        )
+    };
+    for (at, energy) in [
+        (n - 1, f64::NAN),
+        (n - 1, f64::INFINITY),
+        (0, f64::NEG_INFINITY),
+    ] {
+        let no_energy = format!("no energy at 1 of its {n} points");
+        for (mu, gaps) in [
+            (mu, no_energy.clone()),
+            (
+                f64::NAN,
+                format!("no energy at 1 and no value at 1 of its {n} points"),
+            ),
+        ] {
+            let saved = save(at, energy, mu, 1.0);
+            let mut told = vec![wrong("scan", &gaps), wrong("  Ref scan", &no_energy)];
+            if at == 0 {
+                told.extend(["served", "xanes"].map(|g| served(g, &gaps)));
+            }
+            assert_eq!(saved.notes, told, "{energy}");
+            let read = AthenaProject::parse(&saved.project.to_text()).unwrap();
+            let back = &read.records[0].x;
+            assert_eq!(back.iter().filter(|e| !e.is_finite()).count(), 1);
+        }
+    }
+
+    for k in [f64::NAN, f64::INFINITY] {
+        let wave = XasGroup::from_chi("wave", vec![0.0, 0.05, k], vec![0.1, 0.3, 0.2]);
+        let saved = AthenaProject::from_groups([&wave], &base(), "test");
+        assert_eq!(saved.notes, [wrong("wave", "no k at 1 of its 3 points")]);
+    }
 }
 
 /// An E0 set outside the energies is saved as it was set, of a group and of its
@@ -953,7 +1035,7 @@ fn a_save_note_of_another_value_names_the_one_held() {
         };
         let told = |text: &str| saved.notes.iter().any(|n| n.contains(text));
         let held = |key: &str| r.arg_str(key).unwrap_or("not set").to_owned();
-        assert!(r.y[7].is_nan() && told("1 of its 612 points, saved as NaN"));
+        assert!(r.y[7].is_nan() && told("no value at 1 of its 612 points, saved as they are"));
         assert!(told(
             "reference foil has no value at its energies and is not saved"
         ));
