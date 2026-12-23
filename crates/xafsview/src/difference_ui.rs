@@ -14,7 +14,7 @@ use feffit::xasdata::process::{How, compute_like};
 use rsplot::YAxis;
 
 use crate::group_tools::{
-    GroupChange, Outcome, Pick, Reply, Said, Worked, has_chi, has_mu, pick_or_kept,
+    GroupChange, Outcome, Pick, Reply, Said, Worked, has_chi, has_mu, pick_or_kept, tails,
 };
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, GREEN, ORANGE, RED};
@@ -69,8 +69,6 @@ struct Diff {
     area: Result<f64, String>,
     /// The range used, when it is less than the standard's.
     cut: Option<String>,
-    /// The energies left out for want of a derivative.
-    gaps: Option<String>,
 }
 
 pub struct DifferenceWindow {
@@ -80,6 +78,8 @@ pub struct DifferenceWindow {
     view: LrView,
     /// Of the standard and the data.
     last: Said<Settings, Held<Outcome<Made>>>,
+    /// Why the curves drawn have gaps.
+    gaps: Vec<String>,
     dirty: bool,
     /// The list's write the plot was drawn after.
     drawn: u64,
@@ -112,7 +112,6 @@ impl Settings {
             e0: e0.ok(),
             area,
             cut: made.cut,
-            gaps: made.gaps,
         })
     }
 
@@ -173,6 +172,7 @@ impl DifferenceWindow {
             },
             view: LrView::Ratio,
             last: Said::default(),
+            gaps: Vec::new(),
             dirty: true,
             drawn: 0,
         }
@@ -249,16 +249,13 @@ impl DifferenceWindow {
                         crate::window::panel_scroll()
                             .show(ui, |ui| out.extend(self.controls(ui, groups, fallback)));
                     });
+                self.redraw(groups);
                 crate::window::fill_with_footer(
                     ui,
                     "difference",
                     self,
                     |s, ui| s.report(ui, groups),
                     |s, ui| {
-                        if s.dirty {
-                            s.rebuild_plot(groups);
-                            s.dirty = false;
-                        }
                         crate::plot::show(&mut s.plot, ui);
                     },
                 );
@@ -413,7 +410,15 @@ impl DifferenceWindow {
         made
     }
 
+    fn redraw(&mut self, groups: &Groups) {
+        if self.dirty {
+            self.rebuild_plot(groups);
+            self.dirty = false;
+        }
+    }
+
     fn rebuild_plot(&mut self, groups: &Groups) {
+        self.gaps.clear();
         self.plot.clear();
         self.plot.set_x_markers(&[], RED);
         let last = self.last.get(&self.settings).and_then(|l| l.get(groups));
@@ -428,9 +433,15 @@ impl DifferenceWindow {
                     return;
                 };
                 for (g, color) in [(s, BLUE), (d, ORANGE)] {
-                    if let Ok(y) = self.settings.form.of(g) {
-                        self.plot
-                            .add_curve_with_legend(&g.energy, &y, color, g.label.clone());
+                    if let Ok(curve) = self.settings.form.of(g) {
+                        self.plot.add_curve_with_legend(
+                            &g.energy,
+                            &curve.y,
+                            color,
+                            g.label.clone(),
+                        );
+                        let gaps = curve.gaps.filter(|said| !self.gaps.contains(said));
+                        self.gaps.extend(gaps);
                     }
                 }
                 if let Some(Made::Difference(diff)) = made {
@@ -484,7 +495,8 @@ impl DifferenceWindow {
                         ui.weak("The area under the difference between the red lines.");
                     }
                 }
-                for said in made.iter().flat_map(|d| [&d.cut, &d.gaps]).flatten() {
+                let cut = made.and_then(|d| d.cut.as_ref());
+                for said in cut.into_iter().chain(&crate::plot::gaps_line(&self.gaps)) {
                     ui.colored_label(ORANGE, said);
                 }
             }
@@ -527,18 +539,18 @@ impl DifferenceWindow {
             ..
         } = self.settings;
         self.compute(groups, fallback);
+        self.redraw(groups);
+        let gaps = tails(Vec::from_iter(crate::plot::gaps_line(&self.gaps)));
         let pair = [standard, data].into_iter().filter_map(|p| p.get(groups));
         let last = self.last(groups).ok_or("pick a standard and data")?;
-        match last.result.as_ref().map_err(Clone::clone)? {
+        match last.result.as_ref().map_err(|e| format!("{e}{gaps}"))? {
             Made::Difference(diff) => {
                 let area = match &diff.area {
                     Ok(a) => format!("area {}", statistic(*a, 6)),
                     Err(e) => format!("no area: {e}"),
                 };
-                let mut msg = format!("{} difference: {area}", form.label());
-                for said in [&diff.cut, &diff.gaps].into_iter().flatten() {
-                    msg.push_str(&format!("; {said}"));
-                }
+                let cut = tails(Vec::from_iter(diff.cut.clone()));
+                let msg = format!("{} difference: {area}{cut}{gaps}", form.label());
                 let worked = Worked::new(msg, pair);
                 if a.make_group.unwrap_or(false) {
                     worked.with_group(self.make_group(groups, fallback))

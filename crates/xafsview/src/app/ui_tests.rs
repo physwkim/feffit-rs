@@ -4651,17 +4651,18 @@ fn a_plotted_scan_has_the_points_of_its_group() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// A derivative has no value at an energy measured three times: the difference
-/// of two says which energies it leaves out, in the window and to the client.
+/// A derivative has no value at an energy measured three times: a difference of
+/// two says where the curves drawn with it break, once, in the window and to
+/// the client, whether or not the difference itself has a value there.
 #[test]
-fn a_difference_of_derivatives_names_the_repeated_energies_it_leaves_out() {
+fn a_difference_of_derivatives_names_the_repeated_energies_of_its_curves() {
     use crate::mcp::McpRequest as Ask;
     use output_files::ask;
     let dir = folder("diffgaps", &[("cu.dat", CU_XMU), ("over.dat", CU_XMU)]);
     let mut h = harness();
     load(&mut h, &[dir.join("cu.dat"), dir.join("over.dat")]);
-    let measure = |h: &mut Harness<'static, XafsViewApp>, row: usize, times: usize| {
-        h.state_mut().session.change(1, |g| {
+    let measure = |h: &mut Harness<'static, XafsViewApp>, i: usize, row: usize, times: usize| {
+        h.state_mut().session.change(i, |g| {
             let (e, mu) = (g.energy[row], g.mu[row]);
             for n in 1..times {
                 g.energy.insert(row, e);
@@ -4669,46 +4670,68 @@ fn a_difference_of_derivatives_names_the_repeated_energies_it_leaves_out() {
             }
         });
     };
+    let shown =
+        |h: &Harness<'static, XafsViewApp>, said: &str| h.query_all_by_label_contains(said).count();
     let differ = |h: &mut Harness<'static, XafsViewApp>, standard: &str, data: &str, form: &str| {
         let args = serde_json::json!({"standard": standard, "data": data, "form": form});
         let args = serde_json::from_value(args).unwrap();
-        let told = ask(h, |reply| Ask::Difference { args, reply }).unwrap();
+        let told = ask(h, |reply| Ask::Difference { args, reply });
         h.run();
-        let shown = h.query_all_by_label_contains("no derivative at").count();
-        assert_eq!(
-            shown,
-            usize::from(told.contains("no derivative at")),
-            "{told}"
-        );
+        let text = told.as_ref().unwrap_or_else(|failed| failed);
+        let times = text.matches("no derivative at").count();
+        assert!(times < 2, "{text}");
+        assert_eq!(shown(h, "no derivative at"), times, "{text}");
         told
     };
     let row = 110;
     let at = h.state().session.groups[1].energy[row];
 
-    measure(&mut h, row, 2);
+    measure(&mut h, 1, row, 2);
     for form in ["deriv", "second_deriv"] {
-        let told = differ(&mut h, "cu", "over", form);
+        let told = differ(&mut h, "cu", "over", form).unwrap();
         assert!(!told.contains("no derivative"), "{told}");
     }
-    measure(&mut h, row, 2);
     let said = format!("'over' has no derivative at {at} eV, measured 3 times");
-    for (standard, data, form) in [
-        ("over", "cu", "deriv"),
-        ("over", "cu", "second_deriv"),
-        ("cu", "over", "second_deriv"),
-    ] {
-        let told = differ(&mut h, standard, data, form);
-        assert!(told.ends_with(&format!("; {said}")), "{told}");
+    measure(&mut h, 1, row, 2);
+    h.run();
+    assert_eq!(shown(&h, &said), 1, "drawn again for the changed group");
+    let last = format!("; {said}");
+    for (standard, data) in [("over", "cu"), ("cu", "over"), ("over", "over")] {
+        for form in ["deriv", "second_deriv"] {
+            let told = differ(&mut h, standard, data, form).unwrap();
+            assert!(told.ends_with(&last), "{standard}, {data}, {form}: {told}");
+        }
     }
-    // The slope at the data's last reading there is a number.
-    for form in ["mu", "deriv"] {
-        let told = differ(&mut h, "cu", "over", form);
-        assert!(!told.contains("no derivative"), "{told}");
+    let told = differ(&mut h, "cu", "over", "mu").unwrap();
+    assert!(!told.contains("no derivative"), "{told}");
+
+    // Between two energies of the standard, then beyond its last.
+    for from in [row..row + 1, row..usize::MAX] {
+        h.state_mut().session.change(0, |g| {
+            let rows = from.start..from.end.min(g.energy.len());
+            g.energy.drain(rows.clone());
+            g.mu.drain(rows);
+        });
+        let told = differ(&mut h, "cu", "over", "deriv").unwrap();
+        assert!(told.ends_with(&last), "{told}");
     }
-    measure(&mut h, row + 20, 4);
-    let told = differ(&mut h, "over", "cu", "deriv");
-    let more = format!("; {said}, nor at 1 more measured so often");
+
+    measure(&mut h, 1, row + 20, 4);
+    let told = differ(&mut h, "over", "cu", "deriv").unwrap();
+    let more = format!("{last}, nor at 1 more measured so often");
     assert!(told.ends_with(&more), "{told}");
+    measure(&mut h, 0, row - 20, 3);
+    let told = differ(&mut h, "over", "cu", "deriv").unwrap();
+    let both = format!("{more}; 1 more group drawn has such gaps");
+    assert!(told.ends_with(&both), "{told}");
+
+    // No energy measured in both: the two are drawn still.
+    h.state_mut().session.change(0, |g| {
+        g.energy.iter_mut().for_each(|e| *e -= 1e4);
+    });
+    let failed = differ(&mut h, "over", "cu", "deriv").unwrap_err();
+    assert!(failed.starts_with("no energy of 'over'"), "{failed}");
+    assert!(failed.ends_with(&both), "{failed}");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

@@ -10,7 +10,7 @@
 //! data ends, along the line through its last two points, and its area past
 //! the ends of the difference, along the spline.
 
-use super::{NoSlope, ProcessError, interp_extrapolated};
+use super::{ProcessError, derivative_gaps, interp_extrapolated};
 use crate::number;
 use crate::xasdata::XasGroup;
 use crate::xasproc::mathutils::dmude;
@@ -25,6 +25,16 @@ pub enum DiffForm {
     NormDeriv,
     SecondDeriv,
     NormSecondDeriv,
+}
+
+/// What [`DiffForm::of`] gives.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FormCurve {
+    /// A value for each energy of the group.
+    pub y: Vec<f64>,
+    /// The energies measured so often that a derivative has no value there
+    /// ([`derivative_gaps`]).
+    pub gaps: Option<String>,
 }
 
 impl DiffForm {
@@ -60,7 +70,7 @@ impl DiffForm {
     }
 
     /// The form of `g` on its energies.
-    pub fn of(self, g: &XasGroup) -> Result<Vec<f64>, ProcessError> {
+    pub fn of(self, g: &XasGroup) -> Result<FormCurve, ProcessError> {
         let missing = |what| ProcessError::Missing {
             label: g.label.clone(),
             what,
@@ -75,18 +85,22 @@ impl DiffForm {
         if g.mu.len() < 2 || g.mu.len() != e.len() {
             return Err(missing("μ(E)"));
         }
-        Ok(match self {
-            DiffForm::Mu => g.mu.clone(),
-            DiffForm::Norm => norm()?,
+        let y = match self {
+            DiffForm::Mu | DiffForm::Deriv | DiffForm::SecondDeriv => g.mu.clone(),
+            DiffForm::Norm | DiffForm::NormDeriv | DiffForm::NormSecondDeriv => norm()?,
             DiffForm::Flat => g
                 .flat
                 .clone()
                 .filter(|f| f.len() == e.len())
                 .ok_or_else(|| missing("flattened μ(E)"))?,
-            DiffForm::Deriv => dmude(&g.mu, e),
-            DiffForm::NormDeriv => dmude(&norm()?, e),
-            DiffForm::SecondDeriv => dmude(&dmude(&g.mu, e), e),
-            DiffForm::NormSecondDeriv => dmude(&dmude(&norm()?, e), e),
+        };
+        let order = self.order();
+        Ok(FormCurve {
+            gaps: match order {
+                0 => None,
+                _ => derivative_gaps(&g.label, e, &y),
+            },
+            y: (0..order).fold(y, |y, _| dmude(&y, e)),
         })
     }
 }
@@ -96,25 +110,12 @@ impl DiffForm {
 pub struct Difference {
     /// The standard's energies from the data's first to its last.
     pub energy: Vec<f64>,
-    /// NaN at an energy the two do not both have a value for.
+    /// NaN at an energy the two do not both have a value for; where that is a
+    /// derivative's, [`FormCurve::gaps`] of each says why.
     pub diff: Vec<f64>,
     /// The range used and that of the data, when it does not cover the
     /// standard's.
     pub cut: Option<String>,
-    /// The energies measured so often that the form has no value there, when
-    /// the difference is without one for them.
-    pub gaps: Option<String>,
-}
-
-/// The energies of `g` that leave its `form` without a value at `missing`.
-fn gaps(g: &XasGroup, form: DiffForm, missing: impl Iterator<Item = f64>) -> Option<String> {
-    let (e, reach) = (&g.energy, form.order());
-    let rows = missing.filter(|_| reach > 0).flat_map(|at| {
-        let from = e.partition_point(|x| *x < at);
-        let to = e.partition_point(|x| *x <= at);
-        from.saturating_sub(reach)..(to + reach).min(e.len())
-    });
-    NoSlope::told(&g.label, e, rows)
 }
 
 /// `data` less `multiplier` times `standard`, both in `form`, on the
@@ -128,7 +129,7 @@ pub fn difference(
     invert: bool,
 ) -> Result<Difference, ProcessError> {
     number::size("multiplier", multiplier)?;
-    let (ys, yd) = (form.of(standard)?, form.of(data)?);
+    let (ys, yd) = (form.of(standard)?.y, form.of(data)?.y);
     number::whole("the standard's energy", &standard.energy)?;
     number::whole("the data's energy", &data.energy)?;
     let ends = |e: &[f64]| (e[0], e[e.len() - 1]);
@@ -137,14 +138,6 @@ pub fn difference(
     let span = format!("'{}' was measured from {d0:?} to {d1:?} eV", data.label);
     let sign = if invert { -1.0 } else { 1.0 };
     let yd = interp_extrapolated(&data.energy, &yd, &standard.energy, f64::NAN);
-    let gaps: Vec<String> = [(standard, &ys), (data, &yd)]
-        .into_iter()
-        .filter_map(|(g, y)| {
-            let at = standard.energy.iter().zip(y);
-            let missing = at.filter(|(e, v)| (lo..=hi).contains(*e) && !v.is_finite());
-            gaps(g, form, missing.map(|(e, _)| *e))
-        })
-        .collect();
     let (energy, diff): (Vec<f64>, Vec<f64>) = yd
         .into_iter()
         .zip(ys)
@@ -159,12 +152,7 @@ pub fn difference(
         )));
     }
     let cut = (d0 > s0 || d1 < s1).then(|| format!("E range used [{lo:?}, {hi:?}] eV: {span}"));
-    Ok(Difference {
-        energy,
-        diff,
-        cut,
-        gaps: (!gaps.is_empty()).then(|| gaps.join("; ")),
-    })
+    Ok(Difference { energy, diff, cut })
 }
 
 /// The area under `(x, y)` from `lo` to `hi`, as Athena integrates a
@@ -312,5 +300,21 @@ mod tests {
                 .diff,
             vec![0.0; 3]
         );
+    }
+
+    #[test]
+    fn a_derivative_says_where_it_has_no_value() {
+        let energy = vec![1.0, 2.0, 3.0, 3.0, 3.0, 4.0, 5.0];
+        let mu = vec![1.0, 2.0, 3.0, 3.1, 3.2, 4.0, 5.0];
+        let g = XasGroup::from_mu("g", energy, mu.clone());
+        let plain = DiffForm::Mu.of(&g).unwrap();
+        assert_eq!(plain, FormCurve { y: mu, gaps: None });
+        for (form, missing) in [(DiffForm::Deriv, 3..4), (DiffForm::SecondDeriv, 2..5)] {
+            let curve = form.of(&g).unwrap();
+            let at = (0..7).filter(|i| !curve.y[*i].is_finite());
+            assert_eq!(Vec::from_iter(at), Vec::from_iter(missing), "{form:?}");
+            let said = "'g' has no derivative at 3 eV, measured 3 times";
+            assert_eq!(curve.gaps.as_deref(), Some(said));
+        }
     }
 }

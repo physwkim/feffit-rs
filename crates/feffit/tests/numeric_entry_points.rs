@@ -1550,7 +1550,7 @@ fn process_tools() -> Vec<Case> {
         }),
         ("DiffForm::of", |at| {
             let g = normalized("scan", at);
-            let of = |form: DiffForm| each!(g.energy.len(), form.of(&g));
+            let of = |form: DiffForm| each!(g.energy.len(), form.of(&g).map(|c| c.y));
             DiffForm::ALL.into_iter().flat_map(of).collect()
         }),
         ("difference", |at| {
