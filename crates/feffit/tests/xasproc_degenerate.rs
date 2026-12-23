@@ -16,7 +16,7 @@ use feffit::xasproc::xanes::{centroid, peak, valley, x_at_y};
 use feffit::xasproc::{
     Autobk, AutobkParams, ConvParams, DeconvParams, MbackNormParams, MbackParams, PreEdgeParams,
     RebinParams, ReduceError, Region, autobk, autobk_delta_chi, diffkk, find_e0, find_energy_step,
-    mback_norm, pca_fit, pca_train, pre_edge, rebin_xafs, xas_convolve, xas_deconvolve,
+    mback, mback_norm, pca_fit, pca_train, pre_edge, rebin_xafs, xas_convolve, xas_deconvolve,
 };
 use feffit::{DataSet, Transform};
 use rayon::prelude::*;
@@ -189,6 +189,53 @@ fn an_edge_step_lost_in_rounding_is_refused() {
         }
     };
     assert!((of(&glitch).unwrap() - 1.0).abs() < 1e-9);
+}
+
+/// Neither MBACK fits a point between the ranges, so one there takes nothing
+/// from the step, however high it is; a step lost in the rounding of the points
+/// fitted is refused.
+#[test]
+fn mback_judges_a_step_by_the_points_it_fits() {
+    let e0 = 8979.0;
+    let energy: Vec<f64> = (0..700).map(|i| 8800.0 + i as f64).collect();
+    let curve = |base: f64, slope: f64, h: f64, glitch: f64| -> Vec<f64> {
+        let at = |&e: &f64| {
+            if e == e0 + 10.0 {
+                glitch
+            } else {
+                base + slope * (e - e0) + h * f64::from(e >= e0)
+            }
+        };
+        energy.iter().map(at).collect()
+    };
+    let f2 = curve(0.5, -2e-4, 3.4, 3.9);
+    let full = |mu: &[f64], leexiang| {
+        let p = MbackParams {
+            e0: Some(e0),
+            leexiang,
+            ..Default::default()
+        };
+        mback(&energy, mu, &f2, None, &p).map(|m| m.edge_step)
+    };
+    let steps = |mu: &[f64]| {
+        let p = MbackNormParams {
+            e0: Some(e0),
+            ..MbackNormParams::defaults()
+        };
+        let norm = mback_norm(&energy, mu, &f2, &p).map(|m| m.edge_step);
+        [norm, full(mu, false), full(mu, true)]
+    };
+    let clean = steps(&curve(0.2, -1e-4, 1.0, 1.2));
+    for step in &clean {
+        assert!((step.as_ref().unwrap() - 1.0).abs() < 0.1, "{clean:?}");
+    }
+    for glitch in [2e8, 1e9, -1e12] {
+        assert_eq!(steps(&curve(0.2, -1e-4, 1.0, glitch)), clean, "{glitch}");
+    }
+    for step in steps(&curve(1e10, 0.0, 1.0, 1e10)) {
+        let told = matches!(step, Err(ReduceError::NoEdge { .. }));
+        assert!(told, "{step:?}");
+    }
 }
 
 #[test]

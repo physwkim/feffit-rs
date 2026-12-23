@@ -601,7 +601,7 @@ pub fn mback_norm(
     let (of_mu, of_f2) = (edge_of(MU, &mu_pre)?, edge_of(F2, f2)?);
     let scale = of_mu.dot(&of_f2) / of_f2.norm_squared();
     let step = scale * f2_step;
-    require_step(MU, mu, e0, step)?;
+    require_step(MU, mu, &weights, e0, step)?;
     require_scale(scale)?;
 
     // The rest of (offset + slope*E + f2) * scale, fitted to mu_pre

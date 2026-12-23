@@ -202,15 +202,18 @@ pub(crate) fn no_edge((curve, check): Curve, e0: f64, step: f64) -> ReduceError 
     }
 }
 
-/// The size of the `step`, up or down, found from the `fitted` points; fails on
-/// one lost in their rounding, for which larch puts 1e-12.
-pub(crate) fn require_step<'a>(
+/// The size of the `step`, up or down, found by a fit to `y` with `weights`;
+/// fails on one lost in the rounding of the points with a weight, for which larch
+/// puts 1e-12.
+pub(crate) fn require_step(
     curve: Curve,
-    fitted: impl IntoIterator<Item = &'a f64>,
+    y: &[f64],
+    weights: &[f64],
     e0: f64,
     step: f64,
 ) -> Result<f64, ReduceError> {
-    let top = fitted.into_iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    let fitted = y.iter().zip(weights).filter(|(_, w)| **w > 0.0);
+    let top = fitted.fold(0.0f64, |m, (v, _)| m.max(v.abs()));
     let size = step.abs();
     if size > 1.0e-12 && size > 1.0e-9 * top {
         Ok(size)
@@ -350,8 +353,10 @@ pub(crate) fn preedge_core(
     let edge_step = match p.step {
         Some(step) => step.abs(),
         None => {
-            let fitted = mu[pre].iter().chain(&mu[post]);
-            require_step(curve, fitted, e0, post_edge[ie0] - pre_edge[ie0])?
+            let mut weights = vec![0.0; n];
+            weights[pre].fill(1.0);
+            weights[post].fill(1.0);
+            require_step(curve, &mu, &weights, e0, post_edge[ie0] - pre_edge[ie0])?
         }
     };
     let norm: Vec<f64> = mu
