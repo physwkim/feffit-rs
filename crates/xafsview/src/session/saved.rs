@@ -37,6 +37,13 @@ record! {
     struct Input: "NXcollection" { stamp, label }
 }
 
+impl<T> Kept<T> {
+    /// Without what became of the groups since, for the check of a file.
+    pub fn of_the_file(&self) -> Option<&T> {
+        self.0.as_ref()
+    }
+}
+
 impl<T: Stored> Field for Kept<T> {
     fn put(&self, name: &str, units: Option<&str>, group: &mut Group) -> Result<(), ProjectError> {
         self.0.put(name, units, group)

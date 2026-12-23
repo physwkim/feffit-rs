@@ -1143,6 +1143,7 @@ fn series_table(ui: &mut egui::Ui, s: &LcfSeries) {
 // ===========================================================================
 
 /// What a training is made of and with.
+#[derive(Clone)]
 struct PcaSettings {
     training: Vec<Input>,
     /// The checked spectra that lack the array.
@@ -1173,6 +1174,7 @@ impl std::fmt::Display for PcaSettings {
 }
 
 /// A trained PCA model with the spectra it was trained on.
+#[derive(Clone)]
 struct PcaTrained {
     settings: PcaSettings,
     /// Whose grid an unknown is put on.
@@ -1191,6 +1193,7 @@ impl Computed for PcaTrained {
 }
 
 /// A PCA reconstruction of one unknown.
+#[derive(Clone)]
 struct PcaReco {
     /// Those of the model.
     trained_on: Vec<Input>,

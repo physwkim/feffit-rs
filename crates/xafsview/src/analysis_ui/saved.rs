@@ -1,10 +1,12 @@
-//! The linear-combination window in a project file.
+//! The windows of the linear combinations and of the component analysis in a
+//! project file.
 
 use feffit::project::{Field, Group, Member, ProjectError};
 
 use super::shared::saved::ENERGY;
 use super::{
-    ERange, LcfFit, LcfForm, LcfResult, LcfSeries, LcfSettings, LcfView, LcfWindow, SeriesRow,
+    ERange, LcfFit, LcfForm, LcfResult, LcfSeries, LcfSettings, LcfView, LcfWindow, PcaReco,
+    PcaSettings, PcaTrained, PcaWindow, SeriesRow, fittable,
 };
 use crate::group_tools::{Marks, Pick, Said};
 use crate::project::Part;
@@ -185,12 +187,169 @@ impl Part for LcfWindow {
     }
 }
 
+pub struct PcaSaved {
+    training: Marks,
+    use_flat: bool,
+    emin: Option<f64>,
+    emax: Option<f64>,
+    ncomps: usize,
+    unknown: Pick,
+    trained: Kept<PcaTrained>,
+    reconstruction: Kept<PcaReco>,
+}
+
+feffit::record! {
+    struct PcaSaved: "NXcollection" {
+        training,
+        use_flat,
+        emin in "eV",
+        emax in "eV",
+        ncomps as "components",
+        unknown,
+        trained,
+        reconstruction,
+    }
+    with components_of_the_model
+}
+
+feffit::record! {
+    struct PcaSettings: "NXparameters" { training, left_out, use_flat, range in "eV" }
+}
+
+feffit::record! {
+    struct PcaTrained: "NXprocess" { settings, shared, model } with a_model_of_its_spectra
+}
+
+feffit::record! {
+    struct PcaReco: "NXprocess" {
+        trained_on,
+        left_out,
+        unknown,
+        ncomps as "components",
+        shared,
+        fit,
+    }
+    with a_fit_of_the_unknown
+}
+
+fn components_of_the_model(saved: &PcaSaved, _: &mut Group) -> Result<(), ProjectError> {
+    let most = saved.trained.of_the_file().map(|t| fittable(&t.model));
+    if (1..=most.unwrap_or(usize::MAX)).contains(&saved.ncomps) {
+        return Ok(());
+    }
+    let most = most.map_or("any number".to_owned(), |most| most.to_string());
+    let problem = format!("is {}, and a fit takes 1 to {most}", saved.ncomps);
+    Err(ProjectError::at("/components", problem))
+}
+
+fn a_model_of_its_spectra(trained: &PcaTrained, group: &mut Group) -> Result<(), ProjectError> {
+    let PcaTrained {
+        settings,
+        shared,
+        model,
+    } = trained;
+    let bits = |rows: &[Vec<f64>]| -> Vec<Vec<u64>> {
+        let bits = |row: &Vec<f64>| row.iter().map(|v| v.to_bits()).collect();
+        rows.iter().map(bits).collect()
+    };
+    if bits(&model.ydat) != bits(shared.rows()) {
+        let problem = "is not what the model was trained on";
+        return Err(ProjectError::at("/shared/curves/spectra", problem));
+    }
+    let (found, wanted) = (settings.training.len(), model.ydat.len());
+    if found != wanted {
+        let problem = format!("has {found} groups for {wanted} spectra");
+        return Err(ProjectError::at("/settings/training", problem));
+    }
+    group.plot("model/curves", ENERGY, &["components"]);
+    Ok(())
+}
+
+fn a_fit_of_the_unknown(reco: &PcaReco, group: &mut Group) -> Result<(), ProjectError> {
+    let (found, wanted) = (reco.fit.weights.len(), reco.ncomps);
+    if found != wanted {
+        let problem = format!("has {found} weights for {wanted} components");
+        return Err(ProjectError::at("/fit/weights", problem));
+    }
+    let spectra = reco.shared.rows().len();
+    if spectra != 2 {
+        let problem = format!("has {spectra} spectra, not the model's mean and the unknown");
+        return Err(ProjectError::at("/shared/curves/spectra", problem));
+    }
+    group.check_length("fit/curves/data", ENERGY)?;
+    group.plot("fit/curves", ENERGY, &["data", "fit"]);
+    Ok(())
+}
+
+impl Part for PcaWindow {
+    const PLACE: &'static str = "pca";
+    type Saved = PcaSaved;
+
+    fn saved(&self) -> PcaSaved {
+        let PcaWindow {
+            open: _,
+            plot: _,
+            training,
+            use_flat,
+            emin,
+            emax,
+            ncomps,
+            target,
+            trained,
+            reco,
+            failed: _,
+            dirty: _,
+            drawn: _,
+        } = self;
+        PcaSaved {
+            training: training.clone(),
+            use_flat: *use_flat,
+            emin: *emin,
+            emax: *emax,
+            ncomps: *ncomps,
+            unknown: *target,
+            trained: trained.clone(),
+            reconstruction: reco.clone(),
+        }
+    }
+
+    fn restore(&mut self, of: PcaSaved) {
+        let PcaWindow {
+            open: _,
+            plot: _,
+            training,
+            use_flat,
+            emin,
+            emax,
+            ncomps,
+            target,
+            trained,
+            reco,
+            failed,
+            dirty,
+            drawn: _,
+        } = self;
+        PcaSaved {
+            training: *training,
+            use_flat: *use_flat,
+            emin: *emin,
+            emax: *emax,
+            ncomps: *ncomps,
+            unknown: *target,
+            trained: *trained,
+            reconstruction: *reco,
+        } = of;
+        *failed = Said::default();
+        *dirty = true;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use eframe::{egui, egui_wgpu::RenderState};
     use feffit::xasdata::{DataType, ReduceParams, XasGroup, reduce_group};
 
-    use super::super::{LcfView, LcfWindow};
+    use super::super::{LcfView, LcfWindow, PcaWindow};
     use crate::group_tools::{Marks, Pick};
     use crate::project::stage::{FATES, Screen, Shown, Stage, damaged, is_marked, opened, screen};
     use crate::session::Session;
@@ -303,5 +462,69 @@ mod tests {
             wanted.extend(["series/rows: one fewer", "standards: one fewer"].map(str::to_owned));
             assert_eq!(taken, wanted);
         }
+    }
+    impl Shown for PcaWindow {
+        fn started(render_state: &RenderState) -> Self {
+            let mut window = PcaWindow::new(render_state);
+            window.open = true;
+            window
+        }
+
+        fn shown(&mut self, ui: &mut egui::Ui, session: &Session) {
+            self.show(ui.ctx(), &session.groups);
+        }
+    }
+
+    /// Trained on every group but the one that is then fitted.
+    fn reconstructed() -> Screen<PcaWindow> {
+        let mut h = screen::<PcaWindow>(session());
+        let Stage { window, session } = h.state_mut();
+        let groups = &session.groups;
+        window.training = Marks::of(groups, [0, 2, 3, 4]);
+        window.emin = Some(8900.0);
+        window.train(groups);
+        window.target = Pick::of(groups, Some(1));
+        window.ncomps = 1;
+        window.fit_unknown(groups);
+        assert!(window.reco.get(groups).is_some());
+        h
+    }
+
+    #[test]
+    fn a_component_analysis_opens_as_it_was_saved() {
+        let mut new = screen::<PcaWindow>(Session::new());
+        opened(&mut new);
+
+        let mut trained = reconstructed();
+        trained.state_mut().window.reco.clear();
+        trained.state_mut().window.dirty = true;
+        opened(&mut trained);
+
+        for (of, label) in [(1, "other"), (2, "a")] {
+            for (mark, happens) in FATES {
+                let mut h = reconstructed();
+                happens(&mut h.state_mut().session, of);
+                is_marked(&opened(&mut h), mark, label);
+            }
+        }
+    }
+
+    #[test]
+    fn what_a_file_has_wrong_of_a_component_analysis_is_refused_or_shown() {
+        let mut h = reconstructed();
+        let taken = damaged(&mut h, |window, session| {
+            let args = serde_json::from_value(serde_json::json!({}));
+            let _ = window.apply_mcp(&session.groups, &args.unwrap());
+            window.fit_unknown(&session.groups);
+            window.train(&session.groups);
+        });
+        let wanted = [
+            "reconstruction/left_out",
+            "reconstruction/trained_on",
+            "trained/settings/left_out",
+            "trained/shared/cut_by",
+            "training",
+        ];
+        assert_eq!(taken, wanted.map(|list| format!("{list}: one fewer")));
     }
 }
