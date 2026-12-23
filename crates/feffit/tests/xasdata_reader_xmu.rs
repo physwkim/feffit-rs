@@ -140,18 +140,18 @@ fn the_unit_of_the_energies_is_guessed_from_the_numbers() {
     let down = [8.92, 8.9149, 8.91, 8.9];
     let coarse = [8.9, 8.91, 8.92, 8.93];
     let high = [69.0, 69.01, 69.0149, 69.02];
-    let cases: [(&str, &[f64], EnergyUnit); 27] = [
+    let cases: [(&str, &[f64], EnergyUnit); 28] = [
         ("e", &up, Kev),
         ("x", &up, Kev),
-        ("x", &[119.0, 119.99, 119.9949], Kev),
-        ("x", &[119.0, 119.9951, 120.0], Ev),
+        ("x", &[119.99, 119.9949, 120.0], Kev),
+        ("x", &[119.99, 120.0, 120.0049], Ev),
         ("x", &[8.9, 8.9049, 8.92], Kev),
         ("x", &[8.9, 8.9051, 8.92], Ev),
         ("x", &[8.9, 8.9, 8.91, 8.91, 8.92], Ev),
         ("x", &[8.9, 8.9, 8.91, 8.9149], Kev),
         ("x", &[nan, 8.9, 8.91, nan, 8.9149], Kev),
         ("x", &[nan, nan], Ev),
-        ("x", &[0.0, 0.002, 0.004], Ev),
+        ("x", &[0.0, -8.9], Ev),
         ("x", &[-0.002, 0.002, 0.004], Ev),
         ("x", &down, Ev),
         ("angle", &down, Ev),
@@ -161,8 +161,9 @@ fn the_unit_of_the_energies_is_guessed_from_the_numbers() {
         ("e(keV)", &coarse, Kev),
         ("Enkev", &coarse, Kev),
         ("energy_keV", &[8.93, 8.92, 8.91], Kev),
-        ("e(keV)", &[120.0, 121.0], Ev),
-        ("e(keV)", &[0.0, 0.01], Ev),
+        ("e(keV)", &[119.9, 120.0, 121.0], Ev),
+        ("e(keV)", &[119.8, 119.9, 121.0], Kev),
+        ("e(keV)", &[0.0, 0.01], Kev),
         ("e(eV)", &up, Kev),
         ("e(eV)", &[29.98, 29.99, 29.9949], Kev),
         ("e(eV)", &high, Ev),
@@ -184,6 +185,63 @@ fn the_unit_of_the_energies_is_guessed_from_the_numbers() {
     let two = over("Energy", &up);
     assert_eq!(two.guess_energy_unit(1), Ev);
     assert_eq!(two.guess_energy_unit(2), Ev);
+}
+
+/// A few rows that are no part of the scan do not change the unit it is read
+/// in, whatever they hold and wherever they stand.
+#[test]
+fn the_unit_of_the_energies_is_not_decided_by_a_few_rows() {
+    use EnergyUnit::{Ev, Kev};
+    let ramp = |from: f64, step: f64| (0..100).map(move |i| from + step * f64::from(i));
+    let foil: Vec<f64> = ramp(8.9, 0.002).collect();
+    let down: Vec<f64> = foil.iter().rev().copied().collect();
+    let coarse: Vec<f64> = ramp(8.9, 0.01).collect();
+    let angle: Vec<f64> = ramp(-14.2, 0.002).map(|e| -e).collect();
+    let soft: Vec<f64> = ramp(60.0, 0.25).collect();
+    let foil_ev: Vec<f64> = ramp(8900.0, 2.0).collect();
+    let scans = [
+        ("x", foil, Kev),
+        ("energy", down, Kev),
+        ("Energy(keV)", coarse, Kev),
+        ("x", angle, Ev),
+        ("e(eV)", soft.clone(), Ev),
+        ("x", soft, Ev),
+        ("x", foil_ev, Ev),
+    ];
+    for (label, scan, unit) in &scans {
+        let again = [scan[49] + 0.001];
+        let bad = [f64::NAN, 0.0, -1.0, 1.0, 999.9999, 9999.0, 1e6];
+        let rows = bad
+            .iter()
+            .map(std::slice::from_ref)
+            .chain([&again[..], &[]]);
+        for row in rows {
+            for at in [0, 50, 100] {
+                let mut read = scan.clone();
+                read.splice(at..at, row.iter().chain(row).copied());
+                let guess = over(label, &read).guess_energy_unit(0);
+                assert_eq!(guess, *unit, "{label} {row:?} at {at} of {}..", scan[0]);
+            }
+        }
+    }
+
+    // A tenth of the scan does.
+    let share = |steps: usize, fine: usize| {
+        let step = |i: usize| if i < fine { 0.004 } else { 0.01 };
+        let mut energy = 8.9;
+        let mut scan = vec![energy];
+        scan.extend((0..steps).map(|i| {
+            energy += step(i);
+            energy
+        }));
+        over("x", &scan).guess_energy_unit(0)
+    };
+    assert_eq!([share(41, 4), share(41, 5)], [Ev, Kev]);
+    let below = |negative: usize| {
+        let scan = (0..41).map(|i| 0.002 * (i as f64 - negative as f64 + 0.5));
+        over("x", &scan.collect::<Vec<_>>()).guess_energy_unit(0)
+    };
+    assert_eq!([below(5), below(4)], [Ev, Kev]);
 }
 
 /// Energies in keV come out as if the file had them in eV, to the bit, and

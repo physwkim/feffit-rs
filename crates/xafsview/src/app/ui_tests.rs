@@ -9590,24 +9590,40 @@ fn loaded_each_way(
 }
 
 /// A scan with its energies in keV makes the group the same scan in eV does,
-/// and is told of, wherever it is loaded and whatever is loaded beside it.
+/// and is told of, wherever it is loaded, whatever is loaded beside it and
+/// whatever a few of its rows hold.
 #[test]
 fn a_scan_in_kev_is_the_one_in_ev_where_it_is_loaded() {
-    let ev = foil_scan(0.0, 0.0);
-    let kev = in_kev(&ev);
-    let told = "kev.dat: energies guessed to be in keV, converted to eV";
-    let files = [("ev.dat", &*ev), ("kev.dat", &kev)];
-    loaded_each_way("kevload", files, |h, reply, by| {
-        let groups = &h.state().session.groups;
-        assert_eq!(labels(h), ["ev", "kev"], "{by}");
-        assert_eq!(groups[0].energy, groups[1].energy, "{by}");
-        assert_eq!(groups[0].mu, groups[1].mu, "{by}");
-        assert_eq!(groups[0].e0, groups[1].e0, "{by}");
-        for text in [&*h.state().status.text(None), reply] {
-            assert_eq!(text.matches("guessed").count(), 1, "{by}: {text}");
-            assert!(text.contains(told), "{by}: {text}");
-        }
-    });
+    let scan = foil_scan(0.0, 0.0);
+    let (header, rows) = scan.split_once('\n').unwrap();
+    let bad_rows = [
+        ("", ""),
+        ("0 0 0 0\n", "0 0 0 0\n0 0 0 0\n"),
+        ("", "9999000 100000 50000 25000\n"),
+    ];
+    for (before, after) in bad_rows {
+        let ev = format!("{header}\n{before}{rows}{after}");
+        let kev = in_kev(&ev);
+        let told = "kev.dat: energies guessed to be in keV, converted to eV";
+        let files = [("ev.dat", &*ev), ("kev.dat", &kev)];
+        loaded_each_way("kevload", files, |h, reply, by| {
+            let reduced = by == "Autobk Start";
+            let by = format!("{by}, {before:?} {after:?}");
+            let groups = &h.state().session.groups;
+            assert_eq!(labels(h), ["ev", "kev"], "{by}");
+            let [ev, kev] = [0, 1].map(|i| {
+                let g = &groups[i];
+                let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+                assert!(g.chi.is_some() || !reduced, "{by}: {}", g.label);
+                (g.e0, bits(&g.energy), bits(&g.mu), g.chi.clone())
+            });
+            assert!(ev == kev, "{by}");
+            for text in [&*h.state().status.text(None), reply] {
+                assert_eq!(text.matches("guessed").count(), 1, "{by}: {text}");
+                assert!(text.contains(told), "{by}: {text}");
+            }
+        });
+    }
 }
 
 /// A file with one column beside its energies, whatever that is called, is

@@ -241,40 +241,41 @@ impl ColumnFile {
     }
 
     /// The unit of the energies in column `index`, from its numbers in the
-    /// order the file has them. They are in keV when all are above 0 and below
-    /// 120 with a step below 0.005 somewhere. A column that falls may be the
+    /// order the file has them. No single row decides: one that is not a
+    /// number or not above 0 is left out, and what is asked of the others is
+    /// asked of their median or of a tenth of them. They are in keV when their
+    /// median is below 120 and a tenth of their steps below 0.005, unless more
+    /// than a tenth of the numbers are negative. A column that falls may be the
     /// angle of a monochromator, so its label must name it the energy too.
     ///
-    /// A unit in the column's label or XDI tag settles what numbers above 0
-    /// and below 120 leave open: keV whatever their steps and order, and eV
-    /// when they reach 30, where both units have edges.
+    /// A unit in the column's label or XDI tag settles what a median below 120
+    /// leaves open: keV whatever the steps and the order, and eV when the
+    /// median reaches 30, where both units have edges.
     pub fn guess_energy_unit(&self, index: usize) -> EnergyUnit {
         let values = self.column(index).unwrap_or_default().iter().copied();
         let values: Vec<f64> = values.filter(|e| e.is_finite()).collect();
-        let lowest = values.iter().copied().fold(f64::INFINITY, f64::min);
-        let highest = values.iter().copied().fold(0.0, f64::max);
-        if lowest <= 0.0 || highest >= 120.0 {
+        let energies: Vec<f64> = values.iter().copied().filter(|e| *e > 0.0).collect();
+        let Some(median) = at_share(&energies, 0.5).filter(|&median| median < 120.0) else {
             return EnergyUnit::Ev;
-        }
+        };
         match self.stated_unit(index) {
             Some(EnergyUnit::Kev) => return EnergyUnit::Kev,
-            Some(EnergyUnit::Ev) if highest >= 30.0 => return EnergyUnit::Ev,
+            Some(EnergyUnit::Ev) if median >= 30.0 => return EnergyUnit::Ev,
             _ => {}
         }
-        let fine = values.windows(2).any(|w| {
-            let step = (w[1] - w[0]).abs();
-            step > 0.0 && step < 0.005
-        });
-        let falls = values
-            .first()
-            .is_some_and(|&e| e > (lowest + highest) / 2.0);
+        let negative = at_share(&values, 0.1).is_some_and(|low| low < 0.0);
+        let steps = energies.windows(2).map(|w| (w[1] - w[0]).abs());
+        let steps: Vec<f64> = steps.filter(|&step| step > 0.0).collect();
+        let fine = at_share(&steps, 0.1).is_some_and(|step| step < 0.005);
+        let start = &energies[..energies.len().div_ceil(10).min(5)];
+        let falls = at_share(start, 0.5).is_some_and(|start| start > median);
         let named = || {
             self.labels.get(index).is_some_and(|label| {
                 label.to_ascii_lowercase().contains("energy")
                     || match_forms(label).iter().any(|form| form == "e")
             })
         };
-        if fine && (!falls || named()) {
+        if fine && !negative && (!falls || named()) {
             EnergyUnit::Kev
         } else {
             EnergyUnit::Ev
@@ -445,6 +446,14 @@ fn rows_of(n: usize) -> String {
 /// files can apply the reader's own notion of a data row without restating it.
 pub fn is_data_row(line: &str) -> bool {
     parse_floats(line).is_some()
+}
+
+/// The value that `share` of `values` do not exceed, 0.5 being the median.
+fn at_share(values: &[f64], share: f64) -> Option<f64> {
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let last = sorted.len().checked_sub(1)?;
+    Some(sorted[(last as f64 * share) as usize])
 }
 
 /// Strip a single leading comment character (and following space) from a header
