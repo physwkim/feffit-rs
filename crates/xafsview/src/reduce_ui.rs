@@ -457,7 +457,7 @@ impl ReductionUi {
                 p.pre = PreEdgeParams {
                     e0,
                     step,
-                    ..set_or_found(p.pre, g)
+                    ..p.pre.or_found(g)
                 };
             }
             p
@@ -549,12 +549,12 @@ impl ReductionUi {
     }
 
     /// The manual values that give the reduction of `g` again: what was set
-    /// for it, and what the reduction found where that is auto. A range it found
-    /// for one set past the data gives another.
+    /// for it, and what the reduction found where that is auto
+    /// ([`PreEdgeParams::or_found`]).
     pub fn manual_of(&self, g: Option<&XasGroup>) -> PreEdgeParams {
         let set = g.and_then(|g| self.own_settings(g));
         let set = set.map_or_else(PreEdgeParams::default, |p| p.pre.clone());
-        g.map_or_else(PreEdgeParams::default, |g| set_or_found(set, g))
+        g.map_or_else(PreEdgeParams::default, |g| set.or_found(g))
     }
 
     /// Put E0 on "auto" or take it off: the manual value then starts at that
@@ -889,29 +889,6 @@ impl ReductionUi {
 
 fn ranges(p: &PreEdgeParams) -> [Option<f64>; 4] {
     [p.pre1, p.pre2, p.norm1, p.norm2]
-}
-
-/// `set`, with what the reduction of `g` found where it is auto.
-fn set_or_found(set: PreEdgeParams, g: &XasGroup) -> PreEdgeParams {
-    // The fit swaps the ends of a range given the wrong way round: the end set
-    // may be the other one of those found.
-    let ends = |set: [Option<f64>; 2], [a, b]: [Option<f64>; 2]| match set {
-        [Some(v), None] if b == Some(v) => [Some(v), a],
-        [None, Some(v)] if a == Some(v) => [b, Some(v)],
-        [first, last] => [first.or(a), last.or(b)],
-    };
-    let [pre1, pre2] = ends([set.pre1, set.pre2], [g.pre1, g.pre2]);
-    let [norm1, norm2] = ends([set.norm1, set.norm2], [g.norm1, g.norm2]);
-    PreEdgeParams {
-        e0: set.e0.or(g.e0),
-        step: set.step.or(g.edge_step),
-        pre1,
-        pre2,
-        norm1,
-        norm2,
-        nnorm: set.nnorm.or(g.nnorm),
-        ..set
-    }
 }
 
 /// What the reduction of `g` made of a range set wholly outside its data.

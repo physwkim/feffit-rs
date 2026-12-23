@@ -394,6 +394,51 @@ fn a_run_with_nothing_changed_gives_the_group_again() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[path = "../../../feffit/tests/common/range_cases.rs"]
+mod range_cases;
+
+/// The Autobk tab with "auto" taken off holds the values a saved project does,
+/// and they give the group again.
+#[test]
+fn the_manual_values_are_those_a_project_saves() {
+    use feffit::xasdata::{AthenaProject, PreEdgeParams, ReduceParams, normalize};
+    let told = |p: &PreEdgeParams, step: Option<f64>| {
+        let ranges = [p.pre1, p.pre2, p.norm1, p.norm2];
+        (p.e0, step, ranges, p.nnorm)
+    };
+    let mut wrong = Vec::new();
+    for (case, g) in range_cases::range_cases() {
+        let groups = Groups::from(vec![g]);
+        let g = &groups[0];
+        let mut tab = ReductionUi::default();
+        tab.follow_group(Some((Pick::of(&groups, Some(0)), g)));
+        let manual = tab.manual_of(Some(g));
+        tab.set_e0_auto(false, &manual);
+        tab.set_step_auto(false, &manual);
+        tab.set_pre_norm_auto(false, &manual);
+        let shown = tab.pre_params();
+
+        let fallback = ReduceParams::default();
+        let saved = AthenaProject::from_groups([g], &fallback, "test").project;
+        let step = saved.records[0].arg_f64("bkg_step");
+        let saved = saved.to_groups(&fallback).groups.remove(0).params.pre;
+        let (shown_as, saved_as) = (told(&shown, shown.step), told(&saved, step));
+        if shown_as != saved_as {
+            wrong.push(format!("{case}: {shown_as:?}, saved {saved_as:?}"));
+        }
+
+        let mut again = g.clone();
+        normalize(&mut again, &shown).unwrap();
+        let made =
+            |g: &feffit::xasdata::XasGroup| (g.edge_step, g.pre_edge.clone(), g.post_edge.clone());
+        if made(&again) != made(g) {
+            let (was, is) = (g.edge_step, again.edge_step);
+            wrong.push(format!("{case}: edge step {was:?} is {is:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// A group of an Athena project shows its own settings when it is picked,
 /// whatever its kind and whichever group the fields showed before.
 #[test]
