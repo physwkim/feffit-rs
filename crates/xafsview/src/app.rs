@@ -21,7 +21,7 @@ use crate::difference_ui::DifferenceWindow;
 use crate::e0_ui::SetE0Window;
 use crate::feffit_batch::{BatchAction, FeffitBatch};
 use crate::feffit_ui::{FeffitAction, FeffitPlot, FeffitUi, FitMode};
-use crate::group_tools::{GroupChange, Pick, e0_count_note, e0_tail, group_rows};
+use crate::group_tools::{GroupChange, Pick, group_rows, note_counts, note_line, note_tail};
 use crate::group_values_ui::GroupValuesWindow;
 use crate::import::{BatchSetup, ImportState, ReadingFormat, file_left_out, read_columns};
 use crate::insitu_ui::{InsituAction, InsituWindow};
@@ -2415,7 +2415,7 @@ impl XafsViewApp {
                 "{cur}{chk} [{i}] {}: {} points, E0 = {e0}, chi(k): {chi}{}\n",
                 g.label,
                 g.len(),
-                e0_tail(g)
+                note_tail(g)
             ));
         }
         match self.feffit.last_summary() {
@@ -2676,9 +2676,9 @@ impl XafsViewApp {
         }
         let failed_note = failed_note(&failed);
         let notes_note = notes_note(notes.len(), "import");
-        let e0_note = e0_count_note((start..start + n).map(|i| &self.session.groups[i]));
+        let counts = note_counts((start..start + n).map(|i| &self.session.groups[i]));
         let msg = format!(
-            "{}: read {n} record(s){e0_note}{failed_note}{notes_note}.",
+            "{}: read {n} record(s){counts}{failed_note}{notes_note}.",
             file_name_of(path)
         );
         let outcome = if failed.is_empty() { Ok(msg) } else { Err(msg) };
@@ -2690,10 +2690,9 @@ impl XafsViewApp {
     }
 
     /// End the job that reduced the groups at `reduced`: report `outcome` with
-    /// `items` and a line on each group with something wrong with the E0 or the
-    /// χ(k) standard set for it, and answer the MCP request that started the
-    /// job. An import that is `watched` answers no request: the Watcher keeps
-    /// the items.
+    /// `items` and the [`note_line`] of each group, and answer the MCP request
+    /// that started the job. An import that is `watched` answers no request: the
+    /// Watcher keeps the items.
     fn end_reductions(
         &mut self,
         outcome: Result<String, String>,
@@ -2701,12 +2700,10 @@ impl XafsViewApp {
         reduced: impl IntoIterator<Item = usize>,
         watched: bool,
     ) {
-        items.extend(reduced.into_iter().filter_map(|i| {
-            let g = &self.session.groups[i];
-            let notes: Vec<String> = g.e0_note().into_iter().chain(g.standard_note()).collect();
-            (!notes.is_empty())
-                .then(|| LogEntry::info(format!("{}: {}", g.label, notes.join("; "))))
-        }));
+        let lines = (reduced.into_iter())
+            .filter_map(|i| note_line(&self.session.groups[i], &[]))
+            .map(LogEntry::info);
+        items.extend(lines);
         if watched {
             self.watcher.import_told(&items);
         }
@@ -2930,11 +2927,11 @@ impl XafsViewApp {
             (Ok(()), Stages::Normalize) => self.status.info(format!(
                 "{of}XANES, normalized only (no background): E₀ = {:.2} eV{}",
                 g.e0.unwrap_or(0.0),
-                e0_tail(g)
+                note_tail(g)
             )),
             (Ok(()), _) => {
                 let done = reduced_line("AUTOBK preview", g);
-                self.status.info(format!("{of}{done}{}", e0_tail(g)));
+                self.status.info(format!("{of}{done}{}", note_tail(g)));
             }
             (Err(e), Stages::Transform) => self
                 .status
@@ -3136,20 +3133,18 @@ impl XafsViewApp {
             format!(", {} skipped (reduction failed)", failed.len())
         };
         let first = reduced.first().map(|&i| &self.session.groups[i]);
-        let e0_tail = first.map_or_else(String::new, e0_tail);
+        let notes = first.map_or_else(String::new, note_tail);
         let msg = if single && let Some(f) = failed.first() {
             format!("AUTOBK: {f}")
         } else if single && let Some(e0) = xanes_e0 {
-            format!(
-                "XANES, normalized only (no background, no χ written): E₀ = {e0:.2} eV{e0_tail}"
-            )
+            format!("XANES, normalized only (no background, no χ written): E₀ = {e0:.2} eV{notes}")
         } else {
             match (single, current_info, saved.first().map(Vec::as_slice)) {
                 (true, Some(done), Some([kp, rp, ..])) => {
                     let (kp, rp) = (file_name_of(kp), file_name_of(rp));
-                    format!("{done} · saved {kp} + {rp}{e0_tail}")
+                    format!("{done} · saved {kp} + {rp}{notes}")
                 }
-                (true, Some(done), _) => format!("{done}{fail}{e0_tail}"),
+                (true, Some(done), _) => format!("{done}{fail}{notes}"),
                 _ => format!(
                     "AUTOBK: reduced {} group(s); saved {} χ pair(s){}{fail}{drop_note}{skip_note}",
                     reduced.len(),
@@ -3850,23 +3845,19 @@ impl XafsViewApp {
 
     /// Put a group tool's changes into the session: a group made is added
     /// (and becomes current), a group changed goes back at its index. Returns
-    /// a line on each group with something wrong with its E0 that was not
-    /// before.
+    /// the [`note_line`] of each group, less what it told before.
     fn put_group_changes(&mut self, changes: Vec<GroupChange>) -> Vec<LogEntry> {
         let mut notes = Vec::new();
-        let line = |g: &XasGroup, before: Option<String>| {
-            let note = g.e0_note().filter(|note| before.as_ref() != Some(note))?;
-            Some(LogEntry::info(format!("{}: {note}", g.label)))
-        };
+        let line = |g: &XasGroup, before: &[String]| Some(LogEntry::info(note_line(g, before)?));
         for c in changes {
             match c {
                 GroupChange::Add(g) => {
-                    notes.extend(line(&g, None));
+                    notes.extend(line(&g, &[]));
                     self.status.info(format!("Added {}.", g.label));
                     self.session.add_group(g);
                 }
                 GroupChange::Replace(i, g) => {
-                    notes.extend(line(&g, self.session.groups[i].e0_note()));
+                    notes.extend(line(&g, &self.session.groups[i].notes()));
                     self.session.change(i, |slot| *slot = g);
                 }
             }
@@ -3903,7 +3894,7 @@ impl XafsViewApp {
                 let g = &self.session.groups[edited];
                 let e0 = g.e0.unwrap_or(0.0);
                 let n = g.k.as_ref().map_or(0, |k| k.len());
-                msg.push_str(&format!(" E₀ = {e0:.2} eV, {n} k-points{}.", e0_tail(g)));
+                msg.push_str(&format!(" E₀ = {e0:.2} eV, {n} k-points{}.", note_tail(g)));
             } else {
                 msg.push_str(&format!("; {}", self.status.line()));
             }
@@ -5346,9 +5337,11 @@ impl XafsViewApp {
                                     }
                                 }
                             });
-                            let short = self.session.current_group();
-                            if let Some(note) = short.and_then(XasGroup::standard_note) {
-                                ui.colored_label(ui.visuals().warn_fg_color, note);
+                            if let Some(g) = self.session.current_group() {
+                                let of_background = [g.standard_note(), g.background_note()];
+                                for note in of_background.into_iter().flatten() {
+                                    ui.colored_label(ui.visuals().warn_fg_color, note);
+                                }
                             }
                         }); // end Data box
                         if group_switched {
@@ -6377,13 +6370,11 @@ fn reduced_line(how: &str, g: &XasGroup) -> String {
 }
 
 /// The status-line tail counting those of the reduced `groups` that went
-/// through a part of the stages only, with something wrong with the E0 set for
-/// them, or whose χ(k) standard covers a part of their background only.
+/// through a part of the stages only, then their notes.
 fn part_note<'a>(groups: impl Iterator<Item = &'a XasGroup> + Clone) -> String {
-    let e0 = e0_count_note(groups.clone());
-    let (mut xanes, mut chi_only, mut short) = (0, 0, 0);
+    let counts = note_counts(groups.clone());
+    let (mut xanes, mut chi_only) = (0, 0);
     for g in groups {
-        short += usize::from(g.standard_note().is_some());
         match Stages::of(g) {
             Stages::Normalize => xanes += 1,
             Stages::Transform => chi_only += 1,
@@ -6394,10 +6385,7 @@ fn part_note<'a>(groups: impl Iterator<Item = &'a XasGroup> + Clone) -> String {
         0 => String::new(),
         n => format!(", {n} {what}"),
     };
-    note(xanes, "XANES normalized only")
-        + &note(chi_only, "χ(k) transformed only")
-        + &e0
-        + &note(short, "with a short χ(k) standard")
+    note(xanes, "XANES normalized only") + &note(chi_only, "χ(k) transformed only") + &counts
 }
 
 /// The status-line tail naming a batch's failed reductions: their count and the

@@ -221,9 +221,17 @@ fn tails(lines: Vec<String>) -> String {
     lines.iter().map(|line| format!("; {line}")).collect()
 }
 
-/// A report's tail on the E0 set for `g` where something is wrong with it.
-pub fn e0_tail(g: &XasGroup) -> String {
-    e0_tails([g])
+/// A line on `g` with everything to tell of how it was reduced, less what it
+/// told `before`.
+pub fn note_line(g: &XasGroup, before: &[String]) -> Option<String> {
+    let mut notes = g.notes();
+    notes.retain(|note| !before.contains(note));
+    (!notes.is_empty()).then(|| format!("{}: {}", g.label, notes.join("; ")))
+}
+
+/// The [`note_line`] of `g` as a report's tail.
+pub fn note_tail(g: &XasGroup) -> String {
+    tails(note_line(g, &[]).into_iter().collect())
 }
 
 /// What a tool replies: its report and the changes it asks for.
@@ -296,13 +304,25 @@ impl<'g> Worked<'g> {
     }
 }
 
-/// A report's tail counting those of `groups` with something wrong with
-/// the E0 set for them.
-pub fn e0_count_note<'a>(groups: impl Iterator<Item = &'a XasGroup>) -> String {
-    match groups.filter(|g| g.e0_note().is_some()).count() {
+/// A report's tail counting those of `groups` that have each note of
+/// [`XasGroup::notes`].
+pub fn note_counts<'a>(groups: impl Iterator<Item = &'a XasGroup> + Clone) -> String {
+    let count = |has: fn(&XasGroup) -> Option<String>, what: &str| match groups
+        .clone()
+        .filter(|g| has(g).is_some())
+        .count()
+    {
         0 => String::new(),
-        n => format!(", {n} with an E₀ set outside the data or before a shift"),
-    }
+        n => format!(", {n} {what}"),
+    };
+    count(
+        XasGroup::e0_note,
+        "with an E₀ set outside the data or before a shift",
+    ) + &count(XasGroup::standard_note, "with a short χ(k) standard")
+        + &count(
+            XasGroup::background_note,
+            "with a background whose search gave up",
+        )
 }
 
 /// What a run over several groups did, and on which of them it failed.

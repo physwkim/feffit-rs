@@ -70,8 +70,8 @@ fn stated(v: f64, decimals: usize) -> String {
 }
 
 /// The lines of [`provenance_header`] a new reduction changes: its parameters
-/// (e0 / pre-edge range / edge step, what is wrong with that e0 if anything, the
-/// FT k-range / k-weight / dk, and rbkg), then the raw source-file header echoed
+/// (e0 / pre-edge range / edge step, the group's notes on how it went, the FT
+/// k-range / k-weight / dk, and rbkg), then the raw source-file header echoed
 /// verbatim, and a separator.
 ///
 /// Byte-parity with the reference is intentionally partial: the numeric values
@@ -102,7 +102,7 @@ pub(crate) fn provenance_reduction(
         };
         push_crlf(&mut s, &format!("# e0 = {e0}; {range}edge step = {step}"));
     }
-    if let Some(note) = g.e0_note() {
+    for note in g.notes() {
         push_crlf(&mut s, &format!("# {}", one_line(&note)));
     }
     let kw = kweight as f64;

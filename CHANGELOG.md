@@ -690,6 +690,8 @@ versioned independently.
   series file's rows without an x are left out. Plot Data's 3D surface
   draws such curves; it stayed empty, or closed the app when they ended
   at an infinite x.
+- A background whose search stops at its evaluation limit now says so
+  for its group; it was shown and exported as if it had settled.
 
 ## [0.4.1] - 2026-12-17
 

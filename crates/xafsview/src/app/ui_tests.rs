@@ -628,8 +628,8 @@ fn a_group_of_chi_alone_is_reduced_from_its_chi() {
 }
 
 /// A χ(k) standard that covers a part of its background's k is told for each
-/// group once by every reduction asked for, and is on screen for the current
-/// group as long as it is so. A field changed by hand does not log it.
+/// group once by every reduction, and is on screen for the current group as long
+/// as it is so.
 #[test]
 fn a_standard_shorter_than_its_background_is_told_by_group() {
     use crate::mcp::McpRequest;
@@ -637,8 +637,17 @@ fn a_standard_shorter_than_its_background_is_told_by_group() {
     use serde_json::json;
     const COVERS: &str = "the χ(k) standard of the background covers k 0.00 to 5.00 Å⁻¹ of ";
     fn told(text: &str) -> Vec<&str> {
-        let of = |line| str::split_once(line, COVERS).map(|(group, _)| group);
-        text.lines().filter_map(of).collect()
+        let of = |line| str::split_once(line, COVERS).map(|(before, _)| before);
+        text.lines()
+            .filter_map(of)
+            .map(|before| before.rsplit("; ").next().unwrap())
+            .collect()
+    }
+    fn on_panel(h: &Harness<'static, XafsViewApp>) -> bool {
+        h.query_all_by_label_contains(COVERS).any(|n| {
+            let n = n.accesskit_node();
+            n.label().or_else(|| n.value()).unwrap().starts_with(COVERS)
+        })
     }
     let texts = [0.0, 1.0, 2.0, 3.0].map(shifted);
     let names = ["a.dat", "b.dat", "c.dat", "d.dat"];
@@ -666,17 +675,23 @@ fn a_standard_shorter_than_its_background_is_told_by_group() {
         h.run();
         let line = h.state().status.line();
         assert!(line.starts_with("AUTOBK preview: "), "{line}");
-        h.query_by_label_contains(COVERS).is_some()
+        let shown = on_panel(h);
+        assert_eq!(told(line), ["a: "][..usize::from(shown)], "by hand");
+        shown
     };
     assert!(!set_rbkg(&mut h, "1.1"), "no standard");
     theory(&mut h, json!({"path": dir.join("std.chi")}));
     assert!(set_rbkg(&mut h, "1.2") && set_rbkg(&mut h, "1.3"));
-    let log = |h: &Harness<'static, XafsViewApp>| h.state().status.text(None);
-    assert_eq!(told(&log(&h)), [""; 0], "a field changed by hand");
 
     h.get_by_label("Autobk Start").click_accesskit();
     settle(&mut h);
-    assert_eq!(told(&log(&h)), ["INFO: a: "], "Autobk Start");
+    let line = h.state().status.line();
+    assert!(line.contains("saved "), "{line}");
+    assert_eq!(told(line), ["a: "], "Autobk Start");
+    let (_, files) = line.split_once("saved ").unwrap();
+    let chi = files.split(" + ").next().unwrap();
+    let text = std::fs::read_to_string(dir.join(chi)).unwrap();
+    assert_eq!(told(&text), ["# "], "{chi}: {text}");
     let reply = ask(&mut h, |reply| McpRequest::RunAutobk { reply }).unwrap();
     assert_eq!(told(&reply), ["a: "], "run_autobk");
 
@@ -715,7 +730,7 @@ fn a_standard_shorter_than_its_background_is_told_by_group() {
     theory(&mut h, json!({"clear": true}));
     h.state_mut().session.current = Some(0);
     h.run();
-    assert!(h.query_by_label_contains(COVERS).is_some(), "still a's");
+    assert!(on_panel(&h), "still a's");
     theory(&mut h, json!({"clear": true}));
     assert!(!set_rbkg(&mut h, "1.4"), "reduced without the standard");
 
@@ -730,8 +745,54 @@ fn a_standard_shorter_than_its_background_is_told_by_group() {
     let reply = ask(&mut h, |reply| McpRequest::Athena { args, reply }).unwrap();
     assert_eq!(told(&reply), ["xmu: "], "athena");
     let first = reply.lines().next().unwrap();
-    assert_eq!(first, "short.prj: read 4 record(s).");
+    let count = ", 1 with a short χ(k) standard";
+    assert_eq!(first, format!("short.prj: read 4 record(s){count}."));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A background whose search gave up is told with the group that has it, on the
+/// Autobk tab as well, and of no other group.
+#[test]
+fn a_background_whose_search_gave_up_is_told_by_group() {
+    use crate::mcp::McpRequest;
+    use feffit::xasdata::{ReduceParams, Stages, XasGroup};
+    use output_files::ask;
+    const GAVE_UP: &str = "the search for the background gave up after ";
+    let above = |i: i32| f64::from(if i < 9 { 10 * i - 100 } else { 4 * i - 46 });
+    let mu = |e: f64| {
+        let k = (0.2624683 * e.max(0.0)).sqrt();
+        let wave = 3.0 * (4.4 * k + 0.5).sin() * (-0.1 * k).exp() / (1.0 + k);
+        0.2 + 1.0 / (1.0 + (-e / 1.5).exp()) + wave - 0.0005 * e.max(0.0)
+    };
+    let mut h = harness();
+    h.state_mut().tab = Tab::Autobk;
+    for label in ["a", "b"] {
+        let energy = (0..27).map(|i| 8979.0 + above(i)).collect();
+        let mut g = XasGroup::from_mu(label, energy, (0..27).map(|i| mu(above(i))).collect());
+        let mut p = ReduceParams::default();
+        (p.pre.e0, p.pre.step, p.autobk.nfft) = (Some(8979.0), Some(1.0), 512);
+        Stages::Background.run(&mut g, &p).unwrap();
+        assert!(g.chi.is_some());
+        g.reduced_with.as_mut().unwrap().autobk.clamp_hi = 1000.0;
+        h.state_mut().session.add_group(g);
+    }
+    let results = |h: &Harness<'static, XafsViewApp>| h.state().mcp_results_text();
+    assert!(!results(&h).contains(GAVE_UP));
+
+    let args = serde_json::json!({"mode": "calibrate", "group": "a", "from": 8979, "to": 8980});
+    let args = serde_json::from_value(args).unwrap();
+    let reply = ask(&mut h, |reply| McpRequest::Align { args, reply }).unwrap();
+    let line = format!("a: {GAVE_UP}");
+    for told in [reply, results(&h)] {
+        assert_eq!(told.matches(GAVE_UP).count(), 1, "{told}");
+        assert!(told.contains(&line), "{told}");
+    }
+    let on_panel = |current: usize| {
+        h.state_mut().session.current = Some(current);
+        h.run();
+        h.query_all_by_label_contains(GAVE_UP).count()
+    };
+    assert_eq!([0, 1].map(on_panel), [1, 0]);
 }
 
 /// An E0 set outside the data stays set, as in larch, and whatever finds its
