@@ -737,9 +737,9 @@ pub struct XanesArgs {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct MbackArgs {
     /// The spectrum to normalize, by group label (needs μ(E)). Picking one,
-    /// the one picked too, re-guesses the element and edge: the edge an Athena
-    /// project names, where the group's E0 is at it, else the edge nearest
-    /// that E0.
+    /// the one picked too, re-guesses the element and edge: the edge nearest
+    /// the group's E0; of an Athena project, the edge it names where E0 is at
+    /// it, or at no edge and the data reach it, or that element's edge at E0.
     pub spectrum: Option<GroupRef>,
     /// Element atomic number Z, after the guess.
     #[schemars(transform = crate::mback_ui::Z.schema())]
@@ -995,9 +995,10 @@ pub struct DataTypeArgs {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct SetE0Args {
     /// "default" (larch's find_e0), "tabulated" (the absorber's edge energy:
-    /// the edge an Athena project names, where the group's E0 is at it, else
-    /// the edge nearest that E0), "fraction" (of the edge step),
-    /// "zero_crossing" (of the second derivative) or "white_line" (its peak).
+    /// the edge nearest the group's E0; of an Athena project, the edge it
+    /// names where E0 is at it, or at no edge and the data reach it, or that
+    /// element's edge at E0), "fraction" (of the edge step), "zero_crossing"
+    /// (of the second derivative) or "white_line" (its peak).
     pub method: String,
     /// The fraction of the edge step for "fraction"; left out, the window's
     /// (0.5 in a new one).
@@ -1014,8 +1015,9 @@ pub struct SelfAbsArgs {
     /// "fluo" (flattened μ(E)), "booth", "troger" or "atoms" (χ(k)).
     pub algorithm: Option<String>,
     /// The group, by label. Picking one, the one picked too, guesses the
-    /// absorber and edge: the edge an Athena project names, where the group's
-    /// E0 is at it, else the edge nearest that E0.
+    /// absorber and edge: the edge nearest the group's E0; of an Athena
+    /// project, the edge it names where E0 is at it, or at no edge and the
+    /// data reach it, or that element's edge at E0.
     pub group: Option<GroupRef>,
     /// The sample's formula, e.g. "CuO" or "Fe2O3"; left out, the window's,
     /// unless a picked group's absorber is not in it: then that element.

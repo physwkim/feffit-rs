@@ -73,9 +73,10 @@ versioned independently.
     data that ends below E0 + 50 eV.
   - **Set E0** (MCP `set_e0`, and a right-click on Autobk's Eo): the
     current, checked or every group's E0 set as Athena sets it, to larch's
-    default, the absorber's tabulated edge (the one an Athena project names,
-    also for a group made of its groups, where E0 is within 25 eV of it,
-    else the edge nearest E0), a fraction of the edge step, the zero
+    default, the absorber's tabulated edge (the edge nearest E0; of an
+    Athena project, also for a group made of its groups, the edge it names
+    where E0 is within 25 eV of it, or of no edge and the data reach it, or
+    that element's edge within 25 eV), a fraction of the edge step, the zero
     crossing of the second derivative or the white line's peak, and each
     group computed again with it. An E0 outside its data is refused.
   - **Data type** (MCP `data_type`): the current, checked or every group
