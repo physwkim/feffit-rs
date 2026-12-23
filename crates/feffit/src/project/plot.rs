@@ -3,12 +3,14 @@
 use super::ProjectError;
 use super::tree::{Attribute, Group, Member, Value};
 
-/// How many numbers `group` has at `place`, a section and a name, if any.
+/// How many values the list of `group` at `place` has, if there is one.
 fn points(group: &Group, place: &str) -> Option<usize> {
     let (section, name) = place.split_once('/')?;
     match group.section(section).ok()?.members.get(name)? {
         Member::Data(data) => match &data.value {
             Value::Reals(values) => Some(values.len()),
+            Value::Wholes(values) => Some(values.len()),
+            Value::Texts(values) => Some(values.len()),
             _ => None,
         },
         _ => None,
@@ -57,5 +59,24 @@ pub(super) fn draw(group: &mut Group, section: &str, axis: &str, drawn: &[&str])
         let beside = Attribute::Texts(beside.to_vec());
         plot.attributes
             .insert("auxiliary_signals".to_owned(), beside);
+    }
+}
+
+/// For the function a [`record!`](crate::record) names after `with`. A place
+/// is a section and a name, as in `"chi_k/chi"`.
+impl Group {
+    /// Refuses the list at `place` unless it is as long as the one at `axis`,
+    /// what it is drawn against or stands beside. Where there is none, as of a
+    /// field that is not set, nothing is refused.
+    pub fn check_length(&self, place: &str, axis: &str) -> Result<(), ProjectError> {
+        as_long_as(self, place, axis)
+    }
+
+    /// Says to other programs that `section`, an NXdata, is a plot of its
+    /// members `drawn`, the main one first, against the list at `axis`,
+    /// which can be in another section. A curve without a point is left out,
+    /// and a section without a curve becomes an NXcollection.
+    pub fn plot(&mut self, section: &str, axis: &str, drawn: &[&str]) {
+        draw(self, section, axis, drawn);
     }
 }

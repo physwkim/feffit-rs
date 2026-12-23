@@ -2709,6 +2709,8 @@ const WITHOUT_A_CASE: [(&str, &[&str]); 4] = [
             "ColumnFile::nrows",
             "ColumnFile::role_index",
             "Grid::new",
+            "Group::check_length",
+            "Group::plot",
             "Group::section",
             "Member::as_group",
             "PreEdgeParams::or_found",
