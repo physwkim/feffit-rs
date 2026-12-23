@@ -56,6 +56,37 @@ pub fn said<P>(h: &Screen<P>) -> Vec<String> {
     said.collect()
 }
 
+/// What may become of a group a result is of, and what the result says then
+/// with the label it had.
+pub type Fate = (Option<&'static str>, fn(&mut Session, usize));
+
+pub const FATES: [Fate; 4] = [
+    (None, |_, _| {}),
+    (None, |session, i| session.rename(i, "renamed".to_owned())),
+    (Some("changed since the run: "), |session, i| {
+        session.change(i, |group| group.mu[0] = 0.5);
+    }),
+    (Some("removed since the run: "), |session, i| {
+        session.remove_group(i);
+    }),
+];
+
+/// The marks of the results the window has are `mark` and nothing else.
+pub fn is_marked<P>(h: &Screen<P>, mark: Option<&str>, label: &str) {
+    let said = said(h);
+    let marks: Vec<_> = said
+        .iter()
+        .filter(|t| t.contains("since the run"))
+        .collect();
+    let Some(mark) = mark else {
+        assert!(marks.is_empty(), "{marks:?}");
+        return;
+    };
+    let mark = format!("{mark}{label}");
+    let only = !marks.is_empty() && marks.iter().all(|text| text.contains(&mark));
+    assert!(only, "{mark}: {marks:?}");
+}
+
 /// The window and its session in a program that opened the file they are saved
 /// to. Whatever the window said and drew it has to say and draw there.
 pub fn opened<P: Shown>(h: &mut Screen<P>) -> Screen<P> {

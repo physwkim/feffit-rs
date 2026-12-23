@@ -24,6 +24,9 @@ use crate::limit::Limit;
 use crate::plot::{BLUE, ORANGE, RED};
 use crate::session::{Computed, Groups, Held, Input, Kept};
 
+#[cfg(test)]
+mod saved;
+
 /// Selectable absorption edges (those MBACK handles).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum EdgeSel {
@@ -62,7 +65,7 @@ impl EdgeSel {
 }
 
 /// What a run is made of and with, each `None` where it is not set.
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct MbackSettings {
     spectrum: Option<Input>,
     z: Option<u16>,
@@ -70,6 +73,7 @@ struct MbackSettings {
 }
 
 /// One MBACK result on the (deduplicated) energy grid, ready to plot.
+#[derive(Clone)]
 struct MbackResult {
     settings: MbackSettings,
     /// The spectrum's energies and polynomial normalization at the run.
