@@ -161,6 +161,17 @@ pub fn remove_dups(arr: &[f64], tiny: f64) -> Vec<f64> {
     arr.iter().zip(&add).map(|(a, d)| a + d).collect()
 }
 
+/// Smallest tolerated energy step, in eV (`larch.xafs.xafsutils.TINY_ENERGY`).
+const TINY_ENERGY: f64 = 0.00050;
+
+/// `energy` with its repeats nudged apart. Nudged again they can move again, as
+/// rounding leaves some less than [`TINY_ENERGY`] apart: the second of two points
+/// at 17150.5 eV goes 0.5 meV up, then 1 meV. A fit that nudges for itself keeps
+/// those energies to itself, as larch's do.
+pub(crate) fn nudge_repeats(energy: &[f64]) -> Vec<f64> {
+    remove_dups(energy, TINY_ENERGY)
+}
+
 /// `larch.math.remove_nans2`: drop every index where either `a` or `b` is
 /// non-finite, returning the two filtered arrays.
 pub fn remove_nans2(a: &[f64], b: &[f64]) -> (Vec<f64>, Vec<f64>) {

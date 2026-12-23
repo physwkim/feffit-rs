@@ -15,9 +15,7 @@
 use crate::linear::{Outside, interp};
 use crate::number::{self, end, require};
 use crate::xasproc::error::{ReduceError, Region};
-use crate::xasproc::mathutils::{MAX_GRID, etok, ktoe, remove_dups, remove_nans2};
-
-const TINY_ENERGY: f64 = 0.00050;
+use crate::xasproc::mathutils::{MAX_GRID, etok, ktoe, nudge_repeats, remove_nans2};
 
 /// Per-bin reduction used by [`rebin_xafs`] when a segment has ≥ 3 points.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -100,7 +98,7 @@ pub fn sort_xafs(
     let mut new_mu: Vec<f64> = order.iter().map(|&i| mu[i]).collect();
 
     if fix_repeats {
-        new_e = remove_dups(&new_e, TINY_ENERGY);
+        new_e = nudge_repeats(&new_e);
     }
     if remove_nans
         && (new_e.iter().any(|v| !v.is_finite()) || new_mu.iter().any(|v| !v.is_finite()))

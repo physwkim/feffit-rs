@@ -12,10 +12,8 @@ use crate::number::{curve, require, size};
 use crate::xasproc::error::{ReduceError, Region};
 use crate::xasproc::mathutils::{
     MAX_GRID, convolve_full, convolve_valid, gaussian, grid_len, interp_cubic, lorentzian,
-    remove_dups, solve_linear,
+    nudge_repeats, solve_linear,
 };
-
-const TINY_ENERGY: f64 = 0.00050;
 
 /// Peak shape used by the (de)convolution kernel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -207,7 +205,7 @@ pub fn xas_deconvolve(
     let esigma = p.esigma;
     let eshift = p.eshift + 0.5 * esigma;
 
-    let en0 = remove_dups(energy, TINY_ENERGY);
+    let en0 = nudge_repeats(energy);
     let Some(&first) = en0.first() else {
         return Err(ReduceError::TooFewPoints {
             region: Region::Spectrum,
@@ -299,7 +297,7 @@ pub fn xas_convolve(energy: &[f64], norm: &[f64], p: &ConvParams) -> Result<Vec<
     let esigma = p.esigma;
     let eshift = p.eshift + 0.5 * esigma;
 
-    let en0 = remove_dups(energy, TINY_ENERGY);
+    let en0 = nudge_repeats(energy);
     let en: Vec<f64> = en0.iter().map(|&e| e - en0[0]).collect();
     let min_step = en
         .windows(2)

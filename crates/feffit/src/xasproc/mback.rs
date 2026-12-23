@@ -31,14 +31,12 @@ use crate::number::{self, require};
 
 use crate::xasproc::e0::resolve_e0;
 use crate::xasproc::error::{ReduceError, Region};
-use crate::xasproc::mathutils::{index_nearest, index_of, py_slice, remove_dups};
+use crate::xasproc::mathutils::{index_nearest, index_of, nudge_repeats, py_slice};
 use crate::xasproc::preedge::{
     Curve, MU, PreEdgeParams, PreedgeCore, check_edge, no_edge, pre_edge, preedge_core,
     require_step,
 };
 
-/// smallest tolerated energy step, in eV (`larch` `TINY_ENERGY`).
-const TINY_ENERGY: f64 = 0.00050;
 /// `larch` `mback`'s `MAXORDER` cap on the normalization polynomial order.
 const MAXORDER: usize = 6;
 
@@ -245,7 +243,7 @@ pub fn mback(
     check_edge(p.e0, p.pre1, Some(p.pre2), Some(p.norm1), p.norm2)?;
     let order = p.order.min(MAXORDER);
 
-    let energy = remove_dups(energy_in, TINY_ENERGY);
+    let energy = nudge_repeats(energy_in);
     let n = energy.len();
     for len in [mu_in.len(), f2.len()] {
         if len != n {

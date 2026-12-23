@@ -20,11 +20,9 @@ use std::f64::consts::PI;
 use crate::linear::{Outside, interp};
 use crate::number;
 use crate::xasproc::error::{ReduceError, Region};
-use crate::xasproc::mathutils::{grid_len, remove_dups};
+use crate::xasproc::mathutils::grid_len;
 use crate::xasproc::mback::{MbackParams, mback};
 
-/// smallest tolerated energy step, in eV (`larch` `TINY_ENERGY`).
-const TINY_ENERGY: f64 = 0.00050;
 /// `larch` `diffkk` `FOPI = 4/pi`.
 const FOPI: f64 = 4.0 / PI;
 /// `larch` `diffkk` `TINY` denominator floor.
@@ -83,7 +81,7 @@ fn kkmclr_sca(e: &[f64], finp: &[f64]) -> Vec<f64> {
     fout
 }
 
-/// Output of [`diffkk`], on the deduplicated energy grid.
+/// Output of [`diffkk`], on the energies given.
 #[derive(Debug, Clone)]
 pub struct DiffKK {
     /// echoed tabulated `f1(E)`.
@@ -103,26 +101,26 @@ pub struct DiffKK {
 /// `larch.xafs.diffkk` + `diffKKGroup.kk` (default `how='scalar'`).
 ///
 /// `f1`/`f2` are the tabulated `f'(E)`/`f''(E)` on the deduplicated `energy`
-/// grid (`xraydb.f1_chantler`/`f2_chantler(z, energy)`). `mb` are the MBACK
-/// parameters (larch's diffKK uses the defaults: `order=3`, `fit_erfc=False`).
-/// Fails where [`mback`] does.
+/// grid (`xraydb.f1_chantler`/`f2_chantler(z, energy)`), which [`mback`] fits
+/// on; the transform is on `energy` as given. `mb` are the MBACK parameters
+/// (larch's diffKK uses the defaults: `order=3`, `fit_erfc=False`). Fails where
+/// [`mback`] does.
 pub fn diffkk(
-    energy_in: &[f64],
+    energy: &[f64],
     mu_in: &[f64],
     f1: &[f64],
     f2: &[f64],
     mb: &MbackParams,
 ) -> Result<DiffKK, ReduceError> {
-    let energy = remove_dups(energy_in, TINY_ENERGY);
     let n = energy.len();
     for len in [mu_in.len(), f1.len(), f2.len()] {
         if len != n {
             return Err(ReduceError::LengthMismatch { x: n, y: len });
         }
     }
-    number::curve(("energy", &energy), ("f1", f1))?;
+    number::curve(("energy", energy), ("f1", f1))?;
 
-    let matched = mback(&energy, mu_in, f2, Some(f1), mb)?;
+    let matched = mback(energy, mu_in, f2, Some(f1), mb)?;
     let fpp = matched.fpp;
 
     // even grid with an even number of points, ~1 eV spacing
@@ -144,9 +142,9 @@ pub fn diffkk(
             .map(|&e| interp(e, x, y, Outside::Fill(0.0)))
             .collect()
     };
-    let fpp_grid = resampled(&energy, &diff, &grid);
+    let fpp_grid = resampled(energy, &diff, &grid);
     let fp_grid = kkmclr_sca(&grid, &fpp_grid);
-    let fp_back = resampled(&grid, &fp_grid, &energy);
+    let fp_back = resampled(&grid, &fp_grid, energy);
     let fp: Vec<f64> = (0..n).map(|j| f1[j] + fp_back[j]).collect();
 
     Ok(DiffKK {

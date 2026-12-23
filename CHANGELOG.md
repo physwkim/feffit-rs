@@ -671,6 +671,11 @@ versioned independently.
 - A zoomed graph keeps its zoom when it is drawn again with nothing
   changed and a curve has a missing value; it went back to the whole
   range.
+- Where an energy was measured twice, mostly between 16.4 and 32.8 keV,
+  the first and second derivatives of a normalized spectrum are divided
+  by the same energies as larch's, 0.5 meV apart instead of 1 meV, and
+  `diffkk` transforms on the energies given. Edge step and normalized
+  μ(E) were not affected.
 
 ## [0.4.1] - 2026-12-17
 

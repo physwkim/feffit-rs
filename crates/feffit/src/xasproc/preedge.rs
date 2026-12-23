@@ -10,10 +10,9 @@ use crate::number::{self, BadNumber, require};
 use crate::xasproc::e0::resolve_e0;
 use crate::xasproc::error::{ReduceError, Region};
 use crate::xasproc::mathutils::{
-    gradient, index_nearest, index_of, polyfit, py_slice, remove_dups, remove_nans2,
+    gradient, index_nearest, index_of, nudge_repeats, polyfit, py_slice, remove_nans2,
 };
 
-const TINY_ENERGY: f64 = 0.00050;
 const MAX_NNORM: usize = 5;
 
 /// Round half to even (Python `round` / `numpy.round` semantics), used by
@@ -110,7 +109,7 @@ pub(crate) fn check_edge(
     Ok(())
 }
 
-/// Output of [`pre_edge`], on the cleaned (sorted, deduped) energy grid.
+/// Output of [`pre_edge`], on the energies [`energy_rows`] gives.
 #[derive(Debug, Clone)]
 pub struct PreEdge {
     pub energy: Vec<f64>,
@@ -137,7 +136,6 @@ pub struct PreEdge {
 
 /// Result of the inner `preedge` (no flattening / derivatives).
 pub(crate) struct PreedgeCore {
-    pub(crate) energy: Vec<f64>,
     pub(crate) e0: f64,
     pub(crate) ie0: usize,
     pub(crate) edge_step: f64,
@@ -163,7 +161,7 @@ pub fn energy_rows(energy: &[f64], y: &[f64]) -> (Vec<usize>, Vec<f64>) {
         .collect();
     rows.sort_by(|&i, &j| energy[i].total_cmp(&energy[j]));
     let e: Vec<f64> = rows.iter().map(|&i| energy[i]).collect();
-    (rows, remove_dups(&e, TINY_ENERGY))
+    (rows, nudge_repeats(&e))
 }
 
 /// larch's normalization range, relative to E0, for data reaching `above`
@@ -231,7 +229,7 @@ pub(crate) fn preedge_core(
 ) -> Result<PreedgeCore, ReduceError> {
     p.check()?;
     let (energy, mu) = remove_nans2(energy_in, mu_in);
-    let energy = remove_dups(&energy, TINY_ENERGY);
+    let energy = nudge_repeats(&energy);
     let n = energy.len();
 
     let e0 = resolve_e0(&energy, &mu, p.e0)?;
@@ -366,7 +364,6 @@ pub(crate) fn preedge_core(
         .collect();
 
     Ok(PreedgeCore {
-        energy,
         e0,
         ie0,
         edge_step,
@@ -400,7 +397,7 @@ pub fn pre_edge(
     let mu: Vec<f64> = rows.iter().map(|&i| mu_in[i]).collect();
 
     let core = preedge_core(MU, &energy, &mu, p)?;
-    let ie0 = core.ie0;
+    let ie0 = index_nearest(&energy, core.e0);
 
     // flattened spectrum: subtract (post_edge - pre_edge)/edge_step, pinned at ie0
     let mut flat = core.norm.clone();
@@ -420,17 +417,17 @@ pub fn pre_edge(
 
     let dmude = {
         let gn = gradient(&core.norm);
-        let ge = gradient(&core.energy);
+        let ge = gradient(&energy);
         gn.iter().zip(&ge).map(|(a, b)| a / b).collect::<Vec<_>>()
     };
     let d2mude = {
         let gd = gradient(&dmude);
-        let ge = gradient(&core.energy);
+        let ge = gradient(&energy);
         gd.iter().zip(&ge).map(|(a, b)| a / b).collect::<Vec<_>>()
     };
 
     Ok(PreEdge {
-        energy: core.energy,
+        energy,
         rows,
         e0: core.e0,
         edge_step: core.edge_step,

@@ -19,13 +19,11 @@ use rusty_fitpack::{splev, splrep};
 
 use crate::xasproc::error::{ReduceError, Region};
 use crate::xasproc::mathutils::{
-    ETOK, grid_len, index_nearest, index_of, interp_linear, remove_dups,
+    ETOK, grid_len, index_nearest, index_of, interp_linear, nudge_repeats,
 };
 use crate::xasproc::preedge::{PreEdgeParams, pre_edge};
 use crate::xasproc::special::{erf, t_ppf};
 
-/// smallest tolerated energy step, in eV (`larch` `TINY_ENERGY`).
-const TINY_ENERGY: f64 = 0.00050;
 /// `xftf_fast`'s default `kstep`. larch's residual calls `xftf_fast(...,
 /// nfft=nfft)` without forwarding `kstep`, so the FT scaling always uses 0.05
 /// regardless of the autobk output `kstep`. Replicated here for parity.
@@ -426,7 +424,7 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
         });
     }
     p.check()?;
-    let energy = remove_dups(energy_in, TINY_ENERGY);
+    let energy = nudge_repeats(energy_in);
     let mu = mu_in.to_vec();
     let n = energy.len();
 

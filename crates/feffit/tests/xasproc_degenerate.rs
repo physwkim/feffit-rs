@@ -15,8 +15,9 @@ use feffit::xasproc::rebin::sort_xafs;
 use feffit::xasproc::xanes::{centroid, peak, valley, x_at_y};
 use feffit::xasproc::{
     Autobk, AutobkParams, ConvParams, DeconvParams, MbackNormParams, MbackParams, PreEdgeParams,
-    RebinParams, ReduceError, Region, autobk, autobk_delta_chi, diffkk, find_e0, find_energy_step,
-    mback, mback_norm, pca_fit, pca_train, pre_edge, rebin_xafs, xas_convolve, xas_deconvolve,
+    RebinParams, ReduceError, Region, autobk, autobk_delta_chi, diffkk, energy_rows, find_e0,
+    find_energy_step, mback, mback_norm, pca_fit, pca_train, pre_edge, rebin_xafs, xas_convolve,
+    xas_deconvolve,
 };
 use feffit::{DataSet, Transform};
 use rayon::prelude::*;
@@ -150,6 +151,128 @@ fn autobk_needs_increasing_energies_above_e0() {
         autobk(&e, &[1.0; 200], &p).err(),
         Some(ReduceError::NotIncreasing)
     );
+}
+
+/// 600 energies 0.5 eV apart from 17000.5 eV with `twice` measured twice, the
+/// index of its second point, 0.01 higher, and a μ(E) with its edge at 17100.5 eV.
+fn measured_twice(twice: f64) -> (Vec<f64>, usize, Vec<f64>) {
+    let mut e: Vec<f64> = (0..600).map(|i| 17000.5 + 0.5 * i as f64).collect();
+    let again = e.iter().position(|&x| x == twice).unwrap() + 1;
+    e.insert(again, twice);
+    let mut mu: Vec<f64> = e.iter().map(|&x| rise(x, 0.2, -1e-4, 1.0, 1.0)).collect();
+    mu[again] += 0.01;
+    (e, again, mu)
+}
+
+fn rise(e: f64, base: f64, slope: f64, height: f64, width: f64) -> f64 {
+    let d = e - 17100.5;
+    base + slope * d + height * f64::from(d > 0.0) * d / (d.abs() + width)
+}
+
+fn near(got: &[f64], larch: &[f64]) {
+    assert_eq!(got.len(), larch.len());
+    for (g, w) in got.iter().zip(larch) {
+        assert!((g - w).abs() < 1e-10, "{got:?} vs {larch:?}");
+    }
+}
+
+/// Rounding leaves a repeat of 17150.5 eV less than 0.5 meV above it once nudged,
+/// and larch's inner fit nudges it again: what goes with that fit does not. The
+/// numbers are larch 2026.3.1's.
+#[test]
+fn a_repeated_energy_is_nudged_once_outside_the_fit() {
+    let reduced = |e: &[f64], mu: &[f64], e0| {
+        let p = PreEdgeParams {
+            e0: Some(e0),
+            ..PreEdgeParams::default()
+        };
+        let p = pre_edge(e, mu, &p).unwrap();
+        assert_eq!(p.energy, energy_rows(e, mu).1);
+        p
+    };
+    let (e, i, mu) = measured_twice(17150.5);
+    let p = reduced(&e, &mu, 17100.5);
+    let slopes = [
+        0.00040268034429469246,
+        0.020914681654623988,
+        0.00039095179057779816,
+        -0.009886201925207679,
+    ];
+    near(&p.dmude[i - 2..i + 2], &slopes);
+    let curvatures = [
+        0.020503906625940514,
+        -2.343367376010896e-05,
+        -0.06160176715966333,
+        -1.1175638978829542e-05,
+        0.01025878352098148,
+    ];
+    near(&p.d2mude[i - 2..i + 3], &curvatures);
+    // An E0 nearest the repeat nudged once, and its first point where twice.
+    let (e, i, mu) = measured_twice(17100.5);
+    let flat = reduced(&e, &mu, 17100.5004).flat;
+    near(&flat[i..i + 2], &[0.010269591014925528, 0.3422499913359376]);
+}
+
+#[test]
+fn diffkk_transforms_on_the_energies_given() {
+    let (e, i, mu) = measured_twice(17101.0);
+    let f2: Vec<f64> = e.iter().map(|&x| rise(x, 4.0, -1e-3, 6.0, 1e-3)).collect();
+    let f1: Vec<f64> = e.iter().map(|&x| rise(x, -5.0, -1e-3, 0.0, 1.0)).collect();
+    let p = MbackParams {
+        e0: Some(17100.5),
+        ..Default::default()
+    };
+    let kk = diffkk(&e, &mu, &f1, &f2, &p).unwrap();
+    // larch 2026.3.1's.
+    let fpp = [
+        3.9861926000745633,
+        6.023562973192645,
+        6.08470383729406,
+        7.0419121412971855,
+    ];
+    let fp = [
+        -2.795270397576796,
+        -3.1743077239430413,
+        -3.1743077239430413,
+        -3.9319899602680786,
+    ];
+    near(&kk.fpp[i - 2..i + 2], &fpp);
+    near(&kk.fp[i - 2..i + 2], &fp);
+}
+
+/// Three points at one energy have a slope by their nudged energies, whether
+/// the group is normalized here or was before.
+#[test]
+fn a_normalized_group_has_a_slope_at_an_energy_measured_three_times() {
+    let (mut e, i, mut mu) = measured_twice(17150.5);
+    e.insert(i, e[i]);
+    mu.insert(i, mu[i]);
+    for normalized in [false, true] {
+        let mut g = XasGroup::from_mu("u", e.clone(), mu.clone());
+        g.normalized = normalized;
+        normalize(&mut g, &PreEdgeParams::default()).unwrap();
+        let slopes = g.dmude.unwrap();
+        assert_eq!(slopes.len(), e.len());
+        assert!(slopes.iter().all(|v| v.is_finite()), "{normalized}");
+    }
+}
+
+/// What `check_e0` lets through is what `normalize` takes, also where the second
+/// energy is a repeat that the fit nudges again.
+#[test]
+fn an_e0_let_through_is_the_one_normalized_at() {
+    let (e, _, mu) = measured_twice(17000.5);
+    let g = XasGroup::from_mu("u", e, mu);
+    for (e0, taken) in [(17000.5007, false), (17000.5012, true)] {
+        let mut done = g.clone();
+        let p = PreEdgeParams {
+            e0: Some(e0),
+            ..PreEdgeParams::default()
+        };
+        normalize(&mut done, &p).unwrap();
+        assert_eq!(done.e0 == Some(e0), taken, "{e0}");
+        assert_eq!(check_e0(&g, e0).is_ok(), taken, "{e0}");
+    }
 }
 
 /// Boundaries on the size of a step, up or down: 1e-12, and 1e-9 of the largest

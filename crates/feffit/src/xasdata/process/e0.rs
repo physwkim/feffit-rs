@@ -9,7 +9,7 @@ use crate::xasdata::athena::{Stages, foil_group, settings_e0};
 use crate::xasdata::batch::ReduceParams;
 use crate::xasdata::reduce::normalize;
 use crate::xasproc::e0::resolve_e0;
-use crate::xasproc::mathutils::dmude;
+use crate::xasproc::mathutils::{dmude, nudge_repeats};
 use crate::xasproc::{ReduceError, Region, energy_rows, find_e0};
 
 /// How E0 is set.
@@ -299,7 +299,9 @@ pub fn check_e0(g: &XasGroup, e0: f64) -> Result<(), ProcessError> {
         (g.energy.clone(), g.mu.clone())
     } else {
         let (rows, energy) = energy_rows(&g.energy, &g.mu);
-        (energy, rows.iter().map(|&i| g.mu[i]).collect())
+        // The fit nudges them once more before it takes an E0.
+        let mu = rows.iter().map(|&i| g.mu[i]).collect();
+        (nudge_repeats(&energy), mu)
     };
     let n = energy.len();
     let error = if n < 3 {

@@ -13,7 +13,7 @@ use crate::xafsft::{Window, xftf, xftr};
 use crate::xasproc::e0::resolve_e0;
 use crate::xasproc::mathutils::dmude;
 use crate::xasproc::{
-    AutobkParams, PreEdgeParams, ReduceError, autobk, autobk_delta_chi, pre_edge,
+    AutobkParams, PreEdgeParams, ReduceError, autobk, autobk_delta_chi, energy_rows, pre_edge,
 };
 
 use crate::xasdata::group::XasGroup;
@@ -56,6 +56,15 @@ impl PreEdgeParams {
     }
 }
 
+/// `v`, of the `rows` of a group of `n`, on all its rows: NaN on the others.
+fn on_rows(n: usize, rows: &[usize], v: Vec<f64>) -> Vec<f64> {
+    let mut a = vec![f64::NAN; n];
+    for (&i, x) in rows.iter().zip(v) {
+        a[i] = x;
+    }
+    a
+}
+
 /// Pre-edge subtraction + edge-step normalization.
 ///
 /// Fills `e0`, `edge_step`, `pre_edge`, `post_edge`, `norm`, `flat`, and
@@ -82,7 +91,9 @@ pub fn normalize(group: &mut XasGroup, params: &PreEdgeParams) -> Result<(), Red
         group.post_edge = Some(vec![1.0; n]);
         group.norm = Some(group.mu.clone());
         group.flat = Some(group.mu.clone());
-        group.dmude = Some(dmude(&group.mu, &group.energy));
+        let (rows, energy) = energy_rows(&group.energy, &group.mu);
+        let mu: Vec<f64> = rows.iter().map(|&i| group.mu[i]).collect();
+        group.dmude = Some(on_rows(n, &rows, dmude(&mu, &energy)));
         return Ok(());
     }
     let out = pre_edge(&group.energy, &group.mu, params)?;
@@ -98,13 +109,7 @@ pub fn normalize(group: &mut XasGroup, params: &PreEdgeParams) -> Result<(), Red
     group.norm2 = Some(out.norm2);
     group.nnorm = Some(out.nnorm);
     let n = group.energy.len();
-    let on_rows = |v: Vec<f64>| {
-        let mut a = vec![f64::NAN; n];
-        for (&i, x) in out.rows.iter().zip(v) {
-            a[i] = x;
-        }
-        Some(a)
-    };
+    let on_rows = |v| Some(on_rows(n, &out.rows, v));
     group.pre_edge = on_rows(out.pre_edge);
     group.post_edge = on_rows(out.post_edge);
     group.norm = on_rows(out.norm);
