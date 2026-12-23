@@ -916,8 +916,7 @@ impl XafsViewApp {
                 let _ = reply.send(self.powder.apply_mcp(&args));
             }
             mcp::McpRequest::KeConvert { args, reply } => {
-                let group_e0 = self.session.current_group().and_then(|g| g.e0);
-                let _ = reply.send(self.ke_convert.apply_mcp(&args, group_e0));
+                let _ = reply.send(self.ke_convert.apply_mcp(&args, &self.session));
             }
             mcp::McpRequest::TimeResolved { args, reply } => {
                 let _ = reply.send(self.time_resolved.apply_mcp(&args));
@@ -6211,9 +6210,7 @@ impl eframe::App for XafsViewApp {
         self.periodic.show(ui.ctx());
         self.ion_chamber.show(ui.ctx());
         self.powder.show(ui.ctx());
-        // k ↔ E conversion: seeded from the active group's edge energy E₀.
-        let group_e0 = self.session.current_group().and_then(|g| g.e0);
-        self.ke_convert.show(ui.ctx(), group_e0);
+        self.ke_convert.show(ui.ctx(), &self.session);
         // Extract XAS measured time: self-contained (picks its own file series).
         self.time_resolved.show(ui.ctx());
         // In-situ map: the scan-series image over the loaded groups (or a

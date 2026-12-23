@@ -13,11 +13,13 @@
 
 use eframe::egui;
 use feffit::digits::statistic;
+use feffit::xasdata::process::align::AlignWith;
 use xraydb::{CrossSectionKind, XrayDb};
 
-use crate::group_tools::Said;
+use crate::group_tools::{Said, e0_tail, show_e0_notes};
 use crate::limit::{Limit, free};
 use crate::plot::RED;
+use crate::session::{Session, Stamp};
 
 /// Both calculators' photon energy (eV).
 pub(crate) const ENERGY: Limit<f64> = Limit::new("energy", 100.0..=800_000.0);
@@ -789,18 +791,27 @@ fn powder_weight(
 /// photoelectron wavenumber `k` [Å⁻¹] and photon energy `E` \[eV\] about an
 /// absorption-edge energy `E₀`, using larch's `KTOE` (`E − E₀ = KTOE·k²`, with
 /// [`feffit::feffdat::ktoe`]/[`feffit::feffdat::etok`]). Handy for locating a glitch or Bragg
-/// peak seen in one space while working in the other. `E₀` is seeded from the
-/// active group's edge energy when the window opens and can be overridden.
+/// peak seen in one space while working in the other. `E₀` is that of the group
+/// active as the window opens, until another is given.
 pub struct KeConvertWindow {
     pub open: bool,
     /// Edge energy `E₀` \[eV\].
     e0: f64,
-    /// Whether `E₀` has been seeded from the active group since the last open.
-    seeded: bool,
+    e0_of: EdgeOf,
     /// Absolute photon energy \[eV\] for the E→k direction.
     energy: f64,
     /// Photoelectron wavenumber [Å⁻¹] for the k→E direction.
     k: f64,
+}
+
+/// Whose the `E₀` of [`KeConvertWindow`] is.
+enum EdgeOf {
+    /// Of the group active as the window opens next.
+    Next,
+    /// Of this group, whatever changes it.
+    Group(Stamp),
+    /// The user's own.
+    Given,
 }
 
 impl Default for KeConvertWindow {
@@ -808,7 +819,7 @@ impl Default for KeConvertWindow {
         Self {
             open: false,
             e0: 0.0,
-            seeded: false,
+            e0_of: EdgeOf::Next,
             energy: 0.0,
             k: 0.0,
         }
@@ -816,15 +827,13 @@ impl Default for KeConvertWindow {
 }
 
 impl KeConvertWindow {
-    /// Render the window. `group_e0` is the active group's edge energy; it seeds
-    /// `E₀` the first time the window opens (the user may then override it).
-    pub fn show(&mut self, ctx: &egui::Context, group_e0: Option<f64>) {
+    pub fn show(&mut self, ctx: &egui::Context, session: &Session) {
         if !self.open {
-            // Re-seed from the active group on the next open.
-            self.seeded = false;
+            self.e0_of = EdgeOf::Next;
             return;
         }
-        self.seed(group_e0);
+        let group = self.follow(session);
+        let active = session.current_group().and_then(|g| g.e0);
 
         let mut open = self.open;
         crate::window::detached(
@@ -836,17 +845,24 @@ impl KeConvertWindow {
             |ui| {
                 ui.horizontal(|ui| {
                     let name = ui.label("Edge E₀ (eV)");
-                    ui.add(crate::widgets::number(&mut self.e0).speed(0.1))
+                    let field = ui
+                        .add(crate::widgets::number(&mut self.e0).speed(0.1))
                         .labelled_by(name.id);
-                    if let Some(e0) = group_e0
+                    if field.changed() {
+                        self.e0_of = EdgeOf::Given;
+                    }
+                    if let Some(e0) = active
+                        && let Some(stamp) = session.current_stamp()
                         && ui
                             .small_button("use group E₀")
                             .on_hover_text(format!("active group E₀ = {e0:.3} eV"))
                             .clicked()
                     {
                         self.e0 = e0;
+                        self.e0_of = EdgeOf::Group(stamp);
                     }
                 });
+                show_e0_notes(ui, "e0", &session.groups, group, AlignWith::Mu);
                 ui.weak("E − E₀ = KTOE·k²   (KTOE = 3.809982 eV·Å²)");
                 ui.separator();
 
@@ -890,35 +906,47 @@ impl KeConvertWindow {
 }
 
 impl KeConvertWindow {
-    /// Seed `E₀` (and an unset `E`) from the active group's edge energy once
-    /// per open; later calls keep the user's override.
-    fn seed(&mut self, group_e0: Option<f64>) {
-        if self.seeded {
-            return;
-        }
-        if let Some(e0) = group_e0 {
-            self.e0 = e0;
-            if self.energy <= 0.0 {
+    /// Bring `E₀` up to the group it is of, and say where that group is.
+    fn follow(&mut self, session: &Session) -> Option<usize> {
+        if let EdgeOf::Next = self.e0_of {
+            let e0 = session.current_group().and_then(|g| g.e0);
+            self.e0_of = match session.current_stamp() {
+                Some(stamp) if e0.is_some() => EdgeOf::Group(stamp),
+                _ => EdgeOf::Given,
+            };
+            if let Some(e0) = e0
+                && self.energy <= 0.0
+            {
                 self.energy = e0;
             }
         }
-        self.seeded = true;
+        let EdgeOf::Group(stamp) = self.e0_of else {
+            return None;
+        };
+        let i = session.groups.place(stamp)?;
+        self.e0 = session.groups[i].e0?;
+        Some(i)
     }
 
-    /// MCP `ke_convert`: seed as an open does, apply `E₀` / `E` / `k`, and
-    /// return both conversion rows as text. `group_e0` is the active group's
-    /// edge energy.
+    /// MCP `ke_convert`: open as the menu does, apply `E₀` / `E` / `k`, and
+    /// return both conversion rows as text.
     pub fn apply_mcp(
         &mut self,
         a: &crate::mcp::KeConvertArgs,
-        group_e0: Option<f64>,
+        session: &Session,
     ) -> Result<String, String> {
         let k = K.check_opt(&a.k)?;
-        self.open = true;
-        self.seed(group_e0);
-        if let Some(v) = free(&a.e0, "the E₀ field takes any energy") {
-            self.e0 = v;
+        if !self.open {
+            self.open = true;
+            self.e0_of = EdgeOf::Next;
         }
+        if let Some(v) = free(&a.e0, "the E₀ field takes any energy") {
+            self.follow(session);
+            self.e0 = v;
+            self.e0_of = EdgeOf::Given;
+        }
+        let group = self.follow(session);
+        let note = group.map_or_else(String::new, |i| e0_tail(&session.groups[i]));
         if let Some(v) = free(&a.energy, "the E field takes any energy") {
             self.energy = v;
         }
@@ -930,7 +958,7 @@ impl KeConvertWindow {
             None => "k = 0 Å⁻¹ (at/below edge)".to_owned(),
         };
         Ok(format!(
-            "E₀ = {} eV\nE = {} eV ⇒ {e_to_k}\nk = {} Å⁻¹ ⇒ E = {:.3} eV",
+            "E₀ = {} eV{note}\nE = {} eV ⇒ {e_to_k}\nk = {} Å⁻¹ ⇒ E = {:.3} eV",
             self.e0,
             self.energy,
             self.k,
@@ -950,6 +978,7 @@ fn k_from_energy(energy: f64, e0: f64) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use feffit::xasdata::XasGroup;
 
     #[test]
     fn k_from_energy_matches_ktoe_inverse() {
@@ -1069,12 +1098,16 @@ mod tests {
     #[test]
     fn ke_convert_mcp_seeds_from_the_group_then_keeps_an_override() {
         let mut w = KeConvertWindow::default();
+        let mut session = Session::default();
+        let mut g = XasGroup::from_mu("pt", vec![1.0, 2.0], vec![0.1, 0.2]);
+        g.e0 = Some(11564.3);
+        session.add_group(g);
         let a = crate::mcp::KeConvertArgs {
             e0: None,
             energy: Some(11664.3.into()),
             k: Some(5.1232.into()),
         };
-        let text = w.apply_mcp(&a, Some(11564.3)).unwrap();
+        let text = w.apply_mcp(&a, &session).unwrap();
         assert!(text.starts_with("E₀ = 11564.3 eV"), "{text}");
         assert!(text.contains("k = 5.1232 Å⁻¹"), "{text}");
         let b = crate::mcp::KeConvertArgs {
@@ -1082,7 +1115,7 @@ mod tests {
             energy: None,
             k: None,
         };
-        let text = w.apply_mcp(&b, Some(11564.3)).unwrap();
+        let text = w.apply_mcp(&b, &session).unwrap();
         assert!(text.starts_with("E₀ = 8979 eV"), "{text}");
     }
 

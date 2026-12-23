@@ -4550,7 +4550,13 @@ fn a_setting_is_said_as_it_was_given() {
             "ke_convert",
             |app| {
                 let a = json!({"e0": 8979.0625, "energy": 9000.0625, "k": 2.03125});
-                app.ke_convert.apply_mcp(&args(a), None)
+                let (reply, mut rx) = tokio::sync::oneshot::channel();
+                let ask = crate::mcp::McpRequest::KeConvert {
+                    args: args(a),
+                    reply,
+                };
+                app.handle_mcp_request(ask, &egui::Context::default());
+                rx.try_recv().unwrap()
             },
             &[
                 "E₀ = 8979.0625 eV",
@@ -12092,6 +12098,12 @@ mod held_results {
             ..CASE
         },
         Case {
+            name: "ke_convert",
+            tools: &["ke_convert"],
+            run: |h| ask!(h, KeConvert, {"energy": 9100.0, "k": 5.0}),
+            ..CASE
+        },
+        Case {
             name: "rebin",
             tools: &["rebin"],
             run: |h| ask!(h, Rebin, {"group": "a"}),
@@ -12321,7 +12333,6 @@ mod held_results {
         ("build_feff_inp", "it computes from a crystal's cell"),
         ("run_feff", "it computes from a feff.inp"),
         ("plot_sites", "it shows the atoms of a feff.inp"),
-        ("ke_convert", "it computes from the numbers typed"),
         ("ion_chamber", "it computes from the numbers typed"),
         ("powder", "it computes from the numbers typed"),
         ("periodic_table", "it shows the elements' tables"),
@@ -12963,6 +12974,7 @@ mod held_results {
                 "group",
                 json!({"group": "X", "formula": "CuO", "algorithm": "booth", "make_group": true}),
             ),
+            ("ke_convert", "", json!({"energy": 9100, "k": 5})),
             ("rebin", "group", json!({"group": "X"})),
             (
                 "rebin",
@@ -13157,6 +13169,64 @@ mod held_results {
         click(&mut bench.h, "Set");
         settle(&mut bench.h);
         assert_eq!(told(&bench), [""; 0]);
+        std::fs::remove_dir_all(&bench.dir).unwrap();
+    }
+
+    /// The k ↔ E window converts with the E0 its group has now, and with the
+    /// note on it, until another E0 is typed or given.
+    #[test]
+    fn an_e0_left_behind_is_told_in_the_k_e_window_while_it_is_the_groups() {
+        use serde_json::json;
+        let files = [("cu.dat", CU_XMU), ("left.dat", &*shifted(2.0))];
+        let dir = folder("keleft", &files);
+        let mut h = harness();
+        load(&mut h, &["cu.dat", "left.dat"].map(|f| dir.join(f)));
+        let client = crate::mcp::TestClient::new(h.ctx.clone());
+        let mut bench = ToolBench { h, client, dir };
+        for (tool, args) in [
+            ("run_multi_autobk", json!({})),
+            ("set_e0", json!({"method": "default", "scope": "all"})),
+        ] {
+            bench.call(tool, &args).unwrap();
+        }
+        bench.set_windows(false);
+        bench.h.state_mut().session.current = Some(1);
+        bench.h.state_mut().ke_convert.open = true;
+        settle(&mut bench.h);
+        let align = json!({"standard": "cu", "data": ["left"]});
+        bench.call("align", &align).unwrap();
+        bench.h.state_mut().align.open = false;
+        // The E0 stays that of the group active before.
+        bench.h.state_mut().session.current = Some(0);
+
+        let told = |bench: &mut ToolBench| -> (f64, [bool; 2]) {
+            settle(&mut bench.h);
+            let note = "left: E0 ";
+            let field = number(&bench.h, Role::SpinButton, "Edge E₀ (eV)");
+            let shown = bench.h.query_by_label_contains(note).is_some();
+            let answer = bench.call("ke_convert", &json!({})).unwrap();
+            (field, [shown, answer.contains(note)])
+        };
+        let of_left = |bench: &ToolBench| bench.h.state().session.groups[1].e0.unwrap();
+
+        let was = of_left(&bench);
+        assert_eq!(told(&mut bench), (was, [true; 2]));
+        type_in(&mut bench.h, "Edge E₀ (eV)", "8980");
+        assert_eq!(told(&mut bench), (8980.0, [false; 2]));
+
+        bench.h.state_mut().session.current = Some(1);
+        settle(&mut bench.h);
+        click(&mut bench.h, "use group E₀");
+        assert_eq!(told(&mut bench), (was, [true; 2]));
+        bench.call("ke_convert", &json!({"e0": 8981})).unwrap();
+        assert_eq!(told(&mut bench), (8981.0, [false; 2]));
+
+        click(&mut bench.h, "use group E₀");
+        let again = json!({"method": "default", "groups": ["left"]});
+        bench.call("set_e0", &again).unwrap();
+        let now = of_left(&bench);
+        assert_ne!(now, was);
+        assert_eq!(told(&mut bench), (now, [false; 2]));
         std::fs::remove_dir_all(&bench.dir).unwrap();
     }
 

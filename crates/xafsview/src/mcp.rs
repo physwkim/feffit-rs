@@ -1320,8 +1320,8 @@ pub struct PowderArgs {
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct KeConvertArgs {
-    /// Edge energy E₀ (eV); omitted keeps the field (seeded from the active
-    /// group's E₀ when the window opens).
+    /// Edge energy E₀ (eV); omitted keeps the field: the E₀ of the group active
+    /// when the window opened, or the one given since.
     pub e0: Option<Given<f64>>,
     /// Photon energy (eV) for the E ⇒ k row.
     pub energy: Option<Given<f64>>,
