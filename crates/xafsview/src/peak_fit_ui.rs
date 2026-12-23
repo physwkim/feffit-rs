@@ -16,8 +16,8 @@ use xraydb::XrayDb;
 use crate::chi_io::one_line;
 use crate::failures::{Failures, reason};
 use crate::group_tools::{
-    Pick, Said, e0_lines, e0_notes, has_norm, pick_each, pick_or_kept, show_kept_e0_notes,
-    show_mark, without_inputs,
+    KeptE0Note, Pick, Said, e0_lines, e0_notes, has_norm, pick_each, pick_or_kept,
+    show_kept_e0_notes, show_mark, without_inputs,
 };
 use crate::limit::free;
 use crate::plot::{BLUE, BROWN, CYAN, GREEN, ORANGE, PINK, PURPLE, RED};
@@ -137,7 +137,7 @@ struct Sequence {
     rows: Vec<SeqRow>,
     /// The checked groups that are in no row, having no normalized μ(E).
     left_out: Vec<Input>,
-    e0_notes: Vec<(Input, String)>,
+    e0_notes: Vec<KeptE0Note>,
 }
 
 impl Computed for Sequence {

@@ -225,12 +225,23 @@ fn e0_lines_on<'a>(groups: impl Iterator<Item = (&'a XasGroup, AlignWith)>) -> V
     lines
 }
 
-/// The [`e0_lines`] of the groups at `places`, each with its group, for a
-/// result to keep as they were at its run.
-pub fn e0_notes(groups: &Groups, places: impl IntoIterator<Item = usize>) -> Vec<(Input, String)> {
+/// One of the [`e0_lines`] with its group, for a result to keep.
+#[derive(Clone, Debug)]
+pub struct KeptE0Note {
+    pub of: Input,
+    pub line: String,
+}
+
+/// The [`e0_lines`] of the groups at `places`, as they are at a result's run.
+pub fn e0_notes(groups: &Groups, places: impl IntoIterator<Item = usize>) -> Vec<KeptE0Note> {
     let mut seen = HashSet::new();
     let places = places.into_iter().filter(|&i| seen.insert(i));
-    let note = |i| Some((groups.input(i), e0_line(&groups[i], AlignWith::Mu)?));
+    let note = |i| {
+        Some(KeptE0Note {
+            of: groups.input(i),
+            line: e0_line(&groups[i], AlignWith::Mu)?,
+        })
+    };
     places.filter_map(note).collect()
 }
 
@@ -239,12 +250,12 @@ pub fn e0_notes(groups: &Groups, places: impl IntoIterator<Item = usize>) -> Vec
 pub fn show_kept_e0_notes(
     ui: &mut egui::Ui,
     groups: &Groups,
-    notes: &[(Input, String)],
+    notes: &[KeptE0Note],
     in_controls: impl Fn(usize) -> bool,
 ) {
     let hidden = |of: &Input| !groups.place_of(of).is_some_and(&in_controls);
-    let lines: Vec<&str> = (notes.iter().filter(|(of, _)| hidden(of)))
-        .map(|(_, line)| line.as_str())
+    let lines: Vec<&str> = (notes.iter().filter(|note| hidden(&note.of)))
+        .map(|note| note.line.as_str())
         .collect();
     if !lines.is_empty() {
         ui.colored_label(ui.visuals().warn_fg_color, lines.join("\n"));

@@ -4,7 +4,7 @@
 
 use feffit::project::{Field, Group, Member, ProjectError, Stored};
 
-use super::{Marks, Pick, Said, Saying};
+use super::{KeptE0Note, Marks, Pick, Said, Saying};
 
 impl Field for Pick {
     fn put(&self, name: &str, units: Option<&str>, group: &mut Group) -> Result<(), ProjectError> {
@@ -14,6 +14,10 @@ impl Field for Pick {
     fn take(name: &str, group: &Group) -> Result<Self, ProjectError> {
         Field::take(name, group).map(Self)
     }
+}
+
+feffit::record! {
+    struct KeptE0Note: "NXcollection" { of, line }
 }
 
 impl Stored for Marks {

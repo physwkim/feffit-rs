@@ -23,14 +23,17 @@ use rsplot::YAxis;
 
 use crate::chi_io::one_line;
 use crate::group_tools::{
-    Marks, Pick, Said, e0_lines, e0_notes, group_checkboxes, marks_or_kept, pick_or_kept,
-    show_e0_notes, show_kept_e0_notes, show_mark, without_inputs,
+    KeptE0Note, Marks, Pick, Said, e0_lines, e0_notes, group_checkboxes, marks_or_kept,
+    pick_or_kept, show_e0_notes, show_kept_e0_notes, show_mark, without_inputs,
 };
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, CYAN, GREEN, ORANGE, PURPLE, RED};
 use crate::session::{Computed, Groups, Held, Input, Kept};
 use crate::widgets::when_some;
 use shared::{Shared, Spectrum};
+
+#[cfg(test)]
+mod saved;
 
 /// Tab10-order palette (brightened, shared) cycled across the fit components.
 const ANY_ENERGY: &str = "the E range fields take any energy";
@@ -153,6 +156,9 @@ mod shared {
     use feffit::xasdata::groups2matrix;
     use feffit::xasproc::mathutils::index_of;
 
+    #[cfg(test)]
+    pub(super) mod saved;
+
     /// A named spectrum, its energies rising.
     pub(super) struct Spectrum<'a> {
         pub name: &'a str,
@@ -162,6 +168,7 @@ mod shared {
 
     /// Spectra on one energy grid, over only the energies every one of them
     /// was measured at.
+    #[derive(Clone)]
     pub(super) struct Shared {
         lo: f64,
         hi: f64,
@@ -169,15 +176,17 @@ mod shared {
         cut_by: Vec<String>,
         grid: Vec<f64>,
         rows: Vec<Vec<f64>>,
-        /// Where the grid is among the first spectrum's points.
-        of_first: Range<usize>,
     }
 
     impl Shared {
         /// `spectra` over the E range asked for, on the first one's points as
         /// larch takes them ([`groups2matrix`]), less those that another was
-        /// not measured at.
-        pub fn new(spectra: &[Spectrum], (emin, emax): (f64, f64)) -> Result<Self, String> {
+        /// not measured at. Beside them where the grid is among the first one's
+        /// points.
+        pub fn new(
+            spectra: &[Spectrum],
+            (emin, emax): (f64, f64),
+        ) -> Result<(Self, Range<usize>), String> {
             let curves: Vec<_> = spectra.iter().map(|s| (s.e, s.y)).collect();
             let (mut grid, mut rows) =
                 groups2matrix(&curves, emin, emax).map_err(|e| e.to_string())?;
@@ -218,14 +227,14 @@ mod shared {
                 column.drain(..from);
             }
             let at = index_of(spectra[0].e, emin);
-            Ok(Self {
+            let shared = Self {
                 lo,
                 hi,
                 cut_by,
                 grid,
                 rows,
-                of_first: at + from..at + to,
-            })
+            };
+            Ok((shared, at + from..at + to))
         }
 
         pub fn range(&self) -> (f64, f64) {
@@ -239,11 +248,6 @@ mod shared {
         /// The spectra on the grid, in the order given.
         pub fn rows(&self) -> &[Vec<f64>] {
             &self.rows
-        }
-
-        /// `y`, given on the first spectrum's points, on the grid.
-        pub fn trim_first(&self, y: &[f64]) -> Vec<f64> {
-            y[self.of_first.clone()].to_vec()
         }
 
         /// The range used and the spectra it stops at, when it is narrower than
@@ -302,7 +306,7 @@ impl std::fmt::Display for LcfForm {
 }
 
 /// What a fit of the target is made of and with.
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct LcfSettings {
     /// None where none is picked.
     target: Option<Input>,
@@ -323,6 +327,7 @@ impl std::fmt::Display for LcfSettings {
 }
 
 /// The fit of the target.
+#[derive(Clone)]
 struct LcfResult {
     settings: LcfSettings,
     fit: LcfFit,
@@ -342,6 +347,7 @@ impl Computed for LcfResult {
 }
 
 /// The numbers of one fit, on the common grid.
+#[derive(Clone)]
 struct LcfFit {
     /// The target and the standards it was fitted on.
     shared: Shared,
@@ -358,12 +364,13 @@ struct LcfFit {
 
 /// Each checked group fit in turn with the same standards (Athena's LCF
 /// sequence), in list order.
+#[derive(Clone)]
 struct LcfSeries {
     form: LcfForm,
     standards: Vec<Input>,
     rows: Vec<SeriesRow>,
     /// Of the standards and the groups.
-    e0_notes: Vec<(Input, String)>,
+    e0_notes: Vec<KeptE0Note>,
 }
 
 impl Computed for LcfSeries {
@@ -377,6 +384,7 @@ impl Computed for LcfSeries {
     }
 }
 
+#[derive(Clone)]
 struct SeriesRow {
     group: Input,
     fit: Result<LcfFit, String>,
@@ -831,7 +839,7 @@ impl LcfWindow {
             .iter()
             .map(|(name, (e, y))| Spectrum { name, e, y })
             .collect();
-        let shared = Shared::new(&spectra, self.range.ends())?;
+        let (shared, _) = Shared::new(&spectra, self.range.ends())?;
         let params = LincomboParams {
             sum_to_one: true,
             bounded: self.bounded,
@@ -961,8 +969,8 @@ impl LcfWindow {
                 }
             }
         }
-        for (_, line) in &s.e0_notes {
-            let _ = writeln!(t, "# {}", one_line(line));
+        for note in &s.e0_notes {
+            let _ = writeln!(t, "# {}", one_line(&note.line));
         }
         t
     }
@@ -1601,7 +1609,7 @@ impl PcaWindow {
             .map(|(name, (e, y))| Spectrum { name, e, y })
             .collect();
         let trained = Shared::new(&spectra, self.range(groups))
-            .and_then(|s| Ok((pca_train(s.rows()).map_err(|e| s.failed(e))?, s)));
+            .and_then(|(s, _)| Ok((pca_train(s.rows()).map_err(|e| s.failed(e))?, s)));
         let (model, shared) = match trained {
             Ok(m) => m,
             Err(e) => {
@@ -1652,10 +1660,12 @@ impl PcaWindow {
         ];
         // larch cuts the unknown to the training's range before its cubic, so
         // that its points at the ends are extrapolated from inside the range.
-        let fitted = Shared::new(&spectra, (grid[0], grid[grid.len() - 1])).and_then(|s| {
+        let measured = (grid[0], grid[grid.len() - 1]);
+        let fitted = Shared::new(&spectra, measured).and_then(|(s, of_grid)| {
+            let trim = |y: &Vec<f64>| y[of_grid.clone()].to_vec();
             let model = PcaModel {
-                mean: s.trim_first(&t.model.mean),
-                components: t.model.components.iter().map(|c| s.trim_first(c)).collect(),
+                mean: trim(&t.model.mean),
+                components: t.model.components.iter().map(trim).collect(),
                 ..t.model.clone()
             };
             let fit = pca_fit(&s.rows()[1], &model, self.ncomps, true);
