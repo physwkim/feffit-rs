@@ -279,23 +279,24 @@ impl Roles {
             let left: BTreeSet<usize> = picks.range(..ncols).copied().collect();
             (picks.is_empty() || !left.is_empty()).then_some(left)
         });
-        let monitors = [i0, it, iref.flatten()];
+        let foil = [it, iref.flatten()];
         let mut taken: BTreeSet<usize> = match mode {
             ImportMode::Raw => mu.into_iter().collect(),
-            ImportMode::Reference => monitors[1..].iter().flatten().copied().collect(),
-            ImportMode::Transmission | ImportMode::Fluorescence => {
-                monitors.into_iter().flatten().collect()
-            }
+            ImportMode::Reference => foil.into_iter().flatten().collect(),
+            ImportMode::Transmission => foil.into_iter().chain([i0]).flatten().collect(),
+            ImportMode::Fluorescence => channels.iter().flatten().copied().chain(i0).collect(),
         };
-        if mode == ImportMode::Fluorescence {
-            taken.extend(channels.iter().flatten());
-        }
+        // In Fluorescence It and Iref are only the foil's: a column picked for
+        // one is still the I0 or the channel its label names, and the other
+        // guesses keep off it.
+        let spare = |c: &usize| mode != ImportMode::Fluorescence || !foil.contains(&Some(*c));
 
+        let free = |c: &usize| spare(c) && !taken.contains(c);
         let labelled = [named.i0, named.it, named.iref, named.iflu];
         let energy = there(picks.energy)
-            .or(named.energy.filter(|c| !taken.contains(c)))
+            .or(named.energy.filter(free))
             .or_else(|| {
-                let mut left = (0..ncols).filter(|c| !taken.contains(c));
+                let mut left = (0..ncols).filter(free);
                 let first = left.clone().next();
                 left.find(|&c| !labelled.contains(&Some(c))).or(first)
             })
@@ -304,11 +305,14 @@ impl Roles {
 
         let mut by_name = |name: Option<usize>| name.filter(|&c| taken.insert(c));
         let i0 = i0.or_else(|| by_name(named.i0));
-        let it = it.or_else(|| by_name(named.it));
-        let iref = iref.unwrap_or_else(|| by_name(named.iref));
+        let it = it.or_else(|| by_name(named.it.filter(spare)));
+        let iref = iref.unwrap_or_else(|| by_name(named.iref.filter(spare)));
         let channels = channels.unwrap_or_else(|| by_name(named.iflu).into_iter().collect());
         let place = |canonical: usize| [canonical].into_iter().chain(0..ncols);
-        let mut by_place = |canonical| place(canonical).find(|&c| c < ncols && taken.insert(c));
+        let mut by_place = |canonical| {
+            let mut columns = place(canonical).filter(|c| *c < ncols && spare(c));
+            columns.find(|&c| taken.insert(c))
+        };
         let i0 = i0.or_else(|| by_place(1));
         let it = match mode {
             ImportMode::Transmission | ImportMode::Reference => it.or_else(|| by_place(2)),

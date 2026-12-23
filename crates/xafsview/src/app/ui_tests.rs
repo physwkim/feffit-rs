@@ -9756,7 +9756,7 @@ fn a_guess_makes_way_for_a_pick() {
     });
     let foil_only = table("# energy i0 iref\n", &|i| format!("{} 5 2", row(i)));
     let fluo = table("# Energy I0 If\n", &|i| format!("{} 5 1", row(i)));
-    let cases: [(&str, serde_json::Value, &str); 21] = [
+    let cases: [(&str, serde_json::Value, &str); 26] = [
         (
             &middle,
             json!({"energy": "1"}),
@@ -9861,6 +9861,32 @@ fn a_guess_makes_way_for_a_pick() {
             &fluo,
             json!({"mode": "transmission"}),
             "transmission: energy 0:Energy, i0 1:I0, it none",
+        ),
+        // It and Iref are only the foil's here, and may be columns of the mu.
+        (
+            &fluo,
+            json!({"it": "2"}),
+            "fluorescence: energy 0:Energy, i0 1:I0, channels [2:If]",
+        ),
+        (
+            &fluo,
+            json!({"iref": "2"}),
+            "fluorescence: energy 0:Energy, i0 1:I0, channels [2:If]",
+        ),
+        (
+            &fluo,
+            json!({"it": "1", "iref": "none"}),
+            "fluorescence: energy 0:Energy, i0 1:I0, channels [2:If]",
+        ),
+        (
+            &plain,
+            json!({"mode": "fluorescence", "it": "1"}),
+            "fluorescence: energy 0:col1, i0 2:col3, channels []",
+        ),
+        (
+            &plain,
+            json!({"mode": "fluorescence", "it": "0"}),
+            "fluorescence: energy 1:col2, i0 2:col3, channels []",
         ),
     ];
     let mut h = harness();
