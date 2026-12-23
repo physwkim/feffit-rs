@@ -296,7 +296,7 @@ pub fn fluo<T: XrayTables + ?Sized>(
     for (el, n) in sample.formula {
         fluo_barns += n * t.barn(el, efluo);
         if el.eq_ignore_ascii_case(abs) {
-            absorber_plus = n * t.barn(el, eplus);
+            absorber_plus += n * t.barn(el, eplus);
         } else {
             plus_barns += n * t.barn(el, eplus);
         }

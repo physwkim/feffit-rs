@@ -1679,6 +1679,46 @@ fn corrects_self_absorption_as_athena_does() {
     assert!(atoms(&t, sample(&cuo, 45.0, 45.0), k, short).is_err());
 }
 
+/// A formula may name an element more than once, as CH3CH2OH does.
+#[test]
+fn an_element_listed_twice_counts_with_both_its_amounts() {
+    let r = reference("ref_selfabs.txt");
+    let t = Elam(xraydb::XrayDb::new());
+    let (energy, _) = cu();
+    let (k, chi) = (&r["k"], &r["chi"]);
+    let corrected = |formula: &[(&str, f64)]| {
+        let formula: Vec<_> = formula.iter().map(|(el, n)| (el.to_string(), *n)).collect();
+        let s = Sample {
+            formula: &formula,
+            absorber: "Cu",
+            edge: "K",
+            angle_in: 45.0,
+            angle_out: 45.0,
+        };
+        let a = atoms(&t, s, k, chi).unwrap();
+        [
+            ("fluo", {
+                let f = fluo(&t, s, &energy, &r["norm"], 8979.0, 100.0, 0.0);
+                f.unwrap().mu
+            }),
+            ("booth thin", booth(&t, s, k, chi, 6.31, 4.6).unwrap().0),
+            ("booth thick", booth(&t, s, k, chi, 6.31, 1e5).unwrap().0),
+            ("troger", troger(&t, s, k, chi).unwrap()),
+            ("atoms", vec![a.amplitude, a.sigma2_self, a.sigma2_net]),
+            ("atoms χ", a.chi),
+        ]
+    };
+    let once = corrected(&[("Cu", 2.0), ("O", 40.0)]);
+    for twice in [
+        [("Cu", 0.5), ("O", 40.0), ("Cu", 1.5)].as_slice(),
+        &[("O", 25.0), ("Cu", 2.0), ("O", 15.0), ("Cu", 0.0)],
+    ] {
+        for ((name, got), (_, want)) in corrected(twice).iter().zip(&once) {
+            assert_close(name, got, want, 1e-12);
+        }
+    }
+}
+
 #[test]
 fn rebins_as_athena_does() {
     let r = reference("ref_athena_rebin.txt");
