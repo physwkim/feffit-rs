@@ -465,9 +465,9 @@ impl LcfWindow {
 
         ui.checkbox(&mut self.bounded, "Weights between 0 and 1")
             .on_hover_text(
-                "On by default, as in Athena. The last weight, 1 minus the others, is \
-                 clipped to 0..1 as larch clips it, where Athena leaves it unbounded, so \
-                 the weights may sum to more than 1. A weight \
+                "On by default, as in Athena, except that Athena leaves the last \
+                 standard's weight, 1 minus the others, free to be negative. The weights \
+                 sum to 1 either way. A weight \
                  on 0 or 1 is on its bound and has no ± of its own; the ± of the others \
                  is that of weights free to pass it.",
             );

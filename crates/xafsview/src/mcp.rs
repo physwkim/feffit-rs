@@ -771,9 +771,9 @@ pub struct LcfArgs {
     /// Fit range high bound (eV); until one is set, 30 eV above the target's
     /// E₀, or its last energy.
     pub emax: Option<Given<f64>>,
-    /// "Weights between 0 and 1" (on by default, as in Athena); the last
-    /// weight, 1 minus the others, is clipped to 0..1 as larch clips it,
-    /// where Athena leaves it unbounded.
+    /// "Weights between 0 and 1" (on by default, as in Athena, except that
+    /// Athena leaves the last standard's weight, 1 minus the others, free to
+    /// be negative). The weights sum to 1 either way.
     pub bounded: Option<bool>,
     /// Press "Run LCF" (default true).
     pub run: Option<bool>,

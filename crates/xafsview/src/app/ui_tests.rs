@@ -1805,6 +1805,49 @@ fn the_lcf_series_fits_each_checked_group_with_the_standards() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The weights of a group are the same whichever standard is listed last, and
+/// sum to 1 in the window's answer and in the saved series.
+#[test]
+fn an_lcf_sums_to_1_with_the_standards_in_any_order() {
+    let files = [
+        ("up.dat", shifted(3.0)),
+        ("cu.dat", CU_XMU.to_owned()),
+        ("down.dat", shifted(-3.0)),
+        ("over.dat", cu_mixture(1.4)),
+    ];
+    let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+    let dir = folder("lcf_order", &files);
+    let fitted = |order: [&str; 3]| {
+        let mut h = harness();
+        let paths = [order[0], order[1], order[2], "over"].map(|n| dir.join(format!("{n}.dat")));
+        load(&mut h, &paths);
+        let mut lcf = |args: serde_json::Value| {
+            let app = h.state_mut();
+            let args = serde_json::from_value(args).unwrap();
+            app.lcf.apply_mcp(&app.session.groups, &[3], &args).unwrap()
+        };
+        let told = lcf(json!({
+            "target": "over", "standards": order, "array": "norm", "emin": 8960.0, "emax": 9000.0
+        }));
+        assert!(told.contains("  up 0.0000 (on its bound)"), "{told}");
+        assert!(told.contains("sum 1.0000, "), "{told}");
+        let mut told: Vec<String> = told.lines().skip(1).map(str::to_owned).collect();
+        told.sort();
+        let path = dir.join("series.txt");
+        lcf(json!({"series": true, "save": path}));
+        let saved = std::fs::read_to_string(&path).unwrap();
+        let cells = |line: usize| saved.lines().nth(line).unwrap().split('\t');
+        let mut saved: Vec<(&str, &str)> = cells(2).zip(cells(3)).collect();
+        saved.sort_unstable();
+        assert!(saved.contains(&("sum", "1.000000")), "{saved:?}");
+        (told, format!("{saved:?}"))
+    };
+    let first = fitted(["up", "cu", "down"]);
+    assert_eq!(first, fitted(["down", "cu", "up"]));
+    assert_eq!(first, fitted(["up", "down", "cu"]));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// `text`'s header and its points up to `hi` eV.
 fn up_to(text: &str, hi: f64) -> String {
     text.lines()
