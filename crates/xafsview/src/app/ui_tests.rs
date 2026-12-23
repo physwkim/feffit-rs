@@ -9905,11 +9905,11 @@ fn a_guess_makes_way_for_a_pick() {
 /// What a file opens with by its label line: the column of the energies, those
 /// the labels name for I0, It, If, Iref and mu, and the mode, then the number of
 /// columns and the line, "|" for a tab. A change of the rule is judged against
-/// every line here. The first column that is not the energies goes one way too,
-/// as an I0 may.
+/// every line here, over energies that go one way and over some that step back.
+/// The first column that is not the energies goes one way too, as an I0 may.
 #[test]
 fn a_label_line_gives_its_columns_their_roles() {
-    const LINES: [&str; 124] = [
+    const LINES: [&str; 138] = [
         // The labels of files met.
         "0 - - - - - raw 2 # Au Au",
         "0 - - - - - raw 2 # Column 1|Column 2",
@@ -10063,6 +10063,13 @@ fn a_label_line_gives_its_columns_their_roles() {
         "0 1 3 - 2 - transmission 4 # Energy[keV] I0[V] Iref[V] It[V]",
         "0 1 3 - 2 - transmission 4 # Mono (E)|Ch1 (I0)|Ch2 (Iref)|Ch3 (It)",
         "0 1 3 - 2 - transmission 4 # Mono [E]|Ch1 [I0]|Ch2 [Iref]|Ch3 [It]",
+        // Such labels with no I0 or mu among them.
+        "1 - - - - - transmission 4 # Time(s) Energy(eV) Ch0 Ch1",
+        "1 - - - - - transmission 4 # time energy ch1 ch2",
+        "1 - 2 - - - transmission 4 # time mono_energy trans ref",
+        "0 - - - - 1 raw 3 # photon_E norm bkg",
+        "0 - 2 - - - transmission 3 # BraggEAO ref trans",
+        "0 - 1 - - - transmission 3 # mono It mon",
         // An If and no It.
         "0 1 - 2 - - fluorescence 4 # energy i0 if time",
         "0 1 - 2 - - fluorescence 4 # energy i0 fluo seconds",
@@ -10090,39 +10097,57 @@ fn a_label_line_gives_its_columns_their_roles() {
         "0 - - - - - transmission 4 # mu-XANES transmission of NiO",
         "0 - - - - - transmission 4 # Cu transmission and fluorescence",
         "0 - - - - - transmission 4 # 10 keV transmission scan",
+        "0 - - - - - transmission 3 # Step energy scan (eV)",
+        "0 - - - - - transmission 3 # Cu_foil transmission 3",
+        "0 - - - - - transmission 3 # NiO_10K energy scan",
+        "0 - - - - - transmission 3 # sample_E transmission 3",
+        "0 - - - - - transmission 3 # As(V) transmission 3",
+        "0 - - - - - transmission 3 # NiO(s) fluorescence 3",
+        "0 - - - - - transmission 3 # Ni transmission 8.3 (keV)",
+        "0 - - - - - transmission 3 # x ray transmission",
     ];
-    let wrong = LINES.iter().filter_map(|line| {
-        let (wanted, labels) = line.split_once(" #").unwrap();
-        let (wanted, ncols) = wanted.rsplit_once(' ').unwrap();
-        let ncols: usize = ncols.parse().unwrap();
-        let energy: usize = wanted.split(' ').next().unwrap().parse().unwrap();
-        let steady = usize::from(energy == 0);
-        let value = |row: usize, column: usize| match column {
-            c if c == energy => 8900 + row,
-            c if c == steady => 9000 - row,
-            c => 5 + row * c % 3,
-        };
-        let rows = (0..40).map(|row| {
-            let values = (0..ncols).map(|column| value(row, column).to_string());
-            values.collect::<Vec<_>>().join(" ") + "\n"
+    // Only energies that go one way tell this line from a title.
+    let one_way = |line: &str| line.ends_with(" # point energy trans");
+    let steps = |line| {
+        [(line, 0), (line, 3)]
+            .into_iter()
+            .take(2 - usize::from(one_way(line)))
+    };
+    let wrong = LINES
+        .into_iter()
+        .flat_map(steps)
+        .filter_map(|(line, back)| {
+            let (wanted, labels) = line.split_once(" #").unwrap();
+            let (wanted, ncols) = wanted.rsplit_once(' ').unwrap();
+            let ncols: usize = ncols.parse().unwrap();
+            let energy: usize = wanted.split(' ').next().unwrap().parse().unwrap();
+            let steady = usize::from(energy == 0);
+            let value = |row: usize, column: usize| match column {
+                c if c == energy => 8900 + row - back * (row % 5 / 4),
+                c if c == steady => 9000 - row,
+                c => 5 + row * c % 3,
+            };
+            let rows = (0..40).map(|row| {
+                let values = (0..ncols).map(|column| value(row, column).to_string());
+                values.collect::<Vec<_>>().join(" ") + "\n"
+            });
+            let text = format!(
+                "#{}\n{}",
+                labels.replace('|', "\t"),
+                rows.collect::<String>()
+            );
+            let file = feffit::xasdata::ColumnFile::from_text(&text).unwrap();
+            let r = file.guess_roles();
+            let roles = [r.i0, r.it, r.iflu, r.iref, r.mu]
+                .map(|role| role.map_or_else(|| "-".to_owned(), |column| column.to_string()))
+                .join(" ");
+            let reply = crate::import::ImportState::new(file).summary();
+            let mode = reply.lines().find_map(|l| l.strip_prefix("mode: "));
+            let (mode, columns) = mode.unwrap().split_once(": energy ").unwrap();
+            let energy = columns.split(':').next().unwrap();
+            let read = format!("{energy} {roles} {mode}");
+            (read != wanted).then(|| format!("back {back} read {read} {ncols} #{labels}"))
         });
-        let text = format!(
-            "#{}\n{}",
-            labels.replace('|', "\t"),
-            rows.collect::<String>()
-        );
-        let file = feffit::xasdata::ColumnFile::from_text(&text).unwrap();
-        let r = file.guess_roles();
-        let roles = [r.i0, r.it, r.iflu, r.iref, r.mu]
-            .map(|role| role.map_or_else(|| "-".to_owned(), |column| column.to_string()))
-            .join(" ");
-        let reply = crate::import::ImportState::new(file).summary();
-        let mode = reply.lines().find_map(|l| l.strip_prefix("mode: "));
-        let (mode, columns) = mode.unwrap().split_once(": energy ").unwrap();
-        let energy = columns.split(':').next().unwrap();
-        let read = format!("{energy} {roles} {mode}");
-        (read != wanted).then(|| format!("read {read} {ncols} #{labels}"))
-    });
     let wrong: Vec<String> = wrong.collect();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

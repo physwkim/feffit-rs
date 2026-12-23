@@ -328,20 +328,38 @@ impl ColumnFile {
 
     /// The labels where they name the columns, and none where they may be the
     /// words of a title, whose "transmission" or "energy" stands above any
-    /// column. XDI tags name them, and so does a line that has an abbreviation
-    /// no title has, or that has its energy above the first column or above
-    /// one that goes one way, but for a step in twenty. The I0 under a "Step
-    /// energy scan" may go one way too, so a line with "scan" needs more.
+    /// column. XDI tags name them, and so does a line with what no title has:
+    /// an abbreviation or two numbered channels. So does a unit in brackets, or
+    /// the energy above the first column, above one that goes one way but for a
+    /// step in twenty, or joined to another word. The I0 under a "Step energy
+    /// scan (eV)" may go one way too, so a line with "scan" needs more.
     fn names(&self) -> &[String] {
         const ABBREVIATIONS: [&str; 12] = [
             "i0", "io", "i1", "i2", "itrans", "iflu", "ifluor", "iref", "iref2", "mu", "xmu",
             "mutrans",
         ];
+        // As(V) is a valence, NiO(s) a solid and foil(A) a sample.
+        const UNITS: [&str; 10] = [
+            "ev", "kev", "sec", "ms", "mv", "ma", "ua", "na", "pa", "counts",
+        ];
         let abbreviated = |label: &String| {
-            let label = label.to_ascii_lowercase();
             // Ir is iridium, and the mu of mu-XANES is micro.
             let mut words = label.split(|c: char| !c.is_ascii_alphanumeric() && c != '-');
-            words.any(|word| ABBREVIATIONS.contains(&word))
+            words.any(|word| {
+                matches!(word, "It" | "IT" | "If" | "IF")
+                    || ABBREVIATIONS.contains(&word.to_ascii_lowercase().as_str())
+            })
+        };
+        let channel = |label: &&String| {
+            let label = label.to_ascii_lowercase();
+            let number = label.strip_prefix("ch").or(label.strip_prefix("det"));
+            number.is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()))
+        };
+        let with_unit = |label: &String| {
+            let (name, unit) = label.split_once(['(', '[']).unwrap_or_default();
+            let unit = unit.trim_end_matches([')', ']']).trim();
+            name.starts_with(|c: char| c.is_ascii_alphabetic())
+                && UNITS.contains(&unit.to_ascii_lowercase().as_str())
         };
         let one_way = |index: usize| {
             let pairs = self.column(index).unwrap_or_default().windows(2);
@@ -350,16 +368,20 @@ impl ColumnFile {
             });
             20 * up.min(down) < up.max(down)
         };
-        let first = self.labels.first().map(|label| label.to_ascii_lowercase());
-        let energy = matches!(first.as_deref(), Some("ev" | "kev"))
-            || energy_name(&self.labels).is_some_and(|index| index == 0 || one_way(index));
-        let mut labels = self.labels.iter();
-        let scan = labels.any(|label| label.eq_ignore_ascii_case("scan"));
+        let energy = |(index, label): (usize, &String)| {
+            let first = ["ev", "kev", "col1"];
+            (index == 0 && first.contains(&label.to_ascii_lowercase().as_str()))
+                || (names_energy(label) && (index == 0 || label.contains('_') || one_way(index)))
+        };
+        let labels = &self.labels;
+        let scan = |label: &String| match_forms(label).iter().any(|form| form == "scan");
         if column_tags(&self.header, self.ncols()).is_some()
-            || self.labels.iter().any(abbreviated)
-            || (energy && !scan)
+            || labels.iter().any(abbreviated)
+            || labels.iter().filter(channel).count() > 1
+            || (!labels.iter().any(scan)
+                && (labels.iter().any(with_unit) || labels.iter().enumerate().any(energy)))
         {
-            &self.labels
+            labels
         } else {
             &[]
         }
@@ -477,12 +499,14 @@ fn energy_name(labels: &[String]) -> Option<usize> {
 
 /// Whether a label or an XDI tag names its column the energy. EPICS calls the
 /// energy of a monochromator `BraggEAO` or `Bragg_E`, and `bragg_enc` is an
-/// encoder.
+/// encoder. `sample_E` is a sample.
 fn names_energy(text: &str) -> bool {
     let text = text.to_ascii_lowercase();
     let mut bragg = text.split("bragg").skip(1);
     text.contains("energy")
-        || match_forms(&text).iter().any(|form| form == "e")
+        || match_forms(&text)
+            .iter()
+            .any(|form| ["e", "photon_e", "mono_e", "e_ev", "e_kev"].contains(&form.as_str()))
         || bragg.any(|after| {
             let after = after.trim_start_matches('_');
             after.starts_with('e') && !after.starts_with("enc")
