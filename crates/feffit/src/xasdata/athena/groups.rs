@@ -1210,6 +1210,7 @@ fn export(
         flat: _,
         dmude: _,
         bkg: _,
+        bkg_gave_up: _,
         delta_bkg: _,
         delta_chi: _,
         r: _,

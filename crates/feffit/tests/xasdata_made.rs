@@ -156,6 +156,7 @@ fn mu_group() -> XasGroup {
     };
     let p = settings();
     reduce_group(&mut g, &p.pre, &p.autobk, &p.ft, &p.xftr, 1.0).unwrap();
+    g.bkg_gave_up = Some(26_003);
     g.reference = Some(Reference {
         mu: mu.iter().map(|m| 0.5 * m + 1.0).collect(),
         e0: Some(8979.0),
@@ -188,7 +189,7 @@ fn xanes_group() -> XasGroup {
 
 /// What is computed of a spectrum with its settings.
 const DERIVED: &str = "e0 edge_step pre1 pre2 norm1 norm2 nnorm rbkg pre_edge post_edge norm flat \
-     dmude bkg delta_bkg k chi delta_chi r chir_mag chir_re chir_im q chiq_mag chiq_re chiq_im";
+     dmude bkg bkg_gave_up delta_bkg k chi delta_chi r chir_mag chir_re chir_im q chiq_mag chiq_re chiq_im";
 
 /// The names of a table's `row`; `x.*` is every field below `x`.
 fn names<'a>(row: &'a str, all: &'a BTreeSet<String>) -> impl Iterator<Item = &'a str> {

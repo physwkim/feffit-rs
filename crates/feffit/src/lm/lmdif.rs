@@ -460,6 +460,12 @@ impl LmResult {
         (1..=4).contains(&self.info)
     }
 
+    /// After how many evaluations it stopped at its limit of them, `x` the best
+    /// it had by then; `None` for every other end.
+    pub(crate) fn gave_up(&self) -> Option<i32> {
+        (self.info == 5).then_some(self.nfev)
+    }
+
     /// The same end with the variables `of` alone, whose Jacobian is `fjac`.
     pub(crate) fn of(&self, of: &[usize], mut fjac: Vec<Vec<f64>>) -> LmResult {
         let (m, n) = (self.fvec.len(), of.len());

@@ -106,6 +106,10 @@ pub struct XasGroup {
     // --- background removal (autobk) ---------------------------------------
     /// Smooth post-edge background `mu0(E)` on the `energy` grid.
     pub bkg: Option<Vec<f64>>,
+    /// After how many evaluations the search for `bkg` gave up at its limit;
+    /// `None` when it settled.
+    #[serde(default)]
+    pub bkg_gave_up: Option<i32>,
     /// 1σ uncertainty in `bkg` on the `energy` grid (for an uncertainty band).
     pub delta_bkg: Option<Vec<f64>>,
     /// Photoelectron wavenumber grid, Å⁻¹.
@@ -314,6 +318,26 @@ impl XasGroup {
         })
     }
 
+    /// That the search for its background gave up before it settled.
+    pub fn background_note(&self) -> Option<String> {
+        self.bkg_gave_up.map(|nfev| {
+            format!(
+                "the search for the background gave up after {nfev} evaluations: \
+                 the background and χ(k) are the best it had by then"
+            )
+        })
+    }
+
+    /// Everything to tell of how it was reduced: its [`e0_note`](Self::e0_note),
+    /// [`standard_note`](Self::standard_note) and
+    /// [`background_note`](Self::background_note).
+    pub fn notes(&self) -> Vec<String> {
+        [self.e0_note(), self.standard_note(), self.background_note()]
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
     /// Number of points in the raw spectrum.
     pub fn len(&self) -> usize {
         self.energy.len()
@@ -375,6 +399,7 @@ impl XasGroup {
             flat,
             dmude,
             bkg,
+            bkg_gave_up,
             delta_bkg,
             k,
             chi,
@@ -393,6 +418,7 @@ impl XasGroup {
         }
         reference.take_if(|foil| !column(&mut foil.mu));
         *nnorm = None;
+        *bkg_gave_up = None;
         for v in [e0, edge_step, pre1, pre2, norm1, norm2, rbkg] {
             *v = None;
         }
@@ -620,6 +646,30 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_note_is_told_until_its_stage_is_dropped() {
+        let mut g = XasGroup::from_mu("a", vec![1.0, 2.0], vec![0.1, 0.2]);
+        let mut settings = ReduceParams::default();
+        settings.pre.e0 = Some(5.0);
+        settings.autobk.k_std = Some(vec![0.0, 1.0]);
+        g.reduced_with = Some(settings);
+        assert!(g.notes().is_empty());
+        g.e0 = Some(1.0);
+        (g.k, g.bkg) = (Some(vec![0.0, 2.0]), Some(vec![0.1, 0.2]));
+        g.bkg_gave_up = Some(26_003);
+        let notes = g.notes();
+        assert_eq!(notes.len(), 3, "{notes:?}");
+        assert!(notes[0].starts_with("E0 5.00 eV is outside its energies"));
+        assert!(notes[1].starts_with("the χ(k) standard of the background covers"));
+        assert_eq!(
+            notes[2],
+            "the search for the background gave up after 26003 evaluations: \
+             the background and χ(k) are the best it had by then"
+        );
+        g.clear_derived();
+        assert!(g.notes().is_empty());
+    }
 
     #[test]
     fn clear_derived_keeps_the_raw_spectrum_and_its_settings() {

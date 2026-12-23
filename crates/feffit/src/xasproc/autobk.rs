@@ -196,6 +196,10 @@ pub struct Autobk {
     pub covar: Option<Vec<Vec<f64>>>,
     /// per-coefficient standard error `sqrt(redchi*covar[i,i])` (`nspl`).
     pub coefs_std: Vec<f64>,
+    /// after how many evaluations the search for the spline gave up at its
+    /// limit, everything here then being of the best spline it had; `None`
+    /// when it settled.
+    pub gave_up: Option<i32>,
 }
 
 /// Output of [`autobk_delta_chi`]: `err_sigma`-level uncertainty bands for
@@ -614,6 +618,7 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
     let result = lmdif(fcn, &vcoefs, &cfg);
     // unscaled covariance (scipy leastsq `cov_x`) before consuming `result`
     let covar = result.covar();
+    let gave_up = result.gave_up();
     let best = result.x;
 
     // chisqr / redchi exactly as larch: chisqr = sum(resid(best)^2),
@@ -682,5 +687,6 @@ pub fn autobk(energy_in: &[f64], mu_in: &[f64], p: &AutobkParams) -> Result<Auto
         redchi,
         covar,
         coefs_std,
+        gave_up,
     })
 }

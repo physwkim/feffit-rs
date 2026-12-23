@@ -679,6 +679,35 @@ fn a_standard_shorter_than_the_background_is_told() {
     assert_eq!(g.standard_note(), None, "no background");
 }
 
+/// The background AUTOBK had at its limit of evaluations is kept, and the group
+/// says so until it is computed again.
+#[test]
+fn a_background_whose_search_gave_up_is_told() {
+    let above = |i: i32| f64::from(if i < 9 { 10 * i - 100 } else { 4 * i - 46 });
+    let mu = |e: f64| {
+        let k = (0.2624683 * e.max(0.0)).sqrt();
+        let wave = 3.0 * (4.4 * k + 0.5).sin() * (-0.1 * k).exp() / (1.0 + k);
+        0.2 + 1.0 / (1.0 + (-e / 1.5).exp()) + wave - 0.0005 * e.max(0.0)
+    };
+    let energy = (0..27).map(|i| 8979.0 + above(i)).collect();
+    let mu = (0..27).map(|i| mu(above(i))).collect();
+    let mut g = XasGroup::from_mu("g", energy, mu);
+    let mut reduce = |clamp_hi: f64| {
+        let mut p = ReduceParams::default();
+        (p.pre.e0, p.pre.step) = (Some(8979.0), Some(1.0));
+        (p.autobk.clamp_hi, p.autobk.nfft) = (clamp_hi, 512);
+        reduce_group(&mut g, &p.pre, &p.autobk, &p.ft, &p.xftr, 1.0).unwrap();
+        assert!(g.bkg.is_some() && g.chi.is_some());
+        let after = serde_json::to_value(&g).unwrap()["bkg_gave_up"].as_i64();
+        (after, g.delta_chi.is_some())
+    };
+    assert_eq!(reduce(1.0), (None, true));
+    let (after, band) = reduce(1000.0);
+    assert!(after.is_some_and(|nfev| nfev >= 20_000), "{after:?}");
+    assert!(!band, "an uncertainty of no minimum");
+    assert_eq!(reduce(1.0), (None, true), "computed again");
+}
+
 #[test]
 fn autobk_refuses_three_points_above_e0() {
     let (e, mu) = edge(31, 1.0);

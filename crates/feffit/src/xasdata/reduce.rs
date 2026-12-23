@@ -158,6 +158,7 @@ pub fn autobk_group(
     group.edge_step = Some(out.edge_step);
     // Record the rbkg AUTOBK settled on, for the output provenance header.
     group.rbkg = Some(out.rbkg);
+    group.bkg_gave_up = out.gave_up;
     group.bkg = Some(out.bkg);
     group.k = Some(out.k);
     group.chi = Some(out.chi);
