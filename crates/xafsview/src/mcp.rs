@@ -485,12 +485,14 @@ pub struct SetParamsArgs {
 pub struct AutobkPatch {
     /// Manual E₀ (eV). Setting it turns E₀ auto-detection off.
     pub e0: Option<Given<f64>>,
-    /// Re-enable automatic E₀ detection.
+    /// Re-enable automatic E₀ detection. `false` turns it off, and E₀ starts at
+    /// the current group's: the one set for it, else the one found.
     pub e0_auto: Option<bool>,
     /// Fixed edge step. Setting it stops the normalization fitting the step.
     #[schemars(transform = crate::reduce_ui::EDGE_STEP.schema())]
     pub edge_step: Option<Given<f64>>,
-    /// Re-enable the fitted edge step.
+    /// Re-enable the fitted edge step. `false` turns it off, and the step starts
+    /// at the current group's: the one set for it, else the one fitted.
     pub edge_step_auto: Option<bool>,
     /// AUTOBK Rbkg (Å).
     #[schemars(transform = crate::reduce_ui::RBKG.schema())]
@@ -532,7 +534,8 @@ pub struct AutobkPatch {
     #[schemars(transform = crate::reduce_ui::NCLAMP.schema())]
     pub nclamp: Option<Given<usize>>,
     /// Pre-edge fit lower bound (eV, relative to E₀). Setting any of
-    /// pre1/pre2/norm1/norm2/nnorm turns pre/norm auto-ranging off.
+    /// pre1/pre2/norm1/norm2/nnorm turns pre/norm auto-ranging off, as
+    /// `pre_norm_auto` = false does.
     pub pre1: Option<Given<f64>>,
     /// Pre-edge fit upper bound (eV, relative to E₀).
     pub pre2: Option<Given<f64>>,
@@ -543,7 +546,9 @@ pub struct AutobkPatch {
     /// Post-edge normalization polynomial order.
     #[schemars(transform = crate::reduce_ui::NNORM.schema())]
     pub nnorm: Option<Given<usize>>,
-    /// Re-enable automatic pre-edge / normalization ranges.
+    /// Re-enable automatic pre-edge / normalization ranges. `false` turns them
+    /// off, and pre1/pre2/norm1/norm2/nnorm start at the current group's: those
+    /// set for it, else those found.
     pub pre_norm_auto: Option<bool>,
 }
 
