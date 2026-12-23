@@ -17,6 +17,7 @@ pub mod athena;
 pub mod batch;
 pub mod clean;
 pub mod group;
+mod label;
 pub mod process;
 pub mod reader;
 pub mod reduce;
@@ -35,6 +36,7 @@ pub use clean::{
     smooth_mu, trim,
 };
 pub use group::{DataType, Folders, Reference, Session, XasGroup};
+pub use label::LabelRole;
 pub use reader::{ColumnFile, EnergyUnit, ReadError, RoleGuess, is_data_row, read_chi_dat};
 pub use reduce::{FtParams, XftrParams, autobk_group, normalize, xftf_group, xftr_group};
 pub use xmu::{

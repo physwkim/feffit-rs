@@ -9909,7 +9909,7 @@ fn a_guess_makes_way_for_a_pick() {
 /// The first column that is not the energies goes one way too, as an I0 may.
 #[test]
 fn a_label_line_gives_its_columns_their_roles() {
-    const LINES: [&str; 138] = [
+    const LINES: [&str; 164] = [
         // The labels of files met.
         "0 - - - - - raw 2 # Au Au",
         "0 - - - - - raw 2 # Column 1|Column 2",
@@ -9966,7 +9966,7 @@ fn a_label_line_gives_its_columns_their_roles() {
         "0 1 3 4 2 - transmission 6 # energy i0 ir it iff pba2_adc7",
         "0 2 3 4 5 - transmission 6 # energy joerger_timer Io It If Iref",
         "0 1 2 3 4 - transmission 6 # Energy(eV)|Ch1 (I0)|Ch2 (IT)|Ch3 (IF)|Ch4 (IR)|Ch5 (IM)",
-        "0 1 - - - 3 raw 7 # eBraggEnergy I0_EH1 I1_EH1 mu I1_EH2 IR_EH2 mu_ref",
+        "0 1 2 - 5 3 transmission 7 # eBraggEnergy I0_EH1 I1_EH1 mu I1_EH2 IR_EH2 mu_ref",
         "0 4 5 - 6 3 transmission 7 # energy requested_energy measurement_time xmu I0 It Ir",
         "0 - - - - - transmission 7 # ENERGY TIME REFER SIGNAL1 SIGNAL2 SIGNAL3 ENCODER",
         "0 - - - - - transmission 7 # L EPOCH Phi CESR IC1 IC2 DIODE",
@@ -9989,7 +9989,7 @@ fn a_label_line_gives_its_columns_their_roles() {
          zn-foil_ave2 zn-foilt_ave2 zn5(co3)2(oh)6_ave2 zncl2_ave2 mix1 mix2",
         "0 - - - - - transmission 16 # enc_energy mono_energy mono_bragg Step_Pos mono_X1vert \
          undulator_energy undulator_gap bragg_enc enc_raw time_pp VFC01 VFC02 VFC03 VFC04 T1 T2",
-        "0 1 2 - - - transmission 16 # Energy I0 It If1 If2 If3 If4 Islow1 Islow2 Islow3 Islow4 \
+        "0 1 2 3 - - transmission 16 # Energy I0 It If1 If2 If3 If4 Islow1 Islow2 Islow3 Islow4 \
          Ifast1 Ifast2 Ifast3 Ifast4 IntTime",
         "15 - - - - - transmission 18 # Mon Det1 Det2 Det3 Det4 Det5 Det6 Ion1 MonEx Ion2 Htime \
          MusstEnc1 MusstEnc3 MusstEnc4 TwoTheta ZapEnergy ZCryo xmap_roi00",
@@ -10019,7 +10019,7 @@ fn a_label_line_gives_its_columns_their_roles() {
         "0 6 7 - 8 - transmission 36 # energy|H|K|L|Epoch|current|i0|i1|i2|Lytle|i0off|i1off|\
          i2off|Lytleoff|Lytlenorm|logi0i2|IY1|IY2|IX1|IX2|i0norm|hor|wbs_T|mca1|mca2|mca3|mca4|\
          mca5|mca6|mca7|mca8|Counter 27|Counter 28|Counter 29|Seconds|Seconds",
-        "0 3 - - - - transmission 55 # Energy_c1 MgKa_sum_cps_c2 AlKa_sum_cps_c3 I0_KEITHLEY1_c4 \
+        "0 3 5 - - - transmission 55 # Energy_c1 MgKa_sum_cps_c2 AlKa_sum_cps_c3 I0_KEITHLEY1_c4 \
          KEITHLEY1_GAIN_c5 I1_KEITHLEY2_c6 KEITHLEY2_GAIN_c7 KEITHLEY3_c8 KEITHLEY3_GAIN_c9 \
          KEITHLEY4_TEY_c10 KEITHLEY4_GAIN_c11 D1_MgKa_corr_c12 D1_AlKa_corr_c13 D2_MgKa_corr_c14 \
          D2_AlKa_corr_c15 D3_MgKa_corr_c16 D3_AlKa_corr_c17 D4_MgKa_corr_c18 D4_AlKa_corr_c19 \
@@ -10035,15 +10035,15 @@ fn a_label_line_gives_its_columns_their_roles() {
          An5_Temp An4_Temp An3_Temp An2_Temp An1_Temp Epoch HM_IC1 HM_IC2 PIN-B HM_IC3 APD1A_I0 \
          APD4 Ana9 Ana8 Ana7 Ana6 Ana5 Ana4 Ana3 Ana2 Ana1 ICO-C PIN-D PIN-C IN-P IN-D FWD-P \
          FWD-D Seconds Seconds",
-        // Such labels of which the guess does not know every name.
-        "0 1 - - - - raw 2 # energy log(i0/it)",
-        "1 3 - - - - transmission 10 # pointInd energy mud_tr I0 Itr I0t I0b Itrl Itrr inttime",
-        "0 1 - - 9 - transmission 12 # Energy I0 I02 I03 I04 It1 It2 It3 It4 Iref temp IntTime",
-        "0 1 2 11 15 - transmission 17 # Energy I0 It Ifch1 Ifch2 Ifch3 Ifch4 Ifslow1 Ifslow2 \
+        // Such labels with several columns for a role, or a ratio of them.
+        "0 - - - - - raw 2 # energy log(i0/it)",
+        "1 3 4 - - - transmission 10 # pointInd energy mud_tr I0 Itr I0t I0b Itrl Itrr inttime",
+        "0 1 5 - 9 - transmission 12 # Energy I0 I02 I03 I04 It1 It2 It3 It4 Iref temp IntTime",
+        "0 1 2 3 15 - transmission 17 # Energy I0 It Ifch1 Ifch2 Ifch3 Ifch4 Ifslow1 Ifslow2 \
          Ifslow3 Ifslow4 Iffast1 Iffast2 Iffast3 Iffast4 Iref IntTime",
-        "0 1 2 11 - - transmission 20 # Mot_pos I0 It Ifch1 Ifch2 Ifch3 Ifch4 Ifslow1 Ifslow2 \
+        "0 1 2 3 - - transmission 20 # Mot_pos I0 It Ifch1 Ifch2 Ifch3 Ifch4 Ifslow1 Ifslow2 \
          Ifslow3 Ifslow4 Iffast1 Iffast2 Iffast3 Iffast4 S34 S35 S36 S37 IntTime",
-        "0 3 - - - - transmission 26 # 1_Energy (keV)|2_sec|3_mononrg|4_i0|5_i1|6_i2|7_i3|8_mu01|\
+        "0 3 4 - 5 7 transmission 26 # 1_Energy (keV)|2_sec|3_mononrg|4_i0|5_i1|6_i2|7_i3|8_mu01|\
          9_mu12|10_mu23|11_flatot|12_fla01|13_fla02|14_fla03|15_fla04|16_fla05|17_fla06|18_fla07|\
          19_fla08|20_fla09|21_fla10|22_fla11|23_fla12|24_fla13|25_dt|26_TC1",
         // Forms of such labels.
@@ -10081,6 +10081,31 @@ fn a_label_line_gives_its_columns_their_roles() {
         "0 1 - - - - transmission 4 # energy i0 mon diff",
         "0 - - - - - transmission 4 # energy mon roi0 roi1",
         "0 1 2 3 - - transmission 4 # energy i0 sum_itrans2 SumFluo",
+        // A name behind that of a part.
+        "0 2 3 - - - transmission 4 # energy time ici0 ictrans",
+        "0 2 3 - - - transmission 4 # energy time ICI0 ICtrans",
+        "0 2 3 - - - transmission 4 # energy time PDI0 PDtrans",
+        "0 1 - 2 - - fluorescence 3 # energy i0 sumfluo",
+        "0 1 2 3 - - transmission 4 # energy i0 itrans sddfluo",
+        "0 1 - 2 3 - fluorescence 4 # energy i0 dtcfluo irefer",
+        "0 2 3 1 - - transmission 4 # energy SDDFluor I0 It",
+        // A mu of one of the monitors.
+        "0 2 - - - 1 raw 3 # energy mu_trans i0",
+        "0 1 2 - - 3 transmission 4 # energy i0 itrans muTrans",
+        "0 2 - - - 1 raw 3 # energy mu(trans) i0",
+        "0 1 3 - - 2 transmission 4 # energy i0 xmu_trans itrans",
+        "0 1 - 3 - 2 raw 4 # energy i0 mu_fluo ifluor",
+        "0 - - - - 1 raw 3 # energy normtrans normrefer",
+        // The surest label of a role.
+        "0 2 3 - - - transmission 4 # Energy I0_time I0 It",
+        "0 1 3 - - - transmission 4 # energy i0 trans_ref itrans",
+        "0 2 - - - 3 raw 4 # energy mu_ref i0 mutrans",
+        // The energy by its unit only.
+        "1 2 3 - - - transmission 4 # Point keV I0 It",
+        "1 2 3 - - - transmission 4 # index  eV  i0  it",
+        "1 2 3 - 4 - transmission 5 # No.  Mono[eV]  I0[V]  I1[V]  I2[V]",
+        "1 2 3 - - - transmission 4 # Time(s)  Mono(eV)  I0(V)  It(V)",
+        "2 0 1 - - - transmission 3 # I0 It eV",
         // A unit in eV that is not the energy's.
         "1 - - - - 2 raw 3 # E-E0 (eV),Energy (eV),mu",
         "1 2 3 - - - transmission 4 # dE (eV)  Energy (eV)  I0  It",
@@ -10105,6 +10130,11 @@ fn a_label_line_gives_its_columns_their_roles() {
         "0 - - - - - transmission 3 # NiO(s) fluorescence 3",
         "0 - - - - - transmission 3 # Ni transmission 8.3 (keV)",
         "0 - - - - - transmission 3 # x ray transmission",
+        "0 - - - - - transmission 4 # element Cu edge_energy 8979",
+        "0 - - - - - transmission 3 # Cu edge_energy 8979",
+        "0 - - - - - transmission 3 # Cu energy 8979",
+        "0 - - - - - transmission 3 # Cu mono_energy 8979",
+        "0 - - - - - transmission 4 # Cu mono_energy at 2023-12-20",
     ];
     // Only energies that go one way tell this line from a title.
     let one_way = |line: &str| line.ends_with(" # point energy trans");

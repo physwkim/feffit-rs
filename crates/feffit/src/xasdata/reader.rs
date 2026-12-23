@@ -20,6 +20,8 @@
 
 use std::path::{Path, PathBuf};
 
+use super::label::{LabelRole, Said, Shows, Surely, energy_unit, said};
+
 /// Characters that begin a header/comment line (matches larch `COMMENTCHARS`).
 pub const COMMENT_CHARS: &str = "#;%*!$";
 
@@ -270,12 +272,12 @@ impl ColumnFile {
         let fine = at_share(&sizes, 0.1).is_some_and(|step| step < 0.005);
         let falls = 2 * steps.iter().filter(|&&step| step < 0.0).count() > steps.len();
         let negative = at_share(&values, 0.1).is_some_and(|low| low < 0.0);
-        let angle = self.said_of(index).any(|text| {
-            let text = text.to_ascii_lowercase();
-            let mut words = ["theta", "angle", "bragg", "deg"].iter();
-            words.any(|word| text.contains(word))
-        });
-        let named = || self.said_of(index).any(names_energy);
+        let is = |role| {
+            let mut said = self.said_of(index).map(said);
+            said.any(|said| said.role == Some(role) && said.surely <= Surely::End)
+        };
+        let angle = is(LabelRole::Axis);
+        let named = || is(LabelRole::Energy);
         if fine && (!(falls || angle || negative) || named()) {
             EnergyUnit::Kev
         } else {
@@ -295,15 +297,7 @@ impl ColumnFile {
 
     /// The unit the label of column `index` gives, or else its XDI tag.
     fn stated_unit(&self, index: usize) -> Option<EnergyUnit> {
-        self.said_of(index).find_map(|text| {
-            text.to_ascii_lowercase()
-                .split(|c: char| !c.is_ascii_alphanumeric())
-                .find_map(|word| match word {
-                    "ev" => Some(EnergyUnit::Ev),
-                    word if word.ends_with("kev") => Some(EnergyUnit::Kev),
-                    _ => None,
-                })
-        })
+        self.said_of(index).find_map(energy_unit)
     }
 
     /// Index of the first column whose label equals `name` (case-insensitive).
@@ -313,54 +307,27 @@ impl ColumnFile {
             .position(|l| l.eq_ignore_ascii_case(name))
     }
 
-    /// Index of the first column whose label names one of `keys`, comparing
-    /// against the label's match forms — the label itself, the text inside its
-    /// brackets, and the text before them (see the module notes on
-    /// `Ch2 (IT)` vs `itrans`). `keys` must be lowercase.
+    /// Index of the first column whose label is one of `keys`, by itself, in its
+    /// brackets or before them (`Ch5 (IM)`). `keys` must be lowercase.
     ///
-    /// This is the same lookup [`Self::guess_roles`] runs, exposed so a caller
-    /// asking for a channel the fixed [`RoleGuess`] roles don't cover — a
-    /// fourth monitor, a multi-element detector's per-element column — resolves
-    /// it under one matching rule rather than a second, divergent one.
+    /// It is for a channel that has no [`LabelRole`], such as a fourth monitor or
+    /// one element of a detector. The columns of the roles are those of
+    /// [`Self::guess_roles`].
     pub fn role_index(&self, keys: &[&str]) -> Option<usize> {
-        named(self.names(), keys, &[])
+        self.names()?.iter().position(|label| {
+            let forms = match_forms(label);
+            forms.iter().any(|form| keys.contains(&form.as_str()))
+        })
     }
 
-    /// The labels where they name the columns, and none where they may be the
+    /// The labels where they name the columns, `None` where they may be the
     /// words of a title, whose "transmission" or "energy" stands above any
-    /// column. XDI tags name them, and so does a line with what no title has:
-    /// an abbreviation or two numbered channels. So does a unit in brackets, or
-    /// the energy above the first column, above one that goes one way but for a
-    /// step in twenty, or joined to another word. The I0 under a "Step energy
-    /// scan (eV)" may go one way too, so a line with "scan" needs more.
-    fn names(&self) -> &[String] {
-        const ABBREVIATIONS: [&str; 12] = [
-            "i0", "io", "i1", "i2", "itrans", "iflu", "ifluor", "iref", "iref2", "mu", "xmu",
-            "mutrans",
-        ];
-        // As(V) is a valence, NiO(s) a solid and foil(A) a sample.
-        const UNITS: [&str; 10] = [
-            "ev", "kev", "sec", "ms", "mv", "ma", "ua", "na", "pa", "counts",
-        ];
-        let abbreviated = |label: &String| {
-            // Ir is iridium, and the mu of mu-XANES is micro.
-            let mut words = label.split(|c: char| !c.is_ascii_alphanumeric() && c != '-');
-            words.any(|word| {
-                matches!(word, "It" | "IT" | "If" | "IF")
-                    || ABBREVIATIONS.contains(&word.to_ascii_lowercase().as_str())
-            })
-        };
-        let channel = |label: &&String| {
-            let label = label.to_ascii_lowercase();
-            let number = label.strip_prefix("ch").or(label.strip_prefix("det"));
-            number.is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()))
-        };
-        let with_unit = |label: &String| {
-            let (name, unit) = label.split_once(['(', '[']).unwrap_or_default();
-            let unit = unit.trim_end_matches([')', ']']).trim();
-            name.starts_with(|c: char| c.is_ascii_alphabetic())
-                && UNITS.contains(&unit.to_ascii_lowercase().as_str())
-        };
+    /// column. XDI tags name them, and so does a line with a word that is in no
+    /// title or with two numbered channels. So does a unit in brackets, or the
+    /// energy above the first column, above one that goes one way but for a step
+    /// in twenty, or joined to another word. The I0 under a "Step energy scan
+    /// (eV)" may go one way too, so a line with "scan" needs more.
+    fn names(&self) -> Option<&[String]> {
         let one_way = |index: usize| {
             let pairs = self.column(index).unwrap_or_default().windows(2);
             let (up, down) = pairs.fold((0, 0), |(up, down), w| {
@@ -368,47 +335,70 @@ impl ColumnFile {
             });
             20 * up.min(down) < up.max(down)
         };
-        let energy = |(index, label): (usize, &String)| {
-            let first = ["ev", "kev", "col1"];
-            (index == 0 && first.contains(&label.to_ascii_lowercase().as_str()))
-                || (names_energy(label) && (index == 0 || label.contains('_') || one_way(index)))
+        let all: Vec<Said> = self.labels.iter().map(|label| said(label)).collect();
+        let energy = |(index, said): (usize, &Said)| {
+            let joined = self.labels[index].contains('_');
+            said.role == Some(LabelRole::Energy)
+                && match said.surely {
+                    Surely::Whole | Surely::Word | Surely::End => {
+                        index == 0 || joined || one_way(index)
+                    }
+                    Surely::Unit => index == 0,
+                    Surely::Hint => false,
+                }
         };
-        let labels = &self.labels;
-        let scan = |label: &String| match_forms(label).iter().any(|form| form == "scan");
-        if column_tags(&self.header, self.ncols()).is_some()
-            || labels.iter().any(abbreviated)
-            || labels.iter().filter(channel).count() > 1
-            || (!labels.iter().any(scan)
-                && (labels.iter().any(with_unit) || labels.iter().enumerate().any(energy)))
-        {
-            labels
-        } else {
-            &[]
-        }
+        let count = |shows| all.iter().filter(|said| said.shows == shows).count();
+        let named = column_tags(&self.header, self.ncols()).is_some()
+            || count(Shows::Label) > 0
+            || count(Shows::Channel) > 1
+            || (count(Shows::Title) == 0
+                && (count(Shows::Unit) > 0 || all.iter().enumerate().any(energy)));
+        named.then_some(&self.labels)
+    }
+
+    /// What each column holds by its label, `None` where that says nothing, as
+    /// under a line that is more likely a title than the names of the columns.
+    pub fn label_roles(&self) -> Vec<Option<LabelRole>> {
+        let named = self.names().is_some();
+        let role = |label: &String| said(label).role.filter(|_| named);
+        self.labels.iter().map(role).collect()
     }
 
     /// Best-guess role → column index assignments from the labels, for seeding
-    /// the GUI's column chooser. Looks for energy, I0, transmission (It),
-    /// fluorescence, reference, and a precomputed mu column. Absent roles are
-    /// left as `None`, and so are all of them under a line that is more likely
-    /// a title than the names of the columns.
+    /// the GUI's column chooser: for each role the column whose label says it the
+    /// most surely, the first of equals. `None` for a role that no label says.
     pub fn guess_roles(&self) -> RoleGuess {
-        let labels = self.names();
+        let all: Vec<Said> = self
+            .names()
+            .unwrap_or_default()
+            .iter()
+            .map(|l| said(l))
+            .collect();
+        let surest = |role| {
+            let of_role = all
+                .iter()
+                .enumerate()
+                .filter(|(_, said)| said.role == Some(role));
+            of_role.min_by_key(|(_, said)| said.surely)
+        };
+        let column = |role| surest(role).map(|(index, _)| index);
+        // What is of the reference counts only where the sample has nothing.
+        let iflu = column(LabelRole::Iflu);
+        let it = surest(LabelRole::It)
+            .filter(|(_, said)| said.surely != Surely::Hint || iflu.is_none())
+            .map(|(index, _)| index);
+        let mu = surest(LabelRole::Mu)
+            .filter(|(_, said)| said.surely != Surely::Hint || (it.is_none() && iflu.is_none()))
+            .map(|(index, _)| index);
+        // The first of the columns of a file without labels.
+        let unnamed = self.label_index("col1") == Some(0);
         RoleGuess {
-            energy: energy_name(labels),
-            i0: named(labels, &["i0", "io"], &["i0"]),
-            it: named(
-                labels,
-                &["it", "itrans", "i1", "trans"],
-                &["trans", "itrans"],
-            ),
-            iflu: named(labels, &["if", "iflu", "ifluor"], &["fluo", "ifluo", "iff"]),
-            iref: named(labels, &["iref", "ir", "i2", "iref2"], &["iref"]),
-            mu: named(
-                labels,
-                &["mu", "xmu", "mutrans", "norm"],
-                &["mutrans", "xmu", "mufluo"],
-            ),
+            energy: column(LabelRole::Energy).or(unnamed.then_some(0)),
+            i0: column(LabelRole::I0),
+            it,
+            iflu,
+            iref: column(LabelRole::Iref),
+            mu,
         }
     }
 }
@@ -466,51 +456,6 @@ fn match_forms(label: &str) -> Vec<String> {
         }
     }
     forms
-}
-
-/// The first of `labels` that one of `forms` is a match form of, or else that
-/// has a word one of `parts` begins, as in `ch3_itrans2` or `SumFluo`. Inside a
-/// word it says nothing: `mutrans` is no It, `diff` no If and `roi0` no I0.
-fn named(labels: &[String], forms: &[&str], parts: &[&str]) -> Option<usize> {
-    let exact = |label: &String| {
-        match_forms(label)
-            .iter()
-            .any(|f| forms.contains(&f.as_str()))
-    };
-    let in_part = |label: &String| {
-        let lower = label.to_ascii_lowercase();
-        let mut found = parts.iter().flat_map(|part| lower.match_indices(part));
-        found.any(|(at, _)| {
-            let begins_upper = label[at..].starts_with(|c: char| c.is_ascii_uppercase());
-            let before = label[..at].chars().next_back();
-            before.is_none_or(|c| !c.is_alphabetic() || (c.is_lowercase() && begins_upper))
-        })
-    };
-    let exact = labels.iter().position(exact);
-    exact.or_else(|| labels.iter().position(in_part))
-}
-
-/// The first of `labels` that names its column the energy. A unit does not:
-/// `E-E0 (eV)` and the gap of an undulator in eV have it as well.
-fn energy_name(labels: &[String]) -> Option<usize> {
-    let within = |label: &String| label.to_ascii_lowercase().contains("energy");
-    named(labels, &["energy", "e", "col1"], &[]).or_else(|| labels.iter().position(within))
-}
-
-/// Whether a label or an XDI tag names its column the energy. EPICS calls the
-/// energy of a monochromator `BraggEAO` or `Bragg_E`, and `bragg_enc` is an
-/// encoder. `sample_E` is a sample.
-fn names_energy(text: &str) -> bool {
-    let text = text.to_ascii_lowercase();
-    let mut bragg = text.split("bragg").skip(1);
-    text.contains("energy")
-        || match_forms(&text)
-            .iter()
-            .any(|form| ["e", "photon_e", "mono_e", "e_ev", "e_kev"].contains(&form.as_str()))
-        || bragg.any(|after| {
-            let after = after.trim_start_matches('_');
-            after.starts_with('e') && !after.starts_with("enc")
-        })
 }
 
 /// The words of a line, none for one that has none or is a comment.

@@ -4,7 +4,7 @@
 //! `itrans` is checked directly against it — a self-contained parity test.
 
 use feffit::xasdata::{
-    ColumnFile, EnergyColumn, EnergyUnit, MonitorPolicy, MuSpec, build_group, build_mu,
+    ColumnFile, EnergyColumn, EnergyUnit, LabelRole, MonitorPolicy, MuSpec, build_group, build_mu,
     make_xmu_batch,
 };
 
@@ -367,6 +367,196 @@ fn the_words_of_a_title_give_no_column_a_role() {
         assert_eq!(roles, [None; 6], "{header}");
         assert_eq!(file.role_index(&["it", "trans", "ir"]), None, "{header}");
     }
+}
+
+/// A label has one role or none, whatever else its words could say.
+#[test]
+fn a_label_has_at_most_one_role() {
+    use LabelRole::*;
+    let cases: [(Option<LabelRole>, &str); 9] = [
+        (
+            Some(Energy),
+            "E,eBraggEnergy,BraggEAO,20BMB:BraggEAO.VAL,mono1_energy_acs,monoE,HerixE,sample_E,\
+             1_Energy (keV),Read-Energy(eV),Mono [E],Mono(eV),Enkev,keV,flux (E)",
+        ),
+        (
+            Some(I0),
+            "ici0,ICI0,PDI0,ch1I0,mono_i0,I0_KEITHLEY1_c4,APD1A_I0,i0 counts,Ion chamber (I0),\
+             I0_time,i0off,I02",
+        ),
+        (
+            Some(It),
+            "ictrans,ICtrans,PDtrans,ICIt,Itr,sum_itrans2,Ch2 (IT),Transmission (I1),I1_trans,\
+             trans_ref",
+        ),
+        (
+            Some(Iflu),
+            "sumfluo,sddfluo,dtcfluo,SDDfluo,SDDFluor,SumFluo,Ifch1,Iffast1,ifluor_raw,Fluorescence I1",
+        ),
+        (Some(Iref), "irefer,iref2,I2,IR_EH2,Ch4 (Ir),PDI2"),
+        (
+            Some(Mu),
+            "mu_trans,muTrans,mu(trans),xmu_trans,mutrans,mu_fluo,mufluor,normtrans,normrefer,\
+             trans_norm,8_mu01,mu_ref,\u{3bc}(E)",
+        ),
+        (
+            Some(Axis),
+            "E-E0,E-E0 (eV),dE(eV),delta_E,edge_energy,energy_shift,gap(eV),undulator_gap,Step/eV,\
+             bragg_enc,mono_bragg,TwoTheta,mono(deg)",
+        ),
+        (
+            Some(Other),
+            "Time(s),inttime,scaler_count_time,Point,pointInd,Pt_No,index,2_sec,Epoch_float,\
+             TempSample,log(i0/it),I0/I1,trans and fluo",
+        ),
+        (
+            None,
+            "roi0,diff,pdiff,chi0,chi2,phi0,LiNi0.5Mn1.5O4,CsPbI0.5Br2.5,PbI2,PdI2,IrO2,Ir_foil,\
+             NO2,e/atom,E_yield,10keV,8.3 (keV),(MeV),translation,TransX,fluoride,Lytlenorm,ref",
+        ),
+    ];
+    for (role, labels) in cases {
+        for label in labels.split(',') {
+            let file = ColumnFile::from_text(&format!("i0\t{label}\n1 2\n3 4\n")).unwrap();
+            assert_eq!(file.label_roles(), [Some(I0), role], "{label}");
+        }
+    }
+}
+
+/// Every role is found on its own column, and none that no label names, however
+/// the words of the roles are put together: behind the name of a part or a
+/// channel, in any case, with a unit, in any order, among columns that are
+/// something else. Left out is what is another word when written together: `ice`
+/// and, but in capitals, the palladium of `PdIr`.
+#[test]
+fn every_role_is_found_on_its_own_column() {
+    const WORDS: [&[&str]; 6] = [
+        &["energy", "e", "eV", "keV"],
+        &["i0", "io"],
+        &["it", "itrans", "i1", "trans", "transmission"],
+        &["if", "iflu", "ifluor", "fluo", "fluorescence"],
+        &["iref", "irefer", "i2", "ir"],
+        &["mu", "xmu", "mutrans", "mufluor", "normtrans"],
+    ];
+    const PARTS: [&str; 9] = ["", "", "", "ch1", "ic", "sdd", "pd", "sum", "mono"];
+    const JOINERS: [&str; 5] = ["", "_", "-", " ", "."];
+    const UNITS: [&str; 5] = ["", "(V)", " (V)", "[V]", " [counts]"];
+    const EV: [&str; 4] = ["", "(eV)", " (keV)", "[eV]"];
+    const OTHERS: [&str; 9] = [
+        "time",
+        "Time(s)",
+        "Point",
+        "index",
+        "No.",
+        "sec",
+        "E-E0 (eV)",
+        "gap(eV)",
+        "roi0",
+    ];
+    let mut state = 20261223_u64;
+    let mut pick = |n: usize| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 33) as usize % n
+    };
+    let in_case = |word: &str, case: usize| match case {
+        0 => word.to_owned(),
+        1 => word.to_uppercase(),
+        _ => word.get(..1).unwrap_or_default().to_uppercase() + word.get(1..).unwrap_or_default(),
+    };
+    let mut wrong = Vec::new();
+    for _ in 0..10_000 {
+        let mut columns: Vec<(Option<usize>, String)> = Vec::new();
+        for (role, words) in WORDS.into_iter().enumerate() {
+            if role > 0 && pick(3) == 0 {
+                continue;
+            }
+            let word = words[pick(words.len())];
+            let unit = if role == 0 {
+                EV[pick(4)]
+            } else {
+                UNITS[pick(5)]
+            };
+            if word.ends_with("eV") {
+                columns.push((
+                    Some(role),
+                    ["", "Mono ", "x"][pick(3)].to_owned() + "(" + word + ")",
+                ));
+                continue;
+            }
+            let part = PARTS[pick(PARTS.len())];
+            let joiner = if part.is_empty() {
+                ""
+            } else {
+                JOINERS[pick(5)]
+            };
+            let (part_case, word_case) = (pick(3), pick(3));
+            let another = joiner.is_empty()
+                && !part.is_empty()
+                && (word == "e" || (part == "pd" && ["i2", "ir"].contains(&word)));
+            if another && (part_case, word_case) != (1, 1) || (another && word == "e") {
+                continue;
+            }
+            let (part, word) = (in_case(part, part_case), in_case(word, word_case));
+            columns.push((Some(role), format!("{part}{joiner}{word}{unit}")));
+        }
+        // A line of nothing but `trans`, `ir` and such words may be a title.
+        if !columns
+            .iter()
+            .any(|(_, label)| label.to_lowercase().starts_with("i0"))
+        {
+            columns.push((None, "mon [counts]".to_owned()));
+        }
+        for _ in 0..pick(3) {
+            columns.push((None, OTHERS[pick(OTHERS.len())].to_owned()));
+        }
+        for at in 1..columns.len() {
+            columns.swap(at, pick(at + 1));
+        }
+        let ncols = columns.len();
+        if ncols < 2 {
+            continue;
+        }
+        let labels: Vec<&str> = columns.iter().map(|(_, label)| label.as_str()).collect();
+        let row = |row: usize| {
+            let numbers = columns
+                .iter()
+                .enumerate()
+                .map(|(at, (role, _))| match role {
+                    Some(0) => 8900 + row,
+                    _ => 5 + (row * (at + 3)) % 4,
+                });
+            numbers
+                .map(|number| number.to_string())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let header = labels.join("\t");
+        let text = format!(
+            "# {header}\n{}\n{}\n{}\n{}\n",
+            row(0),
+            row(1),
+            row(2),
+            row(3)
+        );
+        let file = ColumnFile::from_text(&text).unwrap();
+        assert_eq!(file.labels, labels);
+        let r = file.guess_roles();
+        let found = [r.energy, r.i0, r.it, r.iflu, r.iref, r.mu];
+        let own: [Option<usize>; 6] =
+            std::array::from_fn(|n| columns.iter().position(|(role, _)| *role == Some(n)));
+        if found != own {
+            wrong.push(format!("{found:?} for {own:?} under {header:?}"));
+        }
+    }
+    let shown = &wrong[..wrong.len().min(20)];
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        shown.join("\n")
+    );
 }
 
 /// What some programs put before the labels to mark their line is no label,

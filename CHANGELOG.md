@@ -757,10 +757,6 @@ versioned independently.
 - A title line straight above the columns, such as "# Cu transmission
   scan 3", no longer decides which column is I0 and which is It; μ could
   come out negated.
-- A column's role is no longer read from the inside of another word: a
-  file with energy, mutrans and i0 opens with its μ instead of ln(I0/μ),
-  and a column such as roi0 or diff is not taken for I0 or the
-  fluorescence.
 - A column guessed in Open data makes way for the ones chosen by hand.
   Choosing the second column as the energy left I0 on it, and choosing
   only It could put I0 and It on one column, giving μ = 0. A changed
@@ -768,6 +764,10 @@ versioned independently.
   what was chosen, and a file with energy, I0 and fluorescence columns
   but no It opens in Fluorescence, also with further columns such as a
   time.
+- A column's role is no longer read from the inside of another word: a
+  file with energy, mutrans (or mu_trans) and i0 opens with its μ
+  instead of ln(I0/μ), and a column such as roi0, diff or translation is
+  not taken for I0, the fluorescence or It.
 
 ## [0.4.1] - 2026-12-17
 
