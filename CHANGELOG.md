@@ -648,8 +648,10 @@ versioned independently.
   cost every value its ±.
 - The in-situ colour limits, the edge step, and Plot Data's target y and
   Stacking can be dragged for a weak signal, such as a current near
-  1e-8: one point of a drag passed over all of it. The edge step can be
-  set down to 1e-12; it stopped at 1e-6.
+  1e-8, where one point of a drag passed over all of it. The edge step,
+  target y and Stacking can be for raw counts too, where a drag hardly
+  moved them. Stacking, also in Autobk, takes more than 5. The edge step
+  can be set down to 1e-12; it stopped at 1e-6.
 
 ## [0.4.1] - 2026-12-17
 

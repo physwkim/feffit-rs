@@ -68,7 +68,10 @@ impl PeakMode {
 /// Feffit data vs model curve colours, shared by the Feffit tab's own plot
 /// ([`replot_feffit`](crate::app)) and this window's "Send to Plot Data" overlay.
 pub(crate) const KWEIGHT: Limit<i32> = Limit::new("kweight", 0..=3);
-pub(crate) const STACK: Limit<f64> = Limit::new("stack", 0.0..=5.0);
+/// A plot's axis ends at 1e37, which no curve's offset comes near.
+pub(crate) const STACK: Limit<f64> = Limit::new("stack", 0.0..=1e30);
+/// Where the rail of "Stacking" ends for curves near 1.
+pub(crate) const STACK_RAIL: f64 = 5.0;
 
 pub(crate) const FIT_DATA: Color32 = crate::plot::BLUE;
 pub(crate) const FIT_MODEL: Color32 = crate::plot::RED;
@@ -595,13 +598,13 @@ impl PlotDataWindow {
         {
             self.set_kweight(kw);
         }
-        let unit = if self.same_height {
-            1.0
+        let rail = if self.same_height {
+            STACK_RAIL
         } else {
-            self.signal_unit
+            STACK_RAIL * self.signal_unit
         };
         if ui
-            .add(crate::widgets::signal_slider(&mut self.stack, STACK.range, unit).text("Stacking"))
+            .add(crate::widgets::signal_slider(&mut self.stack, STACK.range, rail).text("Stacking"))
             .changed()
         {
             self.dirty = true;

@@ -9355,9 +9355,13 @@ fn a_graph_takes_a_gesture_only_while_it_is_shown() {
 
 /// [`CU_XMU`] as a current near 1e-8.
 fn weak_signal() -> String {
+    cu_of_size(1e-8)
+}
+
+fn cu_of_size(size: f64) -> String {
     let line = |l: &str| match l.split_whitespace().collect::<Vec<_>>()[..] {
         [e, m] if !l.starts_with('#') => {
-            format!("{e} {:e}\n", m.parse::<f64>().unwrap() * 1e-8)
+            format!("{e} {:e}\n", m.parse::<f64>().unwrap() * size)
         }
         _ => format!("{l}\n"),
     };
@@ -9480,10 +9484,10 @@ fn the_view_of_a_weak_signal_is_told_by_its_digits() {
 }
 
 /// A field for a value of a signal, and a slider over it, go by the size of the
-/// signal: a current near 1e-8 is reached as a μ(E) of 2 is, and what was set
-/// is the same after the field was left.
+/// signal: a current near 1e-8 and a count of 1e6 are reached as a μ(E) of 2
+/// is, and what was set is the same after the field was left.
 #[test]
-fn a_value_of_a_weak_signal_is_dragged_by_its_size() {
+fn a_value_of_a_signal_is_dragged_by_its_size() {
     use egui::accesskit::Role;
     use serde_json::json;
     type App = Harness<'static, XafsViewApp>;
@@ -9534,8 +9538,12 @@ fn a_value_of_a_weak_signal_is_dragged_by_its_size() {
         by
     };
 
-    let weak = weak_signal();
-    for (name, text, size, span) in [("cu", CU_XMU, 1.0, 1.0), ("weak", &weak, 1e-8, 2.46296e-8)] {
+    for (name, size, span) in [
+        ("cu", 1.0, 1.0),
+        ("weak", 1e-8, 2.46296e-8),
+        ("counts", 1e6, 2.46296e6),
+    ] {
+        let text = &cu_of_size(size);
         let dir = folder(name, &[("a.dat", text), ("b.dat", text)]);
         let mut h = harness();
         let h = &mut h;
@@ -9571,19 +9579,21 @@ fn a_value_of_a_weak_signal_is_dragged_by_its_size() {
         press(h, at, 0.0);
         near("overlays stacked", h.state().stack, 2.5 * span);
         assert_eq!(number(h, Role::Slider, "Stacking"), h.state().stack);
+        enter_and_leave(h, "Stacking", Some(20.5 * size));
 
         h.state_mut().show_all_groups = false;
-        let args = json!({"graph_item": "f", "action": "add_groups", "stack": 1.5});
+        let args = json!({"graph_item": "f", "action": "add_groups", "stack": 2.05e7});
         plot_data(h, args);
         h.run();
-        // Set for other curves, it stays until it is moved.
-        assert_eq!(number(h, Role::Slider, "Stacking"), 1.5);
+        // Past the rail's end, it stays until it is moved.
+        assert_eq!(number(h, Role::Slider, "Stacking"), 2.05e7);
         let at = middle(h);
         press(h, at, 0.0);
         let stacked = number(h, Role::Slider, "Stacking");
         near("curves stacked", stacked, 2.5 * span);
         enter_and_leave(h, "Stacking", None);
         enter_and_leave(h, "Stacking", Some(1.0625 * size));
+        enter_and_leave(h, "Stacking", Some(20.5 * size));
         click(h, "Same height");
         press(h, at, 0.0);
         near(

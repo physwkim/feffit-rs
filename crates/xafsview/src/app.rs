@@ -31,7 +31,7 @@ use crate::merge_ui::MergeWindow;
 use crate::open_data::OpenDataBrowser;
 use crate::outputs::{self, Owner, Places, Sources, Stem, Written};
 use crate::peak_fit_ui::PeakFitWindow;
-use crate::plot_data::PlotDataWindow;
+use crate::plot_data::{PlotDataWindow, STACK, STACK_RAIL};
 use crate::rebin_ui::RebinWindow;
 use crate::reduce_ui::{ControlsChange, GraphType, ReductionUi, TheoryStd};
 use crate::selfabs_ui::SelfAbsWindow;
@@ -5386,8 +5386,8 @@ impl XafsViewApp {
                                     .add(
                                         crate::widgets::signal_slider(
                                             &mut self.stack,
-                                            0.0..=5.0,
-                                            self.stack_unit,
+                                            STACK.range,
+                                            STACK_RAIL * self.stack_unit,
                                         )
                                         .text("Stacking"),
                                     )

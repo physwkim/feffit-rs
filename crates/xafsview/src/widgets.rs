@@ -110,11 +110,11 @@ pub fn slider<N: Numeric>(value: &mut N, range: RangeInclusive<N>) -> NumberSlid
     }
 }
 
-/// A slider for a value of a signal: over `range` for one near 1, and over as
-/// much of it as the signal's `unit` ([`signal_unit`]) for a weak one. A value
-/// past the rail's end stays, and any of `range` can be typed.
+/// A slider for a value of a signal: its rail ends at `rail`, which goes by the
+/// signal's size ([`signal_unit`]). A value past that stays, and any of `range`
+/// can be typed.
 #[cfg_attr(test, track_caller)]
-pub fn signal_slider(value: &mut f64, range: RangeInclusive<f64>, unit: f64) -> NumberSlider<'_> {
+pub fn signal_slider(value: &mut f64, range: RangeInclusive<f64>, rail: f64) -> NumberSlider<'_> {
     let (lo, hi) = range.into_inner();
     let get_set = move |v: Option<f64>| {
         if let Some(v) = v {
@@ -123,7 +123,7 @@ pub fn signal_slider(value: &mut f64, range: RangeInclusive<f64>, unit: f64) -> 
         *value
     };
     NumberSlider {
-        slider: egui::Slider::from_get_set(lo * unit..=hi * unit, get_set)
+        slider: egui::Slider::from_get_set(lo..=rail.min(hi), get_set)
             .clamping(egui::SliderClamping::Never),
         #[cfg(test)]
         made: Location::caller(),
@@ -141,11 +141,13 @@ pub fn extent(values: impl IntoIterator<Item = f64>) -> Option<f64> {
 }
 
 /// What to multiply a step or a rail made for a signal near 1 by, for curves
-/// of these [`extent`]s: 1 from 0.1 up, or the widest extent where all are
-/// weaker.
+/// of these [`extent`]s: the widest of them, or 1 where that is of a normalized
+/// μ or a k-weighted χ, which at k³ reaches some hundreds.
 pub fn signal_unit(extents: impl IntoIterator<Item = f64>) -> f64 {
     let widest = extents.into_iter().reduce(f64::max);
-    widest.filter(|extent| *extent < 0.1).unwrap_or(1.0)
+    widest
+        .filter(|extent| !(0.1..1000.0).contains(extent))
+        .unwrap_or(1.0)
 }
 
 impl<'a> NumberField<'a> {
@@ -560,7 +562,7 @@ mod tests {
     const FIXED: Draw = |ui, v| ui.add(number(v).fixed_decimals(1));
     const WRITTEN: Draw = |ui, v| ui.add(number(v).custom_formatter(|v, _| format!("{v:.0e}")));
     const SLIDER: Draw = |ui, v| ui.add(slider(v, 0.0..=20.0).text("b"));
-    const WEAK: Draw = |ui, v| ui.add(signal_slider(v, 0.0..=20.0, 1e-8).text("b"));
+    const WEAK: Draw = |ui, v| ui.add(signal_slider(v, 0.0..=20.0, 2e-7).text("b"));
     const FIELDS: [Draw; 6] = [NUMBER, BOUNDED, FIXED, WRITTEN, SLIDER, WEAK];
 
     /// `draw`'s field at `value`, with a button to focus instead.
@@ -774,11 +776,13 @@ mod tests {
     }
 
     #[test]
-    fn a_step_goes_by_the_widest_of_the_weak_curves() {
+    fn a_step_goes_by_the_widest_of_the_curves() {
         const NAN: f64 = f64::NAN;
         for (curves, unit) in [
             (&[&[0.0, 1.0][..]][..], 1.0),
-            (&[&[-4e4, 4e4]], 1.0),
+            (&[&[-499.0, 500.0]], 1.0),
+            (&[&[-500.0, 500.0]], 1e3),
+            (&[&[0.0, 1.0], &[2e4, 6e6]], 5.98e6),
             (&[&[0.0, 0.1]], 1.0),
             (&[&[0.0, 0.09]], 0.09),
             (&[&[NAN, 1e-8, 3e-8]], 2e-8),
