@@ -23,10 +23,6 @@ const ON: f64 = 1e-4;
 /// it does to the residual.
 const OFF: f64 = 1e-3;
 
-/// The part of the misfit by which any other is, whose own size may be too
-/// small to take a step from.
-const SEEN: f64 = 1e-5;
-
 /// A value's `[min, max]`, with lmfit's MINUIT transform between the value
 /// and the unbounded coordinate a minimiser works in (`Parameter.setup_bounds`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -112,6 +108,13 @@ impl Bounds {
         steps.find(|&h| moved(h) > seen).unwrap_or(OFF)
     }
 
+    /// The bound that the value at `u` is on.
+    fn nearest(self, u: f64) -> f64 {
+        let v = self.to_external(u);
+        let on_min = v - self.min <= self.max - v;
+        self.to_internal(if on_min { self.min } else { self.max })
+    }
+
     /// Whether `value`, known to `within`, is on its min or max.
     pub(crate) fn on(self, value: f64, within: f64) -> bool {
         (value - self.min).min(self.max - value) <= ON * within
@@ -136,8 +139,10 @@ pub(crate) struct BoundedFit {
     pub search: LmResult,
     /// The values on their min or max.
     held: Vec<bool>,
-    /// The unscaled covariance of the values themselves, or those the residual
-    /// does not change with.
+    /// The values that change nothing beside one on its min or max.
+    lost: Vec<bool>,
+    /// The unscaled covariance of the values themselves, 0 with one that is
+    /// lost, or those the residual does not change with.
     covar: Result<Vec<Vec<f64>>, Vec<usize>>,
 }
 
@@ -157,6 +162,9 @@ pub(crate) struct Spread {
     /// The values on their min or max: how far the noise takes one of them is
     /// for the bound to say, so it has no uncertainty of its own.
     held: Vec<bool>,
+    /// The values that change nothing beside one on its min or max, as the σ²
+    /// of a path whose amplitude ended at 0: the noise tells nothing of them.
+    lost: Vec<bool>,
 }
 
 impl BoundedFit {
@@ -167,61 +175,88 @@ impl BoundedFit {
     /// own sets a slope of nearly 0 against a difference that is not, and what
     /// follows from a value held there gets an uncertainty of any size; the
     /// difference is therefore taken over a longer step, and set against the
-    /// value's own change.
+    /// value's own change. All differences are taken with it on the bound itself:
+    /// where the search stopped, a rounding beside it, would decide what a value
+    /// does that acts only through it, as the σ² of a path whose amplitude is
+    /// held at 0. On the bound such a value changes the residual by no more than
+    /// its rounding, and is left out. The search has its result by now, so a
+    /// step that the model refuses tells nothing either.
     fn ended<F, E>(
         search: LmResult,
         mut resid: F,
         bounds: &[Bounds],
         cfg: &LmfitConfig,
-    ) -> Result<BoundedFit, E>
+    ) -> BoundedFit
     where
         F: FnMut(&[f64]) -> Result<Vec<f64>, E>,
     {
         let n = bounds.len();
         let u = &search.x;
         let mut held: Vec<bool> = (0..n).map(|j| bounds[j].holds(u[j], cfg)).collect();
+        let mut lost = vec![false; n];
         let freedom = search.fvec.len().saturating_sub(n).max(1);
         let noise = search.fnorm / (freedom as f64).sqrt();
+        let lmfits = search.covar().filter(|_| n > 0);
         let covar = loop {
             if n == 0 || !search.converged() {
                 break Err(Vec::new());
             }
-            let mut slopes: Vec<f64> = (0..n).map(|j| bounds[j].scale_gradient(u[j])).collect();
-            let mut end = search.clone();
-            if held.contains(&true) {
-                let seen = |rate: f64| Some(SEEN * search.fnorm / rate).filter(|h| h.is_finite());
-                let mut steps = search.rates();
-                for (j, h) in steps.iter_mut().enumerate() {
-                    if held[j] {
-                        *h = bounds[j].off(u[j]);
-                        slopes[j] = bounds[j].taken(u[j], *h);
-                    } else {
-                        *h = cfg.step(u[j]).max(seen(*h).unwrap_or(0.0));
-                    }
+            let slope = |j: usize| bounds[j].scale_gradient(u[j]);
+            let mut covar = vec![vec![0.0; n]; n];
+            if let (Some(of), false) = (&lmfits, held.contains(&true)) {
+                for (i, row) in covar.iter_mut().enumerate() {
+                    (row.iter_mut().enumerate())
+                        .for_each(|(j, c)| *c = of[i][j] * slope(i) * slope(j));
                 }
-                end = search.differenced(&mut resid, &steps)?;
-            }
-            let Some(mut covar) = end.covar() else {
-                break Err(end.flat());
-            };
-            for (row, a) in covar.iter_mut().zip(&slopes) {
-                row.iter_mut().zip(&slopes).for_each(|(c, b)| *c *= a * b);
+            } else {
+                let at: Vec<f64> = (0..n)
+                    .map(|j| {
+                        if held[j] {
+                            bounds[j].nearest(u[j])
+                        } else {
+                            u[j]
+                        }
+                    })
+                    .collect();
+                let there = resid(&at).ok().filter(|r| enorm(r).is_finite());
+                let end = there.map_or_else(|| (u.clone(), search.fvec.clone()), |r| (at, r));
+                let mut column = |j: usize| {
+                    if !held[j] {
+                        return column(&mut resid, &end, j, cfg.step(u[j]), |h| slope(j) * h);
+                    }
+                    let by = |h: f64| bounds[j].taken(end.0[j], h) * h;
+                    column(&mut resid, &end, j, bounds[j].off(end.0[j]), by)
+                };
+                let columns: Vec<_> = (0..n).map(&mut column).collect();
+                lost = columns.iter().map(Option::is_none).collect();
+                let told: Vec<usize> = (0..n).filter(|&j| !lost[j]).collect();
+                let end = search.of(&told, columns.into_iter().flatten().collect());
+                let Some(of) = end.covar() else {
+                    break Err(end.flat().into_iter().map(|k| told[k]).collect());
+                };
+                for (row, &i) in of.iter().zip(&told) {
+                    row.iter().zip(&told).for_each(|(c, &j)| covar[i][j] = *c);
+                }
             }
             let near = |&j: &usize| {
                 let within = noise * covar[j][j].sqrt();
-                !held[j] && bounds[j].on(bounds[j].to_external(u[j]), within)
+                !held[j] && !lost[j] && bounds[j].on(bounds[j].to_external(u[j]), within)
             };
             let near: Vec<usize> = (0..n).filter(near).collect();
-            if near.is_empty() {
+            if !near.is_empty() {
+                near.into_iter().for_each(|j| held[j] = true);
+            } else if lmfits.is_none() && !held.contains(&true) {
+                break Err(search.flat());
+            } else {
                 break Ok(covar);
             }
-            near.into_iter().for_each(|j| held[j] = true);
         };
-        Ok(BoundedFit {
+        BoundedFit {
             search,
             held,
+            lost,
             covar,
-        })
+        }
     }
 
     /// The spread of the values by noise of the variance `noise`, in a fit with
@@ -235,7 +270,7 @@ impl BoundedFit {
         }
         let mut covar = self.covar.clone().map_err(NoSpread::Flat)?;
         covar.iter_mut().flatten().for_each(|c| *c *= noise);
-        let unknown = |&i: &usize| uncertainty(covar[i][i], misfit).is_none();
+        let unknown = |&i: &usize| !self.lost[i] && uncertainty(covar[i][i], misfit).is_none();
         let flat: Vec<usize> = (0..covar.len()).filter(unknown).collect();
         if !flat.is_empty() {
             return Err(NoSpread::Flat(flat));
@@ -244,8 +279,34 @@ impl BoundedFit {
             misfit,
             covar,
             held: self.held.clone(),
+            lost: self.lost.clone(),
         })
     }
+}
+
+/// How the residual changes with the variable `j` from `end`, its variables and
+/// its residual, by differences over `h` and `2h`, which change the value `by` so
+/// much. `None` where they are not of one slope, as those of rounding are not.
+fn column<F, E>(
+    resid: &mut F,
+    end: &(Vec<f64>, Vec<f64>),
+    j: usize,
+    h: f64,
+    by: impl Fn(f64) -> f64,
+) -> Option<Vec<f64>>
+where
+    F: FnMut(&[f64]) -> Result<Vec<f64>, E>,
+{
+    let mut rate = |h: f64| {
+        let mut x = end.0.clone();
+        x[j] += h;
+        let there = resid(&x).ok()?;
+        let change = there.iter().zip(&end.1).map(|(a, b)| (a - b) / by(h));
+        Some(change.collect::<Vec<f64>>())
+    };
+    let (once, twice) = (rate(h)?, rate(2.0 * h)?);
+    let apart: Vec<f64> = once.iter().zip(&twice).map(|(a, b)| a - b).collect();
+    (enorm(&apart) < 0.5 * enorm(&once).max(enorm(&twice))).then_some(once)
 }
 
 impl Spread {
@@ -279,15 +340,16 @@ impl Spread {
         Some(Spread {
             misfit,
             held: values.iter().enumerate().map(on).collect(),
+            lost: vec![false; n],
             covar,
         })
     }
 
     /// The uncertainty of what changes by `slopes` with the values, `None` when
-    /// it changes with none but those on their bounds.
+    /// it changes with none but those on their bounds, or with one that is lost.
     pub(crate) fn of(&self, slopes: &[f64]) -> Option<f64> {
-        let with = |(s, held): (&f64, &bool)| *s != 0.0 && !held;
-        if !slopes.iter().zip(&self.held).any(with) {
+        let mut with = (0..slopes.len()).filter(|&i| slopes[i] != 0.0 && !self.held[i]);
+        if with.clone().next().is_none() || with.any(|i| self.lost[i]) {
             return None;
         }
         let mut variance = 0.0;
@@ -304,15 +366,23 @@ impl Spread {
         (0..self.held.len()).filter(|&i| self.held[i]).collect()
     }
 
+    /// The values that change nothing beside those.
+    pub(crate) fn lost(&self) -> Vec<usize> {
+        (0..self.held.len())
+            .filter(|&i| self.lost[i] && !self.held[i])
+            .collect()
+    }
+
     /// The uncertainty of each value.
     pub(crate) fn each(&self) -> Vec<Option<f64>> {
         let of = |i: usize| self.between(i, i).and_then(|v| uncertainty(v, self.misfit));
         (0..self.held.len()).map(of).collect()
     }
 
-    /// The covariance of two values, `None` with one on its bound.
+    /// The covariance of two values, `None` with one on its bound or lost.
     pub(crate) fn between(&self, i: usize, j: usize) -> Option<f64> {
-        (!self.held[i] && !self.held[j]).then(|| self.covar[i][j])
+        let told = |i: usize| !self.held[i] && !self.lost[i];
+        (told(i) && told(j)).then(|| self.covar[i][j])
     }
 }
 
@@ -351,7 +421,7 @@ where
             .map(|(&u, b)| b.to_internal(b.to_external(u)))
             .collect();
     }
-    BoundedFit::ended(best?, resid, bounds, cfg)
+    Ok(BoundedFit::ended(best?, resid, bounds, cfg))
 }
 
 /// `x` with each variable that is on a bound moved inside, `None` when none is.
@@ -498,8 +568,9 @@ mod tests {
             } else {
                 let end = |fit: Fit<LmResult>| fit.map(|r| (r.x, r.fnorm, r.nfev));
                 assert_eq!(end(ours), end(lmfits), "{what}");
-                // two more for the uncertainties where it ends on a bound
-                assert!([least, least + 2].contains(&evaluations), "{what}");
+                // more for the uncertainties where it ends on a bound: one
+                // there and two for each variable
+                assert!([least, least + 5].contains(&evaluations), "{what}");
             }
         }
     }
@@ -567,6 +638,62 @@ mod tests {
                 // lmfit's own is off by its step where the transform bends
                 let near = |e: &Option<f64>| e.is_none_or(|e| (e - 1.0).abs() < 0.01);
                 assert!(each.iter().all(near), "{off} {max}: {each:?}");
+            }
+        }
+    }
+
+    /// A level and a decay whose amplitude is on its bound of 0 or a rounding
+    /// from it, where its rate is nothing: the level has the uncertainty it has
+    /// with the rate fixed. The model may refuse a rate, and even the one there.
+    #[test]
+    fn a_value_that_acts_only_through_one_on_its_bound_is_lost() {
+        let free = Bounds {
+            min: -NONE,
+            max: NONE,
+        };
+        let rates = [
+            (-NONE..=NONE, [false, true, false]),
+            (0.5..=0.5, [false, true, false]),
+            (1.0..=2.0, [true; 3]),
+        ];
+        for (min, max) in [(0.0, NONE), (0.0, 1.0), (-NONE, 0.0), (-1.0, 0.0)] {
+            let of = [free, free, Bounds { min, max }];
+            let toward = if min == 0.0 { 1.0 } else { -1.0 };
+            let model = |u: &[f64]| {
+                let [level, rate, amp] = [0, 1, 2].map(|j| of[j].to_external(u[j]));
+                let miss = |i: u32| {
+                    let t = 0.1 * f64::from(i);
+                    level + amp * (-rate * t).exp() + 0.2 * toward * (-t).exp()
+                        - 0.1 * (1.7 * f64::from(i)).sin()
+                };
+                (0..40).map(miss).collect::<Vec<f64>>()
+            };
+            let cfg = LmfitConfig::default();
+            let start = [0.0, 0.5, of[2].to_internal(0.5 * toward)];
+            let fit = bounded_leastsq(|u| Ok::<_, ()>(model(u)), &start, &of, &cfg, || ());
+            let decays: Vec<f64> = (0..40).map(|i| (-0.05 * f64::from(i)).exp()).collect();
+            let sum = decays.iter().sum::<f64>();
+            let squares = decays.iter().map(|d| d * d).sum::<f64>();
+            let want = squares / (40.0 * squares - sum * sum);
+            let search = fit.unwrap().search;
+            for beside in [0.0, 1e-12] {
+                let mut search = search.clone();
+                search.x[1] = 0.5;
+                search.x[2] = of[2].to_internal(beside * toward);
+                search.fvec = model(&search.x);
+                for (taken, lost) in &rates {
+                    let what = format!("{min} {max} {beside} {taken:?}");
+                    let resid = |u: &[f64]| taken.contains(&u[1]).then(|| model(u)).ok_or(());
+                    let fit = BoundedFit::ended(search.clone(), resid, &of, &cfg);
+                    assert_eq!(fit.held, [false, false, true], "{what}");
+                    assert_eq!(fit.lost, *lost, "{what}");
+                    let level = fit.covar.unwrap()[0][0];
+                    let want = if lost[0] { 0.0 } else { want };
+                    assert!(
+                        (level - want).abs() <= 1e-3 * want,
+                        "{what}: {level} {want}"
+                    );
+                }
             }
         }
     }

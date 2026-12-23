@@ -79,8 +79,9 @@ pub struct Best {
     pub value: f64,
     /// `None` where [`FeffitResult::covar`] gives none, for a value that ended
     /// on its bound ([`FeffitResult::on_bound`]) or follows from such values
-    /// alone, or where an expression has no finite slope at the best fit or a
-    /// variance lost in rounding.
+    /// alone, for one [`FeffitResult::without_effect`] or that follows from it,
+    /// or where an expression has no finite slope at the best fit or a variance
+    /// lost in rounding.
     pub stderr: Option<f64>,
 }
 
@@ -159,14 +160,20 @@ pub struct FeffitResult {
     pub path_params: Vec<PathParam>,
     /// Covariance among the free variables, rescaled to `n_idp`, or why there
     /// is none. `covar[i][j]` matches `best[i]`/`best[j]`, and is `None` with
-    /// either [`on_bound`](Self::on_bound); it is empty where every variable is
-    /// fixed.
+    /// either [`on_bound`](Self::on_bound) or
+    /// [`without_effect`](Self::without_effect); it is empty where every
+    /// variable is fixed.
     pub covar: Result<Vec<Vec<Option<f64>>>, NoErrors>,
     /// The variables the fit left on their min or max, which have no
     /// uncertainty of their own, nor has what follows from them alone. The
     /// others' are those of a fit that leaves these free. Empty where `covar`
     /// gives a reason.
     pub on_bound: Vec<String>,
+    /// The variables that change nothing in the fit beside one
+    /// [`on_bound`](Self::on_bound), as the σ² of a path whose amplitude ended
+    /// at 0. They have no uncertainty, nor has what follows from them; the
+    /// others' are those with these fixed. [`nvarys`](Self::nvarys) counts them.
+    pub without_effect: Vec<String>,
     pub nvarys: usize,
     pub nfree: usize,
     pub ndata: usize,
@@ -944,6 +951,7 @@ fn fit_with(
         derived,
         path_params,
         on_bound: named(spread.as_ref().map_or_else(|_| Vec::new(), Spread::held)),
+        without_effect: named(spread.as_ref().map_or_else(|_| Vec::new(), Spread::lost)),
         covar: spread.map(|s| {
             let row = |i| (0..nvarys).map(|j| s.between(i, j)).collect();
             (0..nvarys).map(row).collect()

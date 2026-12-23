@@ -1,0 +1,284 @@
+//! Fits of a shell that is not there: its amplitude ends on a bound of 0, where
+//! its own e0, ΔR, σ², cumulants or ei change nothing. None is refused, and the
+//! others have their uncertainties, those larch gives them where
+//! `scripts/ref_feffit_held.py` made the fit.
+
+use std::path::PathBuf;
+
+use feffit::feffdat::FeffPath;
+use feffit::params::Parameters;
+use feffit::xasdata::Window;
+use feffit::{
+    DataSet, FeffitResult, FitDataSet, FitError, FitSpace, PathSpec, Spec, Transform, feffit,
+    feffit_eval,
+};
+
+const POINTS: usize = 320;
+/// The first shell's variables and their starts.
+const SHELL: [(&str, f64); 4] = [("amp", 0.8), ("e", 0.0), ("dr", 0.0), ("ss", 0.004)];
+/// The second shell's own values, what it takes without, and what they are of
+/// its path.
+const OWN: [[&str; 3]; 6] = [
+    ["e2", "e", "e0"],
+    ["dr2", "dr", "deltar"],
+    ["ss2", "ss", "sigma2"],
+    ["c32", "0", "third"],
+    ["c42", "0", "fourth"],
+    ["ei2", "0", "ei"],
+];
+
+fn data(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    dir.join(name)
+}
+
+/// One fit of the script's file.
+struct Line {
+    data: String,
+    own: Vec<String>,
+    most: f64,
+    rfactor: f64,
+    /// Each variable's name, and its uncertainty in larch's fit and in the one
+    /// with the second shell's own values fixed.
+    of: Vec<(String, [Option<f64>; 2])>,
+}
+
+fn lines() -> Vec<Line> {
+    let text = std::fs::read_to_string(data("ref_feffit_held.txt")).unwrap();
+    let line = |l: &str| {
+        let words: Vec<&str> = l.split_whitespace().collect();
+        let own = words[1].split('+').filter(|&own| own != "none");
+        let of = words[4..].as_chunks::<3>().0.iter().map(|w| {
+            let errors = [w[1], w[2]].map(|e| e.parse().ok());
+            (w[0].to_owned(), errors)
+        });
+        Line {
+            data: words[0].to_owned(),
+            own: own.map(str::to_owned).collect(),
+            most: words[2].parse().unwrap(),
+            rfactor: words[3].parse().unwrap(),
+            of: of.collect(),
+        }
+    };
+    text.lines().map(line).collect()
+}
+
+fn set(chi: Vec<f64>, specs: [[Spec; 7]; 2]) -> [FitDataSet; 1] {
+    let k = (0..POINTS).map(|i| 0.05 * i as f64).collect();
+    let transform = Transform::new(
+        3.0,
+        14.0,
+        vec![2],
+        1.0,
+        None,
+        Window::Hanning,
+        2048,
+        0.05,
+        1.4,
+        3.6,
+        0.0,
+        None,
+        Window::Hanning,
+        0.0,
+        FitSpace::R,
+    );
+    let paths: Vec<FeffPath> = ["feff0001.dat", "feff0002.dat"]
+        .map(|name| FeffPath::from_path(data(name)).unwrap())
+        .into();
+    let specs = specs.into_iter().zip(&paths).map(
+        |([s02, e0, deltar, sigma2, third, fourth, ei], path)| PathSpec {
+            s02,
+            e0,
+            deltar,
+            sigma2,
+            third,
+            fourth,
+            ei,
+            ..PathSpec::defaults(path.feffdat().degen)
+        },
+    );
+    let specs = specs.collect();
+    [FitDataSet {
+        dataset: DataSet::new(k, chi, paths, transform.unwrap()),
+        specs,
+        epsilon_k: Some(1e-3),
+    }]
+}
+
+/// χ(k) of the script's `shells`.
+fn shells(amp2: f64) -> Vec<f64> {
+    let first = [0.9, 1.0, 0.01, 0.005, 0.0, 0.0, 0.0].map(Spec::Const);
+    let second = [amp2, 1.0, 0.01, 0.007, 0.0, 0.0, 0.0].map(Spec::Const);
+    let mut of = set(vec![0.0; POINTS], [first, second]);
+    feffit_eval(&mut Parameters::new(), &mut of).unwrap();
+    of[0].dataset.model_chi_sum().unwrap()
+}
+
+/// The script's `normal`.
+fn normal(seed: &mut u64) -> f64 {
+    let draws = (0..12).map(|_| {
+        *seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (*seed >> 11) as f64 / (1u64 << 53) as f64
+    });
+    draws.sum::<f64>() - 6.0
+}
+
+/// `chi` with the script's sine.
+fn with_sine(mut chi: Vec<f64>) -> Vec<f64> {
+    for (i, chi) in chi.iter_mut().enumerate() {
+        *chi += 1e-3 * (1.7 * i as f64).sin();
+    }
+    chi
+}
+
+/// `chi` as the first shell and a second whose amplitude `amp2` is
+/// `[start, min, max]`, and whose `own` values start from what `of_own` adds.
+fn fitted(
+    chi: Vec<f64>,
+    amp2: [f64; 3],
+    own: &[String],
+    of_own: impl Fn(&mut Parameters, &str),
+) -> Result<FeffitResult, FitError> {
+    let mut params = Parameters::new();
+    for (name, start) in SHELL {
+        params.add_var(name, start);
+    }
+    for own in own {
+        of_own(&mut params, own);
+        params.add_expr(&format!("ss_and_{own}"), &format!("ss + {own}"));
+    }
+    let [start, min, max] = amp2;
+    params.add_var_bounded("amp2", start, min, max).unwrap();
+    let expr = |s: &str| Spec::Expr(s.to_owned());
+    let first = ["amp", "e", "dr", "ss", "0", "0", "0"].map(expr);
+    let second = OWN.map(|[name, other, _]| {
+        let has = own.iter().any(|own| own == name);
+        expr(if has { name } else { other })
+    });
+    let [e0, deltar, sigma2, third, fourth, ei] = second;
+    let second = [expr("amp2"), e0, deltar, sigma2, third, fourth, ei];
+    feffit(&mut params, &mut set(chi, [first, second]))
+}
+
+fn free(params: &mut Parameters, own: &str) {
+    params.add_var(own, if own == "ss2" { 0.005 } else { 0.0 });
+}
+
+fn error(fit: &FeffitResult, name: &str) -> Option<f64> {
+    fit.best.iter().find(|b| b.name == name).unwrap().stderr
+}
+
+/// The uncertainties of the others are those of the fit with the second shell's
+/// own values fixed where they ended, but for the count of the variables.
+#[test]
+fn a_value_that_acts_only_through_one_on_its_bound_costs_the_others_nothing() {
+    for (amp2, bounds) in [(-0.1, [0.5, 0.0, 1.0]), (0.1, [-0.5, -1.0, 0.0])] {
+        let chi = with_sine(shells(amp2));
+        for own in [&["c32"][..], &["c42"], &["ss2"], &["dr2"], &["ss2", "c42"]] {
+            let own: Vec<String> = own.iter().map(|&own| own.to_owned()).collect();
+            let what = format!("{amp2} {own:?}");
+            let fit = fitted(chi.clone(), bounds, &own, free);
+            let fit = fit.unwrap_or_else(|e| panic!("{what}: {e}"));
+            let said = format!("{fit:?}");
+            for told in [
+                r#"on_bound: ["amp2"]"#.to_owned(),
+                format!("without_effect: {own:?}"),
+            ] {
+                assert!(said.contains(&told), "{what}: no {told} in {said}");
+            }
+
+            let end = |name: &str| fit.best.iter().find(|b| b.name == name).unwrap().value;
+            let beside = fitted(chi.clone(), bounds, &own, |params, own| {
+                params.add_fixed(own, end(own));
+            });
+            let beside = beside.unwrap();
+            let of_noise = |fit: &FeffitResult| fit.chi2_reduced.unwrap().sqrt();
+            let scale = of_noise(&fit) / of_noise(&beside);
+            for (name, _) in SHELL {
+                let (got, want) = (error(&fit, name), error(&beside, name));
+                let (got, want) = (got.unwrap(), scale * want.unwrap());
+                assert!(
+                    (got / want - 1.0).abs() < 1e-3,
+                    "{what} {name}: {got} {want}"
+                );
+            }
+            for own in ["amp2".to_owned()].iter().chain(&own) {
+                assert_eq!(error(&fit, own), None, "{what} {own}");
+            }
+            assert!(fit.derived.iter().all(|d| d.stderr.is_none()), "{what}");
+            for [name, _, of] in OWN {
+                let mut second = fit.path_params.iter().filter(|p| p.path == 1);
+                let error = second.find(|p| p.name == of).unwrap().stderr;
+                let none = own.iter().any(|own| own == name);
+                assert_eq!(error.is_none(), none, "{what} {of}");
+            }
+        }
+    }
+}
+
+/// `fit` against larch's `line`: whether larch has uncertainties to compare
+/// with.
+fn as_larch(chi: Vec<f64>, line: &Line) -> bool {
+    let what = format!("{} {:?} {}", line.data, line.own, line.most);
+    let fit = fitted(chi, [0.5, 0.0, line.most], &line.own, free);
+    let fit = fit.unwrap_or_else(|e| panic!("{what}: {e}"));
+    assert!(
+        fit.rfactor <= line.rfactor * 1.0001,
+        "{what}: {} {}",
+        fit.rfactor,
+        line.rfactor
+    );
+    let on = format!("{fit:?}").contains(r#"on_bound: ["amp2"]"#);
+    let alone = on && !line.own.is_empty();
+    let mut any = false;
+    for (name, larchs) in &line.of {
+        let ours = error(&fit, name);
+        let none = on && (name == "amp2" || line.own.contains(name));
+        assert_eq!(ours.is_none(), none, "{what} {name}: {:?}", fit.covar);
+        if let (Some(ours), Some(larchs)) = (ours, larchs[usize::from(alone)]) {
+            // A second shell that follows the noise has a long flat valley of
+            // `amp2`, where each search stops at another value.
+            let within = if name == "amp2" { 0.15 } else { 0.01 };
+            assert!(
+                (ours / larchs - 1.0).abs() < within,
+                "{what} {name}: {ours} {larchs}"
+            );
+            any = true;
+        }
+    }
+    any
+}
+
+#[test]
+fn a_shell_of_negative_amplitude_leaves_the_others_larchs_uncertainties() {
+    let mut any = Vec::new();
+    for line in lines() {
+        if let Ok(amp2) = line.data.parse() {
+            any.push(as_larch(with_sine(shells(amp2)), &line));
+        }
+    }
+    let compared = any.iter().filter(|&&any| any).count();
+    assert!(2 * compared > any.len(), "{compared} of {}", any.len());
+}
+
+#[test]
+fn a_shell_of_noise_leaves_the_others_larchs_uncertainties() {
+    let mut any = Vec::new();
+    let (absent, mut seed) = (shells(0.0), 12345);
+    let (mut chi, mut of) = (Vec::new(), String::new());
+    for line in lines() {
+        if !line.data.starts_with("noise") {
+            continue;
+        }
+        if line.data != of {
+            of.clone_from(&line.data);
+            let noisy = absent.iter().map(|chi| chi + 1e-3 * normal(&mut seed));
+            chi = noisy.collect();
+        }
+        any.push(as_larch(chi.clone(), &line));
+    }
+    let compared = any.iter().filter(|&&any| any).count();
+    assert!(2 * compared > any.len(), "{compared} of {}", any.len());
+}

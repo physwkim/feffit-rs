@@ -574,8 +574,6 @@ versioned independently.
   Cr K, La L3 for V K.
 - MBACK guesses the element of a spectrum not computed yet; it kept that
   of the spectrum picked before.
-- A value that a fit leaves on its min or max shows no ± and says that
-  it is on its bound; the other values keep theirs.
 - The library's `mback`, `mback_norm` and `diffkk` refuse energies that
   run back: `mback` could panic on them, and `mback_norm` matched over
   the wrong points. The app sorts a scan when it reads it.
@@ -614,6 +612,9 @@ versioned independently.
   its points were in order, which bent it.
 - Plot Data sorts a file by its x when it is read; one with rows out of
   order gave a wrong f′ and f″. A raw scan stays as it was recorded.
+- A value that a fit leaves on its min or max shows no ± and says that
+  it is on its bound. One that acts only through it, as the σ² of a path
+  whose amplitude ended at 0, shows none either; the others keep theirs.
 
 ## [0.4.1] - 2026-12-17
 

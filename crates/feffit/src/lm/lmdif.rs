@@ -459,40 +459,21 @@ impl LmResult {
         (1..=4).contains(&self.info)
     }
 
-    /// How much the residual changes with each variable.
-    pub(crate) fn rates(&self) -> Vec<f64> {
-        let mut rates = vec![0.0; self.x.len()];
-        for (j, &of) in self.ipvt.iter().enumerate() {
-            rates[of] = enorm(&self.fjac[j][..=j]);
-        }
-        rates
-    }
-
-    /// The same end with the differences there taken by `steps`.
-    pub(crate) fn differenced<F, E>(&self, mut fcn: F, steps: &[f64]) -> Result<LmResult, E>
-    where
-        F: FnMut(&[f64]) -> Result<Vec<f64>, E>,
-    {
-        let (m, n) = (self.fvec.len(), self.x.len());
-        let mut fjac = Vec::with_capacity(n);
-        for (j, h) in steps.iter().enumerate() {
-            let mut x = self.x.clone();
-            x[j] += h;
-            let there = fcn(&x)?;
-            let change = there.iter().zip(&self.fvec).map(|(a, b)| (a - b) / h);
-            fjac.push(change.collect::<Vec<f64>>());
-        }
+    /// The same end with the variables `of` alone, whose Jacobian is `fjac`.
+    pub(crate) fn of(&self, of: &[usize], mut fjac: Vec<Vec<f64>>) -> LmResult {
+        let (m, n) = (self.fvec.len(), of.len());
         let mut ipvt = vec![0; n];
         let (mut rdiag, mut acnorm, mut wa) = (vec![0.0; n], vec![0.0; n], vec![0.0; n]);
         qrfac(m, n, &mut fjac, &mut ipvt, &mut rdiag, &mut acnorm, &mut wa);
         for (j, d) in rdiag.into_iter().enumerate() {
             fjac[j][j] = d;
         }
-        Ok(LmResult {
+        LmResult {
+            x: of.iter().map(|&j| self.x[j]).collect(),
             ipvt,
             fjac,
             ..self.clone()
-        })
+        }
     }
 
     /// The (unscaled) covariance `(JᵀJ)⁻¹`, computed from the final R and the

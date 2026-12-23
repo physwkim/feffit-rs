@@ -285,12 +285,16 @@ pub struct PeakFit {
     pub components: Vec<Vec<f64>>,
     /// The lineshapes with their fitted values.
     pub lineshapes: Vec<Lineshape>,
-    /// The standard error of each value; `None` where it is fixed or
-    /// [`on_bound`](Self::on_bound), or the fit gives none.
+    /// The standard error of each value; `None` where it is fixed,
+    /// [`on_bound`](Self::on_bound) or [`without_effect`](Self::without_effect),
+    /// or the fit gives none.
     pub errors: Vec<[Option<f64>; 4]>,
     /// The free values (lineshape and parameter) the fit left on an end of
     /// their range, which have no error of their own.
     pub on_bound: Vec<(usize, usize)>,
+    /// The free values that change nothing beside one of those, as the center
+    /// of a step whose width ended at 0. They have no error either.
+    pub without_effect: Vec<(usize, usize)>,
     /// Σ residual² / Σ model², Demeter's R-factor.
     pub rfactor: f64,
     pub chi_square: f64,
@@ -456,6 +460,7 @@ pub fn peak_fit(
     }
     let spread = found.and_then(|f| f.spread(chi_reduced, rfactor).ok());
     let spread = spread.unwrap_or_default();
+    let of_free = |of: Vec<usize>| of.into_iter().map(|k| free[k]).collect();
     let mut errors = vec![[None; 4]; lineshapes.len()];
     for (&(l, i), e) in free.iter().zip(spread.each()) {
         errors[l][i] = e;
@@ -468,7 +473,8 @@ pub fn peak_fit(
         components,
         lineshapes: fitted,
         errors,
-        on_bound: spread.held().into_iter().map(|k| free[k]).collect(),
+        on_bound: of_free(spread.held()),
+        without_effect: of_free(spread.lost()),
         rfactor,
         chi_square,
         chi_reduced,
@@ -522,6 +528,9 @@ impl PeakFit {
                     }
                     None if self.on_bound.contains(&(l, i)) => {
                         (statistic(v, decimals), "(on its bound)".to_owned())
+                    }
+                    None if self.without_effect.contains(&(l, i)) => {
+                        (statistic(v, decimals), "(no effect)".to_owned())
                     }
                     None => (statistic(v, decimals), String::new()),
                 }

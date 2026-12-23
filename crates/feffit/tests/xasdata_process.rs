@@ -1494,6 +1494,32 @@ fn a_value_starting_on_the_end_of_its_range_is_fitted() {
     }
 }
 
+/// A step sharper than the points has no center: anywhere between two of them
+/// it is the same curve. Its height is that of the data all the same.
+#[test]
+fn a_sharp_step_has_no_error_but_its_heights() {
+    let energy: Vec<f64> = (0..101).map(|i| 8960.0 + 0.5 * f64::from(i)).collect();
+    let mut g = XasGroup::from_mu("made", energy.clone(), vec![0.0; energy.len()]);
+    g.e0 = Some(8980.0);
+    let noise = |i: usize| 0.01 * (1.7 * i as f64).sin();
+    let step = |(i, e): (usize, &f64)| noise(i) + if *e > 8980.2 { 1.0 } else { 0.0 };
+    g.flat = Some(energy.iter().enumerate().map(step).collect());
+    for shape in [Shape::Atan, Shape::Logistic] {
+        let mut ls = sound(shape);
+        (ls.values[1], ls.values[2]) = (8980.3, 0.0);
+        let out = peak_fit(&g, PeakSpace::Flat, -15.0, 15.0, &[ls], true).unwrap();
+        // 0.01/√2 a point, over the 29 points above the step
+        let [Some(height), None, None, None] = out.errors[0] else {
+            panic!("{shape:?}: {:?}", out.errors);
+        };
+        assert!((height / 0.0013 - 1.0).abs() < 0.1, "{shape:?}: {height}");
+        assert_eq!(out.on_bound, [(0, 2)], "{shape:?}");
+        let told = out.report();
+        assert!(told.contains("(no effect) width = "), "{told}");
+        assert!(told.contains("(on its bound)"), "{told}");
+    }
+}
+
 /// Nothing but rounding is left of a peak on itself to tell the noise by.
 #[test]
 fn a_peak_matched_exactly_has_no_errors() {

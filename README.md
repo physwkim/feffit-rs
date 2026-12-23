@@ -141,6 +141,7 @@ scripts/ref_feffit.py  # larch.xafs.feffit residual reference (needs xraylarch)
 scripts/ref_feffit_fit.py  # larch.xafs.feffit end-to-end fit reference
 scripts/ref_feffit_multikw.py # larch feffit reference for a kweight=[1,2,3] fit
 scripts/ref_feffit_bounds.py  # larch feffit reference for a bounded-variable fit
+scripts/ref_feffit_held.py    # larch feffit reference for fits that end with a value on its bound
 scripts/ref_feffit_multidataset.py # larch feffit reference for a 2-dataset simultaneous fit
 scripts/ref_feffit_outputs.py # larch feffit save_outputs (chi(R)/chi(q)) reference
 scripts/ref_feffit_bkg.py     # larch feffit reference for a refine_bkg fit
