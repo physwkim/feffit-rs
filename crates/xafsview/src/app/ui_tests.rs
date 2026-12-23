@@ -7577,24 +7577,20 @@ mod output_files {
             ("insitu_ui.rs apply_mcp", "map.dat"),
             ("insitu_ui.rs controls", "as apply_mcp"),
             ("peak_fit_ui.rs save_to", "peaks.txt"),
-            (
-                "plot_data.rs write_composite",
-                "a dialog names it: its module's tests",
-            ),
-            (
-                "plot_data.rs write_composite_table",
-                "a dialog names it: its module's tests",
-            ),
+            ("plot_data.rs write_composite", "plotdata.result"),
+            ("plot_data.rs write_composite_table", "plotdata.dat"),
             ("timeres_ui.rs save_to", "measured_time.txt"),
         ];
         /// The columns a file holds as they are.
-        const HELD: [(&str, &[&str]); 6] = [
+        const HELD: [(&str, &[&str]); 8] = [
             ("cu_000.xmu", &["energy", "mu"]),
             ("k.chi", &["k", "chi"]),
             ("r.chi", &["r", "chir_mag", "chir_re", "chir_im"]),
             ("e.bkg", &["energy", "bkg"]),
             ("saved.prj", &["energy", "mu", "i0", "signal", "stddev"]),
             ("map.dat", &["norm"]),
+            ("plotdata.result", &["energy", "norm"]),
+            ("plotdata.dat", &["energy", "norm"]),
         ];
         let named: std::collections::BTreeSet<String> =
             WRITERS.iter().map(|(w, _)| (*w).to_owned()).collect();
@@ -7701,9 +7697,20 @@ mod output_files {
                     json!({"files": [timeless], "save": out.join("measured_time.txt")}),
                 ),
                 ("wavelet", json!({})),
+                (
+                    "plot_data",
+                    json!({"graph_item": "norm", "action": "add_groups"}),
+                ),
             ] {
                 // A refusal makes no file.
                 let _ = bench.call(tool, &args);
+            }
+            for name in ["plotdata.result", "plotdata.dat"] {
+                bench.h.run();
+                crate::desktop::SAVE_TO.set(Some(out.join(name)));
+                let save = bench.h.get_by_label("Save in single file…");
+                save.click_accesskit();
+                bench.h.run();
             }
             let app = bench.h.state_mut();
             if let Some(csv) = app.wavelet.result_csv(&app.session.groups) {
@@ -7743,10 +7750,13 @@ mod output_files {
                 whole.keys()
             );
         }
-        /// A mark for a missing number that no comment of the file explains.
+        /// A mark for a missing number that neither a comment of the file nor its
+        /// first heading explains.
         fn unexplained(text: &str) -> Option<&str> {
             let (comments, rows): (Vec<_>, Vec<_>) = text.lines().partition(|l| l.starts_with('#'));
+            let heading = rows.first().and_then(|l| l.split('\t').next());
             let told = comments.into_iter().filter(|l| !l.contains('\t'));
+            let told = told.chain(heading.filter(|h| h.contains(" = ")));
             let told: Vec<&str> = told.flat_map(str::split_whitespace).collect();
             let mut words = rows.into_iter().flat_map(str::split_whitespace);
             words.find(|w| ["nan", "NaN", "n/a", "—"].contains(w) && !told.contains(w))
@@ -7760,6 +7770,11 @@ mod output_files {
         for column in names {
             let files = written(Some(column));
             for (name, text) in &files {
+                // The headers of these two do not say it.
+                let untold = name.ends_with(".xmu") || name.ends_with(".bkg");
+                if let Some(mark) = unexplained(text).filter(|_| !untold) {
+                    wrong.push(format!("{column}: {name} does not say what {mark} means"));
+                }
                 let (had, has) = (zeros(&whole[name]), zeros(text));
                 if has > had {
                     wrong.push(format!("{column}: {name} holds {} zero(s) more", has - had));

@@ -1697,6 +1697,9 @@ fn write_composite(
     // are shared by every curve in the composite).
     let _ = writeln!(s, "# x-axis: {xlabel}");
     let _ = writeln!(s, "# y-axis: {ylabel}");
+    if any_missing(traces) {
+        let _ = writeln!(s, "# {NO_VALUE}");
+    }
     for (i, (label, x, y)) in traces.iter().enumerate() {
         // A blank line separates curves (but not the first from the header), so
         // each curve parses back as its own block.
@@ -1724,6 +1727,26 @@ fn shared_x_grid(traces: &[(String, Vec<f64>, Vec<f64>)]) -> bool {
     }
 }
 
+/// What a table's mark for a missing number means.
+const NO_VALUE: &str = "NaN = no value";
+
+/// The heading of a table's x column, which says what NaN means where a value
+/// is `missing`. The wide layouts have no other place for it: Origin and
+/// [`parse_series_dat`](crate::insitu_ui::parse_series_dat) take one line of
+/// headings, and the others are the curves' names.
+pub(crate) fn x_heading(label: &str, missing: bool) -> String {
+    if missing {
+        format!("{label}, {NO_VALUE}")
+    } else {
+        label.to_owned()
+    }
+}
+
+fn any_missing(traces: &[(String, Vec<f64>, Vec<f64>)]) -> bool {
+    let mut values = traces.iter().flat_map(|(_, x, y)| x.iter().chain(y));
+    values.any(|v| v.is_nan())
+}
+
 /// Write the displayed curves as the original XAFSView "Save in single file"
 /// **wide table**: TAB-separated columns, a header label row, and `{:.6}` fixed
 /// values, with CRLF line endings — the LabVIEW byte layout of `XANES.dat` /
@@ -1746,6 +1769,7 @@ fn write_composite_table(
     xlabel: &str,
 ) -> std::io::Result<()> {
     let mut s = String::new();
+    let xlabel = x_heading(xlabel, any_missing(traces));
 
     let mut push_row = |cells: &[String], trailing_tab: bool| {
         s.push_str(&cells.join("\t"));
@@ -1757,7 +1781,7 @@ fn write_composite_table(
 
     if shared_x_grid(traces) {
         // Header: x-label then one curve label each, with the trailing tab.
-        let mut hdr = vec![xlabel.to_owned()];
+        let mut hdr = vec![xlabel];
         hdr.extend(traces.iter().map(|(label, ..)| one_line(label)));
         push_row(&hdr, true);
 
@@ -1772,7 +1796,7 @@ fn write_composite_table(
         // Header: an (x-label, curve-label) pair per curve, with the trailing tab.
         let mut hdr = Vec::with_capacity(traces.len() * 2);
         for (label, ..) in traces {
-            hdr.push(xlabel.to_owned());
+            hdr.push(xlabel.clone());
             hdr.push(one_line(label));
         }
         push_row(&hdr, true);
@@ -2492,6 +2516,51 @@ mod tests {
         assert_eq!(b1.column(0).unwrap(), &[0.0, 0.5]);
         assert_eq!(b1.column(1).unwrap(), &[9.0, 8.0]);
         let _ = std::fs::remove_file(&p);
+    }
+
+    /// Every format says what NaN means where a curve has a value missing, and
+    /// opens as it does without.
+    #[test]
+    fn a_saved_table_says_what_nan_means() {
+        use crate::insitu_ui::parse_series_dat;
+        use crate::plot_files::load_result;
+        use feffit::xasdata::ColumnFile;
+        let p = std::env::temp_dir().join(format!("xafsview_nan_{}.dat", std::process::id()));
+        let curve = |label: &str, shift: f64, last: f64| {
+            let x = vec![1.0 + shift, 2.0 + shift, 3.0 + shift];
+            (label.to_owned(), x, vec![4.0, 5.0, last])
+        };
+        let note = ", NaN = no value";
+        for (shift, last) in [(0.0, 6.0), (0.0, f64::NAN), (0.5, 6.0), (0.5, f64::NAN)] {
+            let traces = [curve("a", 0.0, last), curve("b", shift, 6.0)];
+            let said = if last.is_nan() { note } else { "" };
+            write_composite_table(&p, &traces, "Energy (eV)").unwrap();
+            let text = std::fs::read_to_string(&p).unwrap();
+            let x = format!("Energy (eV){said}");
+            let heading = if shift == 0.0 {
+                format!("{x}\ta\tb\t\r\n")
+            } else {
+                format!("{x}\ta\t{x}\tb\t\r\n")
+            };
+            assert!(text.starts_with(&heading), "{text}");
+            let map = parse_series_dat(&text).unwrap();
+            assert_eq!(map.labels, ["a", "b"]);
+            assert_eq!(map.rows[0][2].is_nan(), last.is_nan());
+            let read = ColumnFile::from_path(&p).unwrap();
+            assert_eq!(read.guess_roles().energy, Some(0), "{:?}", read.labels);
+
+            write_composite(&p, &traces, "x", "y").unwrap();
+            let text = std::fs::read_to_string(&p).unwrap();
+            assert_eq!(text.contains("\n# NaN = no value\n"), last.is_nan());
+            let (curves, unread) = load_result(&p);
+            assert!(unread.is_empty(), "{unread:?}");
+            let read: Vec<_> = curves
+                .iter()
+                .map(|c| (&*c.label, &*c.x_label, &*c.y_label, c.y.len()))
+                .collect();
+            assert_eq!(read, [("a", "x", "y", 3), ("b", "x", "y", 3)]);
+        }
+        std::fs::remove_file(&p).unwrap();
     }
 
     /// Neither format puts a number where a curve has none.

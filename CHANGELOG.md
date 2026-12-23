@@ -615,6 +615,8 @@ versioned independently.
 - A value that a fit leaves on its min or max shows no ± and says that
   it is on its bound. One that acts only through it, as the σ² of a path
   whose amplitude ended at 0, shows none either; the others keep theirs.
+- A Plot Data file with NaN in place of a missing value says what it
+  means, in the heading of its x column.
 
 ## [0.4.1] - 2026-12-17
 

@@ -34,6 +34,7 @@ use crate::chi_io::one_line;
 use crate::group_tools::Said;
 use crate::limit::{Limit, free};
 use crate::plot::{BLUE, ORANGE, RED};
+use crate::plot_data::x_heading;
 use crate::scene3d::{Axes3d, Axis, Scene3d, finite_span, grid_surface};
 use crate::session::{Groups, Held, Stamp};
 use crate::wavelet::plasma;
@@ -83,10 +84,14 @@ impl SeriesMap {
         }
     }
 
+    fn displayed(&self, reference: Option<usize>) -> impl Iterator<Item = f64> {
+        let cells = (0..self.rows.len()).flat_map(|i| (0..self.x.len()).map(move |j| (i, j)));
+        cells.map(move |(i, j)| self.display(reference, i, j))
+    }
+
     /// `(min, max)` over all displayed values, if there are any.
     fn display_range(&self, reference: Option<usize>) -> Option<(f64, f64)> {
-        let cells = (0..self.rows.len()).flat_map(|i| (0..self.x.len()).map(move |j| (i, j)));
-        finite_span(cells.map(|(i, j)| self.display(reference, i, j)))
+        finite_span(self.displayed(reference))
     }
 
     /// The displayed value at `(row, col)` in words.
@@ -131,7 +136,8 @@ impl SeriesMap {
     /// [`parse_series_dat`] and directly importable in OriginPro (first row as
     /// column long names; worksheet → matrix → contour for the image).
     pub fn to_dat(&self, reference: Option<usize>) -> String {
-        let mut s = String::from(self.kind.x_label());
+        let missing = self.displayed(reference).any(f64::is_nan);
+        let mut s = x_heading(self.kind.x_label(), missing);
         for l in &self.labels {
             s.push('\t');
             s.push_str(&one_line(l));
@@ -1638,6 +1644,36 @@ mod tests {
         assert_eq!(back.x, m.x);
         for (a, b) in back.rows.iter().flatten().zip(m.rows.iter().flatten()) {
             assert!((a - b).abs() < 1e-6);
+        }
+    }
+
+    /// An export with a value missing says what NaN means, in the heading of its
+    /// x, and opens as one without; saved again, it is the same file.
+    #[test]
+    fn an_export_says_what_nan_means() {
+        for (kind, heading) in [
+            (SeriesKind::Xanes, "Energy (eV)"),
+            (SeriesKind::Rdf, "R (angstrom)"),
+        ] {
+            let mut m = SeriesMap {
+                kind,
+                x: vec![1.0, 2.0, 3.0],
+                labels: vec!["s0".into(), "s1".into()],
+                rows: vec![vec![1.0, 2.0, 3.0], vec![2.0, 2.75, 3.75]],
+            };
+            let whole = m.to_dat(None);
+            assert!(
+                whole.starts_with(&format!("{heading}\ts0\ts1\n")),
+                "{whole}"
+            );
+            m.rows[0][2] = f64::NAN;
+            let text = m.to_dat(None);
+            let first = format!("{heading}, NaN = no value\ts0\ts1\n");
+            assert!(text.starts_with(&first), "{text}");
+            let back = parse_series_dat(&text).expect("round trip");
+            assert!(back.kind == kind && back.x == m.x && back.labels == m.labels);
+            assert!(back.rows[0][2].is_nan() && back.rows[1] == m.rows[1]);
+            assert_eq!(back.to_dat(None), text);
         }
     }
 
