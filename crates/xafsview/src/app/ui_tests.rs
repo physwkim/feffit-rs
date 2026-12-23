@@ -9539,42 +9539,24 @@ fn in_kev(scan: &str) -> String {
     scan.lines().map(line).collect()
 }
 
-/// A scan with its energies in keV makes the group the same scan in eV does,
-/// and is told of, wherever it is loaded and whatever is loaded beside it.
-#[test]
-fn a_scan_in_kev_is_the_one_in_ev_where_it_is_loaded() {
-    use crate::mcp::McpRequest;
-    let ev = foil_scan(0.0, 0.0);
-    let kev = in_kev(&ev);
-    let files = [("ev.dat", &*ev), ("kev.dat", &kev)];
-    let told = "kev.dat: energies guessed to be in keV, converted to eV";
-    let check = |h: &Harness<'static, XafsViewApp>, reply: &str, by: &str| {
-        let groups = &h.state().session.groups;
-        assert_eq!(labels(h), ["ev", "kev"], "{by}");
-        assert_eq!(groups[0].energy, groups[1].energy, "{by}");
-        assert_eq!(groups[0].mu, groups[1].mu, "{by}");
-        assert_eq!(groups[0].e0, groups[1].e0, "{by}");
-        for text in [&*h.state().status.text(None), reply] {
-            assert_eq!(text.matches("guessed").count(), 1, "{by}: {text}");
-            assert!(text.contains(told), "{by}: {text}");
-        }
-    };
+/// `check` what two scans are loaded as, and told of, by each way they come
+/// in: `load_data`, Autobk Start and the watcher.
+fn loaded_each_way(
+    test: &str,
+    files: [(&str, &str); 2],
+    check: impl Fn(&Harness<'static, XafsViewApp>, &str, &str),
+) {
     let load_data = |h: &mut Harness<'static, XafsViewApp>, paths: Vec<std::path::PathBuf>| {
-        let (tx, mut rx) = tokio::sync::oneshot::channel();
-        let ctx = h.ctx.clone();
-        h.state_mut()
-            .handle_mcp_request(McpRequest::LoadData { paths, reply: tx }, &ctx);
-        settle(h);
-        rx.try_recv().unwrap().unwrap()
+        output_files::ask(h, |reply| crate::mcp::McpRequest::LoadData { paths, reply }).unwrap()
     };
     for by in ["load_data one by one", "load_data at once", "Autobk Start"] {
-        let dir = folder("kevload", &files);
+        let dir = folder(test, &files);
         let paths = files.map(|(name, _)| dir.join(name));
         let mut h = harness();
         let reply = match by {
             "Autobk Start" => {
                 load(&mut h, &paths);
-                told.to_owned()
+                h.state().status.text(None)
             }
             "load_data at once" => load_data(&mut h, paths.to_vec()),
             _ => paths.map(|p| load_data(&mut h, vec![p])).join("\n"),
@@ -9583,11 +9565,13 @@ fn a_scan_in_kev_is_the_one_in_ev_where_it_is_loaded() {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    let dir = folder("kevwatch", &files[..1]);
+    let [first, (second, scan)] = files;
+    let dir = folder(test, &[first]);
     let mut h = harness();
-    load(&mut h, &[dir.join("ev.dat")]);
+    load(&mut h, &[dir.join(first.0)]);
     let mut watch = |action: &str| {
-        let args = json!({"action": action, "dir": dir, "pattern": "kev", "interval": 3600});
+        let pattern = second.split('.').next().unwrap();
+        let args = json!({"action": action, "dir": dir, "pattern": pattern, "interval": 3600});
         let args = serde_json::from_value(args).unwrap();
         let app = h.state_mut();
         let told = app
@@ -9597,12 +9581,153 @@ fn a_scan_in_kev_is_the_one_in_ev_where_it_is_loaded() {
         told.unwrap()
     };
     watch("start");
-    std::fs::write(dir.join("kev.dat"), &kev).unwrap();
+    std::fs::write(dir.join(second), scan).unwrap();
     watch("check");
     watch("stop");
     let status = watch("status");
     check(&h, &status, "watcher");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A scan with its energies in keV makes the group the same scan in eV does,
+/// and is told of, wherever it is loaded and whatever is loaded beside it.
+#[test]
+fn a_scan_in_kev_is_the_one_in_ev_where_it_is_loaded() {
+    let ev = foil_scan(0.0, 0.0);
+    let kev = in_kev(&ev);
+    let told = "kev.dat: energies guessed to be in keV, converted to eV";
+    let files = [("ev.dat", &*ev), ("kev.dat", &kev)];
+    loaded_each_way("kevload", files, |h, reply, by| {
+        let groups = &h.state().session.groups;
+        assert_eq!(labels(h), ["ev", "kev"], "{by}");
+        assert_eq!(groups[0].energy, groups[1].energy, "{by}");
+        assert_eq!(groups[0].mu, groups[1].mu, "{by}");
+        assert_eq!(groups[0].e0, groups[1].e0, "{by}");
+        for text in [&*h.state().status.text(None), reply] {
+            assert_eq!(text.matches("guessed").count(), 1, "{by}: {text}");
+            assert!(text.contains(told), "{by}: {text}");
+        }
+    });
+}
+
+/// A file with one column beside its energies, whatever that is called, is
+/// read as a μ(E) wherever it is loaded.
+#[test]
+fn a_two_column_scan_is_read_as_mu_where_it_is_loaded() {
+    let rows: Vec<&str> = CU_XMU.lines().filter(|l| !l.starts_with('#')).collect();
+    let (e, mu): (Vec<f64>, Vec<f64>) = rows
+        .iter()
+        .map(|l| {
+            let mut w = l.split_whitespace().map(|w| w.parse::<f64>().unwrap());
+            (w.next().unwrap(), w.next().unwrap())
+        })
+        .unzip();
+    for header in ["", "# energy i0\n", "# energy it\n", "# energy counts\n"] {
+        let scan = format!("{header}{}\n", rows.join("\n"));
+        loaded_each_way(
+            "twocol",
+            [("a.dat", &scan), ("b.dat", &scan)],
+            |h, _, by| {
+                assert_eq!(labels(h), ["a", "b"], "{header:?} {by}");
+                for g in h.state().session.groups.iter() {
+                    assert_eq!((&g.energy, &g.mu), (&e, &mu), "{header:?} {by}");
+                }
+            },
+        );
+    }
+}
+
+/// No guess gives I₀ and Iₜ one column, or either the energies'; a role the
+/// file has no column for stands as "none", and a scan is not built without it.
+#[test]
+fn a_role_with_no_column_left_is_none() {
+    use egui::accesskit::Role::ComboBox;
+    let mut h = harness();
+    let cases = [
+        ("", "0.5", "raw: energy 0:col1, mu 1:col2"),
+        ("# energy xmu", "0.5", "raw: energy 0:energy, mu 1:xmu"),
+        (
+            "# counts energy",
+            "9000",
+            "raw: energy 1:energy, mu 0:counts",
+        ),
+        (
+            "",
+            "0.5 0.4",
+            "transmission: energy 0:col1, i0 1:col2, it 2:col3",
+        ),
+        (
+            "# energy it monitor",
+            "0.5 0.4",
+            "transmission: energy 0:energy, i0 2:monitor, it 1:it",
+        ),
+        (
+            "# energy detector i0",
+            "0.5 0.4",
+            "transmission: energy 0:energy, i0 2:i0, it 1:detector",
+        ),
+        (
+            "# monitor detector energy",
+            "0.5 9000",
+            "transmission: energy 2:energy, i0 1:detector, it 0:monitor",
+        ),
+        ("", "", "raw: energy 0:col1, mu none"),
+    ];
+    for (i, (header, row, mode)) in cases.into_iter().enumerate() {
+        let rows: String = (1..9).map(|i| format!("{i} {row}\n")).collect();
+        let name = format!("{i}.dat");
+        let dir = folder("roleguess", &[(&name, &format!("{header}\n{rows}"))]);
+        let staged = json!({"clear": true, "stage": [dir.join(name)]});
+        let reply = open_data(&mut h, staged).unwrap();
+        assert!(reply.contains(&format!("\nmode: {mode}\n")), "{reply}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    let mu = h.get_by_role_and_label(ComboBox, "μ column").value();
+    assert_eq!(mu.as_deref(), Some("none"));
+
+    let one = "8900\n9000\n9100\n9200\n9300\n";
+    let two = "8900 1\n9000 1\n9100 2\n9200 2\n9300 2\n";
+    let dir = folder("rolenone", &[("one.dat", one), ("two.dat", two)]);
+    let paths = vec![dir.join("one.dat")];
+    let told = output_files::ask(&mut h, |reply| crate::mcp::McpRequest::LoadData {
+        paths,
+        reply,
+    });
+    assert!(told.unwrap_err().contains("Raw mode needs a μ column"));
+    let staged = json!({"clear": true, "stage": [dir.join("two.dat")], "mode": "transmission"});
+    let reply = open_data(&mut h, staged).unwrap();
+    let mode = "\nmode: transmission: energy 0:col1, i0 1:col2, it none\n";
+    assert!(reply.contains(mode), "{reply}");
+    let refused = open_data(&mut h, json!({"start": true})).unwrap_err();
+    assert!(
+        refused.contains("Transmission mode needs an It column"),
+        "{refused}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A header count that takes a picked column away has it guessed again beside
+/// the picks that stay.
+#[test]
+fn a_column_taken_away_is_not_guessed_onto_the_other_pick() {
+    let text = format!("{}{}", "8900 3 2 1\n".repeat(4), "9000 3 2\n".repeat(8));
+    let dir = folder("rolepicks", &[("a.dat", &text)]);
+    let mut h = harness();
+    let staged = json!({"stage": [dir.join("a.dat")], "i0": "2", "it": "3"});
+    let reply = open_data(&mut h, staged).unwrap();
+    assert!(reply.contains("i0 2:col3, it 3:col4"), "{reply}");
+    let reply = open_data(&mut h, json!({"header_lines": 4})).unwrap();
+    assert!(reply.contains("i0 2:col3, it 1:col2"), "{reply}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The reply to an `open_data` call.
+fn open_data(
+    h: &mut Harness<'static, XafsViewApp>,
+    args: serde_json::Value,
+) -> Result<String, String> {
+    let args = serde_json::from_value(args).unwrap();
+    output_files::ask(h, |reply| crate::mcp::McpRequest::OpenData { args, reply })
 }
 
 /// The unit chosen for the energies stays with the column it was chosen for:
