@@ -7,13 +7,22 @@ const CU_XMU: &str = include_str!("../../../feffit/tests/data/cu.xmu");
 const SHORT: &str = "# energy mu\n8900 0.1\n8910 0.1\n8920 1.0\n8930 1.0\n8940 1.0\n";
 
 fn harness() -> Harness<'static, XafsViewApp> {
+    harness_with(|_| ())
+}
+
+fn harness_with(
+    started: impl FnOnce(&eframe::CreationContext<'_>),
+) -> Harness<'static, XafsViewApp> {
     let mut builder = Harness::builder()
         .wgpu()
         .with_size(egui::vec2(1400.0, 1600.0));
     if crate::fonts::system_cjk_font().is_none() {
         builder = builder.allow_missing_glyphs();
     }
-    builder.build_eframe(|cc| XafsViewApp::new(cc, None))
+    builder.build_eframe(|cc| {
+        started(cc);
+        XafsViewApp::new(cc, None)
+    })
 }
 
 /// A fresh folder holding `files`, since the app writes its outputs beside them.
@@ -21,10 +30,14 @@ fn folder(test: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("xafsview-ui-{test}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    put_files(&dir, files);
+    dir
+}
+
+fn put_files(dir: &std::path::Path, files: &[(&str, &str)]) {
     for (name, text) in files {
         std::fs::write(dir.join(name), text).unwrap();
     }
-    dir
 }
 
 fn click(h: &mut Harness<'static, XafsViewApp>, label: &str) {
@@ -473,6 +486,8 @@ fn a_run_with_nothing_changed_gives_the_group_again() {
 
 #[path = "../../../feffit/tests/common/range_cases.rs"]
 mod range_cases;
+
+mod project_file;
 
 /// The Autobk tab with "auto" taken off holds the values a saved project does,
 /// and they give the group again.
@@ -9205,6 +9220,8 @@ mod output_files {
                 if let Some(name) = words.nth(1).and_then(|w| w.split(['(', '<']).next()) {
                     within = name.to_owned();
                 }
+                // A lock's takes nothing.
+                let line = line.replace(".write()", "");
                 let writes = ["write_named(", "write_typed(", ".write("];
                 if writes.iter().any(|w| line.contains(w)) && !line.trim().starts_with("//") {
                     let file = path.file_name().unwrap().to_string_lossy();
@@ -22864,6 +22881,10 @@ struct ToolBench {
 
 impl ToolBench {
     fn new(test: &str) -> Self {
+        Self::with(harness, test)
+    }
+
+    fn with(harness: impl FnOnce() -> Harness<'static, XafsViewApp>, test: &str) -> Self {
         // Short spectra keep the edits and the reductions quick.
         let near_edge = |text: &str| -> String {
             let near = |l: &&str| {

@@ -61,6 +61,12 @@ pub fn take_value<T: Stored>(root: &mut Group, name: &str) -> Result<T, ProjectE
     taken.map_err(|e| e.inside(PROJECT))
 }
 
+/// [`take_value`] of what a file may be without.
+pub fn take_if_there<T: Stored>(root: &mut Group, name: &str) -> Result<Option<T>, ProjectError> {
+    let there = matches!(root.members.get(PROJECT), Some(Member::Group(project)) if project.members.contains_key(name));
+    there.then(|| take_value(root, name)).transpose()
+}
+
 /// That the field `limit` is of can have the `value` found at `place`.
 pub fn within<T: PartialOrd + Display>(
     limit: &Limit<T>,

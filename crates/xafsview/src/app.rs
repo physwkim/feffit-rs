@@ -3,10 +3,13 @@
 //! Phase 0 wires the skeleton and makes the **Folders** tab functional.
 
 mod graph;
+#[cfg(test)]
+mod project;
 
 use std::collections::HashMap;
 
 use eframe::egui;
+use eframe::egui_wgpu::RenderState;
 use feffit::xasdata::{Folders, ReadError, ReduceError, ReduceParams, Stages, XasGroup};
 use feffit::xasproc::mathutils::finite_span;
 use rsplot::widget::form;
@@ -494,28 +497,37 @@ impl XafsViewApp {
         // UI and rsplot axis labels can render the superscript/subscript math
         // glyphs the default font lacks (Å⁻¹, kʷ, χ²ᵣ).
         crate::fonts::install_fallback(&cc.egui_ctx);
-        let (mcp_shot_tx, mcp_shot_rx) = std::sync::mpsc::channel();
-
-        // Restore the persisted Settings choices before anything draws; first
-        // run (or no storage) falls back to the defaults.
-        let prefs: Option<Prefs> = cc.storage.and_then(|s| eframe::get_value(s, PREFS_KEY));
-        let ui_scale = prefs.as_ref().map_or(DEFAULT_UI_SCALE, |p| p.ui_scale);
-        let dark_mode = prefs.as_ref().is_none_or(|p| p.dark);
-        cc.egui_ctx.set_zoom_factor(ui_scale);
-        if !dark_mode {
-            cc.egui_ctx.set_visuals(egui::Visuals::light());
-        }
-        apply_form_density(&cc.egui_ctx);
-
-        let mut session = Session::new();
-        if let Some(p) = &prefs {
-            p.apply_folders(&mut session.folders);
-        }
-
         let render_state = cc
             .wgpu_render_state
             .as_ref()
             .expect("eframe must use the wgpu renderer (NativeOptions.renderer = Wgpu)");
+        let mut app = Self::started(render_state);
+
+        // Restore the persisted Settings choices before anything draws; first
+        // run (or no storage) falls back to the defaults.
+        let prefs: Option<Prefs> = cc.storage.and_then(|s| eframe::get_value(s, PREFS_KEY));
+        if let Some(p) = &prefs {
+            app.ui_scale = p.ui_scale;
+            app.dark_mode = p.dark;
+            p.apply_folders(&mut app.session.folders);
+        }
+        cc.egui_ctx.set_zoom_factor(app.ui_scale);
+        if !app.dark_mode {
+            cc.egui_ctx.set_visuals(egui::Visuals::light());
+        }
+        apply_form_density(&cc.egui_ctx);
+
+        if let Some(port) = mcp_port {
+            app.mcp_port = port;
+            app.start_mcp(&cc.egui_ctx);
+        }
+        *app
+    }
+
+    /// The app with no preferences read, no session and no server. In a box, as
+    /// it is large for a stack.
+    fn started(render_state: &RenderState) -> Box<Self> {
+        let (mcp_shot_tx, mcp_shot_rx) = std::sync::mpsc::channel();
 
         let mut plot = crate::plot::Plot::new(render_state, 0);
         plot.set_graph_title("XAFSView");
@@ -552,8 +564,8 @@ impl XafsViewApp {
         let powder = PowderWindow::default();
         let plot_sites = PlotSitesWindow::new(render_state);
 
-        let mut app = Self {
-            session,
+        Box::new(Self {
+            session: Session::new(),
             // Open on Folders — the flow entry point where the working
             // directories are set before any data is loaded.
             tab: Tab::Folders,
@@ -609,22 +621,18 @@ impl XafsViewApp {
             about_open: false,
             status: Default::default(),
             jobs: Default::default(),
-            ui_scale,
+            ui_scale: DEFAULT_UI_SCALE,
             ui_scale_edited: false,
-            dark_mode,
+            dark_mode: true,
             mcp: None,
-            mcp_port: mcp_port.unwrap_or(mcp::DEFAULT_PORT),
+            mcp_port: mcp::DEFAULT_PORT,
             mcp_job_reply: None,
             mcp_feff_reply: None,
             mcp_shot_replies: Vec::new(),
             mcp_shot_tx,
             mcp_shot_rx,
             insitu_rebuild_after_reduce: false,
-        };
-        if mcp_port.is_some() {
-            app.start_mcp(&cc.egui_ctx);
-        }
-        app
+        })
     }
 
     /// Start the embedded MCP server on [`mcp_port`](Self::mcp_port), reporting

@@ -1,0 +1,568 @@
+//! The whole session in a project file.
+
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+use serde_json::json;
+
+use super::super::project::{Project, Saved};
+use super::*;
+use crate::project::Part as _;
+use feffit::project::{Group, Member, Stored as _};
+
+/// A program a project can be opened in.
+struct Program {
+    bench: ToolBench,
+    gpu: RenderState,
+}
+
+impl Program {
+    /// Just started, with `folders`.
+    fn started(folders: Folders) -> Self {
+        let mut gpu = None;
+        let mut h = harness_with(|cc| gpu.clone_from(&cc.wgpu_render_state));
+        h.state_mut().session.folders = folders;
+        let client = crate::mcp::TestClient::new(h.ctx.clone());
+        let dir = Default::default();
+        let bench = ToolBench { h, client, dir };
+        let gpu = gpu.unwrap();
+        Self { bench, gpu }
+    }
+
+    /// With something in all that a file has of a session, and nothing else.
+    fn full(test: &str) -> Self {
+        let mut gpu = None;
+        let harness = || harness_with(|cc| gpu.clone_from(&cc.wgpu_render_state));
+        let mut bench = ToolBench::with(harness, test);
+        let app = bench.h.state_mut();
+        app.open_data = Default::default();
+        app.atoms_tab.restore(app.atoms_tab.saved());
+        let theory = bench.dir.join("theory.chi");
+        let lcf = json!({"target": "cu_001", "standards": ["cu_000", "cu_002"], "series": true});
+        let step = json!([{"shape": "atan"}]);
+        let peak = json!({"groups": ["cu_000", "cu_001"], "lineshapes": step});
+        for (tool, args) in [
+            ("theory", json!({"path": theory})),
+            ("run_multi_autobk", json!({})),
+            ("select_groups", json!({"indices": [1, 0, 2]})),
+            ("set_params", json!({"feffit": {"kmin": 3.5, "kweight": 2}})),
+            ("run_fit", json!({"mode": "fit"})),
+            ("feffit_graph", json!({"space": "r", "show_all_fits": true})),
+            ("feffit_batch", json!({"action": "run_all", "path_to": 1})),
+            ("wavelet", json!({"rmin": 0.5, "rmax": 4})),
+            ("mback", json!({"spectrum": "cu_001"})),
+            ("lcf", lcf),
+            ("peak_fit", peak),
+            (
+                "watcher",
+                json!({"action": "status", "pattern": "cu_*", "kind": "wildcard"}),
+            ),
+            ("set_tab", json!({"tab": "Autobk"})),
+        ] {
+            bench.call(tool, &args).unwrap();
+        }
+        bench.set_windows(false);
+        let gpu = gpu.unwrap();
+        Self { bench, gpu }
+    }
+
+    fn app(&self) -> &XafsViewApp {
+        self.bench.h.state()
+    }
+
+    /// The session as a file has it.
+    fn file(&self) -> Group {
+        let Saved { root, left_out } = self.app().put_project().unwrap();
+        assert!(left_out.is_empty(), "{left_out:?}");
+        root
+    }
+
+    fn open(&mut self, root: &Group) {
+        let project = Project::take(crate::project::reopened(root)).unwrap();
+        let h = &mut self.bench.h;
+        let ctx = h.ctx.clone();
+        h.state_mut().open_project(project, &self.gpu, &ctx);
+    }
+
+    /// Calls the tool and opens `root` before what it started is done.
+    fn open_during(
+        &mut self,
+        tool: &str,
+        args: &serde_json::Value,
+        root: &Group,
+    ) -> Result<String, String> {
+        let Self { bench, gpu } = self;
+        let ctx = bench.h.ctx.clone();
+        let mut project = Some(Project::take(root.clone()).unwrap());
+        bench.client.call(tool, args, |req| match req {
+            Some(req) => bench.h.state_mut().handle_mcp_request(req, &ctx),
+            None => {
+                let project = project.take().expect("the call is not answered");
+                bench.h.state_mut().open_project(project, gpu, &ctx);
+            }
+        })
+    }
+
+    /// Another program that opened `root`, with the folders of this one.
+    fn beside(&self, root: &Group) -> Self {
+        let mut other = Self::started(self.app().session.folders.clone());
+        other.open(root);
+        let app = other.bench.h.state_mut();
+        (app.tab, app.show_all_groups) = (self.app().tab, self.app().show_all_groups);
+        other
+    }
+
+    fn picture(&mut self, tab: Tab, window: Option<&str>) -> Vec<u8> {
+        let bench = &mut self.bench;
+        bench.set_windows(false);
+        let app = bench.h.state_mut();
+        let was = std::mem::replace(&mut app.tab, tab);
+        if let Some(name) = window {
+            *app.mcp_window_slot(name).unwrap().0 = true;
+        }
+        bench.h.ctx.memory_mut(egui::Memory::reset_areas);
+        for _ in 0..4 {
+            bench.h.step();
+        }
+        let picture = bench.h.render().unwrap().into_raw();
+        bench.set_windows(false);
+        bench.h.state_mut().tab = was;
+        picture
+    }
+}
+
+/// The first lines two files do not both have. As text, where a NaN is the
+/// same as another.
+fn difference(a: &Group, b: &Group) -> Option<String> {
+    let [a, b] = [a, b]
+        .map(|root| -> Vec<String> { format!("{root:#?}").lines().map(str::to_owned).collect() });
+    (a != b).then(|| changed(&a, &b))
+}
+
+/// The windows and tabs that draw what a file has of them.
+const DRAWN: [(Tab, Option<&str>); 9] = [
+    (Tab::Autobk, None),
+    (Tab::Feffit, None),
+    (Tab::Atoms, None),
+    (Tab::Folders, Some("wavelet")),
+    (Tab::Folders, Some("mback")),
+    (Tab::Folders, Some("lcf")),
+    (Tab::Folders, Some("pca")),
+    (Tab::Folders, Some("peak_fit")),
+    (Tab::Folders, Some("insitu_map")),
+];
+
+/// What the two save, say, list and, on `views`, draw is the same.
+fn assert_same(one: &mut Program, other: &mut Program, views: &[(Tab, Option<&str>)]) {
+    assert_eq!(difference(&one.file(), &other.file()), None);
+
+    let [a, b] = [&mut *one, other].map(|program| {
+        // The windows find their places over a few frames.
+        program.bench.everything();
+        program.bench.everything();
+        program.bench.everything()
+    });
+    assert!(a == b, "{}", changed(&a, &b));
+
+    let mut wrong = Vec::new();
+    for &(tab, window) in views {
+        let [a, b] = [&mut *one, other].map(|program| program.picture(tab, window));
+        // The letters are at other places of their texture, so a point on the
+        // edge of one may be rounded the other way.
+        let differing = a.iter().zip(&b).filter(|(a, b)| a.abs_diff(**b) > 1);
+        let view = (tab.label(), window);
+        let differing = differing.count();
+        if (a.len(), differing) != (b.len(), 0) {
+            wrong.push(format!("{view:?}: {differing} of {}", a.len()));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+fn project(root: &Group) -> &BTreeMap<String, Member> {
+    match root.member("project") {
+        Some(Member::Group(project)) => &project.members,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn project_mut(root: &mut Group) -> &mut BTreeMap<String, Member> {
+    match root.members.get_mut("project") {
+        Some(Member::Group(project)) => &mut project.members,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The file of a program without anything but the groups of this one.
+fn groups_alone(mut root: Group) -> Group {
+    project_mut(&mut root).retain(|name, _| name == "selection");
+    root
+}
+
+/// The stack of a test has no room for two programs.
+fn with_room(test: fn()) {
+    let test = std::thread::Builder::new().stack_size(32 << 20).spawn(test);
+    test.unwrap().join().unwrap();
+}
+
+#[test]
+fn a_project_opens_as_it_was_saved() {
+    with_room(|| {
+        let mut program = Program::full("projectfull");
+        let root = program.file();
+        let bare = Program::started(Folders::default()).file();
+        for (name, member) in project(&bare) {
+            let full = &project(&root)[name];
+            assert_ne!(format!("{full:?}"), format!("{member:?}"), "{name}");
+        }
+        let mut other = program.beside(&root);
+        // A file has the settings of this map alone.
+        other.bench.call("wavelet", &json!({})).unwrap();
+        assert_same(&mut program, &mut other, &DRAWN);
+        std::fs::remove_dir_all(&program.bench.dir).unwrap();
+    });
+}
+
+/// The group or the value at `place`.
+fn member<'a>(root: &'a mut Group, place: &str) -> &'a mut Member {
+    let mut names = place.split('/');
+    let first = names.next().unwrap();
+    names.fold(root.members.get_mut(first).unwrap(), |member, name| {
+        let Member::Group(group) = member else {
+            panic!("{place}: {name} is in no group");
+        };
+        group.members.get_mut(name).unwrap()
+    })
+}
+
+/// The places of all in `group`, which is at `at`.
+fn places(group: &Group, at: &str, found: &mut Vec<String>) {
+    for (name, member) in &group.members {
+        let place = format!("{at}{name}");
+        if let Member::Group(group) = member {
+            places(group, &format!("{place}/"), found);
+        }
+        found.push(place);
+    }
+}
+
+#[test]
+fn a_project_of_nothing_opens_as_a_new_program() {
+    with_room(|| {
+        let mut program = Program::started(Folders::default());
+        let root = program.file();
+        let mut other = program.beside(&root);
+        assert_same(&mut program, &mut other, &DRAWN);
+        let mut other = program.beside(&groups_alone(root));
+        assert_same(&mut program, &mut other, &[]);
+    });
+}
+
+/// The session there was has something of every tool; the project opened over it
+/// has groups alone.
+#[test]
+fn nothing_is_left_of_the_session_before() {
+    with_room(|| {
+        let mut program = Program::full("projectbefore");
+        let bench = &mut program.bench;
+        let mut refused = Vec::new();
+        for (tool, args) in bench.examples() {
+            bench.h.state_mut().tab = Tab::Autobk;
+            if bench.call_and_undo(tool, &args).is_err() {
+                refused.push(tool);
+            }
+        }
+        // Each follows from the examples before it: FEFF fails on one's feff.inp.
+        let after_others = ["graph", "open_data", "plot_sites", "run_feff", "watcher"];
+        assert_eq!(refused, after_others);
+        let trim = json!({"action": "trim", "lo": 8800, "hi": 9900});
+        bench.call("edit_mu", &trim).unwrap();
+        let look = |program: &mut Program| {
+            let app = program.bench.h.state_mut();
+            (app.dark_mode, app.ui_scale) = (false, 1.25);
+            program.bench.h.step();
+        };
+        look(&mut program);
+        let around = |program: &Program| {
+            let app = program.app();
+            let prefs = serde_json::to_string(&Prefs::capture(app)).unwrap();
+            let mut program = String::from(app.tab.label());
+            program.push_str(&prefs);
+            program
+        };
+        let before = around(&program);
+
+        let root = groups_alone(program.file());
+        program.open(&root);
+        assert_eq!(around(&program), before);
+        // The width of the last legend moves the next one by a point.
+        (program.bench.h.ctx).memory_mut(egui::Memory::reset_areas);
+
+        let mut other = Program::started(program.app().session.folders.clone());
+        look(&mut other);
+        other.open(&root);
+        other.bench.h.state_mut().tab = program.app().tab;
+        other.bench.h.state_mut().show_all_groups = program.app().show_all_groups;
+        let said = |program: &Program| program.app().status.text(None);
+        assert_eq!(said(&program), said(&other));
+        let views = Tab::ALL.map(|tab| (tab, None)).into_iter();
+        let windows = crate::mcp::GRAPH_WINDOWS.map(|name| (Tab::Folders, Some(name)));
+        let views: Vec<_> = views.chain(windows).collect();
+        assert_same(&mut program, &mut other, &views);
+        std::fs::remove_dir_all(&program.bench.dir).unwrap();
+    });
+}
+
+#[test]
+fn a_part_that_cannot_be_stored_is_left_out_and_named() {
+    with_room(|| {
+        let mut program = Program::full("projectleft");
+        let mut root = program.file();
+        *member(&mut root, "project/feffit/fit/paths/00001/number") = i64::MAX.store().unwrap();
+        program.open(&root);
+        let path = json!({"path": program.bench.dir.join("feff/feff0001.dat")});
+        program.bench.call("add_path", &path).unwrap();
+
+        let Saved { root, left_out } = program.app().put_project().unwrap();
+        let left_out: Vec<String> = left_out.iter().map(|(n, e)| format!("{n}: {e}")).collect();
+        let why = "/project/feffit/fit/paths/00002/number: is 9223372036854775808, out of the \
+                   range of what it stands for";
+        assert_eq!(left_out, [format!("feffit: {why}")]);
+        let bare = Program::started(Folders::default()).file();
+        let (all, there) = (project(&bare).keys(), project(&root));
+        let missing: Vec<_> = all.filter(|name| !there.contains_key(*name)).collect();
+        assert_eq!(missing, ["feffit"]);
+
+        let opened = program.beside(&root).file();
+        let feffit = |root: &Group| format!("{:?}", project(root)["feffit"]);
+        assert_eq!(feffit(&opened), feffit(&bare));
+        let mut others = opened.clone();
+        project_mut(&mut others).remove("feffit");
+        assert_eq!(difference(&others, &root), None);
+        std::fs::remove_dir_all(&program.bench.dir).unwrap();
+    });
+}
+
+/// Whatever is wrong in it, a file is refused before anything of the session
+/// is touched.
+#[test]
+fn a_damaged_project_is_refused_with_its_place() {
+    with_room(|| {
+        let mut program = Program::full("projectdamaged");
+        // The watcher's window names a standard once it is drawn.
+        program.bench.everything();
+        let before = program.bench.everything();
+        let root = program.file();
+        let refused = |damaged: Group| match Project::take(damaged) {
+            Ok(_) => String::from("taken"),
+            Err(e) => e.to_string(),
+        };
+        let mut found = Vec::new();
+        places(&root, "", &mut found);
+        let mut wrong = Vec::new();
+        for place in &found {
+            let mut damaged = root.clone();
+            let at = member(&mut damaged, place);
+            *at = match at {
+                Member::Group(_) => 1.store().unwrap(),
+                Member::Data(_) | Member::Link(_) => Group::default().into(),
+            };
+            let problem = refused(damaged);
+            let (at, _) = problem.split_once(": ").unwrap_or(("", ""));
+            let place = format!("/{place}");
+            if at.is_empty() || !(place.starts_with(at) || at.starts_with(&place)) {
+                wrong.push(format!("{place}: {problem}"));
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} of {}: {wrong:#?}",
+            wrong.len(),
+            found.len()
+        );
+
+        let mut more = root.clone();
+        project_mut(&mut more).insert("later".to_owned(), 1.store().unwrap());
+        assert_eq!(
+            refused(more),
+            "/project/later: is not known to this program"
+        );
+
+        assert_eq!(difference(&program.file(), &root), None);
+        assert_eq!(changed(&before, &program.bench.everything()), "");
+        std::fs::remove_dir_all(&program.bench.dir).unwrap();
+    });
+}
+
+/// Nor into one with the very groups it was started on.
+#[test]
+fn nothing_under_way_lands_in_the_project_opened() {
+    with_room(|| {
+        let mut program = Program::full("projectjobs");
+        // The watcher's window names a standard once it is drawn.
+        program.bench.everything();
+        let root = program.file();
+        program.open(&root);
+        program.bench.everything();
+        let everything = program.bench.everything();
+        let dir = program.bench.dir.clone();
+        let scans = ["cu.003", "cu.004"];
+        put_files(&dir, &scans.map(|name| (name, CU_XMU)));
+        let scans = scans.map(|name| dir.join(name));
+        let unlike_the_file = |program: &mut Program| {
+            let args = json!({"autobk": {"rbkg": 1.3, "norm1": 100}, "feffit": {"kmin": 4}});
+            program.bench.call("set_params", &args).unwrap();
+            let app = program.bench.h.state_mut();
+            app.feff_inp = app.feff_inp.replacen("TITLE ", "TITLE another ", 1);
+        };
+        let check = |program: &mut Program, under_way: &str| {
+            settle(&mut program.bench.h);
+            program.bench.set_windows(false);
+            program.bench.h.state_mut().tab = Tab::Autobk;
+            assert_eq!(difference(&program.file(), &root), None, "{under_way}");
+            let now = program.bench.everything();
+            assert_eq!(changed(&everything, &now), "", "{under_way}");
+        };
+        for (tool, args) in [
+            ("run_autobk", json!({})),
+            ("run_multi_autobk", json!({})),
+            ("load_data", json!({"paths": scans})),
+            ("athena", json!({"action": "open", "path": ATHENA_PRJ})),
+            ("run_fit", json!({"mode": "fit"})),
+            ("feffit_batch", json!({"action": "run_all"})),
+            ("run_feff", json!({})),
+        ] {
+            unlike_the_file(&mut program);
+            let answer = program.open_during(tool, &args, &root).unwrap_err();
+            let gone = "a project was opened before this was done; its result is dropped";
+            assert_eq!(answer.lines().next(), Some(gone), "{tool}");
+            if tool == "run_feff" {
+                // It runs on to its end, and into the folder removed below.
+                let started = Instant::now();
+                while crate::outputs::run_folders(&dir.join("feff"), "feff").len() == 1 {
+                    assert!(started.elapsed() < Duration::from_secs(60));
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+            check(&mut program, tool);
+        }
+
+        let stage = json!({"dir": dir, "stage": ["raw.dat"]});
+        program.bench.call("open_data", &stage).unwrap();
+        let watch = json!({"action": "start", "dir": dir, "pattern": "cu"});
+        program.bench.call("watcher", &watch).unwrap();
+        program.bench.set_windows(false);
+        program.open(&root);
+        check(&mut program, "watcher");
+
+        // The map is made again once the reduction this starts is done.
+        unlike_the_file(&mut program);
+        program.bench.set_windows(false);
+        let h = &mut program.bench.h;
+        *h.state_mut().mcp_window_slot("insitu_map").unwrap().0 = true;
+        h.step();
+        h.step();
+        h.get_by_label("Re-reduce & build").click();
+        h.step();
+        assert!(h.state().jobs.busy());
+        program.open(&root);
+        check(&mut program, "insitu_map");
+        unlike_the_file(&mut program);
+        program.bench.call("run_autobk", &json!({})).unwrap();
+        let map = |root: &Group| format!("{:?}", project(root)["insitu_map"]);
+        assert!(map(&program.file()) == map(&root));
+        std::fs::remove_dir_all(dir).unwrap();
+    });
+}
+
+#[test]
+fn a_text_field_does_not_take_back_what_was_opened() {
+    with_room(|| {
+        let mut program = Program::started(Folders::default());
+        program.bench.h.state_mut().feff_inp = "TITLE opened\n".to_owned();
+        let root = program.file();
+        program.bench.h.state_mut().tab = Tab::Feff;
+        program.bench.h.state_mut().feff_inp = "TITLE before\n".to_owned();
+        let h = &mut program.bench.h;
+        h.step();
+        h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .click();
+        h.step();
+        for typed in ["a", "b"] {
+            h.event(egui::Event::Text(typed.to_owned()));
+            h.step();
+        }
+        assert_ne!(h.state().feff_inp, "TITLE before\n");
+        program.open(&root);
+        let h = &mut program.bench.h;
+        h.step();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        h.step();
+        assert_eq!(h.state().feff_inp, "TITLE opened\n");
+    });
+}
+
+/// Whether it has the fit on show, one of another group and a batch fit.
+fn fits(root: &Group) -> [bool; 3] {
+    [
+        "project/feffit/fit/last_run",
+        "project/feffit/fits_of_groups/others/00001",
+        "project/feffit_batch/last_run",
+    ]
+    .map(|fit| root.member(fit).is_some())
+}
+
+#[test]
+fn a_fit_of_no_group_of_the_file_is_not_opened() {
+    with_room(|| {
+        let mut program = Program::full("projectnogroup");
+        let mut root = program.file();
+        assert_eq!(fits(&root), [true; 3]);
+        let others = ["1 1 1", "2 2 2", "3 3 3"].map(str::to_owned).to_vec();
+        *member(&mut root, "project/selection/stamps") = others.store().unwrap();
+        program.open(&root);
+        assert_eq!(fits(&program.file()), [false; 3]);
+        std::fs::remove_dir_all(&program.bench.dir).unwrap();
+    });
+}
+
+/// The results and the settings of the session are its own; the file it adds
+/// from may be its own too.
+#[test]
+fn groups_alone_are_added_to_the_session() {
+    with_room(|| {
+        let mut program = Program::full("projectadd");
+        let root = program.file();
+        let other = json!({"autobk": {"rbkg": 1.3}, "feffit": {"kmin": 4}});
+        program.bench.call("set_params", &other).unwrap();
+        program.bench.h.state_mut().show_all_groups = false;
+        let before = program.file();
+        let there = program.app().session.groups.len();
+
+        let saved = Project::take(crate::project::reopened(&root)).unwrap();
+        program.bench.h.state_mut().add_groups_of(&saved);
+        assert!(program.app().show_all_groups);
+        let mut after = program.file();
+        for n in 1..=there {
+            let [added, saved] = [(&after, there + n), (&root, n)]
+                .map(|(root, n)| format!("{:?}", root.members[&format!("g{n:05}")]));
+            assert!(added == saved, "{n}");
+        }
+        assert_eq!(program.app().session.groups.len(), 2 * there);
+
+        // The selection goes by the groups there are.
+        let mut own = before.clone();
+        let selection = project_mut(&mut own).remove("selection");
+        assert!(project_mut(&mut after).remove("selection") != selection);
+        let kept = |root: &Group| format!("{:#?}", project(root));
+        assert!(kept(&after) == kept(&own));
+
+        // Nor is a fit of the session's groups one of those added.
+        assert_eq!(fits(&root), [true; 3]);
+        for _ in 0..there {
+            program.bench.h.state_mut().remove_group(0);
+        }
+        assert_eq!(fits(&program.file()), [false; 3]);
+        std::fs::remove_dir_all(&program.bench.dir).unwrap();
+    });
+}
