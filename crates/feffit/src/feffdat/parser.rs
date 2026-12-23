@@ -141,24 +141,29 @@ enum Mode {
     Arrays,
 }
 
+/// What the file at `path` is called, and its bytes.
+pub(crate) fn content(path: &Path) -> Result<(String, Vec<u8>), FeffDatError> {
+    let bytes = std::fs::read(path).map_err(|source| FeffDatError::Io {
+        file: path.to_owned(),
+        source,
+    })?;
+    Ok((path.to_string_lossy().into_owned(), bytes))
+}
+
 impl FeffDatFile {
     /// Read and parse a `feffNNNN.dat` file from disk.
     pub fn from_path(path: impl AsRef<Path>) -> Result<Self, FeffDatError> {
-        Self::with_bytes(path.as_ref()).map(|(f, _)| f)
+        let (name, bytes) = content(path.as_ref())?;
+        Self::from_bytes(name, &bytes)
     }
 
-    /// [`from_path`](Self::from_path), with the bytes of the file.
-    pub(crate) fn with_bytes(p: &Path) -> Result<(Self, Vec<u8>), FeffDatError> {
-        let bytes = std::fs::read(p).map_err(|source| FeffDatError::Io {
-            file: p.to_owned(),
-            source,
-        })?;
+    /// The file called `name` that holds `bytes`.
+    pub(crate) fn from_bytes(name: String, bytes: &[u8]) -> Result<Self, FeffDatError> {
         // Lenient decode: the TITLE line can carry CP949/EUC-KR text from a
         // Korean-typed feff.inp, which a strict UTF-8 read would reject.
-        let text = crate::textio::decode_lenient(&bytes);
-        let f = Self::read(&text, Some(p.to_string_lossy().into_owned()))?;
+        let f = Self::read(&crate::textio::decode_lenient(bytes), Some(name))?;
         f.check()?;
-        Ok((f, bytes))
+        Ok(f)
     }
 
     /// Whether the file has every part a path is computed from.

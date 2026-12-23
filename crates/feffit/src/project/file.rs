@@ -5,8 +5,11 @@
 //! which has one, and an array is one compressed piece with a Fletcher-32
 //! sum. Texts have a fixed length, padded with NUL characters. h5py reads one
 //! that holds a NUL itself only up to there, so such a text is stored as JSON.
+//! Equal bytes, such as one FEFF file in many fits, are one dataset with a hard
+//! link for each other place.
 
 use std::collections::BTreeSet;
+use std::collections::hash_map::{Entry, HashMap};
 use std::fmt::Display;
 use std::io;
 use std::path::Path;
@@ -32,8 +35,13 @@ const UTF_8: &str = "utf-8";
 /// The most bytes deflate gives for one.
 const MOST_FROM_ONE: u64 = 1032;
 
-/// The fewest bytes a member of a group takes, its link and its header.
-const LEAST_OBJECT: u64 = 32;
+/// The fewest bytes a member of a group takes: a hard link with a name of one
+/// letter.
+const LEAST_MEMBER: u64 = 16;
+
+/// The most bytes that become a link where they are there already. The reader
+/// counts them once more for the link, and allows no more for it than this.
+const MOST_LINKED: usize = (LEAST_MEMBER * MOST_FROM_ONE) as usize;
 
 /// The deepest group. A hard link can make a group its own member.
 const DEEPEST: usize = 32;
@@ -82,11 +90,18 @@ pub(super) fn write(path: &Path, head: &Attributes, root: &Group) -> Done<()> {
     for (name, attribute) in head {
         write_attribute(&top, "/", name, attribute)?;
     }
-    write_group(&top, "/", root, 0)?;
+    write_group(&top, "/", root, 0, &mut HashMap::new())?;
     file.close().at("/", "written")
 }
 
-fn write_group(to: &H5Group, place: &str, group: &Group, depth: usize) -> Done<()> {
+/// `bytes_at` has the place of each array of bytes that is written.
+fn write_group<'a>(
+    to: &H5Group,
+    place: &str,
+    group: &'a Group,
+    depth: usize,
+    bytes_at: &mut HashMap<&'a [u8], String>,
+) -> Done<()> {
     if depth > DEEPEST {
         return Err(ProjectError::at(place, "is too deep in the project"));
     }
@@ -98,9 +113,29 @@ fn write_group(to: &H5Group, place: &str, group: &Group, depth: usize) -> Done<(
         match of {
             Member::Group(group) => {
                 let made = to.create_group(name).at(&place, "written")?;
-                write_group(&made, &place, group, depth + 1)?;
+                write_group(&made, &place, group, depth + 1, bytes_at)?;
             }
-            Member::Data(data) => write_data(to, &place, name, data)?,
+            Member::Data(data) => {
+                let bytes = match &data.value {
+                    Value::Bytes(bytes)
+                        if data.attributes.is_empty() && bytes.len() <= MOST_LINKED =>
+                    {
+                        Some(bytes_at.entry(bytes))
+                    }
+                    _ => None,
+                };
+                match bytes {
+                    Some(Entry::Occupied(first)) => {
+                        to.link(name, first.get()).at(&place, "written")?;
+                    }
+                    first => {
+                        write_data(to, &place, name, data)?;
+                        if let Some(Entry::Vacant(first)) = first {
+                            first.insert(place);
+                        }
+                    }
+                }
+            }
             Member::Link(to_place) => {
                 target(&place, to_place)?;
                 to.create_soft_link(name, to_place).at(&place, "written")?;
@@ -361,7 +396,7 @@ impl Project {
         Reader {
             file: &self.file,
             length: self.length,
-            objects: self.length / LEAST_OBJECT,
+            objects: self.length / LEAST_MEMBER,
             bytes: self.length.saturating_mul(MOST_FROM_ONE),
         }
         .group(&self.file.root_group(), "/", 0)

@@ -8,7 +8,7 @@ use num_complex::Complex64;
 
 use crate::feffdat::constants::{ETOK, SMALL_ENERGY};
 use crate::feffdat::interp::{CubicSpline, Interp, interp_linear};
-use crate::feffdat::parser::{FeffDatError, FeffDatFile, TABLE};
+use crate::feffdat::parser::{FeffDatError, FeffDatFile, TABLE, content};
 use crate::number::{self, BadNumber, require};
 use crate::xafsft::MAX_NFFT;
 
@@ -125,9 +125,20 @@ pub struct FeffPath {
 impl FeffPath {
     /// Read a feff.dat file and wrap it as a path with default parameters.
     pub fn from_path(path: impl AsRef<Path>) -> Result<Self, FeffDatError> {
-        let (feffdat, bytes) = FeffDatFile::with_bytes(path.as_ref())?;
+        let (name, bytes) = content(path.as_ref())?;
+        Self::from_bytes(name, bytes)
+    }
+
+    /// The path [`from_path`](Self::from_path) gives of a file called `name`
+    /// that holds `bytes`.
+    pub fn from_bytes(
+        name: impl Into<String>,
+        bytes: impl Into<Arc<[u8]>>,
+    ) -> Result<Self, FeffDatError> {
+        let bytes = bytes.into();
+        let feffdat = FeffDatFile::from_bytes(name.into(), &bytes)?;
         Ok(FeffPath {
-            file_bytes: Some(bytes.into()),
+            file_bytes: Some(bytes),
             ..Self::new(feffdat)?
         })
     }

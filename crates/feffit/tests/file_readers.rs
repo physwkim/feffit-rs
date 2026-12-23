@@ -147,6 +147,9 @@ fn readers() -> Vec<Reader> {
         reader("path.rs from_path", FEFF_DAT, |g| {
             FeffPath::from_path(&g.path).outcome()
         }),
+        reader("path.rs from_bytes", FEFF_DAT, |g| {
+            FeffPath::from_bytes("feff0001.dat", &g.bytes[..]).outcome()
+        }),
         reader("reader.rs from_path", COLUMNS, |g| {
             ColumnFile::from_path(&g.path).outcome()
         }),
@@ -613,7 +616,8 @@ fn the_cards_of_a_feff_inp_are_read_by_the_letters_feff_matches() {
 }
 
 /// A path has its file's bytes as they are on disk, whatever its title is
-/// written in, and holds one copy with another path of the same ones.
+/// written in, is the same path made of them, and holds one copy with another
+/// path of the same ones.
 #[test]
 fn a_feff_path_keeps_the_bytes_of_its_file() {
     let name = format!("feffit_feff_bytes_{}", std::process::id());
@@ -637,6 +641,8 @@ fn a_feff_path_keeps_the_bytes_of_its_file() {
             Some(&bytes[..]),
             "{name}"
         );
+        let again = FeffPath::from_bytes(file.to_string_lossy(), &bytes[..]).unwrap();
+        assert_eq!(format!("{again:?}"), format!("{path:?}"));
         path
     });
     std::fs::remove_dir_all(&dir).unwrap();
@@ -681,6 +687,7 @@ fn every_reader_is_swept() {
                     "text: &str",
                     "s: &str) -> Result",
                     "bytes: &[u8]",
+                    "bytes: impl Into<Arc<[u8]>>",
                 ];
                 if content.iter().any(|what| signature.contains(what)) {
                     found.insert(format!("{file} {name}"));

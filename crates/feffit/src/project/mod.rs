@@ -7,7 +7,9 @@
 //! closed, so that nothing keeps it open.
 
 mod file;
+mod fits;
 mod groups;
+mod plot;
 mod record;
 mod tree;
 

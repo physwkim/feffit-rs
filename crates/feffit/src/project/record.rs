@@ -131,7 +131,8 @@ impl<T: Stored> Field for Option<T> {
 /// Sections after the fields put the fields they list in a group of their
 /// own, and `with` names a function that is given the value and its group
 /// after them all. An enum whose variants have fields is a group as well,
-/// with the word of the variant in `kind`.
+/// with the word of the variant in `kind`; a field without a name of its own
+/// is given one, as in `"flat" = Flat(names)`.
 ///
 /// Every field and variant has to be listed: a new one does not compile until
 /// it is.
@@ -187,21 +188,27 @@ macro_rules! record {
     };
 
     (enum $of:ident: $class:literal {
-        $($word:literal = $variant:ident {
+        $($word:literal = $variant:ident $({
             $($field:ident $(as $name:literal)? $(in $units:literal)?),* $(,)?
-        }),* $(,)?
+        })? $(($($part:ident),*))?),* $(,)?
     }) => {
         impl $crate::project::Stored for $of {
             fn store(&self) -> Result<$crate::project::Member, $crate::project::ProjectError> {
                 let mut group = $crate::project::Group::of_class($class);
                 let kind = match self {
-                    $($of::$variant { $($field),* } => {
-                        $($crate::project::Field::put(
+                    $($of::$variant $({ $($field),* })? $(($($part),*))? => {
+                        $($($crate::project::Field::put(
                             $field,
                             $crate::record!(@name $field $($name)?),
                             $crate::record!(@units $($units)?),
                             &mut group,
-                        )?;)*
+                        )?;)*)?
+                        $($($crate::project::Field::put(
+                            $part,
+                            stringify!($part),
+                            None,
+                            &mut group,
+                        )?;)*)?
                         $word
                     })*
                 };
@@ -215,12 +222,14 @@ macro_rules! record {
                 let group = member.as_group()?;
                 let kind: String = $crate::project::Field::take("kind", group)?;
                 match kind.as_str() {
-                    $($word => Ok($of::$variant {
+                    $($word => Ok($of::$variant $({
                         $($field: $crate::project::Field::take(
                             $crate::record!(@name $field $($name)?),
                             group,
                         )?,)*
-                    }),)*
+                    })? $((
+                        $($crate::project::Field::take(stringify!($part), group)?,)*
+                    ))?),)*
                     _ => Err($crate::project::ProjectError::not_of(&kind, &[$($word),*])
                         .inside("kind")),
                 }
@@ -301,7 +310,7 @@ impl Member {
         }
     }
 
-    fn is_not(&self, wanted: &str) -> ProjectError {
+    pub(super) fn is_not(&self, wanted: &str) -> ProjectError {
         let is = match self {
             Member::Group(_) => "a group",
             Member::Link(_) => "a link",
@@ -446,6 +455,7 @@ value! {
     Vec<i64> = Wholes, "a list of whole numbers";
     Vec<f64> = Reals, "a list of real numbers";
     Vec<String> = Texts, "a list of texts";
+    Vec<u8> = Bytes, "bytes";
 }
 
 /// `value` as a whole number of another width, if it holds it.
@@ -502,19 +512,40 @@ impl Stored for u64 {
     }
 }
 
+/// `values` as the numbered members of a group.
+fn list<T: Record>(values: &[T]) -> Done<Member> {
+    let mut group = Group::of_class("NXcollection");
+    for (name, value) in numbered("").zip(values) {
+        value.put(&name, None, &mut group)?;
+    }
+    Ok(group.into())
+}
+
+/// The first `count` of the list `member` is.
+fn listed<T: Record>(member: &Member, count: impl FnOnce(&Group) -> usize) -> Done<Vec<T>> {
+    let group = member.as_group()?;
+    let names = numbered("").take(count(group));
+    names.map(|name| T::take(&name, group)).collect()
+}
+
 impl<T: Record> Stored for Vec<T> {
     fn store(&self) -> Done<Member> {
-        let mut group = Group::of_class("NXcollection");
-        for (name, value) in numbered("").zip(self) {
-            value.put(&name, None, &mut group)?;
-        }
-        Ok(group.into())
+        list(self)
     }
 
     fn read(member: &Member) -> Done<Vec<T>> {
-        let group = member.as_group()?;
-        let names = numbered("").take(group.members.len());
-        names.map(|name| T::take(&name, group)).collect()
+        listed(member, |group| group.members.len())
+    }
+}
+
+impl<T: Record, const N: usize> Stored for [T; N] {
+    fn store(&self) -> Done<Member> {
+        list(self)
+    }
+
+    fn read(member: &Member) -> Done<[T; N]> {
+        let values = listed(member, |_| N)?;
+        Ok((values.try_into()).unwrap_or_else(|_| unreachable!("there are {N}")))
     }
 }
 

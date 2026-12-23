@@ -100,6 +100,10 @@ fn everything() -> Group {
     described
         .attributes
         .insert("empty".into(), Attribute::Text(String::new()));
+    let mut noted_bytes = Data::from(Value::Bytes((0..=255).collect()));
+    noted_bytes
+        .attributes
+        .insert("note".into(), Attribute::Whole(1));
     let mut numbers = BTreeMap::new();
     for (i, x) in odd_numbers().into_iter().enumerate() {
         numbers.insert(format!("n{i}"), Value::Real(x).into());
@@ -129,7 +133,14 @@ fn everything() -> Group {
         ("grid without rows", grid(0, 3, vec![]).into()),
         ("grid without columns", grid(3, 0, vec![]).into()),
         ("bytes", Value::Bytes((0..=255).collect()).into()),
+        ("bytes again", Value::Bytes((0..=255).collect()).into()),
+        (
+            "bytes elsewhere",
+            group([("..", Value::Bytes((0..=255).collect()).into())]).into(),
+        ),
+        ("bytes noted", noted_bytes.into()),
         ("bytes none", Value::Bytes(vec![]).into()),
+        ("bytes none again", Value::Bytes(vec![]).into()),
         ("text", text("Fe foil / 철 \"300 K\"\r\n\t").into()),
         ("text none", text("").into()),
         ("text blank", text("  ").into()),
@@ -277,6 +288,42 @@ fn datasets(file: &H5File, from: &H5Group, place: &str, found: &mut Vec<(String,
             found,
         );
     }
+}
+
+/// As many members as `count` with `bytes` in each, their names as short as
+/// they can be.
+fn copies(bytes: &[u8], count: usize) -> Group {
+    let letters: Vec<char> = ('!'..='~').filter(|c| !"./".contains(*c)).collect();
+    let name = |i: usize| match i.checked_sub(letters.len()) {
+        None => letters[i].to_string(),
+        Some(i) => String::from_iter([letters[i / letters.len()], letters[i % letters.len()]]),
+    };
+    let copies = (0..count).map(|i| (name(i), Value::Bytes(bytes.to_vec()).into()));
+    Group {
+        members: copies.collect(),
+        ..Group::default()
+    }
+}
+
+#[test]
+fn equal_bytes_are_in_the_file_once_unless_they_are_many() {
+    let folder = Folder::new("equal");
+    let path = folder.join("a.h5");
+    let mut rng = Rng(5);
+    let size = |bytes: &[u8], count| {
+        let root = copies(bytes, count);
+        write(&path, &root).unwrap();
+        assert!(open(&path).unwrap() == root, "{count} of {}", bytes.len());
+        fs::metadata(&path).unwrap().len() as usize
+    };
+    for (length, once) in [(5_000, true), (16_512, true), (16_513, false)] {
+        let bytes: Vec<u8> = (0..length).map(|_| rng.next() as u8).collect();
+        let (one, more) = (size(&bytes, 1), size(&bytes, 101));
+        assert!(one > length);
+        assert_eq!(more - one < length, once, "{length}: {one}, {more}");
+    }
+    // The most to read from the shortest file.
+    size(&[0; 16_512], 1_000);
 }
 
 #[test]
@@ -627,6 +674,8 @@ fn small() -> Group {
             Value::Reals((0..40).map(|i| f64::from(i) * 0.1).collect()).into(),
         ),
         ("none", Value::Reals(vec![]).into()),
+        ("bytes", Value::Bytes(b"feff0001".to_vec()).into()),
+        ("bytes again", Value::Bytes(b"feff0001".to_vec()).into()),
         (
             "grid",
             Value::Grid(Grid::new(2, 2, vec![1.0, 2.0, 3.0, 4.0]).unwrap()).into(),

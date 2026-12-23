@@ -3,8 +3,9 @@
 use std::collections::BTreeMap;
 
 use super::ProjectError;
+use super::plot::{as_long_as, draw};
 use super::record::{Stored, numbered, put, take};
-use super::tree::{Attribute, Group, Member, Value};
+use super::tree::{Attribute, Group, Member};
 use crate::record;
 use crate::xafsft::Window;
 use crate::xasdata::athena::{AthenaArgs, AthenaStatement, PerlValue, reading};
@@ -358,22 +359,9 @@ const PLOTS: [(&str, &str, &[&str], &[&str]); 7] = [
     ("chi_q", "chi_q/q", &["magnitude", "real", "imaginary"], &[]),
 ];
 
-/// How many numbers `entry` has at `place`, if it is set.
-fn points(entry: &Group, place: &str) -> Option<usize> {
-    let (section, name) = place.split_once('/')?;
-    match entry.section(section).ok()?.members.get(name)? {
-        Member::Data(data) => match &data.value {
-            Value::Reals(values) => Some(values.len()),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-/// Makes the sections of `entry` plots as NeXus programs know them, once each
-/// curve is as long as what it is drawn against. One without a point is none.
+/// Makes the sections of `entry` plots, once each curve is as long as what it
+/// is drawn against.
 fn plots(group: &XasGroup, entry: &mut Group) -> Result<(), ProjectError> {
-    let text = |text: &str| Attribute::Text(text.to_owned());
     // A group of χ(k) alone.
     let only_chi = group.energy.is_empty() && group.chi.is_some();
     for (section, axis, drawn, others) in PLOTS {
@@ -384,45 +372,12 @@ fn plots(group: &XasGroup, entry: &mut Group) -> Result<(), ProjectError> {
             } else {
                 axis
             };
-            let (Some(found), wanted) = (points(entry, &place), points(entry, axis)) else {
-                continue;
-            };
-            if wanted != Some(found) {
-                let problem = match wanted {
-                    Some(wanted) => format!("has {found} points and {axis} {wanted}"),
-                    None => format!("is there without {axis}"),
-                };
-                return Err(ProjectError::at(format!("/{place}"), problem));
-            }
+            as_long_as(entry, &place, axis)?;
         }
-        let drawn: Vec<&str> = drawn
-            .iter()
-            .copied()
-            .filter(|name| points(entry, &format!("{section}/{name}")) > Some(0))
-            .collect();
-        let Some(Member::Group(plot)) = entry.members.get_mut(section) else {
-            continue;
-        };
-        let Some((signal, beside)) = drawn.split_first() else {
-            let class = text("NXcollection");
-            plot.attributes.insert("NX_class".to_owned(), class);
-            continue;
-        };
-        let (home, name) = axis.split_once('/').unwrap_or((section, axis));
-        if home != section {
-            let link = Member::Link(axis.to_owned());
-            plot.members.insert(name.to_owned(), link);
-        }
-        plot.attributes.insert("signal".to_owned(), text(signal));
-        plot.attributes.insert("axes".to_owned(), text(name));
-        if !beside.is_empty() {
-            let beside = beside.iter().map(|name| name.to_string()).collect();
-            plot.attributes
-                .insert("auxiliary_signals".to_owned(), Attribute::Texts(beside));
-        }
+        draw(entry, section, axis, drawn);
     }
-    let shown = if only_chi { "chi_k" } else { "raw" };
-    entry.attributes.insert("default".to_owned(), text(shown));
+    let shown = Attribute::Text(if only_chi { "chi_k" } else { "raw" }.to_owned());
+    entry.attributes.insert(DEFAULT.to_owned(), shown);
     Ok(())
 }
 
@@ -469,6 +424,7 @@ pub fn take_groups(root: &mut Group) -> Result<Vec<XasGroup>, ProjectError> {
     Ok(groups)
 }
 
-/// The attribute of the root that says which group another program shows.
+/// The attribute of the root, or of an entry, that says which member of it
+/// another program shows.
 const DEFAULT: &str = "default";
 const FIRST: &str = "g00001";

@@ -2,16 +2,18 @@
 //! bit, and a file with anything missing, added or changed is refused with
 //! the place.
 
+#[path = "common/record.rs"]
+mod record;
 #[path = "common/tree.rs"]
 mod tree;
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use feffit::project::{
-    Attribute, Data, FORMAT_VERSION, Grid, Group, Member, ProjectError, Value, open, put_groups,
-    save, take_groups,
+    Attribute, Data, FORMAT_VERSION, Group, Member, ProjectError, Value, open, put_groups, save,
+    take_groups,
 };
 use feffit::xafsft::Window;
 use feffit::xasdata::athena::{AthenaArgs, AthenaProject, AthenaStatement, PerlValue};
@@ -23,6 +25,11 @@ use feffit::xasdata::{
     DataType, EnergyUnit, FtParams, ReduceParams, Reference, XasGroup, XftrParams, reduce_group,
 };
 use feffit::xasproc::{AutobkParams, PreEdgeParams};
+use record::{
+    a_member_gone_is_missed, a_member_of_another_kind_is_refused,
+    a_value_that_stands_for_nothing_is_refused, data, member_at, places, refused, split,
+    what_is_not_known_is_refused,
+};
 use tree::{Folder, Rng, contents};
 
 /// A group with every field set, no two numbers of it alike.
@@ -266,51 +273,6 @@ fn only_chi() -> XasGroup {
 }
 
 impl Rng {
-    fn of<T: Clone>(&mut self, words: &[T]) -> T {
-        words[self.below(words.len())].clone()
-    }
-
-    fn number(&mut self) -> f64 {
-        let odd = [0.0, -0.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
-        match self.below(4) {
-            0 => f64::from_bits(self.next()),
-            1 => self.of(&odd),
-            // Below the least normal number.
-            2 => f64::from_bits(self.next() >> 12),
-            _ => self.below(80_000) as f64 / 8.0,
-        }
-    }
-
-    fn maybe<T>(&mut self, make: impl FnOnce(&mut Rng) -> T) -> Option<T> {
-        (self.below(3) > 0).then(|| make(self))
-    }
-
-    fn list<T>(&mut self, make: impl Fn(&mut Rng) -> T) -> Vec<T> {
-        (0..self.below(4)).map(|_| make(self)).collect()
-    }
-
-    fn name(&mut self) -> String {
-        match self.below(4) {
-            0 => self
-                .of(&["", "/", "..", "g00001", "a/b", "구리"])
-                .to_owned(),
-            _ => self.text(),
-        }
-    }
-
-    fn index(&mut self) -> usize {
-        self.of(&[0, 1, 7, i64::MAX as usize])
-    }
-
-    fn whole(&mut self) -> i32 {
-        self.of(&[0, -1, 3, i32::MIN, i32::MAX])
-    }
-
-    fn window(&mut self) -> Window {
-        use Window::*;
-        self.of(&[Hanning, Fha, Parzen, Welch, Kaiser, Bes, Sine, Gaussian])
-    }
-
     fn perl(&mut self, depth: usize) -> PerlValue {
         match self.below(4) {
             0 => PerlValue::Undef,
@@ -637,242 +599,25 @@ fn a_file_name_that_is_not_unicode_comes_back() {
     assert_same(&back, &[group], "");
 }
 
-/// The place of every member below the entries of `root`.
-fn places(root: &Group) -> Vec<String> {
-    fn below(group: &Group, place: &str, found: &mut Vec<String>) {
-        for (name, member) in &group.members {
-            let place = format!("{place}/{name}");
-            if let Member::Group(group) = member {
-                below(group, &place, found);
-            }
-            found.push(place);
-        }
-    }
-    let mut found = Vec::new();
-    below(root, "", &mut found);
-    found.retain(|place| place.rfind('/') > Some(0));
-    found
-}
-
-fn split(place: &str) -> (&str, &str) {
-    place.rsplit_once('/').unwrap()
-}
-
-fn group_at<'a>(root: &'a mut Group, place: &str) -> &'a mut Group {
-    place
-        .split('/')
-        .skip(1)
-        .fold(root, |group, name| match group.members.get_mut(name) {
-            Some(Member::Group(group)) => group,
-            other => panic!("{place}: {other:?}"),
-        })
-}
-
-fn member_at<'a>(root: &'a mut Group, place: &str) -> &'a mut Member {
-    let (group, name) = split(place);
-    group_at(root, group).members.get_mut(name).unwrap()
-}
-
-fn attributes_at<'a>(root: &'a mut Group, place: &str) -> &'a mut BTreeMap<String, Attribute> {
-    match member_at(root, place) {
-        Member::Group(group) => &mut group.attributes,
-        Member::Data(data) => &mut data.attributes,
-        Member::Link(to) => panic!("{place} leads to {to}"),
-    }
-}
-
-/// What is said of `root`, which has to be refused, and of which place.
-#[track_caller]
-fn refused(mut root: Group) -> (String, String) {
-    match take_groups(&mut root) {
-        Err(ProjectError::At { place, problem }) => (place, problem),
-        other => panic!("{other:?}"),
-    }
-}
-
-/// The places that can be unset, less the entry's own name.
-fn optional() -> BTreeSet<String> {
-    fn below(group: &Group, place: &str, found: &mut BTreeSet<String>) {
-        if let Some(Attribute::Texts(names)) = group.attributes.get("unset") {
-            found.extend(names.iter().map(|name| format!("{place}/{name}")));
-        }
-        for (name, member) in &group.members {
-            if let Member::Group(group) = member {
-                below(group, &format!("{place}/{name}"), found);
-            }
-        }
-    }
-    let mut found = BTreeSet::new();
-    for group in bare() {
-        below(&tree_of(&[group]), "", &mut found);
-    }
-    found
-}
-
-/// The last of a numbered list: without it, the list is a shorter one.
-fn is_last_of_list(root: &mut Group, place: &str) -> bool {
-    let (group, name) = split(place);
-    let last = group_at(root, group).members.keys().next_back().unwrap();
-    name.parse::<u32>().is_ok() && name == last
+/// The groups of `root` as the project they make.
+fn again(mut root: Group) -> Result<Group, ProjectError> {
+    take_groups(&mut root).map(|groups| tree_of(&numbered(&groups)))
 }
 
 #[test]
 fn a_member_that_is_gone_is_missed_unless_it_is_said_to_be_unset() {
-    let root = tree_of(&[full()]);
-    let optional = optional();
-    let mut unset = 0;
-    for place in places(&root) {
-        let mut cut = root.clone();
-        if is_last_of_list(&mut cut, &place) {
-            continue;
-        }
-        let (group, name) = split(&place);
-        group_at(&mut cut, group).members.remove(name);
-        assert_eq!(refused(cut.clone()).0, place);
-
-        let names = Attribute::Texts(vec![name.to_owned()]);
-        group_at(&mut cut, group)
-            .attributes
-            .insert("unset".into(), names.clone());
-        if !optional.contains(&place) {
-            let (at, _) = refused(cut);
-            assert!([&place, &format!("{group}@unset")].contains(&&at), "{at}");
-        } else if ["chi_k/k", "chi_r/r", "chi_q/q"]
-            .iter()
-            .any(|axis| place.ends_with(axis))
-        {
-            let (at, problem) = refused(cut);
-            assert!(at.starts_with(group), "{place}: {at}");
-            assert!(
-                problem.starts_with("is there without "),
-                "{place}: {problem}"
-            );
-        } else {
-            unset += 1;
-            // What draws a section goes with the curve that is gone.
-            if let Ok(back) = take_groups(&mut cut.clone()) {
-                assert_eq!(
-                    contents(&tree_of(&numbered(&back))),
-                    contents(&cut),
-                    "{place}"
-                );
-            } else {
-                let (at, _) = refused(cut);
-                assert!(at.starts_with(&format!("{group}@")), "{place}: {at}");
-            }
-        }
-
-        let mut both = root.clone();
-        group_at(&mut both, group)
-            .attributes
-            .insert("unset".into(), names);
-        let (at, problem) = refused(both);
-        if optional.contains(&place) {
-            assert_eq!((at, &*problem), (place, "is there, and said to be unset"));
-        } else {
-            assert_eq!(
-                (at, &*problem),
-                (format!("{group}@unset"), "is not known to this program")
-            );
-        }
-    }
-    assert_eq!(unset, optional.len() - 3);
-}
-
-/// A value of every kind.
-fn kinds() -> Vec<Member> {
-    let values = [
-        Value::Flag(true),
-        Value::Whole(1),
-        Value::Real(1.5),
-        Value::Text("a".into()),
-        Value::Wholes(vec![1]),
-        Value::Reals(vec![1.5]),
-        Value::Grid(Grid::new(1, 1, vec![1.5]).unwrap()),
-        Value::Texts(vec!["a".into()]),
-        Value::Bytes(b"a".into()),
-    ];
-    let mut kinds: Vec<Member> = values.map(Member::from).into();
-    kinds.push(Member::Group(Group::default()));
-    kinds.push(Member::Link("/x".into()));
-    kinds
-}
-
-fn kind_of(member: &Member) -> String {
-    match member {
-        Member::Data(Data { value, .. }) => {
-            let text = format!("{value:?}");
-            text.split('(').next().unwrap().to_owned()
-        }
-        Member::Group(_) => "Group".to_owned(),
-        Member::Link(_) => "Link".to_owned(),
-    }
+    let bare = bare().map(|group| tree_of(&[group]));
+    a_member_gone_is_missed(&tree_of(&[full()]), &bare, &again);
 }
 
 #[test]
 fn a_member_of_another_kind_is_refused_at_its_place() {
-    let root = tree_of(&[full()]);
-    for place in places(&root) {
-        for other in kinds() {
-            let mut changed = root.clone();
-            let member = member_at(&mut changed, &place);
-            if kind_of(member) == kind_of(&other) {
-                continue;
-            }
-            let kind = kind_of(&other);
-            *member = other;
-            assert_eq!(refused(changed).0, place, "{kind}");
-        }
-    }
+    a_member_of_another_kind_is_refused(&tree_of(&[full()]), &again);
 }
 
 #[test]
 fn what_the_program_does_not_know_is_refused_at_its_place() {
-    let root = tree_of(&[full()]);
-    let mut all = places(&root);
-    all.push("/g00001".into());
-    for place in all {
-        let mut more = root.clone();
-        match member_at(&mut more, &place) {
-            Member::Link(to) => {
-                *to += "x";
-                assert_eq!(refused(more).0, place);
-                continue;
-            }
-            Member::Group(group) => {
-                let listed = group.members.keys().all(|name| name.parse::<u32>().is_ok());
-                let next = format!("{:05}", group.members.len() + 1);
-                group
-                    .members
-                    .insert("unknown".into(), Value::Flag(true).into());
-                let (at, problem) = refused(more.clone());
-                if listed {
-                    assert_eq!((at, &*problem), (format!("{place}/{next}"), "is not there"));
-                } else {
-                    let unknown = format!("{place}/unknown");
-                    assert_eq!((at, &*problem), (unknown, "is not known to this program"));
-                }
-                group_at(&mut more, &place).members.remove("unknown");
-            }
-            Member::Data(_) => {}
-        }
-        let whole = attributes_at(&mut more, &place).clone();
-        let mut check = |attributes, name: &str| {
-            *attributes_at(&mut more, &place) = attributes;
-            assert_eq!(refused(more.clone()).0, format!("{place}@{name}"));
-        };
-        let mut added = whole.clone();
-        added.insert("note".into(), Attribute::Whole(1));
-        check(added, "note");
-        for name in whole.keys() {
-            let mut changed = whole.clone();
-            changed.insert(name.clone(), Attribute::Text("x".into()));
-            check(changed, name);
-            let mut cut = whole.clone();
-            cut.remove(name);
-            check(cut, name);
-        }
-    }
+    what_is_not_known_is_refused(&tree_of(&[full()]), &again);
 }
 
 #[test]
@@ -900,7 +645,7 @@ fn an_array_is_as_long_as_what_it_is_drawn_against() {
                 assert!(take_groups(&mut changed).is_ok(), "{place}");
                 continue;
             }
-            let (at, problem) = refused(changed);
+            let (at, problem) = refused(&again, changed);
             let (section, name) = split(&place);
             if !["energy", "k", "r", "q"].contains(&name) {
                 assert_eq!(at, place);
@@ -939,38 +684,11 @@ fn an_array_is_as_long_as_what_it_is_drawn_against() {
 #[test]
 fn a_word_or_a_number_that_stands_for_nothing_is_refused_at_its_place() {
     let root = tree_of(&[full()]);
-    let mut words = Vec::new();
-    for place in places(&root) {
-        let mut changed = root.clone();
-        let Member::Data(data) = member_at(&mut changed, &place) else {
-            continue;
-        };
-        match &mut data.value {
-            Value::Text(text) => {
-                *text = "no such word".into();
-                if take_groups(&mut changed.clone()).is_err() {
-                    assert_eq!(refused(changed).0, place);
-                    words.push(place["/g00001/".len()..].to_owned());
-                }
-            }
-            Value::Whole(whole) => {
-                // An index is not below 0, and an `i32` not beyond its own.
-                *whole = -1;
-                let index = take_groups(&mut changed.clone()).is_err();
-                let Member::Data(data) = member_at(&mut changed, &place) else {
-                    unreachable!()
-                };
-                data.value = Value::Whole(if index { -1 } else { i64::MAX });
-                let (at, problem) = refused(changed);
-                assert_eq!(at, place);
-                assert!(
-                    problem.ends_with("out of the range of what it stands for"),
-                    "{problem}"
-                );
-            }
-            _ => {}
-        }
-    }
+    let words = a_value_that_stands_for_nothing_is_refused(&root, &again);
+    let words: Vec<&str> = words
+        .iter()
+        .map(|place| &place["/g00001/".len()..])
+        .collect();
     assert_eq!(
         words,
         [
@@ -993,14 +711,14 @@ fn a_word_or_a_number_that_stands_for_nothing_is_refused_at_its_place() {
     );
     let mut changed = root.clone();
     *member_at(&mut changed, "/g00001/source/data_type") = Value::Text("XANES".into()).into();
-    let (_, problem) = refused(changed);
+    let (_, problem) = refused(&again, changed);
     assert_eq!(problem, r#"is "XANES", not one of "mu", "xanes""#);
 
     // A column has one label.
     let mut changed = root.clone();
     let columns = "/g00001/source/columns/labels/columns";
     *member_at(&mut changed, columns) = Value::Wholes(vec![1, 1]).into();
-    assert_eq!(refused(changed).0, columns);
+    assert_eq!(refused(&again, changed).0, columns);
 
     let mut group = full();
     group.nnorm = Some(usize::MAX);
@@ -1021,7 +739,7 @@ fn the_groups_of_a_project_are_numbered_without_a_gap() {
         let mut root = root.clone();
         let group = root.members.remove(from).unwrap();
         root.members.insert(to.into(), group);
-        refused(root).0
+        refused(&again, root).0
     };
     assert_eq!(moved("g00002", "g00004"), "/g00002");
     assert_eq!(moved("g00001", "g1"), "/g00001");
@@ -1033,7 +751,7 @@ fn the_groups_of_a_project_are_numbered_without_a_gap() {
             root.attributes
                 .insert("default".into(), Attribute::Text(name.into()));
         }
-        let (place, problem) = refused(root);
+        let (place, problem) = refused(&again, root);
         assert_eq!((&*place, &*problem), ("/@default", "is not g00001"));
     }
 
@@ -1137,12 +855,6 @@ fn other_programs_find_the_curves_to_draw() {
     for seed in 1..=300 {
         drawn(&tree_of(&[Rng(seed).spectrum()]));
     }
-}
-
-fn data(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/data")
-        .join(name)
 }
 
 #[test]
