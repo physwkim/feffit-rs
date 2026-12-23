@@ -787,6 +787,242 @@ fn a_save_note_of_another_value_names_the_one_held() {
     }
 }
 
+/// A record's points are read in ascending order, whatever order the project
+/// has them in, and saved so.
+#[test]
+fn records_are_read_in_ascending_order() {
+    let mut project = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+    project.records.truncate(1);
+    let reduced = project.to_groups(&base()).reduce(|| {}).groups.remove(0).0;
+    let spectrum = project.records.remove(0);
+    let record = |key: &str, x: &[f64], y: &[f64], args: &[(&str, &str)]| {
+        let mut r = spectrum.clone();
+        let column = |a: f64| Some((0..x.len()).map(|i| a + i as f64).collect());
+        r.key = key.to_owned();
+        (r.x, r.y) = (x.to_vec(), y.to_vec());
+        (r.i0, r.signal, r.stddev) = (column(1e3), column(2e3), column(3e3));
+        r.set_arg("label", key);
+        for &(k, v) in args {
+            r.set_arg(k, v);
+        }
+        r
+    };
+    let (e, mu) = (&spectrum.x, &spectrum.y);
+    let (k, chi) = (reduced.k.unwrap(), reduced.chi.unwrap());
+    let foil: Vec<f64> = mu.iter().map(|v| 0.5 * v + 0.1).collect();
+    let link = |to| [("reference", to), ("referencegroup", to)];
+    project.records = vec![
+        record("mu", e, mu, &link("foil")),
+        record("foil", e, &foil, &link("mu")),
+        record("norm", e, &reduced.norm.unwrap(), &[("is_nor", "1")]),
+        record("chi", &k, &chi, &[("is_xmu", "0"), ("is_chi", "1")]),
+    ];
+    let foil = &mut project.records[1];
+    foil.set_arg("label", "  Ref mu");
+    (foil.i0, foil.signal, foil.stddev) = (None, None, None);
+    let read = |p: &AthenaProject| {
+        let read = p.to_groups(&base());
+        assert_eq!(read.notes, [""; 0]);
+        let reduced = read.reduce(|| {}).groups;
+        assert_eq!(reduced.len(), 3);
+        reduced
+    };
+    let rising = read(&project);
+    let of_chi = &rising[2].0;
+    assert_eq!((&of_chi.k, &of_chi.chi), (&Some(k), &Some(chi)));
+    let save = |groups: &[(XasGroup, _)]| {
+        let groups = groups.iter().map(|(g, _): &(XasGroup, _)| g);
+        AthenaProject::from_groups(groups, &base(), "test").project
+    };
+    let falling = |n: usize| (0..n).rev().collect::<Vec<_>>();
+    let mixed = |n: usize| (0..n).step_by(2).chain((1..n).step_by(2)).collect();
+    for (what, order) in [
+        ("falling", falling as fn(usize) -> Vec<usize>),
+        ("mixed", mixed),
+    ] {
+        for only in [None, Some(1)] {
+            let mut other = project.clone();
+            for (i, r) in other.records.iter_mut().enumerate() {
+                if only.is_none_or(|only| only == i) {
+                    let order = order(r.x.len());
+                    for a in arrays(r) {
+                        *a = order.iter().map(|&i| a[i]).collect();
+                    }
+                }
+            }
+            let other = read(&other);
+            for ((g, _), (of, _)) in other.iter().zip(&rising) {
+                let what = format!("{what}, {only:?}: {}", g.label);
+                assert_eq!((&g.energy, &g.mu), (&of.energy, &of.mu), "{what}");
+                assert_eq!((&g.i0, &g.signal), (&of.i0, &of.signal), "{what}");
+                assert_eq!(g.stddev, of.stddev, "{what}");
+                assert_eq!((&g.k, &g.chi), (&of.k, &of.chi), "{what}");
+                assert!(of.chir_mag.is_some(), "{what}");
+                assert_eq!((g.e0, &g.chir_mag), (of.e0, &of.chir_mag), "{what}");
+                let foil = |g: &XasGroup| g.reference.as_ref().map(|f| (f.e0, f.mu.clone()));
+                assert_eq!(foil(g), foil(of), "{what}");
+                assert_eq!(foil(g).is_some(), g.label == "mu", "{what}");
+            }
+            let saved = save(&other);
+            assert_eq!(saved, save(&rising), "{what}, {only:?}");
+            assert!(saved.records.iter().all(|r| r.x.is_sorted()));
+        }
+    }
+}
+
+/// The Cu foil's first record with an I0, a signal and a spread, in rising
+/// energy, or in falling.
+fn cu_foil(falling: bool) -> AthenaProject {
+    let mut project = AthenaProject::read(&data("athena_larch.prj")).unwrap();
+    project.records.truncate(1);
+    let r = &mut project.records[0];
+    let column = |a: f64| (0..r.x.len()).map(|i| a + i as f64).collect::<Vec<_>>();
+    let (i0, signal, stddev) = (column(1e3), column(2e3), column(3e3));
+    (r.i0, r.signal, r.stddev) = (Some(i0), Some(signal), Some(stddev));
+    if falling {
+        arrays(r).into_iter().for_each(|a| a.reverse());
+    }
+    project
+}
+
+/// Its x, y, I0, signal and spread.
+fn arrays(r: &mut AthenaRecord) -> Vec<&mut Vec<f64>> {
+    let rest = [&mut r.i0, &mut r.signal, &mut r.stddev];
+    let mut arrays = vec![&mut r.x, &mut r.y];
+    arrays.extend(rest.into_iter().flatten());
+    arrays
+}
+
+/// What a group has of a record's arrays.
+fn arrays_read(g: &XasGroup) -> [Option<Vec<f64>>; 5] {
+    let (energy, mu) = (Some(g.energy.clone()), Some(g.mu.clone()));
+    [energy, mu, g.i0.clone(), g.signal.clone(), g.stddev.clone()]
+}
+
+/// A record in order is read as it is, two points at one energy too; one
+/// value that is no number leaves every other where it was.
+#[test]
+fn records_with_a_gap_keep_every_other_point() {
+    let mut rising = cu_foil(false);
+    rising.records[0].x[299] = rising.records[0].x[298];
+    let own: Vec<Vec<f64>> = arrays(&mut rising.records[0])
+        .into_iter()
+        .map(|a| a.clone())
+        .collect();
+    let read = |p: &AthenaProject| {
+        let g = p.to_groups(&base()).groups.remove(0).group;
+        arrays_read(&g).map(Option::unwrap)
+    };
+    assert_eq!(read(&rising).to_vec(), own);
+
+    let n = own[0].len();
+    for falling in [false, true] {
+        for (array, at) in [1, 2, 3, 4].into_iter().flat_map(|a| [(a, 0), (a, 298)]) {
+            let mut project = cu_foil(falling);
+            let place = if falling { n - 1 - at } else { at };
+            let whole = read(&project);
+            arrays(&mut project.records[0])[array][place] = f64::NAN;
+            for (i, (now, whole)) in read(&project).iter().zip(&whole).enumerate() {
+                let gaps: Vec<usize> = (0..n).filter(|&j| now[j] != whole[j]).collect();
+                let expected = if i == array { vec![at] } else { vec![] };
+                assert_eq!(gaps, expected, "array {array} at {at}: {i}, {falling}");
+                assert!(gaps.iter().all(|&j| now[j].is_nan()));
+            }
+        }
+    }
+}
+
+/// A point whose energy is no number goes to an end, and the others compute
+/// as without it. At +∞ or NaN that is the last, which a background, fitted
+/// up to the last energy, refuses.
+#[test]
+fn records_with_an_energy_that_is_no_number_compute_as_without_it() {
+    let reduce = |p: &AthenaProject| p.to_groups(&base()).reduce(|| {}).groups.remove(0);
+    for at in [0, 100, 149, 298, 611] {
+        let mut without = cu_foil(false);
+        for a in arrays(&mut without.records[0]) {
+            a.remove(at);
+        }
+        let (without, done) = reduce(&without);
+        done.unwrap();
+        assert!(without.e0.is_some() && without.chir_mag.is_some());
+        for energy in [f64::NEG_INFINITY, f64::INFINITY, f64::NAN] {
+            let mut project = cu_foil(false);
+            project.records[0].x[at] = energy;
+            let (g, done) = reduce(&project);
+            let what = format!("{energy} at {at}");
+            assert_eq!(
+                (g.e0, g.edge_step),
+                (without.e0, without.edge_step),
+                "{what}"
+            );
+            if energy == f64::NEG_INFINITY {
+                done.unwrap();
+                assert_eq!((&g.k, &g.chi), (&without.k, &without.chi), "{what}");
+                assert_eq!(g.chir_mag, without.chir_mag, "{what}");
+            } else {
+                let refused = done.unwrap_err().to_string();
+                assert!(refused.contains("energy"), "{what}: {refused}");
+                assert_eq!((g.chi, g.chir_mag), (None, None), "{what}");
+            }
+        }
+    }
+}
+
+/// An array that does not run along x is not read, and the rest is sorted;
+/// where y does not, there are no points to sort.
+#[test]
+fn records_with_an_array_of_another_length_are_sorted_without_it() {
+    let whole = arrays_read(&cu_foil(false).to_groups(&base()).groups[0].group);
+    let resize = |a: &mut Vec<f64>, longer: bool| {
+        if longer {
+            a.push(0.5);
+        } else {
+            a.pop();
+        }
+    };
+    for longer in [false, true] {
+        for (array, name) in [(2, "i0"), (3, "signal"), (4, "stddev")] {
+            let mut project = cu_foil(true);
+            resize(arrays(&mut project.records[0])[array], longer);
+            let read = project.to_groups(&base());
+            let n = if longer { 613 } else { 611 };
+            let note =
+                format!("'cu_foil': its {name} has {n} points for 612 energies, so it is not read");
+            assert_eq!(read.notes, [note]);
+            let mut expected = whole.clone();
+            expected[array] = None;
+            assert_eq!(arrays_read(&read.groups[0].group), expected);
+        }
+        let mut project = cu_foil(true);
+        resize(&mut project.records[0].y, longer);
+        let g = project.to_groups(&base()).groups.remove(0).group;
+        let r = &project.records[0];
+        assert_eq!((&g.energy, &g.mu), (&r.x, &r.y));
+    }
+}
+
+/// Points at one energy keep the file's order.
+#[test]
+fn records_read_in_ascending_order_keep_equal_points_as_written() {
+    let record = AthenaRecord {
+        key: "abcde".to_owned(),
+        args: vec![("is_xmu".to_owned(), "1".into())],
+        x: vec![9003.0, 9002.0, 9001.0, 9002.0],
+        y: vec![0.3, 0.21, 0.1, 0.22],
+        i0: Some(vec![3.0, 2.1, 1.0, 2.2]),
+        ..Default::default()
+    };
+    let project = AthenaProject {
+        records: vec![record],
+        ..Default::default()
+    };
+    let g = project.to_groups(&base()).groups.remove(0).group;
+    assert_eq!(g.energy, [9001.0, 9002.0, 9002.0, 9003.0]);
+    assert_eq!(g.mu, [0.1, 0.21, 0.22, 0.3]);
+    assert_eq!(g.i0, Some(vec![1.0, 2.1, 2.2, 3.0]));
+}
+
 /// Two readings of one project, both reduced, have twin standards of the
 /// same χ(k): each saved group names the standard of its own reading.
 #[test]

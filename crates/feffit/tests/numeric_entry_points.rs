@@ -3020,7 +3020,7 @@ fn names(text: &str, own: &str) -> bool {
 
 /// Functions whose answer a point of an array that is no number leaves gaps
 /// in, why they compute all the same, and the most numbers it may spoil.
-const GAPS: [(&str, usize, &[&str]); 7] = [
+const GAPS: [(&str, usize, &[&str]); 8] = [
     (
         "has a gap at the point, or next to it",
         6,
@@ -3054,7 +3054,6 @@ const GAPS: [(&str, usize, &[&str]); 7] = [
         8,
         &[
             "AthenaProject::from_groups",
-            "AthenaProject::to_groups",
             "Stages::run",
             "apply_alignment",
             "autobk",
@@ -3088,6 +3087,12 @@ const GAPS: [(&str, usize, &[&str]); 7] = [
         "sorts by energy, so that the rows after one without move up",
         100,
         &["ColumnFile::sorted_by", "build_group", "make_xmu_batch"],
+    ),
+    (
+        "sorts by energy too, so that a point at −∞ moves those before it, \
+         and what it computes of them, one place on",
+        120,
+        &["AthenaProject::to_groups"],
     ),
     (
         "counts the turns from the start, and −∞ is one",

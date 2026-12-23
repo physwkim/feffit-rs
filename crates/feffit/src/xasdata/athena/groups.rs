@@ -13,6 +13,7 @@ use crate::xafsft::Window;
 use crate::xasdata::batch::{ReduceParams, reduce_group};
 use crate::xasdata::group::{DataType, Reference, XasGroup};
 use crate::xasdata::process::merge::MergeSpace;
+use crate::xasdata::reader::ColumnFile;
 use crate::xasdata::reduce::{FtParams, XftrParams, normalize, xftf_group, xftr_group};
 use crate::xasproc::mathutils::{KTOE, etok, interp_linear};
 use crate::xasproc::{AutobkParams, PreEdgeParams, ReduceError};
@@ -683,6 +684,37 @@ impl AthenaProject {
     }
 }
 
+/// `record` with its points in the order a column file's are read in; an
+/// array of another length is as it was, and all are where `y` is one.
+fn sorted(record: &AthenaRecord) -> AthenaRecord {
+    let mut record = record.clone();
+    if record.y.len() != record.x.len() {
+        return record;
+    }
+    let AthenaRecord {
+        x,
+        y,
+        i0,
+        signal,
+        stddev,
+        ..
+    } = &mut record;
+    let mut arrays = vec![x, y];
+    arrays.extend([i0, signal, stddev].into_iter().flatten());
+    let columns = arrays.iter_mut().map(|a| std::mem::take(*a)).collect();
+    let file = ColumnFile {
+        columns,
+        ..Default::default()
+    };
+    for (array, column) in arrays
+        .into_iter()
+        .zip(file.sorted_by(0).into_owned().columns)
+    {
+        *array = column;
+    }
+    record
+}
+
 fn import(
     record: &AthenaRecord,
     project: u64,
@@ -699,6 +731,7 @@ fn import(
         notes.push(format!("'{label}': {kind} records are not read"));
         return None;
     }
+    let record = &sorted(record);
     let AthenaRecord {
         key,
         args,
