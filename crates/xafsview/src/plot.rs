@@ -1020,19 +1020,34 @@ pub fn gesture(plot: &mut Plot, g: Gesture) -> Result<String, String> {
     Ok(view_report(plot))
 }
 
+fn limits(plot: &Plot) -> ((f64, f64), (f64, f64)) {
+    let y = plot.inner.y_limits(YAxis::Left);
+    (plot.inner.x_limits(), y.unwrap_or((f64::NAN, f64::NAN)))
+}
+
+/// `v` on an axis with the limits `(min, max)`, to enough digits to tell it
+/// from another value in view.
+fn on_axis(v: f64, (min, max): (f64, f64)) -> String {
+    feffit::digits::found(v, max - min, format!("{v:.6}"))
+}
+
+/// The axis limits, as every reply about the view gives them.
+pub(crate) fn limits_text(plot: &Plot) -> String {
+    let (x, y) = limits(plot);
+    let [x, y] = [x, y].map(|(min, max)| [min, max].map(|v| on_axis(v, (min, max))).join(", "));
+    format!("x = [{x}], y = [{y}]")
+}
+
 /// The view as one line: the axis limits, the pinned pick, the FT-window band
 /// and the curve count.
 fn view_report(plot: &Plot) -> String {
     use std::fmt::Write;
-    let (xmin, xmax) = plot.inner.x_limits();
-    let (ymin, ymax) = plot
-        .inner
-        .y_limits(rsplot::YAxis::Left)
-        .unwrap_or((f64::NAN, f64::NAN));
-    let mut s = format!("x = [{xmin:.6}, {xmax:.6}], y = [{ymin:.6}, {ymax:.6}]");
+    let mut s = limits_text(plot);
     match &plot.last_pick {
         Some(p) => {
-            let _ = write!(s, "; pick: {} at ({:.6}, {:.6})", p.label, p.x, p.y);
+            let (xs, ys) = limits(plot);
+            let (x, y) = (on_axis(p.x, xs), on_axis(p.y, ys));
+            let _ = write!(s, "; pick: {} at ({x}, {y})", p.label);
         }
         None => s.push_str("; pick: none"),
     }

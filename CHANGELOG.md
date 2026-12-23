@@ -631,6 +631,8 @@ versioned independently.
   where they are on auto. A range set past the data came back cut to it,
   and the next Run gave another edge step. The Autobk tab says when a
   range lies wholly outside the data.
+- The axis limits and the pinned point of a weak signal are told by
+  their digits, not as 0.000000.
 
 ## [0.4.1] - 2026-12-17
 

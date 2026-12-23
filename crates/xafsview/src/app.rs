@@ -2103,13 +2103,7 @@ impl XafsViewApp {
         if let Some((lo, hi)) = y {
             plot.set_graph_y_limits(lo, hi, rsplot::YAxis::Left);
         }
-        let (xmin, xmax) = plot.x_limits();
-        let (ymin, ymax) = plot
-            .y_limits(rsplot::YAxis::Left)
-            .unwrap_or((f64::NAN, f64::NAN));
-        Ok(format!(
-            "x = [{xmin:.6}, {xmax:.6}], y = [{ymin:.6}, {ymax:.6}]"
-        ))
+        Ok(crate::plot::limits_text(plot))
     }
 
     /// MCP `deglitch`: a dry run lists each Run-target group's auto-glitch

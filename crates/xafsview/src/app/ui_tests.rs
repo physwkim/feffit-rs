@@ -9098,6 +9098,67 @@ fn a_graph_takes_a_gesture_only_while_it_is_shown() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// [`CU_XMU`] as a current near 1e-8.
+fn weak_signal() -> String {
+    let line = |l: &str| match l.split_whitespace().collect::<Vec<_>>()[..] {
+        [e, m] if !l.starts_with('#') => {
+            format!("{e} {:e}\n", m.parse::<f64>().unwrap() * 1e-8)
+        }
+        _ => format!("{l}\n"),
+    };
+    CU_XMU.lines().map(line).collect()
+}
+
+/// The limits of a view and the point pinned in it are told by their digits, of
+/// currents near 1e-8 too, and those of a zoom of 0.01 eV are told apart.
+#[test]
+fn the_view_of_a_weak_signal_is_told_by_its_digits() {
+    use rsplot::YAxis::Left;
+    use serde_json::json;
+    let dir = folder("weakview", &[("current.dat", &weak_signal())]);
+    let mut h = harness();
+    load(&mut h, &[dir.join("current.dat")]);
+    h.state_mut().tab = Tab::Autobk;
+    h.state_mut().replot_active_tab();
+    h.run();
+    let numbers = |text: &str| -> Vec<f64> {
+        let number = |t: &str| t.parse().ok();
+        text.split(['[', ']', '(', ')', ',', ' '])
+            .filter_map(number)
+            .collect()
+    };
+    let near = |told: &[f64], drawn: &[f64], text: &str| {
+        for (t, d) in told.iter().zip(drawn) {
+            assert!((t / d - 1.0).abs() < 1e-3, "{d:e} in {text}");
+        }
+    };
+    let zoom = |h: &mut Harness<'static, XafsViewApp>, args: serde_json::Value| {
+        let args = serde_json::from_value(args).unwrap();
+        let ask = |reply| crate::mcp::McpRequest::SetZoom { args, reply };
+        let told = output_files::ask(h, ask).unwrap();
+        h.run();
+        told
+    };
+    let g = &h.state().session.groups[0];
+    let at = g.energy.iter().position(|e| *e > 9000.0).unwrap();
+    let (e, m) = (g.energy[at], g.mu[at]);
+
+    let whole = zoom(&mut h, json!({"reset": true}));
+    let (low, high) = h.state().plot.y_limits(Left).unwrap();
+    near(&numbers(&whole)[2..], &[low, high], &whole);
+    assert_eq!(numbers(&whole).len(), 4, "{whole}");
+    let view = graph(&mut h, json!({"action": "view"})).unwrap();
+    assert!(view.starts_with(&whole), "{view}");
+
+    let pinned = graph(&mut h, json!({"action": "click", "x": e, "y": m})).unwrap();
+    let (_, pick) = pinned.split_once(" at ").unwrap();
+    near(&numbers(pick)[..2], &[e, m], &pinned);
+
+    let edge = zoom(&mut h, json!({"xmin": 8979.0, "xmax": 8979.01}));
+    assert_eq!(numbers(&edge)[..2], [8979.0, 8979.01], "{edge}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A client of the tools goes between the views of Plot Data as the buttons do,
 /// and is told of the one it is in, whoever chose it.
 #[test]
