@@ -140,7 +140,7 @@ fn the_unit_of_the_energies_is_guessed_from_the_numbers() {
     let down = [8.92, 8.9149, 8.91, 8.9];
     let coarse = [8.9, 8.91, 8.92, 8.93];
     let high = [69.0, 69.01, 69.0149, 69.02];
-    let cases: [(&str, &[f64], EnergyUnit); 35] = [
+    let cases: [(&str, &[f64], EnergyUnit); 40] = [
         ("e", &up, Kev),
         ("x", &up, Kev),
         ("x", &[119.99, 119.9949, 120.0], Kev),
@@ -160,6 +160,11 @@ fn the_unit_of_the_energies_is_guessed_from_the_numbers() {
         ("mono_bragg", &up, Ev),
         ("mono(deg)", &up, Ev),
         ("eBraggEnergy", &up, Kev),
+        ("BraggEAO", &up, Kev),
+        ("20BMB:BraggEAO.VAL", &up, Kev),
+        ("Bragg_E", &down, Kev),
+        ("BraggThetaAO", &up, Ev),
+        ("bragg_enc", &up, Ev),
         ("angle", &coarse, Ev),
         ("angle", &[8900.0, 8902.0, 8904.0], Ev),
         ("e", &down, Kev),
@@ -188,7 +193,13 @@ fn the_unit_of_the_energies_is_guessed_from_the_numbers() {
     for (unit, guess) in [("keV", Kev), ("eV", Ev), ("", Ev)] {
         assert_eq!(tagged(unit).guess_energy_unit(0), guess, "{unit}");
     }
-    for (unit, guess) in [("degrees", Ev), ("", Kev)] {
+    let tags = [
+        ("degrees", Ev),
+        ("", Kev),
+        ("13IDA:BraggEAO.VAL", Kev),
+        ("13IDA:BraggThetaAO.VAL", Ev),
+    ];
+    for (unit, guess) in tags {
         let text = format!("# Column.1: mono {unit}\n# Column.2: mu\n");
         let file = ColumnFile::from_text(&format!("{text}8.9 1\n8.902 2\n")).unwrap();
         assert_eq!(file.guess_energy_unit(0), guess, "mono {unit}");
@@ -236,6 +247,19 @@ fn the_unit_of_the_energies_is_not_decided_by_a_few_rows() {
             }
         }
     }
+
+    // Nor the rows a rising scan stands at its last energy before it starts.
+    let first = &scans[0].1;
+    for rows in 1..7 {
+        let mut read = vec![first[99]; rows];
+        read.extend(first);
+        assert_eq!(over("x", &read).guess_energy_unit(0), Kev, "{rows}");
+    }
+    // Nor the rows an energy was not written to, however many.
+    let mut padded = first.clone();
+    padded.extend([-1.0; 30]);
+    assert_eq!(over("energy", &padded).guess_energy_unit(0), Kev);
+    assert_eq!(over("x", &padded).guess_energy_unit(0), Ev);
 
     // A tenth of the scan does.
     let share = |steps: usize, fine: usize| {

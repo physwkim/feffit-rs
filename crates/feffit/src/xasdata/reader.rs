@@ -244,10 +244,10 @@ impl ColumnFile {
     /// order the file has them. No single row decides: one that is not a
     /// number or not above 0 is left out, and what is asked of the others is
     /// asked of their median or of a tenth of them. They are in keV when their
-    /// median is below 120 and a tenth of their steps below 0.005, unless more
-    /// than a tenth of the numbers are negative. A column that falls, or that
-    /// is said to be an angle, may be that of a monochromator, so its label
-    /// must name it the energy too.
+    /// median is below 120 and a tenth of their steps below 0.005. A column
+    /// that falls more often than it rises, that is said to be an angle, or of
+    /// which more than a tenth is negative may be the angle of a
+    /// monochromator, so its label or XDI tag must name it the energy too.
     ///
     /// A unit in the column's label or XDI tag settles what a median below 120
     /// leaves open: keV whatever the steps and the order, and eV when the
@@ -264,24 +264,19 @@ impl ColumnFile {
             Some(EnergyUnit::Ev) if median >= 30.0 => return EnergyUnit::Ev,
             _ => {}
         }
+        let steps = energies.windows(2).map(|w| w[1] - w[0]);
+        let steps: Vec<f64> = steps.filter(|&step| step != 0.0).collect();
+        let sizes: Vec<f64> = steps.iter().map(|step| step.abs()).collect();
+        let fine = at_share(&sizes, 0.1).is_some_and(|step| step < 0.005);
+        let falls = 2 * steps.iter().filter(|&&step| step < 0.0).count() > steps.len();
         let negative = at_share(&values, 0.1).is_some_and(|low| low < 0.0);
-        let steps = energies.windows(2).map(|w| (w[1] - w[0]).abs());
-        let steps: Vec<f64> = steps.filter(|&step| step > 0.0).collect();
-        let fine = at_share(&steps, 0.1).is_some_and(|step| step < 0.005);
-        let start = &energies[..energies.len().div_ceil(10).min(5)];
-        let falls = at_share(start, 0.5).is_some_and(|start| start > median);
         let angle = self.said_of(index).any(|text| {
             let text = text.to_ascii_lowercase();
             let mut words = ["theta", "angle", "bragg", "deg"].iter();
             words.any(|word| text.contains(word))
         });
-        let named = || {
-            self.labels.get(index).is_some_and(|label| {
-                label.to_ascii_lowercase().contains("energy")
-                    || match_forms(label).iter().any(|form| form == "e")
-            })
-        };
-        if fine && !negative && (!(falls || angle) || named()) {
+        let named = || self.said_of(index).any(names_energy);
+        if fine && (!(falls || angle || negative) || named()) {
             EnergyUnit::Kev
         } else {
             EnergyUnit::Ev
@@ -412,6 +407,20 @@ fn match_forms(label: &str) -> Vec<String> {
         }
     }
     forms
+}
+
+/// Whether a label or an XDI tag names its column the energy. EPICS calls the
+/// energy of a monochromator `BraggEAO` or `Bragg_E`, and `bragg_enc` is an
+/// encoder.
+fn names_energy(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    let mut bragg = text.split("bragg").skip(1);
+    text.contains("energy")
+        || match_forms(&text).iter().any(|form| form == "e")
+        || bragg.any(|after| {
+            let after = after.trim_start_matches('_');
+            after.starts_with('e') && !after.starts_with("enc")
+        })
 }
 
 /// The words of a line, none for one that has none or is a comment.
