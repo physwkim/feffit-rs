@@ -1282,9 +1282,11 @@ fn export(
     }
 
     if !chi_only {
-        // Athena wants the values the reduction settled on, not "auto": a
-        // group never normalized has them found here; one normalized already
-        // has no ranges fitted, so its settings' are saved.
+        // Athena wants a number for a setting on "auto", so one gets the value
+        // found, here for a group never normalized. Those set are saved as
+        // set, not as what the reduction made of them: it finds another E0 for
+        // one outside the data, and a range cut to them and put in order is
+        // cut to another when read.
         let found;
         let mut no_edge = false;
         let n: &XasGroup = if e0.is_none() {
@@ -1299,7 +1301,15 @@ fn export(
                 // so an older record's must not stand for the group's own.
                 (c.e0, c.edge_step) = (set_e0.filter(|v| v.is_finite()), *step);
                 if !matches!(source, Source::Record(a) if a.e0() == set_e0) {
-                    let of_the_edge = ["bkg_e0", "bkg_step", "bkg_fitted_step"];
+                    let of_the_edge = [
+                        "bkg_e0",
+                        "bkg_step",
+                        "bkg_fitted_step",
+                        "bkg_pre1",
+                        "bkg_pre2",
+                        "bkg_nor1",
+                        "bkg_nor2",
+                    ];
                     r.args.retain(|(k, _)| !of_the_edge.contains(&k.as_str()));
                 }
                 no_edge = true;
@@ -1309,28 +1319,26 @@ fn export(
         } else {
             g
         };
-        // Athena too takes the one it finds, and holds it as the E0 set.
-        if let (Some(set), Some(found)) = (set_e0, n.e0)
-            && set != found
-        {
-            let set = given(set, format!("{set:.2}"));
-            note(format!(
-                "E0 {set} eV is outside its energies: {found:.2} eV, the one found on its μ(E), \
-                 is saved"
-            ));
-        }
+        // A group that `normalize` alone computed does not tell what was set.
+        let told = reduced_with.is_some() || e0.is_none() || n.nnorm.is_none();
+        let set = |v: &Option<f64>| v.filter(|_| told);
+        let pre = range_to_save([pre1, pre2].map(set), [n.pre1, n.pre2]);
+        let norm = range_to_save([norm1, norm2].map(set), [n.norm1, n.norm2]);
+        // The one found is not below 0, which would count from the data's end.
+        let norm = [norm[0], set(norm2).or(norm[1].map(|v| v.max(0.0)))];
+        let nnorm = nnorm.filter(|_| told).or(n.nnorm);
         for (k, what, v) in [
-            ("bkg_e0", "E0", n.e0),
+            ("bkg_e0", "E0", set_e0.filter(|v| v.is_finite()).or(n.e0)),
             ("bkg_step", "edge step", n.edge_step),
             ("bkg_fitted_step", "edge step", n.edge_step),
-            ("bkg_pre1", "pre1", n.pre1.or(*pre1)),
-            ("bkg_pre2", "pre2", n.pre2.or(*pre2)),
-            ("bkg_nor1", "norm1", n.norm1.or(*norm1)),
-            ("bkg_nor2", "norm2", n.norm2.or(*norm2)),
+            ("bkg_pre1", "pre1", pre[0]),
+            ("bkg_pre2", "pre2", pre[1]),
+            ("bkg_nor1", "norm1", norm[0]),
+            ("bkg_nor2", "norm2", norm[1]),
             (
                 "bkg_nnorm",
                 "post-edge order",
-                n.nnorm.or(*nnorm).map(|order| {
+                nnorm.map(|order| {
                     if order > 2 {
                         note(format!(
                             "its post-edge order {order} is saved as 2, Athena's highest"
@@ -1447,6 +1455,16 @@ fn export(
     r.set_arg("bft_win", w);
     note_narrow_taper(w, "back-transform's dr", *dr, &mut note);
     r
+}
+
+/// The ends of a range as `set`, those on auto as `found`. The two found are in
+/// order, so the one found for an end on auto is whichever is not the end set.
+fn range_to_save(set: [Option<f64>; 2], found: [Option<f64>; 2]) -> [Option<f64>; 2] {
+    match (set, found) {
+        ([Some(a), None], [lo, hi]) if hi == Some(a) => [Some(a), lo],
+        ([None, Some(b)], [lo, hi]) if lo == Some(b) => [hi, Some(b)],
+        ([a, b], [lo, hi]) => [a.or(lo), b.or(hi)],
+    }
 }
 
 /// Note a `taper` that Athena computes another window with, saved in its

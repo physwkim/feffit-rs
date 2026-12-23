@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use feffit::xasdata::process::change_data_type;
 use feffit::xasdata::{
     AthenaProject, AthenaRecord, DataType, ReduceParams, Reference as Foil, Window, XasGroup,
-    reduce_group,
+    normalize, reduce_group,
 };
 use feffit::xasdata::{AutobkParams, FtParams, PreEdgeParams, XftrParams};
 
@@ -518,10 +518,10 @@ fn a_group_with_missing_points_is_named_in_a_save() {
     assert_eq!(missing(chi.group.chi.as_ref().unwrap()), [1]);
 }
 
-/// An E0 set outside the energies is saved as the one the group was computed
-/// at, and the save says so of each group and foil it changes.
+/// An E0 set outside the energies is saved as it was set, of a group and of its
+/// foil; read, the group is computed at the one found, as it was.
 #[test]
-fn an_e0_outside_the_energies_is_named_in_a_save() {
+fn an_e0_outside_the_energies_is_saved_as_set() {
     let project = AthenaProject::read(&data("athena_larch.prj")).unwrap();
     let read = project.to_groups(&base()).groups.remove(0).group;
     let mut p = base();
@@ -553,33 +553,119 @@ fn an_e0_outside_the_energies_is_named_in_a_save() {
         record.to_groups(&base()).groups.remove(0).group,
     ];
     let saved = AthenaProject::from_groups(&groups, &base(), "test");
-    let note = |label: &str, set: &str| {
-        format!(
-            "'{label}': E0 {set} eV is outside its energies: 8977.58 eV, the one found on its \
-             μ(E), is saved"
-        )
-    };
-    assert_eq!(
-        saved.notes,
-        [
-            note("below", "8785.704"),
-            note("  Ref foil", "100.00"),
-            note("not computed", "11362.97"),
-            note("record", "5000.00"),
-        ]
-    );
+    assert_eq!(saved.notes, [""; 0]);
 
     let back = AthenaProject::parse(&saved.project.to_text()).unwrap();
     let back = back.to_groups(&base()).reduce(|| {});
-    let below = &back.groups[2].0;
-    assert_eq!(below.reduced_with.as_ref().unwrap().pre.e0, Some(8977.58));
+    let set = |i: usize| back.groups[i].0.reduced_with.as_ref().unwrap().pre.e0;
     assert_eq!(
-        (below.e0, below.edge_step),
-        (groups[2].e0, groups[2].edge_step)
+        [0, 1, 2, 3, 4, 5].map(set),
+        [
+            Some(8977.58),
+            Some(8980.0),
+            Some(first - 0.5),
+            Some(8977.58),
+            Some(last + 0.5),
+            Some(5000.0)
+        ]
     );
-    assert_eq!(below.chi, groups[2].chi);
+    let below = &back.groups[2].0;
+    assert_eq!(below.e0, Some(8977.58));
+    assert_eq!(computed(below), computed(&groups[2]));
     let foils = |i: usize| back.groups[i].0.reference.as_ref().unwrap().e0;
-    assert_eq!((foils(1), foils(3)), (Some(8979.0), Some(8977.58)));
+    assert_eq!((foils(1), foils(3)), (Some(8979.0), Some(100.0)));
+}
+
+/// Its energies, step, pre-edge and post-edge curves and χ(k), if computed.
+type Computed = (Vec<f64>, Option<f64>, [Option<Vec<f64>>; 3]);
+
+fn computed(g: &XasGroup) -> Computed {
+    let curves = [&g.pre_edge, &g.post_edge, &g.chi].map(Clone::clone);
+    (g.energy.clone(), g.edge_step, curves)
+}
+
+/// The Cu foil from `from` to `to` eV about its edge, every `step`.
+fn cu_foil_within(from: f64, to: f64, step: f64) -> XasGroup {
+    let r = &cu_foil(false).records[0];
+    let points = ((to - from) / step) as usize + 1;
+    let energy: Vec<f64> = (0..points)
+        .map(|i| 8977.58 + from + step * i as f64)
+        .collect();
+    let mu = energy.iter().map(|&e| {
+        let i = r.x.partition_point(|&x| x <= e).clamp(1, r.x.len() - 1);
+        let along = (e - r.x[i - 1]) / (r.x[i] - r.x[i - 1]);
+        r.y[i - 1] + along * (r.y[i] - r.y[i - 1])
+    });
+    let mu = mu.collect();
+    XasGroup::from_mu("cu", energy, mu)
+}
+
+/// A project holds the ranges and the post-edge order that were set, wherever
+/// the data end, and those on auto as found: read, the group computes as it
+/// did. χ(k) is compared on one set of data, the others are normalized alone.
+#[test]
+fn a_saved_project_holds_the_ranges_set_not_the_ones_they_were_cut_to() {
+    let short = cu_foil_within(-60.0, 40.0, 0.25);
+    let shorter = cu_foil_within(-60.0, 11.0, 0.25);
+    let long = cu_foil_within(-150.0, 700.0, 1.0);
+    let norm = [
+        None,
+        Some(-20.0),
+        Some(1.0),
+        Some(15.0),
+        Some(38.0),
+        Some(150.0),
+        Some(800.0),
+    ];
+    let pre = [None, Some(-200.0), Some(-50.0), Some(-10.0), Some(5.0)];
+    let auto = (None, None);
+    let both = |ends: &[Option<f64>]| -> Vec<(Option<f64>, Option<f64>)> {
+        let of = |&a: &Option<f64>| ends.iter().map(move |&b| (a, b)).collect::<Vec<_>>();
+        ends.iter().flat_map(of).collect()
+    };
+    let mut cases = Vec::new();
+    for (name, g) in [("+40 eV", &short), ("+11 eV", &shorter), ("+700 eV", &long)] {
+        for norm in both(&norm) {
+            for order in [None, Some(0), Some(1), Some(2)] {
+                cases.push((name, g, auto, norm, order));
+            }
+        }
+        for pre in both(&pre) {
+            cases.push((name, g, pre, auto, None));
+        }
+    }
+    let (mut wrong, mut compared) = (Vec::new(), 0);
+    for (end, g, pre, norm, order) in cases {
+        let mut p = base();
+        (p.pre.pre1, p.pre.pre2) = pre;
+        (p.pre.norm1, p.pre.norm2) = norm;
+        p.pre.nnorm = order;
+        p.autobk.nclamp = 5;
+        let mut g = g.clone();
+        if (end, order) != ("+40 eV", None) {
+            g.data_type = DataType::Xanes;
+        }
+        if reduce_group(&mut g, &p.pre, &p.autobk, &p.ft, &p.xftr, 0.0).is_err() {
+            continue;
+        }
+        compared += 1;
+        let saved = AthenaProject::from_groups([&g], &base(), "test").project;
+        let read = AthenaProject::parse(&saved.to_text()).unwrap();
+        let read = read.to_groups(&base()).reduce(|| {}).groups.remove(0).0;
+        let held = &read.reduced_with.as_ref().unwrap().pre;
+        let set = [pre.0, pre.1, norm.0, norm.1];
+        let kept = [held.pre1, held.pre2, held.norm1, held.norm2];
+        let kept = set.iter().zip(kept).all(|(s, k)| s.is_none() || *s == k);
+        if !kept || computed(&read) != computed(&g) {
+            wrong.push(format!(
+                "data to {end}, pre {pre:?}, norm {norm:?}, order {order:?}: step {:?} is {:?}",
+                g.edge_step, read.edge_step
+            ));
+        }
+    }
+    assert!(compared > 400, "{compared} compared");
+    let n = wrong.len();
+    assert!(wrong.is_empty(), "{n} of {compared}:\n{}", wrong.join("\n"));
 }
 
 /// The Cu foil's first `points` from each place a save takes settings from:
@@ -622,6 +708,40 @@ fn saved_sources(points: usize, set: f64, step: f64) -> Vec<(&'static str, XasGr
         ("record reduced, auto", with(&record, None, None)),
         ("record reduced, step", with(&record, None, step)),
     ]
+}
+
+/// Ranges on auto have no number without an edge: a save does not give the
+/// group those of the record it was read from.
+#[test]
+fn a_range_on_auto_without_an_edge_is_not_the_records() {
+    for (name, g) in saved_sources(12, 8790.0, 2.0) {
+        let auto = g.reduced_with.is_some();
+        let saved = AthenaProject::from_groups([&g], &base(), "test").project;
+        let read = saved.to_groups(&base()).groups.remove(0).params.pre;
+        let ranges = [read.pre1, read.pre2, read.norm1, read.norm2];
+        let set = !auto && g.athena.is_some();
+        assert_eq!(ranges.map(|v| v.is_some()), [set; 4], "{name}: {ranges:?}");
+    }
+}
+
+/// A group that only `normalize` computed does not tell which of its ranges
+/// were set, so those it was computed with are saved, not the fallback's.
+#[test]
+fn a_group_normalized_alone_is_saved_with_the_ranges_it_shows() {
+    let mut g = cu_foil_within(-150.0, 700.0, 1.0);
+    let ranges = |norm1: f64, norm2: f64, order: usize| PreEdgeParams {
+        norm1: Some(norm1),
+        norm2: Some(norm2),
+        nnorm: Some(order),
+        ..PreEdgeParams::default()
+    };
+    normalize(&mut g, &ranges(50.0, 200.0, 1)).unwrap();
+    let mut fallback = base();
+    fallback.pre = ranges(150.0, 600.0, 2);
+    let saved = AthenaProject::from_groups([&g], &fallback, "test").project;
+    let read = saved.to_groups(&base()).reduce(|| {}).groups.remove(0).0;
+    assert_eq!((read.norm1, read.norm2), (Some(50.0), Some(200.0)));
+    assert_eq!((read.nnorm, read.edge_step), (Some(1), g.edge_step));
 }
 
 /// A group whose edge is not found is saved with its own E0 and step, not
