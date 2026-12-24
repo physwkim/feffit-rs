@@ -9399,9 +9399,10 @@ mod output_files {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// Within a session the files of a group without a source file are its own,
-    /// whatever was done to it since; those of another, though made alike, in this
-    /// session or an earlier one, and a file put in their place are not.
+    /// The files of a group without a source file are its own, whatever was done
+    /// to it since, also once its project is opened again; those of another,
+    /// though made alike, in this session or an earlier one, and a file put in
+    /// their place are not.
     #[test]
     fn a_made_groups_files_are_replaced_for_that_group_alone() {
         use serde_json::{from_value, json};
@@ -9485,8 +9486,6 @@ mod output_files {
         assert_eq!(save(&mut h, 2), numbered(3), "made again");
 
         let own = out.join(format!("{}k.chi", numbered(3)));
-        std::fs::copy(out.join(format!("{}k.chi", numbered(2))), &own).unwrap();
-        assert_eq!(save(&mut h, 2), numbered(3), "a file like its own");
         std::fs::write(&own, THEIRS).unwrap();
         assert_eq!(save(&mut h, 2), numbered(4), "another file in its place");
         std::fs::remove_file(&own).unwrap();
@@ -9517,6 +9516,18 @@ mod output_files {
         let mut h = session();
         assert_eq!(merge(&mut h), name);
         assert_eq!(save(&mut h, 2), numbered(5), "another session");
+
+        let kept = dir.join("kept.h5").display().to_string();
+        let project = |h: &mut H, action: &str| {
+            let args = from_value(json!({ "action": action, "path": &kept })).unwrap();
+            ask(h, |reply| crate::mcp::McpRequest::Project { args, reply }).unwrap();
+        };
+        project(&mut h, "save");
+        let mut h = session();
+        project(&mut h, "open");
+        settle(&mut h);
+        h.state_mut().tab = Tab::Autobk;
+        assert_eq!(save(&mut h, 2), numbered(5), "the project opened again");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

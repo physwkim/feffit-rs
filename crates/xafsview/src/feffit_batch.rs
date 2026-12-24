@@ -23,7 +23,7 @@ use crate::chi_io::one_line;
 use crate::feffit_ui::{FeffitPlot, FeffitUi, FitInputs, OutputFiles, Ran, SavedPath, no_errors};
 use crate::group_tools::Pick;
 use crate::limit::Limit;
-use crate::outputs::{Row, made_id};
+use crate::outputs::Row;
 use crate::plot::RED;
 use crate::session::{Groups, Stamp};
 use crate::work::{Made, Work};
@@ -610,14 +610,7 @@ impl FeffitBatch {
             .placed(groups)
             .filter_map(|(i, run)| {
                 let sp = (self.runs.as_ref()?.inputs).saved_paths(run.ran.as_ref().ok()?);
-                let label = groups[i].label.clone();
-                let source = crate::chi_io::source_of(&groups[i]);
-                let row = Row {
-                    named: format!("{ITEMS_GROUP}{}, from {source}", one_line(&label)),
-                    made: made_id(groups, i),
-                    label,
-                };
-                (!sp.is_empty()).then_some((row, sp))
+                (!sp.is_empty()).then(|| (Row::of(groups, i), sp))
             })
             .unzip();
         // "Run all" fits every group with the same paths.

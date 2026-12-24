@@ -20,7 +20,9 @@ use std::time::{Duration, Instant};
 use feffit::newfile::{NewFile, followed, is_at};
 use feffit::xasdata::XasGroup;
 
-use crate::chi_io::{XMU_COLUMNS, XMU_SOURCE, is_provenance, one_line, provenance_identity};
+use crate::chi_io::{
+    XMU_COLUMNS, XMU_SOURCE, is_provenance, one_line, provenance_identity, source_of,
+};
 use crate::feffit_batch::{ITEMS_GROUP, ITEMS_TITLE, items_row_label};
 use crate::session::Groups;
 
@@ -191,11 +193,10 @@ impl Stem {
 /// What a set of files is written for.
 #[derive(Clone)]
 pub(crate) enum Owner {
-    /// The [`provenance_identity`] of a group read from a file, which its files
-    /// start with and so tell in a later session too.
-    Group(String),
-    /// The [`made_id`] and the [`provenance_identity`] of a group without one.
-    Made(u64, String),
+    /// A group, whose files start with these two and so tell in a later session
+    /// too: its [`provenance_identity`], and a line with its [`made_id`] if it has
+    /// one.
+    Group { identity: String, id: String },
     /// The scan a `.xmu` was built from, by its name alone if that is beside it.
     Scan(Option<String>),
     /// The groups of a Save Items table.
@@ -208,45 +209,33 @@ pub(crate) struct Row {
     pub(crate) label: String,
     /// The header line that names the group.
     pub(crate) named: String,
-    pub(crate) made: Option<u64>,
+    /// Whether the group was read from no file.
+    made: bool,
 }
 
-/// The id of the group at `i` if it was read from no file. A group made alike,
-/// in this session or another, has the same name in its files, so theirs are
-/// told apart by [`record`] alone.
-pub(crate) fn made_id(groups: &Groups, i: usize) -> Option<u64> {
-    let made = groups[i].filename.is_none();
-    made.then(|| groups.stamp(i).id())
-}
-
-/// Which files this process wrote for groups without a source file.
-mod record {
-    use std::collections::BTreeMap;
-    use std::path::{Path, PathBuf};
-    use std::sync::Mutex;
-
-    /// The [`made_id`](super::made_id) of each group that a file is for.
-    static MADE: Mutex<BTreeMap<PathBuf, Vec<u64>>> = Mutex::new(BTreeMap::new());
-
-    fn key(path: &Path) -> PathBuf {
-        path.canonicalize().unwrap_or_else(|_| path.to_owned())
-    }
-
-    /// The made groups that the file at `path` was last written for.
-    pub(super) fn made(path: &Path) -> Vec<u64> {
-        let of = MADE.lock().unwrap();
-        of.get(&key(path)).cloned().unwrap_or_default()
-    }
-
-    /// The file at `path` was just written, for the groups `made`.
-    pub(super) fn wrote(path: &Path, made: &[u64]) {
-        let mut of = MADE.lock().unwrap();
-        if made.is_empty() {
-            of.remove(&key(path));
-        } else {
-            of.insert(key(path), made.to_vec());
+impl Row {
+    pub(crate) fn of(groups: &Groups, i: usize) -> Self {
+        let g = &groups[i];
+        let id = made_id(groups, i);
+        let told = id.as_ref().map(|id| format!(", id {id}"));
+        Self {
+            label: g.label.clone(),
+            named: format!(
+                "{ITEMS_GROUP}{}, from {}{}",
+                one_line(&g.label),
+                source_of(g),
+                told.unwrap_or_default()
+            ),
+            made: id.is_some(),
         }
     }
+}
+
+/// The id of the group at `i` if it was read from no file, which it has in its
+/// project file too. A group made alike has the same name and sources.
+fn made_id(groups: &Groups, i: usize) -> Option<String> {
+    let made = groups[i].filename.is_none();
+    made.then(|| format!("{:016x}", groups.stamp(i).id()))
 }
 
 fn starts_with(file: &File, start: &str) -> bool {
@@ -256,28 +245,30 @@ fn starts_with(file: &File, start: &str) -> bool {
 
 impl Owner {
     pub(crate) fn of_group(groups: &Groups, i: usize) -> Self {
-        let identity = provenance_identity(&groups[i]);
-        match made_id(groups, i) {
-            Some(id) => Self::Made(id, identity),
-            None => Self::Group(identity),
+        let id = made_id(groups, i).map(|id| format!("# id    : {id}\r\n"));
+        Self::Group {
+            identity: provenance_identity(&groups[i]),
+            id: id.unwrap_or_default(),
         }
     }
 
-    fn made(&self) -> Vec<u64> {
-        match self {
-            Self::Group(_) | Self::Scan(_) => Vec::new(),
-            Self::Made(id, _) => vec![*id],
-            Self::Table(rows) => rows.iter().filter_map(|row| row.made).collect(),
+    /// The `contents` as they are written for this owner, by which it knows them.
+    fn signed<const N: usize>(&self, mut contents: [Option<String>; N]) -> [Option<String>; N] {
+        if let Self::Group { identity, id } = self {
+            for text in contents.iter_mut().flatten() {
+                if text.starts_with(identity) {
+                    text.insert_str(identity.len(), id);
+                }
+            }
         }
+        contents
     }
 
-    /// Whether the `file` at `path`, just opened, was written for this owner. One
-    /// that cannot be read was not.
-    fn wrote(&self, path: &Path, file: &File) -> bool {
+    /// Whether the `file`, just opened, was written for this owner. One that
+    /// cannot be read was not.
+    fn wrote(&self, file: &File) -> bool {
         match self {
-            Self::Group(identity) => starts_with(file, identity),
-            // Somebody may have put another file there since.
-            Self::Made(id, identity) => record::made(path) == [*id] && starts_with(file, identity),
+            Self::Group { identity, id } => starts_with(file, &format!("{identity}{id}")),
             Self::Scan(scan) => {
                 let lines = BufReader::new(file).lines().map_while(Result::ok);
                 let head = lines.take_while(|line| line.starts_with('#')).skip(1);
@@ -300,16 +291,13 @@ impl Owner {
                 let named = |start| text.lines().filter(move |line| line.starts_with(start));
                 let mut told = named(ITEMS_GROUP).peekable();
                 let mut rows = named("  ").peekable();
-                let made = record::made(path);
-                let known = |row: &&Row| row.made.is_none_or(|id| made.contains(&id));
                 text.starts_with(ITEMS_TITLE)
-                    && (made.iter()).all(|&id| own.iter().any(|row| row.made == Some(id)))
                     && if told.peek().is_some() {
-                        told.all(|line| own.iter().filter(known).any(|row| row.named == line))
+                        told.all(|line| own.iter().any(|row| row.named == line))
                     } else {
                         // XAFSView 0.4.1 and older named the groups by their
                         // rows alone, and made none without a file.
-                        let read = || own.iter().filter(|row| row.made.is_none());
+                        let read = || own.iter().filter(|row| !row.made);
                         let of =
                             |row: &Row, line: &str| line.starts_with(&items_row_label(&row.label));
                         rows.peek().is_some() && rows.all(|line| read().any(|row| of(row, line)))
@@ -383,6 +371,7 @@ impl<const N: usize> FirstFree<'_, N> {
         let mut lost = HashSet::new();
         let used = self.used.unwrap_or(&mut lost);
         let mut place = self.from;
+        let contents = place.owner.signed(contents);
         let mut tries = 1..TRIES;
         loop {
             place = place.free(self.sources, used);
@@ -644,8 +633,8 @@ impl<const N: usize> Outputs<N> {
         contents: [Option<String>; N],
         sources: &Sources,
     ) -> Written {
-        self.write(dir, stem, &contents, |files| {
-            put_typed(files, &owner.made(), |path, file| sources.spare(path, file))
+        self.write(dir, stem, &owner.signed(contents), |files| {
+            put_typed(files, |path, file| sources.spare(path, file))
         })
     }
 }
@@ -661,6 +650,7 @@ impl<const N: usize> Places<N> {
     /// they are there already, the same to the byte: the files under one stem
     /// are of one run. Else they go to the group's next place.
     pub(crate) fn write(&mut self, i: usize, contents: [Option<String>; N]) -> Written {
+        let contents = self.first[&i].owner.signed(contents);
         let made = contents.each_ref().map(Option::is_some);
         let of_one_run =
             |place: &&Place<N>| !place.holds_others(made) || place.holds_already(&contents);
@@ -782,7 +772,7 @@ impl<const N: usize> Place<N> {
 
     /// Whether the files of this place may go over the `file` at `path`.
     fn may_replace(&self, path: &Path, mut file: &File, sources: &Sources) -> bool {
-        let wrote = |_| self.owner.wrote(path, file);
+        let wrote = |_| self.owner.wrote(file);
         !sources.hold(path) && (is_empty(file) || file.rewind().is_ok_and(wrote))
     }
 
@@ -807,7 +797,7 @@ impl<const N: usize> Place<N> {
         let mut passed = false;
         let dir = self.dir.as_deref();
         let written = self.set.write(dir, &self.stem(), contents, |files| {
-            let put = put(files, &others, &self.owner.made(), ours);
+            let put = put(files, &others, ours);
             passed = !last && matches!(&put, Err((_, e)) if is_anothers(e));
             put
         });
@@ -925,19 +915,14 @@ fn to_replace(target: &Path, ours: impl Fn(&File) -> bool) -> io::Result<Option<
     }
 }
 
-/// Write each of `files` to its path, for the groups `made`: all of them or none.
+/// Write each of `files` to its path: all of them or none.
 /// One that is there already with the same bytes counts as written. Any other has
 /// to be `ours` to replace, and nothing may be at `others` if a file is written.
 ///
 /// Every new file is written whole beside its place first, so what is there stays
 /// as it is up to a rename. A program that is stopped between two of these leaves
 /// files of two runs, each of them whole.
-fn put(
-    files: &[(PathBuf, &[u8])],
-    others: &[PathBuf],
-    made: &[u64],
-    ours: impl Fn(&Path, &File) -> bool,
-) -> Put {
+fn put(files: &[(PathBuf, &[u8])], others: &[PathBuf], ours: impl Fn(&Path, &File) -> bool) -> Put {
     let (mut new, mut there) = (Vec::new(), Vec::new());
     for (path, content) in files {
         match holding(path, content) {
@@ -960,11 +945,7 @@ fn put(
         let path = name.path.to_owned();
         name.ready().map_err(|e| (path, e))
     };
-    move_all(new.into_iter().map(ready).collect::<Result<_, _>>()?)?;
-    for (path, _) in files {
-        record::wrote(path, made);
-    }
-    Ok(())
+    move_all(new.into_iter().map(ready).collect::<Result<_, _>>()?)
 }
 
 /// The name of a file that is written, which is this program's.
@@ -1097,18 +1078,14 @@ pub(crate) fn take_notes() -> BTreeSet<String> {
 
 /// [`put`] at paths the user named. What is no regular file, as a pipe or
 /// `/dev/stdout`, cannot be replaced by one: it is written to.
-fn put_typed(
-    files: &[(PathBuf, &[u8])],
-    made: &[u64],
-    may_replace: impl Fn(&Path, &File) -> bool,
-) -> Put {
+fn put_typed(files: &[(PathBuf, &[u8])], may_replace: impl Fn(&Path, &File) -> bool) -> Put {
     let is_file = |path: &PathBuf| path.metadata().map_or(true, |found| found.is_file());
     let (files, others): (Vec<_>, Vec<_>) = files.iter().cloned().partition(|(p, _)| is_file(p));
     for (path, content) in others {
         let written = File::create(&path).and_then(|mut file| file.write_all(content));
         written.map_err(|e| (path, e))?;
     }
-    put(&files, &[], made, may_replace)
+    put(&files, &[], may_replace)
 }
 
 fn numbered(base: &str, n: u32) -> String {
@@ -1317,9 +1294,6 @@ fn put_run(files: &[(OsString, Vec<u8>)], folder: &Path) -> Put {
             moved.push((path.clone(), *content));
         }
     }
-    for (path, _) in &files {
-        record::wrote(path, &[]);
-    }
     Ok(())
 }
 
@@ -1354,7 +1328,7 @@ impl Drop for Beside {
 /// an MCP argument's.
 pub(crate) fn write_named(path: &Path, content: &str) -> io::Result<()> {
     let file = (path.to_owned(), content.as_bytes());
-    put_typed(&[file], &[], |_, _| true).map_err(|(_, e)| e)
+    put_typed(&[file], |_, _| true).map_err(|(_, e)| e)
 }
 
 /// An error where [`write_named`] can write no file: in a folder that does not
@@ -1537,6 +1511,7 @@ mod tests {
                     if full {
                         assert_eq!(written.beside, [], "a full run goes to the first place");
                     }
+                    let contents = Owner::of_group(&groups, i).signed(contents);
                     let made: Vec<(PathBuf, String)> = written
                         .paths
                         .into_iter()
@@ -2076,22 +2051,17 @@ mod tests {
     }
 
     /// A Save Items table with rows of made groups is replaced only by one that
-    /// has a row of each of them, whatever they are called.
+    /// has a row of each of them.
     #[test]
     fn a_table_of_made_groups_goes_over_one_of_the_same() {
         let dir = std::env::temp_dir().join(format!("xafsview_made_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        // The first is read from a file, the others have one line between them.
+        // The first is read from a file, the others are made alike.
         let groups = groups_of(&["cu", "m", "m", "m"], |i| {
             (i == 0).then(|| "cu.dat".into())
         });
         let save = |dir: &Path, of: &[usize]| {
-            let row = |&i: &usize| Row {
-                label: groups[i].label.clone(),
-                named: format!("{ITEMS_GROUP}{}, from there", groups[i].label),
-                made: made_id(&groups, i),
-            };
-            let rows: Vec<Row> = of.iter().map(row).collect();
+            let rows: Vec<Row> = of.iter().map(|&i| Row::of(&groups, i)).collect();
             let row = |row: &Row| format!("{}\n{}1\n", row.named, items_row_label(&row.label));
             let text = format!(
                 "{ITEMS_TITLE}n\n{}",
@@ -2112,12 +2082,12 @@ mod tests {
         assert_eq!(save(&dir, &[0, 1]), 3, "one of the two");
         assert_eq!(save(&dir, &[0]), 4, "none of them");
         assert_eq!(save(&dir, &[3, 2, 0, 1]), 1, "one more");
-        // The same text, of another session.
+        // In another folder, or by the next start of the program.
         let earlier = dir.join("earlier");
         std::fs::create_dir(&earlier).unwrap();
         let table = "save_items_n.txt";
         std::fs::copy(dir.join(table), earlier.join(table)).unwrap();
-        assert_eq!(save(&earlier, &[3, 2, 0, 1]), 2);
+        assert_eq!(save(&earlier, &[3, 2, 0, 1]), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
