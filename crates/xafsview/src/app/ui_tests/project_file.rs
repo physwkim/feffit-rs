@@ -605,11 +605,13 @@ fn nothing_under_way_lands_in_the_project_opened() {
             let gone = "a project was opened before this was done; its result is dropped";
             assert_eq!(answer.lines().next(), Some(gone), "{tool}");
             if tool == "run_feff" {
-                // It runs on to its end, and into the folder removed below.
+                // It runs on to its end, into the folder removed below, and is told
+                // of on the status line, which is compared.
                 let started = Instant::now();
-                while crate::outputs::run_folders(&dir.join("feff"), "feff").len() == 1 {
+                while !program.app().left_runs.is_empty() {
                     assert!(started.elapsed() < Duration::from_secs(60));
                     std::thread::sleep(Duration::from_millis(20));
+                    program.bench.h.step();
                 }
             }
             check(&mut program, tool);
