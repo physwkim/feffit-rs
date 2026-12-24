@@ -551,7 +551,7 @@ pub struct InpVar {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct InpPath {
     pub number: PathNumber,
-    pub file: String,
+    pub file: Option<String>,
     pub degen: Option<String>,
     pub s02: Option<String>,
     pub e0: Option<String>,
@@ -584,6 +584,8 @@ enum Word {
     Text,
     /// Nothing after it is read.
     End,
+    /// The tab cannot hold the model of a file with it, and why.
+    Refused(&'static str),
 }
 
 /// The words of a `feffit.inp`, those of one meaning together: what Demeter's
@@ -608,16 +610,14 @@ const WORDS: &[(&str, Word)] = &[
     ("rmax", Word::Number(|i| &mut i.rmax)),
     ("dr dr1 dr2", Word::Number(|i| &mut i.dr)),
     ("kweight kw", Word::Setting(FeffitInp::set_kweight)),
-    (
-        "iwindo",
-        Word::Setting(|i, v| put(&mut i.iwindo, number(v)?)),
-    ),
+    ("iwindo", Word::Setting(FeffitInp::set_iwindo)),
     ("fit_space", Word::Setting(FeffitInp::set_fit_space)),
     ("kspfit", Word::Flag(|i, on| i.fit_in(FitSpace::K, on))),
     ("rspfit", Word::Flag(|i, on| i.fit_in(FitSpace::R, on))),
     ("qspfit", Word::Flag(|i, on| i.fit_in(FitSpace::Q, on))),
     ("nofit", Word::Flag(|i, on| put(&mut i.nofit, on))),
     ("nodegen", Word::Flag(|i, on| put(&mut i.nodegen, on))),
+    ("bkg", Word::Flag(|_, on| FeffitInp::refine_background(on))),
     ("data out output bkgfile", Word::Name),
     (
         "form format formin formout rspout kspout qspout",
@@ -628,6 +628,9 @@ const WORDS: &[(&str, Word)] = &[
     ("cormin rlast", Word::Idle),
     ("title id", Word::Text),
     ("end quit", Word::End),
+    ("next", Word::Refused("the tab holds one data set")),
+    ("include", Word::Refused("a file it includes is not read")),
+    ("local", Word::Refused("the tab has no local variables")),
 ];
 
 fn word_of(name: &str) -> Option<&'static Word> {
@@ -704,17 +707,17 @@ pub struct FeffitInp {
     pub user_funcs: String,
     pub vars: Vec<InpVar>,
     pub paths: Vec<InpPath>,
-    /// Why [`FeffitUi::apply_inp`] refuses it: a line that numbers a path as
-    /// none can be, or that gives path 0 a file.
+    /// Why [`FeffitUi::apply_inp`] refuses it: the first line without which the
+    /// tab would hold another model.
     pub refused: Option<String>,
     /// What the tab holds otherwise than the file, a sentence for each line.
     pub told: Vec<String>,
 }
 
 impl FeffitInp {
-    fn refuse(&mut self, problem: &str, line: &str) {
+    fn tell(&mut self, line: &str, problem: &str) {
         let line = one_line(line);
-        (self.refused).get_or_insert(format!("{problem}, and it has the line \"{line}\""));
+        self.told.push(format!("The line \"{line}\": {problem}."));
     }
 
     fn fit_in(&mut self, space: FitSpace, on: bool) -> Result<(), String> {
@@ -731,6 +734,21 @@ impl FeffitInp {
             "q" => FitSpace::Q,
             _ => return Err("is not read, as it is none of k, r and q".to_owned()),
         });
+        Ok(())
+    }
+
+    fn set_iwindo(&mut self, text: &str) -> Result<(), String> {
+        if number::<i32>(text)? != 1 {
+            return Err("is not read, as the tab knows only 1, the Hanning window".to_owned());
+        }
+        self.iwindo = Some(1);
+        Ok(())
+    }
+
+    fn refine_background(on: bool) -> Result<(), String> {
+        if on {
+            return Err("is not read: the fit is without a refined background".to_owned());
+        }
         Ok(())
     }
 
@@ -772,8 +790,10 @@ impl FeffitInp {
                     in_name = true;
                     continue;
                 }
-                Some(Word::Text) if !in_name => break,
-                _ => continue,
+                Some(Word::Text | Word::End) if !in_name => break,
+                Some(Word::Idle) => continue,
+                _ if in_name => continue,
+                _ => Err("is not read".to_owned()),
             };
             match read {
                 Err(_) if in_name && value.parse::<f64>().is_err() => rest = after,
@@ -797,55 +817,91 @@ pub fn parse_feffit_inp(text: &str) -> FeffitInp {
     let mut inp = FeffitInp::default();
     let mut paths: BTreeMap<PathNumber, InpPath> = BTreeMap::new();
     let every = PathNumber::default();
+    // Each with whether it is in no file but a feffit.inp.
+    let mut refused: Vec<(bool, String)> = Vec::new();
+    let mut after_end = None;
 
     for raw in text.lines() {
         let line = raw.trim();
+        let active = before_comment(line.split('%').next().unwrap_or(line)).trim();
         // `%set NAME = EXPR` is an active user-function directive.
-        if set_directive_body(line).is_some() {
+        let directive = set_directive_body(line).is_some();
+        if line.starts_with('*') || active.is_empty() && !directive {
+            continue;
+        }
+        if let Some(lines) = &mut after_end {
+            *lines += 1;
+            continue;
+        }
+        if directive {
             inp.user_funcs.push_str(line);
             inp.user_funcs.push('\n');
+            if parse_user_funcs(line).is_empty() {
+                inp.tell(line, "it defines nothing");
+            }
             continue;
         }
-        if line.starts_with(['%', '*']) {
-            continue;
-        }
-        let active = before_comment(line.split('%').next().unwrap_or(line)).trim();
-        let (word, _, rest) = next_word(active);
+        let (word, equals, rest) = next_word(active);
         let (name, _, value) = next_word(rest);
-        let word = word_of(word);
-        match word {
-            Some(&Word::Variable { guess }) if !value.is_empty() => inp.vars.push(InpVar {
+        let mut refuse = |certain, problem: &str| {
+            let line = one_line(active);
+            refused.push((
+                certain,
+                format!("{problem}, and it has the line \"{line}\""),
+            ));
+        };
+        match (word_of(word), PathNumber::parse(name)) {
+            (Some(&Word::Variable { guess }), _) if !value.is_empty() => inp.vars.push(InpVar {
                 name: name.to_owned(),
                 guess,
                 value: value.to_owned(),
             }),
-            Some(Word::File | Word::Param(_)) if !value.is_empty() => {
-                match (word, PathNumber::parse(name)) {
-                    (_, None) => {}
-                    (_, Some(Err(problem))) => inp.refuse(&problem, active),
-                    (Some(Word::Param(param)), Some(Ok(number))) => {
-                        *param(paths.entry(number).or_default()) = Some(value.to_owned());
-                    }
-                    (_, Some(Ok(number))) if number == every => {
-                        inp.refuse("path 0 stands for every path", active);
-                    }
-                    (_, Some(Ok(number))) => {
-                        paths.entry(number).or_default().file = value.to_owned();
-                    }
+            (Some(Word::Refused(problem)), _) => refuse(true, problem),
+            // XAFSView writes one before the variables and paths.
+            (Some(Word::End), _) if !(inp.vars.is_empty() && paths.is_empty()) => {
+                after_end = Some(0);
+            }
+            (Some(Word::File), Some(Ok(number))) if number == every => {
+                refuse(true, "path 0 stands for every path");
+            }
+            (Some(Word::Param(_)), Some(Ok(_))) if value.is_empty() => {
+                inp.tell(active, &format!("{word} has no value"));
+            }
+            (Some(of @ (Word::File | Word::Param(_))), Some(Ok(number))) => {
+                let path = paths.entry(number).or_default();
+                let place = match of {
+                    Word::Param(param) => param(path),
+                    _ => &mut path.file,
+                };
+                if !value.is_empty()
+                    && let Err(problem) = put(place, value.to_owned())
+                {
+                    inp.tell(active, &format!("{word} {problem}"));
                 }
             }
-            // XAFSView writes one before the variables and paths.
-            Some(Word::End) if !(inp.vars.is_empty() && paths.is_empty()) => break,
+            (Some(Word::File | Word::Param(_)), Some(Err(problem))) => refuse(true, &problem),
+            (Some(Word::File | Word::Param(_)), None) => {
+                refuse(false, "a path is numbered by a whole number");
+            }
+            (None, Some(_)) if !equals && !value.is_empty() => {
+                refuse(false, &format!("a path has no \"{}\"", one_line(word)));
+            }
             _ => {
                 let told = inp.read_settings(active);
                 if !told.is_empty() {
-                    let line = one_line(active);
-                    inp.told
-                        .push(format!("The line \"{line}\": {}.", told.join("; ")));
+                    inp.tell(active, &told.join("; "));
                 }
             }
         }
     }
+    if let Some(lines @ 1..) = after_end {
+        (inp.told).push(format!("{lines} line(s) after \"end\" not read."));
+    }
+    let other_file = inp.vars.is_empty() && paths.is_empty();
+    let mut refused = refused.into_iter();
+    inp.refused = refused
+        .find(|(certain, _)| *certain || !other_file)
+        .map(|r| r.1);
 
     let mut every = paths.remove(&every).unwrap_or_default();
     if inp.nodegen == Some(true) {
@@ -3389,7 +3445,7 @@ mod tests {
             .map(|v| (v.name.as_str(), v.value.as_str()))
             .collect();
         assert_eq!(vars, [("s02", "0.9"), ("e0", "1.5")]);
-        assert_eq!(inp.paths[0].file, "feff0001.dat");
+        assert_eq!(inp.paths[0].file.as_deref(), Some("feff0001.dat"));
         assert_eq!(inp.paths[0].sigma2.as_deref(), Some("sig2"));
         assert_eq!(
             parse_user_funcs(&inp.user_funcs),
@@ -3417,7 +3473,8 @@ mod tests {
         let mut ui = FeffitUi::default();
         ui.apply_inp(&inp).expect("a feffit.inp");
         for ip in &inp.paths {
-            ui.add_inp_path(ip.file.clone(), read(&ip.file), ip);
+            let file = ip.file.clone().unwrap();
+            ui.add_inp_path(file.clone(), read(&file), ip);
         }
         ui.add_path("dialog".into(), read("feff0001.dat"));
         ui.add_path_wired("mcp".into(), read("feff0002.dat"), PathWiring::default());
@@ -3451,7 +3508,7 @@ mod tests {
         ui.apply_inp(&inp).expect("a feffit.inp");
         for (ip, file) in inp.paths.iter().zip([FEFF0001, FEFF0002]) {
             ui.add_inp_path(
-                ip.file.clone(),
+                ip.file.clone().unwrap(),
                 FeffPath::new(FeffDatFile::parse(file).unwrap()).unwrap(),
                 ip,
             );
@@ -3998,13 +4055,13 @@ mod tests {
         // Two path entries, sorted by number, with their expression overrides.
         assert_eq!(inp.paths.len(), 2);
         assert_eq!(inp.paths[0].number.get(), 1);
-        assert!(inp.paths[0].file.contains("feff0001.dat"));
+        assert!(inp.paths[0].file.as_ref().unwrap().contains("feff0001.dat"));
         assert_eq!(inp.paths[0].e0.as_deref(), Some("e1"));
         assert_eq!(inp.paths[0].deltar.as_deref(), Some("delr1"));
         assert_eq!(inp.paths[0].s02.as_deref(), Some("s02 * N1"));
         assert_eq!(inp.paths[0].sigma2.as_deref(), Some("sig1"));
         assert_eq!(inp.paths[1].number.get(), 2);
-        assert!(inp.paths[1].file.contains("feff0002.dat"));
+        assert!(inp.paths[1].file.as_ref().unwrap().contains("feff0002.dat"));
         assert_eq!(inp.paths[1].deltar.as_deref(), Some("delr2"));
     }
 

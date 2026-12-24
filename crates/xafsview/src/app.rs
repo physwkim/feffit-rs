@@ -4807,26 +4807,31 @@ impl XafsViewApp {
         let mut missing = Vec::new();
         let (files, differing) = self.find_path_files(&base, &inp.paths);
         for (ip, resolved) in inp.paths.iter().zip(files) {
-            let read = match resolved {
-                Some(p) => match feffit::feffdat::FeffPath::from_path(&p) {
+            let number = ip.number;
+            let read = match (&ip.file, resolved) {
+                (Some(file), Some(p)) => match feffit::feffdat::FeffPath::from_path(&p) {
                     Ok(fp) => Ok((p, fp)),
-                    Err(e) => Err(format!("feff path file not read: {e}")),
+                    Err(e) => Err(format!(
+                        "path {number}, {file}: feff path file not read: {e}"
+                    )),
                 },
-                None => Err("feff path file not found".to_owned()),
+                (Some(file), None) => {
+                    Err(format!("path {number}, {file}: feff path file not found"))
+                }
+                (None, _) => Err(format!(
+                    "path {number} has lines, but none that names its feff path file"
+                )),
             };
             match read {
                 Ok((p, fp)) => {
                     let label = p
                         .file_name()
                         .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| format!("path{}", ip.number));
+                        .unwrap_or_else(|| format!("path{number}"));
                     self.feffit.add_inp_path(label, fp, ip);
                     loaded += 1;
                 }
-                Err(e) => missing.push(LogEntry::error(format!(
-                    "path {}, {}: {e}",
-                    ip.number, ip.file
-                ))),
+                Err(e) => missing.push(LogEntry::error(e)),
             }
         }
 
@@ -4869,7 +4874,10 @@ impl XafsViewApp {
         paths: &[crate::feffit_ui::InpPath],
     ) -> (Vec<Option<std::path::PathBuf>>, String) {
         use std::collections::{BTreeMap, BTreeSet};
-        let named = |ip: &crate::feffit_ui::InpPath| base.join(ip.file.replace('\\', "/"));
+        let named = |ip: &crate::feffit_ui::InpPath| {
+            let file = ip.file.as_ref()?;
+            Some(base.join(file.replace('\\', "/")))
+        };
         let named: Vec<_> = paths.iter().map(named).collect();
         let in_folder = |dir: &std::path::Path, named: &std::path::Path| {
             let path = dir.join(named.file_name()?);
@@ -4881,10 +4889,12 @@ impl XafsViewApp {
         // The paths of one fit come from one run, so the run that has them all
         // goes before one that has the first few.
         folders.sort_by_key(|dir| {
-            std::cmp::Reverse(named.iter().filter_map(|p| in_folder(dir, p)).count())
+            let named = named.iter().flatten();
+            std::cmp::Reverse(named.filter_map(|p| in_folder(dir, p)).count())
         });
         let mut passed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        let find = |named: &std::path::PathBuf| {
+        let find = |named: &Option<std::path::PathBuf>| {
+            let named = named.as_ref()?;
             let made = folders.iter().filter_map(|dir| in_folder(dir, named));
             let beside = named.exists().then(|| named.clone());
             let mut found = beside.into_iter().chain(made);

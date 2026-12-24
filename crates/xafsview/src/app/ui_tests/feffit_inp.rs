@@ -65,6 +65,9 @@ fn the_values_of_path_0_are_those_of_every_path_without_its_own() {
     std::fs::remove_dir_all(&tab.0.dir).unwrap();
 }
 
+/// What the outcome says where the log names lines of the file.
+const TOLD: &str = " Not every line is read as it stands (see the log).";
+
 /// A `feffit.inp` with one line of each kind, as XAFSView spells them.
 const PLAIN: &str = "\
 nofit = false
@@ -216,15 +219,16 @@ delR 1 0.01 * reff
 sigma2 1 ss + 1E-4
 ";
     let mut tab = Inp::new("inpdemeter");
-    let mut fit = |text: &str| {
-        let loaded = "Loaded inp: 3 variable(s), 1/1 path(s).";
-        assert_eq!(tab.load(text).as_deref(), Ok(loaded), "{text}");
+    let mut fit = |text: &str, told: &str| {
+        let loaded = format!("Loaded inp: 3 variable(s), 1/1 path(s).{told}");
+        assert_eq!(tab.load(text), Ok(loaded), "{text}");
         tab.0.call("run_fit", &json!({})).unwrap();
         tab.0.call("get_results", &json!({})).unwrap()
     };
-    let want = fit(ours);
+    let want = fit(ours, "");
     assert!(want.contains("enot"), "{want}");
-    assert_eq!(fit(demeter), want);
+    let after_end = format!("{TOLD}\n1 line(s) after \"end\" not read.");
+    assert_eq!(fit(demeter, &after_end), want);
     std::fs::remove_dir_all(&tab.0.dir).unwrap();
 }
 
@@ -242,5 +246,122 @@ fn a_setting_the_tab_holds_in_part_is_told() {
     );
     let ft = tab.0.h.state_mut().feffit.ft_mut();
     assert_eq!((ft.dk, ft.kweight, ft.kmax), (2.0, 2, 11.5));
+    std::fs::remove_dir_all(&tab.0.dir).unwrap();
+}
+
+/// A line without which the fit would be one of another model.
+#[test]
+fn a_feffit_inp_of_a_model_the_tab_cannot_hold_is_refused_with_its_line() {
+    let mut tab = Inp::new("inprefused");
+    tab.load(PLAIN).unwrap();
+    let held = |tab: &mut Inp| {
+        let feffit = &mut tab.0.h.state_mut().feffit;
+        let settings = feffit.ft_mut().clone();
+        (settings, tab.0.call("set_params", &json!({})), tab.paths())
+    };
+    let want = held(&mut tab);
+    let of_all = "a path is numbered by a whole number";
+    for (line, why) in [
+        ("next data set", "the tab holds one data set"),
+        ("NEXT", "the tab holds one data set"),
+        ("include more.inp", "a file it includes is not read"),
+        ("local x = 0.1", "the tab has no local variables"),
+        ("path 2.5 feff0002.dat", of_all),
+        ("path feff0002.dat", of_all),
+        ("e0 one enot", of_all),
+        ("dphase 1 0.1", "a path has no \"dphase\""),
+        ("dphase 0 0.1", "a path has no \"dphase\""),
+    ] {
+        // Of two such lines the first is the one that is named.
+        let text = format!("kmin = 1\n{PLAIN}{line} ! more\nnext\n");
+        let said = tab.load(&text).unwrap_err();
+        let inp = tab.0.dir.join("fit.inp");
+        let want_said = format!(
+            "Did not load {}: {why}, and it has the line \"{line}\".",
+            inp.display()
+        );
+        assert_eq!(said, want_said);
+        assert_eq!(tab.0.h.state().status.line(), want_said);
+        assert!(held(&mut tab) == want, "{line}");
+    }
+    // One of these is no sign of a feffit.inp.
+    for s02 in ["S02 1.0", "S02 1"] {
+        let why = tab.load(&format!("EXCHANGE 0 1.0 0.5\n{s02}\n"));
+        let why = why.unwrap_err();
+        assert!(why.contains("so it is not a feffit.inp"), "{why}");
+    }
+    std::fs::remove_dir_all(&tab.0.dir).unwrap();
+}
+
+/// What the tab leaves out of a file, the fit being that of the file's model.
+#[test]
+fn a_line_of_a_feffit_inp_that_is_not_read_is_told() {
+    let mut tab = Inp::new("inptold");
+    tab.load(PLAIN).unwrap();
+    let want = tab.paths();
+    for (lines, told) in [
+        (
+            "epsdat = 0.001",
+            "The line \"epsdat = 0.001\": epsdat is not read.",
+        ),
+        (
+            "kmin = 3.5 mkw = 2 kmax = 11.5",
+            "The line \"kmin = 3.5 mkw = 2 kmax = 11.5\": mkw is not read.",
+        ),
+        ("kw = 3, 2", "The line \"kw = 3, 2\": 2 is not read."),
+        (
+            "bkg = yes",
+            "The line \"bkg = yes\": bkg is not read: the fit is without a refined background.",
+        ),
+        (
+            "iwindo = 2",
+            "The line \"iwindo = 2\": iwindo is not read, as the tab knows only 1, the Hanning \
+             window.",
+        ),
+        ("guess more", "The line \"guess more\": guess is not read."),
+        ("third 1", "The line \"third 1\": third has no value."),
+        (
+            "s02 1 1",
+            "The line \"s02 1 1\": s02 = 1 takes the place of amp.",
+        ),
+        ("%set more", "The line \"%set more\": it defines nothing."),
+        (
+            "end\n# no line\n\nguess more = 1\npath 2 feff0002.dat\n%set b = 2",
+            "3 line(s) after \"end\" not read.",
+        ),
+    ] {
+        let said = tab.load(&format!("{PLAIN}{lines}\n"));
+        let loaded = "Loaded inp: 3 variable(s), 1/1 path(s).";
+        assert_eq!(said, Ok(format!("{loaded}{TOLD}\n{told}")), "{lines}");
+        if !lines.starts_with("s02") {
+            assert_eq!(tab.paths(), want, "{lines}");
+        }
+    }
+    for silent in [
+        "title = any foo 1 text",
+        "id 1 first shell",
+        "bkg = false",
+        "allout = yes, format = ascii out = a b.fit",
+        "noout",
+        "cormin 0.1 rlast = 6",
+        "data = C:\\My Files\\2 local foils.chi",
+    ] {
+        let said = tab.load(&format!("{PLAIN}{silent}\n")).unwrap();
+        assert_eq!(said, "Loaded inp: 3 variable(s), 1/1 path(s).", "{silent}");
+    }
+    std::fs::remove_dir_all(&tab.0.dir).unwrap();
+}
+
+#[test]
+fn a_path_without_a_line_that_names_its_file_is_named() {
+    let mut tab = Inp::new("inpnofile");
+    let said = tab.load(&format!("{PLAIN}e0 2 enot\npath 3 gone.dat\npath 4\n"));
+    assert_eq!(
+        said.unwrap_err(),
+        "Loaded inp: 3 variable(s), 1/4 path(s) (3 file(s) not loaded).\n\
+         path 2 has lines, but none that names its feff path file\n\
+         path 3, gone.dat: feff path file not found\n\
+         path 4 has lines, but none that names its feff path file"
+    );
     std::fs::remove_dir_all(&tab.0.dir).unwrap();
 }
