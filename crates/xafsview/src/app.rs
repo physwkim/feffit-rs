@@ -3037,7 +3037,7 @@ impl XafsViewApp {
                 let idx = self.session.add_group(g);
                 // Persist μ(E) as a .xmu next to the source (the original's
                 // "Output file").
-                let xmu = self.run_writes(|app| {
+                let xmu = self.run_writes(self.saving, |app| {
                     let mut places = ScanPlaces::of(&app.session.groups);
                     app.write_xmu_output(&mut places, idx)
                 });
@@ -3060,10 +3060,10 @@ impl XafsViewApp {
     }
 
     /// Write what a run that has ended leaves in the folders by itself, if the
-    /// saving mode has it so. What a run says of files follows from what this
-    /// returns.
-    fn run_writes<T>(&mut self, write: impl FnOnce(&mut Self) -> T) -> Option<T> {
-        self.saving.runs_write().then(|| write(self))
+    /// `saving` mode it began with has it so. What a run says of files follows
+    /// from what this returns.
+    fn run_writes<T>(&mut self, saving: Saving, write: impl FnOnce(&mut Self) -> T) -> Option<T> {
+        saving.runs_write().then(|| write(self))
     }
 
     /// Persist the μ(E) of the session's group `idx` as a `.xmu` text file next
@@ -3214,7 +3214,8 @@ impl XafsViewApp {
             }
             _ => Ok(None),
         };
-        if self.saving.runs_write()
+        let saving = self.saving;
+        if saving.runs_write()
             && let Err(e) = typed
         {
             self.status.error(e);
@@ -3235,7 +3236,7 @@ impl XafsViewApp {
                 })
                 .collect();
             Box::new(move |app: &mut Self| {
-                app.finish_reduction(outcomes, targets_len, typed, current)
+                app.finish_reduction(outcomes, targets_len, typed, current, saving)
             })
         });
         if !started {
@@ -3275,6 +3276,7 @@ impl XafsViewApp {
         targets_len: usize,
         typed: Result<Option<Stem>, String>,
         current: Option<Stamp>,
+        saving: Saving,
     ) {
         let single = targets_len == 1;
         let mut reduced: Vec<usize> = Vec::new();
@@ -3307,7 +3309,9 @@ impl XafsViewApp {
             }
             self.session.reduce(now, |slot| *slot = g);
         }
-        let files = self.run_writes(|app| app.save_chi_outputs(reduced.iter().copied(), typed));
+        let files = self.run_writes(saving, |app| {
+            app.save_chi_outputs(reduced.iter().copied(), typed)
+        });
         let saved_note = saved_note(&files);
         let (saved, write_failed) = files.unwrap_or_default();
         let fail = no_chi_files_note(&write_failed);
@@ -3644,6 +3648,7 @@ impl XafsViewApp {
                 (groups.stamp(idx), groups[idx].clone())
             })
             .collect();
+        let saving = self.saving;
         let started = self.jobs.start("Multiple AUTOBK", total, move |job| {
             use rayon::prelude::*;
             // Each group reduces independently, so the per-group calls keep the
@@ -3657,7 +3662,7 @@ impl XafsViewApp {
                     (of, g, r)
                 })
                 .collect();
-            Box::new(move |app: &mut Self| app.finish_multi_autobk(outcomes))
+            Box::new(move |app: &mut Self| app.finish_multi_autobk(outcomes, saving))
         });
         if !started {
             self.status.error(JOB_BUSY);
@@ -3669,7 +3674,7 @@ impl XafsViewApp {
     /// the session (found by their stamps — the session may have changed while
     /// the job ran; groups removed or changed are dropped with a log entry),
     /// write each group's χ outputs, and refresh the plots.
-    fn finish_multi_autobk(&mut self, outcomes: Vec<Reduced>) {
+    fn finish_multi_autobk(&mut self, outcomes: Vec<Reduced>, saving: Saving) {
         let mut dropped: Vec<String> = Vec::new();
         let mut failed: Vec<String> = Vec::new();
         let mut reduced: Vec<usize> = Vec::new();
@@ -3690,7 +3695,9 @@ impl XafsViewApp {
             }
             self.session.reduce(now, |slot| *slot = g);
         }
-        let files = self.run_writes(|app| app.save_chi_outputs(reduced.iter().copied(), Ok(None)));
+        let files = self.run_writes(saving, |app| {
+            app.save_chi_outputs(reduced.iter().copied(), Ok(None))
+        });
         let saved_note = saved_note(&files);
         let (_, write_failed) = files.unwrap_or_default();
         let n = reduced.len();
@@ -3732,6 +3739,7 @@ impl XafsViewApp {
             xftr: xr,
         } = self.settings();
         let total = paths.len();
+        let saving = self.saving;
         let started = self.jobs.start("Batch μ(E)", total, move |job| {
             // Read + build + auto-reduce on the worker; the built groups are
             // owned here (nothing shared), so the main-thread apply only writes
@@ -3794,7 +3802,8 @@ impl XafsViewApp {
                 })
                 .collect();
             Box::new(move |app: &mut Self| {
-                app.finish_build_xmu(built, outcomes, told, read_fail, build_fail, watched)
+                let built = built.into_iter().zip(outcomes).collect();
+                app.finish_build_xmu(built, told, read_fail, build_fail, watched, saving)
             })
         });
         if !started {
@@ -3828,12 +3837,12 @@ impl XafsViewApp {
     /// the manual promises them from this button too — and refresh the plots.
     fn finish_build_xmu(
         &mut self,
-        groups: Vec<XasGroup>,
-        outcomes: Vec<Result<(), ReduceError>>,
+        groups: Vec<(XasGroup, Result<(), ReduceError>)>,
         told: Vec<LogEntry>,
         read_fail: Vec<String>,
         build_fail: Vec<String>,
         watched: bool,
+        saving: Saving,
     ) {
         let (read_errors, build_errors) = (read_fail.len(), build_fail.len());
         let built = groups.len();
@@ -3841,16 +3850,17 @@ impl XafsViewApp {
         let mut reduced: Vec<usize> = Vec::new();
         let mut failed: Vec<String> = Vec::new();
         // All added first: no `.xmu` lands on a file another of them was read from.
-        let added = groups.into_iter().map(|g| self.session.add_group(g));
-        let added: Vec<usize> = added.collect();
-        for (&idx, outcome) in added.iter().zip(outcomes) {
+        let mut added: Vec<usize> = Vec::new();
+        for (g, outcome) in groups {
+            let idx = self.session.add_group(g);
+            added.push(idx);
             let label = &self.session.groups[idx].label;
             match outcome {
                 Ok(()) => reduced.push(idx),
                 Err(e) => failed.push(format!("{label}: {e}")),
             }
         }
-        let files = self.run_writes(|app| {
+        let files = self.run_writes(saving, |app| {
             let (mut xmu_saved, mut xmu_failed) = (Vec::new(), Vec::new());
             let mut places = ScanPlaces::of(&app.session.groups);
             for idx in added {
@@ -4610,6 +4620,7 @@ impl XafsViewApp {
         } = run;
         let template = self.feffit.config_clone();
         let total = items.len();
+        let saving = self.saving;
         let started = self.jobs.start("Feffit", total, move |job| {
             // Each target fits an independent clone of the config (same
             // guarantee the batch panel relies on) — including the focused one,
@@ -4621,7 +4632,9 @@ impl XafsViewApp {
                 fits.push((of, g.label, outcome));
                 job.progress(done + 1);
             }
-            Box::new(move |app: &mut Self| app.finish_feffit(focused, targets_len, no_chi, fits))
+            Box::new(move |app: &mut Self| {
+                app.finish_feffit(focused, targets_len, no_chi, fits, saving)
+            })
         });
         if !started {
             self.status.error(JOB_BUSY);
@@ -4637,6 +4650,7 @@ impl XafsViewApp {
         targets_len: usize,
         no_chi: Vec<String>,
         fits: Vec<FeffitJobFit>,
+        saving: Saving,
     ) {
         // The focused fit is this run's or none, also when the focused group has
         // no χ(k) and is never run.
@@ -4660,7 +4674,7 @@ impl XafsViewApp {
         let fitted: Vec<usize> = (fits.iter())
             .filter_map(|(of, ..)| self.session.groups.place(*of))
             .collect();
-        let mut places = self.run_writes(|app| app.feffit_places(&fitted));
+        let mut places = self.run_writes(saving, |app| app.feffit_places(&fitted));
         let mut beside = 0usize;
         for (of, label, outcome) in fits {
             let Some(idx_now) = self.session.groups.place(of) else {

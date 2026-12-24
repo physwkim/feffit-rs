@@ -8829,6 +8829,44 @@ mod output_files {
         assert!(failed.is_empty(), "{failed:?} failed, as told above");
     }
 
+    /// A run ends as it began, also with another mode chosen while it goes.
+    #[test]
+    fn a_run_ends_by_the_saving_mode_it_began_with() {
+        type Begin = fn(&mut XafsViewApp, &std::path::Path);
+        let runs: [(&str, Begin); 4] = [
+            ("autobk", |app, _| assert!(app.run_reduction())),
+            ("multi", |app, _| assert!(app.run_multi_autobk())),
+            ("feffit", |app, _| app.run_feffit()),
+            ("import", |app, dir| {
+                let paths = ["high.dat", "more.dat"].map(|name| dir.join(name)).into();
+                app.mcp_load_data(paths, tokio::sync::oneshot::channel().0);
+            }),
+        ];
+        for (name, begin) in runs {
+            for (began, then) in [
+                (Saving::Project, Saving::Text),
+                (Saving::Text, Saving::Project),
+            ] {
+                let dir = sweep_folder(&format!("ends-{name}-{}", began.name()));
+                let mut h = app_on(&dir, "project", fitted);
+                std::fs::copy(dir.join("high.dat"), dir.join("more.dat")).unwrap();
+                let before = files_under(&dir);
+                let app = h.state_mut();
+                app.saving = began;
+                begin(app, &dir);
+                assert!(app.jobs.busy(), "{name}: {}", app.status.line());
+                app.saving = then;
+                settle(&mut h);
+                let wrote = files_under(&dir).len() > before.len();
+                let line = h.state().status.line();
+                assert_eq!(wrote, began == Saving::Text, "{name}: {line}");
+                let said = line.contains("saved") || line.contains("wrote");
+                assert_eq!(said, wrote, "{name}: {line}");
+                std::fs::remove_dir_all(dir).unwrap();
+            }
+        }
+    }
+
     /// Where a run writes no file, neither a missing folder nor a name that is
     /// none stands in its way.
     #[test]
