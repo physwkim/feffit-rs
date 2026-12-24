@@ -48,9 +48,9 @@ record! {
         absorber: place,
     } "sites": "NXcollection" {
         element,
-        x,
-        y,
-        z,
+        x [fraction_of = "a"],
+        y [fraction_of = "b"],
+        z [fraction_of = "c"],
     } with a_cell_the_fields_take
 }
 
