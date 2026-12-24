@@ -4,7 +4,7 @@
 use serde_json::json;
 
 use super::*;
-use crate::feffit_ui::FtSettings;
+use crate::feffit_ui::{DK, DR, FtSettings, KMAX, KMIN, KWEIGHT, RMAX, RMIN};
 
 /// A program that loads the text of a `feffit.inp` beside two path files.
 struct Inp(Box<ToolBench>);
@@ -283,6 +283,80 @@ fn a_setting_the_tab_holds_in_part_is_told() {
     );
     let ft = tab.0.h.state_mut().feffit.ft_mut();
     assert_eq!((ft.dk, ft.kweight, ft.kmax), (2.0, 2, 11.5));
+    std::fs::remove_dir_all(&tab.0.dir).unwrap();
+}
+
+/// A field of the tab takes no number outside its range, whoever gives it.
+#[test]
+fn a_number_a_field_cannot_hold_is_not_read_and_told() {
+    let mut tab = Inp::new("inplimits");
+    let whole = KWEIGHT.range;
+    let whole = f64::from(*whole.start())..=f64::from(*whole.end());
+    let fields = [
+        ("kmin", KMIN.range),
+        ("kmax", KMAX.range),
+        ("dk", DK.range),
+        ("rmin", RMIN.range),
+        ("rmax", RMAX.range),
+        ("dr", DR.range),
+        ("kweight", whole),
+    ];
+    let mut held = |number: &dyn Fn(f64, f64) -> String| {
+        let line = |(name, range): &(&str, _)| {
+            let range: &std::ops::RangeInclusive<f64> = range;
+            format!("{name} = {}", number(*range.start(), *range.end()))
+        };
+        let lines: Vec<String> = fields.iter().map(line).collect();
+        let said = tab.load(&format!("{PLAIN}{}\n", lines.join("\n")));
+        let told = said.unwrap().lines().skip(1).map(str::to_owned).collect();
+        let ft = tab.0.h.state_mut().feffit.ft_mut();
+        let FtSettings { kmin, kmax, dk, .. } = *ft;
+        let held = [kmin, kmax, dk, ft.rmin, ft.rmax, ft.dr, ft.kweight.into()];
+        (lines, told, held)
+    };
+    let plain = [3.5, 11.5, 0.5, 1.2, 3.2, 0.2, 3.0];
+    let ends = [
+        fields.each_ref().map(|(_, range)| *range.start()),
+        fields.each_ref().map(|(_, range)| *range.end()),
+    ];
+    assert_eq!(held(&|lo, _| lo.to_string()).2, ends[0]);
+    assert_eq!(held(&|_, hi| hi.to_string()).2, ends[1]);
+    for number in [
+        &(|lo: f64, _| (lo - 0.1).to_string()) as &dyn Fn(f64, f64) -> String,
+        &|_, hi| (hi + 0.1).to_string(),
+        &|_, _| "nan".to_owned(),
+        &|_, _| "-inf".to_owned(),
+        &|_, _| "1e999".to_owned(),
+    ] {
+        let (lines, told, values): (_, Vec<String>, _) = held(number);
+        assert_eq!(values, plain, "{lines:?}");
+        let want = lines.iter().zip(&fields).map(|(line, (name, range))| {
+            let (_, given) = line.split_once(" = ").unwrap();
+            let (lo, hi) = (range.start(), range.end());
+            format!("The line \"{line}\": {name} is not read, as {given} is outside {lo}..={hi}.")
+        });
+        assert_eq!(told, want.collect::<Vec<_>>());
+    }
+    std::fs::remove_dir_all(&tab.0.dir).unwrap();
+}
+
+/// A variable starts from a number, and `nan` and `inf` are names like others.
+#[test]
+fn a_variable_that_is_no_number_is_told() {
+    let mut tab = Inp::new("inpnotfinite");
+    for value in ["nan", "inf", "1e999", "log(0)", "nowhere"] {
+        let said = tab.load(&PLAIN.replace("amp = 0.9", &format!("amp = {value}")));
+        assert_eq!(
+            said.unwrap(),
+            "Loaded inp: 3 variable(s), 1/1 path(s). \
+             Guess start value not evaluable, set to 0: amp.",
+            "{value}"
+        );
+        let set = PLAIN.replace("0.003 * amp", value);
+        tab.load(&set).unwrap();
+        let ran = tab.0.call("run_fit", &json!({}));
+        assert!(ran.is_err(), "{value}: {ran:?}");
+    }
     std::fs::remove_dir_all(&tab.0.dir).unwrap();
 }
 

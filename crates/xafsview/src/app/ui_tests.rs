@@ -13373,22 +13373,11 @@ fn a_path_added_beside_the_highest_number_has_one_of_its_own() {
     std::fs::remove_dir_all(&bench.dir).unwrap();
 }
 
-/// A value outside its field's range that a project or a feffit.inp put there
-/// is no change, so a call that repeats it is taken; another one is not.
+/// A value outside its field's range that a project put there is no change, so
+/// a call that repeats it is taken; another one is not.
 #[test]
 fn set_params_takes_an_out_of_range_value_the_field_holds() {
-    let dir = folder(
-        "repeatparam",
-        &[
-            ("cu.dat", CU_XMU),
-            (
-                "fit.inp",
-                "kmax = 22.0
-set s02 = 0.9
-",
-            ),
-        ],
-    );
+    let dir = folder("repeatparam", &[("cu.dat", CU_XMU)]);
     let mut h = harness();
     load(&mut h, &[dir.join("cu.dat")]);
     h.state_mut().session.change(0, |g| {
@@ -13396,7 +13385,7 @@ set s02 = 0.9
     });
     h.run();
     let app = h.state_mut();
-    app.load_feffit_inp_from(&dir.join("fit.inp")).unwrap();
+    app.feffit.ft_mut().kmax = 22.0;
     let mut set = |v: serde_json::Value| app.apply_mcp_params(serde_json::from_value(v).unwrap());
     let same = serde_json::json!({"autobk": {"spline_kmax": 35.0}, "feffit": {"kmax": 22.0}});
     assert_eq!(set(same).unwrap(), "set: spline_kmax=35, fit kmax=22");
@@ -26107,31 +26096,45 @@ fn a_run_with_a_missing_value_is_stale_only_once_its_data_changed() {
     }
 }
 
-/// A refused run of all groups with NaN in the `feffit.inp` read is the newest
-/// there is, until the setup is changed.
+/// A refused run of all groups with NaN in the setup of the project read is the
+/// newest there is, until the setup is changed.
 #[test]
-fn a_run_of_a_feffit_inp_with_a_missing_number_is_not_stale() {
+fn a_run_of_a_project_with_a_missing_number_is_not_stale() {
     use crate::mcp::McpRequest;
+    use crate::project::{Part, put_part, take_part};
+    use feffit::project::{Data, Group, Member, Value};
     use serde_json::{from_value, json};
     let feff = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../feffit/tests/data/feff0001.dat"
     );
-    for (n, head) in [
-        "kmin = nan kmax = 12\nguess amp = 1\n",
-        "kmin = 3 kmax = 12\nguess amp = nan\n",
-    ]
-    .into_iter()
-    .enumerate()
+    fn number<'a>(root: &'a mut Group, place: &[&str]) -> &'a mut f64 {
+        match (root.members.get_mut(place[0]), &place[1..]) {
+            (Some(Member::Group(inside)), rest) => number(inside, rest),
+            (Some(Member::Data(Data { value, .. })), []) => match value {
+                Value::Real(number) => number,
+                other => panic!("{other:?}"),
+            },
+            (other, _) => panic!("{place:?}: {other:?}"),
+        }
+    }
+    let inp = format!("kmin = 3 kmax = 12\nguess amp = 1\npath 1 {feff}\ns02 1 amp\n");
+    for (n, place) in [&["ranges", "kmin"][..], &["parameters", "00001", "value"]]
+        .into_iter()
+        .enumerate()
     {
-        let inp = format!("{head}path 1 {feff}\ns02 1 amp\n");
         let files = [("a.dat", CU_XMU), ("fit.inp", &inp)];
-        let dir = folder(&format!("gapinp{n}"), &files);
+        let dir = folder(&format!("gapproject{n}"), &files);
         let mut h = harness();
         load(&mut h, &[dir.join("a.dat")]);
         let args = from_value(json!({ "action": "load_inp", "path": dir.join("fit.inp") }));
         let args = args.unwrap();
         output_files::ask(&mut h, |reply| McpRequest::FeffitFile { args, reply }).unwrap();
+        let mut root = Group::default();
+        put_part(&mut root, &h.state().feffit).unwrap();
+        *number(&mut root, &[&["project", "feffit"], place].concat()) = f64::NAN;
+        let saved = take_part::<FeffitUi>(&mut root).unwrap();
+        h.state_mut().feffit.restore(saved);
         h.state_mut().feffit.set_fit_mode(FitMode::Fit);
         let batch = |h: &mut Harness<'static, XafsViewApp>, args: serde_json::Value| {
             let args = from_value(args).unwrap();

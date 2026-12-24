@@ -8,6 +8,7 @@
 //! applies to itself directly. The actual fit assembly lives in
 //! [`FeffitUi::run_group`], which the app calls with the group.
 
+use std::ops::RangeInclusive;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -88,7 +89,7 @@ struct ParamRow {
     bounds: Bounds,
 }
 
-/// A `feffit.inp` can give NaN for the value.
+/// A project file can give NaN for the value.
 impl PartialEq for ParamRow {
     fn eq(&self, other: &Self) -> bool {
         let Self {
@@ -570,8 +571,8 @@ enum Word {
     File,
     /// The number of a path and its value of this parameter follow.
     Param(fn(&mut InpPath) -> &mut Option<String>),
-    /// A number follows.
-    Number(fn(&mut FeffitInp) -> &mut Option<f64>),
+    /// A number follows, for the tab's field with these limits.
+    Number(Limit<f64>, fn(&mut FeffitInp) -> &mut Option<f64>),
     /// A value follows; what is to be told of it, if anything.
     Setting(fn(&mut FeffitInp, &str) -> Result<(), String>),
     /// Yes, where no yes or no follows.
@@ -603,12 +604,12 @@ const WORDS: &[(&str, Word)] = &[
     ("sigma2 ss2", Word::Param(|p| &mut p.sigma2)),
     ("third 3rd cubic", Word::Param(|p| &mut p.third)),
     ("fourth 4th quartic", Word::Param(|p| &mut p.fourth)),
-    ("kmin", Word::Number(|i| &mut i.kmin)),
-    ("kmax", Word::Number(|i| &mut i.kmax)),
-    ("dk dk1 dk2 dq dq1 dq2", Word::Number(|i| &mut i.dk)),
-    ("rmin", Word::Number(|i| &mut i.rmin)),
-    ("rmax", Word::Number(|i| &mut i.rmax)),
-    ("dr dr1 dr2", Word::Number(|i| &mut i.dr)),
+    ("kmin", Word::Number(KMIN, |i| &mut i.kmin)),
+    ("kmax", Word::Number(KMAX, |i| &mut i.kmax)),
+    ("dk dk1 dk2 dq dq1 dq2", Word::Number(DK, |i| &mut i.dk)),
+    ("rmin", Word::Number(RMIN, |i| &mut i.rmin)),
+    ("rmax", Word::Number(RMAX, |i| &mut i.rmax)),
+    ("dr dr1 dr2", Word::Number(DR, |i| &mut i.dr)),
     ("kweight kw", Word::Setting(FeffitInp::set_kweight)),
     ("iwindo", Word::Setting(FeffitInp::set_iwindo)),
     ("fit_space", Word::Setting(FeffitInp::set_fit_space)),
@@ -641,6 +642,21 @@ fn word_of(name: &str) -> Option<&'static Word> {
 fn number<T: std::str::FromStr>(text: &str) -> Result<T, String> {
     let none = |_| format!("is not read, as \"{}\" is no number", one_line(text));
     text.parse().map_err(none)
+}
+
+/// [`number`] for a field of the tab with these limits.
+fn number_in(range: &RangeInclusive<f64>, text: &str) -> Result<f64, String> {
+    let value = number(text)?;
+    if range.contains(&value) {
+        return Ok(value);
+    }
+    let (value, lo, hi) = (one_line(text), range.start(), range.end());
+    Err(format!("is not read, as {value} is outside {lo}..={hi}"))
+}
+
+/// The number `text` is, where it is one a variable can start from.
+fn value_of(text: &str) -> Option<f64> {
+    text.parse().ok().filter(|v: &f64| v.is_finite())
 }
 
 /// Puts `value` in the one place the tab has for it.
@@ -760,8 +776,9 @@ impl FeffitInp {
     }
 
     fn set_kweight(&mut self, text: &str) -> Result<(), String> {
-        let w: f64 = number(text)?;
-        put(&mut self.kweight, number(&w.trunc().to_string())?)?;
+        let (&lo, &hi) = (KWEIGHT.range.start(), KWEIGHT.range.end());
+        let w = number_in(&(lo.into()..=hi.into()), text)?;
+        put(&mut self.kweight, w as i32)?;
         if w.fract() != 0.0 {
             return Err(format!("is read as {}, a whole number", w.trunc()));
         }
@@ -782,7 +799,9 @@ impl FeffitInp {
             let has_value = equals || word_of(value).is_none();
             rest = if has_value { beyond } else { after };
             let read = match word {
-                Some(Word::Number(place)) => number(value).and_then(|n| put(place(self), n)),
+                Some(Word::Number(limit, place)) => {
+                    number_in(&limit.range, value).and_then(|n| put(place(self), n))
+                }
                 Some(Word::Setting(set)) => set(self, value),
                 Some(Word::Flag(set)) => match value.to_ascii_lowercase().as_str() {
                     "true" | "t" | "yes" | "y" | "1" => set(self, true),
@@ -951,7 +970,7 @@ pub struct FtSettings {
     pub fitspace: FitSpace,
 }
 
-/// A `feffit.inp` can give NaN for a range.
+/// A project file can give NaN for a range.
 impl PartialEq for FtSettings {
     fn eq(&self, other: &Self) -> bool {
         let parts = |s: &Self| {
@@ -2144,22 +2163,22 @@ impl FeffitUi {
         let mut known: std::collections::HashMap<String, f64> = inp
             .vars
             .iter()
-            .filter_map(|v| Some((v.name.clone(), v.value.parse().ok()?)))
+            .filter_map(|v| Some((v.name.clone(), value_of(&v.value)?)))
             .collect();
         let mut unresolved = Vec::new();
         let params = inp
             .vars
             .iter()
             .map(|v| {
-                let number = v.value.parse::<f64>().ok();
-                let (kind, value, expr) = match (v.guess, number) {
+                let (kind, value, expr) = match (v.guess, value_of(&v.value)) {
                     (false, Some(x)) => (ParamKind::Fixed, x, String::new()),
                     (false, None) => (ParamKind::Expr, 0.0, v.value.clone()),
                     (true, Some(x)) => (ParamKind::Vary, x, String::new()),
                     (true, None) => {
                         let start = feffit::params::parse(&v.value)
                             .ok()
-                            .and_then(|e| e.eval(&known).ok());
+                            .and_then(|e| e.eval(&known).ok())
+                            .filter(|x| x.is_finite());
                         if let Some(x) = start {
                             known.insert(v.name.clone(), x);
                         } else {
@@ -4098,11 +4117,9 @@ mod tests {
     }
 
     #[test]
-    fn drawing_the_tab_leaves_a_read_window_outside_the_fields_ranges() {
-        let inp = parse_feffit_inp(&INP_SAMPLE.replace("kmax    = 12.00", "kmax    = 22.00"));
+    fn drawing_the_tab_leaves_a_window_outside_the_fields_ranges() {
         let mut fit = FeffitUi::default();
-        fit.apply_inp(&inp).expect("a feffit.inp");
-        assert_eq!(fit.ft.kmax, 22.0);
+        fit.ft.kmax = 22.0;
         let mut h = egui_kittest::Harness::new_ui_state(
             |ui, f: &mut FeffitUi| {
                 f.controls(ui, &mut false, false, None, None);

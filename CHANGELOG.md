@@ -806,6 +806,10 @@ versioned independently.
 - A feffit.inp whose sigma2 uses `debye(t, theta)` or `eins(t, theta)`
   now fits: they are read as `sigma2_debye` and `sigma2_eins`; before,
   the fit stopped at an unknown function.
+- A k range, dk, R range, dr or k-weight of a `feffit.inp` that is
+  outside the tab's field is no longer taken over: the tab keeps its
+  value and the log names the line. Until now it was cut to the end of
+  the field without a word (`kmax = 22` became 20).
 
 ## [0.4.1] - 2026-12-17
 
