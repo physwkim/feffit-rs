@@ -23754,6 +23754,64 @@ fn a_file_taken_from_the_plot_leaves_the_open_picker() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// OK in the picker leaves the plot, its peaks and the picked curve as they are
+/// where it brings no other curves: with nothing changed there, and with a file
+/// that does not read.
+#[test]
+fn ok_with_no_other_curves_leaves_the_plot_as_it_is() {
+    const CHI: &str = "# k chi\n1.0 0.1\n2.0 0.2\n3.0 0.1\n";
+    let files = ["ak.chi", "bk.chi", "ck.chi"];
+    let dir = folder("samefiles", &files.map(|name| (name, CHI)));
+    let mut h = harness();
+    h.state_mut().session.folders.data_dir = Some(dir.clone());
+    plot_data(&mut h, json!({"graph_item": "k.chi", "kweight": 0}));
+    press_last(&mut h, &["ADD or DEL Data Files…", "ak.chi", "bk.chi"]);
+    press_last(&mut h, &["=>", "OK"]);
+    peaks_up_to(&mut h, "10");
+    press_last(&mut h, &["Catch peaks (loaded)"]);
+    let pick = json!({"window": "plot_data", "action": "legend_click", "label": "bk.chi"});
+    let picked = graph(&mut h, pick).unwrap();
+    let on = json!({"window": "plot_data", "action": "view"});
+    let before = graph(&mut h, on.clone()).unwrap();
+    let as_before = |h: &mut Harness<'static, XafsViewApp>| {
+        for file in ["ak.chi", "bk.chi"] {
+            h.get_by_label(&format!("{file}:  x = 2.0000, y = 0.20000"));
+        }
+        assert_eq!(graph(h, on.clone()).unwrap(), before, "{picked}");
+    };
+
+    let said = h.state().status.text(None);
+    press_last(&mut h, &["ADD or DEL Data Files…", "OK"]);
+    as_before(&mut h);
+    assert_eq!(h.state().status.text(None), said);
+
+    press_last(&mut h, &["ADD or DEL Data Files…", "ck.chi", "=>"]);
+    std::fs::remove_file(dir.join("ck.chi")).unwrap();
+    press_last(&mut h, &["OK"]);
+    as_before(&mut h);
+    let line = h.state().status.line();
+    assert_eq!(line, "Showing 2 file(s); 1 could not be read.");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Each picked file is read as the graph item chosen when it was picked.
+#[test]
+fn a_file_is_read_as_the_item_it_was_picked_as() {
+    let scan = "scan\nEnergy\tI0\tIt\n8900\t100\t50\n8901\t100\t20\n8902\t100\t60\n";
+    let chi = "# k chi\n1.0 0.1\n2.0 0.2\n3.0 0.1\n";
+    let dir = folder("pickedas", &[("scan.000", scan), ("ak.chi", chi)]);
+    let mut h = harness();
+    h.state_mut().session.folders.data_dir = Some(dir.clone());
+    plot_data(&mut h, json!({"graph_item": "Transmission"}));
+    press_last(&mut h, &["ADD or DEL Data Files…", "scan.000", "=>"]);
+    plot_data(&mut h, json!({"graph_item": "k.chi"}));
+    press_last(&mut h, &["ak.chi", "=>", "OK"]);
+    assert_eq!(h.state().status.line(), "Showing 2 file(s).");
+    let shown = plot_data(&mut h, json!({}));
+    assert!(shown.contains("displayed Transmission vs"), "{shown}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A file taken off in the picker and picked again is read again, as the graph
 /// item chosen by then and as it is on disk by then.
 #[test]

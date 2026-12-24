@@ -771,7 +771,9 @@ impl PlotDataWindow {
             // Seed "Selected Data" with the currently-loaded (plotted) files so
             // they can be removed here: Append reconciles the loaded set to
             // whatever remains selected, so `<=` actually un-plots a file.
-            self.browser.set_staged(staged_files(self.loaded.files()));
+            let plotted = self.loaded.paths().into_iter();
+            let staged = plotted.map(|path| (path.to_owned(), Staged::Plotted));
+            self.browser.set_staged(staged.collect());
             self.refresh_available();
         }
         // The in-memory session groups, overlaid directly — no χ-file save +
@@ -977,7 +979,7 @@ impl PlotDataWindow {
             return;
         }
         // Whatever took a file from the plot since, it is not selected any more.
-        let plotted: HashSet<&Path> = self.loaded.files().iter().map(|t| &*t.path).collect();
+        let plotted: HashSet<&Path> = self.loaded.paths().into_iter().collect();
         let still = |p: &Path, staged: &Staged| *staged != Staged::Plotted || plotted.contains(p);
         if self.browser.retain_staged(still) {
             self.refresh_available();
@@ -1317,22 +1319,33 @@ impl PlotDataWindow {
     /// `log` and `pick_status` name the files that failed to load, and `log`
     /// what was not read of the others, which the file list shows.
     fn load_staged(&mut self, log: &mut StatusLog) {
-        let staged = self.browser.take_staged();
         let mut items = Vec::new();
-        let (traces, failures) = reconcile(self.loaded.take_files(), staged, |path, item| {
+        let mut failures: Vec<(PathBuf, String)> = Vec::new();
+        let mut files = Vec::new();
+        for (path, staged) in self.browser.take_staged() {
+            let Staged::Read(item) = staged else {
+                files.push((path, None));
+                continue;
+            };
             let (traces, failed) = if item == GraphItem::Result {
-                load_result(path)
+                load_result(&path)
             } else {
-                match load_trace(path, item) {
+                match load_trace(&path, item) {
                     Ok(trace) => (vec![trace], Vec::new()),
                     Err(e) => (Vec::new(), vec![e]),
                 }
             };
             items.extend(traces.iter().filter_map(LoadedTrace::told));
-            (traces, failed)
-        });
-        self.loaded.set_files(traces);
-        self.traces_changed();
+            failures.extend(failed.into_iter().map(|e| (path.clone(), e)));
+            if !traces.is_empty() {
+                files.push((path, Some(traces)));
+            }
+        }
+        if self.loaded.replace_files(files) {
+            self.traces_changed();
+        } else if failures.is_empty() {
+            return;
+        }
         let count = self.loaded.file_count();
         let shown = |path: &&PathBuf| self.loaded.files().iter().any(|t| t.path == **path);
         let wrong: HashSet<&PathBuf> = failures.iter().map(|(path, _)| path).collect();
@@ -1969,43 +1982,6 @@ enum Staged {
     Read(GraphItem),
 }
 
-/// The distinct files behind `loaded`, in display order: a `*.result` is one
-/// file behind several curves.
-fn staged_files(loaded: &[LoadedTrace]) -> Vec<(PathBuf, Staged)> {
-    let mut seen = HashSet::new();
-    loaded
-        .iter()
-        .filter(|t| seen.insert(&t.path))
-        .map(|t| (t.path.clone(), Staged::Plotted))
-        .collect()
-}
-
-/// The traces for the `staged` files, in staged order: those in `prev` of a
-/// file staged as it is plotted, and what `read` gives for any other, its
-/// traces and why any of them failed. Returns the traces and the failures,
-/// each with its file; unstaged traces are dropped.
-fn reconcile(
-    mut prev: Vec<LoadedTrace>,
-    staged: Vec<(PathBuf, Staged)>,
-    mut read: impl FnMut(&Path, GraphItem) -> (Vec<LoadedTrace>, Vec<String>),
-) -> (Vec<LoadedTrace>, Vec<(PathBuf, String)>) {
-    let mut loaded = Vec::new();
-    let mut failures = Vec::new();
-    for (path, staged) in staged {
-        let (plotted, rest): (Vec<_>, Vec<_>) = prev.into_iter().partition(|t| t.path == path);
-        prev = rest;
-        match staged {
-            Staged::Plotted => loaded.extend(plotted),
-            Staged::Read(item) => {
-                let (traces, failed) = read(&path, item);
-                loaded.extend(traces);
-                failures.extend(failed.into_iter().map(|e| (path.clone(), e)));
-            }
-        }
-    }
-    (loaded, failures)
-}
-
 /// The plotted files and session groups, the settings that shape their curves,
 /// and the peaks last caught on them. Every change to the curves drops the
 /// peaks, which describe the curves as they were when caught, and keeps every
@@ -2013,10 +1989,11 @@ fn reconcile(
 /// and peak row).
 mod loaded {
     use std::collections::HashSet;
+    use std::path::{Path, PathBuf};
 
     use feffit::project::{Group, PlaceInList, ProjectError, record};
 
-    use super::{GroupTrace, KWEIGHT, smooth5, staged_files};
+    use super::{GroupTrace, KWEIGHT, smooth5};
     use crate::plot::unique_label;
     use crate::plot_files::{GraphItem, LoadedTrace};
     use crate::project::within;
@@ -2154,10 +2131,18 @@ mod loaded {
             &self.files
         }
 
+        /// The files the curves are of, in display order: a `*.result` is one
+        /// behind several curves.
+        pub(super) fn paths(&self) -> Vec<&Path> {
+            let mut seen = HashSet::new();
+            let paths = self.files.iter().map(|t| &*t.path);
+            paths.filter(|path| seen.insert(*path)).collect()
+        }
+
         /// How many files are plotted, and in how many curves when a file has
         /// more than one.
         pub(super) fn file_count(&self) -> String {
-            let (files, curves) = (staged_files(&self.files).len(), self.files.len());
+            let (files, curves) = (self.paths().len(), self.files.len());
             if files == curves {
                 format!("{files} file(s)")
             } else {
@@ -2194,9 +2179,25 @@ mod loaded {
             self.groups.clear();
         }
 
-        pub(super) fn take_files(&mut self) -> Vec<LoadedTrace> {
-            self.peaks.clear();
-            std::mem::take(&mut self.files)
+        /// Plot `files` alone, in their order, each with the curves given or as
+        /// it is plotted. Returns whether that is another plot.
+        pub(super) fn replace_files(
+            &mut self,
+            files: Vec<(PathBuf, Option<Vec<LoadedTrace>>)>,
+        ) -> bool {
+            let as_plotted = files.iter().all(|(_, read)| read.is_none());
+            if as_plotted && files.iter().map(|(path, _)| &**path).eq(self.paths()) {
+                return false;
+            }
+            let mut plotted = std::mem::take(&mut self.files);
+            let mut traces = Vec::new();
+            for (path, read) in files {
+                let (of_it, rest) = plotted.into_iter().partition(|t| t.path == path);
+                plotted = rest;
+                traces.extend(read.unwrap_or(of_it));
+            }
+            self.set_files(traces);
+            true
         }
 
         /// Replace the files; a label already used by a group or an earlier
@@ -2331,35 +2332,29 @@ mod tests {
     }
 
     #[test]
-    fn each_new_file_is_read_as_the_item_it_was_staged_as() {
-        let staged = vec![
-            (PathBuf::from("a_k.chi"), Staged::Read(GraphItem::ChiK)),
-            (PathBuf::from("r.result"), Staged::Read(GraphItem::Result)),
-        ];
-        let (loaded, failures) = reconcile(Vec::new(), staged, |path, item| {
-            let mut t = trace(path.to_str().unwrap(), "t");
-            t.item = item;
-            (vec![t], Vec::new())
-        });
-        let items: Vec<GraphItem> = loaded.iter().map(|t| t.item).collect();
-        assert_eq!(items, [GraphItem::ChiK, GraphItem::Result]);
-        assert!(failures.is_empty());
-    }
-
-    #[test]
-    fn restaging_a_loaded_result_keeps_its_curves_once() {
-        let prev = vec![
+    fn files_kept_as_they_are_plotted_keep_their_curves_and_peaks() {
+        let mut loaded = Loaded::default();
+        loaded.set_files(vec![
             trace("r.result", "a"),
             trace("r.result", "b"),
             trace("x.chi", "x"),
-        ];
-        let staged = staged_files(&prev);
-        let paths: Vec<&PathBuf> = staged.iter().map(|(p, _)| p).collect();
-        assert_eq!(paths, [&PathBuf::from("r.result"), &PathBuf::from("x.chi")]);
-        let (loaded, failures) = reconcile(prev, staged, |_, _| panic!("nothing new to read"));
-        let labels: Vec<&str> = loaded.iter().map(|t| t.label.as_str()).collect();
-        assert_eq!(labels, ["a", "b", "x"]);
-        assert!(failures.is_empty());
+        ]);
+        loaded.set_peaks(vec![CaughtPeak {
+            label: "b".to_owned(),
+            x: 1.0,
+            y: 2.0,
+        }]);
+        let labels = |loaded: &Loaded| -> Vec<String> {
+            loaded.files().iter().map(|t| t.label.clone()).collect()
+        };
+        let kept = |path: &str| (PathBuf::from(path), None);
+        assert!(!loaded.replace_files(vec![kept("r.result"), kept("x.chi")]));
+        assert_eq!(labels(&loaded), ["a", "b", "x"]);
+        assert_eq!(loaded.peaks().len(), 1);
+
+        assert!(loaded.replace_files(vec![kept("x.chi"), kept("r.result")]));
+        assert_eq!(labels(&loaded), ["x", "a", "b"]);
+        assert!(loaded.peaks().is_empty());
     }
 
     /// "Add loaded groups" derives exactly the stages a group carries: χ items

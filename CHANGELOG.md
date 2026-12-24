@@ -858,6 +858,8 @@ versioned independently.
   transmission scan picked again as fluorescence its transmission.
 - A file removed in the Plot Data window while the picker is open leaves
   the selection there too. OK plotted it again.
+- OK in Plot Data's picker leaves the caught peaks where the same files
+  are selected. They were dropped though no curve changed.
 
 ## [0.4.1] - 2026-12-17
 
