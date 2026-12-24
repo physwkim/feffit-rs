@@ -8817,6 +8817,43 @@ mod output_files {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A `.xmu` says what was done to its μ(E), stays its scan's with that and is
+    /// read back as before.
+    #[test]
+    fn a_xmu_tells_the_edits_of_its_group() {
+        let dir = folder("xmuedits", &[("cu.dat", CU_XMU)]);
+        let mut h = harness();
+        h.state_mut().saving = Saving::Text;
+        load(&mut h, &[dir.join("cu.dat")]);
+        let notes = || -> Vec<String> {
+            let text = std::fs::read_to_string(dir.join("cu.xmu")).unwrap();
+            let notes = text.lines().take_while(|line| line.starts_with('#'));
+            notes.map(str::to_owned).collect()
+        };
+        let as_read = notes();
+        assert_eq!(as_read.len(), 3, "{as_read:?}");
+        for done in 1..=2 {
+            let args = serde_json::json!({"action": "smooth", "sigma": 1.0});
+            let args = serde_json::from_value(args).unwrap();
+            ask(&mut h, |reply| crate::mcp::McpRequest::EditMu {
+                args,
+                reply,
+            })
+            .unwrap();
+            h.state_mut().write_text_files().unwrap();
+            let edits = &h.state().session.groups[0].edits;
+            assert_eq!(edits.len(), done);
+            let edits = edits.iter().map(|edit| format!("# {edit}"));
+            let mut told = as_read.clone();
+            told.splice(2..2, edits);
+            assert_eq!(notes(), told);
+        }
+        assert!(!dir.join("cu_2.xmu").exists());
+        let read = feffit::xasdata::ColumnFile::from_path(dir.join("cu.xmu")).unwrap();
+        assert_eq!(read.labels, ["energy", "xmu"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// A name typed into Output file goes over what XAFSView wrote for any group,
     /// and over no file of the user's nor one that a group was read from.
     #[test]

@@ -234,13 +234,23 @@ pub(crate) const XMU_SOURCE: &str = "# source: ";
 pub(crate) const XMU_COLUMNS: &str = "#  energy            xmu";
 
 /// A μ(E) as a two-column `.xmu` text file, in the format the column reader
-/// reads back, with the scan it was built from.
-pub(crate) fn xmu_string(label: &str, source: Option<&str>, energy: &[f64], mu: &[f64]) -> String {
+/// reads back, with the scan it was built from and the `edits` done to it since:
+/// without any it is as read.
+pub(crate) fn xmu_string(
+    label: &str,
+    source: Option<&str>,
+    edits: &[String],
+    energy: &[f64],
+    mu: &[f64],
+) -> String {
     use std::fmt::Write as _;
     let mut s = String::with_capacity(energy.len() * 32 + 96);
     let _ = writeln!(s, "# {}", one_line(label));
     if let Some(source) = source {
         let _ = writeln!(s, "{XMU_SOURCE}{}", one_line(source));
+    }
+    for edit in edits {
+        let _ = writeln!(s, "# {}", one_line(edit));
     }
     if let Some(note) = no_value(energy, mu) {
         let _ = writeln!(s, "{note}");
@@ -431,7 +441,7 @@ mod tests {
             (f64::NEG_INFINITY, "-inf"),
         ] {
             let y = [0.5, missing, 0.5];
-            let xmu = xmu_string("g", None, &x, &y);
+            let xmu = xmu_string("g", None, &[], &x, &y);
             let bkg = xy_string("# t\r\n", "energy bkg", &x, &y);
             for text in [xmu, bkg] {
                 let row = text.lines().nth_back(1).unwrap();

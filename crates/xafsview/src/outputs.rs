@@ -20,9 +20,7 @@ use std::time::{Duration, Instant};
 use feffit::newfile::{NewFile, followed, is_at};
 use feffit::xasdata::XasGroup;
 
-use crate::chi_io::{
-    NO_VALUE, XMU_COLUMNS, XMU_SOURCE, is_provenance, one_line, provenance_identity,
-};
+use crate::chi_io::{XMU_COLUMNS, XMU_SOURCE, is_provenance, one_line, provenance_identity};
 use crate::feffit_batch::{ITEMS_GROUP, ITEMS_TITLE, items_row_label};
 use crate::session::Groups;
 
@@ -281,17 +279,13 @@ impl Owner {
             // Somebody may have put another file there since.
             Self::Made(id, identity) => record::made(path) == [*id] && starts_with(file, identity),
             Self::Scan(scan) => {
-                let lines = BufReader::new(file).lines().skip(1);
-                let told = lines.filter(|line| {
-                    let note = line.as_ref().ok().and_then(|line| line.strip_prefix("# "));
-                    note != Some(NO_VALUE)
-                });
-                let head: Result<Vec<String>, _> = told.take(2).collect();
-                match head.unwrap_or_default().as_slice() {
+                let lines = BufReader::new(file).lines().map_while(Result::ok);
+                let head = lines.take_while(|line| line.starts_with('#')).skip(1);
+                match head.collect::<Vec<_>>().as_slice() {
                     // XAFSView 0.4.1 and older recorded no scan: a file of
                     // theirs is replaced, as they did.
-                    [columns, ..] if columns == XMU_COLUMNS => true,
-                    [from, columns] if columns == XMU_COLUMNS => {
+                    [columns] if columns == XMU_COLUMNS => true,
+                    [from, .., columns] if columns == XMU_COLUMNS => {
                         let scan = scan.as_deref().map(one_line);
                         scan.is_some() && from.strip_prefix(XMU_SOURCE) == scan.as_deref()
                     }

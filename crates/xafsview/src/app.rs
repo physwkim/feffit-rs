@@ -3094,7 +3094,8 @@ impl XafsViewApp {
         if let Some(i) = g.file_number {
             stem.push_str(&format!("{i:04}"));
         }
-        let content = crate::chi_io::xmu_string(&g.label, source.as_deref(), &g.energy, &g.mu);
+        let from = source.as_deref();
+        let content = crate::chi_io::xmu_string(&g.label, from, &g.edits, &g.energy, &g.mu);
         let place = places.place(&stem, dir, source);
         let mut written = place.write([Some(content)]).whole()?;
         Ok(written.paths.remove(0))
@@ -6942,7 +6943,7 @@ mod tests {
             std::env::temp_dir().join(format!("xafsview_write_xmu_{}.xmu", std::process::id()));
         let energy = [7000.0, 7001.5, 7003.0];
         let mu = [0.10, 0.25, 0.42];
-        let content = crate::chi_io::xmu_string("roundtrip", Some("scan 1.dat"), &energy, &mu);
+        let content = crate::chi_io::xmu_string("roundtrip", Some("scan 1.dat"), &[], &energy, &mu);
         std::fs::write(&path, content).expect("write .xmu");
 
         let cf = ColumnFile::from_path(&path).expect("read .xmu back");

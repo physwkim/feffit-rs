@@ -162,6 +162,8 @@ versioned independently.
 - Library: `xasdata::xdi::XdiFields` reads what the header of an XDI file
   says of a scan (absorber and edge, reference, sample, ring, crystal,
   times), each only where the field has a value that can be one.
+- The header of an `.xmu` file lists what was done to its μ(E) since it
+  was read, such as smoothing or an alignment, one line each.
 
 ### Changed
 
