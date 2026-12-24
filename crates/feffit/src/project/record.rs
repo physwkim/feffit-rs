@@ -29,9 +29,41 @@ pub trait Stored: Sized {
 }
 
 /// A value whose member is a group of its fields, as
-/// [`record!`](crate::record) makes it. A list of them is a group of numbered
-/// members.
-pub trait Record: Stored {}
+/// [`record!`](crate::record) makes it.
+pub trait Record: Sized {
+    /// The NeXus class of the group.
+    const CLASS: &'static str;
+
+    fn put_fields(&self, group: &mut Group) -> Result<(), ProjectError>;
+
+    fn take_fields(group: &Group) -> Result<Self, ProjectError>;
+
+    /// A list of them is numbered members, or a list of each field if
+    /// [`record!`](crate::record) says that it is `in columns`.
+    fn put_list(list: &[Self], group: &mut Group) -> Result<(), ProjectError> {
+        for (name, one) in numbered("").zip(list) {
+            one.put(&name, &[], group)?;
+        }
+        Ok(())
+    }
+
+    fn take_list(group: &Group) -> Result<Vec<Self>, ProjectError> {
+        let names = numbered("").take(group.members.len());
+        names.map(|name| Self::take(&name, group)).collect()
+    }
+}
+
+impl<T: Record> Stored for T {
+    fn store(&self) -> Done<Member> {
+        let mut group = Group::of_class(T::CLASS);
+        self.put_fields(&mut group)?;
+        Ok(group.into())
+    }
+
+    fn read(member: &Member) -> Done<T> {
+        T::take_fields(member.as_group()?)
+    }
+}
 
 /// The name of an attribute and its text.
 pub type Tag<'a> = (&'a str, &'a str);
@@ -55,6 +87,10 @@ pub struct PlaceInList<T>(pub T);
 /// name `e`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ends<T>(pub T);
+
+/// A [`Record`], or a list of them, whose fields are among those of what has it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Flat<T>(pub T);
 
 /// A whole number that is no [`PlaceInList`]: a count, or one that a user typed.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -177,7 +213,28 @@ impl Field for Ends<(f64, f64)> {
     }
 }
 
-/// Makes a type [`Stored`](crate::project::Stored).
+impl<T: Record> Field for Flat<T> {
+    fn put(&self, _: &str, _: &[Tag], group: &mut Group) -> Done<()> {
+        self.0.put_fields(group)
+    }
+
+    fn take(_: &str, group: &Group) -> Done<Self> {
+        T::take_fields(group).map(Flat)
+    }
+}
+
+impl<T: Record> Field for Flat<Vec<T>> {
+    fn put(&self, _: &str, _: &[Tag], group: &mut Group) -> Done<()> {
+        T::put_list(&self.0, group)
+    }
+
+    fn take(_: &str, group: &Group) -> Done<Self> {
+        T::take_list(group).map(Flat)
+    }
+}
+
+/// Makes a type a [`Record`](crate::project::Record), or an enum without fields
+/// [`Stored`](crate::project::Stored) as a word.
 ///
 /// A struct is a group of the NeXus class given, a field a member of it, by
 /// its own name or another, with units if it has some and what else is to be
@@ -218,7 +275,12 @@ impl Field for Ends<(f64, f64)> {
 /// is a [`PlaceInList`](crate::project::PlaceInList), counted from 1 in the
 /// file, and `points: number` a [`Number`](crate::project::Number) as it is. It
 /// does not compile without. A pair of numbers is a range and two members, `emin`
-/// and `emax` for `range: ends as "e"`.
+/// and `emax` for `range: ends as "e"`. A record marked `flat` has no group of
+/// its own: its fields are among the others.
+///
+/// A list of records is a group of numbered members. For a record of a few
+/// numbers and texts, `struct Peak: "NXparameters" in columns` makes it one group
+/// with a list for each field.
 ///
 /// Sections after the fields put the fields they list in a group of their
 /// own. `with` names a function that is given the value and its group after
@@ -231,22 +293,26 @@ impl Field for Ends<(f64, f64)> {
 /// it is.
 #[macro_export]
 macro_rules! record {
-    (struct $of:ident: $class:literal {
+    (struct $of:ident: $class:literal $(in $columns:ident)? {
         $($field:ident $(: $mark:ident)? $(as $name:literal)? $(in $units:literal)?
             $([$($tag:ident = $text:literal),+])?),* $(,)?
     } $($section:literal: $section_class:literal {
         $($inner:ident $(: $inner_mark:ident)? $(as $inner_name:literal)?
             $(in $inner_units:literal)? $([$($inner_tag:ident = $inner_text:literal),+])?),* $(,)?
     })* $(with $finish:path)?) => {
-        impl $crate::project::Stored for $of {
-            fn store(&self) -> Result<$crate::project::Member, $crate::project::ProjectError> {
+        impl $crate::project::Record for $of {
+            const CLASS: &'static str = $class;
+
+            fn put_fields(
+                &self,
+                group: &mut $crate::project::Group,
+            ) -> Result<(), $crate::project::ProjectError> {
                 let $of { $($field,)* $($($inner,)*)* } = self;
-                let mut group = $crate::project::Group::of_class($class);
                 $($crate::project::Field::put(
                     $crate::record!(@put [$($mark)?] $field),
                     $crate::record!(@name $field $($name)?),
                     $crate::record!(@tags [$($units)?] $($($tag = $text),+)?),
-                    &mut group,
+                    group,
                 )?;)*
                 $(
                     let mut section = $crate::project::Group::of_class($section_class);
@@ -258,14 +324,13 @@ macro_rules! record {
                     ).map_err(|e| e.inside($section))?;)*
                     group.members.insert($section.to_owned(), section.into());
                 )*
-                $($finish(self, &mut group)?;)?
-                Ok(group.into())
+                $($finish(self, group)?;)?
+                Ok(())
             }
 
-            fn read(
-                member: &$crate::project::Member,
+            fn take_fields(
+                group: &$crate::project::Group,
             ) -> Result<Self, $crate::project::ProjectError> {
-                let group = member.as_group()?;
                 Ok($of {
                     $($field: $crate::record!(@take [$($mark)?] $crate::project::Field::take(
                         $crate::record!(@name $field $($name)?),
@@ -277,9 +342,12 @@ macro_rules! record {
                     ).map_err(|e| e.inside($section))?),)*)*
                 })
             }
-        }
 
-        impl $crate::project::Record for $of {}
+            $crate::record!(@list [$($columns)?] $(
+                $field [$($mark)?] ($crate::record!(@name $field $($name)?))
+                    ($crate::record!(@tags [$($units)?] $($($tag = $text),+)?));
+            )*);
+        }
     };
 
     (enum $of:ident: $class:literal {
@@ -288,34 +356,36 @@ macro_rules! record {
             $([$($tag:ident = $text:literal),+])?),* $(,)?
         })? $(($($part:ident),*))?),* $(,)?
     }) => {
-        impl $crate::project::Stored for $of {
-            fn store(&self) -> Result<$crate::project::Member, $crate::project::ProjectError> {
-                let mut group = $crate::project::Group::of_class($class);
+        impl $crate::project::Record for $of {
+            const CLASS: &'static str = $class;
+
+            fn put_fields(
+                &self,
+                group: &mut $crate::project::Group,
+            ) -> Result<(), $crate::project::ProjectError> {
                 let kind = match self {
                     $($of::$variant $({ $($field),* })? $(($($part),*))? => {
                         $($($crate::project::Field::put(
                             $crate::record!(@put [$($mark)?] $field),
                             $crate::record!(@name $field $($name)?),
                             $crate::record!(@tags [$($units)?] $($($tag = $text),+)?),
-                            &mut group,
+                            group,
                         )?;)*)?
                         $($($crate::project::Field::put(
                             $part,
                             stringify!($part),
                             &[],
-                            &mut group,
+                            group,
                         )?;)*)?
                         $word
                     })*
                 };
-                $crate::project::Field::put(&kind.to_owned(), "kind", &[], &mut group)?;
-                Ok(group.into())
+                $crate::project::Field::put(&kind.to_owned(), "kind", &[], group)
             }
 
-            fn read(
-                member: &$crate::project::Member,
+            fn take_fields(
+                group: &$crate::project::Group,
             ) -> Result<Self, $crate::project::ProjectError> {
-                let group = member.as_group()?;
                 let kind: String = $crate::project::Field::take("kind", group)?;
                 match kind.as_str() {
                     $($word => Ok($of::$variant $({
@@ -331,8 +401,6 @@ macro_rules! record {
                 }
             }
         }
-
-        impl $crate::project::Record for $of {}
     };
 
     (enum $of:ident { $($variant:ident = $word:literal),* $(,)? }) => {
@@ -356,14 +424,45 @@ macro_rules! record {
         }
     };
 
+    (@list [] $($one:tt)*) => {};
+    (@list [columns] $($field:ident [$($mark:ident)?] ($name:expr) ($tags:expr);)*) => {
+        fn put_list(
+            list: &[Self],
+            group: &mut $crate::project::Group,
+        ) -> Result<(), $crate::project::ProjectError> {
+            $(
+                let column: &Vec<_> = &list.iter().map(|one| one.$field.clone()).collect();
+                $crate::project::Field::put(
+                    $crate::record!(@put [$($mark)?] column), $name, $tags, group,
+                )?;
+            )*
+            Ok(())
+        }
+
+        fn take_list(
+            group: &$crate::project::Group,
+        ) -> Result<Vec<Self>, $crate::project::ProjectError> {
+            $(
+                let column: Vec<_> = $crate::record!(
+                    @take [$($mark)?] $crate::project::Field::take($name, group)?
+                );
+                let mut $field = column.into_iter();
+            )*
+            let rows = group.rows()?;
+            let one = |_| Some(Self { $($field: $field.next()?,)* });
+            Ok((0..rows).map_while(one).collect())
+        }
+    };
     (@name $field:ident) => { stringify!($field) };
     (@name $field:ident $name:literal) => { $name };
     (@put [] $value:ident) => { $value };
     (@put [place] $value:ident) => { &$crate::project::PlaceInList($value.clone()) };
+    (@put [flat] $value:ident) => { &$crate::project::Flat($value.clone()) };
     (@put [ends] $value:ident) => { &$crate::project::Ends($value.clone()) };
     (@put [number] $value:ident) => { &$crate::project::Number($value.clone()) };
     (@take [] $taken:expr) => { $taken };
     (@take [place] $taken:expr) => {{ let $crate::project::PlaceInList(value) = $taken; value }};
+    (@take [flat] $taken:expr) => {{ let $crate::project::Flat(value) = $taken; value }};
     (@take [ends] $taken:expr) => {{ let $crate::project::Ends(value) = $taken; value }};
     (@take [number] $taken:expr) => {{ let $crate::project::Number(value) = $taken; value }};
     (@tags [] $($tag:ident = $text:literal),*) => { &[$((stringify!($tag), $text)),*] };
@@ -598,6 +697,17 @@ macro_rules! number {
                 whole(i64::read(member)?).map(Number)
             }
         }
+
+        impl Stored for Number<Vec<$of>> {
+            fn store(&self) -> Done<Member> {
+                self.0.iter().map(|&n| whole(n)).collect::<Done<Vec<i64>>>()?.store()
+            }
+
+            fn read(member: &Member) -> Done<Number<Vec<$of>>> {
+                let numbers: Done<_> = Vec::<i64>::read(member)?.into_iter().map(whole).collect();
+                numbers.map(Number)
+            }
+        }
     )*};
 }
 
@@ -669,20 +779,15 @@ impl Stored for u64 {
     }
 }
 
-/// As the numbered members of a group.
 impl<T: Record> Stored for Vec<T> {
     fn store(&self) -> Done<Member> {
         let mut group = Group::of_class("NXcollection");
-        for (name, value) in numbered("").zip(self) {
-            value.put(&name, &[], &mut group)?;
-        }
+        T::put_list(self, &mut group)?;
         Ok(group.into())
     }
 
     fn read(member: &Member) -> Done<Vec<T>> {
-        let group = member.as_group()?;
-        let names = numbered("").take(group.members.len());
-        names.map(|name| T::take(&name, group)).collect()
+        T::take_list(member.as_group()?)
     }
 }
 

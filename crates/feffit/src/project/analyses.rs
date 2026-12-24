@@ -3,8 +3,8 @@
 //! to do so: these come from a file as well as from a run.
 
 use super::ProjectError;
-use super::record::{Field, PlaceInList, Record, Stored};
-use super::tree::{Group, Member};
+use super::record::{Field, PlaceInList, Record};
+use super::tree::Group;
 use crate::feffinp::Edge;
 use crate::record;
 use crate::xasdata::process::align::AlignFit;
@@ -93,23 +93,23 @@ fn values_of(shape: Shape) -> Vec<(&'static str, Option<&'static str>)> {
     three.into_iter().chain(fourth).collect()
 }
 
-impl<T: Record> Stored for Named<T> {
-    fn store(&self) -> Done<Member> {
-        let mut group = Group::of_class("NXparameters");
-        self.name.put("name", &[], &mut group)?;
-        self.shape.put("shape", &[], &mut group)?;
+impl<T: Record> Record for Named<T> {
+    const CLASS: &'static str = "NXparameters";
+
+    fn put_fields(&self, group: &mut Group) -> Done<()> {
+        self.name.put("name", &[], group)?;
+        self.shape.put("shape", &[], group)?;
         for ((name, units), value) in values_of(self.shape).into_iter().zip(&self.values) {
-            value.put(name, &[], &mut group)?;
+            value.put(name, &[], group)?;
             for number in units.iter().flat_map(|_| ["value", "stderr"]) {
                 let units = units.unwrap_or_default();
                 group.describe(&format!("{name}/{number}"), "units", units);
             }
         }
-        Ok(group.into())
+        Ok(())
     }
 
-    fn read(member: &Member) -> Done<Named<T>> {
-        let group = member.as_group()?;
+    fn take_fields(group: &Group) -> Done<Named<T>> {
         let shape = Shape::take("shape", group)?;
         let values = values_of(shape).into_iter();
         Ok(Named {
@@ -122,16 +122,16 @@ impl<T: Record> Stored for Named<T> {
     }
 }
 
-impl<T: Record> Record for Named<T> {}
-
 /// `values` in their places among four.
 fn four<T: Default, V>(values: &[V], of: impl Fn(&V) -> T) -> [T; 4] {
     [0, 1, 2, 3].map(|i| values.get(i).map_or_else(T::default, &of))
 }
 
 /// A fourth value that its shape does not have is not stored, and is 0.
-impl Stored for Lineshape {
-    fn store(&self) -> Done<Member> {
+impl Record for Lineshape {
+    const CLASS: &'static str = Named::<Set>::CLASS;
+
+    fn put_fields(&self, group: &mut Group) -> Done<()> {
         let values = (0..self.shape.nparams()).map(|i| Set {
             value: self.values[i],
             fixed: self.fixed[i],
@@ -141,15 +141,15 @@ impl Stored for Lineshape {
             shape: self.shape,
             values: values.collect(),
         };
-        named.store()
+        named.put_fields(group)
     }
 
-    fn read(member: &Member) -> Done<Lineshape> {
+    fn take_fields(group: &Group) -> Done<Lineshape> {
         let Named::<Set> {
             name,
             shape,
             values,
-        } = Named::read(member)?;
+        } = Named::take_fields(group)?;
         Ok(Lineshape {
             name,
             shape,
@@ -158,8 +158,6 @@ impl Stored for Lineshape {
         })
     }
 }
-
-impl Record for Lineshape {}
 
 /// A [`PeakFit`] with what it tells of a value beside the value.
 struct Fit {
@@ -191,8 +189,10 @@ record! {
     with one_curve_for_each_lineshape
 }
 
-impl Stored for PeakFit {
-    fn store(&self) -> Done<Member> {
+impl Record for PeakFit {
+    const CLASS: &'static str = Fit::CLASS;
+
+    fn put_fields(&self, group: &mut Group) -> Done<()> {
         let PeakFit {
             energy,
             data,
@@ -258,10 +258,10 @@ impl Stored for PeakFit {
             residual,
             components,
         };
-        fit.store()
+        fit.put_fields(group)
     }
 
-    fn read(member: &Member) -> Done<PeakFit> {
+    fn take_fields(group: &Group) -> Done<PeakFit> {
         let Fit {
             lineshapes,
             rfactor,
@@ -275,7 +275,7 @@ impl Stored for PeakFit {
             model,
             residual,
             components,
-        } = Fit::read(member)?;
+        } = Fit::take_fields(group)?;
         let those = |said: fn(&Fitted) -> bool| {
             let mut places = Vec::new();
             for (l, ls) in lineshapes.iter().enumerate() {
@@ -312,8 +312,6 @@ impl Stored for PeakFit {
         })
     }
 }
-
-impl Record for PeakFit {}
 
 fn a_row_each(place: &str, found: usize, wanted: usize, what: &str) -> Done<()> {
     if found == wanted {

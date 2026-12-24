@@ -2723,6 +2723,7 @@ const WITHOUT_A_CASE: [(&str, &[&str]); 4] = [
             "Group::label_rows",
             "Group::member",
             "Group::plot",
+            "Group::rows",
             "Group::section",
             "Member::as_group",
             "PreEdgeParams::or_found",

@@ -2,7 +2,7 @@
 //! program's own, a [`record!`](crate::record) there.
 
 use super::ProjectError;
-use super::record::{Field, PlaceInList, Stored, if_known, known};
+use super::record::{Stored, if_known, known};
 use super::tree::{Data, Grid, Group, Member, Value};
 use crate::feffdat::{FeffPath, PathParams};
 use crate::fit::{Best, FeffitResult, NoErrors, PathParam};
@@ -135,92 +135,18 @@ fn not_square() -> ProjectError {
     ProjectError::at("", "has rows of another length than its columns")
 }
 
-/// The column `name` of `group`, of `count` rows.
-fn column<T>(name: &str, count: usize, group: &Group) -> Done<Vec<T>>
-where
-    Vec<T>: Stored,
-{
-    of_every_row(name, count, Vec::take(name, group)?)
+record! {
+    struct Best: "NXcollection" in columns { name, value, stderr }
 }
 
-/// The same of places.
-fn column_of_places(name: &str, count: usize, group: &Group) -> Done<Vec<usize>> {
-    let PlaceInList(column) = PlaceInList::take(name, group)?;
-    of_every_row(name, count, column)
-}
-
-fn of_every_row<T>(name: &str, count: usize, column: Vec<T>) -> Done<Vec<T>> {
-    if column.len() == count {
-        return Ok(column);
-    }
-    let problem = format!("has {} rows, and name {count}", column.len());
-    Err(ProjectError::at("", problem).inside(name))
-}
-
-/// The columns of a list of values.
-impl Stored for Vec<Best> {
-    fn store(&self) -> Done<Member> {
-        let mut group = Group::of_class("NXcollection");
-        let names: Vec<String> = self.iter().map(|best| best.name.clone()).collect();
-        names.put("name", &[], &mut group)?;
-        let values: Vec<f64> = self.iter().map(|best| best.value).collect();
-        values.put("value", &[], &mut group)?;
-        let errors: Done<Vec<f64>> = self.iter().map(|best| known(&best.stderr)).collect();
-        let errors = errors.map_err(|e| e.inside("stderr"))?;
-        errors.put("stderr", &[], &mut group)?;
-        Ok(group.into())
-    }
-
-    fn read(member: &Member) -> Done<Vec<Best>> {
-        let group = member.as_group()?;
-        let names = Vec::<String>::take("name", group)?;
-        let values: Vec<f64> = column("value", names.len(), group)?;
-        let errors: Vec<f64> = column("stderr", names.len(), group)?;
-        let rows = names.into_iter().zip(values).zip(errors);
-        Ok(rows
-            .map(|((name, value), stderr)| Best {
-                name,
-                value,
-                stderr: if_known(&stderr),
-            })
-            .collect())
-    }
-}
-
-/// As the values are, with a column for the data set of each and one for the
-/// place of its path in the list, which is not the number a program gives it.
-impl Stored for Vec<PathParam> {
-    fn store(&self) -> Done<Member> {
-        let values = self.iter().map(|param| Best {
-            name: param.name.clone(),
-            value: param.value,
-            stderr: param.stderr,
-        });
-        let mut member = values.collect::<Vec<Best>>().store()?;
-        if let Member::Group(group) = &mut member {
-            let datasets: Vec<usize> = self.iter().map(|param| param.dataset).collect();
-            PlaceInList(datasets).put("dataset", &[], group)?;
-            let paths: Vec<usize> = self.iter().map(|param| param.path).collect();
-            PlaceInList(paths).put("place_in_paths", &[], group)?;
-        }
-        Ok(member)
-    }
-
-    fn read(member: &Member) -> Done<Vec<PathParam>> {
-        let values = Vec::<Best>::read(member)?;
-        let group = member.as_group()?;
-        let datasets = column_of_places("dataset", values.len(), group)?;
-        let paths = column_of_places("place_in_paths", values.len(), group)?;
-        let rows = values.into_iter().zip(datasets).zip(paths);
-        Ok(rows
-            .map(|((best, dataset), path)| PathParam {
-                dataset,
-                path,
-                name: best.name,
-                value: best.value,
-                stderr: best.stderr,
-            })
-            .collect())
+// The place of a path in the list, not the number a program gives it.
+record! {
+    struct PathParam: "NXcollection" in columns {
+        name,
+        value,
+        stderr,
+        dataset: place,
+        path: place as "place_in_paths",
     }
 }
 

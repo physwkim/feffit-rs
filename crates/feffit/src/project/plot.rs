@@ -52,6 +52,23 @@ impl Group {
         Err(ProjectError::at(format!("/{place}"), problem))
     }
 
+    /// How many values each of its lists has, which are the columns of a table.
+    /// One of another length than the first is refused.
+    pub fn rows(&self) -> Result<usize, ProjectError> {
+        let names = self.members.keys();
+        let mut columns = names.filter_map(|name| Some((name, points(self, name)?)));
+        let Some((first, rows)) = columns.next() else {
+            return Ok(0);
+        };
+        match columns.find(|&(_, found)| found != rows) {
+            Some((name, found)) => {
+                let problem = format!("has {found} rows, and {first} {rows}");
+                Err(ProjectError::at(format!("/{name}"), problem))
+            }
+            None => Ok(rows),
+        }
+    }
+
     /// Puts what each row of the table at `place` is beside it, as the member
     /// `labels`. Where there is no table, nothing is put.
     pub fn label_rows(&mut self, place: &str, labels: &[&str]) -> Result<(), ProjectError> {

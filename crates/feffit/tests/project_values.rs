@@ -286,6 +286,133 @@ fn a_place_in_a_list_is_stored_as_the_number_of_the_member_there() {
     assert_eq!(take::<Picked>(&mut root, "picked").unwrap(), nothing);
 }
 
+/// A spectrum as another record knows it.
+#[derive(Debug, Clone, PartialEq)]
+struct Known {
+    id: u64,
+    revision: i64,
+}
+
+feffit::record! {
+    struct Known: "NXparameters" in columns { id: number, revision }
+}
+
+/// One of a list, and one alone.
+#[derive(Debug, Clone, PartialEq)]
+struct Shown {
+    known: Known,
+    place: usize,
+    label: String,
+    peak: Option<f64>,
+}
+
+feffit::record! {
+    struct Shown: "NXparameters" in columns {
+        known: flat, place: place, label, peak in "eV" [relative_to = "e0"],
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct Drawn {
+    shown: Vec<Shown>,
+    known: Vec<Known>,
+    main: Known,
+}
+
+feffit::record! {
+    struct Drawn: "NXcollection" { shown, known: flat, main }
+}
+
+fn drawn(count: usize) -> Drawn {
+    let known = |id| Known {
+        id,
+        revision: -(id as i64),
+    };
+    let shown = |at: usize| Shown {
+        known: known(10 + at as u64),
+        place: at,
+        label: format!("구리 {at}"),
+        peak: (at > 0).then_some(at as f64),
+    };
+    Drawn {
+        shown: (0..count).map(shown).collect(),
+        known: (0..count as u64).map(known).collect(),
+        main: known(3),
+    }
+}
+
+#[test]
+fn a_list_of_records_in_columns_is_a_list_of_each_field() {
+    for count in [0, 1, 3] {
+        let all = drawn(count);
+        let mut root = Group::default();
+        put(&mut root, "drawn", &all).unwrap();
+        let Some(Member::Group(shown)) = root.member("drawn/shown") else {
+            panic!("{root:?}");
+        };
+        let names: Vec<&String> = shown.members.keys().collect();
+        assert_eq!(names, ["id", "label", "peak", "place", "revision"]);
+        let Some(Member::Data(peak)) = shown.members.get("peak") else {
+            panic!("{shown:?}");
+        };
+        let said: Vec<&String> = peak.attributes.keys().collect();
+        assert_eq!(said, ["relative_to", "units"]);
+        let ids = Value::Wholes((0..count as i64).map(|at| 10 + at).collect());
+        assert_eq!(shown.members["id"], ids.into());
+        let Some(Member::Group(drawn)) = root.members.get("drawn") else {
+            panic!("{root:?}");
+        };
+        // One of them is a group with the same names, one marked `flat` none.
+        let names: Vec<&String> = drawn.members.keys().collect();
+        assert_eq!(names, ["id", "main", "revision", "shown"]);
+        let main = drawn.section("main").unwrap();
+        assert_eq!(main.members["id"], Value::Whole(3).into());
+        assert_eq!(take::<Drawn>(&mut root, "drawn").unwrap(), all);
+    }
+}
+
+#[test]
+fn columns_that_are_no_table_are_refused_with_their_place() {
+    let cases = [
+        ("label", None, "/drawn/shown/label: is not there"),
+        (
+            "label",
+            Some(Value::Texts(vec!["a".into()])),
+            "/drawn/shown/label: has 1 rows, and id 3",
+        ),
+        (
+            "label",
+            Some(Value::Text("a".into())),
+            "/drawn/shown/label: is a text, not a list of texts",
+        ),
+        (
+            "place",
+            Some(Value::Wholes(vec![1, 0, 2])),
+            "/drawn/shown/place: is 0, and a place in a list is counted from 1",
+        ),
+        (
+            "other",
+            Some(Value::Wholes(vec![1, 0, 2])),
+            "/drawn/shown/other: is not known to this program",
+        ),
+    ];
+    for (name, value, wanted) in cases {
+        let mut root = Group::default();
+        put(&mut root, "drawn", &drawn(3)).unwrap();
+        let Some(Member::Group(drawn)) = root.members.get_mut("drawn") else {
+            unreachable!("it was put there");
+        };
+        let Some(Member::Group(shown)) = drawn.members.get_mut("shown") else {
+            unreachable!("it was put there");
+        };
+        shown.members.remove(name);
+        shown
+            .members
+            .extend(value.map(|value| (name.to_owned(), value.into())));
+        assert_eq!(message(take::<Drawn>(&mut root, "drawn")), wanted);
+    }
+}
+
 fn message(done: Result<impl Sized, ProjectError>) -> String {
     match done {
         Ok(_) => panic!("is not refused"),

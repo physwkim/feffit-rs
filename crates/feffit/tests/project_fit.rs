@@ -543,9 +543,9 @@ fn a_word_or_a_number_that_stands_for_nothing_is_refused_at_its_place() {
 
 /// `root` with the points of the list at `place` one more or one less.
 fn of_another_length(root: &Group, place: &str, longer: bool) -> Option<Group> {
-    fn change<T: Default>(values: &mut Vec<T>, longer: bool) {
+    fn change<T: Clone + Default>(values: &mut Vec<T>, longer: bool) {
         if longer {
-            values.push(T::default());
+            values.push(values.last().cloned().unwrap_or_default());
         } else {
             values.pop();
         }
@@ -581,7 +581,11 @@ fn a_column_is_as_long_as_the_others() {
             let (at, problem) = refused(&again, changed);
             match name {
                 "r" | "q" => assert_eq!(at, format!("{section}/magnitude")),
-                "name" => assert_eq!(at, format!("{section}/value")),
+                // The first of the columns, which the others are held to.
+                "dataset" => assert_eq!(at, format!("{section}/name")),
+                "name" if !section.ends_with("path_parameters") => {
+                    assert_eq!(at, format!("{section}/stderr"));
+                }
                 _ => assert_eq!(at, place),
             }
             found.push(problem);
