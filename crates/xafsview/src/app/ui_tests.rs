@@ -8761,9 +8761,14 @@ mod output_files {
         h.state_mut().session.current = Some(1);
         h.state_mut().tab = Tab::Autobk;
         h.run();
+        for path in files_under(&dir).keys().filter(|p| !p.ends_with("cu.dat")) {
+            std::fs::remove_file(path).unwrap();
+        }
         for (typed, chi) in [
-            ("mine", ["cu_2k.chi", "cuk.chi", "minek.chi"]),
-            ("a/b", ["cu_2k.chi", "cuk.chi", "minek.chi"]),
+            // The other goes beside the files of that name.
+            ("cu", &["cu_2k.chi", "cuk.chi"][..]),
+            ("mine", &["cu_2k.chi", "cuk.chi", "minek.chi"]),
+            ("a/b", &["cu_2k.chi", "cuk.chi", "minek.chi"]),
         ] {
             h.get_by_label("Output file").click();
             h.run();
@@ -8771,8 +8776,8 @@ mod output_files {
             h.get_by_label("Output file").type_text(typed);
             h.run();
             let said = h.state_mut().write_text_files();
-            assert_eq!(said.is_ok(), typed == "mine", "{said:?}");
-            assert_eq!(made(&dir), [&["cu.xmu", "cu_2.xmu"][..], &chi].concat());
+            assert_eq!(said.is_ok(), typed != "a/b", "{said:?}");
+            assert_eq!(made(&dir), [&["cu.xmu", "cu_2.xmu"], chi].concat());
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -10700,7 +10705,7 @@ mod output_files {
                 }
             }
             app.session.change(0, |of| *of = g);
-            app.save_chi_outputs([0], Ok(None));
+            app.save_chi_outputs([0], Ok(None), None);
             let mut places = ScanPlaces::of(&app.session.groups);
             app.write_xmu_output(&mut places, 0).unwrap();
             bench

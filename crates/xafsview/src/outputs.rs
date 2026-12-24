@@ -491,6 +491,18 @@ impl<const N: usize> Outputs<N> {
         wanted: &[usize],
         dir: impl Fn(&XasGroup) -> Option<PathBuf>,
     ) -> Places<N> {
+        self.places_beside(None, groups, wanted, dir)
+    }
+
+    /// The [`session_places`](Self::session_places) that leave the name `typed`
+    /// for another of the groups to that one, written with them.
+    pub(crate) fn places_beside(
+        &self,
+        typed: Option<&Stem>,
+        groups: &Groups,
+        wanted: &[usize],
+        dir: impl Fn(&XasGroup) -> Option<PathBuf>,
+    ) -> Places<N> {
         let base = |g: &XasGroup| self.base(&g.label).folded();
         let bases: Vec<String> = groups.iter().map(base).collect();
         let taken: HashSet<&str> = bases.iter().map(String::as_str).collect();
@@ -504,7 +516,7 @@ impl<const N: usize> Outputs<N> {
         };
         let families: HashSet<&str> = wanted.iter().map(|&i| first(i)).collect();
         let sources = Sources::of(groups);
-        let mut used = HashSet::new();
+        let mut used = HashSet::from_iter(typed.map(Stem::folded));
         let first = (groups.iter().enumerate())
             .filter(|&(i, _)| families.contains(first(i)))
             .map(|(i, g)| {

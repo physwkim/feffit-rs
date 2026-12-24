@@ -3314,7 +3314,7 @@ impl XafsViewApp {
             self.session.reduce(now, |slot| *slot = g);
         }
         let files = self.run_writes(saving, |app| {
-            app.save_chi_outputs(reduced.iter().copied(), typed)
+            app.save_chi_outputs(reduced.iter().copied(), typed, None)
         });
         let saved_note = saved_note(&files);
         let (saved, write_failed) = files.unwrap_or_default();
@@ -3367,17 +3367,19 @@ impl XafsViewApp {
     }
 
     /// Write the χ files of each group at `idxs` that has them, at its place
-    /// among all the session's groups, or those of the only one under the name
-    /// `typed` into "Output file" for it. Returns the paths each group's went to,
-    /// χ(k) and χ(R) first, and each group whose were not written, with the
-    /// reason.
+    /// among all the session's groups and `beside` the files of that name, or
+    /// those of the only one under the name `typed` into "Output file" for it.
+    /// Returns the paths each group's went to, χ(k) and χ(R) first, and each group
+    /// whose were not written, with the reason.
     fn save_chi_outputs(
         &mut self,
         idxs: impl IntoIterator<Item = usize>,
         typed: Result<Option<Stem>, String>,
+        beside: Option<&Stem>,
     ) -> (Vec<Vec<std::path::PathBuf>>, NotWritten) {
         let idxs: Vec<usize> = idxs.into_iter().collect();
-        let mut places = self.chi_places(if typed == Ok(None) { &idxs } else { &[] });
+        let wanted: &[usize] = if typed == Ok(None) { &idxs } else { &[] };
+        let mut places = self.chi_places(wanted, beside);
         let sources = Sources::of(&self.session.groups);
         let mut saved = Vec::new();
         let mut failed = Vec::new();
@@ -3413,10 +3415,11 @@ impl XafsViewApp {
         (saved, failed)
     }
 
-    /// Where the χ files of the groups at `idxs` go.
-    fn chi_places(&self, idxs: &[usize]) -> Places<4> {
+    /// Where the χ files of the groups at `idxs` go, `beside` those of that name.
+    fn chi_places(&self, idxs: &[usize], beside: Option<&Stem>) -> Places<4> {
         let folders = &self.session.folders;
-        outputs::CHI.session_places(&self.session.groups, idxs, |g| chi_output_dir(folders, g))
+        let dir = |g: &XasGroup| chi_output_dir(folders, g);
+        outputs::CHI.places_beside(beside, &self.session.groups, idxs, dir)
     }
 
     /// The current group and the stem its χ files would take. The disk is asked
@@ -3437,7 +3440,7 @@ impl XafsViewApp {
             self.own_chi_stems = (key, HashMap::new());
         }
         if !self.own_chi_stems.1.contains_key(&current) {
-            let places = self.chi_places(&[current]);
+            let places = self.chi_places(&[current], None);
             self.own_chi_stems.1.extend(places.stems());
         }
         let stem = self.own_chi_stems.1.get(&current)?.clone();
@@ -3555,13 +3558,17 @@ impl XafsViewApp {
         }
         let xmu = (xmu, failed);
         let mut chi = (Vec::new(), Vec::new());
-        // First, as it goes over a file of its name, which the others go beside.
+        // First, as it goes over the files of its name; the others go beside them.
         let current = Pick::of(&self.session.groups, self.session.current);
         let typed = self.reduction.typed_stem(current);
         let named = self.session.current.filter(|_| typed != Ok(None));
         let others: Vec<usize> = all.filter(|&i| Some(i) != named).collect();
-        for (idxs, typed) in [(Vec::from_iter(named), typed), (others, Ok(None))] {
-            let (paths, failed) = self.save_chi_outputs(idxs, typed);
+        let stem = typed.clone().ok().flatten();
+        for (idxs, typed, beside) in [
+            (Vec::from_iter(named), typed, None),
+            (others, Ok(None), stem.as_ref()),
+        ] {
+            let (paths, failed) = self.save_chi_outputs(idxs, typed, beside);
             chi.0.extend(paths.into_iter().flatten());
             chi.1.extend(failed);
         }
@@ -3701,7 +3708,7 @@ impl XafsViewApp {
             self.session.reduce(now, |slot| *slot = g);
         }
         let files = self.run_writes(saving, |app| {
-            app.save_chi_outputs(reduced.iter().copied(), Ok(None))
+            app.save_chi_outputs(reduced.iter().copied(), Ok(None), None)
         });
         let saved_note = saved_note(&files);
         let (_, write_failed) = files.unwrap_or_default();
@@ -3877,7 +3884,7 @@ impl XafsViewApp {
                     }
                 }
             }
-            let chi = app.save_chi_outputs(start..start + built, Ok(None));
+            let chi = app.save_chi_outputs(start..start + built, Ok(None), None);
             ((xmu_saved, xmu_failed), chi)
         });
         if built > 0 {
