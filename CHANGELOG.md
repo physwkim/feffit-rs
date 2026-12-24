@@ -148,7 +148,8 @@ versioned independently.
   A file that another program has changed since is not replaced by
   Save project, and one that is no project not at all. Unsaved work is
   kept in a recovery file in the program's own folder, renewed every two to
-  four minutes while work goes on, and offered at the next start after a
+  four minutes while work goes on (less often in a session so large that
+  gathering it takes over a second), and offered at the next start after a
   crash or a power cut. Over MCP: `project`, which needs `drop_unsaved` to
   replace unsaved work.
 - Library: `XasGroup::edits` says what was done to the μ(E) since it was

@@ -864,7 +864,7 @@ impl XafsViewApp {
             Source::Left(left) => Some((left, digest)),
             Source::File(_) => None,
         };
-        self.recovery.begin(left, recovered);
+        self.recovery.begin(left, recovered, &self.session.groups);
         self.tell_outcome(calls, Ok(opened), notes);
     }
 
@@ -973,10 +973,7 @@ impl XafsViewApp {
         let mut instead = "";
         let outcome = match written {
             Some(Ok((known, note))) => {
-                if left_out.is_empty() {
-                    self.recovery.saved(asked, known.kept);
-                }
-                self.recovery.look_again(asked);
+                self.recovery.saved(asked);
                 let clean = known.kept;
                 self.project_file.at = Some((known, clean));
                 self.project_file.notes.remove(&path);
@@ -1002,7 +999,7 @@ impl XafsViewApp {
                     ProjectError::Changed => {
                         instead = " \"Save project as…\" goes to another file, or replaces \
                                    this one if it is chosen there.";
-                        self.recovery.look_again(asked);
+                        self.recovery.touch();
                     }
                     _ => {}
                 }

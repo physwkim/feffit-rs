@@ -18,6 +18,7 @@ use super::project_file::Known;
 use super::unsaved::digest;
 use super::{XafsViewApp, file_name_of};
 use crate::outputs::own_file;
+use crate::session::Groups;
 
 /// The least time from one gathering of the work to the next.
 const APART: Duration = Duration::from_secs(120);
@@ -86,7 +87,7 @@ impl Files {
     ) -> Result<Kept, String> {
         let digest = digest(&root);
         if project.is_some_and(|(known, clean)| clean == digest && known.look().is_ok()) {
-            return Ok(Kept::InProject(digest));
+            return Ok(Kept::InProject);
         }
         if has == Some(digest) && self.work().exists() {
             return Ok(Kept::Here(digest));
@@ -102,13 +103,13 @@ impl Files {
     }
 }
 
-/// Where the work was found or put, by its [`digest`].
+/// Where the work was found or put.
 enum Kept {
-    /// In the recovery file.
+    /// In the recovery file, by its [`digest`].
     Here(u64),
-    /// In the project file as that was when the work was gathered. The recovery
-    /// file has something else, or there is none.
-    InProject(u64),
+    /// In the project file. The recovery file has something else, or there is
+    /// none.
+    InProject,
 }
 
 /// The [`Files`] this program holds locked, until it ends or drops this.
@@ -366,6 +367,9 @@ enum Choice {
 }
 
 /// The recovery file of the session, and what programs that were stopped left.
+///
+/// It is there only for work the user would be asked about, and for the project
+/// the session has: it goes where either ends, and is written anew.
 pub(super) struct Recovery {
     /// Without one there is no recovery file.
     folder: Option<PathBuf>,
@@ -373,12 +377,14 @@ pub(super) struct Recovery {
     own: Option<Place>,
     /// The [`digest`] of the work in it.
     has: Option<u64>,
-    writing: Option<Writing>,
+    writing: Option<Receiver<Result<Kept, String>>>,
     /// When the work was last gathered, and how long that took.
     gathered: Instant,
     took: Duration,
     /// When something was first done since.
     touched: Option<Instant>,
+    /// The groups of the session as they were last seen.
+    groups: u64,
     /// When something was last typed, clicked or moved.
     input: Instant,
     /// Whether FEFF was running in the last frame.
@@ -392,14 +398,6 @@ pub(super) struct Recovery {
     left: Vec<Left>,
 }
 
-struct Writing {
-    written: Receiver<Result<Kept, String>>,
-    /// Whether the work is all there is.
-    whole: bool,
-    /// The [`digest`] of what was saved since it was gathered.
-    saved: Option<u64>,
-}
-
 impl Recovery {
     pub(super) fn new(folder: Option<PathBuf>) -> Self {
         Self {
@@ -410,6 +408,7 @@ impl Recovery {
             gathered: now(),
             took: Duration::ZERO,
             touched: None,
+            groups: 0,
             input: now(),
             feff: false,
             taken_up: false,
@@ -465,22 +464,13 @@ impl Recovery {
         Some(at.saturating_duration_since(now()))
     }
 
-    /// Take note that the session as it was at `asked` is in its file, which has
-    /// the [`digest`] `kept`.
-    pub(super) fn saved(&mut self, asked: Instant, kept: u64) {
-        if self.gathered <= asked || (self.writing.is_none() && self.has == Some(kept)) {
-            self.leave();
-        } else if let Some(writing) = &mut self.writing {
-            writing.saved = Some(kept);
-        }
-    }
-
-    /// Take note that the save asked for at `asked` changed what the project file
-    /// has: work gathered since was compared with what it had before.
-    pub(super) fn look_again(&mut self, asked: Instant) {
-        if self.gathered > asked {
-            self.touch();
-        }
+    /// Take note that the session as it was at `asked` is in its project file.
+    /// What was gathered since says that it is of the project before that, and is
+    /// gathered again.
+    pub(super) fn saved(&mut self, asked: Instant) {
+        self.leave();
+        self.gathered = asked;
+        self.touch();
     }
 
     /// Remove the recovery file: nobody is to miss its work.
@@ -496,10 +486,11 @@ impl Recovery {
 
     /// Another session took the place of the one there was: that of `left`, which
     /// has the [`digest`], or of another file. That may be `recovered` too.
-    pub(super) fn begin(&mut self, left: Option<(Left, u64)>, recovered: bool) {
+    pub(super) fn begin(&mut self, left: Option<(Left, u64)>, recovered: bool, groups: &Groups) {
         self.leave();
         self.gathered = now();
         self.touched = None;
+        groups.written_since(&mut self.groups);
         self.taken_up = recovered;
         match left {
             Some((left, has)) => {
@@ -580,9 +571,8 @@ impl Recovery {
         };
         let files = self.own.insert(own).files.clone();
         let Saved { root, left_out } = saved;
-        let whole = left_out.is_empty();
         let has = self.has;
-        let project = project.filter(|_| whole);
+        let project = project.filter(|_| left_out.is_empty());
         let names = left_out.iter().map(|(name, _)| name.replace('_', " "));
         notes.without = names.collect();
         let (tx, written) = channel();
@@ -594,11 +584,7 @@ impl Recovery {
             let _ = tx.send(files.write(root, &notes, has, project));
             then();
         });
-        self.writing = Some(Writing {
-            written,
-            whole,
-            saved: None,
-        });
+        self.writing = Some(written);
         Ok(())
     }
 }
@@ -623,10 +609,13 @@ fn viewports(ctx: &egui::Context) -> Vec<egui::ViewportId> {
 }
 
 impl XafsViewApp {
-    /// Take note of what the user does, in any window. Once per frame, after all
-    /// of them.
+    /// Take note of what the user does, in any window, and of what became of the
+    /// groups without that. Once per frame, after all of them.
     pub(super) fn note_input(&mut self, ctx: &egui::Context) {
         let recovery = &mut self.recovery;
+        if self.session.groups.written_since(&mut recovery.groups) {
+            recovery.touch();
+        }
         for id in viewports(ctx) {
             ctx.input_for(id, |i| {
                 for event in &i.raw.events {
@@ -669,7 +658,7 @@ impl XafsViewApp {
             }
         }
         if let Some(writing) = &self.recovery.writing {
-            match writing.written.try_recv() {
+            match writing.try_recv() {
                 Err(TryRecvError::Empty) => {}
                 written => self.end_recovery(written.ok()),
             }
@@ -678,16 +667,20 @@ impl XafsViewApp {
         if std::mem::replace(&mut self.recovery.feff, feff) && !feff {
             self.recovery.touch();
         }
+        if !self.keeps_work() {
+            return self.recovery.leave();
+        }
         match self.recovery_due(ctx) {
             None => return,
             Some(Duration::ZERO) => {}
             Some(wait) => return ctx.request_repaint_after(wait),
         }
         self.recovery.touched = None;
-        if !self.work().is_empty() {
-            let ctx = ctx.clone();
-            self.write_recovery(move || ctx.request_repaint());
+        if self.work().is_empty() {
+            return self.recovery.leave();
         }
+        let ctx = ctx.clone();
+        self.write_recovery(move || ctx.request_repaint());
     }
 
     /// Leave to the next start what is in no file, where the program ends without
@@ -710,7 +703,7 @@ impl XafsViewApp {
 
     fn finish_recovery(&mut self) {
         if let Some(writing) = &self.recovery.writing {
-            let written = writing.written.recv().ok();
+            let written = writing.recv().ok();
             self.end_recovery(written);
         }
     }
@@ -743,16 +736,10 @@ impl XafsViewApp {
     /// Take note of the recovery file `written`, whose writer died where there is
     /// nothing.
     fn end_recovery(&mut self, written: Option<Result<Kept, String>>) {
-        let writing = self.recovery.writing.take();
-        let whole = writing.as_ref().is_some_and(|writing| writing.whole);
-        let saved = writing.and_then(|writing| writing.saved);
+        self.recovery.writing = None;
         let died = || Err("the writing stopped unexpectedly".to_owned());
         match written.unwrap_or_else(died) {
-            Ok(Kept::InProject(digest)) if self.project_file.clean() == Some(digest) => {
-                self.recovery.leave();
-            }
-            Ok(Kept::Here(digest)) if whole && saved == Some(digest) => self.recovery.leave(),
-            Ok(Kept::InProject(_)) => {}
+            Ok(Kept::InProject) => self.recovery.leave(),
             Ok(Kept::Here(has)) => {
                 self.recovery.has = Some(has);
                 self.recovery.told = false;

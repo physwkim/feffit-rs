@@ -735,13 +735,11 @@ fn nothing_is_written_where_nothing_was_done() {
     user.after(130);
     let written = || fs::metadata(work().unwrap()).unwrap().modified().unwrap();
     let before = written();
-    // Done by nobody.
-    user.add();
     user.after(600);
     user.h.hover_at(egui::pos2(700.0, 5.0));
     user.after(600);
-    assert_eq!(kept(), Some(2));
     // The same again.
+    user.add();
     user.h.state_mut().remove_group(2);
     user.key();
     user.after(600);
@@ -845,6 +843,7 @@ fn a_job_or_a_save_under_way_does_not_stop_the_recovery_file() {
     // The save does not have all of that.
     word.send(()).unwrap();
     assert_eq!(user.told(), "Saved 3 group(s) to a.h5.");
+    user.after(130);
     assert_eq!(kept(), Some(4));
     user.save();
     user.wait();
@@ -953,9 +952,6 @@ fn work_taken_back_during_a_save_is_kept() {
                 writer.send(()).unwrap();
             }
             user.rest();
-            // The file with it was still there when that was looked at.
-            let is_in_project = !written_after && !refused;
-            assert_eq!(kept(), (!is_in_project).then_some(1));
             user.after(130);
             assert_eq!(kept(), Some(1), "{written_after} {refused}");
             user.over();
@@ -963,23 +959,125 @@ fn work_taken_back_during_a_save_is_kept() {
     });
 }
 
+/// Taken for that of the project before, it would be saved over that unasked.
 #[test]
-fn a_save_leaves_the_writing_of_later_work_alone() {
-    let mut user = User::at_work("reclater");
-    user.work();
-    user.after(130);
-    let save = User::hold();
-    user.save_as("a.h5");
-    user.work();
-    let writer = User::hold();
-    LATER.set(LATER.get() + Duration::from_secs(130));
-    user.step();
-    save.send(()).unwrap();
-    user.saves();
-    writer.send(()).unwrap();
-    user.rest();
-    assert_eq!(kept(), Some(3));
-    user.over();
+fn recovered_work_is_that_of_the_project_saved_last() {
+    with_room(|| {
+        for (whole, gathered_during) in [(true, true), (false, false)] {
+            let mut user = User::at_work("reclast");
+            user.save_as("a.h5");
+            user.wait();
+            if !whole {
+                user.two_paths_of_one_number();
+            }
+            user.work();
+            user.after(130);
+            assert_eq!(kept(), Some(2));
+            let save = User::hold();
+            user.save_as("b.h5");
+            if gathered_during {
+                user.work();
+                user.after(130);
+                assert_eq!(kept(), Some(3));
+            }
+            save.send(()).unwrap();
+            user.saves();
+            user.rest();
+            let of_a = work().map(|work| feffit::project::open(work).unwrap().0);
+            let of_a = of_a.is_some_and(|root| format!("{root:?}").contains("/a.h5"));
+            assert!(!of_a, "{whole}");
+            user.key();
+            user.after(130);
+
+            let mut user = user.killed();
+            let offered = user.offered();
+            assert!(offered[0].ends_with("/b.h5"), "{offered:?}");
+            user.choose("Open");
+            user.wait();
+            user.save();
+            user.wait();
+            let saved = if gathered_during { 3 } else { 2 };
+            assert_eq!((user.groups_in("a.h5"), user.groups_in("b.h5")), (1, saved));
+            user.over();
+        }
+    });
+}
+
+#[test]
+fn what_would_not_be_asked_about_is_not_kept_either() {
+    with_room(|| {
+        let ends: [fn(&mut XafsViewApp); 2] = [
+            |app| app.saving = Saving::Text,
+            |app| {
+                app.clear_groups();
+            },
+        ];
+        for end in ends {
+            let mut user = User::at_work("recnone");
+            user.work();
+            user.after(130);
+            assert_eq!(kept(), Some(2));
+            end(user.h.state_mut());
+            user.step();
+            user.after(130);
+            assert_eq!(files(), Vec::<String>::new());
+            user.over();
+        }
+    });
+}
+
+/// The Data watcher aligns a scan in the frame after that which adds it.
+#[test]
+fn what_the_watcher_aligned_is_kept_so() {
+    with_room(|| {
+        use crate::mcp::WatcherArgs;
+        let mut user = User::at_work("recwatch");
+        let dir = user.dir.join("scans");
+        fs::create_dir(&dir).unwrap();
+        put_files(&dir, &[("s.000", &foil_scan(0.0, 0.0))]);
+        user.h.state_mut().clear_groups();
+        load(&mut user.h, &[dir.join("s.000")]);
+        let watch = |user: &mut User, action: &str| {
+            let app = user.h.state_mut();
+            let args = WatcherArgs {
+                action: action.into(),
+                dir: Some(dir.display().to_string().into()),
+                pattern: Some("s".into()),
+                kind: None,
+                interval: Some(3600.into()),
+                stop_after: None,
+                align: None,
+                emin: None,
+                emax: None,
+                standard: None,
+            };
+            let groups = &app.session.groups;
+            let told = app.watcher.apply_mcp(groups, app.import.as_ref(), &args);
+            told.unwrap();
+            settle(&mut user.h);
+        };
+        watch(&mut user, "start");
+        user.after(130);
+        put_files(&dir, &[("s.001", &foil_scan(3.0, 1.5))]);
+        watch(&mut user, "check");
+        // The next one begins, and only then is the first one read.
+        LATER.set(LATER.get() + Duration::from_secs(900));
+        put_files(&dir, &[("s.002", &foil_scan(0.0, 0.0))]);
+        watch(&mut user, "check");
+        user.after(130);
+        let shifts = |user: &User| {
+            let groups = &user.h.state().session.groups;
+            let shifts = groups.iter().map(|group| group.energy_shift);
+            shifts.collect::<Vec<_>>()
+        };
+        let aligned = shifts(&user);
+        assert!(aligned.iter().any(|&shift| shift != 0.0), "{aligned:?}");
+        let mut user = user.killed();
+        user.choose("Open");
+        user.wait();
+        assert_eq!(shifts(&user), aligned);
+        user.over();
+    });
 }
 
 #[test]
@@ -1013,7 +1111,7 @@ fn a_save_does_not_wait_for_the_recovery_file() {
 }
 
 #[test]
-fn a_save_without_all_leaves_the_recovery_file() {
+fn work_saved_without_all_is_kept_as_well() {
     with_room(|| {
         let mut user = User::at_work("recwithout");
         user.two_paths_of_one_number();
@@ -1021,27 +1119,12 @@ fn a_save_without_all_leaves_the_recovery_file() {
         user.after(130);
         user.save_as("a.h5");
         assert!(user.told().contains(" without feffit "));
-        assert_eq!(files(), ALL);
         user.key();
         user.after(130);
-        let mut user = user.killed();
+        let user = user.killed();
         let offered = user.offered();
-        let without = "1 group(s) without feffit, kept less than a minute ago, ";
+        let without = "1 group(s) without feffit, kept less than a minute ago, not saved to ";
         assert!(offered[0].starts_with(without), "{offered:?}");
-        user.choose("Open");
-        user.wait();
-        assert!(user.close(), "it is taken as saved");
-        user.answer("Cancel");
-        user.over();
-
-        // Nor does it keep one from being written.
-        let mut user = User::at_work("recwithout");
-        user.two_paths_of_one_number();
-        user.save_as("a.h5");
-        user.wait();
-        user.key();
-        user.after(130);
-        assert_eq!(kept(), Some(1));
         user.over();
     });
 }
