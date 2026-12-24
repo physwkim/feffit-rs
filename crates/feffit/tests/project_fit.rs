@@ -68,7 +68,7 @@ struct Row {
     enabled: bool,
     feff: Shared,
     s02: Option<String>,
-    locals: [Param; 4],
+    locals: Vec<Param>,
 }
 
 /// One file in several rows.
@@ -212,7 +212,7 @@ fn full() -> Fit {
         enabled: true,
         feff: feff.clone(),
         s02: Some("0.9*amp".into()),
-        locals: [
+        locals: vec![
             param("n", Kind::Fixed),
             param("sigma2", Kind::Vary),
             param("third", Kind::Expr),
@@ -433,7 +433,7 @@ impl Rng {
                         enabled: rng.below(2) == 0,
                         feff: rng.of(files),
                         s02: rng.maybe(Rng::name),
-                        locals: std::array::from_fn(|_| rng.param()),
+                        locals: rng.list(Rng::param),
                     }),
                     params: rng.list(Rng::param),
                     user_funcs: rng.name(),
@@ -712,28 +712,6 @@ fn an_uncertainty_that_is_not_known_is_no_number_in_the_file() {
     ] {
         assert_eq!(found, format!("{result}/{place}: {said}"));
     }
-}
-
-#[test]
-fn a_list_of_a_known_length_is_of_that_length() {
-    let locals = "/fits/00001/inputs/model/paths/00002/locals";
-    let root = tree_of(&[full()]);
-    let changed = |change: &dyn Fn(&mut Group)| {
-        let mut root = root.clone();
-        match member_at(&mut root, locals) {
-            Member::Group(group) => change(group),
-            other => panic!("{other:?}"),
-        }
-        refused(&again, root)
-    };
-    let (at, problem) = changed(&|group| drop(group.members.remove("00004")));
-    assert_eq!((at, &*problem), (format!("{locals}/00004"), "is not there"));
-    let (at, problem) = changed(&|group| {
-        let more = group.members["00004"].clone();
-        group.members.insert("00005".into(), more);
-    });
-    let not_known = "is not known to this program";
-    assert_eq!((at, &*problem), (format!("{locals}/00005"), not_known));
 }
 
 /// A FEFF file of a Korean title, as a program of the time wrote it.

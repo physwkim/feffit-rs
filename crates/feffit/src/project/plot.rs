@@ -1,4 +1,5 @@
-//! Curves of a group as NeXus programs know them, to draw them.
+//! What a group says of its members, and its curves as NeXus programs know
+//! them, to draw them.
 
 use super::ProjectError;
 use super::tree::{Attribute, Group, Link, Member, Value};
@@ -49,6 +50,21 @@ impl Group {
             None => format!("is there without {axis}"),
         };
         Err(ProjectError::at(format!("/{place}"), problem))
+    }
+
+    /// Gives the value at `place` the attribute `name`, such as `units`. Where
+    /// there is none, as of a field that is not set, nothing is said.
+    pub fn describe(&mut self, place: &str, name: &str, text: &str) {
+        let (attribute, text) = (name.to_owned(), Attribute::Text(text.to_owned()));
+        let (home, name) = place.rsplit_once('/').unwrap_or(("", place));
+        let home = if home.is_empty() {
+            Some(self)
+        } else {
+            group_at(self, home)
+        };
+        if let Some(Member::Data(data)) = home.and_then(|home| home.members.get_mut(name)) {
+            data.attributes.insert(attribute, text);
+        }
     }
 
     /// Makes `section` an NXdata, a plot to other programs, of its members

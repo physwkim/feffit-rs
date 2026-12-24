@@ -616,40 +616,20 @@ impl Stored for u64 {
     }
 }
 
-/// `values` as the numbered members of a group.
-fn list<T: Record>(values: &[T]) -> Done<Member> {
-    let mut group = Group::of_class("NXcollection");
-    for (name, value) in numbered("").zip(values) {
-        value.put(&name, None, &mut group)?;
-    }
-    Ok(group.into())
-}
-
-/// The first `count` of the list `member` is.
-fn listed<T: Record>(member: &Member, count: impl FnOnce(&Group) -> usize) -> Done<Vec<T>> {
-    let group = member.as_group()?;
-    let names = numbered("").take(count(group));
-    names.map(|name| T::take(&name, group)).collect()
-}
-
+/// As the numbered members of a group.
 impl<T: Record> Stored for Vec<T> {
     fn store(&self) -> Done<Member> {
-        list(self)
+        let mut group = Group::of_class("NXcollection");
+        for (name, value) in numbered("").zip(self) {
+            value.put(&name, None, &mut group)?;
+        }
+        Ok(group.into())
     }
 
     fn read(member: &Member) -> Done<Vec<T>> {
-        listed(member, |group| group.members.len())
-    }
-}
-
-impl<T: Record, const N: usize> Stored for [T; N] {
-    fn store(&self) -> Done<Member> {
-        list(self)
-    }
-
-    fn read(member: &Member) -> Done<[T; N]> {
-        let values = listed(member, |_| N)?;
-        Ok((values.try_into()).unwrap_or_else(|_| unreachable!("there are {N}")))
+        let group = member.as_group()?;
+        let names = numbered("").take(group.members.len());
+        names.map(|name| T::take(&name, group)).collect()
     }
 }
 
