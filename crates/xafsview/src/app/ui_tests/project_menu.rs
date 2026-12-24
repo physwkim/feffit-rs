@@ -14,6 +14,7 @@ use serde_json::json;
 
 use super::super::project::Saved;
 use super::super::project_file::{HELD, NOTED};
+use super::project_file::project_mut;
 use super::*;
 use crate::feffit_ui::{InpPath, PathNumber};
 use feffit::feffdat::FeffPath;
@@ -1041,6 +1042,46 @@ fn nothing_is_asked_where_nothing_would_be_lost() {
 
     user.h = harness();
     user.h.state_mut().show_all_groups = true;
+    assert!(!user.close());
+    user.gone();
+}
+
+/// As one of a program before that part was made, or of one that could not store
+/// it.
+#[test]
+fn a_file_without_a_part_is_asked_about_only_once_something_is_done() {
+    let mut user = User::new("askpart");
+    let Saved { root, .. } = user.h.state().put_project().unwrap();
+    let Some(Member::Group(all)) = root.members.get("project") else {
+        panic!("no parts");
+    };
+    let mut opened = "";
+    for part in all.members.keys().filter(|part| *part != "selection") {
+        let mut without = root.clone();
+        project_mut(&mut without).remove(part);
+        let (name, path) = match opened {
+            "a.h5" => ("b.h5", user.dir.join("b.h5")),
+            _ => ("a.h5", user.dir.join("a.h5")),
+        };
+        let _ = std::fs::remove_file(&path);
+        feffit::project::save(&path, &without, "other", "1", None).unwrap();
+        match opened {
+            "" => _ = user.call_open_dropping(name),
+            "a.h5" => _ = user.call_open(name),
+            _ => user.open(name),
+        }
+        assert_eq!(user.told(), format!("{name}: opened 1 group(s)."), "{part}");
+        opened = name;
+    }
+    assert!(!user.close());
+
+    user.start_again("a.h5");
+    user.add();
+    assert!(user.close());
+    let changed = "The session is not as it was saved to a.h5. It holds:";
+    assert_eq!(user.question()[2..], [changed, "2 groups"]);
+    user.answer("Cancel");
+    user.h.state_mut().remove_group(1);
     assert!(!user.close());
     user.gone();
 }

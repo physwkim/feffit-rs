@@ -243,6 +243,8 @@ fn is_opened(mut user: User, why: &str) {
     assert_eq!(user.offered(), [offer]);
     user.choose("Open");
     let told = user.told();
+    assert!(user.close());
+    user.answer("Cancel");
     let opened = "a.h5 (recovered): opened 2 group(s).";
     if why.is_empty() {
         assert_eq!(told, opened);
@@ -660,6 +662,26 @@ fn nothing_is_written_where_nothing_was_done() {
     user.after(130);
     assert_eq!(files(), Vec::<String>::new());
     user.over();
+}
+
+/// Opened, the session has a part that its file is without.
+#[test]
+fn a_file_without_a_part_has_a_recovery_file_only_once_something_is_done() {
+    with_room(|| {
+        let mut user = User::at_work("recpart");
+        let Saved { mut root, .. } = user.h.state().put_project().unwrap();
+        project_mut(&mut root).remove("plot_data");
+        feffit::project::save(user.dir.join("a.h5"), &root, "other", "1", None).unwrap();
+        user.call_open_dropping("a.h5");
+        user.wait();
+        user.key();
+        user.after(130);
+        assert_eq!(files(), Vec::<String>::new());
+        user.work();
+        user.after(130);
+        // The file is known again by what it has.
+        is_opened(user.killed(), "");
+    });
 }
 
 #[test]

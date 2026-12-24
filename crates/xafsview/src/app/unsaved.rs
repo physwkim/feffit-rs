@@ -249,7 +249,7 @@ impl XafsViewApp {
             digest,
             left_out,
         };
-        if asks && !lost.is_still(self.project_file.kept()) {
+        if asks && !lost.is_still(self.project_file.clean()) {
             lost.work = self.work();
         }
         if asks && closes {

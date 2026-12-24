@@ -201,7 +201,7 @@ fn project(root: &Group) -> &BTreeMap<String, Member> {
     }
 }
 
-fn project_mut(root: &mut Group) -> &mut BTreeMap<String, Member> {
+pub(super) fn project_mut(root: &mut Group) -> &mut BTreeMap<String, Member> {
     match root.members.get_mut("project") {
         Some(Member::Group(project)) => &mut project.members,
         other => panic!("{other:?}"),

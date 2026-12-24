@@ -559,6 +559,7 @@ impl Recovery {
         &mut self,
         saved: Saved,
         mut notes: Notes,
+        clean: Option<u64>,
         then: impl FnOnce() + Send + 'static,
     ) -> io::Result<()> {
         let Some(folder) = &self.folder else {
@@ -572,7 +573,7 @@ impl Recovery {
         let Saved { root, left_out } = saved;
         let whole = left_out.is_empty();
         let has = self.has;
-        let in_project = notes.kept.filter(|_| whole);
+        let in_project = clean.filter(|_| whole);
         let names = left_out.iter().map(|(name, _)| name.replace('_', " "));
         notes.without = names.collect();
         let (tx, written) = channel();
@@ -705,7 +706,7 @@ impl XafsViewApp {
     fn write_recovery(&mut self, then: impl FnOnce() + Send + 'static) {
         let notes = Notes {
             project: self.project_file.known().map(Known::absolute),
-            kept: self.project_file.kept(),
+            kept: self.project_file.known().and_then(Known::kept),
             groups: self.session.groups.len() as i64,
             without: Vec::new(),
         };
@@ -713,8 +714,11 @@ impl XafsViewApp {
         let gathered = self.put_project();
         self.recovery.took = begun.elapsed();
         self.recovery.gathered = now();
+        let clean = self.project_file.clean();
         let begun = match gathered {
-            Ok(saved) => (self.recovery.write(saved, notes, then)).map_err(|e| e.to_string()),
+            Ok(saved) => {
+                (self.recovery.write(saved, notes, clean, then)).map_err(|e| e.to_string())
+            }
             Err(e) => Err(e.to_string()),
         };
         if let Err(e) = begun {
@@ -730,7 +734,7 @@ impl XafsViewApp {
         let died = || Err("the writing stopped unexpectedly".to_owned());
         match written.unwrap_or_else(died) {
             Ok(Kept::Here(digest) | Kept::InProject(digest))
-                if whole && self.project_file.kept() == Some(digest) =>
+                if whole && self.project_file.clean() == Some(digest) =>
             {
                 self.recovery.leave();
             }

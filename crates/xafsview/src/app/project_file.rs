@@ -25,6 +25,10 @@ use crate::status_log::LogEntry;
 #[derive(Default)]
 pub(super) struct ProjectFile {
     at: Option<Known>,
+    /// The [`digest`] of the session as it was opened or last saved, which is not
+    /// that of the file where the file is without a part this program has. Nothing
+    /// is unsaved while the session is so.
+    clean: Option<u64>,
     doing: Doing,
     /// What is to be done once every save is.
     next: Option<Next>,
@@ -240,8 +244,8 @@ impl ProjectFile {
         self.at.as_ref()
     }
 
-    pub(super) fn kept(&self) -> Option<u64> {
-        self.at.as_ref().and_then(|known| known.kept)
+    pub(super) fn clean(&self) -> Option<u64> {
+        self.clean
     }
 
     pub(super) fn reading(&self) -> bool {
@@ -779,6 +783,10 @@ impl XafsViewApp {
             );
             None
         });
+        let at = self.project_file.at.as_ref();
+        if at.is_some_and(|known| known.kept == Some(digest)) {
+            self.project_file.clean = Some(self.state().0);
+        }
         self.recovery.begin(match from {
             Source::Left(left) => Some((left, digest)),
             Source::File(_) => None,
@@ -895,6 +903,7 @@ impl XafsViewApp {
                     self.recovery.saved(asked, known.kept);
                 }
                 self.recovery.look_again(asked);
+                self.project_file.clean = known.kept;
                 self.project_file.at = Some(known);
                 self.project_file.notes.remove(&path);
                 let note = note.map_or_else(String::new, |note| {
@@ -923,6 +932,7 @@ impl XafsViewApp {
                         if let Some(known) = &mut self.project_file.at {
                             known.kept = None;
                         }
+                        self.project_file.clean = None;
                         self.recovery.look_again(asked);
                     }
                     _ => {}
