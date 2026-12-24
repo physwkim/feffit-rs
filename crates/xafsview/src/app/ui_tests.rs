@@ -549,6 +549,7 @@ mod range_cases;
 
 mod athena_save;
 mod feffit_inp;
+mod kept_project;
 mod nxxas;
 mod project_file;
 mod project_menu;

@@ -14,14 +14,14 @@ use feffit::feffdat::FeffPath;
 use feffit::project::{Attribute, Data, Grid, Group, Member, Stored as _, Value};
 
 /// A program a project can be opened in.
-struct Program {
-    bench: ToolBench,
+pub(super) struct Program {
+    pub(super) bench: ToolBench,
     gpu: RenderState,
 }
 
 impl Program {
     /// Just started, with `folders`.
-    fn started(folders: Folders) -> Self {
+    pub(super) fn started(folders: Folders) -> Self {
         let mut gpu = None;
         let mut h = harness_with(|cc| gpu.clone_from(&cc.wgpu_render_state));
         h.state_mut().session.folders = folders;
@@ -33,7 +33,7 @@ impl Program {
     }
 
     /// With something in all that a file has of a session, and nothing else.
-    fn full(test: &str) -> Self {
+    pub(super) fn full(test: &str) -> Self {
         let mut gpu = None;
         let harness = || harness_with(|cc| gpu.clone_from(&cc.wgpu_render_state));
         let mut bench = ToolBench::with(harness, test);
@@ -91,13 +91,13 @@ impl Program {
     }
 
     /// The session as a file has it.
-    fn file(&self) -> Group {
+    pub(super) fn file(&self) -> Group {
         let Saved { root, left_out } = self.app().put_project().unwrap();
         assert!(left_out.is_empty(), "{left_out:?}");
         root
     }
 
-    fn open(&mut self, root: &Group) {
+    pub(super) fn open(&mut self, root: &Group) {
         let project = Project::take(crate::project::reopened(root)).unwrap();
         let h = &mut self.bench.h;
         let ctx = h.ctx.clone();
@@ -153,7 +153,7 @@ impl Program {
 
 /// The first lines two files do not both have. As text, where a NaN is the
 /// same as another.
-fn difference(a: &Group, b: &Group) -> Option<String> {
+pub(super) fn difference(a: &Group, b: &Group) -> Option<String> {
     let [a, b] = [a, b]
         .map(|root| -> Vec<String> { format!("{root:#?}").lines().map(str::to_owned).collect() });
     (a != b).then(|| changed(&a, &b))
@@ -402,7 +402,7 @@ fn the_autobk_tab_opens_with_the_settings_of_the_current_group() {
 }
 
 /// The group or the value at `place`.
-fn member<'a>(root: &'a mut Group, place: &str) -> &'a mut Member {
+pub(super) fn member<'a>(root: &'a mut Group, place: &str) -> &'a mut Member {
     let mut names = place.split('/');
     let first = names.next().unwrap();
     names.fold(root.members.get_mut(first).unwrap(), |member, name| {

@@ -1,0 +1,966 @@
+/g#: @NX_class="NXentry" @default="raw" group
+/g#/athena: @NX_class="NXcollection" group unset
+/g#/athena/args: text
+/g#/athena/journal: texts
+/g#/athena/key: text
+/g#/athena/other: texts
+/g#/athena/reading: whole
+/g#/athena/standard: @NX_class="NXcollection" group
+/g#/athena/standard/chi: reals
+/g#/athena/standard/k: @units="1/angstrom" reals
+/g#/athena/statements: @NX_class="NXcollection" group
+/g#/athena/statements/#: @NX_class="NXcollection" group
+/g#/athena/statements/#/names: texts
+/g#/athena/statements/#/text: text
+/g#/background: @NX_class="NXcollection" @NX_class="NXdata" @axes="energy" @signal="bkg" group
+/g#/background/bkg: reals unset
+/g#/background/bkg_errors: reals unset
+/g#/background/energy: link
+/g#/chi_k: @NX_class="NXcollection" @NX_class="NXdata" @axes="k" @kweight=0 @signal="chi" group
+/g#/chi_k/chi: reals unset
+/g#/chi_k/chi_errors: reals unset
+/g#/chi_k/k: @units="1/angstrom" reals unset
+/g#/chi_q: @NX_class="NXcollection" @NX_class="NXdata" @auxiliary_signals=["real", "imaginary"] @axes="q" @kweight=2 @signal="magnitude" group
+/g#/chi_q/imaginary: reals unset
+/g#/chi_q/magnitude: reals unset
+/g#/chi_q/q: @units="1/angstrom" reals unset
+/g#/chi_q/real: reals unset
+/g#/chi_r: @NX_class="NXcollection" @NX_class="NXdata" @auxiliary_signals=["real", "imaginary"] @axes="r" @kweight=2 @signal="magnitude" group
+/g#/chi_r/imaginary: reals unset
+/g#/chi_r/magnitude: reals unset
+/g#/chi_r/r: @units="angstrom" reals unset
+/g#/chi_r/real: reals unset
+/g#/foil: @NX_class="NXdata" @axes="energy" @signal="mu" group unset
+/g#/foil/athena: @NX_class="NXcollection" group
+/g#/foil/athena/args: text
+/g#/foil/athena/journal: texts
+/g#/foil/athena/key: text
+/g#/foil/athena/other: texts
+/g#/foil/athena/reading: whole
+/g#/foil/athena/standard: @NX_class="NXcollection" group
+/g#/foil/athena/standard/chi: reals
+/g#/foil/athena/standard/k: @units="1/angstrom" reals
+/g#/foil/athena/statements: @NX_class="NXcollection" group
+/g#/foil/athena/statements/#: @NX_class="NXcollection" group
+/g#/foil/athena/statements/#/names: texts
+/g#/foil/athena/statements/#/text: text
+/g#/foil/e0: @units="eV" real
+/g#/foil/energy: link
+/g#/foil/mu: reals
+/g#/found: @NX_class="NXparameters" group
+/g#/found/bkg_gave_up_after: unset whole
+/g#/found/e0: @units="eV" real unset
+/g#/found/edge_step: real unset
+/g#/found/nnorm: unset whole
+/g#/found/norm1: @relative_to="e0" @units="eV" real unset
+/g#/found/norm2: @relative_to="e0" @units="eV" real unset
+/g#/found/pre1: @relative_to="e0" @units="eV" real unset
+/g#/found/pre2: @relative_to="e0" @units="eV" real unset
+/g#/found/rbkg: @units="angstrom" real unset
+/g#/normalization: @NX_class="NXcollection" @NX_class="NXdata" @auxiliary_signals=["flat"] @axes="energy" @signal="norm" group
+/g#/normalization/dmude: @units="1/eV" reals unset
+/g#/normalization/energy: link
+/g#/normalization/flat: reals unset
+/g#/normalization/norm: reals unset
+/g#/normalization/post_edge: reals unset
+/g#/normalization/pre_edge: reals unset
+/g#/raw: @NX_class="NXdata" @axes="energy" @signal="mu" group
+/g#/raw/energy: @units="eV" reals
+/g#/raw/fluorescence: reals unset
+/g#/raw/i0: reals unset
+/g#/raw/iref: reals unset
+/g#/raw/it: reals unset
+/g#/raw/mu: reals
+/g#/raw/mu_errors: link
+/g#/raw/signal: reals unset
+/g#/raw/stddev: reals unset
+/g#/settings: @NX_class="NXprocess" group
+/g#/settings/autobk: @NX_class="NXparameters" group
+/g#/settings/autobk/chi_std: reals
+/g#/settings/autobk/clamp_hi: real
+/g#/settings/autobk/clamp_lo: real
+/g#/settings/autobk/dk: @units="1/angstrom" real
+/g#/settings/autobk/edge_step: real unset
+/g#/settings/autobk/ek0: @units="eV" real unset
+/g#/settings/autobk/k_std: @units="1/angstrom" reals
+/g#/settings/autobk/kmax: @units="1/angstrom" real
+/g#/settings/autobk/kmin: @units="1/angstrom" real
+/g#/settings/autobk/kstep: @units="1/angstrom" real
+/g#/settings/autobk/kweight: whole
+/g#/settings/autobk/kwindow: one of "hanning", "fha", "parzen", "welch", "kaiser", "bes", "sine", "gaussian" text
+/g#/settings/autobk/nclamp: whole
+/g#/settings/autobk/nfft: whole
+/g#/settings/autobk/nknots: unset whole
+/g#/settings/autobk/rbkg: @units="angstrom" real
+/g#/settings/ft: @NX_class="NXparameters" group
+/g#/settings/ft/dk: @units="1/angstrom" real
+/g#/settings/ft/kmax: @units="1/angstrom" real
+/g#/settings/ft/kmin: @units="1/angstrom" real
+/g#/settings/ft/kstep: @units="1/angstrom" real
+/g#/settings/ft/kweight: whole
+/g#/settings/ft/kwindow: one of "hanning", "fha", "parzen", "welch", "kaiser", "bes", "sine", "gaussian" text
+/g#/settings/ft/nfft: whole
+/g#/settings/ft/rmax_out: @units="angstrom" real
+/g#/settings/pre: @NX_class="NXparameters" group
+/g#/settings/pre/e0: @units="eV" real unset
+/g#/settings/pre/edge_step: real unset
+/g#/settings/pre/make_flat: flag
+/g#/settings/pre/nnorm: unset whole
+/g#/settings/pre/norm1: @relative_to="e0" @units="eV" real unset
+/g#/settings/pre/norm2: @relative_to="e0" @units="eV" real unset
+/g#/settings/pre/npre: whole
+/g#/settings/pre/nvict: whole
+/g#/settings/pre/pre1: @relative_to="e0" @units="eV" real unset
+/g#/settings/pre/pre2: @relative_to="e0" @units="eV" real unset
+/g#/settings/xftr: @NX_class="NXparameters" group
+/g#/settings/xftr/dr: @units="angstrom" real
+/g#/settings/xftr/nfft: whole
+/g#/settings/xftr/qmax_out: @units="1/angstrom" real
+/g#/settings/xftr/rmax: @units="angstrom" real
+/g#/settings/xftr/rmin: @units="angstrom" real
+/g#/settings/xftr/rweight: whole
+/g#/settings/xftr/rwindow: one of "hanning", "fha", "parzen", "welch", "kaiser", "bes", "sine", "gaussian" text
+/g#/source: @NX_class="NXcollection" group
+/g#/source/absorber: @NX_class="NXcollection" group unset
+/g#/source/absorber/edge: text
+/g#/source/absorber/element: text
+/g#/source/columns: @NX_class="NXparameters" group unset
+/g#/source/columns/labels: @NX_class="NXcollection" group
+/g#/source/columns/labels/column: wholes
+/g#/source/columns/labels/label: texts
+/g#/source/columns/monitors: one of "as_recorded", "clamped_above_0" text
+/g#/source/columns/read_as: @NX_class="NXparameters" group
+/g#/source/columns/read_as/channels: wholes
+/g#/source/columns/read_as/energy: @NX_class="NXparameters" group
+/g#/source/columns/read_as/energy/index: whole
+/g#/source/columns/read_as/energy/unit_in_file: one of "eV", "keV" text
+/g#/source/columns/read_as/i0: whole
+/g#/source/columns/read_as/iref: whole
+/g#/source/columns/read_as/it: whole
+/g#/source/columns/read_as/kind: one of "transmission", "fluorescence", "reference", "mu" text
+/g#/source/columns/reference: @NX_class="NXparameters" group
+/g#/source/columns/reference/iref: whole
+/g#/source/columns/reference/it: whole
+/g#/source/columns/skip: whole
+/g#/source/columns/unit_in_file: one of "eV", "keV" text
+/g#/source/data_type: one of "mu", "xanes" text
+/g#/source/e0_before_shift: @NX_class="NXcollection" group
+/g#/source/edits: texts
+/g#/source/energy_shift: @units="eV" real
+/g#/source/energy_shift_error: @units="eV" real unset
+/g#/source/file_name: text unset
+/g#/source/file_number: unset whole
+/g#/source/header: texts
+/g#/source/importance: real unset
+/g#/source/made_from: text unset
+/g#/source/merged: one of "mu", "norm", "chi" text unset
+/g#/source/normalized: flag
+/g#/title: text
+/project: @NX_class="NXentry" @default="feffit_fits" group
+/project/atoms: @NX_class="NXcollection" group
+/project/atoms/a: @units="angstrom" real
+/project/atoms/absorber_site: whole
+/project/atoms/alpha: @units="degree" real
+/project/atoms/b: @units="angstrom" real
+/project/atoms/beta: @units="degree" real
+/project/atoms/c: @units="angstrom" real
+/project/atoms/cluster_size: @units="angstrom" real
+/project/atoms/edge: one of "k", "l1", "l2", "l3" text
+/project/atoms/gamma: @units="degree" real
+/project/atoms/sites: @NX_class="NXcollection" group
+/project/atoms/sites/element: texts
+/project/atoms/sites/x: @fraction_of="a" reals
+/project/atoms/sites/y: @fraction_of="b" reals
+/project/atoms/sites/z: @fraction_of="c" reals
+/project/atoms/space_group: whole
+/project/atoms/title: text
+/project/feff: @NX_class="NXcollection" group
+/project/feff/backend: one of "feff10", "feff8l" text
+/project/feff/input: text
+/project/feff/last_run: @NX_class="NXcollection" group
+/project/feff/last_run/files: texts
+/project/feff/last_run/folder: text
+/project/feffit: @NX_class="NXcollection" group
+/project/feffit/graph: one of "k", "r", "q", "k_and_q" text
+/project/feffit/graph_part: one of "magnitude", "real", "imaginary", "phase" text
+/project/feffit/last_run: @NX_class="NXcollection" group
+/project/feffit/last_run/group: texts
+/project/feffit/last_run/id: wholes
+/project/feffit/last_run/name_revision: wholes
+/project/feffit/last_run/revision: wholes
+/project/feffit/mode: one of "only_ft", "no_fit", "fit" text
+/project/feffit/parameters: @NX_class="NXcollection" group
+/project/feffit/parameters/#: @NX_class="NXparameters" group
+/project/feffit/parameters/#/bounds: @NX_class="NXparameters" group
+/project/feffit/parameters/#/bounds/max: real
+/project/feffit/parameters/#/bounds/min: real
+/project/feffit/parameters/#/expression: text
+/project/feffit/parameters/#/kind: one of "vary", "fixed", "expression" text
+/project/feffit/parameters/#/name: text
+/project/feffit/parameters/#/value: real
+/project/feffit/paths: @NX_class="NXcollection" group
+/project/feffit/paths/#: @NX_class="NXcollection" group
+/project/feffit/paths/#/degen: text
+/project/feffit/paths/#/deltar: text
+/project/feffit/paths/#/e0: text
+/project/feffit/paths/#/ei: text
+/project/feffit/paths/#/enabled: flag
+/project/feffit/paths/#/file: @NX_class="NXnote" group
+/project/feffit/paths/#/file/data: bytes
+/project/feffit/paths/#/file/file_name: text
+/project/feffit/paths/#/file/type: text
+/project/feffit/paths/#/label: text
+/project/feffit/paths/#/number: whole
+/project/feffit/paths/#/own_parameters: @NX_class="NXcollection" group
+/project/feffit/paths/#/own_parameters/coordination_factor: @NX_class="NXparameters" group
+/project/feffit/paths/#/own_parameters/coordination_factor/bounds: @NX_class="NXparameters" group
+/project/feffit/paths/#/own_parameters/coordination_factor/bounds/max: real
+/project/feffit/paths/#/own_parameters/coordination_factor/bounds/min: real
+/project/feffit/paths/#/own_parameters/coordination_factor/enabled: flag
+/project/feffit/paths/#/own_parameters/coordination_factor/expression: text
+/project/feffit/paths/#/own_parameters/coordination_factor/kind: one of "vary", "fixed", "expression" text
+/project/feffit/paths/#/own_parameters/coordination_factor/value: real
+/project/feffit/paths/#/own_parameters/fourth: @NX_class="NXparameters" group
+/project/feffit/paths/#/own_parameters/fourth/bounds: @NX_class="NXparameters" group
+/project/feffit/paths/#/own_parameters/fourth/bounds/max: @units="angstrom^4" real
+/project/feffit/paths/#/own_parameters/fourth/bounds/min: @units="angstrom^4" real
+/project/feffit/paths/#/own_parameters/fourth/enabled: flag
+/project/feffit/paths/#/own_parameters/fourth/expression: text
+/project/feffit/paths/#/own_parameters/fourth/kind: one of "vary", "fixed", "expression" text
+/project/feffit/paths/#/own_parameters/fourth/value: @units="angstrom^4" real
+/project/feffit/paths/#/own_parameters/sigma2: @NX_class="NXparameters" group
+/project/feffit/paths/#/own_parameters/sigma2/bounds: @NX_class="NXparameters" group
+/project/feffit/paths/#/own_parameters/sigma2/bounds/max: @units="angstrom^2" real
+/project/feffit/paths/#/own_parameters/sigma2/bounds/min: @units="angstrom^2" real
+/project/feffit/paths/#/own_parameters/sigma2/enabled: flag
+/project/feffit/paths/#/own_parameters/sigma2/expression: text
+/project/feffit/paths/#/own_parameters/sigma2/kind: one of "vary", "fixed", "expression" text
+/project/feffit/paths/#/own_parameters/sigma2/value: @units="angstrom^2" real
+/project/feffit/paths/#/own_parameters/third: @NX_class="NXparameters" group
+/project/feffit/paths/#/own_parameters/third/bounds: @NX_class="NXparameters" group
+/project/feffit/paths/#/own_parameters/third/bounds/max: @units="angstrom^3" real
+/project/feffit/paths/#/own_parameters/third/bounds/min: @units="angstrom^3" real
+/project/feffit/paths/#/own_parameters/third/enabled: flag
+/project/feffit/paths/#/own_parameters/third/expression: text
+/project/feffit/paths/#/own_parameters/third/kind: one of "vary", "fixed", "expression" text
+/project/feffit/paths/#/own_parameters/third/value: @units="angstrom^3" real
+/project/feffit/paths/#/s02: text
+/project/feffit/ranges: @NX_class="NXparameters" group
+/project/feffit/ranges/dk: @units="1/angstrom" real
+/project/feffit/ranges/dr: @units="angstrom" real
+/project/feffit/ranges/fitspace: one of "k", "r", "q", "w" text
+/project/feffit/ranges/kmax: @units="1/angstrom" real
+/project/feffit/ranges/kmin: @units="1/angstrom" real
+/project/feffit/ranges/kweight: whole
+/project/feffit/ranges/kwindow: one of "hanning", "fha", "parzen", "welch", "kaiser", "bes", "sine", "gaussian" text
+/project/feffit/ranges/rmax: @units="angstrom" real
+/project/feffit/ranges/rmin: @units="angstrom" real
+/project/feffit/ranges/rwindow: one of "hanning", "fha", "parzen", "welch", "kaiser", "bes", "sine", "gaussian" text
+/project/feffit/show_all_fits: flag
+/project/feffit/show_range: flag
+/project/feffit/shown: @NX_class="NXcollection" group
+/project/feffit/shown/group: text
+/project/feffit/shown/id: whole
+/project/feffit/shown/name_revision: whole
+/project/feffit/shown/revision: whole
+/project/feffit/user_functions: text
+/project/feffit_batch: @NX_class="NXcollection" group
+/project/feffit_batch/items: one of "e0", "deltar", "degen", "sigma2", "third", "fourth", "ei", "reff_plus_deltar" texts
+/project/feffit_batch/last_run: @NX_class="NXcollection" group
+/project/feffit_batch/last_run/group: texts
+/project/feffit_batch/last_run/id: wholes
+/project/feffit_batch/last_run/name_revision: wholes
+/project/feffit_batch/last_run/revision: wholes
+/project/feffit_batch/path_from: whole
+/project/feffit_batch/path_to: whole
+/project/feffit_batch/show_all_fits: flag
+/project/feffit_fits: @NX_class="NXcollection" @default="groups" group
+/project/feffit_fits/groups: @NX_class="NXcollection" @default="00001" group
+/project/feffit_fits/groups/#: @NX_class="NXprocess" @default="run" group
+/project/feffit_fits/groups/#/group: text
+/project/feffit_fits/groups/#/id: whole
+/project/feffit_fits/groups/#/label: text
+/project/feffit_fits/groups/#/name_revision: whole
+/project/feffit_fits/groups/#/revision: whole
+/project/feffit_fits/groups/#/run: @NX_class="NXcollection" @default="curves" group text
+/project/feffit_fits/groups/#/run/curves: @NX_class="NXcollection" @default="chi_k" group
+/project/feffit_fits/groups/#/run/curves/chi_k: @NX_class="NXdata" @auxiliary_signals=["model"] @axes="k" @kweight=0 @signal="data" group
+/project/feffit_fits/groups/#/run/curves/chi_k/data: reals
+/project/feffit_fits/groups/#/run/curves/chi_k/k: @units="1/angstrom" reals
+/project/feffit_fits/groups/#/run/curves/chi_k/model: reals
+/project/feffit_fits/groups/#/run/curves/chi_q: @NX_class="NXdata" @auxiliary_signals=["model_magnitude", "data_real", "model_real", "data_imaginary", "model_imaginary"] @axes="q" @kweight=2 @signal="data_magnitude" group
+/project/feffit_fits/groups/#/run/curves/chi_q/data_imaginary: reals
+/project/feffit_fits/groups/#/run/curves/chi_q/data_magnitude: reals
+/project/feffit_fits/groups/#/run/curves/chi_q/data_phase: @units="radian" reals
+/project/feffit_fits/groups/#/run/curves/chi_q/data_real: reals
+/project/feffit_fits/groups/#/run/curves/chi_q/model_imaginary: reals
+/project/feffit_fits/groups/#/run/curves/chi_q/model_magnitude: reals
+/project/feffit_fits/groups/#/run/curves/chi_q/model_phase: @units="radian" reals
+/project/feffit_fits/groups/#/run/curves/chi_q/model_real: reals
+/project/feffit_fits/groups/#/run/curves/chi_q/q: @units="1/angstrom" reals
+/project/feffit_fits/groups/#/run/curves/chi_r: @NX_class="NXdata" @auxiliary_signals=["model_magnitude", "data_real", "model_real", "data_imaginary", "model_imaginary"] @axes="r" @kweight=2 @signal="data_magnitude" group
+/project/feffit_fits/groups/#/run/curves/chi_r/data_imaginary: reals
+/project/feffit_fits/groups/#/run/curves/chi_r/data_magnitude: reals
+/project/feffit_fits/groups/#/run/curves/chi_r/data_phase: @units="radian" reals
+/project/feffit_fits/groups/#/run/curves/chi_r/data_real: reals
+/project/feffit_fits/groups/#/run/curves/chi_r/model_imaginary: reals
+/project/feffit_fits/groups/#/run/curves/chi_r/model_magnitude: reals
+/project/feffit_fits/groups/#/run/curves/chi_r/model_phase: @units="radian" reals
+/project/feffit_fits/groups/#/run/curves/chi_r/model_real: reals
+/project/feffit_fits/groups/#/run/curves/chi_r/r: @units="angstrom" reals
+/project/feffit_fits/groups/#/run/curves/kweight: whole
+/project/feffit_fits/groups/#/run/curves/reduction: text
+/project/feffit_fits/groups/#/run/result: @NX_class="NXcollection" group
+/project/feffit_fits/groups/#/run/result/aic: real
+/project/feffit_fits/groups/#/run/result/best: @NX_class="NXcollection" group
+/project/feffit_fits/groups/#/run/result/best/name: texts
+/project/feffit_fits/groups/#/run/result/best/stderr: reals
+/project/feffit_fits/groups/#/run/result/best/value: reals
+/project/feffit_fits/groups/#/run/result/bic: real
+/project/feffit_fits/groups/#/run/result/chi_square: real
+/project/feffit_fits/groups/#/run/result/covariance: grid
+/project/feffit_fits/groups/#/run/result/derived: @NX_class="NXcollection" group
+/project/feffit_fits/groups/#/run/result/derived/name: texts
+/project/feffit_fits/groups/#/run/result/derived/stderr: reals
+/project/feffit_fits/groups/#/run/result/derived/value: reals
+/project/feffit_fits/groups/#/run/result/ended_by: one of "improper_input", "ftol", "xtol", "ftol_and_xtol", "gtol", "max_evaluations", "ftol_too_small", "xtol_too_small", "gtol_too_small" text
+/project/feffit_fits/groups/#/run/result/n_idp: real
+/project/feffit_fits/groups/#/run/result/ndata: whole
+/project/feffit_fits/groups/#/run/result/nfev: whole
+/project/feffit_fits/groups/#/run/result/nfree: whole
+/project/feffit_fits/groups/#/run/result/nvarys: whole
+/project/feffit_fits/groups/#/run/result/on_bound: texts
+/project/feffit_fits/groups/#/run/result/path_parameters: @NX_class="NXcollection" group
+/project/feffit_fits/groups/#/run/result/path_parameters/dataset: wholes
+/project/feffit_fits/groups/#/run/result/path_parameters/name: texts
+/project/feffit_fits/groups/#/run/result/path_parameters/place_in_paths: wholes
+/project/feffit_fits/groups/#/run/result/path_parameters/stderr: reals
+/project/feffit_fits/groups/#/run/result/path_parameters/value: reals
+/project/feffit_fits/groups/#/run/result/reduced_chi_square: real
+/project/feffit_fits/groups/#/run/result/rfactor: real
+/project/feffit_fits/groups/#/run/result/without_effect: texts
+/project/feffit_fits/groups/#/settings_number: whole
+/project/feffit_fits/settings: @NX_class="NXcollection" group
+/project/feffit_fits/settings/#: @NX_class="NXcollection" group
+/project/feffit_fits/settings/#/model: @NX_class="NXcollection" group
+/project/feffit_fits/settings/#/model/fitted: flag
+/project/feffit_fits/settings/#/model/parameters: @NX_class="NXcollection" group
+/project/feffit_fits/settings/#/model/parameters/#: @NX_class="NXparameters" group
+/project/feffit_fits/settings/#/model/parameters/#/bounds: @NX_class="NXparameters" group
+/project/feffit_fits/settings/#/model/parameters/#/bounds/max: real
+/project/feffit_fits/settings/#/model/parameters/#/bounds/min: real
+/project/feffit_fits/settings/#/model/parameters/#/expression: text
+/project/feffit_fits/settings/#/model/parameters/#/kind: one of "vary", "fixed", "expression" text
+/project/feffit_fits/settings/#/model/parameters/#/name: text
+/project/feffit_fits/settings/#/model/parameters/#/value: real
+/project/feffit_fits/settings/#/model/paths: @NX_class="NXcollection" group
+/project/feffit_fits/settings/#/model/paths/#: @NX_class="NXcollection" group
+/project/feffit_fits/settings/#/model/paths/#/degen: text
+/project/feffit_fits/settings/#/model/paths/#/deltar: text
+/project/feffit_fits/settings/#/model/paths/#/e0: text
+/project/feffit_fits/settings/#/model/paths/#/ei: text
+/project/feffit_fits/settings/#/model/paths/#/enabled: flag
+/project/feffit_fits/settings/#/model/paths/#/file: @NX_class="NXnote" group
+/project/feffit_fits/settings/#/model/paths/#/file/data: bytes
+/project/feffit_fits/settings/#/model/paths/#/file/file_name: text
+/project/feffit_fits/settings/#/model/paths/#/file/type: text
+/project/feffit_fits/settings/#/model/paths/#/label: text
+/project/feffit_fits/settings/#/model/paths/#/number: whole
+/project/feffit_fits/settings/#/model/paths/#/own_parameters: @NX_class="NXcollection" group
+/project/feffit_fits/settings/#/model/paths/#/own_parameters/coordination_factor: @NX_class="NXparameters" group
+/project/feffit_fits/settings/#/model/paths/#/own_parameters/coordination_factor/bounds: @NX_class="NXparameters" group
+/project/feffit_fits/settings/#/model/paths/#/own_parameters/coordination_factor/bounds/max: real
+/project/feffit_fits/settings/#/model/paths/#/own_parameters/coordination_factor/bounds/min: real
+/project/feffit_fits/settings/#/model/paths/#/own_parameters/coordination_factor/enabled: flag
+/project/feffit_fits/settings/#/model/paths/#/own_parameters/coordination_factor/expression: text
+/project/feffit_fits/settings/#/model/paths/#/own_parameters/coordination_factor/kind: one of "vary", "fixed", "expression" text
+/project/feffit_fits/settings/#/model/paths/#/own_parameters/coordination_factor/value: real
+/project/feffit_fits/settings/#/model/paths/#/own_parameters/fourth: @NX_class="NXparameters" group
+/project/feffit_fits/settings/#/model/paths/#/own_parameters/fourth/bounds: @NX_class="NXparameters" group
+/project/feffit_fits/settings/#/model/paths/#/own_parameters/fourth/bounds/max: @units="angstrom^4" real
+/project/feffit_fits/settings/#/model/paths/#/own_parameters/fourth/bounds/min: @units="angstrom^4" real
+/project/feffit_fits/settings/#/model/paths/#/own_parameters/fourth/enabled: flag
+/project/feffit_fits/settings/#/model/paths/#/own_parameters/fourth/expression: text
+/project/feffit_fits/settings/#/model/paths/#/own_parameters/fourth/kind: one of "vary", "fixed", "expression" text
+/project/feffit_fits/settings/#/model/paths/#/own_parameters/fourth/value: @units="angstrom^4" real
+/project/feffit_fits/settings/#/model/paths/#/own_parameters/sigma2: @NX_class="NXparameters" group
+/project/feffit_fits/settings/#/model/paths/#/own_parameters/sigma2/bounds: @NX_class="NXparameters" group
+/project/feffit_fits/settings/#/model/paths/#/own_parameters/sigma2/bounds/max: @units="angstrom^2" real
+/project/feffit_fits/settings/#/model/paths/#/own_parameters/sigma2/bounds/min: @units="angstrom^2" real
+/project/feffit_fits/settings/#/model/paths/#/own_parameters/sigma2/enabled: flag
+/project/feffit_fits/settings/#/model/paths/#/own_parameters/sigma2/expression: text
+/project/feffit_fits/settings/#/model/paths/#/own_parameters/sigma2/kind: one of "vary", "fixed", "expression" text
+/project/feffit_fits/settings/#/model/paths/#/own_parameters/sigma2/value: @units="angstrom^2" real
+/project/feffit_fits/settings/#/model/paths/#/own_parameters/third: @NX_class="NXparameters" group
+/project/feffit_fits/settings/#/model/paths/#/own_parameters/third/bounds: @NX_class="NXparameters" group
+/project/feffit_fits/settings/#/model/paths/#/own_parameters/third/bounds/max: @units="angstrom^3" real
+/project/feffit_fits/settings/#/model/paths/#/own_parameters/third/bounds/min: @units="angstrom^3" real
+/project/feffit_fits/settings/#/model/paths/#/own_parameters/third/enabled: flag
+/project/feffit_fits/settings/#/model/paths/#/own_parameters/third/expression: text
+/project/feffit_fits/settings/#/model/paths/#/own_parameters/third/kind: one of "vary", "fixed", "expression" text
+/project/feffit_fits/settings/#/model/paths/#/own_parameters/third/value: @units="angstrom^3" real
+/project/feffit_fits/settings/#/model/paths/#/s02: text unset
+/project/feffit_fits/settings/#/model/user_functions: text
+/project/feffit_fits/settings/#/ranges: @NX_class="NXparameters" group
+/project/feffit_fits/settings/#/ranges/dk: @units="1/angstrom" real
+/project/feffit_fits/settings/#/ranges/dr: @units="angstrom" real
+/project/feffit_fits/settings/#/ranges/fitspace: one of "k", "r", "q", "w" text
+/project/feffit_fits/settings/#/ranges/kmax: @units="1/angstrom" real
+/project/feffit_fits/settings/#/ranges/kmin: @units="1/angstrom" real
+/project/feffit_fits/settings/#/ranges/kweight: whole
+/project/feffit_fits/settings/#/ranges/kwindow: one of "hanning", "fha", "parzen", "welch", "kaiser", "bes", "sine", "gaussian" text
+/project/feffit_fits/settings/#/ranges/rmax: @units="angstrom" real
+/project/feffit_fits/settings/#/ranges/rmin: @units="angstrom" real
+/project/feffit_fits/settings/#/ranges/rwindow: one of "hanning", "fha", "parzen", "welch", "kaiser", "bes", "sine", "gaussian" text
+/project/insitu_map: @NX_class="NXcollection" @default="result" group
+/project/insitu_map/autoscale: flag
+/project/insitu_map/channel: one of "xanes", "rdf" text
+/project/insitu_map/grid: @NX_class="NXparameters" group
+/project/insitu_map/grid/emax: @units="eV" real
+/project/insitu_map/grid/emin: @units="eV" real
+/project/insitu_map/grid/steps: whole
+/project/insitu_map/marker: flag
+/project/insitu_map/max_peaks: whole
+/project/insitu_map/normalized_as: one of "flat", "norm" text
+/project/insitu_map/profile: one of "scan", "trace" text
+/project/insitu_map/result: @NX_class="NXprocess" @default="fit" group
+/project/insitu_map/result/fit: @NX_class="NXcollection" @default="result" group
+/project/insitu_map/result/fit/result: @NX_class="NXcollection" @default="curve" group
+/project/insitu_map/result/fit/result/curve: @NX_class="NXdata" @axes="x" @signal="model" group
+/project/insitu_map/result/fit/result/curve/gave_up_after: unset
+/project/insitu_map/result/fit/result/curve/model: reals
+/project/insitu_map/result/fit/result/curve/offset: real
+/project/insitu_map/result/fit/result/curve/peaks: @NX_class="NXcollection" group
+/project/insitu_map/result/fit/result/curve/peaks/#: @NX_class="NXparameters" group
+/project/insitu_map/result/fit/result/curve/peaks/#/area: @units="eV" real
+/project/insitu_map/result/fit/result/curve/peaks/#/area_stderr: @units="eV" real
+/project/insitu_map/result/fit/result/curve/peaks/#/center: @units="eV" real
+/project/insitu_map/result/fit/result/curve/peaks/#/center_stderr: @units="eV" real
+/project/insitu_map/result/fit/result/curve/peaks/#/fwhm: @units="eV" real
+/project/insitu_map/result/fit/result/curve/peaks/#/fwhm_stderr: @units="eV" real
+/project/insitu_map/result/fit/result/curve/reduced_chi_square: real
+/project/insitu_map/result/fit/result/curve/slope: @units="1/eV" real
+/project/insitu_map/result/fit/result/curve/x: link
+/project/insitu_map/result/fit/result/x: @units="eV" reals
+/project/insitu_map/result/fit/settings: @NX_class="NXparameters" group
+/project/insitu_map/result/fit/settings/max_peaks: whole
+/project/insitu_map/result/fit/settings/point: whole
+/project/insitu_map/result/fit/settings/profile: one of "scan", "trace" text
+/project/insitu_map/result/fit/settings/reference: whole
+/project/insitu_map/result/fit/settings/scan: whole
+/project/insitu_map/result/map: @NX_class="NXdata" @axes=[".", "x"] @signal="values" group
+/project/insitu_map/result/map/kind: one of "xanes", "rdf" text
+/project/insitu_map/result/map/labels: texts
+/project/insitu_map/result/map/values: grid
+/project/insitu_map/result/map/x: @units="eV" reals
+/project/insitu_map/result/picked: @NX_class="NXparameters" group
+/project/insitu_map/result/picked/point: whole
+/project/insitu_map/result/picked/scan: whole
+/project/insitu_map/result/reference: whole
+/project/insitu_map/result/source: @NX_class="NXcollection" group
+/project/insitu_map/result/source/built: @NX_class="NXcollection" group
+/project/insitu_map/result/source/built/grid: @NX_class="NXparameters" group
+/project/insitu_map/result/source/built/grid/emax: @units="eV" real
+/project/insitu_map/result/source/built/grid/emin: @units="eV" real
+/project/insitu_map/result/source/built/grid/steps: whole
+/project/insitu_map/result/source/built/left_out: @NX_class="NXcollection" group
+/project/insitu_map/result/source/built/left_out/group: texts
+/project/insitu_map/result/source/built/left_out/id: wholes
+/project/insitu_map/result/source/built/left_out/label: texts
+/project/insitu_map/result/source/built/left_out/name_revision: wholes
+/project/insitu_map/result/source/built/left_out/revision: wholes
+/project/insitu_map/result/source/built/normalized_as: one of "flat", "norm" text
+/project/insitu_map/result/source/built/used: @NX_class="NXcollection" group
+/project/insitu_map/result/source/built/used/group: texts
+/project/insitu_map/result/source/built/used/id: wholes
+/project/insitu_map/result/source/built/used/label: texts
+/project/insitu_map/result/source/built/used/name_revision: wholes
+/project/insitu_map/result/source/built/used/revision: wholes
+/project/insitu_map/result/source/kind: one of "groups", "file" text
+/project/insitu_map/vmax: real
+/project/insitu_map/vmin: real
+/project/lcf: @NX_class="NXcollection" @default="fit" group
+/project/lcf/bounded: flag
+/project/lcf/fit: @NX_class="NXprocess" @default="fit" group
+/project/lcf/fit/fit: @NX_class="NXcollection" @default="shared" group
+/project/lcf/fit/fit/curves: @NX_class="NXdata" @auxiliary_signals=["model"] @axes="energy" @signal="data" group
+/project/lcf/fit/fit/curves/data: reals
+/project/lcf/fit/fit/curves/energy: link
+/project/lcf/fit/fit/curves/model: reals
+/project/lcf/fit/fit/on_bound: wholes
+/project/lcf/fit/fit/reduced_chi_square: real
+/project/lcf/fit/fit/rfactor: real
+/project/lcf/fit/fit/shared: @NX_class="NXcollection" @default="curves" group
+/project/lcf/fit/fit/shared/curves: @NX_class="NXdata" @axes=[".", "energy"] @signal="spectra" group
+/project/lcf/fit/fit/shared/curves/energy: @units="eV" reals
+/project/lcf/fit/fit/shared/curves/labels: texts
+/project/lcf/fit/fit/shared/curves/spectra: grid
+/project/lcf/fit/fit/shared/cut_by: texts
+/project/lcf/fit/fit/shared/emax: @units="eV" real
+/project/lcf/fit/fit/shared/emin: @units="eV" real
+/project/lcf/fit/fit/stderr: reals
+/project/lcf/fit/fit/total: real
+/project/lcf/fit/fit/weights: reals
+/project/lcf/fit/settings: @NX_class="NXparameters" group
+/project/lcf/fit/settings/form: @NX_class="NXparameters" group
+/project/lcf/fit/settings/form/bounded: flag
+/project/lcf/fit/settings/form/emax: @units="eV" real
+/project/lcf/fit/settings/form/emin: @units="eV" real
+/project/lcf/fit/settings/form/normalized_as: one of "flat", "norm" text
+/project/lcf/fit/settings/standards: @NX_class="NXcollection" group
+/project/lcf/fit/settings/standards/group: texts
+/project/lcf/fit/settings/standards/id: wholes
+/project/lcf/fit/settings/standards/label: texts
+/project/lcf/fit/settings/standards/name_revision: wholes
+/project/lcf/fit/settings/standards/revision: wholes
+/project/lcf/fit/settings/target: @NX_class="NXcollection" group
+/project/lcf/fit/settings/target/group: text
+/project/lcf/fit/settings/target/id: whole
+/project/lcf/fit/settings/target/label: text
+/project/lcf/fit/settings/target/name_revision: whole
+/project/lcf/fit/settings/target/revision: whole
+/project/lcf/normalized_as: one of "flat", "norm" text
+/project/lcf/range: @NX_class="NXparameters" group
+/project/lcf/range/default_emax: @units="eV" real
+/project/lcf/range/default_emin: @units="eV" real
+/project/lcf/range/emax: @units="eV" real
+/project/lcf/range/emin: @units="eV" real
+/project/lcf/series: @NX_class="NXprocess" @default="fits" group
+/project/lcf/series/e0_notes: @NX_class="NXcollection" group
+/project/lcf/series/e0_notes/group: texts
+/project/lcf/series/e0_notes/id: wholes
+/project/lcf/series/e0_notes/label: texts
+/project/lcf/series/e0_notes/line: texts
+/project/lcf/series/e0_notes/name_revision: wholes
+/project/lcf/series/e0_notes/revision: wholes
+/project/lcf/series/fits: @NX_class="NXcollection" @default="00001" group
+/project/lcf/series/fits/#: @NX_class="NXcollection" @default="fit" group
+/project/lcf/series/fits/#/fit: @NX_class="NXcollection" @default="shared" group
+/project/lcf/series/fits/#/fit/curves: @NX_class="NXdata" @auxiliary_signals=["model"] @axes="energy" @signal="data" group
+/project/lcf/series/fits/#/fit/curves/data: reals
+/project/lcf/series/fits/#/fit/curves/energy: link
+/project/lcf/series/fits/#/fit/curves/model: reals
+/project/lcf/series/fits/#/fit/on_bound: wholes
+/project/lcf/series/fits/#/fit/reduced_chi_square: real
+/project/lcf/series/fits/#/fit/rfactor: real
+/project/lcf/series/fits/#/fit/shared: @NX_class="NXcollection" @default="curves" group
+/project/lcf/series/fits/#/fit/shared/curves: @NX_class="NXdata" @axes=[".", "energy"] @signal="spectra" group
+/project/lcf/series/fits/#/fit/shared/curves/energy: @units="eV" reals
+/project/lcf/series/fits/#/fit/shared/curves/labels: texts
+/project/lcf/series/fits/#/fit/shared/curves/spectra: grid
+/project/lcf/series/fits/#/fit/shared/cut_by: texts
+/project/lcf/series/fits/#/fit/shared/emax: @units="eV" real
+/project/lcf/series/fits/#/fit/shared/emin: @units="eV" real
+/project/lcf/series/fits/#/fit/stderr: reals
+/project/lcf/series/fits/#/fit/total: real
+/project/lcf/series/fits/#/fit/weights: reals
+/project/lcf/series/fits/#/group: text
+/project/lcf/series/fits/#/id: whole
+/project/lcf/series/fits/#/label: text
+/project/lcf/series/fits/#/name_revision: whole
+/project/lcf/series/fits/#/revision: whole
+/project/lcf/series/form: @NX_class="NXparameters" group
+/project/lcf/series/form/bounded: flag
+/project/lcf/series/form/emax: @units="eV" real
+/project/lcf/series/form/emin: @units="eV" real
+/project/lcf/series/form/normalized_as: one of "flat", "norm" text
+/project/lcf/series/standards: @NX_class="NXcollection" group
+/project/lcf/series/standards/group: texts
+/project/lcf/series/standards/id: wholes
+/project/lcf/series/standards/label: texts
+/project/lcf/series/standards/name_revision: wholes
+/project/lcf/series/standards/revision: wholes
+/project/lcf/standards: @NX_class="NXcollection" group
+/project/lcf/standards/group: texts
+/project/lcf/standards/id: wholes
+/project/lcf/target: @NX_class="NXcollection" group
+/project/lcf/target/group: text
+/project/lcf/target/id: whole
+/project/lcf/view: one of "fit", "series" text
+/project/mback: @NX_class="NXcollection" @default="result" group
+/project/mback/edge: one of "k", "l1", "l2", "l3" text
+/project/mback/result: @NX_class="NXprocess" @default="curves" group
+/project/mback/result/curves: @NX_class="NXdata" @auxiliary_signals=["polynomial"] @axes="energy" @signal="mback" group
+/project/mback/result/curves/energy: @units="eV" reals
+/project/mback/result/curves/mback: reals
+/project/mback/result/curves/polynomial: reals
+/project/mback/result/edge_step: real
+/project/mback/result/polynomial_edge_step: real
+/project/mback/result/settings: @NX_class="NXparameters" group
+/project/mback/result/settings/edge: one of "k", "l1", "l2", "l3" text
+/project/mback/result/settings/target: @NX_class="NXcollection" group
+/project/mback/result/settings/target/group: text
+/project/mback/result/settings/target/id: whole
+/project/mback/result/settings/target/label: text
+/project/mback/result/settings/target/name_revision: whole
+/project/mback/result/settings/target/revision: whole
+/project/mback/result/settings/z: whole
+/project/mback/set_by_hand: flag
+/project/mback/target: @NX_class="NXcollection" group
+/project/mback/target/group: text
+/project/mback/target/id: whole
+/project/mback/z: whole
+/project/pca: @NX_class="NXcollection" @default="trained" group
+/project/pca/components: whole
+/project/pca/emax: @units="eV" real
+/project/pca/emin: @units="eV" real
+/project/pca/normalized_as: one of "flat", "norm" text
+/project/pca/reconstruction: @NX_class="NXprocess" @default="shared" group
+/project/pca/reconstruction/components: whole
+/project/pca/reconstruction/fit: @NX_class="NXcollection" @default="curves" group
+/project/pca/reconstruction/fit/chi_square: real
+/project/pca/reconstruction/fit/curves: @NX_class="NXdata" @auxiliary_signals=["model"] @axes="energy" @signal="data" group
+/project/pca/reconstruction/fit/curves/data: reals
+/project/pca/reconstruction/fit/curves/energy: link
+/project/pca/reconstruction/fit/curves/model: reals
+/project/pca/reconstruction/fit/data_scale: real
+/project/pca/reconstruction/fit/gave_up_after: whole
+/project/pca/reconstruction/fit/weights: reals
+/project/pca/reconstruction/left_out: @NX_class="NXcollection" group
+/project/pca/reconstruction/left_out/group: texts
+/project/pca/reconstruction/left_out/id: wholes
+/project/pca/reconstruction/left_out/label: texts
+/project/pca/reconstruction/left_out/name_revision: wholes
+/project/pca/reconstruction/left_out/revision: wholes
+/project/pca/reconstruction/shared: @NX_class="NXcollection" @default="curves" group
+/project/pca/reconstruction/shared/curves: @NX_class="NXdata" @axes=[".", "energy"] @signal="spectra" group
+/project/pca/reconstruction/shared/curves/energy: @units="eV" reals
+/project/pca/reconstruction/shared/curves/labels: texts
+/project/pca/reconstruction/shared/curves/spectra: grid
+/project/pca/reconstruction/shared/cut_by: texts
+/project/pca/reconstruction/shared/emax: @units="eV" real
+/project/pca/reconstruction/shared/emin: @units="eV" real
+/project/pca/reconstruction/target: @NX_class="NXcollection" group
+/project/pca/reconstruction/target/group: text
+/project/pca/reconstruction/target/id: whole
+/project/pca/reconstruction/target/label: text
+/project/pca/reconstruction/target/name_revision: whole
+/project/pca/reconstruction/target/revision: whole
+/project/pca/reconstruction/trained_on: @NX_class="NXcollection" group
+/project/pca/reconstruction/trained_on/group: texts
+/project/pca/reconstruction/trained_on/id: wholes
+/project/pca/reconstruction/trained_on/label: texts
+/project/pca/reconstruction/trained_on/name_revision: wholes
+/project/pca/reconstruction/trained_on/revision: wholes
+/project/pca/target: @NX_class="NXcollection" group
+/project/pca/target/group: text
+/project/pca/target/id: whole
+/project/pca/trained: @NX_class="NXprocess" @default="shared" group
+/project/pca/trained/model: @NX_class="NXcollection" @default="curves" group
+/project/pca/trained/model/curves: @NX_class="NXdata" @axes=[".", "energy"] @signal="components" group
+/project/pca/trained/model/curves/components: grid
+/project/pca/trained/model/curves/energy: link
+/project/pca/trained/model/curves/mean: reals
+/project/pca/trained/model/curves/training: grid
+/project/pca/trained/model/eigenvalues: reals
+/project/pca/trained/model/ind: reals
+/project/pca/trained/model/nsig: whole
+/project/pca/trained/model/variances: reals
+/project/pca/trained/settings: @NX_class="NXparameters" group
+/project/pca/trained/settings/emax: @units="eV" real
+/project/pca/trained/settings/emin: @units="eV" real
+/project/pca/trained/settings/left_out: @NX_class="NXcollection" group
+/project/pca/trained/settings/left_out/group: texts
+/project/pca/trained/settings/left_out/id: wholes
+/project/pca/trained/settings/left_out/label: texts
+/project/pca/trained/settings/left_out/name_revision: wholes
+/project/pca/trained/settings/left_out/revision: wholes
+/project/pca/trained/settings/normalized_as: one of "flat", "norm" text
+/project/pca/trained/settings/training: @NX_class="NXcollection" group
+/project/pca/trained/settings/training/group: texts
+/project/pca/trained/settings/training/id: wholes
+/project/pca/trained/settings/training/label: texts
+/project/pca/trained/settings/training/name_revision: wholes
+/project/pca/trained/settings/training/revision: wholes
+/project/pca/trained/shared: @NX_class="NXcollection" @default="curves" group
+/project/pca/trained/shared/curves: @NX_class="NXdata" @axes=[".", "energy"] @signal="spectra" group
+/project/pca/trained/shared/curves/energy: @units="eV" reals
+/project/pca/trained/shared/curves/labels: texts
+/project/pca/trained/shared/curves/spectra: grid
+/project/pca/trained/shared/cut_by: texts
+/project/pca/trained/shared/emax: @units="eV" real
+/project/pca/trained/shared/emin: @units="eV" real
+/project/pca/training: @NX_class="NXcollection" group
+/project/pca/training/group: texts
+/project/pca/training/id: wholes
+/project/peak_fit: @NX_class="NXcollection" @default="fit" group
+/project/peak_fit/added: whole
+/project/peak_fit/fit: @NX_class="NXprocess" @default="fit" group
+/project/peak_fit/fit/before: @NX_class="NXcollection" group
+/project/peak_fit/fit/before/group: texts
+/project/peak_fit/fit/before/id: wholes
+/project/peak_fit/fit/before/label: texts
+/project/peak_fit/fit/before/name_revision: wholes
+/project/peak_fit/fit/before/revision: wholes
+/project/peak_fit/fit/e0: @units="eV" real
+/project/peak_fit/fit/fit: @NX_class="NXcollection" @default="curves" group
+/project/peak_fit/fit/fit/chi_square: real
+/project/peak_fit/fit/fit/curves: @NX_class="NXdata" @auxiliary_signals=["model"] @axes="energy" @signal="data" group
+/project/peak_fit/fit/fit/curves/components: grid
+/project/peak_fit/fit/fit/curves/data: reals
+/project/peak_fit/fit/fit/curves/energy: @units="eV" reals
+/project/peak_fit/fit/fit/curves/model: reals
+/project/peak_fit/fit/fit/curves/residual: reals
+/project/peak_fit/fit/fit/gave_up_after: whole
+/project/peak_fit/fit/fit/lineshapes: @NX_class="NXcollection" group
+/project/peak_fit/fit/fit/lineshapes/#: @NX_class="NXparameters" group
+/project/peak_fit/fit/fit/lineshapes/#/center: @NX_class="NXparameters" group
+/project/peak_fit/fit/fit/lineshapes/#/center/fixed: flag
+/project/peak_fit/fit/fit/lineshapes/#/center/on_bound: flag
+/project/peak_fit/fit/fit/lineshapes/#/center/stderr: unset
+/project/peak_fit/fit/fit/lineshapes/#/center/value: @units="eV" real
+/project/peak_fit/fit/fit/lineshapes/#/center/without_effect: flag
+/project/peak_fit/fit/fit/lineshapes/#/height: @NX_class="NXparameters" group
+/project/peak_fit/fit/fit/lineshapes/#/height/fixed: flag
+/project/peak_fit/fit/fit/lineshapes/#/height/on_bound: flag
+/project/peak_fit/fit/fit/lineshapes/#/height/stderr: real
+/project/peak_fit/fit/fit/lineshapes/#/height/value: real
+/project/peak_fit/fit/fit/lineshapes/#/height/without_effect: flag
+/project/peak_fit/fit/fit/lineshapes/#/name: text
+/project/peak_fit/fit/fit/lineshapes/#/shape: one of "atan", "erf", "logistic", "gaussian", "lorentzian", "voigt", "pvoigt", "pearson7", "students_t" text
+/project/peak_fit/fit/fit/lineshapes/#/sigma: @NX_class="NXparameters" group
+/project/peak_fit/fit/fit/lineshapes/#/sigma/fixed: flag
+/project/peak_fit/fit/fit/lineshapes/#/sigma/on_bound: flag
+/project/peak_fit/fit/fit/lineshapes/#/sigma/stderr: @units="eV" real
+/project/peak_fit/fit/fit/lineshapes/#/sigma/value: @units="eV" real
+/project/peak_fit/fit/fit/lineshapes/#/sigma/without_effect: flag
+/project/peak_fit/fit/fit/ndata: whole
+/project/peak_fit/fit/fit/nvarys: whole
+/project/peak_fit/fit/fit/reduced_chi_square: real
+/project/peak_fit/fit/fit/rfactor: real
+/project/peak_fit/fit/fitted: flag
+/project/peak_fit/fit/left_out: @NX_class="NXcollection" group
+/project/peak_fit/fit/left_out/group: texts
+/project/peak_fit/fit/left_out/id: wholes
+/project/peak_fit/fit/left_out/label: texts
+/project/peak_fit/fit/left_out/name_revision: wholes
+/project/peak_fit/fit/left_out/revision: wholes
+/project/peak_fit/fit/region: @NX_class="NXparameters" group
+/project/peak_fit/fit/region/emax: @relative_to="e0" @units="eV" real
+/project/peak_fit/fit/region/emin: @relative_to="e0" @units="eV" real
+/project/peak_fit/fit/region/normalized_as: one of "flat", "norm" text
+/project/peak_fit/fit/spectrum: @NX_class="NXdata" @axes="energy" @signal="mu" group
+/project/peak_fit/fit/spectrum/energy: @units="eV" reals
+/project/peak_fit/fit/spectrum/mu: reals
+/project/peak_fit/fit/target: @NX_class="NXcollection" group
+/project/peak_fit/fit/target/group: text
+/project/peak_fit/fit/target/id: whole
+/project/peak_fit/fit/target/label: text
+/project/peak_fit/fit/target/name_revision: whole
+/project/peak_fit/fit/target/revision: whole
+/project/peak_fit/in_turn: @NX_class="NXprocess" @default="fits" group
+/project/peak_fit/in_turn/e0_notes: @NX_class="NXcollection" group
+/project/peak_fit/in_turn/e0_notes/group: texts
+/project/peak_fit/in_turn/e0_notes/id: wholes
+/project/peak_fit/in_turn/e0_notes/label: texts
+/project/peak_fit/in_turn/e0_notes/line: texts
+/project/peak_fit/in_turn/e0_notes/name_revision: wholes
+/project/peak_fit/in_turn/e0_notes/revision: wholes
+/project/peak_fit/in_turn/fits: @NX_class="NXcollection" @default="00001" group
+/project/peak_fit/in_turn/fits/#: @NX_class="NXcollection" @default="fit" group
+/project/peak_fit/in_turn/fits/#/fit: @NX_class="NXcollection" @default="curves" group
+/project/peak_fit/in_turn/fits/#/fit/chi_square: real
+/project/peak_fit/in_turn/fits/#/fit/curves: @NX_class="NXdata" @auxiliary_signals=["model"] @axes="energy" @signal="data" group
+/project/peak_fit/in_turn/fits/#/fit/curves/components: grid
+/project/peak_fit/in_turn/fits/#/fit/curves/data: reals
+/project/peak_fit/in_turn/fits/#/fit/curves/energy: @units="eV" reals
+/project/peak_fit/in_turn/fits/#/fit/curves/model: reals
+/project/peak_fit/in_turn/fits/#/fit/curves/residual: reals
+/project/peak_fit/in_turn/fits/#/fit/gave_up_after: unset
+/project/peak_fit/in_turn/fits/#/fit/lineshapes: @NX_class="NXcollection" group
+/project/peak_fit/in_turn/fits/#/fit/lineshapes/#: @NX_class="NXparameters" group
+/project/peak_fit/in_turn/fits/#/fit/lineshapes/#/center: @NX_class="NXparameters" group
+/project/peak_fit/in_turn/fits/#/fit/lineshapes/#/center/fixed: flag
+/project/peak_fit/in_turn/fits/#/fit/lineshapes/#/center/on_bound: flag
+/project/peak_fit/in_turn/fits/#/fit/lineshapes/#/center/stderr: unset
+/project/peak_fit/in_turn/fits/#/fit/lineshapes/#/center/value: @units="eV" real
+/project/peak_fit/in_turn/fits/#/fit/lineshapes/#/center/without_effect: flag
+/project/peak_fit/in_turn/fits/#/fit/lineshapes/#/height: @NX_class="NXparameters" group
+/project/peak_fit/in_turn/fits/#/fit/lineshapes/#/height/fixed: flag
+/project/peak_fit/in_turn/fits/#/fit/lineshapes/#/height/on_bound: flag
+/project/peak_fit/in_turn/fits/#/fit/lineshapes/#/height/stderr: real
+/project/peak_fit/in_turn/fits/#/fit/lineshapes/#/height/value: real
+/project/peak_fit/in_turn/fits/#/fit/lineshapes/#/height/without_effect: flag
+/project/peak_fit/in_turn/fits/#/fit/lineshapes/#/name: text
+/project/peak_fit/in_turn/fits/#/fit/lineshapes/#/shape: one of "atan", "erf", "logistic", "gaussian", "lorentzian", "voigt", "pvoigt", "pearson7", "students_t" text
+/project/peak_fit/in_turn/fits/#/fit/lineshapes/#/sigma: @NX_class="NXparameters" group
+/project/peak_fit/in_turn/fits/#/fit/lineshapes/#/sigma/fixed: flag
+/project/peak_fit/in_turn/fits/#/fit/lineshapes/#/sigma/on_bound: flag
+/project/peak_fit/in_turn/fits/#/fit/lineshapes/#/sigma/stderr: @units="eV" real
+/project/peak_fit/in_turn/fits/#/fit/lineshapes/#/sigma/value: @units="eV" real
+/project/peak_fit/in_turn/fits/#/fit/lineshapes/#/sigma/without_effect: flag
+/project/peak_fit/in_turn/fits/#/fit/ndata: whole
+/project/peak_fit/in_turn/fits/#/fit/nvarys: whole
+/project/peak_fit/in_turn/fits/#/fit/reduced_chi_square: real
+/project/peak_fit/in_turn/fits/#/fit/rfactor: real
+/project/peak_fit/in_turn/fits/#/group: text
+/project/peak_fit/in_turn/fits/#/id: whole
+/project/peak_fit/in_turn/fits/#/label: text
+/project/peak_fit/in_turn/fits/#/name_revision: whole
+/project/peak_fit/in_turn/fits/#/revision: whole
+/project/peak_fit/in_turn/left_out: @NX_class="NXcollection" group
+/project/peak_fit/in_turn/left_out/group: texts
+/project/peak_fit/in_turn/left_out/id: wholes
+/project/peak_fit/in_turn/left_out/label: texts
+/project/peak_fit/in_turn/left_out/name_revision: wholes
+/project/peak_fit/in_turn/left_out/revision: wholes
+/project/peak_fit/in_turn/region: @NX_class="NXparameters" group
+/project/peak_fit/in_turn/region/emax: @relative_to="e0" @units="eV" real
+/project/peak_fit/in_turn/region/emin: @relative_to="e0" @units="eV" real
+/project/peak_fit/in_turn/region/normalized_as: one of "flat", "norm" text
+/project/peak_fit/lineshapes: @NX_class="NXcollection" group
+/project/peak_fit/lineshapes/#: @NX_class="NXparameters" group
+/project/peak_fit/lineshapes/#/exclude: flag
+/project/peak_fit/lineshapes/#/lineshape: @NX_class="NXparameters" group
+/project/peak_fit/lineshapes/#/lineshape/center: @NX_class="NXparameters" group
+/project/peak_fit/lineshapes/#/lineshape/center/fixed: flag
+/project/peak_fit/lineshapes/#/lineshape/center/value: @units="eV" real
+/project/peak_fit/lineshapes/#/lineshape/exponent: @NX_class="NXparameters" group
+/project/peak_fit/lineshapes/#/lineshape/exponent/fixed: flag
+/project/peak_fit/lineshapes/#/lineshape/exponent/value: real
+/project/peak_fit/lineshapes/#/lineshape/fraction: @NX_class="NXparameters" group
+/project/peak_fit/lineshapes/#/lineshape/fraction/fixed: flag
+/project/peak_fit/lineshapes/#/lineshape/fraction/value: real
+/project/peak_fit/lineshapes/#/lineshape/gamma: @NX_class="NXparameters" group
+/project/peak_fit/lineshapes/#/lineshape/gamma/fixed: flag
+/project/peak_fit/lineshapes/#/lineshape/gamma/value: @units="eV" real
+/project/peak_fit/lineshapes/#/lineshape/height: @NX_class="NXparameters" group
+/project/peak_fit/lineshapes/#/lineshape/height/fixed: flag
+/project/peak_fit/lineshapes/#/lineshape/height/value: real
+/project/peak_fit/lineshapes/#/lineshape/name: text
+/project/peak_fit/lineshapes/#/lineshape/shape: one of "atan", "erf", "logistic", "gaussian", "lorentzian", "voigt", "pvoigt", "pearson7", "students_t" text
+/project/peak_fit/lineshapes/#/lineshape/sigma: @NX_class="NXparameters" group
+/project/peak_fit/lineshapes/#/lineshape/sigma/fixed: flag
+/project/peak_fit/lineshapes/#/lineshape/sigma/value: @units="eV" real
+/project/peak_fit/peak_shape: one of "atan", "erf", "logistic", "gaussian", "lorentzian", "voigt", "pvoigt", "pearson7", "students_t" text
+/project/peak_fit/region: @NX_class="NXparameters" group
+/project/peak_fit/region/emax: @relative_to="e0" @units="eV" real
+/project/peak_fit/region/emin: @relative_to="e0" @units="eV" real
+/project/peak_fit/region/normalized_as: one of "flat", "norm" text
+/project/peak_fit/remarks: @NX_class="NXcollection" group
+/project/peak_fit/remarks/result: @NX_class="NXcollection" group
+/project/peak_fit/remarks/result/warnings: @NX_class="NXcollection" group
+/project/peak_fit/remarks/result/warnings/groups: @NX_class="NXcollection" group
+/project/peak_fit/remarks/result/warnings/groups/group: texts
+/project/peak_fit/remarks/result/warnings/groups/id: wholes
+/project/peak_fit/remarks/result/warnings/groups/name_revision: wholes
+/project/peak_fit/remarks/result/warnings/groups/revision: wholes
+/project/peak_fit/remarks/result/warnings/value: texts
+/project/peak_fit/remarks/settings: @NX_class="NXparameters" group
+/project/peak_fit/remarks/settings/fitted: @NX_class="NXparameters" group
+/project/peak_fit/remarks/settings/fitted/kind: one of "target", "checked_groups" text
+/project/peak_fit/remarks/settings/lineshapes: @NX_class="NXcollection" group
+/project/peak_fit/remarks/settings/lineshapes/#: @NX_class="NXparameters" group
+/project/peak_fit/remarks/settings/lineshapes/#/center: @NX_class="NXparameters" group
+/project/peak_fit/remarks/settings/lineshapes/#/center/fixed: flag
+/project/peak_fit/remarks/settings/lineshapes/#/center/value: @units="eV" real
+/project/peak_fit/remarks/settings/lineshapes/#/height: @NX_class="NXparameters" group
+/project/peak_fit/remarks/settings/lineshapes/#/height/fixed: flag
+/project/peak_fit/remarks/settings/lineshapes/#/height/value: real
+/project/peak_fit/remarks/settings/lineshapes/#/name: text
+/project/peak_fit/remarks/settings/lineshapes/#/shape: one of "atan", "erf", "logistic", "gaussian", "lorentzian", "voigt", "pvoigt", "pearson7", "students_t" text
+/project/peak_fit/remarks/settings/lineshapes/#/sigma: @NX_class="NXparameters" group
+/project/peak_fit/remarks/settings/lineshapes/#/sigma/fixed: flag
+/project/peak_fit/remarks/settings/lineshapes/#/sigma/value: @units="eV" real
+/project/peak_fit/remarks/settings/region: @NX_class="NXparameters" group
+/project/peak_fit/remarks/settings/region/emax: @relative_to="e0" @units="eV" real
+/project/peak_fit/remarks/settings/region/emin: @relative_to="e0" @units="eV" real
+/project/peak_fit/remarks/settings/region/normalized_as: one of "flat", "norm" text
+/project/peak_fit/show_components: flag
+/project/peak_fit/show_residual: flag
+/project/peak_fit/step_shape: one of "atan", "erf", "logistic", "gaussian", "lorentzian", "voigt", "pvoigt", "pearson7", "students_t" text
+/project/peak_fit/target: @NX_class="NXcollection" group
+/project/peak_fit/target/group: text
+/project/peak_fit/target/id: whole
+/project/plot_data: @NX_class="NXcollection" @default="plotted" group
+/project/plot_data/average: flag
+/project/plot_data/fit: @NX_class="NXcollection" @default="curve" group
+/project/plot_data/fit/curve: @NX_class="NXdata" @auxiliary_signals=["model"] @axes="x" @signal="data" group
+/project/plot_data/fit/curve/data: reals
+/project/plot_data/fit/curve/model: reals
+/project/plot_data/fit/curve/x: @axis="k" @units="1/angstrom" reals
+/project/plot_data/fit/graph_item: one of "mu", "norm", "dmude", "d2mude", "chi_k", "chi_r", "data_chi_k", "data_chi_r", "data_chi_q", "model_chi_k", "model_chi_r", "model_chi_q", "bkg", "bkg_k", "result", "mu_transmission", "mu_fluorescence", "mu_reference", "i0", "it", "fluorescence", "iref", "im", "mu_fluorescence_sdd", "sdd_sum", "sdd_1", "sdd_2", "sdd_3", "sdd_4" text
+/project/plot_data/fit/kweight: whole
+/project/plot_data/fit/label: text
+/project/plot_data/fit/shown: flag
+/project/plot_data/graph_item: one of "mu", "norm", "dmude", "d2mude", "chi_k", "chi_r", "data_chi_k", "data_chi_r", "data_chi_q", "model_chi_k", "model_chi_r", "model_chi_q", "bkg", "bkg_k", "result", "mu_transmission", "mu_fluorescence", "mu_reference", "i0", "it", "fluorescence", "iref", "im", "mu_fluorescence_sdd", "sdd_sum", "sdd_1", "sdd_2", "sdd_3", "sdd_4" text
+/project/plot_data/highlighted: @NX_class="NXparameters" group
+/project/plot_data/highlighted/at: whole
+/project/plot_data/highlighted/kind: one of "average", "file", "group" text
+/project/plot_data/peak_from: @axis="r" @units="angstrom" real
+/project/plot_data/peak_mode: one of "max", "min", "x_at_y" text
+/project/plot_data/peak_target: @axis="chi_r" real
+/project/plot_data/peak_to: @axis="r" @units="angstrom" real
+/project/plot_data/plotted: @NX_class="NXcollection" @default="files" group
+/project/plot_data/plotted/clamp_counts: flag
+/project/plot_data/plotted/files: @NX_class="NXcollection" @default="00001" group
+/project/plot_data/plotted/files/#: @NX_class="NXcollection" @default="curve" group
+/project/plot_data/plotted/files/#/curve: @NX_class="NXdata" @auxiliary_signals=["clamped"] @axes="x" @signal="y" group
+/project/plot_data/plotted/files/#/curve/clamped: reals
+/project/plot_data/plotted/files/#/curve/x: @axis="r" @units="angstrom" reals
+/project/plot_data/plotted/files/#/curve/y: reals
+/project/plot_data/plotted/files/#/graph_item: one of "mu", "norm", "dmude", "d2mude", "chi_k", "chi_r", "data_chi_k", "data_chi_r", "data_chi_q", "model_chi_k", "model_chi_r", "model_chi_q", "bkg", "bkg_k", "result", "mu_transmission", "mu_fluorescence", "mu_reference", "i0", "it", "fluorescence", "iref", "im", "mu_fluorescence_sdd", "sdd_sum", "sdd_1", "sdd_2", "sdd_3", "sdd_4" text
+/project/plot_data/plotted/files/#/label: text
+/project/plot_data/plotted/files/#/left_out: text
+/project/plot_data/plotted/files/#/path: text
+/project/plot_data/plotted/files/#/x_label: text
+/project/plot_data/plotted/files/#/y_label: text
+/project/plot_data/plotted/groups: @NX_class="NXcollection" @default="00001" group
+/project/plot_data/plotted/groups/#: @NX_class="NXcollection" @default="curve" group
+/project/plot_data/plotted/groups/#/curve: @NX_class="NXdata" @axes="x" @signal="y" group
+/project/plot_data/plotted/groups/#/curve/x: @axis="r" @units="angstrom" reals
+/project/plot_data/plotted/groups/#/curve/y: reals
+/project/plot_data/plotted/groups/#/gaps: text unset
+/project/plot_data/plotted/groups/#/graph_item: one of "mu", "norm", "dmude", "d2mude", "chi_k", "chi_r", "data_chi_k", "data_chi_r", "data_chi_q", "model_chi_k", "model_chi_r", "model_chi_q", "bkg", "bkg_k", "result", "mu_transmission", "mu_fluorescence", "mu_reference", "i0", "it", "fluorescence", "iref", "im", "mu_fluorescence_sdd", "sdd_sum", "sdd_1", "sdd_2", "sdd_3", "sdd_4" text
+/project/plot_data/plotted/groups/#/group: text
+/project/plot_data/plotted/groups/#/id: whole
+/project/plot_data/plotted/groups/#/label: text
+/project/plot_data/plotted/kweight: whole
+/project/plot_data/plotted/peaks: @NX_class="NXcollection" group
+/project/plot_data/plotted/peaks/curve: texts
+/project/plot_data/plotted/peaks/x: @axis="r" @units="angstrom" reals
+/project/plot_data/plotted/peaks/y: @axis="chi_r" reals
+/project/plot_data/plotted/smooth: flag
+/project/plot_data/same_height: flag
+/project/plot_data/stacking: real
+/project/plot_data/view: one of "lines_2d", "lines_3d", "surface_3d" text
+/project/selection: @NX_class="NXparameters" group
+/project/selection/checked: wholes
+/project/selection/current: whole
+/project/selection/groups: @NX_class="NXcollection" group
+/project/selection/groups/group: texts
+/project/selection/groups/id: wholes
+/project/selection/groups/name_revision: wholes
+/project/selection/groups/revision: wholes
+/project/watcher: @NX_class="NXcollection" group
+/project/watcher/align: flag
+/project/watcher/alignment: @NX_class="NXparameters" group
+/project/watcher/alignment/emax: @relative_to="e0" @units="eV" real
+/project/watcher/alignment/emin: @relative_to="e0" @units="eV" real
+/project/watcher/alignment/smooth: flag
+/project/watcher/columns: @NX_class="NXparameters" group
+/project/watcher/columns/monitors: one of "as_recorded", "clamped_above_0" text
+/project/watcher/columns/number: flag
+/project/watcher/columns/read_as: @NX_class="NXparameters" group
+/project/watcher/columns/read_as/energy: @NX_class="NXparameters" group
+/project/watcher/columns/read_as/energy/index: whole
+/project/watcher/columns/read_as/energy/unit_in_file: unset
+/project/watcher/columns/read_as/kind: one of "transmission", "fluorescence", "reference", "mu" text
+/project/watcher/columns/read_as/mu: whole
+/project/watcher/columns/reference: unset
+/project/watcher/columns/skip: unset
+/project/watcher/columns/source: text
+/project/watcher/folder: text
+/project/watcher/interval: @units="s" whole
+/project/watcher/pattern: text
+/project/watcher/pattern_kind: one of "basename", "wildcard" text
+/project/watcher/standard: @NX_class="NXcollection" group
+/project/watcher/standard/group: text
+/project/watcher/standard/id: whole
+/project/watcher/stop_after: whole
+/project/wavelet: @NX_class="NXparameters" group
+/project/wavelet/bandwidth: real
+/project/wavelet/kweight: whole
+/project/wavelet/r_points: whole
+/project/wavelet/rmax: @units="angstrom" real
+/project/wavelet/rmin: @units="angstrom" real
