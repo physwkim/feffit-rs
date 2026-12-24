@@ -145,6 +145,17 @@ impl<T: Clone> FileBrowser<T> {
         self.refresh(keep);
     }
 
+    /// Keep the staged files `keep` accepts; returns whether any went.
+    pub fn retain_staged(&mut self, mut keep: impl FnMut(&Path, &T) -> bool) -> bool {
+        let before = self.staged.len();
+        self.staged.retain(|(p, tag)| keep(p, tag));
+        let gone = self.staged.len() < before;
+        if gone {
+            self.sel_hi.clear();
+        }
+        gone
+    }
+
     /// Take the staged paths, leaving the set empty.
     pub fn take_staged(&mut self) -> Vec<(PathBuf, T)> {
         self.sel_hi.clear();

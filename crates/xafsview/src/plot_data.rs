@@ -17,7 +17,7 @@
 //! the in-memory session groups directly — no save-then-re-add round-trip.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
@@ -975,6 +975,12 @@ impl PlotDataWindow {
     pub fn file_picker(&mut self, ctx: &egui::Context, log: &mut StatusLog) {
         if !self.picker_open {
             return;
+        }
+        // Whatever took a file from the plot since, it is not selected any more.
+        let plotted: HashSet<&Path> = self.loaded.files().iter().map(|t| &*t.path).collect();
+        let still = |p: &Path, staged: &Staged| *staged != Staged::Plotted || plotted.contains(p);
+        if self.browser.retain_staged(still) {
+            self.refresh_available();
         }
         let mut keep_open = true;
         let mut do_ok = false;
@@ -1981,7 +1987,7 @@ fn staged_files(loaded: &[LoadedTrace]) -> Vec<(PathBuf, Staged)> {
 fn reconcile(
     mut prev: Vec<LoadedTrace>,
     staged: Vec<(PathBuf, Staged)>,
-    mut read: impl FnMut(&std::path::Path, GraphItem) -> (Vec<LoadedTrace>, Vec<String>),
+    mut read: impl FnMut(&Path, GraphItem) -> (Vec<LoadedTrace>, Vec<String>),
 ) -> (Vec<LoadedTrace>, Vec<(PathBuf, String)>) {
     let mut loaded = Vec::new();
     let mut failures = Vec::new();

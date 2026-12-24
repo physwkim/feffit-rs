@@ -856,6 +856,8 @@ versioned independently.
 - A file taken off in Plot Data's picker and picked again is read again,
   as the graph item picked by then. It kept its earlier curves, a
   transmission scan picked again as fluorescence its transmission.
+- A file removed in the Plot Data window while the picker is open leaves
+  the selection there too. OK plotted it again.
 
 ## [0.4.1] - 2026-12-17
 
