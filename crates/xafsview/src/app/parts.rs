@@ -212,10 +212,15 @@ fn fits<'a>(plots: impl IntoIterator<Item = &'a FeffitPlot>) -> Made {
 
 impl Work for FeffitUi {
     fn work(&self, _: &Groups) -> Vec<Made> {
-        vec![
-            Made::Many(self.path_count(), "FEFF path"),
-            fits(self.plot()),
-        ]
+        let mut all = vec![Made::Many(self.path_count(), "FEFF path")];
+        if self.has_own_parameters() {
+            all.push(Made::One("the global variables"));
+        }
+        if self.has_own_functions() {
+            all.push(Made::One("the user defined functions"));
+        }
+        all.push(fits(self.plot()));
+        all
     }
 }
 

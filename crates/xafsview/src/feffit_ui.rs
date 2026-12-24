@@ -2540,6 +2540,16 @@ impl FeffitUi {
         s
     }
 
+    /// Whether the table is another than a new session starts with.
+    pub fn has_own_parameters(&self) -> bool {
+        self.param_values() != Self::default().param_values()
+    }
+
+    /// Whether the user defined functions are others than a new session's.
+    pub fn has_own_functions(&self) -> bool {
+        self.user_funcs != Self::default().user_funcs
+    }
+
     /// Whether any enabled path is loaded (the fit needs at least one).
     pub fn has_enabled_path(&self) -> bool {
         self.paths.iter().any(|p| p.enabled)

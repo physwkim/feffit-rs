@@ -1237,6 +1237,55 @@ fn a_part_no_file_holds_is_asked_about() {
     user.gone();
 }
 
+#[test]
+fn a_table_of_variables_alone_is_asked_about() {
+    use crate::mcp::McpRequest;
+    use egui::accesskit::Role;
+    let mut user = User::new("askvariables");
+    user.h.state_mut().remove_group(0);
+    user.h.state_mut().tab = Tab::Feffit;
+    user.step();
+    let asked = |user: &mut User, held: &[&str]| {
+        assert_eq!(user.close(), !held.is_empty());
+        assert_eq!(user.question().get(3..).unwrap_or(&[]), held);
+        if !held.is_empty() {
+            user.answer("Cancel");
+        }
+    };
+    // One taken away, and all as they were.
+    user.h.get_all_by_label("Remove").last().unwrap().click();
+    user.step();
+    user.step();
+    asked(&mut user, &["the global variables"]);
+    let set = |user: &mut User, name: &str, value: f64| {
+        let row = json!({"name": name, "kind": "vary", "value": value});
+        let args = json!({"feffit": {"params": [row]}});
+        let args = Box::new(serde_json::from_value(args).unwrap());
+        output_files::ask(&mut user.h, |reply| McpRequest::SetParams { args, reply }).unwrap();
+    };
+    set(&mut user, "alpha", 0.0);
+    let functions = |user: &mut User, text: &str| {
+        let boxes = user.h.get_all_by_role(Role::MultilineTextInput);
+        let typed = boxes.last().unwrap();
+        typed.focus();
+        typed.type_text(text);
+        user.step();
+        user.step();
+    };
+    functions(&mut user, "%set x = 1");
+    asked(&mut user, &["the user defined functions"]);
+    set(&mut user, "alpha", 0.001);
+    asked(
+        &mut user,
+        &["the global variables", "the user defined functions"],
+    );
+
+    user.h = harness();
+    set(&mut user, "alpha", 0.0);
+    asked(&mut user, &[]);
+    user.gone();
+}
+
 /// It is not in what a session is known again by.
 #[test]
 fn a_part_no_file_holds_is_let_go_of_as_it_is_at_the_answer() {
