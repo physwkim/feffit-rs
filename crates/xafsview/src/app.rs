@@ -4880,8 +4880,8 @@ impl XafsViewApp {
             .parent()
             .map(std::path::Path::to_path_buf)
             .unwrap_or_default();
-        let unresolved = match self.feffit.apply_inp(&inp) {
-            Ok(unresolved) => unresolved,
+        let applied = match self.feffit.apply_inp(&inp) {
+            Ok(applied) => applied,
             Err(e) => {
                 let outcome = Err(format!("Did not load {}: {e}.", path.display()));
                 self.report_outcome(&outcome);
@@ -4922,19 +4922,26 @@ impl XafsViewApp {
         }
 
         self.replot_active_tab();
-        let unresolved = if unresolved.is_empty() {
+        let unresolved = if applied.unresolved.is_empty() {
             String::new()
         } else {
             format!(
                 " Guess start value not evaluable, set to 0: {}.",
-                unresolved.join(", ")
+                applied.unresolved.join(", ")
             )
         };
-        let told = if inp.told.is_empty() {
-            ""
-        } else {
-            " Not every line is read as it stands (see the log)."
-        };
+        let mut log = inp.told;
+        let mut told = String::new();
+        if !log.is_empty() {
+            told.push_str(" Not every line is read as it stands (see the log).");
+        }
+        if !applied.kept.is_empty() {
+            told.push_str(" Settings with no value read stay as they were (see the log).");
+            log.push(format!(
+                "No value is read for these settings, which stay as they were: {}.",
+                applied.kept.join(", ")
+            ));
+        }
         let outcome = if missing.is_empty() {
             Ok(format!(
                 "Loaded inp: {nvars} variable(s), {loaded}/{npaths} path(s).{told}{differing}{unresolved}"
@@ -4945,9 +4952,9 @@ impl XafsViewApp {
                 missing.len()
             ))
         };
-        let told = inp.told.into_iter().map(LogEntry::info);
+        let log = log.into_iter().map(LogEntry::info);
         self.status
-            .report(outcome, missing.into_iter().chain(told).collect())
+            .report(outcome, missing.into_iter().chain(log).collect())
     }
 
     /// The files of a `feffit.inp`'s `paths`: where it names them from its own

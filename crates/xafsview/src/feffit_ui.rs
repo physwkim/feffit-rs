@@ -501,6 +501,16 @@ const STANDARD_VARS: [(&str, f64, &str); 5] = [
     ),
 ];
 
+/// What the tab made of a `feffit.inp` beside taking it over.
+#[derive(Debug, Default)]
+pub struct Applied {
+    /// The `guess` variables whose expression has no value: they start at 0.
+    pub unresolved: Vec<String>,
+    /// The settings the file does not give, each with the tab's value, which
+    /// stays: what FEFFIT takes for them is not known here.
+    pub kept: Vec<String>,
+}
+
 /// Parse the "user defined functions" box: each `%set NAME = EXPR` line yields a
 /// `(name, expr)` pair (blank lines, `%`-comments and a trailing `!`/`#`
 /// comment are ignored), the way the original XAFSView's UDF block defines
@@ -659,6 +669,20 @@ fn value_of(text: &str) -> Option<f64> {
     text.parse().ok().filter(|v: &f64| v.is_finite())
 }
 
+/// The setting a file gives, else the one held, told in `kept`.
+fn or_kept<T: Copy, S: std::fmt::Display>(
+    kept: &mut Vec<String>,
+    name: &str,
+    given: Option<T>,
+    held: T,
+    shown: impl Fn(T) -> S,
+) -> T {
+    given.unwrap_or_else(|| {
+        kept.push(format!("{name} = {}", shown(held)));
+        held
+    })
+}
+
 /// Puts `value` in the one place the tab has for it.
 fn put<T: PartialEq + std::fmt::Display>(place: &mut Option<T>, value: T) -> Result<(), String> {
     let told = match place {
@@ -711,8 +735,7 @@ fn respell(expr: &str, defined: &[String]) -> String {
 
 /// A parsed UWXAFS `feffit.inp` (the subset XAFSView writes): FT-window
 /// parameters, the fit/no-fit flag, user functions, variables, and path
-/// entries. Window fields are `Option` so an absent key leaves the current
-/// value intact on apply.
+/// entries. `None` is what no line says.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FeffitInp {
     pub kmin: Option<f64>,
@@ -2111,54 +2134,43 @@ impl FeffitUi {
     /// path list is cleared; the app loads each `.dat` file and re-adds it with
     /// [`add_inp_path`](Self::add_inp_path). Clears any stale result/plot.
     ///
+    /// The file describes the whole fit: without a word on them it is a fit, in
+    /// R space, and the ranges it does not give are [`kept`](Applied::kept).
+    ///
     /// A `set` expression becomes a constraint row; a `guess` expression is
-    /// evaluated once for its starting value. Returns the names of `guess`
-    /// variables whose expression could not be evaluated (they start at 0).
+    /// evaluated once for its starting value.
     ///
     /// An input with no variables and no paths is refused, changing nothing: it
     /// is not a `feffit.inp` (FEFF's `feff.inp` shares the extension). So is one
     /// that is [`refused`](FeffitInp::refused).
-    pub fn apply_inp(&mut self, inp: &FeffitInp) -> Result<Vec<String>, String> {
+    pub fn apply_inp(&mut self, inp: &FeffitInp) -> Result<Applied, String> {
         if let Some(problem) = &inp.refused {
             return Err(problem.clone());
         }
         if inp.vars.is_empty() && inp.paths.is_empty() {
             return Err("it has no variables and no paths, so it is not a feffit.inp".to_owned());
         }
-        if let Some(v) = inp.kmin {
-            self.ft.kmin = v;
-        }
-        if let Some(v) = inp.kmax {
-            self.ft.kmax = v;
-        }
-        if let Some(v) = inp.dk {
-            self.ft.dk = v;
-        }
-        if let Some(v) = inp.rmin {
-            self.ft.rmin = v;
-        }
-        if let Some(v) = inp.rmax {
-            self.ft.rmax = v;
-        }
-        if let Some(v) = inp.dr {
-            self.ft.dr = v;
-        }
-        if let Some(v) = inp.kweight {
-            self.ft.kweight = v;
-        }
-        // iwindo = 1 is the UWXAFS Hanning window (the only code XAFSView writes);
-        // other codes are left unmapped (no reference table) so the window keeps
-        // its current value.
-        if inp.iwindo == Some(1) {
-            self.ft.kwindow = Window::Hanning;
-            self.ft.rwindow = Window::Hanning;
-        }
-        if let Some(space) = inp.fitspace {
-            self.ft.fitspace = space;
-        }
-        if let Some(nofit) = inp.nofit {
-            self.fit_mode = if nofit { FitMode::NoFit } else { FitMode::Fit };
-        }
+        // Its one code that is read, 1, is the Hanning window.
+        let window = inp.iwindo.map(|_| Window::Hanning);
+        let held = &self.ft;
+        let mut kept = Vec::new();
+        let mut number = |name, given, held| or_kept(&mut kept, name, given, held, |v: f64| v);
+        self.ft = FtSettings {
+            kmin: number("kmin", inp.kmin, held.kmin),
+            kmax: number("kmax", inp.kmax, held.kmax),
+            dk: number("dk", inp.dk, held.dk),
+            rmin: number("rmin", inp.rmin, held.rmin),
+            rmax: number("rmax", inp.rmax, held.rmax),
+            dr: number("dr", inp.dr, held.dr),
+            kweight: or_kept(&mut kept, "kweight", inp.kweight, held.kweight, |w| w),
+            kwindow: or_kept(&mut kept, "k window", window, held.kwindow, window_name),
+            rwindow: or_kept(&mut kept, "R window", window, held.rwindow, window_name),
+            fitspace: inp.fitspace.unwrap_or(FitSpace::R),
+        };
+        self.fit_mode = match inp.nofit {
+            Some(true) => FitMode::NoFit,
+            Some(false) | None => FitMode::Fit,
+        };
         self.user_funcs = inp.user_funcs.clone();
         let mut known: std::collections::HashMap<String, f64> = inp
             .vars
@@ -2201,7 +2213,7 @@ impl FeffitUi {
         self.selected_path = 0;
         self.param_undo = None;
         self.clear_outcome();
-        Ok(unresolved)
+        Ok(Applied { unresolved, kept })
     }
 
     /// Forget the last run's result and plot.
@@ -3409,7 +3421,7 @@ mod tests {
             "set a = 0.5\nset drcorr = 0.01 * reff\nguess b = 2 * a\nguess c = nowhere\n",
         );
         let mut ui = FeffitUi::default();
-        let unresolved = ui.apply_inp(&inp).expect("a feffit.inp");
+        let unresolved = ui.apply_inp(&inp).expect("a feffit.inp").unresolved;
         let row = |n: &str| ui.params.iter().find(|p| p.name == n).expect(n);
         assert!(matches!(row("a").kind, ParamKind::Fixed) && row("a").value == 0.5);
         assert!(matches!(row("drcorr").kind, ParamKind::Expr));

@@ -5,6 +5,7 @@ use serde_json::json;
 
 use super::*;
 use crate::feffit_ui::{DK, DR, FtSettings, KMAX, KMIN, KWEIGHT, RMAX, RMIN};
+use feffit::xasdata::Window;
 
 /// A program that loads the text of a `feffit.inp` beside two path files.
 struct Inp(Box<ToolBench>);
@@ -38,6 +39,7 @@ impl Inp {
 fn the_values_of_path_0_are_those_of_every_path_without_its_own() {
     let mut tab = Inp::new("inpzero");
     let vars = "guess amp = 0.9\nguess enot = 1.5\nguess ss = 0.003\nset n = 6\n";
+    let vars = INP_SETTINGS.to_owned() + vars;
     let of_all = "s02 0 amp\ne0 0 enot\nsigma2 0 ss\ndelr 0 0.01 * reff\ndegen 0 n\n";
     let paths = "path 1 feff0001.dat\npath 2 feff0002.dat\ns02 2 amp * 0.5\n";
     let each = "path 1 feff0001.dat\ns02 1 amp\ne0 1 enot\nsigma2 1 ss\ndelr 1 0.01 * reff\n\
@@ -68,6 +70,12 @@ fn the_values_of_path_0_are_those_of_every_path_without_its_own() {
 /// What the outcome says where the log names lines of the file.
 const TOLD: &str = " Not every line is read as it stands (see the log).";
 
+/// What a load says of the settings no value is read for.
+const STAY: &str = " Settings with no value read stay as they were (see the log).";
+
+/// What the log says of them, before their names.
+const KEPT: &str = "No value is read for these settings, which stay as they were: ";
+
 /// A `feffit.inp` with one line of each kind, as XAFSView spells them.
 const PLAIN: &str = "\
 nofit = false
@@ -76,6 +84,7 @@ dk = 0.5
 rmin = 1.2 rmax = 3.2
 dr = 0.2
 kweight = 3
+iwindo = 1
 fit_space = q
 guess amp = 0.9
 guess enot = 1.5
@@ -207,7 +216,7 @@ fn a_feffit_inp_of_demeter_gives_the_fit_that_xafsviews_gives() {
     let ours = "\
 nofit = false
 kmin = 3.5 kmax = 11.5 dk = 0.5 rmin = 1.2 rmax = 3.2 dr = 0.2
-kweight = 3
+kweight = 3 iwindo = 1
 end
 guess Amp = 0.9
 guess enot = 1.5
@@ -227,8 +236,10 @@ sigma2 1 ss + 1E-4
     };
     let want = fit(ours, "");
     assert!(want.contains("enot"), "{want}");
-    let after_end = format!("{TOLD}\n1 line(s) after \"end\" not read.");
-    assert_eq!(fit(demeter, &after_end), want);
+    let windows = "k window = Hanning, R window = Hanning";
+    let after_end = "1 line(s) after \"end\" not read.";
+    let told = format!("{TOLD}{STAY}\n{after_end}\n{KEPT}{windows}.");
+    assert_eq!(fit(demeter, &told), want);
     std::fs::remove_dir_all(&tab.0.dir).unwrap();
 }
 
@@ -473,6 +484,83 @@ fn a_path_without_a_line_that_names_its_file_is_named() {
          path 2 has lines, but none that names its feff path file\n\
          path 3, gone.dat: feff path file not found\n\
          path 4 has lines, but none that names its feff path file"
+    );
+    std::fs::remove_dir_all(&tab.0.dir).unwrap();
+}
+
+/// A file describes the whole fit: of the one loaded before it nothing is left
+/// but the settings that are named as kept.
+#[test]
+fn a_feffit_inp_gives_the_same_tab_whatever_was_loaded_before() {
+    let mut tab = Inp::new("inpafter");
+    let paths = "path 1 feff0001.dat\npath 2 feff0002.dat\n";
+    let files = [
+        PLAIN.to_owned(),
+        format!("guess amp = 0.9\ns02 0 amp\n{paths}"),
+        format!("nofit = true\nnodegen\niwindo = 1\n%set twice = 2 * amp\nset amp = 1\n{paths}"),
+        format!("kspfit\nkmin 2 kmax 9 dk 2\nrmin 0.5 rmax 5 dr 1\nkw 1\nset x = 1\n{paths}"),
+        "qspfit\nkmin = 4.5\nset amp = 0.7\n".to_owned(),
+    ];
+    let new_tab = |tab: &mut Inp| {
+        let feffit = &mut tab.0.h.state_mut().feffit;
+        *feffit = FeffitUi::default();
+        feffit.ft_mut().kwindow = Window::Kaiser;
+    };
+    for file in &files {
+        for before in &files {
+            new_tab(&mut tab);
+            tab.load(before).unwrap();
+            let held = tab.0.h.state_mut().feffit.ft_mut().clone();
+            let said = tab.load(file).unwrap();
+            let after_it = tab.0.h.state().feffit.fit_inputs();
+            new_tab(&mut tab);
+            tab.load(file).unwrap();
+            let ft = tab.0.h.state_mut().feffit.ft_mut();
+            let kept = said.split_once(KEPT).map_or("", |(_, kept)| kept);
+            for name in kept
+                .split_terminator([',', '.'])
+                .filter_map(|k| k.split_once(" = "))
+            {
+                match name.0.trim() {
+                    "kmin" => ft.kmin = held.kmin,
+                    "kmax" => ft.kmax = held.kmax,
+                    "dk" => ft.dk = held.dk,
+                    "rmin" => ft.rmin = held.rmin,
+                    "rmax" => ft.rmax = held.rmax,
+                    "dr" => ft.dr = held.dr,
+                    "kweight" => ft.kweight = held.kweight,
+                    "k window" => ft.kwindow = held.kwindow,
+                    "R window" => ft.rwindow = held.rwindow,
+                    other => panic!("{other} is kept"),
+                }
+            }
+            let alone = tab.0.h.state().feffit.fit_inputs();
+            assert!(after_it == alone, "after\n{before}\nthe file\n{file}{said}");
+        }
+    }
+    std::fs::remove_dir_all(&tab.0.dir).unwrap();
+}
+
+/// A setting is kept, and named with its value, where no value is read for it:
+/// there is none, or the tab cannot hold it.
+#[test]
+fn a_setting_a_feffit_inp_does_not_give_is_named_with_the_value_that_stays() {
+    let mut tab = Inp::new("inpkept");
+    let loaded = "Loaded inp: 1 variable(s), 0/0 path(s).";
+    let said = tab.load("set a = 1\n").unwrap();
+    let all = "kmin = 3, kmax = 14, dk = 1, rmin = 1.4, rmax = 3, dr = 0, kweight = 2, \
+               k window = Hanning, R window = Hanning";
+    assert_eq!(said, format!("{loaded}{STAY}\n{KEPT}{all}."));
+    let bare = tab.0.h.state().feffit.fit_inputs();
+    tab.load("nofit = false\nfit_space = r\nset a = 1\n")
+        .unwrap();
+    assert!(tab.0.h.state().feffit.fit_inputs() == bare, "a fit in R");
+    let given = "kmin 4 dk 2 rmin 1 rmax 4 dr 0.5 kw 3 iwindo 1\n";
+    let said = tab.load(&format!("{given}kmax = 22\nset a = 1\n")).unwrap();
+    let line = "The line \"kmax = 22\": kmax is not read, as 22 is outside 6..=20.";
+    assert_eq!(
+        said,
+        format!("{loaded}{TOLD}{STAY}\n{line}\n{KEPT}kmax = 14.")
     );
     std::fs::remove_dir_all(&tab.0.dir).unwrap();
 }

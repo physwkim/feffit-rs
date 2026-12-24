@@ -840,6 +840,7 @@ mod tests {
                 "kmin = 3 kmax = 11\nset a = 1\n",
             ))
             .expect("a feffit.inp");
+        template.set_fit_mode(crate::feffit_ui::FitMode::OnlyFt);
         let mut b = FeffitBatch::default();
         b.set_runs(&groups, compute_runs(vec![0], &groups, &template, &|_| {}));
         let files = b.feffit_output_files(&groups);

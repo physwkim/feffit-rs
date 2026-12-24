@@ -34,6 +34,9 @@ fn folder(test: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
     dir
 }
 
+/// Every setting a `feffit.inp` can give, so that a load names none as kept.
+const INP_SETTINGS: &str = "kmin 3 kmax 12 dk 1 rmin 1 rmax 3 dr 0 kw 2 iwindo 1\n";
+
 fn put_files(dir: &std::path::Path, files: &[(&str, &str)]) {
     for (name, text) in files {
         std::fs::write(dir.join(name), text).unwrap();
@@ -8920,10 +8923,10 @@ mod output_files {
         let mut h = harness();
         h.state_mut().session.folders.atoms_dir = Some(dir.join("Atoms"));
         let mut import = |numbers: &[u32]| {
-            let inp: String = (numbers.iter())
+            let paths: String = (numbers.iter())
                 .map(|n| format!("path {n} feff{n:04}.dat\n"))
                 .collect();
-            std::fs::write(dir.join("fit.inp"), inp).unwrap();
+            std::fs::write(dir.join("fit.inp"), INP_SETTINGS.to_owned() + &paths).unwrap();
             let args = serde_json::json!({ "action": "load_inp", "path": dir.join("fit.inp") });
             let args = serde_json::from_value(args).unwrap();
             ask(&mut h, |reply| crate::mcp::McpRequest::FeffitFile {
@@ -9651,7 +9654,7 @@ mod output_files {
     /// whichever folder that went to, and says so when another run's differ.
     #[test]
     fn a_feffit_inp_takes_the_last_runs_path_files() {
-        let one = "path 1 feff0001.dat\n";
+        let one = &format!("{INP_SETTINGS}path 1 feff0001.dat\n");
         let dir = folder("inppaths", &[("fit.inp", one)]);
         let atoms = dir.join("Atoms");
         let own = atoms.join("feff_2");

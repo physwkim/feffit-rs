@@ -826,6 +826,10 @@ versioned independently.
   or the one the scan was read from, and are refused with the reason
   where there is none; a source folder that was removed is not made
   again.
+- Load inp takes a `feffit.inp` as the whole fit: without a `nofit` line
+  it is a fit, without a fit space it is in R space, whatever the tab or
+  the file loaded before had set; the log names each setting the file
+  gives no value for, with the value that stays.
 
 ## [0.4.1] - 2026-12-17
 
