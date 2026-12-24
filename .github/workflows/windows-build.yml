@@ -176,4 +176,4 @@ jobs:
           FEFF8L_DIR: ${{ github.workspace }}/crates/xafsview/assets/feff8l/win64
         run: |
           export PATH="/c/Users/runneradmin/.cargo/bin:/mingw64/bin:$PATH"
-          cargo test --workspace --target x86_64-pc-windows-gnu -- --nocapture
+          cargo test --workspace --no-fail-fast --target x86_64-pc-windows-gnu -- --nocapture
