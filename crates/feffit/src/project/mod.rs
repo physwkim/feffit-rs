@@ -16,6 +16,7 @@ mod plot;
 mod record;
 mod tree;
 
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
 use std::io;
@@ -371,7 +372,7 @@ fn followed(path: &Path) -> io::Result<PathBuf> {
 }
 
 /// The new file of a save. Every save to one place gives it the same name, so
-/// that no more than one is ever left there.
+/// that no more than one is ever left there, and no save to another place does.
 struct New {
     path: PathBuf,
     file: fs::File,
@@ -382,13 +383,32 @@ impl New {
     /// one folder does a rename replace a file in one step.
     fn beside(target: &Path, options: &fs::OpenOptions) -> io::Result<New> {
         let name = target.file_name().unwrap_or_default();
-        let mut name = name.to_string_lossy().into_owned();
-        // It can be as long as the system allows without the rest.
-        while name.len() > 128 {
-            name.pop();
-        }
         let folder = target.parent().unwrap_or(Path::new(""));
-        let path = folder.join(format!(".{name}.saving"));
+        let mut whole = OsString::from(".");
+        whole.push(name);
+        whole.push(".saving");
+        match New::at(folder.join(whole), options) {
+            // `name` can be as long as the system allows without the rest.
+            Err(e) if e.kind() == io::ErrorKind::InvalidFilename => {
+                New::at(folder.join(New::short(name)), options)
+            }
+            made => made,
+        }
+    }
+
+    /// What stands for a `name` that is too long. Other versions of the program
+    /// have to come to the same, and the end is one no whole name gets.
+    fn short(name: &OsStr) -> String {
+        let mut sum = flate2::Crc::new();
+        sum.update(name.as_encoded_bytes());
+        let mut start = name.to_string_lossy().into_owned();
+        while start.len() > 100 {
+            start.pop();
+        }
+        format!(".{start}.saving-{:08x}", sum.sum())
+    }
+
+    fn at(path: PathBuf, options: &fs::OpenOptions) -> io::Result<New> {
         for _ in 0..10 {
             match options.open(&path) {
                 Ok(file) => return Ok(New { path, file }),

@@ -1527,10 +1527,12 @@ impl Saver {
             new.is_ok_and(|new| new.len() > 0 && new.modified().unwrap() > begun)
         };
         while program.try_wait().unwrap().is_none() {
-            let names = beside(path)
-                .into_iter()
-                .filter(|name| name.starts_with('.'));
-            if let Some(new) = names.map(|name| path.with_file_name(name)).find(written) {
+            let files = fs::read_dir(path.parent().unwrap()).unwrap();
+            let mut hidden = files.map(|file| file.unwrap().path()).filter(|file| {
+                let name = file.file_name().unwrap();
+                name.as_encoded_bytes().starts_with(b".")
+            });
+            if let Some(new) = hidden.find(written) {
                 return Saver { program, new };
             }
             thread::sleep(Duration::from_millis(1));
@@ -1580,6 +1582,41 @@ fn a_save_beside_another_is_refused_and_does_not_disturb_it() {
     assert!(program.wait().unwrap().success());
     assert_eq!(open(&path).unwrap().members.len(), 3_000);
     assert_eq!(beside(&path), ["a.h5"]);
+}
+
+/// Saves to `second` while another program saves to `first`, which stays closed
+/// to other saves until that is done. Returns the file the other one wrote.
+fn save_beside(first: &Path, second: &Path) -> PathBuf {
+    let new = Saver::to(first).stop();
+    let writing = fs::File::open(&new).unwrap();
+    writing.lock().unwrap();
+    let error = write(first, &small()).unwrap_err().to_string();
+    assert_eq!(error, "another program is writing the file");
+    write(second, &small()).unwrap();
+    assert!(new.exists());
+    drop(writing);
+    write(first, &small()).unwrap();
+    assert!(!new.exists());
+    new
+}
+
+/// A name can have 255 bytes. That of the file written first is made in the
+/// same way by every program, or they do not see each other.
+#[test]
+fn a_save_does_not_hinder_one_to_a_similar_name() {
+    let folder = Folder::new("names");
+    let long = "x".repeat(251);
+    let cut = |sum: &str| format!(".{}.saving-{sum}", &long[..100]);
+    for (length, new) in [
+        (4, ".1.h5.saving".to_owned()),
+        (247, format!(".{}1.h5.saving", &long[..243])),
+        (248, cut("1154ea6b")),
+        (255, cut("f1e48910")),
+    ] {
+        let named = |end| folder.join(format!("{}{end}", &long[..length - 4]));
+        let written = save_beside(&named("1.h5"), &named("2.h5"));
+        assert_eq!(written.file_name().unwrap(), &new[..], "{length}");
+    }
 }
 
 #[test]
@@ -1801,6 +1838,23 @@ mod unix {
         assert_eq!(write(&path, &small()).unwrap(), None);
         assert_eq!(open(&path).unwrap(), small());
         fs::set_permissions(&inner, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    /// Not every system has files with such names.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_save_does_not_hinder_one_to_a_name_that_is_no_text_either() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let folder = Folder::new("no text");
+        for before in [0, 250] {
+            let [first, second] = [b"\xfe.h5", b"\xff.h5"].map(|end| {
+                let name = [&vec![b'x'; before][..], end].concat();
+                folder.join("a").with_file_name(OsStr::from_bytes(&name))
+            });
+            save_beside(&first, &second);
+        }
     }
 
     /// As another save does it where the file system has no locks.
