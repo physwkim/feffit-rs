@@ -104,7 +104,7 @@ impl Group {
     /// `drawn`, the main one first, against the list at `axis`, wherever that
     /// is. A main one that is a table is a map, each row a line of it. A curve
     /// without a point is left out, and a section without a curve becomes an
-    /// NXcollection.
+    /// NXcollection. The first plot is the `default` of each group it is in.
     pub fn plot(&mut self, section: &str, axis: &str, drawn: &[&str]) {
         let text = |text: &str| Attribute::Text(text.to_owned());
         let drawn: Vec<String> = drawn
@@ -148,6 +148,14 @@ impl Group {
             let beside = Attribute::Texts(beside.to_vec());
             plot.attributes
                 .insert("auxiliary_signals".to_owned(), beside);
+        }
+        for (at, _) in section.match_indices('/').chain([(section.len(), "")]) {
+            let (home, name) = section[..at]
+                .rsplit_once('/')
+                .unwrap_or(("", &section[..at]));
+            if let Some(home) = group_at(self, home) {
+                home.show_first(name);
+            }
         }
     }
 }

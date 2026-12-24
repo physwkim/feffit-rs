@@ -845,16 +845,18 @@ fn the_groups_of_a_project_are_numbered_without_a_gap() {
     assert_eq!(moved("g00002", "g00004"), "/g00002");
     assert_eq!(moved("g00001", "g1"), "/g00001");
     assert_eq!(moved("g00003", "g3"), "/g00003");
-    for default in [None, Some("g00002"), Some("g00004")] {
+    let shows = |name: &str| {
         let mut root = root.clone();
-        root.attributes.remove("default");
-        if let Some(name) = default {
-            root.attributes
-                .insert("default".into(), Attribute::Text(name.into()));
-        }
-        let (place, problem) = refused(&again, root);
-        assert_eq!((&*place, &*problem), ("/@default", "is not g00001"));
-    }
+        let name = Attribute::Text(name.into());
+        root.attributes.insert("default".into(), name);
+        root
+    };
+    assert_eq!(contents(&shows("g00001")), contents(&root));
+    let saved = again(shows("g00002")).unwrap();
+    assert_eq!(contents(&saved), contents(&root));
+    let (place, problem) = refused(&again, shows("g00004"));
+    assert_eq!(place, "/@default");
+    assert_eq!(problem, "does not name a member that is there");
 
     // Another part of a project stays for whoever knows it.
     let mut more = root.clone();
@@ -925,6 +927,7 @@ fn drawn(root: &Group) -> Vec<String> {
         }
         match member.attributes.get("default") {
             Some(Attribute::Text(section)) => found.push(format!("{entry} shows {section}")),
+            None => assert!(!found.iter().any(|plot| plot.starts_with(entry))),
             other => panic!("{entry}: {other:?}"),
         }
     }

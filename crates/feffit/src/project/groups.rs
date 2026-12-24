@@ -4,8 +4,8 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
 use super::ProjectError;
-use super::record::{PlaceInList, Stored, numbered, put, take};
-use super::tree::{Attribute, Group, Link, Member};
+use super::record::{DEFAULT, PlaceInList, Stored, numbered, put, take};
+use super::tree::{Group, Link, Member};
 use crate::record;
 use crate::xafsft::Window;
 use crate::xasdata::athena::{AthenaArgs, AthenaStatement, PerlValue, reading};
@@ -397,8 +397,6 @@ fn plots(group: &XasGroup, entry: &mut Group) -> Result<(), ProjectError> {
             plot.members.insert(name.to_owned(), Member::Link(link));
         }
     }
-    let shown = Attribute::Text(if only_chi { "chi_k" } else { "raw" }.to_owned());
-    entry.attributes.insert(DEFAULT.to_owned(), shown);
     Ok(())
 }
 
@@ -418,10 +416,6 @@ fn records(group: &mut XasGroup) -> impl Iterator<Item = (&'static str, &mut Ath
 pub fn put_groups(root: &mut Group, groups: &[XasGroup]) -> Result<(), ProjectError> {
     let mut readings: HashMap<u64, u64> = HashMap::new();
     for (name, group) in numbered("g").zip(groups) {
-        if name == FIRST {
-            let first = Attribute::Text(FIRST.to_owned());
-            root.attributes.insert(DEFAULT.to_owned(), first);
-        }
         let foil = group
             .reference
             .as_ref()
@@ -466,9 +460,8 @@ pub fn take_groups(root: &mut Group) -> Result<Vec<XasGroup>, ProjectError> {
         }
         groups.push(group);
     }
-    let first = (count > 0).then(|| Attribute::Text(FIRST.to_owned()));
-    if root.attributes.remove(DEFAULT) != first {
-        let problem = format!("is not {}", if count > 0 { FIRST } else { "to be there" });
+    if root.attributes.contains_key(DEFAULT) && root.shown().is_none() {
+        let problem = "does not name a member that is there";
         return Err(ProjectError::at(format!("/@{DEFAULT}"), problem));
     }
     Ok(groups)
@@ -479,8 +472,3 @@ pub fn take_groups(root: &mut Group) -> Result<Vec<XasGroup>, ProjectError> {
 pub fn place_of_group(at: usize) -> String {
     format!("/g{}", PlaceInList(at).member())
 }
-
-/// The attribute of the root, or of an entry, that says which member of it
-/// another program shows.
-const DEFAULT: &str = "default";
-const FIRST: &str = "g00001";

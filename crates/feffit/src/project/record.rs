@@ -15,6 +15,9 @@ type Done<T> = Result<T, ProjectError>;
 /// The attribute of a group that names those of its fields that are not set.
 const UNSET: &str = "unset";
 
+/// The attribute of a group that says which member of it other programs show.
+pub(super) const DEFAULT: &str = "default";
+
 /// A value that is one member of the tree.
 #[diagnostic::on_unimplemented(
     note = "a field that is a `usize` is marked `place` or `number` in `record!`"
@@ -114,10 +117,7 @@ impl<T: Stored> Field for T {
             });
             data.attributes.extend(said);
         }
-        match group.members.insert(name.to_owned(), member) {
-            None => Ok(()),
-            Some(_) => Err(ProjectError::at("", "is there twice").inside(name)),
-        }
+        group.add(name, member)
     }
 
     fn take(name: &str, group: &Group) -> Done<T> {
@@ -322,7 +322,7 @@ macro_rules! record {
                         $crate::record!(@tags [$($inner_units)?] $($($inner_tag = $inner_text),+)?),
                         &mut section,
                     ).map_err(|e| e.inside($section))?;)*
-                    group.members.insert($section.to_owned(), section.into());
+                    group.add($section, section.into())?;
                 )*
                 $($finish(self, group)?;)?
                 Ok(())
@@ -500,6 +500,41 @@ impl Group {
         }
     }
 
+    /// Puts `member` into it as `name`. Of a plot, or a group with one in it,
+    /// the first there is its `default`, what other programs show of it.
+    pub fn add(&mut self, name: &str, member: Member) -> Result<(), ProjectError> {
+        let has_plot = matches!(&member, Member::Group(group)
+            if ["signal", DEFAULT].iter().any(|says| group.attributes.contains_key(*says)));
+        if self.members.insert(name.to_owned(), member).is_some() {
+            return Err(ProjectError::at("", "is there twice").inside(name));
+        }
+        if has_plot {
+            self.show_first(name);
+        }
+        Ok(())
+    }
+
+    /// Makes its member `name` its `default` unless it has one.
+    pub(super) fn show_first(&mut self, name: &str) {
+        let shown = self.attributes.entry(DEFAULT.to_owned());
+        shown.or_insert_with(|| Attribute::Text(name.to_owned()));
+    }
+
+    /// The member that is its `default`, if it is there.
+    pub(super) fn shown(&self) -> Option<&str> {
+        match self.attributes.get(DEFAULT) {
+            Some(Attribute::Text(name)) if self.members.contains_key(name) => Some(name),
+            _ => None,
+        }
+    }
+
+    fn remove(&mut self, name: &str) -> Option<Member> {
+        if self.shown() == Some(name) {
+            self.attributes.remove(DEFAULT);
+        }
+        self.members.remove(name)
+    }
+
     /// Its member `name`, a group.
     pub fn section(&self, name: &str) -> Result<&Group, ProjectError> {
         let member = self.members.get(name).ok_or_else(|| not_there(name))?;
@@ -511,7 +546,9 @@ impl Group {
     pub fn take_field<T: Field>(&mut self, name: &str) -> Result<T, ProjectError> {
         let value = T::take(name, self)?;
         let mut found = Group::default();
-        found.members.extend(self.members.remove_entry(name));
+        if let Some(member) = self.remove(name) {
+            found.add(name, member)?;
+        }
         if let Some(Attribute::Texts(names)) = self.attributes.get_mut(UNSET)
             && names.last().is_some_and(|last| last == name)
         {
@@ -561,16 +598,14 @@ pub fn put<T: Stored>(root: &mut Group, name: &str, value: &T) -> Result<(), Pro
     let member = value.store().map_err(|e| e.inside(name))?;
     // Never a file that does not open again.
     read_whole::<T>(name, &member)?;
-    match root.members.insert(name.to_owned(), member) {
-        None => Ok(()),
-        Some(_) => Err(ProjectError::at("", "is there twice").inside(name)),
-    }
+    root.add(name, member)
 }
 
-/// Takes the member `name` out of `root`. It is refused if it is anything
-/// other than what [`put`] writes for the value.
+/// Takes the member `name` out of `root`, and the `default` that names it. It
+/// is refused if it is anything other than what [`put`] writes for the value,
+/// but for which of its members are the `default` ones.
 pub fn take<T: Stored>(root: &mut Group, name: &str) -> Result<T, ProjectError> {
-    let member = root.members.remove(name).ok_or_else(|| not_there(name))?;
+    let member = root.remove(name).ok_or_else(|| not_there(name))?;
     read_whole(name, &member)
 }
 
@@ -586,7 +621,10 @@ fn same(found: &Member, written: &Member) -> Done<()> {
     let other = || ProjectError::at("", "is not as this program writes it");
     match (found, written) {
         (Member::Group(found), Member::Group(written)) => {
-            same_attributes(&found.attributes, &written.attributes)?;
+            let another = found.shown().is_some() && written.attributes.contains_key(DEFAULT);
+            same_attributes(&found.attributes, &written.attributes, |name| {
+                another && name == DEFAULT
+            })?;
             for (name, member) in &found.members {
                 match written.members.get(name) {
                     Some(written) => same(member, written).map_err(|e| e.inside(name))?,
@@ -603,7 +641,7 @@ fn same(found: &Member, written: &Member) -> Done<()> {
             }
         }
         (Member::Data(found), Member::Data(written)) => {
-            same_attributes(&found.attributes, &written.attributes)?;
+            same_attributes(&found.attributes, &written.attributes, |_| false)?;
             let bits = |found: &[f64], written: &[f64]| {
                 (found.iter().map(|x| x.to_bits())).eq(written.iter().map(|x| x.to_bits()))
             };
@@ -627,11 +665,15 @@ fn same(found: &Member, written: &Member) -> Done<()> {
     }
 }
 
-fn same_attributes(found: &Attributes, written: &Attributes) -> Done<()> {
+fn same_attributes(
+    found: &Attributes,
+    written: &Attributes,
+    may_differ: impl Fn(&str) -> bool,
+) -> Done<()> {
     let at = |name: &str, problem: String| Err(ProjectError::at(format!("@{name}"), problem));
     for (name, attribute) in found {
         match written.get(name) {
-            Some(written) if written == attribute => {}
+            Some(written) if written == attribute || may_differ(name) => {}
             Some(written) => return at(name, format!("is {attribute:?}, not {written:?}")),
             None => return at(name, "is not known to this program".to_owned()),
         }

@@ -111,6 +111,35 @@ fn a_program_says_what_to_draw_of_its_own_records() {
 }
 
 #[test]
+fn every_group_with_a_plot_shows_the_first() {
+    let shown = |group: &Group| group.attributes.get("default").cloned();
+    let at = |root: &Group, name: &str| shown(root.section(name).unwrap());
+    let mut root = Group::default();
+    put(&mut root, "note", &"no plot".to_owned()).unwrap();
+    put(&mut root, "more", &vec![mixture(), mixture()]).unwrap();
+    put(&mut root, "a_later_one", &mixture()).unwrap();
+    assert_eq!(shown(&root), text("more"));
+    assert_eq!(at(&root, "more"), text("00001"));
+    assert_eq!(at(&root, "a_later_one"), text("sum"));
+
+    // Another program may choose another, but none that is not there.
+    let choose = |name: &str| {
+        let mut root = root.clone();
+        let Some(Member::Group(more)) = root.members.get_mut("more") else {
+            panic!("no group");
+        };
+        let name = Attribute::Text(name.into());
+        more.attributes.insert("default".into(), name);
+        take::<Vec<Mixture>>(&mut root, "more").map(|taken| (taken, root))
+    };
+    let (taken, left) = choose("00002").unwrap();
+    assert_eq!(taken, [mixture(), mixture()]);
+    assert_eq!(shown(&left), None);
+    let refused = choose("00003").unwrap_err().to_string();
+    assert!(refused.starts_with("/more@default: "), "{refused}");
+}
+
+#[test]
 fn a_programs_records_come_back_from_the_file() {
     let folder = Folder::new("plot_file");
     let path = folder.join("a.h5");
