@@ -1409,7 +1409,7 @@ pub struct ProjectArgs {
     /// (add the file's groups, and nothing else of it, to those there are).
     pub action: String,
     /// The `.h5` file. "save" without it writes the file the session was opened
-    /// from or last saved to.
+    /// from or last saved to, unless another program has changed that since.
     pub path: Option<McpPath>,
     /// Only "open": true to lose the work of the session that is in no file.
     /// Without it such a session refuses to be replaced, and says what it has.

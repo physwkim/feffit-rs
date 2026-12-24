@@ -1,12 +1,13 @@
 //! The file of the session: saving to it, and opening another, while the
 //! window goes on.
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Duration;
 
 use eframe::egui;
-use feffit::project::{Group, ProjectError};
+use feffit::project::{FileState, Group, ProjectError};
 
 use super::project::{Project, Saved};
 use super::unsaved::{Answer, Unsaved, digest};
@@ -21,12 +22,18 @@ use crate::status_log::LogEntry;
 /// with that or another.
 #[derive(Default)]
 pub(super) struct ProjectFile {
-    at: Option<PathBuf>,
-    /// The [`digest`] of what that file has.
-    kept: Option<u64>,
+    at: Option<Known>,
     doing: Doing,
     /// What is to be done once every save is.
     next: Option<Next>,
+}
+
+/// A project file as this program last read or wrote it.
+pub(super) struct Known {
+    path: PathBuf,
+    state: FileState,
+    /// The [`digest`] of what it has, unless another program changed that.
+    kept: Option<u64>,
 }
 
 struct Next {
@@ -67,14 +74,19 @@ struct Opening {
 
 struct Saving {
     writing: Save,
-    /// The note on the file, and the [`digest`] of what it has.
-    written: Receiver<Result<(Option<String>, u64), String>>,
+    written: Receiver<Written>,
     /// The session as it was when each was asked for, none twice to one file.
     waiting: Vec<(Save, Group)>,
 }
 
+/// The file, and the note on it.
+type Written = Result<(Known, Option<String>), ProjectError>;
+
 struct Save {
     path: PathBuf,
+    /// Whether that is the file of the session, to be replaced only as it is
+    /// known.
+    own: bool,
     groups: usize,
     left_out: Vec<(&'static str, ProjectError)>,
     /// Those who asked for it over MCP, not answered yet.
@@ -99,20 +111,29 @@ impl Then {
 }
 
 impl Saving {
-    fn start(writing: Save, root: Group, waiting: Vec<(Save, Group)>) -> Self {
+    fn start(
+        writing: Save,
+        root: Group,
+        waiting: Vec<(Save, Group)>,
+        known: Option<&Known>,
+    ) -> Self {
         let (tx, written) = channel();
         let path = writing.path.clone();
+        let known = known.filter(|known| writing.own && known.path == path);
+        let expected = known.map(|known| known.state);
         #[cfg(test)]
         let held = HELD.take();
         std::thread::spawn(move || {
             #[cfg(test)]
             wait(held);
             let version = env!("CARGO_PKG_VERSION");
-            let saved = check_named(&path).and_then(|()| {
-                let saved = feffit::project::save(path, &root, "XAFSView", version, None);
-                saved.map(|(_, note)| note).map_err(|e| e.to_string())
-            });
-            let _ = tx.send(saved.map(|note| (note, digest(&root))));
+            let named = check_named(&path).map_err(|e| io::Error::other(e).into());
+            let saved = named
+                .and_then(|()| feffit::project::save(&path, &root, "XAFSView", version, expected));
+            let _ = tx.send(saved.map(|(state, note)| {
+                let kept = Some(digest(&root));
+                (Known { path, state, kept }, note)
+            }));
         });
         Self {
             writing,
@@ -133,7 +154,7 @@ impl ProjectFile {
     pub(super) fn target(&self) -> Option<&Path> {
         match &self.doing {
             Doing::Saving(saving) => Some(saving.last()),
-            _ => self.at.as_deref(),
+            _ => self.at.as_ref().map(|known| known.path.as_path()),
         }
     }
 
@@ -146,7 +167,7 @@ impl ProjectFile {
     }
 
     pub(super) fn kept(&self) -> Option<u64> {
-        self.kept
+        self.at.as_ref().and_then(|known| known.kept)
     }
 
     pub(super) fn reading(&self) -> bool {
@@ -218,7 +239,7 @@ impl XafsViewApp {
     /// Save to the file of the session; to one asked for where it has none.
     pub(super) fn save_project(&mut self) {
         match self.project_file.target() {
-            Some(path) => self.save_project_at(path.to_owned(), None),
+            Some(path) => self.save_project_at(path.to_owned(), true, None),
             None => self.save_project_dialog(),
         }
     }
@@ -226,7 +247,7 @@ impl XafsViewApp {
     pub(super) fn save_project_dialog(&mut self) {
         let name = (self.project_file.target()).map_or("xafsview.h5".to_owned(), file_name_of);
         if let Some(path) = self.project_dialog().set_file_name(name).save_file() {
-            self.save_project_at(path, None);
+            self.save_project_at(path, false, None);
         }
     }
 
@@ -259,8 +280,9 @@ impl XafsViewApp {
             ("add", Some(path)) => return self.add_groups_at(path, Some(call)),
             ("open" | "add", None) => "path: the file to open is needed".to_owned(),
             ("save", path) => {
+                let own = path.is_none();
                 match path.or_else(|| self.project_file.target().map(Path::to_owned)) {
-                    Some(path) => return self.save_project_at(path, Some(call)),
+                    Some(path) => return self.save_project_at(path, own, Some(call)),
                     None => "path: the file to save to is needed, for the session has none yet"
                         .to_owned(),
                 }
@@ -284,8 +306,9 @@ impl XafsViewApp {
     }
 
     /// Save the session as it is now to `path`. One save is written at a time;
-    /// this one waits for that, and an opening for this one.
-    fn save_project_at(&mut self, path: PathBuf, call: Option<McpCall>) {
+    /// this one waits for that, and an opening for this one. The session's `own`
+    /// file is not replaced where another program has changed it.
+    fn save_project_at(&mut self, path: PathBuf, own: bool, call: Option<McpCall>) {
         self.end_edits();
         let file = file_name_of(&path);
         let calls = Vec::from_iter(call);
@@ -298,23 +321,27 @@ impl XafsViewApp {
         };
         let mut save = Save {
             path,
+            own,
             groups: self.session.groups.len(),
             left_out,
             calls,
         };
+        let known = self.project_file.at.as_ref();
         let saving = match std::mem::take(&mut self.project_file.doing) {
-            Doing::Nothing | Doing::Closing => Saving::start(save, root, Vec::new()),
+            Doing::Nothing | Doing::Closing => Saving::start(save, root, Vec::new(), known),
             Doing::Reading(opening) => {
                 self.jobs = Default::default();
                 let next = file_name_of(&opening.path);
                 (self.status).info(format!("{next}: will be opened once {file} is saved."));
                 self.project_file.next = Some(Then::Open(opening).into());
-                Saving::start(save, root, Vec::new())
+                Saving::start(save, root, Vec::new(), known)
             }
             Doing::Saving(mut saving) => {
                 let mut waiting = saving.waiting.iter();
                 if let Some(at) = waiting.position(|(waiting, _)| waiting.path == save.path) {
-                    save.calls.extend(saving.waiting.remove(at).0.calls);
+                    let (before, _) = saving.waiting.remove(at);
+                    save.own &= before.own;
+                    save.calls.extend(before.calls);
                 }
                 saving.waiting.push((save, root));
                 (self.status).info(format!(
@@ -491,9 +518,13 @@ impl XafsViewApp {
         self.jobs.start(&format!("Opening {file}"), 0, move |_| {
             #[cfg(test)]
             wait(held);
-            let read = feffit::project::open(from).and_then(|(root, _)| {
-                let kept = digest(&root);
-                Ok((Project::take(root)?, kept))
+            let read = feffit::project::open(&from).and_then(|(root, state)| {
+                let known = Known {
+                    path: from,
+                    state,
+                    kept: Some(digest(&root)),
+                };
+                Ok((Project::take(root)?, known))
             });
             let read = read.map_err(|e| e.to_string());
             Box::new(move |app: &mut Self| app.end_opening(read, &ctx))
@@ -518,13 +549,13 @@ impl XafsViewApp {
     /// Put what was read in place of the session, or say why there is nothing.
     pub(super) fn end_opening(
         &mut self,
-        read: Result<(Project, u64), String>,
+        read: Result<(Project, Known), String>,
         ctx: &egui::Context,
     ) {
         let Some(opening) = self.stop_reading() else {
             return;
         };
-        let (project, kept) = match read {
+        let (project, known) = match read {
             Ok(read) => read,
             Err(e) => return self.refuse_opening(opening, &format!("{e}.")),
         };
@@ -537,8 +568,7 @@ impl XafsViewApp {
         let Opening { path, calls, .. } = opening;
         let groups = 0..self.session.groups.len();
         let (opened, notes) = self.told_of(&file_name_of(&path), "opened", groups);
-        self.project_file.at = Some(path);
-        self.project_file.kept = Some(kept);
+        self.project_file.at = Some(known);
         self.tell_outcome(calls, Ok(opened), notes);
     }
 
@@ -614,7 +644,7 @@ impl XafsViewApp {
 
     /// End the save being written, whose writer died where there is no `written`,
     /// and start the next. What was to come after it does not, had it failed.
-    fn end_save(&mut self, written: Option<Result<(Option<String>, u64), String>>) {
+    fn end_save(&mut self, written: Option<Written>) {
         let Doing::Saving(saving) = std::mem::take(&mut self.project_file.doing) else {
             return;
         };
@@ -628,12 +658,13 @@ impl XafsViewApp {
             groups,
             left_out,
             mut calls,
+            ..
         } = writing;
         let file = file_name_of(&path);
+        let mut instead = "";
         let outcome = match written {
-            Some(Ok((note, kept))) => {
-                self.project_file.at = Some(path);
-                self.project_file.kept = Some(kept);
+            Some(Ok((known, note))) => {
+                self.project_file.at = Some(known);
                 let note = note.map_or_else(String::new, |note| format!("; {note}"));
                 let saved = format!("Saved {groups} group(s) to {file}");
                 if left_out.is_empty() {
@@ -644,7 +675,23 @@ impl XafsViewApp {
                     Err(format!("{saved} without {names} (see the log){note}"))
                 }
             }
-            Some(Err(e)) => Err(format!("{file}: not saved: {e}")),
+            Some(Err(e)) => {
+                match e {
+                    ProjectError::Foreign(_) => {
+                        instead = " \"Save project as…\" goes to another file.";
+                    }
+                    ProjectError::Changed => {
+                        instead = " \"Save project as…\" goes to another file, or replaces \
+                                   this one if it is chosen there.";
+                        // What was saved there is in no file now.
+                        if let Some(known) = &mut self.project_file.at {
+                            known.kept = None;
+                        }
+                    }
+                    _ => {}
+                }
+                Err(format!("{file}: not saved: {e}"))
+            }
             None => Err(format!(
                 "{file}: not saved: the writing stopped unexpectedly"
             )),
@@ -661,14 +708,15 @@ impl XafsViewApp {
                 if let Some(Then::Open(opening)) = then {
                     calls.extend(opening.calls);
                 }
-                Err(format!("{e}{not_done}."))
+                Err(format!("{e}{not_done}.{instead}"))
             }
         };
         self.tell_outcome(calls, outcome, left_out.collect());
 
         if !waiting.is_empty() {
             let (save, root) = waiting.remove(0);
-            self.project_file.doing = Doing::Saving(Saving::start(save, root, waiting));
+            let known = self.project_file.at.as_ref();
+            self.project_file.doing = Doing::Saving(Saving::start(save, root, waiting, known));
         }
     }
 }

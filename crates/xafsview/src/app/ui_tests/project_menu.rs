@@ -889,7 +889,8 @@ const ASKED: &str = "Save the session first?";
 impl User {
     /// The question's window, without its buttons.
     fn question(&mut self) -> Vec<String> {
-        // It is seen, and where it stays, from its second frame on.
+        // It is seen, and where it stays, from its third frame on.
+        self.step();
         self.step();
         let Some(heading) = self.h.query_by_label(ASKED) else {
             return Vec::new();
@@ -1210,4 +1211,104 @@ fn a_question_gives_way_to_what_answers_it() {
     assert!(user.question().is_empty() && !user.closed);
     assert_eq!(answer.text().unwrap(), "a.h5: opened 1 group(s).");
     user.gone();
+}
+
+const CHANGED: &str = "a.h5: not saved: another program has changed the file since it was last \
+                       read or saved, and it is not replaced";
+const INSTEAD: &str = ". \"Save project as…\" goes to another file, or replaces this one if it is \
+                       chosen there.";
+
+/// The file is the session's from an opening and from a save.
+#[test]
+fn a_project_another_program_changed_is_not_saved_over() {
+    let mut user = User::new("askchanged");
+    user.save_as("a.h5");
+    user.wait();
+    let save = |user: &mut User| {
+        user.save();
+        user.told()
+    };
+    let (saved, changed) = ("Saved 1 group(s) to a.h5.", format!("{CHANGED}{INSTEAD}"));
+    assert_eq!(save(&mut user), saved);
+    user.changed_by_another("a.h5");
+    assert_eq!(save(&mut user), changed);
+    let refused = user.call(json!({"action": "save"}));
+    user.wait();
+    assert_eq!(refused.text(), Err(changed.clone()));
+    assert_eq!(user.groups_in("a.h5"), 3);
+    // Neither is it by whoever leaves.
+    user.close();
+    user.answer("Save");
+    let stays = format!("{CHANGED}; the window stays open{INSTEAD}");
+    assert_eq!(user.told(), stays);
+    assert!(!user.closed);
+
+    user.save_as("a.h5");
+    assert_eq!(user.told(), saved);
+    assert_eq!(save(&mut user), saved);
+
+    user.open("a.h5");
+    user.wait();
+    user.changed_by_another("a.h5");
+    assert_eq!(save(&mut user), changed);
+    let named = user.call_save("a.h5");
+    user.wait();
+    assert_eq!(named.text().unwrap(), saved);
+    assert_eq!(save(&mut user), saved);
+
+    // One that is gone is made again.
+    std::fs::remove_file(user.dir.join("a.h5")).unwrap();
+    assert_eq!(save(&mut user), saved);
+
+    put_files(&user.dir, &[("beam.h5", "a scan")]);
+    user.save_as("beam.h5");
+    let refused = user.told();
+    let why = "beam.h5: not saved: a file is there that is not an XAFSView project, and it is \
+               not replaced: ";
+    assert!(refused.starts_with(why), "{refused}");
+    let instead = ". \"Save project as…\" goes to another file.";
+    assert!(refused.ends_with(instead), "{refused}");
+    assert_eq!(save(&mut user), saved);
+    user.gone();
+}
+
+/// A save that waits is of the file as the one before it leaves that, or as its
+/// user chose it.
+#[test]
+fn a_save_that_waits_knows_the_file_of_the_one_before() {
+    let mut user = User::new("askchangedwait");
+    user.two_paths_of_one_number();
+    let word = User::hold();
+    user.save_as("a.h5");
+    user.save();
+    word.send(()).unwrap();
+    let without = "Saved 1 group(s) to a.h5 without feffit (see the log).";
+    assert_eq!(user.told(), without);
+    user.save();
+    assert_eq!(user.told(), without);
+
+    let word = User::hold();
+    user.save_as("b.h5");
+    user.save_as("a.h5");
+    user.save();
+    user.changed_by_another("a.h5");
+    drop(word);
+    assert_eq!(user.told(), without);
+    assert_eq!(user.groups_in("a.h5"), 1);
+    user.gone();
+}
+
+impl User {
+    /// Let another program put its work, of three groups, in the place of a file.
+    fn changed_by_another(&mut self, name: &str) {
+        let count = self.groups();
+        while self.groups() < 3 {
+            self.add();
+        }
+        let Saved { root, .. } = self.h.state().put_project().unwrap();
+        feffit::project::save(self.dir.join(name), &root, "other", "1", None).unwrap();
+        while self.groups() > count {
+            self.h.state_mut().remove_group(count);
+        }
+    }
 }
