@@ -697,12 +697,12 @@ fn a_word_or_a_number_that_stands_for_nothing_is_refused_at_its_place() {
         [
             "athena/args",
             "foil/athena/args",
-            "settings/autobk/window",
-            "settings/ft/window",
-            "settings/xftr/window",
+            "settings/autobk/kwindow",
+            "settings/ft/kwindow",
+            "settings/xftr/rwindow",
             "source/columns/monitors",
-            "source/columns/mu/energy/unit_in_file",
-            "source/columns/mu/kind",
+            "source/columns/read_as/energy/unit_in_file",
+            "source/columns/read_as/kind",
             "source/columns/unit_in_file",
             "source/data_type",
             "source/e0_before_shift/00001/spectrum",
@@ -717,7 +717,7 @@ fn a_word_or_a_number_that_stands_for_nothing_is_refused_at_its_place() {
 
     // A column has one label.
     let mut changed = root.clone();
-    let columns = "/g00001/source/columns/labels/columns";
+    let columns = "/g00001/source/columns/labels/column";
     *member_at(&mut changed, columns) = Value::Wholes(vec![1, 1]).into();
     assert_eq!(refused(&again, changed).0, columns);
 
@@ -834,16 +834,16 @@ fn the_columns_of_a_group_are_counted_from_1() {
     };
     let root = tree_of(&[full(), foil, raw]);
     for (place, counted) in [
-        ("/g00001/source/columns/mu/energy/index", vec![2]),
-        ("/g00001/source/columns/mu/i0", vec![3]),
-        ("/g00001/source/columns/mu/channels", vec![8, 4, 6]),
+        ("/g00001/source/columns/read_as/energy/index", vec![2]),
+        ("/g00001/source/columns/read_as/i0", vec![3]),
+        ("/g00001/source/columns/read_as/channels", vec![8, 4, 6]),
         ("/g00001/source/columns/reference/it", vec![5]),
         ("/g00001/source/columns/reference/iref", vec![7]),
-        ("/g00001/source/columns/labels/columns", vec![2, 8]),
-        ("/g00002/source/columns/mu/energy/index", vec![1]),
-        ("/g00002/source/columns/mu/it", vec![3]),
-        ("/g00002/source/columns/mu/iref", vec![4]),
-        ("/g00003/source/columns/mu/mu", vec![2]),
+        ("/g00001/source/columns/labels/column", vec![2, 8]),
+        ("/g00002/source/columns/read_as/energy/index", vec![1]),
+        ("/g00002/source/columns/read_as/it", vec![3]),
+        ("/g00002/source/columns/read_as/iref", vec![4]),
+        ("/g00003/source/columns/read_as/mu", vec![2]),
     ] {
         let with = |numbers: &[i64]| {
             let mut root = root.clone();

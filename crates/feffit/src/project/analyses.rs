@@ -14,7 +14,7 @@ use crate::xasproc::pca::{PcaFit, PcaModel};
 type Done<T> = Result<T, ProjectError>;
 
 record! {
-    enum Edge { K = "K", L1 = "L1", L2 = "L2", L3 = "L3" }
+    enum Edge { K = "k", L1 = "l1", L2 = "l2", L3 = "l3" }
 }
 
 record! {
@@ -183,7 +183,7 @@ record! {
         chi_reduced as "reduced_chi_square",
         ndata: number,
         nvarys: number,
-        gave_up,
+        gave_up as "gave_up_after",
     }
     "curves": "NXdata" { energy in "eV", data, model, residual, components }
     with one_curve_for_each_lineshape
@@ -378,12 +378,12 @@ record! {
         weights,
         chi_square,
         data_scale,
-        gave_up,
+        gave_up as "gave_up_after",
     }
-    "curves": "NXcollection" { ydat as "data", yfit as "fit" }
+    "curves": "NXcollection" { ydat as "data", yfit as "model" }
     with as_long_as_its_data
 }
 
 fn as_long_as_its_data(_: &PcaFit, group: &mut Group) -> Done<()> {
-    group.check_length("curves/fit", "curves/data")
+    group.check_length("curves/model", "curves/data")
 }

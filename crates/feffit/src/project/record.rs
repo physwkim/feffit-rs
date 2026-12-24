@@ -276,7 +276,8 @@ impl<T: Record> Field for Flat<Vec<T>> {
 /// file, and `points: number` a [`Number`](crate::project::Number) as it is. It
 /// does not compile without. A pair of numbers is a range and two members, `emin`
 /// and `emax` for `range: ends as "e"`. A record marked `flat` has no group of
-/// its own: its fields are among the others.
+/// its own: its fields are among the others. Any other mark, as in
+/// `code: Word`, is a tuple struct that has the field's value in the file.
 ///
 /// A list of records is a group of numbered members. For a record of a few
 /// numbers and texts, `struct Peak: "NXparameters" in columns` makes it one group
@@ -460,11 +461,13 @@ macro_rules! record {
     (@put [flat] $value:ident) => { &$crate::project::Flat($value.clone()) };
     (@put [ends] $value:ident) => { &$crate::project::Ends($value.clone()) };
     (@put [number] $value:ident) => { &$crate::project::Number($value.clone()) };
+    (@put [$mark:ident] $value:ident) => { &$mark($value.clone()) };
     (@take [] $taken:expr) => { $taken };
     (@take [place] $taken:expr) => {{ let $crate::project::PlaceInList(value) = $taken; value }};
     (@take [flat] $taken:expr) => {{ let $crate::project::Flat(value) = $taken; value }};
     (@take [ends] $taken:expr) => {{ let $crate::project::Ends(value) = $taken; value }};
     (@take [number] $taken:expr) => {{ let $crate::project::Number(value) = $taken; value }};
+    (@take [$mark:ident] $taken:expr) => {{ let $mark(value) = $taken; value }};
     (@tags [] $($tag:ident = $text:literal),*) => { &[$((stringify!($tag), $text)),*] };
     (@tags [$units:literal] $($tag:ident = $text:literal),*) => {
         &[("units", $units) $(, (stringify!($tag), $text))*]

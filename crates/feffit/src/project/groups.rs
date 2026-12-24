@@ -30,7 +30,7 @@ record! {
         mu,
         i0,
         it,
-        iflu,
+        iflu as "fluorescence",
         iref,
         signal,
         stddev,
@@ -60,7 +60,7 @@ record! {
         norm2 in "eV" [relative_to = "e0"],
         nnorm: number,
         rbkg in "angstrom",
-        bkg_gave_up,
+        bkg_gave_up as "bkg_gave_up_after",
     }
     "normalization": "NXdata" {
         norm,
@@ -104,7 +104,7 @@ record! {
 record! {
     struct PreEdgeParams: "NXparameters" {
         e0 in "eV",
-        step,
+        step as "edge_step",
         nnorm: number,
         nvict,
         npre,
@@ -126,7 +126,7 @@ record! {
         kmax in "1/angstrom",
         kweight,
         dk in "1/angstrom",
-        win as "window",
+        win as "kwindow",
         nfft: number,
         kstep in "1/angstrom",
         nclamp: number,
@@ -143,7 +143,7 @@ record! {
         kmax in "1/angstrom",
         kweight,
         dk in "1/angstrom",
-        window,
+        window as "kwindow",
         rmax_out in "angstrom",
         nfft: number,
         kstep in "1/angstrom",
@@ -156,14 +156,14 @@ record! {
         rmax in "angstrom",
         dr in "angstrom",
         rweight,
-        window,
+        window as "rwindow",
         qmax_out in "1/angstrom",
         nfft: number,
     }
 }
 
 record! {
-    struct ColumnsRead: "NXparameters" { spec as "mu", unit as "unit_in_file", reference, monitors, skip: number, labels }
+    struct ColumnsRead: "NXparameters" { spec as "read_as", unit as "unit_in_file", reference, monitors, skip: number, labels }
 }
 
 record! {
@@ -185,7 +185,7 @@ record! {
 
 record! {
     struct E0BeforeShift: "NXparameters" {
-        of,
+        of as "label",
         spectrum,
         e0 in "eV",
         shift in "eV",
@@ -239,41 +239,50 @@ record! {
 }
 
 record! {
-    enum MonitorPolicy { AsRecorded = "as recorded", ClampNonPositive = "clamped above 0" }
+    enum MonitorPolicy { AsRecorded = "as_recorded", ClampNonPositive = "clamped_above_0" }
 }
 
-/// The labels of columns, by their places.
+struct ColumnLabel {
+    column: usize,
+    label: String,
+}
+
+record! {
+    struct ColumnLabel: "NXcollection" in columns { column: place, label }
+}
+
 impl Stored for BTreeMap<usize, String> {
     fn store(&self) -> Result<Member, ProjectError> {
-        let mut group = Group::of_class("NXcollection");
-        let (columns, labels): (Vec<usize>, Vec<String>) =
-            self.iter().map(|(&i, label)| (i, label.clone())).unzip();
-        group
-            .members
-            .insert("columns".to_owned(), PlaceInList(columns).store()?);
-        group.members.insert("labels".to_owned(), labels.store()?);
-        Ok(group.into())
+        let labels = self.iter().map(|(&column, label)| ColumnLabel {
+            column,
+            label: label.clone(),
+        });
+        labels.collect::<Vec<_>>().store()
     }
 
     fn read(member: &Member) -> Result<Self, ProjectError> {
-        let group = member.as_group()?;
-        let PlaceInList(columns): PlaceInList<Vec<usize>> = super::Field::take("columns", group)?;
-        let labels: Vec<String> = super::Field::take("labels", group)?;
-        Ok(columns.into_iter().zip(labels).collect())
+        let labels = Vec::<ColumnLabel>::read(member)?.into_iter();
+        Ok(labels.map(|of| (of.column, of.label)).collect())
     }
 }
 
-/// An absorber and its edge.
+struct Absorber {
+    element: String,
+    edge: String,
+}
+
+record! {
+    struct Absorber: "NXcollection" { element, edge }
+}
+
 impl Stored for (String, String) {
     fn store(&self) -> Result<Member, ProjectError> {
-        vec![self.0.clone(), self.1.clone()].store()
+        let (element, edge) = self.clone();
+        Absorber { element, edge }.store()
     }
 
     fn read(member: &Member) -> Result<Self, ProjectError> {
-        let texts = Vec::<String>::read(member)?;
-        let [element, edge] = <[String; 2]>::try_from(texts)
-            .map_err(|texts| ProjectError::at("", format!("has {} texts, not two", texts.len())))?;
-        Ok((element, edge))
+        Absorber::read(member).map(|Absorber { element, edge }| (element, edge))
     }
 }
 
@@ -349,7 +358,7 @@ const PLOTS: [(&str, &str, &[&str], &[&str]); 7] = [
         "raw",
         "raw/energy",
         &["mu"],
-        &["i0", "it", "iflu", "iref", "signal", "stddev"],
+        &["i0", "it", "fluorescence", "iref", "signal", "stddev"],
     ),
     ("foil", "raw/energy", &["mu"], &[]),
     (

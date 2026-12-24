@@ -54,6 +54,37 @@ impl Stored for FeffPath {
     }
 }
 
+/// How the search of a fit ended, MINPACK's code as a word.
+struct Ended(i32);
+
+const ENDS: [&str; 9] = [
+    "improper_input",
+    "ftol",
+    "xtol",
+    "ftol_and_xtol",
+    "gtol",
+    "max_evaluations",
+    "ftol_too_small",
+    "xtol_too_small",
+    "gtol_too_small",
+];
+
+impl Stored for Ended {
+    fn store(&self) -> Done<Member> {
+        let end = usize::try_from(self.0).ok().and_then(|code| ENDS.get(code));
+        let unknown = || ProjectError::at("", format!("is {}, no code of MINPACK's", self.0));
+        end.ok_or_else(unknown)?.to_string().store()
+    }
+
+    fn read(member: &Member) -> Done<Ended> {
+        let end = String::read(member)?;
+        match ENDS.iter().position(|word| *word == end) {
+            Some(code) => Ok(Ended(code as i32)),
+            None => Err(ProjectError::not_of(&end, &ENDS)),
+        }
+    }
+}
+
 record! {
     struct FeffitResult: "NXcollection" {
         best,
@@ -67,7 +98,7 @@ record! {
         ndata: number,
         n_idp,
         nfev,
-        info,
+        info: Ended as "ended_by",
         chi_square,
         chi2_reduced as "reduced_chi_square",
         rfactor,
@@ -88,10 +119,10 @@ fn one_covariance_each(result: &FeffitResult, _: &mut Group) -> Done<()> {
 
 record! {
     enum NoErrors: "NXcollection" {
-        "too few points" = Points { n_idp, nvarys: number },
-        "no misfit" = NoMisfit,
-        "search gave up" = Search { nfev },
-        "no effect" = Flat(variables),
+        "too_few_points" = Points { n_idp, nvarys: number },
+        "no_misfit" = NoMisfit,
+        "search_gave_up" = Search { nfev },
+        "no_effect" = Flat(variables),
     }
 }
 

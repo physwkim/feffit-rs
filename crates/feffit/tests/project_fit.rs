@@ -263,7 +263,7 @@ fn full() -> Fit {
             ndata: 13,
             n_idp: x(),
             nfev: 14,
-            info: 15,
+            info: 5,
             chi_square: x(),
             chi2_reduced: Some(x()),
             rfactor: x(),
@@ -398,7 +398,7 @@ impl Rng {
             ndata: self.index(),
             n_idp: self.number(),
             nfev: self.whole(),
-            info: self.whole(),
+            info: self.below(9) as i32,
             chi_square: self.number(),
             chi2_reduced: self.maybe(Rng::number),
             rfactor: self.number(),
@@ -533,7 +533,7 @@ fn a_word_or_a_number_that_stands_for_nothing_is_refused_at_its_place() {
     let words: BTreeSet<&str> = words.iter().map(|place| split(place).1).collect();
     assert_eq!(
         words,
-        BTreeSet::from(["kind", "kwindow", "rwindow", "space", "type"])
+        BTreeSet::from(["ended_by", "kind", "kwindow", "rwindow", "space", "type"])
     );
     for root in reasons().map(root_of_reason) {
         let words = a_value_that_stands_for_nothing_is_refused(&root, &reason_again);

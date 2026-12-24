@@ -386,7 +386,7 @@ fn lists_that_belong_together_are_of_one_length() {
         "/all/peaks/curves/components: has 1 rows for 2 lineshapes",
         "/all/model/curves/training: has 59 points and curves/mean 60",
         "/all/model/ind: has 2 rows for 3 spectra",
-        "/all/fit/curves/fit: has 59 points and curves/data 60",
+        "/all/fit/curves/model: has 59 points and curves/data 60",
     ] {
         assert!(said.contains(of), "{of}: {said:#?}");
     }
