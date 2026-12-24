@@ -53,7 +53,7 @@ fn a_second_run_lists_what_it_wrote() {
 
     // The same bytes with the same date, as within what a clock tells apart.
     let dated = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-    let again = "feff8l_genfmt touch -d @1700000000 feff0002.dat\n";
+    let again = "feff8l_genfmt TZ=UTC0 touch -t 202311142213.20 feff0002.dat\n";
     for n in [1, 2, 3] {
         let file = fs::File::options().append(true).open(path(n)).unwrap();
         file.set_modified(dated).unwrap();
